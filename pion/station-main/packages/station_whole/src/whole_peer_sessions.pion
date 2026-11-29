@@ -3619,9 +3619,15 @@ pub fn handle_whole_peer_sessions_rpc(
     return handle_session_file(core, ws, req, v2_bytes)
   }
   if method == "session.put" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_put(core, peer, ws, req, bin_opt, now_ms)
   }
   if method == "session.message" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_message(core, peer, ws, req, now_ms, hooks)
   }
   if method == "session.notice" {
@@ -3632,13 +3638,25 @@ pub fn handle_whole_peer_sessions_rpc(
   method == "session.create.speed" ||
   method == "session.create.preset.speed" ||
   method == "session.create.preset.tui" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_create(core, peer, ws, method, req, now_ms, hooks)
   }
   if method == "session.archive" {
+    if core.api.read_only_handover {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_archive(core, ws, req, now_ms, hooks)
   }
   if method == "session.configure" {
+    if core.api.read_only_handover && (base_codec::json_get(req, "change").is_some() || base_codec::json_get(req, "lead").is_some() || base_codec::json_get(req, "leadMirror").is_some() || base_codec::json_get(req, "project").is_some() || base_codec::json_get(req, "tags").is_some()) {
+      return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
+    }
     return handle_session_configure(core, peer, ws, req, now_ms, hooks)
+  }
+  if method == "thread.classify" && base_codec::json_get(req, "rename").is_none() && base_codec::json_get(req, "batch").is_none() {
+    return handle_peer_thread_classify_single(core, ws, req)
   }
   if method == "search.query" {
     return handle_search_query(core, ws, req, hooks)

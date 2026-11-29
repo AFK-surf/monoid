@@ -1,0 +1,98 @@
+// Wave B2a (P0-G4 Cross-Station) daemon-level unit & adversarial tests (`station_main`):
+// 1. `CrossFanoutCollector` multi-station concurrent fan-out aggregation + partial timeout degradation.
+// 2. Wire RPC builders (`build_cross_session_create_rpc`, `build_cross_session_configure_rpc`, `build_cross_search_rpc`).
+// 3. `McpPendingTable::add_ask_id` multi-RPC fan-out tracking & eviction cleanup.
+
+import "base_codec"
+import "station_whole"
+
+fn b2ad_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_mcp_cross_test: " + msg)
+  }
+}
+
+test "b2a_daemon: CrossFanoutCollector aggregates multi-station responses with single-station timeout degradation" {
+  // 1 local slot + 2 remote peer slots (peer-1 succeeds, peer-2 times out)
+  let col = CrossFanoutCollector::new(3, 2)
+  col.set_fixed(0, "## tokyo-mac (this station)\n### chat\n- Local hit")
+  // Out-of-order completion: peer-2 times out first, does not complete yet
+  b2ad_assert(col.finish_slot(2, "## pvg-2\nNot searched: timed out after 20 s").is_none(), "waiting on remaining peer")
+  b2ad_assert(!col.completed, "not completed yet")
+  // peer-1 succeeds -> triggers exactly-once ordered completion
+  match col.finish_slot(1, "## pvg-1\n### chat\n- Remote hit") {
+    Some(parts) => {
+      b2ad_assert(parts.length() == 3, "all 3 sections present")
+      b2ad_assert(parts[0].contains("tokyo-mac (this station)"), "slot 0 preserved")
+      b2ad_assert(parts[1].contains("Remote hit"), "slot 1 ordered before slot 2")
+      b2ad_assert(parts[2].contains("Not searched: timed out"), "slot 2 degraded gracefully")
+    }
+    None => panic("expected completion on last slot")
+  }
+  b2ad_assert(col.completed, "marked completed")
+  // Duplicate/late callback must be ignored (at-most-once completion)
+  b2ad_assert(col.finish_slot(1, "late duplicate").is_none(), "late callback ignored")
+}
+
+test "b2a_daemon: wire RPC builders strip internal-only fields and carry workspace/session" {
+  let create_rpc = build_cross_session_create_rpc(
+    "ws-a",
+    "leader-1",
+    "session.create.speed",
+    base_codec::json_obj([
+      ("key", base_codec::json_str("w1")),
+      ("text", base_codec::json_str("secret first message")),
+      ("files", base_codec::json_arr([])),
+      ("runtime", base_codec::json_str("claude")),
+      ("speed", base_codec::json_str("fast")),
+      ("led", base_codec::json_bool(true)),
+    ]),
+  )
+  let cs = base_codec::json_stringify(create_rpc)
+  b2ad_assert(cs.contains("\"method\":\"session.create.speed\""), "method preserved")
+  b2ad_assert(cs.contains("\"workspace\":\"ws-a\""), "workspace included")
+  b2ad_assert(cs.contains("\"led\":true"), "led included")
+  b2ad_assert(!cs.contains("secret first message"), "first message sent via session.message, not session.create")
+
+  let cfg_rpc = build_cross_session_configure_rpc(
+    "ws-a",
+    "leader-1",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str("chat:c-1")),
+      ("forMode", base_codec::json_str("me")),
+      ("lead", base_codec::json_obj([("mode", base_codec::json_str("me")), ("parent", base_codec::json_str("leader-1"))])),
+    ]),
+  )
+  let cfgs = base_codec::json_stringify(cfg_rpc)
+  b2ad_assert(cfgs.contains("\"method\":\"session.configure\""), "session.configure method")
+  b2ad_assert(!cfgs.contains("\"forMode\""), "internal forMode stripped")
+  b2ad_assert(cfgs.contains("\"lead\":{"), "lead payload forwarded")
+
+  let srch_rpc = build_cross_search_rpc(
+    "ws-a",
+    "s1",
+    "needle",
+    base_codec::json_arr([base_codec::json_str("chat")]),
+    10,
+  )
+  let ss = base_codec::json_stringify(srch_rpc)
+  b2ad_assert(ss.contains("\"method\":\"search.query\""), "search.query method")
+  b2ad_assert(ss.contains("\"workspace\":\"ws-a\""), "search workspace")
+  b2ad_assert(ss.contains("\"limit\":10"), "search limit")
+}
+
+test "b2a_daemon: McpPendingTable tracks multiple fan-out ask_ids for disconnect/timeout cancellation" {
+  let tbl = station_whole::McpPendingTable::new()
+  let gen = tbl.register(42, base_codec::json_int(7), "s1", "ws-a", "search", 1000L, timeout_ms=25000L)
+  tbl.add_ask_id(42, gen, 101L)
+  tbl.add_ask_id(42, gen, 102L)
+  tbl.add_ask_id(42, gen + 1L, 999L) // wrong gen ignored
+  match tbl.on_conn_closed(42) {
+    Some(req) => {
+      b2ad_assert(req.ask_ids.length() == 2, "2 fan-out ask_ids tracked")
+      b2ad_assert(req.ask_ids[0] == 101L && req.ask_ids[1] == 102L, "exact ask_ids preserved")
+    }
+    None => panic("expected pending req on disconnect")
+  }
+  b2ad_assert(tbl.count() == 0, "pending slot released")
+}

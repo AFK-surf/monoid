@@ -1146,6 +1146,7 @@ pub fn WholeCore::open_after_predecessor_gone(
   wait_ms : Int = 5000,
   now_ms : Int64 = 0L,
 ) -> Result[Unit, String] {
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   match self.store.open_primary_after_predecessor_gone(
     predecessor_gone,
@@ -1238,6 +1239,7 @@ pub fn WholeCore::handle_peer_rpc(
   if peer_station.length() == 0 || workspace.length() == 0 {
     return Err("unauthenticated peer or missing workspace")
   }
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
 
   // MixedRig isolation boundary: rig workspaces can NEVER invoke full-station RPCs.
@@ -1427,6 +1429,7 @@ pub fn WholeCore::handle_peer_http(
   now_ms : Int64,
   later_to : Option[(station_http::HttpResponse) -> Unit] = None,
 ) -> station_http::HandlerAction {
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   self.api.handle_authenticated_api(self.store, self.agents, peer, method, path, headers, body, eff_now, later_to=later_to)
 }
@@ -1487,6 +1490,7 @@ pub fn WholeCore::handle_mcp_http_or_defer(
       },
     )
   }
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   let vdeps = VaultMcpDeps::{
     lock_of: self.api.hooks.lock_of,
@@ -1546,6 +1550,7 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   if self.shut_down {
     return
   }
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   self.rig.grants.tick()
   let _ = self.store.vault_grants.purge_expired(eff_now / 1000L)
@@ -1580,6 +1585,7 @@ pub fn WholeCore::export_handover(
   self : WholeCore,
   now_ms : Int64,
 ) -> Result[WholeHandoverSnapshot, String] {
+  self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   let _ = match self.store.require_open() {
     Ok(s) => s

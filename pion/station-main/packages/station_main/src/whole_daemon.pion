@@ -9536,6 +9536,27 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         Some(cs) => cs.name.trim()
         None => ""
       }
+      core.agents.chat_link_fn = Some(fn(ws : String, session_key : String) -> String {
+        if ctx.station_key.id.length() == 0 || ws.length() == 0 || session_key.length() == 0 {
+          return ""
+        }
+        let raw_origin = match ctx.cloud.state {
+          Some(cs) => cs.origin.trim()
+          None => ""
+        }
+        let origin = if raw_origin.length() > 0 {
+          if raw_origin.ends_with("/") { raw_origin.slice(0, raw_origin.length() - 1) } else { raw_origin }
+        } else {
+          "https://app.still.fail"
+        }
+        origin +
+        "/o/" +
+        station_whole::ps_percent_encode_segment(ws) +
+        "/" +
+        station_whole::ps_percent_encode_segment(ctx.station_key.id) +
+        "/" +
+        station_whole::ps_percent_encode_segment(session_key)
+      })
       core.agents.on_resolve_slack_connect = Some(fn(
         caller_ws : String,
         via : Option[String],
@@ -12327,7 +12348,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             DaemonExtraEvent::SysEvent(_, _) => ()
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-              flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+              flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
             }
             DaemonExtraEvent::RoleDone(tok, d) => {
               if !copilot_stream_done(ctx, st, tok, d) { handle_proxy_role_done(ctx, st, tok, d) }
@@ -12454,7 +12475,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           tick_peer_inbound(ctx, st, wall)
           st.memory_sync.tick(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), now, wall)
-          flush_deferred_mcp_starts(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
           sweep_expired_mcp_pending(ctx, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, now)
           dispatch_pending_session_closes(ctx, st.remote_outbox, now, wall)
           dispatch_due_task_get_retries(ctx, st.core, st.remote_outbox, now)

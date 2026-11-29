@@ -806,6 +806,11 @@ fn cleanup_aborted_mcp_req(
   if req.ask_id > 0L {
     let _ = ctx.cancel_peer_rpc(req.ask_id)
   }
+  for ai in 0..<req.ask_ids.length() {
+    if req.ask_ids[ai] > 0L {
+      let _ = ctx.cancel_peer_rpc(req.ask_ids[ai])
+    }
+  }
   if req.rescue_dial_id > 0L {
     let _ = ctx.cancel_rescue_dial(req.rescue_dial_id)
   }
@@ -1450,6 +1455,7 @@ fn start_rescue_upgrade_flow(
 /// connection to `ConnMode::Deferred` (guarantees synchronous queue-full callbacks never race).
 pub fn flush_deferred_mcp_starts(
   ctx : DaemonCtx,
+  core : station_whole::WholeCore,
   fs : station_jobs::FsPort,
   mcp_srv : station_http::HttpServer,
   mcp_cb : station_http::ServerCallbacks,
@@ -1464,6 +1470,9 @@ pub fn flush_deferred_mcp_starts(
   let now_mono = host_shim::now_ms()
   for i in 0..<intents.length() {
     let intent = intents[i]
+    if dispatch_cross_station_deferred_mcp(ctx, core, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono) {
+      continue
+    }
     if intent.tool == "station_task" {
       let req_gen = mcp_pending.register(
         intent.conn_id,

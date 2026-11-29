@@ -1,0 +1,1567 @@
+// Wave B2a (P0-G4 Cross-Station): Non-blocking async daemon execution for cross-station
+// MCP session orchestration (`chat_create`, `chat_configure`, `session_send`, `chat_read`,
+// `chat_list`, `chat_archive`) and read-only queries (`search`, `skill_read`, `session_history`).
+//
+// Security & concurrency invariants:
+// - Every outbound peer RPC verifies target station membership strictly in `caller_ws` via
+//   `ctx.cloud.full_memberships(now_secs)` before sending any bytes over the mesh.
+// - All peer RPCs are non-blocking (`ctx.ask_peer_rpc_cancellable`); multi-station fan-out
+//   records every `ask_id` in `McpPendingTable` so disconnect/timeout/shutdown cancels all.
+// - Remote attachment downloads enforce path-traversal rejection, 16 MiB auto-fetch / 64 MiB
+//   total / 50 MiB explicit fetch caps, and atomic `station_sys::write_atomic_under_nofollow`.
+
+import "base64"
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_cloud"
+import "station_http"
+import "station_jobs"
+import "station_sys"
+import "station_tools"
+import "station_whole"
+
+// ---------------------------------------------------------------------------
+// 1. Workspace Membership Verification (`CloudStore::full_memberships`)
+// ---------------------------------------------------------------------------
+
+/// Verify `peer_id` belongs to `caller_ws` using `CloudStore::full_memberships(now_secs)`.
+/// Never sends an RPC to an unverified URL/ID outside `caller_ws`.
+pub fn verify_peer_in_full_memberships(
+  ctx : DaemonCtx,
+  caller_ws : String,
+  peer_id : String,
+  allow_rig : Bool = false,
+) -> Result[String, String] {
+  if caller_ws.length() == 0 || peer_id.length() == 0 {
+    return Err("workspace and target station are required")
+  }
+  let now_secs = (host_shim::wall_ms() / 1000L).to_double()
+  let mems = ctx.cloud.full_memberships(now_secs)
+  for i in 0..<mems.length() {
+    let m = mems[i]
+    if m.workspace != caller_ws {
+      continue
+    }
+    for pi in 0..<m.peers.length() {
+      let pj = m.peers[pi]
+      let pid = dm_json_str(pj, "id")
+      if pid == peer_id {
+        let pname = dm_json_str(pj, "name")
+        return Ok(if pname.length() > 0 { pname } else { pid })
+      }
+    }
+    if allow_rig {
+      match m.rigs {
+        Some(rigs) => {
+          for ri in 0..<rigs.length() {
+            if rigs[ri].id == peer_id {
+              let rname = rigs[ri].name
+              return Ok(if rname.length() > 0 { rname } else { peer_id })
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  Err("access denied: station " + peer_id + " is not in workspace " + caller_ws)
+}
+
+// ---------------------------------------------------------------------------
+// 2. Deterministic Multi-Station Fan-Out Collector
+// ---------------------------------------------------------------------------
+
+pub struct CrossFanoutCollector {
+  slots : Array[Option[String]]
+  mut remaining : Int
+  pub mut completed : Bool
+}
+
+pub fn CrossFanoutCollector::new(total_slots : Int, initial_pending : Int) -> CrossFanoutCollector {
+  let slots : Array[Option[String]] = []
+  for _ in 0..<total_slots {
+    slots.push(None)
+  }
+  CrossFanoutCollector::{
+    slots: slots,
+    remaining: initial_pending,
+    completed: false,
+  }
+}
+
+pub fn CrossFanoutCollector::set_fixed(self : CrossFanoutCollector, idx : Int, value : String) -> Unit {
+  if idx >= 0 && idx < self.slots.length() {
+    self.slots[idx] = Some(value)
+  }
+}
+
+/// Record completion of one async fan-out slot; returns `Some(ordered_sections)` once all
+/// pending slots have settled (and guarantees at-most-once completion).
+pub fn CrossFanoutCollector::finish_slot(
+  self : CrossFanoutCollector,
+  idx : Int,
+  value : String,
+) -> Option[Array[String]] {
+  if self.completed {
+    return None
+  }
+  if idx >= 0 && idx < self.slots.length() {
+    self.slots[idx] = Some(value)
+  }
+  self.remaining = self.remaining - 1
+  if self.remaining > 0 {
+    return None
+  }
+  self.completed = true
+  let out : Array[String] = []
+  for i in 0..<self.slots.length() {
+    match self.slots[i] {
+      Some(s) => out.push(s)
+      None => ()
+    }
+  }
+  Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Pure Wire RPC Builders (Tested Directly)
+// ---------------------------------------------------------------------------
+
+pub fn build_cross_session_create_rpc(
+  caller_ws : String,
+  session : String,
+  method : String,
+  args : base_codec::Json,
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str(method)),
+    ("workspace", base_codec::json_str(caller_ws)),
+    ("session", base_codec::json_str(session)),
+  ]
+  match args {
+    base_codec::Json::Obj(kvs) => {
+      for i in 0..<kvs.length() {
+        let (k, v) = kvs[i]
+        if k != "text" && k != "files" && k != "priorChild" && k != "priorLink" {
+          fields.push((k, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn build_cross_session_configure_rpc(
+  caller_ws : String,
+  session : String,
+  args : base_codec::Json,
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("session.configure")),
+    ("workspace", base_codec::json_str(caller_ws)),
+    ("session", base_codec::json_str(session)),
+  ]
+  match args {
+    base_codec::Json::Obj(kvs) => {
+      for i in 0..<kvs.length() {
+        let (k, v) = kvs[i]
+        if k != "forMode" {
+          fields.push((k, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn build_cross_search_rpc(
+  caller_ws : String,
+  session : String,
+  query : String,
+  kinds : base_codec::Json,
+  limit : Int,
+) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str("search.query")),
+    ("workspace", base_codec::json_str(caller_ws)),
+    ("session", base_codec::json_str(session)),
+    ("query", base_codec::json_str(query)),
+    ("kinds", kinds),
+    ("limit", base_codec::json_int(limit)),
+  ])
+}
+
+fn csm_str(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn csm_opt_str(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+}
+
+fn csm_bool(j : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn csm_concat_bytes(chunks : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  for i in 0..<chunks.length() {
+    total = total + chunks[i].length()
+  }
+  let out = Bytes::new(total)
+  let mut pos = 0
+  for i in 0..<chunks.length() {
+    let c = chunks[i]
+    for j in 0..<c.length() {
+      out[pos + j] = c[j]
+    }
+    pos = pos + c.length()
+  }
+  out
+}
+
+fn csm_replace_all(hay : String, needle : String, repl : String) -> String {
+  if needle.length() == 0 {
+    return hay
+  }
+  let parts = hay.split(needle)
+  if parts.length() <= 1 {
+    return hay
+  }
+  parts.join(repl)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Async Chunked `session.put` (Upload Files Ahead of `session.message`)
+// ---------------------------------------------------------------------------
+
+struct PendingUploadFile {
+  path : String
+  name : String
+  size : Int64
+}
+
+fn csm_parse_upload_files(args : base_codec::Json) -> Array[PendingUploadFile] {
+  let out : Array[PendingUploadFile] = []
+  match base_codec::json_get(args, "files") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let f = xs[i]
+        let p = csm_str(f, "path")
+        let nm = csm_str(f, "name")
+        let sz = match dm_json_i64(f, "size") { Some(v) => v, None => 0L }
+        if p.length() > 0 {
+          out.push(PendingUploadFile::{ path: p, name: if nm.length() > 0 { nm } else { "file" }, size: sz })
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn csm_upload_files_then(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_pending : station_whole::McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  peer_id : String,
+  caller_ws : String,
+  caller_session : String,
+  target_session : String,
+  files : Array[PendingUploadFile],
+  idx : Int,
+  uploaded : Array[base_codec::Json],
+  on_done : (Result[Array[base_codec::Json], String]) -> Unit,
+) -> Unit {
+  if !mcp_pending.is_active(conn_id, req_gen) {
+    return
+  }
+  if idx >= files.length() {
+    on_done(Ok(uploaded))
+    return
+  }
+  let f = files[idx]
+  let raw = match (fs.read_bytes)(f.path) {
+    Some(b) => b
+    None => {
+      on_done(Err("failed to read local attachment: " + f.name))
+      return
+    }
+  }
+  if raw.length().to_int64() > station_whole::PEER_SESSION_MAX_SENT_BYTES {
+    on_done(Err("too large (over 50 MB): " + f.name))
+    return
+  }
+  let file_id = match station_sys::random_bytes(8) {
+    Ok(b) => dm_bytes_to_hex(b)
+    Err(_) => host_shim::now_ms().to_string() + "-" + idx.to_string()
+  }
+  csm_pump_session_put_chunks(
+    ctx,
+    fs,
+    mcp_pending,
+    conn_id,
+    req_gen,
+    peer_id,
+    caller_ws,
+    caller_session,
+    target_session,
+    file_id,
+    f.name,
+    raw,
+    0,
+    fn(res : Result[Unit, String]) -> Unit {
+      match res {
+        Err(e) => on_done(Err(e))
+        Ok(()) => {
+          uploaded.push(
+            base_codec::json_obj([
+              ("id", base_codec::json_str(file_id)),
+              ("name", base_codec::json_str(f.name)),
+            ]),
+          )
+          csm_upload_files_then(
+            ctx,
+            fs,
+            mcp_pending,
+            conn_id,
+            req_gen,
+            peer_id,
+            caller_ws,
+            caller_session,
+            target_session,
+            files,
+            idx + 1,
+            uploaded,
+            on_done,
+          )
+        }
+      }
+    },
+  )
+}
+
+fn csm_pump_session_put_chunks(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  mcp_pending : station_whole::McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  peer_id : String,
+  caller_ws : String,
+  caller_session : String,
+  target_session : String,
+  file_id : String,
+  file_name : String,
+  raw : Bytes,
+  offset : Int,
+  on_file_done : (Result[Unit, String]) -> Unit,
+) -> Unit {
+  if !mcp_pending.is_active(conn_id, req_gen) {
+    return
+  }
+  let total = raw.length()
+  let rem = total - offset
+  let take = if rem > station_whole::PEER_SESSION_CHUNK_BYTES {
+    station_whole::PEER_SESSION_CHUNK_BYTES
+  } else if rem < 0 {
+    0
+  } else {
+    rem
+  }
+  let chunk = Bytes::new(take)
+  for i in 0..<take {
+    chunk[i] = raw[offset + i]
+  }
+  let next_off = offset + take
+  let is_final = next_off >= total
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("session.put")),
+    ("workspace", base_codec::json_str(caller_ws)),
+    ("session", base_codec::json_str(caller_session)),
+    ("to", base_codec::json_str(target_session)),
+    ("id", base_codec::json_str(file_id)),
+    ("name", base_codec::json_str(file_name)),
+    ("offset", base_codec::json_int(offset)),
+    ("data", base_codec::json_str(base64::encode(chunk))),
+    ("final", base_codec::json_bool(is_final)),
+  ])
+  let _ = fs
+  let aid = ctx.ask_peer_rpc_cancellable(
+    peer_id,
+    caller_ws,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      if !mcp_pending.is_active(conn_id, req_gen) {
+        return
+      }
+      match res {
+        Err(e) => on_file_done(Err("session.put failed for " + file_name + ": " + e))
+        Ok(_) => {
+          if is_final {
+            on_file_done(Ok(()))
+          } else {
+            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 30000L)
+            csm_pump_session_put_chunks(
+              ctx,
+              fs,
+              mcp_pending,
+              conn_id,
+              req_gen,
+              peer_id,
+              caller_ws,
+              caller_session,
+              target_session,
+              file_id,
+              file_name,
+              raw,
+              next_off,
+              on_file_done,
+            )
+          }
+        }
+      }
+    },
+    timeout_ms=30000L,
+  )
+  mcp_pending.set_ask_id(conn_id, req_gen, aid)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Async Chunked `session.file` (Download Remote Attachments for `chat_read`)
+// ---------------------------------------------------------------------------
+
+struct PendingDownloadFile {
+  remote_path : String
+  rel_path : String
+  local_path : String
+  max_bytes : Int64
+  asked : Bool
+}
+
+fn csm_download_attachments_then(
+  ctx : DaemonCtx,
+  mcp_pending : station_whole::McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  peer_id : String,
+  caller_ws : String,
+  ws_root : String,
+  chat_ref : String,
+  queue : Array[PendingDownloadFile],
+  idx : Int,
+  fetched_map : Array[(String, String, Bool)],
+  left : Array[String],
+  on_done : (Array[(String, String, Bool)], Array[String]) -> Unit,
+) -> Unit {
+  if !mcp_pending.is_active(conn_id, req_gen) {
+    return
+  }
+  if idx >= queue.length() {
+    on_done(fetched_map, left)
+    return
+  }
+  let item = queue[idx]
+  csm_pump_session_file_chunks(
+    ctx,
+    mcp_pending,
+    conn_id,
+    req_gen,
+    peer_id,
+    caller_ws,
+    chat_ref,
+    item.remote_path,
+    0L,
+    item.max_bytes,
+    [],
+    fn(res : Result[Bytes, String]) -> Unit {
+      if !mcp_pending.is_active(conn_id, req_gen) {
+        return
+      }
+      match res {
+        Err(e) => left.push(item.remote_path + " (" + e + ")")
+        Ok(raw) => {
+          match station_sys::write_atomic_under_nofollow(ws_root, item.rel_path, raw, mode=420) {
+            Ok(()) => fetched_map.push((item.remote_path, item.local_path, item.asked))
+            Err(_) => left.push(item.remote_path + " (failed to save attachment safely)")
+          }
+        }
+      }
+      csm_download_attachments_then(
+        ctx,
+        mcp_pending,
+        conn_id,
+        req_gen,
+        peer_id,
+        caller_ws,
+        ws_root,
+        chat_ref,
+        queue,
+        idx + 1,
+        fetched_map,
+        left,
+        on_done,
+      )
+    },
+  )
+}
+
+fn csm_pump_session_file_chunks(
+  ctx : DaemonCtx,
+  mcp_pending : station_whole::McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  peer_id : String,
+  caller_ws : String,
+  chat_ref : String,
+  remote_path : String,
+  offset : Int64,
+  max_bytes : Int64,
+  chunks : Array[Bytes],
+  on_file_done : (Result[Bytes, String]) -> Unit,
+) -> Unit {
+  if !mcp_pending.is_active(conn_id, req_gen) {
+    return
+  }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("session.file")),
+    ("workspace", base_codec::json_str(caller_ws)),
+    ("chat", base_codec::json_str(chat_ref)),
+    ("path", base_codec::json_str(remote_path)),
+    ("offset", base_codec::json_int64(offset)),
+  ])
+  let aid = ctx.ask_peer_rpc_cancellable(
+    peer_id,
+    caller_ws,
+    req,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      if !mcp_pending.is_active(conn_id, req_gen) {
+        return
+      }
+      match res {
+        Err(e) => on_file_done(Err(e))
+        Ok(ans) => {
+          let b64 = csm_str(ans, "data")
+          let decoded = if b64.length() == 0 {
+            Bytes::new(0)
+          } else {
+            match base64::decode(b64) {
+              Ok(b) => b
+              Err(_) => {
+                on_file_done(Err("invalid base64 chunk"))
+                return
+              }
+            }
+          }
+          let next_off = offset + decoded.length().to_int64()
+          if next_off > max_bytes {
+            on_file_done(Err("attachment exceeds allowed size limit"))
+            return
+          }
+          if decoded.length() > 0 {
+            chunks.push(decoded)
+          }
+          let is_eof = csm_bool(ans, "eof")
+          if is_eof {
+            on_file_done(Ok(csm_concat_bytes(chunks)))
+          } else if decoded.length() == 0 {
+            on_file_done(Err("the file stopped coming"))
+          } else {
+            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 30000L)
+            csm_pump_session_file_chunks(
+              ctx,
+              mcp_pending,
+              conn_id,
+              req_gen,
+              peer_id,
+              caller_ws,
+              chat_ref,
+              remote_path,
+              next_off,
+              max_bytes,
+              chunks,
+              on_file_done,
+            )
+          }
+        }
+      }
+    },
+    timeout_ms=20000L,
+  )
+  mcp_pending.set_ask_id(conn_id, req_gen, aid)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Main Cross-Station Deferred MCP Dispatcher
+// ---------------------------------------------------------------------------
+
+/// Handle all Wave B2a cross-station deferred MCP intents (`cross_*`).
+/// Returns `true` if `intent.tool` was handled by this module.
+pub fn dispatch_cross_station_deferred_mcp(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  mcp_srv : station_http::HttpServer,
+  mcp_cb : station_http::ServerCallbacks,
+  mcp_pending : station_whole::McpPendingTable,
+  intent : station_whole::DeferredMcpIntent,
+  now_mono : Int64,
+) -> Bool {
+  // 1) `cross_chat_create`
+  if intent.tool == "cross_chat_create" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "chat_create",
+      now_mono,
+      timeout_ms=30000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let rpc_req = build_cross_session_create_rpc(intent.caller_ws, intent.session, intent.action, intent.args)
+    let req_key = csm_str(intent.args, "key")
+    let title_opt = csm_opt_str(intent.args, "title")
+    let led = csm_bool(intent.args, "led")
+    let first_text = csm_str(intent.args, "text")
+    let from_obj = match base_codec::json_get(intent.args, "from") { Some(f) => f, None => base_codec::json_obj([]) }
+    let upload_files = csm_parse_upload_files(intent.args)
+    let aid = ctx.ask_peer_rpc_cancellable(
+      intent.peer_id,
+      intent.caller_ws,
+      rpc_req,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        match res {
+          Err(e) => {
+            complete_deferred_mcp(
+              mcp_srv,
+              mcp_cb,
+              mcp_pending,
+              fs,
+              intent.conn_id,
+              req_gen,
+              station_tools::error_reply("not opened on station " + intent.peer_id + ": " + e),
+            )
+          }
+          Ok(made) => {
+            let child = csm_str(made, "session")
+            if child.length() == 0 {
+              complete_deferred_mcp(
+                mcp_srv,
+                mcp_cb,
+                mcp_pending,
+                fs,
+                intent.conn_id,
+                req_gen,
+                station_tools::error_reply("station " + intent.peer_id + " answered without the chat it opened"),
+              )
+              return
+            }
+            let link_opt = csm_opt_str(made, "link")
+            let thread_addr = match csm_opt_str(made, "thread") { Some(t) => t, None => child }
+            let already_said = csm_bool(made, "said")
+            // Record in local `opened_chats` BEFORE sending first message so `session.notice` finds it!
+            match core.store.require_open() {
+              Ok(st) => {
+                let _ = st.db.run(
+                  "INSERT OR REPLACE INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+                  " VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+                  [
+                    base_codec::json_str(intent.peer_id),
+                    base_codec::json_str(child),
+                    base_codec::json_str(intent.session),
+                    base_codec::json_str(req_key),
+                    match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+                    match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+                    sql_db::int64_to_json(host_shim::wall_ms()),
+                    base_codec::json_int(if led { 1 } else { 0 }),
+                  ],
+                )
+              }
+              Err(_) => ()
+            }
+            if already_said {
+              let msg = station_whole::cs_format_opened_reply(child, link_opt, thread_addr, Some(intent.peer_id), true, led)
+              complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(msg))
+              return
+            }
+            csm_upload_files_then(
+              ctx,
+              fs,
+              mcp_pending,
+              intent.conn_id,
+              req_gen,
+              intent.peer_id,
+              intent.caller_ws,
+              intent.session,
+              child,
+              upload_files,
+              0,
+              [],
+              fn(up_res : Result[Array[base_codec::Json], String]) -> Unit {
+                if !mcp_pending.is_active(intent.conn_id, req_gen) {
+                  return
+                }
+                match up_res {
+                  Err(e) => {
+                    complete_deferred_mcp(
+                      mcp_srv,
+                      mcp_cb,
+                      mcp_pending,
+                      fs,
+                      intent.conn_id,
+                      req_gen,
+                      station_tools::error_reply("opened " + child + " on station " + intent.peer_id + ", but its first message files failed: " + e),
+                    )
+                  }
+                  Ok(sent_files) => {
+                    let msg_fields : Array[(String, base_codec::Json)] = [
+                      ("method", base_codec::json_str("session.message")),
+                      ("workspace", base_codec::json_str(intent.caller_ws)),
+                      ("session", base_codec::json_str(intent.session)),
+                      ("to", base_codec::json_str(child)),
+                      ("text", base_codec::json_str(first_text)),
+                      ("from", from_obj),
+                      ("opened", base_codec::json_bool(true)),
+                    ]
+                    if sent_files.length() > 0 {
+                      msg_fields.push(("files", base_codec::json_arr(sent_files)))
+                    }
+                    let maid = ctx.ask_peer_rpc_cancellable(
+                      intent.peer_id,
+                      intent.caller_ws,
+                      base_codec::json_obj(msg_fields),
+                      fn(mres : Result[base_codec::Json, String]) -> Unit {
+                        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+                          return
+                        }
+                        let reply = match mres {
+                          Err(e) => station_tools::error_reply(
+                            "opened " + child + " on station " + intent.peer_id + ", but its first message was not sent: " + e + ". Call chat_create again with the same key: it sends it once, if it has not arrived",
+                          )
+                          Ok(_) => station_tools::text_reply(
+                            station_whole::cs_format_opened_reply(child, link_opt, thread_addr, Some(intent.peer_id), false, led),
+                          )
+                        }
+                        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+                      },
+                      timeout_ms=30000L,
+                    )
+                    mcp_pending.set_ask_id(intent.conn_id, req_gen, maid)
+                  }
+                }
+              },
+            )
+          }
+        }
+      },
+      timeout_ms=30000L,
+    )
+    mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    return true
+  }
+
+  // 2) `cross_chat_configure`
+  if intent.tool == "cross_chat_configure" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "chat_configure",
+      now_mono,
+      timeout_ms=30000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let for_mode = csm_opt_str(intent.args, "forMode")
+    let rpc_req = build_cross_session_configure_rpc(intent.caller_ws, intent.session, intent.args)
+    let aid = ctx.ask_peer_rpc_cancellable(
+      intent.peer_id,
+      intent.caller_ws,
+      rpc_req,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let reply = match res {
+          Err(e) => station_tools::error_reply("configure request to station " + intent.peer_id + " failed: " + e)
+          Ok(ans) => {
+            let txt = csm_str(ans, "text")
+            if txt.length() == 0 {
+              station_tools::error_reply("station " + intent.peer_id + " answered without a configure result")
+            } else {
+              match for_mode {
+                Some(fm) => {
+                  let target = csm_str(ans, "target").trim()
+                  if target.length() > 0 {
+                    match core.store.require_open() {
+                      Ok(st) => {
+                        if fm == "person" {
+                          let _ = st.db.run(
+                            "UPDATE opened_chats SET led = 0 WHERE child_station = ?1 AND child = ?2",
+                            [base_codec::json_str(intent.peer_id), base_codec::json_str(target)],
+                          )
+                        } else if fm == "me" {
+                          let _ = st.db.run(
+                            "INSERT OR REPLACE INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+                            " VALUES (?1, ?2, '', ?3, '', ?4, ?5, ?6, NULL, 1)",
+                            [
+                              base_codec::json_str(intent.peer_id),
+                              base_codec::json_str(target),
+                              base_codec::json_str(intent.session),
+                              match csm_opt_str(ans, "title") { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+                              match csm_opt_str(ans, "link") { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+                              sql_db::int64_to_json(host_shim::wall_ms()),
+                            ],
+                          )
+                        }
+                      }
+                      Err(_) => ()
+                    }
+                  }
+                }
+                None => ()
+              }
+              station_tools::text_reply(txt)
+            }
+          }
+        }
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+      },
+      timeout_ms=30000L,
+    )
+    mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    return true
+  }
+
+  // 3) `cross_thread_classify`
+  if intent.tool == "cross_thread_classify" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "chat_configure",
+      now_mono,
+      timeout_ms=30000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("method", base_codec::json_str("thread.classify")),
+      ("workspace", base_codec::json_str(intent.caller_ws)),
+      ("session", base_codec::json_str(intent.session)),
+    ]
+    match intent.args {
+      base_codec::Json::Obj(kvs) => {
+        for i in 0..<kvs.length() { fields.push(kvs[i]) }
+      }
+      _ => ()
+    }
+    let aid = ctx.ask_peer_rpc_cancellable(
+      intent.peer_id,
+      intent.caller_ws,
+      base_codec::json_obj(fields),
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let reply = match res {
+          Err(e) => station_tools::error_reply("classify request to station " + intent.peer_id + " failed: " + e)
+          Ok(ans) => station_tools::text_reply(base_codec::json_stringify(ans))
+        }
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+      },
+      timeout_ms=30000L,
+    )
+    mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    return true
+  }
+
+  // 4) `cross_session_send`
+  if intent.tool == "cross_session_send" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "session_send",
+      now_mono,
+      timeout_ms=30000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let target = csm_str(intent.args, "to")
+    let raw_to = csm_str(intent.args, "rawTo")
+    let text = csm_str(intent.args, "text")
+    let from_obj = match base_codec::json_get(intent.args, "from") { Some(f) => f, None => base_codec::json_obj([]) }
+    let upload_files = csm_parse_upload_files(intent.args)
+    csm_upload_files_then(
+      ctx,
+      fs,
+      mcp_pending,
+      intent.conn_id,
+      req_gen,
+      intent.peer_id,
+      intent.caller_ws,
+      intent.session,
+      target,
+      upload_files,
+      0,
+      [],
+      fn(up_res : Result[Array[base_codec::Json], String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        match up_res {
+          Err(e) => {
+            complete_deferred_mcp(
+              mcp_srv,
+              mcp_cb,
+              mcp_pending,
+              fs,
+              intent.conn_id,
+              req_gen,
+              station_tools::error_reply("not sent to " + raw_to + ": " + e),
+            )
+          }
+          Ok(sent_files) => {
+            let msg_fields : Array[(String, base_codec::Json)] = [
+              ("method", base_codec::json_str("session.message")),
+              ("workspace", base_codec::json_str(intent.caller_ws)),
+              ("session", base_codec::json_str(intent.session)),
+              ("to", base_codec::json_str(target)),
+              ("text", base_codec::json_str(text)),
+              ("from", from_obj),
+            ]
+            if sent_files.length() > 0 {
+              msg_fields.push(("files", base_codec::json_arr(sent_files)))
+            }
+            let aid = ctx.ask_peer_rpc_cancellable(
+              intent.peer_id,
+              intent.caller_ws,
+              base_codec::json_obj(msg_fields),
+              fn(res : Result[base_codec::Json, String]) -> Unit {
+                if !mcp_pending.is_active(intent.conn_id, req_gen) {
+                  return
+                }
+                let reply = match res {
+                  Err(e) => station_tools::error_reply("not sent to " + raw_to + ": " + e)
+                  Ok(ans) => {
+                    let place = match csm_opt_str(ans, "thread") { Some(t) => t, None => "its chat" }
+                    station_tools::text_reply(
+                      "Sent to " + target + " on station " + intent.peer_id + " (" + place + "). Its agent answers with session_send to your chat.",
+                    )
+                  }
+                }
+                complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+              },
+              timeout_ms=30000L,
+            )
+            mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+          }
+        }
+      },
+    )
+    return true
+  }
+
+  // 5) `cross_chat_read`
+  if intent.tool == "cross_chat_read" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "chat_read",
+      now_mono,
+      timeout_ms=30000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let read_args = match base_codec::json_get(intent.args, "args") { Some(a) => a, None => base_codec::json_obj([]) }
+    let chat_ref = csm_str(read_args, "chat")
+    let wanted : Array[String] = []
+    match base_codec::json_get(intent.args, "fetch") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) => wanted.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let rpc_req = base_codec::json_obj([
+      ("method", base_codec::json_str("session.read")),
+      ("workspace", base_codec::json_str(intent.caller_ws)),
+      ("session", base_codec::json_str(intent.session)),
+      ("tool", base_codec::json_str("chat_read")),
+      ("args", read_args),
+    ])
+    let aid = ctx.ask_peer_rpc_cancellable(
+      intent.peer_id,
+      intent.caller_ws,
+      rpc_req,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        match res {
+          Err(e) => {
+            complete_deferred_mcp(
+              mcp_srv,
+              mcp_cb,
+              mcp_pending,
+              fs,
+              intent.conn_id,
+              req_gen,
+              station_tools::error_reply("not read from station " + intent.peer_id + ": " + e),
+            )
+          }
+          Ok(ans) => {
+            let base_text = match base_codec::json_get(ans, "text") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => {
+                complete_deferred_mcp(
+                  mcp_srv,
+                  mcp_cb,
+                  mcp_pending,
+                  fs,
+                  intent.conn_id,
+                  req_gen,
+                  station_tools::error_reply("station " + intent.peer_id + " answered with nothing to read"),
+                )
+                return
+              }
+            }
+            let dl_queue : Array[PendingDownloadFile] = []
+            let left : Array[String] = []
+            let seen : Map[String, Bool] = Map::new()
+            let mut budget = station_whole::CROSS_CHAT_READ_AUTO_BUDGET_BYTES
+            if intent.ws_root.length() > 0 {
+              match base_codec::json_get(ans, "files") {
+                Some(base_codec::Json::Arr(farr)) => {
+                  for fi in 0..<farr.length() {
+                    let f = farr[fi]
+                    let rpath = csm_str(f, "path")
+                    let fsize = match dm_json_i64(f, "size") { Some(v) => v, None => 0L }
+                    if rpath.length() == 0 || seen.contains(rpath) {
+                      continue
+                    }
+                    seen.set(rpath, true)
+                    let mut asked = false
+                    for wi in 0..<wanted.length() {
+                      if wanted[wi] == rpath { asked = true; break }
+                    }
+                    match station_whole::cs_remote_attachment_rel_path(intent.peer_id, rpath) {
+                      Err(pe) => left.push(rpath + " (" + pe + ")")
+                      Ok(rel) => {
+                        let local = nodepath::join(fs.sep, [intent.ws_root, rel])
+                        if !asked && (fsize > station_whole::CROSS_CHAT_READ_AUTO_FETCH_BYTES || fsize > budget) {
+                          left.push(rpath + " (" + fsize.to_string() + " bytes)")
+                        } else if asked && fsize > station_whole::PEER_SESSION_MAX_SENT_BYTES {
+                          left.push(rpath + " (over 50 MB)")
+                        } else {
+                          let cap = if asked { station_whole::PEER_SESSION_MAX_SENT_BYTES } else { station_whole::CROSS_CHAT_READ_AUTO_FETCH_BYTES }
+                          dl_queue.push(PendingDownloadFile::{
+                            remote_path: rpath,
+                            rel_path: rel,
+                            local_path: local,
+                            max_bytes: cap,
+                            asked: asked,
+                          })
+                          if !asked {
+                            budget = budget - fsize
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                _ => ()
+              }
+              for wi in 0..<wanted.length() {
+                let wpath = wanted[wi]
+                if seen.contains(wpath) {
+                  continue
+                }
+                seen.set(wpath, true)
+                match station_whole::cs_remote_attachment_rel_path(intent.peer_id, wpath) {
+                  Err(pe) => left.push(wpath + " (" + pe + ")")
+                  Ok(rel) => {
+                    let local = nodepath::join(fs.sep, [intent.ws_root, rel])
+                    dl_queue.push(PendingDownloadFile::{
+                      remote_path: wpath,
+                      rel_path: rel,
+                      local_path: local,
+                      max_bytes: station_whole::PEER_SESSION_MAX_SENT_BYTES,
+                      asked: true,
+                    })
+                  }
+                }
+              }
+            }
+            csm_download_attachments_then(
+              ctx,
+              mcp_pending,
+              intent.conn_id,
+              req_gen,
+              intent.peer_id,
+              intent.caller_ws,
+              intent.ws_root,
+              chat_ref,
+              dl_queue,
+              0,
+              [],
+              left,
+              fn(fetched : Array[(String, String, Bool)], final_left : Array[String]) -> Unit {
+                let mut text = base_text
+                let asked_notes : Array[String] = []
+                for i in 0..<fetched.length() {
+                  let (rpath, lpath, asked) = fetched[i]
+                  text = csm_replace_all(text, "- " + rpath + " (", "- " + lpath + " (")
+                  if asked {
+                    asked_notes.push(rpath + " → " + lpath)
+                  }
+                }
+                let mut footer = ""
+                if asked_notes.length() > 0 {
+                  footer = footer + "\n(Fetched here: " + asked_notes.join("; ") + ".)"
+                }
+                if final_left.length() > 0 {
+                  footer = footer + "\n(Attachments left on station " + intent.peer_id + "; fetch one with chat_read fetch=[its path]: " + final_left.join("; ") + ".)"
+                }
+                let out = "(Read from station " + intent.peer_id + ": give its chats' links, not their addresses or keys, to read more there.)\n" + text + footer
+                complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(out))
+              },
+            )
+          }
+        }
+      },
+      timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+    )
+    mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    return true
+  }
+
+  // 6) `cross_chat_list`
+  if intent.tool == "cross_chat_list" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "chat_list",
+      now_mono,
+      timeout_ms=25000L,
+    )
+    let list_args = match base_codec::json_get(intent.args, "args") { Some(a) => a, None => base_codec::json_obj([]) }
+    if intent.action == "one" {
+      let pname = match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+        Err(e) => {
+          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+          return true
+        }
+        Ok(n) => n
+      }
+      let rpc_req = base_codec::json_obj([
+        ("method", base_codec::json_str("session.list")),
+        ("workspace", base_codec::json_str(intent.caller_ws)),
+        ("session", base_codec::json_str(intent.session)),
+        ("args", list_args),
+      ])
+      let aid = ctx.ask_peer_rpc_cancellable(
+        intent.peer_id,
+        intent.caller_ws,
+        rpc_req,
+        fn(res : Result[base_codec::Json, String]) -> Unit {
+          if !mcp_pending.is_active(intent.conn_id, req_gen) {
+            return
+          }
+          let reply = match res {
+            Err(e) => station_tools::error_reply("not listed from station " + pname + ": " + e)
+            Ok(ans) => match base_codec::json_get(ans, "text") {
+              Some(base_codec::Json::Str(s)) => station_tools::text_reply(s)
+              _ => station_tools::error_reply("station " + pname + " answered without a list")
+            }
+          }
+          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+        },
+        timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+      )
+      mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+      return true
+    }
+    // Fan-out `station: "all"`
+    let self_name = csm_str(intent.args, "selfName")
+    let local_text = csm_str(intent.args, "localText")
+    let verified_peers : Array[(String, String)] = []
+    match base_codec::json_get(intent.args, "peers") {
+      Some(base_codec::Json::Arr(parr)) => {
+        for i in 0..<parr.length() {
+          let pid = csm_str(parr[i], "id")
+          match verify_peer_in_full_memberships(ctx, intent.caller_ws, pid, allow_rig=false) {
+            Ok(pname) => verified_peers.push((pid, pname))
+            Err(_) => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let local_section = "## " + self_name + " (this station)\n" + local_text
+    if verified_peers.length() == 0 {
+      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(local_section))
+      return true
+    }
+    let collector = CrossFanoutCollector::new(1 + verified_peers.length(), verified_peers.length())
+    collector.set_fixed(0, local_section)
+    for i in 0..<verified_peers.length() {
+      let (pid, pname) = verified_peers[i]
+      let slot_idx = i + 1
+      let rpc_req = base_codec::json_obj([
+        ("method", base_codec::json_str("session.list")),
+        ("workspace", base_codec::json_str(intent.caller_ws)),
+        ("session", base_codec::json_str(intent.session)),
+        ("args", list_args),
+      ])
+      let aid = ctx.ask_peer_rpc_cancellable(
+        pid,
+        intent.caller_ws,
+        rpc_req,
+        fn(res : Result[base_codec::Json, String]) -> Unit {
+          if !mcp_pending.is_active(intent.conn_id, req_gen) {
+            return
+          }
+          let sec = match res {
+            Err(e) => "## " + pname + "\nNot listed: " + e
+            Ok(ans) => match base_codec::json_get(ans, "text") {
+              Some(base_codec::Json::Str(s)) => "## " + pname + "\n" + s
+              _ => "## " + pname + "\nNot listed: station answered without a list"
+            }
+          }
+          match collector.finish_slot(slot_idx, sec) {
+            Some(parts) => complete_deferred_mcp(
+              mcp_srv,
+              mcp_cb,
+              mcp_pending,
+              fs,
+              intent.conn_id,
+              req_gen,
+              station_tools::text_reply(parts.join("\n\n")),
+            )
+            None => ()
+          }
+        },
+        timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+      )
+      mcp_pending.add_ask_id(intent.conn_id, req_gen, aid)
+    }
+    return true
+  }
+
+  // 7) `cross_chat_archive`
+  if intent.tool == "cross_chat_archive" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "chat_archive",
+      now_mono,
+      timeout_ms=30000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let chat = csm_str(intent.args, "chat")
+    let rpc_req = base_codec::json_obj([
+      ("method", base_codec::json_str("session.archive")),
+      ("workspace", base_codec::json_str(intent.caller_ws)),
+      ("session", base_codec::json_str(intent.session)),
+      ("chat", base_codec::json_str(chat)),
+    ])
+    let aid = ctx.ask_peer_rpc_cancellable(
+      intent.peer_id,
+      intent.caller_ws,
+      rpc_req,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let reply = match res {
+          Err(e) => station_tools::error_reply("archive request to station " + intent.peer_id + " failed: " + e)
+          Ok(ans) => match base_codec::json_get(ans, "text") {
+            Some(base_codec::Json::Str(s)) => station_tools::text_reply(s)
+            _ => station_tools::error_reply("station " + intent.peer_id + " answered without an archive result")
+          }
+        }
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+      },
+      timeout_ms=30000L,
+    )
+    mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    return true
+  }
+
+  // 8) `cross_session_history`
+  if intent.tool == "cross_session_history" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "session_history",
+      now_mono,
+      timeout_ms=25000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let hist_args = match base_codec::json_get(intent.args, "args") { Some(a) => a, None => base_codec::json_obj([]) }
+    let rpc_req = base_codec::json_obj([
+      ("method", base_codec::json_str("session.read")),
+      ("workspace", base_codec::json_str(intent.caller_ws)),
+      ("session", base_codec::json_str(intent.session)),
+      ("tool", base_codec::json_str("session_history")),
+      ("args", hist_args),
+    ])
+    let aid = ctx.ask_peer_rpc_cancellable(
+      intent.peer_id,
+      intent.caller_ws,
+      rpc_req,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let reply = match res {
+          Err(e) => station_tools::error_reply("not read from station " + intent.peer_id + ": " + e)
+          Ok(ans) => match base_codec::json_get(ans, "text") {
+            Some(base_codec::Json::Str(s)) => station_tools::text_reply(
+              "(Read from station " + intent.peer_id + ": give its chats' links, not their addresses or keys, to read more there.)\n" + s,
+            )
+            _ => station_tools::error_reply("station " + intent.peer_id + " answered with nothing to read")
+          }
+        }
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+      },
+      timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+    )
+    mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    return true
+  }
+
+  // 9) `cross_skill_read`
+  if intent.tool == "cross_skill_read" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "skill_read",
+      now_mono,
+      timeout_ms=25000L,
+    )
+    match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=true) {
+      Err(e) => {
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+        return true
+      }
+      Ok(_) => ()
+    }
+    let name = csm_str(intent.args, "name")
+    let file = csm_str(intent.args, "file")
+    let rpc_req = base_codec::json_obj([
+      ("method", base_codec::json_str("skill.read")),
+      ("workspace", base_codec::json_str(intent.caller_ws)),
+      ("session", base_codec::json_str(intent.session)),
+      ("name", base_codec::json_str(name)),
+      ("file", base_codec::json_str(file)),
+    ])
+    let aid = ctx.ask_peer_rpc_cancellable(
+      intent.peer_id,
+      intent.caller_ws,
+      rpc_req,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if !mcp_pending.is_active(intent.conn_id, req_gen) {
+          return
+        }
+        let reply = match res {
+          Err(e) => station_tools::error_reply(e)
+          Ok(ans) => match base_codec::json_get(ans, "text") {
+            Some(base_codec::Json::Str(s)) => station_tools::text_reply(s)
+            _ => station_tools::error_reply("Station did not return a skill; it may need an update to support skill.read")
+          }
+        }
+        complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
+      },
+      timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+    )
+    mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+    return true
+  }
+
+  // 10) `cross_search`
+  if intent.tool == "cross_search" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "search",
+      now_mono,
+      timeout_ms=25000L,
+    )
+    let query = csm_str(intent.args, "query")
+    let kinds_j = match base_codec::json_get(intent.args, "kinds") { Some(k) => k, None => base_codec::json_arr([]) }
+    let limit = match dm_json_int(intent.args, "limit") { Some(n) => n, None => 5 }
+    if intent.action == "one" {
+      let pname = match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=true) {
+        Err(e) => {
+          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
+          return true
+        }
+        Ok(n) => n
+      }
+      let rpc_req = build_cross_search_rpc(intent.caller_ws, intent.session, query, kinds_j, limit)
+      let aid = ctx.ask_peer_rpc_cancellable(
+        intent.peer_id,
+        intent.caller_ws,
+        rpc_req,
+        fn(res : Result[base_codec::Json, String]) -> Unit {
+          if !mcp_pending.is_active(intent.conn_id, req_gen) {
+            return
+          }
+          let sec = match res {
+            Err(e) => "## " + pname + "\nNot searched: " + e
+            Ok(ans) => {
+              let groups = match base_codec::json_get(ans, "groups") {
+                Some(base_codec::Json::Arr(xs)) => xs
+                _ => []
+              }
+              station_whole::cs_format_search_station_section(pname, groups, intent.peer_id)
+            }
+          }
+          let body = "Search for \"" + query + "\":\n\n" + sec
+          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
+        },
+        timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+      )
+      mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
+      return true
+    }
+    // Fan-out across all workspace stations
+    let local_section = csm_str(intent.args, "localSection")
+    let verified_peers : Array[(String, String)] = []
+    match base_codec::json_get(intent.args, "peers") {
+      Some(base_codec::Json::Arr(parr)) => {
+        for i in 0..<parr.length() {
+          let pid = csm_str(parr[i], "id")
+          match verify_peer_in_full_memberships(ctx, intent.caller_ws, pid, allow_rig=true) {
+            Ok(pname) => verified_peers.push((pid, pname))
+            Err(_) => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    if verified_peers.length() == 0 {
+      let body = "Search for \"" + query + "\":\n\n" + local_section
+      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
+      return true
+    }
+    let collector = CrossFanoutCollector::new(1 + verified_peers.length(), verified_peers.length())
+    collector.set_fixed(0, local_section)
+    for i in 0..<verified_peers.length() {
+      let (pid, pname) = verified_peers[i]
+      let slot_idx = i + 1
+      let rpc_req = build_cross_search_rpc(intent.caller_ws, intent.session, query, kinds_j, limit)
+      let aid = ctx.ask_peer_rpc_cancellable(
+        pid,
+        intent.caller_ws,
+        rpc_req,
+        fn(res : Result[base_codec::Json, String]) -> Unit {
+          if !mcp_pending.is_active(intent.conn_id, req_gen) {
+            return
+          }
+          let sec = match res {
+            Err(e) => "## " + pname + "\nNot searched: " + e
+            Ok(ans) => {
+              let groups = match base_codec::json_get(ans, "groups") {
+                Some(base_codec::Json::Arr(xs)) => xs
+                _ => []
+              }
+              station_whole::cs_format_search_station_section(pname, groups, pid)
+            }
+          }
+          match collector.finish_slot(slot_idx, sec) {
+            Some(parts) => {
+              let body = "Search for \"" + query + "\":\n\n" + parts.join("\n\n")
+              complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
+            }
+            None => ()
+          }
+        },
+        timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+      )
+      mcp_pending.add_ask_id(intent.conn_id, req_gen, aid)
+    }
+    return true
+  }
+
+  false
+}
