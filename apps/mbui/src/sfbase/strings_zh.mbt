@@ -2280,7 +2280,7 @@ let zh : Map[String, String] = {
   "web-pages.backup.batch.description": "仅更新下方修改的选项，未改动的保持各台原样。将应用到全部 {n} 台在线 Station。",
   "web-pages.backup.batch.descriptionNamed": "仅更新下方修改的选项，未改动的保持各台原样。将应用到全部 {n} 台在线 Station（{names}）。",
   "web-pages.backup.batch.keep": "保持各台原样",
-  "web-pages.backup.batch.manualSelfNote": "各台会自动跳过自己。",
+  "web-pages.backup.batch.manualSelfNote": "各台会自动跳过自己，请确保每台在线 Station 至少有 1 个其他目标。",
   "web-pages.backup.batch.open": "批量设置",
   "web-pages.backup.batch.title": "批量设置",
   "web-pages.backup.description": "各 Station 默认自动互备到同工作区另外 2 台在线 Station，也可加密备份到 R2 / S3。",

@@ -2303,7 +2303,7 @@ let en : Map[String, String] = {
   "web-pages.backup.batch.description": "Only fields you change below are updated; everything else stays as configured on each station. Applies to all {n} online stations.",
   "web-pages.backup.batch.descriptionNamed": "Only fields you change below are updated; everything else stays as configured on each station. Applies to all {n} online stations ({names}).",
   "web-pages.backup.batch.keep": "Keep per station",
-  "web-pages.backup.batch.manualSelfNote": "Each station automatically skips itself.",
+  "web-pages.backup.batch.manualSelfNote": "Each station skips itself; pick enough targets so every online station has at least 1 other peer.",
   "web-pages.backup.batch.open": "Batch edit",
   "web-pages.backup.batch.title": "Batch edit",
   "web-pages.backup.description": "Stations automatically back up to 2 other online stations in this workspace, and can also back up encrypted copies to R2 / S3.",

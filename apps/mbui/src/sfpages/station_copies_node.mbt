@@ -246,8 +246,9 @@ fn copies_s3_key(item : Json) -> String {
 
 ///|
 /// Generate a shared client-side S3 target id matching `/^[a-z0-9_-]{1,32}$/` that does not collide with any
-/// existing target id across online stations, so multi-station adds with a user-supplied encryptionKey share one id.
-fn copies_s3_new_id(entry : Json, existing_ids : Array[String]) -> String {
+/// existing target id across online stations (and varies across re-adds via wall clock + nonce), so multi-station
+/// adds with a user-supplied encryptionKey share one id without colliding with deleted targets on offline stations.
+fn copies_s3_new_id(entry : Json, existing_ids : Array[String], nonce : String) -> String {
   let hex = "0123456789abcdef"
   let seed = text(Some(entry), "name") +
     "|" +
@@ -255,7 +256,11 @@ fn copies_s3_new_id(entry : Json, existing_ids : Array[String]) -> String {
     "|" +
     text(Some(entry), "bucket") +
     "|" +
-    text(Some(entry), "prefix")
+    text(Some(entry), "prefix") +
+    "|" +
+    text(Some(entry), "encryptionKey") +
+    "|" +
+    nonce
   let mut h : UInt = 2166136261U
   for ch in seed {
     h = (h ^ ch.to_uint()) * 16777619U
@@ -318,6 +323,7 @@ pub fn backup_node(
     out
   }
   let applying : @signals.Signal[Bool] = @signals.signal(false)
+  let s3_add_seq = Ref(0)
   let any_has_upload = fn() -> Bool {
     for t in online_targets() {
       if copies_upload_of(t.3) is Some(_) {
@@ -436,7 +442,13 @@ pub fn backup_node(
             }
           }
         }
-        let shared_id = copies_s3_new_id(entry, existing_ids)
+        s3_add_seq.val = s3_add_seq.val + 1
+        let nonce = v.logic_at().to_int64().to_string() +
+          ":" +
+          s3_add_seq.val.to_string() +
+          ":" +
+          text(Some(entry), "accessKeyId")
+        let shared_id = copies_s3_new_id(entry, existing_ids, nonce)
         match initial_wire {
           Object(fields) => {
             let copy : Map[String, Json] = Map([])
@@ -548,10 +560,22 @@ pub fn backup_node(
     let batch_peers : @signals.Signal[Array[String]] = @signals.signal([])
     let batch_upload : @signals.Signal[String] = @signals.signal("keep")
     let batch_accept : @signals.Signal[String] = @signals.signal("keep")
+    let manual_covers_all = fn(peers : Array[String]) -> Bool {
+      if peers.is_empty() {
+        return false
+      }
+      for t in online_targets() {
+        if !peers.iter().any(fn(id) { id != t.1 && id != t.0 }) {
+          return false
+        }
+      }
+      true
+    }
     let can_apply = fn() -> Bool {
       let m = batch_mode.get()
-      let mode_ready = m == "auto" || m == "off" || (m == "manual" && !batch_peers.get().is_empty())
-      let mode_blocked = m == "manual" && batch_peers.get().is_empty()
+      let peers = batch_peers.get()
+      let mode_ready = m == "auto" || m == "off" || (m == "manual" && manual_covers_all(peers))
+      let mode_blocked = m == "manual" && !manual_covers_all(peers)
       !applying.get() && !mode_blocked && (mode_ready || batch_upload.get() != "keep" || batch_accept.get() != "keep")
     }
     let desc = if snap.length() <= 3 {
@@ -604,6 +628,12 @@ pub fn backup_node(
                   let addr = text(@signals.untracked(sv), "station")
                   let id_raw = text(@signals.untracked(sv), "id")
                   let sid = if id_raw != "" { id_raw } else { addr }
+                  let declined = fn() {
+                    match field(station_copies(addr), "backup") {
+                      Some(Object(_)) as bk => !flag(bk, "acceptOthers")
+                      _ => false
+                    }
+                  }
                   @sf.switch_row_node(
                     row,
                     fn() { text(sv(), "name") },
@@ -616,12 +646,15 @@ pub fn backup_node(
                       batch_peers.set(next)
                     },
                     note=fn() {
-                      if !flag(sv(), "online") {
+                      if declined() {
+                        @sf.t("web-pages.stations.copies.peerDeclined")
+                      } else if !flag(sv(), "online") {
                         @sf.t("web-pages.stations.copies.peerOffline")
                       } else {
                         ""
                       }
                     },
+                    disabled=fn() { declined() && !batch_peers.get().contains(sid) },
                   )
                 })
               })
@@ -774,7 +807,7 @@ pub fn backup_node(
         @sf.section_node(
           b,
           fn() { @sf.t("web-pages.stations.copies.s3Heading") },
-          about=fn() {
+          note=fn() {
             if !manager() {
               @sf.t("web-pages.backup.unified.adminOnly")
             } else {

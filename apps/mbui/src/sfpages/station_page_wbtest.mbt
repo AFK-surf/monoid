@@ -380,7 +380,13 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.run_for(@ui.move_most_ms)
     t.tap_text("手动选择")
     t.run_for(@ui.move_most_ms)
+    // Selecting only Willow leaves Willow with 0 other peers, so 应用修改 stays disabled (prevents accidental off)
     t.click(Switch, label="Willow")
+    t.run_for(@ui.move_most_ms)
+    assert_true(
+      t.query(Button, label="应用修改") is Some(b) && b.disabled,
+      msg="apply stays disabled when a station would lose all peers: \{at}",
+    )
     t.click(Switch, label="Maple")
     t.click(Button, label="允许替其他 Station 存备份: 保持各台原样")
     t.run_for(@ui.move_most_ms)
