@@ -298,10 +298,17 @@ pub fn run_self_check(bin: &Path) -> Result<(), String> {
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err(format!("{} is not a regular file", bin.display()));
     }
-    let mut child = StdCommand::new(bin)
-        .arg("--self-check")
+    let mut cmd = StdCommand::new(bin);
+    cmd.arg("--self-check")
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    // A binary from before rescue was a GUI program is a console one: no window for it either.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawn {} --self-check failed: {e}", bin.display()))?;
     let deadline = Instant::now() + Duration::from_secs(5);
