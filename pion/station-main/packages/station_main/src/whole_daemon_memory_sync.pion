@@ -712,6 +712,7 @@ fn WholeMemorySyncManager::schedule_pair_retry(
   self : WholeMemorySyncManager,
   pair_key : String,
   now_ms : Int64,
+  first_wait_ms : Int64 = station_whole::MEMORY_RETRY_MS,
 ) -> Unit {
   if !self.is_active() {
     return
@@ -721,9 +722,9 @@ fn WholeMemorySyncManager::schedule_pair_retry(
       let d = prev.wait_ms * 2L
       if d > station_whole::MEMORY_RETRY_MOST_MS { station_whole::MEMORY_RETRY_MOST_MS } else { d }
     }
-    None => station_whole::MEMORY_RETRY_MS
+    None => first_wait_ms
   }
-  // timer: retry failed peer memory sync with exponential backoff
+  // timer: retry failed or dirty-skipped peer memory sync with exponential backoff
   self.retries.set(pair_key, MemoryRetryState::{ wait_ms: next_wait, next_at_ms: now_ms + next_wait })
 }
 
@@ -761,8 +762,10 @@ fn WholeMemorySyncManager::send_put_batch_with(
     self.going.remove(pair_key)
     if apply_incomplete {
       // Do NOT advance `level_at` when any record was skipped or failed (P0-1 / P1-1 / P1-8).
+      // Persistent `DirtySkip` (e.g. case-insensitive FS) MUST go through `schedule_pair_retry`
+      // (2s initial settle, then exponential backoff) instead of tight-looping `look_all_with` (fixes P1-A).
       if apply_dirty_retry {
-        self.ws_dirty.set(ws, true)
+        self.schedule_pair_retry(pair_key, now_ms, first_wait_ms=station_whole::MEMORY_SETTLE_MS)
       } else {
         self.schedule_pair_retry(pair_key, now_ms)
       }
@@ -773,7 +776,7 @@ fn WholeMemorySyncManager::send_put_batch_with(
         self.ws_dirty.set(ws, true)
       }
     }
-    if applied_changed || apply_dirty_retry {
+    if applied_changed {
       self.look_all_with(cfg, ops, cloud, transport, on_projects_changed, now_ms, wall_ms)
     }
     return

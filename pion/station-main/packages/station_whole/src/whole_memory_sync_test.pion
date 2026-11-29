@@ -426,13 +426,194 @@ test "a3b R2 P0-3: ws.json I/O error and corrupt JSON fail closed without overwr
   }
   fs.read_file_err.remove(state_path)
 
-  // 2. Corrupt JSON -> backs up to `.corrupt-<ts>` and returns Err
+  // 2. Corrupt JSON -> copies backup to `.corrupt-<ts>`, LEAVES original in place, and returns Err
+  //    on EVERY subsequent scan (never degrades to `fresh = true`) without spamming duplicate backups.
   fs.put_file(state_path, "{corrupt json!!!")
   match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=9999L) {
     Err(e) => wms_assert(e.contains("corrupt"), "corrupt JSON must fail closed: " + e)
     Ok(_) => panic("corrupt JSON must NOT be treated as fresh")
   }
-  wms_assert(fs.files.contains(state_path + ".corrupt-9999"), "corrupt ws.json backed up before returning Err")
+  wms_assert(fs.files.contains(state_path), "original corrupt ws.json must stay in place")
+  wms_assert(fs.files.contains(state_path + ".corrupt-9999"), "corrupt ws.json copied to backup")
+  match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 10000L) {
+    Err(e) => wms_assert(e.contains("corrupt"), "second scan of corrupt ws.json must still fail closed: " + e)
+    Ok(_) => panic("second scan must NOT treat corrupt ws.json as fresh")
+  }
+  wms_assert(fs.files.contains(state_path), "original corrupt ws.json still in place after second scan")
+  wms_assert(!fs.files.contains(state_path + ".corrupt-10000"), "identical corrupt bytes must not spam duplicate backups")
+
+  // 3. Single invalid record in `files`: backs up once, drops only invalid entry, preserves valid records.
+  let good_h = crypto::sha256_hex("good".to_bytes())
+  let partial_json =
+  "{\"clock\":42,\"files\":{\"MEMORY.md\":{\"hash\":\"" +
+  good_h +
+  "\",\"at\":42,\"by\":\"" +
+  st_a +
+  "\",\"prev\":[],\"size\":4,\"mode\":420},\"skills/bad/SKILL.md\":{\"hash\":\"not-hex\",\"at\":-5,\"by\":123}}}"
+  fs.put_file(state_path, partial_json)
+  let partial_kept = match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=11111L) {
+    Ok(k) => k
+    Err(e) => panic("single invalid record should be dropped while keeping valid records: " + e)
+  }
+  wms_assert(!partial_kept.fresh && partial_kept.clock == 42L, "clock preserved")
+  wms_assert(partial_kept.files.contains("MEMORY.md"), "valid MEMORY.md record preserved")
+  wms_assert(!partial_kept.files.contains("skills/bad/SKILL.md"), "invalid record dropped")
+  wms_assert(fs.files.contains(state_path + ".corrupt-11111"), "backup copy created for single invalid record")
+}
+
+test "a3b R3 P0-3: MAX_SAFE_INT clock/at cap prevents self-corrupting ws.json on local edit and merge" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-cap-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-cap-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-cap",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-cap/agent",
+  }
+  let v1 = "# Cap Test\n- line 1\n".to_bytes()
+  let h1 = crypto::sha256_hex(v1)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h1, v1)
+  let theirs : Array[(String, MemRec)] = [
+    ("MEMORY.md", MemRec::{ hash: h1, at: MEMORY_MAX_SAFE_INT, by: st_b, prev: [], size: v1.length(), mode: 420, origin: false }),
+  ]
+  let applied = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 5000L) {
+    Ok(r) => r
+    Err(e) => panic("apply at MAX_SAFE_INT failed: " + e)
+  }
+  wms_assert(applied.clock == MEMORY_MAX_SAFE_INT, "clock clamped at MAX_SAFE_INT")
+
+  // Local edit after receiving `at = 2^53 - 1` must keep `clock == MAX_SAFE_INT` and reload cleanly!
+  fs.put_file("/d-cap/agent/MEMORY.md", "# Cap Test\n- line 1\n- local edit\n")
+  let scanned = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 6000L) {
+    Ok(r) => r
+    Err(e) => panic("scan after MAX_SAFE_INT failed: " + e)
+  }
+  wms_assert(scanned.clock == MEMORY_MAX_SAFE_INT, "local edit clock stays capped at MAX_SAFE_INT")
+  let reloaded = match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=7000L) {
+    Ok(k) => k
+    Err(e) => panic("reload after MAX_SAFE_INT edit must succeed, got: " + e)
+  }
+  wms_assert(reloaded.clock == MEMORY_MAX_SAFE_INT, "reloaded clock == MAX_SAFE_INT")
+
+  // Concurrent merge when both sides have `at = MAX_SAFE_INT` must also cap merged `at` and reload cleanly!
+  let v2 = "# Cap Test\n- line 1\n- peer edit\n".to_bytes()
+  let h2 = crypto::sha256_hex(v2)
+  given.set(h2, v2)
+  let theirs2 : Array[(String, MemRec)] = [
+    ("MEMORY.md", MemRec::{ hash: h2, at: MEMORY_MAX_SAFE_INT, by: st_b, prev: [h1], size: v2.length(), mode: 420, origin: false }),
+  ]
+  let merged = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs2, given, Map::new(), 8000L) {
+    Ok(r) => r
+    Err(e) => panic("merge at MAX_SAFE_INT failed: " + e)
+  }
+  wms_assert(merged.clock == MEMORY_MAX_SAFE_INT, "merged clock capped at MAX_SAFE_INT")
+  match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=9000L) {
+    Ok(k) => wms_assert(k.clock == MEMORY_MAX_SAFE_INT, "reloaded after MAX_SAFE_INT merge succeeds")
+    Err(e) => panic("reload after MAX_SAFE_INT merge must succeed: " + e)
+  }
+}
+
+test "a3b R3 P1-B: symlink skill directory keeps record without touching disk and levels cleanly" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-sym-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-sym-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-sym",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-sym/agent",
+  }
+  fs.put_link("/d-sym/agent/skills/ext-skill")
+  let content = "---\nname: ext-skill\n---\nfrom peer\n".to_bytes()
+  let h = crypto::sha256_hex(content)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h, content)
+  let theirs : Array[(String, MemRec)] = [
+    ("skills/ext-skill/SKILL.md", MemRec::{ hash: h, at: 2000L, by: st_b, prev: [], size: content.length(), mode: 420, origin: false }),
+  ]
+  let res = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 3000L) {
+    Ok(r) => r
+    Err(e) => panic("apply on symlink skill failed: " + e)
+  }
+  wms_assert(!res.incomplete, "symlink skill must NOT mark incomplete (must level cleanly)")
+  wms_assert(res.changed, "symlink skill record stored")
+  wms_assert(res.local_written_paths.length() == 0, "symlink skill must NOT touch disk")
+  wms_assert(fs.links.get("/d-sym/agent/skills/ext-skill") == Some(true), "symlink preserved")
+  wms_assert(!fs.files.contains("/d-sym/agent/skills/ext-skill/SKILL.md"), "no regular file written over symlink")
+  match res.files.get("skills/ext-skill/SKILL.md") {
+    Some(r) => wms_assert(r.hash == h, "record hash kept in ws.json")
+    None => panic("symlink skill record missing from ws.json")
+  }
+}
+
+test "a3b R3 P1-C & P2-4: held path with same hash or Keep levels cleanly, departed author uses 8-char conflict tag" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-p1c-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-p1c-b".to_bytes())
+  let departed = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+  let cfg = MemFsConfig::{
+    data_dir: "/d-p1c",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-p1c/agent",
+  }
+  // Start with a shared skill file, scan it, then chmod to 0600 (now held on disk).
+  let body = "---\nname: secret\n---\nshared content\n"
+  fs.put_file("/d-p1c/agent/skills/secret/SKILL.md", body, mode=420)
+  let s1 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 1000L) {
+    Ok(r) => r
+    Err(e) => panic("initial scan failed: " + e)
+  }
+  let h = match s1.files.get("skills/secret/SKILL.md") { Some(r) => r.hash, None => panic("missing hash") }
+  // Make it 0600 private -> held on subsequent scans!
+  fs.put_file("/d-p1c/agent/skills/secret/SKILL.md", body, mode=384)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h, body.to_bytes())
+  // Peer sends the SAME hash with newer timestamp -> Take same_hash (no disk write needed) -> incomplete == false!
+  let theirs_same : Array[(String, MemRec)] = [
+    ("skills/secret/SKILL.md", MemRec::{ hash: h, at: 5000L, by: st_b, prev: [], size: body.to_bytes().length(), mode: 420, origin: false }),
+  ]
+  let res_same = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs_same, given, Map::new(), 6000L) {
+    Ok(r) => r
+    Err(e) => panic("apply same_hash on held path failed: " + e)
+  }
+  wms_assert(!res_same.incomplete, "held path with identical hash must NOT block leveling")
+
+  // P2-4: Conflict with departed author (not in peer_names) produces conflict sidecar using 8-char prefix `abcdef12`
+  let bin_a = Bytes::new(4)
+  bin_a[0] = (0).to_byte()
+  bin_a[1] = (1).to_byte()
+  let bin_d = Bytes::new(4)
+  bin_d[0] = (0).to_byte()
+  bin_d[1] = (2).to_byte()
+  fs.put_file("/d-p1c/agent/skills/bin/SKILL.md", "---\nname: bin\n---\nbin\n")
+  fs.put_bytes("/d-p1c/agent/skills/bin/data.bin", bin_a)
+  let _ = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-1", 7000L) {
+    Ok(r) => r
+    Err(e) => panic("bin scan failed: " + e)
+  }
+  let hd = crypto::sha256_hex(bin_d)
+  given.set(hd, bin_d)
+  let theirs_conflict : Array[(String, MemRec)] = [
+    ("skills/bin/data.bin", MemRec::{ hash: hd, at: 6500L, by: departed, prev: [], size: bin_d.length(), mode: 420, origin: false }),
+  ]
+  let res_conf = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs_conflict, given, Map::new(), 8000L) {
+    Ok(r) => r
+    Err(e) => panic("conflict apply failed: " + e)
+  }
+  wms_assert(!res_conf.incomplete, "binary conflict with departed author applied cleanly")
+  wms_assert(
+    res_conf.files.contains("skills/bin/data.conflict-abcdef12.bin"),
+    "departed author conflict sidecar must use 8-char prefix `abcdef12`",
+  )
 }
 
 test "a3b R2 P1-8: single-file write failure does not abort remaining valid files in batch" {
