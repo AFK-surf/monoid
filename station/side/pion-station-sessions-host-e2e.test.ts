@@ -2,17 +2,23 @@
 // Real-process closed-loop E2E for `stillfail-station-pion` with `STILLFAIL_PION_SESSIONS_HOST=1`:
 // 1. Spawns real `stillfail-station-pion` with `STILLFAIL_PION_SESSIONS_HOST=1` and verifies
 //    a real `stillfail-pion --sessions` child process is spawned and reaches `workerReady=true`.
-// 2. End-to-end closed loop:
-//    - Authenticated AdminApi `GET /status`, `POST /sessions`, `POST /threads/:id/messages`;
-//    - `/mcp` Bearer-authenticated `chat_list`, `job_start` (`sleep 30`), `job_list`, `job_stop`;
-//    - `#remote` peer RPC (`PEER_BYTES_ALPN`) rejecting peer-supplied `landed` & non-Colab sandbox.
-// 3. Real hot handover (`handover` control op -> unified `<data>/run/handover.json` with `sessions`
-//    array -> successor takeover -> live background job PID survives -> `handover.json` unlinked ->
-//    zero orphan `--sessions` worker from predecessor).
-// 4. Invariant 4 fail-stop: `SIGKILL` to the live `stillfail-pion --sessions` worker causes
-//    `stillfail-station-pion` to exit cleanly with exit code `70` and zero zombie/orphan children.
+// 2. Targeted single-owner routing: creates 2 sessions on separate threads, posts to thread 1,
+//    verifies session 1 is kicked and unrelated session 2 is NOT woken.
+// 3. `/mcp` real wiring: `chat_list`, `chat_state` (ActorsHost Invariant 6), `#jobs` `job_start`
+//    (verifying stdout written to log & returned by `job_log`, `job_list` `trackedByWorker=true`,
+//    and `job_stop`).
+// 4. `#remote` security boundaries:
+//    - Unauthorized peer rejected BEFORE landing/RemoteHost;
+//    - Authorized peer `sync.put` with malicious `landed: "/etc/passwd"` + non-Colab sandbox rejected;
+//    - Authorized peer `sync.put` landing dir remains clean (`0` leftover `.zst` files).
+// 5. Real async hot handover (`handover` control op -> real worker snapshot in `<data>/run/handover.json`
+//    -> old `--sessions` worker exits BEFORE S1 exits -> S2 takes over, unlinks `handover.json`,
+//    keeps live job PID alive and visible in S2's `job_list`).
+// 6. Invariant 4 fail-stop: `SIGKILL` to `workerPid2` causes S2 to exit cleanly with code `70`.
+// 7. Default-OFF regression: `STILLFAIL_PION_SESSIONS_HOST=0` spawns zero `--sessions` worker.
 //
 // Zero PII: uses strictly fictional identities (`lin@example.com`, `ws-sessions-e2e`).
+// Safe PID hygiene: confirmed-exited PIDs are removed from cleanup sets before `after()`.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
@@ -31,9 +37,9 @@ const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dirs: string[] = [];
-const children: ChildProcess[] = [];
+const liveChildren = new Set<ChildProcess>();
 const endpoints: Endpoint[] = [];
-const extraPids: number[] = [];
+const liveExtraPids = new Set<number>();
 
 function freshDir(tag: string): string {
   const dir = mkdtempSync(join(tmpdir(), `pion-sessions-e2e-${tag}-`));
@@ -261,7 +267,7 @@ function startStation(
       },
     },
   );
-  children.push(child);
+  liveChildren.add(child);
   const ctrl = (child.stdio as unknown[])[5] as Duplex;
   const messages: Record<string, unknown>[] = [];
   let ctrlBuf = "";
@@ -280,7 +286,10 @@ function startStation(
   let errText = "";
   child.stderr?.on("data", (c: Buffer) => { errText += c.toString("utf8"); });
   const exitPromise = new Promise<number | null>((resolve) => {
-    child.once("exit", (code) => resolve(code));
+    child.once("exit", (code) => {
+      liveChildren.delete(child);
+      resolve(code);
+    });
   });
   return {
     child,
@@ -370,11 +379,16 @@ async function peerRpcRaw(
 }
 
 after(async () => {
-  for (const p of extraPids.splice(0)) {
-    try { process.kill(-p, "SIGKILL"); } catch {}
-    try { process.kill(p, "SIGKILL"); } catch {}
+  // Only kill PIDs that have NOT already been confirmed exited (prevents PID-reuse kills!).
+  for (const p of Array.from(liveExtraPids)) {
+    liveExtraPids.delete(p);
+    if (isAlive(p)) {
+      try { process.kill(-p, "SIGKILL"); } catch {}
+      try { process.kill(p, "SIGKILL"); } catch {}
+    }
   }
-  for (const c of children.splice(0)) {
+  for (const c of Array.from(liveChildren)) {
+    liveChildren.delete(c);
     if (c.exitCode === null && c.signalCode === null) {
       try { if (c.pid) process.kill(-c.pid, "SIGKILL"); } catch {}
       try { c.kill("SIGKILL"); } catch {}
@@ -407,16 +421,17 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
 
   const stationSeed = randomBytes(32);
   const peerSeed = randomBytes(32);
+  const rogueSeed = randomBytes(32);
   const memberSeed = randomBytes(32);
 
-  // Derive stationId & peerId from real mesh endpoints.
   const tmpStationEp = await addon.bind({ secretKey: stationSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const stationId = tmpStationEp.id();
   await tmpStationEp.close();
 
   const peerEp = await addon.bind({ secretKey: peerSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const rogueEp = await addon.bind({ secretKey: rogueSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const memberEp = await addon.bind({ secretKey: memberSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  endpoints.push(peerEp, memberEp);
+  endpoints.push(peerEp, rogueEp, memberEp);
 
   writeFileSync(join(data, "mesh/secret.key"), stationSeed, { mode: 0o600 });
   writeFileSync(
@@ -444,7 +459,7 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
     }) + "\n",
   );
 
-  // 1. Start station #1 with STILLFAIL_PION_SESSIONS_HOST=1.
+  // 1. Start station #1 with STILLFAIL_PION_SESSIONS_HOST=1 (pure async startup, zero nested pump_one!).
   const s1 = startStation(stationBin, data, pionReaderBin);
   await until("s1 ready", () => s1.messages.some((m) => m.ready === true));
   const addr1 = await until("s1 mesh addr", () => s1.meshAddr());
@@ -452,152 +467,194 @@ test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed l
   assert.ok(s1.child.pid && s1.child.pid > 1);
 
   const workerPid1 = await until("s1 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s1.child.pid!));
-  extraPids.push(workerPid1);
-  assert.equal(isAlive(workerPid1), true, `workerPid1 ${workerPid1} should be alive`);
+  liveExtraPids.add(workerPid1);
+  assert.equal(isAlive(workerPid1), true);
 
   let step = "init";
   try {
-  // 2. Verify GET /status, POST /sessions, POST /threads/:id/messages over AdminApi.
-  step = "openAdminConn1";
-  const memberJwt = signMemberJwt(ws, memberEp.id());
-  const { conn: adminConn1, helloReply } = await openAdminConn(memberEp, stationId, addr1, memberJwt);
-  assert.ok(helloReply && !helloReply.error && helloReply.ok !== false, `admin hello failed: ${JSON.stringify(helloReply)}; stderr:\n${s1.stderr()}`);
-  step = "status1";
-  const status1 = await adminCall(adminConn1, "GET", "/status");
-  assert.equal(status1.status, 200, status1.body);
-  const statusJson1 = JSON.parse(status1.body);
-  assert.equal(statusJson1.edge?.sessionsHost?.enabled, true, status1.body);
-  assert.equal(statusJson1.edge?.sessionsHost?.workerReady, true, status1.body);
+    // 2. Targeted single-owner routing: 2 sessions on separate threads; posting to thread 1 wakes ONLY session 1!
+    step = "openAdminConn1";
+    const memberJwt = signMemberJwt(ws, memberEp.id());
+    const { conn: adminConn1, helloReply } = await openAdminConn(memberEp, stationId, addr1, memberJwt);
+    assert.ok(helloReply && !helloReply.error && helloReply.ok !== false, `admin hello failed: ${JSON.stringify(helloReply)}`);
 
-  const createResp = await adminCall(
-    adminConn1,
-    "POST",
-    "/sessions",
-    { "content-type": "application/json" },
-    Buffer.from(JSON.stringify({ title: "Sessions Host E2E Chat", runtime: "claude" })),
-  );
-  assert.ok(createResp.status === 200 || createResp.status === 201, `POST /sessions failed: ${createResp.status} ${createResp.body}`);
-  const created = JSON.parse(createResp.body);
-  const sessionKey: string = created.key;
-  const threadId: number = created.threadId ?? created.thread;
-  assert.ok(sessionKey && sessionKey.length > 0, `missing session key: ${createResp.body}`);
-  assert.ok(typeof threadId === "number" && threadId > 0, `missing threadId: ${createResp.body}`);
+    step = "status1";
+    const status1 = await adminCall(adminConn1, "GET", "/status");
+    assert.equal(status1.status, 200, status1.body);
+    const statusJson1 = JSON.parse(status1.body);
+    assert.equal(statusJson1.edge?.sessionsHost?.enabled, true, status1.body);
+    assert.equal(statusJson1.edge?.sessionsHost?.phase, "ready", status1.body);
+    assert.equal(statusJson1.edge?.sessionsHost?.workerReady, true, status1.body);
 
-  const msgResp = await adminCall(
-    adminConn1,
-    "POST",
-    `/threads/${threadId}/messages`,
-    { "content-type": "application/json" },
-    Buffer.from(JSON.stringify({ text: "hello from sessions-host e2e" })),
-  );
-  assert.ok(msgResp.status === 200 || msgResp.status === 201, `POST /messages failed: ${msgResp.status} ${msgResp.body}`);
+    step = "createSessions";
+    const create1 = await adminCall(adminConn1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Sessions Host E2E Chat 1", runtime: "claude" })));
+    const create2 = await adminCall(adminConn1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Sessions Host E2E Chat 2", runtime: "claude" })));
+    assert.ok(create1.status === 200 || create1.status === 201, create1.body);
+    assert.ok(create2.status === 200 || create2.status === 201, create2.body);
+    const s1Obj = JSON.parse(create1.body);
+    const s2Obj = JSON.parse(create2.body);
+    const sessionKey1: string = s1Obj.key;
+    const sessionKey2: string = s2Obj.key;
+    const threadId1: number = s1Obj.threadId ?? s1Obj.thread;
 
-  // 3. Verify /mcp Bearer-authenticated chat_list + #jobs start/list/stop.
-  const db1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-  const tokRow = db1.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey) as { token: string } | undefined;
-  db1.close();
-  assert.ok(tokRow?.token, "expected Bearer token for created session");
+    const beforeMsgStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
+    const k1Before = beforeMsgStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey1] ?? 0;
+    const k2Before = beforeMsgStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey2] ?? 0;
 
-  const mcpCall = async (port: number, name: string, args: Record<string, unknown>) =>
-    httpCall(
-      port,
-      "POST",
-      "/mcp",
-      {
-        "content-type": "application/json",
-        authorization: `Bearer ${tokRow!.token}`,
-        host: `127.0.0.1:${port}`,
-      },
-      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    step = "postMessageToThread1Only";
+    const msgResp = await adminCall(adminConn1, "POST", `/threads/${threadId1}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello thread 1 only" })));
+    assert.ok(msgResp.status === 200 || msgResp.status === 201, msgResp.body);
+
+    const afterMsgStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
+    const k1After = afterMsgStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey1] ?? 0;
+    const k2After = afterMsgStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey2] ?? 0;
+    assert.equal(k1After, k1Before + 1, `expected session 1 kicked once (${k1Before} -> ${k1After})`);
+    assert.equal(k2After, k2Before, `unrelated session 2 MUST NOT be woken (${k2Before} -> ${k2After})`);
+
+    // 3. `/mcp` real wiring: `chat_list`, `chat_state` (ActorsHost Invariant 6), and `#jobs` start/log/list/stop!
+    step = "mcpTools";
+    const db1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const tokRow = db1.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey1) as { token: string } | undefined;
+    db1.close();
+    assert.ok(tokRow?.token, "expected Bearer token for created session");
+
+    const mcpCall = async (port: number, name: string, args: Record<string, unknown>) =>
+      httpCall(
+        port,
+        "POST",
+        "/mcp",
+        {
+          "content-type": "application/json",
+          authorization: `Bearer ${tokRow!.token}`,
+          host: `127.0.0.1:${port}`,
+        },
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      );
+
+    const mcpList = await mcpCall(mcpPort1, "chat_list", {});
+    assert.equal(mcpList.status, 200, mcpList.body);
+    assert.ok(mcpList.body.includes("Sessions Host E2E Chat 1"), mcpList.body);
+
+    // Exercise `/mcp` `chat_state` routed through `ActorsHost::actor_state_for_turn` (Invariant 6).
+    const mcpState = await mcpCall(mcpPort1, "chat_state", { kind: "waiting", for: "e2e verify", seconds: 60 });
+    assert.equal(mcpState.status, 200, mcpState.body);
+    assert.ok(!mcpState.body.includes('"isError":true'), `chat_state error: ${mcpState.body}`);
+
+    const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: "echo hello-from-sessions-jobs && sleep 30", name: "e2e-survivor" });
+    assert.equal(jobStart1.status, 200, jobStart1.body);
+    assert.ok(!jobStart1.body.includes('"isError":true'), `jobStart1 error: ${jobStart1.body}`);
+    const jobStart2 = await mcpCall(mcpPort1, "job_start", { command: "sleep 30", name: "e2e-stop-me" });
+    assert.equal(jobStart2.status, 200, jobStart2.body);
+    assert.ok(!jobStart2.body.includes('"isError":true'), `jobStart2 error: ${jobStart2.body}`);
+
+    const dbJobs = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const survivorRow = dbJobs.prepare("SELECT id, pgid FROM jobs WHERE name = ? ORDER BY started_at DESC LIMIT 1").get("e2e-survivor") as { id: string; pgid: number } | undefined;
+    const stopRow = dbJobs.prepare("SELECT id, pgid FROM jobs WHERE name = ? ORDER BY started_at DESC LIMIT 1").get("e2e-stop-me") as { id: string; pgid: number } | undefined;
+    dbJobs.close();
+    assert.ok(survivorRow && survivorRow.pgid > 1, "expected live survivor job pgid");
+    assert.ok(stopRow && stopRow.pgid > 1, "expected live stop-me job pgid");
+    liveExtraPids.add(survivorRow!.pgid);
+    liveExtraPids.add(stopRow!.pgid);
+
+    // Wait for `#jobs` stdout to flush to the job log file and verify via `/mcp` `job_log`!
+    step = "jobLogAndStop";
+    await until("job_log contains stdout line", async () => {
+      const logRes = await mcpCall(mcpPort1, "job_log", { id: survivorRow!.id, lines: 20 });
+      return logRes.status === 200 && logRes.body.includes("hello-from-sessions-jobs");
+    });
+
+    const jobListRes = await mcpCall(mcpPort1, "job_list", {});
+    assert.equal(jobListRes.status, 200, jobListRes.body);
+    assert.ok(jobListRes.body.includes("trackedByWorker"), jobListRes.body);
+
+    const stopRes = await mcpCall(mcpPort1, "job_stop", { id: stopRow!.id });
+    assert.equal(stopRes.status, 200, stopRes.body);
+    await until("stop-me job exited", () => !isAlive(stopRow!.pgid));
+    liveExtraPids.delete(stopRow!.pgid);
+
+    // 4. `#remote` security boundaries: unauthorized rogue peer rejected BEFORE RemoteHost;
+    //    authorized peer malicious `landed` + non-Colab sandbox rejected; zero leftover landing files.
+    step = "remoteSecurity";
+    const rogueResp = await peerRpcRaw(rogueEp, stationId, addr1, ws, { method: "sync.put", session: sessionKey1, mirror: "m1" }, Buffer.from("rogue"));
+    assert.ok(typeof rogueResp.error === "string" && rogueResp.error.length > 0, `expected rogue peer refusal, got: ${JSON.stringify(rogueResp)}`);
+
+    const nonColabResp = await peerRpcRaw(
+      peerEp,
+      stationId,
+      addr1,
+      ws,
+      { method: "sync.put", sandbox: "local-docker", landed: "/etc/passwd", session: sessionKey1, mirror: "m1" },
+      Buffer.from("fake-zst"),
     );
+    assert.ok(typeof nonColabResp.error === "string" && nonColabResp.error.includes("cannot be called from another station"), `expected non-Colab sandbox refusal, got: ${JSON.stringify(nonColabResp)}`);
 
-  const mcpList = await mcpCall(mcpPort1, "chat_list", {});
-  assert.equal(mcpList.status, 200, mcpList.body);
-  assert.ok(mcpList.body.includes("Sessions Host E2E Chat"), `chat_list missing chat: ${mcpList.body}`);
+    const landingPidDir = join(data, "run", "landing", String(s1.child.pid));
+    if (existsSync(landingPidDir)) {
+      assert.equal(readdirSync(landingPidDir).length, 0, "landing dir must have zero leftover files");
+    }
 
-  const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: "sleep 30", name: "e2e-survivor" });
-  assert.equal(jobStart1.status, 200, jobStart1.body);
-  const jobStart2 = await mcpCall(mcpPort1, "job_start", { command: "sleep 30", name: "e2e-stop-me" });
-  assert.equal(jobStart2.status, 200, jobStart2.body);
+    await adminConn1.close(0, "handover");
 
-  const dbJobs = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
-  const survivorRow = dbJobs.prepare("SELECT id, pgid FROM jobs WHERE name = ? ORDER BY started_at DESC LIMIT 1").get("e2e-survivor") as { id: string; pgid: number } | undefined;
-  const stopRow = dbJobs.prepare("SELECT id, pgid FROM jobs WHERE name = ? ORDER BY started_at DESC LIMIT 1").get("e2e-stop-me") as { id: string; pgid: number } | undefined;
-  dbJobs.close();
-  assert.ok(survivorRow && survivorRow.pgid > 1, "expected live survivor job pgid");
-  assert.ok(stopRow && stopRow.pgid > 1, "expected live stop-me job pgid");
-  extraPids.push(survivorRow!.pgid, stopRow!.pgid);
-  assert.equal(isAlive(survivorRow!.pgid), true);
+    // 5. Real async hot handover: S1 writes real worker snapshot -> stops old worker -> exits 0 -> S2 takes over.
+    step = "asyncHandover";
+    const handoverPath = join(data, "run", "handover.json");
+    s1.sendCtrl({ op: "handover" });
+    await until("unified handover.json written", () => existsSync(handoverPath));
+    const hoRaw = readFileSync(handoverPath, "utf8");
+    const hoParsed = JSON.parse(hoRaw);
+    assert.ok(Array.isArray(hoParsed.sessions), `handover.json missing sessions array: ${hoRaw}`);
+    const snap1 = hoParsed.sessions.find((s: any) => s && s.key === sessionKey1);
+    assert.ok(snap1 && typeof snap1 === "object", `handover.json missing real snapshot for ${sessionKey1}: ${hoRaw}`);
 
-  const stopRes = await mcpCall(mcpPort1, "job_stop", { id: stopRow!.id });
-  assert.equal(stopRes.status, 200, stopRes.body);
+    // S1 exits cleanly on its own once `finish_async_handover` runs AFTER old worker `ProcExit`!
+    const s1Exit = await s1.waitExit();
+    assert.equal(s1Exit, 0, `s1 should exit 0 after async handover, got ${s1Exit}; stderr:\n${s1.stderr()}`);
+    assert.equal(isAlive(workerPid1), false, "old --sessions worker MUST already be exited before S1 exits");
+    liveExtraPids.delete(workerPid1);
+    assert.equal(isAlive(survivorRow!.pgid), true, "live background job PID must survive S1 handover exit");
 
-  // 4. Verify #remote peer RPC rejects malicious `landed` + non-Colab sandbox (`local-docker`).
-  const remoteResp = await peerRpcRaw(
-    peerEp,
-    stationId,
-    addr1,
-    ws,
-    {
-      method: "sync.put",
-      sandbox: "local-docker",
-      landed: "/etc/passwd",
-      session: sessionKey,
-      mirror: "m1",
-    },
-    Buffer.from("fake-zst"),
-  );
-  assert.ok(typeof remoteResp.error === "string" && remoteResp.error.includes("cannot be called from another station"), `expected non-Colab sandbox refusal, got: ${JSON.stringify(remoteResp)}`);
+    // Start S2 on the same data dir; verify S2 adopts snapshots, unlinks handover.json, and sees survivor job!
+    step = "s2Takeover";
+    const s2 = startStation(stationBin, data, pionReaderBin);
+    await until("s2 ready", () => s2.messages.some((m) => m.ready === true));
+    const addr2 = await until("s2 mesh addr", () => s2.meshAddr());
+    const mcpPort2 = await until("s2 mcp port", () => s2.mcpPort());
+    assert.ok(s2.child.pid && s2.child.pid > 1);
+    const workerPid2 = await until("s2 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s2.child.pid!));
+    liveExtraPids.add(workerPid2);
+    assert.notEqual(workerPid2, workerPid1);
+    await until("handover.json unlinked after s2 takeover", () => !existsSync(handoverPath));
+    assert.equal(isAlive(survivorRow!.pgid), true, "live background job PID must remain alive after S2 takeover");
 
-  await adminConn1.close(0, "handover");
+    const s2JobList = await mcpCall(mcpPort2, "job_list", {});
+    assert.equal(s2JobList.status, 200, s2JobList.body);
+    const s2JobsParsed = JSON.parse(JSON.parse(s2JobList.body).result.content[0].text) as Array<{ name: string; state: string; trackedByWorker: boolean }>;
+    const survivorView = s2JobsParsed.find((j) => j.name === "e2e-survivor");
+    assert.ok(survivorView && survivorView.state === "running" && survivorView.trackedByWorker === true, `S2 job_list missing survivor: ${s2JobList.body}`);
 
-  // 5. Real hot handover: emit `handover` control op -> verify unified `<data>/run/handover.json` -> stop S1 -> start S2.
-  const handoverPath = join(data, "run", "handover.json");
-  s1.sendCtrl({ op: "handover" });
-  await until("unified handover.json written", () => existsSync(handoverPath));
-  const hoRaw = readFileSync(handoverPath, "utf8");
-  const hoParsed = JSON.parse(hoRaw);
-  assert.ok(Array.isArray(hoParsed.sessions), `handover.json missing sessions array: ${hoRaw}`);
-  assert.ok(hoParsed.sessions.some((s: any) => s && s.key === sessionKey), `handover.json missing session ${sessionKey}: ${hoRaw}`);
+    const { conn: adminConn2 } = await openAdminConn(memberEp, stationId, addr2, memberJwt);
+    const status2 = await adminCall(adminConn2, "GET", "/status");
+    assert.equal(status2.status, 200, status2.body);
+    assert.equal(JSON.parse(status2.body).edge?.sessionsHost?.workerReady, true, status2.body);
+    await adminConn2.close(0, "fail-stop-test");
 
-  s1.sendCtrl({ op: "stop" });
-  const s1Exit = await s1.waitExit();
-  assert.equal(s1Exit, 0, `s1 should exit 0 on handover, got ${s1Exit}; stderr:\n${s1.stderr()}`);
-  await until("workerPid1 gone after s1 exit", () => !isAlive(workerPid1));
-  assert.equal(isAlive(survivorRow!.pgid), true, "live background job PID must survive S1 handover exit");
+    // 6. Invariant 4 fail-stop: SIGKILL workerPid2 -> S2 exits cleanly with exit code 70!
+    step = "failStop70";
+    process.kill(workerPid2, "SIGKILL");
+    const s2Exit = await s2.waitExit();
+    assert.equal(s2Exit, 70, `expected fail-stop exit code 70 on worker SIGKILL, got ${s2Exit}; stderr:\n${s2.stderr()}`);
+    await until("workerPid2 reaped", () => !isAlive(workerPid2));
+    liveExtraPids.delete(workerPid2);
 
-  // Start S2 on the same data dir; verify takeover unlinks handover.json and job survives.
-  const s2 = startStation(stationBin, data, pionReaderBin);
-  await until("s2 ready", () => s2.messages.some((m) => m.ready === true));
-  const addr2 = await until("s2 mesh addr", () => s2.meshAddr());
-  assert.ok(s2.child.pid && s2.child.pid > 1);
-  const workerPid2 = await until("s2 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s2.child.pid!));
-  extraPids.push(workerPid2);
-  assert.notEqual(workerPid2, workerPid1, "s2 must spawn its own fresh --sessions worker");
-  await until("handover.json unlinked after s2 takeover", () => !existsSync(handoverPath));
-  assert.equal(isAlive(survivorRow!.pgid), true, "live background job PID must remain alive after S2 takeover");
-
-  const { conn: adminConn2 } = await openAdminConn(memberEp, stationId, addr2, memberJwt);
-  const status2 = await adminCall(adminConn2, "GET", "/status");
-  assert.equal(status2.status, 200, status2.body);
-  assert.equal(JSON.parse(status2.body).edge?.sessionsHost?.workerReady, true, status2.body);
-  await adminConn2.close(0, "fail-stop-test");
-
-  // 6. Invariant 4 fail-stop: SIGKILL the `--sessions` worker -> S2 must exit with code 70!
-  process.kill(workerPid2, "SIGKILL");
-  const s2Exit = await s2.waitExit();
-  assert.equal(s2Exit, 70, `expected fail-stop exit code 70 on worker SIGKILL, got ${s2Exit}; stderr:\n${s2.stderr()}`);
-  await until("workerPid2 reaped", () => !isAlive(workerPid2));
-
-  const elapsedMs = Date.now() - t0;
-  console.log(`[W3-A1 G3 E2E] passed in ${elapsedMs} ms (worker1=${workerPid1}, worker2=${workerPid2}, survivorJob=${survivorRow!.pgid})`);
+    const elapsedMs = Date.now() - t0;
+    console.log(`[W3-A1 G3 E2E] passed in ${elapsedMs} ms (worker1=${workerPid1}, worker2=${workerPid2}, survivorJob=${survivorRow!.pgid})`);
   } catch (err) {
     console.error(`[W3-A1 G3 E2E] failed at step=${step}; s1.stderr:\n${s1.stderr()}`);
     throw err;
   }
 });
 
-test("W3-A1 default OFF: STILLFAIL_PION_SESSIONS_HOST unset keeps existing path with zero --sessions worker spawned", { skip: process.platform === "win32" }, async () => {
+test("W3-A1 default OFF: STILLFAIL_PION_SESSIONS_HOST=0 keeps existing path with zero --sessions worker spawned", { skip: process.platform === "win32" }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
   const pionReaderBin = resolvePionReaderBinary();

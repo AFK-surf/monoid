@@ -408,6 +408,9 @@ pub fn validate_relative_transfer_parts(
       if c == 0 {
         return Err("file path contains NUL byte")
       }
+      if c < 32 || c == 127 {
+        return Err("file path contains illegal control character")
+      }
       if is_windows && c == 58 {
         return Err("file path must be relative, without . or ..")
       }

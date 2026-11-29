@@ -6264,8 +6264,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   astream.mode = AdminStreamMode::Done
                   return
                 }
-                let stopped = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
-                st.sessions_host.stop_session(ctx, st, stop_skey)
+                let stopped = if st.sessions_host.is_active() {
+                  st.sessions_host.stop_session(ctx, st, stop_skey)
+                  true
+                } else {
+                  st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+                }
                 let body_s = base_codec::json_stringify(
                   base_codec::json_obj([("ok", base_codec::json_bool(true)), ("stopped", base_codec::json_bool(stopped))]),
                 )
@@ -10340,6 +10344,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             None => ""
           }
           let mut mresp_opt : Option[station_whole::McpHttpResponse] = None
+          let deferred_mcp_tools = match state_opt {
+            Some(st) if st.sessions_host.is_active() => [
+              "secret_run",
+              "chat_state",
+              "job_start",
+              "job_list",
+              "job_log",
+              "job_stop",
+              "station_task",
+              "station_file",
+            ]
+            _ => ["secret_run"]
+          }
           match core.handle_mcp_http_or_defer(
             req.method,
             req.path,
@@ -10348,10 +10365,27 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             auth_hdr,
             req_body,
             host_shim::wall_ms(),
-            ["secret_run"],
+            deferred_mcp_tools,
             station_name=this_station_name,
           ) {
-            station_whole::McpHttpOrDefer::DeferredCall(sr_sess, _sr_tool, sr_args, sr_rpc_id, ended_meta) => {
+            station_whole::McpHttpOrDefer::DeferredCall(sr_sess, sr_tool, sr_args, sr_rpc_id, ended_meta) => {
+              if sr_tool != "secret_run" {
+                match state_opt {
+                  Some(st) if st.sessions_host.is_active() => {
+                    return st.sessions_host.handle_deferred_mcp_tool(
+                      ctx,
+                      st,
+                      req.conn_id,
+                      sr_sess,
+                      sr_tool,
+                      sr_args,
+                      sr_rpc_id,
+                      ended_meta,
+                    )
+                  }
+                  _ => ()
+                }
+              }
               let now_m = host_shim::now_ms()
               let wall_m = host_shim::wall_ms()
               match station_whole::prepare_secret_run(
@@ -11005,7 +11039,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             Ok(_) => {
               let _ = read_opened.fetch_add(1)
               if st.sessions_host.enabled {
-                match st.sessions_host.start_after_primary_store_open(ctx, st, live_runners.length()) {
+                match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
                   Ok(_) => ()
                   Err(e) => {
                     ctx.log("[sessions-host] startup failed: " + e)
@@ -11750,7 +11784,18 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
 
           // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
           if is_whole_peer_task_method(method) {
-            if st.sessions_host.handle_peer_remote_rpc(ctx, sid, ws, auth.remote_id, req, bin_opt, v2_bytes, is_front) {
+            if st.sessions_host.handle_authorized_peer_remote_rpc(
+              ctx,
+              st,
+              sid,
+              ws,
+              auth.remote_id,
+              method,
+              req,
+              bin_opt,
+              v2_bytes,
+              is_front,
+            ) {
               return
             }
             handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
@@ -12870,7 +12915,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               }
               None => ()
             }
-            if st.mcp_srv.is_listening() {
+            if st.mcp_srv.is_listening() && (!st.sessions_host.enabled || st.sessions_host.is_ready()) {
               let mport = st.mcp_srv.port()
               st.core.agents.config.mcp_port = mport
               st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
@@ -12886,7 +12931,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           let _ = st.managed_mcp.cancel_disconnected_calls(fn(cid : Int) -> Bool {
             st.mcp_srv.is_deferred_open(cid)
           })
-          st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), _now, _wall)
+          if !st.sessions_host.enabled {
+            st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), _now, _wall)
+          }
         }
         None => ()
       }
@@ -12895,7 +12942,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           st.core.on_tick(wall)
-          st.sessions_host.on_tick(st, now, wall)
+          st.sessions_host.on_tick(ctx, st, now, wall)
           if st.core.store.is_primary_open() {
             let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
           }
@@ -12981,8 +13028,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           tick_deferred_downloads(ctx, st, now, send_admin_resp_and_finish)
           tick_durable_joins(ctx, st, now, send_admin_resp_and_finish)
           tick_durable_project_ops(ctx, st, now, send_admin_resp_and_finish)
-          st.live_runners.tick(ctx, st.core, now, wall)
-          st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), now, wall)
+          if !st.sessions_host.enabled {
+            st.live_runners.tick(ctx, st.core, now, wall)
+            st.live_runners.pump(ctx, st.core, live_config_raw(st.core, ctx.cfg_raw), now, wall)
+          }
           let _ = st.managed_mcp.tick(now)
           w17e4d_tick(ctx, st, now)
           replica_daemon_tick(ctx, st, now, wall)
@@ -13291,27 +13340,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           if st.sessions_host.is_active() {
             st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
-            match st.sessions_host.export_handover(ctx, st) {
-              Ok(_) => {
-                if st.core.store.vault_boxes.keys().length() > 0 ||
-                st.core.store.vault_grants.len() > 0 ||
-                st.core.store.vault_unsaved.keys().length() > 0 {
-                  let vj = st.core.store.export_vault_carried_json()
-                  ctx.carry(base_codec::json_obj([("vault", vj)]))
-                }
-                st.connects.stop()
-                if st.replica.kept_log.entries.length() > 0 {
-                  let _ = st.replica.persist_kept_log()
-                }
-                st.handover_exported = true
-                st.core.agents.close_adopted_db()
-                return Ok(())
-              }
-              Err(e) => {
-                ctx.log("[sessions-host] handover export failed: " + e)
-                return Err(e)
-              }
-            }
+            return st.sessions_host.begin_async_handover(ctx, st)
           }
           st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
           let ho_wall_ms = host_shim::wall_ms()
@@ -13447,7 +13476,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           st.drive_rpc_puts.clear()
           st.rig_put_streams.clear()
           st.mcp_srv.close_with_callbacks(st.mcp_cb)
-          st.sessions_host.shutdown()
+          st.sessions_host.shutdown(is_handover=ctx.is_handover_shutdown())
 
           // Cleanly stop all Wave 16C/17E edge OS adapters with zero orphan processes / leaked FDs.
           st.managed_mcp.shutdown(host_shim::now_ms())

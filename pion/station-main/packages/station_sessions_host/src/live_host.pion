@@ -31,6 +31,7 @@ struct LiveWatchSlot {
 /// The daemon main loop calls `hub.dispatch_fs_event(event_id, kind)` whenever `SysEvent::FsChange` arrives.
 pub struct LiveFsWatchHub {
   mut next_event_id : Int64
+  end_event_id : Int64
   by_event_id : Map[Int64, LiveWatchSlot]
   by_handle : Map[Int64, Int64]
   exists_fn : (String) -> Bool
@@ -43,9 +44,12 @@ pub fn LiveFsWatchHub::new_with(
   exists_fn : (String) -> Bool,
   open_raw : (Int64, String) -> Option[Int64],
   close_raw : (Int64) -> Bool,
+  end_event_id : Int64 = 0L,
 ) -> LiveFsWatchHub {
+  let bound = if end_event_id > base_event_id { end_event_id } else { base_event_id + (1L << 32) }
   LiveFsWatchHub::{
     next_event_id: base_event_id,
+    end_event_id: bound,
     by_event_id: Map::new(),
     by_handle: Map::new(),
     exists_fn: exists_fn,
@@ -104,8 +108,11 @@ pub fn LiveFsWatchHub::as_port(self : LiveFsWatchHub) -> FsWatchPort {
   FsWatchPort::{
     exists: self.exists_fn,
     open_watch: fn(path : String, on_change : (Bool) -> Unit) -> Option[Int64] {
-      self.next_event_id = self.next_event_id + 1L
-      let ev_id = self.next_event_id
+      let ev_id = self.next_event_id + 1L
+      if ev_id >= self.end_event_id || ev_id <= self.next_event_id {
+        return None
+      }
+      self.next_event_id = ev_id
       match (self.open_raw)(ev_id, path) {
         Some(handle) => {
           self.by_event_id.set(ev_id, LiveWatchSlot::{ event_id: ev_id, handle: handle, on_change: on_change })

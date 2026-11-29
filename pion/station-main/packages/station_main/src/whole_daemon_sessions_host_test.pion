@@ -25,7 +25,7 @@ test "sessions_host: opt-in switch defaults OFF and accepts only 1/true" {
   sh_t_assert(is_sessions_host_flag_on(Some("  TRUE \n")), "trimmed TRUE must be ON")
 }
 
-test "sessions_host: EventDomain slots 23/24/25 are disjoint and aligned" {
+test "sessions_host: EventDomain slots 23/24/25/26 are disjoint and aligned" {
   match verify_event_domains_disjoint() {
     Ok(_) => ()
     Err(e) => panic("disjoint check failed: " + e)
@@ -34,6 +34,8 @@ test "sessions_host: EventDomain slots 23/24/25 are disjoint and aligned" {
   sh_t_assert(SESSIONS_WORKER_EV_END == (25L << 32), "SessionsWorker end == 25 << 32")
   sh_t_assert(SESSIONS_LIVE_WATCH_EV_BASE == (25L << 32), "SessionsLiveWatch base == 25 << 32")
   sh_t_assert(SESSIONS_LIVE_WATCH_EV_END == (26L << 32), "SessionsLiveWatch end == 26 << 32")
+  sh_t_assert(SESSIONS_JOBS_EV_BASE == (26L << 32), "SessionsJobs base == 26 << 32")
+  sh_t_assert(SESSIONS_JOBS_EV_END == (27L << 32), "SessionsJobs end == 27 << 32")
 }
 
 test "sessions_host: station_pool bulk land_sync_put byte-level landing, O_EXCL, symlink, overflow cleanup, and cancel" {
@@ -207,4 +209,88 @@ test "sessions_host: WholeSessionsHostBridge default OFF status_json" {
   let sj = br.status_json()
   sh_t_assert(!sh_json_bool(sj, "enabled", true), "status_json enabled must be false")
   sh_t_assert(!sh_json_bool(sj, "started", true), "status_json started must be false")
+}
+
+test "sessions_host: extract_thread_messages_id, sanitize_peer_landing_error, ws-scoped sandboxes, and control-char bringBack rejection" {
+  sh_t_assert(extract_thread_messages_id("/threads/42/messages") == Some(42L), "extract thread 42")
+  sh_t_assert(extract_thread_messages_id("/threads/99/messages?x=1") == Some(99L), "extract thread 99 with query")
+  sh_t_assert(extract_thread_messages_id("/threads/abc/messages") is None, "reject non-numeric thread")
+  sh_t_assert(extract_thread_messages_id("/sessions") is None, "reject non-thread path")
+
+  let leaked = sanitize_peer_landing_error("failed to ensure landing directory: /secret/home/user/.stillfail/run/landing")
+  sh_t_assert(leaked.index_of("/secret") < 0, "sanitized error must never leak local path")
+  sh_t_assert(
+    sanitize_peer_landing_error("sync.put payload exceeds PACKED limit (17825792 bytes)") ==
+    "sync.put payload exceeds PACKED limit",
+    "preserve PACKED limit message",
+  )
+
+  // WS-scoped Colab sandbox credential counting: never defaults accounts=1!
+  let cfg = base_codec::json_obj([
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-ws1-cred")),
+          ("kind", base_codec::json_str("colab")),
+          ("workspace", base_codec::json_str("ws-1")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-ws1-nocred")),
+          ("kind", base_codec::json_str("colab")),
+          ("workspace", base_codec::json_str("ws-1")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("p-ws2-cred")),
+          ("kind", base_codec::json_str("colab")),
+          ("workspace", base_codec::json_str("ws-2")),
+        ]),
+      ]),
+    ),
+    (
+      "sandboxes",
+      base_codec::json_arr([
+        base_codec::json_obj([("name", base_codec::json_str("colab-g4")), ("kind", base_codec::json_str("colab"))]),
+        base_codec::json_obj([("name", base_codec::json_str("local-box")), ("kind", base_codec::json_str("docker"))]),
+      ]),
+    ),
+  ])
+  let has_cred = fn(pid : String) -> Bool { pid == "p-ws1-cred" || pid == "p-ws2-cred" }
+  let sbs_ws1 = resolve_ws_sandboxes_from_config(cfg, "ws-1", has_cred)
+  sh_t_assert(sbs_ws1.length() == 2, "expected 2 sandboxes for ws-1")
+  sh_t_assert(sbs_ws1[0].is_colab && sbs_ws1[0].accounts == 1, "ws-1 must see exactly 1 credentialed Colab account")
+  sh_t_assert(!sbs_ws1[1].is_colab && sbs_ws1[1].accounts == 0, "non-Colab sandbox must have 0 accounts")
+  let sbs_ws3 = resolve_ws_sandboxes_from_config(cfg, "ws-3", has_cred)
+  sh_t_assert(sbs_ws3[0].is_colab && sbs_ws3[0].accounts == 0, "ws-3 with no Colab creds must have 0 accounts (never default 1!)")
+
+  // Control characters (0x01..0x1F, 0x7F) must be rejected in bringBack paths.
+  let ctrl_plan = validate_bring_back_paths_plan(
+    fn(_p : String) -> Bool { false },
+    "/work/chat1",
+    "k1",
+    ["ok/file.txt", "bad\nline.txt", "bad\x01ctrl.txt"],
+    "/",
+    false,
+  )
+  sh_t_assert(ctrl_plan.valid_pairs.length() == 1, "only ok/file.txt valid")
+  sh_t_assert(ctrl_plan.missing.length() == 2, "both control-char paths rejected into missing")
+
+  // LiveFsWatchHub upper-bound enforcement prevents overflow into adjacent EventDomain.
+  let hub = station_sessions_host::LiveFsWatchHub::new_with(
+    100L,
+    fn(_p : String) -> Bool { true },
+    fn(ev : Int64, _p : String) -> Option[Int64] { Some(ev) },
+    fn(_h : Int64) -> Bool { true },
+    end_event_id=102L,
+  )
+  let port = hub.as_port()
+  let first_watch = (port.open_watch)("/a", fn(_r : Bool) -> Unit { () })
+  let first_ok = match first_watch {
+    Some(v) => v == 101L
+    None => false
+  }
+  sh_t_assert(first_ok, "first watch id 101 allowed")
+  sh_t_assert((port.open_watch)("/b", fn(_r : Bool) -> Unit { () }) is None, "watch id >= end_event_id (102) rejected")
+  sh_t_assert(parse_stat_size("file|12345|1700000000|0644") == 12345L, "parse_stat_size reads 2nd pipe field")
+  sh_t_assert(parse_stat_size("dir|0|1700000000|0755") == 0L, "parse_stat_size handles 0")
 }

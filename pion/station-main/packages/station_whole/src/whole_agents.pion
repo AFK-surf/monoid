@@ -2234,6 +2234,10 @@ fn WholeAgents::adopted_db_path(self : WholeAgents) -> String {
 
 /// Close the independent `<data_dir>/run/adopted-runners.db` handle cleanly on handover or shutdown
 /// and forbid lazy reopen afterwards so the predecessor never re-opens WAL during handover exit.
+pub fn WholeAgents::is_adopted_db_open(self : WholeAgents) -> Bool {
+  self.adopted_db is Some(_)
+}
+
 pub fn WholeAgents::close_adopted_db(self : WholeAgents) -> Unit {
   self.adopted_db_closed = true
   match self.adopted_db {
