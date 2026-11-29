@@ -182,6 +182,8 @@ export const PARAMS: Record<string, string> = {
   "profile.login": "id:string",
   "profile.cancelLogin": "id:string",
   "profile.loginCode": "id:string code?:string",
+  "profile.loginToken": "id:string token:string",
+  "profile.newClaudeToken": "token:string login?:string",
   "login.new": "runtime?:string access?:string service?:string",
   "login.code": "id:string code?:string",
   "login.drop": "id:string",
@@ -716,6 +718,12 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("DELETE", () => `/profiles/${p.at("id")}/login`, null, OVERVIEW);
     case "profile.loginCode":
       return op("POST", () => `/profiles/${p.at("id")}/login-code`, p.pick(["code"]), OVERVIEW);
+    // A Claude subscription signed in with a token pasted from `claude setup-token` rather than a code: an existing local
+    // one, or a new one (`login`: the sign-in under way it replaces, dropped by the station). The answer is `{id, overview}`.
+    case "profile.loginToken":
+      return op("POST", () => `/profiles/${p.at("id")}/login-token`, p.pick(["token"]), OVERVIEW);
+    case "profile.newClaudeToken":
+      return op("POST", () => "/profiles/claude-token", p.pick(["token", "login"]), OVERVIEW);
     case "login.new":
       return op("POST", () => "/logins", p.pick(["runtime", "access", "service"]), { kind: "login", id: null, from: null });
     // A code is taken only while its sign-in waits for one (or, a company's Google account with no licence, for its

@@ -6324,6 +6324,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             || norm_path == "/updates"
             || norm_path == "/copies/s3/test"
             || norm_path == "/profiles"
+            || norm_path == "/profiles/claude-token"
             || norm_path == "/workspaces/join"))
         let accounts_async_route = if head.method == "POST" {
           parse_async_accounts_profile_route(norm_path)
@@ -6346,14 +6347,21 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           // Authorization MUST run BEFORE idempotency claim/replay so a downgraded member
           // can never replay a cached 200 admin response with a prior Idempotency-Key!
+          // `quota` and the two token sign-ins: any member who is not read-only (as Node), not only managers.
           let is_quota_only = match accounts_async_route {
-            Some((_, sub)) => sub == "quota"
+            Some((_, sub)) => sub == "quota" || sub == "login-token"
             None => false
-          }
+          } || norm_path == "/profiles/claude-token"
           if is_quota_only {
             if v.is_read_only() {
+              let quota = match accounts_async_route {
+                Some((_, sub)) => sub == "quota"
+                None => false
+              }
+              // (a token sign-in refused as Node's admin refuses any change by a viewer)
+              let said = if quota { "read-only member cannot refresh profile quota" } else { "read-only members cannot change this station" }
               astream.mode = AdminStreamMode::Done
-              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only member cannot refresh profile quota"))
+              send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, said))
               return
             }
           } else if is_project_write_route {
@@ -12580,22 +12588,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             let done_pids = st.accounts_logins.take_completed_profiles()
             for dpi in 0..<done_pids.length() {
               let pid = done_pids[dpi]
-              // Post-login `afterSignIn`: advance per-profile quota generation so stale pre-login reads
-              // cannot overwrite the fresh sign-in, clear stale blocked/unavailable status, and mark pace dirty.
-              let prev_g = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
-              st.quota_generations.set(pid, prev_g + 1L)
-              match st.core.store.require_open() {
-                Ok(sst) => {
-                  let _ = sst.db.run(
-                    "UPDATE profile_status SET quota_json = NULL, quota_at = NULL WHERE profile = ?1",
-                    [base_codec::json_str(pid)],
-                  )
-                }
-                Err(_) => ()
-              }
-              st.core.api.hooks.pace_cache.mark_quotas_dirty()
-              st.core.api.events.overview_changed("profiles")
-              trigger_post_login_profile_quota(ctx, st, pid)
+              // Post-login `afterSignIn` (generation, cleared reads, pace, allowance asked anew).
+              live_after_sign_in(ctx, st, pid)
             }
             if changed {
               st.core.api.events.overview_changed("profiles")

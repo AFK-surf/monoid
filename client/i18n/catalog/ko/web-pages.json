@@ -920,6 +920,12 @@
   "web-pages.profiles.projectStep": "이 계정에 할당된 Gemini Enterprise 라이선스가 없습니다. 사용할 Google Cloud 프로젝트 ID를 입력하세요:",
   "web-pages.profiles.projectPlaceholder": "프로젝트 ID, 예: my-project",
   "web-pages.profiles.pasteKey": "키 붙여넣기",
+  "web-pages.profiles.tokenIntro": "브라우저 없이 로그인: 이 Claude 계정에 로그인된 컴퓨터에서 아래 명령을 실행하고 출력된 토큰을 여기에 붙여넣으세요.",
+  "web-pages.profiles.tokenStep": "토큰 붙여넣기:",
+  "web-pages.profiles.tokenPlaceholder": "sk-ant-oat01-xxxx",
+  "web-pages.profiles.tokenNote": "토큰은 약 1년간 유효합니다. 만료되면 명령을 다시 실행해 새 토큰을 붙여넣으세요. 이 로그인에서는 할당량을 표시하거나 초기화할 수 없습니다. 브라우저로 로그인하면 확인할 수 있습니다.",
+  "web-pages.profiles.tokenTwice": "같은 Claude 계정을 일반 로그인으로도 추가한 경우 두 프로필의 할당량과 동시 실행 수는 따로 계산됩니다.",
+  "web-pages.profiles.tokenSaved": "토큰으로 로그인했습니다",
   "web-pages.profiles.quota": "한도",
   "web-pages.profiles.quotaAbout": "{ago} 조회 · 몇 분마다 자동 갱신",
   "web-pages.profiles.quotaReset": "한도 초기화됨",
@@ -1310,7 +1316,10 @@
   "web-pages.profiles.share.changeThere": "해당 station에서 변경",
   "web-pages.profiles.share.users": "사용 중: {stations}",
   "web-pages.profiles.share.followAuto": "워크스페이스 화이트리스트 따르기",
-  "web-pages.profiles.share.followAutoNote": { "one": "화이트리스트에 station 1대가 있으며 목록과 동기화됩니다", "other": "화이트리스트에 station {n}대가 있으며 목록과 동기화됩니다" },
+  "web-pages.profiles.share.followAutoNote": {
+    "one": "화이트리스트에 station 1대가 있으며 목록과 동기화됩니다",
+    "other": "화이트리스트에 station {n}대가 있으며 목록과 동기화됩니다"
+  },
   "web-pages.profiles.share.followAutoEmpty": "화이트리스트가 비어 있습니다. 워크스페이스 설정에서 station을 추가하세요",
   "web-pages.profiles.share.followAutoOld": "이 station의 버전이 오래되었습니다. 업데이트 후 사용할 수 있습니다",
   "web-pages.profiles.batch.selected": "{n}개 선택됨",
@@ -1322,11 +1331,17 @@
   "web-pages.profiles.batch.stop": "공유 중지",
   "web-pages.profiles.batch.stopTitle": "계정 공유 중지",
   "web-pages.profiles.batch.stopBody": "다른 station에서 더 이상 이 계정들을 사용할 수 없으며, 해당 station의 사본이 삭제됩니다",
-  "web-pages.profiles.batch.applies": { "one": "프로필 1개에 적용됩니다", "other": "프로필 {n}개에 적용됩니다" },
+  "web-pages.profiles.batch.applies": {
+    "one": "프로필 1개에 적용됩니다",
+    "other": "프로필 {n}개에 적용됩니다"
+  },
   "web-pages.profiles.batch.sharesToo": "아직 공유되지 않은 계정도 공유를 켜고 이 station들로 일괄 설정합니다",
   "web-pages.profiles.batch.ownKept": "각 계정이 속한 원래 station은 항상 사용 권한을 유지합니다",
   "web-pages.profiles.batch.autoOld": "일부 계정이 구버전 station에 있습니다. 워크스페이스 화이트리스트를 따르려면 업데이트하세요",
-  "web-pages.profiles.batch.done": { "one": "프로필 1개 업데이트됨", "other": "프로필 {n}개 업데이트됨" },
+  "web-pages.profiles.batch.done": {
+    "one": "프로필 1개 업데이트됨",
+    "other": "프로필 {n}개 업데이트됨"
+  },
   "web-pages.profiles.batch.partial": "{ok}개 업데이트됨, {failed}개 실패: {why}",
   "web-pages.profiles.batch.why.borrowed": "다른 station에서 공유됨",
   "web-pages.profiles.batch.why.several": "여러 station에 개별 로그인되어 있어 열어서 각각 설정해야 합니다",
@@ -1341,7 +1356,10 @@
   "web-pages.profiles.priority.moveDown": "아래로 이동",
   "web-pages.profiles.priority.moveTop": "맨 위로 이동",
   "web-pages.profiles.sharing.title": "일괄 관리",
-  "web-pages.profiles.sharing.summaryUnshared": { "one": "미공유 1개", "other": "미공유 {n}개" },
+  "web-pages.profiles.sharing.summaryUnshared": {
+    "one": "미공유 1개",
+    "other": "미공유 {n}개"
+  },
   "web-pages.profiles.sharing.summaryAllShared": "모두 공유됨",
   "web-pages.profiles.sharing.summarySharedCount": "{shared}/{total} 공유됨",
   "web-pages.profiles.sharing.column": "공유",
@@ -1354,7 +1372,10 @@
   "web-pages.profiles.sharing.policy.unshared": "미공유",
   "web-pages.profiles.sharing.policy.whitelist": "화이트리스트",
   "web-pages.profiles.sharing.policy.all": "모든 station",
-  "web-pages.profiles.sharing.policy.stations": { "one": "station 1대", "other": "station {n}대" },
+  "web-pages.profiles.sharing.policy.stations": {
+    "one": "station 1대",
+    "other": "station {n}대"
+  },
   "web-pages.profiles.sharing.severalAction": "station별 개별 설정",
   "web-pages.profiles.sharing.clear": "지우기",
   "web-pages.profiles.sharing.mixedOverride": "저장하면 선택한 모든 계정에 아래 설정이 일괄 적용됩니다",
@@ -1366,21 +1387,45 @@
   "web-pages.profiles.manage.moveTitle": "다른 station으로 이동",
   "web-pages.profiles.manage.more": "추가 작업",
   "web-pages.profiles.manage.delete": "삭제",
-  "web-pages.profiles.manage.skipShare": { "one": "계정 {ok}개에 적용되며, 공유를 지원하지 않는 1개는 건너뜁니다", "other": "계정 {ok}개에 적용되며, 공유를 지원하지 않는 {skip}개는 건너뜁니다" },
+  "web-pages.profiles.manage.skipShare": {
+    "one": "계정 {ok}개에 적용되며, 공유를 지원하지 않는 1개는 건너뜁니다",
+    "other": "계정 {ok}개에 적용되며, 공유를 지원하지 않는 {skip}개는 건너뜁니다"
+  },
   "web-pages.profiles.manage.moveDesc": "공유된 계정은 이동 후에도 기존 station에 대여 사본이 남으며, 미공유 계정은 기존 station에서 완전히 이동됩니다.",
-  "web-pages.profiles.manage.moveSkip": { "one": "선택한 계정 중 1개는 이동할 수 없어(기기 자체 로그인 또는 미지원 station) 자동으로 건너뜁니다.", "other": "선택한 계정 중 {n}개는 이동할 수 없어(기기 자체 로그인 또는 미지원 station) 자동으로 건너뜁니다." },
+  "web-pages.profiles.manage.moveSkip": {
+    "one": "선택한 계정 중 1개는 이동할 수 없어(기기 자체 로그인 또는 미지원 station) 자동으로 건너뜁니다.",
+    "other": "선택한 계정 중 {n}개는 이동할 수 없어(기기 자체 로그인 또는 미지원 station) 자동으로 건너뜁니다."
+  },
   "web-pages.profiles.manage.moveHere": "현재 위치",
   "web-pages.profiles.manage.moveNone": "선택한 계정이 모두 이미 {station}에 있습니다",
   "web-pages.profiles.manage.moveConfirmTitle": "계정 이동",
   "web-pages.profiles.manage.moveConfirmBody": "이동 후 이 계정들은 {station}에서 호스팅됩니다.",
-  "web-pages.profiles.manage.moveConfirmBodySkip": { "one": "계정 1개를 {station}(으)로 이동하며, 이미 해당 station에 있거나 이동할 수 없는 {skip}개는 건너뜁니다.", "other": "계정 {n}개를 {station}(으)로 이동하며, 이미 해당 station에 있거나 이동할 수 없는 {skip}개는 건너뜁니다." },
+  "web-pages.profiles.manage.moveConfirmBodySkip": {
+    "one": "계정 1개를 {station}(으)로 이동하며, 이미 해당 station에 있거나 이동할 수 없는 {skip}개는 건너뜁니다.",
+    "other": "계정 {n}개를 {station}(으)로 이동하며, 이미 해당 station에 있거나 이동할 수 없는 {skip}개는 건너뜁니다."
+  },
   "web-pages.profiles.manage.moveAction": "이동",
-  "web-pages.profiles.manage.moveDone": { "one": "계정 1개를 {station}(으)로 이동함", "other": "계정 {n}개를 {station}(으)로 이동함" },
-  "web-pages.profiles.manage.refreshDone": { "one": "계정 1개의 상태 및 한도 새로고침됨", "other": "계정 {n}개의 상태 및 한도 새로고침됨" },
+  "web-pages.profiles.manage.moveDone": {
+    "one": "계정 1개를 {station}(으)로 이동함",
+    "other": "계정 {n}개를 {station}(으)로 이동함"
+  },
+  "web-pages.profiles.manage.refreshDone": {
+    "one": "계정 1개의 상태 및 한도 새로고침됨",
+    "other": "계정 {n}개의 상태 및 한도 새로고침됨"
+  },
   "web-pages.profiles.manage.deleteTitle": "계정 삭제",
-  "web-pages.profiles.manage.deleteBody": { "one": "계정 1개를 영구적으로 삭제합니다: {list}. 이 작업은 되돌릴 수 없습니다.", "other": "계정 {n}개를 영구적으로 삭제합니다: {list}. 이 작업은 되돌릴 수 없습니다." },
-  "web-pages.profiles.manage.deleteBodySkip": { "one": "계정 1개를 영구적으로 삭제합니다(기기 자체 로그인 {skip}개 건너뜀): {list}. 이 작업은 되돌릴 수 없습니다.", "other": "계정 {n}개를 영구적으로 삭제합니다(기기 자체 로그인 {skip}개 건너뜀): {list}. 이 작업은 되돌릴 수 없습니다." },
-  "web-pages.profiles.manage.deleteDone": { "one": "계정 1개 삭제됨", "other": "계정 {n}개 삭제됨" },
+  "web-pages.profiles.manage.deleteBody": {
+    "one": "계정 1개를 영구적으로 삭제합니다: {list}. 이 작업은 되돌릴 수 없습니다.",
+    "other": "계정 {n}개를 영구적으로 삭제합니다: {list}. 이 작업은 되돌릴 수 없습니다."
+  },
+  "web-pages.profiles.manage.deleteBodySkip": {
+    "one": "계정 1개를 영구적으로 삭제합니다(기기 자체 로그인 {skip}개 건너뜀): {list}. 이 작업은 되돌릴 수 없습니다.",
+    "other": "계정 {n}개를 영구적으로 삭제합니다(기기 자체 로그인 {skip}개 건너뜀): {list}. 이 작업은 되돌릴 수 없습니다."
+  },
+  "web-pages.profiles.manage.deleteDone": {
+    "one": "계정 1개 삭제됨",
+    "other": "계정 {n}개 삭제됨"
+  },
   "web-pages.profiles.manage.singleUnavailable": "이 계정의 최신 공유 설정을 불러올 수 없습니다. 잠시 후 다시 시도하세요.",
   "web-pages.profiles.manage.stationGone": "이 station은 더 이상 워크스페이스에 없습니다",
   "web-pages.profiles.manage.allTypes": "모든 유형",
@@ -1391,9 +1436,18 @@
   "web-pages.profiles.manage.statusIssue": "확인 필요",
   "web-pages.profiles.manage.actionShare": "공유",
   "web-pages.profiles.manage.maxSessionsNone": "선택한 계정 중 동시 세션 한도를 지원하는 계정이 없습니다",
-  "web-pages.profiles.manage.maxSessionsHintSkip": { "one": "계정 {ok}개에 적용되며, 동시 세션 한도를 지원하지 않는 1개는 건너뜁니다.", "other": "계정 {ok}개에 적용되며, 동시 세션 한도를 지원하지 않는 {n}개는 건너뜁니다." },
-  "web-pages.profiles.manage.maxSessionsDone": { "one": "계정 1개의 동시 세션 한도 업데이트됨", "other": "계정 {n}개의 동시 세션 한도 업데이트됨" },
-  "web-pages.profiles.manage.maxSessionsDoneSkip": { "one": "계정 1개의 동시 세션 한도 업데이트됨(미지원 {skip}개 건너뜀)", "other": "계정 {n}개의 동시 세션 한도 업데이트됨(미지원 {skip}개 건너뜀)" },
+  "web-pages.profiles.manage.maxSessionsHintSkip": {
+    "one": "계정 {ok}개에 적용되며, 동시 세션 한도를 지원하지 않는 1개는 건너뜁니다.",
+    "other": "계정 {ok}개에 적용되며, 동시 세션 한도를 지원하지 않는 {n}개는 건너뜁니다."
+  },
+  "web-pages.profiles.manage.maxSessionsDone": {
+    "one": "계정 1개의 동시 세션 한도 업데이트됨",
+    "other": "계정 {n}개의 동시 세션 한도 업데이트됨"
+  },
+  "web-pages.profiles.manage.maxSessionsDoneSkip": {
+    "one": "계정 1개의 동시 세션 한도 업데이트됨(미지원 {skip}개 건너뜀)",
+    "other": "계정 {n}개의 동시 세션 한도 업데이트됨(미지원 {skip}개 건너뜀)"
+  },
   "web-pages.profiles.account.each": "사용 가능한 station",
   "web-pages.profiles.fusionModels": "Fusion 조합",
   "web-pages.profiles.fusionHint": "선택한 조합은 모델 목록에 바로 표시되며, 선택하지 않아도 모델 선택기의 ‘보조 모델’에서 언제든 전환할 수 있습니다",
@@ -1426,7 +1480,10 @@
   "web-pages.drive.pickThis": "이 폴더 추가",
   "web-pages.drive.already": "이미 추가됨",
   "web-pages.drive.noSubfolders": "여기에 폴더 없음",
-  "web-pages.drive.rootsCount": { "one": "폴더 {n}개", "other": "폴더 {n}개" },
+  "web-pages.drive.rootsCount": {
+    "one": "폴더 {n}개",
+    "other": "폴더 {n}개"
+  },
   "web-pages.drive.manage": "폴더 관리",
   "web-pages.drive.manageNote": "이 station에서 제공하는 폴더 관리",
   "web-pages.drive.addRoot": "접근 가능한 폴더 추가",
@@ -1484,7 +1541,10 @@
   "web-pages.drive.reader.toEnd": "맨 아래로 스크롤",
   "web-pages.drive.reader.noChapters": "이 파일에서 장을 찾을 수 없습니다. 진행률 표시줄로 이동하세요",
   "web-pages.drive.reader.findPlaceholder": "본문 전체에서 검색",
-  "web-pages.drive.reader.foundCount": { "one": "{n}개 찾음", "other": "{n}개 찾음" },
+  "web-pages.drive.reader.foundCount": {
+    "one": "{n}개 찾음",
+    "other": "{n}개 찾음"
+  },
   "web-pages.drive.reader.position": "읽기 위치",
   "web-pages.drive.reader.notFound": "결과 없음",
   "web-pages.drive.reader.serif": "명조",
@@ -1596,7 +1656,10 @@
   "web-pages.security.confirmTitle": "{name}의 새 기기 확인",
   "web-pages.security.confirmWeb": "승인된 웹 기기는 30일간 유효하며, 만료 전에 갱신 알림이 표시됩니다",
   "web-pages.security.confirmed": "승인됨",
-  "web-pages.security.daysLeft": { "one": "{n}일 남음", "other": "{n}일 남음" },
+  "web-pages.security.daysLeft": {
+    "one": "{n}일 남음",
+    "other": "{n}일 남음"
+  },
   "web-pages.security.deny": "일치하지 않음, 거부",
   "web-pages.security.devices": "기기",
   "web-pages.security.devicesWhich": "최근 30일 이내 로그인",
@@ -1604,9 +1667,18 @@
   "web-pages.security.members": "멤버",
   "web-pages.security.myDevices": "내 기기",
   "web-pages.security.otherMembers": "다른 멤버",
-  "web-pages.security.memberTrustedDevices": { "one": "신뢰할 수 있는 기기 {n}대", "other": "신뢰할 수 있는 기기 {n}대" },
-  "web-pages.security.memberDevices": { "one": "기기 {n}대", "other": "기기 {n}대" },
-  "web-pages.security.memberWebDevices": { "one": "웹 세션 {n}개", "other": "웹 세션 {n}개" },
+  "web-pages.security.memberTrustedDevices": {
+    "one": "신뢰할 수 있는 기기 {n}대",
+    "other": "신뢰할 수 있는 기기 {n}대"
+  },
+  "web-pages.security.memberDevices": {
+    "one": "기기 {n}대",
+    "other": "기기 {n}대"
+  },
+  "web-pages.security.memberWebDevices": {
+    "one": "웹 세션 {n}개",
+    "other": "웹 세션 {n}개"
+  },
   "web-pages.security.memberNoDevices": "기기 없음",
   "web-pages.security.needsAppTitle": "먼저 앱을 설치하세요",
   "web-pages.security.newDeviceOf": "{name}의 새 기기",
@@ -1632,7 +1704,10 @@
   "web-pages.security.otherApps": "기타",
   "web-pages.security.ownerOnly": "소유자만 켤 수 있습니다",
   "web-pages.security.people": "멤버 및 기기",
-  "web-pages.security.peopleCount": { "one": "{n}명", "other": "{n}명" },
+  "web-pages.security.peopleCount": {
+    "one": "{n}명",
+    "other": "{n}명"
+  },
   "web-pages.security.protected": "보호됨",
   "web-pages.security.recent": "신규",
   "web-pages.security.remove": "제거",
@@ -1666,7 +1741,10 @@
   "web-pages.security.unprotectedNote": "보호되지 않는 station은 계속 서버를 통해 접근을 관리하며, 보호된 station과의 원격 작업 및 공유가 중단됩니다",
   "web-pages.security.unprotectedWhy": "보안 모드 미적용: 오프라인이거나, 버전이 오래되었거나, 보안 모드를 켠 뒤 업데이트됨",
   "web-pages.security.unused": "한 달 넘게 사용 안 함",
-  "web-pages.security.usedDaysAgo": { "one": "{n}일 전 사용", "other": "{n}일 전 사용" },
+  "web-pages.security.usedDaysAgo": {
+    "one": "{n}일 전 사용",
+    "other": "{n}일 전 사용"
+  },
   "web-pages.security.usedLately": "최근 하루 이내 사용",
   "web-pages.security.viewer": "읽기 전용",
   "web-pages.security.waiting": "승인 대기 중",
@@ -1684,10 +1762,22 @@
   "web-pages.security.pairBuild": "클라이언트 버전 {build}",
   "web-pages.security.pairGrantHead": "승인 시 부여되는 권한",
   "web-pages.security.pairGrantSign": "내 신뢰할 수 있는 기기가 됨(다른 기기 및 작업 승인 가능)",
-  "web-pages.security.pairGrantVaultPersonal": { "one": "개인 키 보관함 “{name}” · 시크릿 {n}개", "other": "개인 키 보관함 “{name}” · 시크릿 {n}개" },
-  "web-pages.security.pairGrantVaultPersonalIn": { "one": "개인 키 보관함 “{name}”({workspace}) · 시크릿 {n}개", "other": "개인 키 보관함 “{name}”({workspace}) · 시크릿 {n}개" },
-  "web-pages.security.pairGrantVaultWorkspace": { "one": "팀 공유 키 보관함 “{name}” · 시크릿 {n}개", "other": "팀 공유 키 보관함 “{name}” · 시크릿 {n}개" },
-  "web-pages.security.pairGrantVaultWorkspaceIn": { "one": "팀 공유 키 보관함 “{name}”({workspace}) · 시크릿 {n}개", "other": "팀 공유 키 보관함 “{name}”({workspace}) · 시크릿 {n}개" },
+  "web-pages.security.pairGrantVaultPersonal": {
+    "one": "개인 키 보관함 “{name}” · 시크릿 {n}개",
+    "other": "개인 키 보관함 “{name}” · 시크릿 {n}개"
+  },
+  "web-pages.security.pairGrantVaultPersonalIn": {
+    "one": "개인 키 보관함 “{name}”({workspace}) · 시크릿 {n}개",
+    "other": "개인 키 보관함 “{name}”({workspace}) · 시크릿 {n}개"
+  },
+  "web-pages.security.pairGrantVaultWorkspace": {
+    "one": "팀 공유 키 보관함 “{name}” · 시크릿 {n}개",
+    "other": "팀 공유 키 보관함 “{name}” · 시크릿 {n}개"
+  },
+  "web-pages.security.pairGrantVaultWorkspaceIn": {
+    "one": "팀 공유 키 보관함 “{name}”({workspace}) · 시크릿 {n}개",
+    "other": "팀 공유 키 보관함 “{name}”({workspace}) · 시크릿 {n}개"
+  },
   "web-pages.security.thisDeviceCodeLabel": "이 기기 확인 코드: ",
   "web-pages.security.pairNote": "보안 코드는 이 기기에만 표시되며 누구에게도 전송되지 않습니다",
   "web-pages.security.pairRetry": "아직 안 왔나요? 다시 요청",
@@ -1951,9 +2041,15 @@
   "web-pages.stations.permissions.waiting": "허용 대기 중",
   "web-pages.drive.untitledFolder": "무제 폴더",
   "web-pages.drive.moveWhat": "이동",
-  "web-pages.drive.downloadMany": { "one": "파일 {n}개 다운로드", "other": "파일 {n}개 다운로드" },
+  "web-pages.drive.downloadMany": {
+    "one": "파일 {n}개 다운로드",
+    "other": "파일 {n}개 다운로드"
+  },
   "web-pages.drive.copyPaths": "경로 복사",
-  "web-pages.drive.deleteMany": { "one": "항목 {n}개 삭제", "other": "항목 {n}개 삭제" },
+  "web-pages.drive.deleteMany": {
+    "one": "항목 {n}개 삭제",
+    "other": "항목 {n}개 삭제"
+  },
   "web-pages.drive.deleteManyAsk": "선택한 항목 삭제",
   "web-pages.drive.sortBy.name": "이름순 정렬",
   "web-pages.drive.sortBy.time": "수정한 날짜순 정렬",
@@ -1965,8 +2061,14 @@
   "web-pages.drive.showHidden": "숨긴 파일 표시",
   "web-pages.drive.hideHidden": "숨긴 파일 가리기",
   "web-pages.drive.toTrash": "휴지통으로 이동",
-  "web-pages.drive.toTrashMany": { "one": "항목 {n}개를 휴지통으로 이동", "other": "항목 {n}개를 휴지통으로 이동" },
-  "web-pages.drive.trashed": { "one": "station의 휴지통으로 이동됨", "other": "항목 {n}개가 station의 휴지통으로 이동됨" },
+  "web-pages.drive.toTrashMany": {
+    "one": "항목 {n}개를 휴지통으로 이동",
+    "other": "항목 {n}개를 휴지통으로 이동"
+  },
+  "web-pages.drive.trashed": {
+    "one": "station의 휴지통으로 이동됨",
+    "other": "항목 {n}개가 station의 휴지통으로 이동됨"
+  },
   "web-pages.drive.downloadZip": "zip으로 다운로드",
   "web-pages.vault.title": "시크릿",
   "web-pages.vault.lead": "Profile의 구독 및 API 키, 그리고 agent가 사용할 기타 자격 증명",
@@ -1986,7 +2088,10 @@
   "web-pages.vault.uses.denied": "거부됨",
   "web-pages.vault.storedOn": "{station}에 저장됨",
   "web-pages.vault.content": "내용",
-  "web-pages.vault.migrate.title": { "one": "암호화되지 않은 시크릿 {n}개", "other": "암호화되지 않은 시크릿 {n}개" },
+  "web-pages.vault.migrate.title": {
+    "one": "암호화되지 않은 시크릿 {n}개",
+    "other": "암호화되지 않은 시크릿 {n}개"
+  },
   "web-pages.vault.migrate.body": "이전에 암호화하지 않은 시크릿이 아직 station에 평문으로 저장되어 있습니다",
   "web-pages.vault.outsideNote": "신뢰할 수 있는 기기에서 이 기기를 승인하면 여기서 키 보관함을 사용할 수 있습니다.",
   "web-pages.vault.restartNote": "이 기기가 유일한 신뢰할 수 있는 기기가 됩니다. 다른 기기는 다시 승인해야 하며, 기존 키 보관함은 복구 코드로 복구해야 합니다.",
@@ -2029,7 +2134,10 @@
   "web-pages.vault.kind.browser": "로그인 상태",
   "web-pages.vault.agentMay": "agent 요청 허용",
   "web-pages.vault.private": "나만 보기",
-  "web-pages.vault.hidden": { "one": "외 {n}개, 잠금 해제 후 표시", "other": "외 {n}개, 잠금 해제 후 표시" },
+  "web-pages.vault.hidden": {
+    "one": "외 {n}개, 잠금 해제 후 표시",
+    "other": "외 {n}개, 잠금 해제 후 표시"
+  },
   "web-pages.vault.unlock": "잠금 해제",
   "web-pages.vault.unlockWhat": "잠금 해제",
   "web-pages.vault.lockNow": "잠금",
@@ -2037,8 +2145,14 @@
   "web-pages.vault.empty": "아직 항목이 없습니다",
   "web-pages.vault.opened": "잠금 해제됨 · 5분 후 자동 잠금",
   "web-pages.vault.vaults": "키 보관함",
-  "web-pages.vault.devicesHold": { "one": "키를 보유한 기기 {n}대", "other": "키를 보유한 기기 {n}대" },
-  "web-pages.vault.missing": { "one": "아직 키가 없는 새 기기 {n}대", "other": "아직 키가 없는 새 기기 {n}대" },
+  "web-pages.vault.devicesHold": {
+    "one": "키를 보유한 기기 {n}대",
+    "other": "키를 보유한 기기 {n}대"
+  },
+  "web-pages.vault.missing": {
+    "one": "아직 키가 없는 새 기기 {n}대",
+    "other": "아직 키가 없는 새 기기 {n}대"
+  },
   "web-pages.vault.waits.title": "새 키 교체 대기 중",
   "web-pages.vault.waits.mine": "제거된 기기가 있습니다. 내 기기가 station “{station}”에 연결되면 자동으로 새 키로 교체되며, 그전까지는 조회 및 사용만 가능하고 수정할 수 없습니다",
   "web-pages.vault.waits.theirs": "제거된 기기가 있습니다. {owner}의 기기가 station “{station}”에 연결되면 자동으로 새 키로 교체되며, 그전까지는 조회 및 사용만 가능하고 수정할 수 없습니다",
@@ -2061,9 +2175,15 @@
   "web-pages.vault.promptOwnerSelf": "{name} (본인)",
   "web-pages.vault.promptAskedAt": "요청 시각",
   "web-pages.vault.promptScopeWorkspace": "팀 공유 워크스페이스 키 보관함 (시크릿 복호화 및 사용)",
-  "web-pages.vault.promptScopeWorkspaceItems": { "one": "팀 공유 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 공유 키 보관함의 시크릿을 복호화해 사용할 수 있음)", "other": "팀 공유 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 공유 키 보관함의 시크릿을 복호화해 사용할 수 있음)" },
+  "web-pages.vault.promptScopeWorkspaceItems": {
+    "one": "팀 공유 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 공유 키 보관함의 시크릿을 복호화해 사용할 수 있음)",
+    "other": "팀 공유 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 공유 키 보관함의 시크릿을 복호화해 사용할 수 있음)"
+  },
   "web-pages.vault.promptScopePersonal": "개인 키 보관함 (보관함 내 시크릿 복호화 및 사용)",
-  "web-pages.vault.promptScopePersonalItems": { "one": "개인 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 개인 키 보관함의 시크릿을 복호화해 사용할 수 있음)", "other": "개인 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 개인 키 보관함의 시크릿을 복호화해 사용할 수 있음)" },
+  "web-pages.vault.promptScopePersonalItems": {
+    "one": "개인 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 개인 키 보관함의 시크릿을 복호화해 사용할 수 있음)",
+    "other": "개인 키 보관함 · 시크릿 {n}개 (권한 부여 시 이 개인 키 보관함의 시크릿을 복호화해 사용할 수 있음)"
+  },
   "web-pages.vault.thisDeviceCodeLabel": "이 기기 확인 코드: ",
   "web-pages.vault.thisDeviceCodeHint": " (권한이 부여된 기기에서 코드가 일치하는지 확인한 후 승인하세요)",
   "web-pages.vault.devicesDialog.title": "키 보관함 기기",
@@ -2079,7 +2199,10 @@
   "web-pages.vault.recover": "복구 단어 사용",
   "web-pages.vault.recoverGo": "복구",
   "web-pages.vault.recoverLead": "공백으로 구분하여 24개 단어를 입력하세요",
-  "web-pages.vault.recovered": { "one": "키 보관함 {n}개 복구됨", "other": "키 보관함 {n}개 복구됨" },
+  "web-pages.vault.recovered": {
+    "one": "키 보관함 {n}개 복구됨",
+    "other": "키 보관함 {n}개 복구됨"
+  },
   "web-pages.vault.recoveredNone": "일치하는 키 보관함이 없습니다",
   "web-pages.vault.editor.new": "시크릿 추가",
   "web-pages.vault.editor.name": "이름",
@@ -2132,7 +2255,10 @@
   "web-pages.vault.deleted": "삭제됨",
   "web-pages.vault.deleteVault": "이 보관함 삭제",
   "web-pages.vault.deleteVaultEmpty": "이 보관함에 시크릿이 없습니다",
-  "web-pages.vault.deleteVaultBody": { "one": "포함된 시크릿 {n}개도 함께 삭제되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다", "other": "포함된 시크릿 {n}개도 함께 삭제되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다" },
+  "web-pages.vault.deleteVaultBody": {
+    "one": "포함된 시크릿 {n}개도 함께 삭제되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다",
+    "other": "포함된 시크릿 {n}개도 함께 삭제되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다"
+  },
   "web-pages.vault.show": "표시",
   "web-pages.vault.hide": "숨기기",
   "web-pages.vault.forAgents": "agent 사용 가능",
@@ -2231,8 +2357,14 @@
   "web-pages.files.split": "좌우 분할",
   "web-pages.files.unsplit": "분할 해제",
   "web-pages.files.transfers": "전송",
-  "web-pages.files.transfersGoing": { "one": "전송 {n}건 · {percent}% · {total}", "other": "전송 {n}건 · {percent}% · {total}" },
-  "web-pages.files.transfersGoingRate": { "one": "전송 {n}건 · {percent}% · {total} · {rate}/s", "other": "전송 {n}건 · {percent}% · {total} · {rate}/s" },
+  "web-pages.files.transfersGoing": {
+    "one": "전송 {n}건 · {percent}% · {total}",
+    "other": "전송 {n}건 · {percent}% · {total}"
+  },
+  "web-pages.files.transfersGoingRate": {
+    "one": "전송 {n}건 · {percent}% · {total} · {rate}/s",
+    "other": "전송 {n}건 · {percent}% · {total} · {rate}/s"
+  },
   "web-pages.files.transferWhat": "전송",
   "web-pages.files.copyWhat": "복사",
   "web-pages.files.into": "→ {to}",
@@ -2241,17 +2373,26 @@
   "web-pages.files.startKeeping": "캐시 시작",
   "web-pages.files.fromInto": "{from} → {to}",
   "web-pages.files.moving": "{way} 이동",
-  "web-pages.files.filesCount": { "one": "파일 {n}개", "other": "파일 {n}개" },
+  "web-pages.files.filesCount": {
+    "one": "파일 {n}개",
+    "other": "파일 {n}개"
+  },
   "web-pages.files.cancelTransfer": "전송 취소",
   "web-pages.files.show": "표시",
   "web-pages.files.clash": "“{folder}”에 이미 “{name}” 항목이 있습니다",
   "web-pages.files.clashFolder": "“{folder}”에 이미 “{name}” 폴더가 있습니다",
-  "web-pages.files.clashCount": { "one": "총 {n}개 항목 중 {clashes}개 이름 중복", "other": "총 {n}개 항목 중 {clashes}개 이름 중복" },
+  "web-pages.files.clashCount": {
+    "one": "총 {n}개 항목 중 {clashes}개 이름 중복",
+    "other": "총 {n}개 항목 중 {clashes}개 이름 중복"
+  },
   "web-pages.files.coming": "새 항목",
   "web-pages.files.there": "기존 항목",
   "web-pages.files.folder": "폴더",
   "web-pages.files.replaceNote": "교체하면 기존 항목은 해당 머신의 휴지통으로 이동합니다.",
-  "web-pages.files.applyAll": { "one": "나머지 {n}개 항목에도 동일하게 적용", "other": "나머지 {n}개 항목에도 동일하게 적용" },
+  "web-pages.files.applyAll": {
+    "one": "나머지 {n}개 항목에도 동일하게 적용",
+    "other": "나머지 {n}개 항목에도 동일하게 적용"
+  },
   "web-pages.files.skip": "건너뛰기",
   "web-pages.files.copyHere": "놓아서 “{name}”에 복사",
   "web-pages.files.moveHere": "놓아서 “{name}”으로 이동",
@@ -2285,7 +2426,10 @@
   "web-pages.files.showPreview": "미리보기 표시",
   "web-pages.files.hidePreview": "미리보기 숨기기",
   "web-pages.files.previewNone": "파일을 선택해 미리보기",
-  "web-pages.files.previewMany": { "one": "{n}개 선택됨", "other": "{n}개 선택됨" },
+  "web-pages.files.previewMany": {
+    "one": "{n}개 선택됨",
+    "other": "{n}개 선택됨"
+  },
   "web-pages.files.previewPlay": "더블 클릭하여 재생",
   "web-pages.files.previewFolder": "더블 클릭하여 폴더 열기",
   "web-pages.files.previewOpen": "더블 클릭하여 열기",
@@ -2758,10 +2902,16 @@
   "web-pages.vault.workspaceCreateWhat": "워크스페이스 키 보관함 만들기",
   "web-pages.vault.workspaceCreated": "워크스페이스 키 보관함이 생성되었습니다",
   "web-pages.vault.deleteNamed": "{name} 삭제",
-  "web-pages.vault.deleteWorkspaceBody": { "one": "삭제하면 모든 멤버가 이 보관함의 시크릿 {n}개에 접근할 수 없게 되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다", "other": "삭제하면 모든 멤버가 이 보관함의 시크릿 {n}개에 접근할 수 없게 되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다" },
+  "web-pages.vault.deleteWorkspaceBody": {
+    "one": "삭제하면 모든 멤버가 이 보관함의 시크릿 {n}개에 접근할 수 없게 되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다",
+    "other": "삭제하면 모든 멤버가 이 보관함의 시크릿 {n}개에 접근할 수 없게 되며 복구할 수 없습니다. 이미 승인된 권한은 만료될 때까지 유지됩니다"
+  },
   "web-pages.vault.deleteWorkspaceEmpty": "삭제하면 멤버들이 더 이상 이 공유 워크스페이스 키 보관함을 사용할 수 없습니다",
   "web-pages.vault.members.title": "공유 멤버",
-  "web-pages.vault.members.count": { "one": "멤버 {n}명", "other": "멤버 {n}명" },
+  "web-pages.vault.members.count": {
+    "one": "멤버 {n}명",
+    "other": "멤버 {n}명"
+  },
   "web-pages.vault.members.dialogTitle": "워크스페이스 키 보관함 멤버",
   "web-pages.vault.members.you": "본인",
   "web-pages.vault.members.rekeyNote": "멤버를 제거하면 키 보관함 키가 자동으로 교체되고 모든 항목이 다시 암호화됩니다.",

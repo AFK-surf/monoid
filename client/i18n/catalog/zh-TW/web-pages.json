@@ -920,6 +920,12 @@
   "web-pages.profiles.projectStep": "這個帳號沒有分到 Gemini Enterprise 授權。填寫要使用的 Google Cloud 專案 ID：",
   "web-pages.profiles.projectPlaceholder": "專案 ID，例如 my-project",
   "web-pages.profiles.pasteKey": "貼上 key",
+  "web-pages.profiles.tokenIntro": "也可以不透過瀏覽器：在任一台已登入此 Claude 帳號的電腦上執行下方指令，將得到的權杖貼到這裡。",
+  "web-pages.profiles.tokenStep": "貼上得到的權杖：",
+  "web-pages.profiles.tokenPlaceholder": "sk-ant-oat01-xxxx",
+  "web-pages.profiles.tokenNote": "權杖約一年有效，到期後再執行一次指令並貼上新權杖。用權杖登入的帳號無法顯示額度，也不能重設額度；改用瀏覽器登入可查看額度。",
+  "web-pages.profiles.tokenTwice": "如果同一個 Claude 帳號也用一般方式登入加入過，這兩個 Profile 的額度與並行數會分開計算。",
+  "web-pages.profiles.tokenSaved": "已用權杖登入",
   "web-pages.profiles.quota": "額度",
   "web-pages.profiles.quotaAbout": "{ago}查詢，每幾分鐘自動更新",
   "web-pages.profiles.quotaReset": "已重設額度",
@@ -1310,7 +1316,10 @@
   "web-pages.profiles.share.changeThere": "在該 station 上修改",
   "web-pages.profiles.share.users": "使用中：{stations}",
   "web-pages.profiles.share.followAuto": "跟隨工作區白名單",
-  "web-pages.profiles.share.followAutoNote": { "one": "白名單內現有 1 台 station，隨白名單同步", "other": "白名單內現有 {n} 台 station，隨白名單同步" },
+  "web-pages.profiles.share.followAutoNote": {
+    "one": "白名單內現有 1 台 station，隨白名單同步",
+    "other": "白名單內現有 {n} 台 station，隨白名單同步"
+  },
   "web-pages.profiles.share.followAutoEmpty": "白名單為空，可在工作區設定中新增",
   "web-pages.profiles.share.followAutoOld": "該 station 版本較舊，更新後可用",
   "web-pages.profiles.batch.selected": "已選 {n} 項",
@@ -1322,11 +1331,17 @@
   "web-pages.profiles.batch.stop": "停止分享",
   "web-pages.profiles.batch.stopTitle": "停止分享帳號",
   "web-pages.profiles.batch.stopBody": "其他 station 將無法再使用這些帳號，它們那裡的副本會被移除",
-  "web-pages.profiles.batch.applies": { "one": "將套用於 1 個 Profile", "other": "將套用於 {n} 個 Profile" },
+  "web-pages.profiles.batch.applies": {
+    "one": "將套用於 1 個 Profile",
+    "other": "將套用於 {n} 個 Profile"
+  },
   "web-pages.profiles.batch.sharesToo": "將為未分享的帳號開啟分享，並統一設定可用 station",
   "web-pages.profiles.batch.ownKept": "每個帳號所在的 station 始終保留使用權限",
   "web-pages.profiles.batch.autoOld": "有帳號所在的 station 版本較舊，更新後才能跟隨工作區白名單",
-  "web-pages.profiles.batch.done": { "one": "已更新 1 個 Profile", "other": "已更新 {n} 個 Profile" },
+  "web-pages.profiles.batch.done": {
+    "one": "已更新 1 個 Profile",
+    "other": "已更新 {n} 個 Profile"
+  },
   "web-pages.profiles.batch.partial": "已更新 {ok} 個，{failed} 個失敗：{why}",
   "web-pages.profiles.batch.why.borrowed": "由其他 station 分享",
   "web-pages.profiles.batch.why.several": "多台 station 獨立登入，請點進分別設定",
@@ -1341,7 +1356,10 @@
   "web-pages.profiles.priority.moveDown": "下移",
   "web-pages.profiles.priority.moveTop": "移到最前",
   "web-pages.profiles.sharing.title": "批次管理",
-  "web-pages.profiles.sharing.summaryUnshared": { "one": "1 個未分享", "other": "{n} 個未分享" },
+  "web-pages.profiles.sharing.summaryUnshared": {
+    "one": "1 個未分享",
+    "other": "{n} 個未分享"
+  },
   "web-pages.profiles.sharing.summaryAllShared": "全部已共享",
   "web-pages.profiles.sharing.summarySharedCount": "{shared}/{total} 已共享",
   "web-pages.profiles.sharing.column": "共享",
@@ -1354,7 +1372,10 @@
   "web-pages.profiles.sharing.policy.unshared": "未分享",
   "web-pages.profiles.sharing.policy.whitelist": "白名單",
   "web-pages.profiles.sharing.policy.all": "所有 station",
-  "web-pages.profiles.sharing.policy.stations": { "one": "指定 1 台", "other": "指定 {n} 台" },
+  "web-pages.profiles.sharing.policy.stations": {
+    "one": "指定 1 台",
+    "other": "指定 {n} 台"
+  },
   "web-pages.profiles.sharing.severalAction": "各站分別設定",
   "web-pages.profiles.sharing.clear": "清空",
   "web-pages.profiles.sharing.mixedOverride": "儲存後將把所選帳號統一更新為下方策略",
@@ -1366,21 +1387,45 @@
   "web-pages.profiles.manage.moveTitle": "遷移到其他 station",
   "web-pages.profiles.manage.more": "更多操作",
   "web-pages.profiles.manage.delete": "刪除",
-  "web-pages.profiles.manage.skipShare": { "one": "將更新 {ok} 個帳號，略過 1 個（不支援共享）", "other": "將更新 {ok} 個帳號，略過 {skip} 個（不支援共享）" },
+  "web-pages.profiles.manage.skipShare": {
+    "one": "將更新 {ok} 個帳號，略過 1 個（不支援共享）",
+    "other": "將更新 {ok} 個帳號，略過 {skip} 個（不支援共享）"
+  },
   "web-pages.profiles.manage.moveDesc": "已共享的帳號遷移後，原 station 會保留借用副本；未共享的帳號將直接從原 station 移走。",
-  "web-pages.profiles.manage.moveSkip": { "one": "已勾選的帳號中有 1 個無法遷移（本機登入或所在 station 不支援），將自動略過。", "other": "已勾選的帳號中有 {n} 個無法遷移（本機登入或所在 station 不支援），將自動略過。" },
+  "web-pages.profiles.manage.moveSkip": {
+    "one": "已勾選的帳號中有 1 個無法遷移（本機登入或所在 station 不支援），將自動略過。",
+    "other": "已勾選的帳號中有 {n} 個無法遷移（本機登入或所在 station 不支援），將自動略過。"
+  },
   "web-pages.profiles.manage.moveHere": "目前所在",
   "web-pages.profiles.manage.moveNone": "所選帳號都已在 {station} 上",
   "web-pages.profiles.manage.moveConfirmTitle": "遷移帳號",
   "web-pages.profiles.manage.moveConfirmBody": "遷移後這些帳號將由 {station} 託管。",
-  "web-pages.profiles.manage.moveConfirmBodySkip": { "one": "將遷移 1 個帳號到 {station}，並略過 {skip} 個（已在目標 station 或不支援遷移）。", "other": "將遷移 {n} 個帳號到 {station}，並略過 {skip} 個（已在目標 station 或不支援遷移）。" },
+  "web-pages.profiles.manage.moveConfirmBodySkip": {
+    "one": "將遷移 1 個帳號到 {station}，並略過 {skip} 個（已在目標 station 或不支援遷移）。",
+    "other": "將遷移 {n} 個帳號到 {station}，並略過 {skip} 個（已在目標 station 或不支援遷移）。"
+  },
   "web-pages.profiles.manage.moveAction": "遷移",
-  "web-pages.profiles.manage.moveDone": { "one": "已遷移 1 個帳號到 {station}", "other": "已遷移 {n} 個帳號到 {station}" },
-  "web-pages.profiles.manage.refreshDone": { "one": "已重新整理 1 個帳號的狀態與額度", "other": "已重新整理 {n} 個帳號的狀態與額度" },
+  "web-pages.profiles.manage.moveDone": {
+    "one": "已遷移 1 個帳號到 {station}",
+    "other": "已遷移 {n} 個帳號到 {station}"
+  },
+  "web-pages.profiles.manage.refreshDone": {
+    "one": "已重新整理 1 個帳號的狀態與額度",
+    "other": "已重新整理 {n} 個帳號的狀態與額度"
+  },
   "web-pages.profiles.manage.deleteTitle": "刪除帳號",
-  "web-pages.profiles.manage.deleteBody": { "one": "將永久刪除以下帳號（共 1 個）：{list}。此操作無法復原。", "other": "將永久刪除以下帳號（共 {n} 個）：{list}。此操作無法復原。" },
-  "web-pages.profiles.manage.deleteBodySkip": { "one": "將永久刪除以下 1 個帳號，並略過 {skip} 個本機登入：{list}。此操作無法復原。", "other": "將永久刪除以下 {n} 個帳號，並略過 {skip} 個本機登入：{list}。此操作無法復原。" },
-  "web-pages.profiles.manage.deleteDone": { "one": "已刪除 1 個帳號", "other": "已刪除 {n} 個帳號" },
+  "web-pages.profiles.manage.deleteBody": {
+    "one": "將永久刪除以下帳號（共 1 個）：{list}。此操作無法復原。",
+    "other": "將永久刪除以下帳號（共 {n} 個）：{list}。此操作無法復原。"
+  },
+  "web-pages.profiles.manage.deleteBodySkip": {
+    "one": "將永久刪除以下 1 個帳號，並略過 {skip} 個本機登入：{list}。此操作無法復原。",
+    "other": "將永久刪除以下 {n} 個帳號，並略過 {skip} 個本機登入：{list}。此操作無法復原。"
+  },
+  "web-pages.profiles.manage.deleteDone": {
+    "one": "已刪除 1 個帳號",
+    "other": "已刪除 {n} 個帳號"
+  },
   "web-pages.profiles.manage.singleUnavailable": "未能讀取該帳號的最新共享設定，請稍後重試",
   "web-pages.profiles.manage.stationGone": "該 station 已從工作區移除",
   "web-pages.profiles.manage.allTypes": "全部類型",
@@ -1391,9 +1436,18 @@
   "web-pages.profiles.manage.statusIssue": "需關注",
   "web-pages.profiles.manage.actionShare": "共享",
   "web-pages.profiles.manage.maxSessionsNone": "所選帳號均不支援設定並行上限",
-  "web-pages.profiles.manage.maxSessionsHintSkip": { "one": "將套用於 {ok} 個帳號，略過 1 個不支援並行上限的帳號。", "other": "將套用於 {ok} 個帳號，略過 {n} 個不支援並行上限的帳號。" },
-  "web-pages.profiles.manage.maxSessionsDone": { "one": "已更新 1 個帳號的並行上限", "other": "已更新 {n} 個帳號的並行上限" },
-  "web-pages.profiles.manage.maxSessionsDoneSkip": { "one": "已更新 1 個帳號的並行上限，略過 {skip} 個不支援的帳號", "other": "已更新 {n} 個帳號的並行上限，略過 {skip} 個不支援的帳號" },
+  "web-pages.profiles.manage.maxSessionsHintSkip": {
+    "one": "將套用於 {ok} 個帳號，略過 1 個不支援並行上限的帳號。",
+    "other": "將套用於 {ok} 個帳號，略過 {n} 個不支援並行上限的帳號。"
+  },
+  "web-pages.profiles.manage.maxSessionsDone": {
+    "one": "已更新 1 個帳號的並行上限",
+    "other": "已更新 {n} 個帳號的並行上限"
+  },
+  "web-pages.profiles.manage.maxSessionsDoneSkip": {
+    "one": "已更新 1 個帳號的並行上限，略過 {skip} 個不支援的帳號",
+    "other": "已更新 {n} 個帳號的並行上限，略過 {skip} 個不支援的帳號"
+  },
   "web-pages.profiles.account.each": "可使用的 station",
   "web-pages.profiles.fusionModels": "Fusion 組合",
   "web-pages.profiles.fusionHint": "勾選的組合會直接列在模型清單中；未勾選時也可在模型選擇器「副模型」中隨時切換",
@@ -1426,7 +1480,10 @@
   "web-pages.drive.pickThis": "新增此資料夾",
   "web-pages.drive.already": "已新增",
   "web-pages.drive.noSubfolders": "此處沒有資料夾",
-  "web-pages.drive.rootsCount": { "one": "{n} 個資料夾", "other": "{n} 個資料夾" },
+  "web-pages.drive.rootsCount": {
+    "one": "{n} 個資料夾",
+    "other": "{n} 個資料夾"
+  },
   "web-pages.drive.manage": "管理資料夾",
   "web-pages.drive.manageNote": "管理此 station 提供的資料夾",
   "web-pages.drive.addRoot": "新增可存取的資料夾",
@@ -1484,7 +1541,10 @@
   "web-pages.drive.reader.toEnd": "捲動到底部",
   "web-pages.drive.reader.noChapters": "此檔案中找不到章節，可使用進度列跳轉",
   "web-pages.drive.reader.findPlaceholder": "在全文中搜尋",
-  "web-pages.drive.reader.foundCount": { "one": "找到 {n} 處", "other": "找到 {n} 處" },
+  "web-pages.drive.reader.foundCount": {
+    "one": "找到 {n} 處",
+    "other": "找到 {n} 處"
+  },
   "web-pages.drive.reader.position": "閱讀進度",
   "web-pages.drive.reader.notFound": "找不到",
   "web-pages.drive.reader.serif": "明體",
@@ -1596,7 +1656,10 @@
   "web-pages.security.confirmTitle": "驗證{name}的新裝置",
   "web-pages.security.confirmWeb": "網頁版核准後有效期 30 天，到期前會提醒續期",
   "web-pages.security.confirmed": "已核准",
-  "web-pages.security.daysLeft": { "one": "剩餘 {n} 天", "other": "剩餘 {n} 天" },
+  "web-pages.security.daysLeft": {
+    "one": "剩餘 {n} 天",
+    "other": "剩餘 {n} 天"
+  },
   "web-pages.security.deny": "不一致，拒絕",
   "web-pages.security.devices": "裝置",
   "web-pages.security.devicesWhich": "最近 30 天內登入過",
@@ -1604,9 +1667,18 @@
   "web-pages.security.members": "成員",
   "web-pages.security.myDevices": "我的裝置",
   "web-pages.security.otherMembers": "其他成員",
-  "web-pages.security.memberTrustedDevices": { "one": "{n} 台受信任裝置", "other": "{n} 台受信任裝置" },
-  "web-pages.security.memberDevices": { "one": "{n} 台裝置", "other": "{n} 台裝置" },
-  "web-pages.security.memberWebDevices": { "one": "{n} 個網頁版", "other": "{n} 個網頁版" },
+  "web-pages.security.memberTrustedDevices": {
+    "one": "{n} 台受信任裝置",
+    "other": "{n} 台受信任裝置"
+  },
+  "web-pages.security.memberDevices": {
+    "one": "{n} 台裝置",
+    "other": "{n} 台裝置"
+  },
+  "web-pages.security.memberWebDevices": {
+    "one": "{n} 個網頁版",
+    "other": "{n} 個網頁版"
+  },
   "web-pages.security.memberNoDevices": "尚無裝置",
   "web-pages.security.needsAppTitle": "請先安裝用戶端",
   "web-pages.security.newDeviceOf": "{name}的新裝置",
@@ -1632,7 +1704,10 @@
   "web-pages.security.otherApps": "其他",
   "web-pages.security.ownerOnly": "只有 owner 能開啟",
   "web-pages.security.people": "成員和裝置",
-  "web-pages.security.peopleCount": { "one": "{n} 人", "other": "{n} 人" },
+  "web-pages.security.peopleCount": {
+    "one": "{n} 人",
+    "other": "{n} 人"
+  },
   "web-pages.security.protected": "受保護",
   "web-pages.security.recent": "新增",
   "web-pages.security.remove": "移除",
@@ -1666,7 +1741,10 @@
   "web-pages.security.unprotectedNote": "未受保護的 station 仍由伺服器管理存取；它與受保護 station 之間的遠端任務和分享將停止",
   "web-pages.security.unprotectedWhy": "未加入安全模式：離線、版本過舊，或在開啟後才更新",
   "web-pages.security.unused": "超過一個月未使用",
-  "web-pages.security.usedDaysAgo": { "one": "{n} 天前使用過", "other": "{n} 天前使用過" },
+  "web-pages.security.usedDaysAgo": {
+    "one": "{n} 天前使用過",
+    "other": "{n} 天前使用過"
+  },
   "web-pages.security.usedLately": "一天內使用過",
   "web-pages.security.viewer": "唯讀",
   "web-pages.security.waiting": "待你核准",
@@ -1684,10 +1762,22 @@
   "web-pages.security.pairBuild": "用戶端版本 {build}",
   "web-pages.security.pairGrantHead": "核准後將授予",
   "web-pages.security.pairGrantSign": "成為你的受信任裝置（可核准其他裝置與核准操作）",
-  "web-pages.security.pairGrantVaultPersonal": { "one": "個人金鑰庫「{name}」· {n} 筆金鑰", "other": "個人金鑰庫「{name}」· {n} 筆金鑰" },
-  "web-pages.security.pairGrantVaultPersonalIn": { "one": "個人金鑰庫「{name}」（{workspace}）· {n} 筆金鑰", "other": "個人金鑰庫「{name}」（{workspace}）· {n} 筆金鑰" },
-  "web-pages.security.pairGrantVaultWorkspace": { "one": "團隊共用金鑰庫「{name}」· {n} 筆金鑰", "other": "團隊共用金鑰庫「{name}」· {n} 筆金鑰" },
-  "web-pages.security.pairGrantVaultWorkspaceIn": { "one": "團隊共用金鑰庫「{name}」（{workspace}）· {n} 筆金鑰", "other": "團隊共用金鑰庫「{name}」（{workspace}）· {n} 筆金鑰" },
+  "web-pages.security.pairGrantVaultPersonal": {
+    "one": "個人金鑰庫「{name}」· {n} 筆金鑰",
+    "other": "個人金鑰庫「{name}」· {n} 筆金鑰"
+  },
+  "web-pages.security.pairGrantVaultPersonalIn": {
+    "one": "個人金鑰庫「{name}」（{workspace}）· {n} 筆金鑰",
+    "other": "個人金鑰庫「{name}」（{workspace}）· {n} 筆金鑰"
+  },
+  "web-pages.security.pairGrantVaultWorkspace": {
+    "one": "團隊共用金鑰庫「{name}」· {n} 筆金鑰",
+    "other": "團隊共用金鑰庫「{name}」· {n} 筆金鑰"
+  },
+  "web-pages.security.pairGrantVaultWorkspaceIn": {
+    "one": "團隊共用金鑰庫「{name}」（{workspace}）· {n} 筆金鑰",
+    "other": "團隊共用金鑰庫「{name}」（{workspace}）· {n} 筆金鑰"
+  },
   "web-pages.security.thisDeviceCodeLabel": "本機核對碼：",
   "web-pages.security.pairNote": "安全碼只顯示在此裝置上，不會傳送給任何人",
   "web-pages.security.pairRetry": "沒收到？重新申請",
@@ -1951,9 +2041,15 @@
   "web-pages.stations.permissions.waiting": "等待允許",
   "web-pages.drive.untitledFolder": "未命名資料夾",
   "web-pages.drive.moveWhat": "移動",
-  "web-pages.drive.downloadMany": { "one": "下載 {n} 個檔案", "other": "下載 {n} 個檔案" },
+  "web-pages.drive.downloadMany": {
+    "one": "下載 {n} 個檔案",
+    "other": "下載 {n} 個檔案"
+  },
   "web-pages.drive.copyPaths": "複製路徑",
-  "web-pages.drive.deleteMany": { "one": "刪除 {n} 項", "other": "刪除 {n} 項" },
+  "web-pages.drive.deleteMany": {
+    "one": "刪除 {n} 項",
+    "other": "刪除 {n} 項"
+  },
   "web-pages.drive.deleteManyAsk": "刪除所選項目",
   "web-pages.drive.sortBy.name": "依名稱排列",
   "web-pages.drive.sortBy.time": "依修改時間排列",
@@ -1965,8 +2061,14 @@
   "web-pages.drive.showHidden": "顯示隱藏檔案",
   "web-pages.drive.hideHidden": "不顯示隱藏檔案",
   "web-pages.drive.toTrash": "移到垃圾桶",
-  "web-pages.drive.toTrashMany": { "one": "將 {n} 項移到垃圾桶", "other": "將 {n} 項移到垃圾桶" },
-  "web-pages.drive.trashed": { "one": "已移到 station 的垃圾桶", "other": "已將 {n} 項移到 station 的垃圾桶" },
+  "web-pages.drive.toTrashMany": {
+    "one": "將 {n} 項移到垃圾桶",
+    "other": "將 {n} 項移到垃圾桶"
+  },
+  "web-pages.drive.trashed": {
+    "one": "已移到 station 的垃圾桶",
+    "other": "已將 {n} 項移到 station 的垃圾桶"
+  },
   "web-pages.drive.downloadZip": "下載為 zip",
   "web-pages.vault.title": "金鑰",
   "web-pages.vault.lead": "Profile 的訂閱和 API Key，以及供 agent 使用的其他憑證",
@@ -1986,7 +2088,10 @@
   "web-pages.vault.uses.denied": "已拒絕",
   "web-pages.vault.storedOn": "儲存在 {station}",
   "web-pages.vault.content": "內容",
-  "web-pages.vault.migrate.title": { "one": "{n} 項金鑰尚未加密", "other": "{n} 項金鑰尚未加密" },
+  "web-pages.vault.migrate.title": {
+    "one": "{n} 項金鑰尚未加密",
+    "other": "{n} 項金鑰尚未加密"
+  },
   "web-pages.vault.migrate.body": "先前未加密的金鑰仍以明文儲存在 station 上",
   "web-pages.vault.outsideNote": "在你的受信任裝置上核准這台裝置後，即可在此使用金鑰庫。",
   "web-pages.vault.restartNote": "此裝置將成為唯一受信任裝置；其他裝置需重新核准，現有金鑰庫需用復原碼復原。",
@@ -2029,7 +2134,10 @@
   "web-pages.vault.kind.browser": "登入狀態",
   "web-pages.vault.agentMay": "允許 agent 申請",
   "web-pages.vault.private": "僅自己可見",
-  "web-pages.vault.hidden": { "one": "另有 {n} 項，解鎖後顯示", "other": "另有 {n} 項，解鎖後顯示" },
+  "web-pages.vault.hidden": {
+    "one": "另有 {n} 項，解鎖後顯示",
+    "other": "另有 {n} 項，解鎖後顯示"
+  },
   "web-pages.vault.unlock": "解鎖",
   "web-pages.vault.unlockWhat": "解鎖",
   "web-pages.vault.lockNow": "鎖定",
@@ -2037,8 +2145,14 @@
   "web-pages.vault.empty": "尚無項目",
   "web-pages.vault.opened": "已解鎖，5 分鐘後自動鎖定",
   "web-pages.vault.vaults": "金鑰庫",
-  "web-pages.vault.devicesHold": { "one": "{n} 台裝置已授權", "other": "{n} 台裝置已授權" },
-  "web-pages.vault.missing": { "one": "{n} 台新裝置待授權", "other": "{n} 台新裝置待授權" },
+  "web-pages.vault.devicesHold": {
+    "one": "{n} 台裝置已授權",
+    "other": "{n} 台裝置已授權"
+  },
+  "web-pages.vault.missing": {
+    "one": "{n} 台新裝置待授權",
+    "other": "{n} 台新裝置待授權"
+  },
   "web-pages.vault.waits.title": "等待更換鑰匙",
   "web-pages.vault.waits.mine": "有裝置被移除。你的裝置連上 station「{station}」後會自動換好；在這之前照常能檢視和使用，不能修改",
   "web-pages.vault.waits.theirs": "有裝置被移除。{owner} 的裝置連上 station「{station}」後會自動換好；在這之前照常能檢視和使用，不能修改",
@@ -2061,9 +2175,15 @@
   "web-pages.vault.promptOwnerSelf": "{name}（本人）",
   "web-pages.vault.promptAskedAt": "申請時間",
   "web-pages.vault.promptScopeWorkspace": "團隊共享金鑰庫（可解密並使用庫內金鑰）",
-  "web-pages.vault.promptScopeWorkspaceItems": { "one": "團隊共享金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用該團隊共享庫內的金鑰）", "other": "團隊共享金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用該團隊共享庫內的金鑰）" },
+  "web-pages.vault.promptScopeWorkspaceItems": {
+    "one": "團隊共享金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用該團隊共享庫內的金鑰）",
+    "other": "團隊共享金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用該團隊共享庫內的金鑰）"
+  },
   "web-pages.vault.promptScopePersonal": "個人金鑰庫（可解密並使用庫內金鑰）",
-  "web-pages.vault.promptScopePersonalItems": { "one": "個人金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用此個人金鑰庫內的金鑰）", "other": "個人金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用此個人金鑰庫內的金鑰）" },
+  "web-pages.vault.promptScopePersonalItems": {
+    "one": "個人金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用此個人金鑰庫內的金鑰）",
+    "other": "個人金鑰庫 · 共 {n} 條金鑰（授權後可解密並使用此個人金鑰庫內的金鑰）"
+  },
   "web-pages.vault.thisDeviceCodeLabel": "本機核對碼：",
   "web-pages.vault.thisDeviceCodeHint": "（請在已授權裝置上核對一致後再點選授權）",
   "web-pages.vault.devicesDialog.title": "金鑰庫裝置",
@@ -2079,7 +2199,10 @@
   "web-pages.vault.recover": "使用復原碼",
   "web-pages.vault.recoverGo": "復原",
   "web-pages.vault.recoverLead": "輸入 24 個單字，以空格分隔",
-  "web-pages.vault.recovered": { "one": "已復原 {n} 個金鑰庫", "other": "已復原 {n} 個金鑰庫" },
+  "web-pages.vault.recovered": {
+    "one": "已復原 {n} 個金鑰庫",
+    "other": "已復原 {n} 個金鑰庫"
+  },
   "web-pages.vault.recoveredNone": "復原碼與任何金鑰庫皆不相符",
   "web-pages.vault.editor.new": "新增金鑰",
   "web-pages.vault.editor.name": "名稱",
@@ -2132,7 +2255,10 @@
   "web-pages.vault.deleted": "已刪除",
   "web-pages.vault.deleteVault": "刪除此金鑰庫",
   "web-pages.vault.deleteVaultEmpty": "此金鑰庫中尚無金鑰",
-  "web-pages.vault.deleteVaultBody": { "one": "其中 {n} 條金鑰會一併刪除，無法復原；已核准的授權在到期前仍有效", "other": "其中 {n} 條金鑰會一併刪除，無法復原；已核准的授權在到期前仍有效" },
+  "web-pages.vault.deleteVaultBody": {
+    "one": "其中 {n} 條金鑰會一併刪除，無法復原；已核准的授權在到期前仍有效",
+    "other": "其中 {n} 條金鑰會一併刪除，無法復原；已核准的授權在到期前仍有效"
+  },
   "web-pages.vault.show": "顯示",
   "web-pages.vault.hide": "隱藏",
   "web-pages.vault.forAgents": "agent 可用",
@@ -2231,8 +2357,14 @@
   "web-pages.files.split": "左右分欄",
   "web-pages.files.unsplit": "取消分欄",
   "web-pages.files.transfers": "傳輸",
-  "web-pages.files.transfersGoing": { "one": "{n} 個傳輸 · {percent}% · {total}", "other": "{n} 個傳輸 · {percent}% · {total}" },
-  "web-pages.files.transfersGoingRate": { "one": "{n} 個傳輸 · {percent}% · {total} · {rate}/s", "other": "{n} 個傳輸 · {percent}% · {total} · {rate}/s" },
+  "web-pages.files.transfersGoing": {
+    "one": "{n} 個傳輸 · {percent}% · {total}",
+    "other": "{n} 個傳輸 · {percent}% · {total}"
+  },
+  "web-pages.files.transfersGoingRate": {
+    "one": "{n} 個傳輸 · {percent}% · {total} · {rate}/s",
+    "other": "{n} 個傳輸 · {percent}% · {total} · {rate}/s"
+  },
   "web-pages.files.transferWhat": "傳輸",
   "web-pages.files.copyWhat": "複製",
   "web-pages.files.into": "→ {to}",
@@ -2241,17 +2373,26 @@
   "web-pages.files.startKeeping": "開始快取",
   "web-pages.files.fromInto": "{from} → {to}",
   "web-pages.files.moving": "移動 {way}",
-  "web-pages.files.filesCount": { "one": "{n} 個檔案", "other": "{n} 個檔案" },
+  "web-pages.files.filesCount": {
+    "one": "{n} 個檔案",
+    "other": "{n} 個檔案"
+  },
   "web-pages.files.cancelTransfer": "取消傳輸",
   "web-pages.files.show": "顯示",
   "web-pages.files.clash": "「{folder}」裡已有「{name}」",
   "web-pages.files.clashFolder": "「{folder}」裡已有資料夾「{name}」",
-  "web-pages.files.clashCount": { "one": "共 {n} 項，{clashes} 項重名", "other": "共 {n} 項，{clashes} 項重名" },
+  "web-pages.files.clashCount": {
+    "one": "共 {n} 項，{clashes} 項重名",
+    "other": "共 {n} 項，{clashes} 項重名"
+  },
   "web-pages.files.coming": "要放進去的",
   "web-pages.files.there": "已經在那裡的",
   "web-pages.files.folder": "資料夾",
   "web-pages.files.replaceNote": "取代時，原本的那個會放進那台機器的垃圾桶。",
-  "web-pages.files.applyAll": { "one": "對其餘 {n} 項都這樣做", "other": "對其餘 {n} 項都這樣做" },
+  "web-pages.files.applyAll": {
+    "one": "對其餘 {n} 項都這樣做",
+    "other": "對其餘 {n} 項都這樣做"
+  },
   "web-pages.files.skip": "略過",
   "web-pages.files.copyHere": "放開以複製到「{name}」",
   "web-pages.files.moveHere": "放開以移到「{name}」",
@@ -2285,7 +2426,10 @@
   "web-pages.files.showPreview": "顯示預覽",
   "web-pages.files.hidePreview": "隱藏預覽",
   "web-pages.files.previewNone": "選取一個檔案以預覽",
-  "web-pages.files.previewMany": { "one": "已選取 {n} 項", "other": "已選取 {n} 項" },
+  "web-pages.files.previewMany": {
+    "one": "已選取 {n} 項",
+    "other": "已選取 {n} 項"
+  },
   "web-pages.files.previewPlay": "點兩下播放",
   "web-pages.files.previewFolder": "點兩下開啟資料夾",
   "web-pages.files.previewOpen": "點兩下開啟",
@@ -2758,10 +2902,16 @@
   "web-pages.vault.workspaceCreateWhat": "建立 Workspace 金鑰庫",
   "web-pages.vault.workspaceCreated": "已建立 Workspace 金鑰庫",
   "web-pages.vault.deleteNamed": "刪除 {name}",
-  "web-pages.vault.deleteWorkspaceBody": { "one": "刪除後全部成員都將失去此庫中的 {n} 筆金鑰，無法復原；已核准的授權在到期前仍有效", "other": "刪除後全部成員都將失去此庫中的 {n} 筆金鑰，無法復原；已核准的授權在到期前仍有效" },
+  "web-pages.vault.deleteWorkspaceBody": {
+    "one": "刪除後全部成員都將失去此庫中的 {n} 筆金鑰，無法復原；已核准的授權在到期前仍有效",
+    "other": "刪除後全部成員都將失去此庫中的 {n} 筆金鑰，無法復原；已核准的授權在到期前仍有效"
+  },
   "web-pages.vault.deleteWorkspaceEmpty": "刪除後全部成員將無法再使用此團隊共享金鑰庫",
   "web-pages.vault.members.title": "共享成員",
-  "web-pages.vault.members.count": { "one": "{n} 位成員", "other": "{n} 位成員" },
+  "web-pages.vault.members.count": {
+    "one": "{n} 位成員",
+    "other": "{n} 位成員"
+  },
   "web-pages.vault.members.dialogTitle": "Workspace 金鑰庫成員",
   "web-pages.vault.members.you": "目前帳號",
   "web-pages.vault.members.rekeyNote": "移除成員後將自動更換金鑰庫主金鑰並重新加密所有項目。",

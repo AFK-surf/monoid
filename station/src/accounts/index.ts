@@ -54,7 +54,8 @@ import { LOGIN_BROWSER_FILE, type LoginCommands, type LoginJob, LoginManager } f
 import { codexAccountIdentity, codexClaimsIn, type MachineLogin, MachineLogins } from "./machine.ts";
 import { catalog, facts } from "./catalog.ts";
 import { uncheckOutdated } from "./models.ts";
-import { type Bound, LEND_BOUND_MS, claudeOAuthToken } from "./oauth.ts";
+import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
+import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claude-token.ts";
 import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
 import { checkQuota, codexUsage, lentCodexUsage, machineUsage } from "./quota.ts";
 import { claudeResetWith } from "./claude-reset.ts";
@@ -1074,6 +1075,83 @@ export class Accounts {
     if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
   }
 
+  /// POST /profiles/claude-token: a Claude subscription made of a token `claude setup-token` made (claude-token.ts),
+  /// once Anthropic takes it; no sign-in runs. `login`: a sign-in for a new profile it replaces, dropped once it is made.
+  /// Its id.
+  async newClaudeTokenProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
+    const token = await this.claudeTokenGiven(input, lang);
+    const homes = join(this.deps.data, "homes");
+    const trial = join(homes, `new-${randomBytes(4).toString("hex")}`);
+    try {
+      await giveClaudeToken(trial, token, this.background.now(), lang);
+    } catch (e) {
+      await rm(trial, { recursive: true, force: true });
+      throw new Refusal(500, (e as Error).message);
+    }
+    // (its id held from the homes' listing to its save: another made meanwhile takes another)
+    const id = unique(slug("claude-subscription", 40), await this.takenIdsSoon());
+    this.making.add(id);
+    try {
+      try {
+        await rename(trial, join(homes, id));
+      } catch (e) {
+        await rm(trial, { recursive: true, force: true });
+        throw e;
+      }
+      log.info("accounts", "Claude subscription made of a setup token", { profile: id, by: viewer.email });
+      try {
+        await this.save(viewer, `profile ${id} of a Claude setup token`, (raw) => {
+          const made = { id, name: tr(lang, "station.profile.claudeSubscription"), runtime: "claude", access: { kind: "subscription" }, home: `homes/${id}`, env: {}, maxConcurrentSessions: DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS, newAccountProtection: true };
+          raw.profiles = [...(Array.isArray(raw.profiles) ? raw.profiles : []), made];
+        });
+      } catch (e) {
+        await rm(join(homes, id), { recursive: true, force: true });
+        throw e;
+      }
+    } finally {
+      this.making.delete(id);
+    }
+    if (typeof input.login === "string" && this.pending.has(input.login)) await this.dropLogin(input.login);
+    this.afterSignIn(id);
+    return id;
+  }
+
+  /// POST /profiles/:id/login-token: Claude subscription `id` signed in anew by a token `claude setup-token` made, once
+  /// Anthropic takes it: a sign-in of it under way is stopped, and what was found of its login before (over, restricted,
+  /// an allowance) is of a login it no longer has.
+  async giveClaudeTokenTo(id: string, input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
+    const profile = this.profile(id);
+    if (!profile) throw new Refusal(404, `unknown profile ${id}`);
+    if (profile.runtime !== "claude" || accessKind(profile) !== "subscription") throw new Refusal(400, tr(lang, "station.claudeToken.claudeOnly"));
+    if (profile.machine === true) throw new Refusal(400, tr(lang, "station.admin.loginOnMachine"));
+    if (borrowed(profile)) throw new Refusal(409, tr(lang, "station.share.borrowedEdit"));
+    const token = await this.claudeTokenGiven(input, lang);
+    this.logins.cancel(id);
+    try {
+      await giveClaudeToken(profile.home, token, this.background.now(), lang);
+    } catch (e) {
+      throw new Refusal(500, (e as Error).message);
+    }
+    log.info("accounts", "Claude subscription signed in by a setup token", { profile: id, by: viewer.email });
+    // What was asked of the login before (an allowance, a check) is not taken for this one's.
+    this.loginGeneration.set(id, (this.loginGeneration.get(id) ?? 0) + 1);
+    this.homes.delete(id);
+    this.homesChanged++;
+    this.changed();
+    this.afterSignIn(id);
+  }
+
+  /// The token a request gives (`token`), checked with Anthropic: refused as the check says.
+  private async claudeTokenGiven(input: Record<string, unknown>, lang: Lang): Promise<string> {
+    const pasted = typeof input.token === "string" ? input.token : "";
+    try {
+      return await checkedClaudeToken(pasted, this.urls, this.deps.claudeVersion?.() ?? null, lang);
+    } catch (e) {
+      if (e instanceof ClaudeTokenRefused) throw new Refusal(e.status, e.message);
+      throw e;
+    }
+  }
+
   /// A sign-in for a new profile moved on: once it succeeds the profile is made, named by the account signed in.
   private async pendingChanged(id: string) {
     // One at a time for an id: told again while its files are read, it would make the profile twice. What it is told
@@ -1564,8 +1642,9 @@ export class Accounts {
       const got = await this.deps.shared.status(profile, true).catch(() => null);
       const check = got?.check;
       const quota = got?.quota;
+      // (an allowance not told, as a `claude setup-token` login's, read anew is as good as one told: as one here)
       const good = isObject(check) && check.state === "ok" &&
-        (!quotaRead || (isObject(quota) && quota.state === "ok" && typeof quota.checkedAt === "number" && quota.checkedAt > before));
+        (!quotaRead || (isObject(quota) && (quota.state === "ok" || quota.state === "unsupported") && typeof quota.checkedAt === "number" && quota.checkedAt > before));
       if (good) {
         this.authRevoked.delete(id);
         await this.checkBorrowed(profile, stationLang()).catch(() => undefined);
@@ -2083,6 +2162,8 @@ export class Accounts {
     if (!profile) throw new Refusal(404, t("station.profile.notFound"));
     if ((profile.runtime !== "codex" && profile.runtime !== "claude") || accessKind(profile) !== "subscription") throw new Refusal(400, t("station.quota.resetSubscriptionOnly"));
     if (!this.resetFn) throw new Refusal(503, t("station.quota.resetUnsupported"));
+    // A token `claude setup-token` made may not read the allowance, nor so redeem its resets (claude-token.ts).
+    if (profile.runtime === "claude" && profile.machine !== true && !borrowed(profile) && (await claudeTokenLoginIn(profile.home))) throw new Refusal(409, t("station.quota.claudeTokenNoReset"));
     const result = await this.resetFn(profile, key, kind);
     const quota = await this.readQuota(id, true).catch((error) => {
       log.warn("accounts", "could not read the allowance after a reset", { profile: id, error: (error as Error).message });

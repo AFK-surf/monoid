@@ -920,6 +920,12 @@
   "web-pages.profiles.projectStep": "このアカウントには Gemini Enterprise ライセンスが割り当てられていません。使用する Google Cloud プロジェクト ID を入力してください：",
   "web-pages.profiles.projectPlaceholder": "プロジェクト ID（例：my-project）",
   "web-pages.profiles.pasteKey": "キーを貼り付け",
+  "web-pages.profiles.tokenIntro": "ブラウザを使わない方法：この Claude アカウントにサインイン済みの任意のコンピュータで下のコマンドを実行し、表示されたトークンをここに貼り付けてください。",
+  "web-pages.profiles.tokenStep": "トークンを貼り付け：",
+  "web-pages.profiles.tokenPlaceholder": "sk-ant-oat01-xxxx",
+  "web-pages.profiles.tokenNote": "トークンの有効期間は約 1 年です。期限が切れたらコマンドを再実行して新しいトークンを貼り付けてください。このログインではクォータの表示やリセットはできません。ブラウザでサインインすると確認できます。",
+  "web-pages.profiles.tokenTwice": "同じ Claude アカウントを通常のサインインでも追加している場合、2 つのプロファイルのクォータと同時実行数は別々に計算されます。",
+  "web-pages.profiles.tokenSaved": "トークンでサインインしました",
   "web-pages.profiles.quota": "利用枠",
   "web-pages.profiles.quotaAbout": "{ago}に確認 · 数分ごとに自動更新",
   "web-pages.profiles.quotaReset": "利用枠をリセットしました",
@@ -1310,7 +1316,10 @@
   "web-pages.profiles.share.changeThere": "その station で変更",
   "web-pages.profiles.share.users": "使用中：{stations}",
   "web-pages.profiles.share.followAuto": "ホワイトリストに従う",
-  "web-pages.profiles.share.followAutoNote": { "one": "ホワイトリストに 1 台の station があり、リストと同期されます", "other": "ホワイトリストに {n} 台の station があり、リストと同期されます" },
+  "web-pages.profiles.share.followAutoNote": {
+    "one": "ホワイトリストに 1 台の station があり、リストと同期されます",
+    "other": "ホワイトリストに {n} 台の station があり、リストと同期されます"
+  },
   "web-pages.profiles.share.followAutoEmpty": "ホワイトリストは空です。ワークスペース設定から追加できます",
   "web-pages.profiles.share.followAutoOld": "この station はバージョンが古いため、アップデート後に利用できます",
   "web-pages.profiles.batch.selected": "{n} 件選択中",
@@ -1322,11 +1331,17 @@
   "web-pages.profiles.batch.stop": "共有を停止",
   "web-pages.profiles.batch.stopTitle": "アカウントの共有を停止",
   "web-pages.profiles.batch.stopBody": "他の station ではこれらのアカウントを使用できなくなり、コピーも削除されます",
-  "web-pages.profiles.batch.applies": { "one": "1 件のプロファイルに適用されます", "other": "{n} 件のプロファイルに適用されます" },
+  "web-pages.profiles.batch.applies": {
+    "one": "1 件のプロファイルに適用されます",
+    "other": "{n} 件のプロファイルに適用されます"
+  },
   "web-pages.profiles.batch.sharesToo": "未共有のアカウントも共有をオンにし、利用可能な station を一括設定します",
   "web-pages.profiles.batch.ownKept": "各アカウントの所属 station では常に利用権限が維持されます",
   "web-pages.profiles.batch.autoOld": "一部のアカウントは古い station 上にあるため、ワークスペースのホワイトリストに従うにはアップデートが必要です",
-  "web-pages.profiles.batch.done": { "one": "1 件のプロファイルを更新しました", "other": "{n} 件のプロファイルを更新しました" },
+  "web-pages.profiles.batch.done": {
+    "one": "1 件のプロファイルを更新しました",
+    "other": "{n} 件のプロファイルを更新しました"
+  },
   "web-pages.profiles.batch.partial": "{ok} 件を更新、{failed} 件が失敗：{why}",
   "web-pages.profiles.batch.why.borrowed": "別の station から共有されています",
   "web-pages.profiles.batch.why.several": "複数の station で個別にサインイン中のため、開いて個別に設定してください",
@@ -1341,7 +1356,10 @@
   "web-pages.profiles.priority.moveDown": "下へ移動",
   "web-pages.profiles.priority.moveTop": "先頭へ移動",
   "web-pages.profiles.sharing.title": "一括管理",
-  "web-pages.profiles.sharing.summaryUnshared": { "one": "1 件未共有", "other": "{n} 件未共有" },
+  "web-pages.profiles.sharing.summaryUnshared": {
+    "one": "1 件未共有",
+    "other": "{n} 件未共有"
+  },
   "web-pages.profiles.sharing.summaryAllShared": "すべて共有済み",
   "web-pages.profiles.sharing.summarySharedCount": "{shared}/{total} 共有済み",
   "web-pages.profiles.sharing.column": "共有",
@@ -1354,7 +1372,10 @@
   "web-pages.profiles.sharing.policy.unshared": "オフ",
   "web-pages.profiles.sharing.policy.whitelist": "ホワイトリスト",
   "web-pages.profiles.sharing.policy.all": "すべての station",
-  "web-pages.profiles.sharing.policy.stations": { "one": "1 台を指定", "other": "{n} 台を指定" },
+  "web-pages.profiles.sharing.policy.stations": {
+    "one": "1 台を指定",
+    "other": "{n} 台を指定"
+  },
   "web-pages.profiles.sharing.severalAction": "station ごとに設定",
   "web-pages.profiles.sharing.clear": "クリア",
   "web-pages.profiles.sharing.mixedOverride": "保存すると、選択したすべてのアカウントにこの設定が適用されます",
@@ -1366,21 +1387,45 @@
   "web-pages.profiles.manage.moveTitle": "別の station に移動",
   "web-pages.profiles.manage.more": "その他の操作",
   "web-pages.profiles.manage.delete": "削除",
-  "web-pages.profiles.manage.skipShare": { "one": "{ok} 件のアカウントに適用し、共有非対応の 1 件をスキップします", "other": "{ok} 件のアカウントに適用し、共有非対応の {skip} 件をスキップします" },
+  "web-pages.profiles.manage.skipShare": {
+    "one": "{ok} 件のアカウントに適用し、共有非対応の 1 件をスキップします",
+    "other": "{ok} 件のアカウントに適用し、共有非対応の {skip} 件をスキップします"
+  },
   "web-pages.profiles.manage.moveDesc": "共有中のアカウントは元の station に借用コピーが残り、未共有のアカウントは元の station から完全に移動します。",
-  "web-pages.profiles.manage.moveSkip": { "one": "選択したアカウントのうち 1 件は移動できないため（マシンログインまたは非対応の station）、自動的にスキップされます。", "other": "選択したアカウントのうち {n} 件は移動できないため（マシンログインまたは非対応の station）、自動的にスキップされます。" },
+  "web-pages.profiles.manage.moveSkip": {
+    "one": "選択したアカウントのうち 1 件は移動できないため（マシンログインまたは非対応の station）、自動的にスキップされます。",
+    "other": "選択したアカウントのうち {n} 件は移動できないため（マシンログインまたは非対応の station）、自動的にスキップされます。"
+  },
   "web-pages.profiles.manage.moveHere": "現在",
   "web-pages.profiles.manage.moveNone": "選択したアカウントはすべてすでに {station} にあります",
   "web-pages.profiles.manage.moveConfirmTitle": "アカウントを移動",
   "web-pages.profiles.manage.moveConfirmBody": "移動後、これらのアカウントは {station} でホストされます。",
-  "web-pages.profiles.manage.moveConfirmBodySkip": { "one": "1 件のアカウントを {station} に移動し、{skip} 件（移動先に存在または移動非対応）をスキップします。", "other": "{n} 件のアカウントを {station} に移動し、{skip} 件（移動先に存在または移動非対応）をスキップします。" },
+  "web-pages.profiles.manage.moveConfirmBodySkip": {
+    "one": "1 件のアカウントを {station} に移動し、{skip} 件（移動先に存在または移動非対応）をスキップします。",
+    "other": "{n} 件のアカウントを {station} に移動し、{skip} 件（移動先に存在または移動非対応）をスキップします。"
+  },
   "web-pages.profiles.manage.moveAction": "移動",
-  "web-pages.profiles.manage.moveDone": { "one": "1 件のアカウントを {station} に移動しました", "other": "{n} 件のアカウントを {station} に移動しました" },
-  "web-pages.profiles.manage.refreshDone": { "one": "1 件のアカウントのステータスと利用枠を更新しました", "other": "{n} 件のアカウントのステータスと利用枠を更新しました" },
+  "web-pages.profiles.manage.moveDone": {
+    "one": "1 件のアカウントを {station} に移動しました",
+    "other": "{n} 件のアカウントを {station} に移動しました"
+  },
+  "web-pages.profiles.manage.refreshDone": {
+    "one": "1 件のアカウントのステータスと利用枠を更新しました",
+    "other": "{n} 件のアカウントのステータスと利用枠を更新しました"
+  },
   "web-pages.profiles.manage.deleteTitle": "アカウントを削除",
-  "web-pages.profiles.manage.deleteBody": { "one": "次の 1 件のアカウントを完全に削除します：{list}。この操作は取り消せません。", "other": "次の {n} 件のアカウントを完全に削除します：{list}。この操作は取り消せません。" },
-  "web-pages.profiles.manage.deleteBodySkip": { "one": "次の 1 件のアカウントを完全に削除します（マシンログインの {skip} 件はスキップ）：{list}。この操作は取り消せません。", "other": "次の {n} 件のアカウントを完全に削除します（マシンログインの {skip} 件はスキップ）：{list}。この操作は取り消せません。" },
-  "web-pages.profiles.manage.deleteDone": { "one": "1 件のアカウントを削除しました", "other": "{n} 件のアカウントを削除しました" },
+  "web-pages.profiles.manage.deleteBody": {
+    "one": "次の 1 件のアカウントを完全に削除します：{list}。この操作は取り消せません。",
+    "other": "次の {n} 件のアカウントを完全に削除します：{list}。この操作は取り消せません。"
+  },
+  "web-pages.profiles.manage.deleteBodySkip": {
+    "one": "次の 1 件のアカウントを完全に削除します（マシンログインの {skip} 件はスキップ）：{list}。この操作は取り消せません。",
+    "other": "次の {n} 件のアカウントを完全に削除します（マシンログインの {skip} 件はスキップ）：{list}。この操作は取り消せません。"
+  },
+  "web-pages.profiles.manage.deleteDone": {
+    "one": "1 件のアカウントを削除しました",
+    "other": "{n} 件のアカウントを削除しました"
+  },
   "web-pages.profiles.manage.singleUnavailable": "このアカウントの最新の共有設定を読み込めませんでした。もう一度お試しください",
   "web-pages.profiles.manage.stationGone": "この station はワークスペースから削除されています",
   "web-pages.profiles.manage.allTypes": "すべての種類",
@@ -1391,9 +1436,18 @@
   "web-pages.profiles.manage.statusIssue": "要確認",
   "web-pages.profiles.manage.actionShare": "共有",
   "web-pages.profiles.manage.maxSessionsNone": "選択したアカウントはいずれも同時セッション数の上限設定に対応していません",
-  "web-pages.profiles.manage.maxSessionsHintSkip": { "one": "{ok} 件のアカウントに適用し、上限設定に非対応の 1 件をスキップします。", "other": "{ok} 件のアカウントに適用し、上限設定に非対応の {n} 件をスキップします。" },
-  "web-pages.profiles.manage.maxSessionsDone": { "one": "1 件のアカウントの同時セッション数上限を更新しました", "other": "{n} 件のアカウントの同時セッション数上限を更新しました" },
-  "web-pages.profiles.manage.maxSessionsDoneSkip": { "one": "1 件のアカウントの同時セッション数上限を更新しました（非対応の {skip} 件をスキップ）", "other": "{n} 件のアカウントの同時セッション数上限を更新しました（非対応の {skip} 件をスキップ）" },
+  "web-pages.profiles.manage.maxSessionsHintSkip": {
+    "one": "{ok} 件のアカウントに適用し、上限設定に非対応の 1 件をスキップします。",
+    "other": "{ok} 件のアカウントに適用し、上限設定に非対応の {n} 件をスキップします。"
+  },
+  "web-pages.profiles.manage.maxSessionsDone": {
+    "one": "1 件のアカウントの同時セッション数上限を更新しました",
+    "other": "{n} 件のアカウントの同時セッション数上限を更新しました"
+  },
+  "web-pages.profiles.manage.maxSessionsDoneSkip": {
+    "one": "1 件のアカウントの同時セッション数上限を更新しました（非対応の {skip} 件をスキップ）",
+    "other": "{n} 件のアカウントの同時セッション数上限を更新しました（非対応の {skip} 件をスキップ）"
+  },
   "web-pages.profiles.account.each": "利用可能な station",
   "web-pages.profiles.fusionModels": "Fusion の組み合わせ",
   "web-pages.profiles.fusionHint": "チェックした組み合わせはモデル一覧に直接表示されます。チェックしなくてもモデル選択の「サブモデル」からいつでも切り替えられます",
@@ -1426,7 +1480,10 @@
   "web-pages.drive.pickThis": "このフォルダを追加",
   "web-pages.drive.already": "追加済み",
   "web-pages.drive.noSubfolders": "ここにフォルダはありません",
-  "web-pages.drive.rootsCount": { "one": "{n} 個のフォルダ", "other": "{n} 個のフォルダ" },
+  "web-pages.drive.rootsCount": {
+    "one": "{n} 個のフォルダ",
+    "other": "{n} 個のフォルダ"
+  },
   "web-pages.drive.manage": "フォルダを管理",
   "web-pages.drive.manageNote": "この station が提供するフォルダを管理します",
   "web-pages.drive.addRoot": "アクセス可能なフォルダを追加",
@@ -1484,7 +1541,10 @@
   "web-pages.drive.reader.toEnd": "一番下までスクロール",
   "web-pages.drive.reader.noChapters": "このファイルには章が見つかりません。プログレスバーで移動できます",
   "web-pages.drive.reader.findPlaceholder": "全文を検索",
-  "web-pages.drive.reader.foundCount": { "one": "{n} 件見つかりました", "other": "{n} 件見つかりました" },
+  "web-pages.drive.reader.foundCount": {
+    "one": "{n} 件見つかりました",
+    "other": "{n} 件見つかりました"
+  },
   "web-pages.drive.reader.position": "読書位置",
   "web-pages.drive.reader.notFound": "見つかりません",
   "web-pages.drive.reader.serif": "明朝",
@@ -1596,7 +1656,10 @@
   "web-pages.security.confirmTitle": "{name} の新しいデバイスを確認",
   "web-pages.security.confirmWeb": "承認された Web デバイスは 30 日間有効です。期限前に更新の通知が届きます",
   "web-pages.security.confirmed": "承認済み",
-  "web-pages.security.daysLeft": { "one": "残り {n} 日", "other": "残り {n} 日" },
+  "web-pages.security.daysLeft": {
+    "one": "残り {n} 日",
+    "other": "残り {n} 日"
+  },
   "web-pages.security.deny": "不一致のため拒否",
   "web-pages.security.devices": "デバイス",
   "web-pages.security.devicesWhich": "過去 30 日以内にサインイン",
@@ -1604,9 +1667,18 @@
   "web-pages.security.members": "メンバー",
   "web-pages.security.myDevices": "自分のデバイス",
   "web-pages.security.otherMembers": "他のメンバー",
-  "web-pages.security.memberTrustedDevices": { "one": "信頼済みデバイス {n} 台", "other": "信頼済みデバイス {n} 台" },
-  "web-pages.security.memberDevices": { "one": "デバイス {n} 台", "other": "デバイス {n} 台" },
-  "web-pages.security.memberWebDevices": { "one": "Web セッション {n} 件", "other": "Web セッション {n} 件" },
+  "web-pages.security.memberTrustedDevices": {
+    "one": "信頼済みデバイス {n} 台",
+    "other": "信頼済みデバイス {n} 台"
+  },
+  "web-pages.security.memberDevices": {
+    "one": "デバイス {n} 台",
+    "other": "デバイス {n} 台"
+  },
+  "web-pages.security.memberWebDevices": {
+    "one": "Web セッション {n} 件",
+    "other": "Web セッション {n} 件"
+  },
   "web-pages.security.memberNoDevices": "デバイスなし",
   "web-pages.security.needsAppTitle": "先にアプリをインストールしてください",
   "web-pages.security.newDeviceOf": "{name} の新しいデバイス",
@@ -1632,7 +1704,10 @@
   "web-pages.security.otherApps": "その他",
   "web-pages.security.ownerOnly": "オーナーのみオンにできます",
   "web-pages.security.people": "メンバーとデバイス",
-  "web-pages.security.peopleCount": { "one": "{n} 人", "other": "{n} 人" },
+  "web-pages.security.peopleCount": {
+    "one": "{n} 人",
+    "other": "{n} 人"
+  },
   "web-pages.security.protected": "保護済み",
   "web-pages.security.recent": "新規",
   "web-pages.security.remove": "削除",
@@ -1666,7 +1741,10 @@
   "web-pages.security.unprotectedNote": "未保護の station は引き続きサーバーでアクセス管理されます。保護された station との間のリモートタスクや共有は停止します",
   "web-pages.security.unprotectedWhy": "セキュリティモード未参加：オフライン、旧バージョン、またはオンにした後にアップデートされたため",
   "web-pages.security.unused": "1 か月以上未使用",
-  "web-pages.security.usedDaysAgo": { "one": "{n} 日前に使用", "other": "{n} 日前に使用" },
+  "web-pages.security.usedDaysAgo": {
+    "one": "{n} 日前に使用",
+    "other": "{n} 日前に使用"
+  },
   "web-pages.security.usedLately": "24 時間以内に使用",
   "web-pages.security.viewer": "閲覧のみ",
   "web-pages.security.waiting": "承認待ち",
@@ -1684,10 +1762,22 @@
   "web-pages.security.pairBuild": "クライアントバージョン {build}",
   "web-pages.security.pairGrantHead": "承認すると付与される権限",
   "web-pages.security.pairGrantSign": "あなたの信頼済みデバイスになる（他のデバイスや操作を承認可能）",
-  "web-pages.security.pairGrantVaultPersonal": { "one": "個人キー保管庫「{name}」・{n} 件のシークレット", "other": "個人キー保管庫「{name}」・{n} 件のシークレット" },
-  "web-pages.security.pairGrantVaultPersonalIn": { "one": "個人キー保管庫「{name}」（{workspace}）・{n} 件のシークレット", "other": "個人キー保管庫「{name}」（{workspace}）・{n} 件のシークレット" },
-  "web-pages.security.pairGrantVaultWorkspace": { "one": "ワークスペース共有キー保管庫「{name}」・{n} 件のシークレット", "other": "ワークスペース共有キー保管庫「{name}」・{n} 件のシークレット" },
-  "web-pages.security.pairGrantVaultWorkspaceIn": { "one": "ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット", "other": "ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット" },
+  "web-pages.security.pairGrantVaultPersonal": {
+    "one": "個人キー保管庫「{name}」・{n} 件のシークレット",
+    "other": "個人キー保管庫「{name}」・{n} 件のシークレット"
+  },
+  "web-pages.security.pairGrantVaultPersonalIn": {
+    "one": "個人キー保管庫「{name}」（{workspace}）・{n} 件のシークレット",
+    "other": "個人キー保管庫「{name}」（{workspace}）・{n} 件のシークレット"
+  },
+  "web-pages.security.pairGrantVaultWorkspace": {
+    "one": "ワークスペース共有キー保管庫「{name}」・{n} 件のシークレット",
+    "other": "ワークスペース共有キー保管庫「{name}」・{n} 件のシークレット"
+  },
+  "web-pages.security.pairGrantVaultWorkspaceIn": {
+    "one": "ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット",
+    "other": "ワークスペース共有キー保管庫「{name}」（{workspace}）・{n} 件のシークレット"
+  },
   "web-pages.security.thisDeviceCodeLabel": "このデバイスの確認コード：",
   "web-pages.security.pairNote": "セキュリティコードはこのデバイスにのみ表示され、送信されることはありません",
   "web-pages.security.pairRetry": "届きませんか？再リクエスト",
@@ -1951,9 +2041,15 @@
   "web-pages.stations.permissions.waiting": "許可待ち",
   "web-pages.drive.untitledFolder": "名称未設定フォルダ",
   "web-pages.drive.moveWhat": "移動",
-  "web-pages.drive.downloadMany": { "one": "{n} 個のファイルをダウンロード", "other": "{n} 個のファイルをダウンロード" },
+  "web-pages.drive.downloadMany": {
+    "one": "{n} 個のファイルをダウンロード",
+    "other": "{n} 個のファイルをダウンロード"
+  },
   "web-pages.drive.copyPaths": "パスをコピー",
-  "web-pages.drive.deleteMany": { "one": "{n} 項目を削除", "other": "{n} 項目を削除" },
+  "web-pages.drive.deleteMany": {
+    "one": "{n} 項目を削除",
+    "other": "{n} 項目を削除"
+  },
   "web-pages.drive.deleteManyAsk": "選択した項目を削除",
   "web-pages.drive.sortBy.name": "名前で並べ替え",
   "web-pages.drive.sortBy.time": "変更日で並べ替え",
@@ -1965,8 +2061,14 @@
   "web-pages.drive.showHidden": "隠しファイルを表示",
   "web-pages.drive.hideHidden": "隠しファイルを非表示",
   "web-pages.drive.toTrash": "ゴミ箱に入れる",
-  "web-pages.drive.toTrashMany": { "one": "{n} 項目をゴミ箱に入れる", "other": "{n} 項目をゴミ箱に入れる" },
-  "web-pages.drive.trashed": { "one": "station のゴミ箱に入れました", "other": "{n} 項目を station のゴミ箱に入れました" },
+  "web-pages.drive.toTrashMany": {
+    "one": "{n} 項目をゴミ箱に入れる",
+    "other": "{n} 項目をゴミ箱に入れる"
+  },
+  "web-pages.drive.trashed": {
+    "one": "station のゴミ箱に入れました",
+    "other": "{n} 項目を station のゴミ箱に入れました"
+  },
   "web-pages.drive.downloadZip": "zip としてダウンロード",
   "web-pages.vault.title": "シークレット",
   "web-pages.vault.lead": "プロファイルのサブスクリプションや API キー、および agent が使用するその他の認証情報",
@@ -1986,7 +2088,10 @@
   "web-pages.vault.uses.denied": "拒否済み",
   "web-pages.vault.storedOn": "{station} に保存",
   "web-pages.vault.content": "内容",
-  "web-pages.vault.migrate.title": { "one": "{n} 件のシークレットが未暗号化です", "other": "{n} 件のシークレットが未暗号化です" },
+  "web-pages.vault.migrate.title": {
+    "one": "{n} 件のシークレットが未暗号化です",
+    "other": "{n} 件のシークレットが未暗号化です"
+  },
   "web-pages.vault.migrate.body": "以前保存された未暗号化のシークレットが、現在も station 上に平文で残っています",
   "web-pages.vault.outsideNote": "信頼済みデバイスでこのデバイスを承認すると、ここでキー保管庫を使用できるようになります。",
   "web-pages.vault.restartNote": "このデバイスが唯一の信頼済みデバイスになります。他のデバイスは再承認が必要になり、既存のキー保管庫はリカバリーフレーズで復元する必要があります。",
@@ -2029,7 +2134,10 @@
   "web-pages.vault.kind.browser": "サインイン状態",
   "web-pages.vault.agentMay": "agent からのリクエストを許可",
   "web-pages.vault.private": "自分のみ",
-  "web-pages.vault.hidden": { "one": "他 {n} 件（ロック解除後に表示）", "other": "他 {n} 件（ロック解除後に表示）" },
+  "web-pages.vault.hidden": {
+    "one": "他 {n} 件（ロック解除後に表示）",
+    "other": "他 {n} 件（ロック解除後に表示）"
+  },
   "web-pages.vault.unlock": "ロック解除",
   "web-pages.vault.unlockWhat": "ロック解除",
   "web-pages.vault.lockNow": "ロック",
@@ -2037,8 +2145,14 @@
   "web-pages.vault.empty": "項目はまだありません",
   "web-pages.vault.opened": "ロック解除済み · 5 分後に自動ロック",
   "web-pages.vault.vaults": "キー保管庫",
-  "web-pages.vault.devicesHold": { "one": "{n} 台のデバイスがキーを保持", "other": "{n} 台のデバイスがキーを保持" },
-  "web-pages.vault.missing": { "one": "{n} 台の新しいデバイスが未承認", "other": "{n} 台の新しいデバイスが未承認" },
+  "web-pages.vault.devicesHold": {
+    "one": "{n} 台のデバイスがキーを保持",
+    "other": "{n} 台のデバイスがキーを保持"
+  },
+  "web-pages.vault.missing": {
+    "one": "{n} 台の新しいデバイスが未承認",
+    "other": "{n} 台の新しいデバイスが未承認"
+  },
   "web-pages.vault.waits.title": "キーの更新待ち",
   "web-pages.vault.waits.mine": "削除されたデバイスがあります。あなたのデバイスが station「{station}」に接続すると自動で新しいキーに更新されます。それまでは閲覧と使用はできますが、変更はできません",
   "web-pages.vault.waits.theirs": "削除されたデバイスがあります。{owner} のデバイスが station「{station}」に接続すると自動で新しいキーに更新されます。それまでは閲覧と使用はできますが、変更はできません",
@@ -2061,9 +2175,15 @@
   "web-pages.vault.promptOwnerSelf": "{name}（自分）",
   "web-pages.vault.promptAskedAt": "リクエスト日時",
   "web-pages.vault.promptScopeWorkspace": "チーム共有キー保管庫（保管庫内のシークレットを復号・使用可能）",
-  "web-pages.vault.promptScopeWorkspaceItems": { "one": "共有ワークスペースのキー保管庫 ・ {n} 件のシークレット（承認すると、この共有キー保管庫内のシークレットを復号して使用できます）", "other": "共有ワークスペースのキー保管庫 ・ {n} 件のシークレット（承認すると、この共有キー保管庫内のシークレットを復号して使用できます）" },
+  "web-pages.vault.promptScopeWorkspaceItems": {
+    "one": "共有ワークスペースのキー保管庫 ・ {n} 件のシークレット（承認すると、この共有キー保管庫内のシークレットを復号して使用できます）",
+    "other": "共有ワークスペースのキー保管庫 ・ {n} 件のシークレット（承認すると、この共有キー保管庫内のシークレットを復号して使用できます）"
+  },
   "web-pages.vault.promptScopePersonal": "個人用キー保管庫（保管庫内のシークレットを復号して使用可能）",
-  "web-pages.vault.promptScopePersonalItems": { "one": "個人用キー保管庫 ・ {n} 件のシークレット（承認すると、この個人用キー保管庫内のシークレットを復号して使用できます）", "other": "個人用キー保管庫 ・ {n} 件のシークレット（承認すると、この個人用キー保管庫内のシークレットを復号して使用できます）" },
+  "web-pages.vault.promptScopePersonalItems": {
+    "one": "個人用キー保管庫 ・ {n} 件のシークレット（承認すると、この個人用キー保管庫内のシークレットを復号して使用できます）",
+    "other": "個人用キー保管庫 ・ {n} 件のシークレット（承認すると、この個人用キー保管庫内のシークレットを復号して使用できます）"
+  },
   "web-pages.vault.thisDeviceCodeLabel": "このデバイスの確認コード：",
   "web-pages.vault.thisDeviceCodeHint": "（承認済みデバイスで一致を確認してから承認してください）",
   "web-pages.vault.devicesDialog.title": "キー保管庫のデバイス",
@@ -2079,7 +2199,10 @@
   "web-pages.vault.recover": "リカバリーコードを使用",
   "web-pages.vault.recoverGo": "復元",
   "web-pages.vault.recoverLead": "24 個の単語をスペース区切りで入力してください",
-  "web-pages.vault.recovered": { "one": "{n} 個のキー保管庫を復元しました", "other": "{n} 個のキー保管庫を復元しました" },
+  "web-pages.vault.recovered": {
+    "one": "{n} 個のキー保管庫を復元しました",
+    "other": "{n} 個のキー保管庫を復元しました"
+  },
   "web-pages.vault.recoveredNone": "一致するキー保管庫が見つかりませんでした",
   "web-pages.vault.editor.new": "シークレットを追加",
   "web-pages.vault.editor.name": "名前",
@@ -2132,7 +2255,10 @@
   "web-pages.vault.deleted": "削除しました",
   "web-pages.vault.deleteVault": "このキー保管庫を削除",
   "web-pages.vault.deleteVaultEmpty": "このキー保管庫にシークレットはありません",
-  "web-pages.vault.deleteVaultBody": { "one": "保管庫内の {n} 件のシークレットも削除され、元に戻せません。承認済みの許可は期限まで有効です", "other": "保管庫内の {n} 件のシークレットも削除され、元に戻せません。承認済みの許可は期限まで有効です" },
+  "web-pages.vault.deleteVaultBody": {
+    "one": "保管庫内の {n} 件のシークレットも削除され、元に戻せません。承認済みの許可は期限まで有効です",
+    "other": "保管庫内の {n} 件のシークレットも削除され、元に戻せません。承認済みの許可は期限まで有効です"
+  },
   "web-pages.vault.show": "表示",
   "web-pages.vault.hide": "非表示",
   "web-pages.vault.forAgents": "agent 利用可",
@@ -2231,8 +2357,14 @@
   "web-pages.files.split": "分割表示",
   "web-pages.files.unsplit": "分割を解除",
   "web-pages.files.transfers": "転送",
-  "web-pages.files.transfersGoing": { "one": "{n} 件の転送 ・ {percent}% ・ {total}", "other": "{n} 件の転送 ・ {percent}% ・ {total}" },
-  "web-pages.files.transfersGoingRate": { "one": "{n} 件の転送 ・ {percent}% ・ {total} ・ {rate}/s", "other": "{n} 件の転送 ・ {percent}% ・ {total} ・ {rate}/s" },
+  "web-pages.files.transfersGoing": {
+    "one": "{n} 件の転送 ・ {percent}% ・ {total}",
+    "other": "{n} 件の転送 ・ {percent}% ・ {total}"
+  },
+  "web-pages.files.transfersGoingRate": {
+    "one": "{n} 件の転送 ・ {percent}% ・ {total} ・ {rate}/s",
+    "other": "{n} 件の転送 ・ {percent}% ・ {total} ・ {rate}/s"
+  },
   "web-pages.files.transferWhat": "転送",
   "web-pages.files.copyWhat": "コピー",
   "web-pages.files.into": "→ {to}",
@@ -2241,17 +2373,26 @@
   "web-pages.files.startKeeping": "キャッシュを開始",
   "web-pages.files.fromInto": "{from} → {to}",
   "web-pages.files.moving": "移動 {way}",
-  "web-pages.files.filesCount": { "one": "{n} 個のファイル", "other": "{n} 個のファイル" },
+  "web-pages.files.filesCount": {
+    "one": "{n} 個のファイル",
+    "other": "{n} 個のファイル"
+  },
   "web-pages.files.cancelTransfer": "転送をキャンセル",
   "web-pages.files.show": "表示",
   "web-pages.files.clash": "「{folder}」にはすでに「{name}」があります",
   "web-pages.files.clashFolder": "「{folder}」にはすでにフォルダ「{name}」があります",
-  "web-pages.files.clashCount": { "one": "全 {n} 項目、うち {clashes} 項目が重複", "other": "全 {n} 項目、うち {clashes} 項目が重複" },
+  "web-pages.files.clashCount": {
+    "one": "全 {n} 項目、うち {clashes} 項目が重複",
+    "other": "全 {n} 項目、うち {clashes} 項目が重複"
+  },
   "web-pages.files.coming": "追加する項目",
   "web-pages.files.there": "既存の項目",
   "web-pages.files.folder": "フォルダ",
   "web-pages.files.replaceNote": "置き換えると、元の項目はそのマシンのゴミ箱に移動します。",
-  "web-pages.files.applyAll": { "one": "残り {n} 項目にも同じ操作を適用", "other": "残り {n} 項目にも同じ操作を適用" },
+  "web-pages.files.applyAll": {
+    "one": "残り {n} 項目にも同じ操作を適用",
+    "other": "残り {n} 項目にも同じ操作を適用"
+  },
   "web-pages.files.skip": "スキップ",
   "web-pages.files.copyHere": "ドロップして「{name}」にコピー",
   "web-pages.files.moveHere": "ドロップして「{name}」に移動",
@@ -2285,7 +2426,10 @@
   "web-pages.files.showPreview": "プレビューを表示",
   "web-pages.files.hidePreview": "プレビューを非表示",
   "web-pages.files.previewNone": "ファイルを選択してプレビュー",
-  "web-pages.files.previewMany": { "one": "{n} 項目を選択中", "other": "{n} 項目を選択中" },
+  "web-pages.files.previewMany": {
+    "one": "{n} 項目を選択中",
+    "other": "{n} 項目を選択中"
+  },
   "web-pages.files.previewPlay": "ダブルクリックで再生",
   "web-pages.files.previewFolder": "ダブルクリックでフォルダを開く",
   "web-pages.files.previewOpen": "ダブルクリックで開く",
@@ -2758,10 +2902,16 @@
   "web-pages.vault.workspaceCreateWhat": "ワークスペースのキー保管庫の作成",
   "web-pages.vault.workspaceCreated": "ワークスペースのキー保管庫を作成しました",
   "web-pages.vault.deleteNamed": "{name} を削除",
-  "web-pages.vault.deleteWorkspaceBody": { "one": "削除すると、メンバー全員がこのキー保管庫内の {n} 件のシークレットにアクセスできなくなり、復元できません。すでに承認済みの権限は有効期限まで維持されます", "other": "削除すると、メンバー全員がこのキー保管庫内の {n} 件のシークレットにアクセスできなくなり、復元できません。すでに承認済みの権限は有効期限まで維持されます" },
+  "web-pages.vault.deleteWorkspaceBody": {
+    "one": "削除すると、メンバー全員がこのキー保管庫内の {n} 件のシークレットにアクセスできなくなり、復元できません。すでに承認済みの権限は有効期限まで維持されます",
+    "other": "削除すると、メンバー全員がこのキー保管庫内の {n} 件のシークレットにアクセスできなくなり、復元できません。すでに承認済みの権限は有効期限まで維持されます"
+  },
   "web-pages.vault.deleteWorkspaceEmpty": "削除すると、メンバー全員がこの共有キー保管庫を使用できなくなります",
   "web-pages.vault.members.title": "共有メンバー",
-  "web-pages.vault.members.count": { "one": "{n} 人のメンバー", "other": "{n} 人のメンバー" },
+  "web-pages.vault.members.count": {
+    "one": "{n} 人のメンバー",
+    "other": "{n} 人のメンバー"
+  },
   "web-pages.vault.members.dialogTitle": "ワークスペースのキー保管庫メンバー",
   "web-pages.vault.members.you": "現在のアカウント",
   "web-pages.vault.members.rekeyNote": "メンバーを削除すると、キー保管庫のマスターキーが自動的にローテーションされ、すべての項目が再暗号化されます。",

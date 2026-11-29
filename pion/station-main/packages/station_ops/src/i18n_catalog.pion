@@ -41,11 +41,11 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 912
-pub let CATALOG_ZH_TW_COUNT : Int = 912
-pub let CATALOG_EN_COUNT : Int = 912
-pub let CATALOG_JA_COUNT : Int = 912
-pub let CATALOG_KO_COUNT : Int = 912
+pub let CATALOG_ZH_COUNT : Int = 919
+pub let CATALOG_ZH_TW_COUNT : Int = 919
+pub let CATALOG_EN_COUNT : Int = 919
+pub let CATALOG_JA_COUNT : Int = 919
+pub let CATALOG_KO_COUNT : Int = 919
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -131,6 +131,11 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.claudeAuth.refreshRefused" => Some(CatalogEntry::Plain("Claude 登录续期被拒绝（{status}），请重新登录"))
     "station.claudeAuth.refreshUnavailable" => Some(CatalogEntry::Plain("Claude 登录暂时无法续期（{status}），请稍后重试"))
     "station.claudeAuth.saveFailed" => Some(CatalogEntry::Plain("无法保存续期后的 Claude 登录"))
+    "station.claudeToken.claudeOnly" => Some(CatalogEntry::Plain("只有 Claude 订阅账号可以用令牌登录"))
+    "station.claudeToken.notToken" => Some(CatalogEntry::Plain("这不是 claude setup-token 生成的令牌，它应以 sk-ant-oat 开头"))
+    "station.claudeToken.refused" => Some(CatalogEntry::Plain("Anthropic 拒绝了这个令牌（{status}），请重新运行 claude setup-token 生成一个"))
+    "station.claudeToken.saveFailed" => Some(CatalogEntry::Plain("无法保存这个 Claude 令牌"))
+    "station.claudeToken.unchecked" => Some(CatalogEntry::Plain("暂时无法向 Anthropic 验证这个令牌（{status}），没有做任何改动，请稍后重试"))
     "station.cli.badChannel" => Some(CatalogEntry::Plain("channel 必须是 stable 或 beta，不是 {channel}"))
     "station.cli.held" => Some(CatalogEntry::Plain("另一个 still.fail station 正在运行这个数据目录（{dir}）；同一台机器上的一个数据目录只能运行一个 station"))
     "station.cli.joined" => Some(CatalogEntry::Plain("已加入 workspace「{workspace}」，此 station 名为「{name}」（{id}）"))
@@ -657,6 +662,8 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.quota.agyVerify" => Some(CatalogEntry::Plain("Google 要求先验证这个账号才能用 Antigravity：用这个 Google 账号登录 accounts.google.com，按提示完成验证，再重新查询额度"))
     "station.quota.agyVerifyAt" => Some(CatalogEntry::Plain("Google 要求先验证这个账号才能用 Antigravity。用登录了这个 Google 账号的浏览器打开下面的链接完成验证，然后重新查询额度\n{url}"))
     "station.quota.chatgptNoWindows" => Some(CatalogEntry::Plain("ChatGPT 没有返回额度信息"))
+    "station.quota.claudeTokenNoReset" => Some(CatalogEntry::Plain("用 claude setup-token 登录的账号无法重置额度"))
+    "station.quota.claudeTokenUnsupported" => Some(CatalogEntry::Plain("用 claude setup-token 登录的账号无法显示额度，改用浏览器登录可查看额度"))
     "station.quota.codexBlocked" => Some(CatalogEntry::Plain("ChatGPT 账号已被停用"))
     "station.quota.codexFailed" => Some(CatalogEntry::Plain("暂时无法查询 ChatGPT 额度，请稍后重试"))
     "station.quota.codexLogin" => Some(CatalogEntry::Plain("ChatGPT 登录已失效，请重新登录"))
@@ -1049,6 +1056,11 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.claudeAuth.refreshRefused" => Some(CatalogEntry::Plain("Claude 登入續期被拒絕（{status}），請重新登入"))
     "station.claudeAuth.refreshUnavailable" => Some(CatalogEntry::Plain("Claude 登入暫時無法續期（{status}），請稍後重試"))
     "station.claudeAuth.saveFailed" => Some(CatalogEntry::Plain("無法儲存續期後的 Claude 登入"))
+    "station.claudeToken.claudeOnly" => Some(CatalogEntry::Plain("只有 Claude 訂閱帳號可以用權杖登入"))
+    "station.claudeToken.notToken" => Some(CatalogEntry::Plain("這不是 claude setup-token 產生的權杖，它應以 sk-ant-oat 開頭"))
+    "station.claudeToken.refused" => Some(CatalogEntry::Plain("Anthropic 拒絕了這個權杖（{status}），請重新執行 claude setup-token 產生一個新的"))
+    "station.claudeToken.saveFailed" => Some(CatalogEntry::Plain("無法儲存這個 Claude 權杖"))
+    "station.claudeToken.unchecked" => Some(CatalogEntry::Plain("暫時無法向 Anthropic 驗證這個權杖（{status}），未做任何變更，請稍後重試"))
     "station.cli.badChannel" => Some(CatalogEntry::Plain("channel 必須是 stable 或 beta，不是 {channel}"))
     "station.cli.held" => Some(CatalogEntry::Plain("另一個 still.fail station 正在執行這個資料目錄（{dir}）；同一台機器上的一個資料目錄只能執行一個 station"))
     "station.cli.joined" => Some(CatalogEntry::Plain("已加入 workspace「{workspace}」，此 station 名為「{name}」（{id}）"))
@@ -1575,6 +1587,8 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.quota.agyVerify" => Some(CatalogEntry::Plain("Google 要求先驗證此帳號才能使用 Antigravity：請以此 Google 帳號登入 accounts.google.com，依提示完成驗證，再重新查詢額度"))
     "station.quota.agyVerifyAt" => Some(CatalogEntry::Plain("Google 要求先驗證此帳號才能使用 Antigravity。請在已登入此 Google 帳號的瀏覽器中開啟下方連結完成驗證，然後重新查詢額度\n{url}"))
     "station.quota.chatgptNoWindows" => Some(CatalogEntry::Plain("ChatGPT 未傳回額度資訊"))
+    "station.quota.claudeTokenNoReset" => Some(CatalogEntry::Plain("用 claude setup-token 登入的帳號無法重設額度"))
+    "station.quota.claudeTokenUnsupported" => Some(CatalogEntry::Plain("用 claude setup-token 登入的帳號無法顯示額度，改用瀏覽器登入可查看額度"))
     "station.quota.codexBlocked" => Some(CatalogEntry::Plain("ChatGPT 帳號已被停用"))
     "station.quota.codexFailed" => Some(CatalogEntry::Plain("暫時無法查詢 ChatGPT 額度，請稍後重試"))
     "station.quota.codexLogin" => Some(CatalogEntry::Plain("ChatGPT 登入已失效，請重新登入"))
@@ -1967,6 +1981,11 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.claudeAuth.refreshRefused" => Some(CatalogEntry::Plain("Claude sign-in renewal refused ({status}); sign in again"))
     "station.claudeAuth.refreshUnavailable" => Some(CatalogEntry::Plain("Can't renew Claude sign-in now ({status}); try again later"))
     "station.claudeAuth.saveFailed" => Some(CatalogEntry::Plain("Couldn't save renewed Claude sign-in"))
+    "station.claudeToken.claudeOnly" => Some(CatalogEntry::Plain("Only Claude subscriptions can sign in with a token"))
+    "station.claudeToken.notToken" => Some(CatalogEntry::Plain("This isn't a token from claude setup-token; it starts with sk-ant-oat"))
+    "station.claudeToken.refused" => Some(CatalogEntry::Plain("Anthropic refused this token ({status}); run claude setup-token again to make a new one"))
+    "station.claudeToken.saveFailed" => Some(CatalogEntry::Plain("Couldn't save this Claude token"))
+    "station.claudeToken.unchecked" => Some(CatalogEntry::Plain("Couldn't check this token with Anthropic ({status}); nothing was changed, try again later"))
     "station.cli.badChannel" => Some(CatalogEntry::Plain("channel must be stable or beta, not {channel}"))
     "station.cli.held" => Some(CatalogEntry::Plain("Another still.fail station is running on this data directory ({dir}); only one station can run on a data directory on one machine"))
     "station.cli.joined" => Some(CatalogEntry::Plain("Joined workspace “{workspace}” as station “{name}” ({id})"))
@@ -2493,6 +2512,8 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.quota.agyVerify" => Some(CatalogEntry::Plain("Google needs this account verified before it can use Antigravity: sign in to accounts.google.com with this Google account, follow the prompts to verify it, then check the quota again"))
     "station.quota.agyVerifyAt" => Some(CatalogEntry::Plain("Google needs this account verified before it can use Antigravity. Open the link below in a browser signed in to this Google account, verify it, then check the quota again\n{url}"))
     "station.quota.chatgptNoWindows" => Some(CatalogEntry::Plain("ChatGPT returned no usage limits"))
+    "station.quota.claudeTokenNoReset" => Some(CatalogEntry::Plain("Accounts signed in with claude setup-token can't reset limits"))
+    "station.quota.claudeTokenUnsupported" => Some(CatalogEntry::Plain("This login cannot show its quota. Sign in with a browser to see it."))
     "station.quota.codexBlocked" => Some(CatalogEntry::Plain("The ChatGPT account has been suspended"))
     "station.quota.codexFailed" => Some(CatalogEntry::Plain("Couldn't check the ChatGPT allowance. Try again later."))
     "station.quota.codexLogin" => Some(CatalogEntry::Plain("ChatGPT sign-in is no longer valid. Sign in again."))
@@ -2885,6 +2906,11 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.claudeAuth.refreshRefused" => Some(CatalogEntry::Plain("Claude サインインの更新が拒否されました（{status}）。再度サインインしてください"))
     "station.claudeAuth.refreshUnavailable" => Some(CatalogEntry::Plain("現在 Claude サインインを更新できません（{status}）。しばらくしてから再試行してください"))
     "station.claudeAuth.saveFailed" => Some(CatalogEntry::Plain("更新した Claude サインインを保存できませんでした"))
+    "station.claudeToken.claudeOnly" => Some(CatalogEntry::Plain("トークンでサインインできるのは Claude サブスクリプションのみです"))
+    "station.claudeToken.notToken" => Some(CatalogEntry::Plain("claude setup-token で生成されたトークンではありません（sk-ant-oat で始まります）"))
+    "station.claudeToken.refused" => Some(CatalogEntry::Plain("Anthropic がこのトークンを拒否しました（{status}）。claude setup-token を再実行して新しいトークンを作成してください"))
+    "station.claudeToken.saveFailed" => Some(CatalogEntry::Plain("この Claude トークンを保存できませんでした"))
+    "station.claudeToken.unchecked" => Some(CatalogEntry::Plain("Anthropic でこのトークンを確認できませんでした（{status}）。何も変更されていません。しばらくしてから再試行してください"))
     "station.cli.badChannel" => Some(CatalogEntry::Plain("channel は {channel} ではなく、stable または beta である必要があります"))
     "station.cli.held" => Some(CatalogEntry::Plain("別の still.fail station がこのデータディレクトリ（{dir}）で実行中です。1 台のマシン上で 1 つのデータディレクトリにつき実行できる station は 1 つだけです"))
     "station.cli.joined" => Some(CatalogEntry::Plain("ワークスペース「{workspace}」に station「{name}」（{id}）として参加しました"))
@@ -3411,6 +3437,8 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.quota.agyVerify" => Some(CatalogEntry::Plain("Antigravity を使用するには Google によるこのアカウントの確認が必要です。この Google アカウントで accounts.google.com にサインインし、画面の案内に従って確認を完了してから、利用枠をもう一度確認してください"))
     "station.quota.agyVerifyAt" => Some(CatalogEntry::Plain("Antigravity を使用するには Google によるこのアカウントの確認が必要です。この Google アカウントにサインインしているブラウザで以下のリンクを開いて確認を完了してから、利用枠をもう一度確認してください\n{url}"))
     "station.quota.chatgptNoWindows" => Some(CatalogEntry::Plain("ChatGPT から利用枠の情報が返されませんでした"))
+    "station.quota.claudeTokenNoReset" => Some(CatalogEntry::Plain("claude setup-token でサインインしたアカウントはクォータをリセットできません"))
+    "station.quota.claudeTokenUnsupported" => Some(CatalogEntry::Plain("このログインではクォータを表示できません。ブラウザでサインインすると確認できます。"))
     "station.quota.codexBlocked" => Some(CatalogEntry::Plain("ChatGPT アカウントが停止されています"))
     "station.quota.codexFailed" => Some(CatalogEntry::Plain("現在 ChatGPT の利用枠を確認できません。しばらくしてからもう一度お試しください。"))
     "station.quota.codexLogin" => Some(CatalogEntry::Plain("ChatGPT のサインインが無効になりました。再度サインインしてください。"))
@@ -3803,6 +3831,11 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.claudeAuth.refreshRefused" => Some(CatalogEntry::Plain("Claude 로그인 갱신이 거부되었습니다({status}). 다시 로그인하세요"))
     "station.claudeAuth.refreshUnavailable" => Some(CatalogEntry::Plain("지금은 Claude 로그인을 갱신할 수 없습니다({status}). 잠시 후 다시 시도하세요"))
     "station.claudeAuth.saveFailed" => Some(CatalogEntry::Plain("갱신된 Claude 로그인을 저장하지 못했습니다"))
+    "station.claudeToken.claudeOnly" => Some(CatalogEntry::Plain("Claude 구독 계정만 토큰으로 로그인할 수 있습니다"))
+    "station.claudeToken.notToken" => Some(CatalogEntry::Plain("claude setup-token으로 생성된 토큰이 아닙니다(sk-ant-oat로 시작합니다)"))
+    "station.claudeToken.refused" => Some(CatalogEntry::Plain("Anthropic이 이 토큰을 거부했습니다({status}). claude setup-token을 다시 실행해 새 토큰을 만드세요"))
+    "station.claudeToken.saveFailed" => Some(CatalogEntry::Plain("이 Claude 토큰을 저장할 수 없습니다"))
+    "station.claudeToken.unchecked" => Some(CatalogEntry::Plain("Anthropic에서 이 토큰을 확인할 수 없습니다({status}). 아무 것도 변경되지 않았습니다. 나중에 다시 시도하세요"))
     "station.cli.badChannel" => Some(CatalogEntry::Plain("channel은 {channel} 값이 아니라 stable 또는 beta여야 합니다"))
     "station.cli.held" => Some(CatalogEntry::Plain("다른 still.fail station이 이 데이터 디렉터리({dir})에서 실행 중입니다. 한 머신의 동일한 데이터 디렉터리에서는 하나의 station만 실행할 수 있습니다"))
     "station.cli.joined" => Some(CatalogEntry::Plain("워크스페이스 “{workspace}”에 station “{name}”({id})으로 참여했습니다"))
@@ -4329,6 +4362,8 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.quota.agyVerify" => Some(CatalogEntry::Plain("Antigravity를 사용하려면 먼저 Google 계정 인증이 필요합니다. 이 Google 계정으로 accounts.google.com 페이지에 로그인하여 안내에 따라 인증을 완료한 뒤 한도를 다시 조회하세요"))
     "station.quota.agyVerifyAt" => Some(CatalogEntry::Plain("Antigravity를 사용하려면 먼저 Google 계정 인증이 필요합니다. 이 Google 계정으로 로그인된 브라우저에서 아래 링크를 열어 인증을 완료한 뒤 한도를 다시 조회하세요\n{url}"))
     "station.quota.chatgptNoWindows" => Some(CatalogEntry::Plain("ChatGPT에서 한도 정보를 반환하지 않았습니다"))
+    "station.quota.claudeTokenNoReset" => Some(CatalogEntry::Plain("claude setup-token으로 로그인한 계정은 할당량을 초기화할 수 없습니다"))
+    "station.quota.claudeTokenUnsupported" => Some(CatalogEntry::Plain("이 로그인에서는 할당량을 표시할 수 없습니다. 브라우저로 로그인하면 확인할 수 있습니다."))
     "station.quota.codexBlocked" => Some(CatalogEntry::Plain("ChatGPT 계정이 정지되었습니다"))
     "station.quota.codexFailed" => Some(CatalogEntry::Plain("ChatGPT 한도를 확인할 수 없습니다. 잠시 후 다시 시도하세요."))
     "station.quota.codexLogin" => Some(CatalogEntry::Plain("ChatGPT 로그인이 만료되었습니다. 다시 로그인하세요."))

@@ -113,6 +113,8 @@ export interface OperationParams {
   "profile.login": { id: string };
   "profile.cancelLogin": { id: string };
   "profile.loginCode": { id: string; code?: string | null | undefined };
+  "profile.loginToken": { id: string; token: string };
+  "profile.newClaudeToken": { token: string; login?: string | null | undefined };
   "login.new": { runtime?: string | null | undefined; access?: string | null | undefined; service?: string | null | undefined };
   "login.code": { id: string; code?: string | null | undefined };
   "login.drop": { id: string };
@@ -337,6 +339,8 @@ export function bindStationOperations(call: Call) {
     profileLogin: <T = unknown>(params: OperationParams["profile.login"]) => call("profile.login", params) as Promise<T>,
     profileCancelLogin: <T = unknown>(params: OperationParams["profile.cancelLogin"]) => call("profile.cancelLogin", params) as Promise<T>,
     profileLoginCode: <T = unknown>(params: OperationParams["profile.loginCode"]) => call("profile.loginCode", params) as Promise<T>,
+    profileLoginToken: <T = unknown>(params: OperationParams["profile.loginToken"]) => call("profile.loginToken", params) as Promise<T>,
+    profileNewClaudeToken: <T = unknown>(params: OperationParams["profile.newClaudeToken"]) => call("profile.newClaudeToken", params) as Promise<T>,
     loginNew: <T = unknown>(params: OperationParams["login.new"] = {}) => call("login.new", params) as Promise<T>,
     loginCode: <T = unknown>(params: OperationParams["login.code"]) => call("login.code", params) as Promise<T>,
     loginDrop: <T = unknown>(params: OperationParams["login.drop"]) => call("login.drop", params) as Promise<T>,

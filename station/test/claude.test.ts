@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { ClaudeDriver, type ClaudeDriverOptions, SILENT_SUBAGENTS, SUBAGENT_HOOK, type Turn, backgroundOf, hooksOf } from "../src/agents/claude.ts";
 import { turnAfter } from "./reference/live.ts";
 import { RenewRefused } from "../src/accounts/console.ts";
+import { claudeOAuthToken, saveClaudeToken } from "../src/accounts/oauth.ts";
 import { Said } from "../src/ops/i18n.ts";
 import { REPO_RULES_COMMAND, REPO_RULES_HOOK, hookCommand, hookNode } from "../src/agents/repo-rules.ts";
 import { SLACK_SPOKEN, SPEAKS } from "../src/tools/mcp.ts";
@@ -687,6 +688,36 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     assert.equal((outcome(l3.events) as { reason?: string }).reason, "auth");
     assert.equal(readFileSync(join(o3.profile.home, ".credentials.json"), "utf8"), o3.creds);
     await s3.dispose();
+  });
+
+  test("a local subscription on a token `claude setup-token` made runs on it renewed in place: refused, a newer one pasted is given, else it is told none and the turn fails on authentication", async () => {
+    const first = "sk-ant-oat01-FIRSTFIRSTFIRSTFIRSTFIRST";
+    const pasted = "sk-ant-oat01-PASTEDPASTEDPASTEDPASTED";
+    const base = options();
+    const o = { ...base, profile: { ...base.profile, id: "sub", access: { kind: "subscription" as const } } };
+    await saveClaudeToken(o.profile.home, first, Date.now(), "zh");
+    // As the accounts hand a local subscription's token (accounts/index.ts `claudeToken`): its file read, never renewed
+    // at a token endpoint (it has no refresh token to send one).
+    const d = driver(undefined, async (p, rejected) => {
+      const [token, expiresAt] = await claudeOAuthToken({}, p.home, rejected ?? null, "http://127.0.0.1:1/token", "zh", 3_600_000);
+      return { token, expiresAt };
+    });
+    const l = listen();
+    const session = await d.open(o, l.push);
+    await session.prompt("expired");
+    await l.until(ended(1));
+    const env = JSON.parse(readFileSync(o.dump, "utf8").trim()).env;
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, first);
+    assert.equal(env.CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH, "1");
+    assert.equal((outcome(l.events) as { reason?: string }).reason, "auth", "refused, none newer: failed on authentication");
+    assert.equal(stdin(o.dump).filter((m) => m.type === "control_response").at(-1).response.response.reason, "refresh_failed");
+    // A newer token pasted meanwhile (accounts/claude-token.ts): the process goes on with it, not started again.
+    await saveClaudeToken(o.profile.home, pasted, Date.now(), "zh");
+    await session.prompt("expired");
+    await l.until(ended(2));
+    assert.deepEqual(outcome(l.events, 1), { kind: "completed" });
+    assert.equal(said(l.events), `token:${pasted}`);
+    await session.dispose();
   });
 
   for (const crashed of [false, true]) {

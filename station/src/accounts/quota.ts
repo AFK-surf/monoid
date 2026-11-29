@@ -20,7 +20,7 @@ import type { Profile } from "../sessions/config.ts";
 import { accessKind, KIMI_CODE, kimiSignedIn } from "../agents/profiles.ts";
 import { readKimi } from "./kimi.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
-import { claudeOAuthToken } from "./oauth.ts";
+import { claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { RenewRefused } from "./console.ts";
 import { claudeAuthStatus, type ProfileQuota, type QuotaWindow, URLS, type Urls } from "./profiles.ts";
 import { profileFetch } from "../ops/agent-env.ts";
@@ -151,6 +151,8 @@ async function opencode(urls: Urls, key: string, lang: Lang): Promise<ProfileQuo
 /// token is not good. `home`: the profile's (null: the machine's own login). `version`: the installed Claude Code's,
 /// which its limit resets are offered to (none: they are not asked).
 export async function claudeWithRefresh(env: Env, home: string | null, urls: Urls = URLS, lang: Lang = stationLang(), version: string | null = null): Promise<ProfileQuota> {
+  // A token `claude setup-token` made may not read the account's allowance (claude-token.ts): not asked.
+  if (home !== null && (await claudeTokenLoginIn(home))) return quota("unsupported", [], tr(lang, "station.quota.claudeTokenUnsupported"));
   const [token] = await claudeOAuthToken(env, home, null, urls.claudeToken, lang, undefined, undefined, version);
   const [first, unauthorized] = await claudeUsageResponse(urls.anthropic, token, lang, version);
   if (!unauthorized) return first;
@@ -168,6 +170,9 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
   const response = await get(`${base}${version !== null ? USAGE_PATH : "/api/oauth/usage"}`, claudeHeaders(token, version));
   if (!response.ok) {
     const text = await refusalText(response);
+    // A token with no leave to read the account (`claude setup-token`'s, one asked of before it was known for one) is
+    // not refused: its allowance is only not told.
+    if (response.status === 403 && text.includes("oauth_scope_insufficient")) return [quota("unsupported", [], tr(lang, "station.quota.claudeTokenUnsupported")), false];
     // An account the provider refuses stays blocked; otherwise a 401 or a 403 is the OAuth token refused (one revoked is
     // answered 403, FB-44): renewed and asked again, then the login is over.
     if (!blocked(text) && claudeAuthStatus(response.status)) return [quota("unavailable", [], tr(lang, "station.quota.signInExpired")), true];

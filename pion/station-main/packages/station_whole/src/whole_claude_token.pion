@@ -1,0 +1,307 @@
+// A Claude subscription signed in by a token `claude setup-token` made (about a year long, `user:inference` alone)
+// rather than by `claude auth login`, 1:1 with Node `station/src/accounts/claude-token.ts` and `oauth.ts`
+// (`saveClaudeToken`, `claudeTokenLogin`): kept as the profile's login in Claude Code's own form with no refresh token,
+// so everything a signed-in login goes through takes it as it is. What it may not do (read the account: its allowance,
+// its profile) is said where that is asked (quota: `station.quota.claudeTokenUnsupported`).
+
+import "base_codec"
+import "nodepath"
+import "station_api"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+/// How long a token `claude setup-token` makes is good for (about a year): when one given here is taken to run out.
+pub let CLAUDE_TOKEN_LIFE_MS : Int64 = 31536000000L
+
+/// A login with a refresh token, or one that may read the account (`user:profile`), is a sign-in, not a token.
+pub fn claude_token_login(oauth : base_codec::Json) -> Bool {
+  match oauth {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  match base_codec::json_get(oauth, "refreshToken") {
+    Some(base_codec::Json::Str(r)) if r != "" => return false
+    _ => ()
+  }
+  match base_codec::json_get(oauth, "scopes") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) if s == "user:profile" => return false
+          _ => ()
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Whether the text of a `.credentials.json` holds such a token login (false when unreadable).
+pub fn claude_token_login_text(raw : String) -> Bool {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
+      Some(oa) => claude_token_login(oa)
+      None => false
+    }
+    base_codec::JsonParseResult::Err(_) => false
+  }
+}
+
+fn claude_token_is_space(c : Int) -> Bool {
+  c == 32 || (c >= 9 && c <= 13) || c == 160 || c == 5760 || (c >= 8192 && c <= 8202)
+  || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288 || c == 65279
+}
+
+/// A pasted token as `claude setup-token` printed it: whitespace a terminal wrapped it with taken out. `None` when what
+/// was pasted is not one (a code of `claude auth login`, a key of the API): `^sk-ant-oat\d*-[A-Za-z0-9_-]{16,}$`.
+pub fn claude_token_of(pasted : String) -> Option[String] {
+  let sb = StringBuilder::new()
+  for i in 0..<pasted.length() {
+    let c = pasted.code_unit_at(i)
+    if !claude_token_is_space(c) {
+      if c > 127 {
+        return None
+      }
+      sb.write_byte(c.to_byte())
+    }
+  }
+  let token = sb.to_string()
+  let prefix = "sk-ant-oat"
+  if !token.starts_with(prefix) {
+    return None
+  }
+  let mut i = prefix.length()
+  while i < token.length() && token.code_unit_at(i) >= 48 && token.code_unit_at(i) <= 57 {
+    i = i + 1
+  }
+  if i >= token.length() || token.code_unit_at(i) != 45 {
+    return None
+  }
+  i = i + 1
+  if token.length() - i < 16 {
+    return None
+  }
+  while i < token.length() {
+    let c = token.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+    if !ok {
+      return None
+    }
+    i = i + 1
+  }
+  Some(token)
+}
+
+/// Whether the `/v1/models` check answered: `Ok` for 200; 401/403 refused (400); anything else or no answer (`None`) is
+/// not asked (502) and nothing is changed.
+pub fn claude_token_check_outcome(
+  status : Option[Int],
+  lang : station_ops::Lang,
+) -> Result[Unit, station_api::ApiError] {
+  match status {
+    Some(200) => Ok(())
+    Some(s) if s == 401 || s == 403 => Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.claudeToken.refused", [("status", s.to_string())])))
+    Some(s) => Err(station_api::ApiError::new(502, station_ops::tr(lang, "station.claudeToken.unchecked", [("status", s.to_string())])))
+    None => Err(station_api::ApiError::new(502, station_ops::tr(lang, "station.claudeToken.unchecked", [("status", "-")])))
+  }
+}
+
+/// `POST /profiles/claude-token` before anything is asked of Anthropic: any member who is not read-only; the token
+/// checked for its form. The token.
+pub fn claude_token_precheck_new(
+  viewer : station_api::Viewer,
+  body : base_codec::Json,
+  lang : station_ops::Lang,
+) -> Result[String, station_api::ApiError] {
+  if viewer.is_read_only() {
+    return Err(station_api::ApiError::new(403, "read-only members cannot sign in profiles"))
+  }
+  claude_token_form(body, lang)
+}
+
+/// `POST /profiles/:id/login-token` before anything is asked of Anthropic, in Node's order: unknown (404), not a Claude
+/// subscription (400), a machine's (400), borrowed (409), then the token's form (400). The token.
+pub fn claude_token_precheck_give(
+  viewer : station_api::Viewer,
+  entry : Option[base_codec::Json],
+  id : String,
+  body : base_codec::Json,
+  lang : station_ops::Lang,
+) -> Result[String, station_api::ApiError] {
+  if viewer.is_read_only() {
+    return Err(station_api::ApiError::new(403, "read-only members cannot sign in profiles"))
+  }
+  let e = match entry {
+    Some(e) => e
+    None => return Err(station_api::ApiError::new(404, "unknown profile " + id))
+  }
+  let rt = match json_field_str(e, "runtime") { Some(s) => s, None => "" }
+  let kind = match base_codec::json_get(e, "access") {
+    Some(acc) => match json_field_str(acc, "kind") { Some(k) => k, None => "" }
+    None => ""
+  }
+  if rt != "claude" || kind != "subscription" {
+    return Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.claudeToken.claudeOnly")))
+  }
+  if json_field_bool(e, "machine") == Some(true) {
+    return Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.admin.loginOnMachine")))
+  }
+  if is_profile_borrowed(e) {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.share.borrowedEdit")))
+  }
+  claude_token_form(body, lang)
+}
+
+fn claude_token_form(body : base_codec::Json, lang : station_ops::Lang) -> Result[String, station_api::ApiError] {
+  let pasted = match base_codec::json_get(body, "token") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  match claude_token_of(pasted) {
+    Some(t) => Ok(t)
+    None => Err(station_api::ApiError::new(400, station_ops::tr(lang, "station.claudeToken.notToken")))
+  }
+}
+
+/// `/api/oauth/usage` answered 403 `oauth_scope_insufficient`: a token that may not read the account, not a login refused.
+pub fn claude_usage_scope_insufficient(status : Int, text : String) -> Bool {
+  status == 403 && text.contains("oauth_scope_insufficient")
+}
+
+/// A Claude profile's local login is a token's, so its allowance cannot be reset (409), as Node: a local non-borrowed
+/// non-machine Claude profile whose `.credentials.json` text is a token login.
+pub fn claude_token_no_reset(
+  entry : base_codec::Json,
+  creds_text : Option[String],
+  lang : station_ops::Lang,
+) -> Option[station_api::ApiError] {
+  if json_field_str(entry, "runtime") != Some("claude") {
+    return None
+  }
+  if json_field_bool(entry, "machine") == Some(true) || is_profile_borrowed(entry) {
+    return None
+  }
+  match creds_text {
+    Some(t) if claude_token_login_text(t) => Some(station_api::ApiError::new(409, station_ops::tr(lang, "station.quota.claudeTokenNoReset")))
+    _ => None
+  }
+}
+
+/// Claude Code's `.credentials.json` text for a token `token` given at `now_ms`: its own form, no refresh token.
+pub fn claude_token_creds_text(token : String, now_ms : Int64) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("claudeAiOauth", base_codec::json_obj([
+      ("accessToken", base_codec::json_str(token)),
+      ("expiresAt", base_codec::json_int64(now_ms + CLAUDE_TOKEN_LIFE_MS)),
+      ("scopes", base_codec::json_arr([base_codec::json_str("user:inference")])),
+    ])),
+  ]))
+}
+
+/// The disk the token is kept on: file ops of the station, an atomic private write, and Claude Code's mkdir locks.
+pub struct ClaudeTokenPort {
+  pub fs : station_jobs::FsPort
+  /// Atomic write with mode `0600`.
+  pub write_private : (String, Bytes) -> Bool
+  /// Takes the mkdir lock `path` (a lock older than 60 s is taken over): `false` when another holds it.
+  pub lock : (String) -> Bool
+  pub unlock : (String) -> Unit
+}
+
+pub fn ClaudeTokenPort::production(fs : station_jobs::FsPort) -> ClaudeTokenPort {
+  ClaudeTokenPort::{
+    fs: fs,
+    write_private: fn(p : String, b : Bytes) -> Bool { station_sys::write_file_atomic(p, b, mode=384) },
+    lock: fn(p : String) -> Bool {
+      if station_sys::mkdir_exclusive(p) {
+        return true
+      }
+      match (fs.lstat)(p) {
+        Some(st) => {
+          if st.mtime_ms > 0L && (host_now_ms(fs) - st.mtime_ms) > 60000L {
+            let _ = station_sys::rmdir(p)
+            return station_sys::mkdir_exclusive(p)
+          }
+          false
+        }
+        None => station_sys::mkdir_exclusive(p)
+      }
+    },
+    unlock: fn(p : String) -> Unit {
+      let _ = station_sys::rmdir(p)
+    },
+  }
+}
+
+fn host_now_ms(fs : station_jobs::FsPort) -> Int64 {
+  (fs.now_ms)()
+}
+
+/// Token `token` (checked) kept as config directory `home`'s login, from `now_ms`, under Claude Code's own locks (the
+/// current `<home>/.oauth_refresh.lock` and the legacy `<realpath(home)>.lock`), then `oauthAccount` (the account of the
+/// login before, which this token never names) dropped from `<home>/.claude.json` and `<home>/claude.json`.
+pub fn give_claude_token(
+  port : ClaudeTokenPort,
+  home : String,
+  token : String,
+  now_ms : Int64,
+  sep : String,
+  lang : station_ops::Lang,
+) -> Result[Unit, station_api::ApiError] {
+  let fail = fn() -> station_api::ApiError {
+    station_api::ApiError::new(500, station_ops::tr(lang, "station.claudeToken.saveFailed"))
+  }
+  if !(port.fs.mkdir_p)(home) {
+    return Err(fail())
+  }
+  let current = nodepath::join(sep, [home, ".oauth_refresh.lock"])
+  if !(port.lock)(current) {
+    return Err(fail())
+  }
+  let real = match (port.fs.realpath)(home) {
+    Some(r) => r
+    None => home
+  }
+  let legacy = real + ".lock"
+  if !(port.lock)(legacy) {
+    (port.unlock)(current)
+    return Err(fail())
+  }
+  let wrote = (port.write_private)(nodepath::join(sep, [home, ".credentials.json"]), claude_token_creds_text(token, now_ms).to_bytes())
+  (port.unlock)(legacy)
+  (port.unlock)(current)
+  if !wrote {
+    return Err(fail())
+  }
+  let names = [".claude.json", "claude.json"]
+  for i in 0..<names.length() {
+    let file = nodepath::join(sep, [home, names[i]])
+    let text = match (port.fs.read_file)(file) {
+      Some(t) => t
+      None => continue
+    }
+    let config = match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => continue
+    }
+    match config {
+      base_codec::Json::Obj(fields) => {
+        let kept : Array[(String, base_codec::Json)] = []
+        for k in 0..<fields.length() {
+          if fields[k].0 != "oauthAccount" {
+            kept.push(fields[k])
+          }
+        }
+        if kept.length() != fields.length() {
+          if !(port.write_private)(file, base_codec::json_stringify(base_codec::json_obj(kept)).to_bytes()) {
+            return Err(fail())
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(())
+}

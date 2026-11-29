@@ -521,7 +521,7 @@ async function profileToken(o: CheckOptions, urls: Urls, lang: Lang): Promise<{ 
   }
 }
 
-async function claudeModels(urls: Urls, token: string, version: string | null = null): Promise<{ models: string[] | null; status: number | null }> {
+export async function claudeModels(urls: Urls, token: string, version: string | null = null): Promise<{ models: string[] | null; status: number | null }> {
   try {
     const response = await get(`${urls.anthropic}/v1/models?limit=100`, {
       authorization: `Bearer ${token}`,

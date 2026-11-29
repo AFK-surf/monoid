@@ -255,6 +255,9 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
     machineLogins: roundCached(round, "st:machineLogins", () => d.accounts?.machineLogins() ?? []),
     // An OpenCode Go profile can be signed in to the OpenCode Console (accounts/console.ts) rather than given a key.
     consoleSignIn: d.accounts !== undefined,
+    // A Claude subscription can be given a token `claude setup-token` made rather than signed in (accounts/claude-token.ts:
+    // POST /profiles/claude-token, POST /profiles/:id/login-token).
+    claudeTokenSignIn: d.accounts !== undefined,
     // It shares profiles and skills with its workspaces' other stations (share/index.ts).
     sharing: d.accounts !== undefined,
     // A profile's stations can follow the workspace's whitelist (share/index.ts `allowAuto`).

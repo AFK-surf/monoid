@@ -1604,6 +1604,11 @@ export interface Overview {
 	 * older than it: not offered).
 	 */
 	consoleSignIn?: boolean;
+	/**
+	 * A Claude subscription can be signed in with a token pasted from `claude setup-token`. Absent from a station older
+	 * than it: not offered.
+	 */
+	claudeTokenSignIn?: boolean;
 	/** The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them). */
 	updates?: SoftwareVersion[];
 	/** Its agents' processes, in a line. */

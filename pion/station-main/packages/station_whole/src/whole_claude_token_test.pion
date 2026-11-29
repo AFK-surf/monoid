@@ -1,0 +1,219 @@
+// Claude `setup-token` sign-in: token form, check outcomes, route refusals, the login kept on disk, the allowance not
+// told and not reset.
+
+import "base_codec"
+import "station_api"
+import "station_jobs"
+import "station_ops"
+
+let CT_TOKEN : String = "sk-ant-oat01-abcdefghijklmnopqrstuvwxyz_0123-ABCD"
+
+fn assert_true(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("assertion failed: " + msg)
+  }
+}
+
+fn assert_str_eq(a : String, b : String) -> Unit {
+  if a != b {
+    panic("expected " + b + " got " + a)
+  }
+}
+
+fn ct_s(o : Option[String]) -> String {
+  match o {
+    Some(s) => s
+    None => panic("expected Some")
+  }
+}
+
+fn ct_j(o : Option[base_codec::Json]) -> base_codec::Json {
+  match o {
+    Some(s) => s
+    None => panic("expected Some")
+  }
+}
+
+fn ct_lang() -> station_ops::Lang {
+  station_ops::Lang::En
+}
+
+fn ct_viewer(role : String) -> station_api::Viewer {
+  make_test_viewer("u@example.com", "u-1", "ws-main", true, role)
+}
+
+fn ct_entry(extra : String) -> base_codec::Json {
+  let txt = "{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p1\"" + extra + "}"
+  match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad fixture " + e)
+  }
+}
+
+fn ct_body(t : String) -> base_codec::Json {
+  base_codec::json_obj([("token", base_codec::json_str(t))])
+}
+
+fn ct_port(files : station_jobs::FsPort, locks : Array[String]) -> ClaudeTokenPort {
+  ClaudeTokenPort::{
+    fs: files,
+    write_private: fn(p : String, b : Bytes) -> Bool { (files.write_file_mode)(p, b, 384, false) },
+    lock: fn(p : String) -> Bool {
+      if locks.contains(p) {
+        return false
+      }
+      locks.push(p)
+      true
+    },
+    unlock: fn(p : String) -> Unit {
+      let kept : Array[String] = []
+      for i in 0..<locks.length() {
+        if locks[i] != p {
+          kept.push(locks[i])
+        }
+      }
+      locks.clear()
+      for i in 0..<kept.length() {
+        locks.push(kept[i])
+      }
+    },
+  }
+}
+
+test "claude token: form is sk-ant-oat with 16+ tail characters, whitespace of a wrapped terminal removed" {
+  assert_str_eq(ct_s(claude_token_of(CT_TOKEN)), CT_TOKEN)
+  assert_str_eq(ct_s(claude_token_of("  sk-ant-oat01-abcdefghijkl\n  mnopqrstuvwx \r\n")), "sk-ant-oat01-abcdefghijklmnopqrstuvwx")
+  assert_str_eq(ct_s(claude_token_of("sk-ant-oat-abcdefghijklmnop")), "sk-ant-oat-abcdefghijklmnop")
+  assert_true(claude_token_of("sk-ant-oat01-short").is_none(), "tail under 16")
+  assert_true(claude_token_of("sk-ant-api03-abcdefghijklmnopqrstuvwxyz").is_none(), "API key is not a token")
+  assert_true(claude_token_of("sk-ant-oat01-abcdefghijklmnop!xyz").is_none(), "foreign character")
+  assert_true(claude_token_of("").is_none(), "empty")
+}
+
+test "claude token: Anthropic's answer 200 ok, 401/403 refused 400, 5xx or none unchecked 502" {
+  assert_true(claude_token_check_outcome(Some(200), ct_lang()) is Ok(_), "200 ok")
+  for st in [401, 403] {
+    match claude_token_check_outcome(Some(st), ct_lang()) {
+      Err(e) => assert_true(e.status == 400 && e.message.contains(st.to_string()), "refused " + st.to_string())
+      Ok(_) => panic("refused token accepted")
+    }
+  }
+  for st in [Some(500), Some(429), Some(404), None] {
+    match claude_token_check_outcome(st, ct_lang()) {
+      Err(e) => assert_true(e.status == 502, "unchecked is 502")
+      Ok(_) => panic("unchecked token accepted")
+    }
+  }
+}
+
+test "claude token: creds text has no refreshToken, scopes user:inference and expiresAt a year on" {
+  let now = 1700000000000L
+  let j = match base_codec::json_parse(claude_token_creds_text(CT_TOKEN, now)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  let oa = ct_j(base_codec::json_get(j, "claudeAiOauth"))
+  assert_true(base_codec::json_get(oa, "refreshToken").is_none(), "no refresh token")
+  assert_str_eq(base_codec::json_stringify(ct_j(base_codec::json_get(oa, "scopes"))), "[\"user:inference\"]")
+  assert_str_eq(base_codec::json_stringify(ct_j(base_codec::json_get(oa, "expiresAt"))), (now + 365L * 86400000L).to_string())
+  assert_str_eq(base_codec::json_stringify(ct_j(base_codec::json_get(oa, "accessToken"))), "\"" + CT_TOKEN + "\"")
+  assert_true(claude_token_login(oa), "it is a token login")
+  assert_true(!claude_token_login(match base_codec::json_parse("{\"refreshToken\":\"r\",\"scopes\":[\"user:inference\"]}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "refresh token: sign-in")
+  assert_true(!claude_token_login(match base_codec::json_parse("{\"scopes\":[\"user:inference\",\"user:profile\"]}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "profile scope: sign-in")
+  assert_true(!claude_token_login(match base_codec::json_parse("{\"accessToken\":\"a\"}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "no scopes array: not a token")
+  assert_true(claude_token_login(match base_codec::json_parse("{\"refreshToken\":\"\",\"scopes\":[]}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }), "empty refresh token still a token")
+}
+
+test "claude token: routes refuse read-only 403, unknown 404, non-Claude 400, machine 400, borrowed 409, bad token 400" {
+  let member = ct_viewer("member")
+  let ro = ct_viewer("viewer")
+  assert_true(claude_token_precheck_new(ro, ct_body(CT_TOKEN), ct_lang()) is Err(_), "read-only new")
+  match claude_token_precheck_new(member, ct_body(CT_TOKEN), ct_lang()) {
+    Ok(t) => assert_str_eq(t, CT_TOKEN)
+    Err(e) => panic("member (no manages_station) must be let in: " + e.message)
+  }
+  match claude_token_precheck_new(member, ct_body("sk-ant-api03-xxxxxxxxxxxxxxxxxxxx"), ct_lang()) {
+    Err(e) => assert_true(e.status == 400, "not a token 400")
+    Ok(_) => panic("api key taken")
+  }
+  let status = fn(r : Result[String, station_api::ApiError]) -> Int {
+    match r { Ok(_) => 200, Err(e) => e.status }
+  }
+  assert_true(status(claude_token_precheck_give(ro, Some(ct_entry("")), "p1", ct_body(CT_TOKEN), ct_lang())) == 403, "read-only give")
+  assert_true(status(claude_token_precheck_give(member, None, "p1", ct_body(CT_TOKEN), ct_lang())) == 404, "unknown")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry("")), "p1", ct_body(CT_TOKEN), ct_lang())) == 200, "member give")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry(",\"machine\":true")), "p1", ct_body(CT_TOKEN), ct_lang())) == 400, "machine")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry(",\"share\":{\"borrowed\":true}")), "p1", ct_body(CT_TOKEN), ct_lang())) == 409, "borrowed")
+  let codex = match base_codec::json_parse("{\"id\":\"p1\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }
+  assert_true(status(claude_token_precheck_give(member, Some(codex), "p1", ct_body(CT_TOKEN), ct_lang())) == 400, "non-claude")
+  let keyed = match base_codec::json_parse("{\"id\":\"p1\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\"}}") { base_codec::JsonParseResult::Ok(j) => j, _ => panic("x") }
+  assert_true(status(claude_token_precheck_give(member, Some(keyed), "p1", ct_body(CT_TOKEN), ct_lang())) == 400, "non-subscription")
+  assert_true(status(claude_token_precheck_give(member, Some(ct_entry("")), "p1", ct_body("nope"), ct_lang())) == 400, "bad token")
+}
+
+test "claude token: admin ops answer the refusals before any network (member passes, then honest 501 unhooked)" {
+  let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"p-own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-own\",\"env\":{}}," +
+  "{\"id\":\"p-bor\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-bor\",\"env\":{},\"share\":{\"borrowed\":true,\"host\":\"s-o\",\"workspaces\":[\"ws-main\"]}}," +
+  "{\"id\":\"p-mach\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-mach\",\"env\":{}}," +
+  "{\"id\":\"p-cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/p-cx\",\"env\":{}}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", cfg, 384)
+  let member = ct_viewer("member")
+  let ro = ct_viewer("viewer")
+  let call = fn(op : String, v : station_api::Viewer, ps : Array[String]) -> Int {
+    match (api.admin.host.call)(op, make_test_api_req_as("POST", "/x", v), ps, ct_body(CT_TOKEN)) {
+      Ok(_) => 200
+      Err(e) => e.status
+    }
+  }
+  assert_true(call("accounts.profiles.claudeToken", ro, []) == 403, "ro new")
+  assert_true(call("accounts.profiles.claudeToken", member, []) == 501, "member new reaches the daemon")
+  assert_true(call("accounts.profiles.login-token", ro, ["p-own"]) == 403, "ro give")
+  assert_true(call("accounts.profiles.login-token", member, ["p-own"]) == 501, "member give reaches the daemon")
+  assert_true(call("accounts.profiles.login-token", member, ["p-bor"]) == 409, "borrowed")
+  assert_true(call("accounts.profiles.login-token", member, ["p-mach"]) == 400, "machine")
+  assert_true(call("accounts.profiles.login-token", member, ["p-cx"]) == 400, "codex")
+  assert_true(call("accounts.profiles.login-token", member, ["nope"]) == 404, "unknown")
+}
+
+test "claude token: kept as .credentials.json under both locks, oauthAccount dropped, locks released; lock held refuses" {
+  let files = mem_job_fs_port(fn() -> Int64 { 1700000000000L })
+  let _ = (files.write_file)("/d/homes/p1/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"old@x\"},\"keep\":1}")
+  let _ = (files.write_file)("/d/homes/p1/claude.json", "{\"keep\":2}")
+  let locks : Array[String] = []
+  match give_claude_token(ct_port(files, locks), "/d/homes/p1", CT_TOKEN, 1700000000000L, "/", ct_lang()) {
+    Ok(_) => ()
+    Err(e) => panic("give failed: " + e.message)
+  }
+  assert_true(locks.length() == 0, "locks released")
+  let creds = ct_s((files.read_file)("/d/homes/p1/.credentials.json"))
+  assert_str_eq(creds, claude_token_creds_text(CT_TOKEN, 1700000000000L))
+  assert_true(claude_token_login_text(creds), "reads back as a token login")
+  let cj = ct_s((files.read_file)("/d/homes/p1/.claude.json"))
+  assert_true(!cj.contains("oauthAccount") && cj.contains("\"keep\":1"), "oauthAccount dropped, rest kept")
+  assert_true(ct_s((files.read_file)("/d/homes/p1/claude.json")).contains("\"keep\":2"), "file without account untouched")
+  // a lock held by another: nothing written, 500
+  let files2 = mem_job_fs_port(fn() -> Int64 { 1700000000000L })
+  let held : Array[String] = ["/d/homes/p2/.oauth_refresh.lock"]
+  match give_claude_token(ct_port(files2, held), "/d/homes/p2", CT_TOKEN, 1L, "/", ct_lang()) {
+    Err(e) => assert_true(e.status == 500, "saveFailed 500")
+    Ok(_) => panic("written under a held lock")
+  }
+  assert_true((files2.read_file)("/d/homes/p2/.credentials.json").is_none(), "nothing written")
+}
+
+test "claude token: allowance not told (403 oauth_scope_insufficient) and not reset (409) for a local token login" {
+  assert_true(claude_usage_scope_insufficient(403, "{\"error\":{\"type\":\"permission_error\",\"message\":\"oauth_scope_insufficient\"}}"), "403 with scope text")
+  assert_true(!claude_usage_scope_insufficient(403, "{\"error\":\"revoked\"}"), "other 403 stays a refusal")
+  assert_true(!claude_usage_scope_insufficient(401, "oauth_scope_insufficient"), "401 stays")
+  let creds = claude_token_creds_text(CT_TOKEN, 1L)
+  match claude_token_no_reset(ct_entry(""), Some(creds), ct_lang()) {
+    Some(e) => assert_true(e.status == 409, "reset refused 409")
+    None => panic("token login reset must be refused")
+  }
+  assert_true(claude_token_no_reset(ct_entry(",\"machine\":true"), Some(creds), ct_lang()).is_none(), "machine not refused here")
+  assert_true(claude_token_no_reset(ct_entry(",\"share\":{\"borrowed\":true}"), Some(creds), ct_lang()).is_none(), "borrowed not refused here")
+  assert_true(claude_token_no_reset(ct_entry(""), Some("{\"claudeAiOauth\":{\"accessToken\":\"a\",\"refreshToken\":\"r\",\"scopes\":[\"user:profile\"]}}"), ct_lang()).is_none(), "a sign-in resets")
+  assert_true(claude_token_no_reset(ct_entry(""), None, ct_lang()).is_none(), "no creds")
+}

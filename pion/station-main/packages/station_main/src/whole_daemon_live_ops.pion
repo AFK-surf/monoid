@@ -60,6 +60,10 @@ pub enum AsyncAdminOpKind {
   /// `(profile_id, runtime, base_url, token, idem_key, reset_kind, step, carried, req_seq, cred_path_opt, refresh_token_opt, retried_refresh, resume_step)`
   /// step 0: Claude GET usage -> claim; step 1: Claude GET profile -> org; step 2: POST reset; step 3: GET usage refresh; step 99: OAuth refresh -> resume_step
   ProfileResetQuota(String, String, String, String, String, Option[String], Int, Option[String], Int64, Option[String], Option[String], Bool, Int)
+  /// `POST /profiles/claude-token`: `(token)` checked with Anthropic's `/v1/models`, then a new profile is made.
+  ClaudeTokenNew(String)
+  /// `POST /profiles/:id/login-token`: `(profile_id, token)` checked, then the profile's login is replaced.
+  ClaudeTokenGive(String, String)
   WorkspaceJoin(Int64)
   ProjectRenameMerge(Int64)
 }
@@ -582,6 +586,14 @@ pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState,
     device: None,
     lock_base: None,
     lock_proof: None,
+  }
+  if rt == "claude" && live_claude_token_login_of(ctx, entry, profile_id) {
+    let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(station_ops::Lang::En, "station.quota.claudeTokenUnsupported")), host_shim::wall_ms())
+    match live_save_quota_or_err(st, profile_id, q, host_shim::wall_ms(), req_seq) {
+      Ok(_) => ()
+      Err(_) => ()
+    }
+    return
   }
   if rt == "claude" {
     match live_read_claude_creds(ctx, entry, profile_id) {
@@ -1357,10 +1369,84 @@ pub fn parse_async_accounts_profile_route(norm_path : String) -> Option[(String,
   if id.length() == 0 {
     return None
   }
-  if sub == "quota" || sub == "reset-quota" {
+  if sub == "quota" || sub == "reset-quota" || sub == "login-token" {
     return Some((id, sub))
   }
   None
+}
+
+/// Headers of the `GET /v1/models?limit=100` check of a token `claude setup-token` made (Node `claudeModels`).
+fn live_claude_token_check_headers(token : String, ver : Option[String]) -> Array[(String, String)] {
+  let hdrs = live_claude_headers(token, ver)
+  hdrs.push(("anthropic-version", "2023-06-01"))
+  hdrs
+}
+
+/// Whether `.credentials.json` of the Claude profile `entry` (local, not a machine's) is a token login.
+fn live_claude_token_login_of(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> Bool {
+  if live_json_bool_f(entry, "machine") == Some(true) {
+    return false
+  }
+  match live_read_cred_file_capped(nodepath::join(ctx.sep, [live_profile_home_path(ctx, entry, id), ".credentials.json"])) {
+    Some(raw) => station_whole::claude_token_login_text(raw)
+    None => false
+  }
+}
+
+/// `afterSignIn` of a profile whose login just changed: stale quota reads are outdated, what was read of the login
+/// before is cleared, and the allowance is asked anew (a token login says it is not told).
+pub fn live_after_sign_in(ctx : DaemonCtx, st : WholeRuntimeState, pid : String) -> Unit {
+  let prev_g = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
+  st.quota_generations.set(pid, prev_g + 1L)
+  match st.core.store.require_open() {
+    Ok(sst) => {
+      let _ = sst.db.run(
+        "UPDATE profile_status SET quota_json = NULL, quota_at = NULL WHERE profile = ?1",
+        [base_codec::json_str(pid)],
+      )
+    }
+    Err(_) => ()
+  }
+  st.core.api.hooks.pace_cache.mark_quotas_dirty()
+  st.core.api.events.overview_changed("profiles")
+  trigger_post_login_profile_quota(ctx, st, pid)
+}
+
+/// Start the non-blocking token check of `POST /profiles/claude-token` (`give_to == None`) or
+/// `POST /profiles/:id/login-token` (`Some(entry)`): everything that needs no network is refused first.
+fn live_start_claude_token_check(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sid : Int64,
+  conn_id : Int64,
+  method_name : String,
+  norm_path : String,
+  body : base_codec::Json,
+  give_to : Option[(String, Option[base_codec::Json])],
+  viewer : station_api::Viewer,
+  lang : station_api::Lang,
+  idem_claim : Option[(String, String)],
+) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
+  let ops_lang = station_whole::api_lang_to_ops(lang)
+  let (checked, op_of) = match give_to {
+    None => (station_whole::claude_token_precheck_new(viewer, body, ops_lang), None)
+    Some((id, entry)) => (station_whole::claude_token_precheck_give(viewer, entry, id, body, ops_lang), Some(id))
+  }
+  let token = match checked {
+    Ok(t) => t
+    Err(e) => return Err(station_api::json_error(e.status, e.message))
+  }
+  let op = match op_of {
+    Some(id) => AsyncAdminOpKind::ClaudeTokenGive(id, token)
+    None => AsyncAdminOpKind::ClaudeTokenNew(token)
+  }
+  let ver = live_claude_version(ctx, st)
+  Ok(start_async_http_stream(
+    ctx, sid, conn_id, method_name, norm_path, op, viewer, lang,
+    "GET", live_anthropic_base() + "/v1/models?limit=100", live_claude_token_check_headers(token, ver), None,
+    65536, 15000L, idem_claim,
+    tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+  ))
 }
 
 fn live_valid_reset_kind(s : String) -> Bool {
@@ -1433,6 +1519,14 @@ pub fn try_intercept_async_accounts_op(
   let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
   let now_w = host_shim::wall_ms()
   let cur_gen = match st.quota_generations.get(id) { Some(g) => g, None => 0L }
+
+  if sub == "login-token" {
+    let body_j = match base_codec::json_parse(body_bytes.to_string().trim()) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+    }
+    return Some(live_start_claude_token_check(ctx, st, sid, conn_id, method_name, norm_path, body_j, Some((id, Some(entry))), viewer, lang, idem_claim))
+  }
 
   if sub == "quota" {
     if live_json_bool_f(entry, "enabled") == Some(false) {
@@ -1508,6 +1602,14 @@ pub fn try_intercept_async_accounts_op(
             Ok(_) => return Some(Err(station_api::json_ok(q)))
             Err(db_resp) => return Some(Err(db_resp))
           }
+        }
+      }
+      // A token `claude setup-token` made may not read the account's allowance: not asked.
+      if live_claude_token_login_of(ctx, entry, id) {
+        let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.claudeTokenUnsupported")), now_w)
+        match live_save_quota_or_err(st, id, q, now_w, req_seq) {
+          Ok(_) => return Some(Err(station_api::json_ok(q)))
+          Err(db_resp) => return Some(Err(db_resp))
         }
       }
       let ver = live_claude_version(ctx, st)
@@ -1623,6 +1725,9 @@ pub fn try_intercept_async_accounts_op(
   let ver = match live_claude_version(ctx, st) {
     Some(v) => v
     None => return Some(Err(station_api::json_error(503, station_ops::tr(ops_lang, "station.quota.resetUnsupported"))))
+  }
+  if live_claude_token_login_of(ctx, entry, id) {
+    return Some(Err(station_api::json_error(409, station_ops::tr(ops_lang, "station.quota.claudeTokenNoReset"))))
   }
   let (tok, rtok_opt, _exp_at, cred_path) = match live_read_claude_creds(ctx, entry, id) {
     Some(c) => c
@@ -1948,6 +2053,12 @@ pub fn try_intercept_async_admin_op(
     return Some(Ok(state))
   }
 
+  // 2b. `POST /profiles/claude-token` (non-blocking `/v1/models` check of a `claude setup-token` token)
+  if method_name == "POST" && norm_path == "/profiles/claude-token" {
+    let body = match parse_body() { Ok(j) => j, Err(r) => return Some(Err(r)) }
+    return Some(live_start_claude_token_check(ctx, st, sid, conn_id, method_name, norm_path, body, None, viewer, lang, idem_claim))
+  }
+
   // 3. `POST /profiles` (`accounts.profiles.createKeyed`: non-blocking provider key verification)
   if method_name == "POST" && norm_path == "/profiles" {
     if !viewer.manages_station() {
@@ -2149,6 +2260,163 @@ fn continue_async_http_step(
     live_build_stream_open_args(http_method, url, headers, timeout),
     body_opt,
   )
+}
+
+fn live_viewer_still_writer(st : WholeRuntimeState, state : AsyncAdminHttpState) -> Bool {
+  match st.admin_conns.get(state.conn_id) {
+    Some(aconn) => !(aconn.effective_role == "read-only" || aconn.effective_role == "readonly" || aconn.effective_role == "viewer")
+    None => false
+  }
+}
+
+fn live_claude_token_overview(st : WholeRuntimeState, state : AsyncAdminHttpState, id : String) -> station_http::HttpResponse {
+  let overview = match (st.core.api.admin.host.overview)(state.viewer, state.lang) {
+    Ok(ov) => ov
+    Err(_) => base_codec::json_obj([])
+  }
+  station_api::json_ok(base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("overview", overview),
+  ]))
+}
+
+/// `POST /profiles/claude-token` once Anthropic has answered the model list: a trial home gets the login, is renamed to
+/// the new profile's home, and the profile is saved (1:1 with Node `newClaudeTokenProfile`). Nothing is left on a refusal.
+fn live_complete_claude_token_new(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  state : AsyncAdminHttpState,
+  token : String,
+  fetch_res : Result[(Int, Bytes), String],
+  ops_lang : station_ops::Lang,
+) -> station_http::HttpResponse {
+  if !live_viewer_still_writer(st, state) {
+    return station_api::json_error(403, "read-only members cannot sign in profiles")
+  }
+  let status : Option[Int] = match fetch_res { Ok((s, _)) => Some(s), Err(_) => None }
+  match station_whole::claude_token_check_outcome(status, ops_lang) {
+    Ok(_) => ()
+    Err(e) => return station_api::json_error(e.status, e.message)
+  }
+  let homes = nodepath::join(ctx.sep, [ctx.data, "homes"])
+  let hex = match station_sys::random_hex(4) {
+    Ok(h) => h
+    Err(e) => return station_api::json_error(500, "CSPRNG failure: " + e)
+  }
+  let trial = nodepath::join(ctx.sep, [homes, "new-" + hex])
+  let fs = st.core.agents.jobs.fs
+  match station_whole::give_claude_token(station_whole::ClaudeTokenPort::production(fs), trial, token, host_shim::wall_ms(), ctx.sep, ops_lang) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = (fs.remove_dir_all)(trial)
+      return station_api::json_error(e.status, e.message)
+    }
+  }
+  let mut created_id = ""
+  let mut moved_to = ""
+  let mut fail_err : Option[station_api::ApiError] = None
+  let name = station_ops::tr(ops_lang, "station.profile.claudeSubscription")
+  match ctx.config_file.try_update(fn(raw : base_codec::Json) -> Result[base_codec::Json, String] {
+    let cur = match base_codec::json_get(raw, "profiles") { Some(base_codec::Json::Arr(xs)) => xs, _ => [] }
+    let seen : Array[base_codec::Json] = []
+    for i in 0..<cur.length() {
+      seen.push(cur[i])
+    }
+    // (an id whose home exists is taken too: a home with no profile is not reused)
+    let mut id = station_whole::unique_profile_id("claude-subscription", seen)
+    while (fs.exists)(nodepath::join(ctx.sep, [homes, id])) {
+      seen.push(base_codec::json_obj([("id", base_codec::json_str(id))]))
+      id = station_whole::unique_profile_id("claude-subscription", seen)
+    }
+    let dest = nodepath::join(ctx.sep, [homes, id])
+    if !(fs.rename)(trial, dest) {
+      fail_err = Some(station_api::ApiError::new(500, station_ops::tr(ops_lang, "station.claudeToken.saveFailed")))
+      return Err("rename failed")
+    }
+    moved_to = dest
+    let made = base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(name)),
+      ("runtime", base_codec::json_str("claude")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("home", base_codec::json_str("homes/" + id)),
+      ("env", base_codec::json_obj([])),
+      ("maxConcurrentSessions", base_codec::json_int(8)),
+      ("newAccountProtection", base_codec::json_bool(true)),
+    ])
+    let next : Array[base_codec::Json] = []
+    for i in 0..<cur.length() {
+      next.push(cur[i])
+    }
+    next.push(made)
+    created_id = id
+    let out_fs : Array[(String, base_codec::Json)] = []
+    match raw {
+      base_codec::Json::Obj(fs_) => {
+        for i in 0..<fs_.length() {
+          if fs_[i].0 != "profiles" {
+            out_fs.push(fs_[i])
+          }
+        }
+      }
+      _ => ()
+    }
+    out_fs.push(("profiles", base_codec::json_arr(next)))
+    Ok(base_codec::json_obj(out_fs))
+  }) {
+    Ok(_) => {
+      live_after_sign_in(ctx, st, created_id)
+      live_claude_token_overview(st, state, created_id)
+    }
+    Err(e) => {
+      let _ = (fs.remove_dir_all)(trial)
+      if moved_to.length() > 0 {
+        let _ = (fs.remove_dir_all)(moved_to)
+      }
+      match fail_err {
+        Some(ae) => station_api::json_error(ae.status, ae.message)
+        None => station_api::json_error(500, station_ops::config_err_msg(e))
+      }
+    }
+  }
+}
+
+/// `POST /profiles/:id/login-token` once Anthropic has answered the model list: a sign-in under way is stopped, the
+/// login is replaced, and what was found of the login before is cleared (Node `giveClaudeTokenTo`).
+fn live_complete_claude_token_give(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  state : AsyncAdminHttpState,
+  id : String,
+  token : String,
+  fetch_res : Result[(Int, Bytes), String],
+  ops_lang : station_ops::Lang,
+) -> station_http::HttpResponse {
+  if !live_viewer_still_writer(st, state) {
+    return station_api::json_error(403, "read-only members cannot sign in profiles")
+  }
+  let status : Option[Int] = match fetch_res { Ok((s, _)) => Some(s), Err(_) => None }
+  match station_whole::claude_token_check_outcome(status, ops_lang) {
+    Ok(_) => ()
+    Err(e) => return station_api::json_error(e.status, e.message)
+  }
+  // (the profile may have changed while Anthropic was asked)
+  let entry = live_find_profile_by_id(ctx.config_file.raw(), id)
+  match station_whole::claude_token_precheck_give(state.viewer, entry, id, base_codec::json_obj([("token", base_codec::json_str(token))]), ops_lang) {
+    Ok(_) => ()
+    Err(e) => return station_api::json_error(e.status, e.message)
+  }
+  let home = match entry {
+    Some(e) => live_profile_home_path(ctx, e, id)
+    None => return station_api::json_error(404, "unknown profile " + id)
+  }
+  let _ = st.accounts_logins.cancel(id, now_mono_ms=host_shim::now_ms())
+  match station_whole::give_claude_token(station_whole::ClaudeTokenPort::production(st.core.agents.jobs.fs), home, token, host_shim::wall_ms(), ctx.sep, ops_lang) {
+    Ok(_) => ()
+    Err(e) => return station_api::json_error(e.status, e.message)
+  }
+  live_after_sign_in(ctx, st, id)
+  live_claude_token_overview(st, state, id)
 }
 
 /// Complete an async admin HTTP op once the response body (or error) has arrived.
@@ -2424,6 +2692,14 @@ fn complete_async_admin_op(
       }
     }
 
+    AsyncAdminOpKind::ClaudeTokenNew(token) => {
+      live_complete_claude_token_new(ctx, st, state, token, fetch_res, ops_lang)
+    }
+
+    AsyncAdminOpKind::ClaudeTokenGive(pid, token) => {
+      live_complete_claude_token_give(ctx, st, state, pid, token, fetch_res, ops_lang)
+    }
+
     AsyncAdminOpKind::ProfileQuota(profile_id, provider_kind, include_resets, gen, req_seq, retried_refresh, cred_path_opt, refresh_tok_opt, is_refresh_step) => {
       // Per-profile generation & monotonic seq guard: a newer login/reset/quota invalidates stale writes!
       // NOTE (R5 P1-4): When `is_refresh_step == true`, NEVER abort before completing CAS credential write-back
@@ -2597,6 +2873,15 @@ fn complete_async_admin_op(
           Ok((status, body_b)) => {
             let text = body_b.to_string()
             if status < 200 || status >= 300 {
+              // A token with no leave to read the account (`claude setup-token`'s, asked of before it was known for one):
+              // not refused, its allowance is only not told.
+              if provider_kind == "claude" && station_whole::claude_usage_scope_insufficient(status, text) {
+                let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.claudeTokenUnsupported")), now_w)
+                return Some(finish_idem_claim(st, state, match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
+                  Ok(_) => station_api::json_ok(q)
+                  Err(db_resp) => db_resp
+                }))
+              }
               // Claude 401 or non-blocked 403 -> attach/start detached background OAuth refresh!
               if provider_kind == "claude" && !retried_refresh && (status == 401 || (status == 403 && !station_whole::accounts_is_blocked_text(text))) {
                 match (cred_path_opt, refresh_tok_opt) {

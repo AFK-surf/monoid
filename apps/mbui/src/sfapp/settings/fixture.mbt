@@ -52,6 +52,8 @@ priv struct SettingsFixture {
   mut login_station : Bool
   /// a new profile's page at an Anthropic plan's sign-in, waiting for the code (settings-new-profile-login…)
   mut new_login : Bool
+  /// The station takes a Claude token pasted for a sign-in (overview `claudeTokenSignIn`; settings-claude-token).
+  mut claude_token : Bool
   /// a new profile's draft at a key's form with a region and a protocol to choose (settings-new-profile-key)
   mut new_key : Bool
   /// Claude 主账号's trouble: "" none, "quota" its allowance unreadable (settings-profile-quota-failed), "verify" its
@@ -243,6 +245,7 @@ let fx : SettingsFixture = {
   login: "",
   login_station: false,
   new_login: false,
+  claude_token: false,
   new_key: false,
   trouble: "",
   vault_off: false,
@@ -681,6 +684,7 @@ fn fixture_reset() -> Unit {
   fx.login = ""
   fx.login_station = false
   fx.new_login = false
+  fx.claude_token = false
   fx.new_key = false
   fx.trouble = ""
   fx.vault_off = false
@@ -1278,6 +1282,19 @@ pub fn fixture_page(mode : String) -> String {
       up("", "settings/profile/ws1/st1/cc", 0)
     }
     "settings-new-profile-login" => fx.new_login = true
+    // the station takes a Claude token pasted for a sign-in: a subscription's page, signed in, or its sign-in failed; a new
+    // subscription's
+    "settings-claude-token" => fx.claude_token = true
+    "settings-claude-token-login" => {
+      fx.claude_token = true
+      fx.login = "failed"
+    }
+    "settings-new-profile-login-token" => {
+      fx.claude_token = true
+      fx.new_login = true
+    }
+    "settings-new-profile-anthropic-ways" => ()
+    "settings-new-profile-anthropic-ways-token" => fx.claude_token = true
     // Google's: from the providers on (pressed through), at its ways, at a company account's code and its project
     "settings-new-profile-google" => fx_google.val = "pick"
     "settings-new-profile-google-ways" => fx_google.val = "method"
@@ -1532,9 +1549,9 @@ pub fn fixture_page(mode : String) -> String {
       "adb:"
     // the second station a phone is lent to, its first paired already
     "settings-adb-second" => "adb:ws1/st2"
-    "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-station" =>
+    "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-login" =>
       "profile:ws1/st1#cc"
-    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways"
+    "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways"
     | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
     "settings-connect-menu" | "settings-connect-mode" => "connect:ws1/st1#k1"
     "settings-connect-run" | "settings-connect-switch" | "settings-slack-app" => "connect:ws1/st1#k1"
@@ -3259,6 +3276,8 @@ fn fx_station(address : String) -> Json {
           ("features", fx_station_features()),
           ("sharing", Json::boolean(true)),
           ("shareAllowAuto", Json::boolean(true)),
+          // (absent from a station older than it)
+          ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
           (
             "machineLogins",
             [
@@ -4577,6 +4596,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
     "profileFlow" if mode == "settings-new-profile-google-vertex-ways" => Some(fx_profile_flow_google_vertex_ways())
     "profileFlow" if mode == "settings-new-profile-google-vertex-key" => Some(fx_profile_flow_google_vertex_key())
     "profileFlow" if fx_google.val != "" => Some(fx_profile_flow_google(fx_google.val))
+    "profileFlow" if mode == "settings-new-profile-anthropic-ways" || mode == "settings-new-profile-anthropic-ways-token" =>
+      Some(fx_profile_flow_anthropic_ways(fx.claude_token))
     "profileFlow" if fx.new_login => Some(fx_profile_flow_plan())
     "profileFlow" if fx.new_key => Some(fx_profile_flow_key())
     "profileFlow" => Some(fx_profile_flow(hermes=mode == "settings-new-profile-hermes", colab=mode == "settings-new-profile-colab"))
@@ -5818,6 +5839,29 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
           }
         },
       )
+    // a token pasted for a Claude subscription's sign-in, as the station takes it (station/src/accounts/claude-token.ts):
+    // refused where it is not one, else the profile signed in (its new one: Claude 主账号's)
+    "profile.loginToken" if fx.claude_token =>
+      Some(
+        match fx_claude_token(text(p, "token")) {
+          Some(e) => Err(e)
+          None => {
+            fx.login = ""
+            fx_changed()
+            Ok(obj([("id", str(text(p, "id")))]))
+          }
+        },
+      )
+    "profile.newClaudeToken" if fx.claude_token =>
+      Some(
+        match fx_claude_token(text(p, "token")) {
+          Some(e) => Err(e)
+          None => {
+            fx_changed()
+            Ok(obj([("id", str("cc"))]))
+          }
+        },
+      )
     "profile.loginCode" if fx.login == "needs_code" =>
       Some(
         match fx_claude_code(text(p, "code")) {
@@ -6196,6 +6240,17 @@ fn fx_claude_code(code : String) -> Json? {
 }
 
 ///|
+/// Why the station would refuse `token` pasted for a Claude subscription's sign-in (not a token of `claude setup-token`),
+/// as its refusal comes to the app; None where it takes it.
+fn fx_claude_token(token : String) -> Json? {
+  if token.has_prefix("sk-ant-oat") {
+    None
+  } else {
+    Some(obj([("code", str("http")), ("message", str("这不是 claude setup-token 生成的令牌，请重新运行命令并复制完整的令牌"))]))
+  }
+}
+
+///|
 /// A subscription's sign-in under way in `state` (a profile's, or a new one's by its login's id): its page, and that
 /// the station's own browser can open it where the fixture says so.
 fn fx_login_job(profile : String, state : String) -> Json {
@@ -6211,6 +6266,43 @@ fn fx_login_job(profile : String, state : String) -> Json {
     o.push(("browser", Json::boolean(true)))
   }
   obj(o)
+}
+
+///|
+/// A new profile's draft at Anthropic's access ways (`profileFlow`, settings-new-profile-anthropic-ways…): 连接 Anthropic.
+fn fx_profile_flow_anthropic_ways(token : Bool) -> Json {
+  let plan_hint = if token {
+    "Claude Pro / Max，用于运行 Claude Code。可在浏览器中登录，或粘贴 claude setup-token 令牌。"
+  } else {
+    "Claude Pro / Max，用于运行 Claude Code。在浏览器中登录一次。"
+  }
+  obj([
+    ("step", str("method")),
+    ("station", str("ws1/st1")),
+    ("title", str("连接 Anthropic")),
+    ("hint", str("")),
+    ("method", Json::null()),
+    ("tile", obj([("id", str("anthropic")), ("name", str("Anthropic")), ("kind", str("anthropic-api")), ("runtime", str("claude")), ("mark", str("anthropic")), ("hasKey", Json::boolean(true)), ("hasPlan", Json::boolean(true))])),
+    ("signIn", Json::null()),
+    ("groups", []),
+    (
+      "choices",
+      [
+        obj([("id", str("plan")), ("title", str("订阅 · Claude")), ("hint", str(plan_hint))]),
+        obj([("id", str("key")), ("title", str("API key")), ("hint", str("使用 Anthropic 的 API key，按量计费"))]),
+      ],
+    ),
+    ("showEndpoint", Json::boolean(false)),
+    ("endpoint", str("")),
+    ("protocols", []),
+    ("showKey", Json::boolean(false)),
+    ("key", str("")),
+    ("keyLabel", str("")),
+    ("canSubmit", Json::boolean(false)),
+    ("pending", Json::boolean(false)),
+    ("submitLabel", str("")),
+    ("usesLine", str("")),
+  ])
 }
 
 ///|
