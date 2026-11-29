@@ -585,7 +585,7 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 75 s for R2 restore (~6 s), cross-build.sh (~45 s, capped at JOB_END-15), and cache save (~7 s).
+            # Leave >= 75 s for R2 restore (~6 s), build.sh cross-build (~45 s, capped at JOB_END-15), and cache save (~7 s).
             deadline=$(( JOB_END - 75 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -731,7 +731,7 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 55 s for R2 restore (~6 s), cross-build.sh (~26 s, capped at JOB_END-15), and cache save (~7 s).
+            # Leave >= 55 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-15), and cache save (~7 s).
             deadline=$(( JOB_END - 55 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then

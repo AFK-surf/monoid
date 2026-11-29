@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Every job of every workflow (.github/workflows/*.yml) that runs on a runner says how long it may take, and that is 5
-# minutes at most (Pion workflows in PION_WORKFLOWS are 3 at most; 2026-10-31, as asked: the aim is 3; 10 since 2026-10-22): a job stuck on something (a flow waiting on
+# minutes at most (2026-10-31, as asked: the aim is 3; 10 since 2026-10-22; Pion workflows in PION_WORKFLOWS are capped
+# at PION_LIMIT = 3): a job stuck on something (a flow waiting on
 # what never comes, a simulator, a lock) fails within 5 minutes instead of holding its PR for 10, or for GitHub's
 # default of 6 hours. A job that needs longer is to be made faster, not given longer (2026-10-22: mbui-ios hung 25
 # minutes on a PR). Only those in LONGER may exceed 5, up to their listed limits: runs of the day's or by hand, which hold no push back, and two
