@@ -438,3 +438,139 @@ test "copyfile clones or streams files, refreshes mtime, preserves +x, and handl
 
   rmtree(top)
 }
+
+///|
+test "MBC_LIGHT_KEEP_OPT compiles kept units at the configured level while preferring alt_flags from MBC_STORE" {
+  let top = tmp_path("light-keep-opt")
+  let objdir = path_join(top, b"obj")
+  makedirs(objdir)
+  let c_file = path_join(top, b"prog.c")
+  let src = utf8(
+    prelude_src +
+    "struct _M0TP1a1T;\n" +
+    "struct _M0TP1a1T { int32_t x; };\n" +
+    "int32_t _M0FP1a3add(int32_t a, int32_t b) { return a + b; }\n" +
+    "void moonbit_init() {}\n" +
+    "int main(int argc, char** argv) { (void)argc; (void)argv; return _M0FP1a3add(1, 2); }\n",
+  )
+  assert_true(write_file(c_file, src))
+
+  let prev_keep = getenv("MBC_LIGHT_KEEP")
+  let prev_keep_opt = getenv("MBC_LIGHT_KEEP_OPT")
+  let cc = [b"clang"]
+  let light_flags = [b"-O0"]
+  let orig_flags = [b"-O2"]
+  let init_flags = [b"-O0"]
+
+  // 1. MBC_LIGHT_KEEP matching unit with MBC_LIGHT_KEEP_OPT=-O1:
+  //    kept unit compiles at -O1 and tries -O2 (alt_flags) from MBC_STORE first.
+  let _ = c_setenv(b"MBC_LIGHT_KEEP", b"s0")
+  let _ = c_setenv(b"MBC_LIGHT_KEEP_OPT", b"-O1")
+  let (jobs1, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    light_flags,
+    [],
+    init_flags,
+    false,
+    false,
+    alt_flags=Some(orig_flags),
+  )
+  let fn_jobs1 = jobs1.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs1.length() >= 1)
+  for j in fn_jobs1 {
+    assert_true(starts(basename(j.src), b"s0"))
+    assert_true(j.argv.contains(b"-O1"))
+    assert_true(!j.argv.contains(b"-O2"))
+    match j.alt_argv {
+      Some(alt) => assert_true(alt.contains(b"-O2"))
+      None => assert_true(false)
+    }
+  }
+  let key_o1 = core_obj_key(cc, light_flags, init_flags, [], Some(orig_flags), c_file, path_join(top, b"out.o"))
+
+  // 2. Non-matching MBC_LIGHT_KEEP with MBC_LIGHT_KEEP_OPT=-O1:
+  //    unit stays at light_flags (-O0) and tries -O2 (alt_flags) from MBC_STORE first.
+  let _ = c_setenv(b"MBC_LIGHT_KEEP", b"other_")
+  let (jobs2, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    light_flags,
+    [],
+    init_flags,
+    false,
+    false,
+    alt_flags=Some(orig_flags),
+  )
+  let fn_jobs2 = jobs2.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs2.length() >= 1)
+  for j in fn_jobs2 {
+    assert_true(j.argv.contains(b"-O0"))
+    match j.alt_argv {
+      Some(alt) => assert_true(alt.contains(b"-O2"))
+      None => assert_true(false)
+    }
+  }
+
+  // 3. MBC_LIGHT_KEEP matching unit with MBC_LIGHT_KEEP_OPT empty:
+  //    kept unit stays at alt_flags (-O2) with no alt_argv; core_obj_key changes.
+  let _ = c_setenv(b"MBC_LIGHT_KEEP", b"s0")
+  let _ = c_setenv(b"MBC_LIGHT_KEEP_OPT", b"")
+  let (jobs3, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    light_flags,
+    [],
+    init_flags,
+    false,
+    false,
+    alt_flags=Some(orig_flags),
+  )
+  let fn_jobs3 = jobs3.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs3.length() >= 1)
+  for j in fn_jobs3 {
+    assert_true(j.argv.contains(b"-O2"))
+    assert_true(j.alt_argv is None)
+  }
+  let key_unset = core_obj_key(cc, light_flags, init_flags, [], Some(orig_flags), c_file, path_join(top, b"out.o"))
+  assert_true(key_o1 != key_unset)
+
+  // 4. MBC_LIGHT_KEEP_OPT=-O2 matching alt_flags: no redundant alt_argv.
+  let _ = c_setenv(b"MBC_LIGHT_KEEP_OPT", b"-O2")
+  let (jobs4, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    light_flags,
+    [],
+    init_flags,
+    false,
+    false,
+    alt_flags=Some(orig_flags),
+  )
+  let fn_jobs4 = jobs4.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs4.length() >= 1)
+  for j in fn_jobs4 {
+    assert_true(j.argv.contains(b"-O2"))
+    assert_true(j.alt_argv is None)
+  }
+
+  let _ = c_setenv(b"MBC_LIGHT_KEEP", prev_keep.unwrap_or(b""))
+  let _ = c_setenv(b"MBC_LIGHT_KEEP_OPT", prev_keep_opt.unwrap_or(b""))
+  rmtree(top)
+}
