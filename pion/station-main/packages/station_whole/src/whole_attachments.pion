@@ -203,6 +203,39 @@ pub fn emit_thread_message_sse(
   let _ = events.emit("thread", ev_payload, ev_target, now_ms, None)
 }
 
+/// Emit a `"chat-changed"` SSE event (`{"thread": tid}`) for metadata/title updates or card closure
+/// (1:1 with Node `station/src/api/events.ts:1504` and `pw_emit_thread_sse`).
+pub fn emit_thread_change_sse(
+  events : station_api::EventsHub,
+  _ws : String,
+  tid : Int64,
+  _closed_n : Option[Int64],
+  now_ms : Int64,
+) -> Unit {
+  let ev_target = station_api::EventTarget::{
+    lang: None,
+    viewer: None,
+    device: None,
+    email: None,
+    workspace: None,
+    subs: None,
+    read_only: None,
+    managers: None,
+    vault: None,
+    sees_ws: None,
+    sees_session: None,
+    sees_thread: Some(tid.to_int()),
+    sees_job: None,
+  }
+  let _ = events.emit(
+    "chat-changed",
+    base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
+    ev_target,
+    now_ms,
+    Some("chat-changed:" + tid.to_string()),
+  )
+}
+
 // ---------------------------------------------------------------------------
 // String / UTF-8 / path helpers
 // ---------------------------------------------------------------------------

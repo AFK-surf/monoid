@@ -1,0 +1,409 @@
+// Wave A3 pure-Pion unit tests (zero C FFI dependencies so `pionc test --json` links cleanly).
+// Full real SQLite + real FS + real MCP handler integration tests run in `run_w17c3a_sqlite_smoke`
+// (`--smoke-w17c3a-sqlite`).
+
+import "base_codec"
+import "station_sessions"
+
+fn wa3_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wave_a3_test failed: " + msg)
+  }
+}
+
+test "wave_a3 P0-G3: turn state validation (done/need/waiting), card validation, clean_chat_title, held/send state machine" {
+  // 1) `all_done` validation: rejects empty/generic `done` and cross-kind `need`.
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([])).is_err(), "all_done requires done")
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("done"))])).is_err(), "all_done rejects 'done'")
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("做完了"))])).is_err(), "all_done rejects '做完了'")
+  wa3_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("已完成"))])).is_err(), "all_done rejects '已完成'")
+  wa3_assert(
+    parse_turn_declared(
+      "all_done",
+      base_codec::json_obj([
+        ("done", base_codec::json_str("已合进 main 82f108a5，单测全绿")),
+        ("need", base_codec::json_str("extra")),
+      ]),
+    ).is_err(),
+    "all_done rejects need",
+  )
+  wa3_assert(
+    parse_turn_declared(
+      "all_done",
+      base_codec::json_obj([("done", base_codec::json_str("已合进 main 82f108a5，单测全绿"))]),
+    ).is_ok(),
+    "all_done accepts concrete evidence",
+  )
+
+  // 2) `need_human` validation: rejects empty `need`, `is_no_need`, and cross-kind `done`.
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([])).is_err(), "need_human requires need")
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("无需操作"))])).is_err(), "need_human rejects 无需操作")
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("no action needed"))])).is_err(), "need_human rejects no action needed")
+  wa3_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("无需操作，请确认合并"))])).is_ok(), "need_human allows ask after 无需操作")
+  wa3_assert(
+    parse_turn_declared(
+      "need_human",
+      base_codec::json_obj([("need", base_codec::json_str("请提供测试 key")), ("done", base_codec::json_str("bad"))]),
+    ).is_err(),
+    "need_human rejects done",
+  )
+
+  // 3) `waiting` validation: requires `for` and `seconds` (unless `watch: true`), clamps `seconds` to [10, 3600].
+  wa3_assert(parse_turn_declared("waiting", base_codec::json_obj([])).is_err(), "waiting requires for")
+  wa3_assert(
+    parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI running"))])).is_err(),
+    "waiting without seconds or watch must fail",
+  )
+  wa3_assert(
+    parse_turn_declared(
+      "waiting",
+      base_codec::json_obj([("for", base_codec::json_str("CI running")), ("watch", base_codec::json_bool(true))]),
+      has_active_watch=false,
+    ).is_err(),
+    "waiting watch=true requires active watch job",
+  )
+  wa3_assert(
+    parse_turn_declared(
+      "waiting",
+      base_codec::json_obj([("for", base_codec::json_str("CI running")), ("watch", base_codec::json_bool(true))]),
+      has_active_watch=true,
+    ).is_ok(),
+    "waiting watch=true with active watch succeeds without seconds",
+  )
+  match parse_turn_declared(
+    "waiting",
+    base_codec::json_obj([("for", base_codec::json_str("CI running")), ("seconds", base_codec::json_int(2))]),
+  ) {
+    Ok(station_sessions::TurnDeclared::Waiting(_, sc, wt)) => wa3_assert(sc == 10 && !wt, "seconds clamped to min 10")
+    _ => panic("expected Waiting")
+  }
+  match parse_turn_declared(
+    "waiting",
+    base_codec::json_obj([("for", base_codec::json_str("CI running")), ("seconds", base_codec::json_int(99999))]),
+  ) {
+    Ok(station_sessions::TurnDeclared::Waiting(_, sc, _)) => wa3_assert(sc == 3600, "seconds clamped to max 3600")
+    _ => panic("expected Waiting")
+  }
+
+  // 4) Card validation: options (1..6, unique labels, <=1 recommended, action, assignee), text, login.
+  let valid_opts = base_codec::json_obj([
+    (
+      "card",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("options")),
+        ("assignee", base_codec::json_str("Alice@Example.com")),
+        (
+          "options",
+          base_codec::json_arr([
+            base_codec::json_obj([("label", base_codec::json_str("Deploy")), ("recommended", base_codec::json_bool(true))]),
+            base_codec::json_obj([("label", base_codec::json_str("Skip")), ("action", base_codec::json_str("close"))]),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match validate_chat_post_card(valid_opts) {
+    Ok(Some(cj)) => {
+      wa3_assert(mcp_arg_str(cj, "assignee") == Some("alice@example.com"), "assignee normalized lowercase")
+    }
+    _ => panic("valid options card should succeed")
+  }
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([("card", base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([]))]))]),
+    ).is_err(),
+    "0 options rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([
+        (
+          "card",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("options")),
+            (
+              "options",
+              base_codec::json_arr([
+                base_codec::json_obj([("label", base_codec::json_str("A")), ("recommended", base_codec::json_bool(true))]),
+                base_codec::json_obj([("label", base_codec::json_str("B")), ("recommended", base_codec::json_bool(true))]),
+              ]),
+            ),
+          ]),
+        ),
+      ]),
+    ).is_err(),
+    "2 recommended rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([
+        (
+          "card",
+          base_codec::json_obj([
+            ("type", base_codec::json_str("options")),
+            (
+              "options",
+              base_codec::json_arr([
+                base_codec::json_obj([("label", base_codec::json_str("Dup"))]),
+                base_codec::json_obj([("label", base_codec::json_str("Dup"))]),
+              ]),
+            ),
+          ]),
+        ),
+      ]),
+    ).is_err(),
+    "duplicate labels rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([
+        ("card", base_codec::json_obj([("type", base_codec::json_str("text")), ("assignee", base_codec::json_str("Alice"))])),
+      ]),
+    ).is_err(),
+    "non-email assignee rejected",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([("card", base_codec::json_obj([("type", base_codec::json_str("login")), ("login", base_codec::json_str("abc123"))]))]),
+    ).is_ok(),
+    "valid login card accepted",
+  )
+  wa3_assert(
+    validate_chat_post_card(
+      base_codec::json_obj([("card", base_codec::json_obj([("type", base_codec::json_str("bogus"))]))]),
+    ).is_err(),
+    "unknown card type rejected",
+  )
+
+  // 5) `clean_chat_title` collapses whitespace, strips trailing periods, caps at 30 chars.
+  wa3_assert(clean_chat_title("  Hello   world.。 ") == "Hello world", "clean_chat_title trims and strips periods")
+  wa3_assert(utf8_codepoints(clean_chat_title("12345678901234567890123456789012345")).length() == 30, "clean_chat_title caps at 30 chars")
+
+  // 6) `held` / `send` state machine on `WholeAgents`.
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 1700000000000L }
+  let core = make_test_core("/mem/wa3-held/data", "/mem/wa3-held/drive", rng, clock)
+  let raw_post = base_codec::json_obj([
+    ("to", base_codec::json_str("CHAT/1700.1")),
+    ("text", base_codec::json_str("Original text")),
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("merged commit abc12345")),
+  ])
+  let hid = core.agents.store_held_post("s1", None, raw_post)
+  wa3_assert(hid == "held-1", "first held id is held-1")
+  let stored = match core.agents.find_held_post("s1", hid) {
+    Some(p) => p
+    None => panic("held-1 must be stored")
+  }
+  wa3_assert(base_codec::json_get(stored, "kind").is_none(), "stored held post strips kind")
+  wa3_assert(mcp_arg_str(stored, "text") == Some("Original text"), "stored held post keeps text")
+  let merged = merge_held_with_state(
+    stored,
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700.1")),
+      ("send", base_codec::json_str("held-1")),
+      ("kind", base_codec::json_str("waiting")),
+      ("for", base_codec::json_str("CI")),
+      ("seconds", base_codec::json_int(60)),
+    ]),
+  )
+  wa3_assert(mcp_arg_str(merged, "text") == Some("Original text"), "merged keeps held text")
+  wa3_assert(mcp_arg_str(merged, "kind") == Some("waiting"), "merged takes new state kind")
+  wa3_assert(base_codec::json_get(merged, "send").is_none(), "merged strips send key")
+  core.agents.delete_held_post("s1", hid)
+  wa3_assert(core.agents.find_held_post("s1", hid).is_none(), "deleted held post is gone")
+}
+
+test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu path & write guards, cross-station link scope" {
+  let names = wired_mcp_tool_names()
+  let mut has_leave = false
+  let mut has_skill = false
+  let mut has_slack = false
+  let mut has_feishu = false
+  let mut has_search = false
+  let mut has_hist = false
+  for i in 0..<names.length() {
+    if names[i] == "chat_leave" { has_leave = true }
+    if names[i] == "skill_read" { has_skill = true }
+    if names[i] == "slack_api" { has_slack = true }
+    if names[i] == "feishu_api" { has_feishu = true }
+    if names[i] == "search" { has_search = true }
+    if names[i] == "session_history" { has_hist = true }
+  }
+  wa3_assert(has_leave && has_skill && has_slack && has_feishu && has_search && has_hist, "all P0-G4 tools must be in wired_mcp_tool_names")
+
+  // Comma builtin skills come from `station_sessions::builtin_skill_names()` matching Node `BUILTIN_SKILLS` exact 12 items.
+  let expected_builtins : Array[String] = [
+    "stillfail-chats",
+    "stillfail-jobs",
+    "stillfail-show",
+    "stillfail-viz",
+    "stillfail-browser",
+    "stillfail-login",
+    "stillfail-vault",
+    "stillfail-cron",
+    "stillfail-github-ci",
+    "stillfail-move",
+    "stillfail-leading",
+    "stillfail-projects",
+  ]
+  let actual_builtins = station_sessions::builtin_skill_names()
+  wa3_assert(actual_builtins.length() == expected_builtins.length(), "builtin_skill_names must have exact 12 items")
+  for i in 0..<expected_builtins.length() {
+    wa3_assert(is_builtin_skill(expected_builtins[i]), "missing builtin skill: " + expected_builtins[i])
+  }
+  wa3_assert(!is_builtin_skill("stillfail-feedback"), "stillfail-feedback is NOT in builtin_skill_names")
+  wa3_assert(!is_builtin_skill("stillfail-retire"), "stillfail-retire is NOT in builtin_skill_names")
+  wa3_assert(!is_builtin_skill("team-deploy"), "team-deploy is not builtin")
+
+  // Slack write guard reuses `station_tools::is_slack_write` (includes chat.meMessage, files.completeUploadExternal, assistant.threads.*).
+  wa3_assert(is_valid_slack_method("conversations.history"), "valid Slack method")
+  wa3_assert(is_valid_slack_method("chat.postMessage"), "valid Slack write method")
+  wa3_assert(!is_valid_slack_method("nodot"), "Slack method requires dot")
+  wa3_assert(is_slack_write_method("chat.postMessage"), "chat.postMessage is write")
+  wa3_assert(is_slack_write_method("chat.meMessage"), "chat.meMessage is write")
+  wa3_assert(is_slack_write_method("files.completeUploadExternal"), "files.completeUploadExternal is write")
+  wa3_assert(is_slack_write_method("assistant.threads.setStatus"), "assistant.threads.* is write")
+  wa3_assert(!is_slack_write_method("conversations.history"), "conversations.history is read")
+
+  // Feishu method parsing & path normalization blocks extra spaces, '.', '..', '//', control chars (TAB), backslashes, and encoded escapes.
+  wa3_assert(
+    parse_feishu_api_method("GET /open-apis/im/v1/messages/om_1/reactions?type=emoji") == Ok(("GET", "/open-apis/im/v1/messages/om_1/reactions", "type=emoji")),
+    "parses valid verb, clean path, and query cleanly",
+  )
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/v1/x /../../../auth/v3/y").is_err(), "rejects extra space smuggling")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/./auth/v3/y").is_err(), "rejects single-dot segment")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/a\tuth/v3/y").is_err(), "rejects control char TAB")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/../auth/v3/token").is_err(), "rejects .. traversal")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/%2e%2e/auth/v3/token").is_err(), "rejects %2e traversal")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/%252e%252e/auth/v3/token").is_err(), "rejects %25 double-encoding")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/%61uth/v3/token").is_err(), "rejects unreserved ASCII %61 encoding")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/%09/v1/messages").is_err(), "rejects percent-encoded control char")
+  wa3_assert(parse_feishu_api_method("GET /open-apis//im/v1/messages").is_err(), "rejects // empty segment")
+  wa3_assert(parse_feishu_api_method("GET /not-open-apis/foo").is_err(), "rejects non-/open-apis/")
+
+  // `resolve_assets_dir` covers all 3 layouts: release bundle, dev checkout, and fallback.
+  wa3_assert(
+    resolve_assets_dir(Some("/opt/stillfail"), "/var/data", fn(p) { p == "/opt/stillfail/station/skills" }) == "/opt/stillfail/station",
+    "release bundle layout resolves to <app>/station",
+  )
+  wa3_assert(
+    resolve_assets_dir(Some("/repo/monoid"), "/var/data", fn(p) { p == "/repo/monoid/station/assets/skills" }) == "/repo/monoid/station/assets",
+    "source checkout dev layout resolves to <app>/station/assets",
+  )
+  wa3_assert(
+    resolve_assets_dir(Some("/opt/empty"), "/var/data", fn(_) { false }) == "/opt/empty/station",
+    "app fallback without skills dir defaults to <app>/station",
+  )
+  wa3_assert(
+    resolve_assets_dir(None, "/var/data", fn(_) { false }) == "/var/data/assets",
+    "no-app fallback resolves to <data>/assets",
+  )
+
+  // Cross-station link scope parsing & `other_station_arg`.
+  wa3_assert(
+    parse_o_link_scope("https://app.still.fail/o/ws-a/st-remote/chat:c-1?history=c-1") == Some(("ws-a", "st-remote")),
+    "parse_o_link_scope extracts ws and station",
+  )
+  let rng = DetRng::new()
+  let clock = TestClock::{ now_ms: 1700000000000L }
+  let core = make_test_core("/mem/wa3-st/data", "/mem/wa3-st/drive", rng, clock)
+  core.agents.this_station_id = "st-local-id"
+  core.agents.this_station_name = "tokyo-mac"
+  wa3_assert(core.agents.other_station_arg(None).is_none(), "omitted station is local")
+  wa3_assert(core.agents.other_station_arg(Some("this station")).is_none(), "this station is local")
+  wa3_assert(core.agents.other_station_arg(Some("st-local-id")).is_none(), "matching id is local")
+  wa3_assert(core.agents.other_station_arg(Some("Tokyo-Mac")).is_none(), "matching name is local")
+  wa3_assert(core.agents.other_station_arg(Some("other-box")) == Some("other-box"), "other station detected")
+
+  let fmt = format_timeline_entry(3, base_codec::json_obj([("kind", base_codec::json_str("tool")), ("text", base_codec::json_str("hello world"))]), 5)
+  wa3_assert(fmt == "#3 [tool] hello…", "format_timeline_entry truncates to max_chars: " + fmt)
+}
+
+test "wave_a3 P1-8: real ConnectsOsRuntime + collect_ws_connect_meta_from_config dual-workspace isolation" {
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-wa3-iso", ConnectsCallbacks::noop())
+  // Register real Slack & Feishu connectors across two workspaces (`ws-a` and `ws-b`).
+  wa3_assert(rt.register_slack("sl-a1", "xapp-a1", "xoxb-a1", base_url="http://127.0.0.1:9991") is Ok(_), "register sl-a1")
+  wa3_assert(rt.register_slack("sl-a2", "xapp-a2", "xoxb-a2", base_url="http://127.0.0.1:9992") is Ok(_), "register sl-a2")
+  wa3_assert(rt.register_slack("sl-a-off", "xapp-off", "xoxb-off", base_url="http://127.0.0.1:9993") is Ok(_), "register sl-a-off")
+  wa3_assert(rt.register_slack("sl-secret-b", "xapp-b", "xoxb-b", base_url="http://127.0.0.1:9994") is Ok(_), "register sl-secret-b")
+  wa3_assert(rt.register_feishu("fs-a", "cli_a", "sec_a", base_url=Some("http://127.0.0.1:9995")) is Ok(_), "register fs-a")
+  wa3_assert(rt.register_feishu("fs-secret-b", "cli_b", "sec_b", base_url=Some("http://127.0.0.1:9996")) is Ok(_), "register fs-secret-b")
+
+  // Config exercises omitted `enabled` (defaults true), omitted `kind` (defaults slack), `enabled: false`,
+  // top-level `botName`, nested `slack.botName`, and `bind.runtime`.
+  let cfg_raw = base_codec::json_obj([
+    (
+      "connects",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-a1")),
+          ("workspace", base_codec::json_str("ws-a")),
+          ("botName", base_codec::json_str("AlphaBot")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-a2")),
+          ("kind", base_codec::json_str("slack")),
+          ("enabled", base_codec::json_bool(true)),
+          ("workspace", base_codec::json_str("ws-a")),
+          ("slack", base_codec::json_obj([("botName", base_codec::json_str("BetaBot"))])),
+          ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-a-off")),
+          ("enabled", base_codec::json_bool(false)),
+          ("workspace", base_codec::json_str("ws-a")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-secret-b")),
+          ("workspace", base_codec::json_str("ws-b")),
+          ("botName", base_codec::json_str("SecretB")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-a")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-a")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-secret-b")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-b")),
+        ]),
+      ]),
+    ),
+  ])
+  let empty_ov : Map[String, String] = Map::new()
+  let (sl_a_ids, sl_a_names, sl_a_rts) = collect_ws_connect_meta_from_config(cfg_raw, empty_ov, "ws-a", "ws-a", "slack")
+  wa3_assert(sl_a_ids.length() == 2, "ws-a has 2 enabled slack bots (omitted enabled/kind included, disabled excluded)")
+  // 1) Cross-ws explicit `via` MUST be rejected with NO fallback.
+  let r_via_xws = rt.resolve_slack_connect(sl_a_ids, Some("sl-secret-b"), None, None, sl_a_names, sl_a_rts)
+  wa3_assert(r_via_xws.is_err(), "explicit cross-ws via rejected without fallback")
+  // 2) `bot` matches both top-level `botName` and nested `slack.botName` case-insensitively.
+  wa3_assert(rt.resolve_slack_connect(sl_a_ids, None, Some("alphabot"), None, sl_a_names, sl_a_rts) == Ok("sl-a1"), "top-level botName match")
+  wa3_assert(rt.resolve_slack_connect(sl_a_ids, None, Some("BETABOT"), None, sl_a_names, sl_a_rts) == Ok("sl-a2"), "nested slack.botName match")
+  // 3) `bind.runtime` disambiguates when multiple bots exist in ws-a.
+  wa3_assert(rt.resolve_slack_connect(sl_a_ids, None, None, Some("claude"), sl_a_names, sl_a_rts) == Ok("sl-a2"), "runtime binding match")
+  // 4) Ambiguous error lists ONLY ws-a bots and NEVER leaks ws-b connect ID or botName.
+  match rt.resolve_slack_connect(sl_a_ids, None, None, None, sl_a_names, sl_a_rts) {
+    Err(msg) => {
+      wa3_assert(msg.contains("sl-a1 (AlphaBot)") && msg.contains("sl-a2 (BetaBot)"), "error lists ws-a bots: " + msg)
+      wa3_assert(!msg.contains("sl-secret-b") && !msg.contains("SecretB"), "error must NOT leak ws-b connect IDs: " + msg)
+    }
+    Ok(cid) => panic("expected ambiguity error, got " + cid)
+  }
+  // 5) Feishu rejects cross-ws connect and missing connect.
+  let (fs_a_ids, _, _) = collect_ws_connect_meta_from_config(cfg_raw, empty_ov, "ws-a", "ws-a", "feishu")
+  wa3_assert(fs_a_ids.length() == 1 && fs_a_ids[0] == "fs-a", "ws-a has only fs-a")
+  wa3_assert(
+    rt.call_feishu_api(fs_a_ids, Some("fs-secret-b"), "GET", "/open-apis/im/v1/chats", "", base_codec::json_obj([])).is_err(),
+    "feishu refuses cross-ws connect",
+  )
+  wa3_assert(
+    rt.call_feishu_api(fs_a_ids, None, "GET", "/open-apis/im/v1/chats", "", base_codec::json_obj([])).is_err(),
+    "feishu refuses missing connect",
+  )
+  rt.stop()
+}

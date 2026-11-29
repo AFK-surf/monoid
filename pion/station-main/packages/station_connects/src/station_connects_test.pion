@@ -1523,3 +1523,48 @@ test "Slack, Feishu, and Group file upload & download parity" {
   debug_assert(str_contains(gm.http_reqs[0].url, "/spaces/s_space1/files/deadbeef"), "group download hit anchor file URL")
   debug_assert(grp.download_file(gtr, InboundFile::{ id: "x", name: "x", size: i64(1), url: Some("badurl"), thumb_url: None, width: None, height: None }) is Err(_), "group rejects malformed url")
 }
+
+test "wave_a3 SlackConnector::call_api and FeishuConnector::call_api" {
+  // 1. SlackConnector::call_api sends POST JSON with Bearer bot token and parses ok response.
+  let sl = match SlackConnector::new("xapp-tok", "xoxb-secret", "https://slack.test/api") {
+    Ok(c) => c
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let sm = MockNet::new(i64(5000))
+  let strp = sm.transport()
+  sm.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"messages\":[{\"ts\":\"1700.1\"}]}"))
+  match sl.call_api(strp, "conversations.history", base_codec::json_obj([("channel", base_codec::json_str("C123"))])) {
+    Ok(j) => match base_codec::json_get(j, "ok") {
+      Some(base_codec::Json::Bool(true)) => ()
+      _ => debug_assert(false, "slack call_api returns parsed json")
+    }
+    Err(e) => debug_assert(false, "slack call_api failed: " + e)
+  }
+  debug_assert(sm.http_reqs.length() == 1, "slack call_api issued 1 HTTP request")
+  debug_assert(sm.http_reqs[0].url == "https://slack.test/api/conversations.history", "slack call_api URL matches method")
+
+  // 2. FeishuConnector::call_api fetches token, sends GET query / POST JSON, and retries once on expired token.
+  let fs = match FeishuConnector::new("cli_1", "sec_1", FeishuDomain::Feishu) {
+    Ok(c) => c
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let fm = MockNet::new(i64(6000))
+  let ftr = fm.transport()
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"ftok1\",\"expire\":7200}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":99991663,\"msg\":\"expired\"}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"ftok2\",\"expire\":7200}"))
+  fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"name\":\"Dev Chat\"}}"))
+  match fs.call_api_parsed(ftr, "GET", "/open-apis/im/v1/chats/oc_123", "", base_codec::json_obj([("user_id_type", base_codec::json_str("open_id"))])) {
+    Ok(j) => debug_assert(json_int64_field(j, "code") == Some(i64(0)), "feishu call_api_parsed retried and succeeded")
+    Err(e) => debug_assert(false, "feishu call_api_parsed failed: " + e)
+  }
+  debug_assert(fm.http_reqs.length() == 4, "feishu call_api_parsed token + expired + refresh + retry")
+  debug_assert(str_contains(fm.http_reqs[3].url, "/open-apis/im/v1/chats/oc_123?user_id_type=open_id"), "feishu GET query encoded")
+  debug_assert(fs.call_api_parsed(ftr, "GET", "/not-open-apis/x", "", base_codec::json_obj([])) is Err(_), "feishu rejects non-/open-apis/ path")
+}

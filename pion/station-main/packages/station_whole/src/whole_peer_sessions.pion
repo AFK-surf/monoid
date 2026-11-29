@@ -2643,6 +2643,68 @@ fn read_skill_from_root_nofollow(
   Some((bytes.to_string(), avail))
 }
 
+/// Read a built-in skill from the station release assets root (`<assets_root>/skills/<name>.md` for `SKILL.md`,
+/// and `<assets_root>/skills/<name>/<file>` for reference files), rejecting symlinks and 0600 private files.
+fn read_builtin_skill_from_assets_nofollow(
+  assets_root : String,
+  name : String,
+  file : String,
+  sep : String,
+) -> Option[(String, Array[String])] {
+  let rel = if file == "SKILL.md" {
+    "skills/" + name + ".md"
+  } else {
+    "skills/" + name + "/" + file
+  }
+  let full = nodepath::join(sep, [assets_root, rel])
+  match station_sys::lstat_raw(full) {
+    Some(raw) => {
+      let (kind, _, _, mode) = ps_parse_stat_pipe(raw)
+      if kind != "file" || station_replica::is_private_mode(mode) {
+        return None
+      }
+    }
+    None => return None
+  }
+  let bytes = match station_sys::read_under_nofollow(assets_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+    Some((b, _)) => b
+    None => return None
+  }
+  let avail : Array[String] = []
+  let main_full = nodepath::join(sep, [assets_root, "skills/" + name + ".md"])
+  match station_sys::lstat_raw(main_full) {
+    Some(mraw) => {
+      let (mkind, _, _, mmode) = ps_parse_stat_pipe(mraw)
+      if mkind == "file" && !station_replica::is_private_mode(mmode) {
+        avail.push("SKILL.md")
+      }
+    }
+    None => ()
+  }
+  let skill_dir = nodepath::join(sep, [assets_root, "skills/" + name])
+  match station_sys::read_dir(skill_dir) {
+    Some(entries) => {
+      for i in 0..<entries.length() {
+        let e = entries[i]
+        if e != "SKILL.md" && e.ends_with(".md") && is_safe_skill_component(e) {
+          let ep = nodepath::join(sep, [skill_dir, e])
+          match station_sys::lstat_raw(ep) {
+            Some(eraw) => {
+              let (ekind, _, _, emode) = ps_parse_stat_pipe(eraw)
+              if ekind == "file" && !station_replica::is_private_mode(emode) {
+                avail.push(e)
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  Some((bytes.to_string(), avail))
+}
+
 fn handle_skill_read(
   core : WholeCore,
   ws : String,
@@ -2681,7 +2743,7 @@ fn handle_skill_read(
   let found = match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
     Some(res) => Some(res)
     None => if core.config.assets_dir.length() > 0 {
-      read_skill_from_root_nofollow(core.config.assets_dir, "", name, file, sep)
+      read_builtin_skill_from_assets_nofollow(core.config.assets_dir, name, file, sep)
     } else {
       None
     }

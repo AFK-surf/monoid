@@ -3190,7 +3190,12 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
     data_dir: ctx.data,
     drive_roots: home_drive_roots,
     drive_protected: [ctx.data],
-    assets_dir: nodepath::join(ctx.sep, [ctx.data, "assets"]),
+    assets_dir: station_whole::resolve_assets_dir(
+      ctx.args.app,
+      ctx.data,
+      fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() },
+      sep=ctx.sep,
+    ),
     runner_bin: runner_bin,
     mcp_port: 0,
     home_workspace: home_ws,
@@ -9649,6 +9654,82 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             height: None,
           },
         )
+      })
+      let collect_ws_connect_meta = fn(caller_ws : String, want_kind : String) -> (Array[String], Map[String, String], Map[String, String]) {
+        let live_cfg = live_config_raw(core, ctx.cfg_raw)
+        let ws_override : Map[String, String] = Map::new()
+        let keys = connect_meta.keys()
+        for ki in 0..<keys.length() {
+          let cid = keys[ki]
+          match connect_meta.get(cid) {
+            Some(m) => ws_override.set(cid, m.ws)
+            None => ()
+          }
+        }
+        station_whole::collect_ws_connect_meta_from_config(live_cfg, ws_override, core.config.home_workspace, caller_ws, want_kind)
+      }
+      core.agents.this_station_id = ctx.station_key.id
+      core.agents.this_station_name = match ctx.cloud.state {
+        Some(cs) => cs.name.trim()
+        None => ""
+      }
+      core.agents.on_resolve_slack_connect = Some(fn(
+        caller_ws : String,
+        via : Option[String],
+        bot : Option[String],
+        runtime_opt : Option[String],
+      ) -> Result[(String, String), String] {
+        let (allowed, bot_names, bound_runtimes) = collect_ws_connect_meta(caller_ws, "slack")
+        match connects.resolve_slack_connect(allowed, via, bot, runtime_opt, bot_names, bound_runtimes) {
+          Ok(cid) => {
+            let surf = match connect_meta.get(cid) {
+              Some(m) if m.config_surface.length() > 0 => m.config_surface
+              _ => "slack:" + cid
+            }
+            Ok((cid, surf))
+          }
+          Err(e) => Err(e)
+        }
+      })
+      core.agents.on_slack_api = Some(fn(
+        _caller_ws : String,
+        _session : String,
+        connect_id : String,
+        method : String,
+        params : base_codec::Json,
+        _save_files : Bool,
+      ) -> Result[String, String] {
+        match connects.call_slack_api(connect_id, method, params) {
+          Ok(j) => Ok(base_codec::json_stringify(j))
+          Err(e) => Err(e)
+        }
+      })
+      core.agents.on_feishu_api = Some(fn(
+        caller_ws : String,
+        _session : String,
+        verb : String,
+        clean_path : String,
+        raw_query : String,
+        params : base_codec::Json,
+        via : Option[String],
+      ) -> Result[String, String] {
+        let (allowed, _, _) = collect_ws_connect_meta(caller_ws, "feishu")
+        match connects.call_feishu_api(allowed, via, verb, clean_path, raw_query, params) {
+          Ok(j) => Ok(base_codec::json_stringify(j))
+          Err(e) => Err(e)
+        }
+      })
+      core.agents.comma_memory_managed_fn = Some(fn(skey : String) -> Bool {
+        connects.comma_task_memory(skey).is_some()
+      })
+      if core.config.assets_dir.length() > 0 {
+        core.agents.assets_dir_override = Some(core.config.assets_dir)
+      }
+      core.agents.profiles_json_fn = Some(fn() -> Array[base_codec::Json] {
+        match base_codec::json_get(ctx.cfg_raw, "profiles") {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
       })
       let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
       let replica_bs_cell : Array[Bool] = [false]
