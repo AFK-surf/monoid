@@ -119,6 +119,10 @@ test "health, forewarn, pressure, awake, own, restart, nice, disk, loopback" {
     held_max_ms: 5.to_int64(),
     front: FrontLink::Ok,
     presence_online: true,
+    front_attached: Some(true),
+    mesh_reachable: Some(true),
+    loop_lag: None,
+    peer_probe: None,
     relay_conflict: false,
     open_fds: Some(40),
     rss_bytes: Some(1048576.to_int64()),
@@ -134,6 +138,68 @@ test "health, forewarn, pressure, awake, own, restart, nice, disk, loopback" {
   match working_of(true, Some(h), true, true, false, 15000.to_int64()) {
     Working::Normal => ()
     _ => panic("expected Normal")
+  }
+
+  // False-green protection: presenceOnline=true must still report Front when detached or meshReachable=false.
+  let h_detached = Health::{
+    pid: 10,
+    updated_at: 10000L,
+    held_max_ms: 2L,
+    front: FrontLink::Ok,
+    presence_online: true,
+    front_attached: Some(false),
+    mesh_reachable: Some(false),
+    loop_lag: None,
+    peer_probe: None,
+    relay_conflict: false,
+    open_fds: None,
+    rss_bytes: None,
+  }
+  match working_of(true, Some(h_detached), true, true, false, 15000L) {
+    Working::Front => ()
+    _ => panic("expected Front when front_attached is false despite presenceOnline")
+  }
+  let h_probe_fail = Health::{
+    pid: 10,
+    updated_at: 10000L,
+    held_max_ms: 2L,
+    front: FrontLink::Ok,
+    presence_online: true,
+    front_attached: Some(true),
+    mesh_reachable: Some(false),
+    loop_lag: None,
+    peer_probe: Some(PeerProbe::{
+      ok: false,
+      checked_at: 12000L,
+      peer: Some("peer-a"),
+      rtt_ms: None,
+      error: Some("peer describe timed out"),
+    }),
+    relay_conflict: false,
+    open_fds: None,
+    rss_bytes: None,
+  }
+  match working_of(true, Some(h_probe_fail), true, true, false, 15000L) {
+    Working::Normal => ()
+    _ => panic("remote peer probe failure alone must not false-red local station as Front")
+  }
+  let h_conflict = Health::{
+    pid: 10,
+    updated_at: 10000L,
+    held_max_ms: 2L,
+    front: FrontLink::Ok,
+    presence_online: true,
+    front_attached: Some(true),
+    mesh_reachable: Some(false),
+    loop_lag: None,
+    peer_probe: None,
+    relay_conflict: true,
+    open_fds: None,
+    rss_bytes: None,
+  }
+  match working_of(true, Some(h_conflict), true, true, false, 15000L) {
+    Working::Conflict => ()
+    _ => panic("expected Conflict before mesh_reachable=false")
   }
 
   // Forewarn
@@ -224,4 +290,104 @@ test "health, forewarn, pressure, awake, own, restart, nice, disk, loopback" {
   assert_eq_str(r2.headers[0].1, "https://app.still.fail/w/ws1/s/st1/connects/b1", "bots -> connects redirect")
   let r3 = loopback_answer("/admin/settings/device", None, true, Some(place), Lang::En)
   assert_eq_str(r3.headers[0].1, "https://app.still.fail/w/ws1/settings/stations", "device -> stations redirect")
+}
+
+test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_targets, and JSON roundtrip" {
+  let hist = LoopLagHistogram::new()
+  let empty = hist.snapshot(10000L)
+  assert_true(empty.samples == 0 && empty.p50_ms == 0L && empty.p99_ms == 0L && empty.max_ms == 0L && empty.window_ms == 10000L, "empty histogram")
+
+  for i in 0..<100 {
+    if i < 50 {
+      hist.record(3L)
+    } else if i < 98 {
+      hist.record(12L)
+    } else if i == 98 {
+      hist.record(41L)
+    } else {
+      hist.record(185L)
+    }
+  }
+  let snap = hist.snapshot(10015L)
+  assert_true(snap.samples == 100, "100 samples")
+  assert_true(snap.p50_ms == 3L, "p50 exact 1ms bucket")
+  assert_true(snap.p99_ms == 41L, "p99 exact 1ms bucket")
+  assert_true(snap.max_ms == 185L, "exact max")
+  assert_true(snap.window_ms == 10015L, "window ms")
+
+  hist.reset()
+  let after_reset = hist.snapshot(5000L)
+  assert_true(after_reset.samples == 0 && after_reset.max_ms == 0L, "reset clears histogram")
+
+  // compute_mesh_reachable truth table
+  assert_true(compute_mesh_reachable(FrontLink::Ok, true, false, None), "attached ok without probe")
+  assert_true(!compute_mesh_reachable(FrontLink::Reconnecting, true, false, None), "reconnecting unreachable")
+  assert_true(!compute_mesh_reachable(FrontLink::Ok, false, false, None), "detached unreachable")
+  assert_true(!compute_mesh_reachable(FrontLink::Ok, true, true, None), "relay conflict unreachable")
+  let fail_probe = PeerProbe::{ ok: false, checked_at: 2000L, peer: Some("peer-a"), rtt_ms: None, error: Some("timeout") }
+  let ok_probe = PeerProbe::{ ok: true, checked_at: 2000L, peer: Some("peer-a"), rtt_ms: Some(15L), error: None }
+  assert_true(!compute_mesh_reachable(FrontLink::Ok, true, false, Some(fail_probe)), "failed probe unreachable")
+  assert_true(compute_mesh_reachable(FrontLink::Ok, true, false, Some(ok_probe)), "ok probe reachable")
+
+  // pick_probe_targets: real cloud shape (online=None), explicit offline excluded, guest excluded, live prioritized
+  let cands = [
+    ProbeTarget::{ id: "self", workspace: "ws1", home: true, online: None, live: false },
+    ProbeTarget::{ id: "guest-peer", workspace: "ws-customer", home: false, online: None, live: true },
+    ProbeTarget::{ id: "offline-peer", workspace: "ws1", home: true, online: Some(false), live: false },
+    ProbeTarget::{ id: "peer-a", workspace: "ws1", home: true, online: None, live: false },
+    ProbeTarget::{ id: "peer-a", workspace: "ws1", home: true, online: None, live: false },
+    ProbeTarget::{ id: "peer-b", workspace: "ws1", home: true, online: None, live: false },
+    ProbeTarget::{ id: "peer-c", workspace: "ws1", home: true, online: None, live: true },
+  ]
+  let (t0, n0) = pick_probe_targets(cands, "self", 0, 2)
+  assert_true(n0 == 3 && t0.length() == 2 && t0[0].id == "peer-c" && t0[1].id == "peer-a", "live peer-c first, then peer-a")
+  let (t2, n2) = pick_probe_targets(cands, "self", 2, 2)
+  assert_true(n2 == 3 && t2.length() == 2 && t2[0].id == "peer-b" && t2[1].id == "peer-c", "wrap rotation")
+
+  // JSON roundtrip with new fields + backward compatibility with legacy JSON
+  let full = Health::{
+    pid: 42,
+    updated_at: 50000L,
+    held_max_ms: 19L,
+    front: FrontLink::Ok,
+    presence_online: true,
+    front_attached: Some(true),
+    mesh_reachable: Some(true),
+    loop_lag: Some(LoopLag::{ p50_ms: 2L, p99_ms: 14L, max_ms: 19L, samples: 100, window_ms: 10000L }),
+    peer_probe: Some(ok_probe),
+    relay_conflict: false,
+    open_fds: Some(80),
+    rss_bytes: Some(67108864L),
+  }
+  let parsed = match health_of(health_to_json(full)) {
+    Some(v) => v
+    None => panic("roundtrip health_of failed")
+  }
+  assert_true(parsed.front_attached is Some(true) && parsed.mesh_reachable is Some(true), "flags roundtrip")
+  match parsed.loop_lag {
+    Some(l) => assert_true(l.p50_ms == 2L && l.p99_ms == 14L && l.max_ms == 19L && l.samples == 100 && l.window_ms == 10000L, "loopLag roundtrip")
+    None => panic("missing loopLag")
+  }
+  match parsed.peer_probe {
+    Some(p) => {
+      let rtt_ok = match p.rtt_ms {
+        Some(ms) => ms == 15L
+        None => false
+      }
+      assert_true(p.ok && p.checked_at == 2000L && rtt_ok, "peerProbe roundtrip")
+    }
+    None => panic("missing peerProbe")
+  }
+
+  let legacy_json = base_codec::json_obj([
+    ("pid", base_codec::json_int(7)),
+    ("updatedAt", base_codec::json_int64(1000L)),
+    ("heldMaxMs", base_codec::json_int64(4L)),
+    ("front", base_codec::json_str("direct")),
+    ("presenceOnline", base_codec::json_bool(true)),
+  ])
+  match health_of(legacy_json) {
+    Some(lh) => assert_true(lh.front_attached is None && lh.mesh_reachable is None && lh.loop_lag is None && lh.peer_probe is None, "legacy health backward compat")
+    None => panic("legacy health_of failed")
+  }
 }
