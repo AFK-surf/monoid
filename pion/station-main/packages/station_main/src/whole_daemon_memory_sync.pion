@@ -1,14 +1,16 @@
 // Wave A3b (P0-G5): Active cross-station `MEMORY.md`, `PROJECTS.jsonl`, and team `skills/` sync.
 // 1:1 aligned with `station/src/share/memory.ts`:
 // - Narrow non-recursive directory watch under `<data>/agent` (`memory_followed_rel`, capped at 1000)
-//   using disjoint `event_id` segment `[19 << 32, 20 << 32)`.
-// - Debounced local edit detection (`MEMORY_SETTLE_MS = 2000ms`) + two-layer self-write echo suppression.
+//   using disjoint `event_id` segment `[19 << 32, 20 << 32)` (single shared Linux inotify fd).
+// - Debounced local edit detection (`MEMORY_SETTLE_MS = 2000ms`), temp-file filtering, root Overflow
+//   full rescan, and hash-based echo convergence (never silently drops real edits within any window).
+// - Strict handover/startup gate: inactive until `start` (`on_predecessor_gone`) and immediately
+//   suspended + in-flight cancelled on `suspend` (`on_handover_start`).
 // - Workspace & peer discovery strictly via `CloudStore::full_memberships(now_secs)` (workspace-isolated,
-//   excludes self, rig memberships, and revoked/removed peers).
+//   excludes self, rig memberships, and revoked/removed peers), re-verified on every async step and
+//   immediately cancelled on peer revocation.
 // - Fully asynchronous, non-blocking `memory.get` -> chunked `memory.blobs` -> shared
 //   `station_whole::apply_memory_records_with` (`decide_records_pure`) -> chunked `memory.put`.
-// - Per-`(ws, peer)` single-flight coalescing, exponential retry backoff (`5s..10m`), older-station
-//   `before(e)` detection, reconnect trigger, and periodic fallback reconciliation.
 
 import "base_codec"
 import "host_shim"
@@ -20,7 +22,6 @@ import "station_whole"
 /// Disjoint `station_sys` `event_id` segment `[19 << 32, 20 << 32)` for narrow memory fs watches.
 pub let MEMORY_WATCH_EV_BASE : Int64 = 19L << 32
 pub let MEMORY_WATCH_EV_END : Int64 = 20L << 32
-let MEMORY_ECHO_SUPPRESS_MS : Int64 = 3000L
 let MEMORY_RPC_TIMEOUT_MS : Int64 = 30000L
 
 pub fn is_memory_watch_event_id(ev_id : Int64) -> Bool {
@@ -48,6 +49,13 @@ fn mds_str_in(xs : Array[String], target : String) -> Bool {
     }
   }
   false
+}
+
+fn mds_is_temp_leaf(leaf : String) -> Bool {
+  leaf.starts_with(".sts-atom-") ||
+  leaf.ends_with(".memory-tmp") ||
+  leaf.starts_with(".tmp-") ||
+  leaf.contains(".tmp.")
 }
 
 /// Transport adapter for outbound async `memory.*` peer RPCs (production wraps `DaemonCtx`,
@@ -141,6 +149,23 @@ pub fn memory_sync_targets(
   out
 }
 
+/// Verify that `(ws, peer)` is STILL an eligible target under `CloudStore::full_memberships(now_secs)`.
+pub fn memory_peer_is_eligible(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  peer : String,
+  now_secs : Double,
+) -> Bool {
+  let targets = memory_sync_targets(cloud, now_secs)
+  for i in 0..<targets.length() {
+    let t = targets[i]
+    if t.workspace == ws && mds_str_in(t.peers, peer) {
+      return true
+    }
+  }
+  false
+}
+
 /// Build `station_id -> station_name` map for workspace `ws` from `CloudStore::membership(ws, now_secs)`.
 pub fn memory_peer_names_for_ws(
   cloud : station_cloud::CloudStore,
@@ -166,6 +191,9 @@ struct MemoryRetryState {
 }
 
 struct ActivePairSync {
+  gen : Int64
+  ws : String
+  peer : String
   mut ask_id : Int64
   started_word : String
 }
@@ -205,8 +233,10 @@ pub struct WholeMemorySyncManager {
   /// Optional override for batch byte limit (tests can shrink to exercise chunking).
   pub batch_bytes : Int
   mut started : Bool
+  mut suspended : Bool
   mut stopped : Bool
   mut last_connected : Bool
+  mut next_sync_gen : Int64
   mut watch_root : String
   watches_by_rel : Map[String, (Int64, Int64)]
   rel_by_ev_id : Map[Int64, String]
@@ -217,11 +247,9 @@ pub struct WholeMemorySyncManager {
   mut next_reconcile_ms : Int64
   /// Per-workspace debounced scan deadlines (`ws -> due_mono_ms`).
   settle_due_ms : Map[String, Int64]
-  /// Self-write echo suppression (`ws + "\0" + rel_path -> until_mono_ms`).
-  self_write_until_ms : Map[String, Int64]
   /// Last observed `mem_word` per workspace.
   ws_word : Map[String, String]
-  /// Workspaces marked dirty while an async sync was in flight.
+  /// Workspaces marked dirty while an async sync was in flight or after local edit.
   ws_dirty : Map[String, Bool]
   /// Last synced `mem_word` per `ws|peer`.
   level_at : Map[String, String]
@@ -235,6 +263,7 @@ pub struct WholeMemorySyncManager {
   pub mut rpc_sent_count : Int
   pub mut watch_events_suppressed : Int
   pub mut watch_events_scheduled : Int
+  pub mut look_all_calls : Int
 }
 
 pub fn WholeMemorySyncManager::new(
@@ -247,8 +276,10 @@ pub fn WholeMemorySyncManager::new(
     agent_home_override: agent_home_override,
     batch_bytes: batch_bytes,
     started: false,
+    suspended: false,
     stopped: false,
     last_connected: false,
+    next_sync_gen: 1L,
     watch_root: "",
     watches_by_rel: Map::new(),
     rel_by_ev_id: Map::new(),
@@ -258,7 +289,6 @@ pub fn WholeMemorySyncManager::new(
     watch_rescan_at_ms: 0L,
     next_reconcile_ms: 0L,
     settle_due_ms: Map::new(),
-    self_write_until_ms: Map::new(),
     ws_word: Map::new(),
     ws_dirty: Map::new(),
     level_at: Map::new(),
@@ -268,11 +298,16 @@ pub fn WholeMemorySyncManager::new(
     rpc_sent_count: 0,
     watch_events_suppressed: 0,
     watch_events_scheduled: 0,
+    look_all_calls: 0,
   }
 }
 
 pub fn WholeMemorySyncManager::production() -> WholeMemorySyncManager {
   WholeMemorySyncManager::new(watch_ops=Some(MemoryWatchOps::os()))
+}
+
+fn WholeMemorySyncManager::is_active(self : WholeMemorySyncManager) -> Bool {
+  self.started && !self.suspended && !self.stopped
 }
 
 fn WholeMemorySyncManager::hooks_for(self : WholeMemorySyncManager) -> station_whole::PeerSessionHooks {
@@ -299,33 +334,18 @@ pub fn WholeMemorySyncManager::inflight_count(self : WholeMemorySyncManager) -> 
   self.going.length()
 }
 
-/// Record locally written/deleted memory paths for self-write echo suppression.
-pub fn WholeMemorySyncManager::record_self_writes(
-  self : WholeMemorySyncManager,
-  ws : String,
-  paths : Array[String],
-  now_ms : Int64,
-) -> Unit {
-  let until = now_ms + MEMORY_ECHO_SUPPRESS_MS
-  for i in 0..<paths.length() {
-    let p = paths[i]
-    if p.length() > 0 {
-      self.self_write_until_ms.set(ws + "\u{0000}" + p, until)
-    }
-  }
-}
-
-/// Notify manager that an inbound `memory.put` applied changes in `ws` (suppresses echo
-/// and schedules propagation to other peers in `ws`).
+/// Notify manager that an inbound `memory.put` applied changes in `ws`.
 pub fn WholeMemorySyncManager::on_inbound_memory_applied(
   self : WholeMemorySyncManager,
   ws : String,
   res : station_whole::MemApplyResult,
-  now_ms : Int64,
+  _now_ms : Int64,
 ) -> Unit {
-  self.record_self_writes(ws, res.local_written_paths, now_ms)
+  if !self.is_active() {
+    return
+  }
   self.ws_word.set(ws, station_whole::mem_word(res.files))
-  if res.changed {
+  if res.changed || res.dirty_retry {
     self.ws_dirty.set(ws, true)
   }
 }
@@ -358,7 +378,7 @@ fn WholeMemorySyncManager::alloc_watch_ev_id(self : WholeMemorySyncManager) -> I
 }
 
 fn WholeMemorySyncManager::schedule_refollow(self : WholeMemorySyncManager, now_ms : Int64) -> Unit {
-  if self.stopped {
+  if !self.is_active() {
     return
   }
   if self.follow_retry_at_ms > now_ms {
@@ -413,12 +433,12 @@ pub fn WholeMemorySyncManager::scan_watch_tree_cfg(
   cfg : station_whole::MemFsConfig,
   now_ms : Int64,
 ) -> Unit {
+  if !self.is_active() {
+    return
+  }
   let wops = match self.watch_ops {
     Some(w) => w
     None => return
-  }
-  if self.stopped {
-    return
   }
   let sep = cfg.sep
   let root = cfg.agent_home
@@ -518,7 +538,7 @@ pub fn WholeMemorySyncManager::handle_sys_event(
     Some(r) => r
     None => return true
   }
-  if self.stopped {
+  if !self.is_active() {
     return true
   }
   match sev {
@@ -548,6 +568,20 @@ pub fn WholeMemorySyncManager::handle_sys_event(
           }
           return true
         }
+        station_sys::FsChangeKind::Overflow => {
+          // Queue overflow (P2-2): mark home workspace & all tracked workspaces for debounced full rescan.
+          // timer: debounce full rescan after fs.watch overflow
+          self.watch_rescan_at_ms = now_ms + station_whole::MEMORY_SETTLE_MS
+          if home_ws.length() > 0 {
+            self.settle_due_ms.set(home_ws, now_ms + station_whole::MEMORY_SETTLE_MS)
+          }
+          let wks = self.ws_word.keys()
+          for i in 0..<wks.length() {
+            self.settle_due_ms.set(wks[i], now_ms + station_whole::MEMORY_SETTLE_MS)
+          }
+          self.watch_events_scheduled = self.watch_events_scheduled + 1
+          return true
+        }
         _ => ()
       }
       let changed_rel = if filename.length() == 0 {
@@ -565,13 +599,15 @@ pub fn WholeMemorySyncManager::handle_sys_event(
 }
 
 /// Process a relative path change under `<agent_home>` (also called directly by unit tests).
+/// Never silently drops real edits within any time window (fixes P1-5): temp files and builtin
+/// skills are filtered; all managed-file events coalesce via 2s debounce and converge by content hash.
 pub fn WholeMemorySyncManager::on_watch_path_changed(
   self : WholeMemorySyncManager,
   changed_rel : String,
   home_ws : String,
   now_ms : Int64,
 ) -> Unit {
-  if self.stopped || changed_rel.length() == 0 {
+  if !self.is_active() || changed_rel.length() == 0 {
     return
   }
   let parts = changed_rel.split("/")
@@ -579,7 +615,7 @@ pub fn WholeMemorySyncManager::on_watch_path_changed(
     return
   }
   let leaf = parts[parts.length() - 1]
-  if leaf.ends_with(".memory-tmp") || leaf.starts_with(".tmp-") {
+  if mds_is_temp_leaf(leaf) {
     self.watch_events_suppressed = self.watch_events_suppressed + 1
     return
   }
@@ -606,27 +642,47 @@ pub fn WholeMemorySyncManager::on_watch_path_changed(
       return
     }
   }
-  // Fast-path self-write echo suppression.
-  let suppress_key = ws + "\u{0000}" + ws_rel_path
-  match self.self_write_until_ms.get(suppress_key) {
-    Some(until) if now_ms < until => {
-      self.watch_events_suppressed = self.watch_events_suppressed + 1
-      return
-    }
-    _ => ()
-  }
   self.watch_events_scheduled = self.watch_events_scheduled + 1
   // timer: debounce burst of local memory/skill edits before scanning & pushing
   self.settle_due_ms.set(ws, now_ms + station_whole::MEMORY_SETTLE_MS)
 }
 
-fn WholeMemorySyncManager::prune_expired_echo_entries(self : WholeMemorySyncManager, now_ms : Int64) -> Unit {
-  let keys = self.self_write_until_ms.keys()
+fn WholeMemorySyncManager::is_still_current_sync(
+  self : WholeMemorySyncManager,
+  pair_key : String,
+  sync_gen : Int64,
+) -> Bool {
+  if !self.is_active() {
+    return false
+  }
+  match self.going.get(pair_key) {
+    Some(act) => act.gen == sync_gen
+    None => false
+  }
+}
+
+fn WholeMemorySyncManager::cancel_ineligible_inflight(
+  self : WholeMemorySyncManager,
+  cloud : station_cloud::CloudStore,
+  transport : MemoryRpcTransport,
+  now_secs : Double,
+) -> Unit {
+  let keys = self.going.keys()
   for i in 0..<keys.length() {
-    let k = keys[i]
-    match self.self_write_until_ms.get(k) {
-      Some(until) if now_ms >= until => self.self_write_until_ms.remove(k)
-      _ => ()
+    let pk = keys[i]
+    match self.going.get(pk) {
+      Some(act) => {
+        if !memory_peer_is_eligible(cloud, act.ws, act.peer, now_secs) {
+          if act.ask_id > 0L {
+            (transport.cancel)(act.ask_id)
+          }
+          self.going.remove(pk)
+          self.retries.remove(pk)
+          self.level_at.remove(pk)
+          self.known_peers.remove(pk)
+        }
+      }
+      None => ()
     }
   }
 }
@@ -636,10 +692,11 @@ fn WholeMemorySyncManager::scan_ws_local_with(
   cfg : station_whole::MemFsConfig,
   ops : station_whole::MemFsOps,
   ws : String,
+  peer_names : Map[String, String],
   on_projects_changed : () -> Unit,
   wall_ms : Int64,
 ) -> Option[station_whole::MemScanResult] {
-  match station_whole::mem_scan_workspace_with(cfg, ops, ws, wall_ms) {
+  match station_whole::mem_scan_workspace_with(cfg, ops, ws, wall_ms, peer_names=peer_names) {
     Ok(res) => {
       self.ws_word.set(ws, station_whole::mem_word(res.files))
       if res.projects_changed {
@@ -656,7 +713,7 @@ fn WholeMemorySyncManager::schedule_pair_retry(
   pair_key : String,
   now_ms : Int64,
 ) -> Unit {
-  if self.stopped {
+  if !self.is_active() {
     return
   }
   let next_wait = match self.retries.get(pair_key) {
@@ -680,31 +737,58 @@ fn WholeMemorySyncManager::send_put_batch_with(
   ws : String,
   peer : String,
   pair_key : String,
+  sync_gen : Int64,
   put_batches : Array[base_codec::Json],
   idx : Int,
   synced_word : String,
   applied_changed : Bool,
+  apply_incomplete : Bool,
+  apply_dirty_retry : Bool,
   now_ms : Int64,
   wall_ms : Int64,
 ) -> Unit {
-  if self.stopped {
+  if !self.is_still_current_sync(pair_key, sync_gen) {
+    return
+  }
+  let now_secs = (wall_ms / 1000L).to_double()
+  if !memory_peer_is_eligible(cloud, ws, peer, now_secs) {
     self.going.remove(pair_key)
+    self.retries.remove(pair_key)
+    self.level_at.remove(pair_key)
     return
   }
   if idx >= put_batches.length() {
     self.going.remove(pair_key)
-    self.level_at.set(pair_key, synced_word)
-    self.retries.remove(pair_key)
-    if applied_changed {
-      self.ws_dirty.set(ws, true)
+    if apply_incomplete {
+      // Do NOT advance `level_at` when any record was skipped or failed (P0-1 / P1-1 / P1-8).
+      if apply_dirty_retry {
+        self.ws_dirty.set(ws, true)
+      } else {
+        self.schedule_pair_retry(pair_key, now_ms)
+      }
+    } else {
+      self.level_at.set(pair_key, synced_word)
+      self.retries.remove(pair_key)
+      if applied_changed {
+        self.ws_dirty.set(ws, true)
+      }
     }
-    self.look_all_with(cfg, ops, cloud, transport, on_projects_changed, now_ms, wall_ms)
+    if applied_changed || apply_dirty_retry {
+      self.look_all_with(cfg, ops, cloud, transport, on_projects_changed, now_ms, wall_ms)
+    }
     return
   }
   self.rpc_sent_count = self.rpc_sent_count + 1
   let ask_id = (transport.ask)(peer, ws, put_batches[idx], fn(res : Result[base_codec::Json, String]) -> Unit {
-    if self.stopped {
+    if !self.is_still_current_sync(pair_key, sync_gen) {
+      return
+    }
+    let cb_now = (transport.now_ms)()
+    let cb_wall = (transport.wall_ms)()
+    if !memory_peer_is_eligible(cloud, ws, peer, (cb_wall / 1000L).to_double()) {
       self.going.remove(pair_key)
+      self.retries.remove(pair_key)
+      self.level_at.remove(pair_key)
       return
     }
     match res {
@@ -718,12 +802,15 @@ fn WholeMemorySyncManager::send_put_batch_with(
           ws,
           peer,
           pair_key,
+          sync_gen,
           put_batches,
           idx + 1,
           synced_word,
           applied_changed,
-          (transport.now_ms)(),
-          (transport.wall_ms)(),
+          apply_incomplete,
+          apply_dirty_retry,
+          cb_now,
+          cb_wall,
         )
       }
       Err(err) => {
@@ -733,14 +820,14 @@ fn WholeMemorySyncManager::send_put_batch_with(
           self.retries.remove(pair_key)
         } else {
           (transport.log)("[memory-sync] memory.put failed for " + peer + " in " + ws + ": " + err)
-          self.schedule_pair_retry(pair_key, (transport.now_ms)())
+          self.schedule_pair_retry(pair_key, cb_now)
         }
       }
     }
   })
   match self.going.get(pair_key) {
-    Some(act) => act.ask_id = ask_id
-    None => ()
+    Some(act) if act.gen == sync_gen => act.ask_id = ask_id
+    _ => ()
   }
 }
 
@@ -754,6 +841,7 @@ fn WholeMemorySyncManager::finish_pull_and_push_with(
   ws : String,
   peer : String,
   pair_key : String,
+  sync_gen : Int64,
   theirs_arr : Array[(String, station_whole::MemRec)],
   theirs_map : Map[String, station_whole::MemRec],
   peer_supports_projects : Bool,
@@ -762,11 +850,15 @@ fn WholeMemorySyncManager::finish_pull_and_push_with(
   now_ms : Int64,
   wall_ms : Int64,
 ) -> Unit {
-  if self.stopped {
-    self.going.remove(pair_key)
+  if !self.is_still_current_sync(pair_key, sync_gen) {
     return
   }
-  // Apply peer records through the EXACT SAME single-source-of-truth pipeline as inbound `memory.put`.
+  if !memory_peer_is_eligible(cloud, ws, peer, (wall_ms / 1000L).to_double()) {
+    self.going.remove(pair_key)
+    self.retries.remove(pair_key)
+    self.level_at.remove(pair_key)
+    return
+  }
   let apply_res = match station_whole::apply_memory_records_with(
     cfg,
     ops,
@@ -784,7 +876,6 @@ fn WholeMemorySyncManager::finish_pull_and_push_with(
       return
     }
   }
-  self.record_self_writes(ws, apply_res.local_written_paths, now_ms)
   if apply_res.projects_changed {
     on_projects_changed()
   }
@@ -793,7 +884,10 @@ fn WholeMemorySyncManager::finish_pull_and_push_with(
   let give = station_whole::mem_compute_push_entries(apply_res.files, theirs_map, peer_supports_projects)
   let put_batches = station_whole::mem_chunk_put_batches(
     give,
-    fn(h : String) -> Option[Bytes] { station_whole::mem_read_blob_with(cfg, ops, h) },
+    fn(h : String) -> Option[Bytes] {
+      if apply_res.owned_blobs.get(h) != Some(true) { return None }
+      station_whole::mem_read_blob_with(cfg, ops, h)
+    },
     max_bytes=self.batch_bytes,
   )
   self.send_put_batch_with(
@@ -805,10 +899,13 @@ fn WholeMemorySyncManager::finish_pull_and_push_with(
     ws,
     peer,
     pair_key,
+    sync_gen,
     put_batches,
     0,
     synced_word,
     apply_res.changed,
+    apply_res.incomplete,
+    apply_res.dirty_retry,
     now_ms,
     wall_ms,
   )
@@ -824,6 +921,7 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
   ws : String,
   peer : String,
   pair_key : String,
+  sync_gen : Int64,
   theirs_arr : Array[(String, station_whole::MemRec)],
   theirs_map : Map[String, station_whole::MemRec],
   peer_supports_projects : Bool,
@@ -834,8 +932,13 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
   now_ms : Int64,
   wall_ms : Int64,
 ) -> Unit {
-  if self.stopped {
+  if !self.is_still_current_sync(pair_key, sync_gen) {
+    return
+  }
+  if !memory_peer_is_eligible(cloud, ws, peer, (wall_ms / 1000L).to_double()) {
     self.going.remove(pair_key)
+    self.retries.remove(pair_key)
+    self.level_at.remove(pair_key)
     return
   }
   if idx >= blob_batches.length() {
@@ -848,6 +951,7 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
       ws,
       peer,
       pair_key,
+      sync_gen,
       theirs_arr,
       theirs_map,
       peer_supports_projects,
@@ -869,8 +973,15 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
   ])
   self.rpc_sent_count = self.rpc_sent_count + 1
   let ask_id = (transport.ask)(peer, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-    if self.stopped {
+    if !self.is_still_current_sync(pair_key, sync_gen) {
+      return
+    }
+    let cb_now = (transport.now_ms)()
+    let cb_wall = (transport.wall_ms)()
+    if !memory_peer_is_eligible(cloud, ws, peer, (cb_wall / 1000L).to_double()) {
       self.going.remove(pair_key)
+      self.retries.remove(pair_key)
+      self.level_at.remove(pair_key)
       return
     }
     match res {
@@ -885,6 +996,7 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
           ws,
           peer,
           pair_key,
+          sync_gen,
           theirs_arr,
           theirs_map,
           peer_supports_projects,
@@ -892,8 +1004,8 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
           idx + 1,
           given,
           peer_names,
-          (transport.now_ms)(),
-          (transport.wall_ms)(),
+          cb_now,
+          cb_wall,
         )
       }
       Err(err) => {
@@ -904,14 +1016,14 @@ fn WholeMemorySyncManager::fetch_blobs_batch_with(
           self.retries.remove(pair_key)
         } else {
           (transport.log)("[memory-sync] memory.blobs failed for " + peer + " in " + ws + ": " + err)
-          self.schedule_pair_retry(pair_key, (transport.now_ms)())
+          self.schedule_pair_retry(pair_key, cb_now)
         }
       }
     }
   })
   match self.going.get(pair_key) {
-    Some(act) => act.ask_id = ask_id
-    None => ()
+    Some(act) if act.gen == sync_gen => act.ask_id = ask_id
+    _ => ()
   }
 }
 
@@ -928,35 +1040,47 @@ fn WholeMemorySyncManager::bring_peer_with(
   now_ms : Int64,
   wall_ms : Int64,
 ) -> Unit {
+  if !self.is_active() {
+    return
+  }
   let pair_key = ws + "|" + peer
   if self.going.contains(pair_key) {
     return
-  }
-  match self.retries.get(pair_key) {
-    Some(r) if now_ms < r.next_at_ms => return
-    _ => ()
   }
   let cur_word = match self.ws_word.get(ws) {
     Some(w) => w
     None => ""
   }
   if self.level_at.get(pair_key) == Some(cur_word) && cur_word.length() > 0 {
+    // Already level: clear any stale retry entry so `tick` never spins (fixes P1-4).
+    self.retries.remove(pair_key)
     return
   }
-  self.going.set(pair_key, ActivePairSync::{ ask_id: 0L, started_word: cur_word })
+  match self.retries.get(pair_key) {
+    Some(r) if now_ms < r.next_at_ms => return
+    _ => ()
+  }
+  let sync_gen = self.next_sync_gen
+  self.next_sync_gen = sync_gen + 1L
+  self.going.set(pair_key, ActivePairSync::{ gen: sync_gen, ws: ws, peer: peer, ask_id: 0L, started_word: cur_word })
   let req = base_codec::json_obj([("method", base_codec::json_str("memory.get"))])
   self.rpc_sent_count = self.rpc_sent_count + 1
   let ask_id = (transport.ask)(peer, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-    if self.stopped {
+    if !self.is_still_current_sync(pair_key, sync_gen) {
+      return
+    }
+    let cb_now = (transport.now_ms)()
+    let cb_wall = (transport.wall_ms)()
+    if !memory_peer_is_eligible(cloud, ws, peer, (cb_wall / 1000L).to_double()) {
       self.going.remove(pair_key)
+      self.retries.remove(pair_key)
+      self.level_at.remove(pair_key)
       return
     }
     match res {
       Ok(got) => {
-        let cb_now = (transport.now_ms)()
-        let cb_wall = (transport.wall_ms)()
         let (theirs_arr, theirs_map, peer_supports_projects) = station_whole::mem_parse_get_reply(got)
-        let scan_res = match self.scan_ws_local_with(cfg, ops, ws, on_projects_changed, cb_wall) {
+        let scan_res = match self.scan_ws_local_with(cfg, ops, ws, peer_names, on_projects_changed, cb_wall) {
           Some(r) => r
           None => {
             self.going.remove(pair_key)
@@ -964,10 +1088,11 @@ fn WholeMemorySyncManager::bring_peer_with(
             return
           }
         }
+        // Per-ws `owned_blobs` existence check (O(1) stat, zero cross-ws leakage — fixes P1-1 & P1-6).
         let wanted = station_whole::mem_compute_wanted_blobs(
           scan_res.files,
           theirs_arr,
-          fn(h : String) -> Bool { station_whole::mem_has_blob_with(cfg, ops, h) },
+          fn(h : String) -> Bool { station_whole::mem_has_ws_blob_with(cfg, ops, scan_res.owned_blobs, h) },
         )
         let blob_batches = station_whole::mem_chunk_blob_hashes(wanted, max_bytes=self.batch_bytes)
         let given : Map[String, Bytes] = Map::new()
@@ -980,6 +1105,7 @@ fn WholeMemorySyncManager::bring_peer_with(
           ws,
           peer,
           pair_key,
+          sync_gen,
           theirs_arr,
           theirs_map,
           peer_supports_projects,
@@ -998,14 +1124,14 @@ fn WholeMemorySyncManager::bring_peer_with(
           self.retries.remove(pair_key)
         } else {
           (transport.log)("[memory-sync] memory.get failed for " + peer + " in " + ws + ": " + err)
-          self.schedule_pair_retry(pair_key, (transport.now_ms)())
+          self.schedule_pair_retry(pair_key, cb_now)
         }
       }
     }
   })
   match self.going.get(pair_key) {
-    Some(act) => act.ask_id = ask_id
-    None => ()
+    Some(act) if act.gen == sync_gen => act.ask_id = ask_id
+    _ => ()
   }
 }
 
@@ -1020,18 +1146,23 @@ pub fn WholeMemorySyncManager::look_all_with(
   now_ms : Int64,
   wall_ms : Int64,
 ) -> Unit {
-  if self.stopped {
+  if !self.is_active() {
     return
   }
+  self.look_all_calls = self.look_all_calls + 1
   let now_secs = (wall_ms / 1000L).to_double()
   let targets = memory_sync_targets(cloud, now_secs)
+  self.cancel_ineligible_inflight(cloud, transport, now_secs)
   if targets.length() == 0 {
+    self.ws_dirty.clear()
     return
   }
   self.scan_watch_tree_cfg(cfg, now_ms)
+  let target_ws_set : Map[String, Bool] = Map::new()
   let current_pairs : Map[String, Bool] = Map::new()
   for i in 0..<targets.length() {
     let t = targets[i]
+    target_ws_set.set(t.workspace, true)
     for pi in 0..<t.peers.length() {
       let pk = t.workspace + "|" + t.peers[pi]
       current_pairs.set(pk, true)
@@ -1040,6 +1171,14 @@ pub fn WholeMemorySyncManager::look_all_with(
         self.retries.remove(pk)
         self.level_at.remove(pk)
       }
+    }
+  }
+  // Drop stale dirty flags for workspaces we are no longer in (fixes P1-4).
+  let dirty_keys = self.ws_dirty.keys()
+  for i in 0..<dirty_keys.length() {
+    let dws = dirty_keys[i]
+    if !target_ws_set.contains(dws) {
+      self.ws_dirty.remove(dws)
     }
   }
   let old_known = self.known_peers.keys()
@@ -1053,12 +1192,14 @@ pub fn WholeMemorySyncManager::look_all_with(
   }
   for i in 0..<targets.length() {
     let t = targets[i]
+    let was_dirty = self.ws_dirty.get(t.workspace) == Some(true)
+    // Clear `ws_dirty` BEFORE checking `t.peers.length() == 0` so single-station workspaces never spin (fixes P1-4).
+    self.ws_dirty.remove(t.workspace)
     if t.peers.length() == 0 {
       continue
     }
-    if !self.ws_word.contains(t.workspace) || self.ws_dirty.get(t.workspace) == Some(true) {
-      self.ws_dirty.remove(t.workspace)
-      let _ = self.scan_ws_local_with(cfg, ops, t.workspace, on_projects_changed, wall_ms)
+    if !self.ws_word.contains(t.workspace) || was_dirty {
+      let _ = self.scan_ws_local_with(cfg, ops, t.workspace, t.peer_names, on_projects_changed, wall_ms)
     }
     for pi in 0..<t.peers.length() {
       self.bring_peer_with(
@@ -1077,6 +1218,7 @@ pub fn WholeMemorySyncManager::look_all_with(
   }
 }
 
+/// Start active memory sync (ONLY called after predecessor handover completes in `on_predecessor_gone` — fixes P0-4).
 pub fn WholeMemorySyncManager::start_with(
   self : WholeMemorySyncManager,
   cfg : station_whole::MemFsConfig,
@@ -1087,7 +1229,7 @@ pub fn WholeMemorySyncManager::start_with(
   now_ms : Int64,
   wall_ms : Int64,
 ) -> Unit {
-  if self.stopped || self.started {
+  if self.stopped || self.suspended || self.started {
     return
   }
   self.started = true
@@ -1096,6 +1238,35 @@ pub fn WholeMemorySyncManager::start_with(
   self.look_all_with(cfg, ops, cloud, transport, on_projects_changed, now_ms, wall_ms)
 }
 
+/// Suspend active memory sync immediately on handover export (`on_handover_start` — fixes P0-4).
+pub fn WholeMemorySyncManager::suspend(
+  self : WholeMemorySyncManager,
+  transport : MemoryRpcTransport,
+) -> Unit {
+  if self.suspended {
+    return
+  }
+  self.suspended = true
+  self.close_all_watches()
+  let keys = self.going.keys()
+  for i in 0..<keys.length() {
+    match self.going.get(keys[i]) {
+      Some(act) => {
+        if act.ask_id > 0L {
+          (transport.cancel)(act.ask_id)
+        }
+      }
+      None => ()
+    }
+  }
+  self.going.clear()
+  self.settle_due_ms.clear()
+  self.ws_dirty.clear()
+}
+
+/// Called from `on_cloud_changed` when membership, peer list, or connection state updates.
+/// Strictly gated on `self.is_active()` (NEVER starts before `on_predecessor_gone` — fixes P0-4).
+/// Immediately cancels in-flight syncs for revoked/removed peers (fixes P1-7).
 pub fn WholeMemorySyncManager::on_cloud_changed_with(
   self : WholeMemorySyncManager,
   cfg : station_whole::MemFsConfig,
@@ -1107,11 +1278,15 @@ pub fn WholeMemorySyncManager::on_cloud_changed_with(
   wall_ms : Int64,
   connected : Bool,
 ) -> Unit {
-  if self.stopped {
-    return
-  }
   let reconnected = connected && !self.last_connected
   self.last_connected = connected
+  if !self.is_active() {
+    return
+  }
+  let now_secs = (wall_ms / 1000L).to_double()
+  if cloud.peers_current || cloud.removed() {
+    self.cancel_ineligible_inflight(cloud, transport, now_secs)
+  }
   if !connected {
     return
   }
@@ -1119,14 +1294,11 @@ pub fn WholeMemorySyncManager::on_cloud_changed_with(
     self.retries.clear()
     self.level_at.clear()
   }
-  if !self.started {
-    self.started = true
-    // timer: periodic fallback memory reconcile (5m)
-    self.next_reconcile_ms = now_ms + station_whole::MEMORY_RECONCILE_MS
-  }
   self.look_all_with(cfg, ops, cloud, transport, on_projects_changed, now_ms, wall_ms)
 }
 
+/// Periodic daemon tick: fires debounced local settles, watch refollows, retry backoffs, and
+/// fallback reconciliation without blocking the event loop. Strictly gated on `self.is_active()`.
 pub fn WholeMemorySyncManager::tick_with(
   self : WholeMemorySyncManager,
   cfg : station_whole::MemFsConfig,
@@ -1137,10 +1309,9 @@ pub fn WholeMemorySyncManager::tick_with(
   now_ms : Int64,
   wall_ms : Int64,
 ) -> Unit {
-  if self.stopped {
+  if !self.is_active() {
     return
   }
-  self.prune_expired_echo_entries(now_ms)
   let mut should_look = false
 
   if self.follow_retry_at_ms > 0L && now_ms >= self.follow_retry_at_ms {
@@ -1169,6 +1340,13 @@ pub fn WholeMemorySyncManager::tick_with(
   let retry_keys = self.retries.keys()
   for i in 0..<retry_keys.length() {
     let k = retry_keys[i]
+    if !self.known_peers.contains(k) {
+      self.retries.remove(k)
+      continue
+    }
+    if self.going.contains(k) {
+      continue
+    }
     match self.retries.get(k) {
       Some(r) if now_ms >= r.next_at_ms => {
         should_look = true
@@ -1181,7 +1359,7 @@ pub fn WholeMemorySyncManager::tick_with(
     should_look = true
   }
 
-  if self.started && self.next_reconcile_ms > 0L && now_ms >= self.next_reconcile_ms {
+  if self.next_reconcile_ms > 0L && now_ms >= self.next_reconcile_ms {
     // timer: periodic fallback memory reconcile (5m)
     self.next_reconcile_ms = now_ms + station_whole::MEMORY_RECONCILE_MS
     let ws_keys = self.ws_word.keys()
@@ -1268,21 +1446,7 @@ pub fn WholeMemorySyncManager::shutdown(
   transport : MemoryRpcTransport,
 ) -> Unit {
   self.stopped = true
-  self.close_all_watches()
-  let keys = self.going.keys()
-  for i in 0..<keys.length() {
-    match self.going.get(keys[i]) {
-      Some(act) => {
-        if act.ask_id > 0L {
-          (transport.cancel)(act.ask_id)
-        }
-      }
-      None => ()
-    }
-  }
-  self.going.clear()
+  self.suspend(transport)
   self.retries.clear()
-  self.settle_due_ms.clear()
-  self.ws_dirty.clear()
-  self.self_write_until_ms.clear()
+  self.known_peers.clear()
 }

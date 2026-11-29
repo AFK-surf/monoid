@@ -3792,16 +3792,24 @@ void *sts_read_dir(const char *path, int64_t *out_len) {
     free(w);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     sbuf_t b = { 0, 0, 0 };
+    BOOL next_ok = FALSE;
     do {
-        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
-        char *u8 = wide_to_utf8(fd.cFileName);
-        if (u8 != NULL) {
-            sb_add(&b, u8, strlen(u8));
-            sb_add(&b, "\0", 1);
-            free(u8);
+        if (wcscmp(fd.cFileName, L".") != 0 && wcscmp(fd.cFileName, L"..") != 0) {
+            char *u8 = wide_to_utf8(fd.cFileName);
+            if (u8 != NULL) {
+                sb_add(&b, u8, strlen(u8));
+                sb_add(&b, "\0", 1);
+                free(u8);
+            }
         }
-    } while (FindNextFileW(h, &fd));
+        next_ok = FindNextFileW(h, &fd);
+    } while (next_ok);
+    DWORD last_err = GetLastError();
     FindClose(h);
+    if (last_err != ERROR_NO_MORE_FILES) {
+        free(b.data);
+        return NULL;
+    }
     return sb_finish(&b, out_len);
 }
 
@@ -5808,25 +5816,54 @@ int32_t sts_fs_watch_close(int64_t handle) {
     return 1;
 }
 
-#else // Linux inotify
+#else // Linux inotify (shared single-fd, single-thread multiplexer across all watches)
 
 typedef struct {
     uint64_t event_id;
     char *file_basename; // non-NULL when watching a single file
-    int ifd;
     int wd;
-    int wake[2];
-    _Atomic int closing;
-    pthread_t thread;
-} posix_fsw_t;
+} posix_fsw_entry_t;
 
-static void *posix_fsw_thread(void *arg) {
-    posix_fsw_t *w = (posix_fsw_t *)arg;
+typedef struct {
+    uint64_t event_id;
+    char *file_basename;
+} posix_fsw_dispatch_t;
+
+typedef struct {
+    pthread_mutex_t lock;
+    int running;
+    int closing;
+    int ifd;
+    int wake[2];
+    pthread_t thread;
+    posix_fsw_entry_t **entries;
+    size_t count;
+    size_t cap;
+} posix_fsw_hub_t;
+
+static posix_fsw_hub_t g_fsw_hub = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .running = 0,
+    .closing = 0,
+    .ifd = -1,
+    .wake = { -1, -1 },
+    .entries = NULL,
+    .count = 0,
+    .cap = 0,
+};
+
+static void *posix_fsw_hub_thread(void *arg) {
+    (void)arg;
     uint8_t buf[16384] __attribute__((aligned(__alignof__(struct inotify_event))));
+    pthread_mutex_lock(&g_fsw_hub.lock);
+    int ifd = g_fsw_hub.ifd;
+    int wake_r = g_fsw_hub.wake[0];
+    pthread_mutex_unlock(&g_fsw_hub.lock);
+
     struct pollfd pfds[2];
-    pfds[0].fd = w->ifd;
+    pfds[0].fd = ifd;
     pfds[0].events = POLLIN;
-    pfds[1].fd = w->wake[0];
+    pfds[1].fd = wake_r;
     pfds[1].events = POLLIN;
 
     for (;;) {
@@ -5837,7 +5874,7 @@ static void *posix_fsw_thread(void *arg) {
         if (rc < 0 || pfds[1].revents != 0) break;
         if (pfds[0].revents & POLLIN) {
             for (;;) {
-                ssize_t len = read(w->ifd, buf, sizeof(buf));
+                ssize_t len = read(ifd, buf, sizeof(buf));
                 if (len < 0 && errno == EINTR) continue;
                 if (len <= 0) break;
                 ssize_t off = 0;
@@ -5845,36 +5882,70 @@ static void *posix_fsw_thread(void *arg) {
                     const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
                     size_t step = sizeof(struct inotify_event) + (size_t)ev->len;
                     if (off + (ssize_t)step > len) break;
-                    if (ev->mask & IN_Q_OVERFLOW) {
-                        uint8_t ovf[2] = { STS_EV_FS_CHANGE, STS_FS_OVERFLOW };
-                        sth_push_sys(w->event_id, ovf, sizeof(ovf));
-                    } else if (ev->mask & IN_IGNORED) {
-                        if (!atomic_load_explicit(&w->closing, memory_order_acquire)) {
-                            uint8_t err_msg[2] = { STS_EV_FS_CHANGE, STS_FS_ERROR };
-                            sth_push_sys(w->event_id, err_msg, sizeof(err_msg));
-                        }
-                    } else {
-                        const char *name = (ev->len > 0) ? ev->name : (w->file_basename != NULL ? w->file_basename : "");
-                        size_t nlen = (ev->len > 0) ? strnlen(name, ev->len) : strlen(name);
-                        uint8_t kind = (ev->mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF))
-                                           ? STS_FS_RENAME
-                                           : STS_FS_CHANGE;
-                        uint8_t stack_msg[256];
-                        uint8_t *msg = (2 + nlen <= sizeof(stack_msg)) ? stack_msg : (uint8_t *)malloc(2 + nlen);
-                        if (msg != NULL) {
-                            msg[0] = STS_EV_FS_CHANGE;
-                            msg[1] = kind;
-                            if (nlen > 0) memcpy(msg + 2, name, nlen);
-                            sth_push_sys(w->event_id, msg, 2 + nlen);
-                            if (msg != stack_msg) free(msg);
+
+                    // Snapshot matching targets under lock, then push outside lock.
+                    posix_fsw_dispatch_t stack_targets[16];
+                    posix_fsw_dispatch_t *targets = stack_targets;
+                    size_t n_targets = 0;
+                    size_t cap_targets = 16;
+
+                    pthread_mutex_lock(&g_fsw_hub.lock);
+                    if (!g_fsw_hub.closing) {
+                        for (size_t i = 0; i < g_fsw_hub.count; i++) {
+                            posix_fsw_entry_t *e = g_fsw_hub.entries[i];
+                            int match = (ev->mask & IN_Q_OVERFLOW) ? 1 : (e->wd == ev->wd);
+                            if (!match) continue;
+                            if (ev->mask & IN_IGNORED) {
+                                e->wd = -1;
+                            }
+                            if (n_targets == cap_targets) {
+                                size_t nc = cap_targets * 2;
+                                posix_fsw_dispatch_t *nb = (posix_fsw_dispatch_t *)malloc(nc * sizeof(*nb));
+                                if (nb == NULL) break;
+                                memcpy(nb, targets, n_targets * sizeof(*nb));
+                                if (targets != stack_targets) free(targets);
+                                targets = nb;
+                                cap_targets = nc;
+                            }
+                            targets[n_targets].event_id = e->event_id;
+                            targets[n_targets].file_basename = (ev->len == 0 && e->file_basename != NULL) ? sts_strdup(e->file_basename) : NULL;
+                            n_targets++;
                         }
                     }
+                    pthread_mutex_unlock(&g_fsw_hub.lock);
+
+                    for (size_t i = 0; i < n_targets; i++) {
+                        uint64_t eid = targets[i].event_id;
+                        if (ev->mask & IN_Q_OVERFLOW) {
+                            uint8_t ovf[2] = { STS_EV_FS_CHANGE, STS_FS_OVERFLOW };
+                            sth_push_sys(eid, ovf, sizeof(ovf));
+                        } else if (ev->mask & IN_IGNORED) {
+                            uint8_t err_msg[2] = { STS_EV_FS_CHANGE, STS_FS_ERROR };
+                            sth_push_sys(eid, err_msg, sizeof(err_msg));
+                        } else {
+                            const char *name = (ev->len > 0) ? ev->name : (targets[i].file_basename != NULL ? targets[i].file_basename : "");
+                            size_t nlen = (ev->len > 0) ? strnlen(name, ev->len) : strlen(name);
+                            uint8_t kind = (ev->mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF))
+                                               ? STS_FS_RENAME
+                                               : STS_FS_CHANGE;
+                            uint8_t stack_msg[256];
+                            uint8_t *msg = (2 + nlen <= sizeof(stack_msg)) ? stack_msg : (uint8_t *)malloc(2 + nlen);
+                            if (msg != NULL) {
+                                msg[0] = STS_EV_FS_CHANGE;
+                                msg[1] = kind;
+                                if (nlen > 0) memcpy(msg + 2, name, nlen);
+                                sth_push_sys(eid, msg, 2 + nlen);
+                                if (msg != stack_msg) free(msg);
+                            }
+                        }
+                        free(targets[i].file_basename);
+                    }
+                    if (targets != stack_targets) free(targets);
                     off += (ssize_t)step;
                 }
             }
         }
     }
-    push_tag_ctrl(w->event_id, STS_EV_FS_CLOSED, NULL, 0);
     return NULL;
 }
 
@@ -5883,59 +5954,168 @@ int64_t sts_fs_watch_open(uint64_t event_id, const char *path) {
     struct stat st;
     if (stat(path, &st) != 0) return -1;
     int is_file = !S_ISDIR(st.st_mode);
-    int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
-    if (ifd < 0) return -1;
     uint32_t mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB |
                     IN_MOVED_FROM | IN_MOVED_TO | IN_CLOSE_WRITE |
                     IN_DELETE_SELF | IN_MOVE_SELF;
-    int wd = inotify_add_watch(ifd, path, mask);
+
+    posix_fsw_entry_t *e = (posix_fsw_entry_t *)calloc(1, sizeof(*e));
+    if (e == NULL) return -1;
+    e->event_id = event_id;
+    e->file_basename = is_file ? sts_strdup(path_basename(path)) : NULL;
+    e->wd = -1;
+    if (is_file && e->file_basename == NULL) {
+        free(e);
+        return -1;
+    }
+
+    pthread_mutex_lock(&g_fsw_hub.lock);
+    if (!g_fsw_hub.running) {
+        int ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (ifd < 0) {
+            pthread_mutex_unlock(&g_fsw_hub.lock);
+            free(e->file_basename);
+            free(e);
+            return -1;
+        }
+        int wake[2] = { -1, -1 };
+        if (make_wakeup_pipe(wake) != 0) {
+            close(ifd);
+            pthread_mutex_unlock(&g_fsw_hub.lock);
+            free(e->file_basename);
+            free(e);
+            return -1;
+        }
+        g_fsw_hub.ifd = ifd;
+        g_fsw_hub.wake[0] = wake[0];
+        g_fsw_hub.wake[1] = wake[1];
+        g_fsw_hub.closing = 0;
+        if (pthread_create(&g_fsw_hub.thread, NULL, posix_fsw_hub_thread, NULL) != 0) {
+            close_fd_pair(g_fsw_hub.wake);
+            close(ifd);
+            g_fsw_hub.ifd = -1;
+            pthread_mutex_unlock(&g_fsw_hub.lock);
+            free(e->file_basename);
+            free(e);
+            return -1;
+        }
+        g_fsw_hub.running = 1;
+    }
+
+    int wd = inotify_add_watch(g_fsw_hub.ifd, path, mask);
     if (wd < 0) {
-        close(ifd);
+        int should_stop = (g_fsw_hub.count == 0);
+        pthread_t th = g_fsw_hub.thread;
+        int w1 = g_fsw_hub.wake[1];
+        if (should_stop) g_fsw_hub.closing = 1;
+        pthread_mutex_unlock(&g_fsw_hub.lock);
+        if (should_stop) {
+            wake_pipe_signal(w1);
+            pthread_join(th, NULL);
+            pthread_mutex_lock(&g_fsw_hub.lock);
+            close_fd_pair(g_fsw_hub.wake);
+            if (g_fsw_hub.ifd >= 0) { close(g_fsw_hub.ifd); g_fsw_hub.ifd = -1; }
+            g_fsw_hub.running = 0;
+            g_fsw_hub.closing = 0;
+            pthread_mutex_unlock(&g_fsw_hub.lock);
+        }
+        free(e->file_basename);
+        free(e);
         return -1;
     }
-    posix_fsw_t *w = (posix_fsw_t *)calloc(1, sizeof(*w));
-    if (w == NULL) {
-        close(ifd);
-        return -1;
+    e->wd = wd;
+
+    if (g_fsw_hub.count == g_fsw_hub.cap) {
+        size_t nc = g_fsw_hub.cap == 0 ? 16 : g_fsw_hub.cap * 2;
+        posix_fsw_entry_t **ne = (posix_fsw_entry_t **)realloc(g_fsw_hub.entries, nc * sizeof(*ne));
+        if (ne == NULL) {
+            int shared_wd = 0;
+            for (size_t i = 0; i < g_fsw_hub.count; i++) {
+                if (g_fsw_hub.entries[i]->wd == wd) { shared_wd = 1; break; }
+            }
+            if (!shared_wd) (void)inotify_rm_watch(g_fsw_hub.ifd, wd);
+            pthread_mutex_unlock(&g_fsw_hub.lock);
+            free(e->file_basename);
+            free(e);
+            return -1;
+        }
+        g_fsw_hub.entries = ne;
+        g_fsw_hub.cap = nc;
     }
-    w->event_id = event_id;
-    w->file_basename = is_file ? sts_strdup(path_basename(path)) : NULL;
-    w->ifd = ifd;
-    w->wd = wd;
-    w->wake[0] = w->wake[1] = -1;
-    atomic_store_explicit(&w->closing, 0, memory_order_relaxed);
-    if ((is_file && w->file_basename == NULL) ||
-        make_wakeup_pipe(w->wake) != 0 ||
-        pthread_create(&w->thread, NULL, posix_fsw_thread, w) != 0) {
-        close_fd_pair(w->wake);
-        close(ifd);
-        free(w->file_basename);
-        free(w);
-        return -1;
-    }
-    int64_t id = ht_insert(STS_HK_FS_WATCH, w);
+
+    int64_t id = ht_insert(STS_HK_FS_WATCH, e);
     if (id < 0) {
-        atomic_store_explicit(&w->closing, 1, memory_order_release);
-        wake_pipe_signal(w->wake[1]);
-        pthread_join(w->thread, NULL);
-        close_fd_pair(w->wake);
-        close(ifd);
-        free(w->file_basename);
-        free(w);
+        int shared_wd = 0;
+        for (size_t i = 0; i < g_fsw_hub.count; i++) {
+            if (g_fsw_hub.entries[i]->wd == wd) { shared_wd = 1; break; }
+        }
+        if (!shared_wd) (void)inotify_rm_watch(g_fsw_hub.ifd, wd);
+        pthread_mutex_unlock(&g_fsw_hub.lock);
+        free(e->file_basename);
+        free(e);
+        return -1;
     }
+    g_fsw_hub.entries[g_fsw_hub.count++] = e;
+    pthread_mutex_unlock(&g_fsw_hub.lock);
     return id;
 }
 
 int32_t sts_fs_watch_close(int64_t handle) {
-    posix_fsw_t *w = (posix_fsw_t *)ht_take(STS_HK_FS_WATCH, handle);
-    if (w == NULL) return 0;
-    atomic_store_explicit(&w->closing, 1, memory_order_release);
-    wake_pipe_signal(w->wake[1]);
-    pthread_join(w->thread, NULL);
-    close_fd_pair(w->wake);
-    close(w->ifd);
-    free(w->file_basename);
-    free(w);
+    posix_fsw_entry_t *e = (posix_fsw_entry_t *)ht_take(STS_HK_FS_WATCH, handle);
+    if (e == NULL) return 0;
+
+    uint64_t eid = e->event_id;
+    int stop_hub = 0;
+    pthread_t th;
+    int w1 = -1;
+
+    pthread_mutex_lock(&g_fsw_hub.lock);
+    int wd = e->wd;
+    for (size_t i = 0; i < g_fsw_hub.count; i++) {
+        if (g_fsw_hub.entries[i] == e) {
+            g_fsw_hub.entries[i] = g_fsw_hub.entries[g_fsw_hub.count - 1];
+            g_fsw_hub.count--;
+            break;
+        }
+    }
+    if (wd >= 0 && g_fsw_hub.ifd >= 0) {
+        int still_used = 0;
+        for (size_t i = 0; i < g_fsw_hub.count; i++) {
+            if (g_fsw_hub.entries[i]->wd == wd) { still_used = 1; break; }
+        }
+        if (!still_used) {
+            (void)inotify_rm_watch(g_fsw_hub.ifd, wd);
+        }
+    }
+    if (g_fsw_hub.count == 0 && g_fsw_hub.running) {
+        g_fsw_hub.closing = 1;
+        stop_hub = 1;
+        th = g_fsw_hub.thread;
+        w1 = g_fsw_hub.wake[1];
+    }
+    pthread_mutex_unlock(&g_fsw_hub.lock);
+
+    if (stop_hub) {
+        wake_pipe_signal(w1);
+        pthread_join(th, NULL);
+        pthread_mutex_lock(&g_fsw_hub.lock);
+        if (g_fsw_hub.count == 0 && g_fsw_hub.closing) {
+            close_fd_pair(g_fsw_hub.wake);
+            if (g_fsw_hub.ifd >= 0) {
+                close(g_fsw_hub.ifd);
+                g_fsw_hub.ifd = -1;
+            }
+            free(g_fsw_hub.entries);
+            g_fsw_hub.entries = NULL;
+            g_fsw_hub.cap = 0;
+            g_fsw_hub.running = 0;
+            g_fsw_hub.closing = 0;
+        }
+        pthread_mutex_unlock(&g_fsw_hub.lock);
+    }
+
+    push_tag_ctrl(eid, STS_EV_FS_CLOSED, NULL, 0);
+    free(e->file_basename);
+    free(e);
     return 1;
 }
 #endif
@@ -8615,12 +8795,20 @@ void *sts_read_dir(const char *path, int64_t *out_len) {
     if (d == NULL) return NULL;
     sbuf_t b = { 0, 0, 0 };
     struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
+    for (;;) {
+        errno = 0;
+        ent = readdir(d);
+        if (ent == NULL) break;
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
         sb_add(&b, ent->d_name, strlen(ent->d_name));
         sb_add(&b, "\0", 1);
     }
+    int saved_err = errno;
     closedir(d);
+    if (saved_err != 0) {
+        free(b.data);
+        return NULL;
+    }
     return sb_finish(&b, out_len);
 }
 

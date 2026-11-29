@@ -2917,6 +2917,55 @@ int main(void) {
         assert(cmdline != NULL && cmd_err == 0 && cmd_len > 0);
         sts_free(cmdline);
         printf("  [PASS] Linux /proc/cmdline streaming read via sts_read_file_strict (len=%lld)\n", (long long)cmd_len);
+
+        // P1-3: 160 simultaneous directory watches MUST share 1 inotify fd + 1 thread (exceeds default max_user_instances=128 if per-dir!).
+        char mroot[] = "/tmp/sts_multi_watch_XXXXXX";
+        assert(mkdtemp(mroot) != NULL);
+        int32_t fds_w0 = sth_open_fd_count();
+        int32_t ths_w0 = sth_open_thread_count();
+        int64_t wh[160];
+        char dpath[256];
+        for (int i = 0; i < 160; i++) {
+            snprintf(dpath, sizeof(dpath), "%s/d%d", mroot, i);
+            assert(mkdir(dpath, 0700) == 0);
+            wh[i] = sts_fs_watch_open(50000ULL + (uint64_t)i, dpath);
+            assert(wh[i] > 0);
+        }
+        int32_t fds_w1 = sth_open_fd_count();
+        int32_t ths_w1 = sth_open_thread_count();
+        assert(fds_w1 - fds_w0 <= 5);
+        assert(ths_w1 - ths_w0 <= 2);
+        // Trigger an event on directory 159 and verify it routes to event_id 50159
+        char fpath[280];
+        snprintf(fpath, sizeof(fpath), "%s/d159/ping.txt", mroot);
+        FILE *fp = fopen(fpath, "wb");
+        assert(fp != NULL);
+        fputs("ok", fp);
+        fclose(fp);
+        int got_ping = 0;
+        int64_t dl_w = sth_now_ms() + 3000;
+        while (!got_ping && sth_now_ms() < dl_w) {
+            int64_t elen = 0;
+            uint8_t *ev = (uint8_t *)sth_wait(200, &elen);
+            if (ev == NULL) continue;
+            if (ev[0] == STH_EV_SYS && read_u64_le(ev + 1) == 50159ULL && elen >= 11 && ev[9] == STS_EV_FS_CHANGE) {
+                got_ping = 1;
+            }
+            sth_free(ev);
+        }
+        assert(got_ping == 1);
+        for (int i = 0; i < 160; i++) {
+            assert(sts_fs_watch_close(wh[i]) == 1);
+        }
+        drain_queue();
+        assert(unlink(fpath) == 0);
+        for (int i = 0; i < 160; i++) {
+            snprintf(dpath, sizeof(dpath), "%s/d%d", mroot, i);
+            assert(rmdir(dpath) == 0);
+        }
+        assert(rmdir(mroot) == 0);
+        printf("  [PASS] Linux single-inotify-fd 160-dir watch multiplex (fds +%d, threads +%d)\n",
+               fds_w1 - fds_w0, ths_w1 - ths_w0);
     }
 #endif
 

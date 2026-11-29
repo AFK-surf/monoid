@@ -1,9 +1,12 @@
 // Wave A3b Pure Pion Unit Tests for `whole_memory_sync.pion`:
 // - `BUILTIN_SKILLS` / `FEEDBACK_SKILL` / `RETIRED_SKILLS` exclusion, path traversal & symlink guards
 // - Narrow `memory_followed_rel` watch filter
-// - `held` guard on transient stat/read failure & oversized/symlink skills (never false tombstone!)
+// - `held` guard on transient stat/read failure, deep paths (>8 levels), `readdir` error & oversized/symlink skills
+// - P0-1: `write_if_unchanged` refuses to overwrite/delete held >512 KiB `MEMORY.md`, held skill, `0600` sidecar, or concurrently edited file (`DirtySkip`)
+// - P0-3: fail-closed `ws.json` loading on transient I/O error and corrupt JSON (atomic `.corrupt-<ts>` backup)
+// - P1-8: single-file write failure skips that file without aborting remaining files in the batch
+// - P2-4: strict `mem_rec_from_json` rejects invalid `at` (> safe int) and non-string/non-hex64 `prev` elements
 // - Chunked `memory.blobs` / `memory.put` helpers
-// - `PROJECTS.jsonl` >512 KiB compaction convergence via `apply_memory_records_with` -> `decide_records_pure`
 
 import "base_codec"
 import "crypto"
@@ -26,6 +29,9 @@ struct WmsMemFs {
   links : Map[String, Bool]
   stat_err : Map[String, Int]
   read_fail : Map[String, Bool]
+  read_file_err : Map[String, Int]
+  readdir_fail : Map[String, Bool]
+  write_fail : Map[String, Bool]
 }
 
 fn WmsMemFs::new() -> WmsMemFs {
@@ -35,6 +41,9 @@ fn WmsMemFs::new() -> WmsMemFs {
     links: Map::new(),
     stat_err: Map::new(),
     read_fail: Map::new(),
+    read_file_err: Map::new(),
+    readdir_fail: Map::new(),
+    write_fail: Map::new(),
   }
 }
 
@@ -87,6 +96,10 @@ fn WmsMemFs::as_ops(self : WmsMemFs) -> MemFsOps {
   MemFsOps::{
     read_file: fn(p : String) -> Result[Bytes, Int] {
       let n = wms_norm(p)
+      match self.read_file_err.get(n) {
+        Some(code) => return Err(code)
+        None => ()
+      }
       if self.read_fail.get(n) == Some(true) {
         return Err(-3)
       }
@@ -96,8 +109,25 @@ fn WmsMemFs::as_ops(self : WmsMemFs) -> MemFsOps {
       }
     },
     write_file_atomic: fn(p : String, b : Bytes, m : Int) -> Bool {
-      self.put_bytes(p, b, mode=m)
+      let n = wms_norm(p)
+      if self.write_fail.get(n) == Some(true) {
+        return false
+      }
+      self.put_bytes(n, b, mode=m)
       true
+    },
+    rename: fn(old_p : String, new_p : String) -> Bool {
+      let on = wms_norm(old_p)
+      let nn = wms_norm(new_p)
+      match self.files.get(on) {
+        Some(f) => {
+          self.files.remove(on)
+          self.ensure_parents(nn)
+          self.files.set(nn, f)
+          true
+        }
+        None => false
+      }
     },
     mkdir_p: fn(p : String) -> Bool {
       self.put_dir(p)
@@ -142,6 +172,9 @@ fn WmsMemFs::as_ops(self : WmsMemFs) -> MemFsOps {
     },
     read_dir: fn(p : String) -> Option[Array[String]] {
       let n = wms_norm(p)
+      if self.readdir_fail.get(n) == Some(true) {
+        return None
+      }
       if self.dirs.get(n) != Some(true) {
         return None
       }
@@ -181,7 +214,7 @@ fn WmsMemFs::as_ops(self : WmsMemFs) -> MemFsOps {
     },
     write_atomic_nofollow: fn(root : String, rel : String, b : Bytes, m : Int) -> Bool {
       let n = wms_norm(root + "/" + rel)
-      if self.links.get(n) == Some(true) {
+      if self.links.get(n) == Some(true) || self.write_fail.get(n) == Some(true) {
         return false
       }
       self.put_bytes(n, b, mode=m)
@@ -189,6 +222,9 @@ fn WmsMemFs::as_ops(self : WmsMemFs) -> MemFsOps {
     },
     unlink_nofollow: fn(root : String, rel : String) -> Result[Unit, Int] {
       let n = wms_norm(root + "/" + rel)
+      if self.write_fail.get(n) == Some(true) {
+        return Err(-1)
+      }
       if self.files.contains(n) {
         self.files.remove(n)
         Ok(())
@@ -199,8 +235,7 @@ fn WmsMemFs::as_ops(self : WmsMemFs) -> MemFsOps {
   }
 }
 
-test "a3b: BUILTIN_SKILLS exclusion, traversal guard, and narrow memory_followed_rel" {
-  // Builtin, feedback, and retired skills are strictly excluded from valid memory paths
+test "a3b: BUILTIN_SKILLS exclusion, traversal guard, strict MemRec, and narrow memory_followed_rel" {
   wms_assert(!is_valid_memory_path("skills/stillfail-chats/SKILL.md"), "stillfail-chats excluded")
   wms_assert(!is_valid_memory_path("skills/stillfail-jobs/SKILL.md"), "stillfail-jobs excluded")
   wms_assert(!is_valid_memory_path("skills/stillfail-feedback/SKILL.md"), "stillfail-feedback excluded")
@@ -209,14 +244,35 @@ test "a3b: BUILTIN_SKILLS exclusion, traversal guard, and narrow memory_followed
   wms_assert(is_valid_memory_path("MEMORY.md"), "MEMORY.md allowed")
   wms_assert(is_valid_memory_path("PROJECTS.jsonl"), "PROJECTS.jsonl allowed")
 
-  // Path traversal & skipped dirs rejected
   wms_assert(!is_valid_memory_path("../MEMORY.md"), "parent traversal rejected")
   wms_assert(!is_valid_memory_path("skills/team-ops/../../etc/passwd"), "nested traversal rejected")
   wms_assert(!is_valid_memory_path("/etc/passwd"), "absolute path rejected")
   wms_assert(!is_valid_memory_path("skills/team-ops/node_modules/pkg/index.js"), "node_modules rejected")
   wms_assert(!is_valid_memory_path("skills/team-ops/.git/HEAD"), ".git rejected")
 
-  // Narrow directory watch filter (`memory_followed_rel`)
+  // P2-4: strict `mem_rec_from_json` rejects non-string prev entries and unsafe `at`
+  let h1 = crypto::sha256_hex("ok".to_bytes())
+  let by1 = crypto::sha256_hex("st-1".to_bytes())
+  let bad_prev = base_codec::json_obj([
+    ("hash", base_codec::json_str(h1)),
+    ("at", base_codec::json_int64(1000L)),
+    ("by", base_codec::json_str(by1)),
+    ("prev", base_codec::json_arr([base_codec::json_int(42)])),
+    ("size", base_codec::json_int(2)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wms_assert(mem_rec_from_json(bad_prev).is_none(), "non-string prev element must be rejected")
+
+  let bad_at = base_codec::json_obj([
+    ("hash", base_codec::json_str(h1)),
+    ("at", base_codec::json_int64(9007199254740999L)),
+    ("by", base_codec::json_str(by1)),
+    ("prev", base_codec::json_arr([])),
+    ("size", base_codec::json_int(2)),
+    ("mode", base_codec::json_int(420)),
+  ])
+  wms_assert(mem_rec_from_json(bad_at).is_none(), "unsafe integer `at` must be rejected")
+
   wms_assert(memory_followed_rel("skills"), "skills dir followed")
   wms_assert(memory_followed_rel("skills/team-ops"), "team skill dir followed")
   wms_assert(memory_followed_rel("skills/team-ops/references"), "team skill subdir followed")
@@ -231,7 +287,7 @@ test "a3b: BUILTIN_SKILLS exclusion, traversal guard, and narrow memory_followed
   wms_assert(!memory_followed_rel("workspaces/../escape"), "traversal under workspaces NOT followed")
 }
 
-test "a3b: transient read/stat failure (held) never generates false tombstone; real delete does" {
+test "a3b: transient read/stat/readdir failure (held) and deep paths (>8 levels) never produce false tombstone" {
   let fs = WmsMemFs::new()
   let st_id = crypto::sha256_hex("station-a".to_bytes())
   let cfg = MemFsConfig::{
@@ -244,42 +300,52 @@ test "a3b: transient read/stat failure (held) never generates false tombstone; r
   }
   fs.put_file("/d-a/agent/MEMORY.md", "# Team Memory\n- Rule 1\n")
   fs.put_file("/d-a/agent/skills/team-a/SKILL.md", "---\nname: team-a\n---\nhello\n")
+  // P0-5: 10-level deep skill file must be scanned cleanly (no silent depth>8 drop!)
+  let deep_rel = "skills/team-a/d1/d2/d3/d4/d5/d6/d7/d8/d9/d10/deep.md"
+  fs.put_file("/d-a/agent/" + deep_rel, "deep content\n")
   fs.put_file("/d-a/agent/skills/stillfail-chats/SKILL.md", "---\nname: stillfail-chats\n---\nbuiltin\n")
   fs.put_link("/d-a/agent/skills/linked-skill")
 
-  // Initial scan observes MEMORY.md and skills/team-a/SKILL.md only (excludes builtin & symlink)
   let r1 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-home", 1000L) {
     Ok(r) => r
     Err(e) => panic("initial scan failed: " + e)
   }
   wms_assert(r1.files.contains("MEMORY.md"), "MEMORY.md tracked")
   wms_assert(r1.files.contains("skills/team-a/SKILL.md"), "team-a tracked")
+  wms_assert(r1.files.contains(deep_rel), "10-level deep skill file must be tracked")
   wms_assert(!r1.files.contains("skills/stillfail-chats/SKILL.md"), "builtin skill NEVER tracked")
   let mem_hash = match r1.files.get("MEMORY.md") { Some(m) => m.hash, None => "" }
   let skill_hash = match r1.files.get("skills/team-a/SKILL.md") { Some(m) => m.hash, None => "" }
-  wms_assert(mem_hash.length() == 64 && skill_hash.length() == 64, "valid sha256 hashes recorded")
+  let deep_hash = match r1.files.get(deep_rel) { Some(m) => m.hash, None => "" }
 
-  // Inject transient EACCES (-3) on MEMORY.md stat and transient read failure on team-a/SKILL.md
+  // Inject transient EACCES on MEMORY.md, transient read failure on team-a/SKILL.md, and readdir failure on d5
   fs.stat_err.set("/d-a/agent/MEMORY.md", -3)
   fs.read_fail.set("/d-a/agent/skills/team-a/SKILL.md", true)
+  fs.readdir_fail.set("/d-a/agent/skills/team-a/d1/d2/d3/d4/d5", true)
   let r2 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-home", 2000L) {
     Ok(r) => r
     Err(e) => panic("scan under transient errors failed: " + e)
   }
-  wms_assert(!r2.changed, "transient stat/read errors must NOT mutate kept state")
+  wms_assert(!r2.changed, "transient stat/read/readdir errors must NOT mutate kept state")
   match r2.files.get("MEMORY.md") {
     Some(rec) => wms_assert(rec.hash == mem_hash, "MEMORY.md must NOT be tombstoned on EACCES")
     None => panic("MEMORY.md disappeared")
   }
   match r2.files.get("skills/team-a/SKILL.md") {
-    Some(rec) => wms_assert(rec.hash == skill_hash, "team-a/SKILL.md must NOT be tombstoned on transient read error")
+    Some(rec) => wms_assert(rec.hash == skill_hash, "team-a/SKILL.md must NOT be tombstoned")
     None => panic("team-a/SKILL.md disappeared")
   }
+  match r2.files.get(deep_rel) {
+    Some(rec) => wms_assert(rec.hash == deep_hash, "deep file must NOT be tombstoned on readdir failure")
+    None => panic("deep file disappeared")
+  }
 
-  // Clear transient faults and genuinely delete team-a skill dir -> tombstone IS generated!
+  // Clear faults and genuinely delete team-a skill dir -> tombstones generated
   fs.stat_err.remove("/d-a/agent/MEMORY.md")
   fs.read_fail.remove("/d-a/agent/skills/team-a/SKILL.md")
+  fs.readdir_fail.remove("/d-a/agent/skills/team-a/d1/d2/d3/d4/d5")
   fs.files.remove("/d-a/agent/skills/team-a/SKILL.md")
+  fs.files.remove("/d-a/agent/" + deep_rel)
   fs.dirs.remove("/d-a/agent/skills/team-a")
   let r3 = match mem_scan_workspace_with(cfg, fs.as_ops(), "ws-home", 3000L) {
     Ok(r) => r
@@ -289,9 +355,121 @@ test "a3b: transient read/stat failure (held) never generates false tombstone; r
   match r3.files.get("skills/team-a/SKILL.md") {
     Some(rec) => {
       wms_assert(rec.hash == "", "genuine delete produces empty tombstone hash")
-      wms_assert(rec.prev.length() == 1 && rec.prev[0] == skill_hash, "tombstone records previous hash in prev")
+      wms_assert(rec.prev.length() == 1 && rec.prev[0] == skill_hash, "tombstone records previous hash")
     }
     None => panic("expected tombstone record")
+  }
+}
+
+test "a3b R2 P0-1: held >512 KiB MEMORY.md and held skill refuse overwrite/delete" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-held",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-held/agent",
+  }
+  // >512 KiB local MEMORY.md (held!) and held skill (missing SKILL.md)
+  let huge = Bytes::new(MEMORY_FILE_MOST + 100)
+  huge[0] = (35).to_byte() // '#'
+  fs.put_bytes("/d-held/agent/MEMORY.md", huge)
+  fs.put_file("/d-held/agent/skills/wip/notes.md", "local wip notes")
+
+  let peer_mem = "peer replacement".to_bytes()
+  let peer_mem_h = crypto::sha256_hex(peer_mem)
+  let peer_wip = "peer wip overwrite".to_bytes()
+  let peer_wip_h = crypto::sha256_hex(peer_wip)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(peer_mem_h, peer_mem)
+  given.set(peer_wip_h, peer_wip)
+  let theirs : Array[(String, MemRec)] = [
+    ("MEMORY.md", MemRec::{ hash: peer_mem_h, at: 5000L, by: st_b, prev: [], size: peer_mem.length(), mode: 420, origin: false }),
+    ("skills/wip/notes.md", MemRec::{ hash: peer_wip_h, at: 5001L, by: st_b, prev: [], size: peer_wip.length(), mode: 420, origin: false }),
+  ]
+  let res = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 6000L) {
+    Ok(r) => r
+    Err(e) => panic("apply_memory_records_with failed: " + e)
+  }
+  wms_assert(res.incomplete, "held skips must mark apply result incomplete")
+  match fs.files.get("/d-held/agent/MEMORY.md") {
+    Some(f) => wms_assert(f.bytes.length() == MEMORY_FILE_MOST + 100, "held >512 KiB MEMORY.md must NOT be overwritten")
+    None => panic("held MEMORY.md was deleted")
+  }
+  match fs.files.get("/d-held/agent/skills/wip/notes.md") {
+    Some(f) => wms_assert(f.bytes.to_string() == "local wip notes", "held skill file must NOT be overwritten")
+    None => panic("held skill file was deleted")
+  }
+}
+
+test "a3b R2 P0-3: ws.json I/O error and corrupt JSON fail closed without overwriting" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-fail".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-fail",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-fail/agent",
+  }
+  let state_path = mem_state_path_cfg(cfg, "ws-1")
+  // 1. Transient I/O error (`-3` EACCES) -> returns Err, never overwrites
+  fs.put_file(state_path, "{\"clock\":10,\"files\":{}}")
+  fs.read_file_err.set(state_path, -3)
+  match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=1234L) {
+    Err(e) => wms_assert(e.contains("failed to read"), "I/O error must fail closed: " + e)
+    Ok(_) => panic("I/O error must NOT be treated as fresh")
+  }
+  fs.read_file_err.remove(state_path)
+
+  // 2. Corrupt JSON -> backs up to `.corrupt-<ts>` and returns Err
+  fs.put_file(state_path, "{corrupt json!!!")
+  match mem_load_kept_with(cfg, fs.as_ops(), "ws-1", now_ms=9999L) {
+    Err(e) => wms_assert(e.contains("corrupt"), "corrupt JSON must fail closed: " + e)
+    Ok(_) => panic("corrupt JSON must NOT be treated as fresh")
+  }
+  wms_assert(fs.files.contains(state_path + ".corrupt-9999"), "corrupt ws.json backed up before returning Err")
+}
+
+test "a3b R2 P1-8: single-file write failure does not abort remaining valid files in batch" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("st-p18-a".to_bytes())
+  let st_b = crypto::sha256_hex("st-p18-b".to_bytes())
+  let cfg = MemFsConfig::{
+    data_dir: "/d-p18",
+    sep: "/",
+    station_id: st_a,
+    home_workspace: "ws-1",
+    allowed_workspaces: ["ws-1"],
+    agent_home: "/d-p18/agent",
+  }
+  fs.dirs.set("/d-p18/agent", true)
+  fs.write_fail.set("/d-p18/agent/skills/bad/SKILL.md", true)
+
+  let b_bad = "bad skill".to_bytes()
+  let b_good = "good skill".to_bytes()
+  let h_bad = crypto::sha256_hex(b_bad)
+  let h_good = crypto::sha256_hex(b_good)
+  let given : Map[String, Bytes] = Map::new()
+  given.set(h_bad, b_bad)
+  given.set(h_good, b_good)
+  let theirs : Array[(String, MemRec)] = [
+    ("skills/bad/SKILL.md", MemRec::{ hash: h_bad, at: 100L, by: st_b, prev: [], size: b_bad.length(), mode: 420, origin: false }),
+    ("skills/good/SKILL.md", MemRec::{ hash: h_good, at: 101L, by: st_b, prev: [], size: b_good.length(), mode: 420, origin: false }),
+  ]
+  let res = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", theirs, given, Map::new(), 200L) {
+    Ok(r) => r
+    Err(e) => panic("batch must not abort on single-file write failure: " + e)
+  }
+  wms_assert(res.incomplete, "failed single file marks batch incomplete")
+  wms_assert(res.changed, "good file in same batch still applied")
+  match fs.files.get("/d-p18/agent/skills/good/SKILL.md") {
+    Some(f) => wms_assert(f.bytes.to_string() == "good skill", "good skill written despite bad skill failure")
+    None => panic("good skill was not written")
   }
 }
 

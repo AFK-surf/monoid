@@ -12735,6 +12735,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           if st.handover_exported || !st.core.store.is_primary_open() {
             return Ok(())
           }
+          st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
           let ho_wall_ms = host_shim::wall_ms()
           let lr_ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_LIVE_RUNNERS_HANDOVER_FILE])
           st.live_runners.set_handover_state_path(lr_ho_path)
