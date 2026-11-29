@@ -2193,6 +2193,7 @@ fn layout_flex(
         (!known(avail_inner_h) || avail_inner_h >= cross_size) &&
         fmax(fh - pbh, 0.0) == cross_size
       } else {
+        rows_g <= 0.0 &&
         !col_by_height &&
         !any_neg_col_margin &&
         gap_main >= 0.0 &&

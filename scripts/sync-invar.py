@@ -606,6 +606,34 @@ def resolve_pkg_deps(
     return deps, errors
 
 
+def collect_generated_dep_closure(
+    selected_gen_entries: list[dict[str, Any]],
+    pkg_entries_by_monoid: dict[str, dict[str, Any]],
+    monoid_root: str,
+) -> list[dict[str, Any]]:
+    """Expand selected generated packages with all transitive generated `ui/<dep>` dependencies.
+
+    Does not traverse through `hand_maintained` packages because `mbt2pion --dep` only consumes
+    direct imports of each generated package and hand-maintained packages have no generated ABI.
+    """
+    seen_mps: set[str] = set()
+    queue: list[str] = [e["monoid_pkg"] for e in selected_gen_entries]
+    closure_by_mp: dict[str, dict[str, Any]] = {}
+    while queue:
+        mp = queue.pop(0)
+        if mp in seen_mps:
+            continue
+        seen_mps.add(mp)
+        entry = pkg_entries_by_monoid.get(mp)
+        if entry is None or entry["mode"] != "generated":
+            continue
+        closure_by_mp[mp] = entry
+        for dep_m in read_monoid_ui_imports(monoid_root, mp):
+            if dep_m not in seen_mps:
+                queue.append(dep_m)
+    return [closure_by_mp[mp] for mp in sorted(closure_by_mp)]
+
+
 def topo_sort_entries(
     entries: list[dict[str, Any]], monoid_root: str
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -775,17 +803,21 @@ def do_sync(args: argparse.Namespace) -> int:
         if unknown:
             return emit_fail(f"Unknown or non-syncable package(s) in --packages: {', '.join(unknown)}", code=2)
 
+    pkg_entries_by_monoid = {e["monoid_pkg"]: e for e in manifest["packages"]}
     raw_gen_entries = [
         e for e in manifest["packages"]
         if e["mode"] == "generated"
         and (selected is None or e["monoid_pkg"] in selected or e["invar_pkg"] in selected)
     ]
-    gen_entries, topo_errors = topo_sort_entries(raw_gen_entries, monoid_root)
+    selected_gen_mps = {e["monoid_pkg"] for e in raw_gen_entries}
+    closure_entries = collect_generated_dep_closure(raw_gen_entries, pkg_entries_by_monoid, monoid_root)
+    transpile_entries, topo_errors = topo_sort_entries(closure_entries, monoid_root)
     if topo_errors:
         return emit_fail("; ".join(topo_errors), code=1)
+    gen_entries = [e for e in transpile_entries if e["monoid_pkg"] in selected_gen_mps]
+    dep_only_pkgs = [e["invar_pkg"] for e in transpile_entries if e["monoid_pkg"] not in selected_gen_mps]
 
     sync_host_native = (selected is None) or ("host" in selected) or ("host_native" in selected)
-    pkg_entries_by_monoid = {e["monoid_pkg"]: e for e in manifest["packages"]}
     rules = manifest["rules"]
     forbidden = set(rules["forbidden_artifacts"])
 
@@ -797,6 +829,8 @@ def do_sync(args: argparse.Namespace) -> int:
         "mbt2pion_commit": mbt2pion_commit,
         "toolchain_lock": toolchain_lock,
         "package_order": [e["invar_pkg"] for e in gen_entries],
+        "staged_dep_packages": dep_only_pkgs,
+        "staged_dep_drift": {},
         "packages": {},
         "host_native": {"copied": [], "unchanged": [], "skipped_invar_ext": []},
         "errors": [],
@@ -839,15 +873,20 @@ def do_sync(args: argparse.Namespace) -> int:
         prepare_staged_invar(
             invar_root=invar_root,
             staged_root=staged_invar,
-            mutable_pkgs={e["invar_pkg"] for e in gen_entries},
+            mutable_pkgs={e["invar_pkg"] for e in transpile_entries},
             copy_host_native=sync_host_native,
             host_invar_dir_rel=manifest["host_native"]["invar_dir"],
         )
 
-        # 1. Transpile generated packages in topological order against staged_invar
-        for entry in gen_entries:
+        # 1. Transpile generated packages (including transitive generated deps) in topological order against staged_invar.
+        # Keep temporary mbt2pion_abi.json sidecars inside staged_invar for downstream --dep verification, then strip
+        # all temporary sidecars and restore dep-only packages before pionc check / check-generated.sh.
+        temp_staged_abis: list[str] = []
+        dep_only_staged_pkgs: list[str] = []
+        for entry in transpile_entries:
             mp = entry["monoid_pkg"]
             ip = entry["invar_pkg"]
+            is_selected = mp in selected_gen_mps
             src_dir = os.path.join(monoid_root, "libs", "ui", "src", mp)
             real_dst_src_dir = os.path.join(invar_root, "packages", ip, "src")
             staged_dst_src_dir = os.path.join(staged_invar, "packages", ip, "src")
@@ -871,7 +910,7 @@ def do_sync(args: argparse.Namespace) -> int:
             os.makedirs(pkg_out, exist_ok=True)
             src_prefix = args.src_prefix if args.src_prefix is not None else f"ui/src/{mp}"
 
-            pkg_with_tests = bool(entry.get("with_tests", False)) and not args.no_tests
+            pkg_with_tests = bool(entry.get("with_tests", False)) and not args.no_tests and is_selected
             cmd = [
                 mbt2pion_bin,
                 "--src", src_dir,
@@ -904,7 +943,19 @@ def do_sync(args: argparse.Namespace) -> int:
                 )
                 break
 
-            # Strip forbidden artifacts (e.g. mbt2pion_abi.json)
+            # Preserve mbt2pion_abi.json inside staged_invar for downstream --dep checks before stripping forbidden files.
+            out_abi = os.path.join(pkg_out, "mbt2pion_abi.json")
+            staged_abi_copy: str | None = None
+            if os.path.islink(out_abi):
+                actions["ok"] = False
+                actions["errors"].append(f"Refusing symlink staged ABI artifact: {out_abi}")
+                break
+            if os.path.isfile(out_abi):
+                staged_abi_copy = os.path.join(staged_dst_src_dir, "mbt2pion_abi.json")
+                shutil.copy2(out_abi, staged_abi_copy)
+                temp_staged_abis.append(staged_abi_copy)
+
+            # Strip forbidden artifacts (e.g. mbt2pion_abi.json) from pkg_out so they are never copied to invar_root.
             for fn in list(os.listdir(pkg_out)):
                 if fn in forbidden:
                     full = os.path.join(pkg_out, fn)
@@ -971,10 +1022,48 @@ def do_sync(args: argparse.Namespace) -> int:
                 )
                 break
 
+            removed = sorted(existing_gen - set(staged_pion))
+            if not is_selected:
+                # Verify that unselected dependency's non-test generated file set and ABI hashes still match
+                # real invar_root; otherwise selected downstream packages would compile against an ABI that
+                # does not exist in invar_root after --apply.
+                staged_non_test = {fn for fn in staged_pion if not fn.endswith("_test.pion")}
+                existing_non_test = {fn for fn in existing_gen if not fn.endswith("_test.pion")}
+                dep_drifted = staged_non_test != existing_non_test
+                if not dep_drifted:
+                    for fn in sorted(staged_non_test):
+                        staged_hdr = parse_generated_header(os.path.join(pkg_out, fn))
+                        real_hdr = parse_generated_header(os.path.join(real_dst_src_dir, fn))
+                        if (
+                            staged_hdr is None
+                            or real_hdr is None
+                            or staged_hdr["abi_sha256"] != real_hdr["abi_sha256"]
+                        ):
+                            dep_drifted = True
+                            break
+                actions["staged_dep_drift"][ip] = "stale" if dep_drifted else "matching"
+                if dep_drifted and not args.allow_stale_deps:
+                    actions["ok"] = False
+                    actions["errors"].append(
+                        f"Unselected dependency '{ip}' has drifted from invar (ABI or generated file set mismatch); "
+                        f"include '{ip}' in --packages (or pass --allow-stale-deps to override)."
+                    )
+                    break
+
+                # Stage generated files only inside staged_invar so downstream --dep bidirectional ABI checks pass;
+                # never record planned writes/deletes against real invar_root for unselected dependencies.
+                for fn in staged_pion:
+                    shutil.copy2(os.path.join(pkg_out, fn), os.path.join(staged_dst_src_dir, fn))
+                for fn in removed:
+                    staged_rm = os.path.join(staged_dst_src_dir, fn)
+                    if os.path.exists(staged_rm):
+                        os.unlink(staged_rm)
+                dep_only_staged_pkgs.append(ip)
+                continue
+
             added: list[str] = []
             updated: list[str] = []
             unchanged: list[str] = []
-            removed = sorted(existing_gen - set(staged_pion))
             removed_tests = [fn for fn in removed if fn.endswith("_test.pion")]
             if removed_tests and not args.allow_delete_tests:
                 actions["ok"] = False
@@ -1013,6 +1102,21 @@ def do_sync(args: argparse.Namespace) -> int:
                 "unchanged": len(unchanged),
                 "preserved_overlays": preserved_overlays,
             }
+
+        # Strip all temporary staged mbt2pion_abi.json sidecars and restore unselected dep-only packages
+        # as clean deep copies of invar_root (never symlinks into invar_root, so no later staged step can
+        # mutate real invar_root) so pionc check and check-generated.sh validate the exact post-apply state.
+        for abi_path in temp_staged_abis:
+            if os.path.exists(abi_path):
+                os.unlink(abi_path)
+        for ip in dep_only_staged_pkgs:
+            staged_pkg_dir = os.path.join(staged_invar, "packages", ip)
+            real_pkg_dir = os.path.join(invar_root, "packages", ip)
+            if os.path.isdir(staged_pkg_dir) and not os.path.islink(staged_pkg_dir):
+                shutil.rmtree(staged_pkg_dir)
+            elif os.path.islink(staged_pkg_dir):
+                os.unlink(staged_pkg_dir)
+            shutil.copytree(real_pkg_dir, staged_pkg_dir, symlinks=True)
 
         # 2.5. Type-check each synced package in the staged invar tree before apply
         if actions["ok"] and gen_entries and not args.skip_pionc_check:
@@ -1191,6 +1295,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--skip-pionc-check", action="store_true", help="Skip staged pionc check on synced packages")
     ap.add_argument("--allow-delete-tests", action="store_true", help="Explicitly allow deleting generated *_test.pion files")
     ap.add_argument("--allow-dirty", action="store_true", help="Allow --sync --dry-run when libs/ui has uncommitted changes (forbidden with --apply)")
+    ap.add_argument("--allow-stale-deps", action="store_true", help="Allow --sync --packages subset when an unselected dependency's ABI differs from --invar")
     ap.add_argument("--include-invar-ext", action="store_true", help="Also overwrite host_native files listed in invar_ext_files")
     return ap
 

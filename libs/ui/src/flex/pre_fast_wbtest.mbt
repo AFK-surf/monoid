@@ -361,3 +361,34 @@ test "flex pre fast path activates on rows and columns" {
   let hdr1 = col1.children[0]
   assert_eq(hdr1.pre_gen, g)
 }
+
+///|
+test "flex pre fast path stays off on rows_grid columns and matches slow path" {
+  let make_rows_grid_tree = fn() -> Node {
+    let root = Node::new()
+    root.style.set_width(Pt(100.0))
+    root.style.set_height(Pt(400.0))
+    let col = Node::new()
+    col.style.rows_grid = 1.0
+    let a = Node::new()
+    a.style.set_height(Pt(20.0))
+    a.style.set_max_height(Pt(10.5))
+    a.style.shrink = 1.0
+    let b = Node::new()
+    b.style.set_height(Pt(10.0))
+    b.style.shrink = 1.0
+    col.add(a)
+    col.add(b)
+    root.add(col)
+    root
+  }
+  assert_pre_parity(make_rows_grid_tree, 100.0, 400.0)
+  let checked = make_rows_grid_tree()
+  compute(checked, width=100.0, height=400.0, round=false, reuse=true)
+  let col = checked.children[0]
+  assert_eq(col.pre_gen, -1)
+  assert_eq(col.height, 21.0)
+  assert_eq(col.children[0].height, 10.5)
+  assert_eq(col.children[1].top, 11.0)
+  assert_eq(col.children[1].height, 11.0)
+}
