@@ -45,7 +45,7 @@ struct PermissionFlowPanelView: View {
                                 if step.granted {
                                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                                 } else if active {
-                                    HeaderDirectionIcon(isDragging: controller.isDraggingApp)
+                                    HeaderDirectionIcon(isDragging: controller.isDraggingApp, edge: controller.panelPlacementEdge)
                                 } else {
                                     Image(systemName: "circle").foregroundStyle(.secondary)
                                 }
@@ -163,17 +163,27 @@ struct PermissionFlowPanelView: View {
 @available(macOS 13.0, *)
 private struct HeaderDirectionIcon: View {
     let isDragging: Bool
+    let edge: FloatingDropPanel.PlacementEdge
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var wigglePhase = false
     @State private var scalePhase = false
+
+    private var rotationDegrees: Double {
+        switch edge {
+        case .below: 0
+        case .right: -90
+        case .left: 90
+        case .above: 180
+        }
+    }
 
     var body: some View {
         Image(systemName: "arrowshape.up.fill")
             .font(.system(size: 14, weight: .bold))
             .symbolRenderingMode(.hierarchical)
             .foregroundStyle(.tint)
-            .rotationEffect(.degrees(0))
+            .rotationEffect(.degrees(rotationDegrees))
             .offset(y: reduceMotion || isDragging ? 0 : (wigglePhase ? -2 : 1))
             .scaleEffect(!reduceMotion && isDragging ? (scalePhase ? 1.08 : 0.96) : 1)
             .animation(

@@ -20,6 +20,10 @@ the same.
   - Its words are the host's (`PermissionFlowLocalizer.words`, the station's language), not a resource bundle: the
     helper ships as one app with nothing beside its executable. PermissionFlowButton (unused, its words a bundle's)
     is left out.
+  - The floating drop panel stays hidden until System Settings' window frame is tracked (falling back to screen bottom
+    after 1.5 s if tracking stalls, never centered over System Settings) and moves beside or above System Settings when
+    space below is too short, so it never covers the System Settings permission list (PermissionFlowController.swift,
+    FloatingDropPanel.swift, PermissionFlowPanelView.swift).
 
 - **serve-sim** (Swift, EvanBacon/serve-sim at 0193e65, `packages/serve-sim/Sources`, Apache-2.0; still.fail Helper's
   `simulator.view` uses it, docs/remote-screens.md "Simulators"): only the iOS Simulator's capture and input,
