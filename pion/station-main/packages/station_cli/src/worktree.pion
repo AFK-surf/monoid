@@ -9,6 +9,7 @@ let WT_KEEP_GENERATIONS : Int = 2
 pub enum WorktreeAddMode {
   Detach
   Branch(String, Bool) // (branch_name, force: true for -B, false for -b)
+  Checkout
 }
 
 pub struct WorktreeFastPath {
@@ -272,7 +273,7 @@ pub fn parse_worktree_args(
 
   let mode = match mode_opt {
     Some(m) => m
-    None => return ParsedWorktreeArgs::{ repo: repo, worktree_args: worktree_args, fast_path: None }
+    None => WorktreeAddMode::Checkout
   }
   if positionals.length() < 1 || positionals.length() > 2 {
     return ParsedWorktreeArgs::{ repo: repo, worktree_args: worktree_args, fast_path: None }
@@ -1074,6 +1075,16 @@ fn wt_copy_file(ports : CliPorts, src : String, dst : String) -> Bool {
   }
 }
 
+fn wt_clone_or_copy_file(ports : CliPorts, src : String, dst : String, excl : Bool) -> Bool {
+  match ports.clone_file {
+    Some(f) => match f(src, dst, excl) {
+      Ok(_) => true
+      Err(_) => false
+    }
+    None => wt_copy_file(ports, src, dst)
+  }
+}
+
 fn wt_strip_skip_worktree_bits(ports : CliPorts, abs_path : String, tmp_index : String) -> Bool {
   let env_map : Map[String, String] = Map::new()
   env_map.set("GIT_INDEX_FILE", tmp_index)
@@ -1176,7 +1187,7 @@ fn wt_promote_generation(
   }
   wt_remove_path(ports, nodepath::join(ports.sep, [tmp_tree, ".git"]))
   let tmp_index = nodepath::join(ports.sep, [tmp, "index"])
-  if !wt_copy_file(ports, nodepath::join(ports.sep, [wt_git_dir, "index"]), tmp_index) {
+  if !wt_clone_or_copy_file(ports, nodepath::join(ports.sep, [wt_git_dir, "index"]), tmp_index, true) {
     wt_remove_path(ports, tmp)
     return false
   }
@@ -1306,6 +1317,164 @@ fn wt_branch_commit_oid(ports : CliPorts, repo : String, branch_name : String) -
   }
 }
 
+enum WtRemoteGuess {
+  Unique(String)
+  NoneFound
+  Ambiguous
+}
+
+fn wt_has_glob_meta(s : String) -> Bool {
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c == 42 || c == 63 || c == 91 || c == 92 {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn wt_strip_trailing_seps(s : String) -> String {
+  let mut end = s.length()
+  while end > 1 {
+    let c = s.code_unit_at(end - 1) & 0xFF
+    if c == 47 || c == 92 {
+      end = end - 1
+    } else {
+      break
+    }
+  }
+  station_ops::ops_slice_str(s, 0, end)
+}
+
+fn wt_guess_remote_commit_oid(ports : CliPorts, repo : String, branch_name : String) -> WtRemoteGuess {
+  if branch_name.length() == 0 || branch_name == "HEAD" || wt_has_glob_meta(branch_name) {
+    return WtRemoteGuess::NoneFound
+  }
+  match wt_exec_git(ports, repo, ["config", "--type=bool", "--get", "worktree.guessRemote"]) {
+    Ok(res) => {
+      if res.exit_code == 0 && cli_trim(station_ops::ops_bytes_to_str(res.stdout)) == "false" {
+        return WtRemoteGuess::NoneFound
+      }
+      if res.exit_code != 0 && res.exit_code != 1 {
+        return WtRemoteGuess::Ambiguous
+      }
+    }
+    Err(_) => return WtRemoteGuess::Ambiguous
+  }
+  let def_remote = match wt_git_config_get(ports, repo, "checkout.defaultRemote") {
+    Ok(v) => v
+    Err(_) => return WtRemoteGuess::Ambiguous
+  }
+  match def_remote {
+    Some(dr) => if dr.length() > 0 {
+      return match wt_exec_git(
+        ports,
+        repo,
+        ["rev-parse", "--verify", "-q", "refs/remotes/" + dr + "/" + branch_name + "^{commit}"],
+        extra_env=wt_no_lazy_env(),
+      ) {
+        Ok(res) => if res.exit_code == 0 {
+          let oid = cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+          if wt_is_hex40(oid) { WtRemoteGuess::Unique(oid) } else { WtRemoteGuess::Ambiguous }
+        } else {
+          WtRemoteGuess::NoneFound
+        }
+        Err(_) => WtRemoteGuess::Ambiguous
+      }
+    }
+    None => ()
+  }
+  let refs_res = match wt_exec_git(
+    ports,
+    repo,
+    ["for-each-ref", "--format=%(refname)\t%(objectname)", "refs/remotes/*/" + branch_name],
+    extra_env=wt_no_lazy_env(),
+  ) {
+    Ok(r) => if r.exit_code == 0 { r } else { return WtRemoteGuess::Ambiguous }
+    Err(_) => return WtRemoteGuess::Ambiguous
+  }
+  let raw_lines = cli_split_lines(station_ops::ops_bytes_to_str(refs_res.stdout))
+  let non_empty : Array[String] = []
+  let mut i = 0
+  while i < raw_lines.length() {
+    let tr = cli_trim(raw_lines[i])
+    if tr.length() > 0 {
+      non_empty.push(tr)
+    }
+    i = i + 1
+  }
+  if non_empty.length() == 0 {
+    return WtRemoteGuess::NoneFound
+  }
+  if non_empty.length() > 1 {
+    return WtRemoteGuess::Ambiguous
+  }
+  let line = non_empty[0]
+  let tab = line.index_of("\t")
+  if tab <= 0 {
+    return WtRemoteGuess::Ambiguous
+  }
+  let ref_name = station_ops::ops_slice_str(line, 0, tab)
+  match wt_exec_git(
+    ports,
+    repo,
+    ["rev-parse", "--verify", "-q", ref_name + "^{commit}"],
+    extra_env=wt_no_lazy_env(),
+  ) {
+    Ok(peeled) => if peeled.exit_code == 0 {
+      let oid = cli_trim(station_ops::ops_bytes_to_str(peeled.stdout))
+      if wt_is_hex40(oid) { WtRemoteGuess::Unique(oid) } else { WtRemoteGuess::Ambiguous }
+    } else {
+      WtRemoteGuess::Ambiguous
+    }
+    Err(_) => WtRemoteGuess::Ambiguous
+  }
+}
+
+fn wt_resolve_checkout_target(
+  ports : CliPorts,
+  repo : String,
+  abs_path : String,
+  commitish : String,
+  explicit_commitish : Bool,
+) -> Option[(String, Option[String])] {
+  if explicit_commitish {
+    match wt_branch_commit_oid(ports, repo, commitish) {
+      Some(local_oid) => return Some((local_oid, None))
+      None => ()
+    }
+    match wt_exec_git(
+      ports,
+      repo,
+      ["rev-parse", "--verify", "-q", commitish + "^{commit}"],
+      extra_env=wt_no_lazy_env(),
+    ) {
+      Ok(res) => if res.exit_code == 0 {
+        let oid = cli_trim(station_ops::ops_bytes_to_str(res.stdout))
+        if wt_is_hex40(oid) {
+          return Some((oid, Some(commitish)))
+        }
+      }
+      Err(_) => ()
+    }
+    return match wt_guess_remote_commit_oid(ports, repo, commitish) {
+      WtRemoteGuess::Unique(oid) => Some((oid, Some(commitish)))
+      _ => None
+    }
+  }
+
+  let guess_name = nodepath::basename(ports.sep, wt_strip_trailing_seps(abs_path))
+  if guess_name.length() == 0 || guess_name == "." || guess_name == ".." {
+    return None
+  }
+  if wt_branch_commit_oid(ports, repo, guess_name).is_some() {
+    return None
+  }
+  Some(("HEAD", Some(guess_name)))
+}
+
 fn wt_rollback_worktree_and_new_branch(
   ports : CliPorts,
   repo : String,
@@ -1362,7 +1531,27 @@ pub fn run_worktree_cow_detailed(
     }
   }
 
-  let pre = match wt_run_preflight(ports, parsed.repo, fp.abs_path, fp.commitish) {
+  let mut pre_commitish = fp.commitish
+  let mut checkout_candidate_new_branch : Option[String] = None
+  match fp.mode {
+    WorktreeAddMode::Checkout => {
+      match wt_resolve_checkout_target(ports, parsed.repo, fp.abs_path, fp.commitish, fp.explicit_commitish) {
+        Some((pc, cand_nb)) => {
+          pre_commitish = pc
+          checkout_candidate_new_branch = cand_nb
+        }
+        None => return WorktreeCowOutcome::{
+          result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
+          used_cow: false,
+          promoted: false,
+          hit_gen: None,
+        }
+      }
+    }
+    _ => ()
+  }
+
+  let pre = match wt_run_preflight(ports, parsed.repo, fp.abs_path, pre_commitish) {
     Some(p) => p
     None => return WorktreeCowOutcome::{
       result: wt_passthrough_git(ports, parsed.repo, parsed.worktree_args),
@@ -1438,6 +1627,13 @@ pub fn run_worktree_cow_detailed(
         step_a_args.push(fp.commitish)
       }
     }
+    WorktreeAddMode::Checkout => {
+      step_a_args.push("--")
+      step_a_args.push(fp.abs_path)
+      if fp.explicit_commitish {
+        step_a_args.push(fp.commitish)
+      }
+    }
   }
 
   // Step A: register worktree (detached or branch with native autoSetupMerge) without checkout.
@@ -1479,12 +1675,25 @@ pub fn run_worktree_cow_detailed(
     }
   }
 
-  // Post-Step A TOCTOU verification for `-b`/`-B`: confirm `HEAD` resolved to `pre.commit_oid`.
+  match fp.mode {
+    WorktreeAddMode::Checkout => match checkout_candidate_new_branch {
+      Some(cand_nb) => match wt_exec_git(ports, fp.abs_path, ["symbolic-ref", "-q", "HEAD"]) {
+        Ok(sr) => if sr.exit_code == 0 && cli_trim(station_ops::ops_bytes_to_str(sr.stdout)) == "refs/heads/" + cand_nb {
+          new_branch_for_rollback = Some(cand_nb)
+        }
+        Err(_) => ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
+
+  // Post-Step A TOCTOU verification for `-b`/`-B` and `Checkout`: confirm `HEAD` resolved to `pre.commit_oid`.
   // Once Step A succeeds, NEVER delete the branch and re-run `worktree add`; materialize in-place!
   let mut actual_oid = pre.commit_oid
   match fp.mode {
     WorktreeAddMode::Detach => ()
-    WorktreeAddMode::Branch(_, _) => {
+    _ => {
       let head_oid_opt = match wt_exec_git(
         ports,
         fp.abs_path,
@@ -1598,10 +1807,11 @@ pub fn run_worktree_cow_detailed(
         None => false
       }
       let idx_ok = if clone_ok {
-        wt_copy_file(
+        wt_clone_or_copy_file(
           ports,
           nodepath::join(ports.sep, [cow_dir, cand.dir_name, "index"]),
           nodepath::join(ports.sep, [wt_git_dir, "index"]),
+          false,
         )
       } else {
         false

@@ -385,6 +385,42 @@ test "prepare_local_links_and_attach_agent_files_full_matrix" {
   let _ = (fs.write_file_mode)(dup_other, make_test_png(100, 100), 384, false)
   let bad_dup = prepare_local_links(fs, "dup", [explicit_png, dup_other], ws)
   waj_assert(bad_dup.is_err(), "duplicate basename for distinct files must fail")
+
+  // 5. `attach_agent_files` uses `fs.clone_file` (excl=true), retries `-7` (EEXIST), and avoids whole-file `read_bytes`!
+  let mut full_reads = 0
+  let mut clone_attempts = 0
+  let cow_fs = station_jobs::FsPort::{
+    ..fs,
+    read_bytes: fn(_p : String) -> Option[Bytes] {
+      full_reads = full_reads + 1
+      None
+    },
+    clone_file: Some(fn(src : String, dst : String, excl : Bool) -> Result[Bool, Int] {
+      waj_assert(excl, "attach_agent_files must pass excl=true to clone_file")
+      clone_attempts = clone_attempts + 1
+      if clone_attempts == 1 {
+        return Err(-7) // Simulate EEXIST collision on first candidate name
+      }
+      match (fs.read_bytes)(src) {
+        Some(b) => if (fs.write_file_mode)(dst, b, 384, false) { Ok(true) } else { Err(-1) }
+        None => Err(-2)
+      }
+    }),
+  }
+  let cow_items = match attach_agent_files(
+    cow_fs,
+    fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) },
+    ws,
+    target_ws,
+    [explicit_png],
+    now_ms,
+  ) {
+    Ok(items) => items
+    Err(e) => panic("attach_agent_files with clone_file failed: " + e)
+  }
+  waj_assert(clone_attempts == 2, "expected EEXIST retry on clone_file, got " + clone_attempts.to_string())
+  waj_assert(full_reads == 0, "expected 0 whole-file read_bytes calls on clone_file path, got " + full_reads.to_string())
+  waj_assert(cow_items.length() == 1 && cow_items[0].width == Some(800) && cow_items[0].height == Some(600), "probed dimensions via read_range")
 }
 
 test "job_manager_stopping_to_stopped_on_job_changed_pid_reuse_and_service_restart" {

@@ -363,3 +363,78 @@ test "streaming file_include_names matches include_names across 64 KiB chunk bou
   assert_eq(file_include_names(top), [])
   rmtree(top)
 }
+
+///|
+test "copyfile clones or streams files, refreshes mtime, preserves +x, and handles overwrite/self-copy/symlinks safely" {
+  let top = tmp_path("copyfile-cow")
+  makedirs(top)
+
+  // 1. Empty and multi-chunk (>150 KiB) files
+  let empty_src = path_join(top, b"empty.bin")
+  let empty_dst = path_join(top, b"empty-copy.bin")
+  assert_true(write_file(empty_src, b""))
+  assert_true(copyfile(empty_src, empty_dst))
+  assert_eq(read_file(empty_dst), Some(b""))
+
+  let big_arr = FixedArray::make(160000, b'\x00')
+  for i in 0..<160000 {
+    big_arr[i] = ((i * 29 + 11) & 0xFF).to_byte()
+  }
+  let big = made_text(big_arr)
+  let src = path_join(top, b"src.bin")
+  let dst = path_join(top, b"dst.bin")
+  assert_true(write_file(src, big))
+  if !windows {
+    set_old_mtime(src)
+  }
+  let old_src_mtime = stat(src).unwrap().1
+  assert_true(copyfile(src, dst))
+  assert_eq(read_file(dst), Some(big))
+  if !windows {
+    assert_true(stat(dst).unwrap().1 > old_src_mtime)
+  }
+
+  // 2. Overwrite existing file + refresh mtime + preserve executable bit
+  assert_true(write_file(dst, b"short"))
+  if !windows {
+    set_old_mtime(dst)
+    assert_true(c_chmod(src, 0o755) != 0)
+  }
+  let old_dst_mtime = stat(dst).unwrap().1
+  assert_true(copyfile(src, dst))
+  assert_eq(read_file(dst), Some(big))
+  if !windows {
+    assert_true(stat(dst).unwrap().1 > old_dst_mtime)
+    assert_true(c_executable(dst) != 0)
+  }
+
+  // 3. Self-copy never truncates or corrupts source
+  assert_true(copyfile(src, src))
+  assert_eq(read_file(src), Some(big))
+
+  // 4. Symlink source & symlink destination safety (POSIX)
+  if !windows {
+    let other = path_join(top, b"other.bin")
+    assert_true(write_file(other, b"replacement-bytes"))
+    let sym_src = path_join(top, b"sym-to-src.bin")
+    assert_true(c_symlink(src, sym_src) != 0)
+    let from_sym = path_join(top, b"from-sym.bin")
+    assert_true(copyfile(sym_src, from_sym))
+    assert_eq(read_file(from_sym), Some(big))
+
+    // Copying onto a symlink pointing at `src` replaces the symlink without mutating `src`
+    assert_true(copyfile(other, sym_src))
+    assert_eq(read_file(sym_src), Some(b"replacement-bytes"))
+    assert_eq(read_file(src), Some(big))
+  }
+
+  // 5. Missing source and directory source/destination fail cleanly with write_error()
+  let subdir = path_join(top, b"sub")
+  makedirs(subdir)
+  assert_true(!copyfile(path_join(top, b"missing-file"), path_join(top, b"out")))
+  assert_true(write_error().length() > 0)
+  assert_true(!copyfile(subdir, path_join(top, b"out2")))
+  assert_true(!copyfile(src, subdir))
+
+  rmtree(top)
+}

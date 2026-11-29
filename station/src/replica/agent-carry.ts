@@ -11,11 +11,12 @@
 // - a skill: put whole where this one has none of that name, through a directory beside it that is renamed into place,
 //   so a skill is never half there; one of the same name stays as it is here.
 // On the main thread, its files read and written by fs/promises: an agent home is a few files, not a room.
-import { chmod, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { randomBytes } from "node:crypto";
+import { cloneFile } from "../ops/clone.ts";
 import type { CarriedFile, CarriedHome } from "./carry.ts";
 import { type KeptRecord, canonical, newerRecord } from "../../../client/core-ts/src/preset-records.ts";
 
@@ -112,7 +113,7 @@ export async function mergeAgentHome(to: string, home: CarriedHome, list: string
       if (!(await there(blob(f)))) continue;
       const path = join(beside, rel);
       await mkdir(dirname(path), { recursive: true });
-      await copyFile(blob(f), path);
+      await cloneFile(blob(f), path);
       await chmod(path, f.mode).catch(() => {});
     }
     if (!(await there(beside))) continue;

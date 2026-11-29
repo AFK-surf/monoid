@@ -464,6 +464,17 @@ fn move_or_copy_file(fs : station_jobs::FsPort, src : String, dst : String) -> B
   if (fs.rename)(src, dst) {
     return true
   }
+  match fs.clone_file {
+    Some(cloner) => match cloner(src, dst, false) {
+      Ok(_) => {
+        let _ = (fs.chmod)(dst, 384)
+        let _ = (fs.remove_file)(src)
+        return true
+      }
+      Err(_) => return false
+    }
+    None => ()
+  }
   match (fs.read_bytes)(src) {
     Some(data) => {
       if (fs.write_file_mode)(dst, data, 384, false) {
@@ -891,22 +902,71 @@ pub fn attach_agent_files(
     }
     let name = nodepath::basename(sep, full)
     let safe_name = att_safe_upload_basename(name)
-    let rand_hex = match random_bytes_fn(4) {
-      Ok(rb) => crypto::bytes_to_hex(rb)
-      Err(e) => return Err("failed to generate attachment id: " + e)
-    }
-    let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + safe_name
-    let dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)
-    let bytes = match (fs.read_bytes)(full) {
-      Some(b) => b
-      None => return Err("failed to read file: " + given)
-    }
-    if !(fs.write_file_mode)(dest_path, bytes, 384, false) {
-      return Err("failed to copy attachment: " + given)
-    }
-    let (w_opt, h_opt) = match probe_image_dimensions(bytes) {
-      Some((w, h)) => (Some(w), Some(h))
-      None => (None, None)
+    let mut dest_path = ""
+    let mut w_opt : Option[Int] = None
+    let mut h_opt : Option[Int] = None
+    match fs.clone_file {
+      Some(cloner) => {
+        let src_path = match (fs.realpath)(full) {
+          Some(rp) => rp
+          None => full
+        }
+        let mut cloned_ok = false
+        let mut attempt = 0
+        while attempt < 8 {
+          let rand_hex = match random_bytes_fn(4) {
+            Ok(rb) => crypto::bytes_to_hex(rb)
+            Err(e) => return Err("failed to generate attachment id: " + e)
+          }
+          let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + safe_name
+          let cand_dest = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)
+          match cloner(src_path, cand_dest, true) {
+            Ok(_) => {
+              let _ = (fs.chmod)(cand_dest, 384)
+              dest_path = cand_dest
+              cloned_ok = true
+              break
+            }
+            Err(rc) => if rc == -7 {
+              attempt = attempt + 1
+            } else {
+              return Err("failed to copy attachment: " + given)
+            }
+          }
+        }
+        if !cloned_ok {
+          return Err("failed to copy attachment: " + given)
+        }
+        match probe_file_dimensions(fs, dest_path) {
+          Some((w, h)) => {
+            w_opt = Some(w)
+            h_opt = Some(h)
+          }
+          None => ()
+        }
+      }
+      None => {
+        let rand_hex = match random_bytes_fn(4) {
+          Ok(rb) => crypto::bytes_to_hex(rb)
+          Err(e) => return Err("failed to generate attachment id: " + e)
+        }
+        let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + safe_name
+        dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)
+        let bytes = match (fs.read_bytes)(full) {
+          Some(b) => b
+          None => return Err("failed to read file: " + given)
+        }
+        if !(fs.write_file_mode)(dest_path, bytes, 384, false) {
+          return Err("failed to copy attachment: " + given)
+        }
+        match probe_image_dimensions(bytes) {
+          Some((w, h)) => {
+            w_opt = Some(w)
+            h_opt = Some(h)
+          }
+          None => ()
+        }
+      }
     }
     out.push(AttachmentItem::{
       name: att_truncate_chars(name, 200),

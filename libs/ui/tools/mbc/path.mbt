@@ -278,8 +278,5 @@ fn rmtree(p : Bytes) -> Unit {
 
 ///|
 fn copyfile(src : Bytes, dst : Bytes) -> Bool {
-  match read_file(src) {
-    Some(d) => write_file(dst, d)
-    None => false
-  }
+  c_copy_file(src, dst) != 0
 }

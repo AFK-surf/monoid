@@ -20,6 +20,7 @@
 #endif
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
+#include <sys/clonefile.h>
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #if defined(_MSC_VER)
@@ -272,6 +273,13 @@ void mbc_child_exit(int32_t code) {
 #include <sys/file.h>
 #include <utime.h>
 #include <limits.h>
+#if defined(__linux__)
+#include <linux/fs.h>
+#include <sys/ioctl.h>
+#ifndef FICLONE
+#define FICLONE _IOW(0x94, 9, int)
+#endif
+#endif
 extern char **environ;
 #endif
 
@@ -357,6 +365,306 @@ int32_t mbc_touch(moonbit_bytes_t path) {
 #endif
   free(p);
   return r == 0;
+}
+
+#if !defined(_WIN32)
+static int mbc_stream_fds(int sfd, int dfd) {
+  uint8_t buf[65536];
+  for (;;) {
+    ssize_t nr = read(sfd, buf, sizeof buf);
+    if (nr < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    if (nr == 0) return 0;
+    ssize_t off = 0;
+    while (off < nr) {
+      ssize_t nw = write(dfd, buf + off, (size_t)(nr - off));
+      if (nw < 0) {
+        if (errno == EINTR) continue;
+        return -1;
+      }
+      off += nw;
+    }
+  }
+}
+#endif
+
+// Copies `from` to `to` using CoW cloning when supported on the same volume (APFS clonefile, Linux FICLONE),
+// falling back to 64 KiB streaming copy without loading the whole file into the MoonBit heap.
+int32_t mbc_copy_file(moonbit_bytes_t from, moonbit_bytes_t to) {
+  char *a = cpath(from), *b = cpath(to);
+#if defined(_WIN32)
+  struct _stat64 ss, ds;
+  if (_stat64(a, &ss) != 0) {
+    mbc_errno = errno;
+    free(a);
+    free(b);
+    return 0;
+  }
+  if ((ss.st_mode & S_IFMT) != S_IFREG) {
+    mbc_errno = (ss.st_mode & S_IFMT) == S_IFDIR ? EISDIR : EINVAL;
+    free(a);
+    free(b);
+    return 0;
+  }
+  if (_stat64(b, &ds) == 0 && (ds.st_mode & S_IFMT) == S_IFDIR) {
+    mbc_errno = EISDIR;
+    free(a);
+    free(b);
+    return 0;
+  }
+  HANDLE ha = CreateFileA(a, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                          FILE_ATTRIBUTE_NORMAL, NULL);
+  if (ha != INVALID_HANDLE_VALUE) {
+    HANDLE hb = CreateFileA(b, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hb != INVALID_HANDLE_VALUE) {
+      BY_HANDLE_FILE_INFORMATION ia, ib;
+      int same = GetFileInformationByHandle(ha, &ia) && GetFileInformationByHandle(hb, &ib) &&
+                 ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber && ia.nFileIndexHigh == ib.nFileIndexHigh &&
+                 ia.nFileIndexLow == ib.nFileIndexLow;
+      CloseHandle(hb);
+      if (same) {
+        CloseHandle(ha);
+        _utime(b, NULL);
+        free(a);
+        free(b);
+        return 1;
+      }
+    }
+    CloseHandle(ha);
+  }
+  if (!CopyFileA(a, b, FALSE)) {
+    DWORD gle = GetLastError();
+    mbc_errno = (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) ? ENOENT
+              : gle == ERROR_ACCESS_DENIED                                   ? EACCES
+              : (gle == ERROR_DISK_FULL || gle == ERROR_HANDLE_DISK_FULL)    ? ENOSPC
+                                                                             : EIO;
+    free(a);
+    free(b);
+    return 0;
+  }
+  _utime(b, NULL);
+  free(a);
+  free(b);
+  return 1;
+#else
+  struct stat ss, ds;
+  if (stat(a, &ss) != 0) {
+    mbc_errno = errno;
+    free(a);
+    free(b);
+    return 0;
+  }
+  if (!S_ISREG(ss.st_mode)) {
+    mbc_errno = S_ISDIR(ss.st_mode) ? EISDIR : EINVAL;
+    free(a);
+    free(b);
+    return 0;
+  }
+  int dst_exists = (lstat(b, &ds) == 0);
+  if (!dst_exists && errno != ENOENT) {
+    mbc_errno = errno;
+    free(a);
+    free(b);
+    return 0;
+  }
+  if (dst_exists && S_ISDIR(ds.st_mode)) {
+    mbc_errno = EISDIR;
+    free(a);
+    free(b);
+    return 0;
+  }
+  mode_t fmode = (ss.st_mode & 0777) | 0600;
+
+#if defined(__APPLE__)
+  if (!dst_exists) {
+    if (clonefile(a, b, 0) == 0) {
+      (void)utime(b, NULL);
+      if ((ss.st_mode & 0600) != 0600) (void)chmod(b, fmode);
+      free(a);
+      free(b);
+      return 1;
+    }
+    int ce = errno;
+    if (ce != EEXIST && ce != EXDEV && ce != ENOTSUP && ce != EOPNOTSUPP && ce != EINVAL && ce != ENOSYS) {
+      mbc_errno = ce;
+      free(a);
+      free(b);
+      return 0;
+    }
+  }
+#else
+  int sfd = open(a, O_RDONLY | O_CLOEXEC);
+  if (sfd < 0) {
+    mbc_errno = errno;
+    free(a);
+    free(b);
+    return 0;
+  }
+  if (!dst_exists) {
+    int dfd = open(b, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, fmode);
+    if (dfd >= 0) {
+      (void)fchmod(dfd, fmode);
+      int ok = 0;
+#if defined(__linux__)
+      if (ioctl(dfd, FICLONE, sfd) == 0) ok = 1;
+#endif
+      if (!ok && mbc_stream_fds(sfd, dfd) == 0) ok = 1;
+      int e = ok ? 0 : errno;
+      if (close(dfd) != 0 && e == 0) {
+        e = errno;
+        ok = 0;
+      }
+      close(sfd);
+      if (!ok) {
+        unlink(b);
+        mbc_errno = e != 0 ? e : EIO;
+      }
+      free(a);
+      free(b);
+      return ok;
+    }
+    if (errno != EEXIST) {
+      int e = errno;
+      close(sfd);
+      mbc_errno = e;
+      free(a);
+      free(b);
+      return 0;
+    }
+  }
+#endif
+
+  // Destination exists (or raced EEXIST, or macOS clonefile fell back): stage into a sibling temp file and rename
+  // atomically so self-copies, symlinks, and interrupted writes never corrupt `to`.
+  static uint32_t cow_seq;
+  const char *slash = strrchr(b, '/');
+  size_t dir_len = slash != NULL ? (size_t)(slash - b) + 1 : 0;
+  size_t tmp_cap = dir_len + 64;
+  char *tmp = malloc(tmp_cap);
+  if (!tmp) {
+#if !defined(__APPLE__)
+    close(sfd);
+#endif
+    mbc_errno = ENOMEM;
+    free(a);
+    free(b);
+    return 0;
+  }
+
+#if defined(__APPLE__)
+  int cloned = 0, fallback = 0;
+  for (int attempt = 0; attempt < 16; attempt++) {
+    snprintf(tmp, tmp_cap, "%.*s.mbccow.%ld.%u", (int)dir_len, b, (long)getpid(), ++cow_seq);
+    if (clonefile(a, tmp, 0) == 0) {
+      cloned = 1;
+      break;
+    }
+    int ce = errno;
+    if (ce == EEXIST) continue;
+    if (ce == EXDEV || ce == ENOTSUP || ce == EOPNOTSUPP || ce == EINVAL || ce == ENOSYS) {
+      fallback = 1;
+      break;
+    }
+    mbc_errno = ce;
+    free(tmp);
+    free(a);
+    free(b);
+    return 0;
+  }
+  if (cloned) {
+    (void)utime(tmp, NULL);
+    if ((ss.st_mode & 0600) != 0600) (void)chmod(tmp, fmode);
+    if (rename(tmp, b) != 0) {
+      int re = errno;
+      unlink(tmp);
+      mbc_errno = re;
+      free(tmp);
+      free(a);
+      free(b);
+      return 0;
+    }
+    free(tmp);
+    free(a);
+    free(b);
+    return 1;
+  }
+  if (!fallback) {
+    mbc_errno = EEXIST;
+    free(tmp);
+    free(a);
+    free(b);
+    return 0;
+  }
+  int sfd = open(a, O_RDONLY | O_CLOEXEC);
+  if (sfd < 0) {
+    mbc_errno = errno;
+    free(tmp);
+    free(a);
+    free(b);
+    return 0;
+  }
+#endif
+
+  int dfd = -1;
+  for (int attempt = 0; attempt < 16; attempt++) {
+    snprintf(tmp, tmp_cap, "%.*s.mbccow.%ld.%u", (int)dir_len, b, (long)getpid(), ++cow_seq);
+    dfd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, fmode);
+    if (dfd >= 0) break;
+    if (errno != EEXIST) {
+      int de = errno;
+      close(sfd);
+      mbc_errno = de;
+      free(tmp);
+      free(a);
+      free(b);
+      return 0;
+    }
+  }
+  if (dfd < 0) {
+    close(sfd);
+    mbc_errno = EEXIST;
+    free(tmp);
+    free(a);
+    free(b);
+    return 0;
+  }
+  (void)fchmod(dfd, fmode);
+  int ok = 0;
+#if defined(__linux__)
+  if (ioctl(dfd, FICLONE, sfd) == 0) ok = 1;
+#endif
+  if (!ok && mbc_stream_fds(sfd, dfd) == 0) ok = 1;
+  int e = ok ? 0 : errno;
+  if (close(dfd) != 0 && e == 0) {
+    e = errno;
+    ok = 0;
+  }
+  close(sfd);
+  if (!ok) {
+    unlink(tmp);
+    mbc_errno = e != 0 ? e : EIO;
+    free(tmp);
+    free(a);
+    free(b);
+    return 0;
+  }
+  if (rename(tmp, b) != 0) {
+    int re = errno;
+    unlink(tmp);
+    mbc_errno = re;
+    free(tmp);
+    free(a);
+    free(b);
+    return 0;
+  }
+  free(tmp);
+  free(a);
+  free(b);
+  return 1;
+#endif
 }
 
 int32_t mbc_rmdir(moonbit_bytes_t path) {

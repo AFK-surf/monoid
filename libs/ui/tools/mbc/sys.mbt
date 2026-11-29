@@ -13,6 +13,10 @@ extern "C" fn c_write_file(path : Bytes, data : Bytes) -> Int = "mbc_write_file"
 
 ///|
 #borrow(from, to)
+extern "C" fn c_copy_file(from : Bytes, to : Bytes) -> Int = "mbc_copy_file"
+
+///|
+#borrow(from, to)
 extern "C" fn c_rename(from : Bytes, to : Bytes) -> Int = "mbc_rename"
 
 ///|

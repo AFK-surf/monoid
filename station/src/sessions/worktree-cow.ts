@@ -1,13 +1,13 @@
 // Lockless 2-generation immutable copy-on-write git worktree creation (`stillfail worktree add`).
-// Populates detached worktrees by CoW-cloning a cached generation under `<common_git_dir>/cow/<oid>/`
+// Populates detached and branch worktrees by CoW-cloning a cached generation under `<common_git_dir>/cow/<oid>-<fp16>/`
 // and running `git reset --hard -q`, falling back transparently to native `git worktree add` whenever
 // any pre-flight safety gate does not pass.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { access, copyFile, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, posix, resolve } from "node:path";
-import { cloneTree, sameCloneableVolume } from "../ops/clone.ts";
+import { access, lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { cloneFile, cloneTree, sameCloneableVolume } from "../ops/clone.ts";
 import { wall } from "../ops/fibers.ts";
 import { platform } from "../platform/index.ts";
 import { removeTree } from "./archive.ts";
@@ -96,7 +96,8 @@ function passthroughGit(repo: string, worktreeArgs: string[], cwd: string): Prom
 
 export type WorktreeAddMode =
   | { kind: "detach" }
-  | { kind: "branch"; name: string; force: boolean };
+  | { kind: "branch"; name: string; force: boolean }
+  | { kind: "checkout" };
 
 export type WorktreeFastPath = {
   absPath: string;
@@ -181,7 +182,7 @@ export function parseWorktreeArgs(argv: readonly string[], callerCwd: string): {
     positionals.push(a);
   }
 
-  if (mode === null || positionals.length < 1 || positionals.length > 2) {
+  if (positionals.length < 1 || positionals.length > 2) {
     return { repo, worktreeArgs, fastPath: null };
   }
   const explicitCommitish = positionals.length === 2;
@@ -189,9 +190,10 @@ export function parseWorktreeArgs(argv: readonly string[], callerCwd: string): {
     return { repo, worktreeArgs, fastPath: null };
   }
 
+  const resolvedMode: WorktreeAddMode = mode ?? { kind: "checkout" };
   const absPath = resolve(repo, positionals[0]!);
   const commitish = explicitCommitish ? positionals[1]! : "HEAD";
-  return { repo, worktreeArgs, fastPath: { absPath, commitish, explicitCommitish, mode } };
+  return { repo, worktreeArgs, fastPath: { absPath, commitish, explicitCommitish, mode: resolvedMode } };
 }
 
 async function nearestExistingAncestor(targetPath: string): Promise<string | null> {
@@ -600,7 +602,7 @@ async function promoteGeneration(
     await mkdir(tmp, { recursive: true });
     await cloneTree(absPath, join(tmp, "tree"));
     await rm(join(tmp, "tree", ".git"), { force: true, recursive: true });
-    await copyFile(join(wtGitDir, "index"), join(tmp, "index"));
+    await cloneFile(join(wtGitDir, "index"), join(tmp, "index"), { excl: true });
     const stripped = await stripSkipWorktreeBits(absPath, join(tmp, "index"));
     if (!stripped) {
       await removeTree(tmp, { force: true }).catch(() => {});
@@ -682,6 +684,91 @@ async function branchCommitOid(repo: string, branchName: string): Promise<string
   return HEX40_RE.test(oid) ? oid : null;
 }
 
+type RemoteGuessResult =
+  | { kind: "unique"; oid: string }
+  | { kind: "none" }
+  | { kind: "ambiguous" };
+
+async function guessRemoteCommitOid(repo: string, branchName: string): Promise<RemoteGuessResult> {
+  if (!branchName || branchName === "HEAD" || /[*?[\\]/.test(branchName)) {
+    return { kind: "none" };
+  }
+  const guessCfg = await execGit(repo, ["config", "--type=bool", "--get", "worktree.guessRemote"]);
+  if (guessCfg.code === 0 && guessCfg.stdout.toString("utf8").trim() === "false") {
+    return { kind: "none" };
+  }
+  if (guessCfg.code !== 0 && guessCfg.code !== 1) {
+    return { kind: "ambiguous" };
+  }
+  const defRemoteRes = await gitConfigGet(repo, "checkout.defaultRemote");
+  if (!defRemoteRes.ok) return { kind: "ambiguous" };
+  if (defRemoteRes.value !== null && defRemoteRes.value !== "") {
+    const defRes = await execGit(
+      repo,
+      ["rev-parse", "--verify", "-q", `refs/remotes/${defRemoteRes.value}/${branchName}^{commit}`],
+      { env: { GIT_NO_LAZY_FETCH: "1" } },
+    );
+    if (defRes.code !== 0) return { kind: "none" };
+    const oid = defRes.stdout.toString("utf8").trim();
+    return HEX40_RE.test(oid) ? { kind: "unique", oid } : { kind: "ambiguous" };
+  }
+  const refsRes = await execGit(
+    repo,
+    ["for-each-ref", "--format=%(refname)\t%(objectname)", `refs/remotes/*/${branchName}`],
+    { env: { GIT_NO_LAZY_FETCH: "1" } },
+  );
+  if (refsRes.code !== 0) return { kind: "ambiguous" };
+  const lines = refsRes.stdout
+    .toString("utf8")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return { kind: "none" };
+  if (lines.length > 1) return { kind: "ambiguous" };
+  const tab = lines[0]!.indexOf("\t");
+  const refName = tab >= 0 ? lines[0]!.slice(0, tab) : "";
+  if (!refName) return { kind: "ambiguous" };
+  const peeled = await execGit(repo, ["rev-parse", "--verify", "-q", `${refName}^{commit}`], {
+    env: { GIT_NO_LAZY_FETCH: "1" },
+  });
+  if (peeled.code !== 0) return { kind: "ambiguous" };
+  const oid = peeled.stdout.toString("utf8").trim();
+  return HEX40_RE.test(oid) ? { kind: "unique", oid } : { kind: "ambiguous" };
+}
+
+async function resolveCheckoutTarget(
+  repo: string,
+  absPath: string,
+  commitish: string,
+  explicitCommitish: boolean,
+): Promise<{ preCommitish: string; candidateNewBranch: string | null } | null> {
+  if (explicitCommitish) {
+    const localOid = await branchCommitOid(repo, commitish);
+    if (localOid !== null) {
+      return { preCommitish: localOid, candidateNewBranch: null };
+    }
+    const directRes = await execGit(repo, ["rev-parse", "--verify", "-q", `${commitish}^{commit}`], {
+      env: { GIT_NO_LAZY_FETCH: "1" },
+    });
+    if (directRes.code === 0) {
+      const oid = directRes.stdout.toString("utf8").trim();
+      if (HEX40_RE.test(oid)) {
+        return { preCommitish: oid, candidateNewBranch: commitish };
+      }
+    }
+    const dwim = await guessRemoteCommitOid(repo, commitish);
+    if (dwim.kind === "unique") {
+      return { preCommitish: dwim.oid, candidateNewBranch: commitish };
+    }
+    return null;
+  }
+
+  const guessName = basename(absPath);
+  if (!guessName || guessName === "." || guessName === "..") return null;
+  if ((await branchCommitOid(repo, guessName)) !== null) return null;
+  return { preCommitish: "HEAD", candidateNewBranch: guessName };
+}
+
 async function rollbackWorktreeAndNewBranch(
   repo: string,
   absPath: string,
@@ -721,7 +808,19 @@ export async function runWorktreeCow(
   }
 
   const { absPath, commitish, explicitCommitish, mode } = fastPath;
-  const pre = await runPreflight(repo, absPath, commitish).catch(() => ({ ok: false as const }));
+  let preCommitish = commitish;
+  let checkoutCandidateNewBranch: string | null = null;
+  if (mode.kind === "checkout") {
+    const target = await resolveCheckoutTarget(repo, absPath, commitish, explicitCommitish).catch(() => null);
+    if (target === null) {
+      const code = await passthroughGit(repo, worktreeArgs, callerCwd);
+      return { code, usedCow: false, promoted: false, hitGen: null };
+    }
+    preCommitish = target.preCommitish;
+    checkoutCandidateNewBranch = target.candidateNewBranch;
+  }
+
+  const pre = await runPreflight(repo, absPath, preCommitish).catch(() => ({ ok: false as const }));
   if (!pre.ok) {
     const code = await passthroughGit(repo, worktreeArgs, callerCwd);
     return { code, usedCow: false, promoted: false, hitGen: null };
@@ -751,7 +850,7 @@ export async function runWorktreeCow(
   const stepAArgs = ["worktree", "add", "--no-checkout"];
   if (mode.kind === "detach") {
     stepAArgs.push("--detach", "--", absPath, commitOid);
-  } else {
+  } else if (mode.kind === "branch") {
     if (mode.force) {
       const existingOid = await branchCommitOid(repo, mode.name);
       if (existingOid !== null) {
@@ -765,6 +864,9 @@ export async function runWorktreeCow(
       newBranchForRollback = mode.name;
       stepAArgs.push("-b", mode.name);
     }
+    stepAArgs.push("--", absPath);
+    if (explicitCommitish) stepAArgs.push(commitish);
+  } else {
     stepAArgs.push("--", absPath);
     if (explicitCommitish) stepAArgs.push(commitish);
   }
@@ -792,12 +894,19 @@ export async function runWorktreeCow(
 
   if (hooks?.afterStepA) await hooks.afterStepA();
 
-  // Post-Step A TOCTOU verification for `-b`/`-B`: confirm `HEAD` resolved to `pre.commitOid`.
+  if (mode.kind === "checkout" && checkoutCandidateNewBranch !== null) {
+    const symRes = await execGit(absPath, ["symbolic-ref", "-q", "HEAD"]);
+    if (symRes.code === 0 && symRes.stdout.toString("utf8").trim() === `refs/heads/${checkoutCandidateNewBranch}`) {
+      newBranchForRollback = checkoutCandidateNewBranch;
+    }
+  }
+
+  // Post-Step A TOCTOU verification for `-b`/`-B` and `checkout`: confirm `HEAD` resolved to `pre.commitOid`.
   // Once Step A succeeds, NEVER delete the branch on drift (`actualOid !== commitOid`), since `actualOid`
   // may already be a concurrent writer's new tip; materialize in-place with submodule recursion disabled
   // (matching Git `builtin/worktree.c`), and on checkout failure remove ONLY this worktree registration!
   let actualOid = commitOid;
-  if (mode.kind === "branch") {
+  if (mode.kind !== "detach") {
     const headRes = await execGit(absPath, ["rev-parse", "--verify", "HEAD^{commit}"], {
       env: { GIT_NO_LAZY_FETCH: "1" },
     });
@@ -834,7 +943,7 @@ export async function runWorktreeCow(
   if (selectedGen !== null) {
     try {
       await cloneTree(join(cowDir, selectedGen.dirName, "tree"), absPath);
-      await copyFile(join(cowDir, selectedGen.dirName, "index"), join(wtGitDir, "index"));
+      await cloneFile(join(cowDir, selectedGen.dirName, "index"), join(wtGitDir, "index"));
       const refreshRes = await execGit(absPath, ["update-index", "-q", "--refresh"]);
       if (refreshRes.code !== 0 && refreshRes.code !== 1) {
         throw new Error(`git update-index --refresh exited with ${refreshRes.code}`);

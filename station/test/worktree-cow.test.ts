@@ -730,4 +730,134 @@ describe("worktree-cow", () => {
     assert.equal(existsSync(wtDriftFail), false, "failed worktree directory cleaned up");
     assert.equal(git(repo, ["rev-parse", "refs/heads/feat/drift-fail"]), c4, "concurrent writer's advanced branch tip MUST stay intact");
   });
+
+  test("0-flag checkout mode supports existing branches, remote DWIM, 1-arg default branch, detached refs, and safe rollback", async (t) => {
+    const base = scratch("checkout-mode");
+    if (!(await clonesAt(base))) {
+      t.skip("filesystem does not support CoW cloning");
+      return;
+    }
+    const bare = join(base, "origin.git");
+    const bare2 = join(base, "upstream.git");
+    mkdirSync(bare, { recursive: true });
+    mkdirSync(bare2, { recursive: true });
+    git(bare, ["init", "--bare"]);
+    git(bare2, ["init", "--bare"]);
+
+    const repo = join(base, "repo");
+    const { c1, c2, c3 } = initSampleRepo(repo);
+    git(repo, ["remote", "add", "origin", bare]);
+    git(repo, ["push", "-u", "origin", "main"]);
+    git(repo, ["branch", "feat/existing", c1]);
+    git(repo, ["push", "origin", `${c2}:refs/heads/feat/remote-only`]);
+    git(repo, ["push", "origin", `${c2}:refs/heads/wt-dwim-one`]);
+    git(repo, ["fetch", "origin"]);
+
+    // Seed CoW generation on `c3` (`origin/main`).
+    const seedWt = join(base, "wt-seed");
+    const rSeed = await runWorktreeCow(["-C", repo, "worktree", "add", "--detach", seedWt, "origin/main"], base);
+    assert.equal(rSeed.code, 0);
+    assert.equal(rSeed.promoted, true);
+
+    // 1. Existing local branch (`stillfail worktree add wt feat/existing`) checks out via CoW and keeps symbolic HEAD.
+    const wtExisting = join(base, "wt-existing");
+    const rExisting = await runWorktreeCow(["-C", repo, "worktree", "add", wtExisting, "feat/existing"], base);
+    assert.equal(rExisting.code, 0);
+    assert.equal(rExisting.usedCow, true);
+    assert.equal(rExisting.hitGen, c3);
+    assert.equal(git(wtExisting, ["symbolic-ref", "HEAD"]), "refs/heads/feat/existing");
+    assert.equal(git(wtExisting, ["rev-parse", "HEAD"]), c1);
+    assert.equal(readFileSync(join(wtExisting, "in", "a.txt"), "utf8"), "in-a-v1\n");
+    assert.equal(git(wtExisting, ["status", "--porcelain"]), "");
+
+    // Already-checked-out local branch fails cleanly in Step A without touching disk.
+    const wtInUse = join(base, "wt-in-use");
+    const rInUse = await runWorktreeCow(["-C", repo, "worktree", "add", wtInUse, "feat/existing"], base);
+    assert.notEqual(rInUse.code, 0);
+    assert.equal(existsSync(wtInUse), false);
+
+    // Step C failure on an EXISTING local branch removes ONLY the worktree registration, NEVER deleting the branch!
+    git(repo, ["branch", "feat/keep-me", c1]);
+    const wtExistingFail = join(base, "wt-existing-fail");
+    const rExistingFail = await runWorktreeCow(
+      ["-C", repo, "worktree", "add", wtExistingFail, "feat/keep-me"],
+      base,
+      {
+        afterStepA: () => {
+          const wtAdminDir = git(wtExistingFail, ["rev-parse", "--absolute-git-dir"]);
+          writeFileSync(join(wtAdminDir, "index.lock"), "busy");
+        },
+      },
+    );
+    assert.notEqual(rExistingFail.code, 0);
+    assert.equal(existsSync(wtExistingFail), false);
+    assert.equal(git(repo, ["rev-parse", "refs/heads/feat/keep-me"]), c1, "pre-existing branch MUST never be deleted on rollback");
+
+    // 2. DWIM remote-tracking branch (`feat/remote-only`) creates local tracking branch via CoW!
+    const wtDwim = join(base, "wt-dwim");
+    const rDwim = await runWorktreeCow(["-C", repo, "worktree", "add", wtDwim, "feat/remote-only"], base);
+    assert.equal(rDwim.code, 0);
+    assert.equal(rDwim.usedCow, true);
+    assert.equal(rDwim.hitGen, c3);
+    assert.equal(git(wtDwim, ["symbolic-ref", "HEAD"]), "refs/heads/feat/remote-only");
+    assert.equal(git(wtDwim, ["rev-parse", "HEAD"]), c2);
+    assert.equal(git(wtDwim, ["config", "--get", "branch.feat/remote-only.remote"]), "origin");
+    assert.equal(git(wtDwim, ["config", "--get", "branch.feat/remote-only.merge"]), "refs/heads/feat/remote-only");
+
+    // Step C failure on a NEWLY DWIM-created branch cleans up both worktree and newly created ref!
+    git(repo, ["push", "origin", `${c2}:refs/heads/feat/dwim-fail`]);
+    git(repo, ["fetch", "origin"]);
+    const wtDwimFail = join(base, "wt-dwim-fail");
+    const rDwimFail = await runWorktreeCow(
+      ["-C", repo, "worktree", "add", wtDwimFail, "feat/dwim-fail"],
+      base,
+      {
+        afterStepA: () => {
+          const wtAdminDir = git(wtDwimFail, ["rev-parse", "--absolute-git-dir"]);
+          writeFileSync(join(wtAdminDir, "index.lock"), "busy");
+        },
+      },
+    );
+    assert.notEqual(rDwimFail.code, 0);
+    assert.equal(existsSync(wtDwimFail), false);
+    assert.throws(() => git(repo, ["rev-parse", "--verify", "refs/heads/feat/dwim-fail"]), "newly created DWIM branch rolled back");
+
+    // 3. Ambiguous remote DWIM fails unless `checkout.defaultRemote` disambiguates it.
+    git(repo, ["remote", "add", "upstream", bare2]);
+    git(repo, ["push", "origin", `${c1}:refs/heads/feat/ambig`]);
+    git(repo, ["push", "upstream", `${c2}:refs/heads/feat/ambig`]);
+    git(repo, ["fetch", "--all"]);
+    const wtAmbig = join(base, "wt-ambig");
+    const rAmbig = await runWorktreeCow(["-C", repo, "worktree", "add", wtAmbig, "feat/ambig"], base);
+    assert.notEqual(rAmbig.code, 0);
+    git(repo, ["config", "checkout.defaultRemote", "origin"]);
+    const rDisambig = await runWorktreeCow(["-C", repo, "worktree", "add", wtAmbig, "feat/ambig"], base);
+    assert.equal(rDisambig.code, 0);
+    assert.equal(rDisambig.usedCow, true);
+    assert.equal(git(wtAmbig, ["rev-parse", "HEAD"]), c1);
+    git(repo, ["config", "--unset", "checkout.defaultRemote"]);
+
+    // 4. 1-argument `stillfail worktree add <path>` creates `<basename(path)>` at HEAD via CoW (even if a same-named remote branch exists, matching native git)!
+    const wtOne = join(base, "wt-one-arg");
+    const rOne = await runWorktreeCow(["-C", repo, "worktree", "add", wtOne], base);
+    assert.equal(rOne.code, 0);
+    assert.equal(rOne.usedCow, true);
+    assert.equal(git(wtOne, ["symbolic-ref", "HEAD"]), "refs/heads/wt-one-arg");
+    assert.equal(git(wtOne, ["rev-parse", "HEAD"]), c3);
+
+    const wtOneDwim = join(base, "wt-dwim-one");
+    const rOneDwim = await runWorktreeCow(["-C", repo, "worktree", "add", wtOneDwim], base);
+    assert.equal(rOneDwim.code, 0);
+    assert.equal(rOneDwim.usedCow, true);
+    assert.equal(git(wtOneDwim, ["symbolic-ref", "HEAD"]), "refs/heads/wt-dwim-one");
+    assert.equal(git(wtOneDwim, ["rev-parse", "HEAD"]), c3);
+
+    // 5. Commit-ish / remote ref without `-d` (`origin/main`) detaches HEAD via CoW, matching native git!
+    const wtDetRef = join(base, "wt-det-ref");
+    const rDetRef = await runWorktreeCow(["-C", repo, "worktree", "add", wtDetRef, "origin/main"], base);
+    assert.equal(rDetRef.code, 0);
+    assert.equal(rDetRef.usedCow, true);
+    assert.throws(() => git(wtDetRef, ["symbolic-ref", "-q", "HEAD"]), "origin/main without -d detaches HEAD");
+    assert.equal(git(wtDetRef, ["rev-parse", "HEAD"]), c3);
+  });
 });

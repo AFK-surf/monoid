@@ -472,6 +472,7 @@ fn MemFs::to_port(self : MemFs) -> FsPort {
         None => false
       }
     },
+    clone_file: None,
     exists: fn(p : String) -> Bool {
       match stat_fn(p) {
         Some(_) => true
@@ -1879,6 +1880,7 @@ test "Windows dir_link symlinks choose rmdir at both root and child without chmo
       chmod_calls.push(p)
       true
     },
+    clone_file: None,
     exists: fn(p : String) -> Bool { entries.contains(p) },
     now_ms: fn() -> Int64 { 1000L },
   }

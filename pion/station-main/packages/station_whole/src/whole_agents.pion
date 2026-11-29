@@ -212,6 +212,7 @@ pub fn mem_job_fs_port(now_ms : () -> Int64) -> station_jobs::FsPort {
     readlink: fn(_p : String) -> Option[String] { None },
     realpath: fn(p : String) -> Option[String] { Some(p) },
     chmod: fn(_p : String, _m : Int) -> Bool { true },
+    clone_file: None,
     exists: fn(p : String) -> Bool { files.get(p).is_some() },
     now_ms: now_ms,
   }
