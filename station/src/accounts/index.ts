@@ -551,6 +551,10 @@ export class Accounts {
       return this.health(id);
     }
     if (!this.quotas.has(id) || this.background.now() - this.quotaAskedAt(id) >= QUOTA_EVERY_MS) await this.refreshQuota(id).catch(() => null);
+    // Its models read under another plan than its allowance names now: read again before they are lent (a borrower's
+    // pick follows them), never by asking its login again (`recheck` revokes it). A check that fails keeps them and
+    // their plan, so the next ask tries again.
+    if (this.tierStale(id, this.quotas.get(id)?.plan)) await this.check(id).catch(() => undefined);
     return this.health(id);
   }
 
@@ -1647,6 +1651,9 @@ export class Accounts {
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
+    // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
+    // nothing of a list asked before it), else the one the check itself says.
+    const planAtStart = tierOf(this.quotas.get(id)?.plan);
     const kimi = kimiSignedIn(profile);
     if (kimi) await this.renewKimi(id);
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
@@ -1767,8 +1774,8 @@ export class Accounts {
     // A subscription's models read this time are its plan's now (its allowance's plan, else its login's); ones kept
     // from before stay the plan they were read under (`tierStale`).
     if (kind === "subscription") {
-      const plan = tierOf(this.quotas.get(id)?.plan) || tierOf(check.plan);
-      if (check.state === "ok" && !kept && plan !== "") check.modelsPlan = plan;
+      const plan = planAtStart || tierOf(check.plan);
+      if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
     this.keepCheck(id, check);
@@ -1779,10 +1786,10 @@ export class Accounts {
 
   /// A copy of another station's subscription: how it is doing is what its host says (unusable while it does not answer,
   /// after a transient grace period for background checks).
-  private async checkBorrowed(profile: Profile, lang: Lang, stands = false, recheck = false): Promise<ProfileCheck> {
+  private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
     let check: ProfileCheck;
     try {
-      const got = await this.deps.shared!.status(profile, recheck);
+      const got = await this.deps.shared!.status(profile);
       this.borrowedUnreachableSince.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
@@ -2030,21 +2037,21 @@ export class Accounts {
 
   /// Whether subscription `id`'s models were read under another plan than the one an allowance names now: its check's
   /// `modelsPlan` (kept with it, so a restart or a check that kept the models of before still says so), else its
-  /// login's plan. A check of models from before the field has the first plan an allowance names as its own.
+  /// login's plan; one naming neither (from before the field) is read again to know. A check listing no models has
+  /// nothing a tier leaves out (sessions/config.ts `hubConfig`).
   private tierStale(id: string, plan: string | undefined): boolean {
     const now = tierOf(plan);
-    if (now === "") return false;
     const check = this.checks.get(id);
-    const was = tierOf(check?.modelsPlan ?? check?.plan);
-    if (was === "" && check?.state === "ok") this.keepCheck(id, { ...check, modelsPlan: now });
-    return was !== "" && was !== now;
+    if (now === "" || (check?.models?.length ?? 0) === 0) return false;
+    return tierOf(check?.modelsPlan ?? check?.plan) !== now;
   }
 
-  /// Checks a subscription again for its tier's models; a copy of another station's asks its host to check anew. Until
-  /// one reads them under the plan named now, every allowance read asks again (`tierStale`).
+  /// Checks a subscription again for its tier's models; a copy of another station's asks its host, which reads them
+  /// again itself when stale (`lentHealth`; never `recheck`, which revokes the host's login). Until one reads them under
+  /// the plan named now, every allowance read asks again (`tierStale`).
   private checkTier(profile: Profile) {
     if (borrowed(profile) && this.deps.shared) {
-      this.background.spawn(() => this.checkBorrowed(profile, stationLang(), false, true).catch(() => undefined));
+      this.background.spawn(() => this.checkBorrowed(profile, stationLang()).catch(() => undefined));
     } else this.background.spawn(() => this.check(profile.id).catch(() => undefined));
   }
 

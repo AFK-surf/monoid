@@ -1980,7 +1980,7 @@ test("a check that kept the models listed before (model/list failed) does not en
   }
 });
 
-test("a borrowed Codex subscription whose lent login reads another plan asks its host anew until its models are the new plan's", async () => {
+test("a borrowed Codex subscription whose lent login reads another plan asks its host again until its models are the new plan's", async () => {
   const data = temp("plan-borrowed");
   const home = join(data, "homes", "bx");
   mkdirSync(home, { recursive: true });
@@ -1989,13 +1989,13 @@ test("a borrowed Codex subscription whose lent login reads another plan asks its
   writeFileSync(join(home, "auth.json"), JSON.stringify({ tokens: { access_token: jwt, account_id: "acct" } }));
   let plan = "pro";
   const chatgpt = await provider(() => ({ status: 200, body: { plan_type: plan, rate_limit: { primary_window: { used_percent: 20 } } } }));
-  // The host's check: Pro until it has been asked anew twice (the first answer its cache from before).
+  // The host's check: Pro until it has been asked twice after the change (the first answer its check from before).
   let hostPlan = "pro";
   const asked: boolean[] = [];
   const shared = {
     status: async (_profile: unknown, recheck?: boolean) => {
       asked.push(recheck === true);
-      if (recheck === true && asked.filter((r) => r).length >= 2) hostPlan = "free";
+      if (asked.length >= 3) hostPlan = "free";
       return { check: { state: "ok" as const, detail: "host", modelsPlan: hostPlan, models: hostPlan === "pro" ? ["gpt-6-luna", "gpt-6.2-astra"] : ["gpt-6-luna"], checkedAt: asked.length }, quota: null };
     },
     view: () => null,
@@ -2012,7 +2012,7 @@ test("a borrowed Codex subscription whose lent login reads another plan asks its
     await t.accounts.refreshQuota("bx");
     await until(() => asked.length === 2, "its host is asked anew");
     await settle();
-    assert.equal(asked[1], true);
+    assert.ok(asked.every((r) => !r), "never asking its host to recheck (that revokes the host's login)");
     // The host's cache from before (Pro): still asked anew on the next read.
     assert.deepEqual(t.profile("bx")?.named, ["gpt-6-luna", "gpt-6.2-astra"]);
     await t.accounts.refreshQuota("bx");
@@ -2025,6 +2025,155 @@ test("a borrowed Codex subscription whose lent login reads another plan asks its
   } finally {
     await chatgpt.close();
     await t.close();
+  }
+});
+
+test("a list asked under Pro and answered after a Free allowance is said read under Pro", async () => {
+  const data = temp("plan-in-flight");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "cx", runtime: "claude", home: "homes/cx", access: { kind: "subscription" }, models: ["gpt-6-luna", "gpt-6.2-astra"] }],
+    connects: [],
+  }));
+  let plan = "pro";
+  let held: (() => void) | null = null;
+  let hold = false;
+  const t = await rig({
+    data,
+    check: async () => {
+      const listed = plan === "pro" ? ["gpt-6-luna", "gpt-6.2-astra"] : ["gpt-6-luna"];
+      // (one held: its list read under Pro, answered once an allowance naming Free was read)
+      if (hold) {
+        hold = false;
+        await new Promise<void>((go) => { held = go; });
+      }
+      return { state: "ok", detail: "", models: listed, checkedAt: 1 };
+    },
+    readQuota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0, plan }),
+  });
+  try {
+    await t.accounts.refreshQuota("cx");
+    await t.accounts.check("cx");
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, "pro");
+    hold = true;
+    const late = t.accounts.check("cx").catch(() => null);
+    await until(() => held !== null, "the check under way");
+    plan = "free";
+    await t.accounts.refreshQuota("cx");
+    await settle();
+    held!();
+    await late;
+    await settle();
+    // Whichever answered last, a Pro list is never said read under Free.
+    const c = t.accounts.health("cx").check!;
+    if (c.models!.includes("gpt-6.2-astra")) assert.equal(c.modelsPlan, "pro");
+    await t.accounts.refreshQuota("cx");
+    await until(() => t.accounts.health("cx").check?.modelsPlan === "free", "read again under Free");
+    await settle();
+    assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("a check kept from before modelsPlan (Pro models, no plan) is read again on a Free allowance after the upgrade", async () => {
+  const data = temp("plan-legacy");
+  const db = join(data, "stillfail.db");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "cx", runtime: "claude", home: "homes/cx", access: { kind: "subscription" }, models: ["gpt-6-luna", "gpt-6.2-astra"] }],
+    connects: [],
+  }));
+  const before = Store.open(db, null);
+  before.setProfileCheck("cx", { state: "ok", detail: "old", models: ["gpt-6-luna", "gpt-6.2-astra"], checkedAt: 1 });
+  before.setProfileQuota("cx", { state: "ok", windows: [], detail: null, checkedAt: 1, plan: "pro" });
+  before.close();
+  let checks = 0;
+  const t = await rig({
+    data,
+    store: Store.open(db, null),
+    check: async () => {
+      checks++;
+      return { state: "ok", detail: "free", models: ["gpt-6-luna"], checkedAt: 2 };
+    },
+    readQuota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0, plan: "free" }),
+  });
+  try {
+    assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna", "gpt-6.2-astra"]);
+    await t.accounts.refreshQuota("cx");
+    await until(() => checks === 1, "read again, not taken as Free's");
+    await settle();
+    assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna"]);
+    assert.equal(t.accounts.health("cx").check?.modelsPlan, "free");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a host reads its models again for a changed plan before lending them, never asking its login anew; a failed read is tried again", async () => {
+  const hostData = temp("plan-host");
+  writeFileSync(join(hostData, "config.json"), JSON.stringify({
+    profiles: [{ id: "cx", runtime: "claude", home: "homes/cx", access: { kind: "subscription" }, models: ["gpt-6-luna", "gpt-6.2-astra"] }],
+    connects: [],
+  }));
+  let tier = "pro";
+  let fails = 0;
+  const recheckedHost: boolean[] = [];
+  const host = await rig({
+    data: hostData,
+    check: async (asked: any) => {
+      recheckedHost.push(asked?.recheck === true);
+      if (fails > 0) {
+        fails--;
+        return { state: "failed", detail: "unreachable", models: null, checkedAt: 0 };
+      }
+      return { state: "ok", detail: tier, models: tier === "pro" ? ["gpt-6-luna", "gpt-6.2-astra"] : ["gpt-6-luna"], checkedAt: recheckedHost.length };
+    },
+    readQuota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0, plan: tier }),
+  });
+  const borrowerData = temp("plan-borrower");
+  writeFileSync(join(borrowerData, "config.json"), JSON.stringify({
+    profiles: [{ id: "bx", runtime: "claude", home: "homes/bx", access: { kind: "subscription" }, models: ["gpt-6-luna", "gpt-6.2-astra"], share: { id: "s1", borrowed: true, host: "H" } }],
+    connects: [],
+  }));
+  const recheckedByBorrower: boolean[] = [];
+  const borrower = await rig({
+    data: borrowerData,
+    readQuota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }),
+    shared: {
+      status: async (_profile: unknown, recheck?: boolean) => {
+        recheckedByBorrower.push(recheck === true);
+        const h = await host.accounts.lentHealth("cx", recheck === true);
+        return { check: h.check ?? null, quota: h.quota ?? null };
+      },
+      view: () => null,
+    } as any,
+  });
+  try {
+    await host.accounts.check("cx");
+    await host.accounts.refreshQuota("cx");
+    await settle();
+    await borrower.accounts.check("bx");
+    assert.deepEqual(borrower.profile("bx")?.named, ["gpt-6-luna", "gpt-6.2-astra"]);
+
+    // Free; the host's own check after its allowance read and the one lending them both fail.
+    tier = "free";
+    fails = 2;
+    await host.accounts.refreshQuota("cx");
+    await settle();
+    await borrower.accounts.refreshQuota("bx");
+    await settle();
+    assert.equal(host.accounts.health("cx").check?.modelsPlan, "pro", "a failed read keeps its plan");
+    assert.deepEqual(borrower.profile("bx")?.named, ["gpt-6-luna", "gpt-6.2-astra"]);
+    // Asked again: read under Free, lent as such.
+    await borrower.accounts.refreshQuota("bx");
+    await settle();
+    assert.equal(host.accounts.health("cx").check?.modelsPlan, "free");
+    assert.deepEqual(borrower.profile("bx")?.named, ["gpt-6-luna"]);
+    assert.ok(recheckedHost.every((r) => !r), "the host's login is never asked anew");
+    assert.ok(recheckedByBorrower.every((r) => !r), "the borrower never asks its host to recheck");
+    assert.notEqual(host.accounts.health("cx").check?.state, "login");
+  } finally {
+    await borrower.close();
+    await host.close();
   }
 });
 
