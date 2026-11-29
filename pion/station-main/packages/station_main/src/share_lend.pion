@@ -21,6 +21,85 @@ pub let SHARE_CLAUDE_KEEP_MS : Int64 = 300000L
 pub let SHARE_KEEP_AGY_MS : Int64 = 600000L
 pub let SHARE_LEND_TIMEOUT_MS : Int64 = 30000L
 
+/// 1:1 with `station/src/agents/agy.ts:790-799`:
+/// A running `agy` process reads its sign-in file once at startup and never reloads it.
+pub let AGY_LENT_RENEW_MS : Int64 = 2400000L
+pub let AGY_LENT_LEAST_MS : Int64 = 600000L
+pub let AGY_LENT_EXPIRE_MARGIN_MS : Int64 = 300000L
+pub let AGY_LENT_MIN_RUN_MS : Int64 = 300000L
+
+/// Whether a warm `agy` process's borrowed sign-in has less than `AGY_LENT_RENEW_MS` (40m) left
+/// (`agy.ts::outlived`): must be evicted and respawned rather than reused.
+pub fn agy_sign_in_outlived(sign_in_until : Option[Int64], wall_ms : Int64) -> Bool {
+  match sign_in_until {
+    Some(until) => until - wall_ms < AGY_LENT_RENEW_MS
+    None => false
+  }
+}
+
+/// Whether a borrowed `agy` process's sign-in is within `AGY_LENT_EXPIRE_MARGIN_MS` (5m) of expiry
+/// (`agy.ts::signInExpired`): upgrades `⚠ Agent execution terminated due to error.` to `Auth`.
+pub fn agy_sign_in_expired(sign_in_until : Option[Int64], wall_ms : Int64) -> Bool {
+  match sign_in_until {
+    Some(until) => until - wall_ms <= AGY_LENT_EXPIRE_MARGIN_MS
+    None => false
+  }
+}
+
+/// Whether a borrowed `agy` process ran on a known token for at least `AGY_LENT_MIN_RUN_MS` (5m)
+/// and that token has now reached expiry (`agy.ts::lentExpired`).
+pub fn agy_lent_expired(
+  sign_in_until : Option[Int64],
+  sign_in_opened_at : Option[Int64],
+  wall_ms : Int64,
+) -> Bool {
+  match (sign_in_until, sign_in_opened_at) {
+    (Some(until), Some(opened_at)) =>
+    until > 0L
+    && until - wall_ms <= AGY_LENT_EXPIRE_MARGIN_MS
+    && wall_ms - opened_at >= AGY_LENT_MIN_RUN_MS
+    _ => false
+  }
+}
+
+/// Restore `(sign_in_until, sign_in_opened_at)` when adopting an `agy` process across handover
+/// (`agy.ts:944-952`): a borrowed `agy` process missing `sign_in_until` gets `Some(0L)` so it is
+/// immediately `outlived()` and respawned before its next turn.
+pub fn agy_adopted_sign_in_state(
+  is_borrowed : Bool,
+  carried_until : Option[Int64],
+  carried_opened_at : Option[Int64],
+) -> (Option[Int64], Option[Int64]) {
+  if !is_borrowed {
+    return (None, None)
+  }
+  match carried_until {
+    None => (Some(0L), None)
+    Some(until) => {
+      let opened = match carried_opened_at {
+        Some(o) => Some(o)
+        None => if until > 0L { Some(until - 3600000L) } else { None }
+      }
+      (Some(until), opened)
+    }
+  }
+}
+
+/// Whether a borrowed `agy` `Auth` failure may trigger an automatic `share.lend` + respawn retry
+/// (`actor_run.mbt:3006-3007, 3316-3317`): at most 1 retry per turn unless the fresh process ran
+/// at least `AGY_LENT_MIN_RUN_MS` and its token naturally expired again (`lentExpired`).
+pub fn agy_can_auth_retry(
+  sign_in_until : Option[Int64],
+  sign_in_opened_at : Option[Int64],
+  turn_auth_retried : Bool,
+  wall_ms : Int64,
+) -> Bool {
+  match sign_in_until {
+    None => false
+    Some(_) => !turn_auth_retried || agy_lent_expired(sign_in_until, sign_in_opened_at, wall_ms)
+  }
+}
+
 pub let SHARE_NOT_FOR_IT : String = "that share is not for this station"
 pub let SHARE_NOT_THERE : String = "that share is not for this station's workspaces"
 pub let SHARE_STATIONS_UNKNOWN : String = "this station does not know its workspaces' stations yet"
@@ -637,6 +716,7 @@ pub fn share_lend_local_reusable(
   sep : String,
   now_ms : Int64,
   rejected : String = "",
+  agy_min_ms : Int64 = SHARE_KEEP_AGY_MS,
 ) -> Option[Option[String]] {
   match rt_kind {
     station_drivers::RuntimeKind::Claude => match lent_claude.get(profile.id) {
@@ -670,7 +750,7 @@ pub fn share_lend_local_reusable(
       }
       let tok_path = agy_token_path(profile.home, sep)
       let kept = kept_agy_expiry_ms(read_file, tok_path)
-      if kept - now_ms >= SHARE_KEEP_AGY_MS {
+      if kept - now_ms >= agy_min_ms {
         Some(None)
       } else {
         None

@@ -1,0 +1,161 @@
+// Unit tests for Pion `agy` borrowed profile process-level `sign_in_until` / `outlived()`,
+// handover carry & adopt fallback (`0L`), ACP `agent_message_chunk` accumulation,
+// `agy_notice_failure` on `end_turn`, and 1-shot `auth_retry` eviction + forced `share.lend`.
+
+test "AgySaidBuffer accumulates chunks and preserves head+tail past 16 KiB cap" {
+  let buf = AgySaidBuffer::new()
+  buf.push("hello ")
+  buf.push("world")
+  assert_str_eq(buf.to_string(), "hello world")
+  buf.clear()
+  assert_str_eq(buf.to_string(), "")
+
+  // Push > 20 KiB of filler followed by the real executor error line
+  let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" // 64 B
+  for _i in 0..<340 {
+    buf.push(chunk)
+  }
+  let err_line = "\n⚠ agent executor error: generating and executing: request failed: Post \"https://example.test\": oauth2: token expired and refresh token is not set\n"
+  buf.push(err_line)
+  let said = buf.to_string()
+  assert_true(said.to_bytes().length() <= 13000, "bounded buffer stays compact")
+  match station_drivers::agy_notice_failure(said) {
+    Some((station_drivers::FailureReason::Auth, _)) => ()
+    _ => panic("expected Auth notice failure from truncated AgySaidBuffer tail")
+  }
+}
+
+test "parse_agent_stdout_line extracts ACP agent_message_chunk text for agy" {
+  let text_line = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"\\n⚠ agent executor error: oauth2: token expired and refresh token is not set\\n\"}}}}"
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Agy, text_line) {
+    ParsedAgentEvent::AcpAgentText(t) => assert_true(t.contains("oauth2: token expired"), "extracted chunk text")
+    _ => panic("expected AcpAgentText")
+  }
+  // Non-text content (e.g. image) stays LiveActivity
+  let img_line = "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"image\",\"data\":\"abc\"}}}}"
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Agy, img_line) {
+    ParsedAgentEvent::LiveActivity => ()
+    _ => panic("expected LiveActivity for non-text chunk")
+  }
+}
+
+test "borrowed agy outlived checks process-level sign_in_until even when disk token was refreshed" {
+  let now_ms : Int64 = 1795960000000L
+  let profile = station_drivers::Profile::{
+    ..station_drivers::Profile::default("sh-agy-1", Some(station_drivers::RuntimeKind::Agy), "/data/homes/sh-agy-1"),
+    access_kind: station_drivers::AccessKind::Subscription,
+    borrowed: true,
+    share_id: Some("sh-1"),
+    share_host: Some("host-1"),
+    share_workspaces: ["ws-1"],
+  }
+  // Disk token was ALREADY refreshed by another session (55 min left -> reusable for new spawn)
+  let files : Map[String, String] = Map::new()
+  files.set(
+    agy_token_path(profile.home, "/"),
+    "{\"token\":{\"access_token\":\"ya29.fresh\",\"expiry\":\"" + js_json::format_iso_ms(now_ms + 55L * 60000L) + "\"}}",
+  )
+  let read_fn = fn(p : String) -> Option[String] { files.get(p) }
+  let lent_cl : Map[String, LentClaudeToken] = Map::new()
+  assert_true(
+    share_lend_local_reusable(profile, station_drivers::RuntimeKind::Agy, lent_cl, read_fn, "/", now_ms, agy_min_ms=AGY_LENT_RENEW_MS).is_some(),
+    "disk token with 55m left is reusable for a NEW agy spawn",
+  )
+
+  // Warm agy process started on an older token with only 39m left (< 40m AGY_LENT_RENEW_MS) -> MUST be outlived!
+  assert_true(agy_sign_in_outlived(Some(now_ms + 39L * 60000L), now_ms), "39m left -> outlived")
+  assert_true(agy_sign_in_outlived(Some(now_ms - 60000L), now_ms), "already expired -> outlived")
+  assert_true(!agy_sign_in_outlived(Some(now_ms + 40L * 60000L), now_ms), "40m left -> not outlived yet")
+  assert_true(!agy_sign_in_outlived(None, now_ms), "non-borrowed agy (None) -> never outlived")
+
+  // Disk token with 25m left: NOT reusable for AGY_LENT_RENEW_MS (40m, triggers share.lend before spawn),
+  // but STILL usable as offline fallback under AGY_LENT_LEAST_MS (10m)!
+  files.set(
+    agy_token_path(profile.home, "/"),
+    "{\"token\":{\"access_token\":\"ya29.mid\",\"expiry\":\"" + js_json::format_iso_ms(now_ms + 25L * 60000L) + "\"}}",
+  )
+  assert_true(
+    share_lend_local_reusable(profile, station_drivers::RuntimeKind::Agy, lent_cl, read_fn, "/", now_ms, agy_min_ms=AGY_LENT_RENEW_MS).is_none(),
+    "25m left triggers share.lend before spawn (40m renew threshold)",
+  )
+  assert_true(
+    share_lend_local_reusable(profile, station_drivers::RuntimeKind::Agy, lent_cl, read_fn, "/", now_ms, agy_min_ms=AGY_LENT_LEAST_MS).is_some(),
+    "25m left still allowed on offline fallback (10m least threshold)",
+  )
+}
+
+test "borrowed agy handover carry roundtrip and missing sign_in_until adopt fallback to 0L" {
+  let now_ms : Int64 = 1795960000000L
+  let until_ms : Int64 = now_ms + 50L * 60000L
+  let opened_ms : Int64 = now_ms - 10L * 60000L
+
+  // 1. Adopting borrowed agy WITHOUT carried sign_in_until (e.g. upgrade from old station) -> Some(0L) -> immediately outlived!
+  let (u_missing, o_missing) = agy_adopted_sign_in_state(true, None, None)
+  match u_missing {
+    Some(u) => assert_true(u == 0L, "missing carried sign_in_until on borrowed agy must default to Some(0L)")
+    None => panic("missing carried sign_in_until on borrowed agy must default to Some(0L)")
+  }
+  assert_true(o_missing is None, "missing opened_at stays None")
+  assert_true(agy_sign_in_outlived(u_missing, now_ms), "adopted 0L is immediately outlived")
+  assert_true(agy_sign_in_expired(u_missing, now_ms), "adopted 0L is immediately signInExpired")
+
+  // 2. Adopting borrowed agy WITH carried sign_in_until (without opened_at -> defaults to until - 60m)
+  let (u_ok, o_inferred) = agy_adopted_sign_in_state(true, Some(until_ms), None)
+  match (u_ok, o_inferred) {
+    (Some(u), Some(o)) => {
+      assert_true(u == until_ms, "until preserved")
+      assert_true(o == until_ms - 3600000L, "opened_at inferred as until - 60m")
+    }
+    _ => panic("expected (Some(until), Some(until - 60m))")
+  }
+  assert_true(!agy_sign_in_outlived(u_ok, now_ms), "50m left is not outlived")
+
+  // 3. Non-borrowed agy adopt -> (None, None)
+  let (u_own, o_own) = agy_adopted_sign_in_state(false, Some(until_ms), Some(opened_ms))
+  assert_true(u_own is None && o_own is None, "non-borrowed agy clears sign_in_until/opened_at")
+
+  // 4. LiveRunnerManager handover JSON export/import roundtrip for `agySignIn`
+  let mgr1 = LiveRunnerManager::new()
+  let inst_id = "agy-s1:4242:1795959000000"
+  mgr1.agy_sign_in_carried.set(inst_id, (until_ms, Some(opened_ms)))
+  assert_true(mgr1.has_handover_carry_state(), "has_handover_carry_state true when agy_sign_in_carried non-empty")
+  let exported = mgr1.export_handover_state_json()
+
+  let mgr2 = LiveRunnerManager::new()
+  mgr2.import_handover_state_json(exported)
+  match mgr2.agy_sign_in_carried.get(inst_id) {
+    Some((u, Some(o))) => {
+      assert_true(u == until_ms, "imported until matches")
+      assert_true(o == opened_ms, "imported openedAt matches")
+    }
+    _ => panic("expected imported agySignIn entry for " + inst_id)
+  }
+}
+
+test "borrowed agy auth_retry guard allows 1 retry and blocks infinite loops while permitting long-running lentExpired" {
+  let now_ms : Int64 = 1795960000000L
+  // Non-borrowed agy -> never auto-retries via borrowed lent flow
+  assert_true(!agy_can_auth_retry(None, None, false, now_ms), "non-borrowed agy does not auto-retry")
+
+  // Borrowed agy first failure (turn_auth_retried == false) -> allowed
+  assert_true(
+    agy_can_auth_retry(Some(now_ms - 1000L), Some(now_ms - 3600000L), false, now_ms),
+    "first auth failure on borrowed agy retries",
+  )
+
+  // Second immediate failure on auth_retry turn (ran only 10s, < 5m AGY_LENT_MIN_RUN_MS) -> BLOCKED (no infinite loop!)
+  assert_true(
+    !agy_can_auth_retry(Some(now_ms + 50L * 60000L), Some(now_ms - 10000L), true, now_ms),
+    "immediate failure on auth_retry turn must not loop",
+  )
+  assert_true(
+    !agy_can_auth_retry(Some(now_ms - 1000L), Some(now_ms - 10000L), true, now_ms),
+    "even expired token on <5m run must not loop",
+  )
+
+  // Long-running auth_retry turn that ran 56m on a valid token until natural expiry -> lentExpired allows reopening!
+  assert_true(
+    agy_can_auth_retry(Some(now_ms + 4L * 60000L), Some(now_ms - 56L * 60000L), true, now_ms),
+    "long-running borrowed agy turn hitting natural hourly expiry reopens via lentExpired",
+  )
+}

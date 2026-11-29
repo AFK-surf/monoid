@@ -1016,6 +1016,7 @@ pub enum ParsedAgentEvent {
   AcpInitDone
   AcpSessionOpened(String)
   AcpPermissionRequest(base_codec::Json, Option[String])
+  AcpAgentText(String)
   AgyHolding(Bool)
   CodexInitDone
   CodexThreadOpened(String)
@@ -1150,6 +1151,25 @@ pub fn parse_agent_stdout_line(
                 return ParsedAgentEvent::ToolEnd("call:" + call_id)
               }
             }
+            if utype == "agent_message_chunk" {
+              match base_codec::json_get(upd, "content") {
+                Some(content) => {
+                  let ctype = match base_codec::json_get(content, "type") {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  if ctype == "text" {
+                    match base_codec::json_get(content, "text") {
+                      Some(base_codec::Json::Str(txt)) => if txt.length() > 0 {
+                        return ParsedAgentEvent::AcpAgentText(txt)
+                      }
+                      _ => ()
+                    }
+                  }
+                }
+                None => ()
+              }
+            }
             // Check Agy holding / background-task updates via `parse_acp::turn_step` / `agy_update`
             match kind {
               station_drivers::RuntimeKind::Agy => {
@@ -1188,7 +1208,7 @@ pub fn parse_agent_stdout_line(
       return ParsedAgentEvent::AcpSessionOpened(sid)
     }
     if id_str.starts_with("prompt:") {
-      match station_drivers::acp_outcome(j) {
+      match station_drivers::acp_outcome_for(kind, j) {
         station_drivers::TurnOutcome::Completed => return ParsedAgentEvent::TurnCompleted(None, None)
         station_drivers::TurnOutcome::Aborted => return ParsedAgentEvent::TurnAborted
         station_drivers::TurnOutcome::Failed(reason, msg) => return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), None)
@@ -1889,6 +1909,7 @@ struct PendingEndTurn {
   wall_ms : Int64
   was_completed : Bool
   reprompt_reminder : Option[String]
+  auth_retry_prompt : Option[String]
 }
 
 struct ManagerPendingEndTurn {
@@ -2025,6 +2046,75 @@ pub fn WriteCommitMeta::subtract(self : WriteCommitMeta, sub : WriteCommitMeta) 
   WriteCommitMeta::{ handed: rem_h, carried_ids: rem_c }
 }
 
+/// Bounded per-turn text accumulator for ACP `agent_message_chunk` text used by `agy_notice_failure`.
+/// Keeps the full text up to 16 KiB; beyond that, preserves a 4 KiB head + 8 KiB tail on UTF-8
+/// boundaries joined with `\n` so both first-line and last-line notice checks remain exact.
+pub struct AgySaidBuffer {
+  mut head : String
+  mut tail : String
+  mut truncated : Bool
+}
+
+pub fn AgySaidBuffer::new() -> AgySaidBuffer {
+  AgySaidBuffer::{ head: "", tail: "", truncated: false }
+}
+
+fn utf8_prefix_bounded(s : String, max_bytes : Int) -> String {
+  let bs = s.to_bytes()
+  if bs.length() <= max_bytes {
+    return s
+  }
+  let mut end = max_bytes
+  while end > 0 && ((bs[end].to_int() & 0xC0) == 0x80) {
+    end = end - 1
+  }
+  s.slice(0, end)
+}
+
+fn utf8_suffix_bounded(s : String, max_bytes : Int) -> String {
+  let bs = s.to_bytes()
+  if bs.length() <= max_bytes {
+    return s
+  }
+  let mut start = bs.length() - max_bytes
+  while start < bs.length() && ((bs[start].to_int() & 0xC0) == 0x80) {
+    start = start + 1
+  }
+  s.slice(start, bs.length())
+}
+
+pub fn AgySaidBuffer::push(self : AgySaidBuffer, chunk : String) -> Unit {
+  if chunk.length() == 0 {
+    return
+  }
+  if !self.truncated {
+    let combined = self.head + chunk
+    if combined.to_bytes().length() <= 16384 {
+      self.head = combined
+    } else {
+      self.head = utf8_prefix_bounded(combined, 4096)
+      self.tail = utf8_suffix_bounded(combined, 8192)
+      self.truncated = true
+    }
+  } else {
+    self.tail = utf8_suffix_bounded(self.tail + chunk, 8192)
+  }
+}
+
+pub fn AgySaidBuffer::clear(self : AgySaidBuffer) -> Unit {
+  self.head = ""
+  self.tail = ""
+  self.truncated = false
+}
+
+pub fn AgySaidBuffer::to_string(self : AgySaidBuffer) -> String {
+  if !self.truncated {
+    self.head
+  } else {
+    self.head + "\n" + self.tail
+  }
+}
+
 struct LiveRunnerSession {
   conn_id : Int
   session_key : String
@@ -2108,6 +2198,10 @@ struct LiveRunnerSession {
   mut pending_end_turn : Option[PendingEndTurn]
   mut adopted_db_out : Int64
   mut last_oauth_token : Option[String]
+  mut agy_sign_in_until : Option[Int64]
+  mut agy_sign_in_opened_at : Option[Int64]
+  agy_turn_said : AgySaidBuffer
+  mut turn_auth_retried : Bool
 }
 
 /// Active in-flight `share.lend` RPC gate tracked per session so `stop_session`, archive,
@@ -2171,6 +2265,8 @@ pub struct LiveRunnerManager {
   orphan_term_seen : Map[String, Int64]
   lent_claude : Map[String, LentClaudeToken]
   pending_lends : Map[String, PendingShareLend]
+  agy_sign_in_carried : Map[String, (Int64, Option[Int64])]
+  force_agy_lend : Map[String, Bool]
   mut handover_state_path : Option[String]
   mut handover_state_dirty : Bool
   reprompt_restarts : Map[String, Int]
@@ -2201,6 +2297,8 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     orphan_term_seen: Map::new(),
     lent_claude: Map::new(),
     pending_lends: Map::new(),
+    agy_sign_in_carried: Map::new(),
+    force_agy_lend: Map::new(),
     handover_state_path: None,
     handover_state_dirty: false,
     reprompt_restarts: Map::new(),
@@ -2349,6 +2447,18 @@ fn LiveRunnerManager::lookup_comma_memory(
 pub fn LiveRunnerManager::set_handover_state_path(self : LiveRunnerManager, path : String) -> Unit {
   if path.length() > 0 {
     self.handover_state_path = Some(path)
+  }
+}
+
+/// Clears any un-adopted `agy_sign_in_carried` entries after startup adoption completes so
+/// `whole-live-runners.json` can be unlinked once all other carry state is drained.
+pub fn LiveRunnerManager::clear_carried_agy_sign_ins(
+  self : LiveRunnerManager,
+  ctx : DaemonCtx,
+) -> Unit {
+  if self.agy_sign_in_carried.length() > 0 {
+    self.agy_sign_in_carried.clear()
+    let _ = self.sync_handover_state_with_ctx(ctx)
   }
 }
 
@@ -4530,6 +4640,7 @@ fn live_runner_finish_turn(
   detail : Option[String],
   now_ms : Int64,
   wall_ms : Int64,
+  auth_retry_prompt~ : Option[String] = None,
 ) -> Unit {
   if sess.is_acp {
     sess.acp_guard.on_turn_ended()
@@ -4576,6 +4687,7 @@ fn live_runner_finish_turn(
                   }
                   let frame = encode_runtime_prompt(sess.runtime_kind, reminder, rsid, sess.prompt_seq)
                   if sess.is_acp {
+                    sess.agy_turn_said.clear()
                     let _ = sess.acp_guard.on_prompt(now_ms)
                   } else {
                     sess.stop_guard.busy = true
@@ -4638,6 +4750,7 @@ fn live_runner_finish_turn(
     wall_ms: wall_ms,
     was_completed: outcome == "completed",
     reprompt_reminder: reprompt_reminder,
+    auth_retry_prompt: auth_retry_prompt,
   }
   live_runner_commit_end_turn(mgr, ctx, core, sess, pend)
 }
@@ -4795,7 +4908,7 @@ fn live_runner_commit_end_turn(
               Err(e) => return Err(e)
               Ok(_) => ()
             }
-            if pend.reprompt_reminder is None {
+            if pend.reprompt_reminder is None && pend.auth_retry_prompt is None {
               match insert_retry_about_notice_in_tx(
                 t,
                 sess.session_key,
@@ -4828,7 +4941,7 @@ fn live_runner_commit_end_turn(
             Some((ntid, nn, nts, ntxt)) => emit_thread_sse_event(core, sess.ws, ntid, nn, "message", "station", "station", ntxt, pend.wall_ms, ts=Some(nts))
             None => ()
           }
-          if pend.reprompt_reminder is None {
+          if pend.reprompt_reminder is None && pend.auth_retry_prompt is None {
             live_runner_notify_opener_settled(ctx, core, st, sess.session_key, sess.ws, pend.outcome, pend.declared_str, pend.need_opt, pend.detail)
           }
           // 1. SQLite committed durably! Now clear pending turn markers & Codex turn cache.
@@ -4925,7 +5038,19 @@ fn live_runner_commit_end_turn(
             if sess.runner_exited || sess.stopping {
               let _ = requeue_inflight_steers(sess, actor)
             }
-            actor.pump_next_prompt()
+            match pend.auth_retry_prompt {
+              Some(retry_text) => {
+                actor.phase = station_sessions::ActorPhase::Running
+                actor.has_process = false
+                actor.started_entries.push(station_sessions::StartedPromptEntry::{
+                  text: retry_text,
+                  is_internal: true,
+                  kind: "auth_retry",
+                  meta: station_sessions::WorkDeliveryMeta::empty(),
+                })
+              }
+              None => actor.pump_next_prompt()
+            }
           }
           // 4. Emit `running=false` SSE ONLY after SQLite committed.
           live_runner_emit_session_event(core, sess.ws, sess.session_key, false, pend.declared_str, pend.wall_ms)
@@ -5022,7 +5147,7 @@ fn live_runner_commit_manager_pending_end_turn(
               Err(e) => return Err(e)
               Ok(_) => ()
             }
-            if pend.reprompt_reminder is None {
+            if pend.reprompt_reminder is None && pend.auth_retry_prompt is None {
               match insert_retry_about_notice_in_tx(
                 t,
                 mpend.session_key,
@@ -5064,7 +5189,7 @@ fn live_runner_commit_manager_pending_end_turn(
           // R14/R15/R16 Invariant 1: ZERO side effects on newer turns or live/draining runners when
           // replaying an already-ended turn or when a newer turn is already active in memory!
           if !already_ended && !has_active_turn_in_mem {
-            if pend.reprompt_reminder is None {
+            if pend.reprompt_reminder is None && pend.auth_retry_prompt is None {
               live_runner_notify_opener_settled(ctx, core, st, mpend.session_key, mpend.ws, pend.outcome, pend.declared_str, pend.need_opt, pend.detail)
             }
             match mpend.launch_instance_id {
@@ -5100,8 +5225,22 @@ fn live_runner_commit_manager_pending_end_turn(
                 )
                 None => ()
               }
+              actor.pump_next_prompt()
+            } else {
+              match pend.auth_retry_prompt {
+                Some(retry_text) => {
+                  actor.phase = station_sessions::ActorPhase::Running
+                  actor.has_process = false
+                  actor.started_entries.push(station_sessions::StartedPromptEntry::{
+                    text: retry_text,
+                    is_internal: true,
+                    kind: "auth_retry",
+                    meta: station_sessions::WorkDeliveryMeta::empty(),
+                  })
+                }
+                None => actor.pump_next_prompt()
+              }
             }
-            actor.pump_next_prompt()
             live_runner_emit_session_event(core, mpend.ws, mpend.session_key, false, pend.declared_str, pend.wall_ms)
           }
         }
@@ -5224,6 +5363,7 @@ fn live_runner_flush_ready(
         sess.bridge_prompt_acked = false
       }
       if sess.is_acp {
+        sess.agy_turn_said.clear()
         let _ = sess.acp_guard.on_prompt(now_ms)
       } else {
         sess.stop_guard.busy = true
@@ -5857,6 +5997,12 @@ fn live_runner_handle_agent_line(
         let _ = live_runner_send_sess(ctx, sess, sock_id, station_drivers::encode_runner_write(reply))
       }
     }
+    ParsedAgentEvent::AcpAgentText(txt) => {
+      match sess.runtime_kind {
+        station_drivers::RuntimeKind::Agy => sess.agy_turn_said.push(txt)
+        _ => ()
+      }
+    }
     ParsedAgentEvent::CodexInitDone => {
       match sess.phase {
         LiveRunnerPhase::CodexInit(info, sock_id) => {
@@ -5959,12 +6105,55 @@ fn live_runner_handle_agent_line(
           }
         }
       } else {
+        // Fix C: Antigravity CLI emits executor/auth/quota errors as `agent_message_chunk` text
+        // (`⚠ ...`) followed by `stopReason: "end_turn"`. Check `agy_notice_failure` BEFORE
+        // treating `end_turn` as `completed` (never trigger `needs_reprompt`!).
+        match sess.runtime_kind {
+          station_drivers::RuntimeKind::Agy => {
+            let said = sess.agy_turn_said.to_string()
+            sess.agy_turn_said.clear()
+            let expired = agy_sign_in_expired(sess.agy_sign_in_until, wall_ms)
+            match station_drivers::agy_notice_failure(said, sign_in_expired=expired) {
+              Some((reason, err_msg)) => {
+                let formatted = format_turn_outcome_failed(reason, err_msg)
+                live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
+                let is_auth = reason is station_drivers::FailureReason::Auth
+                let do_retry = is_auth
+                && !sess.stopping
+                && !actor.archived
+                && agy_can_auth_retry(sess.agy_sign_in_until, sess.agy_sign_in_opened_at, sess.turn_auth_retried, wall_ms)
+                mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
+                if do_retry {
+                  ctx.log("[live-runner] borrowed agy notice auth failure for " + sess.session_key + "; evicting runner and scheduling share.lend auth_retry")
+                  mgr.force_agy_lend.set(sess.session_key, true)
+                  live_runner_finish_turn(
+                    mgr,
+                    ctx,
+                    core,
+                    sess,
+                    "failed",
+                    Some(formatted),
+                    now_ms,
+                    wall_ms,
+                    auth_retry_prompt=Some(station_drivers::GO_ON_AFTER_AUTH),
+                  )
+                } else {
+                  live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(formatted), now_ms, wall_ms)
+                }
+                return
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
         live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
         live_runner_finish_turn(mgr, ctx, core, sess, "completed", None, now_ms, wall_ms)
       }
     }
     ParsedAgentEvent::TurnFailed(msg, usage_opt) => {
       sess.bridge_prompt_acked = true
+      sess.agy_turn_said.clear()
       match usage_opt {
         Some(u) => live_runner_record_usage(core, sess, u, wall_ms)
         None => ()
@@ -6005,6 +6194,35 @@ fn live_runner_handle_agent_line(
         live_runner_finish_turn(mgr, ctx, core, sess, "aborted", None, now_ms, wall_ms)
       } else {
         live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
+        let is_agy_auth = match sess.runtime_kind {
+          station_drivers::RuntimeKind::Agy =>
+          msg.starts_with("auth:")
+          || (station_drivers::agy_classify_failure(msg) is station_drivers::FailureReason::Auth)
+          _ => false
+        }
+        if is_agy_auth {
+          let do_retry = !open_failed
+          && !sess.stopping
+          && !actor.archived
+          && agy_can_auth_retry(sess.agy_sign_in_until, sess.agy_sign_in_opened_at, sess.turn_auth_retried, wall_ms)
+          mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
+          if do_retry {
+            ctx.log("[live-runner] borrowed agy auth failure for " + sess.session_key + "; evicting runner and scheduling share.lend auth_retry")
+            mgr.force_agy_lend.set(sess.session_key, true)
+            live_runner_finish_turn(
+              mgr,
+              ctx,
+              core,
+              sess,
+              "failed",
+              Some(msg),
+              now_ms,
+              wall_ms,
+              auth_retry_prompt=Some(station_drivers::GO_ON_AFTER_AUTH),
+            )
+            return
+          }
+        }
         live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some(msg), now_ms, wall_ms)
       }
       if open_failed {
@@ -6565,8 +6783,8 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
     }
     None => None
   }
-  let (open_turn_id, open_turn_started) : (Option[String], Int64) = match st.db.first(
-    "SELECT id, started_at FROM turns WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+  let (open_turn_id, open_turn_started, open_turn_kind) : (Option[String], Int64, String) = match st.db.first(
+    "SELECT id, started_at, kind FROM turns WHERE session_key = ?1 AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
     [base_codec::json_str(session_key)],
   ) {
     Ok(Some(trow)) => {
@@ -6578,9 +6796,13 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
         Some(base_codec::Json::Num(n, _)) => n.to_int64()
         _ => wall_ms
       }
-      (tid, sat)
+      let tk = match trow.get("kind") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => "prompt"
+      }
+      (tid, sat, tk)
     }
-    _ => (None, wall_ms)
+    _ => (None, wall_ms, "prompt")
   }
   let launch_rec_opt : Option[station_whole::RunnerLaunchRecord] = match core.agents.get_runner_launch(inst_id) {
     Ok(r) => r
@@ -6714,6 +6936,25 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
       None => ()
     }
   }
+  let is_agy_borrowed_adopt = match rt_kind {
+    station_drivers::RuntimeKind::Agy => match policy_res {
+      Ok(pol) => resolve_share_lend_target(pol.profile, rt_kind) is Some(_)
+      Err(_) => false
+    }
+    _ => false
+  }
+  let (carried_agy_until, carried_agy_opened) = match self.agy_sign_in_carried.get(inst_id) {
+    Some((u, o)) => {
+      self.agy_sign_in_carried.remove(inst_id)
+      (Some(u), o)
+    }
+    None => (None, None)
+  }
+  let (adopt_agy_until, adopt_agy_opened) = agy_adopted_sign_in_state(
+    is_agy_borrowed_adopt,
+    carried_agy_until,
+    carried_agy_opened,
+  )
   let sess = LiveRunnerSession::{
     conn_id: cid,
     session_key: session_key,
@@ -6800,6 +7041,10 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
     pending_end_turn: None,
     adopted_db_out: 0L,
     last_oauth_token: None,
+    agy_sign_in_until: adopt_agy_until,
+    agy_sign_in_opened_at: adopt_agy_opened,
+    agy_turn_said: AgySaidBuffer::new(),
+    turn_auth_retried: open_turn_kind == "auth_retry",
   }
   let outcome = self.register_adopted_runner_with(ctx.mux_role, rinfo, sess, unauthorized_stop)
   match outcome {
@@ -7344,6 +7589,7 @@ fn LiveRunnerManager::dispatch_prompt(
               wall_ms: wall_ms,
               was_completed: false,
               reprompt_reminder: None,
+              auth_retry_prompt: None,
             },
           },
         )
@@ -7402,17 +7648,41 @@ fn LiveRunnerManager::dispatch_prompt(
   // `identity_verified` AND its `(profile_id, runtime_str, cwd)` still matches the live policy!
   match self.sessions.get(session_key) {
     Some(existing) => {
+      let is_agy_borrowed = match rt_kind {
+        station_drivers::RuntimeKind::Agy => resolve_share_lend_target(profile, rt_kind) is Some(_)
+        _ => false
+      }
+      let agy_outlived = match rt_kind {
+        station_drivers::RuntimeKind::Agy =>
+        agy_sign_in_outlived(existing.agy_sign_in_until, wall_ms)
+        || (is_agy_borrowed && existing.agy_sign_in_until is None)
+        _ => false
+      }
       let identity_ok = existing.identity_verified
       && existing.profile_id == profile.id
       && existing.runtime_str == row.runtime
       && existing.cwd == cwd
       && !existing.stopping
-      if !identity_ok {
-        ctx.log("[live-runner] live policy drifted, unverified, or stopping for " + session_key + "; moving stale runner to draining")
+      if !identity_ok || agy_outlived {
+        if agy_outlived {
+          ctx.log("[live-runner] borrowed agy runner outlived its sign-in token for " + session_key + "; moving stale runner to draining for respawn")
+        } else {
+          ctx.log("[live-runner] live policy drifted, unverified, or stopping for " + session_key + "; moving stale runner to draining")
+        }
         self.reclaim_session(ctx, core, session_key, existing, now_ms)
         // Re-queue prompt so it starts cleanly AFTER the old instance finishes draining!
-        // P2: Preserve `ActorWork::Resume` AND exact `WorkDeliveryMeta` (`handed` + `carried_id`)!
-        if turn_kind == "resume" {
+        // P2: Preserve `auth_retry` / `ActorWork::Resume` AND exact `WorkDeliveryMeta` (`handed` + `carried_id`)!
+        if turn_kind == "auth_retry" {
+          actor.phase = station_sessions::ActorPhase::Running
+          actor.has_process = false
+          actor.started_entries.push(station_sessions::StartedPromptEntry::{
+            text: prompt_text,
+            is_internal: true,
+            kind: "auth_retry",
+            meta: delivery_meta,
+          })
+          return
+        } else if turn_kind == "resume" {
           actor.push_queue_with_meta(station_sessions::ActorWork::Resume(prompt_text), delivery_meta)
         } else if is_internal_prompt {
           actor.push_queue_with_meta(station_sessions::ActorWork::InternalPrompt(prompt_text), delivery_meta)
@@ -7425,6 +7695,8 @@ fn LiveRunnerManager::dispatch_prompt(
       } else {
         let deliver_to_existing = fn() -> Unit {
           existing.adopted_passive_only = false
+          existing.turn_auth_retried = turn_kind == "auth_retry"
+          existing.agy_turn_said.clear()
           match live_runner_info_of(existing.phase) {
             Some(info) => core.agents.mark_runner_launch_reused(station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at))
             None => ()
@@ -7487,11 +7759,12 @@ fn LiveRunnerManager::dispatch_prompt(
             | LiveRunnerPhase::Exited => ()
           }
         }
-        // P1-5: When reusing a warm Codex or Agy runner on a borrowed subscription whose on-disk
-        // credential is nearing expiry (< KEEP_LENT_MS / KEEP_AGY_MS), renew via `share.lend`
-        // (0600 atomic write) BEFORE dispatching the next turn (1:1 with Node `codex.ts renewLent`).
+        // P1-5: When reusing a warm Codex runner on a borrowed subscription whose on-disk
+        // credential is nearing expiry (< KEEP_LENT_MS), renew via `share.lend` (0600 atomic write)
+        // BEFORE dispatching the next turn (1:1 with Node `codex.ts renewLent`).
+        // Borrowed `agy` processes NEVER reload their token file and are evicted above via `agy_outlived`.
         let needs_warm_renew = match rt_kind {
-          station_drivers::RuntimeKind::Codex | station_drivers::RuntimeKind::Agy => match resolve_share_lend_target(profile, rt_kind) {
+          station_drivers::RuntimeKind::Codex => match resolve_share_lend_target(profile, rt_kind) {
             Some(target) => match share_lend_local_reusable(profile, rt_kind, self.lent_claude, core.agents.jobs.fs.read_file, ctx.sep, wall_ms) {
               Some(_) => None
               None => Some(target)
@@ -7820,6 +8093,16 @@ fn LiveRunnerManager::dispatch_prompt(
         }
         let spawn_boot_id = station_sys::boot_id()
         let spawn_start_ticks = station_sys::proc_start_ticks(child.pid)
+        let (spawn_agy_until, spawn_agy_opened) : (Option[Int64], Option[Int64]) = match rt_kind {
+          station_drivers::RuntimeKind::Agy => match resolve_share_lend_target(profile, rt_kind) {
+            Some(_) => {
+              let until = kept_agy_expiry_ms(core.agents.jobs.fs.read_file, agy_token_path(profile.home, ctx.sep))
+              (Some(until), Some(host_shim::wall_ms()))
+            }
+            None => (None, None)
+          }
+          _ => (None, None)
+        }
         let sess = LiveRunnerSession::{
           conn_id: cid,
           session_key: session_key,
@@ -7903,6 +8186,10 @@ fn LiveRunnerManager::dispatch_prompt(
           pending_end_turn: None,
           adopted_db_out: 0L,
           last_oauth_token: external_token,
+          agy_sign_in_until: spawn_agy_until,
+          agy_sign_in_opened_at: spawn_agy_opened,
+          agy_turn_said: AgySaidBuffer::new(),
+          turn_auth_retried: turn_kind == "auth_retry",
         }
         self.sessions.set(session_key, sess)
         self.by_conn_id.set(cid, session_key)
@@ -7914,10 +8201,34 @@ fn LiveRunnerManager::dispatch_prompt(
   }
 
   // Wave 17H: Borrowed subscription credential gate (`share.lend`) before spawning Claude/Codex/Agy runners.
+  let force_lend = match self.force_agy_lend.get(session_key) {
+    Some(true) => {
+      self.force_agy_lend.remove(session_key)
+      true
+    }
+    _ => false
+  }
   match resolve_share_lend_target(profile, rt_kind) {
     None => spawn_runner(None)
     Some(target) => {
-      match share_lend_local_reusable(profile, rt_kind, self.lent_claude, core.agents.jobs.fs.read_file, ctx.sep, wall_ms) {
+      let agy_min_ms = match rt_kind {
+        station_drivers::RuntimeKind::Agy => AGY_LENT_RENEW_MS
+        _ => SHARE_KEEP_AGY_MS
+      }
+      let local_reusable = if force_lend {
+        None
+      } else {
+        share_lend_local_reusable(
+          profile,
+          rt_kind,
+          self.lent_claude,
+          core.agents.jobs.fs.read_file,
+          ctx.sep,
+          wall_ms,
+          agy_min_ms=agy_min_ms,
+        )
+      }
+      match local_reusable {
         Some(ext_tok) => spawn_runner(ext_tok)
         None => {
           let lend_req = base_codec::json_obj([
@@ -7993,6 +8304,7 @@ fn LiveRunnerManager::dispatch_prompt(
                 write_priv,
                 ctx.sep,
                 now_reply,
+                rejected=if force_lend { "expired" } else { "" },
                 host=target.host,
               ) {
                 Ok(ext_tok) => spawn_runner(ext_tok)
@@ -10199,6 +10511,10 @@ pub fn LiveRunnerManager::compact_session(
         pending_end_turn: None,
         adopted_db_out: 0L,
         last_oauth_token: None,
+        agy_sign_in_until: None,
+        agy_sign_in_opened_at: None,
+        agy_turn_said: AgySaidBuffer::new(),
+        turn_auth_retried: false,
       }
       self.sessions.set(session_key, sess)
       self.by_conn_id.set(cid, session_key)
@@ -10731,10 +11047,21 @@ pub fn LiveRunnerManager::tick(
 /// `CodexInit`/`CodexOpening`, `pending_prompt is Some(_)`, or `prompt_write_pending`) durably in
 /// SQLite. If any pre-delivery SQLite commit fails, returns `Err(...)` to abort snapshot export!
 pub fn LiveRunnerManager::has_handover_carry_state(self : LiveRunnerManager) -> Bool {
-  self.pending_end_turns.length() > 0
+  if self.pending_end_turns.length() > 0
   || self.draining_stopping_ids.length() > 0
   || self.pending_prompts.length() > 0
   || self.pending_db_acks.length() > 0
+  || self.agy_sign_in_carried.length() > 0 {
+    return true
+  }
+  let skeys = self.sessions.keys()
+  for i in 0..<skeys.length() {
+    match self.sessions.get(skeys[i]) {
+      Some(s) => if s.agy_sign_in_until is Some(_) { return true }
+      None => ()
+    }
+  }
+  false
 }
 
 pub fn LiveRunnerManager::export_handover_state_json(self : LiveRunnerManager) -> base_codec::Json {
@@ -10788,6 +11115,7 @@ pub fn LiveRunnerManager::export_handover_state_json(self : LiveRunnerManager) -
             ("wallMs", sql_db::int64_to_json(p.wall_ms)),
             ("wasCompleted", base_codec::json_bool(p.was_completed)),
             ("repromptReminder", opt_str_j(p.reprompt_reminder)),
+            ("authRetryPrompt", opt_str_j(p.auth_retry_prompt)),
           ]),
         )
       }
@@ -10847,12 +11175,64 @@ pub fn LiveRunnerManager::export_handover_state_json(self : LiveRunnerManager) -
       ]),
     )
   }
+  let agy_si_fields : Array[(String, base_codec::Json)] = []
+  let agy_seen : Map[String, Bool] = Map::new()
+  let skeys_si = self.sessions.keys()
+  for si in 0..<skeys_si.length() {
+    match self.sessions.get(skeys_si[si]) {
+      Some(s) => match s.agy_sign_in_until {
+        Some(until) => {
+          let iid_opt : Option[String] = match live_runner_info_of(s.phase) {
+            Some(info) => Some(station_whole::WholeAgents::runner_instance_id(info.id, info.runner_pid, info.started_at))
+            None => s.adopted_instance_id
+          }
+          match iid_opt {
+            Some(iid) => if iid.length() > 0 {
+              agy_seen.set(iid, true)
+              agy_si_fields.push(
+                (
+                  iid,
+                  base_codec::json_obj([
+                    ("until", sql_db::int64_to_json(until)),
+                    ("openedAt", opt_i64_j(s.agy_sign_in_opened_at)),
+                  ]),
+                ),
+              )
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let ckeys_si = self.agy_sign_in_carried.keys()
+  for ci in 0..<ckeys_si.length() {
+    let iid = ckeys_si[ci]
+    if agy_seen.get(iid) is Some(true) {
+      continue
+    }
+    match self.agy_sign_in_carried.get(iid) {
+      Some((until, opened)) => agy_si_fields.push(
+        (
+          iid,
+          base_codec::json_obj([
+            ("until", sql_db::int64_to_json(until)),
+            ("openedAt", opt_i64_j(opened)),
+          ]),
+        ),
+      )
+      None => ()
+    }
+  }
   base_codec::json_obj([
     ("pendingEndTurns", base_codec::json_arr(pends)),
     ("drainingStoppingIds", base_codec::json_arr(d_ids)),
     ("drainingStopSessions", base_codec::json_obj(d_sess_fields)),
     ("pendingPrompts", base_codec::json_arr(p_prompts)),
     ("pendingDbAcks", base_codec::json_arr(p_acks)),
+    ("agySignIn", base_codec::json_obj(agy_si_fields)),
   ])
 }
 
@@ -10918,6 +11298,7 @@ pub fn LiveRunnerManager::import_handover_state_json(self : LiveRunnerManager, j
             wall_ms: match get_opt_i64(item, "wallMs") { Some(w) => w; None => 0L },
             was_completed: match get_opt_bool(item, "wasCompleted") { Some(b) => b; None => false },
             reprompt_reminder: get_opt_str(item, "repromptReminder"),
+            auth_retry_prompt: get_opt_str(item, "authRetryPrompt"),
           },
         }
         self.pending_end_turns.set(skey, mp)
@@ -11040,6 +11421,24 @@ pub fn LiveRunnerManager::import_handover_state_json(self : LiveRunnerManager, j
           carried_ids: cids,
           wall_ms: match get_opt_i64(item, "wallMs") { Some(w) => w; None => 0L },
         })
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(j, "agySignIn") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        let (iid, item) = fields[i]
+        if iid.length() == 0 {
+          continue
+        }
+        match get_opt_i64(item, "until") {
+          Some(until) => {
+            let opened = get_opt_i64(item, "openedAt")
+            self.agy_sign_in_carried.set(iid, (until, opened))
+          }
+          None => ()
+        }
       }
     }
     _ => ()
@@ -11507,6 +11906,7 @@ pub fn LiveRunnerManager::prepare_handover(
                       wall_ms: wall_ms,
                       was_completed: false,
                       reprompt_reminder: None,
+                      auth_retry_prompt: None,
                     },
                   },
                 )
@@ -12064,7 +12464,7 @@ fn commit_pending_end_turn_db_only(
               Err(e) => return Err(e)
               Ok(_) => ()
             }
-            if pend.reprompt_reminder is None {
+            if pend.reprompt_reminder is None && pend.auth_retry_prompt is None {
               match insert_retry_about_notice_in_tx(
                 t,
                 sess.session_key,
@@ -12360,6 +12760,7 @@ pub fn LiveRunnerManager::stop_all_on_shutdown(
             wall_ms: wall_ms,
             was_completed: false,
             reprompt_reminder: None,
+            auth_retry_prompt: None,
           })
           sess.current_turn_id = None
           self.preserve_pending_end_turn(sess, ctx_opt=Some(ctx))

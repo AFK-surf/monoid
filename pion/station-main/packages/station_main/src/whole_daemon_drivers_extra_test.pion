@@ -441,6 +441,10 @@ test "b2b r2 station_main: cursor/copilot steer delivered:false, prompt ack, res
     pending_end_turn: None,
     adopted_db_out: 0L,
     last_oauth_token: None,
+    agy_sign_in_until: None,
+    agy_sign_in_opened_at: None,
+    agy_turn_said: AgySaidBuffer::new(),
+    turn_auth_retried: false,
   }
   mgr.sessions.set("chat:b2b-stop", sess)
   mgr.by_conn_id.set(77, "chat:b2b-stop")
@@ -617,6 +621,10 @@ test "b2b r3 P1-A/P1-B/P1-C: Cursor Ready steer ack-gate, deferred commit, raw r
       pending_end_turn: None,
       adopted_db_out: 0L,
       last_oauth_token: None,
+      agy_sign_in_until: None,
+      agy_sign_in_opened_at: None,
+      agy_turn_said: AgySaidBuffer::new(),
+      turn_auth_retried: false,
     }
   }
 

@@ -11042,6 +11042,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   }
                 }
               }
+              st.live_runners.clear_carried_agy_sign_ins(ctx)
               ctx.emit_taking()
               // P1-5: Settle any open turns whose runner could NOT be adopted (e.g. crash or host restart)
               // with `aborted` + `other: cut off by restart` + bound station notice (aligned with actor_run.mbt:724-749).

@@ -1244,14 +1244,103 @@ pub fn acp_mcp_servers_json(url : String, token : String) -> String {
   )
 }
 
-pub fn acp_outcome(answer : base_codec::Json) -> TurnOutcome {
+pub fn agy_classify_failure(text : String) -> FailureReason {
+  failure_of(
+    text,
+    FailureWords::{
+      auth_codes: [],
+      auth: [
+        "authentication required",
+        "not logged into antigravity",
+        "authentication expired",
+        "couldn't sign in",
+        "invalid_grant",
+        "unauthenticated",
+        "token expired",
+        "verification required",
+      ],
+      limit_codes: [],
+      limit: ["resource_exhausted", "quota"],
+    },
+  )
+}
+
+fn agy_last_line_trimmed(text : String) -> String {
+  let bs = text.to_bytes()
+  let mut last_nl = -1
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xFF) == 10 {
+      last_nl = i
+    }
+  }
+  if last_nl < 0 {
+    text.trim()
+  } else {
+    text.slice(last_nl + 1, text.length()).trim()
+  }
+}
+
+/// 1:1 with `station/src/agents/agy.ts::noticeFailure` + `actor_run.mbt` `signInExpired` upgrade:
+/// detects Antigravity CLI notice errors (`⚠ ...`) emitted as plain text before `stopReason: "end_turn"`.
+pub fn agy_notice_failure(
+  said : String,
+  sign_in_expired~ : Bool = false,
+) -> Option[(FailureReason, String)] {
+  let text = said.trim()
+  if text.length() == 0 {
+    return None
+  }
+  let last = agy_last_line_trimmed(text)
+  let lower = ascii_lower(last)
+  if lower == "⚠ agent execution terminated due to error." {
+    let reason = if sign_in_expired { FailureReason::Auth } else { FailureReason::Other }
+    return Some((reason, last))
+  }
+  if str_starts_with(lower, "⚠ agent executor error:") {
+    let reason = agy_classify_failure(last)
+    let eff = match reason {
+      FailureReason::Model => FailureReason::Other
+      _ => reason
+    }
+    return Some((eff, last))
+  }
+  if str_starts_with(lower, "⚠ unauthenticated (code 401):") {
+    return Some((FailureReason::Auth, last))
+  }
+  if str_starts_with(lower, "⚠ verification required") {
+    return Some((FailureReason::Auth, last))
+  }
+  if str_starts_with(lower, "⚠ individual quota reached") {
+    return Some((agy_classify_failure(last), last))
+  }
+  if !str_starts_with(text, "⚠") || str_contains(text, "\n") {
+    return None
+  }
+  if str_starts_with(lower, "⚠ permission '") && str_contains(lower, "denied") {
+    return Some((FailureReason::Auth, text))
+  }
+  if str_starts_with(lower, "⚠ unable to submit request") {
+    return Some((FailureReason::Other, text))
+  }
+  let reason = agy_classify_failure(text)
+  match reason {
+    FailureReason::Model => None
+    _ => Some((reason, text))
+  }
+}
+
+pub fn acp_outcome_for(kind : RuntimeKind, answer : base_codec::Json) -> TurnOutcome {
   match json_get_field(answer, "error") {
     Some(err_v) => {
       let msg = match json_get_str(err_v, "message") {
         Some(m) => m
         None => json_stringify(err_v)
       }
-      TurnOutcome::Failed(failure_of(msg, FailureWords::empty()), msg)
+      let reason = match kind {
+        RuntimeKind::Agy => agy_classify_failure(msg)
+        _ => failure_of(msg, FailureWords::empty())
+      }
+      TurnOutcome::Failed(reason, msg)
     }
     None => {
       let stop = match json_get_field(answer, "result") {
@@ -1270,6 +1359,10 @@ pub fn acp_outcome(answer : base_codec::Json) -> TurnOutcome {
       }
     }
   }
+}
+
+pub fn acp_outcome(answer : base_codec::Json) -> TurnOutcome {
+  acp_outcome_for(RuntimeKind::Devin, answer)
 }
 
 // ---------------------------------------------------------------------------

@@ -1899,6 +1899,7 @@ test "W17C-1 R11 LiveRunnerManager handover carry state round-trip (pending_end_
         wall_ms: 1700000005000L,
         was_completed: false,
         reprompt_reminder: None,
+        auth_retry_prompt: None,
       },
     },
   )
@@ -1959,6 +1960,7 @@ test "W17C-1 R12..R21 whole-live-runners.json persists across crash/restart & ex
         wall_ms: t0,
         was_completed: false,
         reprompt_reminder: None,
+        auth_retry_prompt: None,
       },
     },
   )
@@ -2320,6 +2322,10 @@ test "W17C-1 R14 handover_state_dirty retries on OpsFs unlink failure & finish_d
     pending_end_turn: None,
     adopted_db_out: 0L,
     last_oauth_token: None,
+    agy_sign_in_until: None,
+    agy_sign_in_opened_at: None,
+    agy_turn_said: AgySaidBuffer::new(),
+    turn_auth_retried: false,
   }
   mgr2.draining.set(99, dummy_sess)
   // R16 P1-2: While `inst` is in `draining`, `has_live_session_instance` MUST return true so
@@ -2454,9 +2460,14 @@ test "W17C-1 R24: ProcStdoutEof without OS exit preserves spawn marker, timeout 
       wall_ms: 1700000033000L,
       was_completed: false,
       reprompt_reminder: None,
+      auth_retry_prompt: None,
     }),
     adopted_db_out: 0L,
     last_oauth_token: None,
+    agy_sign_in_until: None,
+    agy_sign_in_opened_at: None,
+    agy_turn_said: AgySaidBuffer::new(),
+    turn_auth_retried: false,
   }
   mgr_eof.draining.set(201, eof_sess)
   // Simulate stdout EOF without OS exit: `confirmed_exited = false`, `runner_exited` stays `false`,
@@ -2599,6 +2610,10 @@ test "W17C-1 R25/R26: real EdgeMuxHub stop_all_on_shutdown_with (Spawning+Connec
       pending_end_turn: None,
       adopted_db_out: 0L,
       last_oauth_token: None,
+      agy_sign_in_until: None,
+      agy_sign_in_opened_at: None,
+      agy_turn_said: AgySaidBuffer::new(),
+      turn_auth_retried: false,
     }
   }
 
@@ -2822,6 +2837,7 @@ test "W17C-1 R25/R26: real EdgeMuxHub stop_all_on_shutdown_with (Spawning+Connec
         wall_ms: 1700000010000L,
         was_completed: false,
         reprompt_reminder: None,
+        auth_retry_prompt: None,
       })
       s.current_turn_id = None
       mgr_c2.preserve_pending_end_turn(s)
@@ -3085,6 +3101,7 @@ test "W17C-1 R25/R26: real EdgeMuxHub stop_all_on_shutdown_with (Spawning+Connec
     wall_ms: 1700000010000L,
     was_completed: true,
     reprompt_reminder: None,
+    auth_retry_prompt: None,
   })
   mgr_fp.sessions.set("s-rd-fp", ready_sess_fp)
   let ok_fp = mgr_fp.stop_all_on_shutdown_with(
@@ -3532,6 +3549,10 @@ test "w17k: runner done flushes before tcp.close and orphan sweep cleans dead/un
       pending_end_turn: None,
       adopted_db_out: 0L,
       last_oauth_token: None,
+      agy_sign_in_until: None,
+      agy_sign_in_opened_at: None,
+      agy_turn_said: AgySaidBuffer::new(),
+      turn_auth_retried: false,
     }
   }
 

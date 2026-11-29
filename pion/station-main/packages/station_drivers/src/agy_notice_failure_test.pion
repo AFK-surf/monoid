@@ -1,0 +1,108 @@
+// Unit tests for Antigravity CLI (`agy`) failure classification and `noticeFailure`
+// (1:1 with `station/src/agents/agy.ts:424-466` + `actor_run.mbt` `signInExpired` upgrade).
+
+fn expect_notice(
+  said : String,
+  expected_reason : String,
+  label : String,
+  sign_in_expired~ : Bool = false,
+) -> Unit {
+  match agy_notice_failure(said, sign_in_expired=sign_in_expired) {
+    Some((r, _)) => {
+      let got = failure_reason_to_str(r)
+      if got != expected_reason {
+        panic(label + ": expected " + expected_reason + ", got " + got)
+      }
+    }
+    None => panic(label + ": expected Some(" + expected_reason + "), got None")
+  }
+}
+
+fn expect_no_notice(said : String, label : String) -> Unit {
+  match agy_notice_failure(said) {
+    None => ()
+    Some((r, msg)) => panic(label + ": expected None, got Some(" + failure_reason_to_str(r) + ", " + msg + ")")
+  }
+}
+
+test "agy_notice_failure covers all 7 agy.ts rules and real oauth2 token expired reproduction" {
+  // Rule 1: ⚠ agent execution terminated due to error.
+  expect_notice("⚠ Agent execution terminated due to error.", "other", "terminated not expired")
+  expect_notice(
+    "partial streamed text\n⚠ Agent execution terminated due to error.\n",
+    "other",
+    "terminated after partial text",
+  )
+  expect_notice(
+    "partial streamed text\n⚠ Agent execution terminated due to error.\n",
+    "auth",
+    "terminated with sign_in_expired upgrades to auth",
+    sign_in_expired=true,
+  )
+
+  // Rule 2: ⚠ agent executor error: (exact production reproduction on afk-ap-pool-m8vtd9)
+  expect_notice(
+    "\n⚠ agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:streamGenerateContent?alt=sse\": oauth2: token expired and refresh token is not set\n",
+    "auth",
+    "executor error oauth2 token expired -> auth",
+  )
+  expect_notice(
+    "Some earlier output\n⚠ agent executor error: RESOURCE_EXHAUSTED: quota exceeded",
+    "rate_limit",
+    "executor error resource_exhausted -> rate_limit",
+  )
+  expect_notice(
+    "⚠ agent executor error: unexpected internal crash",
+    "other",
+    "executor error Model maps to Other",
+  )
+
+  // Rule 3: ⚠ unauthenticated (code 401):
+  expect_notice("⚠ unauthenticated (code 401): invalid access token", "auth", "unauthenticated 401")
+  expect_notice("working...\n⚠ Unauthenticated (code 401): expired\n", "auth", "unauthenticated 401 multiline")
+
+  // Rule 4: ⚠ verification required
+  expect_notice("⚠ Verification Required", "auth", "verification required")
+  expect_notice("partial text\n⚠ Verification Required\n", "auth", "verification required multiline")
+
+  // Rule 5: ⚠ individual quota reached
+  expect_notice(
+    "All 7 lines are still running.\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h46m59s.\n",
+    "rate_limit",
+    "individual quota reached multiline",
+  )
+
+  // Rule 6: single-line ⚠ permission '...' denied
+  expect_notice(
+    "⚠ Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/p/locations/global/publishers/google/models/gemini-4-carbon' (or it may not exist).",
+    "auth",
+    "permission denied single line",
+  )
+  expect_no_notice(
+    "partial\n⚠ Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/p'.",
+    "permission denied multiline must not match",
+  )
+
+  // Rule 7: single-line ⚠ unable to submit request
+  expect_notice("⚠ Unable to submit request: empty content", "other", "unable to submit single line")
+  expect_no_notice("partial\n⚠ Unable to submit request: empty content", "unable to submit multiline must not match")
+
+  // Negative cases: normal text & model output containing ⚠
+  expect_no_notice("", "empty string")
+  expect_no_notice("   \n  ", "whitespace only")
+  expect_no_notice("Done! Fixed the table scrollbar issue.", "normal completion text")
+  expect_no_notice("⚠ Note: remember to check the logs.\nEverything is fixed now.", "warning on earlier line not last")
+  expect_no_notice("⚠ Remember to run tests before pushing.", "single-line non-error warning classifies as Model -> None")
+}
+
+test "acp_outcome_for classifies agy JSON-RPC oauth2 token expired as Auth" {
+  let raw = "{\"jsonrpc\":\"2.0\",\"id\":\"prompt:1\",\"error\":{\"code\":-32000,\"message\":\"oauth2: token expired and refresh token is not set\"}}"
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match acp_outcome_for(RuntimeKind::Agy, j) {
+    TurnOutcome::Failed(FailureReason::Auth, _) => ()
+    _ => panic("expected TurnOutcome::Failed(Auth, _) for agy oauth2 token expired")
+  }
+}

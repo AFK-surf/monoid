@@ -939,6 +939,10 @@ test "w17e3a-read-beats-write-delivery-commit: agent turn result settles in-flig
       pending_end_turn: None,
       adopted_db_out: 0L,
       last_oauth_token: None,
+      agy_sign_in_until: None,
+      agy_sign_in_opened_at: None,
+      agy_turn_said: AgySaidBuffer::new(),
+      turn_auth_retried: false,
     }
   }
   let make_noop_mux = fn() -> builders_core::ShellMux {
