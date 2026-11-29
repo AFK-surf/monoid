@@ -906,13 +906,87 @@ pub fn read_profile_status_models_from_db(db : sql_db::Db) -> Map[String, Array[
   out
 }
 
+/// Each profile's `station_sessions::check_allowed_models` from `profile_status.check_json` (Node `accounts/index.ts`
+/// `allowedModels`), for those whose check listed any.
+pub fn read_profile_status_allowed_from_db(db : sql_db::Db) -> Map[String, Array[String]] {
+  let out : Map[String, Array[String]] = Map::new()
+  let rows = match db.all("SELECT profile, check_json FROM profile_status WHERE check_json IS NOT NULL", []) {
+    Ok(r) => r
+    Err(_) => return out
+  }
+  for i in 0..<rows.length() {
+    let pid = match rows[i].get("profile") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    let cj = match rows[i].get("check_json") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if pid.length() == 0 || cj.length() == 0 {
+      continue
+    }
+    match base_codec::json_parse(cj) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let ms = station_sessions::check_allowed_models(j)
+        if ms.length() > 0 {
+          out.set(pid, ms)
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Whether profile `p` runs `model` in any spelling, for a session of `runtime` (`sessions/config.ts` `runs` /
+/// `spelling` 1:1: an Antigravity tier or a Devin Fusion pair at a level runs on its base).
+pub fn profile_runs_model(p : station_drivers::Profile, runtime : String, model : String) -> Bool {
+  for i in 0..<p.models.length() {
+    if station_sessions::same_model(p.models[i], model) {
+      return true
+    }
+  }
+  if runtime == "agy" {
+    let (base, _) = station_drivers::agy_base_model(model)
+    for i in 0..<p.models.length() {
+      let m = p.models[i]
+      let (m_base, _) = station_drivers::agy_base_model(m)
+      if m == base || station_sessions::same_model(m, base) || m_base == base {
+        return true
+      }
+    }
+  }
+  if runtime == "devin" {
+    match station_sessions::split_devin_fusion(model) {
+      Some((lead, side)) => {
+        let base = "fusion-" + lead + "-sidekick-" + side
+        for i in 0..<p.models.length() {
+          let m = p.models[i]
+          if m == base || station_sessions::same_model(m, base) || station_sessions::devin_fusion_base(m) == base {
+            return true
+          }
+          if m == lead || station_sessions::same_model(m, lead) {
+            return true
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
 /// Parse all configured `profiles` entries from raw `config.json` into `station_drivers::Profile`,
-/// merging discovered `profile_status.check_json.models` (deduplicated by model key).
+/// merging discovered `profile_status.check_json.models` (deduplicated by model key). A subscription keeps of the
+/// models and default it names only those its tier's check lists (`station_sessions::tier_named_models`, with
+/// `allowed_models` from `read_profile_status_allowed_from_db`).
 pub fn parse_profiles_from_config(
   cfg_raw : base_codec::Json,
   data_dir : String,
   sep : String,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Array[station_drivers::Profile] {
   let out : Array[station_drivers::Profile] = []
   let arr = match base_codec::json_get(cfg_raw, "profiles") {
@@ -1007,28 +1081,46 @@ pub fn parse_profiles_from_config(
     } else {
       nodepath::join(sep, [data_dir, "homes", pid])
     }
-    let model = match base_codec::json_get(p, "model") {
+    let named_model = match base_codec::json_get(p, "model") {
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
       _ => None
     }
-    let models : Array[String] = []
-    let seen_models : Map[String, Bool] = Map::new()
+    let named : Array[String] = []
     match base_codec::json_get(p, "models") {
       Some(base_codec::Json::Arr(marr)) => {
         for mi in 0..<marr.length() {
           match marr[mi] {
-            base_codec::Json::Str(ms) => if ms.length() > 0 {
-              let mk = model_dedup_key(ms)
-              if seen_models.get(mk) is None {
-                seen_models.set(mk, true)
-                models.push(ms)
-              }
-            }
+            base_codec::Json::Str(ms) => if ms.length() > 0 { named.push(ms) }
             _ => ()
           }
         }
       }
       _ => ()
+    }
+    let subscription = match base_codec::json_get(p, "access") {
+      Some(acc) => match base_codec::json_get(acc, "kind") {
+        Some(base_codec::Json::Str(k)) => k == "subscription"
+        _ => false
+      }
+      None => false
+    }
+    let tier = station_sessions::tier_named_models(
+      subscription,
+      named,
+      named_model,
+      match discovered_models.get(pid) { Some(xs) => xs, None => [] },
+      match allowed_models.get(pid) { Some(xs) => xs, None => [] },
+    )
+    let model = tier.model
+    let models : Array[String] = []
+    let seen_models : Map[String, Bool] = Map::new()
+    for mi in 0..<tier.named.length() {
+      let ms = tier.named[mi]
+      let mk = model_dedup_key(ms)
+      if seen_models.get(mk) is None {
+        seen_models.set(mk, true)
+        models.push(ms)
+      }
     }
     match discovered_models.get(pid) {
       Some(found) => {
@@ -1154,22 +1246,41 @@ pub fn pick_profile_id_from_config(
   sep : String,
   now_ms : Int64,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
   strict~ : Bool = false,
 ) -> Result[String, String] {
   let req = requested_profile.trim()
-  let profiles = parse_profiles_from_config(cfg_raw, data_dir, sep, discovered_models=discovered_models)
+  let profiles = parse_profiles_from_config(
+    cfg_raw,
+    data_dir,
+    sep,
+    discovered_models=discovered_models,
+    allowed_models=allowed_models,
+  )
   if profiles.length() == 0 {
     return Ok(if req.length() > 0 { req } else { "default" })
   }
-  if req.length() > 0 && req != "default" {
-    return Ok(req)
-  }
-  if req == "default" {
-    for i in 0..<profiles.length() {
-      if profiles[i].id == "default" {
-        return Ok("default")
-      }
+  let mut named_here = false
+  for i in 0..<profiles.length() {
+    if profiles[i].id == req {
+      named_here = true
+      break
     }
+  }
+  // One named `default` that config.json has is asked for by name like any other.
+  if req.length() > 0 && (req != "default" || named_here) {
+    // A profile asked for by name runs the model asked for (`lifecycle.ts` `station.profile.modelOff`).
+    match model {
+      Some(m) => if m.length() > 0 {
+        for i in 0..<profiles.length() {
+          if profiles[i].id == req && !profile_runs_model(profiles[i], runtime, m) {
+            return Err("\u{201c}" + req + "\u{201d} can't run " + m)
+          }
+        }
+      }
+      None => ()
+    }
+    return Ok(req)
   }
   let rt_kind = match station_drivers::runtime_kind_from_str(runtime) {
     Some(k) => k
@@ -1220,6 +1331,7 @@ pub fn WholeAgents::resolve_profile_for_create(
   model : Option[String],
   now_ms : Int64,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
+  allowed_models~ : Map[String, Array[String]] = Map::new(),
 ) -> Result[String, String] {
   let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
   let home_opt = if self.config.home_ws.length() > 0 { Some(self.config.home_ws) } else { None }
@@ -1240,6 +1352,10 @@ pub fn WholeAgents::resolve_profile_for_create(
     sep,
     now_ms,
     discovered_models=discovered_models,
+    allowed_models=allowed_models,
+    // A model asked for runs only on a profile that runs it (`lifecycle.ts` `accounts.pick(..., true)`): never
+    // a Free account picked for a Pro model because no other is left.
+    strict=match model { Some(m) => m.length() > 0, None => false },
   )
 }
 
@@ -1279,7 +1395,16 @@ pub fn WholeAgents::create_session(
     profile
   } else {
     let discovered_models = read_profile_status_models_from_db(st.db)
-    match self.resolve_profile_for_create(profile, runtime, effective_ws, model, now_ms, discovered_models=discovered_models) {
+    let allowed_models = read_profile_status_allowed_from_db(st.db)
+    match self.resolve_profile_for_create(
+      profile,
+      runtime,
+      effective_ws,
+      model,
+      now_ms,
+      discovered_models=discovered_models,
+      allowed_models=allowed_models,
+    ) {
       Ok(p) => p
       Err(e) => return Err(e)
     }
