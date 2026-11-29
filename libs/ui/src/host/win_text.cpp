@@ -160,6 +160,65 @@ static DWRITE_PIXEL_GEOMETRY detect_pixel_geometry(void) {
 
 static bool use_cleartype(double sc) { return params_ct != NULL && sc < 1.25; }
 
+// Whether any built-in fallback/default family (Segoe UI, Consolas, Microsoft YaHei) may contain a color font;
+// initialized fail-safe true and cleared once verified in init().
+static bool builtins_may_be_color = true;
+static bool serif_may_be_color = true;
+
+static bool font_family_may_be_color(IDWriteFontFamily *fam) {
+  if (!fam) return true;
+  UINT32 n = fam->GetFontCount();
+  if (n == 0) return true;
+  for (UINT32 i = 0; i < n; i++) {
+    IDWriteFont *font = NULL;
+    if (FAILED(fam->GetFont(i, &font)) || !font) return true;
+    IDWriteFontFace *ff = NULL;
+    bool color = true;
+    if (SUCCEEDED(font->CreateFontFace(&ff)) && ff) {
+      IDWriteFontFace2 *f2 = NULL;
+      if (SUCCEEDED(ff->QueryInterface(__uuidof(IDWriteFontFace2), (void **)&f2)) && f2) {
+        color = f2->IsColorFont() != FALSE;
+        f2->Release();
+      }
+      ff->Release();
+    }
+    font->Release();
+    if (color) return true;
+  }
+  return false;
+}
+
+static bool collection_may_be_color(IDWriteFontCollection *fc) {
+  if (!fc) return true;
+  UINT32 n = fc->GetFontFamilyCount();
+  if (n == 0) return true;
+  for (UINT32 i = 0; i < n; i++) {
+    IDWriteFontFamily *fam = NULL;
+    if (FAILED(fc->GetFontFamily(i, &fam)) || !fam) return true;
+    bool color = font_family_may_be_color(fam);
+    fam->Release();
+    if (color) return true;
+  }
+  return false;
+}
+
+static bool system_family_may_be_color(const WCHAR *name) {
+  IDWriteFontCollection *fc = NULL;
+  if (FAILED(dw->GetSystemFontCollection(&fc, FALSE)) || !fc) return true;
+  UINT32 at = 0;
+  BOOL there = FALSE;
+  bool color = true;
+  if (SUCCEEDED(fc->FindFamilyName(name, &at, &there)) && there) {
+    IDWriteFontFamily *fam = NULL;
+    if (SUCCEEDED(fc->GetFontFamily(at, &fam)) && fam) {
+      color = font_family_may_be_color(fam);
+      fam->Release();
+    }
+  }
+  fc->Release();
+  return color;
+}
+
 // The system's font collection's family named `name` (its index), if there is one.
 static bool system_family(const WCHAR *name) {
   IDWriteFontCollection *fc = NULL;
@@ -196,6 +255,15 @@ static void init(void) {
     b->AddMapping(latin, sizeof latin / sizeof latin[0], latin_fonts, 2, NULL, NULL, NULL, 1.0f);
   }
   has_emoji_face = system_family(L"Segoe UI Emoji");
+  builtins_may_be_color =
+      system_family_may_be_color(FAMILY) ||
+      (wcscmp(FAMILY, L"Segoe UI") != 0 && system_family_may_be_color(L"Segoe UI")) ||
+      (has_segoe_var_small && system_family_may_be_color(L"Segoe UI Variable Small")) ||
+      (has_segoe_var_display && system_family_may_be_color(L"Segoe UI Variable Display")) ||
+      system_family_may_be_color(MONO) ||
+      system_family_may_be_color(L"Microsoft YaHei UI") ||
+      (system_family(L"Microsoft YaHei") && system_family_may_be_color(L"Microsoft YaHei"));
+  serif_may_be_color = system_family_may_be_color(SERIF);
   dw->GetSystemFontFallback(&sys);
   b->AddMappings(sys);
   b->CreateFontFallback(&fallback);
@@ -252,8 +320,9 @@ static struct {
   int n;
   IDWriteFontCollection1 *fc;
   WCHAR family[128];
-  bool system;  // a family installed here (mb_host_face_add_family): the system's collection, no files of its own
-  bool no_lig;  // programming/contextual ligatures disabled on this slot
+  bool system;        // a family installed here (mb_host_face_add_family): the system's collection, no files of its own
+  bool no_lig;        // programming/contextual ligatures disabled on this slot
+  bool may_be_color;  // fail-safe true if any font in this face may be a color font (IsColorFont)
 } faces[MB_FACES];
 // fonts given as bytes: DirectWrite's in-memory loader (it keeps a copy of each)
 static IDWriteInMemoryFontFileLoader *mem_loader;
@@ -299,6 +368,7 @@ static bool face_build(int f) {
     if (faces[f].fc) faces[f].fc->Release();
     faces[f].fc = fc;
     faces[f].system = false;
+    faces[f].may_be_color = collection_may_be_color(fc);
     fc = NULL;
   }
   if (names) names->Release();
@@ -369,6 +439,7 @@ extern "C" void mb_host_face_clear(int32_t f) {
   if (faces[f].fc) faces[f].fc->Release();
   faces[f].fc = NULL;
   faces[f].system = false;
+  faces[f].may_be_color = false;
   face_changed(f);
 }
 
@@ -406,6 +477,7 @@ extern "C" int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
   faces[f].fc = NULL;
   memcpy(faces[f].family, name, sizeof(name));
   faces[f].system = true;
+  faces[f].may_be_color = system_family_may_be_color(name);
   face_changed(f);
   return 1;
 }
@@ -729,8 +801,18 @@ static uint32_t code_at(const WCHAR *s, int len, int i, int *n) {
 // next character: 1️⃣ before 整 drawn as a box across both). Each such sequence, with the ZWJ sequence or skin tone
 // that goes on from it (❤️‍🔥), set in Segoe UI Emoji, as Edge and Chrome set it; one its base is not in falls back as
 // any other text.
+static bool cluster_needs_color_probe(const WCHAR *s, int len, int style) {
+  if (builtins_may_be_color || len != 1) return true;
+  if ((style & 4) && serif_may_be_color) return true;
+  int f = face_id(style);
+  if (f > 0 && faces[f].may_be_color) return true;
+  WCHAR c = s[0];
+  if ((c >= 0x0020 && c <= 0x007E) || (c >= 0x4E00 && c <= 0x9FFF)) return false;
+  return true;
+}
+
 static void emoji_sequences(IDWriteTextLayout *l, const WCHAR *s, int len) {
-  if (!has_emoji_face) return;
+  if (!has_emoji_face || len <= 1) return;
   for (int i = 0; i < len;) {
     int bn;
     uint32_t b = code_at(s, len, i, &bn);
@@ -785,7 +867,7 @@ static IDWriteTextLayout *make_layout(const WCHAR *s, int len, double size, int 
   return l;
 }
 
-#define LAYOUT_CACHE_CAP 256
+#define LAYOUT_CACHE_CAP 1024
 static struct {
   int key;
   IDWriteTextLayout *l;
@@ -1267,16 +1349,12 @@ struct Drawn {
   ClusterBounds bounds;
 };
 
-static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) {
+static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb, bool need_color_probe = true) {
   if (cb->valid) {
     if (l->GetMaxWidth() != (FLOAT)cb->box_w) l->SetMaxWidth((FLOAT)cb->box_w);
     if (l->GetMaxHeight() != (FLOAT)cb->box_h) l->SetMaxHeight((FLOAT)cb->box_h);
     return;
   }
-  bool check_weight = (weight > 400 && weight < 700);
-  ColorProbe probe;
-  probe.check_weight = check_weight;
-  l->Draw(NULL, &probe, 0, 0);
   DWRITE_TEXT_METRICS tm;
   DWRITE_LINE_METRICS lm;
   UINT32 nl = 0;
@@ -1286,11 +1364,21 @@ static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) 
   l->SetMaxHeight(tm.height);
   DWRITE_OVERHANG_METRICS om;
   l->GetOverhangMetrics(&om);
+  bool check_weight = (weight > 400 && weight < 700);
+  int color = 0;
+  int static_weight = 0;
+  if (check_weight || need_color_probe) {
+    ColorProbe probe;
+    probe.check_weight = check_weight;
+    l->Draw(NULL, &probe, 0, 0);
+    color = probe.color;
+    static_weight = probe.static_weight;
+  }
   // the ink box in layout coordinates (y down, the baseline at lm.baseline);
   // color glyphs and blanks use the typographic box
   double x0 = -om.left, y0 = -om.top;
   double x1 = tm.widthIncludingTrailingWhitespace + om.right, y1 = tm.height + om.bottom;
-  if (probe.color || x1 - x0 <= 0 || y1 - y0 <= 0) {
+  if (color || x1 - x0 <= 0 || y1 - y0 <= 0) {
     x0 = 0;
     y0 = 0;
     x1 = tm.widthIncludingTrailingWhitespace;
@@ -1303,8 +1391,8 @@ static void measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb) 
   cb->base = nl ? lm.baseline : 0;
   cb->box_w = tm.widthIncludingTrailingWhitespace;
   cb->box_h = tm.height;
-  cb->color = probe.color;
-  cb->static_weight = probe.static_weight;
+  cb->color = color;
+  cb->static_weight = static_weight;
   cb->valid = true;
 }
 
@@ -1371,17 +1459,19 @@ static inline uint8_t fine_cover_from_sum(int sum) {
 }
 
 static void fine_downsample_nogrow(const uint8_t *src, UINT stride, int pw, int ph, uint8_t *px) {
+  static_assert(FINE == 4, "fine_downsample_nogrow assumes FINE == 4");
   for (int y = 0; y < ph; y++) {
-    const uint8_t *row0 = src + (size_t)(y * FINE) * stride;
-    for (int x = 0; x < pw; x++) {
-      int inv = 0;
-      const uint8_t *cell = row0 + (size_t)(x * FINE) * 4;
-      for (int j = 0; j < FINE; j++) {
-        const uint8_t *s = cell + (size_t)j * stride;
-        for (int k = 0; k < FINE; k++) inv += s[k * 4 + 1];
-      }
-      uint8_t c = fine_cover_from_sum(255 * FINE * FINE - inv);
-      uint8_t *o = px + ((size_t)y * pw + x) * 4;
+    const uint8_t *r0 = src + (size_t)(y * 4) * stride;
+    const uint8_t *r1 = r0 + stride;
+    const uint8_t *r2 = r1 + stride;
+    const uint8_t *r3 = r2 + stride;
+    uint8_t *o = px + (size_t)y * pw * 4;
+    for (int x = 0; x < pw; x++, r0 += 16, r1 += 16, r2 += 16, r3 += 16, o += 4) {
+      int inv = r0[1] + r0[5] + r0[9] + r0[13] +
+                r1[1] + r1[5] + r1[9] + r1[13] +
+                r2[1] + r2[5] + r2[9] + r2[13] +
+                r3[1] + r3[5] + r3[9] + r3[13];
+      uint8_t c = fine_cover_from_sum(255 * 16 - inv);
       o[0] = o[1] = o[2] = o[3] = c;
     }
   }
@@ -1604,6 +1694,7 @@ struct Ahead {
   double scale;
   double size;
   int weight;
+  bool need_color_probe;
   ClusterBounds bounds;
   uint8_t want_mask;
   uint8_t first_mask;
@@ -1627,6 +1718,14 @@ struct AheadQueue {
 static CRITICAL_SECTION ahead_lock;
 static CONDITION_VARIABLE ahead_more;
 static int ahead_started;
+// (under ahead_lock) true while the frames' thread is actively rasterizing misses in frame_paint: workers pop
+// ahead_first from tail (avoiding FIFO lockstep collision with the UI head-scan) and pause ahead_rest until
+// mb_text_flush_ahead runs at frame end.
+static bool ahead_in_paint;
+// (the frames' thread's mirror of ahead_in_paint, and deferred remaining-phase keys flushed in one batch at frame end)
+static bool ahead_in_paint_local;
+static int *fg_pending;
+static int n_fg_pending, cap_fg_pending;
 // (under ahead_lock) what the threads are to draw: each glyph's first phases, an item a phase, before any of the rest
 // (an item a glyph)
 static AheadQueue ahead_first, ahead_rest;
@@ -1635,6 +1734,17 @@ static Ahead **ahead_of;  // by key, n_entries' room
 static int ahead_of_cap;
 static Ahead **ahead_order;
 static int order_head, order_n, order_cap;
+
+static void fg_pending_push(int key) {
+  if (n_fg_pending == cap_fg_pending) {
+    int cap = cap_fg_pending ? cap_fg_pending * 2 : 64;
+    int *next = (int *)realloc(fg_pending, (size_t)cap * sizeof(int));
+    if (!next) return;
+    fg_pending = next;
+    cap_fg_pending = cap;
+  }
+  fg_pending[n_fg_pending++] = key;
+}
 
 static void ahead_free(Ahead *a) {
   if (a->format) a->format->Release();
@@ -1667,6 +1777,12 @@ static Ahead *queue_pop(AheadQueue *q) {
   return a;
 }
 
+// The last of `q`, taken out with its hold (under ahead_lock; `q` not empty).
+static Ahead *queue_pop_back(AheadQueue *q) {
+  q->n--;
+  return q->at[(q->head + q->n) % q->cap];
+}
+
 // A hold on `a` let go (under ahead_lock): whether it was the last, `a` to be freed (outside the lock).
 static bool ahead_unref(Ahead *a) {
   return --a->refs == 0;
@@ -1697,23 +1813,31 @@ static bool ahead_begin_phase(Ahead *a, int s) {
   return !drop_now;
 }
 
-static void ahead_finish_phase(Ahead *a, int s, bool built, Drawn d) {
+static void ahead_finish_phase_ex(Ahead *a, int s, bool built, Drawn d, bool unref, bool *free_out) {
   uint8_t bit = (uint8_t)(1 << s);
   EnterCriticalSection(&ahead_lock);
   a->drawing_mask &= (uint8_t)~bit;
   bool skipped = (a->skip_mask & bit) != 0;
   a->skip_mask &= (uint8_t)~bit;
   if (built && !a->dropped && !skipped) {
+    if (d.bounds.valid && !a->bounds.valid) a->bounds = d.bounds;
     a->drawn[s] = d;
     a->have_mask |= bit;
   } else {
     free(d.px);
   }
+  if (unref && free_out) *free_out = ahead_unref(a);
   LeaveCriticalSection(&ahead_lock);
 }
 
+static void ahead_finish_phase(Ahead *a, int s, bool built, Drawn d) {
+  ahead_finish_phase_ex(a, s, built, d, false, NULL);
+}
+
 // A thread drawing ahead (with a target of its own, on COM's multithreaded apartment): a glyph's first phase not begun,
-// the oldest asked, else the rest of a glyph's phases, each phase given to the frames' thread as it is drawn.
+// oldest asked while outside paint or newest asked while frame_paint is actively rasterizing misses (meeting the UI
+// thread's head-scan in the middle instead of colliding in lockstep), else the rest of a glyph's phases when not in
+// paint, each phase given to the frames' thread as it is drawn.
 static DWORD WINAPI ahead_thread(void *) {
   CoInitializeEx(NULL, COINIT_MULTITHREADED);
   Target t = {};
@@ -1726,9 +1850,10 @@ static DWORD WINAPI ahead_thread(void *) {
     uint8_t claim = 0;
     int want_prio = THREAD_PRIORITY_BELOW_NORMAL;
     for (;;) {
-      while (ahead_first.n == 0 && ahead_rest.n == 0) SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
+      while (ahead_first.n == 0 && (ahead_in_paint || ahead_rest.n == 0))
+        SleepConditionVariableCS(&ahead_more, &ahead_lock, INFINITE);
       if (ahead_first.n) {
-        a = queue_pop(&ahead_first);
+        a = ahead_in_paint ? queue_pop_back(&ahead_first) : queue_pop(&ahead_first);
         uint8_t f = (uint8_t)(a->want_mask & a->first_mask);
         claim = (uint8_t)(f & -f);
         want_prio = THREAD_PRIORITY_NORMAL;
@@ -1750,13 +1875,19 @@ static DWORD WINAPI ahead_thread(void *) {
     a->want_mask &= (uint8_t)~claim;
     a->first_mask &= (uint8_t)~claim;
     a->drawing_mask |= claim;
+    ClusterBounds cb = a->bounds;
     LeaveCriticalSection(&ahead_lock);
     if (want_prio != cur_prio) {
       if (SetThreadPriority(GetCurrentThread(), want_prio) != 0) cur_prio = want_prio;
     }
     IDWriteTextLayout *l = t.d2d && t.wic ? layout_with(a->text, a->len, a->format, a->typography) : NULL;
-    ClusterBounds cb = a->bounds;
-    if (l) measure_bounds(l, a->weight, &cb);
+    if (l) measure_bounds(l, a->weight, &cb, a->need_color_probe);
+    int last_s = -1;
+    for (int s = 0; s < SUB_COUNT; s++) {
+      if (claim & (1 << s)) last_s = s;
+    }
+    bool unreffed = false;
+    bool free_it = false;
     for (int s = 0; s < SUB_COUNT; s++) {
       uint8_t bit = (uint8_t)(1 << s);
       if (!(claim & bit)) continue;
@@ -1764,12 +1895,16 @@ static DWORD WINAPI ahead_thread(void *) {
       Drawn d = {};
       bool built = l != NULL;
       if (built) draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, &t, &d);
-      ahead_finish_phase(a, s, built, d);
+      bool do_unref = (s == last_s);
+      ahead_finish_phase_ex(a, s, built, d, do_unref, &free_it);
+      if (do_unref) unreffed = true;
     }
     if (l) l->Release();
-    EnterCriticalSection(&ahead_lock);
-    bool free_it = ahead_unref(a);
-    LeaveCriticalSection(&ahead_lock);
+    if (!unreffed) {
+      EnterCriticalSection(&ahead_lock);
+      free_it = ahead_unref(a);
+      LeaveCriticalSection(&ahead_lock);
+    }
     if (free_it) ahead_free(a);
   }
 }
@@ -1802,6 +1937,18 @@ static void order_clear_ptr(Ahead *a) {
 
 // Everything asked for let go: the faces or the scale changed, and what is drawn with them with it.
 static void ahead_forget(void) {
+  n_fg_pending = 0;
+  if (cap_fg_pending > 1024) {
+    free(fg_pending);
+    fg_pending = NULL;
+    cap_fg_pending = 0;
+  }
+  ahead_in_paint_local = false;
+  if (ahead_started) {
+    EnterCriticalSection(&ahead_lock);
+    ahead_in_paint = false;
+    LeaveCriticalSection(&ahead_lock);
+  }
   for (int i = 0; i < n_entries; i++) entries[i].subs_queued = 0;
   for (int i = 0; i < order_n; i++) {
     int slot = (order_head + i) % order_cap;
@@ -1874,13 +2021,14 @@ static void ahead_ensure_started(void) {
   ahead_started = 1;
   InitializeCriticalSection(&ahead_lock);
   InitializeConditionVariable(&ahead_more);
+  ahead_in_paint = ahead_in_paint_local;
 #ifndef MB_WIN_AHEAD_NO_THREADS
   // (a page's few hundred glyphs drawn in the time a frame or two takes, over the cores there are, the frames'
   // thread's left to it)
   SYSTEM_INFO si;
   GetSystemInfo(&si);
   int threads = (int)si.dwNumberOfProcessors - 1;
-  threads = threads < 1 ? 1 : threads > 4 ? 4 : threads;
+  threads = threads < 1 ? 1 : threads > 6 ? 6 : threads;
   for (int i = 0; i < threads; i++) {
     HANDLE h = CreateThread(NULL, 0, ahead_thread, NULL, 0, NULL);
     if (h) SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL), CloseHandle(h);
@@ -1932,6 +2080,7 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first) {
   a->scale = text_scale;
   a->size = e->size;
   a->weight = e->weight;
+  a->need_color_probe = cluster_needs_color_probe(pool + e->off, e->len, e->style);
   a->bounds = e->bounds;
   a->want_mask = mask;
   a->first_mask = (uint8_t)(first & mask);
@@ -2021,10 +2170,38 @@ extern "C" void mb_host_glyphs_ahead(int32_t *keys, int32_t n) {
   if (asked) WakeAllConditionVariable(&ahead_more);
 }
 
+// Flush deferred remaining-phase prewarm keys recorded during foreground rasterize() misses and resume ahead_rest
+// once frame_paint completes (called at the start of mb_render_present_opts).
+extern "C" void mb_text_flush_ahead(void) {
+  int asked = 0;
+  if (dw && n_fg_pending > 0) {
+    for (int i = 0; i < n_fg_pending; i++) {
+      int k = fg_pending[i];
+      if (k < 0 || k >= n_entries) continue;
+      uint8_t rem = (uint8_t)(SUB_ALL & ~entries[k].subs_queued);
+      if (rem && ahead_enqueue_phases(k, rem, 0)) asked++;
+    }
+    n_fg_pending = 0;
+  } else {
+    n_fg_pending = 0;
+  }
+  bool wake_rest = false;
+  if (ahead_in_paint_local) {
+    ahead_in_paint_local = false;
+    if (ahead_started) {
+      EnterCriticalSection(&ahead_lock);
+      ahead_in_paint = false;
+      wake_rest = (ahead_rest.n > 0);
+      LeaveCriticalSection(&ahead_lock);
+    }
+  }
+  if (asked > 0 || wake_rest) WakeAllConditionVariable(&ahead_more);
+}
+
 // Glyph `full_key` drawn in white, a pixel round its bounds: its box (in its entry) and its picture, held for
 // mb_host_glyph_put (where it goes in the atlas is MoonBit's: hostapi's atlas.mbt). From what was drawn ahead of it
-// when ready, else drawn here using cached cluster bounds and layout; remaining subpixel phases are queued ahead only
-// once this glyph is actually requested at a second distinct phase.
+// when ready, else drawn here using cached cluster bounds and layout; remaining subpixel phases are deferred into
+// fg_pending and flushed once per frame by mb_text_flush_ahead so workers do not contend on ahead_rest mid-paint.
 static void rasterize(int full_key) {
   int key = full_key & 0x03FFFFFF;
   int sub = (full_key >> 26) & 7;
@@ -2038,8 +2215,16 @@ static void rasterize(int full_key) {
   glyph_entry *e = &entries[key];
   bool moved = e->subs_queued != 0 && (e->subs_queued & bit) == 0;
   if (!drawn_ahead(key, sub, &d)) {
+    if (!ahead_in_paint_local) {
+      ahead_in_paint_local = true;
+      if (ahead_started) {
+        EnterCriticalSection(&ahead_lock);
+        ahead_in_paint = true;
+        LeaveCriticalSection(&ahead_lock);
+      }
+    }
     IDWriteTextLayout *l = main_layout_for(key);
-    measure_bounds(l, e->weight, &e->bounds);
+    measure_bounds(l, e->weight, &e->bounds, cluster_needs_color_probe(pool + e->off, e->len, e->style));
     draw_cluster(l, &e->bounds, text_scale, sub_dx(sub) / text_scale, e->size, e->weight, &main_target, &d);
   } else if (!e->bounds.valid && d.bounds.valid) {
     e->bounds = d.bounds;
@@ -2047,7 +2232,7 @@ static void rasterize(int full_key) {
   e->subs_queued |= bit;
   if (moved) {
     uint8_t rem = (uint8_t)(SUB_ALL & ~e->subs_queued);
-    if (rem && ahead_enqueue_phases(key, rem, 0)) WakeAllConditionVariable(&ahead_more);
+    if (rem) fg_pending_push(key);
   }
   if (d.px) {
     held_key = full_key;

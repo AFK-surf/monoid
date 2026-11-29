@@ -1129,3 +1129,141 @@ test "words_ahead retries exact phased keys at same origin_x without glyph_moves
   assert_eq(asked, first, msg="expected explicit words_ahead retry to re-dispatch exact phased keys")
   fake_ahead.val = None
 }
+
+///|
+test "mid-paint view_rephase dispatches batch glyphs_ahead for shifted cached ViewBlock with zero duplicates" {
+  let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: false }
+  let sample = "缓存块平移子像素重排批量预热验证"
+  let shift_x = @signals.signal(16.0)
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=120.0, scale=2.0)
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(400.0))).padding(By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) })) |> ignore
+      p.box(fn(v) { v.words(Is(sample), look~) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // Shift by +0.25px (+0.125pt at scale=2.0): triggers view_rephase on cached ViewBlock without rebuilding text layout.
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  shift_x.set(16.0 + 0.25 / 2.0)
+  t.draw()
+  let first_rephase_n = asked.length()
+  assert_true(first_rephase_n >= 10, msg="expected view_rephase mid-paint batch prewarm >= 10, got \{first_rephase_n}")
+  let seen : Map[Int, Bool] = Map([])
+  for k in asked {
+    assert_true(!seen.contains(k), msg="duplicate key dispatched in view_rephase prewarm: \{k}")
+    seen[k] = true
+  }
+  let (placed, hit, _) = ahead_hits(asked)
+  assert_true(placed >= first_rephase_n)
+  assert_eq(hit, first_rephase_n, msg="expected every mid-paint prewarmed view_rephase key to be placed")
+  // Subsequent frame at the exact same shifted origin_x has all phased keys cached -> zero new dispatches.
+  asked.clear()
+  t.draw()
+  fake_ahead.val = None
+  assert_eq(asked.length(), 0, msg="expected zero dispatches when view_rephase glyphs are already cached")
+}
+
+///|
+test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blocks with zero duplicates" {
+  let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: true }
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  let t = Tester::new(fn(_c) {  }, w=361.0, h=240.0, scale=2.0)
+  t.latin_advances(
+    FixedArray::makei(95, fn(i) { 0.45 + (i % 7).to_double() * 0.037 }),
+    FixedArray::makei(95, fn(i) { 0.48 + (i % 5).to_double() * 0.041 }),
+  )
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(361.0))) |> ignore
+      // Centered plain text: painted ox + dx differs from left-aligned layout origin prediction.
+      p.box(fn(v) {
+        v
+        .width(Is(Some(361.0)))
+        .words_centered(Is(true))
+        .words(
+          Is("居中对齐普通文本在绘制期补齐缺失相位abcdefgh"),
+          look~,
+        )
+        |> ignore
+      })
+      |> ignore
+      // Centered rich text: painted ox + dx differs from left-aligned layout origin prediction.
+      p.box(fn(v) {
+        v
+        .width(Is(Some(361.0)))
+        .words_centered(Is(true))
+        .words_runs(
+          Is([
+            @view.words_run("居中富文本前半段"),
+            @view.words_run("粗体后半段xyz123", weight=700),
+          ]),
+          look~,
+        )
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  fake_ahead.val = None
+  // Every single painted glyph phase must have been prewarmed (layout + mid-paint combined) with ZERO duplicates.
+  let seen : Map[Int, Bool] = Map([])
+  for k in asked {
+    assert_true(!seen.contains(k), msg="duplicate (key, phase) across layout + mid-paint prewarm: \{k}")
+    seen[k] = true
+  }
+  let (placed, hit, _) = ahead_hits(asked)
+  assert_true(placed > 30, msg="expected > 30 placed glyphs, got \{placed}")
+  assert_eq(hit, placed, msg="expected 100% painted glyphs prewarmed including centered lines (\{hit}/\{placed})")
+}
+
+///|
+test "mid-paint prewarm skips glyphs_by callback blocks and undoes tiny (< 4) batch marks cleanly" {
+  let look = { ..@view.words_plain, size: 15.0, line: 22.0, wrap: false }
+  let asked : Array[Int] = []
+  let seen_indices : Array[Int] = []
+  let t = Tester::new(fn(_c) {  }, w=300.0, h=120.0, scale=2.0)
+  // 1. Tiny batch (< 4) undoes optimistic paint_ahead_asked marks so a larger block later in the frame can batch them.
+  fake_ahead.val = Some(asked)
+  paint_ahead_clear()
+  paint_ahead_push(101)
+  paint_ahead_push(102)
+  paint_ahead_flush()
+  assert_eq(asked.length(), 0)
+  paint_ahead_push(101)
+  paint_ahead_push(102)
+  paint_ahead_push(103)
+  paint_ahead_push(104)
+  paint_ahead_flush()
+  assert_eq(asked, [101, 102, 103, 104])
+  paint_ahead_clear()
+  asked.clear()
+
+  // 2. View::glyphs_by (glyph_look is Some) must see exact 0..N-1 indices without double-advancing glyph_n.
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(300.0))) |> ignore
+      p.box(fn(v) {
+        v
+        .width(Is(Some(300.0)))
+        .words_centered(Is(true))
+        .glyphs_by(Is(0), fn(_, at) {
+          seen_indices.push(at.index)
+          { alpha: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, sx: 1.0 }
+        })
+        .words(Is("逐字回调索引验证"), look~)
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  fake_ahead.val = None
+  assert_eq(seen_indices, [0, 1, 2, 3, 4, 5, 6, 7])
+}
