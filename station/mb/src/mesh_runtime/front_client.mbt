@@ -158,19 +158,20 @@ pub struct Came {
 }
 
 ///|
-/// What a connection's other end opened, taken in turn in the order it opened them; none once the connection is gone
-/// (`Incoming`): one with its index waits for those before it; one from a front before the index goes as it came.
+/// What a connection's other end opened (`Incoming`): stream 0 (credential/control) is always delivered before any
+/// later stream (`index > 0`), without head-of-line blocking streams after 0 behind a missing or stalled index.
+/// One from a front before the index goes as it came; none once the connection is gone.
 pub struct Incoming {
   priv came : Array[Came]
-  priv early : Map[Int64, Came?]
-  priv mut next_index : Int64
+  priv early : Map[Int64, Came]
+  priv mut first_done : Bool
   priv mut taker : @effect.Deferred[Came?]?
   priv mut ended : Bool
 }
 
 ///|
 pub fn Incoming::new() -> Incoming {
-  { came: [], early: Map([]), next_index: 0L, taker: None, ended: false }
+  { came: [], early: Map([]), first_done: false, taker: None, ended: false }
 }
 
 ///|
@@ -180,36 +181,52 @@ pub fn Incoming::give(self : Incoming, s : Came, index? : Int64? = None) -> Unit
     return s.held.destroy()
   }
   guard index is Some(i) else { return self.put(s) }
-  if i != self.next_index {
-    self.early[i] = Some(s)
+  if i < 0L {
+    return s.held.destroy()
+  }
+  if self.first_done {
+    if i == 0L {
+      return s.held.destroy()
+    }
+    return self.put(s)
+  }
+  if i == 0L {
+    self.first_done = true
+    self.put(s)
+    self.drain_early()
     return
   }
-  self.put(s)
-  self.on_from(self.next_index + 1L)
+  if self.early.contains(i) {
+    return s.held.destroy()
+  }
+  self.early[i] = s
 }
 
 ///|
-/// The stream of index `index` is not coming here (the front answers it).
+/// Stream 0 is not coming here (the front answers it): release any streams waiting behind it.
 pub fn Incoming::skip(self : Incoming, index : Int64) -> Unit {
-  if self.ended {
+  if self.ended || self.first_done || index != 0L {
     return
   }
-  if index != self.next_index {
-    self.early[index] = None
-    return
-  }
-  self.on_from(index + 1L)
+  self.first_done = true
+  self.drain_early()
 }
 
 ///|
-fn Incoming::on_from(self : Incoming, from : Int64) -> Unit {
-  self.next_index = from
-  while self.early.get(self.next_index) is Some(next) {
-    self.early.remove(self.next_index)
-    if next is Some(s) {
+fn Incoming::drain_early(self : Incoming) -> Unit {
+  if self.early.is_empty() {
+    return
+  }
+  let keys : Array[Int64] = []
+  for k, _ in self.early {
+    keys.push(k)
+  }
+  keys.sort()
+  for k in keys {
+    if self.early.get(k) is Some(s) {
+      self.early.remove(k)
       self.put(s)
     }
-    self.next_index += 1L
   }
 }
 
@@ -245,10 +262,8 @@ pub fn Incoming::end(self : Incoming) -> Unit {
     s.held.destroy()
   }
   self.came.clear()
-  for _, s in self.early {
-    if s is Some(c) {
-      c.held.destroy()
-    }
+  for _, c in self.early {
+    c.held.destroy()
   }
   self.early.clear()
   if self.taker is Some(t) {
@@ -875,6 +890,7 @@ fn FrontConnection::new(front : Front, seen : Json) -> FrontConnection {
         if c.closed is None {
           c.closed = Some(jobj([("kind", jstr("other")), ("reason", jstr(message_of(e)))]))
         }
+        front.forget(conn)
         ignore(c.ended.succeed(message_of(e)))
       }, () => {
       let info = front.ask("conn.closed", args=[("conn", jnum(conn.to_double()))]) catch {
@@ -882,6 +898,7 @@ fn FrontConnection::new(front : Front, seen : Json) -> FrontConnection {
           if c.closed is None {
             c.closed = Some(jobj([("kind", jstr("other")), ("reason", jstr(message_of(e)))]))
           }
+          front.forget(conn)
           ignore(c.ended.succeed(message_of(e)))
           return
         }

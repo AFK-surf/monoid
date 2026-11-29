@@ -677,7 +677,9 @@ export class Link {
     return Effect.gen({ self: this }, function* () {
       const checkGuard = () => (guard && !guard() ? Effect.fail(new CoreError("auth_stale", "auth_stale")) : Effect.void);
       yield* checkGuard();
-      const stream = (opened = yield* Effect.mapError(this.conn.openBi(), cut));
+      const stream = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.tap(restore(Effect.mapError(this.conn.openBi(), cut)), (s) => Effect.sync(() => { opened = s; })),
+      );
       const taking = media > 0 && stream.receiveMediaDatagrams !== undefined ? yield* Effect.orElseSucceed(stream.receiveMediaDatagrams(media), () => false) : false;
       yield* checkGuard();
       const said = typeof head === "function" ? head(taking) : head;

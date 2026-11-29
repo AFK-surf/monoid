@@ -97,6 +97,7 @@ export class Bridge {
   #next = 1;
   readonly #waiting = new Map<number, Waiting>();
   readonly #orphanedBinds = new Set<number>();
+  readonly #orphanedStreams = new Set<number>();
 
   constructor(native: Native) {
     this.native = native;
@@ -104,10 +105,10 @@ export class Bridge {
 
   /// Operation `op`; interrupted, its answer is let go. A fetch and a dial (iroh.connect) are also cancelled in the
   /// shell: dropping only this waiter would leave its HTTP exchange alive through every subsequent retry on a weak
-  /// network, and a dial retransmitting for ten minutes. An interrupted `iroh.bind` cannot be cancelled mid-flight,
-  /// so its late handle is closed and forgotten as soon as the shell completes it. `givenUp`: once it succeeds, the
-  /// call is cancelled in the shell (`fetch.cancel`) and its answer still waited for, the cancellation's error or what
-  /// came first.
+  /// network, and a dial retransmitting for ten minutes. An interrupted `iroh.bind` or stream open/accept cannot be
+  /// cancelled mid-flight, so its late handle is closed/reset as soon as the shell completes it. `givenUp`: once it
+  /// succeeds, the call is cancelled in the shell (`fetch.cancel`) and its answer still waited for, the cancellation's
+  /// error or what came first.
   call(op: string, json: unknown, bytes: Uint8Array | null = null, givenUp?: Effect.Effect<void>): Effect.Effect<Answer, HostError> {
     return Effect.suspend(() => {
       const id = this.#next++;
@@ -120,6 +121,7 @@ export class Bridge {
           if (this.#waiting.delete(id)) {
             if (op === "fetch" || op === "iroh.connect") cancel();
             else if (op === "iroh.bind") this.#orphanedBinds.add(id);
+            else if (op === "conn.openBi" || op === "conn.openUni" || op === "conn.acceptBi") this.#orphanedStreams.add(id);
           }
         });
       });
@@ -150,6 +152,15 @@ export class Bridge {
           }
         } catch {
           // Ignore malformed JSON from a late orphaned bind answer.
+        }
+      } else if (this.#orphanedStreams.delete(id) && error === null && json !== null && json !== "") {
+        try {
+          const parsed = JSON.parse(json) as { id?: unknown };
+          if (typeof parsed?.id === "number") {
+            this.native.call(this.#next++, "istream.reset", JSON.stringify({ id: parsed.id, code: 0 }), null);
+          }
+        } catch {
+          // Ignore malformed JSON from a late orphaned stream answer.
         }
       }
       return;

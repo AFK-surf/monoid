@@ -163,6 +163,72 @@ test "incoming order returns stale/duplicate/ended streams for explicit FD close
   }
 }
 
+test "incoming order gates only stream 0 and never head-of-line blocks later indices" {
+  let ord = IncomingOrder::new()
+  // Streams 3 and 2 arrive before 0 (with index 1 missing/never skipped).
+  assert(
+    ord.give(
+      IncomingStreamItem::{ stream_id: 30.to_int64(), carry: Bytes::new(0) },
+      Some(3.to_int64()),
+    ) is None,
+  )
+  assert(
+    ord.give(
+      IncomingStreamItem::{ stream_id: 20.to_int64(), carry: Bytes::new(0) },
+      Some(2.to_int64()),
+    ) is None,
+  )
+  assert(ord.pop_ready() is None)
+  // Negative index is rejected for close.
+  match ord.give(
+    IncomingStreamItem::{ stream_id: 99.to_int64(), carry: Bytes::new(0) },
+    Some((-1).to_int64()),
+  ) {
+    Some(rej) => assert(rej.stream_id == 99.to_int64())
+    None => panic("expected negative index rejected")
+  }
+  // Stream 0 arrives: drains 0, then early streams in ascending index order despite missing index 1.
+  assert(
+    ord.give(
+      IncomingStreamItem::{ stream_id: 10.to_int64(), carry: Bytes::new(0) },
+      Some(0.to_int64()),
+    ) is None,
+  )
+  match ord.pop_ready() {
+    Some(it) => assert(it.stream_id == 10.to_int64())
+    None => panic("expected stream 0")
+  }
+  match ord.pop_ready() {
+    Some(it) => assert(it.stream_id == 20.to_int64())
+    None => panic("expected stream 2")
+  }
+  match ord.pop_ready() {
+    Some(it) => assert(it.stream_id == 30.to_int64())
+    None => panic("expected stream 3")
+  }
+  // After stream 0, a missing index 4 must not block index 5 or 6.
+  assert(
+    ord.give(
+      IncomingStreamItem::{ stream_id: 50.to_int64(), carry: Bytes::new(0) },
+      Some(5.to_int64()),
+    ) is None,
+  )
+  assert(
+    ord.give(
+      IncomingStreamItem::{ stream_id: 60.to_int64(), carry: Bytes::new(0) },
+      Some(6.to_int64()),
+    ) is None,
+  )
+  match ord.pop_ready() {
+    Some(it) => assert(it.stream_id == 50.to_int64())
+    None => panic("expected stream 5 immediately")
+  }
+  match ord.pop_ready() {
+    Some(it) => assert(it.stream_id == 60.to_int64())
+    None => panic("expected stream 6 immediately")
+  }
+}
+
 test "front control client enforces 32-scope cap and direct iroh envelopes match client/shell ABI" {
   let fc = FrontControlClient::new()
   // 33 scopes ignored

@@ -5502,6 +5502,25 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       None => ()
                                     }
                                     front_conns.remove(oid)
+                                    match pending_front_by_conn.get(oid) {
+                                      Some(sids) => {
+                                        pending_front_by_conn.remove(oid)
+                                        for si in 0..<sids.length() {
+                                          match front_streams.get(sids[si]) {
+                                            Some(fs) => if fs.streaming_active { (hooks.on_stream_abort)(ctx, sids[si]) }
+                                            None => ()
+                                          }
+                                          front_streams.remove(sids[si])
+                                          let _ = mux_mesh.call_async_raw(
+                                            builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sids[si]),
+                                            "tcp.close",
+                                            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sids[si]))])),
+                                            None,
+                                          )
+                                        }
+                                      }
+                                      None => ()
+                                    }
                                   } else if k == "out_pool_closed" && oid > 0L {
                                     let _ = peer_out_pool.evict_conn_by_id(oid)
                                   } else if k == "out_connect" && oid > 0L {
