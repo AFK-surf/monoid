@@ -99,10 +99,12 @@ let ov_speed_span : @signals.Signal[Int] = @signals.signal(1, same=fn(a, b) { a 
 
 ///|
 fn ov_speed_spans() -> Array[String] {
-  if ov_en() {
-    ["6 hours", "24 hours", "7 days"]
-  } else {
-    ["6小时", "24小时", "7天"]
+  match @sf.language() {
+    "zh" => ["6小时", "24小时", "7天"]
+    "zh-TW" => ["6小時", "24小時", "7天"]
+    "ja" => ["6時間", "24時間", "7日間"]
+    "ko" => ["6시간", "24시간", "7일"]
+    _ => ["6 hours", "24 hours", "7 days"]
   }
 }
 
@@ -281,10 +283,16 @@ fn ov_speed_plot(points : Array[Double], top : Double, w : Double, h : Double) -
 ///|
 /// The speed chart's times under it, its span's from its start to now.
 fn ov_speed_hours() -> Array[String] {
-  let now = if ov_en() { "Now" } else { "现在" }
+  let now = ov_now_word()
   match ov_speed_span.get() {
     0 => ["-6h", "-4.5h", "-3h", "-1.5h", now]
-    2 => if ov_en() { ["-7d", "", "-3.5d", "", now] } else { ["-7天", "", "-3.5天", "", now] }
+    2 =>
+      match @sf.language() {
+        "zh" | "zh-TW" => ["-7天", "", "-3.5天", "", now]
+        "ja" => ["-7日", "", "-3.5日", "", now]
+        "ko" => ["-7일", "", "-3.5일", "", now]
+        _ => ["-7d", "", "-3.5d", "", now]
+      }
     _ => ["-24h", "-18h", "-12h", "-6h", now]
   }
 }
@@ -292,10 +300,13 @@ fn ov_speed_hours() -> Array[String] {
 ///|
 /// What a pool short of accounts says under its charts: how many more of its usual plan would keep it going.
 fn ov_needed_words(n : Int) -> String {
-  if ov_en() {
-    "Needs ~" + n.to_string() + (if n == 1 { " more account" } else { " more accounts" }) + " of this plan at current pace"
-  } else {
-    "按当前消耗速度，还需约 " + n.to_string() + " 个同档账号才能不断档"
+  let s = n.to_string()
+  match @sf.language() {
+    "zh" => "按当前消耗速度，还需约 " + s + " 个同档账号才能不断档"
+    "zh-TW" => "依目前消耗速度，還需約 " + s + " 個同級帳號才能不斷檔"
+    "ja" => "現在の消費ペースでは同プランのアカウントがあと約 " + s + " 件必要です"
+    "ko" => "현재 소모 속도 기준 동일 요금제 계정이 약 " + s + "개 더 필요합니다"
+    _ => "Needs ~" + s + (if n == 1 { " more account" } else { " more accounts" }) + " of this plan at current pace"
   }
 }
 
@@ -312,8 +323,19 @@ fn profiles_overview_reset() -> Unit {
 let ov_chart_h : Double = 118.0
 
 ///|
-fn ov_en() -> Bool {
-  @sf.language() == "en"
+fn ov_pick(zh : String, zh_tw : String, en : String, ja : String, ko : String) -> String {
+  match @sf.language() {
+    "zh" => zh
+    "zh-TW" => zh_tw
+    "ja" => ja
+    "ko" => ko
+    _ => en
+  }
+}
+
+///|
+fn ov_now_word() -> String {
+  ov_pick("现在", "現在", "Now", "現在", "지금")
 }
 
 ///|
@@ -418,14 +440,18 @@ fn ov_refill_minutes(s : String) -> Int {
 
 ///|
 fn ov_hours_short(h : Int) -> String {
-  let en = ov_en()
   if h <= 1 {
     "1h"
   } else if h < 36 {
     h.to_string() + "h"
   } else {
-    let d = (h + 12) / 24
-    if en { d.to_string() + "d" } else { d.to_string() + "天" }
+    let d = ((h + 12) / 24).to_string()
+    match @sf.language() {
+      "zh" | "zh-TW" => d + "天"
+      "ja" => d + "日"
+      "ko" => d + "일"
+      _ => d + "d"
+    }
   }
 }
 
@@ -446,30 +472,26 @@ fn ov_issue_short(e : Json?) -> String {
     let ck = text(p, "checkText")
     if ck != "" && ck != "可用" {
       ck
-    } else if ov_en() {
-      "Needs attention"
     } else {
-      "需处理"
+      ov_pick("需处理", "需處理", "Needs attention", "要対応", "조치 필요")
     }
   }
 }
 
 ///|
 fn ov_issue_action_label(e : Json?) -> String {
-  let en = ov_en()
   let p = field(e, "profile")
   let st = text(field(e, "state"), "text")
-  if !flag(e, "usable") && (st.contains("离线") || st.to_lower().contains("offline")) {
-    if en { "Open" } else { "查看" }
+  let open_word = fn() { ov_pick("查看", "檢視", "Open", "開く", "열기") }
+  if !flag(e, "usable") && (st.contains("离线") || st.contains("離線") || st.to_lower().contains("offline") || st.contains("オフライン") || st.contains("오프라인")) {
+    open_word()
   } else if text(e, "group") == "key" || text(field(p, "access"), "kind") != "subscription" {
-    if en { "Update key" } else { "更换 key" }
+    ov_pick("更换 key", "更換 key", "Update key", "キーを更新", "키 변경")
   } else if text(p, "kindText") != "终端里的登录" &&
-    (text(p, "checkTone") != "green" || st.contains("登录") || st.to_lower().contains("sign")) {
+    (text(p, "checkTone") != "green" || st.contains("登录") || st.contains("登入") || st.to_lower().contains("sign") || st.contains("サインイン") || st.contains("로그인")) {
     @sf.t("web-pages.signIn.again")
-  } else if en {
-    "Open"
   } else {
-    "查看"
+    open_word()
   }
 }
 
@@ -545,10 +567,13 @@ pub fn profiles_side_summary(list : Array[Json]) -> (String, String) {
   }
   let total = broken + waste
   if total > 0 {
-    let words = if ov_en() {
-      total.to_string() + " need attention"
-    } else {
-      total.to_string() + " 项需处理"
+    let s = total.to_string()
+    let words = match @sf.language() {
+      "zh" => s + " 项需处理"
+      "zh-TW" => s + " 項需處理"
+      "ja" => s + " 件の要対応"
+      "ko" => s + "건 조치 필요"
+      _ => s + " need attention"
     }
     (words, if broken > 0 { "red" } else { "amber" })
   } else {
@@ -851,16 +876,18 @@ fn ov_time_axis_node(parent : @view.View, lead : Double, labels : () -> Array[St
 
 ///|
 fn ov_quota_hours() -> Array[String] {
-  if ov_en() {
-    ["-2d", "Now", "+2d", "+4d", "+7d"]
-  } else {
-    ["-2天", "现在", "+2天", "+4天", "+7天"]
+  let now = ov_now_word()
+  match @sf.language() {
+    "zh" | "zh-TW" => ["-2天", now, "+2天", "+4天", "+7天"]
+    "ja" => ["-2日", now, "+2日", "+4日", "+7日"]
+    "ko" => ["-2일", now, "+2일", "+4일", "+7일"]
+    _ => ["-2d", now, "+2d", "+4d", "+7d"]
   }
 }
 
 ///|
 fn ov_burn_hours() -> Array[String] {
-  ["-24h", "-12h", if ov_en() { "Now" } else { "现在" }, "+12h", "+24h"]
+  ["-24h", "-12h", ov_now_word(), "+12h", "+24h"]
 }
 
 ///|
@@ -1073,13 +1100,19 @@ fn ov_charts_body_node(
     match active_pool() {
       Some(active) =>
         match active.exhaust_hours {
-          Some(eh) if eh <= 0 => active.now_pct.to_string() + (if ov_en() { "% · out now" } else { "% · 已断档" })
-          Some(eh) =>
-            if ov_en() {
-              active.now_pct.to_string() + "% · out in " + ov_hours_short(eh)
-            } else {
-              active.now_pct.to_string() + "% · " + ov_hours_short(eh) + "后断档"
+          Some(eh) if eh <= 0 =>
+            active.now_pct.to_string() + ov_pick("% · 已断档", "% · 已斷檔", "% · out now", "% · 枯渇", "% · 소진됨")
+          Some(eh) => {
+            let dur = ov_hours_short(eh)
+            let p = active.now_pct.to_string()
+            match @sf.language() {
+              "zh" => p + "% · " + dur + "后断档"
+              "zh-TW" => p + "% · " + dur + "後斷檔"
+              "ja" => p + "% · " + dur + "後に枯渇"
+              "ko" => p + "% · " + dur + " 후 소진"
+              _ => p + "% · out in " + dur
             }
+          }
           None => active.now_pct.to_string() + "%"
         }
       None => ""
@@ -1092,7 +1125,7 @@ fn ov_charts_body_node(
         // Chart 1: 额度与恢复
         col.gap(Is(6.0)) |> ignore
         ug_line_node(col, fn(h1) {
-          @sf.words_node(h1, fn() { if ov_en() { "Quota" } else { "额度与恢复" } }, fn() { ug_named_title })
+          @sf.words_node(h1, fn() { ov_pick("额度与恢复", "額度與恢復", "Quota", "利用枠と回復", "한도 및 회복") }, fn() { ug_named_title })
           .grow(Is(1.0))
           .basis(Is(Some(0.0)))
           .shrink(Is(1.0))
@@ -1141,7 +1174,7 @@ fn ov_charts_body_node(
             .basis(Is(Some(0.0)))
             .min_width(Is(Some(0.0)))
             .height(Is(Some(ov_chart_h)))
-            .says(By(fn() { Some(@view.said(Image, label=if ov_en() { "Quota" } else { "额度与恢复" })) }))
+            .says(By(fn() { Some(@view.said(Image, label=ov_pick("额度与恢复", "額度與恢復", "Quota", "利用枠と回復", "한도 및 회복"))) }))
             .rects(By(fn() { traj_plot.get().0 }))
             .shapes(By(fn() { traj_plot.get().1 }))
             .lines(By(fn() { traj_plot.get().2 }))
@@ -1158,7 +1191,7 @@ fn ov_charts_body_node(
           if share is Some(_) {
             h2.min_height(Is(Some(@sf.icon_button_side))) |> ignore
           }
-          @sf.words_node(h2, fn() { if ov_en() { "Net Pace" } else { "消耗速度" } }, fn() { ug_named_title })
+          @sf.words_node(h2, fn() { ov_pick("消耗速度", "消耗速度", "Net Pace", "消費ペース", "소모 속도") }, fn() { ug_named_title })
           .grow(Is(1.0))
           .basis(Is(Some(0.0)))
           .shrink(Is(1.0))
@@ -1213,7 +1246,7 @@ fn ov_charts_body_node(
             .basis(Is(Some(0.0)))
             .min_width(Is(Some(0.0)))
             .height(Is(Some(ov_chart_h)))
-            .says(By(fn() { Some(@view.said(Image, label=if ov_en() { "Net Pace" } else { "消耗速度" })) }))
+            .says(By(fn() { Some(@view.said(Image, label=ov_pick("消耗速度", "消耗速度", "Net Pace", "消費ペース", "소모 속도"))) }))
             .rects(By(fn() { net_plot.get().0 }))
             .lines(By(fn() { net_plot.get().1 }))
             |> ignore
@@ -1272,7 +1305,7 @@ fn ov_speed_section_node(parent : @view.View, points : () -> Array[Double], spee
   parent.box(fn(col) {
     col.gap(Is(6.0)).padding(Is((0.0, 16.0, 0.0, 0.0))) |> ignore
     ug_line_node(col, fn(h) {
-      @sf.words_node(h, fn() { if ov_en() { "Output speed" } else { "输出速度" } }, fn() { ug_named_title })
+      @sf.words_node(h, fn() { ov_pick("输出速度", "輸出速度", "Output speed", "出力速度", "출력 속도") }, fn() { ug_named_title })
       .grow(Is(1.0))
       .basis(Is(Some(0.0)))
       .shrink(Is(1.0))
@@ -1318,7 +1351,7 @@ fn ov_speed_section_node(parent : @view.View, points : () -> Array[Double], spee
           .basis(Is(Some(0.0)))
           .min_width(Is(Some(0.0)))
           .height(Is(Some(ov_chart_h)))
-          .says(By(fn() { Some(@view.said(Image, label=if ov_en() { "Output speed" } else { "输出速度" })) }))
+          .says(By(fn() { Some(@view.said(Image, label=ov_pick("输出速度", "輸出速度", "Output speed", "出力速度", "출력 속도"))) }))
           .shapes(By(fn() { speed_plot.get().0 }))
           .lines(By(fn() { speed_plot.get().1 }))
           |> ignore
@@ -1332,11 +1365,13 @@ fn ov_speed_section_node(parent : @view.View, points : () -> Array[Double], spee
       @sf.words_node(
         none,
         fn() {
-          if ov_en() {
-            "No timed calls of these models in this span"
-          } else {
-            "这段时间里没有这类模型的计时调用"
-          }
+          ov_pick(
+            "这段时间里没有这类模型的计时调用",
+            "這段時間內沒有此類模型的計時呼叫",
+            "No timed calls of these models in this span",
+            "この期間に該当モデルの計測済み呼び出しはありません",
+            "이 기간에 해당 모델의 측정된 호출이 없습니다",
+          )
         },
         fn() { @ui.text_style(size=Meta, leading=L5, wrap=true, w=Full, color=Data(@sf.theme().p.subtle)) },
       )
@@ -1437,12 +1472,16 @@ fn ov_alert_block(
         title_after_shown=fn() { plan() != "" },
         note=fn() {
           match now.get() {
-            Some((OvWaste(_, left, dur), _)) =>
-              if ov_en() {
-                left.to_string() + "% weekly unused · resets to zero in " + dur
-              } else {
-                "周额度剩 " + left.to_string() + "% 未用 · " + dur + "后重置清零"
+            Some((OvWaste(_, left, dur), _)) => {
+              let l = left.to_string()
+              match @sf.language() {
+                "zh" => "周额度剩 " + l + "% 未用 · " + dur + "后重置清零"
+                "zh-TW" => "週額度剩 " + l + "% 未用 · " + dur + "後重置歸零"
+                "ja" => "週間枠の " + l + "% が未使用 · " + dur + "後にリセット"
+                "ko" => "주간 한도 " + l + "% 미사용 · " + dur + " 후 초기화"
+                _ => l + "% weekly unused · resets to zero in " + dur
               }
+            }
             _ => ""
           }
         },
@@ -1601,7 +1640,7 @@ pub fn profiles_overview_node(
         })
         |> ignore
       } else if key == "alerts_head" {
-        @sf.section_heading_node(b, fn() { if ov_en() { "Needs attention" } else { "需处理" } })
+        @sf.section_heading_node(b, fn() { ov_pick("需处理", "需處理", "Needs attention", "要対応", "조치 필요") })
       } else if key.has_prefix("ab/") {
         ov_alert_block(b, core, open_profile, alerts, 0, fn() { key })
       } else if key.has_prefix("aw/") {

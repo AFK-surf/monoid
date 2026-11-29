@@ -114,10 +114,7 @@ fn viewer_to_readops_json(v : station_api::Viewer) -> base_codec::Json {
 }
 
 fn lang_to_readops_str(l : station_api::Lang) -> String {
-  match l {
-    station_api::Lang::En => "en"
-    station_api::Lang::Zh => "zh"
-  }
+  l.installer_code()
 }
 
 fn ro_parse_i64_param(req : station_api::ApiRequest, name : String) -> Result[Option[Int64], station_api::ApiError] {
@@ -1352,16 +1349,11 @@ pub fn ReadOpsPort::production(
       if h_from.is_some() != h_to.is_some() {
         return Err(station_api::ApiError::new(400, "history range needs both bounds"))
       }
-      let usage_words = match req.lang {
-        station_api::Lang::Zh => base_codec::json_obj([
-          ("untitled", base_codec::json_str("未命名")),
-          ("directMessage", base_codec::json_str("私聊")),
-        ])
-        station_api::Lang::En => base_codec::json_obj([
-          ("untitled", base_codec::json_str("Untitled")),
-          ("directMessage", base_codec::json_str("Direct message")),
-        ])
-      }
+      let ops_lang = api_lang_to_ops(req.lang)
+      let usage_words = base_codec::json_obj([
+        ("untitled", base_codec::json_str(station_ops::tr(ops_lang, "station.chat.untitled"))),
+        ("directMessage", base_codec::json_str(station_ops::tr(ops_lang, "station.chat.directMessage"))),
+      ])
       let args_fields : Array[(String, base_codec::Json)] = [
         ("lang", base_codec::json_str(lang_to_readops_str(req.lang))),
         ("from", base_codec::json_str(from_ms.to_string())),

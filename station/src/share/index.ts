@@ -77,7 +77,7 @@ import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { allowedIn } from "../sessions/config.ts";
-import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 
 type Json = any;
 
@@ -2801,7 +2801,7 @@ export class Sharing {
     if (!Array.isArray(served)) return null;
     const home = this.deps.cloud.home();
     if (home !== null && !served.includes(home)) {
-      const l: Lang = lang === "zh" || lang === "en" ? lang : stationLang();
+      const l: Lang = isLang(lang) ? lang : stationLang();
       throw new Refused(tr(l, "station.share.moveHome", { workspaces: served.join(", ") }));
     }
     return this.deps.cloud.fullMemberships().map((m) => m.workspace).filter((w) => w !== home && !served.includes(w));

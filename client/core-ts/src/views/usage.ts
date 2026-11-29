@@ -77,6 +77,15 @@ export function countIn(lang: Lang, n: number): string {
     if (n >= 1e9) return cut(n / 1e9, "B");
     if (n >= 1e6) return cut(n / 1e6, "M");
     if (n >= 1e4) return cut(n / 1e3, "K");
+  } else if (lang === "zh-TW") {
+    if (n >= 1e8) return cut(n / 1e8, "億");
+    if (n >= 1e4) return cut(n / 1e4, "萬");
+  } else if (lang === "ja") {
+    if (n >= 1e8) return cut(n / 1e8, "億");
+    if (n >= 1e4) return cut(n / 1e4, "万");
+  } else if (lang === "ko") {
+    if (n >= 1e8) return cut(n / 1e8, "억");
+    if (n >= 1e4) return cut(n / 1e4, "만");
   } else {
     if (n >= 1e8) return cut(n / 1e8, "亿");
     if (n >= 1e4) return cut(n / 1e4, "万");

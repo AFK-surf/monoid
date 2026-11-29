@@ -100,14 +100,10 @@ pub fn project_prefs(
     _ => ()
   }
   let lang_val = match prefs_m.get("language") {
-    Some(base_codec::Json::Str(s)) => if s == "en" { "en" } else { "zh" }
+    Some(base_codec::Json::Str(s)) => store::from_locale_lang(s)
     _ => match prefs_m.get("lang") {
-      Some(base_codec::Json::Str(s)) => if s == "en" { "en" } else { "zh" }
-      _ => if device_locale.length() > 0 && !device_locale.starts_with("zh") && !device_locale.starts_with("ZH") && !device_locale.starts_with("Zh") {
-        "en"
-      } else {
-        "zh"
-      }
+      Some(base_codec::Json::Str(s)) => store::from_locale_lang(s)
+      _ => store::from_locale_lang(device_locale)
     }
   }
   let app_kind = if device_app.length() > 0 { device_app } else { "desktop" }

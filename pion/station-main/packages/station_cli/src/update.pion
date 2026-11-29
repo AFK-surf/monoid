@@ -194,7 +194,7 @@ pub fn feed_url(channel : String, base : String) -> String {
 
 pub fn bundled_installer(app : String, lang : station_ops::Lang, os : station_ops::PlatformOs, sep : String = "/") -> String {
   let ext = cli_installer_ext(os)
-  nodepath::join(sep, [app, "bin", "install." + station_ops::lang_code(lang) + "." + ext])
+  nodepath::join(sep, [app, "bin", "install." + station_ops::installer_lang_code(lang) + "." + ext])
 }
 
 fn is_safe_release_file(file : String) -> Bool {
@@ -408,7 +408,7 @@ pub fn plan_update(
       ("STILLFAIL_CHANNEL", channel),
       ("STILLFAIL_RELEASE_SHA256", build.sha256),
       ("STILLFAIL_NODE_SHA256", build.node_sha256),
-      ("STILLFAIL_INSTALL_LANG", station_ops::lang_code(i18n.lang)),
+      ("STILLFAIL_INSTALL_LANG", station_ops::installer_lang_code(i18n.lang)),
     ],
     delta: delta,
   })
@@ -479,7 +479,7 @@ pub fn plan_back(
         ("STILLFAIL_CHANNEL", channel),
         ("STILLFAIL_RELEASE_SHA256", build.sha256),
         ("STILLFAIL_NODE_SHA256", build.node_sha256),
-        ("STILLFAIL_INSTALL_LANG", station_ops::lang_code(i18n.lang)),
+        ("STILLFAIL_INSTALL_LANG", station_ops::installer_lang_code(i18n.lang)),
       ],
       delta: None,
     },

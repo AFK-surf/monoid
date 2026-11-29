@@ -69,7 +69,11 @@ pub fn device_whose(d : Json?) -> String {
 /// Short kind label for compact sidebar rows (avoids truncation in narrow sidebars).
 fn device_kind_short(d : Json?) -> String {
   if text(d, "via") != "phone" && text(d, "kind") == "android_tv" {
-    if @sf.language() == "en" { "Android TV" } else { "安卓电视" }
+    match @sf.language() {
+      "zh" => "安卓电视"
+      "zh-TW" => "Android 電視"
+      _ => "Android TV"
+    }
   } else {
     device_kind_words(d)
   }
@@ -288,7 +292,7 @@ fn airplay_capabilities_text(d : Json?) -> String {
     push_cap("stream_audio")
     push_cap("volume")
   }
-  join(caps, if @sf.language() == "en" { ", " } else { "、" })
+  join(caps, match @sf.language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " })
 }
 
 ///|
@@ -925,10 +929,11 @@ fn android_tv_capabilities_heading(d : Json?) -> String {
   let protos = android_tv_protocols_text(json_strings(field(d, "protocols")))
   if protos == "" {
     base
-  } else if @sf.language() == "en" {
-    base + " (" + protos + ")"
   } else {
-    base + "（" + protos + "）"
+    match @sf.language() {
+      "zh" | "zh-TW" | "ja" => base + "（" + protos + "）"
+      _ => base + " (" + protos + ")"
+    }
   }
 }
 
@@ -960,7 +965,7 @@ fn android_tv_capabilities_text(d : Json?) -> String {
     push_cap(@sf.t("web-pages.devices.androidTv.cap.screenshot"))
     push_cap(@sf.t("web-pages.devices.androidTv.cap.adb"))
   }
-  join(caps, if @sf.language() == "en" { ", " } else { "、" })
+  join(caps, match @sf.language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " })
 }
 
 ///|

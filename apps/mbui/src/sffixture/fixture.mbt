@@ -2421,6 +2421,11 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
       }
       // the board's (board_fixture.mbt)
       board_prefs_into(o)
+      let chosen_lang = f_language(f)
+      if chosen_lang != "" {
+        o["language"] = Json::string(chosen_lang)
+        o["lang"] = Json::string(chosen_lang)
+      }
       if f.mode == "home-stale-build" {
         o["staleBuild"] = Json::boolean(true)
       }
@@ -3103,6 +3108,10 @@ let fixture_remote_tabs : Map[Int, Map[String, Json]] = Map([])
 let fixture_terminal_zooms : Map[Int, String] = Map([])
 
 ///|
+// kept across runs: by fixture_ids', each fixture's alone
+let fixture_languages : Map[Int, String] = Map([])
+
+///|
 // kept across runs: by fixture_ids', each fixture's alone (a screen's 画质 and 帧率 kept by the prefs: `screenQuality`,
 // `screenFps`)
 let fixture_screen_prefs : Map[Int, Map[String, Json]] = Map([])
@@ -3144,6 +3153,12 @@ fn f_remote_tabs(f : Fixture) -> Map[String, Json] {
 /// The fixture's terminals' zoom as the prefs keep it (`terminalZoom`, "" none).
 fn f_terminal_zoom(f : Fixture) -> String {
   fixture_terminal_zooms.get(fixture_id(f)).unwrap_or("")
+}
+
+///|
+/// The fixture's chosen UI language (`language` / `lang` in prefs; "" none).
+fn f_language(f : Fixture) -> String {
+  fixture_languages.get(fixture_id(f)).unwrap_or("")
 }
 
 ///|
@@ -3743,6 +3758,17 @@ pub fn fixture(mode : String) -> Source {
           match field(Some(params), "terminalZoom") {
             Some(String(z)) => fixture_terminal_zooms[fixture_id(f)] = z
             Some(Null) => fixture_terminal_zooms.remove(fixture_id(f))
+            _ => ()
+          }
+          match field(Some(params), "language") {
+            Some(String(l)) if l != "" => {
+              fixture_languages[fixture_id(f)] = l
+              @sf.set_language(Some(l))
+            }
+            Some(String(_)) | Some(Null) => {
+              fixture_languages.remove(fixture_id(f))
+              @sf.set_language(None)
+            }
             _ => ()
           }
           // a screen's 串流分辨率, 码率, 4:4:4, 手柄模拟鼠标, 帧率 and 跨系统快捷键映射 (null: default)

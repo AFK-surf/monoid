@@ -4971,7 +4971,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ),
           ("refused", []),
           // (the core's words of it: its requests wait; none where no vault of theirs is kept)
-          ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { "2 个待批准" } else { "1 个待批准" })),
+          ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { fill("android-settings.vault.waiting", [("n", "2")]) } else { fill("android-settings.vault.waiting", [("n", "1")]) })),
           ("statusBad", Json::boolean(!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_discover != ""))),
           ("thisDeviceText", str("林的 MacBook Pro")),
         ] +

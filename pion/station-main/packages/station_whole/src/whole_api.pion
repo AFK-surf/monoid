@@ -26,10 +26,13 @@ import "station_sessions"
 import "station_store"
 import "station_sys"
 
-fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
+pub fn api_lang_to_ops(lang : station_api::Lang) -> station_ops::Lang {
   match lang {
-    station_api::Lang::En => station_ops::Lang::En
     station_api::Lang::Zh => station_ops::Lang::Zh
+    station_api::Lang::ZhTw => station_ops::Lang::ZhTw
+    station_api::Lang::En => station_ops::Lang::En
+    station_api::Lang::Ja => station_ops::Lang::Ja
+    station_api::Lang::Ko => station_ops::Lang::Ko
   }
 }
 
@@ -2002,10 +2005,7 @@ pub fn WholeApi::new(
       }
     }
     if op == "screens.list" {
-      let lang = match req.lang {
-        station_api::Lang::En => station_ops::Lang::En
-        station_api::Lang::Zh => station_ops::Lang::Zh
-      }
+      let lang = api_lang_to_ops(req.lang)
       return Ok(screens.listed_json(lang, Some(req.viewer.workspace)))
     }
     match dispatch_extra_call_op(

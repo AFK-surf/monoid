@@ -319,7 +319,10 @@ pub fn redact_login_job_json(job : base_codec::Json, manages : Bool, lang : Lang
   }
   let redacted_err = match lang {
     Lang::Zh => "登录失败"
+    Lang::ZhTw => "登入失敗"
     Lang::En => "sign-in failed"
+    Lang::Ja => "サインインに失敗しました"
+    Lang::Ko => "로그인 실패"
   }
   match job {
     base_codec::Json::Obj(fs) => {

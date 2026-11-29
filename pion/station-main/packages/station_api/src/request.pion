@@ -11,22 +11,69 @@ pub let MAX_JSON_BODY_BYTES : Int = 1000000
 /// Supported UI/error languages for API responses.
 pub enum Lang {
   Zh
+  ZhTw
   En
+  Ja
+  Ko
 }
 
 pub fn Lang::code(self : Lang) -> String {
   match self {
     Lang::Zh => "zh"
+    Lang::ZhTw => "zh-TW"
     Lang::En => "en"
+    Lang::Ja => "ja"
+    Lang::Ko => "ko"
   }
 }
 
-pub fn lang_of(raw : String) -> Lang {
+pub fn Lang::installer_code(self : Lang) -> String {
+  match self {
+    Lang::Zh | Lang::ZhTw => "zh"
+    Lang::En | Lang::Ja | Lang::Ko => "en"
+  }
+}
+
+fn norm_lang_tag(raw : String) -> String {
   let trimmed = raw.trim()
-  if station_http::ascii_starts_with_ci(trimmed, "en") {
-    Lang::En
-  } else {
+  let sb = StringBuilder::new()
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i) & 0xFF
+    if c == 44 || c == 59 {
+      break
+    } else if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32) as Byte)
+    } else if c == 95 {
+      sb.write_byte(45 as Byte)
+    } else {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string().trim()
+}
+
+pub fn lang_of(raw : String) -> Lang {
+  let l = norm_lang_tag(raw)
+  if l == "" || l == "*" {
     Lang::Zh
+  } else if l.starts_with("zh-hans") {
+    Lang::Zh
+  } else if l.starts_with("zh-hant") ||
+  l == "zh-tw" ||
+  l == "zh-hk" ||
+  l == "zh-mo" ||
+  l.starts_with("zh-tw-") ||
+  l.starts_with("zh-hk-") ||
+  l.starts_with("zh-mo-") {
+    Lang::ZhTw
+  } else if l.starts_with("zh") {
+    Lang::Zh
+  } else if l == "ja" || l.starts_with("ja-") {
+    Lang::Ja
+  } else if l == "ko" || l.starts_with("ko-") {
+    Lang::Ko
+  } else {
+    Lang::En
   }
 }
 

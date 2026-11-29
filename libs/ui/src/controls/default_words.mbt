@@ -352,7 +352,8 @@ let default_words_en : Map[String, String] = {
 /// Built-in bilingual lookup for `key` in the current `language()` ("zh" or "en"), substituting `{name}` pairs from
 /// `args` and falling back to `key` when `key` is not in the built-in table.
 pub fn default_words(key : String, args : Array[(String, String)]) -> String {
-  let raw = if language() == "en" {
+  let l = language()
+  let raw = if l == "en" || l == "ja" || l == "ko" {
     if args.iter().any(fn(a) { a.0 == "n" && a.1 == "1" }) && default_words_en.get(key + ".one") is Some(one) {
       one
     } else {

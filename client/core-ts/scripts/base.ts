@@ -66,7 +66,7 @@ const BASE = [
 /// base file says, in words that name no program (the peer is "the server", what runs the base "the app"). A program
 /// gives its own over them (src/lang.ts `words`): still.fail's are its catalog's, where each of these keys is written
 /// as still.fail says it (src/i18n.ts; test/base-words.test.ts holds every one of them to the catalog's text there).
-const WORDS = ["src/lang.zh.json", "src/lang.en.json"];
+const WORDS = ["src/lang.zh.json", "src/lang.zh-TW.json", "src/lang.en.json", "src/lang.ja.json", "src/lang.ko.json"];
 
 /// The catalog still.fail's words are in, a directory a language. Nothing of the base imports it; it is read here for
 /// its keys alone: one of them said in a base file is the base's to say, so in WORDS.
@@ -434,7 +434,7 @@ function found(): { refused: string[]; unused: string[] } {
   const words = new Set(WORDS);
   const imported = new Set<string>();
   const own = keysOf(WORDS);
-  const all = keysOf(["zh", "en"].flatMap((lang) => readdirSync(join(ROOT, CATALOG, lang)).filter((f) => f.endsWith(".json")).map((f) => `${CATALOG}/${lang}/${f}`)));
+  const all = keysOf(["zh", "zh-TW", "en", "ja", "ko"].flatMap((lang) => readdirSync(join(ROOT, CATALOG, lang)).filter((f) => f.endsWith(".json")).map((f) => `${CATALOG}/${lang}/${f}`)));
   /// Every text written in a base file, to find the keys of WORDS nothing says.
   const texts: Said[] = [];
   for (const path of WORDS) if (!existsSync(join(ROOT, path))) refused.push(`WORDS names a file that is not there: ${path}\n  take it out of WORDS, or name where it went`);

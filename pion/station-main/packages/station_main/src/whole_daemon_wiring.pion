@@ -1048,7 +1048,7 @@ pub fn wire_whole_core_runtime_hooks(
     viewer : station_api::Viewer,
     lang : station_api::Lang,
   ) -> Result[base_codec::Json, station_api::ApiError] {
-    let ops_lang = match lang { station_api::Lang::Zh => station_ops::Lang::Zh, station_api::Lang::En => station_ops::Lang::En }
+    let ops_lang = station_whole::api_lang_to_ops(lang)
     if op == "accounts.profiles.login" && params.length() >= 1 {
       let id = params[0]
       let rt = match base_codec::json_get(body, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "claude" }

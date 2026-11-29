@@ -317,13 +317,42 @@ pub fn badge_kinds_of(prefs_m : Map[String, base_codec::Json], override_bk : bas
   ])
 }
 
-fn from_locale_lang(s : String) -> String {
-  if s.starts_with("zh") || s.starts_with("ZH") || s.starts_with("Zh") {
+fn ascii_lower_hyphen_lang(s : String) -> String {
+  let trimmed = s.trim()
+  let sb = StringBuilder::new()
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i) & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32) as Byte)
+    } else if c == 95 {
+      sb.write_byte(45 as Byte)
+    } else {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+pub fn is_valid_language(s : String) -> Bool {
+  s == "zh" || s == "zh-TW" || s == "en" || s == "ja" || s == "ko"
+}
+
+pub fn from_locale_lang(s : String) -> String {
+  let l = ascii_lower_hyphen_lang(s)
+  if l.length() == 0 {
     "zh"
-  } else if s.length() > 0 {
-    "en"
+  } else if l.starts_with("zh-hans") {
+    "zh"
+  } else if l.starts_with("zh-hant") || l == "zh-tw" || l == "zh-hk" || l == "zh-mo" || l.starts_with("zh-tw-") || l.starts_with("zh-hk-") || l.starts_with("zh-mo-") {
+    "zh-TW"
+  } else if l.starts_with("zh") {
+    "zh"
+  } else if l == "ja" || l.starts_with("ja-") {
+    "ja"
+  } else if l == "ko" || l.starts_with("ko-") {
+    "ko"
   } else {
-    "zh"
+    "en"
   }
 }
 
@@ -785,7 +814,7 @@ pub fn apply_prefs_patch(
   }
   match prefs.get("language") {
     Some(base_codec::Json::Str(s)) =>
-    if s != "zh" && s != "en" { return Err("invalid:language") }
+    if !is_valid_language(s) { return Err("invalid:language") }
     Some(_) => return Err("invalid:language")
     None => ()
   }
