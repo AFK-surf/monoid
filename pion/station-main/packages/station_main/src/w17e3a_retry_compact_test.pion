@@ -558,7 +558,7 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
   let _ = stop_actor.submit_input("drop-p", handed=[(701L, 30L, false)])
   stop_actor.push_queue_with_meta(
     station_sessions::ActorWork::InternalPrompt("keep-int"),
-    station_sessions::WorkDeliveryMeta::{ handed: [(701L, 31L, true)], carried_id: Some("cid-int") },
+    station_sessions::WorkDeliveryMeta::{ handed: [(701L, 31L, true)], carried_id: Some("cid-int"), extra_carried_ids: [] },
   )
   let sres = stop_actor.stop_with_pending(true, false)
   if sres.cleared_queued != 1
@@ -878,8 +878,10 @@ test "w17e3a-read-beats-write-delivery-commit: agent turn result settles in-flig
       adopted_db_initialized: false,
       phase: LiveRunnerPhase::Exited,
       pending_prompt: None,
+      pending_prompt_raw: None,
       pending_prompt_meta: None,
       pending_steers: [],
+      pending_steer_raws: [],
       pending_steer_metas: [],
       runtime_session_id: None,
       current_turn_id: Some("turn-1"),

@@ -44,10 +44,11 @@ pub enum TurnEndAction {
 pub struct WorkDeliveryMeta {
   pub handed : Array[(Int64, Int64, Bool)]
   pub mut carried_id : Option[String]
+  pub extra_carried_ids : Array[String]
 }
 
 pub fn WorkDeliveryMeta::empty() -> WorkDeliveryMeta {
-  WorkDeliveryMeta::{ handed: [], carried_id: None }
+  WorkDeliveryMeta::{ handed: [], carried_id: None, extra_carried_ids: [] }
 }
 
 /// Single atomic queue element binding `ActorWork` with its exact `WorkDeliveryMeta` (zero parallel-array drift!).
@@ -632,7 +633,7 @@ pub fn SessionActor::submit_input(
   handed~ : Array[(Int64, Int64, Bool)] = [],
   carried_id~ : Option[String] = None,
 ) -> InputRoute {
-  let meta = WorkDeliveryMeta::{ handed: handed, carried_id: carried_id }
+  let meta = WorkDeliveryMeta::{ handed: handed, carried_id: carried_id, extra_carried_ids: [] }
   if self.compacting || self.pending_compaction is Some(_) {
     self.push_queue_with_meta(ActorWork::Prompt(text), meta)
     return InputRoute::Queue

@@ -1938,7 +1938,22 @@ pub fn WriteCommitMeta::from_delivery_meta(m : station_sessions::WorkDeliveryMet
     Some(id) if id.length() > 0 => cids.push(id)
     _ => ()
   }
+  for i in 0..<m.extra_carried_ids.length() {
+    let eid = m.extra_carried_ids[i]
+    if eid.length() > 0 {
+      cids.push(eid)
+    }
+  }
   WriteCommitMeta::{ handed: m.handed, carried_ids: cids }
+}
+
+pub fn WriteCommitMeta::to_delivery_meta(self : WriteCommitMeta) -> station_sessions::WorkDeliveryMeta {
+  let cid_opt = if self.carried_ids.length() > 0 { Some(self.carried_ids[0]) } else { None }
+  let extra : Array[String] = []
+  for i in 1..<self.carried_ids.length() {
+    extra.push(self.carried_ids[i])
+  }
+  station_sessions::WorkDeliveryMeta::{ handed: self.handed, carried_id: cid_opt, extra_carried_ids: extra }
 }
 
 pub fn WriteCommitMeta::is_empty(self : WriteCommitMeta) -> Bool {
@@ -2032,8 +2047,10 @@ struct LiveRunnerSession {
   mut adopted_db_initialized : Bool
   mut phase : LiveRunnerPhase
   mut pending_prompt : Option[String]
+  mut pending_prompt_raw : Option[String]
   mut pending_prompt_meta : Option[WriteCommitMeta]
   pending_steers : Array[String]
+  pending_steer_raws : Array[String]
   pending_steer_metas : Array[WriteCommitMeta]
   mut runtime_session_id : Option[String]
   mut current_turn_id : Option[String]
@@ -2158,6 +2175,7 @@ pub struct LiveRunnerManager {
   mut handover_state_dirty : Bool
   reprompt_restarts : Map[String, Int]
   interrupted_by_restart : Map[String, Bool]
+  resume_fallback_turn_ids : Map[String, String]
   mut comma_memory_lookup : Option[(String) -> Option[String]]
   mut next_conn_id : Int
   mut next_ev_id : Int64
@@ -2187,6 +2205,7 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     handover_state_dirty: false,
     reprompt_restarts: Map::new(),
     interrupted_by_restart: Map::new(),
+    resume_fallback_turn_ids: Map::new(),
     comma_memory_lookup: None,
     next_conn_id: 1,
     next_ev_id: LIVE_RUNNER_EV_BASE,
@@ -4859,13 +4878,11 @@ fn live_runner_commit_end_turn(
               let _ = actor.steered_during_silence.pop()
             }
             actor.running_history.push(false)
-            // Re-queue any steers that could not be delivered before failure (preserving exact `WorkDeliveryMeta`!).
+            // Re-queue any steers that could not be delivered before failure (preserving raw text & full `WorkDeliveryMeta`!).
             while sess.pending_steers.length() > 0 {
-              let s0 = sess.pending_steers[0]
+              let s0 = if sess.pending_steer_raws.length() > 0 { sess.pending_steer_raws[0] } else { sess.pending_steers[0] }
               let m0 = if sess.pending_steer_metas.length() > 0 {
-                let cm = sess.pending_steer_metas[0]
-                let cid_opt = if cm.carried_ids.length() > 0 { Some(cm.carried_ids[0]) } else { None }
-                station_sessions::WorkDeliveryMeta::{ handed: cm.handed, carried_id: cid_opt }
+                sess.pending_steer_metas[0].to_delivery_meta()
               } else {
                 station_sessions::WorkDeliveryMeta::empty()
               }
@@ -4878,6 +4895,18 @@ fn live_runner_commit_end_turn(
               }
               for si in 0..<rest.length() {
                 sess.pending_steers.push(rest[si])
+              }
+              if sess.pending_steer_raws.length() > 0 {
+                let rest_r : Array[String] = []
+                for si in 1..<sess.pending_steer_raws.length() {
+                  rest_r.push(sess.pending_steer_raws[si])
+                }
+                while sess.pending_steer_raws.length() > 0 {
+                  let _ = sess.pending_steer_raws.pop()
+                }
+                for si in 0..<rest_r.length() {
+                  sess.pending_steer_raws.push(rest_r[si])
+                }
               }
               if sess.pending_steer_metas.length() > 0 {
                 let rest_m : Array[WriteCommitMeta] = []
@@ -5183,6 +5212,7 @@ fn live_runner_flush_ready(
         return false
       }
       sess.pending_prompt = None
+      sess.pending_prompt_raw = None
       sess.pending_prompt_meta = None
       sess.prompt_write_pending = true
       sess.adopted_passive_only = false
@@ -5198,58 +5228,14 @@ fn live_runner_flush_ready(
     }
     None => ()
   }
-  while sess.pending_steers.length() > 0 {
-    // R5 Invariant 4: For Codex, NEVER send `turn/steer` until `codex_active_turn_id` is non-empty!
-    if sess.is_codex {
-      match sess.codex_active_turn_id {
-        Some(tid) => if tid.length() == 0 { break }
-        None => break
-      }
-    }
-    // P1-1: For Cursor/Copilot, wait until the in-flight `prompt:` request has been acked
-    // before sending queued steers, so steers queued during `BridgeOpening` never get rejected.
-    if is_cursor_like_runtime(sess.runtime_kind) && !sess.bridge_prompt_acked {
-      break
-    }
-    let first = sess.pending_steers[0]
-    let steer_commit : Option[WriteCommitMeta] = if sess.pending_steer_metas.length() > 0 {
-      Some(sess.pending_steer_metas[0])
-    } else {
-      None
-    }
-    let next_seq = sess.prompt_seq + 1
-    let frame = encode_runtime_steer(sess.runtime_kind, first, rsid, next_seq, turn_id=sess.codex_active_turn_id)
-    if !live_runner_send_sess(ctx, sess, sock_id, station_drivers::encode_runner_write(frame), commit=steer_commit) {
-      return false
-    }
-    sess.prompt_seq = next_seq
-    if is_cursor_like_runtime(sess.runtime_kind) {
-      sess.inflight_steers.set("steer:" + next_seq.to_string(), (first, steer_commit))
-    }
-    let rest : Array[String] = []
-    for i in 1..<sess.pending_steers.length() {
-      rest.push(sess.pending_steers[i])
-    }
-    while sess.pending_steers.length() > 0 {
-      let _ = sess.pending_steers.pop()
-    }
-    for i in 0..<rest.length() {
-      sess.pending_steers.push(rest[i])
-    }
-    if sess.pending_steer_metas.length() > 0 {
-      let rest_m : Array[WriteCommitMeta] = []
-      for i in 1..<sess.pending_steer_metas.length() {
-        rest_m.push(sess.pending_steer_metas[i])
-      }
-      while sess.pending_steer_metas.length() > 0 {
-        let _ = sess.pending_steer_metas.pop()
-      }
-      for i in 0..<rest_m.length() {
-        sess.pending_steer_metas.push(rest_m[i])
-      }
-    }
-  }
-  true
+  flush_ready_steers_with(
+    sess,
+    rsid,
+    sock_id,
+    fn(sid : Int64, payload : String, commit_opt : Option[WriteCommitMeta]) -> Bool {
+      live_runner_send_sess(ctx, sess, sid, payload, commit=commit_opt)
+    },
+  )
 }
 
 fn live_runner_start_acp_init(
@@ -5743,22 +5729,21 @@ fn live_runner_handle_agent_line(
       }
     }
     ParsedAgentEvent::BridgeSteerResult(req_id, delivered) => {
-      match sess.inflight_steers.get(req_id) {
-        Some((steer_text, commit_opt)) => {
-          sess.inflight_steers.remove(req_id)
-          if !delivered {
-            let wmeta = match commit_opt {
-              Some(cm) => station_sessions::WorkDeliveryMeta::{
-                handed: cm.handed,
-                carried_id: if cm.carried_ids.length() > 0 { Some(cm.carried_ids[0]) } else { None },
-              }
-              None => station_sessions::WorkDeliveryMeta::empty()
-            }
-            actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(steer_text), wmeta)
-          }
-        }
-        None => ()
-      }
+      let _ = handle_bridge_steer_result_with(
+        sess,
+        actor,
+        req_id,
+        delivered,
+        fn(cm : WriteCommitMeta) -> Unit {
+          let _ = mgr.commit_written_delivery_with(
+            sess.session_key,
+            cm,
+            wall_ms,
+            fn(sk, h, w) { live_runner_mark_handed_in_store(core, sk, h, w) },
+            fn() { let _ = mgr.sync_handover_state_with_ctx(ctx) },
+          )
+        },
+      )
     }
     ParsedAgentEvent::PiExtensionUiRequest(raw_id, is_dialog) => {
       if is_dialog {
@@ -6002,32 +5987,17 @@ fn live_runner_handle_agent_line(
           wall_ms,
         )
       } else if open_failed && should_fallback_resume_open(sess.open_resumed_id, msg) {
-        // P0-2 (`actor.ts:516-528`): Resume failed for a session/model/effort mismatch (not network/auth/etc.):
-        // clear persisted runtime_session_id, reclaim broken runner, and re-enqueue prompt with resumeLost notice.
-        ctx.log("[live-runner] resume open failed (" + msg + "); falling back to fresh session for " + sess.session_key)
-        clear_persisted_runtime_session_id(core, sess.session_key)
-        sess.open_resumed_id = None
-        sess.runtime_session_id = None
-        let unsent_opt = sess.pending_prompt
-        let unsent_meta_opt = sess.pending_prompt_meta
-        sess.pending_prompt = None
-        sess.pending_prompt_meta = None
-        mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms)
-        match unsent_opt {
-          Some(unsent_text) => {
-            let fresh_text = station_drivers::resume_lost_notice(sess.session_key) + "\n\n" + unsent_text
-            let wmeta = match unsent_meta_opt {
-              Some(cm) => station_sessions::WorkDeliveryMeta::{
-                handed: cm.handed,
-                carried_id: if cm.carried_ids.length() > 0 { Some(cm.carried_ids[0]) } else { None },
-              }
-              None => station_sessions::WorkDeliveryMeta::empty()
-            }
-            actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(fresh_text), wmeta)
-          }
-          None => ()
+        ctx.log("[live-runner] resume open failed (" + msg + "); falling back silently to fresh session for " + sess.session_key)
+        let handled = handle_bridge_opening_resume_fallback_with(
+          mgr,
+          sess,
+          actor,
+          fn() -> Unit { clear_persisted_runtime_session_id(core, sess.session_key) },
+          fn() -> Unit { mgr.reclaim_session(ctx, core, sess.session_key, sess, now_ms) },
+        )
+        if !handled {
+          live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some("resume_lost: " + msg), now_ms, wall_ms)
         }
-        live_runner_finish_turn(mgr, ctx, core, sess, "failed", Some("resume_lost: " + msg), now_ms, wall_ms)
         return
       } else if is_cursor_like_runtime(sess.runtime_kind) && sess.stop_guard.aborting && !open_failed {
         live_runner_settle_inflight_turn_prompt(mgr, ctx, core, sess, wall_ms)
@@ -6766,8 +6736,10 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
     adopted_db_initialized: false,
     phase: LiveRunnerPhase::Connecting(rinfo),
     pending_prompt: None,
+    pending_prompt_raw: None,
     pending_prompt_meta: None,
     pending_steers: [],
+    pending_steer_raws: [],
     pending_steer_metas: [],
     runtime_session_id: rt_sid_opt,
     current_turn_id: open_turn_id,
@@ -7058,8 +7030,25 @@ pub fn LiveRunnerManager::pump(
                     }
                     if codex_missing_tid {
                       sess.adopted_passive_only = false
-                      sess.pending_steers.push(wrapped_steer)
-                      sess.pending_steer_metas.push(steer_commit)
+                      enqueue_pending_steer(sess, wrapped_steer, steer_text, steer_commit)
+                    } else if is_cursor_like_runtime(sess.runtime_kind) {
+                      // P1-A: Single send path for Cursor/Copilot steers through `flush_ready`
+                      // (enforces `bridge_prompt_acked`, registers `inflight_steers`, defers delivery commit).
+                      sess.adopted_passive_only = false
+                      enqueue_pending_steer(sess, wrapped_steer, steer_text, steer_commit)
+                      if !live_runner_flush_ready(self, ctx, core, cfg_raw, sess, sock_id, now_ms) {
+                        if !sess.stopping {
+                          live_runner_close_sock(ctx, sess.conn_id, sock_id)
+                          sess.phase = LiveRunnerPhase::Exited
+                          self.by_conn_id.remove(sess.conn_id)
+                        }
+                        actor.has_process = false
+                        if sess.current_turn_id is Some(_) {
+                          let reason = if sess.stopping { "refused: live policy revoked or drifted before steer" } else { "runner write queue overflow" }
+                          live_runner_finish_turn(self, ctx, core, sess, "failed", Some(reason), now_ms, wall_ms)
+                        }
+                        steered = false
+                      }
                     } else {
                       sess.adopted_passive_only = false
                       sess.prompt_seq = sess.prompt_seq + 1
@@ -7094,6 +7083,7 @@ pub fn LiveRunnerManager::pump(
                   | LiveRunnerPhase::CodexOpening(_, _)
                   | LiveRunnerPhase::BridgeOpening(_, _, _) => {
                     sess.pending_steers.push(wrapped_steer)
+                    sess.pending_steer_raws.push(steer_text)
                     sess.pending_steer_metas.push(steer_commit)
                   }
                   LiveRunnerPhase::Stopping(_, _, _, _)
@@ -7257,8 +7247,17 @@ fn LiveRunnerManager::dispatch_prompt(
     Some(p) => Some(p)
     None => row.created_by
   }
-  let turn_id = "turn-" + session_key + "-" + self.next_turn_seq.to_string() + "-" + wall_ms.to_string()
-  self.next_turn_seq = self.next_turn_seq + 1
+  let turn_id = match self.resume_fallback_turn_ids.get(session_key) {
+    Some(reused_tid) => {
+      self.resume_fallback_turn_ids.remove(session_key)
+      reused_tid
+    }
+    None => {
+      let tid = "turn-" + session_key + "-" + self.next_turn_seq.to_string() + "-" + wall_ms.to_string()
+      self.next_turn_seq = self.next_turn_seq + 1
+      tid
+    }
+  }
 
   let fail_before_spawn = fn(reason : String) -> Unit {
     ctx.log("[live-runner] cannot start runner for " + session_key + ": " + reason)
@@ -7445,6 +7444,7 @@ fn LiveRunnerManager::dispatch_prompt(
               existing.turn_started_at = wall_ms
               existing.turn_start_out_offset = existing.acked_out
               existing.pending_prompt = Some(enveloped_prompt)
+              existing.pending_prompt_raw = Some(prompt_text)
               existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
               actor.has_process = true
               if !live_runner_flush_ready(self, ctx, core, live_cfg, existing, sock_id, now_ms) {
@@ -7478,6 +7478,7 @@ fn LiveRunnerManager::dispatch_prompt(
               existing.turn_started_at = wall_ms
               existing.turn_start_out_offset = existing.acked_out
               existing.pending_prompt = Some(enveloped_prompt)
+              existing.pending_prompt_raw = Some(prompt_text)
               existing.pending_prompt_meta = Some(WriteCommitMeta::from_delivery_meta(delivery_meta))
               return
             }
@@ -7634,7 +7635,8 @@ fn LiveRunnerManager::dispatch_prompt(
 
   let rt_sid_opt = query_persisted_runtime_session_id(st, session_key)
   let projects_on = true
-  let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, eff_person, comma_memory=self.lookup_comma_memory(session_key))
+  let comma_mem_opt = self.lookup_comma_memory(session_key)
+  let instr = build_session_launch_instructions(ctx, core, policy, row, session_key, sess_ws, eff_person, comma_memory=comma_mem_opt)
   // Deliver any untold migration notes once and advance `sessions.told_notes`.
   let mut final_prompt = enveloped_prompt
   let cur_told = match st.db.first("SELECT told_notes FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session_key)]) {
@@ -7670,7 +7672,8 @@ fn LiveRunnerManager::dispatch_prompt(
   let spawn_runner = fn(external_token : Option[String]) -> Unit {
     let mut eff_resume = rt_sid_opt
     let mut eff_prompt = final_prompt
-    let skills_dir_opt : Option[String] = Some(nodepath::join(ctx.sep, [ctx.data, "agent", "skills"]))
+    // P0-R2: Workspace-isolated `<policy.agent_home>/skills`, or `None` for Comma-managed sessions.
+    let skills_dir_opt : Option[String] = resolve_session_skills_dir(policy.agent_home, comma_mem_opt, ctx.sep)
     let warn_prep = fn(w : String) -> Unit { ctx.log("[live-runner] " + w) }
     let mut spec = match core.agents.build_driver_launch_spec(
       session_key,
@@ -7839,8 +7842,10 @@ fn LiveRunnerManager::dispatch_prompt(
           adopted_db_initialized: false,
           phase: LiveRunnerPhase::Spawning(ev_id, child, Bytes::new(0), Bytes::new(0), deadline),
           pending_prompt: Some(eff_prompt),
+          pending_prompt_raw: Some(prompt_text),
           pending_prompt_meta: Some(WriteCommitMeta::from_delivery_meta(delivery_meta)),
           pending_steers: [],
+          pending_steer_raws: [],
           pending_steer_metas: [],
           runtime_session_id: eff_resume,
           current_turn_id: Some(turn_id),
@@ -10129,8 +10134,10 @@ pub fn LiveRunnerManager::compact_session(
         adopted_db_initialized: false,
         phase: LiveRunnerPhase::Spawning(ev_id, child, Bytes::new(0), Bytes::new(0), deadline),
         pending_prompt: None,
+        pending_prompt_raw: None,
         pending_prompt_meta: None,
         pending_steers: [],
+        pending_steer_raws: [],
         pending_steer_metas: [],
         runtime_session_id: Some(rsid),
         current_turn_id: None,
@@ -10566,23 +10573,25 @@ pub fn LiveRunnerManager::tick(
           self.handle_draining_spawn_timeout(ctx, core, sess.conn_id, sess, ev_id, child, out_buf, err_buf, now_ms, wall_ms)
         }
       }
-      LiveRunnerPhase::BridgeOpening(_, sock_id, open_deadline) => {
-        // P0-1: Enforce 120s handshake deadline (`ANSWER_MS`) so a hung bridge open never stalls the session.
-        if open_deadline > 0L && now_ms >= open_deadline {
-          let timeout_msg = station_drivers::bridge_open_timeout_message(sess.runtime_kind)
-          ctx.log("[live-runner] bridge open timed out for " + skey + ": " + timeout_msg)
-          sess.pending_prompt = None
-          sess.pending_prompt_meta = None
-          sess.pending_steers.clear()
-          sess.pending_steer_metas.clear()
-          if sess.current_turn_id is Some(_) {
-            live_runner_finish_turn(self, ctx, core, sess, "failed", Some("other: " + timeout_msg), now_ms, wall_ms)
-          } else {
-            let _ = live_runner_finish_compaction(self, ctx, core, Some(sess), skey, sess.ws, sess.runtime_str, false, Some(timeout_msg), now_ms, wall_ms)
+      LiveRunnerPhase::BridgeOpening(_, _, _) => {
+        // P0-1 / P1-C: Enforce 120s handshake deadline (`ANSWER_MS`) via shared `check_bridge_opening_timeout`.
+        match check_bridge_opening_timeout(sess, now_ms) {
+          Some(timeout_msg) => {
+            ctx.log("[live-runner] bridge open timed out for " + skey + ": " + timeout_msg)
+            sess.pending_prompt = None
+            sess.pending_prompt_raw = None
+            sess.pending_prompt_meta = None
+            sess.pending_steers.clear()
+            sess.pending_steer_raws.clear()
+            sess.pending_steer_metas.clear()
+            if sess.current_turn_id is Some(_) {
+              live_runner_finish_turn(self, ctx, core, sess, "failed", Some("other: " + timeout_msg), now_ms, wall_ms)
+            } else {
+              let _ = live_runner_finish_compaction(self, ctx, core, Some(sess), skey, sess.ws, sess.runtime_str, false, Some(timeout_msg), now_ms, wall_ms)
+            }
+            self.reclaim_session(ctx, core, skey, sess, now_ms)
           }
-          self.reclaim_session(ctx, core, skey, sess, now_ms)
-        } else {
-          let _ = sock_id
+          None => ()
         }
       }
       LiveRunnerPhase::AcpInit(_, sock_id)
@@ -11207,7 +11216,7 @@ pub fn LiveRunnerManager::restore_carried_pending_prompts_into_hub(
     }
     self.restored_prompt_ids.set(cp.id, true)
     let actor = hub.ensure_actor(cp.session_key, cp.runtime)
-    let meta = station_sessions::WorkDeliveryMeta::{ handed: cp.handed, carried_id: Some(cp.id) }
+    let meta = station_sessions::WorkDeliveryMeta::{ handed: cp.handed, carried_id: Some(cp.id), extra_carried_ids: [] }
     if cp.kind == "resume" {
       actor.push_queue_with_meta(station_sessions::ActorWork::Resume(cp.text), meta)
     } else if cp.is_internal {
@@ -11422,6 +11431,7 @@ pub fn LiveRunnerManager::prepare_handover(
             if pre_delivery {
               // Freeze immediately so no subsequent event-loop callback can ever deliver this prompt!
               sess.pending_prompt = None
+              sess.pending_prompt_raw = None
               sess.prompt_write_pending = false
               sess.detached_for_handover = true
             }

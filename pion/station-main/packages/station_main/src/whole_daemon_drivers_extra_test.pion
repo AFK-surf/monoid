@@ -380,8 +380,10 @@ test "b2b r2 station_main: cursor/copilot steer delivered:false, prompt ack, res
     adopted_db_initialized: false,
     phase: LiveRunnerPhase::BridgeOpening(info, 55L, 121000L),
     pending_prompt: Some("queued prompt"),
+    pending_prompt_raw: Some("queued prompt"),
     pending_prompt_meta: None,
     pending_steers: ["queued steer"],
+    pending_steer_raws: ["queued steer"],
     pending_steer_metas: [],
     runtime_session_id: None,
     current_turn_id: Some("turn-b2b"),
@@ -466,4 +468,274 @@ test "b2b r2 station_main: cursor/copilot steer delivered:false, prompt ack, res
   b2b_m_true(sess.pending_steers.length() == 0, "pending_steers cleared on stop")
   b2b_m_true(sent_signals.length() == 1 && sent_signals[0].0 == 55L && sent_signals[0].1.contains("\"TERM\""), "SIGTERM sent to runner")
   b2b_m_true(mgr.draining.get(77) is Some(_), "moved to draining on stop")
+}
+
+test "b2b r3 P0-R2: skills dir isolates joined workspace and hides workspace skills from Comma sessions" {
+  let home_sk = resolve_session_skills_dir("/data/agent", None, "/")
+  b2b_m_true(home_sk == Some("/data/agent/skills"), "home workspace uses <data>/agent/skills")
+  let joined_sk = resolve_session_skills_dir("/data/agent/workspaces/ws-joined", None, "/")
+  b2b_m_true(joined_sk == Some("/data/agent/workspaces/ws-joined/skills"), "joined workspace uses isolated agent_home/skills")
+  b2b_m_true(joined_sk != home_sk, "joined workspace never leaks home workspace skills")
+  let comma_sk = resolve_session_skills_dir("/data/agent", Some("comma memory"), "/")
+  b2b_m_true(comma_sk is None, "Comma-managed session must not receive workspace skills dir")
+  // Verify Cursor pre-spawn file prep with skills=None creates zero skills symlinks
+  let prof = station_drivers::Profile::default("p-comma", Some(station_drivers::RuntimeKind::Cursor), "/homes/p-comma")
+  let spec = station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Cursor,
+    program: "node",
+    args: [],
+    env: [],
+    cwd: "/tmp",
+    bridge_script: None,
+    mcp_config_json: None,
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: None,
+    opening_meta_json: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+  }
+  let linked : Array[(String, String)] = []
+  let r = prepare_bridge_runtime_files_with(
+    station_drivers::RuntimeKind::Cursor,
+    prof,
+    "comma:task-1",
+    None,
+    "Comma instructions",
+    comma_sk,
+    spec,
+    "/",
+    fn(_p) { true },
+    fn(_p) { false },
+    fn(_h, _r) { false },
+    fn(_p) { true },
+    fn(_p, _b) { true },
+    fn(_p) { true },
+    fn(src, dst) { linked.push((src, dst)); true },
+    fn(_w) { () },
+  )
+  b2b_m_true(r is Ok(()), "Cursor prep succeeds for Comma session")
+  b2b_m_true(linked.length() == 0, "Comma session must not symlink workspace skills into .cursor/skills")
+}
+
+test "b2b r3 P1-A/P1-B/P1-C: Cursor Ready steer ack-gate, deferred commit, raw re-queue without double-envelope, and silent BridgeOpening resume fallback" {
+  let info = station_drivers::RunnerInfo::{
+    id: "cursor-r3",
+    runner_pid: 88888,
+    pid: 88887,
+    pgid: 88887,
+    started_at: 1000L,
+    program: "node",
+    args: ["cursor-bridge.mjs"],
+    socket: "/tmp/r3.sock",
+    keeps: true,
+    pty: false,
+    cwd: Some("/tmp"),
+  }
+  let make_sess = fn(kind : station_drivers::RuntimeKind, phase : LiveRunnerPhase) -> LiveRunnerSession {
+    LiveRunnerSession::{
+      conn_id: 88,
+      session_key: "chat:r3-sm",
+      ws: "ws-r3",
+      profile_id: "p1",
+      model_opt: Some("m1"),
+      person_opt: None,
+      thread_id_opt: None,
+      runtime_kind: kind,
+      runtime_str: station_drivers::runtime_kind_to_str(kind),
+      runner_id: "cursor-r3",
+      spawn_pid: 88888,
+      spawn_os_start_ms: 1000L,
+      spawn_boot_id: None,
+      spawn_start_ticks: None,
+      is_acp: false,
+      is_codex: false,
+      is_adopted: false,
+      adopted_instance_id: None,
+      adopted_db_initialized: false,
+      phase: phase,
+      pending_prompt: None,
+      pending_prompt_raw: None,
+      pending_prompt_meta: None,
+      pending_steers: [],
+      pending_steer_raws: [],
+      pending_steer_metas: [],
+      runtime_session_id: Some("cur-sid-1"),
+      current_turn_id: Some("turn-r3-1"),
+      turn_started_at: 1000L,
+      turn_start_out_offset: 0L,
+      pending_ack_out: 0L,
+      last_turn_ended_at: 1000L,
+      stop_guard: station_drivers::OwnProcessStopGuard::new(kind),
+      acp_guard: station_drivers::AcpTurnGuard::new(kind),
+      agy_tracker: station_drivers::AgyStateTracker::new("", None),
+      claude_turn: parse_claude::Turn::new(),
+      codex_live: parse_codex::Live::new(),
+      cursor_live: default_cursor_live(),
+      dsh_live: default_dsh_live(),
+      pi_live: default_pi_live(),
+      pi_last_error: None,
+      pi_last_usage: None,
+      mcp_config_json: None,
+      codex_thread_params_json: None,
+      setup_json: Some("{}"),
+      opening_meta_json: None,
+      bridge_prompt_acked: false,
+      inflight_steers: Map::new(),
+      open_resumed_id: None,
+      cwd: "/tmp",
+      rx_chunks: [],
+      rx_total_bytes: 0,
+      out_line_buf: Bytes::new(0),
+      err_line_buf: Bytes::new(0),
+      acked_out: 0L,
+      acked_err: 0L,
+      out_at: -1L,
+      err_at: -1L,
+      prompt_seq: 1,
+      kill_escalate_at: None,
+      detached_for_handover: false,
+      close_after_write: false,
+      attached: true,
+      write_inflight: false,
+      write_inflight_bytes: 0,
+      write_inflight_commit: WriteCommitMeta::empty(),
+      write_inflight_prompt_commit: None,
+      write_queue: [],
+      write_queue_commits: [],
+      write_queue_prompt_commit: None,
+      write_queue_bytes: 0,
+      codex_active_turn_id: None,
+      dropping_oversized_out_line: false,
+      stopping: false,
+      spawn_proc_exited: false,
+      runner_exited: false,
+      identity_verified: true,
+      adopted_passive_only: false,
+      prompt_write_pending: false,
+      pending_end_turn: None,
+      adopted_db_out: 0L,
+      last_oauth_token: None,
+    }
+  }
+
+  // (1) P1-A + P1-B: Cursor Ready steer waits for prompt ack, defers commit until delivered=true,
+  //     and on delivered=false re-queues ORIGINAL raw text (no double envelope) with ALL carried_ids!
+  let sess = make_sess(station_drivers::RuntimeKind::Cursor, LiveRunnerPhase::Ready(info, 66L))
+  let actor = station_sessions::SessionActor::new("chat:r3-sm", "cursor")
+  actor.phase = station_sessions::ActorPhase::Running
+  let meta2 = WriteCommitMeta::{ handed: [(901L, 1L, false)], carried_ids: ["cid-a", "cid-b"] }
+  enqueue_pending_steer(sess, "<message>raw follow-up</message>", "raw follow-up", meta2)
+  let sent : Array[(Int64, String, Option[WriteCommitMeta])] = []
+  let ok_before_ack = flush_ready_steers_with(
+    sess,
+    "cur-sid-1",
+    66L,
+    fn(sid, payload, copt) { sent.push((sid, payload, copt)); true },
+  )
+  b2b_m_eq_bool(ok_before_ack, true, "flush returns true while waiting for prompt ack")
+  b2b_m_true(sent.length() == 0 && sess.pending_steers.length() == 1, "steer held until bridge_prompt_acked")
+
+  // Prompt ack arrives -> flush_ready sends steer with commit=None and records raw text in inflight_steers
+  sess.bridge_prompt_acked = true
+  let ok_after_ack = flush_ready_steers_with(
+    sess,
+    "cur-sid-1",
+    66L,
+    fn(sid, payload, copt) { sent.push((sid, payload, copt)); true },
+  )
+  b2b_m_eq_bool(ok_after_ack, true, "flush succeeds after prompt ack")
+  b2b_m_true(sent.length() == 1, "steer frame written once")
+  b2b_m_true(sent[0].2 is None, "Cursor steer MUST NOT commit delivery on socket write")
+  b2b_m_true(sess.inflight_steers.get("steer:2") is Some(_), "inflight steer registered under steer:2")
+
+  // Bridge replies delivered: false -> parsed via real wire parser -> handled via handle_bridge_steer_result_with
+  let committed : Array[WriteCommitMeta] = []
+  let ev_false = parse_agent_stdout_line(sess.runtime_kind, "{\"id\":\"steer:2\",\"ok\":true,\"delivered\":false}")
+  match ev_false {
+    ParsedAgentEvent::BridgeSteerResult(rid, del) => {
+      let handled = handle_bridge_steer_result_with(sess, actor, rid, del, fn(cm) { committed.push(cm) })
+      b2b_m_eq_bool(handled, true, "BridgeSteerResult(false) handled")
+    }
+    _ => b2b_m_fail("expected BridgeSteerResult(steer:2, false)")
+  }
+  b2b_m_true(committed.length() == 0, "delivered: false must NOT commit delivery")
+  b2b_m_true(actor.queue.length() == 1, "delivered: false re-queues Prompt onto actor")
+  match actor.queue[0].work {
+    station_sessions::ActorWork::Prompt(txt) => {
+      b2b_m_eq_str(txt, "raw follow-up", "re-queued steer preserves exact raw text without double envelope")
+    }
+    _ => b2b_m_fail("expected ActorWork::Prompt on steer fallback")
+  }
+  let rt_commit = WriteCommitMeta::from_delivery_meta(actor.queue[0].meta)
+  b2b_m_true(
+    rt_commit.carried_ids.length() == 2 && rt_commit.carried_ids[0] == "cid-a" && rt_commit.carried_ids[1] == "cid-b",
+    "all carried_ids preserved across WriteCommitMeta <-> WorkDeliveryMeta roundtrip",
+  )
+
+  // Delivered: true commits deferred delivery and does NOT re-queue
+  enqueue_pending_steer(sess, "<message>second steer</message>", "second steer", WriteCommitMeta::{ handed: [(901L, 2L, false)], carried_ids: ["cid-c"] })
+  let _ = flush_ready_steers_with(sess, "cur-sid-1", 66L, fn(sid, payload, copt) { sent.push((sid, payload, copt)); true })
+  let ev_true = parse_agent_stdout_line(sess.runtime_kind, "{\"id\":\"steer:3\",\"ok\":true,\"delivered\":true}")
+  match ev_true {
+    ParsedAgentEvent::BridgeSteerResult(rid, del) => {
+      let handled = handle_bridge_steer_result_with(sess, actor, rid, del, fn(cm) { committed.push(cm) })
+      b2b_m_eq_bool(handled, true, "BridgeSteerResult(true) handled")
+    }
+    _ => b2b_m_fail("expected BridgeSteerResult(steer:3, true)")
+  }
+  b2b_m_true(committed.length() == 1 && committed[0].carried_ids.length() == 1 && committed[0].carried_ids[0] == "cid-c", "delivered: true commits deferred delivery once")
+  b2b_m_true(actor.queue.length() == 1, "delivered: true does not re-queue")
+
+  // (2) P1-B: BridgeOpening resume mismatch falls back silently in the SAME turn (no finish_turn("failed"), no double envelope)
+  let mgr = LiveRunnerManager::new()
+  let dsh_sess = make_sess(station_drivers::RuntimeKind::Dsh, LiveRunnerPhase::BridgeOpening(info, 77L, 121000L))
+  dsh_sess.open_resumed_id = Some("old-dsh-sid")
+  dsh_sess.pending_prompt = Some("<message>original user prompt</message>")
+  dsh_sess.pending_prompt_raw = Some("original user prompt")
+  dsh_sess.pending_prompt_meta = Some(WriteCommitMeta::{ handed: [(902L, 10L, false)], carried_ids: ["cid-p1", "cid-p2"] })
+  enqueue_pending_steer(dsh_sess, "<message>queued during open</message>", "queued during open", WriteCommitMeta::{ handed: [(902L, 11L, false)], carried_ids: ["cid-s1"] })
+  let dsh_actor = station_sessions::SessionActor::new("chat:r3-sm", "dsh")
+  dsh_actor.phase = station_sessions::ActorPhase::Running
+  let ev_fail = parse_agent_stdout_line(
+    dsh_sess.runtime_kind,
+    "{\"id\":\"open\",\"ok\":false,\"error\":\"resumed on openai/gpt-4, not deepseek/deepseek-reasoner\"}",
+  )
+  let mut cleared_db = false
+  let mut reclaimed = false
+  match ev_fail {
+    ParsedAgentEvent::TurnFailed(err_msg, _) => {
+      b2b_m_eq_bool(should_fallback_resume_open(dsh_sess.open_resumed_id, err_msg), true, "dsh mismatch triggers resume fallback")
+      let silent = handle_bridge_opening_resume_fallback_with(
+        mgr,
+        dsh_sess,
+        dsh_actor,
+        fn() { cleared_db = true },
+        fn() { reclaimed = true },
+      )
+      b2b_m_eq_bool(silent, true, "resume fallback handled silently within same turn")
+    }
+    _ => b2b_m_fail("expected TurnFailed from dsh open mismatch")
+  }
+  b2b_m_eq_bool(cleared_db, true, "persisted runtime_session_id cleared")
+  b2b_m_eq_bool(reclaimed, true, "broken runner reclaimed")
+  b2b_m_true(dsh_sess.current_turn_id is None, "old draining runner detached from active turn so it never fails turn")
+  b2b_m_true(mgr.resume_fallback_turn_ids.get("chat:r3-sm") == Some("turn-r3-1"), "same turn_id preserved for fresh spawn")
+  b2b_m_true(dsh_actor.phase is station_sessions::ActorPhase::Running, "actor stays Running without bogus failed turn")
+  b2b_m_true(dsh_actor.started_entries.length() == 1, "fresh retry prompt queued directly on started_entries")
+  let retry_entry = dsh_actor.started_entries[0]
+  b2b_m_true(retry_entry.text.contains("original user prompt"), "retry prompt has raw user text")
+  b2b_m_true(!retry_entry.text.contains("<message>"), "retry prompt MUST NOT contain outer envelope (no double envelope)")
+  b2b_m_true(
+    retry_entry.text.starts_with(station_drivers::resume_lost_notice("chat:r3-sm")),
+    "retry prompt includes resumeLost notice",
+  )
+  let retry_cm = WriteCommitMeta::from_delivery_meta(retry_entry.meta)
+  b2b_m_true(retry_cm.carried_ids.length() == 2 && retry_cm.carried_ids[0] == "cid-p1" && retry_cm.carried_ids[1] == "cid-p2", "retry prompt preserves all carried_ids")
+  b2b_m_true(dsh_actor.queue.length() == 1, "steer queued during BridgeOpening preserved on actor.queue")
+  match dsh_actor.queue[0].work {
+    station_sessions::ActorWork::Steer(st) => b2b_m_eq_str(st, "queued during open", "preserved steer uses raw text")
+    _ => b2b_m_fail("expected preserved ActorWork::Steer")
+  }
 }

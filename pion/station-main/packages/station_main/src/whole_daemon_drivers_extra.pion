@@ -637,6 +637,25 @@ pub fn check_bridge_opening_timeout(
   }
 }
 
+/// Resolves the workspace-isolated skills directory for a session (`P0-R2`).
+/// - Normal sessions use `<policy.agent_home>/skills` (`<data>/agent/skills` for home workspace,
+///   `<data>/agent/workspaces/<ws>/skills` for joined workspaces — never leaking home workspace skills).
+/// - Comma-managed sessions (`comma_memory` is `Some(_)`) return `None` so workspace skills are never exposed.
+pub fn resolve_session_skills_dir(
+  agent_home : String,
+  comma_memory : Option[String],
+  sep : String,
+) -> Option[String] {
+  match comma_memory {
+    Some(_) => None
+    None => if agent_home.length() > 0 {
+      Some(nodepath::join(sep, [agent_home, "skills"]))
+    } else {
+      None
+    }
+  }
+}
+
 /// Immediately aborts a session stuck in `LiveRunnerPhase::BridgeOpening` (`P0-1`),
 /// clearing queued prompts/steers, sending SIGTERM via `send_term_fn`, transitioning to
 /// `Stopping`, and moving the session into `draining`.
@@ -653,8 +672,10 @@ pub fn abort_bridge_opening_with(
       sess.stop_guard.busy = true
       sess.stop_guard.aborting = true
       sess.pending_prompt = None
+      sess.pending_prompt_raw = None
       sess.pending_prompt_meta = None
       sess.pending_steers.clear()
+      sess.pending_steer_raws.clear()
       sess.pending_steer_metas.clear()
       send_term_fn(sock_id, station_drivers::encode_runner_signal("TERM", true))
       // timer: kill grace escalation after SIGTERM (5s) while runner stops its child group
@@ -663,6 +684,199 @@ pub fn abort_bridge_opening_with(
       true
     }
     _ => false
+  }
+}
+
+/// Enqueues a steer (enveloped wire text + original raw text + delivery commit metadata)
+/// onto `sess` in lockstep across all 3 parallel arrays (`P1-A` / `P1-B`).
+pub fn enqueue_pending_steer(
+  sess : LiveRunnerSession,
+  wrapped_steer : String,
+  raw_steer : String,
+  steer_commit : WriteCommitMeta,
+) -> Unit {
+  sess.pending_steers.push(wrapped_steer)
+  sess.pending_steer_raws.push(raw_steer)
+  sess.pending_steer_metas.push(steer_commit)
+}
+
+/// Flushes queued steers from `sess` through a single production path (`P1-A`):
+/// - Codex waits until `codex_active_turn_id` is non-empty.
+/// - Cursor/Copilot waits until `bridge_prompt_acked == true`, passes `commit=None` so delivery is
+///   NOT prematurely committed before `BridgeSteerResult(_, true)`, and records `(raw_steer, commit)`
+///   in `sess.inflight_steers` so `delivered: false` re-queues raw text without double-enveloping.
+pub fn flush_ready_steers_with(
+  sess : LiveRunnerSession,
+  rsid : String,
+  sock_id : Int64,
+  send_fn : (Int64, String, Option[WriteCommitMeta]) -> Bool,
+) -> Bool {
+  while sess.pending_steers.length() > 0 {
+    if sess.is_codex {
+      match sess.codex_active_turn_id {
+        Some(tid) => if tid.length() == 0 { break }
+        None => break
+      }
+    }
+    if is_cursor_like_runtime(sess.runtime_kind) && !sess.bridge_prompt_acked {
+      break
+    }
+    let first = sess.pending_steers[0]
+    let raw_first = if sess.pending_steer_raws.length() > 0 { sess.pending_steer_raws[0] } else { first }
+    let steer_commit : Option[WriteCommitMeta] = if sess.pending_steer_metas.length() > 0 {
+      Some(sess.pending_steer_metas[0])
+    } else {
+      None
+    }
+    let next_seq = sess.prompt_seq + 1
+    let frame = encode_runtime_steer(sess.runtime_kind, first, rsid, next_seq, turn_id=sess.codex_active_turn_id)
+    let send_commit = if is_cursor_like_runtime(sess.runtime_kind) { None } else { steer_commit }
+    if !send_fn(sock_id, station_drivers::encode_runner_write(frame), send_commit) {
+      return false
+    }
+    sess.prompt_seq = next_seq
+    if is_cursor_like_runtime(sess.runtime_kind) {
+      sess.inflight_steers.set("steer:" + next_seq.to_string(), (raw_first, steer_commit))
+    }
+    let rest : Array[String] = []
+    for i in 1..<sess.pending_steers.length() {
+      rest.push(sess.pending_steers[i])
+    }
+    sess.pending_steers.clear()
+    for i in 0..<rest.length() {
+      sess.pending_steers.push(rest[i])
+    }
+    if sess.pending_steer_raws.length() > 0 {
+      let rest_r : Array[String] = []
+      for i in 1..<sess.pending_steer_raws.length() {
+        rest_r.push(sess.pending_steer_raws[i])
+      }
+      sess.pending_steer_raws.clear()
+      for i in 0..<rest_r.length() {
+        sess.pending_steer_raws.push(rest_r[i])
+      }
+    }
+    if sess.pending_steer_metas.length() > 0 {
+      let rest_m : Array[WriteCommitMeta] = []
+      for i in 1..<sess.pending_steer_metas.length() {
+        rest_m.push(sess.pending_steer_metas[i])
+      }
+      sess.pending_steer_metas.clear()
+      for i in 0..<rest_m.length() {
+        sess.pending_steer_metas.push(rest_m[i])
+      }
+    }
+  }
+  true
+}
+
+/// Handles `ParsedAgentEvent::BridgeSteerResult(req_id, delivered)` (`P1-A` / `P1-B`):
+/// - `delivered == true`: commits deferred `WriteCommitMeta` via `commit_fn`.
+/// - `delivered == false`: re-queues the ORIGINAL raw steer text as `ActorWork::Prompt` with full
+///   `WorkDeliveryMeta` (preserving all `carried_ids`, zero double-envelope, zero duplicate commit).
+pub fn handle_bridge_steer_result_with(
+  sess : LiveRunnerSession,
+  actor : station_sessions::SessionActor,
+  req_id : String,
+  delivered : Bool,
+  commit_fn : (WriteCommitMeta) -> Unit,
+) -> Bool {
+  match sess.inflight_steers.get(req_id) {
+    Some((raw_steer_text, commit_opt)) => {
+      sess.inflight_steers.remove(req_id)
+      if delivered {
+        match commit_opt {
+          Some(cm) => if !cm.is_empty() { commit_fn(cm) }
+          None => ()
+        }
+      } else {
+        let wmeta = match commit_opt {
+          Some(cm) => cm.to_delivery_meta()
+          None => station_sessions::WorkDeliveryMeta::empty()
+        }
+        actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(raw_steer_text), wmeta)
+      }
+      true
+    }
+    None => false
+  }
+}
+
+/// Silent in-turn resume fallback when `BridgeOpening` fails with a session/model/effort mismatch
+/// (`P0-2` / `P1-B`): clears persisted `runtime_session_id`, detaches `current_turn_id` into
+/// `mgr.resume_fallback_turn_ids` so the draining runner never fails the turn, re-queues any
+/// pending steers onto `actor.queue`, reclaims the broken runner, and enqueues the raw prompt
+/// (prefixed with `resumeLost`) onto `actor.started_entries` — ZERO `finish_turn("failed")` and
+/// ZERO double envelope! Returns `true` when handled silently in-turn, `false` if no unsent prompt existed.
+pub fn handle_bridge_opening_resume_fallback_with(
+  mgr : LiveRunnerManager,
+  sess : LiveRunnerSession,
+  actor : station_sessions::SessionActor,
+  clear_db_fn : () -> Unit,
+  reclaim_fn : () -> Unit,
+) -> Bool {
+  clear_db_fn()
+  sess.open_resumed_id = None
+  sess.runtime_session_id = None
+  let unsent_raw_opt = match sess.pending_prompt_raw {
+    Some(raw) => Some(raw)
+    None => sess.pending_prompt
+  }
+  let unsent_meta_opt = sess.pending_prompt_meta
+  sess.pending_prompt = None
+  sess.pending_prompt_raw = None
+  sess.pending_prompt_meta = None
+  while sess.pending_steers.length() > 0 {
+    let s_raw = if sess.pending_steer_raws.length() > 0 { sess.pending_steer_raws[0] } else { sess.pending_steers[0] }
+    let s_meta = if sess.pending_steer_metas.length() > 0 {
+      sess.pending_steer_metas[0].to_delivery_meta()
+    } else {
+      station_sessions::WorkDeliveryMeta::empty()
+    }
+    let r_s : Array[String] = []
+    for si in 1..<sess.pending_steers.length() { r_s.push(sess.pending_steers[si]) }
+    sess.pending_steers.clear()
+    for si in 0..<r_s.length() { sess.pending_steers.push(r_s[si]) }
+    if sess.pending_steer_raws.length() > 0 {
+      let r_r : Array[String] = []
+      for si in 1..<sess.pending_steer_raws.length() { r_r.push(sess.pending_steer_raws[si]) }
+      sess.pending_steer_raws.clear()
+      for si in 0..<r_r.length() { sess.pending_steer_raws.push(r_r[si]) }
+    }
+    if sess.pending_steer_metas.length() > 0 {
+      let r_m : Array[WriteCommitMeta] = []
+      for si in 1..<sess.pending_steer_metas.length() { r_m.push(sess.pending_steer_metas[si]) }
+      sess.pending_steer_metas.clear()
+      for si in 0..<r_m.length() { sess.pending_steer_metas.push(r_m[si]) }
+    }
+    actor.push_queue_with_meta(station_sessions::ActorWork::Steer(s_raw), s_meta)
+  }
+  match unsent_raw_opt {
+    Some(raw_text) => {
+      match sess.current_turn_id {
+        Some(tid) => mgr.resume_fallback_turn_ids.set(sess.session_key, tid)
+        None => ()
+      }
+      sess.current_turn_id = None
+      reclaim_fn()
+      actor.has_process = false
+      let fresh_text = station_drivers::resume_lost_notice(sess.session_key) + "\n\n" + raw_text
+      let wmeta = match unsent_meta_opt {
+        Some(cm) => cm.to_delivery_meta()
+        None => station_sessions::WorkDeliveryMeta::empty()
+      }
+      actor.started_entries.push(station_sessions::StartedPromptEntry::{
+        text: fresh_text,
+        is_internal: false,
+        kind: "prompt",
+        meta: wmeta,
+      })
+      true
+    }
+    None => {
+      reclaim_fn()
+      false
+    }
   }
 }
 
