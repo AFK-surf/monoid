@@ -333,6 +333,7 @@ pub struct McpPendingReq {
   pub mut deadline_mono_ms : Int64
   pub mut ask_id : Int64
   pub mut rescue_dial_id : Int64
+  pub mut rescue_fetch_id : Int64
   pub mut fsync_ev_id : Int64
   pub mut upload_fd : Option[Int64]
   pub mut part_fd : Option[Int64]
@@ -425,6 +426,7 @@ pub fn McpPendingTable::register(
       deadline_mono_ms: now_mono_ms + eff_timeout,
       ask_id: 0L,
       rescue_dial_id: 0L,
+      rescue_fetch_id: 0L,
       fsync_ev_id: 0L,
       upload_fd: None,
       part_fd: None,
@@ -508,6 +510,13 @@ pub fn McpPendingTable::set_ask_id(self : McpPendingTable, conn_id : Int, req_ge
 pub fn McpPendingTable::set_rescue_dial_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, dial_id : Int64) -> Unit {
   match self.by_conn.get(conn_id) {
     Some(r) => if r.req_gen == req_gen { r.rescue_dial_id = dial_id }
+    None => ()
+  }
+}
+
+pub fn McpPendingTable::set_rescue_fetch_id(self : McpPendingTable, conn_id : Int, req_gen : Int64, fetch_id : Int64) -> Unit {
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.rescue_fetch_id = fetch_id }
     None => ()
   }
 }
@@ -1704,9 +1713,9 @@ pub fn handle_remote_domain_tool(
     }
     if action != "ping" && action != "diag" && action != "exec" && action != "file_stat" &&
     action != "file_read" && action != "file_write" && action != "rollback_app" &&
-    action != "service" && action != "config_patch" && action != "kill_front" {
+    action != "service" && action != "config_patch" && action != "kill_front" && action != "upgrade_rescue" {
       return station_tools::error_reply(
-        "action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front",
+        "action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front, upgrade_rescue",
       )
     }
     let peer = match resolve_ws_station_unique(stations, caller_ws, target_name) {

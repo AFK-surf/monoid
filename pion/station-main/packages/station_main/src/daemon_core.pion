@@ -82,6 +82,7 @@ let RESCUE_TOK_WRITE : Int = 4062
 let RESCUE_TOK_FINISH : Int = 4063
 let RESCUE_TOK_READ : Int = 4064
 let RESCUE_TOK_FRONT_WRITE : Int = 4065
+let RESCUE_TOK_FETCH : Int = 4066
 
 // Hardening caps for inbound mesh connections, streams, and outbound tell retries.
 // Shared stations (e.g. office hosts) maintain dozens of member devices plus multi-ALPN
@@ -1125,6 +1126,8 @@ pub struct DaemonCtx {
   resolve_rescue_target_fn : (String, String) -> Result[ResolvedRescueTarget, String]
   dial_rescue_once_fn : (String, Array[String], Array[String], Bytes, Int64, (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit) -> Int64
   cancel_rescue_dial_fn : (Int64) -> Bool
+  fetch_url_once_fn : (String, Int64, (Result[(Int, Bytes), String]) -> Unit) -> Int64
+  cancel_fetch_once_fn : (Int64) -> Bool
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
@@ -1167,6 +1170,19 @@ pub fn DaemonCtx::dial_rescue_once(
 
 pub fn DaemonCtx::cancel_rescue_dial(self : DaemonCtx, dial_id : Int64) -> Bool {
   (self.cancel_rescue_dial_fn)(dial_id)
+}
+
+pub fn DaemonCtx::fetch_url_once(
+  self : DaemonCtx,
+  url : String,
+  timeout_ms : Int64,
+  on_done : (Result[(Int, Bytes), String]) -> Unit,
+) -> Int64 {
+  (self.fetch_url_once_fn)(url, timeout_ms, on_done)
+}
+
+pub fn DaemonCtx::cancel_fetch_once(self : DaemonCtx, fetch_id : Int64) -> Bool {
+  (self.cancel_fetch_once_fn)(fetch_id)
 }
 
 /// Decode a tagged `MUX_TAG_ROLE` `ShellDone` (`id * 4 + 3`) and step `self.mux_role`
@@ -2333,6 +2349,52 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       None => false
     }
   }
+  let rescue_fetches : Map[Int64, (Int64, (Result[(Int, Bytes), String]) -> Unit)] = Map::new()
+  let rescue_fetch_seq : Array[Int64] = [1L]
+  let fetch_url_once_impl = fn(
+    url : String,
+    timeout_ms : Int64,
+    on_done : (Result[(Int, Bytes), String]) -> Unit,
+  ) -> Int64 {
+    let fid = rescue_fetch_seq[0]
+    rescue_fetch_seq[0] = fid + 1L
+    let t_ms = if timeout_ms < 1000L {
+      1000
+    } else if timeout_ms > 120000L {
+      120000
+    } else {
+      timeout_ms.to_int()
+    }
+    let req_json = base_codec::json_stringify(
+      base_codec::json_obj([
+        ("url", base_codec::json_str(url)),
+        ("method", base_codec::json_str("GET")),
+        ("timeoutMs", base_codec::json_int(t_ms)),
+        ("stallMs", base_codec::json_int(t_ms)),
+      ]),
+    )
+    let call_id = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, RESCUE_TOK_FETCH, fid),
+      "fetch",
+      req_json,
+      None,
+    )
+    rescue_fetches.set(fid, (call_id, on_done))
+    fid
+  }
+  let cancel_fetch_once_impl = fn(fid : Int64) -> Bool {
+    if fid <= 0L {
+      return false
+    }
+    match rescue_fetches.get(fid) {
+      Some((call_id, _)) => {
+        rescue_fetches.remove(fid)
+        let _ = mux_mesh.cancel(call_id)
+        true
+      }
+      None => false
+    }
+  }
 
   let requeue_outbound = fn(ob : ActiveOutbound) -> Unit {
     if ob.cancelled {
@@ -3039,6 +3101,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     resolve_rescue_target_fn: resolve_rescue_target_impl,
     dial_rescue_once_fn: dial_rescue_once_impl,
     cancel_rescue_dial_fn: cancel_rescue_dial_impl,
+    fetch_url_once_fn: fetch_url_once_impl,
+    cancel_fetch_once_fn: cancel_fetch_once_impl,
   }
   ctx_opt = Some(ctx)
 
@@ -6242,6 +6306,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                         Err(e) => finish_rescue_dial_err(did, "rescue front write failed: " + e.message)
                         Ok(_) => ()
                       }
+                    } else if kind == RESCUE_TOK_FETCH {
+                      let fid = tag
+                      match rescue_fetches.get(fid) {
+                        Some((_, on_done)) => {
+                          rescue_fetches.remove(fid)
+                          match station_http::decode_fetch_done(d) {
+                            Ok(resp) => on_done(Ok((resp.status, resp.body)))
+                            Err(e) => on_done(Err("rescue fetch failed: " + e.message))
+                          }
+                        }
+                        None => ()
+                      }
                     } else if kind == FRONT_TOK_HTTP_WRITE {
                       let sock_id = tag
                       match builders_core::decode_shell_done(d) {
@@ -6505,6 +6581,18 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     let (rd, rcl) = shutdown_rescues[i]
     apply_rescue_dial_cleanup(rcl)
     (rd.on_done)(Err("station stopping"))
+  }
+  let shutdown_fids = rescue_fetches.keys()
+  for i in 0..<shutdown_fids.length() {
+    let fid = shutdown_fids[i]
+    match rescue_fetches.get(fid) {
+      Some((call_id, on_done)) => {
+        rescue_fetches.remove(fid)
+        let _ = mux_mesh.cancel(call_id)
+        on_done(Err("station stopping"))
+      }
+      None => ()
+    }
   }
   if rescue_trust_due_ms > 0L {
     sync_rescue_trust_now()

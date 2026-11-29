@@ -44,6 +44,7 @@ x=; [ "$platform" = win32-x64 ] && x=.exe
 launcher="$(native launcher)"
 mesh="$(native mesh)"
 runner="$(native runner)"
+rescue="$(native rescue)"
 helper=; [ "$platform" = darwin-arm64 ] && helper="$(native helper)"
 # The reader in MoonBit (station/mb), its Pion counterpart (pion/station), and the opt-in full Pion station (pion/station-main).
 reader="$(native reader)"
@@ -59,7 +60,7 @@ if [ "${STILLFAIL_STATION_BUILT:-}" != 1 ]; then
 fi
 app="$out/stillfail"
 rm -rf "$app"
-mkdir -p "$app/bin" "$app/mesh/target/release" "$app/dist" "$app/station"
+mkdir -p "$app/bin" "$app/mesh/target/release" "$app/dist" "$app/station" "$app/rescue"
 if [ "$platform" = win32-x64 ]; then
   cp "$root/bin/stillfail.cmd" "$root/bin/stillfail.ps1" "$app/bin/"
 else
@@ -72,6 +73,7 @@ cp "$launcher" "$app/mesh/target/release/stillfail-station$x"
 # it in the launcher's artifact).
 [ "$platform" = win32-x64 ] && cp "$(dirname "$launcher")/stillfail-station-w.exe" "$app/mesh/target/release/"
 cp "$mesh" "$runner" "$app/station/"
+cp "$rescue" "$app/rescue/stillfail-rescue$x"
 cp "$reader" "$pion_reader" "$station_pion" "$app/station/"
 [ -z "$helper" ] || cp -R "$helper" "$app/station/"
 [ -z "$screen" ] || cp "$screen" "$app/station/"
@@ -87,13 +89,14 @@ if [ "$platform" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
   hm="$app/station/still.fail Helper.app/Contents/MacOS"
   sh "$root/.github/sign-station.sh" "$app/mesh/target/release/stillfail-station" fail.still.station \
     "$app/station/$(basename "$runner")" fail.still.runner "$app/station/$(basename "$mesh")" fail.still.mesh \
+    "$app/rescue/stillfail-rescue" fail.still.rescue \
     "$app/station/stillfail-reader" fail.still.reader \
     "$app/station/stillfail-pion" fail.still.pion \
     "$app/station/stillfail-station-pion" fail.still.station-pion \
     "$hm/agent-desktop" fail.still.agent-desktop "$hm/agent-desktop-macos-helper" fail.still.agent-desktop-macos-helper \
     "$app/station/still.fail Helper.app" fail.still.helper >&2 ||
     { echo "::warning::the station's native parts were not signed (.github/sign-station.sh): ad hoc" >&2
-      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$reader" "$pion_reader" "$station_pion" "$app/station/"
+      cp "$launcher" "$app/mesh/target/release/stillfail-station"; cp "$mesh" "$runner" "$reader" "$pion_reader" "$station_pion" "$app/station/"; cp "$rescue" "$app/rescue/stillfail-rescue"
       rm -rf "$app/station/still.fail Helper.app"; cp -R "$helper" "$app/station/"; }
 fi
 # Copy all files produced by the station build, including workers in new directories. Naming individual workers here

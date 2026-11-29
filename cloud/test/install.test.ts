@@ -112,6 +112,17 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(sharedRelease("station/included/11125-0123456789abcdef.json"), true);
   assert.equal(releaseType("station/included/11125-bad.json"), null);
   assert.equal(sharedRelease("station/included/11125-bad.json"), false);
+  // Independent slow release channel for stillfail-rescue.
+  assert.equal(releaseType("rescue.json"), "application/json");
+  assert.equal(sharedRelease("rescue.json"), true);
+  assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-linux-x64"), "application/octet-stream");
+  assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-linux-arm64"), "application/octet-stream");
+  assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-darwin-arm64"), "application/octet-stream");
+  assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-win32-x64.exe"), "application/vnd.microsoft.portable-executable");
+  assert.equal(sharedRelease("rescue/stillfail-rescue-0.1.12345-linux-x64"), true);
+  for (const bad of ["rescue/../station.json", "rescue/stillfail-rescue-0.1.12345-win32-x64", "rescue/other-linux-x64"]) {
+    assert.equal(releaseType(bad), null, bad);
+  }
 });
 
 test("install.sh does not short-circuit upToDate when OVERRIDE exists, and cleans app.before-replace on official update", () => {
@@ -1462,5 +1473,83 @@ exec "${realMv}" "$@"
     assert.ok(!existsSync(`${app}.new`) && !existsSync(`${app}.old`));
   } finally {
     m.done();
+  }
+});
+
+test("install.sh seeds stillfail-rescue outside app on first install and never overwrites it on subsequent station updates", () => {
+  const script = installScript("https://ember.test");
+  assert.match(script, /rescue_bin="\$rescue_dir\/bin\/current\/stillfail-rescue"/);
+  assert.match(script, /ExecStart="\$rescue_bin" run --data "\$data"/);
+  assert.match(script, /Environment="STILLFAIL_DATA=\$data"/);
+  assert.match(script, /OOMScoreAdjust=-500/);
+  assert.match(script, /Environment="MALLOC_ARENA_MAX=2"/);
+  assert.match(script, /<key>ThrottleInterval<\/key><integer>5<\/integer>/);
+  assert.match(script, /cmp -s "\$tmp\/rescue\.service" "\$unit_dir\/\$rescue_unit"/);
+  assert.match(script, /flock -n "\$rescue_dir\/rescue\.lock"/);
+
+  const root = mkdtempSync(join(tmpdir(), "install-rescue-"));
+  try {
+    const data = join(root, "data");
+    const home = join(root, "home");
+    const bin = join(root, "bin");
+    const pkgDir = join(root, "pkg");
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+
+    const makeTarball = (ver: string, rescueScript: string): string => {
+      const src = join(pkgDir, `src-${ver}`);
+      rmSync(src, { recursive: true, force: true });
+      mkdirSync(join(src, "stillfail", "bin"), { recursive: true });
+      mkdirSync(join(src, "stillfail", "rescue"), { recursive: true });
+      writeFileSync(join(src, "stillfail", "VERSION"), `${ver}\n`);
+      writeFileSync(join(src, "stillfail", "BUILD"), `${ver === "v1" ? "100" : "101"}\n`);
+      writeFileSync(join(src, "stillfail", "bin", "stillfail"), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(src, "stillfail", "bin", "stillfail"), 0o755);
+      writeFileSync(join(src, "stillfail", "rescue", "stillfail-rescue"), rescueScript);
+      chmodSync(join(src, "stillfail", "rescue", "stillfail-rescue"), 0o755);
+      const hand = join(root, `stillfail-handed.${ver}`);
+      mkdirSync(hand, { recursive: true });
+      const tar = join(hand, "stillfail.tar.gz");
+      execFileSync("tar", ["-czf", tar, "-C", src, "stillfail"]);
+      return tar;
+    };
+
+    const runWithArchive = (tar: string) =>
+      spawnSync("/bin/sh", ["-c", script], {
+        env: {
+          ...process.env,
+          HOME: home,
+          STILLFAIL_DATA: data,
+          STILLFAIL_ARCHIVE: tar,
+          STILLFAIL_CONTAINER: "1",
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+        },
+        encoding: "utf8",
+      });
+
+    // 1. Failing --self-check seed must be skipped without breaking main station install.
+    const badTar = makeTarball("v0", "#!/bin/sh\nexit 1\n");
+    const r0 = runWithArchive(badTar);
+    assert.equal(r0.status, 0, r0.stderr);
+    const rescueBin = join(data, "rescue", "bin", "current", "stillfail-rescue");
+    assert.equal(existsSync(rescueBin), false, "broken rescue binary must not be seeded");
+
+    // 2. Valid seed on install populates <data>/rescue/bin/current/stillfail-rescue and VERSION.
+    const v1Body = "#!/bin/sh\n# rescue-v1\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+    const r1 = runWithArchive(makeTarball("v1", v1Body));
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.equal(readFileSync(rescueBin, "utf8"), v1Body);
+    assert.equal(readFileSync(join(data, "rescue", "VERSION"), "utf8").trim(), "0.1.100");
+
+    // 3. Routine station update to v2 MUST NOT overwrite existing rescue/bin/current/stillfail-rescue.
+    const v2Body = "#!/bin/sh\n# rescue-v2\n[ \"$1\" = \"--self-check\" ] && echo ok && exit 0\nexit 0\n";
+    const r2 = runWithArchive(makeTarball("v2", v2Body));
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), "v2");
+    assert.equal(readFileSync(rescueBin, "utf8"), v1Body, "existing rescue binary must stay isolated from daily station updates");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

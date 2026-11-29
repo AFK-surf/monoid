@@ -210,3 +210,15 @@ export function elasticMemory<T extends { totalBytes: number; usedBytes: number;
   if (!(answer.max > held)) return memory;
   return { ...memory, totalBytes: memory.totalBytes + (answer.max - held) };
 }
+
+/// Maps a remote rescue daemon's `ping` `{ os, arch }` (Rust `std::env::consts` or Node names)
+/// to its release platform key in `rescue.json`.
+export function rescuePlatformKey(os: unknown, arch: unknown): string | null {
+  const o = typeof os === "string" ? os.trim().toLowerCase() : "";
+  const a = typeof arch === "string" ? arch.trim().toLowerCase() : "";
+  if ((o === "macos" || o === "darwin") && (a === "aarch64" || a === "arm64")) return "darwin-arm64";
+  if (o === "linux" && (a === "x86_64" || a === "x64")) return "linux-x64";
+  if (o === "linux" && (a === "aarch64" || a === "arm64")) return "linux-arm64";
+  if ((o === "windows" || o === "win32") && (a === "x86_64" || a === "x64")) return "win32-x64";
+  return null;
+}

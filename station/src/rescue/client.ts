@@ -12,7 +12,11 @@ import { UNPROTECTED } from "../cloud/state.ts";
 import type { Addr, Endpoint, Stream } from "../mesh/endpoint.ts";
 import { sameUrl } from "../mesh/ways.ts";
 import { wall } from "../ops/fibers.ts";
+import { rescuePlatformKey } from "../platform/text.ts";
+import { sha256, verifyRescueFeed } from "../../../shared/release-signed.ts";
 import { type RescuePeerCache, isValidRescueNodeId, verifyRescueBinding } from "./trust.ts";
+
+export { rescuePlatformKey };
 
 export const RESCUE_ALPN = Buffer.from("stillfail/rescue/1");
 export const MAX_REQ_HEADER_BYTES = 1024 * 1024;
@@ -26,7 +30,9 @@ export const RESCUE_PRIMARY_CHECK_MS = 2_000;
 export const RESCUE_MAX_TIMEOUT_MS = 120_000;
 
 /// True for rescue actions that mutate host state or run arbitrary commands.
-/// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) return false.
+/// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) and signed slow-channel rescue
+/// upgrades (`upgrade_rescue`, which target the rescue daemon itself and verify Ed25519 + SHA-256
+/// + `--self-check` on the target) return false so they are not blocked by the primary-liveness guard.
 export function isRescueMutatingAction(action: string): boolean {
   return (
     action === "exec" ||
@@ -76,6 +82,8 @@ export type ParsedRescueCall = {
   body: Buffer;
   timeoutMs: number;
   force: boolean;
+  reason?: string;
+  allowDowngrade?: boolean;
 };
 
 /// Encodes a `stillfail/rescue/1` request frame: `[u32 BE headLen][JSON head][body]`.
@@ -362,23 +370,30 @@ export function parseRescueToolArgs(args: Record<string, unknown>): ParsedRescue
   const rawTimeout = typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms) ? Math.floor(args.timeout_ms) : RESCUE_DEFAULT_TIMEOUT_MS;
   const timeoutMs = Math.max(500, Math.min(rawTimeout, RESCUE_MAX_TIMEOUT_MS));
   const force = args.force === true;
+  const rawReason = typeof args.reason === "string" ? args.reason.trim() : "";
+  const reason = rawReason.length > 0 ? rawReason.slice(0, 512) : undefined;
+  if (force && reason === undefined) {
+    throw new Error("reason is required when force is true on station_rescue (recorded in rescue audit log)");
+  }
+  const withReason = (rpcArgs: Record<string, unknown>): Record<string, unknown> =>
+    reason !== undefined ? { ...rpcArgs, reason } : rpcArgs;
 
   switch (action) {
     case "ping":
-      return { action, op: "ping", args: {}, body: Buffer.alloc(0), timeoutMs: Math.min(timeoutMs, 10_000), force };
+      return { action, op: "ping", args: withReason({}), body: Buffer.alloc(0), timeoutMs: Math.min(timeoutMs, 10_000), force, reason };
     case "diag":
-      return { action, op: "diag", args: {}, body: Buffer.alloc(0), timeoutMs, force };
+      return { action, op: "diag", args: withReason({}), body: Buffer.alloc(0), timeoutMs, force, reason };
     case "exec": {
       const command = typeof args.command === "string" ? args.command : "";
       if (command.trim().length === 0) throw new Error("command is required for station_rescue exec");
       const rpcArgs: Record<string, unknown> = { command, timeoutMs };
       if (typeof args.cwd === "string" && args.cwd.trim().length > 0) rpcArgs.cwd = args.cwd.trim();
-      return { action, op: "exec", args: rpcArgs, body: Buffer.alloc(0), timeoutMs: Math.min(RESCUE_MAX_TIMEOUT_MS, timeoutMs + 5_000), force };
+      return { action, op: "exec", args: withReason(rpcArgs), body: Buffer.alloc(0), timeoutMs: Math.min(RESCUE_MAX_TIMEOUT_MS, timeoutMs + 5_000), force, reason };
     }
     case "file_stat": {
       const path = typeof args.path === "string" ? args.path.trim() : "";
       if (path.length === 0) throw new Error("path is required for station_rescue file_stat");
-      return { action, op: "file.stat", args: { path }, body: Buffer.alloc(0), timeoutMs, force };
+      return { action, op: "file.stat", args: withReason({ path }), body: Buffer.alloc(0), timeoutMs, force, reason };
     }
     case "file_read": {
       const path = typeof args.path === "string" ? args.path.trim() : "";
@@ -386,7 +401,7 @@ export function parseRescueToolArgs(args: Record<string, unknown>): ParsedRescue
       const rpcArgs: Record<string, unknown> = { path };
       if (typeof args.offset === "number" && Number.isInteger(args.offset) && args.offset >= 0) rpcArgs.offset = args.offset;
       if (typeof args.max_bytes === "number" && Number.isInteger(args.max_bytes) && args.max_bytes > 0) rpcArgs.maxBytes = args.max_bytes;
-      return { action, op: "file.read", args: rpcArgs, body: Buffer.alloc(0), timeoutMs, force };
+      return { action, op: "file.read", args: withReason(rpcArgs), body: Buffer.alloc(0), timeoutMs, force, reason };
     }
     case "file_write": {
       const path = typeof args.path === "string" ? args.path.trim() : "";
@@ -401,31 +416,134 @@ export function parseRescueToolArgs(args: Record<string, unknown>): ParsedRescue
       }
       const rpcArgs: Record<string, unknown> = { path };
       if (typeof args.mode === "number" && Number.isInteger(args.mode) && args.mode > 0) rpcArgs.mode = args.mode;
-      return { action, op: "file.write", args: rpcArgs, body, timeoutMs, force };
+      return { action, op: "file.write", args: withReason(rpcArgs), body, timeoutMs, force, reason };
     }
     case "rollback_app":
-      return { action, op: "control.rollback", args: {}, body: Buffer.alloc(0), timeoutMs, force };
+      return { action, op: "control.rollback", args: withReason({}), body: Buffer.alloc(0), timeoutMs, force, reason };
     case "service": {
       const serviceAction = typeof args.service_action === "string" ? args.service_action.trim() : "";
       if (serviceAction !== "restart" && serviceAction !== "status") {
         throw new Error("service_action must be 'restart' or 'status' for station_rescue service");
       }
-      return { action, op: "control.service", args: { action: serviceAction }, body: Buffer.alloc(0), timeoutMs, force };
+      return { action, op: "control.service", args: withReason({ action: serviceAction }), body: Buffer.alloc(0), timeoutMs, force, reason };
     }
     case "config_patch": {
       if (args.patch === null || typeof args.patch !== "object" || Array.isArray(args.patch)) {
         throw new Error("patch object is required for station_rescue config_patch");
       }
-      return { action, op: "control.config_patch", args: { patch: args.patch }, body: Buffer.alloc(0), timeoutMs, force };
+      return { action, op: "control.config_patch", args: withReason({ patch: args.patch }), body: Buffer.alloc(0), timeoutMs, force, reason };
     }
     case "kill_front":
-      return { action, op: "control.kill_front", args: {}, body: Buffer.alloc(0), timeoutMs, force };
+      return { action, op: "control.kill_front", args: withReason({}), body: Buffer.alloc(0), timeoutMs, force, reason };
+    case "upgrade_rescue": {
+      const allowDowngrade = args.allow_downgrade === true;
+      const upgradeTimeout =
+        typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms)
+          ? timeoutMs
+          : 60_000;
+      const rpcArgs: Record<string, unknown> = allowDowngrade ? { allowDowngrade: true } : {};
+      return {
+        action,
+        op: "control.upgrade_rescue",
+        args: withReason(rpcArgs),
+        body: Buffer.alloc(0),
+        timeoutMs: upgradeTimeout,
+        force,
+        reason,
+        allowDowngrade,
+      };
+    }
     default:
-      throw new Error("action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front");
+      throw new Error("action must be one of ping, diag, exec, file_stat, file_read, file_write, rollback_app, service, config_patch, kill_front, upgrade_rescue");
   }
 }
 
-export function formatRescueToolResult(action: string, target: ResolvedRescueTarget, res: RescueWireResponse): Record<string, unknown> {
+export type RescueFetchFn = (url: string, timeoutMs: number) => Promise<{ status: number; body: Buffer }>;
+
+async function defaultRescueFetch(url: string, timeoutMs: number): Promise<{ status: number; body: Buffer }> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > MAX_REQ_BODY_BYTES) {
+    throw new Error(`rescue download exceeded ${MAX_REQ_BODY_BYTES} bytes (${url})`);
+  }
+  return { status: res.status, body: buf };
+}
+
+/// Orchestrates `station_rescue { action: "upgrade_rescue" }`:
+/// 1. Dials `ping` on the target rescue daemon to discover its authoritative `{ os, arch }`.
+/// 2. Fetches `<origin>/releases/rescue.json` and verifies its Ed25519 signature via `verifyRescueFeed`.
+/// 3. Fetches `<origin>/releases/<build.file>` and verifies exact byte size and SHA-256.
+/// 4. Pushes `{ manifest, allowDowngrade?, reason? }` + raw binary bytes via `control.upgrade_rescue`,
+///    where the target daemon independently re-verifies Ed25519 + SHA-256 + `--self-check` and relaunches.
+export async function executeRescueUpgrade(
+  target: ResolvedRescueTarget,
+  parsed: ParsedRescueCall,
+  origin: string,
+  dial: RescueDialFn,
+  fetchFn: RescueFetchFn = defaultRescueFetch,
+): Promise<Record<string, unknown>> {
+  const base = origin.trim().replace(/\/+$/, "");
+  if (base.length === 0) {
+    throw new Error("station cloud origin is unavailable for upgrade_rescue");
+  }
+  const pingRes = await dial(target.addr, { op: "ping", args: {} }, 5_000);
+  if (!pingRes.head.ok) {
+    throw new Error(pingRes.head.error || "rescue ping failed before upgrade_rescue");
+  }
+  const pingResult = pingRes.head.result as Record<string, unknown> | undefined;
+  const platform = rescuePlatformKey(pingResult?.os, pingResult?.arch);
+  if (platform === null) {
+    throw new Error(`unsupported rescue target platform: ${String(pingResult?.os ?? "")}/${String(pingResult?.arch ?? "")}`);
+  }
+
+  const feedUrl = `${base}/releases/rescue.json`;
+  const feedRes = await fetchFn(feedUrl, 15_000);
+  if (feedRes.status !== 200) {
+    throw new Error(`failed to fetch ${feedUrl}: HTTP ${feedRes.status}`);
+  }
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(feedRes.body.toString("utf8"));
+  } catch (e) {
+    throw new Error(`invalid JSON in ${feedUrl}: ${(e as Error).message}`);
+  }
+  const verified = verifyRescueFeed(manifest);
+  const build = verified.builds[platform];
+  if (!build) {
+    throw new Error(`rescue release ${verified.version} has no build for ${platform}`);
+  }
+  if (build.size > MAX_REQ_BODY_BYTES) {
+    throw new Error(`rescue release ${verified.version} (${platform}) exceeds ${MAX_REQ_BODY_BYTES} bytes`);
+  }
+
+  const binUrl = `${base}/releases/${build.file}`;
+  const binRes = await fetchFn(binUrl, Math.min(60_000, parsed.timeoutMs));
+  if (binRes.status !== 200) {
+    throw new Error(`failed to fetch ${binUrl}: HTTP ${binRes.status}`);
+  }
+  if (binRes.body.length !== build.size) {
+    throw new Error(`rescue binary size mismatch for ${platform}: expected ${build.size}, got ${binRes.body.length}`);
+  }
+  const actualSha = sha256(binRes.body);
+  if (actualSha !== build.sha256) {
+    throw new Error(`rescue binary sha256 mismatch for ${platform}`);
+  }
+
+  const upgradeArgs: Record<string, unknown> = { ...parsed.args, manifest };
+  const res = await dial(
+    target.addr,
+    { op: "control.upgrade_rescue", args: upgradeArgs, body: binRes.body },
+    parsed.timeoutMs,
+  );
+  return formatRescueToolResult(parsed.action, target, res, { force: parsed.force, reason: parsed.reason });
+}
+
+export function formatRescueToolResult(
+  action: string,
+  target: ResolvedRescueTarget,
+  res: RescueWireResponse,
+  audit?: { force?: boolean; reason?: string },
+): Record<string, unknown> {
   if (!res.head.ok) {
     throw new Error(res.head.error || `rescue ${action} failed`);
   }
@@ -434,6 +552,8 @@ export function formatRescueToolResult(action: string, target: ResolvedRescueTar
     stationId: target.stationId,
     rescueId: target.rescueId,
     action,
+    ...(audit?.force ? { force: true } : {}),
+    ...(audit?.reason ? { reason: audit.reason } : {}),
     result: res.head.result ?? null,
   };
   if (res.body.length > 0) {

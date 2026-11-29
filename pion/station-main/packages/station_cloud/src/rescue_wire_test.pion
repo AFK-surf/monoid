@@ -85,6 +85,7 @@ test "rescue tool args validate all 10 actions and merge relays excludes disable
     base_codec::json_obj([("action", base_codec::json_str("file_write")), ("path", base_codec::json_str("config.json")), ("content", base_codec::json_str("{}"))]),
     base_codec::json_obj([("action", base_codec::json_str("service")), ("service_action", base_codec::json_str("restart"))]),
     base_codec::json_obj([("action", base_codec::json_str("config_patch")), ("patch", base_codec::json_obj([("engine", base_codec::json_str("node"))]))]),
+    base_codec::json_obj([("action", base_codec::json_str("upgrade_rescue")), ("allow_downgrade", base_codec::json_bool(true))]),
   ]
   for i in 0..<ok_actions.length() {
     match parse_rescue_tool_args(ok_actions[i]) {
@@ -93,11 +94,66 @@ test "rescue tool args validate all 10 actions and merge relays excludes disable
     }
   }
   match parse_rescue_tool_args(base_codec::json_obj([("action", base_codec::json_str("exec")), ("command", base_codec::json_str("uptime")), ("force", base_codec::json_bool(true))])) {
-    Ok(p) => if !p.force { panic("expected force=true") }
-    Err(e) => panic("expected valid forced exec: " + e)
+    Err(_) => ()
+    Ok(_) => panic("force=true without reason must fail")
   }
-  if is_rescue_mutating_action("ping") || is_rescue_mutating_action("diag") || is_rescue_mutating_action("file_stat") || is_rescue_mutating_action("file_read") {
-    panic("read-only rescue actions must not be mutating")
+  match parse_rescue_tool_args(base_codec::json_obj([("action", base_codec::json_str("exec")), ("command", base_codec::json_str("uptime")), ("force", base_codec::json_bool(true)), ("reason", base_codec::json_str("primary db locked"))])) {
+    Ok(p) => {
+      if !p.force || p.reason != "primary db locked" {
+        panic("expected force=true with reason")
+      }
+      match base_codec::json_get(p.args, "reason") {
+        Some(base_codec::Json::Str(r)) => if r != "primary db locked" { panic("wire reason mismatch") }
+        _ => panic("missing wire reason")
+      }
+    }
+    Err(e) => panic("expected valid forced exec with reason: " + e)
+  }
+  if is_rescue_mutating_action("ping") || is_rescue_mutating_action("diag") || is_rescue_mutating_action("file_stat") || is_rescue_mutating_action("file_read") || is_rescue_mutating_action("upgrade_rescue") {
+    panic("read-only and signed upgrade rescue actions must not be mutating")
+  }
+  if rescue_platform_key("macos", "aarch64") != Some("darwin-arm64") ||
+  rescue_platform_key("linux", "x86_64") != Some("linux-x64") ||
+  rescue_platform_key("linux", "aarch64") != Some("linux-arm64") ||
+  rescue_platform_key("windows", "x86_64") != Some("win32-x64") ||
+  rescue_platform_key("freebsd", "x86_64") != None {
+    panic("rescue_platform_key mismatch")
+  }
+  let words_json = base_codec::json_obj([
+    ("kind", base_codec::json_str("stillfail-rescue-release")),
+    ("version", base_codec::json_str("0.1.12400")),
+    ("build", base_codec::json_int(12400)),
+    (
+      "builds",
+      base_codec::json_obj([
+        (
+          "linux-x64",
+          base_codec::json_obj([
+            ("file", base_codec::json_str("rescue/stillfail-rescue-0.1.12400-linux-x64")),
+            ("sha256", base_codec::json_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")),
+            ("size", base_codec::json_int(4096)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  let feed_json = base_codec::json_obj([
+    ("version", base_codec::json_str("0.1.12400")),
+    ("release", base_codec::json_str(base64::encode(base_codec::json_stringify(words_json).to_bytes()))),
+    ("signature", base_codec::json_str("AAAA")),
+    ("key", base_codec::json_str("0123456789abcdef")),
+  ])
+  match extract_rescue_upgrade_build(feed_json, "linux-x64") {
+    Ok((ver, file, sz, sha)) => {
+      if ver != "0.1.12400" || file != "rescue/stillfail-rescue-0.1.12400-linux-x64" || sz != 4096L || sha.length() != 64 {
+        panic("extract_rescue_upgrade_build values mismatch")
+      }
+    }
+    Err(e) => panic("extract_rescue_upgrade_build failed: " + e)
+  }
+  match extract_rescue_upgrade_build(feed_json, "darwin-arm64") {
+    Err(_) => ()
+    Ok(_) => panic("missing platform should fail extract_rescue_upgrade_build")
   }
   if !is_rescue_mutating_action("exec") || !is_rescue_mutating_action("file_write") || !is_rescue_mutating_action("rollback_app") || !is_rescue_mutating_action("service") || !is_rescue_mutating_action("config_patch") || !is_rescue_mutating_action("kill_front") {
     panic("mutating rescue actions must be flagged")
