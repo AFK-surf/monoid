@@ -4873,6 +4873,26 @@ test "queued small remote task returns non-null queued job + queue info on start
   if !gets_raw.contains("\"queued\":true") || !gets_raw.contains("\"why\":\"small\"") {
     panic("task.gets must return queued job + queue info, got: " + gets_raw)
   }
+  let list2 = match dispatch_whole_peer_task_rpc(
+    core,
+    "ws-main",
+    "peer-1",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("task.list")),
+      ("session", base_codec::json_str("s-q")),
+    ]),
+    None,
+    true,
+    hooks,
+    940006L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("list s-q failed: " + e)
+  }
+  let list_raw = base_codec::json_stringify(list2.json)
+  if !list_raw.contains("\"key\":\"q-small-2\"") || !list_raw.contains("\"queued\":true") {
+    panic("task.list must return non-null queued job for q-small-2, got: " + list_raw)
+  }
 
   // 4. task.stop on queued q-small-2 returns non-null stopped job (never job=null)
   let stop2 = match dispatch_whole_peer_task_rpc(

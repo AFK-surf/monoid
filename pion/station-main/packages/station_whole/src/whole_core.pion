@@ -158,10 +158,9 @@ fn remote_task_spec_form(t : station_jobs::RemoteTaskRecord) -> form::Json {
   form::Json::Obj(fields)
 }
 
-/// Convert a `RemoteTaskRecord` + its backing `JobRecord` into wire `job` JSON.
-/// Returns `null` when the task has not yet started (`t.job_id is None`), matching
-/// `rig_helpers.pion:341-373`. When started, preserves full `JobRecord` fields (`session`,
-/// `cwd`, `port`, `pgid`, `log`, `watch`, `restarts`, `startedAt`, `endedAt`, `exitCode`).
+/// Synthesizes a Node/MB wire-compatible `job` JSON object for a `RemoteTaskRecord` when no
+/// live `JobRecord` is in `remote.jobs` (e.g. a task waiting in `Queued`, stopped/failed before
+/// spawn, or an adopted terminal task after handover).
 fn synthetic_remote_task_job_form(
   remote : station_jobs::RemoteManager,
   t : station_jobs::RemoteTaskRecord,
@@ -171,10 +170,13 @@ fn synthetic_remote_task_job_form(
     station_jobs::RemoteTaskState::Queued => true
     _ => false
   }
-  let state_str = if is_queued {
-    "running"
-  } else {
-    station_jobs::remote_task_state_str(t.state)
+  let state_str = match t.state {
+    station_jobs::RemoteTaskState::Queued | station_jobs::RemoteTaskState::Running | station_jobs::RemoteTaskState::Stopping => "running"
+    station_jobs::RemoteTaskState::Released => match t.exit_code {
+      Some(_) => "exited"
+      None => "stopped"
+    }
+    _ => station_jobs::remote_task_state_str(t.state)
   }
   let started_at = match t.started_at {
     Some(s) => s

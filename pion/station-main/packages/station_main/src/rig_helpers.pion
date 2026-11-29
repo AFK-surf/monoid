@@ -408,10 +408,13 @@ fn synthetic_remote_task_job_json(
     station_jobs::RemoteTaskState::Queued => true
     _ => false
   }
-  let state_str = if is_queued {
-    "running"
-  } else {
-    station_jobs::remote_task_state_str(t.state)
+  let state_str = match t.state {
+    station_jobs::RemoteTaskState::Queued | station_jobs::RemoteTaskState::Running | station_jobs::RemoteTaskState::Stopping => "running"
+    station_jobs::RemoteTaskState::Released => match t.exit_code {
+      Some(_) => "exited"
+      None => "stopped"
+    }
+    _ => station_jobs::remote_task_state_str(t.state)
   }
   let started_at = match t.started_at {
     Some(s) => s

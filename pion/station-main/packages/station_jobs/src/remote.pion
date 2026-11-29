@@ -1468,6 +1468,13 @@ fn RemoteManager::sync_complete(
   task.state = RemoteTaskState::Queued
   task.queued_at = Some(now_ms)
   let _ = self.drain_queue(now_ms, pressure, person_present)
+  match task.state {
+    RemoteTaskState::Queued => {
+      let _ = self.persist_incoming_task(task)
+      (self.callbacks.on_task_changed)(task)
+    }
+    _ => ()
+  }
   Ok(task)
 }
 
@@ -1622,23 +1629,36 @@ pub fn RemoteManager::queue_info(
     RemoteTaskState::Queued => ()
     _ => return None
   }
-  let waiting : Array[admit::Waiting] = []
+  let same_kind : Array[admit::Waiting] = []
   let running : Array[admit::Started] = []
+  let target_qat = match target.queued_at {
+    Some(q) => q.to_double()
+    None => target.created_at.to_double()
+  }
+  let target_waiting = admit::Waiting::{
+    id: target.task_id,
+    session: target.room_id,
+    screen: target.screen,
+    queued_at: target_qat,
+    small: target.small,
+  }
   for i in 0..<self.task_keys.length() {
     match self.tasks.get(self.task_keys[i]) {
       Some(t) => match t.state {
         RemoteTaskState::Queued => {
-          let qat = match t.queued_at {
-            Some(q) => q.to_double()
-            None => t.created_at.to_double()
+          if t.small == target.small {
+            let qat = match t.queued_at {
+              Some(q) => q.to_double()
+              None => t.created_at.to_double()
+            }
+            same_kind.push(admit::Waiting::{
+              id: t.task_id,
+              session: t.room_id,
+              screen: t.screen,
+              queued_at: qat,
+              small: t.small,
+            })
           }
-          waiting.push(admit::Waiting::{
-            id: t.task_id,
-            session: t.room_id,
-            screen: t.screen,
-            queued_at: qat,
-            small: t.small,
-          })
         }
         RemoteTaskState::Running | RemoteTaskState::Stopping => {
           if self.pending_db_reconcile.contains(t.task_id) {
@@ -1664,7 +1684,7 @@ pub fn RemoteManager::queue_info(
       None => ()
     }
   }
-  let place = match admit::place(waiting, target.task_id, fn(_s : String) -> Option[Double] { None }) {
+  let place = match admit::place(same_kind, target.task_id, fn(_s : String) -> Option[Double] { None }) {
     Some(p) => p
     None => 1
   }
@@ -1673,46 +1693,16 @@ pub fn RemoteManager::queue_info(
     Some(p) => Some(pressure_to_str(p))
     None => None
   }
-  let mut small_busy = false
-  let mut screen_busy = claims.held
-  for i in 0..<running.length() {
-    if running[i].small {
-      small_busy = true
-    }
-    if running[i].screen {
-      screen_busy = true
-    }
-  }
-  let target_qat = match target.queued_at {
-    Some(q) => q.to_double()
-    None => target.created_at.to_double()
-  }
-  let asked_before = match claims.asked {
-    Some(a) => a <= target_qat
-    None => false
-  }
-  let why : Option[String] = match pressure_str {
-    Some("critical") => Some("memory")
-    Some("high") if !target.small => Some("memory")
-    _ => {
-      if target.screen && (screen_busy || person_present || asked_before) {
-        Some(if !screen_busy && person_present { "person" } else { "screen" })
-      } else if target.small && small_busy {
-        Some("small")
-      } else {
-        match admit::pick(
-          waiting,
-          running,
-          pressure_str,
-          person_present,
-          fn(_s : String) -> Option[Double] { None },
-          claims,
-        ) {
-          Some(admit::Picked::Wait(reason)) => Some(reason)
-          _ => None
-        }
-      }
-    }
+  let why : Option[String] = match admit::pick(
+    [target_waiting],
+    running,
+    pressure_str,
+    person_present,
+    fn(_s : String) -> Option[Double] { None },
+    claims,
+  ) {
+    Some(admit::Picked::Wait(reason)) => Some(reason)
+    _ => None
   }
   let mut holder : Option[String] = None
   match why {

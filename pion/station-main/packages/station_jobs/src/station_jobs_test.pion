@@ -2931,6 +2931,10 @@ test "queued small task persists across handover, reports queue_info, preserves 
   }
   expect(raw2.contains("\"state\":\"queued\""), "persisted task.json must have state=queued, got: " + raw2)
   expect(raw2.contains("\"queued_at\":500003"), "persisted task.json must have queued_at")
+  // Assert exact callback count: small-1:running + small-2:queued (no duplicate push on idempotent retry)
+  expect(changed.length() == 2 && changed[1] == "small-2:queued", "exact 1 on_task_changed on Queued")
+  let _ = rm.start_scoped("ws1", "peer1", "sess-q", "small-2", t0 + 4L)
+  expect(changed.length() == 2, "idempotent start retry while queued must not emit duplicate on_task_changed")
   match rm.queue_info(r2.task_id) {
     Some(qi) => {
       expect(qi.place == 1, "small-2 must be place 1 in queue")
@@ -2940,6 +2944,68 @@ test "queued small task persists across handover, reports queue_info, preserves 
     }
     None => panic("expected queue_info for queued small-2")
   }
+  // 2b. Queue a third small task and a screen task (with screen holder) to verify same_kind place=2 & screen holder
+  let r3 = match rm.prepare_scoped(
+    RemotePrepareRequest::{
+      key: "small-3",
+      workspace: "ws1",
+      source_station: "peer1",
+      source_session: "sess-q",
+      name: "third small",
+      command: "echo 3",
+      mirror_name: None,
+      back_paths: [],
+      screen: false,
+      small: true,
+    },
+    t0 + 4L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare small-3 failed: " + e)
+  }
+  let _ = match rm.start_scoped("ws1", "peer1", "sess-q", "small-3", t0 + 5L) {
+    Ok(r) => r
+    Err(e) => panic("start small-3 failed: " + e)
+  }
+  let r_scr = match rm.prepare_scoped(
+    RemotePrepareRequest::{
+      key: "scr-1",
+      workspace: "ws1",
+      source_station: "peer1",
+      source_session: "sess-q",
+      name: "screen job",
+      command: "echo scr",
+      mirror_name: None,
+      back_paths: [],
+      screen: true,
+      small: false,
+    },
+    t0 + 5L,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("prepare scr-1 failed: " + e)
+  }
+  jm.screen_claims.push(admit::Claim::{ job: "ui-holder", pid: 4242, at: (t0 + 1L).to_double(), held: true, since: Some((t0 + 1L).to_double()) })
+  let _ = match rm.start_scoped("ws1", "peer1", "sess-q", "scr-1", t0 + 6L) {
+    Ok(r) => r
+    Err(e) => panic("start scr-1 failed: " + e)
+  }
+  match rm.queue_info(r3.task_id) {
+    Some(qi3) => expect(qi3.place == 2 && qi3.why == Some("small"), "small-3 must be place 2 among small tasks")
+    None => panic("expected queue_info for small-3")
+  }
+  match rm.queue_info(r_scr.task_id) {
+    Some(qis) => {
+      expect(qis.place == 1, "screen non-small task ranks place 1 in its own kind")
+      expect(qis.why == Some("screen"), "screen task blocked by screen")
+      expect(qis.holder == Some("ui-holder"), "screen holder propagated")
+    }
+    None => panic("expected queue_info for scr-1")
+  }
+  // Clean up extra queued tasks before handover check
+  let _ = rm.stop_scoped("ws1", "peer1", "sess-q", "small-3", t0 + 7L)
+  let _ = rm.stop_scoped("ws1", "peer1", "sess-q", "scr-1", t0 + 7L)
+  jm.screen_claims = []
 
   // 3. Handover: fresh RemoteManager adopts persisted queued small-2 cleanly!
   let jm2 = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
