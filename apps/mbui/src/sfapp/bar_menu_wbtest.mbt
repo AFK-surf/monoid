@@ -741,4 +741,56 @@ test "bar width scaling: track height scales down on narrow phones (max 62), kee
   let cap_390 = t.drawn_glass().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.1 > 700.0 && g.2 > 180.0 })
   assert_eq(cap_390.length(), 1, msg="expected 1 glass capsule after resize to 390 pt")
   assert_true((cap_390[0].3 - 58.0).abs() < 0.5, msg="390 pt glass capsule height \{cap_390[0].3} != 58.0")
+  // 5) Expanded menu outer corner radius stays strictly concentric with the selected row indicator at every width
+  //    (320/346/390/430 pt: resting outer_r == track / 2, open outer_r == row_h / 2 + bar_menu_pad == 32 pt,
+  //    drawn inner indicator corner radius == outer_r - pad == 24 pt, and closing returns smoothly to track / 2).
+  assert_true(@sfbase.go_place("stations"))
+  t.run_shown(@ui.move_most_ms)
+  let expected_outer_r = @sf.bar_menu_row_h / 2.0 + @sf.bar_menu_pad
+  for pair in [(320.0, 568.0), (346.0, 794.0), (390.0, 844.0), (430.0, 932.0)] {
+    let (win_w, win_h) = pair
+    t.resize(win_w, win_h)
+    t.run_shown(@ui.move_most_ms)
+    let l = bar_laid_now()
+    let rest_g = t.drawn_glass_corners().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.2 > 150.0 })
+    assert_eq(rest_g.length(), 1, msg="win_w=\{win_w}: expected 1 resting glass")
+    assert_true(
+      (rest_g[0].4 - bar_rad(l.track)).abs() < 0.1,
+      msg="win_w=\{win_w}: resting outer_r \{rest_g[0].4} != \{bar_rad(l.track)}",
+    )
+    let c = bar_centres(l.w, bar.k_end(), l.items.length())
+    t.tap(bar_inset_edge + c[3], win_h - bar_inset_edge - l.track / 2.0)
+    t.run_shown(900.0)
+    let menu_g = t.drawn_glass_corners().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.3 > 150.0 })
+    assert_eq(menu_g.length(), 1, msg="win_w=\{win_w}: expected 1 expanded menu glass")
+    let (gx, gy, _, _, outer_r) = menu_g[0]
+    assert_true(
+      (outer_r - expected_outer_r).abs() < 0.1,
+      msg="win_w=\{win_w}: expanded menu outer_r \{outer_r} != \{expected_outer_r}",
+    )
+    let inds = t.drawn_rect_corners().filter(fn(r) { r.4 == @sf.tab_selection() && r.2 > 100.0 })
+    assert_eq(inds.length(), 1, msg="win_w=\{win_w}: expected 1 drawn row indicator rect")
+    let (ix, iy, _, _, _, (ir_tl, ir_tr, ir_br, ir_bl)) = inds[0]
+    let inset_x = ix - gx
+    let inset_y = iy - gy
+    assert_true(
+      (inset_x - @sf.bar_menu_pad).abs() < 0.1 && (inset_y - @sf.bar_menu_pad).abs() < 0.1,
+      msg="win_w=\{win_w}: menu indicator inset (\{inset_x}, \{inset_y}) != (\{@sf.bar_menu_pad}, \{@sf.bar_menu_pad})",
+    )
+    for ir in [ir_tl, ir_tr, ir_br, ir_bl] {
+      assert_true(
+        ((outer_r - @sf.bar_menu_pad) - ir).abs() < 0.1,
+        msg="win_w=\{win_w}: non-concentric menu corner: outer_r=\{outer_r}, pad=\{@sf.bar_menu_pad}, drawn inner_r=\{ir}",
+      )
+    }
+    // Tap outside to close and verify corner radius returns smoothly to resting track / 2.
+    t.tap(100.0, 120.0)
+    t.run_shown(900.0)
+    let closed_g = t.drawn_glass_corners().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.2 > 150.0 })
+    assert_eq(closed_g.length(), 1, msg="win_w=\{win_w}: expected 1 closed glass")
+    assert_true(
+      (closed_g[0].4 - bar_rad(l.track)).abs() < 0.1,
+      msg="win_w=\{win_w}: closed outer_r \{closed_g[0].4} != \{bar_rad(l.track)}",
+    )
+  }
 }

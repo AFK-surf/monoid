@@ -609,8 +609,15 @@ fn bar_glass_at(l : BarLaid, t : Double) -> (Double, Double, Double, Double, Dou
   let mid_y = l.row_top + l.track / 2.0
   let x = mid_x + (inset - mid_x) * g
   let y = mid_y + (l.panel - gh - mid_y) * g
+  let w = (cw - 2.0 * inset) * g
   let h = gh * g
-  (x, y, (cw - 2.0 * inset) * g, h, dmin(bar_rad(l.track) * g, h / 2.0))
+  // Morph the outer corner radius from the resting bar's half-track to `bar_menu_row_h / 2 + bar_menu_pad` (32 pt)
+  // so the expanded menu's outer corners stay strictly concentric with the full-pill row indicator at every bar width.
+  let p = menu.progress_at(t)
+  let base_rad = bar_rad(l.track)
+  let menu_rad = @sf.bar_menu_row_h / 2.0 + @sf.bar_menu_pad
+  let r = base_rad + (menu_rad - base_rad) * p
+  (x, y, w, h, dmin(r * g, dmin(w, h) / 2.0))
 }
 
 ///|
