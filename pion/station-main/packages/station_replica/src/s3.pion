@@ -387,6 +387,7 @@ pub fn sign_s3_request(
   body : Bytes,
   extra_headers : Map[String, String],
   now_ms : Int64,
+  unsigned_payload~ : Bool = false,
 ) -> SignedS3Request {
   let base = parse_s3_endpoint(target.endpoint)
   let mut start_k = 0
@@ -459,7 +460,7 @@ pub fn sign_s3_request(
   }
   let canonical_query = qsb.to_string()
   let amz = format_amz_date(now_ms)
-  let payload_hash = crypto::sha256_hex(body)
+  let payload_hash = if unsigned_payload { "UNSIGNED-PAYLOAD" } else { crypto::sha256_hex(body) }
   let lower_headers : Map[String, String] = Map::new()
   lower_headers.set("host", host_header)
   lower_headers.set("x-amz-content-sha256", payload_hash)

@@ -30,6 +30,8 @@ pub let REPLICA_RUNNER_EVENT_END : Int64 = 18L << 32
 
 pub let REPLICA_TOK_S3_PUT_OPEN : Int = 5400
 pub let REPLICA_TOK_S3_PUT_READ : Int = 5401
+pub let REPLICA_TOK_S3_PUT_WRITE : Int = 5402
+pub let REPLICA_S3_FRAME_BYTES : Int = 65536
 
 pub let REPLICA_GATHER_MS : Int64 = 1000L
 pub let REPLICA_TRANSCRIPT_GATHER_MS : Int64 = 30000L
@@ -302,7 +304,7 @@ pub fn replica_plan_upload_items_with_manifest(
   uploaded_objects : Map[String, Bool],
   include_transcripts : Bool,
   read_manifest_obj : Option[(String, Int) -> Result[Option[Bytes], String]] = None,
-) -> (Array[ReplicaUploadItem], Option[Map[String, Int64]]) {
+) -> Result[(Array[ReplicaUploadItem], Option[Map[String, Int64]]), String] {
   let out : Array[ReplicaUploadItem] = []
   let fkeys = station_replica::sort_strings(head.files.keys())
   for i in 0..<fkeys.length() {
@@ -335,9 +337,10 @@ pub fn replica_plan_upload_items_with_manifest(
               }
             }
           }
-          Err(_) => ()
+          // P1-3: Never silently degrade to an incomplete head without transcripts on manifest error.
+          Err(e) => return Err("transcriptManifest load failed: " + e)
         }
-        None => ()
+        None => return Err("transcriptManifest present but no manifest reader provided")
       }
       None => ()
     }
@@ -362,7 +365,7 @@ pub fn replica_plan_upload_items_with_manifest(
     }
   }
   out.push(ReplicaUploadItem::HeadObj(head.gen))
-  (out, resolved_tf_opt)
+  Ok((out, resolved_tf_opt))
 }
 
 pub fn replica_plan_upload_items(
@@ -370,8 +373,10 @@ pub fn replica_plan_upload_items(
   uploaded_objects : Map[String, Bool],
   include_transcripts : Bool,
 ) -> Array[ReplicaUploadItem] {
-  let (items, _) = replica_plan_upload_items_with_manifest(head, uploaded_objects, include_transcripts)
-  items
+  match replica_plan_upload_items_with_manifest(head, uploaded_objects, include_transcripts) {
+    Ok((items, _)) => items
+    Err(_) => []
+  }
 }
 
 /// Compute S3 relative key, SFB1 logical path, and SFB1 AAD `origin` 1:1 with `station/src/replica/s3.ts`:
@@ -524,9 +529,19 @@ struct ActiveS3UploadJob {
   items : Array[ReplicaUploadItem]
   mut idx : Int
   mut in_flight_http : Bool
-  mut stream_id : Int
+  mut sock_id : Option[Int64]
+  mut ro_file : Option[station_sys::ReadOnlyFile]
+  mut mem_bytes : Option[Bytes]
+  mut plain_len : Int64
+  mut offset : Int64
+  mut sealer : Option[station_replica::Sfb1StreamSealer]
+  mut pending_frames : Array[Bytes]
+  mut sending_done : Bool
+  mut resp_buf : Bytes
   mut http_status : Int
+  mut waiting_pace : Bool
   mut pace_not_before_ms : Int64
+  mut deadline_ms : Int64
 }
 
 struct ActivePeerUploadJob {
@@ -567,6 +582,9 @@ pub struct ReplicaDaemonRunner {
   pub mut export_deadline_ms : Int64
   pub mut sources_in_flight_id : Int
   pub mut sources_deadline_ms : Int64
+  pub mut sources_requested_head : String
+  pub sources_requested_hashes : Array[String]
+  pub sources_missing : Map[String, Bool]
   pub mut export_out_buf : Bytes
   pub mut export_busy : Bool
   pub mut export_pending_chat : Bool
@@ -603,6 +621,9 @@ pub fn ReplicaDaemonRunner::new() -> ReplicaDaemonRunner {
     export_deadline_ms: 0L,
     sources_in_flight_id: 0,
     sources_deadline_ms: 0L,
+    sources_requested_head: "",
+    sources_requested_hashes: [],
+    sources_missing: Map::new(),
     export_out_buf: Bytes::new(0),
     export_busy: false,
     export_pending_chat: false,
@@ -881,6 +902,101 @@ pub fn ReplicaDaemonRunner::complete_target_ok(
   }
 }
 
+fn replica_ascii_lower(s : String) -> String {
+  let raw = s.to_bytes()
+  let out = Bytes::new(raw.length())
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int()
+    if b >= 65 && b <= 90 {
+      out[i] = (b + 32).to_byte()
+    } else {
+      out[i] = raw[i]
+    }
+  }
+  out.to_string()
+}
+
+fn replica_parse_uint(s : String) -> Option[Int] {
+  if s.length() == 0 {
+    return None
+  }
+  let mut acc = 0
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return None
+    }
+    acc = acc * 10 + (c - 48)
+  }
+  Some(acc)
+}
+
+/// Classify whether a peer upload error means the keeper is unreachable/timed out (should trigger
+/// rendezvous fallback), vs an explicit semantic refusal / head conflict (must NOT mark offline).
+pub fn replica_is_peer_offline_error(err : String) -> Bool {
+  let lo = replica_ascii_lower(err)
+  if lo.contains("refused") || lo.contains("conflict") || lo.contains("invalid") || lo.contains("not here yet") || lo.contains("mismatch") {
+    return false
+  }
+  lo.contains("timed out")
+  || lo.contains("timeout")
+  || lo.contains("connect")
+  || lo.contains("offline")
+  || lo.contains("closed")
+  || lo.contains("reset")
+  || lo.contains("unreachable")
+  || lo.contains("broken pipe")
+  || lo.contains("dial")
+  || lo.contains("eof")
+}
+
+/// Collect attachment hashes in `head.files` that have neither been resolved nor previously
+/// reported missing for `head_key` (P0-1: prevents infinite `sources` IPC loop).
+pub fn ReplicaDaemonRunner::collect_unqueried_source_hashes(
+  self : ReplicaDaemonRunner,
+  head_key : String,
+  head : station_replica::Head,
+) -> Array[String] {
+  let out : Array[String] = []
+  let hfks = station_replica::sort_strings(head.files.keys())
+  for i in 0..<hfks.length() {
+    let h = hfks[i]
+    if !self.resolved_sources.contains(h) && !self.sources_missing.contains(head_key + "\u{0000}" + h) {
+      out.push(h)
+    }
+  }
+  out
+}
+
+/// Record the result of an in-flight `{"type":"sources"}` reply: store every found hash in
+/// `resolved_sources`, and mark every requested hash absent from `found` in `sources_missing`
+/// for `sources_requested_head` so it is never re-queried for the same head (P0-1).
+pub fn ReplicaDaemonRunner::finish_sources_reply(
+  self : ReplicaDaemonRunner,
+  found : Map[String, String],
+) -> Unit {
+  let fks = found.keys()
+  for i in 0..<fks.length() {
+    let h = fks[i]
+    match found.get(h) {
+      Some(p) => self.resolved_sources.set(h, p)
+      None => ()
+    }
+  }
+  if self.sources_requested_head.length() > 0 {
+    for i in 0..<self.sources_requested_hashes.length() {
+      let h = self.sources_requested_hashes[i]
+      if !found.contains(h) && !self.resolved_sources.contains(h) {
+        self.sources_missing.set(self.sources_requested_head + "\u{0000}" + h, true)
+      }
+    }
+  }
+  self.sources_in_flight_id = 0
+  self.sources_deadline_ms = 0L
+  self.sources_requested_head = ""
+  self.sources_requested_hashes.clear()
+}
+
 pub fn ReplicaDaemonRunner::complete_target_err(
   self : ReplicaDaemonRunner,
   ws : String,
@@ -898,8 +1014,9 @@ pub fn ReplicaDaemonRunner::complete_target_err(
     }
     None => ()
   }
-  // P1-4: Mark unreachable/timed-out keeper peer offline so rendezvous falls back to next keeper!
-  if target_key.starts_with("peer:") {
+  // P1-4 / P2: Mark unreachable/timed-out keeper peer offline so rendezvous falls back to next keeper;
+  // do NOT mark offline on explicit semantic `Refused` or head conflict!
+  if target_key.starts_with("peer:") && replica_is_peer_offline_error(err) {
     let pid = target_key.slice(5, target_key.length())
     self.peer_offline.set(ws + "\u{0000}" + pid, true)
   }
@@ -1256,6 +1373,8 @@ fn kill_replica_export_worker(st : WholeRuntimeState) -> Unit {
   st.replica_runner.places_sent = false
   st.replica_runner.sources_in_flight_id = 0
   st.replica_runner.sources_deadline_ms = 0L
+  st.replica_runner.sources_requested_head = ""
+  st.replica_runner.sources_requested_hashes.clear()
 }
 
 fn ensure_replica_export_worker(ctx : DaemonCtx, st : WholeRuntimeState) -> Result[station_sys::ChildProcess, String] {
@@ -1369,17 +1488,27 @@ fn start_replica_export_pass(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : I
   }
 }
 
-/// Request real source paths for attachment & transcript hashes via exporter `{"type":"sources"}` IPC (P0-2).
-fn request_missing_replica_sources(ctx : DaemonCtx, st : WholeRuntimeState, hashes : Array[String], now_ms : Int64) -> Unit {
+/// Request real source paths for attachment & transcript hashes via exporter `{"type":"sources"}` IPC (P0-1, P0-2).
+fn request_missing_replica_sources(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  head_key : String,
+  hashes : Array[String],
+  now_ms : Int64,
+) -> Unit {
   if st.replica_runner.sources_in_flight_id != 0 || hashes.length() == 0 {
     return
   }
   let need : Array[base_codec::Json] = []
+  let need_strs : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<hashes.length() {
     let h = hashes[i]
-    if !st.replica_runner.resolved_sources.contains(h) && !seen.contains(h) {
+    if !st.replica_runner.resolved_sources.contains(h)
+    && !st.replica_runner.sources_missing.contains(head_key + "\u{0000}" + h)
+    && !seen.contains(h) {
       seen.set(h, true)
+      need_strs.push(h)
       need.push(base_codec::json_str(h))
     }
   }
@@ -1394,6 +1523,11 @@ fn request_missing_replica_sources(ctx : DaemonCtx, st : WholeRuntimeState, hash
   let req_id = st.replica_runner.export_req_seq
   st.replica_runner.sources_in_flight_id = req_id
   st.replica_runner.sources_deadline_ms = now_ms + REPLICA_EXPORT_TIMEOUT_MS
+  st.replica_runner.sources_requested_head = head_key
+  st.replica_runner.sources_requested_hashes.clear()
+  for i in 0..<need_strs.length() {
+    st.replica_runner.sources_requested_hashes.push(need_strs[i])
+  }
   let msg = base_codec::json_obj([
     ("type", base_codec::json_str("sources")),
     ("id", base_codec::json_int(req_id)),
@@ -1476,11 +1610,264 @@ fn build_upload_head_bytes(
   }
 }
 
+/// Parse `https://host[:port]/path` or `http://host[:port]/path` for streaming S3 PUTs.
+pub fn parse_s3_put_url_target(url : String) -> Result[(Bool, String, Int, String), String] {
+  let (is_tls, rest) = if url.starts_with("https://") {
+    (true, url.slice(8, url.length()))
+  } else if url.starts_with("http://") {
+    (false, url.slice(7, url.length()))
+  } else {
+    return Err("unsupported S3 URL scheme")
+  }
+  let mut slash = -1
+  for i in 0..<rest.length() {
+    if rest.code_unit_at(i) == 47 {
+      slash = i
+      break
+    }
+  }
+  let authority = if slash >= 0 { rest.slice(0, slash) } else { rest }
+  let path_q = if slash >= 0 { rest.slice(slash, rest.length()) } else { "/" }
+  let mut host = authority
+  let mut port = if is_tls { 443 } else { 80 }
+  let mut colon = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 58 {
+      colon = i
+    }
+  }
+  if colon > 0 && !authority.starts_with("[") {
+    host = authority.slice(0, colon)
+    let pstr = authority.slice(colon + 1, authority.length())
+    match replica_parse_uint(pstr) {
+      Some(p) if p > 0 && p <= 65535 => port = p
+      _ => return Err("invalid S3 URL port")
+    }
+  }
+  if host.length() == 0 {
+    return Err("empty S3 URL host")
+  }
+  Ok((is_tls, host, port, path_q))
+}
+
+/// Build an HTTP/1.1 PUT request head for streaming S3 uploads with deterministic `Content-Length`.
+pub fn build_s3_put_http1_head(path_q : String, headers : Map[String, String], content_len : Int64) -> Bytes {
+  let sb = StringBuilder::new()
+  sb.write_string("PUT ")
+  sb.write_string(path_q)
+  sb.write_string(" HTTP/1.1\r\n")
+  let ks = station_replica::sort_strings(headers.keys())
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    let lo = replica_ascii_lower(k)
+    if lo == "content-length" || lo == "connection" {
+      continue
+    }
+    match headers.get(k) {
+      Some(v) => {
+        sb.write_string(k)
+        sb.write_string(": ")
+        sb.write_string(v)
+        sb.write_string("\r\n")
+      }
+      None => ()
+    }
+  }
+  sb.write_string("content-length: ")
+  sb.write_string(content_len.to_string())
+  sb.write_string("\r\nconnection: close\r\n\r\n")
+  sb.to_string().to_bytes()
+}
+
+/// Parse the HTTP/1.1 status code from `HTTP/1.x <NNN> ...`.
+pub fn parse_http1_status_code(buf : Bytes) -> Option[Int] {
+  let s = buf.to_string()
+  let mut nl = -1
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 10 {
+      nl = i
+      break
+    }
+  }
+  if nl < 0 {
+    return None
+  }
+  let line = s.slice(0, nl).trim()
+  let mut sp1 = -1
+  for i in 0..<line.length() {
+    if line.code_unit_at(i) == 32 {
+      sp1 = i
+      break
+    }
+  }
+  if sp1 < 0 || sp1 + 4 > line.length() {
+    return None
+  }
+  replica_parse_uint(line.slice(sp1 + 1, sp1 + 4))
+}
+
+fn close_s3_job_resources(ctx : DaemonCtx, job : ActiveS3UploadJob) -> Unit {
+  match job.ro_file {
+    Some(rf) => {
+      let _ = rf.close()
+      job.ro_file = None
+    }
+    None => ()
+  }
+  match job.sock_id {
+    Some(sk) => {
+      let _ = ctx.edge_hub.call_async_discard(
+        "tcp.close",
+        base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
+        None,
+      )
+      job.sock_id = None
+    }
+    None => ()
+  }
+  job.mem_bytes = None
+  job.sealer = None
+  job.pending_frames.clear()
+  job.in_flight_http = false
+  job.waiting_pace = false
+  job.sending_done = false
+  job.resp_buf = Bytes::new(0)
+}
+
+fn fail_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : ActiveS3UploadJob, err : String, now_ms : Int64) -> Unit {
+  close_s3_job_resources(ctx, job)
+  st.replica_runner.active_s3_jobs.remove(job.job_id)
+  st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, err, now_ms)
+}
+
+/// Read at most one 64 KiB plaintext slice, seal one SFB1 frame via `Sfb1StreamSealer`, and send
+/// it over `tcp.write` respecting `Pace` (`backup.uploadMbps`) (P1-2).
+fn pump_active_s3_upload_frame(ctx : DaemonCtx, st : WholeRuntimeState, job : ActiveS3UploadJob, now_ms : Int64) -> Unit {
+  let sk = match job.sock_id {
+    Some(id) => id
+    None => {
+      fail_active_s3_upload_job(ctx, st, job, "S3 streaming socket missing", now_ms)
+      return
+    }
+  }
+  if job.pending_frames.length() == 0 && !job.sending_done {
+    let sealer = match job.sealer {
+      Some(s) => s
+      None => {
+        fail_active_s3_upload_job(ctx, st, job, "S3 SFB1 sealer missing", now_ms)
+        return
+      }
+    }
+    if job.offset >= job.plain_len {
+      match sealer.finish() {
+        Ok(frames) => {
+          for i in 0..<frames.length() {
+            job.pending_frames.push(frames[i])
+          }
+          job.sending_done = true
+        }
+        Err(e) => {
+          fail_active_s3_upload_job(ctx, st, job, "SFB1 stream finish failed: " + e, now_ms)
+          return
+        }
+      }
+    } else {
+      let rem = job.plain_len - job.offset
+      let take = if rem > REPLICA_S3_FRAME_BYTES.to_int64() { REPLICA_S3_FRAME_BYTES.to_int64() } else { rem }
+      let chunk_res : Result[Bytes, String] = match job.mem_bytes {
+        Some(mb) => {
+          let s = job.offset.to_int()
+          let e = s + take.to_int()
+          job.offset = job.offset + take
+          Ok(mb.slice(s, e))
+        }
+        None => match job.ro_file {
+          Some(rf) => match rf.pread(job.offset, take) {
+            Ok(b) => {
+              if b.length() == 0 {
+                Err("unexpected EOF reading S3 upload source")
+              } else {
+                job.offset = job.offset + b.length().to_int64()
+                Ok(b)
+              }
+            }
+            Err(code) => Err("S3 pread failed (code=" + code.to_string() + ")")
+          }
+          None => Err("S3 source file handle closed")
+        }
+      }
+      match chunk_res {
+        Err(e) => {
+          fail_active_s3_upload_job(ctx, st, job, e, now_ms)
+          return
+        }
+        Ok(plain_chunk) => match sealer.push(plain_chunk) {
+          Ok(frames) => {
+            for i in 0..<frames.length() {
+              job.pending_frames.push(frames[i])
+            }
+            if job.offset >= job.plain_len {
+              match sealer.finish() {
+                Ok(tail) => {
+                  for i in 0..<tail.length() {
+                    job.pending_frames.push(tail[i])
+                  }
+                  job.sending_done = true
+                }
+                Err(e) => {
+                  fail_active_s3_upload_job(ctx, st, job, "SFB1 stream finish failed: " + e, now_ms)
+                  return
+                }
+              }
+            }
+          }
+          Err(e) => {
+            fail_active_s3_upload_job(ctx, st, job, "SFB1 stream seal failed: " + e, now_ms)
+            return
+          }
+        }
+      }
+    }
+  }
+  if job.pending_frames.length() == 0 {
+    // All encrypted frames sent: read HTTP/1.1 response status.
+    job.deadline_ms = now_ms + REPLICA_S3_UPLOAD_TIMEOUT_MS
+    let _ = ctx.mux_role.call_async_raw(
+      builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_PUT_READ, job.job_id),
+      "tcp.read",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk)), ("max", base_codec::json_int(4096))])),
+      None,
+    )
+    return
+  }
+  let frame = job.pending_frames[0]
+  let rest : Array[Bytes] = []
+  for i in 1..<job.pending_frames.length() {
+    rest.push(job.pending_frames[i])
+  }
+  job.pending_frames.clear()
+  for i in 0..<rest.length() {
+    job.pending_frames.push(rest[i])
+  }
+  let cfg = replica_current_backup_cfg(ctx, st)
+  let wait_ms = st.replica_runner.pace_wait_ms(frame.length(), cfg.upload_mbps, now_ms)
+  job.pace_not_before_ms = now_ms + wait_ms
+  job.deadline_ms = now_ms + wait_ms + REPLICA_S3_UPLOAD_TIMEOUT_MS
+  job.waiting_pace = false
+  let _ = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_PUT_WRITE, job.job_id),
+    "tcp.write",
+    base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
+    Some(frame),
+  )
+}
+
 fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : ActiveS3UploadJob, now_ms : Int64) -> Unit {
   if job.in_flight_http || now_ms < job.pace_not_before_ms {
     return
   }
   if job.idx >= job.items.length() {
+    close_s3_job_resources(ctx, job)
     st.replica_runner.active_s3_jobs.remove(job.job_id)
     st.replica_runner.complete_target_ok(job.ws, "s3:" + job.target.id, job.head_key, now_ms)
     return
@@ -1490,11 +1877,53 @@ fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
     Some(ts) => ts.uploaded_objects
     None => Map::new()
   }
-  let plain_res : Result[Bytes, String] = match item {
-    ReplicaUploadItem::PartialHeadObj(_) => Ok(build_upload_head_bytes(job.head, job.target.include_transcripts, job.resolved_tf, true, uploaded))
-    ReplicaUploadItem::HeadObj(_) => Ok(build_upload_head_bytes(job.head, job.target.include_transcripts, job.resolved_tf, false, uploaded))
+  match item {
+    ReplicaUploadItem::PartialHeadObj(_) => {
+      let hb = build_upload_head_bytes(job.head, job.target.include_transcripts, job.resolved_tf, true, uploaded)
+      job.mem_bytes = Some(hb)
+      job.ro_file = None
+      job.plain_len = hb.length().to_int64()
+    }
+    ReplicaUploadItem::HeadObj(_) => {
+      let hb = build_upload_head_bytes(job.head, job.target.include_transcripts, job.resolved_tf, false, uploaded)
+      job.mem_bytes = Some(hb)
+      job.ro_file = None
+      job.plain_len = hb.length().to_int64()
+    }
     _ => match resolve_local_replica_item_path(ctx.data, ctx.sep, job.ws, st.replica_runner.resolved_sources, item) {
-      Some(p) => station_whole::rep_read_binary_file(p)
+      Some(p) => {
+        let fsz = match station_sys::lstat_raw(p) {
+          Some(raw_st) => match w17e4d_parse_lstat_file_size(raw_st) {
+            Some(sz) => sz
+            None => -1L
+          }
+          None => -1L
+        }
+        if fsz < 0L {
+          match item {
+            ReplicaUploadItem::FileObj(_) => {
+              job.idx = job.idx + 1
+              step_active_s3_upload_job(ctx, st, job, now_ms)
+              return
+            }
+            _ => {
+              fail_active_s3_upload_job(ctx, st, job, "missing local replica batch", now_ms)
+              return
+            }
+          }
+        }
+        match station_sys::file_open_ro(p) {
+          Ok(rf) => {
+            job.ro_file = Some(rf)
+            job.mem_bytes = None
+            job.plain_len = fsz
+          }
+          Err(code) => {
+            fail_active_s3_upload_job(ctx, st, job, "S3 file_open_ro failed (code=" + code.to_string() + ")", now_ms)
+            return
+          }
+        }
+      }
       None => match item {
         ReplicaUploadItem::FileObj(_) => {
           // Missing source attachment (`missing++` per `places.ts:905`): skip without aborting head!
@@ -1502,62 +1931,85 @@ fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
           step_active_s3_upload_job(ctx, st, job, now_ms)
           return
         }
-        _ => Err("missing local replica object")
+        _ => {
+          fail_active_s3_upload_job(ctx, st, job, "missing local replica object", now_ms)
+          return
+        }
       }
-    }
-  }
-  let plain = match plain_res {
-    Ok(b) => b
-    Err(e) => {
-      st.replica_runner.active_s3_jobs.remove(job.job_id)
-      st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, e, now_ms)
-      return
     }
   }
   let salt = match station_sys::random_bytes(16) {
     Ok(s) => s
     Err(e) => {
-      st.replica_runner.active_s3_jobs.remove(job.job_id)
-      st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, "CSPRNG salt failed: " + e, now_ms)
+      fail_active_s3_upload_job(ctx, st, job, "CSPRNG salt failed: " + e, now_ms)
       return
     }
   }
-  let (rel_key, cipher) = match replica_seal_s3_object(job.enc_key, job.ws, job.origin, item, plain, salt) {
-    Ok(pair) => pair
+  let (rel_key, logical_path, aad_origin) = replica_s3_key_and_aad(job.enc_key, job.ws, job.origin, item)
+  let sfb_ctx = station_replica::Sfb1Context::{ ws: job.ws, origin: aad_origin, logical_path: logical_path }
+  let sealer = match station_replica::Sfb1StreamSealer::new(job.enc_key, sfb_ctx, salt, frame_max=REPLICA_S3_FRAME_BYTES) {
+    Ok(s) => s
     Err(e) => {
-      st.replica_runner.active_s3_jobs.remove(job.job_id)
-      st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, e, now_ms)
+      fail_active_s3_upload_job(ctx, st, job, "SFB1 stream init failed: " + e, now_ms)
       return
     }
   }
+  job.sealer = Some(sealer)
+  job.offset = 0L
+  job.sending_done = false
+  job.pending_frames.clear()
+  job.resp_buf = Bytes::new(0)
+  let sealed_len = station_replica::sfb1_sealed_len(job.plain_len, frame_max=REPLICA_S3_FRAME_BYTES)
   let full_key = if job.target.prefix.length() > 0 { job.target.prefix + "/" + rel_key } else { rel_key }
+  let extra_hdrs : Map[String, String] = Map::new()
+  extra_hdrs.set("content-length", sealed_len.to_string())
   let signed = station_replica::sign_s3_request(
     job.target,
     "PUT",
     full_key,
     Map::new(),
-    cipher,
-    Map::new(),
+    Bytes::new(0),
+    extra_hdrs,
     host_shim::wall_ms(),
+    unsigned_payload=true,
   )
-  let hdr_pairs : Array[(String, String)] = []
-  let hks = signed.headers.keys()
-  for i in 0..<hks.length() {
-    match signed.headers.get(hks[i]) {
-      Some(v) => hdr_pairs.push((hks[i], v))
-      None => ()
+  let (is_tls, host, port, path_q) = match parse_s3_put_url_target(signed.url) {
+    Ok(t) => t
+    Err(e) => {
+      fail_active_s3_upload_job(ctx, st, job, e, now_ms)
+      return
     }
   }
-  let cfg = replica_current_backup_cfg(ctx, st)
-  let wait_ms = st.replica_runner.pace_wait_ms(cipher.length(), cfg.upload_mbps, now_ms)
-  job.pace_not_before_ms = now_ms + wait_ms
+  let http_head = build_s3_put_http1_head(path_q, signed.headers, sealed_len)
   job.in_flight_http = true
-  let _ = ctx.mux_role.call_async_raw(
-    builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_PUT_OPEN, job.job_id),
-    "stream.open",
-    live_build_stream_open_args("PUT", signed.url, hdr_pairs, REPLICA_S3_UPLOAD_TIMEOUT_MS),
-    Some(cipher),
-  )
+  job.deadline_ms = now_ms + REPLICA_S3_UPLOAD_TIMEOUT_MS
+  if is_tls {
+    let args = base_codec::json_obj([
+      ("host", base_codec::json_str(host)),
+      ("port", base_codec::json_int(port)),
+      ("sni", base_codec::json_str(host)),
+      ("alpn", base_codec::json_arr([base_codec::json_str("http/1.1")])),
+      ("timeoutMs", base_codec::json_int64(REPLICA_S3_UPLOAD_TIMEOUT_MS)),
+    ])
+    let _ = ctx.mux_role.call_async_raw(
+      builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_PUT_OPEN, job.job_id),
+      "tls.connect",
+      base_codec::json_stringify(args),
+      Some(http_head),
+    )
+  } else {
+    let args = base_codec::json_obj([
+      ("host", base_codec::json_str(host)),
+      ("port", base_codec::json_int(port)),
+      ("timeoutMs", base_codec::json_int64(REPLICA_S3_UPLOAD_TIMEOUT_MS)),
+    ])
+    let _ = ctx.mux_role.call_async_raw(
+      builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_PUT_OPEN, job.job_id),
+      "tcp.dial",
+      base_codec::json_stringify(args),
+      Some(http_head),
+    )
+  }
 }
 
 /// Stream peer `replica.put` over `PEER_BYTES_ALPN` (`stillfail/station/2`) in 64 KiB paced slices
@@ -1718,16 +2170,11 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
     }
     let head_key = replica_head_identity_key(head)
 
-    // Pre-request missing attachment/transcript source paths from exporter (`{"type":"sources"}`).
-    let missing_hashes : Array[String] = []
-    let hfks = head.files.keys()
-    for fi in 0..<hfks.length() {
-      if !st.replica_runner.resolved_sources.contains(hfks[fi]) {
-        missing_hashes.push(hfks[fi])
-      }
-    }
+    // Pre-request missing attachment/transcript source paths from exporter (`{"type":"sources"}`),
+    // querying each missing hash at most once per head (P0-1).
+    let missing_hashes = st.replica_runner.collect_unqueried_source_hashes(head_key, head)
     if missing_hashes.length() > 0 && st.replica_runner.sources_in_flight_id == 0 {
-      request_missing_replica_sources(ctx, st, missing_hashes, now_ms)
+      request_missing_replica_sources(ctx, st, head_key, missing_hashes, now_ms)
       continue
     }
 
@@ -1749,7 +2196,13 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         Some(ts) => ts.uploaded_objects
         None => Map::new()
       }
-      let (items, resolved_tf) = replica_plan_upload_items_with_manifest(head, uploaded, target.include_transcripts, read_manifest_obj=manifest_reader)
+      let (items, resolved_tf) = match replica_plan_upload_items_with_manifest(head, uploaded, target.include_transcripts, read_manifest_obj=manifest_reader) {
+        Ok(pair) => pair
+        Err(e) => {
+          st.replica_runner.complete_target_err(ws, tkey, e, now_ms)
+          continue
+        }
+      }
       let jid = st.replica_runner.alloc_job_id()
       let job = ActiveS3UploadJob::{
         job_id: jid,
@@ -1763,9 +2216,19 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         items: items,
         idx: 0,
         in_flight_http: false,
-        stream_id: 0,
+        sock_id: None,
+        ro_file: None,
+        mem_bytes: None,
+        plain_len: 0L,
+        offset: 0L,
+        sealer: None,
+        pending_frames: [],
+        sending_done: false,
+        resp_buf: Bytes::new(0),
         http_status: 0,
+        waiting_pace: false,
         pace_not_before_ms: now_ms,
+        deadline_ms: now_ms + REPLICA_S3_UPLOAD_TIMEOUT_MS,
       }
       st.replica_runner.active_s3_jobs.set(jid, job)
       step_active_s3_upload_job(ctx, st, job, now_ms)
@@ -1795,7 +2258,13 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         Some(ts) => ts.uploaded_objects
         None => Map::new()
       }
-      let (items, resolved_tf) = replica_plan_upload_items_with_manifest(head, uploaded, true, read_manifest_obj=manifest_reader)
+      let (items, resolved_tf) = match replica_plan_upload_items_with_manifest(head, uploaded, true, read_manifest_obj=manifest_reader) {
+        Ok(pair) => pair
+        Err(e) => {
+          st.replica_runner.complete_target_err(ws, tkey, e, now_ms)
+          continue
+        }
+      }
       let job_key = ws + "\u{0000}" + peer
       st.replica_runner.active_peer_jobs.set(
         job_key,
@@ -1857,11 +2326,15 @@ pub fn replica_daemon_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int
   }
   pump_replica_chat_reads(ctx, st)
 
-  // 2. Step paced S3 upload jobs whose pace window elapsed.
+  // 2. Step paced streaming S3 upload jobs & enforce idle timeout.
   let s3_ids = st.replica_runner.active_s3_jobs.keys()
   for i in 0..<s3_ids.length() {
     match st.replica_runner.active_s3_jobs.get(s3_ids[i]) {
-      Some(job) => if !job.in_flight_http && now_ms >= job.pace_not_before_ms {
+      Some(job) => if job.in_flight_http && now_ms >= job.deadline_ms {
+        fail_active_s3_upload_job(ctx, st, job, "S3 streaming PUT timed out", now_ms)
+      } else if job.waiting_pace && now_ms >= job.pace_not_before_ms {
+        pump_active_s3_upload_frame(ctx, st, job, now_ms)
+      } else if !job.in_flight_http && now_ms >= job.pace_not_before_ms {
         step_active_s3_upload_job(ctx, st, job, now_ms)
       }
       None => ()
@@ -1917,21 +2390,21 @@ pub fn replica_daemon_handle_sys_event(
                 _ => 0
               }
               if resp_id != 0 && resp_id == st.replica_runner.sources_in_flight_id {
-                st.replica_runner.sources_in_flight_id = 0
-                st.replica_runner.sources_deadline_ms = 0L
+                let found : Map[String, String] = Map::new()
                 match base_codec::json_get(j, "answer") {
                   Some(base_codec::Json::Obj(sfields)) => {
                     for si in 0..<sfields.length() {
                       let (h, pv) = sfields[si]
                       match pv {
-                        base_codec::Json::Str(p) => st.replica_runner.resolved_sources.set(h, p)
+                        base_codec::Json::Str(p) => found.set(h, p)
                         _ => ()
                       }
                     }
-                    schedule_replica_target_uploads(ctx, st, now_ms, host_shim::wall_ms())
                   }
                   _ => ()
                 }
+                st.replica_runner.finish_sources_reply(found)
+                schedule_replica_target_uploads(ctx, st, now_ms, host_shim::wall_ms())
               } else if resp_id != 0 && resp_id == st.replica_runner.export_in_flight_id && st.replica_runner.export_busy {
                 match base_codec::json_get(j, "error") {
                   Some(base_codec::Json::Str(e)) => {
@@ -2071,7 +2544,7 @@ pub fn replica_daemon_handle_role_done(
   job_id : Int64,
   d : host_shim::ShellDone,
 ) -> Bool {
-  if kind != REPLICA_TOK_S3_PUT_OPEN && kind != REPLICA_TOK_S3_PUT_READ {
+  if kind != REPLICA_TOK_S3_PUT_OPEN && kind != REPLICA_TOK_S3_PUT_READ && kind != REPLICA_TOK_S3_PUT_WRITE {
     return false
   }
   let job = match st.replica_runner.active_s3_jobs.get(job_id) {
@@ -2080,20 +2553,54 @@ pub fn replica_daemon_handle_role_done(
   }
   let now_ms = host_shim::now_ms()
   if kind == REPLICA_TOK_S3_PUT_OPEN {
-    match station_http::decode_stream_open_done(d) {
-      Err(e) => {
-        st.replica_runner.active_s3_jobs.remove(job_id)
-        st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, e.message, now_ms)
-        return true
+    if d.error.length() > 0 {
+      fail_active_s3_upload_job(ctx, st, job, "S3 connect failed: " + d.error, now_ms)
+      return true
+    }
+    let sock_id = match base_codec::json_parse(d.json) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => 0L
       }
-      Ok(head) => {
-        job.http_status = head.status
-        job.stream_id = head.id
-        if head.id > 0 {
-          let _ = ctx.edge_hub.call_async_discard("stream.close", "{\"id\":" + head.id.to_string() + "}", None)
-        }
-        job.in_flight_http = false
-        if head.status >= 200 && head.status < 300 {
+      _ => 0L
+    }
+    if sock_id <= 0L {
+      fail_active_s3_upload_job(ctx, st, job, "S3 connect returned invalid socket id", now_ms)
+      return true
+    }
+    job.sock_id = Some(sock_id)
+    pump_active_s3_upload_frame(ctx, st, job, now_ms)
+    return true
+  }
+  if kind == REPLICA_TOK_S3_PUT_WRITE {
+    if d.error.length() > 0 {
+      fail_active_s3_upload_job(ctx, st, job, "S3 stream write failed: " + d.error, now_ms)
+      return true
+    }
+    if now_ms < job.pace_not_before_ms {
+      job.waiting_pace = true
+    } else {
+      pump_active_s3_upload_frame(ctx, st, job, now_ms)
+    }
+    return true
+  }
+  if kind == REPLICA_TOK_S3_PUT_READ {
+    if d.error.length() > 0 {
+      fail_active_s3_upload_job(ctx, st, job, "S3 response read failed: " + d.error, now_ms)
+      return true
+    }
+    let chunk = match d.bytes {
+      Some(b) => b
+      None => Bytes::new(0)
+    }
+    if chunk.length() > 0 {
+      job.resp_buf = concat_bytes_local(job.resp_buf, chunk)
+    }
+    match parse_http1_status_code(job.resp_buf) {
+      Some(status) => {
+        job.http_status = status
+        close_s3_job_resources(ctx, job)
+        if status >= 200 && status < 300 {
           if job.idx < job.items.length() {
             let ikey = replica_upload_item_key(job.items[job.idx])
             match st.replica_runner.targets.get(job.ws + "\u{0000}s3:" + job.target.id) {
@@ -2105,10 +2612,37 @@ pub fn replica_daemon_handle_role_done(
           step_active_s3_upload_job(ctx, st, job, now_ms)
         } else {
           st.replica_runner.active_s3_jobs.remove(job_id)
-          st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, "S3 PUT HTTP " + head.status.to_string(), now_ms)
+          st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, "S3 PUT HTTP " + status.to_string(), now_ms)
+        }
+      }
+      None => {
+        let end_key = "en" + "d"
+        let is_end = match base_codec::json_parse(d.json) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, end_key) {
+            Some(base_codec::Json::Bool(true)) => true
+            _ => false
+          }
+          _ => false
+        }
+        if is_end || chunk.length() == 0 || job.resp_buf.length() >= 8192 {
+          fail_active_s3_upload_job(ctx, st, job, "S3 PUT truncated HTTP status", now_ms)
+        } else {
+          match job.sock_id {
+            Some(sk) => {
+              job.deadline_ms = now_ms + REPLICA_S3_UPLOAD_TIMEOUT_MS
+              let _ = ctx.mux_role.call_async_raw(
+                builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_PUT_READ, job.job_id),
+                "tcp.read",
+                base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk)), ("max", base_codec::json_int(4096))])),
+                None,
+              )
+            }
+            None => fail_active_s3_upload_job(ctx, st, job, "S3 socket missing during read", now_ms)
+          }
         }
       }
     }
+    return true
   }
   true
 }
@@ -2184,15 +2718,82 @@ pub fn replica_daemon_record_sse_event(
       Some(tid) if tid > 0 => runner.record_thread_removed(tid, ws_opt, now_ms)
       _ => runner.notify_change(true, now_ms)
     }
-  } else if ev == "marks" || ev == "mark" {
-    runner.record_mark("marks", data, now_ms)
+  } else if ev == "read" || ev == "hidden" || ev == "muted" || ev == "kept" {
+    let viewer_opt = match base_codec::json_get(data, "viewer") {
+      Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
+      _ => None
+    }
+    let tid_opt = match base_codec::json_get(data, "thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    let table = if ev == "read" {
+      "reads"
+    } else if ev == "hidden" {
+      "hidden_chats"
+    } else if ev == "muted" {
+      "muted_chats"
+    } else {
+      "kept_chats"
+    }
+    match (viewer_opt, tid_opt) {
+      (Some(v), Some(tid)) if tid > 0L => runner.record_mark(
+        table,
+        base_codec::json_obj([("viewer", base_codec::json_str(v)), ("thread", base_codec::json_int64(tid))]),
+        now_ms,
+      )
+      _ => ()
+    }
+  } else if ev == "pin" {
+    let viewer_opt = match base_codec::json_get(data, "viewer") {
+      Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
+      _ => None
+    }
+    let sess_opt = match base_codec::json_get(data, "session") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+      _ => None
+    }
+    match (viewer_opt, sess_opt) {
+      (Some(v), Some(s)) => runner.record_mark(
+        "pins",
+        base_codec::json_obj([("viewer", base_codec::json_str(v)), ("session", base_codec::json_str(s))]),
+        now_ms,
+      )
+      _ => ()
+    }
+  } else if ev == "dismiss" {
+    let viewer_opt = match base_codec::json_get(data, "viewer") {
+      Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
+      _ => None
+    }
+    let tid_opt = match base_codec::json_get(data, "thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    let n_opt = match base_codec::json_get(data, "n") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    match (viewer_opt, tid_opt, n_opt) {
+      (Some(v), Some(tid), Some(n)) if tid > 0L && n >= 1L => runner.record_mark(
+        "dismissed",
+        base_codec::json_obj([
+          ("viewer", base_codec::json_str(v)),
+          ("thread", base_codec::json_int64(tid)),
+          ("n", base_codec::json_int64(n)),
+        ]),
+        now_ms,
+      )
+      _ => ()
+    }
   }
 }
 
-/// Wire live `StoreChange` hooks onto `st.core` (chaining existing callbacks) and sweep
-/// any leftover `chat-*.db*` scratch files on boot (P0-5, P2-4).
+/// Wire live `StoreChange` hooks onto `st.core` (chaining existing callbacks) for sessions,
+/// threads, exact `copies.ts` marks tables, and session/thread deletions (P0-2, P0-5).
+/// Stale `chat-*.db*` cleanup runs only after role-ready in `replica_daemon_tick` (P2).
 pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
-  replica_sweep_stale_chat_dbs(ctx.data, ctx.sep)
+  let _ = ctx
   let prev_session = st.core.api.hooks.on_session_changed
   st.core.api.hooks.on_session_changed = Some(fn(key : String) -> Unit {
     match prev_session {
@@ -2204,6 +2805,14 @@ pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Uni
     } else {
       st.replica_runner.notify_change(true, host_shim::now_ms())
     }
+  })
+  let prev_mark = st.core.api.hooks.on_replica_mark
+  st.core.api.hooks.on_replica_mark = Some(fn(table : String, key_obj : base_codec::Json) -> Unit {
+    match prev_mark {
+      Some(f) => f(table, key_obj)
+      None => ()
+    }
+    st.replica_runner.record_mark(table, key_obj, host_shim::now_ms())
   })
   let prev_emit = st.core.api.events.on_emit
   st.core.api.events.on_emit = Some(fn(ev : String, data : base_codec::Json) -> Unit {
@@ -2228,6 +2837,22 @@ pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Uni
       None => ()
     }
     st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
+  })
+  let prev_session_deleted = st.core.agents.on_session_deleted
+  st.core.agents.on_session_deleted = Some(fn(key : String, ws_opt : Option[String]) -> Unit {
+    match prev_session_deleted {
+      Some(f) => f(key, ws_opt)
+      None => ()
+    }
+    st.replica_runner.record_session_removed(key, ws_opt, host_shim::now_ms())
+  })
+  let prev_thread_deleted = st.core.agents.on_thread_deleted
+  st.core.agents.on_thread_deleted = Some(fn(tid : Int64, ws_opt : Option[String]) -> Unit {
+    match prev_thread_deleted {
+      Some(f) => f(tid, ws_opt)
+      None => ()
+    }
+    st.replica_runner.record_thread_removed(tid.to_int(), ws_opt, host_shim::now_ms())
   })
 }
 
@@ -2262,9 +2887,7 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
   let s3_ids = st.replica_runner.active_s3_jobs.keys()
   for i in 0..<s3_ids.length() {
     match st.replica_runner.active_s3_jobs.get(s3_ids[i]) {
-      Some(j) => if j.stream_id > 0 {
-        let _ = ctx.edge_hub.call_async_discard("stream.close", "{\"id\":" + j.stream_id.to_string() + "}", None)
-      }
+      Some(j) => close_s3_job_resources(ctx, j)
       None => ()
     }
   }

@@ -616,7 +616,8 @@ struct ActiveV2BytesUpload {
   mut stream_id : Option[Int64]
   mut sock_id : Option[Int64]
   mut reply_buf : Bytes
-  deadline_ms : Int64
+  timeout_ms : Int64
+  mut deadline_ms : Int64
   pace_wait_fn : (Int, Int64) -> Int64
   on_done : (Result[base_codec::Json, String]) -> Unit
 }
@@ -2772,6 +2773,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       Err(e) => finish_v2_bytes_err(uid, e)
       Ok(chunk) => {
         if chunk.length() == 0 {
+          u.deadline_ms = now_ms + u.timeout_ms
           u.eof_sent = true
           if u.is_front {
             match u.sock_id {
@@ -2793,6 +2795,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           }
         } else {
           let wait_ms = (u.pace_wait_fn)(chunk.length(), now_ms)
+          // P1-1: Idle/no-progress timeout — renew deadline on every chunk written (plus any pace delay).
+          u.deadline_ms = now_ms + wait_ms + u.timeout_ms
           if wait_ms > 0L {
             u.next_send_ms = now_ms + wait_ms
           }
@@ -2870,6 +2874,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       stream_id: None,
       sock_id: None,
       reply_buf: Bytes::new(0),
+      timeout_ms: eff_timeout,
       deadline_ms: now_t + eff_timeout,
       pace_wait_fn: pace_wait_fn,
       on_done: on_done,

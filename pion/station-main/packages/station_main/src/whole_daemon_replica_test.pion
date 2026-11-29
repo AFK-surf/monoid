@@ -253,11 +253,12 @@ test "whole_daemon_replica: P0-4 TS SFB1 head KAT (originTag AAD) cross-engine i
   }
   wdr_assert(station_sys::hex_encode(partial_sealed) == ts_sealed_hex, "PartialHeadObj uses same originTag AAD")
 
-  // 4. Attempting to open TS head ciphertext with RAW origin AAD MUST fail (proves originTag is enforced)
+  // 4. Attempting to open TS head ciphertext with RAW origin AAD (exact same logical_path `"head/" + gen`)
+  //    MUST fail (proves originTag AAD is strictly enforced).
   let raw_ctx = station_replica::Sfb1Context::{
     ws: ws,
     origin: origin,
-    logical_path: "head/" + gen + ".json",
+    logical_path: "head/" + gen,
   }
   match station_replica::sfb1_open(enc_key, raw_ctx, ts_sealed) {
     Err(_) => ()
@@ -355,14 +356,17 @@ test "whole_daemon_replica: P0-2 local paths, P0-3 v2 bytes header, P1-1 compact
     runs: [],
   }
   let uploaded : Map[String, Bool] = Map::new()
-  let (plan_full, resolved_tf) = replica_plan_upload_items_with_manifest(
+  let (plan_full, resolved_tf) = match replica_plan_upload_items_with_manifest(
     compact_head,
     uploaded,
     true,
     read_manifest_obj=Some(fn(h : String, _max : Int) -> Result[Option[Bytes], String] {
       Ok(m_store.get(h))
     }),
-  )
+  ) {
+    Ok(p) => p
+    Err(e) => panic("replica_plan_upload_items_with_manifest failed: " + e)
+  }
   wdr_assert(plan_full.length() == 6, "1 chat file + 1 batch + 1 partial_head + 2 transcript chunks + 1 final head")
   wdr_assert(replica_upload_item_key(plan_full[2]) == "partial_head:" + gen, "partial_head emitted before transcript chunks")
   wdr_assert(replica_upload_item_key(plan_full[5]) == "head:" + gen, "final head emitted last")
@@ -392,7 +396,18 @@ test "whole_daemon_replica: P0-5 told merge-back, P1-2 more:true, P1-3 timeout, 
   replica_daemon_record_sse_event(r, "sessionRemoved", base_codec::json_obj([("key", base_codec::json_str("s-old"))]), 1020L)
   replica_daemon_record_sse_event(r, "thread", base_codec::json_obj([("thread", base_codec::json_int(42))]), 1030L)
   replica_daemon_record_sse_event(r, "threadRemoved", base_codec::json_obj([("id", base_codec::json_int(7))]), 1040L)
-  replica_daemon_record_sse_event(r, "marks", base_codec::json_obj([("user", base_codec::json_str("alice@example.com"))]), 1050L)
+  replica_daemon_record_sse_event(
+    r,
+    "read",
+    base_codec::json_obj([("viewer", base_codec::json_str("alice@example.com")), ("thread", base_codec::json_int(42))]),
+    1050L,
+  )
+  replica_daemon_record_sse_event(
+    r,
+    "pin",
+    base_codec::json_obj([("viewer", base_codec::json_str("alice@example.com")), ("session", base_codec::json_str("s-1"))]),
+    1055L,
+  )
 
   wdr_assert(r.begin_export(2500L), "begin_export claims pending_told")
   wdr_assert(r.pending_told.is_empty(), "pending_told drained into in_flight_told")
@@ -403,7 +418,10 @@ test "whole_daemon_replica: P0-5 told merge-back, P1-2 more:true, P1-3 timeout, 
       wdr_assert(t.removed_sessions.length() == 1 && t.removed_sessions[0].0 == "s-old", "removedSessions captured")
       wdr_assert(t.threads.length() == 1 && t.threads[0] == 42, "thread captured")
       wdr_assert(t.removed_threads.length() == 1 && t.removed_threads[0].0 == 7, "removedThreads captured")
-      wdr_assert(t.marks.length() == 1, "marks captured")
+      wdr_assert(t.marks.length() == 2, "read + pin marks captured")
+      let told_str = base_codec::json_stringify(t.to_json())
+      wdr_assert(told_str.contains("\"table\":\"reads\"") && told_str.contains("\"table\":\"pins\""), "marks use exact copies.ts table names")
+      wdr_assert(!told_str.contains("\"table\":\"marks\""), "never emits invalid 'marks' table name")
     }
     None => panic("expected in_flight_told")
   }
@@ -459,4 +477,142 @@ test "whole_daemon_replica: P0-5 told merge-back, P1-2 more:true, P1-3 timeout, 
   wdr_assert(rem2.length() == 0, "no trailing bytes left")
   let (_, _, ov3) = replica_drain_byte_lines("0123456789abcdef".to_bytes(), 8)
   wdr_assert(ov3, "line exceeding max_bytes flags overflow")
+}
+
+test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-3 manifest fail-closed, P2 offline filter" {
+  let ws = "ws_alpha_01"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let gen = "1700000000000-01234567"
+  let batch = "0000000001-0000000001-01234567.ndjson.zst"
+  let fh_ok = "1111111111111111111111111111111111111111111111111111111111111111"
+  let fh_gone = "9999999999999999999999999999999999999999999999999999999999999999"
+  let files : Map[String, Int64] = Map::new()
+  files.set(fh_ok, 128L)
+  files.set(fh_gone, 256L)
+  let h1 = station_replica::Head::{
+    v: 1,
+    origin: origin,
+    workspace: ws,
+    gen: gen,
+    name: "station-pion",
+    data_dir: "/data",
+    made: 1000L,
+    to: 1000L,
+    batches: [batch],
+    files: files,
+    transcript_files: None,
+    transcript_manifest: None,
+    partial: false,
+    chats: 1,
+    messages: 1,
+    bytes: 384L,
+    runs: [],
+  }
+  let hk1 = replica_head_identity_key(h1)
+
+  // P0-1: missing attachment hash is recorded in `sources_missing` and NOT re-queried for the same head
+  let r = ReplicaDaemonRunner::new()
+  let q1 = r.collect_unqueried_source_hashes(hk1, h1)
+  wdr_assert(q1.length() == 2, "initial query asks for both unresolved hashes")
+  r.sources_in_flight_id = 1
+  r.sources_requested_head = hk1
+  for i in 0..<q1.length() {
+    r.sources_requested_hashes.push(q1[i])
+  }
+  let found : Map[String, String] = Map::new()
+  found.set(fh_ok, "/data/attach/ok.png")
+  r.finish_sources_reply(found)
+  let q2 = r.collect_unqueried_source_hashes(hk1, h1)
+  wdr_assert(q2.length() == 0, "missing attachment hash is NOT re-queried for same head (no infinite IPC loop)")
+  wdr_assert(r.resolved_sources.contains(fh_ok), "found hash cached in resolved_sources")
+
+  // P1-2: streaming SFB1 sealed_len matches Sfb1StreamSealer output byte-for-byte & roundtrips
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+    Some(k) => k
+    None => panic("bad key")
+  }
+  let salt = wdr_hex_to_bytes("00112233445566778899aabbccddeeff")
+  let sizes : Array[Int] = [0, 100, 65536, 150000]
+  for si in 0..<sizes.length() {
+    let sz = sizes[si]
+    let plain = Bytes::new(sz)
+    for bi in 0..<sz {
+      plain[bi] = (bi % 251).to_byte()
+    }
+    let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: "files/" + fh_ok }
+    let sealer = match station_replica::Sfb1StreamSealer::new(enc_key, ctx, salt, frame_max=REPLICA_S3_FRAME_BYTES) {
+      Ok(s) => s
+      Err(e) => panic("sealer init failed: " + e)
+    }
+    let out_chunks : Array[Bytes] = []
+    let mut off = 0
+    while off < sz {
+      let end = if off + 20000 < sz { off + 20000 } else { sz }
+      match sealer.push(plain.slice(off, end)) {
+        Ok(fs) => {
+          for fi in 0..<fs.length() {
+            out_chunks.push(fs[fi])
+          }
+        }
+        Err(e) => panic("sealer push failed: " + e)
+      }
+      off = end
+    }
+    match sealer.finish() {
+      Ok(fs) => {
+        for fi in 0..<fs.length() {
+          out_chunks.push(fs[fi])
+        }
+      }
+      Err(e) => panic("sealer finish failed: " + e)
+    }
+    let mut total = 0
+    for ci in 0..<out_chunks.length() {
+      total = total + out_chunks[ci].length()
+    }
+    let expected_len = station_replica::sfb1_sealed_len(sz.to_int64(), frame_max=REPLICA_S3_FRAME_BYTES).to_int()
+    wdr_assert(total == expected_len, "sfb1_sealed_len matches streamed output exactly for size " + sz.to_string())
+    let joined = Bytes::new(total)
+    let mut pos = 0
+    for ci in 0..<out_chunks.length() {
+      let c = out_chunks[ci]
+      for bi in 0..<c.length() {
+        joined[pos + bi] = c[bi]
+      }
+      pos = pos + c.length()
+    }
+    match station_replica::sfb1_open(enc_key, ctx, joined) {
+      Ok(dec) => wdr_assert(dec.length() == sz, "streamed SFB1 opens cleanly to original length")
+      Err(e) => panic("streamed SFB1 open failed: " + e)
+    }
+  }
+  match parse_s3_put_url_target("https://s3.example.com:9443/bkt/k?x=1") {
+    Ok((is_tls, host, port, pq)) => wdr_assert(is_tls && host == "s3.example.com" && port == 9443 && pq == "/bkt/k?x=1", "parse_s3_put_url_target")
+    Err(e) => panic("parse_s3_put_url_target failed: " + e)
+  }
+  wdr_assert(parse_http1_status_code("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_bytes()) == Some(200), "parse HTTP 200")
+
+  // P1-3: missing/corrupted transcriptManifest MUST fail closed (never degrade to incomplete head)
+  let bad_compact_head = station_replica::Head::{
+    ..h1,
+    transcript_manifest: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+  }
+  match replica_plan_upload_items_with_manifest(
+    bad_compact_head,
+    Map::new(),
+    true,
+    read_manifest_obj=Some(fn(_h : String, _max : Int) -> Result[Option[Bytes], String] { Ok(None) }),
+  ) {
+    Err(_) => ()
+    Ok(_) => panic("missing transcriptManifest must fail closed, never emit incomplete head")
+  }
+
+  // P2: `Refused` / head conflict does NOT mark peer offline; timeout/connect error DOES
+  let p_ref = "4444444444444444444444444444444444444444444444444444444444444444"
+  let p_to = "5555555555555555555555555555555555555555555555555555555555555555"
+  r.complete_target_err(ws, "peer:" + p_ref, "Refused: head conflict at same to", 10000L)
+  wdr_assert(!r.peer_offline.contains(ws + "\u{0000}" + p_ref), "Refused/conflict must NOT mark peer offline")
+  r.complete_target_err(ws, "peer:" + p_to, "peer v2 bytes RPC timed out", 10000L)
+  wdr_assert(r.peer_offline.contains(ws + "\u{0000}" + p_to), "timeout error marks peer offline")
 }

@@ -74,6 +74,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_vault_box : Option[(lock::LockState, form::Json, Int64) -> Bool]
   pub mut on_links_preview : Option[(String) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
   pub mut read_only_handover_cell : Array[Bool]
 }
 
@@ -122,7 +123,15 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_vault_box: None,
     on_links_preview: None,
     on_feedback_report: None,
+    on_replica_mark: None,
     read_only_handover_cell: [true],
+  }
+}
+
+fn hooks_notify_replica_mark(hooks : WholeApiRuntimeHooks, table : String, key_obj : base_codec::Json) -> Unit {
+  match hooks.on_replica_mark {
+    Some(f) => f(table, key_obj)
+    None => ()
   }
 }
 
@@ -2669,6 +2678,14 @@ pub fn dispatch_extra_call_op(
           Some(at) => base_codec::json_int64(at)
           None => base_codec::json_null()
         }
+        hooks_notify_replica_mark(
+          hooks,
+          "pins",
+          base_codec::json_obj([
+            ("viewer", base_codec::json_str(req.viewer.email)),
+            ("session", base_codec::json_str(anchor)),
+          ]),
+        )
         let _ = events.emit(
           "pin",
           base_codec::json_obj([("session", base_codec::json_str(anchor)), ("at", at_j)]),
@@ -2704,6 +2721,14 @@ pub fn dispatch_extra_call_op(
     }
     match (port.set_read)(req.viewer.email, tid, n, now_ms) {
       Ok(cur) => {
+        hooks_notify_replica_mark(
+          hooks,
+          "reads",
+          base_codec::json_obj([
+            ("viewer", base_codec::json_str(req.viewer.email)),
+            ("thread", base_codec::json_int64(tid)),
+          ]),
+        )
         let _ = events.emit(
           "read",
           base_codec::json_obj([
@@ -2745,6 +2770,14 @@ pub fn dispatch_extra_call_op(
     }
     match (port.set_chat_hidden)(req.viewer.email, tid, hidden) {
       Ok(_) => {
+        hooks_notify_replica_mark(
+          hooks,
+          "hidden_chats",
+          base_codec::json_obj([
+            ("viewer", base_codec::json_str(req.viewer.email)),
+            ("thread", base_codec::json_int64(tid)),
+          ]),
+        )
         let _ = events.emit(
           "hidden",
           base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("hidden", base_codec::json_bool(hidden))]),
@@ -2778,6 +2811,14 @@ pub fn dispatch_extra_call_op(
     }
     match (port.set_chat_muted)(req.viewer.email, tid, muted) {
       Ok(_) => {
+        hooks_notify_replica_mark(
+          hooks,
+          "muted_chats",
+          base_codec::json_obj([
+            ("viewer", base_codec::json_str(req.viewer.email)),
+            ("thread", base_codec::json_int64(tid)),
+          ]),
+        )
         let _ = events.emit(
           "muted",
           base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("muted", base_codec::json_bool(muted))]),
@@ -2808,6 +2849,14 @@ pub fn dispatch_extra_call_op(
     let kept = op == "marks.thread.keep"
     match (port.set_chat_kept)(req.viewer.email, tid, kept) {
       Ok(_) => {
+        hooks_notify_replica_mark(
+          hooks,
+          "kept_chats",
+          base_codec::json_obj([
+            ("viewer", base_codec::json_str(req.viewer.email)),
+            ("thread", base_codec::json_int64(tid)),
+          ]),
+        )
         let _ = events.emit(
           "kept",
           base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("kept", base_codec::json_bool(kept))]),
@@ -2850,6 +2899,15 @@ pub fn dispatch_extra_call_op(
     match (port.dismiss_card)(req.viewer.email, tid, entry_n, now_ms) {
       Ok(_) => {
         let card_j = base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("n", base_codec::json_int64(entry_n))])
+        hooks_notify_replica_mark(
+          hooks,
+          "dismissed",
+          base_codec::json_obj([
+            ("viewer", base_codec::json_str(req.viewer.email)),
+            ("thread", base_codec::json_int64(tid)),
+            ("n", base_codec::json_int64(entry_n)),
+          ]),
+        )
         let _ = events.emit(
           "dismiss",
           card_j,

@@ -379,6 +379,8 @@ pub struct WholeAgents {
   pub mut on_session_archived_dsb : Option[(String, Array[String], Int64) -> Unit]
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_thread_change : Option[(String, Int64, Option[Int64], Int64) -> Unit]
+  pub mut on_session_deleted : Option[(String, Option[String]) -> Unit]
+  pub mut on_thread_deleted : Option[(Int64, Option[String]) -> Unit]
   pub mut on_external_post : Option[(ExternalPostRequest) -> Result[Option[String], String]]
   pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
   pub mut on_resolve_slack_connect : Option[(String, Option[String], Option[String], Option[String]) -> Result[(String, String), String]]
@@ -466,6 +468,8 @@ pub fn WholeAgents::new_with_deps(
     on_session_archived_dsb: None,
     on_thread_entry: None,
     on_thread_change: None,
+    on_session_deleted: None,
+    on_thread_deleted: None,
     on_external_post: None,
     on_platform_download: None,
     on_resolve_slack_connect: None,
@@ -1483,6 +1487,35 @@ pub fn WholeAgents::delete_session(
     Ok(s) => s
     Err(e) => return Err(e)
   }
+  let ws_opt : Option[String] = match st.db.all("SELECT workspace FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(rows) if rows.length() > 0 => match rows[0].get("workspace") {
+      Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w)
+      _ => None
+    }
+    _ => None
+  }
+  let cand_threads : Array[(Int64, Option[String])] = []
+  match st.db.all(
+    "SELECT t.id AS id, t.workspace AS workspace FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let tid = match rows[i].get("id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => 0L
+        }
+        if tid > 0L {
+          let tws = match rows[i].get("workspace") {
+            Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w)
+            _ => None
+          }
+          cand_threads.push((tid, tws))
+        }
+      }
+    }
+    Err(_) => ()
+  }
   let deleted = match st.delete_session(key) {
     Ok(b) => b
     Err(e) => return Err("delete_session failed: " + e.message)
@@ -1490,6 +1523,24 @@ pub fn WholeAgents::delete_session(
   let _ = self.revoke_session_token(key)
   let _ = self.hub.actors.remove(key)
   let _ = self.session_runtimes.remove(key)
+  if deleted {
+    match self.on_session_deleted {
+      Some(f) => f(key, ws_opt)
+      None => ()
+    }
+    match self.on_thread_deleted {
+      Some(ft) => {
+        for i in 0..<cand_threads.length() {
+          let (tid, tws) = cand_threads[i]
+          match st.db.all("SELECT 1 AS x FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
+            Ok(rows) if rows.length() == 0 => ft(tid, tws)
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
   Ok(deleted)
 }
 
