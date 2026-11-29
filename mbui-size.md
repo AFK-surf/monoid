@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ca3de80a7](https://github.com/AFK-surf/monoid/commit/ca3de80a7bffaa409507be952459132fc01575f8) fix(station): bump IDLE_MEASURED_VERSION to 3 to r | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [df3537028](https://github.com/AFK-surf/monoid/commit/df35370286c58699c96771b43e0fa7a795a0f1b4) feat(station): add typed front_wire protocol packa | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [10a0a6598](https://github.com/AFK-surf/monoid/commit/10a0a65984e117c158791bb0d48b2a3e8685f336) feat(i18n): add Traditional Chinese, Japanese, and | 2.77 | 3.75 | 15.61 | 38.88 | 60.14 | 34.04 | 69.54 | 105.87 | 129.54 |
 | [48e699e58](https://github.com/AFK-surf/monoid/commit/48e699e58ae1ae8a3cad5b34077b511b362d3939) fix(ui): detach inputs_in before let_go callbacks  | 2.77 | 3.75 | 15.61 | 38.88 | 60.14 | 34.04 | 69.54 | 105.87 | 129.54 |
 | [88d2d04c4](https://github.com/AFK-surf/monoid/commit/88d2d04c468dea590cb5316f17cdcbf0b00bb7fa) feat(station-pion): add device-side lock/ways/stat | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.79 | 125.71 |
-| [73caf9d6f](https://github.com/AFK-surf/monoid/commit/73caf9d6f37b005b0d34d834a79abcbb3f91b1fa) fix(mbui): morph expanded bottom-bar menu corner r | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.79 | 125.71 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ca3de80a7](https://github.com/AFK-surf/monoid/commit/ca3de80a7bffaa409507be952459132fc01575f8) fix(station): bump IDLE_MEASURED_VERSION to 3 to r | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [df3537028](https://github.com/AFK-surf/monoid/commit/df35370286c58699c96771b43e0fa7a795a0f1b4) feat(station): add typed front_wire protocol packa | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.79 |
 | [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [10a0a6598](https://github.com/AFK-surf/monoid/commit/10a0a65984e117c158791bb0d48b2a3e8685f336) feat(i18n): add Traditional Chinese, Japanese, and | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 59.25 |
 | [48e699e58](https://github.com/AFK-surf/monoid/commit/48e699e58ae1ae8a3cad5b34077b511b362d3939) fix(ui): detach inputs_in before let_go callbacks  | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.82 |
 | [88d2d04c4](https://github.com/AFK-surf/monoid/commit/88d2d04c468dea590cb5316f17cdcbf0b00bb7fa) feat(station-pion): add device-side lock/ways/stat | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.75 |
-| [73caf9d6f](https://github.com/AFK-surf/monoid/commit/73caf9d6f37b005b0d34d834a79abcbb3f91b1fa) fix(mbui): morph expanded bottom-bar menu corner r | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.95 |
