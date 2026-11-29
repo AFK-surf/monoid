@@ -136,20 +136,13 @@ fn settings_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
     let here = fn() { @settings.here_of(core, w.id, w.name) }
     side_top_node(q, fn() { at().brand })
     // The way back belongs to the sidebar's band, not to the list that scrolls beneath it.
-    q.pick(fn() { (update_shown(), @sf.native_on()) }, fn(b, shown) {
-      let (updating, native) = shown
-      if updating {
-        // The update and the back action share the same band as the other sidebars' actions: the band's spacing gives
-        // each key its press room, and keeps the update concentric with the sidebar's corner.
+    // 0: back band (!native), 1: native update band (native && update_shown), 2: none (native && !update_shown)
+    q.pick(fn() { if !@sf.native_on() { 0 } else if update_shown() { 1 } else { 2 } }, fn(b, mode) {
+      if mode == 1 {
+        // Alongside the system's bars (where there is no rail), keep the update key in the band.
         b.box(fn(band) {
-          @sf.style_node(band, fn() { if native { update_band(at=band_at()) } else { update_back_band(at=band_at()) } })
-          band.box(fn(full) {
-            @sf.style_node(full, fn() { side_full }, in_row=true)
-            if !native {
-              settings_back_node(full, true, list_at)
-            }
-          })
-          |> ignore
+          @sf.style_node(band, fn() { update_band(at=band_at()) })
+          band.box(fn(full) { @sf.style_node(full, fn() { side_full }, in_row=true) }) |> ignore
           @sf.update_key_node(
             band,
             tips,
@@ -169,35 +162,30 @@ fn settings_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : ()
           )
         })
         |> ignore
-      } else if !native {
-        // (on the tape, the band's action as with the update beside it: in the panel's top corner, concentric with it,
-        // as the chats' 新建对话 is there; beside the page the list's own row)
+      } else if mode == 0 {
+        // (on the tape, keep the row clear of the panel's 42pt top-right corner; beside the page, the list's own row)
         let tape = list_at is Tape
-        b.box(fn(band) {
-          @sf.style_node(band, fn() {
-            if tape {
-              band_new_tape(at=band_at()).then(settings_back_band)
-            } else {
-              @sf.side_list().then(settings_back_band)
-            }
-          })
+        @sf.style_node(b, fn() {
           if tape {
-            // (the update's room at its end, where it stands as one is offered: the row kept off the panel's top
-            // corner, which the update's round key is concentric with)
-            band.box(fn(full) {
-              @sf.style_node(full, fn() { side_full }, in_row=true)
-              full.box(fn(kept) {
-                kept.margin(Is((0.0, 0.0, update_key_side, 0.0))) |> ignore
-                settings_back_node(kept, true, list_at)
-              })
-              |> ignore
-            })
-            |> ignore
+            band_new_tape(at=band_at()).then(settings_back_band)
           } else {
-            settings_back_node(band, false, list_at)
+            @sf.side_list().then(settings_back_band)
           }
         })
-        |> ignore
+        if tape {
+          // (trailing clearance keeps the back row off the floating tape panel's 42pt top-right corner)
+          b.box(fn(full) {
+            @sf.style_node(full, fn() { side_full }, in_row=true)
+            full.box(fn(kept) {
+              kept.margin(Is((0.0, 0.0, update_key_side, 0.0))) |> ignore
+              settings_back_node(kept, true, list_at)
+            })
+            |> ignore
+          })
+          |> ignore
+        } else {
+          settings_back_node(b, false, list_at)
+        }
       }
     })
     // (a row pressed or Enter's result: its page in place of the one open; on the tape brought over to show it)

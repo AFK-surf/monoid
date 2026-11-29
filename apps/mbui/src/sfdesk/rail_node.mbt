@@ -229,6 +229,8 @@ fn rail_node(
     r.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
     // what comes and goes (transfers.mbt), over the workspaces
     rail_transfers_node(r, src, tips, at, under?, glass?=rail_glass)
+    // app & station updates (brand.mbt), over the ＋ beside transfers
+    r.show(at_once=true, fn() { rail_update_shown(src) }, fn(u) { rail_update_node(u, src, tips, at, under?, glass?=rail_glass) })
     // the workspaces (sfpages' workspace.mbt), giving way and scrolling where the window is short
     rail_workspaces_node(r, src, tips, at, under?, glass?=rail_glass)
     // settings
@@ -303,22 +305,32 @@ fn rail_key_node(
   label : () -> String,
   press : () -> Unit,
   body : (RailKey) -> Unit,
+  tipped? : Bool = true,
+  disabled? : () -> Bool,
   square? : Bool = false,
   rest? : () -> Bool = fn() { false },
   lit? : Bool = true,
 ) -> @view.View {
   // (the library's block pressed as a whole, @headless.button's: read out a button, Enter and Space pressing it, its
   // focus ring round it)
-  @sf.action_box_node(parent, label, fn(_) { press() }, fn(item) {
+  @sf.action_box_node(parent, label, fn(_) { press() }, disabled?, fn(item) {
     @sf.style_node(item, fn() { if square { rail_sq } else { rail_item } })
-    let hover = @motion.hover_fade(item, fn() { @sf.lit_node(item) }, duration_ms=@sf.dur_ms)
+    let able = fn() {
+      match disabled {
+        Some(d) => !d()
+        None => true
+      }
+    }
+    let hover = @motion.hover_fade(item, fn() { able() && @sf.lit_node(item) }, duration_ms=@sf.dur_ms)
     let chosen = if lit {
       @motion.hover_fade(item, on, duration_ms=@sf.dur_ms)
     } else {
       fn() { 0.0 }
     }
-    let ink = @motion.hover_fade(item, fn() { on() || @sf.lit_node(item) }, duration_ms=@sf.dur_ms)
-    @sf.tip_node(tips, item, label, side=Right) |> ignore
+    let ink = @motion.hover_fade(item, fn() { on() || (able() && @sf.lit_node(item)) }, duration_ms=@sf.dur_ms)
+    if tipped {
+      @sf.tip_node(tips, item, label, side=Right) |> ignore
+    }
     let grounded = fn(sq : @view.View) {
       rail_round_node(sq, at)
       // (lit in the closed bar, on its floating ground: the words' colour at 12%, as plain a step above it as the
@@ -673,8 +685,8 @@ let attention_from : Ref[(Double, Double, Double, Double)?] = Ref(None)
 ///|
 /// What comes and goes (transfers.mbt's) as a key of the rail in `r`, over the workspaces (as a small screen's home's
 /// key: transfers_key): as far as it has come (@sf.coming_mark_node in its mark's place), the alert's dot hung on its
-/// corner when one failed; pressed, their list beside it (rail_overlays: where it was as it was pressed). Laid nowhere
-/// while there is none.
+/// corner when one failed; pressed, their list beside it (rail_overlays: where it was as it was pressed). Mounted only
+/// while there is something coming or going.
 fn rail_transfers_node(
   r : @view.View,
   src : Source,
@@ -689,46 +701,94 @@ fn rail_transfers_node(
       None => ""
     }
   }
-  let going = fn() { coming(src, ws()).going() }
-  let key = rail_key_node(
-    r,
-    tips,
-    at,
-    fn() { ftransfers.open.get() },
-    fn() { coming_words(going()) },
-    // (pressed and let go: its list opened beside where it is then, or closed)
-    fn() {
-      let open = !ftransfers.open.get()
-      if open {
-        transfers_from.val = rail_transfers_key.val.map(fn(v) { v.placed_window_now() })
+  r.show(at_once=true, fn() { !coming(src, ws()).none() }, fn(slot) {
+    let going = fn() { coming(src, ws()).going() }
+    let key = rail_key_node(
+      slot,
+      tips,
+      at,
+      fn() { ftransfers.open.get() },
+      fn() { coming_words(going()) },
+      // (pressed and let go: its list opened beside where it is then, or closed)
+      fn() {
+        let open = !ftransfers.open.get()
+        if open {
+          transfers_from.val = rail_transfers_key.val.map(fn(v) { v.placed_window_now() })
+        }
+        ftransfers.open.set(open)
+      },
+      fn(k) {
+        @sf.coming_mark_node(k.sq, fn() { going().percent.to_double() / 100.0 }, rail_icon_size, k.ink)
+        k.sq.show(fn() { going().failed }, fn(m) {
+          m.over(Is(true)) |> ignore
+          rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { @sfpages.chat_mark_node(ring, fn() { "alert" }) }, under?, glass?)
+        })
+      },
+    )
+    rail_transfers_key.val = Some(key)
+    key.owns(fn() {
+      match rail_transfers_key.val {
+        Some(v) if physical_equal(v, key) => {
+          rail_transfers_key.val = None
+          transfers_from.val = None
+        }
+        _ => ()
       }
-      ftransfers.open.set(open)
-    },
-    fn(k) {
-      @sf.coming_mark_node(k.sq, fn() { going().percent.to_double() / 100.0 }, rail_icon_size, k.ink)
-      k.sq.show(fn() { going().failed }, fn(m) {
-        m.over(Is(true)) |> ignore
-        rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { @sfpages.chat_mark_node(ring, fn() { "alert" }) }, under?, glass?)
-      })
-    },
-  )
-  rail_transfers_key.val = Some(key)
-  key.owns(fn() {
-    match rail_transfers_key.val {
-      Some(v) if physical_equal(v, key) => rail_transfers_key.val = None
-      _ => ()
-    }
+    })
+    |> ignore
   })
-  |> ignore
-  key.laid_nowhere(By(fn() { coming(src, ws()).none() })) |> ignore
   // (its list: put up beside it as it is opened, closed as it is shut or once there is none: transfers.mbt
   // rail_transfers_list)
-  key.reacts(fn() { (ftransfers.open.get(), coming(src, ws()).none()) }, fn(_) {
+  r.reacts(fn() { (ftransfers.open.get(), coming(src, ws()).none()) }, fn(_) {
     match @signals.untracked(fn() { @sfbase.workspace_in_view(src).0 }) {
       Some(w) => rail_transfers_list(src, w)
       None => ()
     }
   })
+}
+
+///|
+/// The app's and stations' updates (brand.mbt) as a key of the rail in `u`, over the ＋ beside transfers: uses the
+/// shared `@sf.update_mark_node` (three stages with crossfade: download mark when offered, progress ring or spinner
+/// while downloading, update arrow-in-ring when ready; rising arrow while checking/installing), alert dot hung on its
+/// corner when failed, tooltip at its right (shown while busy too, dismissed on press).
+fn rail_update_node(
+  u : @view.View,
+  src : Source,
+  tips : @sf.TipLayer,
+  at : () -> RailAt,
+  under? : () -> Int64,
+  glass? : () -> Double,
+) -> Unit {
+  let key = rail_key_node(
+    u,
+    tips,
+    at,
+    fn() { false },
+    fn() { rail_update_said(src).0 },
+    fn() { rail_update_pressed(src) },
+    tipped=false,
+    disabled=rail_update_busy,
+    lit=false,
+    fn(k) {
+      k.sq.box(fn(m) {
+        @sf.update_mark_node(
+          m,
+          rail_icon_size,
+          k.ink,
+          rail_update_busy,
+          rail_update_coming,
+          offered=rail_update_offered,
+        )
+      })
+      |> ignore
+      k.sq.show(rail_update_failed, fn(m) {
+        m.over(Is(true)) |> ignore
+        rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { @sfpages.chat_mark_node(ring, fn() { "alert" }) }, under?, glass?)
+      })
+    },
+  )
+  @sf.tip_node(tips, u, fn() { rail_update_said(src).1 }, side=Right, within=true, pressed=fn() { key.pressed() }) |> ignore
 }
 
 ///|

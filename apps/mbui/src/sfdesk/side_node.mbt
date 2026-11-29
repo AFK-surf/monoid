@@ -447,23 +447,23 @@ fn lists_band_node(
           }
         })
       })
-      // 更新 before the filter where one is offered (brand.mbt update_key_of); omitted in the chats band while the
-      // over-7-day upgrade card is already shown right below (still shown in the collapsed bar and other sidebars).
-      let band_update = fn() { update_shown() && !@sfpages.stale_build_card_shown() }
+      // Updates live in the rail above the ＋ (rail_node.mbt rail_update_node); keep the sidebar band fallback only when
+      // the system's bars hide the rail (`native_on`).
+      let band_update = fn() { @sf.native_on() && update_shown() && !@sfpages.stale_build_card_shown() }
       line.show(at_once=true, band_update, fn(k) {
         native_floating_schedule()
         k.owns(native_floating_schedule) |> ignore
         update_key_of(k, src, tips)
       })
-      // the stations' newer releases waiting for this person beside it, as the app's own is offered; pressed, their
-      // dialog (sfpages station_updates.mbt)
       let stations_said = fn() {
+        if !@sf.native_on() {
+          return ""
+        }
         match workspace() {
           Some(w) if (src.asks_station_updates)() => @sfpages.station_updates_said(settings_core(src, w), w.id)
           _ => ""
         }
       }
-      // (the app's own offered too: one key, the app's, opening the dialog of both: update_pressed)
       line.show(at_once=true, fn() { stations_said() != "" && !band_update() }, fn(k) {
         native_floating_schedule()
         k.owns(native_floating_schedule) |> ignore

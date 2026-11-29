@@ -1681,7 +1681,7 @@ let real_size_change_known : Map[String, (Int, Int, Int, Int, Int, Int)] = {
   "wide home workspaceMarks/thing": (0, 0, 0, 0, 0, 1),
   "wide home workspaceMarks/message": (0, 0, 0, 0, 0, 1),
   "wide home workspaceMarks/card": (0, 0, 0, 0, 0, 1),
-  "wide home stationUpdates/down": (0, 15, 16, 1, 0, 0),
+  "wide home stationUpdates/down": (0, 6, 11, 0, 0, 0),
   "wide home chats/thing": (0, 0, 0, 0, 0, 1),
   "wide home chats/renamed": (0, 0, 9, 1, 0, 1),
   "wide home chats/message": (0, 0, 0, 0, 0, 1),
