@@ -23,6 +23,8 @@ pub let MAX_AGENT_FILE_BYTES : Int64 = 52428800L // 50 MiB
 pub let MAX_UPLOAD_PART_BYTES : Int64 = 16777216L // 16 MiB
 pub let MAX_PARTS_UPLOAD_BYTES : Int64 = 1073741824L // 1 GiB
 pub let ASSEMBLED_KEEP_MS : Int64 = 3600000L // 1 hour
+pub let STAGED_UPLOAD_TTL_MS : Int64 = 86400000L // 24 hours
+pub let UPLOAD_DISK_SPARE_BYTES : Int64 = 1073741824L // 1 GiB
 pub let MAX_QUOTES : Int = 20
 pub let UPLOAD_PART_PREFIX : String = ".part-"
 
@@ -474,9 +476,35 @@ fn move_or_copy_file(fs : station_jobs::FsPort, src : String, dst : String) -> B
   }
 }
 
+/// Sweep orphaned staged uploads and abandoned `.part-*` files older than `STAGED_UPLOAD_TTL_MS`
+/// (24 hours) inside `<data_dir>/uploads` (`station/src/api/routes/hub.ts` `sweepStaged`).
+/// Uses `lstat` and never follows symlinks or touches directories.
+pub fn sweep_staged_uploads(fs : station_jobs::FsPort, staged_dir : String, now_ms : Int64) -> Int {
+  let names = match (fs.read_dir)(staged_dir) {
+    Some(xs) => xs
+    None => return 0
+  }
+  let mut removed = 0
+  let sep = fs.sep
+  for i in 0..<names.length() {
+    let full = att_clean_path(nodepath::join(sep, [staged_dir, names[i]]), sep)
+    match (fs.lstat)(full) {
+      Some(st) => {
+        if st.is_file() && !st.is_symlink() && now_ms - st.mtime_ms > STAGED_UPLOAD_TTL_MS {
+          if (fs.remove_file)(full) {
+            removed = removed + 1
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  removed
+}
+
 /// Stage a raw binary upload from `POST /uploads?name=<name>` into `<data_dir>/uploads`
 /// (`station/src/api/routes/hub.ts:596-604` `saveUpload`).
-/// Returns `Err((status_code, message))` (`413` for oversize, `500` for CSPRNG/I/O errors).
+/// Returns `Err((status_code, message))` (`413` for oversize, `507` for low disk, `500` for CSPRNG/I/O).
 pub fn save_staged_upload(
   fs : station_jobs::FsPort,
   random_bytes_fn : (Int) -> Result[Bytes, String],
@@ -484,6 +512,7 @@ pub fn save_staged_upload(
   raw_name : String,
   data : Bytes,
   now_ms : Int64,
+  disk_free_fn : (String) -> Option[Int64] = fn(_p : String) -> Option[Int64] { None },
 ) -> Result[AttachmentItem, (Int, String)] {
   let size = data.length().to_int64()
   if size > MAX_AGENT_FILE_BYTES {
@@ -492,6 +521,15 @@ pub fn save_staged_upload(
   let sep = fs.sep
   let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
   let _ = (fs.mkdir_p)(staged_dir)
+  let _ = sweep_staged_uploads(fs, staged_dir, now_ms)
+  match disk_free_fn(staged_dir) {
+    Some(avail) => {
+      if avail < size + UPLOAD_DISK_SPARE_BYTES {
+        return Err((507, "not enough free disk space for upload"))
+      }
+    }
+    None => ()
+  }
   let safe_name = att_safe_upload_basename(raw_name)
   let rand_hex = match random_bytes_fn(4) {
     Ok(rb) => crypto::bytes_to_hex(rb)
@@ -577,6 +615,7 @@ pub fn save_staged_upload_part(
   sha256_opt : Option[String],
   body : Bytes,
   now_ms : Int64,
+  disk_free_fn : (String) -> Option[Int64] = fn(_p : String) -> Option[Int64] { None },
 ) -> Result[base_codec::Json, (Int, String)] {
   // Prune expired assembled entries (> 1h).
   let ks = parts_state.assembled.keys()
@@ -618,6 +657,7 @@ pub fn save_staged_upload_part(
   let sep = fs.sep
   let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
   let _ = (fs.mkdir_p)(staged_dir)
+  let _ = sweep_staged_uploads(fs, staged_dir, now_ms)
   let part_path = att_clean_path(nodepath::join(sep, [staged_dir, UPLOAD_PART_PREFIX + id]), sep)
   let have = match (fs.stat)(part_path) {
     Some(st) => st.size
@@ -626,6 +666,16 @@ pub fn save_staged_upload_part(
   if have > size {
     let _ = (fs.remove_file)(part_path)
     return Err((400, "invalid upload size"))
+  }
+  if have == 0L && offset == 0L {
+    match disk_free_fn(staged_dir) {
+      Some(avail) => {
+        if avail < size + UPLOAD_DISK_SPARE_BYTES {
+          return Err((507, "not enough free disk space for upload"))
+        }
+      }
+      None => ()
+    }
   }
   if offset <= have && offset + body_len > have {
     let skip = (have - offset).to_int()

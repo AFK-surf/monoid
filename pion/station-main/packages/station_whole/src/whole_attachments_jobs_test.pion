@@ -686,3 +686,209 @@ test "r2_jobs_csprng_id_store_state_mapping_ran_at_adoption_and_zombie_finalize"
   let esc2 = jm.tick_stops(now_ms + 2L * station_jobs::JOB_STOP_GRACE_MS + 50L)
   waj_assert(esc2.length() == 1 && zombie_rec.state is station_jobs::JobState::Stopped && zombie_rec.pgid is None, "2nd grace force-finalizes unreaped zombie to Stopped")
 }
+
+test "r3_p1_1_restarts0_respawn_ran_at_p1_3_sweep_disk507_and_p2_3_backoff" {
+  // --- R2-P1-1: Both `restarts == 0` service respawn paths refresh `ran_at` & increment `restarts`
+  //     so a subsequent handover `still_ours` follows the respawned PID without double-spawning! ---
+  let mut now_ms = 1795930000000L
+  let fs = mem_job_fs_port(fn() -> Int64 { now_ms })
+  let alive_pids : Map[Int, Int64] = Map::new()
+  let mut next_pid = 61000
+  let mut spawn_count = 0
+
+  let mk_backend = fn() -> station_jobs::ProcBackend {
+    station_jobs::ProcBackend::{
+      spawn_proc: fn(_ev : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+        let pid = next_pid
+        next_pid = next_pid + 1
+        spawn_count = spawn_count + 1
+        alive_pids.set(pid, now_ms)
+        Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
+      },
+      kill_handle: fn(cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int {
+        if alive_pids.contains(cp.pid) { 0 } else { -1 }
+      },
+      close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+      kill_pid: fn(pid : Int, _sig : Int, _g : Bool) -> Int {
+        if alive_pids.contains(pid) { 0 } else { -1 }
+      },
+      proc_start_time_ms: fn(pid : Int) -> Option[Int64] { alive_pids.get(pid) },
+      base_env: fn() -> Array[String] { ["PATH=/usr/bin"] },
+      random_token: fn() -> Result[String, String] { Ok("f0e1d2c30123456789abcdef0123456789abcdef01234567") },
+    }
+  }
+
+  let jm1 = station_jobs::JobManager::new(
+    "/mem/r3-jobs/data",
+    fs,
+    mk_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+
+  let old_start = now_ms - 3600000L // 1 hour ago
+  // Path A: running service died without `.exit` file (restarts=0)
+  let row_a = station_store::JobRecord::{
+    id: "job_r0_noexit",
+    session_key: "c-r3",
+    name: "web-a",
+    command: "srv-a",
+    cwd: "/mem/r3-jobs",
+    port: Some(4201L),
+    token: "tok-r0-a",
+    state: "running",
+    pgid: Some(99001L), // dead
+    exit_code: None,
+    started_at: old_start,
+    ended_at: None,
+    restarts: 0L,
+    log: "/mem/r3-jobs/data/jobs/logs/job_r0_noexit.log",
+    watch: false,
+    queued: None,
+    screen: None,
+    size: None,
+    small: None,
+    ran_at: Some(old_start),
+  }
+  // Path B: Node `exited+port` service in first crash backoff (restarts=0)
+  let row_b = station_store::JobRecord::{
+    ..row_a,
+    id: "job_r0_node_exited",
+    name: "web-b",
+    port: Some(4202L),
+    token: "tok-r0-b",
+    state: "exited",
+    pgid: None,
+    restarts: 0L,
+  }
+  let rec_a = job_record_from_store(row_a)
+  let rec_b = job_record_from_store(row_b)
+  waj_assert(jm1.adopt_from_store(rec_a, now_ms), "adopt Path A")
+  waj_assert(jm1.adopt_from_store(rec_b, now_ms), "adopt Path B")
+  waj_assert(rec_a.restarts == 1 && rec_b.restarts == 1, "both restarts==0 paths increment restarts")
+  let respawn_now = now_ms + 100L
+  now_ms = respawn_now
+  let respawned = jm1.tick_restarts(respawn_now)
+  waj_assert(respawned.length() == 2 && spawn_count == 2, "both services respawned once")
+  waj_assert(rec_a.ran_at == Some(respawn_now) && rec_b.ran_at == Some(respawn_now), "spawn_job_record refreshed ran_at")
+
+  // Simulate SQLite persistence + next handover into a fresh JobManager (`jm2`):
+  let jm2 = station_jobs::JobManager::new(
+    "/mem/r3-jobs/data",
+    fs,
+    mk_backend(),
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let next_a = job_record_from_store(station_store::JobRecord::{
+    ..row_a,
+    state: job_state_to_store_str(rec_a),
+    pgid: match rec_a.pgid { Some(p) => Some(p.to_int64()), None => None },
+    restarts: rec_a.restarts.to_int64(),
+    ran_at: rec_a.ran_at,
+  })
+  let next_b = job_record_from_store(station_store::JobRecord::{
+    ..row_b,
+    state: job_state_to_store_str(rec_b),
+    pgid: match rec_b.pgid { Some(p) => Some(p.to_int64()), None => None },
+    restarts: rec_b.restarts.to_int64(),
+    ran_at: rec_b.ran_at,
+  })
+  waj_assert(jm2.adopt_from_store(next_a, respawn_now + 500L), "handover2 adopt A")
+  waj_assert(jm2.adopt_from_store(next_b, respawn_now + 500L), "handover2 adopt B")
+  waj_assert(next_a.state is station_jobs::JobState::Running && next_a.pgid == rec_a.pgid, "A followed without double-spawn")
+  waj_assert(next_b.state is station_jobs::JobState::Running && next_b.pgid == rec_b.pgid, "B followed without double-spawn")
+  let extra = jm2.tick_restarts(respawn_now + 60000L)
+  waj_assert(extra.length() == 0 && spawn_count == 2, "ZERO extra spawns after handover2")
+
+  // --- P2-3: `finalize_job_exit` backoff uses `start_time_ms` (not ancient `started_at`) ---
+  // `next_a` started 1 hour ago (`started_at`), restarted at `respawn_now`, and crashes 50ms later:
+  alive_pids.remove(match next_a.pgid { Some(p) => p, None => 0 })
+  let crash_at = respawn_now + 50L
+  let _ = jm2.poll_followed(crash_at)
+  match next_a.next_restart_at {
+    Some(due) => waj_assert(due > crash_at, "quick crash after handover must get positive backoff pause")
+    None => waj_assert(false, "crashed service must schedule restart")
+  }
+
+  // --- R2-P1-3: 24h staged upload sweep (lstat, skips symlinks) + 507 on low disk (< size + 1 GiB) ---
+  let rng = DetRng::new()
+  let mut clock_ms = 1795930000000L
+  let raw_files : Map[String, (Bytes, Int64, String)] = Map::new()
+  let sweep_fs = station_jobs::FsPort::{
+    ..mem_job_fs_port(fn() -> Int64 { clock_ms }),
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match raw_files.get(p) {
+        Some((b, mt, k)) => Some(station_jobs::FsStat::{
+          kind: k,
+          size: b.length().to_int64(),
+          mtime_ms: mt,
+          mode: 384,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => None
+      }
+    },
+    stat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match raw_files.get(p) {
+        Some((b, mt, _)) => Some(station_jobs::FsStat::{
+          kind: "file",
+          size: b.length().to_int64(),
+          mtime_ms: mt,
+          mode: 384,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => None
+      }
+    },
+    read_dir: fn(dir : String) -> Option[Array[String]] {
+      let pfx = dir + "/"
+      let out : Array[String] = []
+      let ks = raw_files.keys()
+      for i in 0..<ks.length() {
+        if ks[i].starts_with(pfx) {
+          out.push(ks[i].slice(pfx.length(), ks[i].length()))
+        }
+      }
+      Some(out)
+    },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _a : Bool) -> Bool {
+      raw_files.set(p, (b, clock_ms, "file"))
+      true
+    },
+    remove_file: fn(p : String) -> Bool {
+      raw_files.remove(p)
+      true
+    },
+    exists: fn(p : String) -> Bool { raw_files.contains(p) },
+  }
+  let up_dir = "/mem/sweep-test/data/uploads"
+  raw_files.set(up_dir + "/.part-stale", ("old".to_bytes(), clock_ms - STAGED_UPLOAD_TTL_MS - 1000L, "file"))
+  raw_files.set(up_dir + "/stale-orphan.bin", ("old2".to_bytes(), clock_ms - STAGED_UPLOAD_TTL_MS - 5000L, "file"))
+  raw_files.set(up_dir + "/.part-fresh", ("new".to_bytes(), clock_ms - 1000L, "file"))
+  raw_files.set(up_dir + "/old-link", ("link".to_bytes(), clock_ms - STAGED_UPLOAD_TTL_MS - 9999L, "symlink"))
+
+  // Low disk (< size + 1 GiB) returns 507 on BOTH `save_staged_upload` and `save_staged_upload_part`,
+  // AND triggers 24h sweep!
+  let low_disk = fn(_d : String) -> Option[Int64] { Some(UPLOAD_DISK_SPARE_BYTES - 1L) }
+  match save_staged_upload(sweep_fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, "/mem/sweep-test/data", "a.bin", "hi".to_bytes(), clock_ms, disk_free_fn=low_disk) {
+    Err((code, _)) => waj_assert(code == 507, "save_staged_upload low disk returns 507")
+    Ok(_) => waj_assert(false, "low disk must return 507")
+  }
+  waj_assert(!raw_files.contains(up_dir + "/.part-stale"), "stale .part-* swept")
+  waj_assert(!raw_files.contains(up_dir + "/stale-orphan.bin"), "stale orphan file swept")
+  waj_assert(raw_files.contains(up_dir + "/.part-fresh"), "fresh .part-* preserved")
+  waj_assert(raw_files.contains(up_dir + "/old-link"), "symlink never removed by sweep")
+
+  let pstate = UploadPartsState::new()
+  match save_staged_upload_part(pstate, sweep_fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, "/mem/sweep-test/data", "disk_check_part01", "big.bin", 1024L, 0L, None, "abcd".to_bytes(), clock_ms, disk_free_fn=low_disk) {
+    Err((code, _)) => waj_assert(code == 507, "save_staged_upload_part low disk returns 507")
+    Ok(_) => waj_assert(false, "low disk part upload must return 507")
+  }
+}

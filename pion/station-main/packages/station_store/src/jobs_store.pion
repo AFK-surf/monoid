@@ -611,9 +611,10 @@ pub fn list_running_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::Sq
 
 /// Lists all active/adoptable jobs for startup/handover adoption matching Node's `JOBS_UP`
 /// contract (`running` and `exited` web services with `port IS NOT NULL`, plus legacy `stopping`/`queued`).
+/// Uses explicit `INDEXED BY` on both `UNION ALL` legs to guarantee indexed reads.
 pub fn list_adoptable_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {
   let rows = match db.all(
-    "SELECT * FROM jobs WHERE state IN ('running', 'stopping', 'queued') OR (state = 'exited' AND port IS NOT NULL) ORDER BY started_at DESC, rowid DESC",
+    "SELECT * FROM (SELECT *, rowid AS _rid FROM jobs INDEXED BY jobs_state WHERE state IN ('running', 'stopping', 'queued') UNION ALL SELECT *, rowid AS _rid FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port IS NOT NULL) ORDER BY started_at DESC, _rid DESC",
     [],
   ) {
     Ok(r) => r

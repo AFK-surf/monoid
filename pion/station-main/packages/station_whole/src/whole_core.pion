@@ -352,6 +352,8 @@ pub struct WholeCore {
   pub mut started_at_ms : Int64
   pub mut ready : Bool
   pub mut shut_down : Bool
+  pending_job_notices : Array[(String, String)]
+  job_notify_ready : Array[Bool]
 }
 
 fn build_rig_for_core(
@@ -632,6 +634,8 @@ pub fn WholeCore::init_pre_handover_with_deps(
     started_at_ms: clock_ms(),
     ready: false,
     shut_down: false,
+    pending_job_notices: [],
+    job_notify_ready: [false],
   }
 }
 
@@ -642,12 +646,17 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   }
   self.shut_down = true
   self.ready = false
+  self.job_notify_ready[0] = false
+  while self.pending_job_notices.length() > 0 {
+    let _ = self.pending_job_notices.pop()
+  }
   self.api.read_only_handover = true
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()
   }
   self.rig.close()
+  self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.on_thread_entry = None
@@ -791,6 +800,15 @@ pub fn WholeCore::init_pre_handover(
     let _ = store.update_job_state(j)
     api.events.overview_changed("jobs")
   }
+  let pending_job_notices : Array[(String, String)] = []
+  let job_notify_ready : Array[Bool] = [false]
+  agents.jobs.on_notify = fn(session_key : String, notice_text : String) -> Unit {
+    if !job_notify_ready[0] {
+      pending_job_notices.push((session_key, notice_text))
+      return
+    }
+    deliver_job_notice_to_session(store, agents, session_key, notice_text)
+  }
   let grants_path = nodepath::join(sep, [config.data_dir, "rig-grants.json"])
   let log_path = nodepath::join(sep, [config.data_dir, "rig-commands.jsonl"])
   let log_backend = if use_mem_rig_log {
@@ -839,7 +857,35 @@ pub fn WholeCore::init_pre_handover(
     started_at_ms: live_clock(),
     ready: false,
     shut_down: false,
+    pending_job_notices: pending_job_notices,
+    job_notify_ready: job_notify_ready,
   }
+}
+
+/// Deliver a background job lifecycle/progress notification to its owning session via
+/// `SessionActor::enqueue_internal_notice` (waking waiting agents without spoofing human input).
+fn deliver_job_notice_to_session(
+  store : WholeStore,
+  agents : WholeAgents,
+  session_key : String,
+  notice_text : String,
+) -> Unit {
+  if session_key.length() == 0 || notice_text.length() == 0 {
+    return
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(_) => return
+  }
+  let srow = match st.get_session(session_key) {
+    Ok(Some(r)) => r
+    _ => return
+  }
+  if srow.archived_at is Some(_) {
+    return
+  }
+  let actor = agents.hub.ensure_actor(session_key, srow.runtime)
+  actor.enqueue_internal_notice(notice_text)
 }
 
 /// Extract and normalize `disabledRuntimes` from a parsed `config.json` value (`56d3d84e5b` #8793).
@@ -1054,6 +1100,14 @@ pub fn WholeCore::open_after_predecessor_gone(
   self.rig.grants.reload()
   self.api.read_only_handover = false
   self.ready = true
+  self.job_notify_ready[0] = true
+  for ni in 0..<self.pending_job_notices.length() {
+    let (sk, txt) = self.pending_job_notices[ni]
+    deliver_job_notice_to_session(self.store, self.agents, sk, txt)
+  }
+  while self.pending_job_notices.length() > 0 {
+    let _ = self.pending_job_notices.pop()
+  }
   Ok(())
 }
 
@@ -1452,12 +1506,17 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   }
   self.shut_down = true
   self.ready = false
+  self.job_notify_ready[0] = false
+  while self.pending_job_notices.length() > 0 {
+    let _ = self.pending_job_notices.pop()
+  }
   self.api.read_only_handover = true
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()
   }
   self.rig.close()
+  self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.on_thread_entry = None

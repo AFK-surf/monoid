@@ -1711,6 +1711,7 @@ pub fn WholeApi::new(
         name,
         req.body,
         now_ms,
+        disk_free_fn=station_ops::disk_free,
       ) {
         Ok(item) => return Ok(item.to_json())
         Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))
@@ -1755,6 +1756,7 @@ pub fn WholeApi::new(
         sha256_opt,
         req.body,
         now_ms,
+        disk_free_fn=station_ops::disk_free,
       ) {
         Ok(j) => return Ok(j)
         Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))

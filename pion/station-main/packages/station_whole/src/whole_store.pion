@@ -787,14 +787,7 @@ pub fn thread_visible_in_ws(
 /// - `Queued` on a web service (`port != None`) persists as `"exited"` (matching Node's restart
 ///   backoff representation `state = 'exited' AND port IS NOT NULL`), and `"running"` otherwise.
 pub fn job_state_to_store_str(rec : station_jobs::JobRecord) -> String {
-  match rec.state {
-    station_jobs::JobState::Stopping => "running"
-    station_jobs::JobState::Queued => match rec.port {
-      Some(_) => "exited"
-      None => "running"
-    }
-    _ => station_jobs::job_state_to_str(rec.state)
-  }
+  station_jobs::job_state_to_store_str(rec.state, rec.port is Some(_))
 }
 
 fn job_record_to_store(rec : station_jobs::JobRecord) -> station_store::JobRecord {
@@ -1063,7 +1056,11 @@ pub fn WholeStore::adopt_active_jobs(
               Some(base_codec::Json::Str(s)) => s
               _ => ""
             }
-            if st_s == "stopping" && (tok_s.length() == 0 || tok_s == jrec.token) {
+            let state_pgid : Option[Int] = match base_codec::json_get(j, "pgid") {
+              Some(base_codec::Json::Num(v, _)) => Some(v.to_int())
+              _ => None
+            }
+            if st_s == "stopping" && tok_s.length() > 0 && tok_s == jrec.token && state_pgid == jrec.pgid {
               jrec.state = station_jobs::JobState::Stopping
             }
           }

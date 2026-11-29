@@ -126,6 +126,19 @@ pub fn job_state_is_up(s : JobState) -> Bool {
   }
 }
 
+/// Maps Pion's rich in-memory `JobState` onto the shared SQLite `jobs.state` contract
+/// (`station/src/store/rows.ts:841` `JOBS_UP`):
+/// - `Stopping` persists as `"running"` (process is still live until confirmed stopped).
+/// - `Queued` with a `port` persists as `"exited"` (Node's service restart backoff state),
+///   and `"running"` without a `port`.
+pub fn job_state_to_store_str(s : JobState, has_port : Bool) -> String {
+  match s {
+    JobState::Stopping => "running"
+    JobState::Queued => if has_port { "exited" } else { "running" }
+    _ => job_state_to_str(s)
+  }
+}
+
 pub struct JobNotice {
   pub at : Int64
   pub text : String
@@ -422,7 +435,7 @@ pub struct JobManager {
   pub fs : FsPort
   pub backend : ProcBackend
   pub mut notify_url : String
-  pub on_notify : (String, String) -> Unit
+  pub mut on_notify : (String, String) -> Unit
   pub mut on_remote_changed : (JobRecord) -> Unit
   pub mut on_job_changed : (JobRecord) -> Unit
   pub jobs : Map[String, JobRecord]
@@ -652,14 +665,9 @@ fn JobManager::spawn_job_record(
         None => Some(now_ms)
       }
       job.started_at = now_ms
-      job.ran_at = if job.restarts == 0 {
-        match job.ran_at {
-          Some(t) => Some(t)
-          None => Some(now_ms)
-        }
-      } else {
-        Some(now_ms)
-      }
+      // Always refresh `ran_at` on every spawn/respawn so handover `still_ours` compares against the
+      // current process start time even when `restarts == 0`.
+      job.ran_at = Some(now_ms)
       job.ended_at = None
       job.exit_code = None
       job.next_restart_at = None
@@ -797,7 +805,14 @@ fn JobManager::finalize_job_exit(
   was_stopping : Bool,
   now_ms : Int64,
 ) -> Unit {
-  let ran_ms = (now_ms - job.started_at).to_double()
+  let run_start = match job.start_time_ms {
+    Some(t) => t
+    None => match job.ran_at {
+      Some(t) => t
+      None => job.started_at
+    }
+  }
+  let ran_ms = (now_ms - run_start).to_double()
   job.exit_code = exit_code
   job.ended_at = Some(now_ms)
   job.stop_deadline_at = None
@@ -1115,6 +1130,7 @@ pub fn JobManager::adopt_from_store(
       if rec.port is Some(_) && !is_remote {
         rec.state = JobState::Queued
         rec.pgid = None
+        rec.restarts = rec.restarts + 1
         rec.next_restart_at = Some(now_ms)
         return true
       }
@@ -1182,6 +1198,7 @@ pub fn JobManager::adopt_from_store(
       None => {
         if rec.port is Some(_) && !is_remote {
           rec.state = JobState::Queued
+          rec.restarts = rec.restarts + 1
           rec.next_restart_at = Some(now_ms)
           self.persist_job(rec)
         } else {
