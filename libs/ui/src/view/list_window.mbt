@@ -7616,7 +7616,7 @@ fn View::scrolls_window_ids(
                   // (still in this slot, out of sight: as it was, what it binds read again)
                   Some((v, key, wake, Some(was_in), stale_key, needs_back)) if v.alive() && physical_equal(was_in, slot) => {
                     claim_showing(k, v)
-                    if needs_back {
+                    if (needs_back || slot.tree.nodes[v.at].leave_told) && !slot.tree.nodes[slot.at].leave_told {
                       slot.tree.tell_back_reused(v.at)
                     }
                     // (a block given another key, woken: what that makes or lets go in it so at once, as were the
@@ -7637,7 +7637,7 @@ fn View::scrolls_window_ids(
                     }
                     slot.take_in(v)
                     claim_showing(k, v)
-                    if needs_back {
+                    if needs_back || slot.tree.nodes[v.at].leave_told {
                       slot.tree.tell_back_reused(v.at)
                     }
                     // (a block given another key, woken: what that makes or lets go in it so at once, as were the
