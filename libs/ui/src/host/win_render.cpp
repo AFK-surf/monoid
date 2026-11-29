@@ -221,6 +221,7 @@ static struct RenderWinsMade {
     for (int k = 0; k < MB_WINS; k++) render_win_fresh(&render_wins[k]);
   }
 } render_wins_made;
+static inline HWND render_win_hwnd(const RenderWin *w) { return w->target_hwnd; }
 #define target_hwnd (rw->target_hwnd)
 #define chain (rw->chain)
 #define rtv (rw->rtv)
@@ -5952,7 +5953,8 @@ void mb_render_stream_presented(int sid) {
 
 static LONG win_stream_glass_dirty_bits(RenderWin *w) {
   if (!w || w->stream_glass_n <= 0) return 0;
-  if (w->target_hwnd && (!IsWindowVisible(w->target_hwnd) || IsIconic(w->target_hwnd))) return 0;
+  HWND wh = render_win_hwnd(w);
+  if (wh && (!IsWindowVisible(wh) || IsIconic(wh))) return 0;
   LONG bits = InterlockedCompareExchange(&w->stream_glass_dirty_mask, 0, 0);
   int n = w->stream_glass_n;
   if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
