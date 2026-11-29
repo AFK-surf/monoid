@@ -909,26 +909,23 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
           let local_err = vault_once_errors.get(request()).unwrap_or("")
           if local_err != "" { local_err } else { ask().once_fetch_error }
         }
-        s.show(fn() { once_err_text() != "" }, fn(e) {
-          e.box(fn(r) {
-            @sf.style_node(r, fn() { vault_oauth_give }, in_row=true)
-            r.box(fn(i) {
-              @sf.style_node(i, fn() { vault_oauth_give_icon })
-              @sf.icon_node(i, "info", vault_oauth_glyph, By(fn() { @sf.theme().p.warn_ink })) |> ignore
-            })
-            |> ignore
-            vault_runs_node(
-              r,
-              fn() {
-                [@ui.span(fill("android-settings.vault.ask.once.fetchFailed", [("error", once_err_text())]), color=@sf.theme().p.warn_ink)]
-              },
-              vault_oauth_give_words,
-            )
-            .grow(Is(1.0))
-            .shrink(Is(1.0))
-            .min_width(Is(Some(0.0)))
-            |> ignore
+        s.show(fn() { once_err_text() != "" }, fn(r) {
+          @sf.style_node(r, fn() { vault_oauth_give }, in_row=true)
+          r.box(fn(i) {
+            @sf.style_node(i, fn() { vault_oauth_give_icon })
+            @sf.icon_node(i, "info", vault_oauth_glyph, By(fn() { @sf.theme().p.warn_ink })) |> ignore
           })
+          |> ignore
+          vault_runs_node(
+            r,
+            fn() {
+              [@ui.span(fill("android-settings.vault.ask.once.fetchFailed", [("error", once_err_text())]), color=@sf.theme().p.warn_ink)]
+            },
+            vault_oauth_give_words,
+          )
+          .grow(Is(1.0))
+          .shrink(Is(1.0))
+          .min_width(Is(Some(0.0)))
           |> ignore
         })
       } else {
