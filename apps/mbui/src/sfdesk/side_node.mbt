@@ -137,6 +137,34 @@ fn side_band_at(a : SideAt, held : Bool) -> BandAt {
 }
 
 ///|
+/// How far the translucent peeking liquid-glass sidebar's list clip reaches into the band / foot padding (6pt matches
+/// `bar_band_in` below `新建对话` and fits inside `foot_band`'s `S2 = 8pt` top padding, so scrolled rows dissolve to 0
+/// right before the controls without ever overlapping `新建对话`, the filter button, or footer chips).
+let side_glass_cut_in : Double = 6.0
+
+///|
+/// Additional fade span extending past `band_h` / above `foot_h` (clamped on the top by `chat_list.top_in` so the
+/// unscrolled search pill stays at 100% alpha on both mouse and touch; total mouse fade = 10pt).
+let side_glass_fade_below : Double = 4.0
+
+///|
+/// Effective neutral surface tone of the translucent peeking liquid-glass drawer (`liquid_drawer_glass` 80% tint over
+/// `p.bg`, matching dark glass surface lift). Used for grouped sticky headings, their narrow clip-to-edge cap, and
+/// avatar separator rings while the drawer is glass so none of them paint opaque warm-beige `p.bg` (`#F5F3EF`).
+fn drawer_glass_ground() -> Int64 {
+  let tint = if @sf.theme().dark { 0x2A2A2CFFL } else { 0xFDFCFDFFL }
+  @ui.blend(@sf.theme().p.bg, tint, 0.80)
+}
+
+///|
+/// Whether the sidebar's top/foot bands paint the progressive tinted scroll-edge scrim: true on opaque sidebars
+/// (docked open, Medium tape, or `MBUI_GLASS=solid`), false on the translucent peeking liquid-glass drawer
+/// (matching `dock_node`'s `at().glass > 0.001` glass condition).
+fn side_glass_scrim_active(a : SideAt, v : @view.View) -> Bool {
+  a.tape || v.glass_solid() || a.glass <= 0.001
+}
+
+///|
 /// The chats' sidebar (lists_side's) in node `s` as wide as the sidebar: the lists (sfpages' chats_lists_node: 全部,
 /// 我参与的, 监控中, then 已归档 on its track: archive_pane_node) under the band (新建对话 and the filter: lists_band_node)
 /// and over the foot (lists_foot_node).
@@ -151,14 +179,57 @@ fn lists_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
     }
   }
   let band_at = fn(held : Bool) { side_band_at(at(), held) }
-  // (under the band and its top row: on a fold the open end's room all the way, while the band moves over them, so
-  // their rows are not laid out again at each frame)
-  let lists_top = fn() {
+  let lists_in_archive = fn() {
     match workspace() {
-      Some(w) => band_h(src, w, at=band_at(true), in_archive=@sfbase.has_active_list_filters(w.id) && side_place() == "archive")
+      Some(w) => @sfbase.has_active_list_filters(w.id) && side_place() == "archive"
+      None => false
+    }
+  }
+  let full_top = fn(held : Bool, in_archive : Bool) {
+    match workspace() {
+      Some(w) => band_h(src, w, at=band_at(held), in_archive~)
       None => 0.0
     }
   }
+  // Memoize scrim/glass gating separately from `at()` so window height/width resizes that move `at()` wake ZERO
+  // bindings on `scroll_edge_fill_decorate`, `frame.ground` (avatar rings / sticky headers), or `clip_c`.
+  let scrim_active_c = @signals.computed(
+    fn(_) { side_glass_scrim_active(at(), s) },
+    same=fn(a, b) { a == b },
+  )
+  s.owns(fn() { scrim_active_c.dispose() }) |> ignore
+  let scrim_active = fn() {
+    if @signals.active_sub() is None {
+      side_glass_scrim_active(at(), s)
+    } else {
+      scrim_active_c.get()
+    }
+  }
+  // Memoized clip/fade geometry for the peeking glass drawer using the HELD band height (`full_top(true, ...)`):
+  // `lists` applies `drawn_off = band_h(false) - band_h(true)` which shifts its visual clip too, so holding
+  // `top_inset = band_h(true) - cut_in` keeps the visual clip edge pinned at `band_h(false) - cut_in` on every frame
+  // of `open <-> floating` with ZERO per-frame relayout and a single `band_h` evaluation per change.
+  let clip_c = @signals.computed(
+    fn(_) {
+      if scrim_active() {
+        (0.0, 0.0, 0.0, 0.0)
+      } else {
+        let th = full_top(true, lists_in_archive())
+        let fh = lists_foot_h(src, workspace)
+        let ti = dmax(0.0, th - side_glass_cut_in)
+        let fi = dmax(0.0, fh - side_glass_cut_in)
+        let tf = dmin(th, side_glass_cut_in + dmin(side_glass_fade_below, @sf.theme().chat_list.top_in))
+        let ff = dmin(fh, side_glass_cut_in + side_glass_fade_below)
+        (ti, fi, tf, ff)
+      }
+    },
+    same=fn(a, b) { a == b },
+  )
+  s.owns(fn() { clip_c.dispose() }) |> ignore
+  let sticky_docked : @signals.Signal[(Bool, Bool)] = @signals.signal((false, false), same=fn(a, b) { a == b })
+  // (under the band and its top row: on a fold the open end's room all the way, while the band moves over them, so
+  // their rows are not laid out again at each frame)
+  let lists_top = fn() { full_top(true, lists_in_archive()) }
   let frame : @sfpages.ListsNodeFrame = {
     top: lists_top,
     under: fn() {
@@ -166,13 +237,17 @@ fn lists_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
     },
     // (over the foot's band where it shows: their last row clear of it, their bar too, lists_foot_h)
     foot: fn() { lists_foot_h(src, workspace) },
-    // (on the tape the block's, a step darker behind the panel in use: tape_side_ground)
+    // (on the tape the block's, a step darker behind the panel in use: tape_side_ground; on the translucent peeking
+    // glass drawer, the drawer's effective surface tone so grouped sticky headings, caps and avatar rings never paint
+    // opaque warm-beige `p.bg` over glass)
     ground: fn() {
       if wide.tape.get() {
         match ground {
           Some(g) => g()
           None => at().ground
         }
+      } else if !scrim_active() {
+        drawer_glass_ground()
       } else if side_folded() {
         apart_ground()
       } else {
@@ -201,12 +276,7 @@ fn lists_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
           p,
           src,
           fn() { workspace().map(fn(w) { w.id }).unwrap_or("") },
-          fn() {
-            match workspace() {
-              Some(w) => band_h(src, w, at=band_at(false), in_archive=true)
-              None => 0.0
-            }
-          },
+          fn() { full_top(false, true) },
           fn() { lists_foot_h(src, workspace) },
           list_at,
           tips,
@@ -230,10 +300,22 @@ fn lists_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
   |> ignore
   // under a finger's search (sfpages' search.mbt): the band and the foot away with the lists, the search over them
   let away = @sfpages.search_away_node(s)
+  // On the translucent peeking liquid-glass drawer, clip and alpha-fade the list's own top/foot edges right below
+  // the band (and above the foot) while `chats_lists_node`'s `clip_inset` applies opposing margins on its inner track
+  // so `scrolls_window`, `Scroll::tucks` and scroll positions stay at full sidebar height with zero extra nodes.
   s.box(fn(lists) {
     // (their room for the band held on the block's way: drawn where the band has them as it goes, lists_side's)
     lists
     .over(Is(true))
+    .margin(By(fn() {
+      let (ti, fi, _, _) = clip_c.get()
+      (0.0, ti, 0.0, fi)
+    }))
+    .fades(By(fn() {
+      let (_, _, tf, ff) = clip_c.get()
+      let (top_docked, bot_docked) = sticky_docked.get()
+      (0.0, if top_docked { 0.0 } else { tf }, 0.0, if bot_docked { 0.0 } else { ff })
+    }))
     .drawn_off(By(fn() {
       match workspace() {
         Some(w) => {
@@ -244,16 +326,27 @@ fn lists_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
       }
     }))
     |> ignore
-    @sfpages.chats_lists_node(lists, src, workspace, frame, tips, fn() { 0 })
+    @sfpages.chats_lists_node(
+      lists,
+      src,
+      workspace,
+      frame,
+      tips,
+      fn() { 0 },
+      clip_inset=fn() {
+        let (ti, fi, _, _) = clip_c.get()
+        (ti, fi)
+      },
+      sticky_docked~,
+    )
   })
   |> ignore
   // the band over the lists, the foot under them: each only as tall as it is, the lists under them the rest (what the
   // pointer is over and a press takes there)
   s.box(fn(o) {
-    o.over(Is(true)).alpha(By(fn() { 1.0 - away() })) |> ignore
-    lists_band_node(o, src, tips, workspace, at, ground?)
-    o.box(fn(between) { between.grow(Is(1.0)) |> ignore }) |> ignore
-    lists_foot_node(o, src, workspace, at)
+    o.over(Is(true)).lies_along(Is(Between)).alpha(By(fn() { 1.0 - away() })) |> ignore
+    lists_band_node(o, src, tips, workspace, at, scrim_active, ground?)
+    lists_foot_node(o, src, workspace, at, scrim_active)
   })
   |> ignore
   s.show(@sfpages.search_on_lists, fn(k) {
@@ -271,6 +364,7 @@ fn lists_band_node(
   tips : @sf.TipLayer,
   workspace : () -> Workspace?,
   at : () -> SideAt,
+  scrim_active : () -> Bool,
   ground? : () -> Int64,
 ) -> Unit {
   let list_at = side_list_at(@signals.untracked(at))
@@ -300,7 +394,7 @@ fn lists_band_node(
     // reuse this over-box for the pure progressive-blur scroll-edge fill so zero extra nodes are added)
     band.box(fn(o) {
       o.over(Is(true)).width_share(Is(1.0)).height_share(Is(1.0)) |> ignore
-      @sf.scroll_edge_fill_decorate(o, band_bg) |> ignore
+      @sf.scroll_edge_fill_decorate(o, band_bg, active=scrim_active) |> ignore
       o.box(fn(row) {
         row
         .width(By(fn() { Some(at().laid_w) }))
@@ -656,8 +750,39 @@ fn remote_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () -
   .alpha(By(fn() { if @sfbase.first_page_waits.get() { 0.0 } else { 1.0 } }))
   .takes_unseen(Is(true))
   |> ignore
+  let remote_top = fn() {
+    let a = at()
+    let h = remote_band_h(side_band_at(a, true))
+    // (its top right corner: its one radius, else the corner it follows, linked)
+    let corner = match a.links {
+      Some(k) => dmax(a.round, k[1].radius(@ui.tree_corner_roots_now()))
+      None => a.round
+    }
+    if a.tape { h } else { dmax(h, corner) }
+  }
+  let remote_scrim_c = @signals.computed(
+    fn(_) { side_glass_scrim_active(at(), s) },
+    same=fn(a, b) { a == b },
+  )
+  s.owns(fn() { remote_scrim_c.dispose() }) |> ignore
+  let remote_scrim = fn() {
+    if @signals.active_sub() is None {
+      side_glass_scrim_active(at(), s)
+    } else {
+      remote_scrim_c.get()
+    }
+  }
   s.box(fn(list) {
-    list.over(Is(true)) |> ignore
+    list
+    .over(Is(true))
+    .fades(By(fn() {
+      if remote_scrim() {
+        (0.0, 0.0, 0.0, 0.0)
+      } else {
+        (0.0, dmin(remote_top(), side_glass_cut_in + side_glass_fade_below), 0.0, 0.0)
+      }
+    }))
+    |> ignore
     @sfpages.remote_list_node(
       list,
       src,
@@ -667,16 +792,7 @@ fn remote_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () -
       // (under the top row: its height as the block stands, the open end's all the way on a fold, remote_band_h; in a
       // block round at its corners off the tape (the sidebar shown a while over the page from the folded bar) at least
       // as far under its top as it is round, so the first station's heading and its ＋ stand clear of its top corners)
-      top=fn() {
-        let a = at()
-        let h = remote_band_h(side_band_at(a, true))
-        // (its top right corner: its one radius, else the corner it follows, linked)
-        let corner = match a.links {
-          Some(k) => dmax(a.round, k[1].radius(@ui.tree_corner_roots_now()))
-          None => a.round
-        }
-        if a.tape { h } else { dmax(h, corner) }
-      },
+      top=remote_top,
       foot=fn() { 0.0 },
       on_pick=show_page,
     )
@@ -722,7 +838,15 @@ fn remote_band_node(o : @view.View, at : () -> SideAt, ground? : () -> Int64) ->
       .height_share(Is(1.0))
       |> ignore
       @signals.untracked(fn() { scrim.pointed() }) |> ignore
-      @sf.scroll_edge_fill_decorate(scrim, band_bg) |> ignore
+      @sf.scroll_edge_fill_decorate(
+        scrim,
+        band_bg,
+        active=fn() {
+          let a = at()
+          side_glass_scrim_active(a, scrim) || remote_band_h(side_band_at(a, false)) > 0.5
+        },
+      )
+      |> ignore
     })
     |> ignore
     side_top_node(band, fn() { at().brand })

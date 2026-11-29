@@ -33,7 +33,16 @@ priv struct RailAt {
 ///|
 /// The rail where the block's move has `f`, closed to the bar or not (`bar`).
 fn rail_at_fold(bar : Bool, f : FoldLook) -> RailAt {
-  { bar, w: f.rail_w, pl: f.rail_pl, pt: f.rail_pt, pb: f.rail_pb, top: f.rail_top, under: f.ground, mark: f.mark }
+  {
+    bar,
+    w: f.rail_w,
+    pl: f.rail_pl,
+    pt: f.rail_pt,
+    pb: f.rail_pb,
+    top: f.rail_top,
+    under: f.ground,
+    mark: f.mark,
+  }
 }
 
 ///|
@@ -119,8 +128,24 @@ fn rail_opens(ask : (String, Map[String, Json]) -> @sfbase.TopicState) -> Bool {
 ///|
 /// The rail in node `n` (as wide as the rail is drawn, the block's height), where `at` says it is drawn, in the workspace
 /// in view; its tips in `tips`, its places' cards in `cards` (a layer over all of the window).
-fn rail_node(n : @view.View, src : Source, tips : @sf.TipLayer, at : () -> RailAt, under? : () -> Int64) -> Unit {
+fn rail_node(
+  n : @view.View,
+  src : Source,
+  tips : @sf.TipLayer,
+  at : () -> RailAt,
+  under? : () -> Int64,
+  glass? : () -> Double,
+) -> Unit {
   let ws = fn() { @sfbase.workspace_in_view(src).0 }
+  // Memoize glass level separately from `RailAt` so only `rail_hung_ring` subscribes during glass fade tail.
+  let rail_glass : (() -> Double)? = match glass {
+    Some(g) => {
+      let c = @signals.computed(fn(_) { dmax(0.0, dmin(1.0, g())) }, same=fn(a, b) { a == b })
+      n.owns(fn() { c.dispose() }) |> ignore
+      Some(fn() { if @signals.active_sub() is None { dmax(0.0, dmin(1.0, g())) } else { c.get() } })
+    }
+    None => None
+  }
   n.box(fn(r) {
     rail_col.val = Some(r)
     r.owns(fn() {
@@ -192,7 +217,7 @@ fn rail_node(n : @view.View, src : Source, tips : @sf.TipLayer, at : () -> RailA
             fn(e) { (if e.0 { "1:" } else { "0:" }) + e.1 },
             fn(item, entry) {
               let (added, place) = entry.untracked()
-              rail_place_node(item, src, tips, place, added, at, under?)
+              rail_place_node(item, src, tips, place, added, at, under?, glass?=rail_glass)
             },
           )
         })
@@ -203,9 +228,9 @@ fn rail_node(n : @view.View, src : Source, tips : @sf.TipLayer, at : () -> RailA
     |> ignore
     r.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
     // what comes and goes (transfers.mbt), over the workspaces
-    rail_transfers_node(r, src, tips, at, under?)
+    rail_transfers_node(r, src, tips, at, under?, glass?=rail_glass)
     // the workspaces (sfpages' workspace.mbt), giving way and scrolling where the window is short
-    rail_workspaces_node(r, src, tips, at, under?)
+    rail_workspaces_node(r, src, tips, at, under?, glass?=rail_glass)
     // settings
     rail_key_node(r, tips, at, fn() { lit_place() == "settings" }, fn() { @sf.t("web-pages.settings.title") }, fn() { rail_gear(src) }, fn(k) {
       @sf.icon_node(k.sq, "settings", rail_icon_size, By(k.ink)) |> ignore
@@ -340,6 +365,7 @@ fn rail_hung_node(
   shown : () -> Double,
   mark : (@view.View) -> Unit,
   under? : () -> Int64,
+  glass? : () -> Double,
 ) -> Unit {
   let reach = fn() {
     @sf.on_corner(@ui.tree_theme().corner(rail_round_of(at().bar)), rail_hung_side, room=rail_sq_side / 2.0)
@@ -361,9 +387,24 @@ fn rail_hung_node(
         }
         ring
         .ground(By(fn() {
-          match under {
+          let base = match under {
             Some(u) => u()
             None => at().under
+          }
+          let g = if ring.glass_solid() {
+            0.0
+          } else {
+            match glass {
+              Some(gf) => gf()
+              None => 0.0
+            }
+          }
+          if g <= 0.001 {
+            base
+          } else if g >= 0.999 {
+            0L
+          } else {
+            @sf.alpha(base, 1.0 - g)
           }
         }))
         .alpha(By(fn() { @sf.seen_at(scale()) }))
@@ -399,6 +440,7 @@ fn rail_place_node(
   added : Bool,
   at : () -> RailAt,
   under? : () -> Int64,
+  glass? : () -> Double,
 ) -> Unit {
   let ws = fn() { @sfbase.workspace_in_view(src).0 }
   let t = fn() { @sf.theme() }
@@ -563,11 +605,11 @@ fn rail_place_node(
     // hung on its ground's corner
     k.sq.show(fn() { tone() != "" && at().mark > 0.0 }, fn(m) {
       m.over(Is(true)) |> ignore
-      rail_hung_node(m, at, fn() { at().mark }, fn(ring) { @sfpages.chat_mark_node(ring, tone) }, under?)
+      rail_hung_node(m, at, fn() { at().mark }, fn(ring) { @sfpages.chat_mark_node(ring, tone) }, under?, glass?)
     })
     k.sq.show(dot, fn(m) {
       m.over(Is(true)) |> ignore
-      rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?)
+      rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?, glass?)
     })
   })
   // right clicked, the rail's menu beside it (its key's: the node a press there finds)
@@ -639,6 +681,7 @@ fn rail_transfers_node(
   tips : @sf.TipLayer,
   at : () -> RailAt,
   under? : () -> Int64,
+  glass? : () -> Double,
 ) -> Unit {
   let ws = fn() {
     match @sfbase.workspace_in_view(src).0 {
@@ -665,7 +708,7 @@ fn rail_transfers_node(
       @sf.coming_mark_node(k.sq, fn() { going().percent.to_double() / 100.0 }, rail_icon_size, k.ink)
       k.sq.show(fn() { going().failed }, fn(m) {
         m.over(Is(true)) |> ignore
-        rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { @sfpages.chat_mark_node(ring, fn() { "alert" }) }, under?)
+        rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { @sfpages.chat_mark_node(ring, fn() { "alert" }) }, under?, glass?)
       })
     },
   )
@@ -711,6 +754,7 @@ fn rail_workspaces_node(
   tips : @sf.TipLayer,
   at : () -> RailAt,
   under? : () -> Int64,
+  glass? : () -> Double,
 ) -> Unit {
   let ws = fn() { @sfbase.workspace_in_view(src).0 }
   let marks = fn() {
@@ -748,7 +792,7 @@ fn rail_workspaces_node(
             // an invitation waiting: the accent's dot
             k.sq.show(fn() { @sfpages.invitations_waiting(src).length() > 0 }, fn(m) {
               m.over(Is(true)) |> ignore
-              rail_hung_node(m, at, fn() { 1.0 }, rail_invite_node, under?)
+              rail_hung_node(m, at, fn() { 1.0 }, rail_invite_node, under?, glass?)
             })
           },
         )
@@ -827,7 +871,7 @@ fn rail_workspaces_node(
                 // another's: what waits there, as its rows' marks
                 k.sq.show(fn() { tone() != "" }, fn(m) {
                   m.over(Is(true)) |> ignore
-                  rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { @sfpages.chat_mark_node(ring, tone) }, under?)
+                  rail_hung_node(m, at, fn() { 1.0 }, fn(ring) { @sfpages.chat_mark_node(ring, tone) }, under?, glass?)
                 })
               },
             )

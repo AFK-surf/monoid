@@ -762,7 +762,9 @@ pub fn pane_view(v : @view.View, src : Source, ready~ : (Page) -> Bool, most~ : 
   // the block over them (reaching over the page shown a while), the tree's: its ground and the rail (dock_node)
   v.box(fn(b) {
     b.over(Is(true)) |> ignore
-    dock_node(b, side_at, fn(r) { rail_node(r, src, tips, rail_at) })
+    dock_node(b, side_at, fn(r) {
+      rail_node(r, src, tips, rail_at, glass=fn() { fold_goes.glass.value_at(fold_drawn_at(b)) })
+    })
   })
   |> ignore
   // The rail's closed look follows the block's target, at the cause of the change.
@@ -1065,7 +1067,8 @@ fn pane_rail_at(src : Source, n : @view.View) -> RailAt {
   match @sfbase.workspace_in_view(src).0 {
     Some(w) => {
       let (r, now) = fold_target(src, w, n.window_w())
-      rail_at_fold(r.bar, fold_along(fold_drawn_at(n), now))
+      let f = fold_along(fold_drawn_at(n), now)
+      rail_at_fold(r.bar, f)
     }
     None => rail_at_tape(dock_ground(false))
   }

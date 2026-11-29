@@ -51,7 +51,13 @@ fn lists_foot_h(src : Source, workspace : () -> Workspace?) -> Double {
 /// to them), and 运行中 N (OpenJobsChip: the services left up long, their panel over it, wide.jobs_open). Nothing when
 /// neither is, nor with the bell in the rail (they are in its panel). On the sidebar's own ground, whole, as the band
 /// over the lists (the closed bar's as it closes, where `at` says the block has it).
-fn lists_foot_node(o : @view.View, src : Source, workspace : () -> Workspace?, at : () -> SideAt) -> Unit {
+fn lists_foot_node(
+  o : @view.View,
+  src : Source,
+  workspace : () -> Workspace?,
+  at : () -> SideAt,
+  scrim_active : () -> Bool,
+) -> Unit {
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
   o.show(at_once=true, fn() { trouble() is Some(_) || jobs() > 0 }, fn(band) {
@@ -64,7 +70,7 @@ fn lists_foot_node(o : @view.View, src : Source, workspace : () -> Workspace?, a
       .height_share(Is(1.0))
       |> ignore
       @signals.untracked(fn() { scrim.pointed() }) |> ignore
-      @sf.scroll_edge_fill_decorate(scrim, fn() { at().ground }) |> ignore
+      @sf.scroll_edge_fill_decorate(scrim, fn() { at().ground }, active=scrim_active) |> ignore
     })
     |> ignore
     band.show(at_once=true, fn() { trouble() is Some(_) }, fn(k) {
