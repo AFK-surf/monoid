@@ -77,35 +77,55 @@ test("computeMeshReachable distinguishes local front detachment and outbound des
   );
 });
 
-test("pickProbeTargets strictly filters home workspace, online peers, self, and cameHere aliases", () => {
+test("pickProbeTargets accepts real cloud peer shape without online field, prioritizes live peers, and filters guest/offline/self/cameHere", () => {
+  // Real cloud membership peers (`cloud/src/directory/sockets.ts`) only carry `{ id, name, version }` (no `online` field).
+  const cloudPeers = [
+    { id: "self-id", name: "self", version: "0.1.12184" },
+    { id: "peer-cold", name: "cold", version: "0.1.12184" },
+    { id: "peer-live", name: "live", version: "0.1.12184" },
+  ];
+  const fromRealCloud: ProbeCandidate[] = cloudPeers.map((p) => ({
+    id: p.id,
+    workspace: "ws-home",
+    home: true,
+    live: p.id === "peer-live",
+  }));
+  const realRes = pickProbeTargets(fromRealCloud, "self-id", 0, 2);
+  assert.equal(realRes.total, 2);
+  assert.deepEqual(realRes.targets, [
+    { id: "peer-live", workspace: "ws-home" },
+    { id: "peer-cold", workspace: "ws-home" },
+  ]);
+
   const candidates: ProbeCandidate[] = [
-    { id: "self-id", workspace: "ws-home", home: true, online: true },
-    { id: "alias-self", workspace: "ws-home", home: true, online: true },
-    { id: "guest-peer", workspace: "ws-customer", home: false, online: true },
+    { id: "self-id", workspace: "ws-home", home: true },
+    { id: "alias-self", workspace: "ws-home", home: true },
+    { id: "guest-peer", workspace: "ws-customer", home: false },
     { id: "offline-peer", workspace: "ws-home", home: true, online: false },
-    { id: "peer-a", workspace: "ws-home", home: true, online: true },
-    { id: "peer-a", workspace: "ws-home", home: true, online: true },
-    { id: "peer-b", workspace: "ws-home", home: true, online: true },
-    { id: "peer-c", workspace: "ws-home", home: true, online: true },
+    { id: "peer-a", workspace: "ws-home", home: true },
+    { id: "peer-a", workspace: "ws-home", home: true },
+    { id: "peer-b", workspace: "ws-home", home: true },
+    { id: "peer-c", workspace: "ws-home", home: true, live: true },
   ];
   const cameHere = (id: string) => id === "alias-self";
   const r0 = pickProbeTargets(candidates, "self-id", 0, 2, cameHere);
   assert.equal(r0.total, 3);
+  // Live peer `peer-c` is ordered first, followed by cold peers `peer-a`, `peer-b`.
   assert.deepEqual(r0.targets, [
+    { id: "peer-c", workspace: "ws-home" },
     { id: "peer-a", workspace: "ws-home" },
-    { id: "peer-b", workspace: "ws-home" },
   ]);
   const r2 = pickProbeTargets(candidates, "self-id", 2, 2, cameHere);
   assert.equal(r2.total, 3);
   assert.deepEqual(r2.targets, [
+    { id: "peer-b", workspace: "ws-home" },
     { id: "peer-c", workspace: "ws-home" },
-    { id: "peer-a", workspace: "ws-home" },
   ]);
   assert.deepEqual(
     pickProbeTargets(
       [
-        { id: "self-id", workspace: "ws-home", home: true, online: true },
-        { id: "guest-peer", workspace: "ws-customer", home: false, online: true },
+        { id: "self-id", workspace: "ws-home", home: true },
+        { id: "guest-peer", workspace: "ws-customer", home: false },
         { id: "offline-peer", workspace: "ws-home", home: true, online: false },
       ],
       "self-id",

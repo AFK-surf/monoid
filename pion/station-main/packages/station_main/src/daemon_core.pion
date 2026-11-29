@@ -1042,8 +1042,13 @@ pub fn compute_iter_loop_lag(work1_ms : Int64, wakeup_overrun_ms : Int64, work2_
   w1 + ov + w2
 }
 
-/// Extract home-workspace online peer candidates for authenticated peer `describe` probes from `CloudStore`.
-pub fn extract_probe_targets(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[station_ops::ProbeTarget] {
+/// Extract home-workspace peer candidates for authenticated peer `describe` probes from `CloudStore`.
+/// Cloud peer entries (`{ id, name, version }`) omit `online`; only explicit `"online": false` is excluded.
+pub fn extract_probe_targets(
+  cloud : station_cloud::CloudStore,
+  now_secs : Double,
+  live_peers : Map[String, Bool] = Map::new(),
+) -> Array[station_ops::ProbeTarget] {
   let out : Array[station_ops::ProbeTarget] = []
   let ms = cloud.memberships(now_secs)
   for i in 0..<ms.length() {
@@ -1057,12 +1062,13 @@ pub fn extract_probe_targets(cloud : station_cloud::CloudStore, now_secs : Doubl
         Some(base_codec::Json::Str(s)) => s
         _ => ""
       }
-      let is_online = match base_codec::json_get(p, "online") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => false
+      let online_opt = match base_codec::json_get(p, "online") {
+        Some(base_codec::Json::Bool(b)) => Some(b)
+        _ => None
       }
-      if pid.length() > 0 && is_online {
-        out.push(station_ops::ProbeTarget::{ id: pid, workspace: ws, home: true, online: true })
+      if pid.length() > 0 && !(online_opt is Some(false)) {
+        let is_live = live_peers.get(pid) is Some(true)
+        out.push(station_ops::ProbeTarget::{ id: pid, workspace: ws, home: true, online: online_opt, live: is_live })
       }
     }
   }
@@ -4270,21 +4276,27 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       station_ops::PEER_PROBE_TIMEOUT_MS,
     )
   })
-  let trigger_peer_probe = fn(now_ms : Int64, wall_ms : Int64, is_initial_attach : Bool) -> Unit {
+  let trigger_peer_probe = fn(now_ms : Int64, wall_ms : Int64) -> Unit {
     if stopping || peer_probe_inflight || !should_write_health(handover_done, stopping) || !current_front_attached() {
       return
     }
-    if !(is_initial_attach && last_peer_probe_ms == 0L)
-    && last_peer_probe_ms > 0L
-    && now_ms - last_peer_probe_ms < station_ops::PEER_PROBE_MIN_INTERVAL_MS
-    {
+    if last_peer_probe_ms > 0L && now_ms - last_peer_probe_ms < station_ops::PEER_PROBE_MIN_INTERVAL_MS {
       return
     }
     let self_id = match cloud.state {
       Some(s) => s.station
       None => ""
     }
-    let candidates = extract_probe_targets(cloud, (wall_ms / 1000L).to_double())
+    let live_peers : Map[String, Bool] = Map::new()
+    let pooled_keys = peer_out_pool.peer_out_conns.keys()
+    for ki in 0..<pooled_keys.length() {
+      let k = pooled_keys[ki]
+      let pid = if k.ends_with("|v2") { k.slice(0, k.length() - 3) } else { k }
+      if pid.length() > 0 {
+        live_peers.set(pid, true)
+      }
+    }
+    let candidates = extract_probe_targets(cloud, (wall_ms / 1000L).to_double(), live_peers=live_peers)
     let (targets, total_unique) = station_ops::pick_probe_targets(candidates, self_id, peer_probe_cursor, 2)
     if targets.length() == 0 {
       last_peer_probe_ms = now_ms
@@ -4911,7 +4923,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         && (last_peer_probe_ms == 0L || now - last_peer_probe_ms >= station_ops::PEER_PROBE_HEARTBEAT_MS)
         {
           // timer: low-frequency mesh peer describe heartbeat (5m)
-          trigger_peer_probe(now, wall, false)
+          trigger_peer_probe(now, wall)
         }
         // timer: launcher heartbeat and health.json interval (10s)
         next_heartbeat_ms = now + 10000L
@@ -4928,14 +4940,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           let became_online = cloud.reached && !last_health_online
           write_health_if_allowed()
           if front_changed && cur_front_attached {
-            trigger_peer_probe(now, wall, true)
+            trigger_peer_probe(now, wall)
           } else if became_online {
             let need_probe = match last_peer_probe {
               None => true
               Some(p) => !p.ok
             }
             if need_probe {
-              trigger_peer_probe(now, wall, false)
+              trigger_peer_probe(now, wall)
             }
           }
         }

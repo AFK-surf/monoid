@@ -64,7 +64,10 @@ pub struct ProbeTarget {
   pub id : String
   pub workspace : String
   pub home : Bool
-  pub online : Bool
+  /// Cloud membership peers (`{ id, name, version }`) omit `online`; only explicit `Some(false)` excludes a peer.
+  pub online : Option[Bool]
+  /// Whether this station already has a live mesh connection to the peer (prioritized before cold peers).
+  pub live : Bool
 }
 
 /// Fixed 256-bucket piecewise linear/log histogram for monotonic event-loop lag (ms).
@@ -216,24 +219,37 @@ pub fn compute_mesh_reachable(
   true
 }
 
-/// Pick up to `limit` unique online remote peers strictly from the station's home workspace, rotated from `start_index`.
-/// Excludes guest/joined workspaces (`!c.home`), offline peers (`!c.online`), and `self_id`.
-/// Returns `(targets, total_unique)` so callers rotate the cursor modulo the deduplicated eligible count.
+/// Pick up to `limit` unique remote peers strictly from the station's home workspace, rotated from `start_index`.
+/// Excludes guest/joined workspaces (`!c.home`), explicitly offline peers (`c.online is Some(false)`; missing `online`
+/// is eligible since cloud peer listings send `{ id, name, version }`), and `self_id`. Live-connected peers (`c.live`)
+/// are ordered ahead of cold peers. Returns `(targets, total_unique)` for cursor modulo rotation.
 pub fn pick_probe_targets(
   candidates : Array[ProbeTarget],
   self_id : String,
   start_index : Int,
   limit : Int = 2,
 ) -> (Array[ProbeTarget], Int) {
-  let unique : Array[ProbeTarget] = []
+  let live_list : Array[ProbeTarget] = []
+  let rest_list : Array[ProbeTarget] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<candidates.length() {
     let c = candidates[i]
-    if !c.home || !c.online || c.id.length() == 0 || c.id == self_id || seen.get(c.id) is Some(_) {
+    if !c.home || c.online is Some(false) || c.id.length() == 0 || c.id == self_id || seen.get(c.id) is Some(_) {
       continue
     }
     seen.set(c.id, true)
-    unique.push(c)
+    if c.live {
+      live_list.push(c)
+    } else {
+      rest_list.push(c)
+    }
+  }
+  let unique : Array[ProbeTarget] = []
+  for i in 0..<live_list.length() {
+    unique.push(live_list[i])
+  }
+  for i in 0..<rest_list.length() {
+    unique.push(rest_list[i])
   }
   let n = unique.length()
   if n == 0 || limit <= 0 {

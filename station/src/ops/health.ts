@@ -40,7 +40,10 @@ export type ProbeCandidate = {
   id: string;
   workspace: string;
   home: boolean;
-  online: boolean;
+  /// Cloud membership peers (`{ id, name, version }`) omit `online`; only explicit `false` excludes a peer.
+  online?: boolean;
+  /// Whether this station already has a live mesh connection to the peer (prioritized before cold peers).
+  live?: boolean;
 };
 
 export type Health = {
@@ -129,10 +132,11 @@ export function computeMeshReachable(i: {
   return true;
 }
 
-/// Pick up to `limit` unique online remote peers strictly from the station's home workspace, rotated from `startIndex`.
-/// Excludes guest/joined workspaces (`!c.home`), offline peers (`!c.online`), `selfId`, and any peer matching `exclude`
-/// (e.g. `peers.cameHere` aliases redirected back to self). Returns `{ targets, total }` where `total` is the
-/// deduplicated eligible candidate count for cursor modulo rotation.
+/// Pick up to `limit` unique remote peers strictly from the station's home workspace, rotated from `startIndex`.
+/// Excludes guest/joined workspaces (`!c.home`), explicitly offline peers (`c.online === false`; missing `online` is
+/// eligible since cloud peer listings send `{ id, name, version }`), `selfId`, and any peer matching `exclude`
+/// (e.g. `peers.cameHere` aliases redirected back to self). Live-connected peers (`c.live === true`) are ordered
+/// ahead of cold peers. Returns `{ targets, total }` where `total` is the deduplicated eligible candidate count.
 export function pickProbeTargets(
   candidates: readonly ProbeCandidate[],
   selfId: string | null,
@@ -140,14 +144,16 @@ export function pickProbeTargets(
   limit = 2,
   exclude?: (id: string, workspace: string) => boolean,
 ): { targets: { id: string; workspace: string }[]; total: number } {
-  const unique: { id: string; workspace: string }[] = [];
+  const live: { id: string; workspace: string }[] = [];
+  const rest: { id: string; workspace: string }[] = [];
   const seen = new Set<string>();
   for (const c of candidates) {
-    if (!c.home || !c.online || !c.id || c.id === selfId || seen.has(c.id)) continue;
+    if (!c.home || c.online === false || !c.id || c.id === selfId || seen.has(c.id)) continue;
     if (exclude?.(c.id, c.workspace)) continue;
     seen.add(c.id);
-    unique.push({ id: c.id, workspace: c.workspace });
+    (c.live === true ? live : rest).push({ id: c.id, workspace: c.workspace });
   }
+  const unique = live.length > 0 ? [...live, ...rest] : rest;
   const total = unique.length;
   if (total === 0 || limit <= 0) return { targets: [], total: 0 };
   const start = ((startIndex % total) + total) % total;

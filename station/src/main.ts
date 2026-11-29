@@ -355,12 +355,19 @@ function run() {
       if (front === "reconnecting") return;
       const now = wall.now();
       if (!(reason === "attach" && lastProbeAt === 0) && lastProbeAt > 0 && now - lastProbeAt < PEER_PROBE_MIN_INTERVAL_MS) return;
+      const liveIds = new Set(peers.rtts().map((r) => r.key));
       const candidates: ProbeCandidate[] = [];
       for (const m of plane.state.memberships()) {
         if (!m.home) continue;
         for (const p of m.peers ?? []) {
           if (typeof p?.id === "string" && p.id.length > 0) {
-            candidates.push({ id: p.id, workspace: m.workspace, home: m.home, online: p.online === true });
+            candidates.push({
+              id: p.id,
+              workspace: m.workspace,
+              home: m.home,
+              ...(typeof p.online === "boolean" ? { online: p.online } : {}),
+              live: liveIds.has(p.id),
+            });
           }
         }
       }
