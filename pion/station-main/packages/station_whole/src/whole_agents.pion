@@ -400,6 +400,8 @@ pub struct WholeAgents {
   pub mut session_history_fn : Option[(String, Int, Int, Int) -> Result[String, String]]
   held_posts : Map[String, Array[(String, base_codec::Json)]]
   mut held_counter : Int64
+  pub mut busy_timeout_restore_failures : Int
+  pub mut last_busy_timeout_restore_error : Option[String]
 }
 
 /// Pure dependency-injected `WholeAgents` constructor (no OS FFI references).
@@ -493,6 +495,8 @@ pub fn WholeAgents::new_with_deps(
     session_history_fn: None,
     held_posts: Map::new(),
     held_counter: 0L,
+    busy_timeout_restore_failures: 0,
+    last_busy_timeout_restore_error: None,
   }
 }
 
@@ -8206,7 +8210,11 @@ pub fn WholeAgents::validate_and_persist_turn_state(
   })
   let restore_err : Option[String] = match st.db.exec("PRAGMA busy_timeout = " + saved_busy_ms.to_string()) {
     Ok(_) => None
-    Err(re) => Some(re.message)
+    Err(re) => {
+      self.busy_timeout_restore_failures = self.busy_timeout_restore_failures + 1
+      self.last_busy_timeout_restore_error = Some(re.message)
+      Some(re.message)
+    }
   }
   match tx_res {
     Ok(_) => {
@@ -8214,8 +8222,6 @@ pub fn WholeAgents::validate_and_persist_turn_state(
         Some(a) => a.record_state(decl)
         None => ()
       }
-      // Preserve the real commit result; only surface restore failure if commit succeeded and caller inspects logs.
-      let _ = restore_err
       Ok(())
     }
     Err(e) => {

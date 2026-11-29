@@ -707,7 +707,11 @@ pub fn parse_task_files_reply(
           base_codec::Json::Arr(tuple) if tuple.length() >= 2 => {
             match (tuple[0], tuple[1]) {
               (base_codec::Json::Str(p), base_codec::Json::Num(sz, _)) if p.length() > 0 => {
-                present.push((p, sz.to_int64()))
+                let sz_i = sz.to_int64()
+                if sz < 0.0 || sz_i < 0L || sz_i.to_double() != sz {
+                  return Err("invalid task.files size: must be non-negative integer")
+                }
+                present.push((p, sz_i))
               }
               (base_codec::Json::Str(p), base_codec::Json::Null) if p.length() > 0 => {
                 missing.push(p + ": not there")

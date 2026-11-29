@@ -512,6 +512,115 @@ pub fn check_bring_back_declared_size(actual_len : Int64, declared_size : Int64)
   declared_size < 0L || actual_len == declared_size
 }
 
+/// Active thread metadata for `node.notice` (strictly `left_at IS NULL`, with real `connect_id`).
+pub struct NoticeTarget {
+  pub tid : Int64
+  pub surface : String
+  pub channel : String
+  pub thread_ts : String
+  pub connect_id : String
+}
+
+/// Fail-closed `node.notice` planner:
+/// - Rejects workspace lookup failure / `None` / empty workspace (never falls back to `home_ws`!).
+/// - Selects only the active thread target (`left_at IS NULL`).
+/// - Builds `ExternalPostRequest` ONLY when `surface` is external AND `connect_id` is non-empty!
+pub fn plan_actor_notice_delivery(
+  ws_res : Result[Option[String], String],
+  target_opt : Option[NoticeTarget],
+  text : String,
+  posted_ts : String,
+) -> Result[(String, Option[(NoticeTarget, Option[station_whole::ExternalPostRequest])]), String] {
+  let ws = match ws_res {
+    Ok(Some(w)) if w.length() > 0 => w
+    Ok(_) => return Err("node.notice refused: unknown session workspace")
+    Err(e) => return Err("node.notice refused: workspace lookup failed: " + e)
+  }
+  match target_opt {
+    None => Ok((ws, None))
+    Some(target) => {
+      let is_ext = target.surface != "stillfail" && target.surface != "ember" && target.surface != "chat"
+      let ext_req = if is_ext && target.connect_id.length() > 0 {
+        Some(
+          station_whole::ExternalPostRequest::{
+            thread_id: target.tid,
+            surface: target.surface,
+            channel: target.channel,
+            thread_ts: target.thread_ts,
+            connect_id: target.connect_id,
+            reply_to: None,
+            text: text,
+            files: [],
+            card: None,
+            kind: None,
+            post_key: posted_ts,
+          },
+        )
+      } else {
+        None
+      }
+      Ok((ws, Some((target, ext_req))))
+    }
+  }
+}
+
+/// Parse `<pid>` from `"handover.claimed-<pid>.json"`, returning `None` if not a valid claim name.
+pub fn parse_claimed_handover_pid(name : String) -> Option[Int] {
+  let prefix = "handover.claimed-"
+  let suffix = ".json"
+  if !name.starts_with(prefix) || !name.ends_with(suffix) {
+    return None
+  }
+  let mid_end = name.length() - suffix.length()
+  if mid_end <= prefix.length() {
+    return None
+  }
+  let pid_str = station_connects::str_slice(name, prefix.length(), mid_end)
+  match sh_parse_positive_i64(pid_str) {
+    Some(n) => Some(n.to_int())
+    None => None
+  }
+}
+
+/// Scan `<data>/run` directory entries for either `"handover.json"` or a crash-abandoned
+/// `"handover.claimed-<deadpid>.json"`. Never silently drops a dead-PID claim or overwrites
+/// when both canonical and dead-PID claimed files coexist!
+pub fn discover_unclaimed_or_dead_claimed_handover(
+  run_entries : Array[String],
+  is_pid_alive : (Int) -> Bool,
+) -> Result[Option[String], String] {
+  let mut has_canonical = false
+  let dead_claims : Array[String] = []
+  for i in 0..<run_entries.length() {
+    let name = run_entries[i]
+    if name == "handover.json" {
+      has_canonical = true
+    } else {
+      match parse_claimed_handover_pid(name) {
+        Some(pid) => {
+          if !is_pid_alive(pid) {
+            dead_claims.push(name)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if has_canonical && dead_claims.length() > 0 {
+    return Err("both handover.json and dead-PID claimed snapshot (" + dead_claims[0] + ") exist; preserving both")
+  }
+  if dead_claims.length() > 1 {
+    return Err("multiple dead-PID claimed handover snapshots exist; preserving all")
+  }
+  if dead_claims.length() == 1 {
+    return Ok(Some(dead_claims[0]))
+  }
+  if has_canonical {
+    return Ok(Some("handover.json"))
+  }
+  Ok(None)
+}
+
 /// Build the `{ "<id>": { endedAt, ... } | null }` map required by `#remote` `store.jobsEnds`
 /// (`remote_target.pion:3580-3617`).
 pub fn build_jobs_ends_map(
@@ -741,6 +850,8 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
     Some(list) => list
     None => return 0
   }
+  let run_dir = nodepath::dirname(sep, landing_root)
+  let landing_base = nodepath::basename(sep, landing_root)
   station_sessions_host::tidy_landing_entries(
     entries,
     own_pid,
@@ -756,9 +867,10 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
         return
       }
       let full = nodepath::join(sep, [landing_root, name])
-      // Dirfd-anchored `O_NOFOLLOW` unlink: unlink symlinks directly without ever following!
+      let rel_entry = nodepath::join(sep, [landing_base, name])
+      // Dirfd-anchored `O_NOFOLLOW` unlink relative to trusted `<data>/run` — never follows symlinks!
       if station_sys::readlink(full) is Some(_) {
-        let _ = station_sys::unlink_under_nofollow(landing_root, name)
+        let _ = station_sys::unlink_under_nofollow(run_dir, rel_entry)
         return
       }
       match station_sys::lstat_raw(full) {
@@ -770,8 +882,7 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
                 if cn == "." || cn == ".." || cn.contains("/") || cn.contains("\\") {
                   continue
                 }
-                // Dirfd-anchored relative to trusted `landing_root` (`<pid>/<file>`) — zero path TOCTOU!
-                let _ = station_sys::unlink_under_nofollow(landing_root, nodepath::join(sep, [name, cn]))
+                let _ = station_sys::unlink_under_nofollow(run_dir, nodepath::join(sep, [landing_base, name, cn]))
               }
               let _ = station_sys::rmdir(full)
             }
@@ -779,7 +890,7 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
           }
         }
         Some(_) => {
-          let _ = station_sys::unlink_under_nofollow(landing_root, name)
+          let _ = station_sys::unlink_under_nofollow(run_dir, rel_entry)
         }
         None => ()
       }
@@ -1121,6 +1232,7 @@ pub struct WholeSessionsHostBridge {
   mut ho_failed_err : Option[String]
   mut ho_deadline_ms : Int64
   mut ho_worker_kill_sent : Bool
+  mut ho_written_stamp : Option[String]
   // Active runtime tables
   actors_by_key : Map[String, station_sessions_host::ActorShell]
   mcp_state_writes_by_conn : Map[Int, PendingMcpStateWrite]
@@ -1190,6 +1302,7 @@ pub fn WholeSessionsHostBridge::new(
     ho_failed_err: None,
     ho_deadline_ms: 0L,
     ho_worker_kill_sent: false,
+    ho_written_stamp: None,
     actors_by_key: Map::new(),
     mcp_state_writes_by_conn: Map::new(),
     job_procs_by_ev: Map::new(),
@@ -1941,101 +2054,127 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.notice" {
-        // Align 1:1 with `mb-actor.ts:1211-1214` & `whole_mcp_cross_station.pion:765`:
-        // persist via `station_store::NewMessage` (`author_kind: "station"`, default `kind: "message"`)
-        // to maintain proper `n` + `thread_state`, broadcast `"thread"` SSE via `on_thread_entry`,
-        // forward to external connects via `on_external_post`, and link `turns.about_ts`.
+        // Align 1:1 with `mb-actor.ts:1211-1214`, `actor.ts:350`, & `whole_mcp_cross_station.pion:765`:
+        // 1. Fail-closed workspace resolution (`session_effective_ws` error/None -> return `Err`, never fallback!).
+        // 2. Select ONLY active thread (`ts.left_at IS NULL ORDER BY ts.joined_at DESC LIMIT 1`) with real `ts.connect`.
+        // 3. Persist via `station_store::NewMessage`, broadcast `"thread"` SSE, and forward to `on_external_post`
+        //    ONLY when external surface has a non-empty `connect_id`.
         let text = sh_arg_str(args, 0)
         let about_turn = sh_arg_str(args, 4)
         let quiet = sh_arg_bool(args, 5, false)
         if text.length() > 0 {
           ctx.log("[sessions-notice] " + actor_key + ": " + text)
-          match st.core.store.require_open() {
-            Ok(sdb) => {
-              let tids = match sdb.session_thread_ids(actor_key, limit=8) {
-                Ok(ids) => ids
-                Err(_) => []
+          let sdb = match st.core.store.require_open() {
+            Ok(s) => s
+            Err(e) => {
+              reply(Err(station_sessions_host::RpcError::simple("store not open: " + e)))
+              return
+            }
+          }
+          let ws_res = station_whole::session_effective_ws(sdb, actor_key, st.core.config.home_workspace)
+          let target_opt : Option[NoticeTarget] = match sdb.db.first(
+            "SELECT t.id AS id, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY ts.joined_at DESC LIMIT 1",
+            [base_codec::json_str(actor_key)],
+          ) {
+            Ok(Some(r)) => {
+              let tid = match r.get("id") {
+                Some(base_codec::Json::Num(v, _)) => v.to_int64()
+                _ => 0L
               }
-              if tids.length() > 0 {
-                let tid = tids[tids.length() - 1]
-                let now_w = host_shim::wall_ms()
-                let ws_str = match station_whole::session_effective_ws(sdb, actor_key, st.core.config.home_workspace) {
-                  Ok(Some(w)) => w
-                  _ => st.core.config.home_workspace
-                }
-                let msg = station_store::NewMessage::{
-                  thread: tid,
-                  ts: None,
-                  author_kind: "station",
-                  author: "station",
-                  agent_identity: None,
-                  text: Some(text),
-                  attachments: None,
-                  quotes: None,
-                  declared: None,
-                  client: None,
-                  card: None,
-                  options: None,
-                  proposal: None,
-                  at: now_w,
-                }
-                match sdb.insert_message(msg, deliver_to=[]) {
-                  Ok((n, _)) => {
-                    let posted_ts = station_store::format_message_ts(now_w, n)
-                    if about_turn.length() > 0 {
-                      let _ = sdb.db.run(
-                        "UPDATE turns SET about_ts = ?1 WHERE id = ?2 AND session_key = ?3",
-                        [base_codec::json_str(posted_ts), base_codec::json_str(about_turn), base_codec::json_str(actor_key)],
-                      )
-                    }
-                    match st.core.agents.on_thread_entry {
-                      Some(cb) => {
-                        let fallback_entry = base_codec::json_obj([
-                          ("n", base_codec::json_int64(n)),
-                          ("kind", base_codec::json_str("message")),
-                          ("ts", base_codec::json_str(posted_ts)),
-                          ("authorKind", base_codec::json_str("station")),
-                          ("author", base_codec::json_str("station")),
-                          ("text", base_codec::json_str(text)),
-                          ("at", base_codec::json_int64(now_w)),
-                        ])
-                        cb(ws_str, tid, fallback_entry, now_w)
-                      }
-                      None => ()
-                    }
-                    match st.core.agents.on_external_post {
-                      Some(ext_cb) => {
-                        match sdb.get_thread(tid) {
-                          Ok(Some(tr)) => {
-                            if tr.surface != "stillfail" && tr.surface != "ember" && tr.surface != "chat" {
-                              let _ = ext_cb(
-                                station_whole::ExternalPostRequest::{
-                                  thread_id: tid,
-                                  surface: tr.surface,
-                                  channel: tr.channel,
-                                  thread_ts: tr.thread_ts,
-                                  connect_id: "",
-                                  reply_to: None,
-                                  text: text,
-                                  files: [],
-                                  card: None,
-                                  kind: None,
-                                  post_key: posted_ts,
-                                },
-                              )
-                            }
-                          }
-                          _ => ()
-                        }
-                      }
-                      None => ()
-                    }
+              if tid > 0L {
+                Some(
+                  NoticeTarget::{
+                    tid: tid,
+                    surface: match r.get("surface") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => "stillfail"
+                    },
+                    channel: match r.get("channel") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => ""
+                    },
+                    thread_ts: match r.get("thread_ts") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => ""
+                    },
+                    connect_id: match r.get("connect") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => ""
+                    },
+                  },
+                )
+              } else {
+                None
+              }
+            }
+            _ => None
+          }
+          let now_w = host_shim::wall_ms()
+          match plan_actor_notice_delivery(ws_res, target_opt, text, "") {
+            Err(e) => {
+              reply(Err(station_sessions_host::RpcError::simple(e)))
+              return
+            }
+            Ok((ws_str, Some((target, _)))) => {
+              let msg = station_store::NewMessage::{
+                thread: target.tid,
+                ts: None,
+                author_kind: "station",
+                author: "station",
+                agent_identity: None,
+                text: Some(text),
+                attachments: None,
+                quotes: None,
+                declared: None,
+                client: None,
+                card: None,
+                options: None,
+                proposal: None,
+                at: now_w,
+              }
+              match sdb.insert_message(msg, deliver_to=[]) {
+                Ok((n, _)) => {
+                  let posted_ts = station_store::format_message_ts(now_w, n)
+                  if about_turn.length() > 0 {
+                    let _ = sdb.db.run(
+                      "UPDATE turns SET about_ts = ?1 WHERE id = ?2 AND session_key = ?3",
+                      [base_codec::json_str(posted_ts), base_codec::json_str(about_turn), base_codec::json_str(actor_key)],
+                    )
                   }
-                  Err(e) => ctx.log("[sessions-notice] insert_message failed: " + e.message)
+                  match st.core.agents.on_thread_entry {
+                    Some(cb) => {
+                      let fallback_entry = base_codec::json_obj([
+                        ("n", base_codec::json_int64(n)),
+                        ("kind", base_codec::json_str("message")),
+                        ("ts", base_codec::json_str(posted_ts)),
+                        ("authorKind", base_codec::json_str("station")),
+                        ("author", base_codec::json_str("station")),
+                        ("text", base_codec::json_str(text)),
+                        ("at", base_codec::json_int64(now_w)),
+                      ])
+                      cb(ws_str, target.tid, fallback_entry, now_w)
+                    }
+                    None => ()
+                  }
+                  match plan_actor_notice_delivery(Ok(Some(ws_str)), Some(target), text, posted_ts) {
+                    Ok((_, Some((_, Some(ext_req))))) => {
+                      match st.core.agents.on_external_post {
+                        Some(ext_cb) => {
+                          let _ = ext_cb(ext_req)
+                        }
+                        None => ()
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+                Err(e) => {
+                  reply(Err(station_sessions_host::RpcError::simple("node.notice insert_message failed: " + e.message)))
+                  return
                 }
               }
             }
-            Err(_) => ()
+            Ok((_, None)) => ()
           }
           if !quiet {
             st.core.api.events.overview_changed("sessions_notice")
@@ -3620,100 +3759,115 @@ fn build_remote_host_ports(
           )
           return
         }
-        // Cap concurrent file downloads to 4 and verify every file's actual byte length against `task.files` declared size!
+        // Cap concurrent file downloads to 4 with a non-reentrant `pumping` loop (never grows stack on sync callbacks!)
+        // and verify every file's actual byte length against `task.files` declared size!
         let total = plan.valid_pairs.length()
         let mut next_idx = 0
         let mut active = 0
         let mut done_count = 0
+        let mut pumping = false
+        let mut need_pump = false
         let max_conc = 4
         let pump_holder : Array[() -> Unit] = []
         let pump = fn() -> Unit {
-          while active < max_conc && next_idx < total {
-            let (rel, _dest) = plan.valid_pairs[next_idx]
-            next_idx = next_idx + 1
-            active = active + 1
-            let expected_sz = match declared_sizes.get(rel) {
-              Some(v) => v
-              None => -1L
-            }
-            let remote_path = if base_prefix.length() > 0 { base_prefix + "/" + rel } else { rel }
-            let rel_under_ws = nodepath::join(bridge.sep, ["station-back", safe_key, rel])
-            let on_item_done = fn() -> Unit {
-              active = active - 1
-              done_count = done_count + 1
-              if done_count >= total {
-                reply(
-                  Ok(
-                    base_codec::json_obj([
-                      ("saved", base_codec::json_arr(saved_json)),
-                      ("missing", base_codec::json_arr(missing_json)),
-                    ]),
-                  ),
-                )
-              } else if pump_holder.length() > 0 {
-                (pump_holder[0])()
+          if pumping {
+            need_pump = true
+            return
+          }
+          pumping = true
+          while true {
+            need_pump = false
+            while active < max_conc && next_idx < total {
+              let (rel, _dest) = plan.valid_pairs[next_idx]
+              next_idx = next_idx + 1
+              active = active + 1
+              let expected_sz = match declared_sizes.get(rel) {
+                Some(v) => v
+                None => -1L
               }
-            }
-            bring_back_download_chunks_with(
-              fn(off : Int64, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
-                let req_get = base_codec::json_obj([
-                  ("method", base_codec::json_str("file.get")),
-                  ("workspace", base_codec::json_str(ws)),
-                  ("session", base_codec::json_str(session_key)),
-                  ("key", base_codec::json_str(key)),
-                  ("path", base_codec::json_str(remote_path)),
-                  ("offset", base_codec::json_int64(off)),
-                ])
-                let _ = ctx.ask_peer_rpc_v2(peer_station, ws, req_get, cb)
-              },
-              SESSIONS_BRING_BACK_FILE_MAX,
-              fn(dl_res : Result[Bytes, String]) -> Unit {
-                match dl_res {
-                  Err(_) => {
-                    missing_json.push(base_codec::json_str(rel))
-                    on_item_done()
-                  }
-                  Ok(full_bytes) => {
-                    if !check_bring_back_declared_size(full_bytes.length().to_int64(), expected_sz) {
-                      missing_json.push(base_codec::json_str(rel + ": size mismatch"))
+              let remote_path = if base_prefix.length() > 0 { base_prefix + "/" + rel } else { rel }
+              let rel_under_ws = nodepath::join(bridge.sep, ["station-back", safe_key, rel])
+              let on_item_done = fn() -> Unit {
+                active = active - 1
+                done_count = done_count + 1
+                if done_count >= total {
+                  reply(
+                    Ok(
+                      base_codec::json_obj([
+                        ("saved", base_codec::json_arr(saved_json)),
+                        ("missing", base_codec::json_arr(missing_json)),
+                      ]),
+                    ),
+                  )
+                } else if pump_holder.length() > 0 {
+                  (pump_holder[0])()
+                }
+              }
+              bring_back_download_chunks_with(
+                fn(off : Int64, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+                  let req_get = base_codec::json_obj([
+                    ("method", base_codec::json_str("file.get")),
+                    ("workspace", base_codec::json_str(ws)),
+                    ("session", base_codec::json_str(session_key)),
+                    ("key", base_codec::json_str(key)),
+                    ("path", base_codec::json_str(remote_path)),
+                    ("offset", base_codec::json_int64(off)),
+                  ])
+                  let _ = ctx.ask_peer_rpc_v2(peer_station, ws, req_get, cb)
+                },
+                SESSIONS_BRING_BACK_FILE_MAX,
+                fn(dl_res : Result[Bytes, String]) -> Unit {
+                  match dl_res {
+                    Err(_) => {
+                      missing_json.push(base_codec::json_str(rel))
                       on_item_done()
-                      return
                     }
-                    match bridge.bulk_submit_fn {
-                      Some(submit) => {
-                        let wargs = base_codec::json_stringify(
-                          base_codec::json_obj([
-                            ("root", base_codec::json_str(ws_root)),
-                            ("rel", base_codec::json_str(rel_under_ws)),
-                            ("b64", base_codec::json_str(base64::encode(full_bytes))),
-                          ]),
-                        )
-                        let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
-                        match submit(SESSIONS_POOL_OP_WRITE_FILE_B64, wargs, deadline, fn(d : station_pool::Done) -> Unit {
-                          if d.ok {
-                            saved_json.push(base_codec::json_str(rel))
-                          } else {
-                            missing_json.push(base_codec::json_str(rel))
-                          }
-                          on_item_done()
-                        }) {
-                          Some(_) => ()
-                          None => {
-                            missing_json.push(base_codec::json_str(rel))
+                    Ok(full_bytes) => {
+                      if !check_bring_back_declared_size(full_bytes.length().to_int64(), expected_sz) {
+                        missing_json.push(base_codec::json_str(rel + ": size mismatch"))
+                        on_item_done()
+                        return
+                      }
+                      match bridge.bulk_submit_fn {
+                        Some(submit) => {
+                          let wargs = base_codec::json_stringify(
+                            base_codec::json_obj([
+                              ("root", base_codec::json_str(ws_root)),
+                              ("rel", base_codec::json_str(rel_under_ws)),
+                              ("b64", base_codec::json_str(base64::encode(full_bytes))),
+                            ]),
+                          )
+                          let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
+                          match submit(SESSIONS_POOL_OP_WRITE_FILE_B64, wargs, deadline, fn(d : station_pool::Done) -> Unit {
+                            if d.ok {
+                              saved_json.push(base_codec::json_str(rel))
+                            } else {
+                              missing_json.push(base_codec::json_str(rel))
+                            }
                             on_item_done()
+                          }) {
+                            Some(_) => ()
+                            None => {
+                              missing_json.push(base_codec::json_str(rel))
+                              on_item_done()
+                            }
                           }
                         }
-                      }
-                      None => {
-                        missing_json.push(base_codec::json_str(rel))
-                        on_item_done()
+                        None => {
+                          missing_json.push(base_codec::json_str(rel))
+                          on_item_done()
+                        }
                       }
                     }
                   }
-                }
-              },
-            )
+                },
+              )
+            }
+            if !need_pump {
+              break
+            }
           }
+          pumping = false
         }
         pump_holder.push(pump)
         pump()
@@ -4154,44 +4308,75 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
     Some(bundle) => bundle
     None => return
   }
-  // Invariant 2: unified `<data>/run/handover.json` exclusive claim & takeover + legacy `whole-handover.json` migration.
-  // Atomically claim `handover.json` -> `handover.claimed-<pid>.json` inside `<data>/run` via dirfd `O_NOFOLLOW`
-  // so no concurrent handover can overwrite or collide with the file we are adopting!
+  // Invariant 2: unified `<data>/run/handover.json` exclusive claim & takeover + crash recovery of dead-PID
+  // `handover.claimed-<oldpid>.json` + legacy `whole-handover.json` migration.
   let hfs = station_sessions_host::HandoverFs::live(self.sep)
   let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
   let claimed_name = "handover.claimed-" + self.self_pid.to_string() + ".json"
   let claimed_path = nodepath::join(self.sep, [run_dir, claimed_name])
   let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
-  let claimed_unified : Option[Result[station_sessions_host::HandoverFile, String]] = match
-  station_sys::file_open_ro_under_nofollow(run_dir, "handover.json") {
-    Err(-2) => None
-    Err(-5) => Some(Err("refused symlink or non-regular unified handover.json"))
-    Err(rc) => Some(Err("failed to open unified handover.json (" + rc.to_string() + ")"))
-    Ok(ro) => {
-      let _ = ro.close()
-      match station_sys::publish_replace_under_nofollow(run_dir, "handover.json", claimed_name) {
-        Err(rc) => Some(Err("failed to claim unified handover.json (" + rc.to_string() + ")"))
-        Ok(_) => {
-          self.adopt_claimed_rel = Some(claimed_name)
-          match (hfs.read_file)(claimed_path) {
-            Ok(Some(raw)) => Some(station_sessions_host::decode_handover_json(raw))
-            Ok(None) => Some(Err("claimed handover.json disappeared"))
-            Err(e) => Some(Err(e))
+  let run_entries = match station_sys::read_dir(run_dir) {
+    Some(xs) => xs
+    None => []
+  }
+  let source_rel_opt = match discover_unclaimed_or_dead_claimed_handover(
+    run_entries,
+    fn(pid : Int) -> Bool {
+      pid > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false))
+    },
+  ) {
+    Err(e) => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.fail_and_stop(e)
+      return
+    }
+    Ok(v) => v
+  }
+  let claimed_unified : Option[Result[station_sessions_host::HandoverFile, String]] = match source_rel_opt {
+    None => None
+    Some(src_rel) => match station_sys::file_open_ro_under_nofollow(run_dir, src_rel) {
+      Err(-2) => None
+      Err(-5) => Some(Err("refused symlink or non-regular unified snapshot: " + src_rel))
+      Err(rc) => Some(Err("failed to open unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+      Ok(ro) => {
+        let _ = ro.close()
+        let claim_ok = if src_rel == claimed_name {
+          Ok(())
+        } else {
+          station_sys::publish_replace_under_nofollow(run_dir, src_rel, claimed_name)
+        }
+        match claim_ok {
+          Err(rc) => Some(Err("failed to claim unified snapshot " + src_rel + " (" + rc.to_string() + ")"))
+          Ok(_) => {
+            self.adopt_claimed_rel = Some(claimed_name)
+            match (hfs.read_file)(claimed_path) {
+              Ok(Some(raw)) => Some(station_sessions_host::decode_handover_json(raw))
+              Ok(None) => Some(Err("claimed handover snapshot disappeared"))
+              Err(e) => Some(Err(e))
+            }
           }
         }
       }
     }
   }
+  // Non-overwriting restore: ONLY move `claimed_name` back to `handover.json` if `handover.json`
+  // does NOT exist (`ENOENT`); if a newer `handover.json` exists, preserve BOTH files and keep `adopt_claimed_rel`!
   let restore_claimed = fn() -> Unit {
     match self.adopt_claimed_rel {
       Some(rel) => {
-        let _ = station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json")
-        self.adopt_claimed_rel = None
+        match station_sys::lstat_raw_err(hp_path) {
+          Err(-2) => {
+            match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json") {
+              Ok(_) => self.adopt_claimed_rel = None
+              Err(_) => ()
+            }
+          }
+          _ => ()
+        }
       }
       None => ()
     }
   }
-  let _ = hp_path
   match claimed_unified {
     Some(Err(e)) => {
       restore_claimed()
@@ -4419,11 +4604,19 @@ fn WholeSessionsHostBridge::check_adopt_complete(
   let hfs = station_sessions_host::HandoverFs::live(self.sep)
   let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
   if self.adopt_err > 0 {
-    // Restore claimed handover file back to canonical name and fail takeover so no session state is lost!
+    // Restore claimed handover file back to canonical name ONLY if target does not exist (never overwrite a newer generation!).
+    let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
     match self.adopt_claimed_rel {
       Some(rel) => {
-        let _ = station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json")
-        self.adopt_claimed_rel = None
+        match station_sys::lstat_raw_err(hp_path) {
+          Err(-2) => {
+            match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json") {
+              Ok(_) => self.adopt_claimed_rel = None
+              Err(rc) => ctx.log("[sessions-host] failed to restore claimed handover (" + rc.to_string() + ")")
+            }
+          }
+          _ => ctx.log("[sessions-host] handover.json already exists; preserving both " + rel + " and handover.json")
+        }
       }
       None => ()
     }
@@ -4582,7 +4775,9 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
       ctx.finish_async_handover(Err("failed to write unified handover.json: " + e))
       return
     }
-    Ok(_) => ()
+    Ok(written_path) => {
+      self.ho_written_stamp = station_sys::lstat_raw(written_path)
+    }
   }
   self.handover_written = true
   self.shutting_down = true
@@ -5057,8 +5252,16 @@ pub fn WholeSessionsHostBridge::on_tick(
         match self.adopt_claimed_rel {
           Some(rel) => {
             let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
-            let _ = station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json")
-            self.adopt_claimed_rel = None
+            let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
+            match station_sys::lstat_raw_err(hp_path) {
+              Err(-2) => {
+                match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json") {
+                  Ok(_) => self.adopt_claimed_rel = None
+                  Err(_) => ()
+                }
+              }
+              _ => ()
+            }
           }
           None => ()
         }
@@ -5094,25 +5297,42 @@ pub fn WholeSessionsHostBridge::on_tick(
           // timer: bounded SIGKILL reap wait for old --sessions worker (1s)
           self.ho_deadline_ms = now_ms + 1000L
         } else {
-          // Worker still did not confirm exit after SIGKILL + 1s: remove the stale handover.json we
-          // just wrote ONLY if dirfd `unlink_under_nofollow` returns `Ok(())` or `ENOENT` (`-2`)!
+          // Worker still did not confirm exit after SIGKILL + 1s: remove ONLY this generation's
+          // `handover.json` (verify `ho_written_stamp` matches before unlinking so we never delete
+          // a newer generation's snapshot!) and clear `handover_written = false` ONLY on `Ok` or `ENOENT`.
           let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
-          let unlinked = match station_sys::unlink_under_nofollow(run_dir, "handover.json") {
-            Ok(_) | Err(-2) => true
-            Err(rc) => {
-              ctx.log("[sessions-host] failed to unlink stale handover.json after SIGKILL timeout (" + rc.to_string() + ")")
-              false
+          let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
+          let same_gen = match self.ho_written_stamp {
+            Some(st_s) => station_sys::lstat_raw(hp_path) == Some(st_s)
+            None => false
+          }
+          let unlinked = if same_gen {
+            match station_sys::unlink_under_nofollow(run_dir, "handover.json") {
+              Ok(_) | Err(-2) => true
+              Err(rc) => {
+                ctx.log("[sessions-host] failed to unlink stale handover.json after SIGKILL timeout (" + rc.to_string() + ")")
+                false
+              }
+            }
+          } else {
+            match station_sys::lstat_raw_err(hp_path) {
+              Err(-2) => true
+              _ => {
+                ctx.log("[sessions-host] skipping unlink of handover.json after SIGKILL: file identity differs from this generation")
+                false
+              }
             }
           }
           if unlinked {
             self.handover_written = false
+            self.ho_written_stamp = None
           }
           self.handover_freezing = false
           self.phase = SessionsHostPhase::Stopped
           let err_msg = if unlinked {
             "sessions worker did not exit after SIGKILL"
           } else {
-            "sessions worker did not exit after SIGKILL (and stale handover.json unlink failed)"
+            "sessions worker did not exit after SIGKILL (and stale handover.json was not unlinked)"
           }
           ctx.finish_async_handover(Err(err_msg))
         }

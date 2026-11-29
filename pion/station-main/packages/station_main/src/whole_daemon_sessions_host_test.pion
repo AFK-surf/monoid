@@ -545,3 +545,71 @@ test "sessions_host R6: abort failure preserves is_busy, old runner proc_n exit 
   sh_t_assert(!check_bring_back_declared_size(101L, 100L), "oversized file rejected")
   sh_t_assert(check_bring_back_declared_size(42L, -1L), "unspecified declared size (-1) allowed")
 }
+
+test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID claimed handover recovery, and strict task.files size" {
+  // 1. `plan_actor_notice_delivery`: fail-closed workspace (never falls back to home_ws, never emits SSE/post).
+  let active_slack = NoticeTarget::{
+    tid: 42L,
+    surface: "slack",
+    channel: "C123",
+    thread_ts: "1700.1",
+    connect_id: "conn-slack-1",
+  }
+  sh_t_assert(
+    plan_actor_notice_delivery(Ok(None), Some(active_slack), "hi", "1700.2") is Err(_),
+    "Ok(None) workspace must fail closed",
+  )
+  sh_t_assert(
+    plan_actor_notice_delivery(Err("db err"), Some(active_slack), "hi", "1700.2") is Err(_),
+    "Err workspace must fail closed",
+  )
+  // Valid workspace + external surface + non-empty connect_id -> emits ExternalPostRequest with exact connect_id.
+  match plan_actor_notice_delivery(Ok(Some("ws-1")), Some(active_slack), "notice body", "1700.2") {
+    Ok((ws, Some((tgt, Some(req))))) => {
+      sh_t_assert(ws == "ws-1" && tgt.tid == 42L, "ws and active thread preserved")
+      sh_t_assert(req.connect_id == "conn-slack-1" && req.channel == "C123", "real connect_id populated")
+    }
+    _ => panic("expected ExternalPostRequest with real connect_id")
+  }
+  // Empty connect_id on external surface -> skips on_external_post (None), never makes empty connect_id call!
+  let no_conn = NoticeTarget::{ tid: 42L, surface: "slack", channel: "C123", thread_ts: "1700.1", connect_id: "" }
+  match plan_actor_notice_delivery(Ok(Some("ws-1")), Some(no_conn), "notice body", "1700.2") {
+    Ok((ws, Some((_, None)))) => sh_t_assert(ws == "ws-1", "empty connect_id skips external post")
+    _ => panic("expected None external post when connect_id is empty")
+  }
+
+  // 2. Crash recovery of dead-PID `handover.claimed-<deadpid>.json`:
+  //    (a) Dead PID claim alone -> recovered and adopted!
+  match discover_unclaimed_or_dead_claimed_handover(["handover.claimed-99999.json"], fn(_p : Int) -> Bool { false }) {
+    Ok(Some(name)) => sh_t_assert(name == "handover.claimed-99999.json", "must recover dead-PID claimed snapshot")
+    _ => panic("expected recovery of dead-PID claimed snapshot")
+  }
+  //    (b) Both `handover.json` AND dead-PID claim -> Err preserving both (never silently drops or overwrites!).
+  sh_t_assert(
+    discover_unclaimed_or_dead_claimed_handover(
+      ["handover.json", "handover.claimed-99999.json"],
+      fn(_p : Int) -> Bool { false },
+    ) is Err(_),
+    "coexisting handover.json and dead-PID claim must fail closed",
+  )
+  //    (c) Live PID claim ignored (another active process owns it); canonical `handover.json` still found.
+  match discover_unclaimed_or_dead_claimed_handover(
+    ["handover.claimed-12345.json", "handover.json"],
+    fn(p : Int) -> Bool { p == 12345 },
+  ) {
+    Ok(Some(name)) => sh_t_assert(name == "handover.json", "live-PID claim ignored while canonical found")
+    _ => panic("expected canonical handover.json")
+  }
+
+  // 3. `parse_task_files_reply` rejects negative and fractional sizes (prevents length-check bypass!).
+  let neg_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("")),
+    ("files", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("a.txt"), base_codec::json_int(-1)])])),
+  ])
+  sh_t_assert(parse_task_files_reply(neg_reply) is Err(_), "negative task.files size must be rejected")
+  let frac_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("")),
+    ("files", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("a.txt"), base_codec::Json::Num(12.5, "12.5")])])),
+  ])
+  sh_t_assert(parse_task_files_reply(frac_reply) is Err(_), "fractional task.files size must be rejected")
+}
