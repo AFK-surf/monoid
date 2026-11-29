@@ -527,7 +527,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-decisions": (416, 289, 34),
   "phone settings-progress": (444, 314, 41),
   "phone settings-completion": (376, 245, 32),
-  "phone settings-bars": (549, 379, 61),
+  "phone settings-bars": (526, 366, 52),
   "phone settings-about": (521, 358, 45),
   "phone settings-changelog": (551, 382, 58),
   "phone settings-prices": (544, 414, 136),

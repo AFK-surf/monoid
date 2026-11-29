@@ -85,17 +85,17 @@ test "narrow nav: bottom-bar tab switches run dual-ended cross-transition while 
   let gear_x0 = t.locate("icon:settings")[0].0
   let (xs, y) = bar_places_at()
   let home_serial = app.nav.top_stay().0
-  // Switch 对话 -> 文件
+  // Switch 对话 -> Profile
   t.tap(xs[1], y)
-  assert_true(app.nav.top() == Files)
-  let files_serial = app.nav.top_stay().0
+  assert_true(app.nav.top() == Place("profiles"))
+  let profiles_serial = app.nav.top_stay().0
   let start = t.time()
   let tab_dur = @ui.NavTransition::layered().tab_ms
   // Verify zero words_over overlap across the entire spring handoff
   for i in 0..<=100 {
     let at = start + tab_dur * (i.to_double() / 100.0)
     let (_, a_out) = app.nav.tab_body_motion(home_serial, fn() { at }, slide=22.0)
-    let (_, a_in) = app.nav.tab_body_motion(files_serial, fn() { at }, slide=22.0)
+    let (_, a_in) = app.nav.tab_body_motion(profiles_serial, fn() { at }, slide=22.0)
     assert_true(dmin(a_out, a_in) < 0.12, msg="overlap at i=\{i}: out=\{a_out} in=\{a_in}")
   }
   // At t=20ms: outgoing Home content is already crisply fading out (no sticky linger)

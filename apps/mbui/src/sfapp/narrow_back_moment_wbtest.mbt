@@ -32,13 +32,13 @@ let narrow_cases : Array[(Int, Double, Double, String, String)] = [
 ]
 
 ///|
-test "laid out Small, the chats to 文件 by its tab, back at once with no frame between: the host told back is the app's, and back goes to the chats" {
+test "laid out Small, the chats to Profile by its tab, back at once with no frame between: the host told back is the app's, and back goes to the chats" {
   for case in narrow_cases {
     let (platform, w, h, width, height) = case
     let t = narrow_at_chats(platform, w, h, width, height)
     let at = t.time()
-    tab_at(t, "文件", at)
-    let files = app.nav.top() == Files
+    tab_at(t, "Profile", at)
+    let profiles = app.nav.top() == Place("profiles")
     let told = t.takes_back()
     t.back_raw(2, 0.0, at)
     // (gone back as it is taken, before any frame; and so once frames are drawn)
@@ -46,7 +46,7 @@ test "laid out Small, the chats to 文件 by its tab, back at once with no frame
     t.draw()
     t.run_for(@ui.move_most_ms)
     assert_eq(
-      (files, told, now, app.nav.top() == Home, app.nav.depth()),
+      (profiles, told, now, app.nav.top() == Home, app.nav.depth()),
       (true, true, (true, 1), true, 1),
       msg="platform \{platform}",
     )
@@ -54,13 +54,13 @@ test "laid out Small, the chats to 文件 by its tab, back at once with no frame
 }
 
 ///|
-test "laid out Small, 文件 to the chats by their tab, at once with no frame between: the host told back is not the app's" {
+test "laid out Small, Profile to the chats by their tab, at once with no frame between: the host told back is not the app's" {
   for case in narrow_cases {
     let (platform, w, h, width, height) = case
     let t = narrow_at_chats(platform, w, h, width, height)
-    tap_said(t, "文件")
+    tap_said(t, "Profile")
     t.run_for(@ui.move_most_ms)
-    assert_true(app.nav.top() == Files && t.takes_back(), msg="at 文件")
+    assert_true(app.nav.top() == Place("profiles") && t.takes_back(), msg="at Profile")
     let at = t.time()
     tab_at(t, "对话", at)
     let chats = app.nav.top() == Home

@@ -603,7 +603,6 @@ pub fn left(route : Route) -> Unit {
       kept.asked.set(kept.asked.get() + 1)
       kept_all.set(false)
     }
-    BarSettings => bar_adding.set(false)
     _ => ()
   }
 }
@@ -687,7 +686,6 @@ pub fn reset() -> Unit {
   kept.read.set(-1)
   kept_all.set(false)
   new_profiles.clear()
-  bar_adding.set(false)
   vault_instances_reset()
   left_core.val = None
   fixture_reset()

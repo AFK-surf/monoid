@@ -12,7 +12,7 @@ let bar_places : Array[String] = [
 /// The bars before the core has said (BARS_DEFAULT; legacy before remote for older replays).
 fn default_bars_for(remote : Bool) -> (Array[Array[String]], Int) {
   if remote {
-    ([["chats", "files", "profiles", "stations"], ["remote", "archive", "usage", "connects"]], 0)
+    ([["chats", "profiles", "stations", "files"], ["remote", "archive", "usage", "connects"]], 0)
   } else {
     ([["chats", "files", "profiles", "stations"], ["archive", "usage", "connects", "vault"]], 0)
   }
@@ -88,20 +88,12 @@ pub fn bars_in(src : Source, ws : String) -> (Array[Array[String]], Int) {
 /// The places of the bars as kept (`sets`), in their order, none twice: the phone's one bar's slots, then its menu's
 /// rows (bar_slots).
 pub fn bars_flat(sets : Array[Array[String]]) -> Array[String] {
-  let flat : Array[String] = []
-  for set in sets {
-    for p in set {
-      if !flat.contains(p) {
-        flat.push(p)
-      }
-    }
-  }
-  flat
+  @settings.bars_flat(sets)
 }
 
 ///|
 /// How many slots a bar has: with more places than that, its last slot stands for the rest (its menu: More).
-pub let bar_slots_most : Int = 4
+pub let bar_slots_most : Int = @settings.bar_size
 
 ///|
 /// A workspace's bar as the phone's own bar (sfapp's bar.mbt) and the system's tab bar (sfdesk's rail_native.mbt) both
@@ -160,21 +152,16 @@ pub fn bar_more_reset() -> Unit {
 ///|
 /// The menu's places of `flat`: those past the bar's own slots, where there are more places than slots.
 pub fn bar_menu_of(flat : Array[String]) -> Array[String] {
-  if flat.length() <= bar_slots_most {
-    []
-  } else {
-    flat[bar_slots_most - 1:].to_owned()
-  }
+  @settings.bar_split(flat).1
 }
 
 ///|
 /// bar_slots' of the places `flat` (the bars kept, flattened), `active` the place shown.
 pub fn bar_slots_of(flat : Array[String], ws : String, active : String?) -> BarSlots {
-  let menu = bar_menu_of(flat)
+  let (fixed, menu) = @settings.bar_split(flat)
   if menu.is_empty() {
-    return { flat, fixed: flat, menu, more: "" }
+    return { flat, fixed, menu, more: "" }
   }
-  let fixed = flat[0:bar_slots_most - 1].to_owned()
   let more = match active {
     Some(a) if menu.contains(a) => a
     _ => {

@@ -116,9 +116,9 @@ test "bar: the notch opening, each frame painted so is the frame built whole; th
   t.frame_at(t.next_frame_time())
   t.frame_at(t.next_frame_time())
   t.frame_at(t.next_frame_time())
-  let one = place_across(t, "files")
+  let one = place_across(t, "profiles")
   t.frame_at(t.next_frame_time())
-  let two = place_across(t, "files")
+  let two = place_across(t, "profiles")
   // its icon drawn where the notch has it at each frame, moving with it (on the device's pixels: half a point at the
   // Tester's scale of 2; the icon's drawing as off its middle at both), and read out there
   let off = one.1 - one.2
@@ -134,11 +134,11 @@ test "bar: a place pressed where it is drawn as the notch opens is that place" {
   let t = bar_back()
   t.frame_at(t.next_frame_time())
   // (where its icon is drawn then, the middle of its row)
-  let (_, drawn, _) = place_across(t, "files")
-  let (_, y, _, h) = said_at(t, place_label("files")).unwrap()
+  let (_, drawn, _) = place_across(t, "profiles")
+  let (_, y, _, h) = said_at(t, place_label("profiles")).unwrap()
   t.tap(drawn, y + h / 2.0)
   t.run_for(@ui.move_most_ms)
-  assert_true(app.nav.top() == Files)
+  assert_true(app.nav.top() == Place("profiles"))
 }
 
 ///|
@@ -148,7 +148,7 @@ test "bar: a hold keeps the action's room and the places where they are, held an
   let t = tester("home")
   let (xs, y) = bar_places_at()
   let open = glass_notch(t)
-  let before = place_across(t, "files")
+  let before = place_across(t, "profiles")
   assert_true((open - notch_of(1.0)).abs() < 0.01, msg="\{open}")
   t.press_at(xs[0], y)
   t.run_for(bar_hold_ms)
@@ -159,7 +159,7 @@ test "bar: a hold keeps the action's room and the places where they are, held an
   let grown = bar.grown_at(t.time())
   let mid = 22.0 + open / 2.0
   assert_true(grown > 1.0 && (glass_notch(t) - open * grown).abs() < 0.01, msg="\{open} \{glass_notch(t)} \{grown}")
-  let during = place_across(t, "files")
+  let during = place_across(t, "profiles")
   assert_true(
     (during.0 - (mid + (before.0 - mid) * grown)).abs() <= 0.5 && (during.2 - before.2).abs() <= 0.01,
     msg="\{Repr(before)} \{Repr(during)}",
@@ -168,7 +168,7 @@ test "bar: a hold keeps the action's room and the places where they are, held an
   assert_true((glass_notch(t) - open * (1.0 + press_growth)).abs() < 0.01)
   t.release(xs[0], y)
   t.run_for(held_frame_ms)
-  let after = place_across(t, "files")
+  let after = place_across(t, "profiles")
   assert_true((glass_notch(t) - open).abs() < 0.001)
   assert_true((after.0 - before.0).abs() <= 0.5 && (after.1 - before.1).abs() <= 0.5, msg="\{Repr(before)} \{Repr(after)}")
 }
@@ -180,7 +180,7 @@ test "bar: sliding chooses the place under the finger, either side of the line b
     let (xs, y) = bar_places_at()
     let items = bar_laid(bar.told.unwrap()).items
     assert_eq(items[0], "chats")
-    assert_eq(items[1], "files")
+    assert_eq(items[1], "profiles")
     t.press_at(xs[2], y)
     t.run_for(bar_hold_ms)
     t.frame()

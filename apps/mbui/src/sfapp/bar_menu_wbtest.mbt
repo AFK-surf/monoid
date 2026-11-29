@@ -108,13 +108,13 @@ test "bar menu: what a scripted run finds on the bar it reaches with its tap: a 
   let (xs, y) = bar_places_at()
   let places = menu_places()
   // (a slot's icon: found, and where a press there goes holds it, the bar's own node)
-  let folder = t.reachable("icon:folder")
+  let quota = t.reachable("icon:quota")
   // (its dim face and its lit one, drawn over one another: either found, both where the tap goes)
-  assert_true(folder.length() >= 1, msg="a place's icon on the bar is reached by a tap: \{Repr(folder)}")
-  assert_true((folder[0].0 - xs[1]).abs() < 1.0 && (folder[0].1 - y).abs() < 14.0, msg="\{Repr(folder)}")
-  t.tap(folder[0].0, folder[0].1)
+  assert_true(quota.length() >= 1, msg="a place's icon on the bar is reached by a tap: \{Repr(quota)}")
+  assert_true((quota[0].0 - xs[1]).abs() < 1.0 && (quota[0].1 - y).abs() < 14.0, msg="\{Repr(quota)}")
+  t.tap(quota[0].0, quota[0].1)
   t.run_shown(@ui.move_most_ms)
-  assert_eq(place_of(app.nav.top()), Some("files"))
+  assert_eq(place_of(app.nav.top()), Some("profiles"))
   // (the menu open: each row's name)
   t.tap(xs[3], y)
   t.run_shown(@ui.move_most_ms)
@@ -148,7 +148,7 @@ test "bar menu: a row picked, a tab tapped half a second later is that tab's pla
     let tab = if i % 2 == 0 { 0 } else { 1 }
     t.tap(xs[tab], y)
     t.run_for(tab_tap_settle_ms)
-    assert_eq(place_of(app.nav.top()), Some(if tab == 0 { "chats" } else { "files" }), msg="after \{p}")
+    assert_eq(place_of(app.nav.top()), Some(if tab == 0 { "chats" } else { "profiles" }), msg="after \{p}")
     // (and the menu's slot again after that: its menu, the page picked still what it stands for)
     t.tap(xs[3], y)
     t.run_for(menu_pause_ms)
@@ -360,7 +360,7 @@ test "bar menu: a glyph the lifted lens is over grows in place; one it is not ov
   let src = fixture("home")
   let ws = workspace_in_view(src).0.unwrap()
   let slots = bars_in(src, ws.id).0[0]
-  let rect = fn(i : Int) { t.get(Tab, label=place_label(slots[i])).rect }
+  let rect = fn(i : Int) { t.get(Tab, label=bar_said_of(slots[i])).rect }
   // held on the tab shown till the lens is lifted whole and the pressed bar has grown
   t.press_at(xs[0], y)
   t.run_shown(600.0)
@@ -700,14 +700,15 @@ test "bar width scaling: track height scales down on narrow phones (max 62), kee
       )
     }
   }
-  // 3) Live 346 pt phone (narrow Android) renders the scaled 50 pt capsule and centered leftmost selection pill,
-  //    and places the 4th-slot trouble dot over the station icon's top-right corner rather than over the chevron.
+  // 3) Live 346 pt phone (narrow Android) renders the scaled 50 pt capsule and centered leftmost selection pill.
   let (t, _) = bar_at_rest()
   t.resize(346.0, 794.0)
   t.run_shown(@ui.move_most_ms)
   let laid = bar_laid_now()
   assert_eq(laid.track, 50.0)
   assert_eq(bar_menu.height_at(t.time()), 50.0)
+  assert_eq(laid.items[2], "stations")
+  assert_eq(laid.items[3], "files")
   let cap_346 = t.drawn_glass().filter(fn(g) { (g.0 - bar_inset_edge).abs() < 1.0 && g.1 > 700.0 && g.2 > 150.0 })
   assert_eq(cap_346.length(), 1, msg="expected 1 glass capsule at 346 pt")
   assert_true((cap_346[0].3 - 50.0).abs() < 0.5, msg="346 pt glass capsule height \{cap_346[0].3} != 50.0")
@@ -744,7 +745,7 @@ test "bar width scaling: track height scales down on narrow phones (max 62), kee
   // 5) Expanded menu outer corner radius stays strictly concentric with the selected row indicator at every width
   //    (320/346/390/430 pt: resting outer_r == track / 2, open outer_r == row_h / 2 + bar_menu_pad == 32 pt,
   //    drawn inner indicator corner radius == outer_r - pad == 24 pt, and closing returns smoothly to track / 2).
-  assert_true(@sfbase.go_place("stations"))
+  assert_true(@sfbase.go_place("files"))
   t.run_shown(@ui.move_most_ms)
   let expected_outer_r = @sf.bar_menu_row_h / 2.0 + @sf.bar_menu_pad
   for pair in [(320.0, 568.0), (346.0, 794.0), (390.0, 844.0), (430.0, 932.0)] {
@@ -793,4 +794,25 @@ test "bar width scaling: track height scales down on narrow phones (max 62), kee
       msg="win_w=\{win_w}: closed outer_r \{closed_g[0].4} != \{bar_rad(l.track)}",
     )
   }
+}
+
+///|
+test "bottom bar: station trouble dot renders on the 3rd fixed slot (stations) from real chats trouble" {
+  let t = tester("home-attention")
+  t.run_shown(@ui.move_most_ms)
+  let laid = bar_laid_now()
+  assert_eq(laid.items[2], "stations")
+  assert_eq(laid.items[3], "files")
+  assert_true(bar_place_marks.get().trouble, msg="home-attention derives station trouble via bar_place_marks_node")
+  assert_eq(bar_slot_dot(laid, 2), @sf.theme().p.red)
+  assert_eq(bar_slot_dot(laid, 3), 0L)
+  let cs = bar_centres(laid.w, 1.0, laid.items.length())
+  let red_dots = t.drawn_rects().filter(fn(r) { r.4 == @sf.theme().p.red && (r.2 - 7.0).abs() < 0.5 && (r.3 - 7.0).abs() < 0.5 && r.1 > 700.0 })
+  assert_eq(red_dots.length(), 1, msg="expected 1 station trouble dot on 3rd fixed slot")
+  let dot_cx = red_dots[0].0 + red_dots[0].2 / 2.0
+  let expected_dot_cx = bar_inset_edge + cs[2] + 13.5
+  assert_true(
+    (dot_cx - expected_dot_cx).abs() < 0.5,
+    msg="station trouble dot cx=\{dot_cx} expected=\{expected_dot_cx} (3rd fixed slot top-right)",
+  )
 }

@@ -351,12 +351,12 @@ test "独立窗口参数编解码支持 Terminal 会话零重连移交" {
 }
 
 ///|
-test "小屏下方栏: Profile stays in the first bar where it was; 远程 leads the second, the one in view on 远程's page" {
+test "小屏下方栏: Profile and Station fill the first bar's 2nd and 3rd slots; 远程 leads the second, the one in view on 远程's page" {
   fresh_app()
   let src = fixture_app("home")
   bars_picked.set(None)
   let (sets, cur) = @sfbase.bars_in(src, "ws1")
-  assert_eq(sets[0], ["chats", "files", "profiles", "stations"])
+  assert_eq(sets[0], ["chats", "profiles", "stations", "files"])
   assert_eq(sets[1][0], "remote")
   assert_eq(cur, 0)
   // (远程 opened as from the second bar: that bar in view)
@@ -372,14 +372,21 @@ test "设置 → 下方栏: 远程 among the places a bar can take" {
   assert_true(@settings.all_places.contains("remote"))
   let t = settings_tester("bars")
   bars_picked.set(None)
-  let remotes = fn() { t.semantics().filter(fn(n) { n.label.contains("远程") }).length() }
-  // (远程 already in the second bar's card: one more as the picker opens)
-  let before = remotes()
-  // (a new bar: every place offered, 远程 among them)
-  t.tap_text("新建栏")
+  // remove 远程 from the menu section, then reopen the picker via 添加 and verify 远程 is offered
+  let (rx, ry, rw, rh) = t.query(Button, label="从此栏移除远程").unwrap().rect
+  t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(@ui.move_most_ms)
-  assert_true(t.find("添加到第 3 栏") is Some(_))
-  assert_true(remotes() > before, msg="远程 offered")
+  assert_true(t.query(Button, label="从此栏移除远程") is None)
+  t.tap_text("添加")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("添加位置") is Some(_))
+  assert_true(t.find("远程") is Some(_), msg="远程 offered")
+  t.tap_text("远程")
+  t.run_for(@ui.move_most_ms)
+  match bars_picked.get() {
+    Some((sets, _)) => assert_true(@sfbase.bars_flat(sets).contains("remote"), msg="远程 added back from picker")
+    None => fail("bars not updated after picking 远程")
+  }
 }
 
 ///|

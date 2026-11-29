@@ -1853,6 +1853,25 @@ test "an iPhone Duo: 下方栏 in the settings sets the places of the system's t
 }
 
 ///|
+test "下方栏: switching off iPhone Duo native bars rebuilds the page into 固定在底栏 + 第 4 格菜单 with all 8 places" {
+  let t = native_chat(669.0, 951.0, true, mode="settings")
+  @sfbase.open_page(Setting(@settings.Route::BarSettings))
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sf.native_on(), msg="started with native bars on")
+  assert_true(t.find("固定在底栏") is None && t.find("第 4 格菜单") is None, msg="native mode shows single card without section headings")
+  // Switch off native bars while 下方栏 stays open: block key changes ("list/native" -> "list") and rebuilds both sections
+  t.set_nav_able(false)
+  t.resize(390.0, 844.0)
+  t.run_for(@ui.move_most_ms)
+  assert_false(@sf.native_on(), msg="native bars turned off")
+  assert_true(t.find("固定在底栏") is Some(_), msg="固定在底栏 rebuilt after native_on -> false")
+  assert_true(t.find("第 4 格菜单") is Some(_), msg="第 4 格菜单 rebuilt after native_on -> false")
+  for label in ["对话", "Profile", "Station", "文件", "远程", "已归档", "用量", "连接"] {
+    assert_true(t.query(@ui.Role::Group, label~) is Some(_), msg="missing place \{label} after native_on -> false")
+  }
+}
+
+///|
 test "an iPhone Duo upright: a web service over the whole window hands close and 移到侧边 to the native bar, drops viewer_bar_node, and fills to the foot" {
   let t = native_chat(669.0, 951.0, true, mode="chat-jobs")
   t.post(@hostapi.system_channel, "{\"bars\":{\"top\":59,\"bottom\":90,\"left\":0,\"right\":0}}")

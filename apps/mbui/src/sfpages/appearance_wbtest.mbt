@@ -255,39 +255,35 @@ test "字体, at each width on either screen: the places' choice, a chat as they
 }
 
 ///|
-test "下方栏, at each width on either screen: what a bar's title has at its end on the title's line, in its middle" {
+test "下方栏, at each width on either screen: pinned section holds the first 3 places and menu section holds the rest, with no legacy multi-bar controls" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(BarSettings, w, platform~)
     let at = "\{w} platform \{platform}"
-    // the middles of the words drawn so, top to bottom
-    let middles = fn(words : String) -> Array[Double] {
-      let m = t.words().filter(fn(x) { x.0 == words && x.5 > 0.5 }).map(fn(x) { x.2 + x.4 / 2.0 })
-      m.sort()
-      m
-    }
-    let (titles, deletes) = (middles("第 1 栏") + middles("第 2 栏"), middles("删除"))
-    let (current, make) = (middles("当前"), middles("设为当前"))
-    guard titles.length() == 2 && deletes.length() == 2 && current.length() == 1 && make.length() == 1 else {
-      fail("\{at}: \{Repr(titles)} \{Repr(deletes)} \{Repr(current)} \{Repr(make)}")
-    }
-    // 第 1 栏 with 当前 and 删除, 第 2 栏 with 设为当前 and 删除 (2026-10-26: 删除 4 over 当前 and the title)
-    for pair in [(titles[0], current[0]), (titles[0], deletes[0]), (titles[1], make[0]), (titles[1], deletes[1])] {
-      assert_true((pair.0 - pair.1).abs() < 0.5, msg="\{at}: \{Repr(pair)}")
-    }
+    assert_true(t.find("固定在底栏") is Some(_), msg=at)
+    assert_true(t.find("第 4 格菜单") is Some(_), msg=at)
+    assert_true(t.find("第 1 栏") is None, msg=at)
+    assert_true(t.find("设为当前") is None, msg=at)
+    assert_true(t.find("新建栏") is None, msg=at)
+    // Station sits above 第 4 格菜单 heading (in 固定在底栏); 文件 sits below it (in 第 4 格菜单)
+    let menu_ys = t.words().filter(fn(x) { x.0 == "第 4 格菜单" && x.5 > 0.5 }).map(fn(x) { x.2 })
+    assert_eq(menu_ys.length(), 1, msg="\{at}: \{Repr(menu_ys)}")
+    let menu_y = menu_ys[0]
+    let (_, st_y, _, _) = t.rect_of("Station").unwrap()
+    let (_, fi_y, _, _) = t.rect_of("文件").unwrap()
+    assert_true(st_y < menu_y && fi_y > menu_y, msg="\{at}: st=\{st_y} menu=\{menu_y} fi=\{fi_y}")
   }
 }
 
 ///|
-test "下方栏, at each width on either screen: its bars a card each, the one in view said, a new one to make" {
+test "下方栏, at each width on either screen: removing Station takes it off the list" {
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(BarSettings, w, platform~)
     let at = "\{w} platform \{platform}"
     assert_true(t.find("下方栏") is Some(_), msg=at)
-    assert_true(t.find("第 1 栏") is Some(_), msg=at)
-    assert_true(t.find("当前") is Some(_), msg=at)
-    // a place's "−" takes it off its bar
+    assert_true(t.find("固定在底栏") is Some(_), msg=at)
+    // a place's "−" takes it off the bar list
     assert_true(t.query(Button, label="从此栏移除Station") is Some(_), msg=at)
     t.click(Button, label="从此栏移除Station")
     // (its row leaves the list card as a row goes: gone once that is done)

@@ -5,7 +5,7 @@
 // (its bar's back, 取消, 关闭) through the shell too (go_back, close_page).
 
 ///|
-test "back laid out Small, a phone's and a narrow window's: the chat popped, 文件 back to the chats, none at the chats" {
+test "back laid out Small, a phone's and a narrow window's: the chat popped, Profile back to the chats, none at the chats" {
   for case in [(2, 390.0, 844.0, "compact", "medium"), (0, 500.0, 800.0, "", "")] {
     let (platform, w, h, width, height) = case
     let at = "platform \{platform} \{w}"
@@ -17,9 +17,9 @@ test "back laid out Small, a phone's and a narrow window's: the chat popped, 文
     assert_eq(app.nav.depth(), 1, msg=at)
     assert_true(app.nav.top() == Home, msg=at)
     assert_false(@sfbase.back_step() is Some(_), msg=at)
-    tap_said(t, "文件")
+    tap_said(t, "Profile")
     t.run_for(@ui.move_most_ms)
-    assert_true(app.nav.top() == Files, msg=at)
+    assert_true(app.nav.top() == Place("profiles"), msg=at)
     assert_true(t.takes_back(), msg=at)
     t.back()
     t.run_for(@ui.move_most_ms)

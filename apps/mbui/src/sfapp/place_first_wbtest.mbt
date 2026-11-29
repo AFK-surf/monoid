@@ -111,11 +111,8 @@ test "stations: the first list after a wait or an empty list appears in place" {
     }
     let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
     let (xs, y) = bar_places_at()
-    // (Station's is one of the bar's menu's places here: the last slot, then its row)
-    t.tap_once(xs[3], y)
-    t.run_for(@ui.move_most_ms)
-    let (rx, rys) = menu_rows_at(5)
-    t.tap_once(rx, rys[0])
+    // (Station's is the bar's third slot)
+    t.tap_once(xs[2], y)
     t.run_for(@ui.move_most_ms)
     t.frame()
     assert_true(app.nav.top() == Place("stations"))
@@ -154,10 +151,7 @@ test "stations: a station added to a list already shown opens its place" {
   }
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   let (xs, y) = bar_places_at()
-  t.tap_once(xs[3], y)
-  t.run_for(@ui.move_most_ms)
-  let (rx, rys) = menu_rows_at(5)
-  t.tap_once(rx, rys[0])
+  t.tap_once(xs[2], y)
   t.run_for(@ui.move_most_ms)
   t.frame()
   let (_, before) = t.drawn_of("Willow").unwrap()
@@ -298,7 +292,7 @@ fn bones_at(t : @ui.Tester, place : String) -> Int {
 ///|
 test "a place of the bar in view shows what the device holds the first time it is switched to, and each time after" {
   let t = late_phone(place_core_late_ms)
-  let bars = [["chats", "files", "profiles", "stations"], ["remote", "archive", "usage", "connects"]]
+  let bars = [["chats", "profiles", "stations", "files"], ["remote", "archive", "usage", "connects"]]
   for set in 0..<bars.length() {
     // (the bar's menu opened, the other bar's places its rows: they are asked ahead in turn)
     if set > 0 {

@@ -275,7 +275,7 @@ test "the chat's sheet going down: its own rows take no tap, the scrim none" {
 }
 
 ///|
-test "the workspaces' sheet sinking takes no tap: the bar's 文件 tapped under it opens its page" {
+test "the workspaces' sheet sinking takes no tap: the bar's Profile tapped under it opens its page" {
   new_run()
   let src = fixture("home")
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
@@ -290,7 +290,7 @@ test "the workspaces' sheet sinking takes no tap: the bar's 文件 tapped under 
   assert_true(@sf.presented_drawn())
   let (xs, y) = bar_places_at()
   t.tap_once(xs[1], y)
-  assert_true(app.nav.top() == Files)
+  assert_true(app.nav.top() == Place("profiles"))
 }
 
 ///|
