@@ -1255,9 +1255,12 @@ fn update_tip_now() -> String {
 }
 
 ///|
-/// What the stations' sidebar says of Willow's machine: its words left of the page, as they are drawn now.
+/// What the stations' sidebar says of Willow's CPU meter: its accessible `Image` label left of the page, as drawn now
+/// (CPU is shown as a status icon matching the small-screen station list, carrying its full figure in `says`).
 fn side_meters_said(t : @ui.Tester) -> Array[String] {
-  t.words().filter(fn(w) { w.1 < 300.0 && w.0.has_suffix("%") }).map(fn(w) { w.0 })
+  t.all(Image)
+  .filter(fn(n) { n.rect.0 < @sfdesk.rail_w + @sfdesk.wide.side_w.get() && n.label.has_prefix("CPU ") })
+  .map(fn(n) { n.label })
 }
 
 ///|
@@ -1301,8 +1304,8 @@ test "wide: the CPU's dial turned on a station's page turns its CPU in the stati
   t.tap_text("Willow")
   t.run_for(@ui.move_most_ms)
   // (none kept: idle, in the sidebar as on the page)
-  assert_true(side_meters_said(t).contains("72%"), msg=side_meters_said(t).join("|"))
-  assert_true(!side_meters_said(t).contains("28%"), msg=side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("72%") }), msg=side_meters_said(t).join("|"))
+  assert_true(!side_meters_said(t).iter().any(fn(s) { s.contains("28%") }), msg=side_meters_said(t).join("|"))
   // (the dial in its full words or its short ones, as the page's width has it)
   let dial = fn() {
     let mut at = None
@@ -1317,19 +1320,19 @@ test "wide: the CPU's dial turned on a station's page turns its CPU in the stati
   t.tap(x, y)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("CPU 占用率") is Some(_) || t.find("CPU 占用") is Some(_), msg="the page's dial turned")
-  assert_true(side_meters_said(t).contains("28%"), msg="busy in the sidebar: " + side_meters_said(t).join("|"))
-  assert_true(!side_meters_said(t).contains("72%"), msg="idle no longer: " + side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("28%") }), msg="busy in the sidebar: " + side_meters_said(t).join("|"))
+  assert_true(!side_meters_said(t).iter().any(fn(s) { s.contains("72%") }), msg="idle no longer: " + side_meters_said(t).join("|"))
   // (sampled anew while busy: what is used now, 92%)
   cpu_left.set(8)
   t.run_for(@ui.move_most_ms)
-  assert_true(side_meters_said(t).contains("92%"), msg="sampled anew, busy: " + side_meters_said(t).join("|"))
-  assert_true(!side_meters_said(t).contains("8%"), msg="sampled anew, not idle: " + side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("92%") }), msg="sampled anew, busy: " + side_meters_said(t).join("|"))
+  assert_true(!side_meters_said(t).iter().any(fn(s) { s.contains("8%") }), msg="sampled anew, not idle: " + side_meters_said(t).join("|"))
   cpu_left.set(72)
   t.run_for(@ui.move_most_ms)
   guard dial() is Some((x, y)) else { fail("no CPU dial") }
   t.tap(x, y)
   t.run_for(@ui.move_most_ms)
-  assert_true(side_meters_said(t).contains("72%"), msg="back to idle: " + side_meters_said(t).join("|"))
+  assert_true(side_meters_said(t).iter().any(fn(s) { s.contains("72%") }), msg="back to idle: " + side_meters_said(t).join("|"))
   assert_eq(t.squeeze_faults(), [])
 }
 
