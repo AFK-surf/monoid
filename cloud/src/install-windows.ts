@@ -270,6 +270,8 @@ function EnsureRescue {
         $part = $rescueBin + '.part'
         Copy-Item -LiteralPath $rSrc $part -Force
         Move-Item -LiteralPath $part $rescueBin -Force
+        $buildFile = if (Test-Path -LiteralPath (Join-Path $new 'BUILD')) { Join-Path $new 'BUILD' } elseif (Test-Path -LiteralPath (Join-Path $app 'BUILD')) { Join-Path $app 'BUILD' } else { $null }
+        if ($buildFile) { Set-Content -Path (Join-Path $rescueDir 'VERSION') -Value ('0.1.' + (Get-Content -Raw $buildFile).Trim()) -Encoding ASCII }
       }
     } catch {}
   }
