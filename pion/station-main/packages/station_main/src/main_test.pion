@@ -3883,3 +3883,17 @@ test "w17k: runner done flushes before tcp.close and orphan sweep cleans dead/un
   }
   assert_true(idx_out >= 0 && idx_err >= 0 && idx_sock >= 0 && idx_json > idx_out && idx_json > idx_err && idx_json > idx_sock, "sweep: .json sentinel removed strictly last")
 }
+
+test "admin_max_body_bytes_and_flatten_bytes_chunks_upload_limits" {
+  assert_true(admin_max_body_bytes("POST", "/uploads") == 52428800L, "POST /uploads allows 50 MiB")
+  assert_true(admin_max_body_bytes("POST", "/uploads/parts") == 16777216L, "POST /uploads/parts allows 16 MiB")
+  assert_true(admin_max_body_bytes("GET", "/uploads") == 4194304L, "GET /uploads stays 4 MiB")
+  assert_true(admin_max_body_bytes("POST", "/threads/1/messages") == 4194304L, "normal POST stays 4 MiB")
+
+  let c1 = "hello ".to_bytes()
+  let c2 = "world".to_bytes()
+  let c3 = "!".to_bytes()
+  let flat = flatten_bytes_chunks([c1, c2, c3], 12)
+  assert_str_eq(flat.to_string(), "hello world!")
+  assert_true(flatten_bytes_chunks([], 0).length() == 0, "empty chunks")
+}

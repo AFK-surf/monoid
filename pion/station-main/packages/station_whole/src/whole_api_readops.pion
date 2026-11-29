@@ -660,6 +660,44 @@ fn ro_build_ask(
   ])
 }
 
+/// Loads a single committed thread entry `(tid, n)` via `readops_views::thread_entries` so live
+/// `"thread"` SSE frames match `GET /threads/:id/entries` (`entryViews`: `authorName`, `authorPicture`,
+/// `authorRuntime`, `authorModel`, `declared`/`ending`, `card`, `target`, `ts`, `attachments`, `quotes`).
+/// Falls back to `fallback` only if the read view query fails.
+pub fn load_thread_entry_view(
+  st : station_store::Store,
+  agents : WholeAgents,
+  data_dir : String,
+  tid : Int64,
+  n : Int64,
+  viewer_opt : Option[station_api::Viewer],
+  fallback : base_codec::Json,
+) -> base_codec::Json {
+  let seen_names : Map[String, String] = Map::new()
+  let client_keys : Map[String, (String, Int64)] = Map::new()
+  let params = base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str("from"), base_codec::json_str(n.to_string())]),
+    base_codec::json_arr([base_codec::json_str("to"), base_codec::json_str(n.to_string())]),
+  ])
+  let af : Array[(String, base_codec::Json)] = [
+    ("thread", base_codec::json_int64(tid)),
+    ("params", params),
+  ]
+  match viewer_opt {
+    Some(v) => af.push(("viewer", viewer_to_readops_json(v)))
+    None => ()
+  }
+  let ask = ro_build_ask(agents, seen_names, client_keys, viewer_opt, af)
+  let sep = agents.jobs.fs.sep
+  match readops_views::thread_entries(st.db, builders_core::ShellClient::new(), data_dir, sep, ask) {
+    Ok(res) => match base_codec::json_get(res, "entries") {
+      Some(base_codec::Json::Arr(xs)) => if xs.length() > 0 { xs[0] } else { fallback }
+      _ => fallback
+    }
+    Err(_) => fallback
+  }
+}
+
 fn ro_ensure_session_list_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
   let has = match db.has_schema("table", "session_list_meta") {
     Ok(b) => b

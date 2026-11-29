@@ -13,6 +13,7 @@ import "base_codec"
 import "crypto"
 import "station_api"
 import "station_jobs"
+import "station_store"
 import "station_sys"
 
 fn waj_assert(cond : Bool, msg : String) -> Unit {
@@ -145,8 +146,8 @@ test "build_thread_entry_json_and_emit_sse_includes_thread_ts_attachments_quotes
     ),
   )
   waj_assert(quotes.length() == 1, "exactly 1 non-empty quote kept")
-  let client = clean_client_tag(Some("  web 0.1.12126\n\r\t "))
-  waj_assert(client == Some("web 0.1.12126"), "client tag strips control chars")
+  let client = clean_client_tag(Some("  web 0.1.12126\n\r\t\u{0085}\u{009B} "))
+  waj_assert(client == Some("web 0.1.12126"), "client tag strips C0 and C1 control chars")
 
   // Empty `ts` input must auto-fallback to `format_message_ts(at, n)` (never null/empty!).
   let entry = build_thread_entry_json(
@@ -174,6 +175,24 @@ test "build_thread_entry_json_and_emit_sse_includes_thread_ts_attachments_quotes
   waj_assert(s.contains("\"width\":800") && s.contains("\"height\":600"), "entry dims present: " + s)
   waj_assert(s.contains("\"quotes\":["), "entry quotes present: " + s)
   waj_assert(s.contains("\"client\":\"web 0.1.12126\""), "entry client present: " + s)
+
+  // Edit entry: `kind: "edit"`, `target: 104`, `ts: null` (when `allow_null_ts: true`).
+  let edit_entry = build_thread_entry_json(
+    406L,
+    105L,
+    "",
+    "person",
+    "catsjuice@cue.surf",
+    Some("hi edited"),
+    1795918319999L,
+    kind="edit",
+    target=Some(104L),
+    allow_null_ts=true,
+  )
+  let es = base_codec::json_stringify(edit_entry)
+  waj_assert(es.contains("\"kind\":\"edit\""), "edit kind: " + es)
+  waj_assert(es.contains("\"target\":104"), "edit target=104: " + es)
+  waj_assert(es.contains("\"ts\":null"), "edit ts=null: " + es)
 }
 
 test "staged_upload_raw_route_and_hub_message_attachments_move_and_guards" {
@@ -183,15 +202,69 @@ test "staged_upload_raw_route_and_hub_message_attachments_move_and_guards" {
   let data_dir = "/mem/up-test/data"
   let ws1 = "/mem/up-test/sessions/c-1/workspace"
 
-  // 1. Stage PNG via `save_staged_upload`
+  // 1. Stage PNG via `save_staged_upload` (sanitizes directory prefix & leading dots)
   let png = make_test_png(640, 480)
-  let staged = match save_staged_upload(fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "screen.png", png, now_ms) {
+  let staged = match save_staged_upload(fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "../..//.screen.png", png, now_ms) {
     Ok(it) => it
-    Err(e) => panic("save_staged_upload failed: " + e)
+    Err((_, e)) => panic("save_staged_upload failed: " + e)
   }
+  waj_assert(staged.name == "screen.png", "staged name sanitized to basename without leading dots: " + staged.name)
   waj_assert(staged.path.starts_with(data_dir + "/uploads/"), "staged in data_dir/uploads")
   waj_assert(staged.width == Some(640) && staged.height == Some(480), "staged dims 640x480")
   waj_assert((fs.exists)(staged.path), "staged file exists")
+
+  // 1b. Fail closed when CSPRNG fails
+  match save_staged_upload(fs, fn(_n : Int) -> Result[Bytes, String] { Err("rng down") }, data_dir, "a.png", png, now_ms) {
+    Err((code, _)) => waj_assert(code == 500, "csprng failure returns 500")
+    Ok(_) => waj_assert(false, "csprng failure must fail closed")
+  }
+
+  // 1c. Long CJK filename stays <= 160 UTF-8 bytes so `<ts>-<rand>-<safe>` never exceeds NAME_MAX=255
+  let mut long_cjk = ""
+  for _ in 0..<80 {
+    long_cjk = long_cjk + "图"
+  }
+  match save_staged_upload(fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, long_cjk + ".png", png, now_ms) {
+    Ok(it) => waj_assert(it.name.to_bytes().length() <= 160, "cjk safe name <= 160 UTF-8 bytes")
+    Err((_, e)) => panic("cjk upload failed: " + e)
+  }
+
+  // 1d. Resumable chunked upload (`save_staged_upload_part` / `hub.upload.parts`): multi-part, overlap retry, assembled cache, 413/400 guards
+  let parts_state = UploadPartsState::new()
+  let p_len = png.length().to_int64()
+  let part1 = Bytes::new(12)
+  for i in 0..<12 { part1[i] = png[i] }
+  let part2_overlap = Bytes::new(16) // starts at offset 8, overlaps 4 bytes + remaining 12 bytes
+  for i in 0..<16 { part2_overlap[i] = png[8 + i] }
+  let r1 = match save_staged_upload_part(parts_state, fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "upload_part_id_01", "dir/part.png", p_len, 0L, None, part1, now_ms) {
+    Ok(j) => base_codec::json_stringify(j)
+    Err((_, e)) => panic("part1 failed: " + e)
+  }
+  waj_assert(r1.contains("\"have\":12") && !r1.contains("\"file\""), "part1 returns have=12 without file: " + r1)
+  let r2 = match save_staged_upload_part(parts_state, fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "upload_part_id_01", "dir/part.png", p_len, 8L, None, part2_overlap, now_ms + 10L) {
+    Ok(j) => base_codec::json_stringify(j)
+    Err((_, e)) => panic("part2 failed: " + e)
+  }
+  waj_assert(r2.contains("\"have\":24") && r2.contains("\"file\"") && r2.contains("\"width\":640") && r2.contains("\"height\":480") && r2.contains("\"name\":\"part.png\""), "part2 assembles PNG with dims: " + r2)
+  // Retry after completion hits assembled cache idempotently
+  let r3 = match save_staged_upload_part(parts_state, fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "upload_part_id_01", "dir/part.png", p_len, 8L, None, part2_overlap, now_ms + 20L) {
+    Ok(j) => base_codec::json_stringify(j)
+    Err((_, e)) => panic("part retry failed: " + e)
+  }
+  waj_assert(r3 == r2, "completed upload retry returns cached file")
+  // Invalid id / oversize / bad sha256 guards
+  match save_staged_upload_part(parts_state, fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "short", "a.bin", 10L, 0L, None, Bytes::new(0), now_ms) {
+    Err((code, _)) => waj_assert(code == 400, "short id -> 400")
+    Ok(_) => waj_assert(false, "short id must fail")
+  }
+  match save_staged_upload_part(parts_state, fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "upload_part_id_02", "big.bin", MAX_PARTS_UPLOAD_BYTES + 1L, 0L, None, Bytes::new(0), now_ms) {
+    Err((code, _)) => waj_assert(code == 413, "size > 1GiB -> 413")
+    Ok(_) => waj_assert(false, "oversize parts upload must return 413")
+  }
+  match save_staged_upload_part(parts_state, fs, fn(n : Int) -> Result[Bytes, String] { rng.bytes(n) }, data_dir, "upload_part_id_03", "a.bin", 10L, 0L, Some("not-a-sha256"), Bytes::new(0), now_ms) {
+    Err((code, _)) => waj_assert(code == 400, "bad sha256 -> 400")
+    Ok(_) => waj_assert(false, "bad sha256 must fail")
+  }
 
   // 2. Move staged upload into session workspace uploads via `resolve_hub_message_attachments`
   let resolved = match resolve_hub_message_attachments(
@@ -460,4 +533,156 @@ test "job_manager_stopping_to_stopped_on_job_changed_pid_reuse_and_service_resta
     Some((st_s, pg_opt, rst)) => waj_assert(st_s == "running" && pg_opt is Some(_) && rst == 1, "restarted svc synced running restarts=1: " + st_s)
     None => waj_assert(false, "restarted svc must fire on_job_changed")
   }
+}
+
+test "r2_jobs_csprng_id_store_state_mapping_ran_at_adoption_and_zombie_finalize" {
+  let mut now_ms = 1795925000000L
+  let fs = mem_job_fs_port(fn() -> Int64 { now_ms })
+  let alive_pids : Map[Int, Int64] = Map::new()
+  let mut next_pid = 48000
+  let mut tok_seq = 0
+  let notices : Array[(String, String)] = []
+
+  let backend = station_jobs::ProcBackend::{
+    spawn_proc: fn(_ev : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      let pid = next_pid
+      next_pid = next_pid + 1
+      alive_pids.set(pid, now_ms)
+      Ok(station_sys::ChildProcess::{ handle: pid.to_int64(), pid: pid })
+    },
+    kill_handle: fn(cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int {
+      if alive_pids.contains(cp.pid) { 0 } else { -1 }
+    },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(pid : Int, _sig : Int, _g : Bool) -> Int {
+      // Simulate an unreaped zombie for PID 59001: stays alive even after SIGKILL!
+      if alive_pids.contains(pid) { 0 } else { -1 }
+    },
+    proc_start_time_ms: fn(pid : Int) -> Option[Int64] { alive_pids.get(pid) },
+    base_env: fn() -> Array[String] { ["PATH=/usr/bin"] },
+    random_token: fn() -> Result[String, String] {
+      tok_seq = tok_seq + 1
+      let pfx = "a1b2c3d" + tok_seq.to_string()
+      Ok(pfx + "0123456789abcdef0123456789abcdef01234567")
+    },
+  }
+
+  let jm = station_jobs::JobManager::new(
+    "/mem/jobs-r2/data",
+    fs,
+    backend,
+    "",
+    fn(s : String, t : String) -> Unit { notices.push((s, t)) },
+    fn(_j : station_jobs::JobRecord) -> Unit {},
+  )
+  let mut changed_count = 0
+  jm.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {
+    changed_count = changed_count + 1
+  }
+
+  // 1. P0-1: `JobManager::start` generates CSPRNG `job_<8hex>` (never `job_1`) and does NOT fire
+  //    `on_job_changed` before caller persists SQLite INSERT!
+  let j1 = match jm.start(
+    station_jobs::JobStartRequest::{
+      session: "c-r2",
+      name: "demo",
+      command: "echo hi",
+      cwd: "/mem/jobs-r2",
+      port: None,
+      watch: false,
+      id: None,
+      queued: false,
+      screen: false,
+      small: false,
+      pipe_stdio: false,
+    },
+    now_ms,
+  ) {
+    Ok(r) => r
+    Err(e) => panic("start j1 failed: " + e)
+  }
+  waj_assert(j1.id == "job_a1b2c3d1", "expected CSPRNG job_<8hex>, got: " + j1.id)
+  waj_assert(changed_count == 0, "start must NOT fire on_job_changed before SQLite INSERT")
+
+  // 2. P1-4: Node/readops-compatible SQLite state mapping (`Stopping -> running`, `Queued+port -> exited`)
+  j1.state = station_jobs::JobState::Stopping
+  waj_assert(job_state_to_store_str(j1) == "running", "Stopping maps to running in SQLite")
+  let svc_store_row = station_store::JobRecord::{
+    id: "job_restarted_svc",
+    session_key: "c-r2",
+    name: "web",
+    command: "python3 -m http.server 8080",
+    cwd: "/mem/jobs-r2",
+    port: Some(8080L),
+    token: "tok-restarted",
+    state: "running",
+    pgid: Some(59002L),
+    exit_code: None,
+    started_at: now_ms - 100000L, // old original start
+    ended_at: None,
+    restarts: 3L,
+    log: "/mem/jobs-r2/data/jobs/logs/job_restarted_svc.log",
+    watch: false,
+    queued: None,
+    screen: None,
+    size: None,
+    small: None,
+    ran_at: Some(now_ms - 500L), // recent restart time!
+  }
+  // 3. P1-2: `job_record_from_store` uses `ran_at` for `start_time_ms` so restarted live service is adopted!
+  let hydrated = job_record_from_store(svc_store_row)
+  waj_assert(hydrated.start_time_ms == Some(now_ms - 500L), "start_time_ms must prefer ran_at")
+  alive_pids.set(59002, now_ms - 400L)
+  waj_assert(jm.adopt_from_store(hydrated, now_ms), "adopt restarted live service")
+  waj_assert(hydrated.state is station_jobs::JobState::Running && hydrated.pgid == Some(59002), "restarted live service stayed running & followed")
+
+  // Check `Queued` + port SQLite mapping
+  hydrated.state = station_jobs::JobState::Queued
+  waj_assert(job_state_to_store_str(hydrated) == "exited", "Queued+port maps to exited in SQLite")
+
+  // 4. P1-3: `Queued` service with leftover `.exit` file stays `Queued` (never demoted to Exited/Failed)
+  let _ = (fs.write_file_mode)(jm.exit_file("job_q_exit"), "1".to_bytes(), 384, false)
+  let q_row = station_store::JobRecord::{
+    ..svc_store_row,
+    id: "job_q_exit",
+    token: "tok-q",
+    state: "exited", // Node's JOBS_UP representation for service in restart backoff!
+    pgid: None,
+  }
+  let q_rec = job_record_from_store(q_row)
+  waj_assert(jm.adopt_from_store(q_rec, now_ms), "adopt Node exited+port service")
+  waj_assert(q_rec.state is station_jobs::JobState::Queued && q_rec.next_restart_at == Some(now_ms), "Node exited+port service adopted as Queued with restart scheduled")
+
+  // 5. P1-3: Running service that exited with `.exit` during handover -> `Queued` (restarts+1) + notifies session!
+  let _ = (fs.write_file_mode)(jm.exit_file("job_died_svc"), "137".to_bytes(), 384, false)
+  let died_svc = job_record_from_store(station_store::JobRecord::{
+    ..svc_store_row,
+    id: "job_died_svc",
+    token: "tok-died",
+    state: "running",
+    pgid: Some(59999L), // dead
+    restarts: 0L,
+  })
+  let notices_before = notices.length()
+  waj_assert(jm.adopt_from_store(died_svc, now_ms), "adopt died service")
+  waj_assert(died_svc.state is station_jobs::JobState::Queued && died_svc.restarts == 1 && died_svc.next_restart_at is Some(_), "died service scheduled restart")
+  waj_assert(notices.length() == notices_before + 1, "died service notified its session")
+
+  // 6. P2-10: Unreaped zombie after SIGKILL force-finalizes to `Stopped` on 2nd grace expiry!
+  alive_pids.set(59001, now_ms - 100L)
+  let zombie_rec = job_record_from_store(station_store::JobRecord::{
+    ..svc_store_row,
+    id: "job_zombie",
+    token: "tok-zombie",
+    state: "stopping",
+    pgid: Some(59001L),
+    ran_at: Some(now_ms - 100L),
+  })
+  waj_assert(jm.adopt_from_store(zombie_rec, now_ms), "adopt zombie stopping job")
+  // 1st grace expiry sends SIGKILL and arms 2nd grace window
+  let esc1 = jm.tick_stops(now_ms + station_jobs::JOB_STOP_GRACE_MS + 10L)
+  waj_assert(esc1.length() == 1 && zombie_rec.state is station_jobs::JobState::Stopping, "1st grace escalates to SIGKILL")
+  // 2nd grace expiry force-finalizes unreaped zombie to `Stopped`
+  let esc2 = jm.tick_stops(now_ms + 2L * station_jobs::JOB_STOP_GRACE_MS + 50L)
+  waj_assert(esc2.length() == 1 && zombie_rec.state is station_jobs::JobState::Stopped && zombie_rec.pgid is None, "2nd grace force-finalizes unreaped zombie to Stopped")
 }

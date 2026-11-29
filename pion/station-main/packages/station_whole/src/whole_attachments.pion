@@ -20,6 +20,9 @@ import "station_store"
 pub let MAX_HUB_ATTACHMENTS : Int = 20
 pub let MAX_AGENT_FILES : Int = 10
 pub let MAX_AGENT_FILE_BYTES : Int64 = 52428800L // 50 MiB
+pub let MAX_UPLOAD_PART_BYTES : Int64 = 16777216L // 16 MiB
+pub let MAX_PARTS_UPLOAD_BYTES : Int64 = 1073741824L // 1 GiB
+pub let ASSEMBLED_KEEP_MS : Int64 = 3600000L // 1 hour
 pub let MAX_QUOTES : Int = 20
 pub let UPLOAD_PART_PREFIX : String = ".part-"
 
@@ -90,6 +93,8 @@ pub fn build_thread_entry_json(
   text : Option[String],
   at : Int64,
   kind : String = "message",
+  target : Option[Int64] = None,
+  allow_null_ts : Bool = false,
   attachments : base_codec::Json = base_codec::json_arr([]),
   quotes : base_codec::Json = base_codec::json_arr([]),
   declared : Option[String] = None,
@@ -99,7 +104,12 @@ pub fn build_thread_entry_json(
   agent_identity : Option[base_codec::Json] = None,
   proposal : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
-  let eff_ts = if ts.length() > 0 { ts } else { station_store::format_message_ts(at, n) }
+  let ts_json = if allow_null_ts && ts.length() == 0 {
+    base_codec::json_null()
+  } else {
+    let eff_ts = if ts.length() > 0 { ts } else { station_store::format_message_ts(at, n) }
+    base_codec::json_str(eff_ts)
+  }
   let fields : Array[(String, base_codec::Json)] = []
   match agent_identity {
     Some(id_j) => fields.push(("agentIdentity", id_j))
@@ -108,8 +118,16 @@ pub fn build_thread_entry_json(
   fields.push(("thread", base_codec::json_int64(tid)))
   fields.push(("n", base_codec::json_int64(n)))
   fields.push(("kind", base_codec::json_str(kind)))
-  fields.push(("target", base_codec::json_null()))
-  fields.push(("ts", base_codec::json_str(eff_ts)))
+  fields.push(
+    (
+      "target",
+      match target {
+        Some(tn) => base_codec::json_int64(tn)
+        None => base_codec::json_null()
+      },
+    ),
+  )
+  fields.push(("ts", ts_json))
   fields.push(("authorKind", base_codec::json_str(author_kind)))
   fields.push(("author", base_codec::json_str(author)))
   fields.push(
@@ -250,8 +268,29 @@ fn att_clean_path(raw : String, sep : String) -> String {
   nodepath::join(sep, [trimmed])
 }
 
+fn att_truncate_utf8_bytes(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 {
+    return ""
+  }
+  let b = s.to_bytes()
+  if b.length() <= max_bytes {
+    return s
+  }
+  let mut cut = max_bytes
+  // Walk back to a UTF-8 character boundary so multi-byte sequences are never split.
+  while cut > 0 && ((b[cut].to_int() & 0xC0) == 0x80) {
+    cut = cut - 1
+  }
+  att_bytes_slice_str(b, 0, cut)
+}
+
 fn att_safe_upload_basename(raw_name : String) -> String {
-  let b = raw_name.to_bytes()
+  // Strip any directory prefix on either `/` or `\` before sanitizing, matching `hub.ts` `basename`.
+  let slash_parts = raw_name.split("/")
+  let last1 = if slash_parts.length() > 0 { slash_parts[slash_parts.length() - 1] } else { "" }
+  let bslash_parts = last1.split("\\")
+  let base_only = if bslash_parts.length() > 0 { bslash_parts[bslash_parts.length() - 1] } else { "" }
+  let b = base_only.to_bytes()
   let out : Array[Byte] = []
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
@@ -265,14 +304,16 @@ fn att_safe_upload_basename(raw_name : String) -> String {
   for i in 0..<out.length() {
     res[i] = out[i]
   }
-  let mut s = res.to_string()
-  if s.length() == 0 || s == "." || s == ".." {
+  let mut s = res.to_string().trim()
+  // Strip leading dots so uploads never become dotfiles or `.part-*` / `..`.
+  while s.starts_with(".") {
+    s = s.slice(1, s.length())
+  }
+  if s.length() == 0 {
     s = "file"
   }
-  if s.starts_with(".") {
-    s = "_" + s
-  }
-  att_truncate_chars(s, 160)
+  // Truncate by UTF-8 byte length (<= 160 bytes) so `ts-rand-safe_name` always stays under `NAME_MAX = 255`.
+  att_truncate_utf8_bytes(s, 160)
 }
 
 fn att_is_valid_ts(s : String) -> Bool {
@@ -292,7 +333,7 @@ fn att_is_valid_ts(s : String) -> Bool {
   dot > 0 && dot + 1 < b.length()
 }
 
-/// Sanitize `client` tag (`station/src/api/routes/hub.ts:827`): trim, strip control chars, max 80 chars.
+/// Sanitize `client` tag (`station/src/api/routes/hub.ts:827`): trim, strip C0/DEL/C1 control chars, max 80 chars.
 pub fn clean_client_tag(raw : Option[String]) -> Option[String] {
   match raw {
     None => None
@@ -303,15 +344,25 @@ pub fn clean_client_tag(raw : Option[String]) -> Option[String] {
       }
       let b = tr.to_bytes()
       let kept : Array[Byte] = []
-      for i in 0..<b.length() {
+      let mut i = 0
+      while i < b.length() {
         let c = b[i].to_int() & 0xFF
+        // Skip C1 control characters U+0080..U+009F (UTF-8 `0xC2 0x80..0x9F`).
+        if c == 0xC2 && i + 1 < b.length() {
+          let next_b = b[i + 1].to_int() & 0xFF
+          if next_b >= 0x80 && next_b <= 0x9F {
+            i = i + 2
+            continue
+          }
+        }
         if c >= 32 && c != 127 {
           kept.push(b[i])
         }
+        i = i + 1
       }
       let out = Bytes::new(kept.length())
-      for i in 0..<kept.length() {
-        out[i] = kept[i]
+      for k in 0..<kept.length() {
+        out[k] = kept[k]
       }
       let cleaned = att_truncate_chars(out.to_string(), 80)
       if cleaned.length() > 0 { Some(cleaned) } else { None }
@@ -425,6 +476,7 @@ fn move_or_copy_file(fs : station_jobs::FsPort, src : String, dst : String) -> B
 
 /// Stage a raw binary upload from `POST /uploads?name=<name>` into `<data_dir>/uploads`
 /// (`station/src/api/routes/hub.ts:596-604` `saveUpload`).
+/// Returns `Err((status_code, message))` (`413` for oversize, `500` for CSPRNG/I/O errors).
 pub fn save_staged_upload(
   fs : station_jobs::FsPort,
   random_bytes_fn : (Int) -> Result[Bytes, String],
@@ -432,33 +484,32 @@ pub fn save_staged_upload(
   raw_name : String,
   data : Bytes,
   now_ms : Int64,
-) -> Result[AttachmentItem, String] {
+) -> Result[AttachmentItem, (Int, String)] {
   let size = data.length().to_int64()
   if size > MAX_AGENT_FILE_BYTES {
-    return Err("upload too large (over 50 MB)")
+    return Err((413, "upload too large (over 50 MB)"))
   }
   let sep = fs.sep
   let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
   let _ = (fs.mkdir_p)(staged_dir)
-  let clean_name = if raw_name.trim().length() > 0 { raw_name.trim() } else { "file" }
-  let safe_name = att_safe_upload_basename(clean_name)
+  let safe_name = att_safe_upload_basename(raw_name)
   let rand_hex = match random_bytes_fn(4) {
     Ok(rb) => crypto::bytes_to_hex(rb)
-    Err(_) => "00000000"
+    Err(e) => return Err((500, "failed to generate upload id: " + e))
   }
   let dest_path = att_clean_path(
     nodepath::join(sep, [staged_dir, now_ms.to_string() + "-" + rand_hex + "-" + safe_name]),
     sep,
   )
   if !(fs.write_file_mode)(dest_path, data, 384, false) {
-    return Err("failed to save upload")
+    return Err((500, "failed to save upload"))
   }
   let (w_opt, h_opt) = match probe_image_dimensions(data) {
     Some((w, h)) => (Some(w), Some(h))
     None => (None, None)
   }
   Ok(AttachmentItem::{
-    name: att_truncate_chars(clean_name, 200),
+    name: safe_name,
     path: dest_path,
     size: size,
     width: w_opt,
@@ -467,6 +518,176 @@ pub fn save_staged_upload(
     duration: None,
     frames: None,
   })
+}
+
+pub struct AssembledUpload {
+  pub at : Int64
+  pub file : AttachmentItem
+}
+
+pub struct UploadPartsState {
+  pub assembled : Map[String, AssembledUpload]
+}
+
+pub fn UploadPartsState::new() -> UploadPartsState {
+  UploadPartsState::{ assembled: Map::new() }
+}
+
+fn att_is_valid_upload_part_id(id : String) -> Bool {
+  let b = id.to_bytes()
+  if b.length() < 8 || b.length() > 64 {
+    return false
+  }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn att_is_valid_sha256_hex(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() != 64 {
+    return false
+  }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Resumable chunked upload handler (`POST /uploads/parts?id=&name=&size=&offset=&sha256=`,
+/// 1:1 with `station/src/api/routes/hub.ts:184-245` `savePartNow`).
+pub fn save_staged_upload_part(
+  parts_state : UploadPartsState,
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  data_dir : String,
+  id : String,
+  raw_name : String,
+  size : Int64,
+  offset : Int64,
+  sha256_opt : Option[String],
+  body : Bytes,
+  now_ms : Int64,
+) -> Result[base_codec::Json, (Int, String)] {
+  // Prune expired assembled entries (> 1h).
+  let ks = parts_state.assembled.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    match parts_state.assembled.get(k) {
+      Some(v) => if now_ms - v.at > ASSEMBLED_KEEP_MS { parts_state.assembled.remove(k) }
+      None => ()
+    }
+  }
+  if !att_is_valid_upload_part_id(id) {
+    return Err((400, "invalid upload id"))
+  }
+  if size < 0L || offset < 0L || offset > size {
+    return Err((400, "invalid upload size or offset"))
+  }
+  if size > MAX_PARTS_UPLOAD_BYTES {
+    return Err((413, "upload too large (over 1 GB)"))
+  }
+  let body_len = body.length().to_int64()
+  if body_len > MAX_UPLOAD_PART_BYTES || offset + body_len > size {
+    return Err((413, "upload part too large"))
+  }
+  match sha256_opt {
+    Some(sh) => if !att_is_valid_sha256_hex(sh) { return Err((400, "invalid sha256")) }
+    None => ()
+  }
+  match parts_state.assembled.get(id) {
+    Some(done) => {
+      return Ok(
+        base_codec::json_obj([
+          ("have", base_codec::json_int64(size)),
+          ("file", done.file.to_json()),
+        ]),
+      )
+    }
+    None => ()
+  }
+  let sep = fs.sep
+  let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
+  let _ = (fs.mkdir_p)(staged_dir)
+  let part_path = att_clean_path(nodepath::join(sep, [staged_dir, UPLOAD_PART_PREFIX + id]), sep)
+  let have = match (fs.stat)(part_path) {
+    Some(st) => st.size
+    None => 0L
+  }
+  if have > size {
+    let _ = (fs.remove_file)(part_path)
+    return Err((400, "invalid upload size"))
+  }
+  if offset <= have && offset + body_len > have {
+    let skip = (have - offset).to_int()
+    let added = if skip == 0 {
+      body
+    } else {
+      let rem = body.length() - skip
+      let slice = Bytes::new(rem)
+      for i in 0..<rem {
+        slice[i] = body[skip + i]
+      }
+      slice
+    }
+    if !(fs.write_file_mode)(part_path, added, 384, true) {
+      return Err((500, "failed to append upload part"))
+    }
+  }
+  let got = match (fs.stat)(part_path) {
+    Some(st) => st.size
+    None => 0L
+  }
+  if got < size {
+    return Ok(base_codec::json_obj([("have", base_codec::json_int64(got))]))
+  }
+  let safe_name = att_safe_upload_basename(raw_name)
+  let rand_hex = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(e) => return Err((500, "failed to generate upload id: " + e))
+  }
+  let dest_path = att_clean_path(
+    nodepath::join(sep, [staged_dir, now_ms.to_string() + "-" + rand_hex + "-" + safe_name]),
+    sep,
+  )
+  // For zero-byte uploads the `.part-*` file may not exist yet; create the empty destination file.
+  if size == 0L && !(fs.exists)(part_path) {
+    if !(fs.write_file_mode)(dest_path, Bytes::new(0), 384, false) {
+      return Err((500, "failed to save upload"))
+    }
+  } else if !(fs.rename)(part_path, dest_path) {
+    return Err((500, "failed to finalize upload"))
+  }
+  let (w_opt, h_opt) = match probe_file_dimensions(fs, dest_path) {
+    Some((w, h)) => (Some(w), Some(h))
+    None => (None, None)
+  }
+  let file = AttachmentItem::{
+    name: safe_name,
+    path: dest_path,
+    size: size,
+    width: w_opt,
+    height: h_opt,
+    thumbhash: None,
+    duration: None,
+    frames: None,
+  }
+  parts_state.assembled.set(id, AssembledUpload::{ at: now_ms, file: file })
+  Ok(
+    base_codec::json_obj([
+      ("have", base_codec::json_int64(size)),
+      ("file", file.to_json()),
+    ]),
+  )
 }
 
 pub fn resolve_hub_message_attachments(
@@ -622,7 +843,7 @@ pub fn attach_agent_files(
     let safe_name = att_safe_upload_basename(name)
     let rand_hex = match random_bytes_fn(4) {
       Ok(rb) => crypto::bytes_to_hex(rb)
-      Err(_) => i.to_string()
+      Err(e) => return Err("failed to generate attachment id: " + e)
     }
     let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + safe_name
     let dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)

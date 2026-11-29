@@ -61,6 +61,39 @@ let WHOLE_MAX_EARLY_ADMIN_STREAMS : Int = 64
 let WHOLE_MAX_EARLY_ADMIN_STREAM_BYTES : Int = 262144
 let WHOLE_MAX_PROXY_HEAD : Int = 262144
 let WHOLE_MAX_HTTP_BODY : Int64 = 4194304L
+let WHOLE_MAX_UPLOAD_BODY : Int64 = 52428800L // 50 MiB (`POST /uploads`)
+let WHOLE_MAX_UPLOAD_PART_BODY : Int64 = 16777216L // 16 MiB (`POST /uploads/parts`)
+
+pub fn admin_max_body_bytes(method : String, norm_path : String) -> Int64 {
+  if method == "POST" && norm_path == "/uploads" {
+    return WHOLE_MAX_UPLOAD_BODY
+  }
+  if method == "POST" && norm_path == "/uploads/parts" {
+    return WHOLE_MAX_UPLOAD_PART_BODY
+  }
+  WHOLE_MAX_HTTP_BODY
+}
+
+pub fn flatten_bytes_chunks(chunks : Array[Bytes], total_len : Int) -> Bytes {
+  if chunks.length() == 0 || total_len <= 0 {
+    return Bytes::new(0)
+  }
+  if chunks.length() == 1 && chunks[0].length() == total_len {
+    return chunks[0]
+  }
+  let out = Bytes::new(total_len)
+  let mut off = 0
+  for i in 0..<chunks.length() {
+    let c = chunks[i]
+    for j in 0..<c.length() {
+      if off < total_len {
+        out[off] = c[j]
+        off = off + 1
+      }
+    }
+  }
+  out
+}
 let WHOLE_MAX_PRE_CONNECT_BODY : Int = 1048576
 let WHOLE_MAX_UPSTREAM_WRITE_Q : Int = 18874368 // 18 MiB hard cap (16 MiB legal WS frame + headroom)
 let WHOLE_UPSTREAM_READ_PAUSE_HIGH : Int = 524288 // 512 KiB pause inbound mesh read
@@ -193,7 +226,7 @@ enum AdminStreamMode {
   ControlStream
   AwaitingAuth
   ReadingHeadLine
-  ReadingBody(AdminReqHead, Bytes)
+  ReadingBody(AdminReqHead, Array[Bytes], Int64, Int64)
   StreamingDriveUpload(DriveUploadStreamState)
   DriveDownloading(DriveDownloadStreamState)
   SessionFileDownloading(SessionFileDownloadState)
@@ -1347,12 +1380,14 @@ fn emit_thread_sse_event(
   text : String,
   now_ms : Int64,
   ts~ : Option[String] = None,
+  target~ : Option[Int64] = None,
+  allow_null_ts~ : Bool = false,
 ) -> Unit {
   let eff_ts = match ts {
-    Some(ts_val) => if ts_val.length() > 0 { ts_val } else { station_store::format_message_ts(now_ms, n) }
-    None => station_store::format_message_ts(now_ms, n)
+    Some(ts_val) => ts_val
+    None => if allow_null_ts { "" } else { station_store::format_message_ts(now_ms, n) }
   }
-  let entry_j = station_whole::build_thread_entry_json(
+  let fallback_j = station_whole::build_thread_entry_json(
     tid,
     n,
     eff_ts,
@@ -1361,7 +1396,21 @@ fn emit_thread_sse_event(
     Some(text),
     now_ms,
     kind=kind,
+    target=target,
+    allow_null_ts=allow_null_ts,
   )
+  let entry_j = match core.store.require_open() {
+    Ok(st) => station_whole::load_thread_entry_view(
+      st,
+      core.agents,
+      core.agents.config.data_dir,
+      tid,
+      n,
+      None,
+      fallback_j,
+    )
+    Err(_) => fallback_j
+  }
   station_whole::emit_thread_message_sse(core.api.events, ws, tid, entry_j, now_ms)
 }
 
@@ -1737,7 +1786,7 @@ fn handle_connect_inbound_event_local(
                 let actor = core.agents.hub.ensure_actor(active_sessions[si], meta.runtime)
                 let _ = actor.submit_input(m.text, handed=[(tid, n, false)])
               }
-              emit_thread_sse_event(core, meta.ws, tid, n, "message", "person", m.user, m.text, now_ms)
+              emit_thread_sse_event(core, meta.ws, tid, n, "message", "person", m.user, m.text, now_ms, ts=Some(m.ts))
             }
             true
           }
@@ -1837,7 +1886,7 @@ fn handle_connect_inbound_event_local(
         })
         match edit_res {
           Ok(en) => {
-            emit_thread_sse_event(core, meta.ws, tid, en, "edit", orig_ak, orig_author, new_text, now_ms)
+            emit_thread_sse_event(core, meta.ws, tid, en, "edit", orig_ak, orig_author, new_text, now_ms, target=Some(target_n), allow_null_ts=true)
             true
           }
           Err(_) => false
@@ -5930,9 +5979,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
         }
 
+        let max_body = admin_max_body_bytes(method, norm_path)
         match expected_cl {
           Some(cl) => {
-            if cl > WHOLE_MAX_HTTP_BODY {
+            if cl > max_body {
               send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "payload too large"))
               astream.mode = AdminStreamMode::Done
               return Ok(())
@@ -5940,28 +5990,33 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
           None => ()
         }
-        if tail.length().to_int64() > WHOLE_MAX_HTTP_BODY {
+        let tail_len = tail.length().to_int64()
+        if tail_len > max_body {
           send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "payload too large"))
           astream.mode = AdminStreamMode::Done
           return Ok(())
         }
-        astream.mode = AdminStreamMode::ReadingBody(req_head, tail)
+        let init_chunks : Array[Bytes] = []
+        if tail.length() > 0 {
+          init_chunks.push(tail)
+        }
+        astream.mode = AdminStreamMode::ReadingBody(req_head, init_chunks, tail_len, max_body)
         return Ok(())
       }
-      AdminStreamMode::ReadingBody(req_head, acc) => {
+      AdminStreamMode::ReadingBody(req_head, chunks, total_len, max_body) => {
         if astream.rx_buf.length() == 0 {
           return Ok(())
         }
-        let next_len = acc.length().to_int64() + astream.rx_buf.length().to_int64()
-        if next_len > WHOLE_MAX_HTTP_BODY {
+        let next_len = total_len + astream.rx_buf.length().to_int64()
+        if next_len > max_body {
           send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "payload too large"))
           astream.mode = AdminStreamMode::Done
           astream.rx_buf = Bytes::new(0)
           return Ok(())
         }
-        let next_acc = concat_bytes_local(acc, astream.rx_buf)
+        chunks.push(astream.rx_buf)
         astream.rx_buf = Bytes::new(0)
-        astream.mode = AdminStreamMode::ReadingBody(req_head, next_acc)
+        astream.mode = AdminStreamMode::ReadingBody(req_head, chunks, next_len, max_body)
         return Ok(())
       }
       AdminStreamMode::StreamingDriveUpload(up) => {
@@ -6000,9 +6055,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         astream.rx_buf = Bytes::new(0)
         astream.mode = AdminStreamMode::Done
       }
-      AdminStreamMode::ReadingBody(req_head, acc) => {
-        let body = concat_bytes_local(acc, astream.rx_buf)
-        astream.rx_buf = Bytes::new(0)
+      AdminStreamMode::ReadingBody(req_head, chunks, total_len, max_body) => {
+        let mut final_len = total_len
+        if astream.rx_buf.length() > 0 {
+          final_len = final_len + astream.rx_buf.length().to_int64()
+          if final_len > max_body {
+            send_admin_resp_and_finish(ctx, sid, station_api::json_error(413, "payload too large"))
+            astream.rx_buf = Bytes::new(0)
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          chunks.push(astream.rx_buf)
+          astream.rx_buf = Bytes::new(0)
+        }
+        let body = flatten_bytes_chunks(chunks, final_len.to_int())
         match req_head.expected_cl {
           Some(exp) => {
             if body.length().to_int64() != exp {
@@ -11386,27 +11452,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           }
 
           w17e4d_shutdown(ctx, st)
-          // On `SIGUSR2` hot handover: detach job & live runner handles WITHOUT killing running
-          // processes so the new daemon adopts them seamlessly. On full shutdown: stop them cleanly.
+          // Background jobs & web services outlive station restarts (`station/mb/src/reader/jobs.mbt:135`):
+          // always detach handles without stopping or persisting `stopped` so the next station start adopts them.
+          // Live runners detach on `SIGUSR2` handover and stop cleanly on full shutdown.
           if ctx.is_handover_shutdown() {
             st.live_runners.detach_all_for_handover(ctx, st.core, host_shim::wall_ms())
-            st.core.agents.jobs.detach_all_for_handover()
           } else {
             let runner_stop_ok = st.live_runners.stop_all_on_shutdown(ctx, st.core, host_shim::wall_ms())
             if !runner_stop_ok {
               ctx.log("[whole-daemon] ERROR: full shutdown failed to confirm stop/persistence of all spawning runners")
               shutdown_exit_code = 1
             }
-            let jobs_list = st.core.agents.jobs.list()
-            let w_end = host_shim::wall_ms()
-            for ji in 0..<jobs_list.length() {
-              if station_jobs::job_state_is_up(jobs_list[ji].state) {
-                let _ = st.core.agents.jobs.stop(jobs_list[ji].id, w_end)
-              }
-            }
-            let _ = st.core.agents.jobs.poll_followed(w_end)
-            let _ = st.core.agents.jobs.tick_stops(w_end)
           }
+          st.core.agents.jobs.detach_all_for_handover()
           match st.core.config_file {
             Some(cfg_file) => cfg_file.unwatch()
             None => ()

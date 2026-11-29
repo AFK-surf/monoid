@@ -2780,17 +2780,6 @@ fn WholeAgents::build_domain_handlers(
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }
-      match title_opt {
-        Some(t) => {
-          if t.length() > 0 {
-            match st.update_thread_metadata(tid, Some(t), None, None, None) {
-              Ok(_) => ()
-              Err(e) => return station_tools::error_reply("update_thread_metadata failed: " + e.message)
-            }
-          }
-        }
-        None => ()
-      }
       let card_val_opt : Option[base_codec::Json] = match base_codec::json_get(args, "card") {
         Some(base_codec::Json::Null) | None => None
         Some(c) => Some(c)
@@ -2824,13 +2813,17 @@ fn WholeAgents::build_domain_handlers(
       ) {
         Ok(Some(tr)) => match tr.get("surface") {
           Some(base_codec::Json::Str(sf)) => sf
-          _ => "stillfail"
+          _ => ""
         }
-        _ => "stillfail"
+        _ => ""
+      }
+      let is_stillfail_surface = thread_surface == station_store::STILLFAIL_SURFACE
+      if !is_stillfail_surface && raw_files.length() > 0 {
+        return station_tools::error_reply("attaching files via chat_post is currently only supported on still.fail web/app chats; mention their paths in text instead")
       }
       let mut final_text = text
       let mut resolved_paths = raw_files
-      if thread_surface == "stillfail" && sess_workspace.length() > 0 && (final_text.length() > 0 || resolved_paths.length() > 0) {
+      if is_stillfail_surface && sess_workspace.length() > 0 && (final_text.length() > 0 || resolved_paths.length() > 0) {
         match prepare_local_links(self.jobs.fs, final_text, resolved_paths, sess_workspace) {
           Ok((rewritten, expanded_paths)) => {
             final_text = rewritten
@@ -2850,6 +2843,18 @@ fn WholeAgents::build_domain_handlers(
       } else {
         []
       }
+      // Update thread title only after link/file validation succeeds so failed posts never half-mutate metadata.
+      match title_opt {
+        Some(t) => {
+          if t.length() > 0 {
+            match st.update_thread_metadata(tid, Some(t), None, None, None) {
+              Ok(_) => ()
+              Err(e) => return station_tools::error_reply("update_thread_metadata failed: " + e.message)
+            }
+          }
+        }
+        None => ()
+      }
       let att_json_arr = attachments_to_json(attached_items)
       let att_json_opt = attachments_to_opt_json_str(attached_items)
       if final_text.length() > 0 || card_json_opt is Some(_) || attached_items.length() > 0 {
@@ -2859,7 +2864,7 @@ fn WholeAgents::build_domain_handlers(
           author_kind: "agent",
           author: session,
           agent_identity: None,
-          text: if final_text.length() > 0 { Some(final_text) } else { None },
+          text: Some(final_text),
           attachments: att_json_opt,
           quotes: None,
           declared: kind_opt,
@@ -2883,17 +2888,26 @@ fn WholeAgents::build_domain_handlers(
             let posted_ts = station_store::format_message_ts(now_ms, n)
             match self.on_thread_entry {
               Some(cb) => {
-                let entry_j = build_thread_entry_json(
+                let fallback_entry = build_thread_entry_json(
                   tid,
                   n,
                   posted_ts,
                   "agent",
                   session,
-                  if final_text.length() > 0 { Some(final_text) } else { None },
+                  Some(final_text),
                   now_ms,
                   attachments=att_json_arr,
                   declared=kind_opt,
                   card=card_val_opt,
+                )
+                let entry_j = load_thread_entry_view(
+                  st,
+                  self,
+                  self.config.data_dir,
+                  tid,
+                  n,
+                  None,
+                  fallback_entry,
                 )
                 cb(caller_ws, tid, entry_j, now_ms)
               }
@@ -3724,7 +3738,7 @@ fn WholeAgents::build_domain_handlers(
           let posted_ts = station_store::format_message_ts(now_ms, n)
           match self.on_thread_entry {
             Some(cb) => {
-              let entry_j = build_thread_entry_json(
+              let fallback_entry = build_thread_entry_json(
                 tid,
                 n,
                 posted_ts,
@@ -3733,6 +3747,15 @@ fn WholeAgents::build_domain_handlers(
                 Some(body_text),
                 now_ms,
                 attachments=send_att_json_arr,
+              )
+              let entry_j = load_thread_entry_view(
+                st,
+                self,
+                self.config.data_dir,
+                tid,
+                n,
+                None,
+                fallback_entry,
               )
               cb(target_ws, tid, entry_j, now_ms)
             }
@@ -3941,7 +3964,10 @@ fn WholeAgents::build_domain_handlers(
       match self.jobs.start(req, now_ms) {
         Ok(rec) => {
           match whole_store.persist_job(rec) {
-            Ok(_) => ()
+            Ok(_) => {
+              // Notify listeners (`overview_changed("jobs")` + SQLite sync) only after INSERT commits.
+              (self.jobs.on_job_changed)(rec)
+            }
             Err(e) => {
               let _ = self.jobs.stop(rec.id, now_ms)
               return station_tools::error_reply(e)

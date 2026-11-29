@@ -1445,6 +1445,7 @@ pub fn WholeApi::new(
   let get_home_ws = fn() -> String { auth_policy.home_workspace }
   let station_id_str = auth_policy.station_id
   let request_now_cell : Array[Int64] = [0L]
+  let upload_parts_state = UploadPartsState::new()
 
   let read_op = fn(
     op : String,
@@ -1712,7 +1713,51 @@ pub fn WholeApi::new(
         now_ms,
       ) {
         Ok(item) => return Ok(item.to_json())
-        Err(msg) => return Err(station_api::ApiError::new(400, msg))
+        Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))
+      }
+    }
+    if op == "hub.upload.parts" {
+      let id = match req.param("id") {
+        Some(s) => s
+        None => ""
+      }
+      let name = match req.param("name") {
+        Some(n) => if n.length() > 0 { n } else { "file" }
+        None => "file"
+      }
+      let size = match req.param("size") {
+        Some(s) => match base_codec::parse_int64_str(s) {
+          Some(v) => v
+          None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+        }
+        None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+      }
+      let offset = match req.param("offset") {
+        Some(s) => match base_codec::parse_int64_str(s) {
+          Some(v) => v
+          None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+        }
+        None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+      }
+      let sha256_opt = match req.param("sha256") {
+        Some(s) => if s.length() > 0 { Some(s) } else { None }
+        None => None
+      }
+      match save_staged_upload_part(
+        upload_parts_state,
+        agents.jobs.fs,
+        agents.random_bytes_fn,
+        agents.config.data_dir,
+        id,
+        name,
+        size,
+        offset,
+        sha256_opt,
+        req.body,
+        now_ms,
+      ) {
+        Ok(j) => return Ok(j)
+        Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))
       }
     }
     if op == "hub.thread.messages" && params.length() >= 1 {
@@ -1725,7 +1770,7 @@ pub fn WholeApi::new(
         None => return Err(station_api::ApiError::new(404, "unknown thread " + params[0]))
       }
       let text = match json_field_str(body, "text") {
-        Some(t) => t
+        Some(t) => t.trim()
         None => ""
       }
       // Query real active member sessions of this thread as delivery recipients (ordered so
@@ -1815,9 +1860,9 @@ pub fn WholeApi::new(
             }
           }
           // Publish complete `"thread"` SSE event matching `GET /threads/:id/entries`
-          // (`readops_views::entry_json`: always includes `thread`, `ts`, `attachments`, `quotes`, `client`).
+          // (`readops_views::thread_entries` via `load_thread_entry_view`).
           let eff_ts = station_store::format_message_ts(now_ms, n)
-          let entry_json = build_thread_entry_json(
+          let fallback_entry = build_thread_entry_json(
             tid,
             n,
             eff_ts,
@@ -1828,6 +1873,15 @@ pub fn WholeApi::new(
             attachments=att_json_arr,
             quotes=quotes_json_arr,
             client=client_opt,
+          )
+          let entry_json = load_thread_entry_view(
+            st,
+            agents,
+            agents.config.data_dir,
+            tid,
+            n,
+            Some(req.viewer),
+            fallback_entry,
           )
           emit_thread_message_sse(events, req.viewer.workspace, tid, entry_json, now_ms)
           return Ok(

@@ -780,6 +780,23 @@ pub fn thread_visible_in_ws(
   }
 }
 
+/// Map Pion's rich in-memory `JobState` onto the Node/readops shared SQLite `jobs.state` contract
+/// (`station/src/store/rows.ts:841`, `readops_local/src/jobs_sql.pion:100` `JOBS_UP`):
+/// - `Stopping` persists as `"running"` (the process is still up until confirmed stopped; Pion->Pion
+///   handover restores `Stopping` from `<data>/jobs/state/<id>.json`).
+/// - `Queued` on a web service (`port != None`) persists as `"exited"` (matching Node's restart
+///   backoff representation `state = 'exited' AND port IS NOT NULL`), and `"running"` otherwise.
+pub fn job_state_to_store_str(rec : station_jobs::JobRecord) -> String {
+  match rec.state {
+    station_jobs::JobState::Stopping => "running"
+    station_jobs::JobState::Queued => match rec.port {
+      Some(_) => "exited"
+      None => "running"
+    }
+    _ => station_jobs::job_state_to_str(rec.state)
+  }
+}
+
 fn job_record_to_store(rec : station_jobs::JobRecord) -> station_store::JobRecord {
   station_store::JobRecord::{
     id: rec.id,
@@ -792,7 +809,7 @@ fn job_record_to_store(rec : station_jobs::JobRecord) -> station_store::JobRecor
       None => None
     },
     token: rec.token,
-    state: station_jobs::job_state_to_str(rec.state),
+    state: job_state_to_store_str(rec),
     pgid: match rec.pgid {
       Some(p) => Some(p.to_int64())
       None => None
@@ -814,7 +831,13 @@ fn job_record_to_store(rec : station_jobs::JobRecord) -> station_store::JobRecor
   }
 }
 
-fn job_record_from_store(rec : station_store::JobRecord) -> station_jobs::JobRecord {
+pub fn job_record_from_store(rec : station_store::JobRecord) -> station_jobs::JobRecord {
+  // Use `ran_at ?? started_at` so restarted services (`restarts > 0`) compare their current process
+  // start time against the latest restart timestamp rather than the original `started_at`.
+  let eff_start_ms = match rec.ran_at {
+    Some(t) => Some(t)
+    None => Some(rec.started_at)
+  }
   station_jobs::JobRecord::{
     id: rec.id,
     session: rec.session_key,
@@ -831,7 +854,7 @@ fn job_record_from_store(rec : station_store::JobRecord) -> station_jobs::JobRec
       Some(p) => Some(p.to_int())
       None => None
     },
-    start_time_ms: None,
+    start_time_ms: eff_start_ms,
     exit_code: match rec.exit_code {
       Some(c) => Some(c.to_int())
       None => None
@@ -875,7 +898,7 @@ pub fn WholeStore::persist_job(
   }
 }
 
-/// Update an existing job's state in SQLite `jobs`.
+/// Update an existing job's state in SQLite `jobs` (guarded by `token` to prevent cross-row clobber).
 pub fn WholeStore::update_job_state(
   self : WholeStore,
   rec : station_jobs::JobRecord,
@@ -887,7 +910,7 @@ pub fn WholeStore::update_job_state(
   match station_store::update_job_state(
     st.db,
     rec.id,
-    station_jobs::job_state_to_str(rec.state),
+    job_state_to_store_str(rec),
     match rec.pgid {
       Some(p) => Some(p.to_int64())
       None => None
@@ -899,6 +922,7 @@ pub fn WholeStore::update_job_state(
     rec.ended_at,
     ran_at=rec.ran_at,
     restarts=Some(rec.restarts.to_int64()),
+    token=Some(rec.token),
   ) {
     Ok(_) => Ok(())
     Err(e) => Err("update_job_state failed: " + e.message)
@@ -1022,7 +1046,33 @@ pub fn WholeStore::adopt_active_jobs(
   }
   let mut count = 0
   for i in 0..<running.length() {
-    if jobs.adopt_from_store(job_record_from_store(running[i]), now_ms) {
+    let row = running[i]
+    let jrec = job_record_from_store(row)
+    // SQLite keeps Node-compatible `"running"` while stopping; restore in-memory `Stopping`
+    // from Pion's state file across Pion->Pion handovers (guarded by matching token).
+    if row.state == "running" {
+      let state_p = nodepath::join(jobs.fs.sep, [jobs.jobs_dir, "state", row.id + ".json"])
+      match (jobs.fs.read_file)(state_p) {
+        Some(raw) => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(j) => {
+            let st_s = match base_codec::json_get(j, "state") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            let tok_s = match base_codec::json_get(j, "token") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            if st_s == "stopping" && (tok_s.length() == 0 || tok_s == jrec.token) {
+              jrec.state = station_jobs::JobState::Stopping
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    if jobs.adopt_from_store(jrec, now_ms) {
       count = count + 1
     }
   }
