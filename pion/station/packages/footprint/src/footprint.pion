@@ -4,7 +4,7 @@
 // - Max depth 32 below each walk root, deduplicates hard links (nlink > 1) by (dev, ino)
 // - Shared entry & monotonic-time budget across main walk and sub-walks (rebuildable, .git, uploads)
 // - Full rebuildable rules (named, Elixir, MoonBit up to 8 levels within checkout, Xcode DerivedData,
-//   Cargo CACHEDIR.TAG with non-blocking regular-file-only head read)
+//   Cargo CACHEDIR.TAG and Python virtual environment pyvenv.cfg with non-blocking regular-file-only head reads)
 // - Acyclic data structures with periodic BFS queue compaction to keep RSS bounded
 
 import "base_codec"
