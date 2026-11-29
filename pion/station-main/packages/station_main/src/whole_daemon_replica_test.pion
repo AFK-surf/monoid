@@ -7,7 +7,10 @@
 
 import "base_codec"
 import "station_cloud"
+import "station_pool"
 import "station_replica"
+
+extern "C" fn pion_clock_monotonic_us() -> Int64
 
 fn wdr_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -626,4 +629,248 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
   wdr_assert(!r.peer_offline.contains(ws + "\u{0000}" + p_ref), "Refused/conflict must NOT mark peer offline")
   r.complete_target_err(ws, "peer:" + p_to, "peer v2 bytes RPC timed out", 10000L)
   wdr_assert(r.peer_offline.contains(ws + "\u{0000}" + p_to), "timeout error marks peer offline")
+}
+
+fn wdr_gen_hex64(idx : Int) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  // Encode index uniquely in the first 16 hex chars, mixed across all 256 buckets, plus 48 deterministic hex chars
+  let mut v : Int64 = (idx.to_int64() + 1L) * 2654435761L
+  for p in 0..<16 {
+    let shift = (15 - p) * 4
+    let nib = ((v >> shift) & 15L).to_int()
+    let d = if nib < 0 { nib + 16 } else { nib }
+    sb.write_string(digits.slice(d, d + 1))
+  }
+  // Ensure strict uniqueness by embedding raw idx in hex (8 chars) + zero pad (40 chars)
+  let mut u = idx
+  for p in 0..<8 {
+    let shift = (7 - p) * 4
+    let nib = (u >> shift) & 15
+    sb.write_string(digits.slice(nib, nib + 1))
+  }
+  sb.write_string("0000000000000000000000000000000000000000")
+  sb.to_string()
+}
+
+test "whole_daemon_replica: W2-C' 20,000 chunks bulk offload, stale epoch drop, and <25ms main-thread tick" {
+  let ws = "ws_scale_20k"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let gen = "1700000000000-01234567"
+  let batch = "0000000001-0000000001-01234567.ndjson.zst"
+  let chat_file = "1111111111111111111111111111111111111111111111111111111111111111"
+  let total_chunks = 20000
+  let missing_stride = 80 // 250 missing chunks out of 20,000
+
+  // 1. Build 20,000 transcript chunks + compact 2-level manifest (1:1 with `--compact-heads`)
+  let tr_files : Map[String, Int64] = Map::new()
+  let present_chunks : Map[String, Int64] = Map::new()
+  for i in 0..<total_chunks {
+    let h = wdr_gen_hex64(i)
+    let sz = (1024 + (i % 4096)).to_int64()
+    tr_files.set(h, sz)
+    if (i % missing_stride) != 0 {
+      present_chunks.set("/data/replica/chunks/" + h, sz)
+    }
+  }
+  let encoded_m = match station_replica::encode_transcript_manifest(tr_files) {
+    Ok(m) => m
+    Err(e) => panic("encode 20k manifest failed: " + e)
+  }
+  let m_store : Map[String, Bytes] = Map::new()
+  m_store.set(encoded_m.root_hash, encoded_m.root_bytes)
+  let lkeys = encoded_m.leaves.keys()
+  for i in 0..<lkeys.length() {
+    let lh = lkeys[i]
+    match encoded_m.leaves.get(lh) {
+      Some(le) => m_store.set(lh, le.bytes)
+      None => ()
+    }
+  }
+  let chat_files : Map[String, Int64] = Map::new()
+  chat_files.set(chat_file, 4096L)
+  let compact_head = station_replica::Head::{
+    v: 1,
+    origin: origin,
+    workspace: ws,
+    gen: gen,
+    name: "station-pion",
+    data_dir: "/data",
+    made: 1700000000000L,
+    to: 1700000000000L,
+    batches: [batch],
+    files: chat_files,
+    transcript_files: None,
+    transcript_manifest: Some(encoded_m.root_hash),
+    partial: false,
+    chats: 120,
+    messages: 50000,
+    bytes: 50000000L,
+    runs: [],
+  }
+  let hk1 = replica_head_identity_key(compact_head)
+
+  // 2. Verify O(N log N) sort_strings on 20k hashes completes cleanly
+  let t_sort0 = pion_clock_monotonic_us()
+  let sorted_20k = station_replica::sort_strings(tr_files.keys())
+  let sort_ms = (pion_clock_monotonic_us() - t_sort0) / 1000L
+  wdr_assert(sorted_20k.length() == total_chunks, "sort_strings returns all 20,000 hashes")
+  wdr_assert(sort_ms < 500L, "sort_strings(20k) must finish quickly, got " + sort_ms.to_string() + "ms")
+
+  // 3. Wire deferred async bulk submit queue simulating `station_pool` bulk worker
+  let runner = ReplicaDaemonRunner::new()
+  runner.resolved_sources.set(chat_file, "/data/sessions/s1/attach/pic.png")
+  runner.sources_delta.push((chat_file, "/data/sessions/s1/attach/pic.png"))
+  let pending_jobs : Array[(Int64, String, String, (station_pool::Done) -> Unit)] = []
+  let mut next_bulk_id = 100L
+  let forgotten : Map[Int64, Bool] = Map::new()
+  runner.set_bulk_submit(
+    fn(op : String, args : String, _deadline : Int64, on_done : (station_pool::Done) -> Unit) -> Option[Int64] {
+      let id = next_bulk_id
+      next_bulk_id = next_bulk_id + 1L
+      pending_jobs.push((id, op, args, on_done))
+      Some(id)
+    },
+    fn(id : Int64) -> Unit { forgotten.set(id, true) },
+  )
+
+  // 4. Main-thread tick scheduling: claim + submit_target_plan must be strictly O(1) (< 25ms!)
+  let tkey = "s3:bkt1"
+  wdr_assert(runner.try_claim_target(ws, tkey, hk1, false, 1000L), "claim target for 20k head")
+  let mut received_plan : Option[ReplicaPlannedQueue] = None
+  let t_tick0 = pion_clock_monotonic_us()
+  let head_j = station_replica::head_to_json(compact_head)
+  let ok_sub = runner.submit_target_plan(
+    ws,
+    tkey,
+    compact_head,
+    hk1,
+    head_j,
+    true,
+    1000L,
+    fn(res : Result[ReplicaPlannedQueue, String]) -> Unit {
+      match res {
+        Ok(q) => received_plan = Some(q)
+        Err(e) => panic("unexpected plan error: " + e)
+      }
+    },
+  )
+  let tick_submit_us = pion_clock_monotonic_us() - t_tick0
+  wdr_assert(ok_sub && pending_jobs.length() == 1, "bulk plan job enqueued")
+  wdr_assert(tick_submit_us < 25000L, "main-thread 20k submit_target_plan must be < 25ms, got " + tick_submit_us.to_string() + "us")
+
+  // Subsequent ticks while planning is busy are O(1) no-ops (< 25ms)
+  let t_busy0 = pion_clock_monotonic_us()
+  for _ in 0..<100 {
+    wdr_assert(!runner.try_claim_target(ws, tkey, hk1, false, 1050L), "busy target skipped in O(1)")
+    let _ = runner.sweep_plan_timeouts(1050L)
+  }
+  let busy_100_us = pion_clock_monotonic_us() - t_busy0
+  wdr_assert(busy_100_us < 25000L, "100 steady-state main-thread ticks must be < 25ms, got " + busy_100_us.to_string() + "us")
+
+  // 5. Execute the queued bulk job on `ReplicaBulkWorker` (simulating background worker thread)
+  let worker = ReplicaBulkWorker::new("/data", "/")
+  let read_m = fn(h : String, _max : Int) -> Result[Option[Bytes], String] { Ok(m_store.get(h)) }
+  let stat_f = fn(p : String) -> Option[Int64] {
+    if p == "/data/sessions/s1/attach/pic.png" {
+      Some(4096L)
+    } else if p == "/data/replica/own/" + ws + "/" + gen + "/log/" + batch {
+      Some(8192L)
+    } else {
+      present_chunks.get(p)
+    }
+  }
+  let (jid1, op1, args1, cb1) = pending_jobs[0]
+  let done1 = worker.run_with(
+    station_pool::Job::{ id: jid1, op: op1, args: args1, deadline_ms: 0L, cancel: AtomicInt::new(0) },
+    read_m,
+    stat_f,
+  )
+  wdr_assert(done1.ok, "bulk worker 20k plan succeeded: " + done1.body)
+
+  // 6. Deliver callback on main thread: O(1) header decode + bounded step must be < 25ms!
+  let t_cb0 = pion_clock_monotonic_us()
+  cb1(done1)
+  let cb_us = pion_clock_monotonic_us() - t_cb0
+  wdr_assert(cb_us < 25000L, "main-thread 20k on_done decode must be < 25ms, got " + cb_us.to_string() + "us")
+
+  let plan = match received_plan {
+    Some(q) => q
+    None => panic("expected ReplicaPlannedQueue from bulk callback")
+  }
+  let expected_present = total_chunks - (total_chunks / missing_stride)
+  // 1 chat file + 1 batch + 1 partial_head + present_chunks + 1 final_head
+  let expected_total = 1 + 1 + 1 + expected_present + 1
+  wdr_assert(
+    plan.total_items == expected_total,
+    "planned item count matches exact non-missing count (" + plan.total_items.to_string() + " vs " + expected_total.to_string() + ")",
+  )
+
+  // Verify partial_head_bytes and final_head_bytes match direct `build_upload_head_bytes` byte-for-byte
+  let expected_partial = build_upload_head_bytes(compact_head, true, Some(tr_files), true, Map::new())
+  let expected_final = build_upload_head_bytes(compact_head, true, Some(tr_files), false, Map::new())
+  match plan.partial_head_bytes {
+    Some(pb) => wdr_assert(pb.to_string() == expected_partial.to_string(), "partial_head_bytes matches byte-for-byte")
+    None => panic("expected partial_head_bytes")
+  }
+  wdr_assert(plan.final_head_bytes.to_string() == expected_final.to_string(), "final_head_bytes matches byte-for-byte")
+
+  // Verify item order & O(1) stepping for all 19,754 items
+  let t_step0 = pion_clock_monotonic_us()
+  let mut stepped = 0
+  let mut first_key = ""
+  let mut second_key = ""
+  let mut third_key = ""
+  let mut last_key = ""
+  while true {
+    match plan.next_item() {
+      Some(pi) => {
+        let k = replica_upload_item_key(pi.item)
+        if stepped == 0 {
+          first_key = k
+          wdr_assert(pi.local_path == Some("/data/sessions/s1/attach/pic.png") && pi.file_size == 4096L, "chat file pre-resolved")
+        } else if stepped == 1 {
+          second_key = k
+          wdr_assert(pi.local_path == Some("/data/replica/own/" + ws + "/" + gen + "/log/" + batch) && pi.file_size == 8192L, "batch pre-resolved")
+        } else if stepped == 2 {
+          third_key = k
+        }
+        last_key = k
+        stepped = stepped + 1
+      }
+      None => break
+    }
+  }
+  let step_all_ms = (pion_clock_monotonic_us() - t_step0) / 1000L
+  wdr_assert(stepped == expected_total, "drained all planned items")
+  wdr_assert(first_key == "file:" + chat_file, "chat file first")
+  wdr_assert(second_key == "batch:" + gen + "/" + batch, "batch second")
+  wdr_assert(third_key == "partial_head:" + gen, "partial_head third")
+  wdr_assert(last_key == "head:" + gen, "final head last")
+  wdr_assert(step_all_ms < 250L, "draining all 20k planned items took " + step_all_ms.to_string() + "ms")
+
+  // 7. Stale generation/epoch callback rejection test
+  runner.complete_target_ok(ws, tkey, hk1, 2000L)
+  let head_v2 = station_replica::Head::{ ..compact_head, made: 1700000005000L, to: 1700000005000L }
+  let hk2 = replica_head_identity_key(head_v2)
+  wdr_assert(runner.try_claim_target(ws, tkey, hk2, false, 3000L), "claim target for head v2")
+  let mut stale_fired = false
+  let _ = runner.submit_target_plan(
+    ws,
+    tkey,
+    head_v2,
+    hk2,
+    station_replica::head_to_json(head_v2),
+    true,
+    3000L,
+    fn(_res : Result[ReplicaPlannedQueue, String]) -> Unit { stale_fired = true },
+  )
+  wdr_assert(pending_jobs.length() == 2, "second bulk plan queued")
+  let (stale_jid, _, _, stale_cb) = pending_jobs[1]
+  // Simulate timeout / epoch advance before late callback arrives
+  let timed = runner.sweep_plan_timeouts(3000L + REPLICA_PLAN_TIMEOUT_MS + 1L)
+  wdr_assert(timed == 1 && forgotten.contains(stale_jid), "timed-out bulk plan forgotten and epoch bumped")
+  // Late delivery of stale epoch callback MUST be safely dropped!
+  stale_cb(done1)
+  wdr_assert(!stale_fired && runner.stale_plan_drops == 1, "stale generation/epoch callback safely dropped")
 }

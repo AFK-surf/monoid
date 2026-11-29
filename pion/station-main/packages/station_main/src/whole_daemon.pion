@@ -12475,14 +12475,28 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     },
     start_threads: fn(s : Scope) -> Unit {
       let interactive = read_threads_wanted()
-      if interactive <= 0 {
-        return
-      }
       match state_opt {
         Some(st) => {
           let db_path = st.core.store.db_path
           let data_dir = st.core.agents.config.data_dir
           let sep = st.core.agents.jobs.fs.sep
+          // Bulk worker for replica upload planning (`read_pool.serve(true, ...)`): keeps 20k-chunk
+          // manifest reads, sorting, lstat path resolution, and head encoding off the main loop.
+          spawn(s, fn() -> Unit {
+            let worker = ReplicaBulkWorker::new(data_dir, sep)
+            read_pool.serve(true, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
+              worker.run(job)
+            })
+          })
+          st.replica_runner.set_bulk_submit(
+            fn(op : String, args : String, deadline_ms : Int64, on_done : (station_pool::Done) -> Unit) -> Option[Int64] {
+              read_client.submit(op, args, true, deadline_ms, on_done)
+            },
+            fn(id : Int64) -> Unit { read_client.forget(id) },
+          )
+          if interactive <= 0 {
+            return
+          }
           let mut w = 0
           while w < interactive {
             spawn(s, fn() -> Unit {
@@ -12565,7 +12579,10 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       wal_ckpt_inflight = false
       wal_ckpt_started_ms = 0L
       match state_opt {
-        Some(st) => st.core.api.read_offload.clear_submit()
+        Some(st) => {
+          st.core.api.read_offload.clear_submit()
+          st.replica_runner.clear_bulk_submit()
+        }
         None => ()
       }
       read_client.close()
