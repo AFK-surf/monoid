@@ -2779,6 +2779,7 @@ pub struct CommaIndexSyncState {
   pub mut last_held : Option[CommaIndexHeld]
   pub mut rate_limit_until_ms : Int64
   pub mut dirty : Bool
+  pub mut inflight : Bool
   pub mut row_hashes : Map[String, String]
   pub mut row_revs : Map[String, Int64]
   pub mut cached_rows : Array[CommaIndexRow]
@@ -2796,6 +2797,7 @@ pub fn CommaIndexSyncState::new(method : String, epoch : String, rev : Int64, pr
     last_held: None,
     rate_limit_until_ms: 0L,
     dirty: true,
+    inflight: false,
     row_hashes: Map::new(),
     row_revs: Map::new(),
     cached_rows: [],
@@ -2892,6 +2894,7 @@ pub fn CommaIndexSyncState::clear_rate_limit(self : CommaIndexSyncState) -> Unit
 }
 
 pub fn CommaIndexSyncState::on_error(self : CommaIndexSyncState, err : String, now_ms : Int64) -> CommaIndexSyncAction {
+  self.inflight = false
   if err == "rate_limited" {
     self.rate_limit_until_ms = now_ms + 1000L
     return CommaIndexSyncAction::RateLimited(1000L)
@@ -2905,6 +2908,7 @@ pub fn CommaIndexSyncState::on_answer(
   rows_after_since : Array[CommaIndexRow],
   wire : (CommaIndexRow) -> Option[base_codec::Json],
 ) -> CommaIndexSyncAction {
+  self.inflight = false
   let held = match comma_held_from(res) {
     Some(h) => h
     None => return CommaIndexSyncAction::Stop("invalid held answer")

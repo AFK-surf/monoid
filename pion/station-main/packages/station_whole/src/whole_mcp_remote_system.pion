@@ -176,10 +176,11 @@ pub struct DeferredMcpCapture {
   pub mut cur_rpc_id : Option[base_codec::Json]
   pub mut pending : Option[DeferredMcpIntent]
   pub mut custom_deferred : Bool
+  pub mut custom_immediate_body : Option[String]
 }
 
 pub fn DeferredMcpCapture::new() -> DeferredMcpCapture {
-  DeferredMcpCapture::{ cur_conn_id: -1, cur_rpc_id: None, pending: None, custom_deferred: false }
+  DeferredMcpCapture::{ cur_conn_id: -1, cur_rpc_id: None, pending: None, custom_deferred: false, custom_immediate_body: None }
 }
 
 pub fn DeferredMcpCapture::reset_for_request(
@@ -191,6 +192,7 @@ pub fn DeferredMcpCapture::reset_for_request(
   self.cur_rpc_id = rpc_id
   self.pending = None
   self.custom_deferred = false
+  self.custom_immediate_body = None
 }
 
 pub fn DeferredMcpCapture::mark_custom_deferred(self : DeferredMcpCapture) -> Unit {
@@ -200,6 +202,16 @@ pub fn DeferredMcpCapture::mark_custom_deferred(self : DeferredMcpCapture) -> Un
 pub fn DeferredMcpCapture::take_custom_deferred(self : DeferredMcpCapture) -> Bool {
   let out = self.custom_deferred
   self.custom_deferred = false
+  out
+}
+
+pub fn DeferredMcpCapture::set_custom_immediate_body(self : DeferredMcpCapture, body : String) -> Unit {
+  self.custom_immediate_body = Some(body)
+}
+
+pub fn DeferredMcpCapture::take_custom_immediate_body(self : DeferredMcpCapture) -> Option[String] {
+  let out = self.custom_immediate_body
+  self.custom_immediate_body = None
   out
 }
 

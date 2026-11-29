@@ -3,7 +3,10 @@
 
 import "base_codec"
 import "station_cloud"
+import "station_connects"
 import "station_mesh"
+import "station_tools"
+import "station_whole"
 
 fn wdc_test_cloud_store(ws : String, origin : String, gw_keys : Array[String], peer_id : String) -> station_cloud::CloudStore {
   let mem = station_cloud::MemCloudFs::new()
@@ -176,6 +179,191 @@ test "Wave B3b R3: real PEER_BYTES_ALPN (v2) outbound ALPN selection & binary re
   let out_str = bytes_to_str_local(out_frame, out_frame.length())
   if out_str.contains("\"bytes\":true") || !out_str.contains("\"outflow.read\"") {
     panic("outflow.read request frame unexpected: " + out_str)
+  }
+}
+
+test "Wave B3b R4: remote chat_post sync errors never hang Defer, upload loop breaks on sync fail, out-of-order async preserves order" {
+  let make_att = fn(name : String, path : String) -> station_whole::AttachmentItem {
+    station_whole::AttachmentItem::{
+      name: name,
+      path: path,
+      size: 4L,
+      width: None,
+      height: None,
+      thumbhash: None,
+      duration: None,
+      frames: None,
+    }
+  }
+  let make_req = fn(files : Array[station_whole::AttachmentItem]) -> station_whole::ExternalPostRequest {
+    station_whole::ExternalPostRequest::{
+      thread_id: 1L,
+      surface: "slack:T1",
+      channel: "C1",
+      thread_ts: "1700.1",
+      connect_id: "sl1@peer1",
+      reply_to: None,
+      text: "hello",
+      files: files,
+      card: None,
+      kind: None,
+      post_key: "pk1",
+    }
+  }
+  let finalize_fn = fn(res : Result[Option[String], String]) -> station_tools::ToolReply {
+    match res {
+      Ok(Some(ts)) => station_tools::text_reply("{\"ts\":\"" + ts + "\"}")
+      Ok(None) => station_tools::text_reply("{}")
+      Err(e) => station_tools::error_reply(e)
+    }
+  }
+
+  // 1. Missing attachment file -> immediate error body captured BEFORE Defer, async HTTP never called
+  let cap1 = station_whole::DeferredMcpCapture::new()
+  cap1.reset_for_request(10, Some(base_codec::json_int(1)))
+  let async_sent_1 : Array[String] = []
+  let ok1 = dispatch_remote_external_post_deferred(
+    cap1,
+    make_req([make_att("missing.png", "/nope/missing.png")]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { None },
+    fn(_p, _w, _r, _cb) { () },
+    fn(_p, _w, _r, _b, _cb) { 1L },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_1.push(body) },
+    finalize_fn,
+  )
+  if !ok1 || async_sent_1.length() != 0 {
+    panic("missing file must not invoke async HTTP responder")
+  }
+  match cap1.take_custom_immediate_body() {
+    Some(b) => if !b.contains("failed to read attachment: missing.png") || !b.contains("\"isError\":true") { panic("unexpected immediate body: " + b) }
+    None => panic("missing file must populate custom_immediate_body instead of hanging Defer")
+  }
+  if cap1.take_custom_deferred() {
+    panic("missing file must not mark custom_deferred")
+  }
+
+  // 2. Synchronous ask_upload_fn error (e.g. outbound peer queue full) -> breaks loop on file 0, populates immediate body
+  let cap2 = station_whole::DeferredMcpCapture::new()
+  cap2.reset_for_request(11, Some(base_codec::json_int(2)))
+  let upload_calls : Array[Int] = [0]
+  let async_sent_2 : Array[String] = []
+  let ok2 = dispatch_remote_external_post_deferred(
+    cap2,
+    make_req([make_att("a.png", "/ok/a.png"), make_att("b.png", "/ok/b.png")]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { Some("DATA".to_bytes()) },
+    fn(_p, _w, _r, _cb) { () },
+    fn(_p, _w, _r, _b, cb) {
+      upload_calls[0] = upload_calls[0] + 1
+      cb(Err("outbound peer queue full"))
+      0L
+    },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_2.push(body) },
+    finalize_fn,
+  )
+  if !ok2 || upload_calls[0] != 1 || async_sent_2.length() != 0 {
+    panic("sync upload failure must break loop after file 1 and not call async HTTP")
+  }
+  match cap2.take_custom_immediate_body() {
+    Some(b) => if !b.contains("outbound peer queue full") || !b.contains("\"isError\":true") { panic("unexpected sync upload err body: " + b) }
+    None => panic("sync upload error must populate custom_immediate_body")
+  }
+
+  // 3. Synchronous ask_post_fn error on 0-file remote post -> populates immediate body
+  let cap3 = station_whole::DeferredMcpCapture::new()
+  cap3.reset_for_request(12, Some(base_codec::json_int(3)))
+  let async_sent_3 : Array[String] = []
+  let _ = dispatch_remote_external_post_deferred(
+    cap3,
+    make_req([]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { None },
+    fn(_p, _w, _r, cb) { cb(Err("invalid peer station id")) },
+    fn(_p, _w, _r, _b, _cb) { 0L },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_3.push(body) },
+    finalize_fn,
+  )
+  if async_sent_3.length() != 0 {
+    panic("sync post error must not call async HTTP")
+  }
+  match cap3.take_custom_immediate_body() {
+    Some(b) => if !b.contains("invalid peer station id") { panic("unexpected sync post err: " + b) }
+    None => panic("sync post error must populate custom_immediate_body")
+  }
+
+  // 4. Async out-of-order upload completion -> defers cleanly, posts files in exact original order [a.png, b.png]
+  let cap4 = station_whole::DeferredMcpCapture::new()
+  cap4.reset_for_request(13, Some(base_codec::json_int(4)))
+  let pending_uploads : Array[(Result[base_codec::Json, String]) -> Unit] = []
+  let post_reqs : Array[base_codec::Json] = []
+  let async_sent_4 : Array[String] = []
+  let _ = dispatch_remote_external_post_deferred(
+    cap4,
+    make_req([make_att("a.png", "/ok/a.png"), make_att("b.png", "/ok/b.png")]),
+    "peer-1",
+    "ws-1",
+    "sl1",
+    "peer-1",
+    fn(_p) { Some("DATA".to_bytes()) },
+    fn(_p, _w, req_j, cb) {
+      post_reqs.push(req_j)
+      cb(Ok(base_codec::json_str("1700.999")))
+    },
+    fn(_p, _w, _r, _b, cb) {
+      pending_uploads.push(cb)
+      pending_uploads.length().to_int64()
+    },
+    fn(_id) { true },
+    fn(_cid, body) { async_sent_4.push(body) },
+    finalize_fn,
+  )
+  if cap4.take_custom_immediate_body() is Some(_) || !cap4.take_custom_deferred() {
+    panic("async uploads must enter Defer without immediate body")
+  }
+  // Complete slot 1 (b.png) BEFORE slot 0 (a.png)
+  (pending_uploads[1])(Ok(base_codec::json_obj([("path", base_codec::json_str("/run/b.png"))])))
+  (pending_uploads[0])(Ok(base_codec::json_obj([("path", base_codec::json_str("/run/a.png"))])))
+  if post_reqs.length() != 1 || async_sent_4.length() != 1 {
+    panic("expected 1 post request and 1 async HTTP reply")
+  }
+  let post_s = base_codec::json_stringify(post_reqs[0])
+  let idx_a = station_connects::str_index_of(post_s, "/run/a.png", 0)
+  let idx_b = station_connects::str_index_of(post_s, "/run/b.png", 0)
+  if idx_a <= 0 || idx_b <= idx_a {
+    panic("staged files must preserve original order [a.png, b.png]: " + post_s)
+  }
+  if !async_sent_4[0].contains("1700.999") {
+    panic("async HTTP reply must contain real remote ts: " + async_sent_4[0])
+  }
+
+  // 5. P2: CommaIndexSyncState::inflight resets on on_answer and on_error
+  let idx_st = station_connects::CommaIndexSyncState::new("task.index", "ep.gc1", 1L)
+  idx_st.inflight = true
+  let _ = idx_st.on_error("rate_limited", 1000L)
+  if idx_st.inflight {
+    panic("on_error must clear inflight")
+  }
+  idx_st.inflight = true
+  let ans = match base_codec::json_parse("{\"epoch\":\"ep.gc1\",\"through\":1}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  let _ = idx_st.on_answer(ans, [], fn(_r) { None })
+  if idx_st.inflight {
+    panic("on_answer must clear inflight")
   }
 }
 

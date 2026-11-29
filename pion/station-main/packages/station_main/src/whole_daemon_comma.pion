@@ -9,6 +9,7 @@ import "station_cloud"
 import "station_connects"
 import "station_mesh"
 import "station_sys"
+import "station_tools"
 import "station_whole"
 
 fn wdc_str(j : base_codec::Json, key : String) -> String {
@@ -194,7 +195,7 @@ fn comma_send_next_index_page_from_cache(
   kind : String,
   sync_st : station_connects::CommaIndexSyncState,
 ) -> Unit {
-  if st.connects.read_only_handover || st.core.api.read_only_handover {
+  if st.connects.read_only_handover || st.core.api.read_only_handover || sync_st.inflight {
     return
   }
   let held = match sync_st.last_held {
@@ -207,14 +208,20 @@ fn comma_send_next_index_page_from_cache(
     }
     match station_connects::comma_build_next_index_page(sync_st.epoch, sync_st.rev, sync_st.reset_floor, held, sync_st.cached_rows, wire) {
       Some(page) => {
-        let _ = st.connects.comma_send_index_page(connect_id, "task.index", page)
+        match st.connects.comma_send_index_page(connect_id, "task.index", page) {
+          Ok(_) => sync_st.inflight = true
+          Err(_) => ()
+        }
       }
       None => ()
     }
   } else if kind == "stats" {
     match station_connects::comma_build_next_index_page(sync_st.epoch, sync_st.rev, sync_st.reset_floor, held, sync_st.cached_rows, station_connects::comma_stats_wire) {
       Some(page) => {
-        let _ = st.connects.comma_send_index_page(connect_id, "stats.index", page)
+        match st.connects.comma_send_index_page(connect_id, "stats.index", page) {
+          Ok(_) => sync_st.inflight = true
+          Err(_) => ()
+        }
       }
       None => ()
     }
@@ -278,6 +285,9 @@ pub fn comma_index_on_tick(
       let kind = kinds[ki]
       match st.comma_index_states.get(cid + ":" + kind) {
         Some(sync_st) => {
+          if sync_st.inflight {
+            continue
+          }
           if sync_st.is_rate_limit_ready(now_ms) {
             sync_st.clear_rate_limit()
             comma_push_next_index_page(ctx, st, cid, meta.ws, kind, now_ms)
@@ -330,14 +340,20 @@ pub fn comma_on_index_reply(
         }
         match sync_st.on_answer(ans, sync_st.cached_rows, wire) {
           station_connects::CommaIndexSyncAction::SendPage(page) => {
-            let _ = st.connects.comma_send_index_page(connect_id, "task.index", page)
+            match st.connects.comma_send_index_page(connect_id, "task.index", page) {
+              Ok(_) => sync_st.inflight = true
+              Err(_) => ()
+            }
           }
           _ => ()
         }
       } else {
         match sync_st.on_answer(ans, sync_st.cached_rows, station_connects::comma_stats_wire) {
           station_connects::CommaIndexSyncAction::SendPage(page) => {
-            let _ = st.connects.comma_send_index_page(connect_id, "stats.index", page)
+            match st.connects.comma_send_index_page(connect_id, "stats.index", page) {
+              Ok(_) => sync_st.inflight = true
+              Err(_) => ()
+            }
           }
           _ => ()
         }
@@ -388,8 +404,10 @@ pub fn comma_on_connected_sync(
   st.connects.comma_on_fresh_event(connect_id)
   if in_scope {
     let t_st = comma_get_or_init_index_state(st, connect_id, "task", ctx.station_key.id)
+    t_st.inflight = false
     t_st.mark_dirty()
     let s_st = comma_get_or_init_index_state(st, connect_id, "stats", ctx.station_key.id)
+    s_st.inflight = false
     s_st.mark_dirty()
     comma_push_next_index_page(ctx, st, connect_id, ws, "task", now_ms)
     comma_push_next_index_page(ctx, st, connect_id, ws, "stats", now_ms)
@@ -1455,4 +1473,194 @@ pub fn handle_daemon_alpn_line_rpc(
   }
   let wire = (base_codec::json_stringify(reply_j) + "\n").to_bytes()
   ctx.reply_peer_rpc(sid, wire, None, false, is_front)
+}
+
+/// Pure, testable dispatcher for deferred cross-station `chat_post` over `PEER_BYTES_ALPN` (v2).
+/// Guarantees synchronous failures (missing/oversized attachment OR synchronous `ask_peer_rpc`
+/// errors like `invalid peer station id` / `outbound peer queue full`) are captured in
+/// `capture.custom_immediate_body` instead of calling `send_async_http` before `HandlerAction::Defer`,
+/// preventing `/mcp` hangs while preserving attachment order and cancelling remaining uploads on error.
+pub fn dispatch_remote_external_post_deferred(
+  capture : station_whole::DeferredMcpCapture,
+  req : station_whole::ExternalPostRequest,
+  target_station : String,
+  ws_for : String,
+  raw_id : String,
+  raw_origin : String,
+  read_bytes_fn : (String) -> Option[Bytes],
+  ask_post_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  ask_upload_fn : (String, String, base_codec::Json, Bytes, (Result[base_codec::Json, String]) -> Unit) -> Int64,
+  cancel_rpc_fn : (Int64) -> Bool,
+  send_async_http_fn : (Int, String) -> Unit,
+  finalize_cb : (Result[Option[String], String]) -> station_tools::ToolReply,
+) -> Bool {
+  let conn_id = capture.cur_conn_id
+  if conn_id < 0 {
+    return false
+  }
+  let rpc_id = match capture.cur_rpc_id {
+    Some(id) => id
+    None => base_codec::json_null()
+  }
+  let format_reply_body = fn(res : Result[Option[String], String]) -> String {
+    let reply = finalize_cb(res)
+    let mut text_out = ""
+    if reply.content.length() > 0 {
+      match reply.content[0] {
+        station_tools::ContentItem::Text(s) => text_out = s
+        _ => ()
+      }
+    }
+    let ended_meta : Option[base_codec::Json] = if reply.ends_turn {
+      Some(base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))]))
+    } else {
+      None
+    }
+    encode_mcp_tool_rpc_result(rpc_id, text_out, reply.is_error, ended_meta=ended_meta)
+  }
+
+  // Scheme 1: Validate & read all local attachments BEFORE marking deferred.
+  let local_blobs : Array[(String, Bytes)] = []
+  for fi in 0..<req.files.length() {
+    let att = req.files[fi]
+    let raw = match read_bytes_fn(att.path) {
+      Some(b) => b
+      None => {
+        capture.set_custom_immediate_body(format_reply_body(Err("failed to read attachment: " + att.name)))
+        return true
+      }
+    }
+    if raw.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+      capture.set_custom_immediate_body(format_reply_body(Err("attachment exceeds 50 MiB limit: " + att.name)))
+      return true
+    }
+    local_blobs.push((att.name, raw))
+  }
+
+  // Scheme 2: Guard `in_handler` so any synchronous callback from `ask_post_fn`/`ask_upload_fn`
+  // (e.g. `invalid peer station id` or `outbound peer queue full`) stores `custom_immediate_body`
+  // instead of attempting `respond_with_callbacks` before `HandlerAction::Defer`.
+  let in_handler : Array[Bool] = [true]
+  let send_deferred_reply = fn(res : Result[Option[String], String]) -> Unit {
+    let body = format_reply_body(res)
+    if in_handler[0] {
+      capture.set_custom_immediate_body(body)
+    } else {
+      send_async_http_fn(conn_id, body)
+    }
+  }
+
+  let dispatch_remote_post = fn(staged : Array[base_codec::Json]) -> Unit {
+    let post_req = build_connect_call_post_with_files_request(
+      ws_for,
+      raw_id,
+      raw_origin,
+      req.channel,
+      req.thread_ts,
+      req.reply_to,
+      req.text,
+      staged,
+      req.card,
+    )
+    ask_post_fn(
+      target_station,
+      ws_for,
+      post_req,
+      fn(post_res : Result[base_codec::Json, String]) -> Unit {
+        match post_res {
+          Ok(base_codec::Json::Str(ts_s)) => send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
+          Ok(j) => {
+            let ts_s = match base_codec::json_get(j, "ts") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
+          }
+          Err(e) => send_deferred_reply(Err("remote connect.call post failed: " + e))
+        }
+      },
+    )
+  }
+
+  if local_blobs.length() == 0 {
+    capture.mark_custom_deferred()
+    dispatch_remote_post([])
+    in_handler[0] = false
+    return true
+  }
+
+  capture.mark_custom_deferred()
+  let n_files = local_blobs.length()
+  let staged_slots : Array[Option[base_codec::Json]] = []
+  for _ in 0..<n_files {
+    staged_slots.push(None)
+  }
+  let upload_failed : Array[Bool] = [false]
+  let remaining : Array[Int] = [n_files]
+  let ask_ids : Array[Int64] = []
+  for fi in 0..<n_files {
+    // P2: Stop issuing further uploads if an earlier upload failed synchronously.
+    if upload_failed[0] {
+      break
+    }
+    let slot_idx = fi
+    let (fname, fbytes) = local_blobs[fi]
+    let up_req = build_connect_call_upload_request(ws_for, raw_id, raw_origin, fname, fbytes.length().to_int64())
+    let aid = ask_upload_fn(
+      target_station,
+      ws_for,
+      up_req,
+      fbytes,
+      fn(up_res : Result[base_codec::Json, String]) -> Unit {
+        if upload_failed[0] {
+          return
+        }
+        match up_res {
+          Err(err_msg) => {
+            upload_failed[0] = true
+            for ci in 0..<ask_ids.length() {
+              let _ = cancel_rpc_fn(ask_ids[ci])
+            }
+            send_deferred_reply(Err("remote connect.call upload failed for " + fname + ": " + err_msg))
+          }
+          Ok(up_j) => {
+            let spath = match base_codec::json_get(up_j, "path") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            if spath.length() == 0 {
+              upload_failed[0] = true
+              for ci in 0..<ask_ids.length() {
+                let _ = cancel_rpc_fn(ask_ids[ci])
+              }
+              send_deferred_reply(Err("remote connect.call upload returned empty staged path for " + fname))
+              return
+            }
+            staged_slots[slot_idx] = Some(
+              base_codec::json_obj([
+                ("path", base_codec::json_str(spath)),
+                ("name", base_codec::json_str(fname)),
+              ]),
+            )
+            remaining[0] = remaining[0] - 1
+            if remaining[0] == 0 {
+              let ordered : Array[base_codec::Json] = []
+              for oi in 0..<n_files {
+                match staged_slots[oi] {
+                  Some(item) => ordered.push(item)
+                  None => ()
+                }
+              }
+              dispatch_remote_post(ordered)
+            }
+          }
+        }
+      },
+    )
+    if aid > 0L {
+      ask_ids.push(aid)
+    }
+  }
+  in_handler[0] = false
+  true
 }

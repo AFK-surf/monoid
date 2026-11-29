@@ -10315,6 +10315,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               }
             }
             station_whole::McpHttpOrDefer::Immediate(r) => {
+              match mcp_defer_capture.take_custom_immediate_body() {
+                Some(imm_body) => {
+                  let _ = mcp_defer_capture.take_custom_deferred()
+                  return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, imm_body))
+                }
+                None => ()
+              }
               if mcp_defer_capture.take_custom_deferred() {
                 return station_http::HandlerAction::Defer
               }
@@ -10644,7 +10651,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       }
       // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
       // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
-      // order, cancelling remaining uploads on failure, and returning the real `ts` or `Err` to the agent.
+      // order, cancelling remaining uploads on failure, and returning immediate JSON on sync errors.
       core.agents.on_external_post_async = Some(fn(
         req : station_whole::ExternalPostRequest,
         finalize_cb : (Result[Option[String], String]) -> station_tools::ToolReply,
@@ -10657,38 +10664,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           Some(r) => r
           None => return false
         }
-        let conn_id = mcp_defer_capture.cur_conn_id
-        let rpc_id_opt = mcp_defer_capture.cur_rpc_id
-        if conn_id < 0 {
-          return false
-        }
-        let rpc_id = match rpc_id_opt {
-          Some(id) => id
-          None => base_codec::json_null()
-        }
-        let send_deferred_reply = fn(res : Result[Option[String], String]) -> Unit {
-          let reply = finalize_cb(res)
-          let mut text_out = ""
-          if reply.content.length() > 0 {
-            match reply.content[0] {
-              station_tools::ContentItem::Text(s) => text_out = s
-              _ => ()
-            }
-          }
-          let ended_meta : Option[base_codec::Json] = if reply.ends_turn {
-            Some(base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))]))
-          } else {
-            None
-          }
-          let body = encode_mcp_tool_rpc_result(rpc_id, text_out, reply.is_error, ended_meta=ended_meta)
-          if mcp_srv.has_live_conn(conn_id) {
-            let _ = mcp_srv.respond_with_callbacks(
-              conn_id,
-              station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)),
-              mcp_cb,
-            )
-          }
-        }
         let at_idx = station_connects::str_index_of(cid, "@", 0)
         let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
         let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
@@ -10696,127 +10671,28 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           Some(m) => m.ws
           None => core.config.home_workspace
         }
-        let dispatch_remote_post = fn(staged : Array[base_codec::Json]) -> Unit {
-          let post_req = build_connect_call_post_with_files_request(
-            ws_for,
-            raw_id,
-            raw_origin,
-            req.channel,
-            req.thread_ts,
-            req.reply_to,
-            req.text,
-            staged,
-            req.card,
-          )
-          ctx.ask_peer_rpc(
-            rec.station,
-            ws_for,
-            post_req,
-            fn(post_res : Result[base_codec::Json, String]) -> Unit {
-              match post_res {
-                Ok(base_codec::Json::Str(ts_s)) => send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
-                Ok(j) => {
-                  let ts_s = match base_codec::json_get(j, "ts") {
-                    Some(base_codec::Json::Str(s)) => s
-                    _ => ""
-                  }
-                  send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
-                }
-                Err(e) => send_deferred_reply(Err("remote connect.call post failed: " + e))
-              }
-            },
-          )
-        }
-        if req.files.length() == 0 {
-          mcp_defer_capture.mark_custom_deferred()
-          dispatch_remote_post([])
-          return true
-        }
-        let local_blobs : Array[(String, Bytes)] = []
-        for fi in 0..<req.files.length() {
-          let att = req.files[fi]
-          let raw = match (core.agents.jobs.fs.read_bytes)(att.path) {
-            Some(b) => b
-            None => {
-              mcp_defer_capture.mark_custom_deferred()
-              send_deferred_reply(Err("failed to read attachment: " + att.name))
-              return true
+        dispatch_remote_external_post_deferred(
+          mcp_defer_capture,
+          req,
+          rec.station,
+          ws_for,
+          raw_id,
+          raw_origin,
+          core.agents.jobs.fs.read_bytes,
+          fn(peer, ws, rpc_req, on_done) { ctx.ask_peer_rpc(peer, ws, rpc_req, on_done) },
+          fn(peer, ws, rpc_req, body, on_done) { ctx.ask_peer_rpc_with_bytes(peer, ws, rpc_req, body, on_done) },
+          fn(aid) { ctx.cancel_peer_rpc(aid) },
+          fn(conn_id, body) {
+            if mcp_srv.has_live_conn(conn_id) {
+              let _ = mcp_srv.respond_with_callbacks(
+                conn_id,
+                station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)),
+                mcp_cb,
+              )
             }
-          }
-          if raw.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
-            mcp_defer_capture.mark_custom_deferred()
-            send_deferred_reply(Err("attachment exceeds 50 MiB limit: " + att.name))
-            return true
-          }
-          local_blobs.push((att.name, raw))
-        }
-        mcp_defer_capture.mark_custom_deferred()
-        let n_files = local_blobs.length()
-        let staged_slots : Array[Option[base_codec::Json]] = []
-        for _ in 0..<n_files {
-          staged_slots.push(None)
-        }
-        let upload_failed : Array[Bool] = [false]
-        let remaining : Array[Int] = [n_files]
-        let ask_ids : Array[Int64] = []
-        for fi in 0..<n_files {
-          let slot_idx = fi
-          let (fname, fbytes) = local_blobs[fi]
-          let up_req = build_connect_call_upload_request(ws_for, raw_id, raw_origin, fname, fbytes.length().to_int64())
-          let aid = ctx.ask_peer_rpc_with_bytes(
-            rec.station,
-            ws_for,
-            up_req,
-            fbytes,
-            fn(up_res : Result[base_codec::Json, String]) -> Unit {
-              if upload_failed[0] {
-                return
-              }
-              match up_res {
-                Err(err_msg) => {
-                  upload_failed[0] = true
-                  for ci in 0..<ask_ids.length() {
-                    let _ = ctx.cancel_peer_rpc(ask_ids[ci])
-                  }
-                  send_deferred_reply(Err("remote connect.call upload failed for " + fname + ": " + err_msg))
-                }
-                Ok(up_j) => {
-                  let spath = match base_codec::json_get(up_j, "path") {
-                    Some(base_codec::Json::Str(s)) => s
-                    _ => ""
-                  }
-                  if spath.length() == 0 {
-                    upload_failed[0] = true
-                    for ci in 0..<ask_ids.length() {
-                      let _ = ctx.cancel_peer_rpc(ask_ids[ci])
-                    }
-                    send_deferred_reply(Err("remote connect.call upload returned empty staged path for " + fname))
-                    return
-                  }
-                  staged_slots[slot_idx] = Some(
-                    base_codec::json_obj([
-                      ("path", base_codec::json_str(spath)),
-                      ("name", base_codec::json_str(fname)),
-                    ]),
-                  )
-                  remaining[0] = remaining[0] - 1
-                  if remaining[0] == 0 {
-                    let ordered : Array[base_codec::Json] = []
-                    for oi in 0..<n_files {
-                      match staged_slots[oi] {
-                        Some(item) => ordered.push(item)
-                        None => ()
-                      }
-                    }
-                    dispatch_remote_post(ordered)
-                  }
-                }
-              }
-            },
-          )
-          ask_ids.push(aid)
-        }
-        true
+          },
+          finalize_cb,
+        )
       })
       core.api.hooks.resolved_update_channel = Some(fn() -> String {
         resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
