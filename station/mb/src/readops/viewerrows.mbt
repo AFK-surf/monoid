@@ -150,8 +150,8 @@ fn js_number(text : String) -> Double {
 
 ///|
 /// views.ts `chats`: the viewer's list (or the archive's, `archived`), of `scope`'s rows or whole.
-fn viewer_chats(db : @sql.Db, known : Known, viewer : Json, words : Json, archived : Bool, scope : Scope?) -> Array[Json] raise {
-  let rows = shared_rows(db, known, scope, archived~).filter(r => sees(viewer, r.value("ws").unwrap_or(Json::null())))
+fn viewer_chats(db : @sql.Db, known : Known, viewer : Json, words : Json, archived : Bool, scope : Scope?, skip_said? : Bool = false) -> Array[Json] raise {
+  let rows = shared_rows(db, known, scope, archived~, skip_said~).filter(r => sees(viewer, r.value("ws").unwrap_or(Json::null())))
   let email = match viewer.value("email") { Some(String(e)) => e; _ => "" }
   let threads = rows.filter_map(r => match r.value("thread") { Some(Number(_, ..) as t) => Some(t); _ => None })
   let keys = rows.filter_map(r => match r.value("id") { Some(String(k)) => Some(k); _ => None })
@@ -278,9 +278,11 @@ pub fn viewer_chat_rows(db : @sql.Db, host : @host.Host, data : String, sep : St
   let known = Known::of(host, data, sep, ask)
   let sessions = keys_arg(args.value("sessions")).unwrap_or([])
   let threads = match args.value("threads") { Some(Array(t)) => t; _ => [] }
-  let scope = scope_of(db, sessions, threads)
+  let archived = match args.value("archived") { Some(True) => true; _ => false }
+  let viewer = args.value("viewer").unwrap_or(Json::null())
+  let scope = scope_of_for_viewer(db, viewer, sessions, threads)
   {
-    "rows": Json::array(viewer_chats(db, known, args.value("viewer").unwrap_or(Json::null()), args.value("words").unwrap_or(Json::null()), false, Some(scope))),
+    "rows": Json::array(viewer_chats(db, known, viewer, args.value("words").unwrap_or(Json::null()), archived, Some(scope), skip_said=archived)),
     "scope": Json::array(scope.rows.map(Json::string)),
   }
 }

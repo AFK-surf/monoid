@@ -5,7 +5,7 @@
 import { Effect } from "effect";
 import { work } from "../work.ts";
 import type { Inner } from "../core.ts";
-import type { Data } from "../data.ts";
+import { inWords, type Data } from "../data.ts";
 import type { ChatFound, Derive, HeadRow } from "../db/account.ts";
 import { KEPT, type ListRow } from "../db/kept.ts";
 import { CHAT_READS } from "../db/chat-reads.ts";
@@ -1293,6 +1293,7 @@ export class Views implements Owner {
   /// Each record's whole row (`chatRow`, #wholeOf) as #rowsMade keeps its list's row; and a list's row given what only
   /// the whole one says (#wholeFor), by the list's row, while that whole row is the same.
   readonly #wholeMade = new WeakMap<object, { sig: string; row: J }>();
+  readonly #peekMade = new WeakMap<object, { sig: string; archived: boolean; row: J | null }>();
   readonly #wholeGiven = new WeakMap<object, { whole: J; out: J }>();
   /// A chat's messages as shown (`#shown`), by the message each was made of, and what else it was made with.
   readonly #shownMade = new WeakMap<object, { by: unknown; waiting: boolean; out: J }>();
@@ -3496,7 +3497,7 @@ export class Views implements Owner {
   /// A station's row as the list shows it (null: not in this list; made by #listRow); `whole`, as its own `chatRow` gives
   /// it, its record cloned and worked out whole, with what a press, a hold, a swipe or a pointer reads of it besides (its
   /// watch, its swipe's question, its card: the menu's are #rowMenu's), which the list's rows are made without.
-  #chatRow(s: StationInfo, raw: J, me: J, slackUsers: string[], members_: J[], watching: boolean, mark: { emoji: string | null; icon: string | null } | null, hint: ArchiveHint, whole = false, gone: readonly string[] = []): J {
+  #chatRow(s: StationInfo, raw: J, me: J, slackUsers: string[], members_: J[], watching: boolean, mark: { emoji: string | null; icon: string | null } | null, hint: ArchiveHint, whole = false, gone: readonly string[] = [], swipe = true): J {
     work.rows++;
     if (!whole) return watching && !present.watches(arr(get(raw, "agents"))) ? null : this.#listRow(s, raw, me, slackUsers, members_, mark, hint, gone);
     work.rowsCloned++;
@@ -3528,7 +3529,7 @@ export class Views implements Owner {
     Object.assign(row, archivingOf(row, hint));
     // A swipe is the viewer's own choice: every made chat can be archived this way while its station is there (its
     // station's state, `stationOn`), regardless of the chat's state or whether it is recommended for archiving.
-    if (row.pending !== true) {
+    if (swipe && row.pending !== true) {
       row.swipeArchive = true;
       // (one someone else started: archiving it archives it for everyone in the workspace)
       work.swipeAsks++;
@@ -3667,6 +3668,42 @@ export class Views implements Owner {
     if (raw === undefined || this.local.beingArchived(station, raw)) return { ok: null };
     const row = this.#wholeOf(s, stations.length > 1, this.local.asChanging(station, raw));
     return { ok: row === null ? null : this.#unsentRow(station, row, undefined, raw) };
+  }
+
+  /// One chat's row whole (`chatPeek`), made from a local SQLite record or an on-demand station read (`raw`, active or
+  /// archived): conforms to `ChatItem`, with `archived: true` when archived and `lastActiveAt` kept so `present.ts`
+  /// `times()` produces `time.lastActiveAt.ago`. Memoized by frozen raw row + cached station `Around` key so repeat
+  /// reads and clock ticks stay O(1) with reference-stable output, and archived cards skip `#rowMenu` and `swipeAsk`.
+  peekChatRow(station: string, raw: J, archived: boolean): J | null {
+    if (!isObject(raw)) return null;
+    if (!Object.isFrozen(raw)) deepFreeze(raw);
+    const around = this.#aroundOf(station);
+    if (around === null) return null;
+    const worded = inWords(raw) as J;
+    const isArchived = archived || Boolean(worded.archived);
+    if (!isArchived) {
+      const row = this.#wholeOf(around.s, around.mark !== null, worded);
+      if (row === null) return null;
+      if (row.archived === undefined) return row;
+      const kept = this.#peekMade.get(row);
+      if (kept !== undefined && kept.archived === false) return kept.row;
+      const out: J = { ...row };
+      delete out.archived;
+      deepFreeze(out);
+      this.#peekMade.set(row, { sig: "", archived: false, row: out });
+      return out;
+    }
+    const kept = this.#peekMade.get(worded);
+    if (kept !== undefined && kept.sig === around.key && kept.archived === true) return kept.row;
+    const made = this.#chatRow(around.s, worded, around.me, around.slackUsers, around.members, false, around.mark, around.hint, true, around.gone, false);
+    let out: J | null = null;
+    if (made !== null) {
+      made.archived = true;
+      deepFreeze(made);
+      out = made;
+    }
+    this.#peekMade.set(worded, { sig: around.key, archived: true, row: out });
+    return out;
   }
 
   /// A record's row whole (#wholeRow), made with what the list's are (#chats) and what only it reads besides: the menu's

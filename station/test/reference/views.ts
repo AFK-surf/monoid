@@ -294,6 +294,42 @@ export function archivedPage(station: Store, viewer: Viewer, before: [number, st
   return { rows, next: items.length < limit || last === undefined ? null : `${last.at}:${last.id}` };
 }
 
+export function scopeOfForViewer(s: Store, viewer: Viewer, sessions: string[], threads: number[]): Scope {
+  const filterSessions = (keys: Iterable<string>) => {
+    const out = new Set<string>();
+    for (const key of keys) {
+      const x = store.getSession(s, key);
+      if (x !== null && sees(viewer, x.ws)) out.add(key);
+    }
+    return out;
+  };
+  const filterThreads = (ids: Iterable<number>) => {
+    const out: number[] = [];
+    const seen = new Set<number>();
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (store.getThread(s, id) !== null && store.seesThread(s, viewer, id)) out.push(id);
+    }
+    return out;
+  };
+  const members = (ids: Iterable<number>) => {
+    const out = new Set<string>();
+    for (const id of ids) for (const m of store.threadSessions(s, id)) out.add(m.session);
+    return out;
+  };
+  const reqExisting = filterSessions(sessions);
+  const touched = filterThreads([...threads, ...store.threadsOfSessions(s, [...reqExisting])]);
+  const mem0 = filterSessions(members(touched));
+  const visibleRows = new Set([...reqExisting, ...mem0]);
+  const rows = new Set([...sessions, ...mem0]);
+  const theirs = filterThreads(store.threadsOfSessions(s, [...visibleRows]));
+  const mem1 = filterSessions(members(theirs));
+  const agents = new Set([...visibleRows, ...mem1]);
+  const ts2 = filterThreads(store.threadsOfSessions(s, [...agents]));
+  return { rows, sessions: agents, threads: [...new Set([...touched, ...theirs, ...ts2])] };
+}
+
 export function scopeOf(s: Store, sessions: string[], threads: number[]): Scope {
   const members = (ids: Iterable<number>) => {
     const out = new Set<string>();
@@ -355,9 +391,9 @@ export function scopeOfJobNames(s: Store, keys: string[]): Scope {
 
 /// The sidebar items of `viewer` a change of `sessions` and `threads` can touch (`scopeOf`), as the whole sidebar has
 /// them, and the ids of those that can be touched (one not among the items now is gone from the sidebar).
-export function chatRows(station: Store, viewer: Viewer, sessions: string[], threads: number[]): Json {
-  const scope = scopeOf(apiOf(station).store, sessions, threads);
-  return { rows: chats(station, viewer, false, scope), scope: [...scope.rows] };
+export function chatRows(station: Store, viewer: Viewer, sessions: string[], threads: number[], archived = false): Json {
+  const scope = scopeOfForViewer(apiOf(station).store, viewer, sessions, threads);
+  return { rows: chats(station, viewer, archived, scope, false, archived), scope: [...scope.rows] };
 }
 
 /// GET /chats?shared=1: the chat list as the station makes it for everyone (`sharedChats`), the rows the viewer sees; of
@@ -365,8 +401,8 @@ export function chatRows(station: Store, viewer: Viewer, sessions: string[], thr
 export function sharedChatRows(station: Store, viewer: Viewer, sessions: string[] | null, threads: number[] | null): Json {
   const seen = (rows: Json[]) => rows.filter((row) => sees(viewer, row.ws));
   if (sessions === null || threads === null) return seen(sharedChats(station, false));
-  const of = sharedOf(station, sessions, threads);
-  return { rows: seen(of.rows), scope: of.scope };
+  const scope = scopeOfForViewer(apiOf(station).store, viewer, sessions, threads);
+  return { rows: seen(sharedChats(station, false, scope)), scope: [...scope.rows] };
 }
 
 /// The chat list whole (`scope` null), or the rows a change of some sessions and threads can touch (`scopeOf`) and the
@@ -526,9 +562,9 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
 /// from what they are made of alone, each as the whole list has it.
 /// `titlesOnly`: the items' ids, titles and agents alone (what names a job's chat, read/jobs.ts `openJobs`): none of their
 /// latest messages, cards, needs, answers or the review's marks read for them.
-export function chats(station: Store, viewer: Viewer, archived: boolean, scope: Scope | null = null, titlesOnly = false): Json[] {
+export function chats(station: Store, viewer: Viewer, archived: boolean, scope: Scope | null = null, titlesOnly = false, skipSaid = false): Json[] {
   // Only the chats of the viewer's workspace.
-  const rows = sharedChats(station, archived, scope, titlesOnly).filter((row) => sees(viewer, row.ws));
+  const rows = sharedChats(station, archived, scope, titlesOnly, skipSaid).filter((row) => sees(viewer, row.ws));
   // (each row with what names it, `named`, and a last message that only quotes marked so: the words are the client's,
   // core-ts chat-row.ts `worded`)
   if (titlesOnly) {
@@ -572,7 +608,7 @@ export function chats(station: Store, viewer: Viewer, archived: boolean, scope: 
 /// unread for a viewer read short of either not theirs), its card or need as no one let it go, and the cards answered in
 /// it lately with who answered (`answeredBy`). A viewer's row is it with what is theirs (client/core-ts/src/chat-row.ts):
 /// made so by a device that makes its sidebar itself, and by `chats` for one from before.
-export function sharedChats(station: Store, archived: boolean, scope: Scope | null = null, titlesOnly = false): Json[] {
+export function sharedChats(station: Store, archived: boolean, scope: Scope | null = null, titlesOnly = false, skipSaid = false): Json[] {
   useNames(station);
   const api = apiOf(station);
   const s = api.store;
@@ -673,7 +709,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   store.requireCardPosts(s, carded);
   const saidByThread = new Map<number, ReturnType<typeof store.saidOf>>();
   const needSaid: number[] = [];
-  for (const t of titlesOnly ? [] : itemThreads) {
+  for (const t of titlesOnly || skipSaid ? [] : itemThreads) {
     try { saidByThread.set(t.thread.id, store.saidOf(s, t.thread.id)); }
     catch (error) {
       if (!(error instanceof store.SaidUnavailable)) throw error;

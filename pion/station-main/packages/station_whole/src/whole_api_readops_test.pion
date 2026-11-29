@@ -747,3 +747,58 @@ test "w17g2 review: ro_said_state_triggers_ddl, ro_names_pairs, ro_client_keys_p
     panic("expected RO_REQUEST_STEP_BUDGET == 16, got " + b.remaining.to_string())
   }
 }
+
+test "build_scoped_chat_rows_ask collects all repeated session/thread params, ignores invalid thread, and preserves archived & viewer" {
+  let v_main = make_test_viewer("a@x.com", "u-a", "ws-main", true, "owner")
+  let mk = fn(target : String) -> station_api::ApiRequest {
+    let (p, qr, q) = station_http::parse_request_target(target)
+    station_api::ApiRequest::from_http(
+      station_http::HttpRequest::{
+        conn_id: 0,
+        method: "GET",
+        raw_target: target,
+        path: p,
+        query_raw: qr,
+        query: q,
+        version: http1::Version::Http11,
+        headers: [],
+        body: Bytes::new(0),
+        peer: "",
+        raw_head: Bytes::new(0),
+      },
+      v_main,
+    )
+  }
+  let ask = build_scoped_chat_rows_ask(mk("/chats?archived=1&session=s-1&session=s-2&thread=42&thread=bad&thread=99"))
+  let args = match base_codec::json_get(ask, "args") {
+    Some(a) => a
+    None => panic("missing args")
+  }
+  match base_codec::json_get(args, "archived") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("expected archived=true")
+  }
+  let sess = match base_codec::json_get(args, "sessions") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing sessions")
+  }
+  if sess.length() != 2 {
+    panic("expected 2 sessions, got " + sess.length().to_string())
+  }
+  let threads = match base_codec::json_get(args, "threads") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing threads")
+  }
+  if threads.length() != 2 {
+    panic("expected 2 valid numeric threads (invalid ignored), got " + threads.length().to_string())
+  }
+  let ask2 = build_scoped_chat_rows_ask(mk("/chats?session=s-1"))
+  let args2 = match base_codec::json_get(ask2, "args") {
+    Some(a) => a
+    None => panic("missing args2")
+  }
+  match base_codec::json_get(args2, "archived") {
+    Some(base_codec::Json::Bool(false)) => ()
+    _ => panic("expected archived=false when omitted")
+  }
+}

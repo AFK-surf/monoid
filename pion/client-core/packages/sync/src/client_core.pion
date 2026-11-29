@@ -51,6 +51,607 @@ fn empty_lock_slot() -> WorkspaceLockSlot {
 
 let PENDING_WIRE_MAX : Int = 256
 
+enum ChatPeekState {
+  Idle
+  Loading(Int64, Int64, Bool) // (run_version, start_delete_seq, dirty_refetch)
+  Loaded(Option[base_codec::Json], Int64) // (raw_row?, auth_gen)
+  Failed(String, Int64) // (message, auth_gen)
+}
+
+enum ChatPeekFinish {
+  Committed
+  NeedRefetch
+  Ignored
+}
+
+struct ChatPeekSlot {
+  station : String
+  key : String
+  mut version : Int64
+  mut state : ChatPeekState
+}
+
+/// Unified, bounded in-memory state machine for `chatPeek` hover previews:
+/// owns request identity (`version`), single-flight coalescing (`dirty_refetch`),
+/// SSE deletion/change invalidation (`delete_seq` / `change_seq` + truncation floors),
+/// confirmed row/gone results (`Loaded`), and terminal retryable errors (`Failed`) in one place,
+/// reusing `ClientCore`'s `authGen`, `account_epoch`, and `transport_epoch` boundaries without
+/// mutating SQLite `chat` rows.
+struct ChatPeekStore {
+  slots : Map[String, ChatPeekSlot]
+  order : Array[String]
+  mut next_version : Int64
+  mut delete_seq : Int64
+  mut removed_sessions_floor : Int64
+  mut removed_threads_floor : Int64
+  removed_sessions : Map[String, Int64]
+  removed_threads : Map[String, Int64]
+  mut change_seq : Int64
+  mut changed_sessions_floor : Int64
+  mut changed_threads_floor : Int64
+  changed_sessions : Map[String, Int64]
+  changed_threads : Map[String, Int64]
+}
+
+fn ChatPeekStore::new() -> ChatPeekStore {
+  ChatPeekStore::{
+    slots: Map::new(),
+    order: [],
+    next_version: 0L,
+    delete_seq: 0L,
+    removed_sessions_floor: 0L,
+    removed_threads_floor: 0L,
+    removed_sessions: Map::new(),
+    removed_threads: Map::new(),
+    change_seq: 0L,
+    changed_sessions_floor: 0L,
+    changed_threads_floor: 0L,
+    changed_sessions: Map::new(),
+    changed_threads: Map::new(),
+  }
+}
+
+fn chat_peek_slot_key(station : String, key : String) -> String {
+  station + "\n" + key
+}
+
+fn ChatPeekStore::touch_lru(self : ChatPeekStore, sk : String) -> Unit {
+  let next : Array[String] = []
+  for i in 0..<self.order.length() {
+    if self.order[i] != sk {
+      next.push(self.order[i])
+    }
+  }
+  next.push(sk)
+  self.order.clear()
+  for i in 0..<next.length() {
+    self.order.push(next[i])
+  }
+  while self.order.length() > 64 {
+    let mut victim = -1
+    for i in 0..<self.order.length() {
+      match self.slots.get(self.order[i]) {
+        Some(slot) => match slot.state {
+          ChatPeekState::Loading(_, _, _) => ()
+          _ => {
+            victim = i
+            break
+          }
+        }
+        None => {
+          victim = i
+          break
+        }
+      }
+    }
+    if victim < 0 {
+      break
+    }
+    let old_k = self.order[victim]
+    self.slots.remove(old_k)
+    let trimmed : Array[String] = []
+    for i in 0..<self.order.length() {
+      if i != victim {
+        trimmed.push(self.order[i])
+      }
+    }
+    self.order.clear()
+    for i in 0..<trimmed.length() {
+      self.order.push(trimmed[i])
+    }
+  }
+}
+
+fn ChatPeekStore::get(self : ChatPeekStore, station : String, key : String) -> Option[ChatPeekSlot] {
+  self.slots.get(chat_peek_slot_key(station, key))
+}
+
+fn ChatPeekStore::begin_load(self : ChatPeekStore, station : String, key : String) -> (Int64, Int64, Int64) {
+  let sk = chat_peek_slot_key(station, key)
+  self.next_version += 1L
+  let ver = self.next_version
+  let del_seq = self.delete_seq
+  let chg_seq = self.change_seq
+  match self.slots.get(sk) {
+    Some(slot) => {
+      slot.version = ver
+      slot.state = ChatPeekState::Loading(ver, del_seq, false)
+    }
+    None => {
+      self.slots.set(sk, ChatPeekSlot::{
+        station: station,
+        key: key,
+        version: ver,
+        state: ChatPeekState::Loading(ver, del_seq, false),
+      })
+    }
+  }
+  self.touch_lru(sk)
+  (ver, del_seq, chg_seq)
+}
+
+fn ChatPeekStore::is_active_load(self : ChatPeekStore, station : String, key : String, run_ver : Int64) -> Bool {
+  match self.slots.get(chat_peek_slot_key(station, key)) {
+    Some(slot) => match slot.state {
+      ChatPeekState::Loading(v, _, _) => slot.version == run_ver && v == run_ver
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn ChatPeekStore::was_key_or_row_in_log(
+  station : String,
+  key : String,
+  row_opt : Option[base_codec::Json],
+  sess_log : Map[String, Int64],
+  thread_log : Map[String, Int64],
+  since_seq : Int64,
+) -> Bool {
+  let prefix = station + "\n"
+  match sess_log.get(prefix + key) {
+    Some(seq) => if seq > since_seq { return true }
+    None => ()
+  }
+  match parse_chat_peek_thread_id_sync(key) {
+    Some(tid) => match thread_log.get(prefix + tid.to_string()) {
+      Some(seq) => if seq > since_seq { return true }
+      None => ()
+    }
+    None => ()
+  }
+  match row_opt {
+    Some(row) => {
+      match j_opt_str(row, "id") {
+        Some(id) => if id.length() > 0 {
+          match sess_log.get(prefix + id) {
+            Some(seq) => if seq > since_seq { return true }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      match j_opt_str(row, "session") {
+        Some(sess) => if sess.length() > 0 {
+          match sess_log.get(prefix + sess) {
+            Some(seq) => if seq > since_seq { return true }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      match j_opt_int64(row, "thread") {
+        Some(th) => match thread_log.get(prefix + th.to_int().to_string()) {
+          Some(seq) => if seq > since_seq { return true }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  false
+}
+
+fn ChatPeekStore::finish_load(
+  self : ChatPeekStore,
+  station : String,
+  key : String,
+  run_ver : Int64,
+  start_del_seq : Int64,
+  start_chg_seq : Int64,
+  row_opt : Option[base_codec::Json],
+  auth_gen : Int64,
+) -> ChatPeekFinish {
+  let sk = chat_peek_slot_key(station, key)
+  match self.slots.get(sk) {
+    Some(slot) => {
+      let dirty = match slot.state {
+        ChatPeekState::Loading(v, _, d) => {
+          if slot.version != run_ver || v != run_ver {
+            return ChatPeekFinish::Ignored
+          }
+          d
+        }
+        _ => return ChatPeekFinish::Ignored
+      }
+      if dirty {
+        slot.state = ChatPeekState::Idle
+        return ChatPeekFinish::NeedRefetch
+      }
+      match row_opt {
+        Some(row) => {
+          if ChatPeekStore::was_key_or_row_in_log(station, key, Some(row), self.removed_sessions, self.removed_threads, start_del_seq) {
+            slot.state = ChatPeekState::Loaded(None, auth_gen)
+          } else if start_del_seq < self.removed_sessions_floor || start_del_seq < self.removed_threads_floor {
+            // Tombstone log truncated while this fetch was in flight: discard stale response and re-read once.
+            slot.state = ChatPeekState::Idle
+            return ChatPeekFinish::NeedRefetch
+          } else if ChatPeekStore::was_key_or_row_in_log(station, key, Some(row), self.changed_sessions, self.changed_threads, start_chg_seq) ||
+          start_chg_seq < self.changed_sessions_floor ||
+          start_chg_seq < self.changed_threads_floor {
+            // Session/thread changed while this fetch was in flight (including cross-key thread change on a session lookup):
+            // discard stale response and coalesce into one fresh re-read.
+            slot.state = ChatPeekState::Idle
+            return ChatPeekFinish::NeedRefetch
+          } else {
+            slot.state = ChatPeekState::Loaded(Some(row), auth_gen)
+          }
+        }
+        None => {
+          if ChatPeekStore::was_key_or_row_in_log(station, key, None, self.changed_sessions, self.changed_threads, start_chg_seq) ||
+          start_chg_seq < self.changed_sessions_floor ||
+          start_chg_seq < self.changed_threads_floor {
+            slot.state = ChatPeekState::Idle
+            return ChatPeekFinish::NeedRefetch
+          }
+          slot.state = ChatPeekState::Loaded(None, auth_gen)
+        }
+      }
+      self.touch_lru(sk)
+      ChatPeekFinish::Committed
+    }
+    None => ChatPeekFinish::Ignored
+  }
+}
+
+fn ChatPeekStore::finish_fail(
+  self : ChatPeekStore,
+  station : String,
+  key : String,
+  run_ver : Int64,
+  msg : String,
+  auth_gen : Int64,
+  has_active_sub : Bool,
+) -> ChatPeekFinish {
+  let sk = chat_peek_slot_key(station, key)
+  match self.slots.get(sk) {
+    Some(slot) => {
+      let dirty = match slot.state {
+        ChatPeekState::Loading(v, _, d) => {
+          if slot.version != run_ver || v != run_ver {
+            return ChatPeekFinish::Ignored
+          }
+          d
+        }
+        _ => return ChatPeekFinish::Ignored
+      }
+      if dirty {
+        slot.state = ChatPeekState::Idle
+        return ChatPeekFinish::NeedRefetch
+      }
+      if !has_active_sub {
+        self.slots.remove(sk)
+        return ChatPeekFinish::Ignored
+      }
+      slot.state = ChatPeekState::Failed(msg, auth_gen)
+      self.touch_lru(sk)
+      ChatPeekFinish::Committed
+    }
+    None => ChatPeekFinish::Ignored
+  }
+}
+
+fn ChatPeekStore::slot_matches_keys(
+  slot : ChatPeekSlot,
+  sessions : Array[String],
+  threads : Array[Int],
+) -> Bool {
+  for i in 0..<sessions.length() {
+    if slot.key == sessions[i] {
+      return true
+    }
+  }
+  match parse_chat_peek_thread_id_sync(slot.key) {
+    Some(tid) => {
+      for i in 0..<threads.length() {
+        if tid == threads[i] {
+          return true
+        }
+      }
+    }
+    None => ()
+  }
+  match slot.state {
+    ChatPeekState::Loaded(Some(row), _) => {
+      let rid = j_str(row, "id")
+      let rsess = j_str(row, "session")
+      for i in 0..<sessions.length() {
+        let s = sessions[i]
+        if (rid.length() > 0 && rid == s) || (rsess.length() > 0 && rsess == s) {
+          return true
+        }
+      }
+      match j_opt_int64(row, "thread") {
+        Some(th) => {
+          let tid = th.to_int()
+          for i in 0..<threads.length() {
+            if tid == threads[i] {
+              return true
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+fn ChatPeekStore::record_removals(
+  self : ChatPeekStore,
+  station : String,
+  sessions : Array[String],
+  threads : Array[Int],
+) -> Unit {
+  if sessions.length() == 0 && threads.length() == 0 {
+    return
+  }
+  self.delete_seq += 1L
+  let seq = self.delete_seq
+  let prefix = station + "\n"
+  if sessions.length() > 0 && self.removed_sessions.length() >= 128 {
+    self.removed_sessions_floor = seq
+    self.removed_sessions.clear()
+  }
+  for i in 0..<sessions.length() {
+    if sessions[i].length() > 0 {
+      self.removed_sessions.set(prefix + sessions[i], seq)
+    }
+  }
+  if threads.length() > 0 && self.removed_threads.length() >= 128 {
+    self.removed_threads_floor = seq
+    self.removed_threads.clear()
+  }
+  for i in 0..<threads.length() {
+    self.removed_threads.set(prefix + threads[i].to_string(), seq)
+  }
+}
+
+fn ChatPeekStore::record_changes(
+  self : ChatPeekStore,
+  station : String,
+  sessions : Array[String],
+  threads : Array[Int],
+) -> Unit {
+  if sessions.length() == 0 && threads.length() == 0 {
+    return
+  }
+  self.change_seq += 1L
+  let seq = self.change_seq
+  let prefix = station + "\n"
+  if sessions.length() > 0 && self.changed_sessions.length() >= 128 {
+    self.changed_sessions_floor = seq
+    self.changed_sessions.clear()
+  }
+  for i in 0..<sessions.length() {
+    if sessions[i].length() > 0 {
+      self.changed_sessions.set(prefix + sessions[i], seq)
+    }
+  }
+  if threads.length() > 0 && self.changed_threads.length() >= 128 {
+    self.changed_threads_floor = seq
+    self.changed_threads.clear()
+  }
+  for i in 0..<threads.length() {
+    self.changed_threads.set(prefix + threads[i].to_string(), seq)
+  }
+}
+
+fn ChatPeekStore::invalidate_matching(
+  self : ChatPeekStore,
+  station : String,
+  sessions : Array[String],
+  threads : Array[Int],
+  is_removal : Bool,
+  cur_auth_gen : Int64,
+) -> Array[String] {
+  if is_removal {
+    self.record_removals(station, sessions, threads)
+  } else {
+    self.record_changes(station, sessions, threads)
+  }
+  let affected : Array[String] = []
+  let ks = self.slots.keys()
+  for i in 0..<ks.length() {
+    match self.slots.get(ks[i]) {
+      Some(slot) => {
+        if slot.station == station && ChatPeekStore::slot_matches_keys(slot, sessions, threads) {
+          if is_removal {
+            self.next_version += 1L
+            slot.version = self.next_version
+            slot.state = ChatPeekState::Loaded(None, cur_auth_gen)
+            affected.push(slot.key)
+          } else {
+            match slot.state {
+              ChatPeekState::Loading(v, del_seq, _) => {
+                // Single-flight coalescing: keep the in-flight request exclusive and mark dirty
+                // so exactly one fresh GET runs after it finishes.
+                slot.state = ChatPeekState::Loading(v, del_seq, true)
+              }
+              _ => {
+                self.next_version += 1L
+                slot.version = self.next_version
+                slot.state = ChatPeekState::Idle
+                affected.push(slot.key)
+              }
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if is_removal {
+    for i in 0..<sessions.length() {
+      let s = sessions[i]
+      if s.length() > 0 {
+        let sk = chat_peek_slot_key(station, s)
+        if self.slots.get(sk).is_none() {
+          self.next_version += 1L
+          self.slots.set(sk, ChatPeekSlot::{
+            station: station,
+            key: s,
+            version: self.next_version,
+            state: ChatPeekState::Loaded(None, cur_auth_gen),
+          })
+          self.touch_lru(sk)
+        }
+        affected.push(s)
+      }
+    }
+    for i in 0..<threads.length() {
+      let tid = threads[i].to_string()
+      for k in [tid, "t:" + tid] {
+        let sk = chat_peek_slot_key(station, k)
+        if self.slots.get(sk).is_none() {
+          self.next_version += 1L
+          self.slots.set(sk, ChatPeekSlot::{
+            station: station,
+            key: k,
+            version: self.next_version,
+            state: ChatPeekState::Loaded(None, cur_auth_gen),
+          })
+          self.touch_lru(sk)
+        }
+        affected.push(k)
+      }
+    }
+  }
+  affected
+}
+
+fn ChatPeekStore::invalidate_station(self : ChatPeekStore, station : String) -> Unit {
+  let ks = self.slots.keys()
+  for i in 0..<ks.length() {
+    match self.slots.get(ks[i]) {
+      Some(slot) => {
+        if slot.station == station {
+          self.next_version += 1L
+          slot.version = self.next_version
+          self.slots.remove(ks[i])
+        }
+      }
+      None => ()
+    }
+  }
+  let next_ord : Array[String] = []
+  let prefix = station + "\n"
+  for i in 0..<self.order.length() {
+    if !self.order[i].starts_with(prefix) {
+      next_ord.push(self.order[i])
+    }
+  }
+  self.order.clear()
+  for i in 0..<next_ord.length() {
+    self.order.push(next_ord[i])
+  }
+  let rsk = self.removed_sessions.keys()
+  for i in 0..<rsk.length() {
+    if rsk[i].starts_with(prefix) {
+      self.removed_sessions.remove(rsk[i])
+    }
+  }
+  let rtk = self.removed_threads.keys()
+  for i in 0..<rtk.length() {
+    if rtk[i].starts_with(prefix) {
+      self.removed_threads.remove(rtk[i])
+    }
+  }
+  let csk = self.changed_sessions.keys()
+  for i in 0..<csk.length() {
+    if csk[i].starts_with(prefix) {
+      self.changed_sessions.remove(csk[i])
+    }
+  }
+  let ctk = self.changed_threads.keys()
+  for i in 0..<ctk.length() {
+    if ctk[i].starts_with(prefix) {
+      self.changed_threads.remove(ctk[i])
+    }
+  }
+}
+
+fn ChatPeekStore::retry_failed_for_station(self : ChatPeekStore, station : String) -> Unit {
+  let ks = self.slots.keys()
+  for i in 0..<ks.length() {
+    match self.slots.get(ks[i]) {
+      Some(slot) => {
+        if slot.station == station {
+          match slot.state {
+            ChatPeekState::Failed(_, _) | ChatPeekState::Loading(_, _, _) => {
+              self.next_version += 1L
+              slot.version = self.next_version
+              slot.state = ChatPeekState::Idle
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn ChatPeekStore::drop_failed(self : ChatPeekStore, station : String, key : String) -> Unit {
+  let sk = chat_peek_slot_key(station, key)
+  match self.slots.get(sk) {
+    Some(slot) => match slot.state {
+      ChatPeekState::Failed(_, _) => {
+        self.next_version += 1L
+        slot.version = self.next_version
+        self.slots.remove(sk)
+      }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+fn ChatPeekStore::clear(self : ChatPeekStore) -> Unit {
+  let ks = self.slots.keys()
+  for i in 0..<ks.length() {
+    match self.slots.get(ks[i]) {
+      Some(slot) => {
+        self.next_version += 1L
+        slot.version = self.next_version
+      }
+      None => ()
+    }
+  }
+  self.slots.clear()
+  self.order.clear()
+  self.removed_sessions_floor = 0L
+  self.removed_threads_floor = 0L
+  self.removed_sessions.clear()
+  self.removed_threads.clear()
+  self.changed_sessions_floor = 0L
+  self.changed_threads_floor = 0L
+  self.changed_sessions.clear()
+  self.changed_threads.clear()
+}
+
 pub struct ClientCore {
   pub mut workspace : String
   pub mut station : String
@@ -70,6 +671,7 @@ pub struct ClientCore {
   extra_locks : Map[String, WorkspaceLockSlot]
   station_admitted_epochs : Map[String, Int64]
   inflight_confirm_refresh : Map[String, Bool]
+  chat_peeks : ChatPeekStore
   marks_wanted : Map[String, MarksWanted]
   mut live : Bool
   pub router : protocol::Slice1Router
@@ -209,6 +811,7 @@ pub fn ClientCore::new(
     extra_locks: Map::new(),
     station_admitted_epochs: Map::new(),
     inflight_confirm_refresh: Map::new(),
+    chat_peeks: ChatPeekStore::new(),
     marks_wanted: Map::new(),
     live: false,
     router: router,
@@ -379,6 +982,7 @@ fn ClientCore::wire_station_hooks(
       }
       sync.schedule_lock_refresh(rt)
       local_outbox.flush_station_offline(rt, station)
+      self.retry_failed_chat_peeks_for_station(station)
     },
     fn(lock_payload : base_codec::Json) -> Unit {
       let _ = self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
@@ -388,6 +992,7 @@ fn ClientCore::wire_station_hooks(
     self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
   })
   events.set_missed_hook(fn() -> Unit {
+    self.invalidate_all_chat_peeks_for_station(station)
     let _ = rt.fork_quiet_named("missed-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sync.fetch_snapshot_k(effect::priority_shown(), fn(_ex : effect::Exit[Int]) -> Unit {
         k(effect::Exit::Succeeded(()))
@@ -395,6 +1000,13 @@ fn ClientCore::wire_station_hooks(
     })
     self.schedule_marks_read(station, sync, [], [], true)
     sync.schedule_lock_refresh(rt)
+  })
+  events.set_chat_peek_invalidate_hook(fn(
+    sessions : Array[String],
+    threads : Array[Int],
+    is_removal : Bool,
+  ) -> Unit {
+    self.handle_chat_peek_sse_invalidate(station, sessions, threads, is_removal)
   })
   events.set_marks_applied_hook(fn(
     payload : base_codec::Json,
@@ -1027,6 +1639,7 @@ fn ClientCore::clear_inflight_confirm_for_station(self : ClientCore, station : S
       self.inflight_confirm_refresh.remove(ks[i])
     }
   }
+  self.chat_peeks.invalidate_station(station)
 }
 
 fn ClientCore::bind_admitted_epoch_getter(
@@ -1120,6 +1733,7 @@ pub fn ClientCore::attach_station_transport(
   if self.local_outbox.has_unreached_for_station(station) {
     self.local_outbox.flush_station_offline(self.rt, station)
   }
+  self.retry_failed_chat_peeks_for_station(station)
 }
 
 /// Attach a production `MeshStationTransport`, wiring its exact live serving-link identity
@@ -1215,6 +1829,213 @@ pub fn ClientCore::resume_workspace_streams(self : ClientCore, ws : String) -> U
       None => ()
     }
   }
+}
+
+fn ClientCore::resolve_chat_peek_target(self : ClientCore, st : String, sess : String) -> (String, String) {
+  let mut final_st = st
+  let mut final_sess = sess
+  match store::resolve_chat_now(self.db, st, sess) {
+    sql::SqlResult::Ok(Some(loc)) => {
+      if loc.station.length() > 0 {
+        final_st = loc.station
+      }
+      if loc.session.length() > 0 {
+        final_sess = loc.session
+      }
+    }
+    _ => ()
+  }
+  (final_st, final_sess)
+}
+
+fn ClientCore::refresh_chat_peek_subs(
+  self : ClientCore,
+  orig_st : String,
+  orig_sess : String,
+  final_st : String,
+  final_sess : String,
+) -> Unit {
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let (sid, topic) = subs[i]
+    if topic.name != "chatPeek" {
+      continue
+    }
+    let st = match topic.param("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+      _ => self.station
+    }
+    let sess = match topic.param("session") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let (fst, fsess) = self.resolve_chat_peek_target(st, sess)
+    if (st == orig_st && sess == orig_sess) || (fst == final_st && fsess == final_sess) {
+      self.router.invalidate_sub_cache_by_id(sid)
+      match self.router.refresh_sub_force(sid) {
+        Some((t, sev)) => {
+          let (j, b) = self.encode_sub_event(t, sev)
+          self.emit_wire_out(j, bytes=b)
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+fn ClientCore::refresh_chat_peek_subs_for_station(
+  self : ClientCore,
+  station : String,
+  only_keys : Option[Array[String]] = None,
+) -> Unit {
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let (sid, topic) = subs[i]
+    if topic.name != "chatPeek" {
+      continue
+    }
+    let st = match topic.param("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+      _ => self.station
+    }
+    let sess = match topic.param("session") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let (fst, fsess) = self.resolve_chat_peek_target(st, sess)
+    if fst != station && st != station {
+      continue
+    }
+    let matches_key = match only_keys {
+      None => true
+      Some(ks) => {
+        let mut hit = false
+        for j in 0..<ks.length() {
+          if ks[j] == fsess || ks[j] == sess {
+            hit = true
+            break
+          }
+        }
+        hit
+      }
+    }
+    if matches_key {
+      self.router.invalidate_sub_cache_by_id(sid)
+      match self.router.refresh_sub_force(sid) {
+        Some((t, sev)) => {
+          let (j, b) = self.encode_sub_event(t, sev)
+          self.emit_wire_out(j, bytes=b)
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+fn ClientCore::handle_chat_peek_sse_invalidate(
+  self : ClientCore,
+  station : String,
+  sessions : Array[String],
+  threads : Array[Int],
+  is_removal : Bool,
+) -> Unit {
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  let cur_auth_gen = self.auth.workspace_auth_gen(ws).to_int64()
+  let affected = self.chat_peeks.invalidate_matching(station, sessions, threads, is_removal, cur_auth_gen)
+  if affected.length() > 0 {
+    self.refresh_chat_peek_subs_for_station(station, only_keys=Some(affected))
+  }
+}
+
+fn ClientCore::invalidate_all_chat_peeks_for_station(self : ClientCore, station : String) -> Unit {
+  self.chat_peeks.invalidate_station(station)
+  self.refresh_chat_peek_subs_for_station(station)
+}
+
+fn ClientCore::retry_failed_chat_peeks_for_station(self : ClientCore, station : String) -> Unit {
+  self.chat_peeks.retry_failed_for_station(station)
+  self.refresh_chat_peek_subs_for_station(station)
+}
+
+fn ClientCore::has_active_chat_peek_sub(
+  self : ClientCore,
+  orig_st : String,
+  orig_sess : String,
+  final_st : String,
+  final_sess : String,
+) -> Bool {
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let (_sid, topic) = subs[i]
+    if topic.name != "chatPeek" {
+      continue
+    }
+    let st = match topic.param("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+      _ => self.station
+    }
+    let sess = match topic.param("session") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let (fst, fsess) = self.resolve_chat_peek_target(st, sess)
+    if (st == orig_st && sess == orig_sess) || (fst == final_st && fsess == final_sess) {
+      return true
+    }
+  }
+  false
+}
+
+fn ClientCore::schedule_cold_chat_peek_fetch(
+  self : ClientCore,
+  orig_st : String,
+  orig_sess : String,
+  final_st : String,
+  final_sess : String,
+  dest_ws : String,
+  cur_auth_gen : Int64,
+) -> Bool {
+  let sy = match self.station_sync(final_st) {
+    Some(s) => s
+    None => return false
+  }
+  let start_acct = self.account_epoch
+  let start_t_ep = sy.transport_epoch()
+  let (run_ver, start_del_seq, start_chg_seq) = self.chat_peeks.begin_load(final_st, final_sess)
+  let _ = self.rt.fork_quiet_named("chat-peek:" + final_st + ":" + final_sess, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_chat_peek_k(final_sess, effect::priority_shown(), fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
+      let still_valid = self.account_epoch == start_acct &&
+      sy.transport_epoch() == start_t_ep &&
+      self.auth.workspace_auth_gen(dest_ws).to_int64() == cur_auth_gen &&
+      self.chat_peeks.is_active_load(final_st, final_sess, run_ver)
+      if !still_valid {
+        k(effect::Exit::Succeeded(()))
+        return
+      }
+      let active_now = self.has_active_chat_peek_sub(orig_st, orig_sess, final_st, final_sess)
+      let outcome = match ex {
+        effect::Exit::Succeeded(row_opt) =>
+        self.chat_peeks.finish_load(final_st, final_sess, run_ver, start_del_seq, start_chg_seq, row_opt, cur_auth_gen)
+        effect::Exit::Failed(effect::EffectError::Custom(msg)) =>
+        self.chat_peeks.finish_fail(final_st, final_sess, run_ver, msg, cur_auth_gen, active_now)
+        effect::Exit::Failed(_) =>
+        self.chat_peeks.finish_fail(final_st, final_sess, run_ver, "fetch_failed", cur_auth_gen, active_now)
+        effect::Exit::Interrupted =>
+        self.chat_peeks.finish_fail(final_st, final_sess, run_ver, "interrupted", cur_auth_gen, active_now)
+      }
+      match outcome {
+        ChatPeekFinish::Committed =>
+        self.refresh_chat_peek_subs(orig_st, orig_sess, final_st, final_sess)
+        ChatPeekFinish::NeedRefetch =>
+        if active_now {
+          self.refresh_chat_peek_subs(orig_st, orig_sess, final_st, final_sess)
+        }
+        ChatPeekFinish::Ignored => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  true
 }
 
 /// Event-driven, in-flight deduplicated on-demand refresh for an unconfirmed station resource key
@@ -2194,6 +3015,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.account_epoch += 1L
   self.station_admitted_epochs.clear()
   self.inflight_confirm_refresh.clear()
+  self.chat_peeks.clear()
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
   self.pending_wire_events.clear()
@@ -2766,7 +3588,7 @@ fn ClientCore::refresh_subs_for_confirmed_key(
     } else if resource_key == "stations:" + ws {
       topic.name == "stations"
     } else if resource_key.starts_with("chats:") {
-      topic.name == "chats" || topic.name == "chatRow" || topic.name == "chat" ||
+      topic.name == "chats" || topic.name == "chatRow" || topic.name == "chatPeek" || topic.name == "chat" ||
       topic.name == "chatJobs" || topic.name == "longJobs" || topic.name == "archive" ||
       topic.name == "search" || topic.name == "chatSearch" || topic.name == "workspaceMarks" ||
       topic.name == "models" || topic.name == "profiles" || topic.name == "profilesOverview" ||
@@ -4351,10 +5173,47 @@ pub fn ClientCore::chat_sub_window_rows_for(
   }
 }
 
+fn ClientCore::prune_unused_failed_chat_peeks(self : ClientCore, ignore_sid : Option[Int64] = None) -> Unit {
+  let active_keys : Map[String, Bool] = Map::new()
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    let (sid, topic) = subs[i]
+    match ignore_sid {
+      Some(skip) => if sid == skip { continue }
+      None => ()
+    }
+    if topic.name != "chatPeek" {
+      continue
+    }
+    let st = match topic.param("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+      _ => self.station
+    }
+    let sess = match topic.param("session") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if sess.length() > 0 {
+      let (fst, fsess) = self.resolve_chat_peek_target(st, sess)
+      active_keys.set(chat_peek_slot_key(fst, fsess), true)
+    }
+  }
+  let ks = self.chat_peeks.slots.keys()
+  for i in 0..<ks.length() {
+    if active_keys.get(ks[i]).is_none() {
+      match self.chat_peeks.slots.get(ks[i]) {
+        Some(slot) => self.chat_peeks.drop_failed(slot.station, slot.key)
+        None => ()
+      }
+    }
+  }
+}
+
 /// Drop a `chat` subscription's open snapshot on `Unsubscribe` and reclaim its `chat_windows` entry
 /// when no other live subscription targets the same chat (`views.ts:1453`).
 pub fn ClientCore::close_chat_sub_snapshot(self : ClientCore, id : Int64) -> Unit {
   self.chat_row_dest_ws.remove(id)
+  self.prune_unused_failed_chat_peeks(ignore_sid=Some(id))
   match self.chat_sub_snapshots.get(id) {
     None => ()
     Some(snap) => {
@@ -5592,6 +6451,101 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
       sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
   }
+  if topic.name == "chatPeek" {
+    let st = match topic.param("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+      _ => self.station
+    }
+    let sess = match topic.param("session") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if sess.length() == 0 {
+      return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+    let mut final_st = st
+    let mut final_sess = sess
+    match store::resolve_chat_now(self.db, st, sess) {
+      sql::SqlResult::Ok(Some(loc)) => {
+        if loc.station.length() > 0 {
+          final_st = loc.station
+        }
+        if loc.session.length() > 0 {
+          final_sess = loc.session
+        }
+      }
+      _ => ()
+    }
+    let src_ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    let dest_ws = self.membership.station_workspace(final_st, fallback_ws=self.workspace)
+    if dest_ws.length() > 0 && dest_ws != src_ws {
+      self.chat_row_dest_ws.set(id, dest_ws)
+    } else {
+      self.chat_row_dest_ws.remove(id)
+    }
+    if !self.can_read_station(st) || !self.can_read_station(final_st) {
+      return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+    if !self.can_read_station_key(final_st, "chats:" + final_st) {
+      self.ensure_confirmed_station_refresh(final_st, "chats:" + final_st)
+      return Some(protocol::CoreEvent::Waiting(id))
+    }
+    let briefs = self.station_briefs_for_scope(dest_ws)
+    let allow_pred = Some(fn(s : String) -> Bool { self.can_read_station(s) })
+    match views::project_chat_peek(
+      self.db,
+      st,
+      sess,
+      briefs,
+      self.viewer_marks,
+      self.rt.now(),
+      lang=self.lang,
+      allow_station=allow_pred,
+    ) {
+      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+      sql::SqlResult::Ok(base_codec::Json::Null) => {
+        let cur_auth_gen = self.auth.workspace_auth_gen(dest_ws).to_int64()
+        match self.chat_peeks.get(final_st, final_sess) {
+          Some(slot) => match slot.state {
+            ChatPeekState::Loaded(Some(raw_row), ag) => {
+              if ag == cur_auth_gen {
+                let row_j = views::project_chat_peek_raw(
+                  final_st,
+                  final_sess,
+                  raw_row,
+                  briefs,
+                  self.viewer_marks,
+                  self.rt.now(),
+                  lang=self.lang,
+                )
+                return Some(protocol::CoreEvent::Value(id, row_j, None))
+              }
+            }
+            ChatPeekState::Loaded(None, ag) => {
+              if ag == cur_auth_gen {
+                return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+              }
+            }
+            ChatPeekState::Failed(msg, ag) => {
+              if ag == cur_auth_gen {
+                return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "fetch_failed", message: msg }))
+              }
+            }
+            ChatPeekState::Loading(_, _, _) => {
+              return Some(protocol::CoreEvent::Waiting(id))
+            }
+            ChatPeekState::Idle => ()
+          }
+          None => ()
+        }
+        if self.schedule_cold_chat_peek_fetch(st, sess, final_st, final_sess, dest_ws, cur_auth_gen) {
+          return Some(protocol::CoreEvent::Waiting(id))
+        }
+        return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+      }
+      sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    }
+  }
   None
 }
 
@@ -5786,6 +6740,26 @@ fn ClientCore::handle_auth_boundary(self : ClientCore, ev : AuthBoundaryEvent) -
   }
   // 1. Always emit the authoritative `{id: 0, auth: ...}` boundary snapshot first.
   let _ = self.emit_auth_handshake()
+  // 1b. Invalidate affected `chat_peeks` entries before active subs re-evaluate so no stale
+  //     in-flight or cached preview survives an auth boundary or workspace revocation.
+  match ev {
+    AuthBoundaryEvent::Global(_, _) => self.chat_peeks.clear()
+    AuthBoundaryEvent::Workspace(ws, _) | AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
+      let pks = self.chat_peeks.slots.keys()
+      for i in 0..<pks.length() {
+        match self.chat_peeks.slots.get(pks[i]) {
+          Some(slot) => {
+            let sws = self.membership.station_workspace(slot.station, fallback_ws=self.workspace)
+            if sws == ws {
+              self.chat_peeks.invalidate_station(slot.station)
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
   // 2. Purge affected `kept` cache & reset cached `last_value` on active subs strictly per `auth.matches_topic`
   //    PLUS any opened `chatRow` subscription dynamically depending on a moved destination workspace!
   let matches = fn(t : protocol::Topic) -> Bool {
@@ -9051,8 +10025,9 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       self.router.handle(req)
     }
     protocol::CoreRequest::Unsubscribe(id, _, _) => {
+      let ev = self.router.handle(req)
       self.close_chat_sub_snapshot(id)
-      self.router.handle(req)
+      ev
     }
     _ => self.router.handle(req)
   }

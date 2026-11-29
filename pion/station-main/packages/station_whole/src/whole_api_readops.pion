@@ -113,6 +113,75 @@ fn viewer_to_readops_json(v : station_api::Viewer) -> base_codec::Json {
   ])
 }
 
+fn is_ascii_digits(s : String) -> Bool {
+  let bs = s.to_bytes()
+  if bs.length() == 0 {
+    return false
+  }
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    if b < 48 || b > 57 {
+      return false
+    }
+  }
+  true
+}
+
+/// Builds the `readops_chats::viewer_chat_rows` ask payload from a scoped `GET /chats` request:
+/// collects all repeated `session` params, collects all ASCII-digit `thread` params (ignoring invalid ones),
+/// preserves `archived=1` / `archived=true`, and forwards the authenticated viewer for workspace isolation.
+pub fn build_scoped_chat_rows_ask(req : station_api::ApiRequest) -> base_codec::Json {
+  let sessions_raw = req.params_all("session")
+  let threads_raw = req.params_all("thread")
+  let sessions_j : Array[base_codec::Json] = []
+  for i in 0..<sessions_raw.length() {
+    sessions_j.push(base_codec::json_str(sessions_raw[i]))
+  }
+  let threads_j : Array[base_codec::Json] = []
+  for i in 0..<threads_raw.length() {
+    let raw = threads_raw[i]
+    if is_ascii_digits(raw) {
+      match base_codec::parse_int64_str(raw) {
+        Some(tid) => threads_j.push(sql_db::int64_to_json(tid))
+        None => ()
+      }
+    }
+  }
+  let archived = match parse_opt_bool_param(req.param("archived")) {
+    Some(true) => true
+    _ => false
+  }
+  base_codec::json_obj([
+    (
+      "args",
+      base_codec::json_obj([
+        ("viewer", viewer_to_readops_json(req.viewer)),
+        ("sessions", base_codec::json_arr(sessions_j)),
+        ("threads", base_codec::json_arr(threads_j)),
+        ("archived", base_codec::json_bool(archived)),
+        ("words", base_codec::json_obj([("untitled", base_codec::json_str("")), ("direct", base_codec::json_str(""))])),
+      ]),
+    ),
+  ])
+}
+
+/// Scoped `GET /chats?session=...&thread=...[&archived=1]` delegated 1:1 to `readops_chats::viewer_chat_rows`,
+/// returning `{rows, scope}` with viewer-authorized scope expansion (zero cross-workspace session key leaks),
+/// union of repeated params, invalid `thread` params ignored, and `archived=1` decoupled from `said` state so
+/// migrated long archived threads answer O(1) without `SAID_PENDING` or background backfill.
+pub fn read_scoped_chat_rows(
+  st : station_store::Store,
+  agents : WholeAgents,
+  req : station_api::ApiRequest,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let ask = build_scoped_chat_rows_ask(req)
+  let client = builders_core::ShellClient::new()
+  match readops_chats::viewer_chat_rows(st.db, client, agents.config.data_dir, agents.jobs.fs.sep, ask) {
+    Ok(j) => Ok(j)
+    Err(e) => Err(read_error_to_api(e))
+  }
+}
+
 fn lang_to_readops_str(l : station_api::Lang) -> String {
   l.installer_code()
 }
@@ -1879,6 +1948,7 @@ pub fn ReadOpsPort::production(
           ("viewer", viewer_j),
           ("sessions", base_codec::json_arr(s_arr)),
           ("threads", base_codec::json_arr(t_arr)),
+          ("archived", base_codec::json_bool(req.param("archived") == Some("1"))),
           ("words", base_codec::json_obj([])),
         ])
         return ro_read_or_offload(offload, "viewer_chat_rows", st.db, budget, ask, fn() -> Result[base_codec::Json, readops_core::ReadError] {
@@ -4482,6 +4552,115 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
       }
     }
     _ => return Err("prod PUT /board/drafts gone unexpected action")
+  }
+
+  // 10b. Scoped `GET /chats?archived=1&session=...&thread=...` real SQLite contract via `readops_chats::viewer_chat_rows`
+  //      with real person + agent messages exercising `thread_state` (`said_other_n`/`said_other_known`) and `said_state_guard`.
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO threads (id, surface, channel, thread_ts, title, created_at, home, hidden_at, hidden_by) VALUES (501, 'chat', 'CHAT', '501.1', 'Archived Peek', 1000, 's-arch', 2000, 'manual')",
+    [],
+  )
+  let _ = st.db.run("INSERT OR IGNORE INTO thread_sessions (thread, session, connect, joined_at) VALUES (501, 's-arch', 'chat', 1000)", [])
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (501, 1, 'message', '501.1', 'person', 'a@x.com', 'hello archived', 1100)",
+    [],
+  )
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (501, 2, 'message', '501.2', 'agent', 's-arch', 'archived summary reply', 1200)",
+    [],
+  )
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (501, 3, 'message', '501.3', 'person', 'a@x.com', 'follow up person msg', 1300)",
+    [],
+  )
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/chats?archived=1&session=s-arch&thread=bad", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"rows\":[") || !s.contains("\"id\":\"s-arch\"") || !s.contains("\"scope\":[") || !s.contains("follow up person msg") {
+        return Err("prod scoped GET /chats?archived=1&session=s-arch failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats?archived=1&session=s-arch unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/chats?archived=1&thread=501", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"id\":\"s-arch\"") {
+        return Err("prod scoped GET /chats?archived=1&thread=501 failed: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats?archived=1&thread=501 unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&session=s-arch", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || s != "{\"rows\":[],\"scope\":[\"s-arch\"]}" {
+        return Err("prod scoped GET /chats cross-ws session oracle/leak: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats cross-ws session unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&session=s-never-existed", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || s != "{\"rows\":[],\"scope\":[\"s-never-existed\"]}" {
+        return Err("prod scoped GET /chats unknown session shape mismatch: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats unknown session unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&thread=501", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"rows\":[]") || !s.contains("\"scope\":[]") || s.contains("s-arch") {
+        return Err("prod scoped GET /chats cross-ws thread leak: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod scoped GET /chats cross-ws thread unexpected action")
+  }
+
+  // 10c. Long migrated archived thread (>64 consecutive same-author messages with `said_other_known = 0`):
+  //      archived peek is decoupled from `said` state so GET returns HTTP 200 immediately (zero `SAID_PENDING`,
+  //      zero history scan, zero timeout), and cross-workspace thread requests leak neither `rows` nor `scope`.
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-arch-long', 'chat', 'chat', ?1, 'tok-s-arch-long', 'claude', 'default', 0, 1000, 1000, 'ws-main')",
+    [base_codec::json_str(tmp + "/sessions/s-arch-long/workspace")],
+  )
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO threads (id, surface, channel, thread_ts, title, created_at, home, hidden_at, hidden_by) VALUES (502, 'chat', 'CHAT', '502.1', 'Long Same Author Archived', 1000, 's-arch-long', 2000, 'manual')",
+    [],
+  )
+  let _ = st.db.run("INSERT OR IGNORE INTO thread_sessions (thread, session, connect, joined_at) VALUES (502, 's-arch-long', 'chat', 1000)", [])
+  let _ = st.db.run(
+    "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (502, 1, 'message', '502.1', 'agent', 's-arch-long', 'earlier agent msg', 1100)",
+    [],
+  )
+  for mi in 2..<202 {
+    let ts_s = "502." + mi.to_string()
+    let txt_s = "person msg " + mi.to_string()
+    let _ = st.db.run(
+      "INSERT OR IGNORE INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (502, ?1, 'message', ?2, 'person', 'a@x.com', ?3, ?4)",
+      [base_codec::json_int(mi), base_codec::json_str(ts_s), base_codec::json_str(txt_s), base_codec::json_int64(1100L + mi.to_int64())],
+    )
+  }
+  let _ = st.db.run("UPDATE thread_state SET said_other_known = 0, said_other_n = NULL WHERE thread = 502", [])
+  match api.handle_authenticated_api(store, agents, home_peer, "GET", "/chats?archived=1&session=s-arch-long", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"id\":\"s-arch-long\"") || !s.contains("person msg 201") {
+        return Err("prod long-thread archived GET /chats must return 200 immediately without SAID_PENDING: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod long-thread archived GET /chats unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, other_peer, "GET", "/chats?archived=1&thread=502", [], Bytes::new(0), 1700000005000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"rows\":[]") || !s.contains("\"scope\":[]") || s.contains("s-arch-long") {
+        return Err("prod long-thread cross-ws GET /chats leaked scope/rows: status=" + r.status.to_string() + " body=" + s)
+      }
+    }
+    _ => return Err("prod long-thread cross-ws GET /chats unexpected action")
   }
 
   // 11. Wave 17D-3 real SQLite + real FS selftest (signins, projects rename/merge, feedback, utimes)
