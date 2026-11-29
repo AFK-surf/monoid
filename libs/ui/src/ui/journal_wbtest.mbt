@@ -1242,3 +1242,55 @@ test "gif frame telemetry records unmade frame decodes, skips cached frames, and
   let n3 = last_frame_notes().filter(fn(p) { p.0 == "gif frame" })
   assert_eq(n3.length(), 0, msg="expected no gif frame note when advancing to cached frame 1")
 }
+
+///|
+test "paint_frame and looks_frame reset probe_msgs_ms so journal_frame never reports stale messages or negative build_ms" {
+  let ink = @signals.signal(0xFF111111L)
+  let t = Tester::tree(fn(root) {
+    root.box(fn(b) {
+      b.words(Is("探针")).ink(By(fn() { ink.get() })) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // Settle initial frame so subsequent clock_frame without changes takes looks_frame.
+  t.clock_frame()
+  journal_reset()
+  let last_frame = fn() -> (Double, Double)? {
+    let entries = journal()
+    let mut i = entries.length() - 1
+    while i >= 0 {
+      match entries[i] {
+        Work({ what: Frame(f), .. }) => return Some((f.messages, f.build))
+        _ => ()
+      }
+      i -= 1
+    }
+    None
+  }
+  // 1. Simulate a prior frame_body having left non-zero probe_msgs_ms, then trigger paint_frame.
+  let paints_before = paints_alone.val
+  probe_msgs_ms.val = 3.5
+  ink.set(0xFF222222L)
+  t.clock_frame()
+  assert_eq(paints_alone.val - paints_before, 1, msg=t.built_why())
+  match last_frame() {
+    Some((msgs, build)) => {
+      assert_eq(msgs, 0.0, msg="paint_frame must reset probe_msgs_ms")
+      assert_eq(build, 0.0, msg="paint_frame build_ms must not go negative")
+    }
+    None => fail("expected Frame entry after paint_frame")
+  }
+  // 2. Simulate stale probe_msgs_ms again, then trigger looks_frame.
+  let looks_before = looks_frames.val
+  probe_msgs_ms.val = 2.7
+  t.clock_frame()
+  assert_eq(looks_frames.val - looks_before, 1, msg=t.built_why())
+  match last_frame() {
+    Some((msgs, build)) => {
+      assert_eq(msgs, 0.0, msg="looks_frame must reset probe_msgs_ms")
+      assert_eq(build, 0.0, msg="looks_frame build_ms must not go negative")
+    }
+    None => fail("expected Frame entry after looks_frame")
+  }
+}

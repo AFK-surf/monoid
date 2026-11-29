@@ -811,6 +811,106 @@ static void shape_parity(void) {
   printf("shape_parity: %d cases matched reference (< 1e-6)\n", checked);
 }
 
+// Multi-font, autospace on/off, tabular/proportional, CJK punctuation, and cross-run parity check against
+// shape_line_ref (verifies probed kern_mode, run_end_x, CJK trailing punctuation, and line-end fast paths across
+// system and installed font families).
+static void shape_parity_fonts(void) {
+  NSArray<NSString *> *corpus = @[
+    @"The quick brown fox jumps over the lazy dog. AVAWATToTaVaVeVoWaWeWoYaYeYo fi fl hover fail Perf-71 1234567890",
+    @"你是Owner吗？中文English混排123测试。",
+    @"你好ToWaVaAV世界测试Test2026年11月22日",
+    @"中文，测试。好的！吗？对：是的；顿、号。",
+    @"，。！？：；（内容）「引号」【方】），」。《书》",
+    @"English（中文） （English） English「中文」 中文fi中文 中文 Hello…",
+    @"fn shape_line(text: String, size: Double, weight: Int) -> Array[Cluster] { return [] }",
+    @"11:11 40:08 0:01 0:48 Perf-72 120Hz",
+    @"abc   ",
+    @"abc\t",
+    @"abc\n",
+    @"国\nTe",
+    @"   ",
+    @"\n",
+  ];
+  NSArray<NSString *> *families = @[
+    @"Helvetica Neue", @"Avenir Next", @"Times New Roman", @"Arial", @"Georgia",
+    @"Menlo", @"PingFang SC", @"Hiragino Sans", @"Songti SC", @"Optima",
+    @"Baskerville", @"Charter", @"Apple SD Gothic Neo"
+  ];
+  int styles[] = {0, 1, 2, 4, 8, 32, 64};
+  int checked = 0;
+  double got[4 * 512], want[4 * 512];
+  for (int as = 1; as >= 0; as--) {
+    mb_host_set_host_autospace(as);
+    for (int fi = -1; fi < (int)families.count; fi++) {
+      int face_bits = 0;
+      const char *fname = "System";
+      if (fi >= 0) {
+        if (!face_family(7, families[fi])) continue;
+        face_bits = 7 << 8;
+        fname = families[fi].UTF8String;
+      }
+      for (int si = 0; si < (int)(sizeof(styles) / sizeof(styles[0])); si++) {
+        int st = styles[si] | face_bits;
+        for (NSString *s in corpus) {
+          unichar buf[512];
+          NSUInteger n = s.length < 512 ? s.length : 512;
+          [s getCharacters:buf range:NSMakeRange(0, n)];
+          int32_t k_ref = shape_line_ref(buf, (int32_t)n, 15.0, 400, st, want, 512);
+          int32_t k_got = shape_line((moonbit_string_t)buf, (int32_t)n, 15.0, 400, st, got, 512);
+          CHECK(k_got == k_ref, "fonts parity count mismatch (%d != %d) face=%s as=%d st=%d in \"%s\"",
+                k_got, k_ref, fname, as, styles[si], s.UTF8String);
+          if (k_got != k_ref) continue;
+          for (int32_t c = 0; c < k_ref; c++) {
+            CHECK(got[c * 4] == want[c * 4] && got[c * 4 + 1] == want[c * 4 + 1],
+                  "fonts parity range mismatch at %d face=%s as=%d st=%d in \"%s\"", c, fname, as, styles[si],
+                  s.UTF8String);
+            double derr = fabs(got[c * 4 + 2] - want[c * 4 + 2]);
+            CHECK(derr < 1e-5, "fonts parity adv mismatch at %d (%.6f != %.6f, err=%.6f) face=%s as=%d st=%d in \"%s\"",
+                  c, got[c * 4 + 2], want[c * 4 + 2], derr, fname, as, styles[si], s.UTF8String);
+            int gk = (int)got[c * 4 + 3], wk = (int)want[c * 4 + 3];
+            if (gk != wk) {
+              BOOL same_entry = gk >= 0 && wk >= 0 && [texts[gk] isEqualToString:texts[wk]]
+                                && fabs(entries[gk].dx - entries[wk].dx) < 1e-5;
+              CHECK(same_entry, "fonts parity key mismatch at %d (%d != %d) face=%s as=%d st=%d in \"%s\"",
+                    c, gk, wk, fname, as, styles[si], s.UTF8String);
+            }
+          }
+          checked++;
+        }
+      }
+      if (fi >= 0) mb_host_face_clear(7);
+    }
+  }
+  // Verify code slot (face_id = 3) with a proportional custom face and style & 2 at larger size / bold weight.
+  mb_host_set_host_autospace(1);
+  if (face_family(3, @"Times New Roman")) {
+    double sizes[] = {15.0, 28.0};
+    int weights[] = {400, 700};
+    for (int szi = 0; szi < 2; szi++) {
+      for (int wi = 0; wi < 2; wi++) {
+        for (NSString *s in corpus) {
+          unichar buf[512];
+          NSUInteger n = s.length < 512 ? s.length : 512;
+          [s getCharacters:buf range:NSMakeRange(0, n)];
+          int32_t k_ref = shape_line_ref(buf, (int32_t)n, sizes[szi], weights[wi], 2, want, 512);
+          int32_t k_got = shape_line((moonbit_string_t)buf, (int32_t)n, sizes[szi], weights[wi], 2, got, 512);
+          CHECK(k_got == k_ref, "code-slot parity count mismatch (%d != %d) sz=%g wt=%d in \"%s\"",
+                k_got, k_ref, sizes[szi], weights[wi], s.UTF8String);
+          if (k_got != k_ref) continue;
+          for (int32_t c = 0; c < k_ref; c++) {
+            double derr = fabs(got[c * 4 + 2] - want[c * 4 + 2]);
+            CHECK(derr < 1e-5, "code-slot parity adv mismatch at %d (%.6f != %.6f) sz=%g wt=%d in \"%s\"",
+                  c, got[c * 4 + 2], want[c * 4 + 2], sizes[szi], weights[wi], s.UTF8String);
+          }
+          checked++;
+        }
+      }
+    }
+    mb_host_face_clear(3);
+  }
+  printf("shape_parity_fonts: %d cases matched reference (< 1e-5)\n", checked);
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     text_scale = 2.0;
@@ -828,6 +928,7 @@ int main(int argc, char **argv) {
     ahead_page();
     ahead_rewarm();
     shape_parity();
+    shape_parity_fonts();
     keys_bounded();
     // Preview slot (face >= 7) mutations must not bump atlas_generation or invalidate primary slot 1 glyph keys
     {
