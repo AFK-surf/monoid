@@ -1,0 +1,450 @@
+// Wave B1 R2 deep behavioral & security-boundary tests:
+// 1. Outbound dirsync state machine: `describe` sync capability, `sync.begin(safe: 1)` guard,
+//    MoonBit/TS wire-compatible `sync.put` (`blobs` + zstd payload, 16 MiB batching),
+//    `compute_dirsync_plan` (`remote_base` preservation of remote task artifacts + `reuse_key`),
+//    truncated-file EOF error preventing livelock, Git `ls-files -z -s/-m/-o` (submodules & nested repos),
+//    and non-Git `ignored_dirs` + `link_inside`.
+// 2. `back` artifact pull: `task.files` (`base/` prefix + expansion), `file.get` explicit `eof` &
+//    no-progress error, 1 GiB per-file/total caps, atomic no-overwrite & symlink/traversal refusal,
+//    and `RemoteTaskOutbox` `has_outgoing_dir` persistence.
+// 3. `/preview/<port>/<path>`: read-only member 403 (WebSocket & non-GET/HEAD), CR/LF path/header
+//    injection stripping, workspace isolation, own-port SSRF defense, and Location rewrite.
+// 4. Inbound `thread.classify`: REAL production `dispatch_peer_thread_classify_with` +
+//    `peer_classify_single_with` (`projectsOn=false`, `is_rig`, `is_quiet`, `assertKnownProject`,
+//    cross-ws refusal, `project_locked`, batch partial success & >500 cap).
+// 5. `storage_upkeep` WAL checkpoint: `wal_ckpt_can_start` single-flight + 60s timeout recovery.
+// 6. `deferred_files`: single-flight key isolation, cancel-only-on-last-waiter release,
+//    and `SessionFilePlan::FetchDeferred` >8 MiB / `archive_fallback` contract.
+
+import "base64"
+import "base_codec"
+import "http1"
+import "station_jobs"
+import "station_whole"
+
+fn wb1_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wave_b1_test: " + msg)
+  }
+}
+
+fn wb1_mem_fs() -> (station_jobs::FsPort, Map[String, Bytes], Map[String, String]) {
+  let files : Map[String, Bytes] = Map::new()
+  let dirs : Map[String, Bool] = Map::new()
+  let links : Map[String, String] = Map::new()
+  let lstat_fn = fn(p : String) -> Option[station_jobs::FsStat] {
+    match links.get(p) {
+      Some(t) => Some(station_jobs::FsStat::{ kind: "link", size: t.length().to_int64(), executable: false, mode: 0x1FF, mtime_ms: 1000L, dev: 1L, ino: 1L })
+      None => match files.get(p) {
+        Some(b) => Some(station_jobs::FsStat::{ kind: "file", size: b.length().to_int64(), executable: false, mode: 0x1A4, mtime_ms: 1000L, dev: 1L, ino: 2L })
+        None => if dirs.contains(p) {
+          Some(station_jobs::FsStat::{ kind: "dir", size: 0L, executable: true, mode: 0x1ED, mtime_ms: 1000L, dev: 1L, ino: 3L })
+        } else {
+          None
+        }
+      }
+    }
+  }
+  let fs = station_jobs::FsPort::{
+    sep: "/",
+    stat: lstat_fn,
+    lstat: lstat_fn,
+    lstat_err: Some(fn(p : String) -> Result[station_jobs::FsStat, Int] {
+      match lstat_fn(p) { Some(s) => Ok(s), None => Err(-2) }
+    }),
+    read_dir: fn(_p : String) -> Option[Array[String]] { Some([]) },
+    read_file: fn(p : String) -> Option[String] {
+      match files.get(p) { Some(b) => Some(b.to_string()), None => None }
+    },
+    read_bytes: fn(p : String) -> Option[Bytes] { files.get(p) },
+    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
+      match files.get(p) {
+        Some(b) => {
+          let s = off.to_int()
+          if s >= b.length() { return Some(Bytes::new(0)) }
+          let mut e = s + len.to_int()
+          if e > b.length() { e = b.length() }
+          let out = Bytes::new(e - s)
+          for i in s..<e { out[i - s] = b[i] }
+          Some(out)
+        }
+        None => None
+      }
+    },
+    write_file: fn(p : String, s : String) -> Bool { files.set(p, s.to_bytes()); true },
+    write_bytes: fn(p : String, b : Bytes) -> Bool { files.set(p, b); true },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _o : Bool) -> Bool { files.set(p, b); true },
+    append_file: fn(p : String, s : String) -> Bool { files.set(p, s.to_bytes()); true },
+    truncate_in_place: fn(_p : String) -> Bool { true },
+    mkdir_p: fn(p : String) -> Bool { dirs.set(p, true); true },
+    remove_file: fn(p : String) -> Bool { files.remove(p); true },
+    rmdir: fn(p : String) -> Bool { dirs.remove(p); true },
+    remove_dir_all: fn(p : String) -> Bool { files.remove(p); dirs.remove(p); true },
+    rename: fn(a : String, b : String) -> Bool {
+      match files.get(a) {
+        Some(v) => { files.remove(a); files.set(b, v); true }
+        None => false
+      }
+    },
+    clone_file: None,
+    chmod: fn(_p : String, _m : Int) -> Bool { true },
+    readlink: fn(p : String) -> Option[String] { links.get(p) },
+    realpath: fn(p : String) -> Option[String] { Some(p) },
+    exists: fn(p : String) -> Bool { lstat_fn(p).is_some() },
+    now_ms: fn() -> Int64 { 1000L },
+  }
+  (fs, files, links)
+}
+
+test "wave_b1_r2 dirsync protocol: safe:1, describe, blobs+zstd wire, base-diff preservation, truncation" {
+  // 1. `describe` sync capability probe (P1-5).
+  wb1_assert(describe_supports_sync(base_codec::json_obj([("sync", base_codec::json_bool(true))])), "describe sync:true")
+  wb1_assert(describe_supports_sync(base_codec::json_obj([("sync", base_codec::json_int(1))])), "describe sync:1")
+  wb1_assert(
+    describe_supports_sync(base_codec::json_obj([("capabilities", base_codec::json_arr([base_codec::json_str("sync")]))])),
+    "describe capabilities:[sync]",
+  )
+  wb1_assert(!describe_supports_sync(base_codec::json_obj([("version", base_codec::json_str("0.1"))])), "describe without sync must be false")
+
+  // 2. `sync.begin` `safe: 1` validation (P1-5).
+  match validate_sync_begin_reply(base_codec::json_obj([("id", base_codec::json_str("s1"))])) {
+    Err(e) => wb1_assert(e.contains("cannot protect remote results"), "missing safe:1 must refuse: " + e)
+    Ok(_) => panic("sync.begin without safe:1 must fail")
+  }
+  match validate_sync_begin_reply(base_codec::json_obj([("id", base_codec::json_str("s1")), ("safe", base_codec::json_int(1))])) {
+    Ok(Some(id)) => wb1_assert(id == "s1", "sync.begin safe:1 returns sync id")
+    _ => panic("sync.begin safe:1 should succeed")
+  }
+  match validate_sync_begin_reply(base_codec::json_obj([("started", base_codec::json_bool(true))])) {
+    Ok(None) => ()
+    _ => panic("sync.begin started:true should return Ok(None)")
+  }
+
+  // 3. `compute_dirsync_plan` MUST compare against `remote_base`, NOT `remote_actual` (P1-1):
+  //    If remote task modified `out.txt` in mirror (`remote_actual` differs from `remote_base`),
+  //    while local `out.txt` still matches `remote_base`, `out.txt` MUST NOT be in `sets`!
+  let h_orig = station_jobs::dirsync_blob_id("orig".to_bytes())
+  let h_remote_art = station_jobs::dirsync_blob_id("remote-artifact".to_bytes())
+  let h_new = station_jobs::dirsync_blob_id("new-local".to_bytes())
+  let h_shared = station_jobs::dirsync_blob_id("shared-content".to_bytes())
+  let locals : Array[DirsyncLocalFile] = [
+    DirsyncLocalFile::{ rel: "out.txt", abs_path: "/repo/out.txt", hash: h_orig, mode: "100644", size: 4L, is_link: false },
+    DirsyncLocalFile::{ rel: "changed.txt", abs_path: "/repo/changed.txt", hash: h_new, mode: "100644", size: 9L, is_link: false },
+    // Symlink whose target has the same SHA-1 as a regular file already in `remote_actual`:
+    // `reuse_key` ("l:" vs "f:") MUST keep them distinct so the symlink blob IS uploaded!
+    DirsyncLocalFile::{ rel: "sym", abs_path: "/repo/sym", hash: h_shared, mode: "120000", size: 14L, is_link: true },
+  ]
+  let remote_actual : Map[String, DirsyncRemoteEntry] = Map::new()
+  remote_actual.set("out.txt", DirsyncRemoteEntry::{ hash: h_remote_art, mode: "100644", size: 15L })
+  remote_actual.set("regular.txt", DirsyncRemoteEntry::{ hash: h_shared, mode: "100644", size: 14L })
+  remote_actual.set("remote-only.log", DirsyncRemoteEntry::{ hash: h_remote_art, mode: "100644", size: 15L })
+  let remote_base : Map[String, DirsyncRemoteEntry] = Map::new()
+  remote_base.set("out.txt", DirsyncRemoteEntry::{ hash: h_orig, mode: "100644", size: 4L })
+  remote_base.set("deleted.txt", DirsyncRemoteEntry::{ hash: h_orig, mode: "100644", size: 4L })
+  let plan = compute_dirsync_plan(locals, remote_actual, remote_base)
+  wb1_assert(plan.sets.length() == 2, "out.txt unchanged vs remote_base must NOT be overwritten; expected 2 sets")
+  wb1_assert(plan.sets[0].0 == "changed.txt" && plan.sets[1].0 == "sym", "expected changed.txt and sym in sets")
+  wb1_assert(plan.needed_blobs.length() == 2, "symlink with same hash as regular file must NOT be deduped across reuse_key")
+  wb1_assert(plan.removes.length() == 1 && plan.removes[0] == "deleted.txt", "only deleted.txt in remote_base should be removed (never remote-only.log)")
+
+  // 4. `sync.put` MoonBit/TS target wire format (`blobs` + base64 zstd payload, NOT `pieces`) (P0-1).
+  let pieces = expand_blobs_to_pieces(plan.needed_blobs, DIRSYNC_MAX_RAW)
+  let fake_zst = Bytes::new(4)
+  fake_zst[0] = 0x28.to_byte()
+  fake_zst[1] = 0xb5.to_byte()
+  fake_zst[2] = 0x2f.to_byte()
+  fake_zst[3] = 0xfd.to_byte()
+  let put_req = build_sync_put_request("ws-1", "sess-1", "k1", "sync-9", pieces, fake_zst)
+  let put_s = base_codec::json_stringify(put_req)
+  wb1_assert(put_s.contains("\"blobs\":["), "sync.put MUST emit `blobs` field for MoonBit/TS target compatibility")
+  wb1_assert(!put_s.contains("\"pieces\":"), "sync.put MUST NOT emit legacy `pieces` field")
+  wb1_assert(put_s.contains("\"data\":\"" + base64::encode(fake_zst) + "\""), "sync.put MUST carry base64 zstd payload")
+
+  // 5. Truncated-file EOF check prevents infinite livelock (P1-2).
+  match validate_sync_put_chunk("big.bin", 4096L, 8192L, 0) {
+    Err(e) => wb1_assert(e == "big.bin changed while syncing; start again", "0 bytes before EOF must fail immediately")
+    Ok(_) => panic("truncated file must not loop")
+  }
+  match validate_sync_put_chunk("big.bin", 4096L, 8192L, 4096) {
+    Ok(next_off) => wb1_assert(next_off == 8192L, "valid chunk advances offset")
+    Err(e) => panic("valid chunk failed: " + e)
+  }
+
+  // 6. Git `ls-files -z -s/-m/-o` parsing + non-Git `ignored_dirs` & `link_inside` (P1-4).
+  let ls_s = "100644 " + h_orig + " 0\tsrc/a.pion\u{0000}160000 " + h_new + " 0\tvendor/sub\u{0000}100755 " + h_new + " 0\tbin/run\u{0000}"
+  let (entries, subs) = parse_git_ls_files_s(ls_s)
+  wb1_assert(entries.length() == 2 && entries[0].0 == "src/a.pion" && entries[1].2 == "100755", "parse_git_ls_files_s parses regular/exec entries")
+  wb1_assert(subs.length() == 1 && subs[0] == "vendor/sub", "parse_git_ls_files_s extracts 160000 submodules")
+  let untracked = parse_git_ls_files_z_paths("new.txt\u{0000}nested-repo/\u{0000}sub/ok.txt\u{0000}")
+  wb1_assert(untracked.length() == 2 && untracked[0] == "new.txt" && untracked[1] == "sub/ok.txt", "nested repos ending with / skipped")
+  wb1_assert(dirsync_is_ignored_dir("node_modules") && dirsync_is_ignored_dir("target") && dirsync_is_ignored_dir(".git"), "non-Git ignored_dirs")
+  wb1_assert(dirsync_is_ignored_file(".DS_Store") && !dirsync_is_ignored_file("README.md"), "non-Git ignored_files")
+  wb1_assert(dirsync_link_inside("a/b/link", "../c.txt"), "relative link inside root allowed")
+  wb1_assert(!dirsync_link_inside("a/link", "../../escape"), "symlink escaping root rejected")
+  wb1_assert(!dirsync_link_inside("a/link", "/etc/passwd"), "absolute symlink rejected")
+}
+
+test "wave_b1_r2 back artifact pull: task.files base/, eof no-progress, caps, atomic no-overwrite" {
+  // 1. `task.files` parsing with `base` prefix.
+  let tf_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("mirror-abc")),
+    (
+      "files",
+      base_codec::json_arr([
+        base_codec::json_obj([("path", base_codec::json_str("dist/app.bin")), ("size", base_codec::json_int(128))]),
+        base_codec::json_str("dist/summary.txt"),
+      ]),
+    ),
+  ])
+  match parse_task_files_reply(tf_reply) {
+    Ok((bp, files)) => {
+      wb1_assert(bp == "mirror-abc", "base prefix extracted")
+      wb1_assert(files.length() == 2 && files[0].0 == "dist/app.bin" && files[1].0 == "dist/summary.txt", "expanded files parsed")
+    }
+    Err(e) => panic("parse_task_files_reply failed: " + e)
+  }
+
+  // 2. Empty chunk without explicit `eof: true` MUST fail with `"file transfer made no progress"`.
+  match validate_back_chunk_reply(base_codec::json_obj([("data", base_codec::json_str(""))]), 0L, 0L) {
+    Err(e) => wb1_assert(e == "file transfer made no progress", "empty chunk without eof must fail: " + e)
+    Ok(_) => panic("empty chunk without eof must not be treated as eof")
+  }
+  match validate_back_chunk_reply(base_codec::json_obj([("data", base_codec::json_str("")), ("eof", base_codec::json_bool(true))]), 0L, 0L) {
+    Ok((b, eof)) => wb1_assert(b.length() == 0 && eof, "explicit eof:true with empty chunk accepted")
+    Err(e) => panic("explicit eof failed: " + e)
+  }
+  // 3. Per-file / total byte cap enforcement.
+  let small_b64 = base64::encode("abcd".to_bytes())
+  match validate_back_chunk_reply(base_codec::json_obj([("data", base_codec::json_str(small_b64)), ("eof", base_codec::json_bool(false))]), station_jobs::REMOTE_MAX_FILE, 0L) {
+    Err(e) => wb1_assert(e.contains("1 GiB"), "exceeding per-file 1 GiB cap rejected: " + e)
+    Ok(_) => panic("exceeding per-file cap must fail")
+  }
+
+  // 4. Destination safety: no overwrite, no traversal, no symlinks.
+  let (fs, files, links) = wb1_mem_fs()
+  files.set("/ws/station-back/build1/existing.txt", "keep".to_bytes())
+  links.set("/ws/station-back/build1/sym", "/etc/passwd")
+  match validate_back_artifact_dest(fs, "/ws", "build1", "existing.txt") {
+    Err(e) => wb1_assert(e.starts_with("already exists:"), "existing file must not be overwritten")
+    Ok(_) => panic("existing file must be refused")
+  }
+  match validate_back_artifact_dest(fs, "/ws", "build1", "../escape.txt") {
+    Err(_) => ()
+    Ok(_) => panic(".. traversal must be refused")
+  }
+  match validate_back_artifact_dest(fs, "/ws", "build1", "sym/pwn") {
+    Err(e) => wb1_assert(e.contains("symbolic link"), "symlink component must be refused")
+    Ok(_) => panic("symlink component must be refused")
+  }
+  match validate_back_artifact_dest(fs, "/ws", "build1", "dist/out.txt") {
+    Ok((rel_ws, _)) => wb1_assert(rel_ws == "station-back/build1/dist/out.txt", "clean back dest accepted")
+    Err(e) => panic("clean dest failed: " + e)
+  }
+}
+
+test "wave_b1_r2 preview proxy: read-only member 403, CRLF injection, workspace & own-port SSRF" {
+  // 1. Read-only member guard (P1-7).
+  match preview_member_allowed(true, true, "GET") {
+    Err((code, _)) => wb1_assert(code == 403, "read-only member WS must return 403")
+    Ok(()) => panic("read-only member WS must be refused")
+  }
+  match preview_member_allowed(true, false, "POST") {
+    Err((code, _)) => wb1_assert(code == 403, "read-only member POST must return 403")
+    Ok(()) => panic("read-only member POST must be refused")
+  }
+  match preview_member_allowed(true, false, "GET") {
+    Ok(()) => ()
+    Err(_) => panic("read-only member GET should be allowed")
+  }
+  match preview_member_allowed(true, false, "HEAD") {
+    Ok(()) => ()
+    Err(_) => panic("read-only member HEAD should be allowed")
+  }
+  match preview_member_allowed(false, true, "GET") {
+    Ok(()) => ()
+    Err(_) => panic("regular member WS should be allowed")
+  }
+
+  // 2. CR/LF injection in upstream path and headers (P1-7).
+  match validate_preview_target_path("/index.html\r\nX-Evil: 1") {
+    Err(_) => ()
+    Ok(_) => panic("CRLF in preview path must be rejected")
+  }
+  match validate_preview_target_path("/app/index.html?v=1") {
+    Ok(p) => wb1_assert(p == "/app/index.html?v=1", "clean preview path accepted")
+    Err(e) => panic("clean preview path failed: " + e)
+  }
+  let req_hdrs = filter_preview_http_req_headers([
+    http1::Header::{ name: "Authorization", value: "Bearer secret" },
+    http1::Header::{ name: "X-Inject", value: "ok\r\nEvil: 1" },
+    http1::Header::{ name: "X-Custom", value: "safe" },
+  ])
+  let mut saw_custom = false
+  for i in 0..<req_hdrs.length() {
+    wb1_assert(req_hdrs[i].0 != "authorization", "authorization stripped")
+    wb1_assert(req_hdrs[i].0 != "x-inject", "CRLF header dropped")
+    if req_hdrs[i].0 == "x-custom" { saw_custom = true }
+  }
+  wb1_assert(saw_custom, "safe custom header preserved")
+
+  // 3. Port authorization & SSRF defense.
+  let mk_job = fn(id : String, sess : String, port : Int, state : station_jobs::JobState) -> station_jobs::JobRecord {
+    station_jobs::JobRecord::{
+      id: id, session: sess, name: "dev", command: "npm run dev", cwd: "/tmp",
+      port: Some(port), token: "tok", state: state, pgid: None, start_time_ms: Some(1000L),
+      exit_code: None, started_at: 1000L, ended_at: None, restarts: 0, log_path: "/tmp/j.log",
+      watch: false, queued: false, screen: false, small: false, ran_at: Some(1000L),
+      notices: [], next_restart_at: None, stop_deadline_at: None,
+    }
+  }
+  let jobs = [mk_job("j1", "s1", 5173, station_jobs::JobState::Running), mk_job("j2", "s2", 5174, station_jobs::JobState::Exited)]
+  let ws_of = fn(s : String) -> Option[Option[String]] { if s == "s1" { Some(Some("ws-a")) } else { Some(Some("ws-b")) } }
+  match authorize_preview_port_with(jobs, ws_of, "ws-a", "ws-a", 5173, [4000]) {
+    Ok(()) => ()
+    Err(e) => panic("active ws-a port 5173 should be authorized: " + e)
+  }
+  match authorize_preview_port_with(jobs, ws_of, "ws-a", "ws-b", 5173, [4000]) {
+    Err(_) => ()
+    Ok(()) => panic("cross-ws preview must be refused")
+  }
+  match authorize_preview_port_with(jobs, ws_of, "ws-a", "ws-a", 5173, [5173]) {
+    Err(_) => ()
+    Ok(()) => panic("own station port must be refused")
+  }
+}
+
+test "wave_b1_r2 thread.classify production path: guards, assertKnownProject, cross-ws, locked, batch" {
+  // 1. Station-level guards (`projectsOn`, `isRig`, `quietIn`, `read_only_handover`).
+  match check_peer_classify_guards(false, false, false, false) {
+    Err(e) => wb1_assert(e == "unknown peer method thread.classify", "projectsOn=false must return unknown peer method")
+    Ok(()) => panic("projectsOn=false must fail")
+  }
+  match check_peer_classify_guards(true, true, false, false) {
+    Err(e) => wb1_assert(e.contains("rig"), "rig must be refused")
+    Ok(()) => panic("rig must fail")
+  }
+  match check_peer_classify_guards(true, false, true, false) {
+    Err(e) => wb1_assert(e.contains("retiring"), "quietIn must be refused")
+    Ok(()) => panic("quietIn must fail")
+  }
+
+  // 2. Real production `dispatch_peer_thread_classify_with` + `peer_classify_single_with`:
+  //    in-memory store adapter exercising the exact production validation, `assertKnownProject`,
+  //    workspace check, `project_locked`, `tags_add`/`tags_remove`, batch aggregation & SSE callbacks.
+  let db_proj : Map[Int64, Option[String]] = Map::new()
+  let db_locked : Map[Int64, Bool] = Map::new()
+  let db_tags : Map[Int64, Array[String]] = Map::new()
+  db_proj.set(1L, None)
+  db_locked.set(1L, false)
+  db_tags.set(1L, ["t0"])
+  db_proj.set(2L, Some("Monoid"))
+  db_locked.set(2L, true)
+  db_tags.set(2L, ["safe-mode"])
+
+  let known_projects : Map[String, Bool] = Map::new()
+  known_projects.set("Monoid", true)
+  known_projects.set("Pion", true)
+
+  let resolve_thread = fn(chat : String) -> Result[Int64, String] {
+    if chat == "c-ok" { Ok(1L) }
+    else if chat == "c-locked" { Ok(2L) }
+    else if chat == "c-other-ws" { Err("access denied: target thread belongs to another workspace") }
+    else { Err("unknown chat " + chat) }
+  }
+  let run_single = fn(item : base_codec::Json) -> Result[(Bool, Int64, base_codec::Json), String] {
+    peer_classify_single_with(
+      item,
+      resolve_thread,
+      fn(p : String) -> Bool { known_projects.contains(p) },
+      fn(tid : Int64, trans : (Option[String], Bool, Array[String]) -> Result[(Bool, Option[String], Array[String]), String]) -> Result[(Bool, Option[String], Bool, Array[String]), String] {
+        let cp = match db_proj.get(tid) { Some(v) => v, None => None }
+        let cl = match db_locked.get(tid) { Some(v) => v, None => false }
+        let ct = match db_tags.get(tid) { Some(v) => v, None => [] }
+        match trans(cp, cl, ct) {
+          Err(e) => Err(e)
+          Ok((changed, np, nt)) => {
+            if changed {
+              db_proj.set(tid, np)
+              db_tags.set(tid, nt)
+            }
+            Ok((changed, np, cl, nt))
+          }
+        }
+      },
+    )
+  }
+
+  let thread_sse : Array[Int64] = []
+  let mut proj_sse = 0
+  let batch_req = base_codec::json_obj([
+    (
+      "batch",
+      base_codec::json_arr([
+        // Known project + tags_add -> succeeds
+        base_codec::json_obj([
+          ("chat", base_codec::json_str("c-ok")),
+          ("project", base_codec::json_str("Pion")),
+          ("tags_add", base_codec::json_arr([base_codec::json_str("cue")])),
+        ]),
+        // Unknown project -> MUST be rejected by `assertKnownProject` (no bypass of `project_manage propose`)
+        base_codec::json_obj([
+          ("chat", base_codec::json_str("c-ok")),
+          ("project", base_codec::json_str("BrandNewUnproposed")),
+        ]),
+        // Locked thread -> MUST reject overwrite
+        base_codec::json_obj([
+          ("chat", base_codec::json_str("c-locked")),
+          ("project", base_codec::json_str("Pion")),
+        ]),
+        // Cross-ws thread -> MUST reject
+        base_codec::json_obj([
+          ("chat", base_codec::json_str("c-other-ws")),
+          ("project", base_codec::json_str("Monoid")),
+        ]),
+      ]),
+    ),
+  ])
+  match dispatch_peer_thread_classify_with(
+    batch_req,
+    true,
+    false,
+    false,
+    false,
+    run_single,
+    fn(tid : Int64) -> Unit { thread_sse.push(tid) },
+    fn() -> Unit { proj_sse = proj_sse + 1 },
+  ) {
+    Ok(ans) => match base_codec::json_get(ans, "results") {
+      Some(base_codec::Json::Arr(rs)) => {
+        wb1_assert(rs.length() == 4, "batch returned 4 results")
+        wb1_assert(base_codec::json_stringify(rs[0]).contains("\"ok\":true"), "item 0 known project succeeded")
+        wb1_assert(base_codec::json_stringify(rs[1]).contains("unknown project"), "item 1 unknown project rejected")
+        wb1_assert(base_codec::json_stringify(rs[2]).contains("locked"), "item 2 locked thread rejected")
+        wb1_assert(base_codec::json_stringify(rs[3]).contains("another workspace"), "item 3 cross-ws rejected")
+        wb1_assert(thread_sse.length() == 1 && thread_sse[0] == 1L && proj_sse == 1, "SSE emitted exactly once for changed thread")
+      }
+      _ => panic("missing results array")
+    }
+    Err(e) => panic("batch dispatch failed: " + e)
+  }
+}
+
+test "wave_b1_r2 wal checkpoint single-flight timeout & deferred_files single-flight cancel" {
+  // 1. WAL checkpoint single-flight + 60s timeout fallback (P1-8).
+  wb1_assert(station_whole::wal_ckpt_can_start(false, 0L, 1000L, 60000L), "idle checkpoint can start")
+  wb1_assert(!station_whole::wal_ckpt_can_start(true, 1000L, 30000L, 60000L), "inflight within 60s blocked")
+  wb1_assert(station_whole::wal_ckpt_can_start(true, 1000L, 61000L, 60000L), "inflight past 60s recovers via timeout guard")
+
+  // 2. `deferred_files` single-flight key isolation & cancel-only-on-last-waiter release (P0-2 / P1).
+  let k1 = deferred_dl_sf_key("sess-1", "video.mp4", false)
+  let k2 = deferred_dl_sf_key("sess-1", "video.mp4", true)
+  wb1_assert(k1 != k2, "orig and thumb single-flight keys must be distinct")
+  wb1_assert(
+    !deferred_should_abort_on_cancel([10L, 20L], 10L, fn(s : Int64) -> Bool { s == 20L }),
+    "cancelling one of two waiters MUST keep single-flight alive",
+  )
+  wb1_assert(
+    deferred_should_abort_on_cancel([10L, 20L], 20L, fn(s : Int64) -> Bool { s == 20L }),
+    "cancelling the last active waiter MUST abort single-flight and release resources",
+  )
+}

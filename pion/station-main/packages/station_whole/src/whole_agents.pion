@@ -7135,6 +7135,92 @@ pub fn WholeAgents::deferred_file_for_session(
   }
 }
 
+/// Checks whether a platform-hosted thumbnail for `def` is already cached on disk.
+pub fn WholeAgents::check_cached_deferred_thumb(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+) -> Option[(String, String)] {
+  let thumb_url = match def.thumb_url {
+    Some(u) => if u.length() > 0 { u } else { return None }
+    None => return None
+  }
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return None
+  }
+  let caller_ws = match st.get_session(session) {
+    Ok(Some(sr)) => match sr.ws {
+      Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+      None => self.config.home_ws
+    }
+    _ => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let hash_hex = crypto::bytes_to_hex(crypto::sha256((dl_scope + "\u{0000}" + def.file_id + "\u{0000}" + thumb_url).to_bytes()))
+  let hash32 = if hash_hex.length() > 32 { hash_hex.to_bytes().slice(0, 32).to_string() } else { hash_hex }
+  let thumbs_dir = nodepath::join(self.jobs.fs.sep, [self.config.data_dir, "thumbs"])
+  let base = nodepath::join(self.jobs.fs.sep, [thumbs_dir, "deferred-" + hash32])
+  let exts : Array[(String, String)] = [("jpg", "image/jpeg"), ("png", "image/png"), ("webp", "image/webp"), ("gif", "image/gif")]
+  for i in 0..<exts.length() {
+    let p = base + "." + exts[i].0
+    match (self.jobs.fs.lstat)(p) {
+      Some(ls) => if ls.is_file() { return Some((p, exts[i].1)) }
+      None => ()
+    }
+  }
+  None
+}
+
+/// Persists already-downloaded thumbnail bytes into `<data>/thumbs/deferred-<hash>.<ext>` without resolving `deferred_files`.
+pub fn WholeAgents::commit_deferred_thumb_bytes(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  bytes : Bytes,
+) -> Result[(String, String), String] {
+  let thumb_url = match def.thumb_url {
+    Some(u) => if u.length() > 0 { u } else { return Err("no thumbnail url") }
+    None => return Err("no thumbnail url")
+  }
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return Err("store unavailable")
+  }
+  let rlen = bytes.length().to_int64()
+  if rlen <= 0L || rlen > MAX_AGENT_FILE_BYTES {
+    return Err("invalid thumbnail size")
+  }
+  let caller_ws = match st.get_session(session) {
+    Ok(Some(sr)) => match sr.ws {
+      Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+      None => self.config.home_ws
+    }
+    _ => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let hash_hex = crypto::bytes_to_hex(crypto::sha256((dl_scope + "\u{0000}" + def.file_id + "\u{0000}" + thumb_url).to_bytes()))
+  let hash32 = if hash_hex.length() > 32 { hash_hex.to_bytes().slice(0, 32).to_string() } else { hash_hex }
+  let thumbs_dir = nodepath::join(self.jobs.fs.sep, [self.config.data_dir, "thumbs"])
+  let base = nodepath::join(self.jobs.fs.sep, [thumbs_dir, "deferred-" + hash32])
+  let (ext, mime) = sniff_image_format(bytes)
+  let dest_path = base + "." + ext
+  let _ = (self.jobs.fs.mkdir_p)(thumbs_dir)
+  let sfx = match (self.random_bytes_fn)(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => "tmp"
+  }
+  let part = dest_path + ".part-" + sfx
+  if (self.jobs.fs.write_bytes)(part, bytes) && (self.jobs.fs.rename)(part, dest_path) {
+    Ok((dest_path, mime))
+  } else {
+    let _ = (self.jobs.fs.remove_file)(part)
+    Err("failed to write cached thumbnail")
+  }
+}
+
 /// Fetches only a platform-hosted thumbnail or video cover (`def.thumb_url`) into `<data>/thumbs/deferred-<hash>.<ext>`
 /// without downloading the original file or resolving `deferred_files`.
 pub fn WholeAgents::download_deferred_thumb(
@@ -7205,6 +7291,219 @@ pub fn WholeAgents::download_deferred_thumb(
     let _ = (self.jobs.fs.remove_file)(part)
     Err("failed to write cached thumbnail")
   }
+}
+
+/// Checks local disk and station-level `downloaded_files` cache for `def` without hitting the network.
+/// When found, ensures the file is placed at `<workspace>/uploads/<upload_name>`, resolves `deferred_files`,
+/// and returns `Some(dest_path)`.
+pub fn WholeAgents::try_resolve_deferred_from_cache(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  now_ms : Int64,
+) -> Option[String] {
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return None
+  }
+  let sess_row = match st.get_session(session) {
+    Ok(Some(sr)) => sr
+    _ => return None
+  }
+  let caller_ws = match sess_row.ws {
+    Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+    None => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
+  let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
+  let mut ready_size = -1L
+  match (self.jobs.fs.lstat)(dest_path) {
+    Some(ls) => if ls.is_file() { ready_size = ls.size }
+    None => ()
+  }
+  if ready_size < 0L {
+    match st.db.first(
+      "SELECT path, size FROM downloaded_files WHERE scope = ?1 AND file_id = ?2 LIMIT 1",
+      [base_codec::json_str(dl_scope), base_codec::json_str(def.file_id)],
+    ) {
+      Ok(Some(cr)) => match cr.get("path") {
+        Some(base_codec::Json::Str(cpath)) => match (self.jobs.fs.lstat)(cpath) {
+          Some(cs) => if cs.is_file() {
+            if cpath == dest_path {
+              ready_size = cs.size
+            } else {
+              match (self.jobs.fs.read_bytes)(cpath) {
+                Some(raw_bytes) => {
+                  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+                  let sfx = match (self.random_bytes_fn)(4) {
+                    Ok(rb) => crypto::bytes_to_hex(rb)
+                    Err(_) => now_ms.to_string()
+                  }
+                  let part = dest_path + ".part-" + sfx
+                  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+                    ready_size = raw_bytes.length().to_int64()
+                  } else {
+                    let _ = (self.jobs.fs.remove_file)(part)
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          None => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if ready_size < 0L {
+    return None
+  }
+  match self.finalize_resolved_deferred_file(st, def, dest_path, ready_size, now_ms) {
+    Ok(p) => Some(p)
+    Err(_) => None
+  }
+}
+
+/// Persists already-downloaded deferred file bytes into `<workspace>/uploads/<upload_name>`, updates
+/// `downloaded_files` deduplication, resolves `deferred_files`, and attaches the file to thread entries.
+pub fn WholeAgents::commit_deferred_file_bytes(
+  self : WholeAgents,
+  whole_store : WholeStore,
+  session : String,
+  def : DeferredSessionFile,
+  raw_bytes : Bytes,
+  now_ms : Int64,
+) -> Result[String, String] {
+  let st = match whole_store.store {
+    Some(s) => s
+    None => return Err("store unavailable")
+  }
+  let sess_row = match st.get_session(session) {
+    Ok(Some(sr)) => sr
+    _ => return Err("unknown session: " + session)
+  }
+  let rlen = raw_bytes.length().to_int64()
+  if rlen > MAX_AGENT_FILE_BYTES {
+    return Err("over 50 MB")
+  }
+  let caller_ws = match sess_row.ws {
+    Some(w) => if w.length() > 0 { w } else { self.config.home_ws }
+    None => self.config.home_ws
+  }
+  let dl_scope = caller_ws + "\u{0000}" + def.surface
+  let uploads_dir = nodepath::join(self.jobs.fs.sep, [sess_row.workspace, "uploads"])
+  let dest_path = nodepath::join(self.jobs.fs.sep, [uploads_dir, def.upload_name])
+  let _ = (self.jobs.fs.mkdir_p)(uploads_dir)
+  let sfx = match (self.random_bytes_fn)(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(_) => now_ms.to_string()
+  }
+  let part = dest_path + ".part-" + sfx
+  if (self.jobs.fs.write_bytes)(part, raw_bytes) && (self.jobs.fs.rename)(part, dest_path) {
+    let cutoff_ms = now_ms - 30L * 86400L * 1000L
+    let _ = st.db.run(
+      "INSERT OR REPLACE INTO downloaded_files (scope, file_id, name, size, path, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      [
+        base_codec::json_str(dl_scope),
+        base_codec::json_str(def.file_id),
+        base_codec::json_str(def.name),
+        sql_db::int64_to_json(rlen),
+        base_codec::json_str(dest_path),
+        sql_db::int64_to_json(now_ms),
+      ],
+    )
+    let _ = st.db.run("DELETE FROM downloaded_files WHERE at < ?1", [sql_db::int64_to_json(cutoff_ms)])
+    self.finalize_resolved_deferred_file(st, def, dest_path, rlen, now_ms)
+  } else {
+    let _ = (self.jobs.fs.remove_file)(part)
+    Err("failed to write downloaded file " + def.file_id)
+  }
+}
+
+fn WholeAgents::finalize_resolved_deferred_file(
+  self : WholeAgents,
+  st : station_store::Store,
+  def : DeferredSessionFile,
+  local_path : String,
+  ready_size : Int64,
+  now_ms : Int64,
+) -> Result[String, String] {
+  let att_fields : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(def.name)),
+    ("path", base_codec::json_str(local_path)),
+    ("size", base_codec::json_int64(ready_size)),
+  ]
+  match (self.jobs.fs.read_range)(local_path, 0L, 65536L) {
+    Some(hdr_bytes) => match probe_image_dimensions(hdr_bytes) {
+      Some((w, h)) => {
+        att_fields.push(("width", base_codec::json_int(w)))
+        att_fields.push(("height", base_codec::json_int(h)))
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let att_obj = base_codec::json_obj(att_fields)
+  let _ = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let unresolved = match t.all(
+      "SELECT DISTINCT n FROM deferred_files WHERE thread = ?1 AND file_id = ?2 AND resolved_at IS NULL ORDER BY n LIMIT 50",
+      [sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
+    ) {
+      Ok(ns) => ns
+      Err(e) => return Err(e)
+    }
+    for ui in 0..<unresolved.length() {
+      let target_n = match unresolved[ui].get("n") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => continue
+      }
+      let msg_row = match t.first(
+        "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' LIMIT 1",
+        [sql_db::int64_to_json(def.thread), sql_db::int64_to_json(target_n)],
+      ) {
+        Ok(Some(mr)) => mr
+        _ => continue
+      }
+      let atts : Array[base_codec::Json] = []
+      let mut already_has = false
+      match msg_row.get("attachments") {
+        Some(base_codec::Json::Str(as_str)) => match base_codec::json_parse(as_str) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+            for ai in 0..<xs.length() {
+              atts.push(xs[ai])
+              match base_codec::json_get(xs[ai], "path") {
+                Some(base_codec::Json::Str(ep)) => if ep == local_path { already_has = true }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+      if !already_has {
+        atts.push(att_obj)
+        let _ = t.run(
+          "UPDATE entries SET attachments = ?1 WHERE thread = ?2 AND n = ?3",
+          [
+            base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(atts))),
+            sql_db::int64_to_json(def.thread),
+            sql_db::int64_to_json(target_n),
+          ],
+        )
+      }
+    }
+    let _ = t.run(
+      "UPDATE deferred_files SET resolved_at = ?1 WHERE thread = ?2 AND file_id = ?3 AND resolved_at IS NULL",
+      [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(def.thread), base_codec::json_str(def.file_id)],
+    )
+    Ok(())
+  })
+  Ok(local_path)
 }
 
 /// Downloads an unfetched deferred platform file on demand into `<workspace>/uploads/<upload_name>` with station-level

@@ -123,6 +123,17 @@ pub fn build_remote_task_rpc_payload(
         if intent.starter_email.length() > 0 {
           sfields.push(("requestedBy", base_codec::json_str(intent.starter_email)))
         }
+        match sp.dir {
+          Some(d) if d.length() > 0 => sfields.push(("dir", base_codec::json_str(d)))
+          _ => ()
+        }
+        if sp.back.length() > 0 {
+          let barr : Array[base_codec::Json] = []
+          for bi in 0..<sp.back.length() {
+            barr.push(base_codec::json_str(sp.back[bi]))
+          }
+          sfields.push(("back", base_codec::json_arr(barr)))
+        }
         base_codec::json_obj(sfields)
       }
       None => base_codec::json_obj([])
@@ -1092,6 +1103,7 @@ fn dispatch_task_changed_get_now(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  active_dirsyncs : ActiveDirsyncTable,
   rec : station_whole::RemoteOutgoingTask,
 ) -> Unit {
   let get_req = base_codec::json_obj([
@@ -1105,6 +1117,51 @@ fn dispatch_task_changed_get_now(
     rec.workspace,
     get_req,
     fn(res : Result[base_codec::Json, String]) -> Unit {
+      // If the task is done and has `back` artifacts or a synced `dir`, keep `task_get_inflight`
+      // held as our single-flight guard while running `task.files` -> `file.get` (atomic no-replace)
+      // -> `sync.changes` -> `task.collected`, then release inflight and re-query if dirty!
+      match res {
+        Ok(ans) => {
+          let (state, exit_code, notices) = station_whole::parse_remote_task_get_outcome(ans)
+          let is_done = state.length() > 0 &&
+          state != "running" &&
+          state != "queued" &&
+          state != "preparing" &&
+          state != "prepared" &&
+          state != "syncing" &&
+          state != "stopping"
+          if is_done {
+            let (bpaths, ws_root) = remote_outbox.get_outgoing_back(rec.push_ref)
+            let has_dir = remote_outbox.has_outgoing_dir(rec.push_ref)
+            if bpaths.length() > 0 || has_dir {
+              start_back_artifacts_pull(
+                ctx,
+                core,
+                core.agents.jobs.fs,
+                remote_outbox,
+                active_dirsyncs,
+                rec,
+                bpaths,
+                has_dir,
+                ws_root,
+                state,
+                exit_code,
+                notices,
+                fn() -> Unit {
+                  let dirty = remote_outbox.finish_task_get_inflight(rec.push_ref)
+                  if dirty && remote_outbox.lookup_outgoing(rec.push_ref).is_some() {
+                    if remote_outbox.mark_task_get_inflight(rec.push_ref) {
+                      dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
+                    }
+                  }
+                },
+              )
+              return
+            }
+          }
+        }
+        Err(_) => ()
+      }
       let outcome = process_task_changed_get_reply(
         remote_outbox,
         rec.push_ref,
@@ -1117,7 +1174,7 @@ fn dispatch_task_changed_get_now(
       )
       if outcome is TaskChangedOutcome::RequeryNow {
         if remote_outbox.mark_task_get_inflight(rec.push_ref) {
-          dispatch_task_changed_get_now(ctx, core, remote_outbox, rec)
+          dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
         }
       }
     },
@@ -1129,11 +1186,12 @@ pub fn dispatch_due_task_get_retries(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  active_dirsyncs : ActiveDirsyncTable,
   now_mono_ms : Int64,
 ) -> Unit {
   let due = remote_outbox.due_task_get_retries(now_mono_ms)
   for i in 0..<due.length() {
-    dispatch_task_changed_get_now(ctx, core, remote_outbox, due[i])
+    dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, due[i])
   }
 }
 
@@ -1143,6 +1201,7 @@ pub fn handle_inbound_task_changed(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
+  active_dirsyncs : ActiveDirsyncTable,
   peer_id : String,
   ws : String,
   req : base_codec::Json,
@@ -1162,7 +1221,7 @@ pub fn handle_inbound_task_changed(
   if !remote_outbox.mark_task_get_inflight(ref_id) {
     return true
   }
-  dispatch_task_changed_get_now(ctx, core, remote_outbox, rec)
+  dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
   let _ = now_ms
   true
 }
@@ -1495,6 +1554,7 @@ pub fn flush_deferred_mcp_starts(
   mcp_pending : station_whole::McpPendingTable,
   remote_outbox : station_whole::RemoteTaskOutbox,
   peer_inbound : PeerInboundState,
+  active_dirsyncs : ActiveDirsyncTable,
 ) -> Unit {
   let intents = mcp_pending.drain_starts()
   if intents.length() == 0 {
@@ -1530,6 +1590,18 @@ pub fn flush_deferred_mcp_starts(
           Some(sp) => sp.name
           None => ""
         }
+        match intent.prepared_spec {
+          Some(sp) => {
+            if sp.back.length() > 0 {
+              remote_outbox.set_outgoing_back(pref, sp.back, intent.ws_root)
+            }
+            match sp.dir {
+              Some(d) if d.length() > 0 => remote_outbox.set_outgoing_dir(pref, true)
+              _ => ()
+            }
+          }
+          None => ()
+        }
         remote_outbox.record_outgoing(
           station_whole::RemoteOutgoingTask::{
             push_ref: pref,
@@ -1545,6 +1617,31 @@ pub fn flush_deferred_mcp_starts(
         pref
       } else {
         ""
+      }
+      if intent.action == "start" {
+        match intent.prepared_spec {
+          Some(sp) => match sp.dir {
+            Some(dir_path) if dir_path.length() > 0 => {
+              start_outbound_dirsync_and_task(
+                ctx,
+                fs,
+                mcp_srv,
+                mcp_cb,
+                mcp_pending,
+                remote_outbox,
+                active_dirsyncs,
+                intent,
+                req_gen,
+                push_ref,
+                dir_path,
+                now_mono,
+              )
+              continue
+            }
+            _ => ()
+          }
+          None => ()
+        }
       }
       let rpc_req = build_remote_task_rpc_payload(intent, push_ref=push_ref)
       let aid = ctx.ask_peer_rpc_cancellable(

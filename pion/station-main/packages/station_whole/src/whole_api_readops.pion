@@ -237,7 +237,7 @@ fn ro_poster_hash(file_path : String) -> String {
   crypto::sha256_hex(file_path.to_bytes()).slice(0, 32)
 }
 
-let SESSION_FILE_STREAMED_MAX : Int64 = 8L * 1024L * 1024L
+pub let SESSION_FILE_STREAMED_MAX : Int64 = 8L * 1024L * 1024L
 
 fn ro_ascii_lower(s : String) -> String {
   let b = s.to_bytes()
@@ -2245,11 +2245,27 @@ pub struct SessionArchiveExtractSpec {
   pub length : Int64
 }
 
+pub struct SessionDeferredSpec {
+  pub session : String
+  pub base_name : String
+  pub file_path : String
+  pub mime : String
+  pub act : String
+  pub want_thumb : Bool
+  pub poster_only : Bool
+  pub is_parts : Bool
+  pub offset : Int64
+  pub length : Int64
+  pub def : DeferredSessionFile
+  pub archive_fallback : Option[SessionArchiveExtractSpec]
+}
+
 pub enum SessionFilePlan {
   NotMatched
   ImmediateError(station_http::HttpResponse)
   StreamFile(SessionFileStreamSpec)
   ExtractArchive(SessionArchiveExtractSpec)
+  FetchDeferred(SessionDeferredSpec)
 }
 
 pub fn plan_daemon_session_file(
@@ -2259,6 +2275,7 @@ pub fn plan_daemon_session_file(
   agents : WholeAgents,
   port : WholeApiRuntimePort,
   stream_sid : Int64,
+  deferred_lookup~ : Option[(String, String) -> Option[DeferredSessionFile]] = None,
 ) -> SessionFilePlan {
   if http_req.method != "GET" {
     return SessionFilePlan::NotMatched
@@ -2269,7 +2286,7 @@ pub fn plan_daemon_session_file(
   }
   let key = station_api::segment_decode(segs[1])
   let act = station_api::segment_decode(segs[2])
-  if act != "files" && act != "parts" && act != "open" {
+  if act != "files" && act != "parts" && act != "open" && act != "poster" {
     return SessionFilePlan::NotMatched
   }
   if !station_api::session_seen(seen_store, viewer, key) {
@@ -2318,10 +2335,7 @@ pub fn plan_daemon_session_file(
     })
   }
 
-  // `files` or `parts`
-  if act == "files" && (http_req.query_get("thumb") == Some("1") || http_req.query_get("thumb") == Some("2")) {
-    return SessionFilePlan::NotMatched
-  }
+  // `files`, `parts`, or `poster`
   let ws_info = match (ro.session_workspace)(key) {
     Ok(Some(info)) => info
     _ => return SessionFilePlan::NotMatched
@@ -2333,10 +2347,10 @@ pub fn plan_daemon_session_file(
   }
   let mime = ro_mime_of(file_path)
   let base_name = nodepath::basename(fs.sep, file_path)
-  match (fs.stat)(file_path) {
+  let on_disk = match (fs.stat)(file_path) {
     Some(st) => {
       if st.is_file() {
-        if act == "files" && st.size > SESSION_FILE_STREAMED_MAX {
+        if act == "files" && http_req.query_get("thumb") != Some("1") && http_req.query_get("thumb") != Some("2") && st.size > SESSION_FILE_STREAMED_MAX {
           return SessionFilePlan::StreamFile(SessionFileStreamSpec::{
             path: file_path,
             total_size: st.size,
@@ -2347,16 +2361,47 @@ pub fn plan_daemon_session_file(
             unlink_on_done: false,
           })
         }
-        return SessionFilePlan::NotMatched
+        true
+      } else {
+        false
       }
     }
-    None => ()
+    None => false
   }
-  // Not on disk: check `<room>/workspace.tar.zst` for async `tar.file` extraction via `EdgeMuxHub`.
-  let room = nodepath::dirname(fs.sep, ro_strip_trailing_sep(ws_info.workspace, fs.sep))
-  let archive_path = nodepath::join(fs.sep, [room, "workspace.tar.zst"])
-  if !(fs.exists)(archive_path) {
+  if on_disk {
     return SessionFilePlan::NotMatched
+  }
+  if act == "poster" {
+    if !ro_is_video_name(base_name) {
+      return SessionFilePlan::NotMatched
+    }
+    let clean_uploads = ro_strip_trailing_sep(nodepath::join(fs.sep, [ws_info.workspace, "uploads"]), fs.sep)
+    let clean_upload_path = nodepath::join(fs.sep, [clean_uploads, base_name])
+    let poster_path = nodepath::join(fs.sep, [agents.config.data_dir, "thumbs", ro_poster_hash(clean_upload_path) + ".poster.jpg"])
+    match (fs.stat)(poster_path) {
+      Some(pst) => if pst.is_file() { return SessionFilePlan::NotMatched }
+      None => ()
+    }
+    match deferred_lookup {
+      Some(lookup) => match lookup(key, base_name) {
+        Some(def) if def.thumb_url.is_some() => return SessionFilePlan::FetchDeferred(SessionDeferredSpec::{
+          session: key,
+          base_name: base_name,
+          file_path: file_path,
+          mime: mime,
+          act: act,
+          want_thumb: true,
+          poster_only: true,
+          is_parts: false,
+          offset: 0L,
+          length: 0L,
+          def: def,
+          archive_fallback: None,
+        })
+        _ => return SessionFilePlan::NotMatched
+      }
+      None => return SessionFilePlan::NotMatched
+    }
   }
   let mut part_off : Int64 = 0L
   let mut part_len : Int64 = 8L * 1024L * 1024L
@@ -2373,18 +2418,56 @@ pub fn plan_daemon_session_file(
       Err(_) => return SessionFilePlan::ImmediateError(station_api::json_error(400, "invalid offset or length"))
     }
   }
-  let tmp_dir = nodepath::join(fs.sep, [agents.config.data_dir, "tmp"])
-  let _ = (fs.mkdir_p)(tmp_dir)
-  let out_path = nodepath::join(fs.sep, [tmp_dir, "tar-extract-" + stream_sid.to_string() + "-" + (fs.now_ms)().to_string() + ".bin"])
-  SessionFilePlan::ExtractArchive(SessionArchiveExtractSpec::{
-    archive_path: archive_path,
-    wanted: ["uploads", base_name],
-    out_path: out_path,
-    content_type: mime,
-    is_parts: act == "parts",
-    offset: part_off,
-    length: part_len,
-  })
+  let room = nodepath::dirname(fs.sep, ro_strip_trailing_sep(ws_info.workspace, fs.sep))
+  let archive_path = nodepath::join(fs.sep, [room, "workspace.tar.zst"])
+  let archive_fallback : Option[SessionArchiveExtractSpec] = if (fs.exists)(archive_path) {
+    let tmp_dir = nodepath::join(fs.sep, [agents.config.data_dir, "tmp"])
+    let _ = (fs.mkdir_p)(tmp_dir)
+    let out_path = nodepath::join(fs.sep, [tmp_dir, "tar-extract-" + stream_sid.to_string() + "-" + (fs.now_ms)().to_string() + ".bin"])
+    Some(SessionArchiveExtractSpec::{
+      archive_path: archive_path,
+      wanted: ["uploads", base_name],
+      out_path: out_path,
+      content_type: mime,
+      is_parts: act == "parts",
+      offset: part_off,
+      length: part_len,
+    })
+  } else {
+    None
+  }
+  // Check `deferred_files` FIRST (before falling back to `workspace.tar.zst` archive extraction)
+  // so unfetched attachments on archived sessions download on demand and >8 MiB files stream directly.
+  match deferred_lookup {
+    Some(lookup) => match lookup(key, base_name) {
+      Some(def) => {
+        let want_thumb = act == "files" && http_req.query_get("thumb") == Some("1") && def.thumb_url.is_some()
+        return SessionFilePlan::FetchDeferred(SessionDeferredSpec::{
+          session: key,
+          base_name: base_name,
+          file_path: file_path,
+          mime: mime,
+          act: act,
+          want_thumb: want_thumb,
+          poster_only: false,
+          is_parts: act == "parts",
+          offset: part_off,
+          length: part_len,
+          def: def,
+          archive_fallback: archive_fallback,
+        })
+      }
+      None => ()
+    }
+    None => ()
+  }
+  if act == "files" && (http_req.query_get("thumb") == Some("1") || http_req.query_get("thumb") == Some("2")) {
+    return SessionFilePlan::NotMatched
+  }
+  match archive_fallback {
+    Some(aspec) => SessionFilePlan::ExtractArchive(aspec)
+    None => SessionFilePlan::NotMatched
+  }
 }
 
 fn binary_http_bounded_file(
