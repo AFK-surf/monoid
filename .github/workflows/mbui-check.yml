@@ -338,23 +338,23 @@ jobs:
           exit $code
       - if: env.GROUP == 'build' && env.PART == 'app'
         uses: actions/upload-artifact@v4
-        with: { name: "mbui-app-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/app-test", retention-days: 1, compression-level: 6 }
+        with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test", retention-days: 1, compression-level: 6, overwrite: true }
       - if: env.GROUP == 'build' && env.PART == 'realsize'
         uses: actions/upload-artifact@v4
-        with: { name: "mbui-realsize-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/realsize-test", retention-days: 1, compression-level: 6 }
+        with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test", retention-days: 1, compression-level: 6, overwrite: true }
       - if: env.GROUP == 'build' && env.PART == 'pages_test'
         uses: actions/upload-artifact@v4
-        with: { name: "mbui-pages-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pages-test", retention-days: 1, compression-level: 6 }
+        with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test", retention-days: 1, compression-level: 6, overwrite: true }
       # (the small packages' test programs and their tests' lists, for app-rates' 1/4's runs: after red tests too, the
       # programs put there before they ran, so the rates' runs still say what they find; none put, the build failed.
       # A branch's too, for rates-changed's runs of the packages' test files it changed: some 2 s of upload)
       - if: always() && env.GROUP == 'pkgs' && github.event_name != 'workflow_run'
         uses: actions/upload-artifact@v4
-        with: { name: "mbui-pkgs-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pkgs-test", retention-days: 1, compression-level: 6, if-no-files-found: ignore }
+        with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test", retention-days: 1, compression-level: 6, if-no-files-found: ignore, overwrite: true }
       # (the flows' test program and its tests' list, for the replay-fps job's runs)
       - if: env.GROUP == 'build' && env.PART == 'replay'
         uses: actions/upload-artifact@v4
-        with: { name: "mbui-replay-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/replay-test", retention-days: 1, compression-level: 6 }
+        with: { name: "mbui-replay-test-${{ github.run_id }}", path: "${{ runner.temp }}/replay-test", retention-days: 1, compression-level: 6, overwrite: true }
       # (the tests stopped or failed: what they left running (moon, mbc, clang) stopped before the units are tarred and
       # saved, the store still as they are read; found by the tests step's mark, so on ci-1 another runner's are left
       # alone. On GitHub's runner, the job's alone, by name too, and the locks a stopped compile left taken out)
@@ -404,7 +404,7 @@ jobs:
       - if: steps.queue-units.outcome == 'success'
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        with: { name: "mbui-units-${{ env.CACHE_PREFIX }}${{ github.sha }}", path: "${{ runner.temp }}/queue-units", retention-days: 1, compression-level: 1, if-no-files-found: ignore }
+        with: { name: "mbui-units-${{ env.CACHE_PREFIX }}${{ github.sha }}", path: "${{ runner.temp }}/queue-units", retention-days: 1, compression-level: 1, if-no-files-found: ignore, overwrite: true }
       - name: Where the build's time went (mbc)
         if: always()
         run: |
@@ -523,7 +523,7 @@ jobs:
       - if: always() && (env.MBUI_TEST_MOTION == 'count' || env.MBUI_TEST_BARS == '1')
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7 }
+        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7, overwrite: true }
       # What failed, and in which commit, where everyone sees it (main is pushed to directly too: red, said whose)
       - name: What failed
         if: failure()
@@ -667,7 +667,7 @@ jobs:
       - uses: actions/checkout@v5
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
       - uses: actions/download-artifact@v4
-        with: { name: "mbui-replay-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/replay-test" }
+        with: { name: "mbui-replay-test-${{ github.run_id }}", path: "${{ runner.temp }}/replay-test" }
       - name: The flows seen again (native${{ matrix.fps && format(', at {0} fps', matrix.fps) || '' }}, on replay-build's program)
         run: |
           set -o pipefail
@@ -687,7 +687,7 @@ jobs:
       - if: always() && (env.MBUI_TEST_MOTION == 'count' || env.MBUI_TEST_BARS == '1')
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7 }
+        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7, overwrite: true }
       - name: What failed
         if: failure()
         run: |
@@ -736,10 +736,10 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
-        with: { name: "mbui-app-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/app-test" }
+        with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test" }
       - if: env.PKGS == 'yes'
         uses: actions/download-artifact@v4
-        with: { name: "mbui-pkgs-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pkgs-test" }
+        with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test" }
       - name: The mbui app's tests (native, app ${{ matrix.group }}, on app-build's program)
         id: tests
         run: |
@@ -770,7 +770,7 @@ jobs:
       - if: always() && (env.MBUI_TEST_MOTION == 'count' || env.MBUI_TEST_BARS == '1')
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7 }
+        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7, overwrite: true }
       - name: What failed
         if: failure()
         run: |
@@ -880,10 +880,10 @@ jobs:
       - uses: actions/checkout@v5
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
       - uses: actions/download-artifact@v4
-        with: { name: "mbui-realsize-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/realsize-test" }
+        with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test" }
       - if: env.PKGS == 'yes'
         uses: actions/download-artifact@v4
-        with: { name: "mbui-pkgs-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pkgs-test" }
+        with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test" }
       - name: The real-size tests (native${{ matrix.fps && format(', at {0} fps', matrix.fps) || '' }}, on realsize-build's program)
         run: |
           set -o pipefail
@@ -911,7 +911,7 @@ jobs:
       - if: always() && (env.MBUI_TEST_MOTION == 'count' || env.MBUI_TEST_BARS == '1')
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7 }
+        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7, overwrite: true }
       - name: What failed
         if: failure()
         run: |
@@ -957,7 +957,7 @@ jobs:
       - uses: actions/checkout@v5
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
       - uses: actions/download-artifact@v4
-        with: { name: "mbui-pages-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pages-test" }
+        with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test" }
       - name: The pages tests (native${{ matrix.fps && format(', at {0} fps', matrix.fps) || '' }}, on pages-test-build's program)
         run: |
           set -o pipefail
@@ -982,7 +982,7 @@ jobs:
       - if: always() && (env.MBUI_TEST_MOTION == 'count' || env.MBUI_TEST_BARS == '1')
         uses: actions/upload-artifact@v4
         continue-on-error: true
-        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7 }
+        with: { name: "${{ env.MOTION_NAME }}", path: "${{ env.MOTION_OUT }}", retention-days: 7, overwrite: true }
       - name: What failed
         if: failure()
         run: |
@@ -1088,16 +1088,16 @@ jobs:
       - uses: actions/checkout@v5
       - if: env.APP_FILES != 'none'
         uses: actions/download-artifact@v4
-        with: { name: "mbui-app-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/app-test" }
+        with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test" }
       - if: env.PKGS_FILES != ''
         uses: actions/download-artifact@v4
-        with: { name: "mbui-pkgs-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pkgs-test" }
+        with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test" }
       - if: env.REALSIZE_FILES != ''
         uses: actions/download-artifact@v4
-        with: { name: "mbui-realsize-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/realsize-test" }
+        with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test" }
       - if: env.PAGES_TEST_FILES != ''
         uses: actions/download-artifact@v4
-        with: { name: "mbui-pages-test-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/pages-test" }
+        with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test" }
       - name: The branch's changed test files (native, at ${{ matrix.fps }} frames a second, on app-build's, realsize-build's, pages-test-build's and native's programs)
         run: |
           set -o pipefail
