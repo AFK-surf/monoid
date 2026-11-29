@@ -408,13 +408,6 @@ pub fn closed_ground() -> Int64 {
 }
 
 ///|
-/// Whether place `place` has a card as the pointer rests on it (the core's `railCard`: 对话, 用量; 2026-10-26 用户「stations
-/// 和 profiles tab 的 hover 卡片去掉吧」); the others keep their tip.
-fn rail_carded(place : String) -> Bool {
-  place == "chats" || place == "usage"
-}
-
-///|
 /// Back to the stack's root as another workspace comes into view: what is over the pages put down, the menu closed.
 fn desk_home() -> Unit {
   app.menu = false

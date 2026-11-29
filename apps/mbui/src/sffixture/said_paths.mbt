@@ -1072,9 +1072,6 @@ pub let said_paths : Map[String, Array[String]] = {
     "machineLogins.*.logins.*.email",
     "machineLogins.*.logins.*.quota.detail",
   ],
-  "railCard": [
-    "rows.*.name",
-  ],
   "rigs": [
     "rigs.*.name",
     "rigs.*.ownerName",

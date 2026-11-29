@@ -888,10 +888,6 @@ pub fn handle_l3_op(
       sql::SqlResult::Ok(v) => out.push(("stationUpdates", v))
       sql::SqlResult::Err(e) => return Some(err_resp("stationUpdates: " + e.to_string()))
     }
-    match views::project_rail_card(fresh.db, ws, "chats", briefs, 1, fresh.core.viewer_marks, now_ms) {
-      sql::SqlResult::Ok(v) => out.push(("railCard", v))
-      sql::SqlResult::Err(e) => return Some(err_resp("railCard: " + e.to_string()))
-    }
     match views::project_chat_jobs(fresh.db, st, 10, open_jobs, now_ms) {
       sql::SqlResult::Ok(v) => out.push(("chatJobs", v))
       sql::SqlResult::Err(e) => return Some(err_resp("chatJobs: " + e.to_string()))

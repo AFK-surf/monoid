@@ -98,7 +98,6 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   usageWorkload: "UsageWorkloadView",
   agentRates: "AgentRatesView",
   fleet: "FleetView",
-  railCard: "RailCard",
   stationUpdates: "StationUpdates",
   settings: "SettingsView",
   job: "Job",

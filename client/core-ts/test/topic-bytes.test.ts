@@ -202,8 +202,6 @@ const EMPTY: Record<string, Record<string, string>> = {
   // (its account unable to run, the disk filling, its context cut mid-turn)
   "agentCard": { attention: STATE },
   "usage": { "wait.failing": ERROR },
-  // (the chats' card has no rows, rail-cards.ts chatsCard: the usage card's are weighed)
-  "railCard": { rows: ASKED_SO, days: ASKED_SO },
   // (notes: a station down, unread or not counting; the one asked is up and counted)
   "resources": { "wait.failing": ERROR, notes: WELL },
   "archive": { errors: ERROR, "wait.failing": ERROR },

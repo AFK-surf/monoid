@@ -4,9 +4,9 @@
 //     row's height), 6 between what it holds;
 //   - its top row the window's title bar where the window's buttons are in the app's top row (dragging the window);
 //   - its places (rail_place_node), scrolling where the window is short: each a ground under its icon (the pointer's
-//     ground eased in as it comes on, the lit place's), what waits in it hung on its corner, its tip (对话's and 用量's
-//     their card as the pointer rests on them: rail_card_node), pressed its place, right clicked the rail's menu,
-//     moved by a drag while the rail is changed (or with ⌘ held), outlined with its − while it is;
+//     ground eased in as it comes on, the lit place's), what waits in it hung on its corner, its tip, pressed its place,
+//     right clicked the rail's menu, moved by a drag while the rail is changed (or with ⌘ held), outlined with its −
+//     while it is;
 //   - at its foot what comes and goes (rail_transfers_node), the workspaces under the ＋ (rail_workspaces_node), and
 //     settings.
 //
@@ -268,8 +268,8 @@ priv struct RailKey {
 /// A key of the rail in `parent`: its 38 to press, its ground 30 square under its icon (`square`: the 30 square alone,
 /// a workspace's, its own to press), round as the rail's grounds are (`at`); the pointer's ground eased in as it comes
 /// on it, and while `rest` says so at rest, the lit one's while `on` (where `on` lights it: `lit`), its icon's ink with
-/// them (140 ms, lit while `on`); read out as a button saying `label`, beside it on hover its tip in `tips` (none where
-/// `tipped` is false). Pressed, `press`. What it draws in its ground by `body`. Its node.
+/// them (140 ms, lit while `on`); read out as a button saying `label`, beside it on hover its tip in `tips`. Pressed,
+/// `press`. What it draws in its ground by `body`. Its node.
 fn rail_key_node(
   parent : @view.View,
   tips : @sf.TipLayer,
@@ -278,7 +278,6 @@ fn rail_key_node(
   label : () -> String,
   press : () -> Unit,
   body : (RailKey) -> Unit,
-  tipped? : Bool = true,
   square? : Bool = false,
   rest? : () -> Bool = fn() { false },
   lit? : Bool = true,
@@ -294,9 +293,7 @@ fn rail_key_node(
       fn() { 0.0 }
     }
     let ink = @motion.hover_fade(item, fn() { on() || @sf.lit_node(item) }, duration_ms=@sf.dur_ms)
-    if tipped {
-      @sf.tip_node(tips, item, label, side=Right) |> ignore
-    }
+    @sf.tip_node(tips, item, label, side=Right) |> ignore
     let grounded = fn(sq : @view.View) {
       rail_round_node(sq, at)
       // (lit in the closed bar, on its floating ground: the words' colour at 12%, as plain a step above it as the
@@ -544,8 +541,7 @@ fn rail_place_node(
       None => false
     }
   }
-  let carded = rail_carded(place)
-  let key = rail_key_node(item, tips, at, on, label, press, tipped=!carded, fn(k) {
+  let key = rail_key_node(item, tips, at, on, label, press, fn(k) {
     if place == "stations" {
       // the stations at a glance (20)
       @sf.station_glyph_node(
@@ -624,10 +620,6 @@ fn rail_place_node(
     )
     |> ignore
   })
-  // 对话's, 用量's: what the place is about at a glance, beside it as the pointer rests on it (in place of its tip)
-  if carded {
-    rail_card_node(key, src, tips, place)
-  }
 }
 
 ///|
@@ -635,106 +627,6 @@ fn rail_place_node(
 /// placed then).
 // kept across runs: said at each opening of the panel, put back by wide_reset
 let attention_from : Ref[(Double, Double, Double, Double)?] = Ref(None)
-
-///|
-/// Place `place`'s card (rail_card's: 对话's, 用量's) beside its key `anchor` on the rail, at its right, lined up with
-/// its top, as the pointer rests on it a while (hover_open_ms: 320) with no press, a mouse's; kept while the pointer is
-/// on the key or the card, gone hover_close_ms (120) after it has left both. In the tips' layer, over all of the window,
-/// a small panel 320 wide whose words are the core's card (sfpages' rail_card_node).
-fn rail_card_node(anchor : @view.View, src : Source, tips : @sf.TipLayer, place : String) -> Unit {
-  let open : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
-  let card : Ref[@view.View?] = Ref(None)
-  let due : Ref[(() -> Unit)?] = Ref(None)
-  let stop = fn() {
-    match due.val {
-      Some(s) => s()
-      None => ()
-    }
-    due.val = None
-  }
-  let on_card = fn() {
-    match card.val {
-      Some(c) if c.alive() => c.pointed_in()
-      _ => false
-    }
-  }
-  let made = Ref(false)
-  let make = fn() {
-    guard (tips.layer)() is Some(l) else { return }
-    made.val = true
-    let holder = l.box(fn(h) { h.over(Is(true)) |> ignore }).lives_with(anchor)
-    holder.show(fn() { open.get() }, fn(k) {
-      card.val = Some(k)
-      k.beside(anchor.id(), side=Right, along=Start, offset=rail_card_off) |> ignore
-      @sf.small_panel_node(k)
-      .width(Is(Some(rail_card_w)))
-      // (a press on it its own: a ground, the arrow over it)
-      |> @sf.ground_node
-      |> ignore
-      // (its words 10 in: what reaches out to the panel's padding, 分享卡片, drawn there)
-      k.box(fn(w) {
-        @sf.style_node(w, fn() { rail_card_words })
-        // (a figure pressed: the chats it counts, the card gone)
-        @sfpages.rail_card_node(w, src, fn() { @sfbase.workspace_in_view(src).0 }, place, tips~, go=fn(to) {
-          stop()
-          open.set(false)
-          guard @sfbase.workspace_in_view(src).0 is Some(ws) else { return }
-          // (待处理 opened, never closed by it: the bell's own press toggles it)
-          if to == "attention" {
-            attention_set(true)
-          } else {
-            rail_go_told(src, ws, to, fn(_, f) { f() })
-          }
-        })
-      })
-      |> ignore
-    })
-  }
-  let state = fn() { (@sf.pointer_rests() && anchor.pointed() && !anchor.pressed(), on_card()) }
-  anchor.reacts(state, fn(s) {
-    let (rests, held) = s
-    let at = anchor.cause_at()
-    stop()
-    if rests || held {
-      if !open.untracked() {
-        due.val = Some(
-          anchor.at_moment(at + @sfpages.hover_open_ms, fn() {
-            let (rests, _) = @signals.untracked(state)
-            if rests {
-              if !made.val {
-                make()
-              }
-              open.set(true)
-            }
-          }),
-        )
-      }
-    } else if open.untracked() {
-      due.val = Some(
-        anchor.at_moment(at + @sfpages.hover_close_ms, fn() {
-          let (rests, held) = @signals.untracked(state)
-          if !rests && !held {
-            open.set(false)
-          }
-        }),
-      )
-    }
-  })
-  anchor.owns(stop) |> ignore
-}
-
-///|
-/// The card beside its place: 320 wide, 6 past it, its words 16 in (the small panel's 6 and the card's 10).
-let rail_card_w : Double = 320.0
-
-///|
-let rail_card_off : Double = 6.0
-
-///|
-/// How far in the card's words stand from the small panel's padding (hover_words_in: 10): what reaches out by as much
-/// (rail_card_node's 分享卡片) inside it.
-// kept across runs: a value (no field of it changes)
-let rail_card_words : @ui.Style = @ui.css("w=Full p=S2_5")
 
 ///|
 /// What comes and goes (transfers.mbt's) as a key of the rail in `r`, over the workspaces (as a small screen's home's

@@ -55,28 +55,6 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["tasks", opt("i64"), { client: opt("I54"), doc: "That as a number: 312; absent with it." }],
     ["tasksPer", opt("String"), { doc: "How many each chat that ran any did, on average: 平均每个对话 5.2 个." }],
   ], { doc: "The card shared of a workspace's agents at work (the `fleet` view, views/fleet.ts).", keepNone: true }),
-  RailCard: struct([
-    ["head", "String", { doc: "How the place stands, in a line: 9 个 agent 正在运行, 近 7 天折合 $1,911." }],
-    ["stats", vec("RailStat"), { doc: "A few figures, each its value over what it is of." }],
-    ["rows", vec("RailRow"), { doc: "What it is made of, a line each (the models that cost most)." }],
-    ["days", opt(vec("RailDay")), { doc: "The last 7 days as bars (用量's: each day's cost); absent elsewhere." }],
-    ["share", opt("bool"), { doc: "用量's: 分享卡片 is offered (something was spent). Absent otherwise." }],
-  ], { doc: "The card over a rail's place as the pointer rests on it (the `railCard` view, views/rail-cards.ts): 对话 (chats), 用量\n(usage).", keepNone: true }),
-  RailStat: struct([
-    ["value", "String"],
-    ["label", "String"],
-    ["tone", opt("String"), { doc: "red (gone wrong, used up) | amber (wants a look); absent: as it should be." }],
-    ["go", opt("String"), { doc: "The rail's place pressing it opens (attention, archive): the chats it counts. Absent: not pressed." }],
-  ]),
-  RailRow: struct([
-    ["name", "String", { said: true }],
-    ["value", "String", { doc: "At its end: what a model cost." }],
-  ]),
-  RailDay: struct([
-    ["label", "String"],
-    ["share", "f64", { doc: "Of the most on a day, 0 to 1." }],
-    ["today", "bool"],
-  ]),
   FleetSpent: struct([
     ["kind", "String", { doc: "The kind of account (the profiles' group: claude, chatgpt…, key)." }],
     ["name", "String", { doc: "Its name: Claude 订阅." }],

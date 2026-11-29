@@ -1,12 +1,10 @@
 ///|
-test "wide: the rail's 用量 place, the pointer resting on it, offers 分享卡片, which copies its picture" {
+test "wide: the 用量 page offers 分享卡片, which copies its picture" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
-  let place = t.query(Button, label="用量").unwrap()
-  let (x, y, w, h) = place.rect
-  t.move_to(x + w / 2.0, y + h / 2.0)
-  t.run_for(@sfpages.hover_open_ms * 2.0)
-  // the card to share, opened from it: the picture, 复制图片 under it
+  t.click(Button, label="用量")
+  t.run_for(@ui.move_most_ms)
+  // the card to share, opened from the Usage page: the picture, 复制图片 under it
   t.click(Button, label="分享卡片")
   t.run_for(@motion.presence_in_ms)
   assert_true(t.find("用 1 个 Claude 订阅账号消耗了") is Some(_), msg="what leads the picture's number")

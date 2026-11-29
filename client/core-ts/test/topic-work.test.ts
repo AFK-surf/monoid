@@ -97,8 +97,6 @@ const OVER_READ: Record<string, number> = {
   agentCard: 48,
   usage: 304,
   fleet: 320,
-  railCard: 344,
-  "railCard usage": 232,
   workspaceMarks: 344,
   // (merged #7744 acceptAutoChats + #7730 startsOnStations on station 0's c-slack-1 crossed 176.0 KB, 2026-11-20)
   search: 184,
@@ -133,7 +131,6 @@ const OVER_READ_AGAIN: Record<string, number> = {};
 /// way.)
 const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   connect: { chats: 624 },
-  railCard: { chats: 1016, stations: 1024 },
   // (a row of a chat not ended keeps its stage and its chats led still at work beside its record (`chat_row`, KEPT
   // listRow), so a row kept is read with no record: with stations × 3 its reading went 1248.0 → 1248.4 KB, past the
   // step, 2026-11-16)
@@ -169,7 +166,6 @@ const GROWS: Record<string, Partial<Record<Knob, number>>> = {
   "place usage/idle": { profiles: 424, stations: 904 },
   chatRow: { people: 16 },
   archive: { people: 24 },
-  "railCard usage": { stations: 696 },
   // (+WORKSPACE_VAULT & DISC_VAULT in real-size.ts crossed 432 KB to 433.6 KB at stations × 3, 2026-11-27)
   vaults: { stations: 440 },
   vaultItems: { stations: 440 },

@@ -62,7 +62,6 @@ import { agentRates } from "./agent-rates.ts";
 import { fleetView } from "./fleet.ts";
 import { stationUpdates } from "./station-updates.ts";
 import { STALE_BUILD_MS } from "../station/oldest.ts";
-import { chatsCard, usageCard } from "./rail-cards.ts";
 import { resourcesView } from "./resources.ts";
 import { stationProfileSummary, workspaceProfiles } from "./profiles.ts";
 import { profilesOverview } from "./profiles-overview.ts";
@@ -115,7 +114,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "railCard", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "workspaceWays", "projects", "project", "tags"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "workspaceWays", "projects", "project", "tags"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1676,20 +1675,6 @@ export class Views implements Owner {
         scope = view.scope as string;
         perStation = (s) => [{ topic: "chatRows", station: s }, { topic: "archivedRows", station: s }, { topic: "jobs", station: s }, { topic: "overview", station: s }, { topic: "link", station: s }, { topic: "host", station: s }, { topic: "hostLive", station: s }, { topic: "way", station: s }, { topic: "stationUsage", station: s }];
         break;
-      case "railCard": {
-        // (the cards over the rail's places: views/rail-cards.ts) what the place's card is made of
-        scope = view.scope as string;
-        const place = view.place;
-        perStation = (s) => [
-          { topic: "chatRows", station: s },
-          { topic: "overview", station: s },
-          { topic: "link", station: s },
-          ...(place === "chats" ? [{ topic: "archivedRows", station: s }] : []),
-          ...(place === "usage" ? [{ topic: "stationUsage", station: s }] : []),
-        ];
-        if (place === "chats") topics.push({ topic: "prefs" }, { topic: "workspaces" });
-        break;
-      }
       case "resources":
         scope = view.scope as string;
         // One station's (its page's 进程), or every station's.
@@ -2586,32 +2571,6 @@ export class Views implements Owner {
             })
           : [];
         return { ok: stationUpdates(list, now) };
-      }
-      case "railCard": {
-        const scope = view.scope as string;
-        // (the list's count of its rows at work, as its window counts them: none of its rows read)
-        const now = this.#core.host.nowMs();
-        const offset = this.#core.host.utcOffsetMin(now);
-        const online = (this.stations(scope) ?? []).filter((s) => s.online);
-        switch (view.place) {
-          case "chats": {
-            const { value: chats, running } = this.#chatsOf(scope, false, false, "visible", 0, true);
-            if (chats === undefined || !("ok" in chats)) return chats;
-            const mark = marks.workspaceIds(this.ok({ topic: "workspaces" })).includes(scope) ? this.markOf(scope) : undefined;
-            // when each archived chat was, as the archive has it (views/archive.ts): today's, counted of their columns
-            const today = format.localDay(now, offset) * DAY_MS - offset * 60_000;
-            const archived = [...this.#archivedDays(online.map((s) => s.address), today, offset).values()].flat();
-            return { ok: chatsCard(running, mark, archived, now, offset) };
-          }
-          case "usage": {
-            const stations = this.#stationsOr(scope);
-            if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-            const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
-            const mine = view.mine === true;
-            return { ok: usageCard(usageView(sources, 7, now, offset, this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")), mine ? { mine: true } : {}), mine) };
-          }
-        }
-        return undefined;
       }
       case "resources": {
         const stations = this.#stationsOr(view.scope as string);

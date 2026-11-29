@@ -1,5 +1,5 @@
 ///|
-test "topic_policy_gen covers all 127 protocol topics and rejects unknown names" {
+test "topic_policy_gen covers all 126 protocol topics and rejects unknown names" {
   let all_topics : Array[String] = [
     "accounts", "workspaces", "workspace", "link", "overview", "sessions", "session", "live", "host", "memory",
     "presets", "profilePace", "stationMove", "net", "way", "threads", "thread", "letters", "chatRows", "slackApp",
@@ -10,14 +10,14 @@ test "topic_policy_gen covers all 127 protocol topics and rejects unknown names"
     "composer", "notify", "chatSearch", "archivedRows", "archive", "search", "stationSearch", "linkPreview",
     "filePeek", "messagePeek", "newChat", "preset", "otherPresets", "boardDrafts", "shareIn", "pick", "chatJobs",
     "chatLetters", "chatFeedback", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs",
-    "stationUsage", "stationRates", "stationWorkload", "usage", "agentRates", "usageWorkload", "fleet", "railCard", "stationUpdates", "settings",
+    "stationUsage", "stationRates", "stationWorkload", "usage", "agentRates", "usageWorkload", "fleet", "stationUpdates", "settings",
     "stationResources", "resources", "job", "drive", "drivePlace", "prefs", "doing", "adbShare", "adbCard", "rigs",
     "devices", "previewLoad", "slackTokens", "connectFlow", "decisionForm", "policyForm", "agentEnvForm",
     "profileFlow", "changelog", "releases", "fonts", "workspaceMarks", "workspaceWays", "lock", "joinable",
     "memberships", "screens", "terminals", "screenCard", "terminalCard", "lockDraft", "lockPrompts", "vaults",
     "vaultItems", "driveTransfers", "driveBrowse", "filesTabs", "downloads", "vaultUses",
   ]
-  assert_eq(all_topics.length(), 127)
+  assert_eq(all_topics.length(), 126)
   let empty = Json::object({})
   for name in all_topics {
     assert_true(topic_policy_known(name, empty))
@@ -108,7 +108,6 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
     ("chatRow", 32),
     ("chatJobs", 16),
     ("agentCard", 16),
-    ("railCard", 16),
     ("station", 16),
     ("profile", 16),
     ("profilesOverview", 4),
@@ -126,7 +125,7 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
     ("tags", 8),
     ("usageWorkload", 8),
   ]
-  assert_eq(expected_views.length(), 21)
+  assert_eq(expected_views.length(), 20)
   for kv in expected_views {
     let (name, cap) = kv
     assert_false(topic_policy_lasting(name, empty))

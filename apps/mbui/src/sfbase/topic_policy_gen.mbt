@@ -36,7 +36,7 @@ fn topic_policy_param_str(params : Json, key : String) -> String? {
 }
 
 ///|
-/// Whether topic `name` is one of the 127 protocol topics in `client/core-ts/src/protocol.ts`.
+/// Whether topic `name` is one of the 126 protocol topics in `client/core-ts/src/protocol.ts`.
 #warnings("-unused_value") // verified by sfbase/topic_policy_wbtest.mbt
 fn topic_policy_known(name : String, _params : Json) -> Bool {
   match name {
@@ -125,7 +125,6 @@ fn topic_policy_known(name : String, _params : Json) -> Bool {
     "usageWorkload" => true
     "agentRates" => true
     "fleet" => true
-    "railCard" => true
     "stationUpdates" => true
     "settings" => true
     "stationResources" => true
@@ -313,7 +312,6 @@ pub fn topic_policy_keep_by(name : String, params : Json, views : Bool, policy :
     "chatOutline" => if views && !topic_policy_typed(params) { 8 } else { 0 }
     "usageWorkload" => if views && policy && !topic_policy_typed(params) { 8 } else { 0 }
     "agentRates" => if views && !topic_policy_typed(params) { 4 } else { 0 }
-    "railCard" => if views && !topic_policy_typed(params) { 16 } else { 0 }
     "drivePlace" => if views && !topic_policy_typed(params) { 24 } else { 0 }
     "releases" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
     "fonts" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
@@ -352,7 +350,6 @@ pub fn topic_policy_show_kept_by(name : String, params : Json, views : Bool, pol
     | "chatJobs"
     | "chatOutline"
     | "agentRates"
-    | "railCard"
     | "drivePlace" => true
     "presets"
     | "profilesOverview"
