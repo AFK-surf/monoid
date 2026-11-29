@@ -1271,6 +1271,12 @@ fn str_array_contains(xs : Array[String], target : String) -> Bool {
 
 // ── CloudStore (1:1 with `Cloud` class in `station/src/cloud/state.ts`) ──
 
+struct HomePlaneRoster {
+  workspace : String
+  peers : Array[base_codec::Json]
+  gateways : Option[Array[String]]
+}
+
 pub struct CloudStore {
   pub data : String
   pub sep : String
@@ -1286,9 +1292,7 @@ pub struct CloudStore {
   pub mut plane_lock_seqs : Map[String, Option[Int64]]
   pub mut plane_lock_hashes : Map[String, String]
   pub mut plane_parted : Map[String, String]
-  mut plane_ws : Option[String]
-  mut plane_peers : Option[Array[base_codec::Json]]
-  mut plane_gateways : Option[Array[String]]
+  mut home_plane : Option[HomePlaneRoster]
   pub mut moved_offered : Map[String, Array[form::Json]]
   pub mut person_chains : Array[(String, Array[form::Json])]
   pub mut person_chains_heard : Option[form::Json]
@@ -1349,9 +1353,7 @@ pub fn CloudStore::open(
     plane_lock_seqs: Map::new(),
     plane_lock_hashes: Map::new(),
     plane_parted: Map::new(),
-    plane_ws: None,
-    plane_peers: None,
-    plane_gateways: None,
+    home_plane: None,
     moved_offered: Map::new(),
     person_chains: pdoc.chains,
     person_chains_heard: pdoc.heard,
@@ -1382,9 +1384,7 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
   self.joined_locks = Map::new()
   let home_changed = prev_ws != next_ws
   if home_changed {
-    self.plane_ws = None
-    self.plane_peers = None
-    self.plane_gateways = None
+    self.home_plane = None
     self.peers_current = false
   }
   let removed = match next_state {
@@ -1800,12 +1800,88 @@ pub fn CloudStore::set_plane_lists(
   peers : Array[base_codec::Json],
   gateways : Option[Array[String]],
 ) -> Unit {
-  self.plane_ws = match self.state {
-    Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
-    None => None
+  let ws = match self.state {
+    Some(s) => s.workspace
+    None => ""
   }
-  self.plane_peers = Some(peers)
-  self.plane_gateways = gateways
+  if ws.length() > 0 {
+    self.home_plane = Some(HomePlaneRoster::{ workspace: ws, peers: peers, gateways: gateways })
+  } else {
+    self.home_plane = None
+  }
+}
+
+/// Single atomic commit entry point for a home workspace's control-plane roster snapshot
+/// (`workspace`, `peers`, `gateways`, `peers_current`, `reached`, `rosters_said`).
+/// Ensures `home_plane` is ALWAYS bound to `st.workspace` AFTER home resolution:
+/// - When `wrong_home == true` (locked station refused a foreign workspace in the `state` frame),
+///   never installs the foreign workspace's peers/gateways into `home_plane` or `st.peers`.
+/// - Otherwise binds `home_plane` to `(st.workspace, peers, gateways)` and writes the
+///   lock-filtered result into `st.peers` / `st.gateway_keys`.
+pub fn CloudStore::commit_home_roster(
+  self : CloudStore,
+  frame_ws : Option[String],
+  peers_opt : Option[Array[base_codec::Json]],
+  gateways_opt : Option[Array[String]],
+  now_secs : Double,
+  wrong_home : Bool = false,
+) -> Unit {
+  self.rosters_said = self.rosters_said + 1
+  let has_peers = peers_opt is Some(_)
+  let st = match self.state {
+    Some(s) => s
+    None => {
+      self.home_plane = None
+      self.peers_current = has_peers
+      self.reached = has_peers
+      return
+    }
+  }
+  let cur_ws = st.workspace
+  let ws_ok = !wrong_home && match frame_ws {
+    Some(w) => w == cur_ws && cur_ws.length() > 0
+    None => cur_ws.length() > 0
+  }
+  if !ws_ok {
+    // Foreign workspace frame while locked station retains `cur_ws`: preserve existing `cur_ws`
+    // snapshot (discarding any stale snapshot from another workspace) and re-filter `cur_ws`.
+    match self.home_plane {
+      Some(hp) => {
+        if hp.workspace != cur_ws {
+          self.home_plane = None
+        }
+      }
+      None => ()
+    }
+    self.reached = has_peers
+    if !has_peers {
+      self.peers_current = false
+    }
+    let (f_peers, f_gws) = self.filtered(st, now_secs)
+    st.peers = f_peers
+    st.gateway_keys = f_gws
+    return
+  }
+  let raw_peers = match peers_opt {
+    Some(ps) => ps
+    None => []
+  }
+  let raw_gws = match gateways_opt {
+    Some(gs) => Some(gs)
+    None => match self.home_plane {
+      Some(hp) => if hp.workspace == cur_ws { hp.gateways } else { st.gateway_keys }
+      None => st.gateway_keys
+    }
+  }
+  self.home_plane = Some(HomePlaneRoster::{ workspace: cur_ws, peers: raw_peers, gateways: raw_gws })
+  self.peers_current = has_peers
+  self.reached = has_peers
+  let (f_peers, f_gws) = self.filtered(st, now_secs)
+  st.peers = if has_peers { f_peers } else { [] }
+  match gateways_opt {
+    Some(_) => st.gateway_keys = f_gws
+    None => ()
+  }
 }
 
 /// Filter peers and gateways by the home lock roster in force (if any).
@@ -1814,25 +1890,15 @@ pub fn CloudStore::filtered(
   st : CloudState,
   now_secs : Double,
 ) -> (Array[base_codec::Json], Option[Array[String]]) {
-  let ws_matches = match self.plane_ws {
-    Some(pw) => pw == st.workspace && pw.length() > 0
-    None => false
-  }
-  let peers = if ws_matches {
-    match self.plane_peers {
-      Some(p) => p
-      None => st.peers
+  let (peers, gateways) = match self.home_plane {
+    Some(hp) => {
+      if hp.workspace == st.workspace && hp.workspace.length() > 0 {
+        (hp.peers, hp.gateways)
+      } else {
+        (st.peers, st.gateway_keys)
+      }
     }
-  } else {
-    st.peers
-  }
-  let gateways = if ws_matches {
-    match self.plane_gateways {
-      Some(g) => Some(g)
-      None => st.gateway_keys
-    }
-  } else {
-    st.gateway_keys
+    None => (st.peers, st.gateway_keys)
   }
   match self.roster_of(now_secs, ws=None) {
     None => (peers, gateways)
@@ -1959,21 +2025,12 @@ pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -
 pub fn CloudStore::refilter(self : CloudStore, now_secs : Double) -> Unit {
   match self.state {
     Some(s) => {
-      let ws_matches = match self.plane_ws {
-        Some(pw) => pw == s.workspace && pw.length() > 0
+      let has_for_ws = match self.home_plane {
+        Some(hp) => hp.workspace == s.workspace && hp.workspace.length() > 0
         None => false
       }
-      if !ws_matches {
-        self.plane_ws = if s.workspace.length() > 0 { Some(s.workspace) } else { None }
-        self.plane_peers = Some(s.peers)
-        self.plane_gateways = s.gateway_keys
-      } else {
-        if self.plane_peers is None {
-          self.plane_peers = Some(s.peers)
-        }
-        if self.plane_gateways is None {
-          self.plane_gateways = s.gateway_keys
-        }
+      if !has_for_ws && s.workspace.length() > 0 {
+        self.home_plane = Some(HomePlaneRoster::{ workspace: s.workspace, peers: s.peers, gateways: s.gateway_keys })
       }
       let (f_peers, f_gws) = self.filtered(s, now_secs)
       s.peers = f_peers

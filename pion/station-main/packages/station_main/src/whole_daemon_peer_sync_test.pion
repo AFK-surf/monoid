@@ -1609,3 +1609,114 @@ test "peer_sync_r3: same-hash forged-sig person entry never expands heard, home 
     Err(e) => panic("over-budget answer_bodies failed: " + e)
   }
 }
+
+test "peer_sync_r4: presence state frame atomic home switch and locked wrong_home retention end-to-end peer auth" {
+  let self_k = ps_make_key(160)
+  let old_peer_k = ps_make_key(161)
+  let new_peer_k = ps_make_key(162)
+  let foreign_peer_k = ps_make_key(163)
+  let owner_k = ps_make_key(164)
+
+  let mk_line = fn(ws : String, method : String) -> String {
+    base_codec::json_stringify(
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("request", base_codec::json_obj([("method", base_codec::json_str(method))])),
+      ]),
+    )
+  }
+
+  // Case A: Unlocked station receives presence `state` frame switching home from `ws-old` -> `ws-new`.
+  let mem_a = station_cloud::MemCloudFs::new()
+  let cloud_a = ps_make_cloud("ws-old", self_k.id, [old_peer_k.id], mem_a)
+  let frame_switch = base_codec::json_obj([
+    ("type", base_codec::json_str("state")),
+    ("workspace", base_codec::json_str("ws-new")),
+    ("workspace_name", base_codec::json_str("New Home")),
+    ("name", base_codec::json_str("self-station")),
+    (
+      "peers",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str(new_peer_k.id)),
+          ("name", base_codec::json_str("new-peer")),
+        ]),
+      ]),
+    ),
+    ("workspaces", base_codec::json_arr([])),
+  ])
+  let _ = station_cloud::apply_frame(cloud_a, frame_switch, 1700000100L)
+  let roster_a = build_cloud_roster(cloud_a, 1700000100.0, cloud_a.peers_current)
+  match parse_and_authenticate_peer_line(mk_line("ws-new", "ways.get"), old_peer_k.id, "stillfail/station/2", roster_a, has_mesh_directory=true) {
+    Ok(_) => panic("old home peer MUST be rejected on ws-new after presence home switch")
+    Err(_) => ()
+  }
+  match parse_and_authenticate_peer_line(mk_line("ws-new", "ways.get"), new_peer_k.id, "stillfail/station/2", roster_a, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "new home peer must be admitted on ws-new")
+    Err(e) => panic("expected new home peer to be admitted on ws-new: " + e)
+  }
+  // Verify disk `cloud.json` saved `ws-new` with `new_peer_k` (never `old_peer_k`).
+  let reloaded_a = station_cloud::CloudStore::open("/tmp/ps-test", mem_a.as_fs())
+  match reloaded_a.membership("ws-new", 1700000100.0) {
+    Some(m) => {
+      ps_assert(m.peers.length() == 1, "reloaded ws-new must have exactly 1 peer")
+      ps_assert(json_str_field(m.peers[0], "id") == new_peer_k.id, "reloaded ws-new peer must be new_peer_k")
+    }
+    None => panic("expected ws-new after reload")
+  }
+
+  // Case B: Locked station refuses foreign home (`wrong_home`) in presence `state` frame and retains `ws-locked`.
+  let mem_b = station_cloud::MemCloudFs::new()
+  let cloud_b = ps_make_cloud("ws-locked", self_k.id, [old_peer_k.id], mem_b)
+  let gen_b = ps_sign_ws_genesis(owner_k, "ws-locked", self_k.id)
+  let gen_b_h = station_cloud::hash_of_entry(gen_b)
+  let add_old_b = ps_sign_lock_entry(owner_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-locked")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gen_b_h)),
+    ("at", form::Json::Num(1700000010.0)),
+    ("kind", form::Json::Str("station")),
+    (
+      "body",
+      form::Json::Obj([
+        ("key", form::Json::Str(old_peer_k.id)),
+        ("name", form::Json::Str("old-locked-peer")),
+      ]),
+    ),
+  ])
+  match cloud_b.keep_lock([gen_b, add_old_b], Some(1700000020.0)) {
+    Ok(t) => ps_assert(t.taken == 2, "locked ws-locked pinned with self + old_peer_k")
+    Err(e) => panic("keep_lock ws-locked failed: " + e)
+  }
+  let frame_foreign = base_codec::json_obj([
+    ("type", base_codec::json_str("state")),
+    ("workspace", base_codec::json_str("ws-foreign")),
+    ("workspace_name", base_codec::json_str("Foreign")),
+    ("name", base_codec::json_str("self-station")),
+    (
+      "peers",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str(foreign_peer_k.id)),
+          ("name", base_codec::json_str("foreign-peer")),
+        ]),
+      ]),
+    ),
+    ("workspaces", base_codec::json_arr([])),
+  ])
+  let _ = station_cloud::apply_frame(cloud_b, frame_foreign, 1700000100L)
+  let roster_b = build_cloud_roster(cloud_b, 1700000100.0, cloud_b.peers_current)
+  match parse_and_authenticate_peer_line(mk_line("ws-locked", "ways.get"), foreign_peer_k.id, "stillfail/station/2", roster_b, has_mesh_directory=true) {
+    Ok(_) => panic("foreign peer MUST be rejected on locked ws-locked")
+    Err(_) => ()
+  }
+  match parse_and_authenticate_peer_line(mk_line("ws-foreign", "ways.get"), foreign_peer_k.id, "stillfail/station/2", roster_b, has_mesh_directory=true) {
+    Ok(_) => panic("foreign peer MUST be rejected on ws-foreign")
+    Err(_) => ()
+  }
+  match parse_and_authenticate_peer_line(mk_line("ws-locked", "ways.get"), old_peer_k.id, "stillfail/station/2", roster_b, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "locked ws-locked must retain its own signed peer")
+    Err(e) => panic("expected locked ws-locked peer to remain admitted: " + e)
+  }
+}
