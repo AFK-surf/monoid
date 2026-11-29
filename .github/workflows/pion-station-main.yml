@@ -375,13 +375,11 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
-        id: zig-cache
-        uses: actions/cache/restore@v4
+      - name: Cache Zig sysroot (linux-x64)
+        uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-          restore-keys: pion-station-main-zig-cache-linux-x64-0.16.0-
+          key: pion-station-main-zig-sysroot-v1-linux-x64-0.16.0
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -510,14 +508,6 @@ jobs:
           set -e
           test "$rc" -eq 2
 
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -554,13 +544,11 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
-        id: zig-cache
-        uses: actions/cache/restore@v4
+      - name: Cache Zig sysroot (linux-arm64)
+        uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-arm64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-          restore-keys: pion-station-main-zig-cache-linux-arm64-0.16.0-
+          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -656,14 +644,6 @@ jobs:
           ls -lh "$BIN"
           file "$BIN" | grep -E 'ELF 64-bit.*ARM aarch64'
 
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-cache-linux-arm64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -700,13 +680,11 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
-        id: zig-cache
-        uses: actions/cache/restore@v4
+      - name: Cache Zig sysroot (win32-x64)
+        uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-cache-win32-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
-          restore-keys: pion-station-main-zig-cache-win32-x64-0.16.0-
+          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -801,14 +779,6 @@ jobs:
           bash scripts/with-timeout.sh @$((JOB_END - 15)) env PION_REQUIRE_PINNED=1 bash pion/station-main/scripts/build.sh win32-x64 "$BIN"
           ls -lh "$BIN"
           file "$BIN" | grep -E 'PE32\+ executable.*x86-64'
-
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ~/.cache/zig
-          key: pion-station-main-zig-cache-win32-x64-0.16.0-${{ hashFiles('pion/station-main/**') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

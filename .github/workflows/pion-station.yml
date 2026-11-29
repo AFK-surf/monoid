@@ -689,13 +689,11 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig compilation artifacts
-        id: zig-cache
-        uses: actions/cache/restore@v4
+      - name: Cache Zig sysroot (linux-x64)
+        uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: pion-station-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station/**') }}
-          restore-keys: pion-station-zig-cache-linux-x64-0.16.0-
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -914,14 +912,6 @@ jobs:
           path: ${{ runner.temp }}/pion-station-bins/stillfail-pion-linux-x64
           retention-days: 1
 
-      - name: Save Zig cache
-        if: always() && steps.zig-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: ~/.cache/zig
-          key: pion-station-zig-cache-linux-x64-0.16.0-${{ hashFiles('pion/station/**') }}
-
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -1111,13 +1101,20 @@ jobs:
       - if: steps.reader.outputs.missing == 'true'
         uses: actions/cache/restore@v4
         with:
-          path: |
-            ~/.cache/stillfail-reader-mbc
-            ~/.cache/zig
-          key: native-reader-v1-linux-x64-branch-${{ github.sha }}
+          path: ~/.cache/zig
+          key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-reader-v1-linux-x64-branch-
-            native-reader-v1-natives-harness-main-
+            native-zig-cache-v1-linux-x64-reader-
+            native-zig-cache-v1-linux-x64-
+
+      - if: steps.reader.outputs.missing == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/stillfail-reader-mbc
+          key: native-reader-mbc-v2-linux-x64-branch-${{ github.sha }}
+          restore-keys: |
+            native-reader-mbc-v2-linux-x64-branch-
+            native-reader-mbc-v2-natives-harness-main-
 
       - name: Stage combined Linux binaries artifact
         env:
