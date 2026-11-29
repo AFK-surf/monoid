@@ -1950,3 +1950,245 @@ pub fn Store::all_handed_delivered(
   }
   true
 }
+
+// ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──
+
+fn store_ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32).to_byte())
+    } else {
+      sb.write_byte(b[i])
+    }
+  }
+  sb.to_string()
+}
+
+pub fn Store::read_position(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+) -> Result[Int64, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT n FROM reads WHERE viewer = ?1 AND thread = ?2",
+    [base_codec::json_str(viewer), sql_db::int64_to_json(thread)],
+  ) {
+    Ok(Some(row)) => Ok(row_i64(row, "n", 0.to_int64()))
+    Ok(None) => Ok(0.to_int64())
+    Err(e) => Err(e)
+  }
+}
+
+/// Moves a viewer's read position forward (never back) and returns the current value (1:1 with `store.ts` `setRead`).
+pub fn Store::set_read(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+  n : Int64,
+  now_ms : Int64,
+) -> Result[Int64, sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_read", fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    match t.run(
+      "INSERT INTO reads (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (viewer, thread) DO UPDATE SET n = MAX(n, excluded.n), at = excluded.at",
+      [
+        base_codec::json_str(viewer),
+        sql_db::int64_to_json(thread),
+        sql_db::int64_to_json(n),
+        sql_db::int64_to_json(now_ms),
+      ],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match t.first(
+      "SELECT n FROM reads WHERE viewer = ?1 AND thread = ?2",
+      [base_codec::json_str(viewer), sql_db::int64_to_json(thread)],
+    ) {
+      Ok(Some(row)) => Ok(row_i64(row, "n", n))
+      Ok(None) => Ok(n)
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Personal list mark: hide or unhide a chat for `viewer` (1:1 with `store.ts` `setChatHidden`).
+pub fn Store::set_chat_hidden(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+  hidden : Bool,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_chat_hidden", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let sql = if hidden {
+      "INSERT OR IGNORE INTO hidden_chats (viewer, thread) VALUES (?1, ?2)"
+    } else {
+      "DELETE FROM hidden_chats WHERE viewer = ?1 AND thread = ?2"
+    }
+    match t.run(sql, [base_codec::json_str(viewer), sql_db::int64_to_json(thread)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Personal notification mark: mute or unmute a chat for `viewer` (lowercased email, 1:1 with `store.ts` `setChatMuted`).
+pub fn Store::set_chat_muted(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+  muted : Bool,
+) -> Result[Unit, sql_db::SqlError] {
+  let email = store_ascii_lower(viewer)
+  with_write_tx(self.db, "st_set_chat_muted", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let sql = if muted {
+      "INSERT OR IGNORE INTO muted_chats (viewer, thread) VALUES (?1, ?2)"
+    } else {
+      "DELETE FROM muted_chats WHERE viewer = ?1 AND thread = ?2"
+    }
+    match t.run(sql, [base_codec::json_str(email), sql_db::int64_to_json(thread)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Keep or unkeep a chat for `viewer` (1:1 with `store.ts` `keepChat` / `unkeepChat`).
+pub fn Store::set_chat_kept(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+  kept : Bool,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_chat_kept", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let sql = if kept {
+      "INSERT OR IGNORE INTO kept_chats (viewer, thread) VALUES (?1, ?2)"
+    } else {
+      "DELETE FROM kept_chats WHERE viewer = ?1 AND thread = ?2"
+    }
+    match t.run(sql, [base_codec::json_str(viewer), sql_db::int64_to_json(thread)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Check whether entry `(thread, n)` exists and can be dismissed (has a card/options or `author_kind = 'agent'`).
+pub fn Store::entry_dismissable(
+  self : Store,
+  thread : Int64,
+  n : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT author_kind, card, options FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+    [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)],
+  ) {
+    Ok(Some(row)) => {
+      let ak = row_str(row, "author_kind", "")
+      let has_card = match row_str_opt(row, "card") {
+        Some(s) => s.length() > 0
+        None => false
+      }
+      let has_opts = match row_str_opt(row, "options") {
+        Some(s) => s.length() > 0
+        None => false
+      }
+      Ok(has_card || has_opts || ak == "agent")
+    }
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// Dismiss a card/need at `(thread, n)` for `viewer` (1:1 with `store.ts` `dismiss`).
+pub fn Store::dismiss_card(
+  self : Store,
+  viewer : String,
+  thread : Int64,
+  n : Int64,
+  now_ms : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_dismiss_card", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run(
+      "INSERT OR IGNORE INTO dismissed (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4)",
+      [
+        base_codec::json_str(viewer),
+        sql_db::int64_to_json(thread),
+        sql_db::int64_to_json(n),
+        sql_db::int64_to_json(now_ms),
+      ],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Pin or unpin a conversation for `viewer`, resolving conversation anchor (1:1 with `store.ts` `setPin`).
+/// Returns `(anchor, at_opt)` where `at_opt` is the pin timestamp when pinned or `None` when unpinned.
+pub fn Store::set_pin(
+  self : Store,
+  viewer : String,
+  session : String,
+  pinned : Bool,
+  now_ms : Int64,
+) -> Result[(String, Option[Int64]), sql_db::SqlError] {
+  with_write_tx(self.db, "st_set_pin", fn(t : sql_db::Db) -> Result[(String, Option[Int64]), sql_db::SqlError] {
+    let anchor = match conversation_of(t, session) {
+      Ok(a) => a
+      Err(e) => return Err(e)
+    }
+    if pinned {
+      match t.run(
+        "INSERT OR IGNORE INTO pins (viewer, session, at) VALUES (?1, ?2, ?3)",
+        [base_codec::json_str(viewer), base_codec::json_str(anchor), sql_db::int64_to_json(now_ms)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      let at_opt = match t.first(
+        "SELECT at FROM pins WHERE viewer = ?1 AND session = ?2",
+        [base_codec::json_str(viewer), base_codec::json_str(anchor)],
+      ) {
+        Ok(Some(row)) => Some(row_i64(row, "at", now_ms))
+        Ok(None) => None
+        Err(e) => return Err(e)
+      }
+      Ok((anchor, at_opt))
+    } else {
+      let targets : Array[String] = [anchor]
+      if session != anchor {
+        targets.push(session)
+      }
+      match members_of(t, anchor) {
+        Ok(ms) => {
+          for i in 0..<ms.length() {
+            let mut seen = false
+            for j in 0..<targets.length() {
+              if targets[j] == ms[i] {
+                seen = true
+                break
+              }
+            }
+            if !seen {
+              targets.push(ms[i])
+            }
+          }
+        }
+        Err(e) => return Err(e)
+      }
+      for i in 0..<targets.length() {
+        match t.run(
+          "DELETE FROM pins WHERE viewer = ?1 AND session = ?2",
+          [base_codec::json_str(viewer), base_codec::json_str(targets[i])],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok((anchor, None))
+    }
+  })
+}

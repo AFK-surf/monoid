@@ -949,6 +949,64 @@ pub fn StationMarksStore::take(self : StationMarksStore, id : String, rec : Mark
   true
 }
 
+/// Update this station's own name/emoji/icon record (1:1 with `station/src/mesh/station-marks.ts` `change`).
+pub fn StationMarksStore::change(
+  self : StationMarksStore,
+  name_opt : Option[String],
+  emoji_opt : Option[String],
+  icon_opt : Option[String],
+  was_name : String,
+  was_emoji : String,
+  was_icon : String,
+  now_ms : Int64,
+) -> Result[MarkRecord, String] {
+  if self.station_id.length() == 0 {
+    return Err("this station is not enrolled")
+  }
+  let (base_name, base_emoji, base_icon, base_at) = match self.kept.get(self.station_id) {
+    Some(r) => (r.name, r.emoji, r.icon, r.at)
+    None => (was_name, was_emoji, was_icon, 0.to_int64())
+  }
+  let name = match name_opt {
+    Some(raw) => match mark_name(raw) {
+      Some(n) => n
+      None => return Err("name: 1 to 80 characters")
+    }
+    None => match mark_name(base_name) {
+      Some(n) => n
+      None => return Err("name: 1 to 80 characters")
+    }
+  }
+  let emoji = match emoji_opt {
+    Some(raw) => match mark_emoji(raw) {
+      Some(e) => e
+      None => return Err("emoji: one emoji, or empty for none")
+    }
+    None => base_emoji
+  }
+  let icon = match icon_opt {
+    Some(raw) => match mark_icon(raw) {
+      Some(ic) => ic
+      None => return Err("icon: glyph:<name>[:<colour>], a picture's address in still.fail cloud (/v1/icons/…), or empty for none")
+    }
+    None => base_icon
+  }
+  let at = if now_ms > base_at { now_ms } else { base_at + 1.to_int64() }
+  let rec = MarkRecord::{ name: name, emoji: emoji, icon: icon, at: at }
+  self.kept.set(self.station_id, rec)
+  Ok(rec)
+}
+
+/// Remove this station's own mark override, returning the previous record if present.
+pub fn StationMarksStore::remove_self(self : StationMarksStore) -> Option[MarkRecord] {
+  if self.station_id.length() == 0 {
+    return None
+  }
+  let prev = self.kept.get(self.station_id)
+  self.kept.remove(self.station_id)
+  prev
+}
+
 pub fn answer_marks(
   store : StationMarksStore,
   allowed_ids : Array[String],

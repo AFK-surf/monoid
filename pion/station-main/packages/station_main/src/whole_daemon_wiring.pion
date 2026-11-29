@@ -783,10 +783,41 @@ pub fn wire_whole_core_runtime_hooks(
       core.api.hooks.on_session_compact = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
         lr.compact_session(ctx, core, live_config_raw(core, ctx.cfg_raw), key, host_shim::now_ms(), host_shim::wall_ms())
       })
+      core.api.hooks.on_session_evict = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
+        lr.evict_session(ctx, core, key, host_shim::now_ms())
+      })
+      core.api.hooks.on_session_warm = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
+        lr.warm_session(ctx, core, key)
+      })
+      core.api.hooks.on_session_reassign = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
+        lr.reassign_session(ctx, core, live_config_raw(core, ctx.cfg_raw), key, tid, seq, host_shim::now_ms(), host_shim::wall_ms())
+      })
+      core.api.hooks.on_session_cancel_retry = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
+        lr.cancel_retry_session(core, key, tid, seq, host_shim::wall_ms())
+      })
+      core.api.hooks.on_session_clear = Some(fn(key : String, read_back : Bool) -> Result[Unit, station_api::ApiError] {
+        lr.clear_session(ctx, core, key, read_back, host_shim::now_ms())
+      })
+      core.api.hooks.on_sessions_resume_interrupted = Some(fn(viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
+        lr.resume_interrupted_sessions(ctx, core, live_config_raw(core, ctx.cfg_raw), viewer, keys, host_shim::now_ms(), host_shim::wall_ms())
+      })
+      core.api.hooks.on_sessions_dismiss_interrupted = Some(fn(viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
+        lr.dismiss_interrupted_sessions(core, viewer, keys)
+      })
+      // P1-5: Honest 501 until a real text-only model call is wired for title regeneration.
+      core.api.hooks.on_thread_regenerate_title = None
     }
     None => {
       core.api.hooks.on_session_retry = None
       core.api.hooks.on_session_compact = None
+      core.api.hooks.on_session_evict = None
+      core.api.hooks.on_session_warm = None
+      core.api.hooks.on_session_reassign = None
+      core.api.hooks.on_session_cancel_retry = None
+      core.api.hooks.on_session_clear = None
+      core.api.hooks.on_sessions_resume_interrupted = None
+      core.api.hooks.on_sessions_dismiss_interrupted = None
+      core.api.hooks.on_thread_regenerate_title = None
     }
   }
   let base_ports = station_whole::DeviceScreenBrowserPorts::default_os()

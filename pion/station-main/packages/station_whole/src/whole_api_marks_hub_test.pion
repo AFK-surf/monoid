@@ -1,0 +1,316 @@
+// Unit tests for P0-G2: `marks.*` (persistence roundtrip + SSE + boundary validation + cross-ws 404)
+// and `hub.session.*` / `hub.thread.*` ops (`evict`, `warm`, `reassign`, `cancel-retry`, `clear`,
+// `resume-interrupted`, `dismiss-interrupted`, `hub.thread.sessions`, `hub.thread.regenerate-title`).
+
+import "base_codec"
+import "station_api"
+
+fn marks_test_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "p0-g2: marks.* persistence roundtrip, SSE emission, boundary validation, and cross-ws 404 isolation" {
+  let seen = station_api::SeenStore::{
+    session_exists: fn(k : String) -> Bool { k == "s-main" || k == "s-other" },
+    session_ws: fn(k : String) -> Option[Option[String]] {
+      if k == "s-main" { Some(Some("ws-main")) } else if k == "s-other" { Some(Some("ws-other")) } else { None }
+    },
+    thread_exists: fn(tid : Int) -> Bool { tid == 10 || tid == 20 },
+    thread_sessions: fn(tid : Int) -> Array[String] {
+      if tid == 10 { ["s-main"] } else if tid == 20 { ["s-other"] } else { [] }
+    },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
+  let (_, _, api, _, _, hooks) = make_mem_whole_api_fixture(seen_store_override=Some(seen))
+  hooks.read_only_handover_cell[0] = false
+  let emitted : Array[String] = []
+  api.events.on_emit = Some(fn(ev : String, _data : base_codec::Json) -> Unit { emitted.push(ev) })
+  let alice = make_test_viewer("Alice@Example.com", "u-alice", "ws-main", true, "owner")
+
+  let call_op = fn(op : String, method : String, p : String, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    (api.admin.host.call)(op, make_test_api_req_as(method, p, alice), params, body)
+  }
+
+  // 1. PUT /threads/:id/read persists and only moves forward (monotonic)
+  match call_op("marks.thread.read", "PUT", "/threads/10/read", ["10"], base_codec::json_obj([("n", base_codec::json_int(5))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"n\":5"), "read should return n=5")
+    Err(e) => panic("marks.thread.read failed: " + e.message)
+  }
+  match call_op("marks.thread.read", "PUT", "/threads/10/read", ["10"], base_codec::json_obj([("n", base_codec::json_int(2))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"n\":5"), "read must not move backward")
+    Err(e) => panic("marks.thread.read monotonic check failed: " + e.message)
+  }
+  match call_op("marks.thread.read", "PUT", "/threads/10/read", ["10"], base_codec::json_obj([("n", base_codec::json_int(8))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"n\":8"), "read should advance to n=8")
+    Err(e) => panic("marks.thread.read advance failed: " + e.message)
+  }
+  // Boundary: negative n -> 400; cross-ws -> 404
+  match call_op("marks.thread.read", "PUT", "/threads/10/read", ["10"], base_codec::json_obj([("n", base_codec::json_int(-1))])) {
+    Err(e) => marks_test_assert(e.status == 400, "negative n must return 400")
+    Ok(_) => panic("negative n must fail")
+  }
+  match call_op("marks.thread.read", "PUT", "/threads/20/read", ["20"], base_codec::json_obj([("n", base_codec::json_int(1))])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws marks.thread.read must return 404")
+    Ok(_) => panic("cross-ws read must fail")
+  }
+
+  // 2. hidden, muted, keep, keep.delete
+  match call_op("marks.thread.hidden", "PUT", "/threads/10/hidden", ["10"], base_codec::json_obj([("hidden", base_codec::json_bool(true))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"hidden\":true"), "hidden true")
+    Err(e) => panic("marks.thread.hidden failed: " + e.message)
+  }
+  match call_op("marks.thread.hidden", "PUT", "/threads/10/hidden", ["10"], base_codec::json_obj([("hidden", base_codec::json_str("yes"))])) {
+    Err(e) => marks_test_assert(e.status == 400, "non-bool hidden must return 400")
+    Ok(_) => panic("non-bool hidden must fail")
+  }
+  match call_op("marks.thread.hidden", "PUT", "/threads/20/hidden", ["20"], base_codec::json_obj([("hidden", base_codec::json_bool(true))])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws hidden must return 404")
+    Ok(_) => panic("cross-ws hidden must fail")
+  }
+  match call_op("marks.thread.muted", "PUT", "/threads/10/muted", ["10"], base_codec::json_obj([("muted", base_codec::json_bool(true))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"muted\":true"), "muted true")
+    Err(e) => panic("marks.thread.muted failed: " + e.message)
+  }
+  match call_op("marks.thread.muted", "PUT", "/threads/10/muted", ["10"], base_codec::json_obj([("muted", base_codec::json_int(1))])) {
+    Err(e) => marks_test_assert(e.status == 400, "non-bool muted must return 400")
+    Ok(_) => panic("non-bool muted must fail")
+  }
+  match call_op("marks.thread.keep", "PUT", "/threads/10/keep", ["10"], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"kept\":true"), "keep true")
+    Err(e) => panic("marks.thread.keep failed: " + e.message)
+  }
+  match call_op("marks.thread.keep.delete", "DELETE", "/threads/10/keep", ["10"], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"kept\":false"), "keep false")
+    Err(e) => panic("marks.thread.keep.delete failed: " + e.message)
+  }
+  match call_op("marks.thread.keep", "PUT", "/threads/20/keep", ["20"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws keep must return 404")
+    Ok(_) => panic("cross-ws keep must fail")
+  }
+
+  // 3. dismissed: n=0 -> 400; n=2 -> 200; cross-ws -> 404
+  match call_op("marks.thread.dismissed", "PUT", "/threads/10/dismissed", ["10"], base_codec::json_obj([("n", base_codec::json_int(0))])) {
+    Err(e) => marks_test_assert(e.status == 400, "n=0 dismissed must return 400")
+    Ok(_) => panic("n=0 must fail")
+  }
+  match call_op("marks.thread.dismissed", "PUT", "/threads/10/dismissed", ["10"], base_codec::json_obj([("n", base_codec::json_int(2))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"dismissed\""), "agent entry dismiss must succeed")
+    Err(e) => panic("marks.thread.dismissed failed: " + e.message)
+  }
+  match call_op("marks.thread.dismissed", "PUT", "/threads/20/dismissed", ["20"], base_codec::json_obj([("n", base_codec::json_int(2))])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws dismissed must return 404")
+    Ok(_) => panic("cross-ws dismissed must fail")
+  }
+
+  // 4. marks.session.pin.PUT & DELETE + cross-ws 404
+  match call_op("marks.session.pin.PUT", "PUT", "/sessions/s-main/pin", ["s-main"], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"pinned\":true"), "pin PUT must return pinned=true")
+    Err(e) => panic("marks.session.pin.PUT failed: " + e.message)
+  }
+  match call_op("marks.session.pin.DELETE", "DELETE", "/sessions/s-main/pin", ["s-main"], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"pinned\":false"), "pin DELETE must return pinned=false")
+    Err(e) => panic("marks.session.pin.DELETE failed: " + e.message)
+  }
+  match call_op("marks.session.pin.PUT", "PUT", "/sessions/s-other/pin", ["s-other"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws pin PUT must return 404")
+    Ok(_) => panic("cross-ws pin PUT must fail")
+  }
+
+  // Verify SSE events were emitted for all mark types
+  let joined_ev = emitted.join(",")
+  marks_test_assert(
+    joined_ev.contains("read") && joined_ev.contains("hidden") && joined_ev.contains("muted") && joined_ev.contains("kept") && joined_ev.contains("dismiss") && joined_ev.contains("pin"),
+    "expected all mark SSE events, got: " + joined_ev,
+  )
+}
+
+test "p0-g2: hub.session.* and hub.thread.* ops dispatch, hooks, validation, and cross-ws 404 isolation" {
+  let seen = station_api::SeenStore::{
+    session_exists: fn(k : String) -> Bool { k == "s-main" || k == "s-main-2" || k == "s-other" },
+    session_ws: fn(k : String) -> Option[Option[String]] {
+      if k == "s-main" || k == "s-main-2" { Some(Some("ws-main")) } else if k == "s-other" { Some(Some("ws-other")) } else { None }
+    },
+    thread_exists: fn(tid : Int) -> Bool { tid == 10 || tid == 20 },
+    thread_sessions: fn(tid : Int) -> Array[String] {
+      if tid == 10 { ["s-main"] } else if tid == 20 { ["s-other"] } else { [] }
+    },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
+  let (_, _, api, _, _, hooks) = make_mem_whole_api_fixture(seen_store_override=Some(seen))
+  hooks.read_only_handover_cell[0] = false
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let ro_viewer = make_test_viewer("ro@example.com", "u-ro", "ws-main", true, "viewer")
+
+  let mut evicted_key = ""
+  let mut warmed_key = ""
+  let mut reassigned = ""
+  let mut canceled = ""
+  let mut cleared_rb = false
+  hooks.on_session_evict = Some(fn(k : String) -> Result[Unit, station_api::ApiError] { evicted_key = k; Ok(()) })
+  hooks.on_session_warm = Some(fn(k : String) -> Result[Unit, station_api::ApiError] { warmed_key = k; Ok(()) })
+  hooks.on_session_reassign = Some(fn(k : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
+    reassigned = k + ":" + tid.to_string() + ":" + seq.to_string()
+    Ok(())
+  })
+  hooks.on_session_cancel_retry = Some(fn(k : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
+    canceled = k + ":" + tid.to_string() + ":" + seq.to_string()
+    Ok(())
+  })
+  hooks.on_session_clear = Some(fn(_k : String, rb : Bool) -> Result[Unit, station_api::ApiError] { cleared_rb = rb; Ok(()) })
+  hooks.on_sessions_resume_interrupted = Some(fn(_v : station_api::Viewer, ks : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
+    Ok(match ks { Some(a) => a.length(), None => 2 })
+  })
+  hooks.on_sessions_dismiss_interrupted = Some(fn(_v : station_api::Viewer, ks : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
+    Ok(match ks { Some(a) => a.length(), None => 1 })
+  })
+  hooks.on_thread_regenerate_title = Some(fn(tid : Int64, _v : station_api::Viewer, _l : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+    Ok(base_codec::json_obj([("id", base_codec::json_int64(tid)), ("title", base_codec::json_str("Fresh Title"))]))
+  })
+
+  // Normal paths
+  match (api.admin.host.call)("hub.session.evict", make_test_api_req_as("POST", "/sessions/s-main/evict", owner), ["s-main"], base_codec::json_obj([])) {
+    Ok(_) => marks_test_assert(evicted_key == "s-main", "evict hook called")
+    Err(e) => panic("evict failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.session.warm", make_test_api_req_as("POST", "/sessions/s-main/warm", owner), ["s-main"], base_codec::json_obj([])) {
+    Ok(_) => marks_test_assert(warmed_key == "s-main", "warm hook called")
+    Err(e) => panic("warm failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.session.reassign", make_test_api_req_as("POST", "/sessions/s-main/reassign", owner), ["s-main"], base_codec::json_obj([("thread", base_codec::json_int(10)), ("seq", base_codec::json_int(3))])) {
+    Ok(_) => marks_test_assert(reassigned == "s-main:10:3", "reassign hook called")
+    Err(e) => panic("reassign failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.session.cancel-retry", make_test_api_req_as("POST", "/sessions/s-main/cancel-retry", owner), ["s-main"], base_codec::json_obj([("thread", base_codec::json_int(10)), ("seq", base_codec::json_int(4))])) {
+    Ok(_) => marks_test_assert(canceled == "s-main:10:4", "cancel-retry hook called")
+    Err(e) => panic("cancel-retry failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.session.clear", make_test_api_req_as("POST", "/sessions/s-main/clear", owner), ["s-main"], base_codec::json_obj([("readBack", base_codec::json_bool(true))])) {
+    Ok(_) => marks_test_assert(cleared_rb, "clear hook called with readBack=true")
+    Err(e) => panic("clear failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.sessions.resume-interrupted", make_test_api_req_as("POST", "/sessions/resume-interrupted", owner), [], base_codec::json_obj([("keys", base_codec::json_arr([base_codec::json_str("s-main")]))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"resumed\":1"), "resume-interrupted returned 1")
+    Err(e) => panic("resume-interrupted failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.sessions.dismiss-interrupted", make_test_api_req_as("POST", "/sessions/dismiss-interrupted", owner), [], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"dismissed\":1"), "dismiss-interrupted returned 1")
+    Err(e) => panic("dismiss-interrupted failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.thread.sessions", make_test_api_req_as("POST", "/threads/10/sessions", owner), ["10"], base_codec::json_obj([("session", base_codec::json_str("s-main-2"))])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"session\":\"s-main-2\""), "hub.thread.sessions succeeded")
+    Err(e) => panic("hub.thread.sessions failed: " + e.message)
+  }
+  match (api.admin.host.call)("hub.thread.regenerate-title", make_test_api_req_as("POST", "/threads/10/regenerate-title", owner), ["10"], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("Fresh Title"), "regenerate-title returned title")
+    Err(e) => panic("regenerate-title failed: " + e.message)
+  }
+
+  // Cross-workspace 404 isolation
+  match (api.admin.host.call)("hub.session.evict", make_test_api_req_as("POST", "/sessions/s-other/evict", owner), ["s-other"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws evict must be 404")
+    Ok(_) => panic("cross-ws evict must fail")
+  }
+  match (api.admin.host.call)("hub.session.warm", make_test_api_req_as("POST", "/sessions/s-other/warm", owner), ["s-other"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws warm must be 404")
+    Ok(_) => panic("cross-ws warm must fail")
+  }
+  match (api.admin.host.call)("hub.session.clear", make_test_api_req_as("POST", "/sessions/s-other/clear", owner), ["s-other"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws clear must be 404")
+    Ok(_) => panic("cross-ws clear must fail")
+  }
+  match (api.admin.host.call)("hub.thread.sessions", make_test_api_req_as("POST", "/threads/10/sessions", owner), ["10"], base_codec::json_obj([("session", base_codec::json_str("s-other"))])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws session in hub.thread.sessions must be 404")
+    Ok(_) => panic("cross-ws session join must fail")
+  }
+  match (api.admin.host.call)("hub.thread.regenerate-title", make_test_api_req_as("POST", "/threads/20/regenerate-title", owner), ["20"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 404, "cross-ws regenerate-title must be 404")
+    Ok(_) => panic("cross-ws regenerate-title must fail")
+  }
+
+  // Read-only viewer 403 & invalid notice 400
+  match (api.admin.host.call)("hub.session.evict", make_test_api_req_as("POST", "/sessions/s-main/evict", ro_viewer), ["s-main"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 403, "read-only evict must be 403")
+    Ok(_) => panic("read-only evict must fail")
+  }
+  match (api.admin.host.call)("hub.session.reassign", make_test_api_req_as("POST", "/sessions/s-main/reassign", owner), ["s-main"], base_codec::json_obj([("thread", base_codec::json_int(0)), ("seq", base_codec::json_int(1))])) {
+    Err(e) => marks_test_assert(e.status == 400, "invalid thread=0 on reassign must be 400")
+    Ok(_) => panic("invalid reassign must fail")
+  }
+}
+
+test "p0-g2: R2 adversarial checks — read-only handover 503 on marks.*, 64-bit tid overflow 404, unhooked regenerate-title 501" {
+  let seen = station_api::SeenStore::{
+    session_exists: fn(k : String) -> Bool { k == "s-main" },
+    session_ws: fn(k : String) -> Option[Option[String]] {
+      if k == "s-main" { Some(Some("ws-main")) } else { None }
+    },
+    thread_exists: fn(tid : Int) -> Bool { tid == 10 },
+    thread_sessions: fn(tid : Int) -> Array[String] {
+      if tid == 10 { ["s-main"] } else { [] }
+    },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
+  let (_, _, api, _, _, hooks) = make_mem_whole_api_fixture(seen_store_override=Some(seen))
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+
+  // 1. Read-only handover mode -> 503 on ALL marks.* write ops
+  hooks.read_only_handover_cell[0] = true
+  let ro_cases : Array[(String, String, String, Array[String], base_codec::Json)] = [
+    ("marks.session.title", "PUT", "/sessions/s-main/title", ["s-main"], base_codec::json_obj([("title", base_codec::json_str("t"))])),
+    ("marks.session.widgetState", "PUT", "/sessions/s-main/widget-state", ["s-main"], base_codec::json_obj([("path", base_codec::json_str("/a")), ("state", base_codec::json_obj([]))])),
+    ("marks.session.pin.PUT", "PUT", "/sessions/s-main/pin", ["s-main"], base_codec::json_obj([])),
+    ("marks.session.pin.DELETE", "DELETE", "/sessions/s-main/pin", ["s-main"], base_codec::json_obj([])),
+    ("marks.thread.title", "PUT", "/threads/10/title", ["10"], base_codec::json_obj([("title", base_codec::json_str("t"))])),
+    ("marks.thread.read", "PUT", "/threads/10/read", ["10"], base_codec::json_obj([("n", base_codec::json_int(1))])),
+    ("marks.thread.hidden", "PUT", "/threads/10/hidden", ["10"], base_codec::json_obj([("hidden", base_codec::json_bool(true))])),
+    ("marks.thread.muted", "PUT", "/threads/10/muted", ["10"], base_codec::json_obj([("muted", base_codec::json_bool(true))])),
+    ("marks.thread.keep", "PUT", "/threads/10/keep", ["10"], base_codec::json_obj([])),
+    ("marks.thread.keep.delete", "DELETE", "/threads/10/keep", ["10"], base_codec::json_obj([])),
+    ("marks.thread.dismissed", "PUT", "/threads/10/dismissed", ["10"], base_codec::json_obj([("n", base_codec::json_int(1))])),
+  ]
+  for i in 0..<ro_cases.length() {
+    let (op, method, path, params, body) = ro_cases[i]
+    match (api.admin.host.call)(op, make_test_api_req_as(method, path, owner), params, body) {
+      Err(e) => marks_test_assert(e.status == 503, op + " must return 503 during read-only handover, got " + e.status.to_string())
+      Ok(_) => panic(op + " must fail during read-only handover")
+    }
+  }
+
+  // 2. 64-bit tid overflow ("4294967306" = 2^32 + 10, which truncates to 10 in 32-bit Int) -> 404 everywhere
+  hooks.read_only_handover_cell[0] = false
+  let overflow_tid = "4294967306"
+  let overflow_cases : Array[(String, String, String, base_codec::Json)] = [
+    ("marks.thread.read", "PUT", "/threads/" + overflow_tid + "/read", base_codec::json_obj([("n", base_codec::json_int(1))])),
+    ("marks.thread.hidden", "PUT", "/threads/" + overflow_tid + "/hidden", base_codec::json_obj([("hidden", base_codec::json_bool(true))])),
+    ("marks.thread.muted", "PUT", "/threads/" + overflow_tid + "/muted", base_codec::json_obj([("muted", base_codec::json_bool(true))])),
+    ("marks.thread.keep", "PUT", "/threads/" + overflow_tid + "/keep", base_codec::json_obj([])),
+    ("marks.thread.dismissed", "PUT", "/threads/" + overflow_tid + "/dismissed", base_codec::json_obj([("n", base_codec::json_int(1))])),
+    ("hub.thread.sessions", "POST", "/threads/" + overflow_tid + "/sessions", base_codec::json_obj([("session", base_codec::json_str("s-main"))])),
+    ("hub.thread.archive.POST", "POST", "/threads/" + overflow_tid + "/archive", base_codec::json_obj([])),
+    ("hub.thread.regenerate-title", "POST", "/threads/" + overflow_tid + "/regenerate-title", base_codec::json_obj([])),
+  ]
+  for i in 0..<overflow_cases.length() {
+    let (op, method, path, body) = overflow_cases[i]
+    match (api.admin.host.call)(op, make_test_api_req_as(method, path, owner), [overflow_tid], body) {
+      Err(e) => marks_test_assert(e.status == 404, op + " must reject 64-bit tid overflow with 404, got " + e.status.to_string())
+      Ok(_) => panic(op + " must reject 64-bit tid overflow")
+    }
+  }
+  // R3 P2: thread.letters must also reject 64-bit tid overflow with 404
+  match (api.admin.host.read_op)("thread.letters", make_test_api_req_as("GET", "/threads/" + overflow_tid + "/letters", owner), base_codec::json_obj([("id", base_codec::json_str(overflow_tid))])) {
+    Err(e) => marks_test_assert(e.status == 404, "thread.letters must reject 64-bit tid overflow with 404, got " + e.status.to_string())
+    Ok(_) => panic("thread.letters must reject 64-bit tid overflow")
+  }
+
+  // 3. P1-5: Unhooked hub.thread.regenerate-title returns honest 501 (never fake first-line truncation)
+  hooks.on_thread_regenerate_title = None
+  match (api.admin.host.call)("hub.thread.regenerate-title", make_test_api_req_as("POST", "/threads/10/regenerate-title", owner), ["10"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 501, "unhooked regenerate-title must return 501, got " + e.status.to_string())
+    Ok(_) => panic("unhooked regenerate-title must return 501")
+  }
+}

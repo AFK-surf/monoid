@@ -622,6 +622,76 @@ pub fn WaysStore::remove_relay(
   Ok(rec)
 }
 
+fn is_mesh_relay_id(w : String) -> Bool {
+  if !str_starts_with(w, "mesh:") || w.length() != 69 {
+    return false
+  }
+  let hex = str_slice_bytes(w, 5, 69)
+  let b = hex.to_bytes()
+  for i in 0..<64 {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+/// Replace the workspace's entire custom relay list at once (1:1 with `station/src/mesh/ways.ts` `setRelays`).
+pub fn WaysStore::set_relays(
+  self : WaysStore,
+  ws : String,
+  raws : Array[String],
+  by : Option[String],
+  now_ms : Int64,
+) -> Result[WaysRecord, String] {
+  let urls : Array[String] = []
+  for i in 0..<raws.length() {
+    let url = match validate_relay_url(raws[i], insecure=self.insecure) {
+      Some(u) => u
+      None => return Err("not a relay's URL: https://host[:port][/path], with no account, query or fragment")
+    }
+    if !contains_url(self.stillfail_relays, url) && !contains_url(urls, url) {
+      urls.push(url)
+    }
+  }
+  if urls.length() > MAX_OWN_RELAYS {
+    return Err("a workspace has at most 4 relays of its own")
+  }
+  let was = self.view(ws)
+  let next_relays : Array[OwnRelay] = []
+  for i in 0..<urls.length() {
+    let u = urls[i]
+    let mut existing : Option[OwnRelay] = None
+    for j in 0..<was.relays.length() {
+      if same_url(was.relays[j].url) == same_url(u) {
+        existing = Some(was.relays[j])
+        break
+      }
+    }
+    match existing {
+      Some(r) => next_relays.push(r)
+      None => next_relays.push(OwnRelay::{ url: u, by: by })
+    }
+  }
+  let filtered_off : Array[String] = []
+  for i in 0..<was.off.length() {
+    let w = was.off[i]
+    let keep = is_mesh_relay_id(w) ||
+    (parse_strict_url(w, true) is None) ||
+    contains_url(urls, w) ||
+    contains_url(self.stillfail_relays, w)
+    if keep {
+      filtered_off.push(w)
+    }
+  }
+  let next_off = keep_relay_on(self.stillfail_relays, next_relays, filtered_off)
+  let at = if now_ms > was.at { now_ms } else { was.at + 1.to_int64() }
+  let rec = WaysRecord::{ relays: next_relays, off: next_off, at: at, station: self.station_id }
+  self.kept.set(ws, rec)
+  Ok(rec)
+}
+
 pub fn WaysStore::set_way(
   self : WaysStore,
   ws : String,
