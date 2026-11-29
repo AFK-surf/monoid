@@ -4434,7 +4434,13 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     }
     _ => return Err("create smoke chat thread failed")
   }
-  let _ = st.db.run("INSERT INTO thread_sessions (thread, session, joined_at) VALUES (?1, 's-main', 1700000006000)", [sql_db::int64_to_json(chat_tid)])
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, 's-main', 'chat', 1700000006000)",
+    [sql_db::int64_to_json(chat_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke chat thread_sessions failed: " + e.message)
+  }
   let msg_body = base_codec::json_stringify(
     base_codec::json_obj([
       ("text", base_codec::json_str("  hello with image  ")),
@@ -4516,7 +4522,13 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     }
     _ => return Err("create smoke slack thread failed")
   }
-  let _ = st.db.run("INSERT INTO thread_sessions (thread, session, joined_at) VALUES (?1, 's-main', 1700000006000)", [sql_db::int64_to_json(slack_tid)])
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, 's-main', 'slack', 1700000006000)",
+    [sql_db::int64_to_json(slack_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke slack thread_sessions failed: " + e.message)
+  }
   let rpc_slack_post = base_codec::json_stringify(
     base_codec::json_obj([
       ("jsonrpc", base_codec::json_str("2.0")),
@@ -4643,10 +4655,13 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   }
 
   // 13f. Real SQLite `edit` row via `load_thread_entry_view` preserves `kind:"edit"`, `target`, `ts:null`, attachments & quotes (P1-7/P1-8)
-  let _ = st.db.run(
+  match st.db.run(
     "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, 99, 'edit', NULL, 'person', 'a@x.com', 'edited text', '[{\"name\":\"smoke.png\",\"path\":\"/tmp/x\",\"size\":24}]', '[{\"author\":\"Bob\",\"text\":\"quoted\",\"comment\":\"\"}]', 1, 1700000006500)",
     [sql_db::int64_to_json(chat_tid)],
-  )
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke edit entry failed: " + e.message)
+  }
   let edit_view_s = base_codec::json_stringify(
     load_thread_entry_view(st, agents, tmp, chat_tid, 99L, Some(station_api::Viewer::{ email: "a@x.com", sub: "u-a", name: "A", workspace: "ws-main", home: true, role: "owner", device: Some("d1"), lock_base: None, lock_proof: None }), base_codec::json_null()),
   )
@@ -4683,15 +4698,21 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   // an archived session (`s-arch-n`), and two dead non-port jobs so `adopt_active_jobs` emits notices.
   match station_store::Store::open(r3_dir + "/stillfail.db") {
     Ok(seed_st) => {
-      let _ = seed_st.db.run(
+      match seed_st.db.run(
         "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-live', 'chat', 'chat', ?1, 'tok-sl', 'claude', 'default', 1, 1000, 1000, 'ws-main')",
         [base_codec::json_str(r3_dir + "/sessions/s-live/workspace")],
-      )
-      let _ = seed_st.db.run(
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed s-live failed: " + e.message)
+      }
+      match seed_st.db.run(
         "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, archived_at, ws) VALUES ('s-arch-n', 'chat', 'chat', ?1, 'tok-sa', 'claude', 'default', 0, 1000, 1000, 2000, 'ws-main')",
         [base_codec::json_str(r3_dir + "/sessions/s-arch-n/workspace")],
-      )
-      let _ = station_store::insert_job(
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed s-arch-n failed: " + e.message)
+      }
+      match station_store::insert_job(
         seed_st.db,
         station_store::JobRecord::{
           id: "job_died_live",
@@ -4702,7 +4723,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
           port: None,
           token: "tok-jl",
           state: "running",
-          pgid: Some(88881L),
+          pgid: Some(2147483640L),
           exit_code: None,
           started_at: 1000L,
           ended_at: None,
@@ -4715,8 +4736,11 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
           small: None,
           ran_at: Some(1000L),
         },
-      )
-      let _ = station_store::insert_job(
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed job_died_live failed: " + e.message)
+      }
+      match station_store::insert_job(
         seed_st.db,
         station_store::JobRecord::{
           id: "job_died_arch",
@@ -4727,7 +4751,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
           port: None,
           token: "tok-ja",
           state: "running",
-          pgid: Some(88882L),
+          pgid: Some(2147483641L),
           exit_code: None,
           started_at: 1000L,
           ended_at: None,
@@ -4740,7 +4764,10 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
           small: None,
           ran_at: Some(1000L),
         },
-      )
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed job_died_arch failed: " + e.message)
+      }
       seed_st.close()
     }
     Err(e) => return Err("seed r3_core db failed: " + e.message)
