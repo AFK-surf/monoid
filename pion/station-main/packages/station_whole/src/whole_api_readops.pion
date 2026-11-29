@@ -660,6 +660,44 @@ fn ro_build_ask(
   ])
 }
 
+/// Loads a single committed thread entry `(tid, n)` via `readops_views::thread_entries` so live
+/// `"thread"` SSE frames match `GET /threads/:id/entries` (`entryViews`: `authorName`, `authorPicture`,
+/// `authorRuntime`, `authorModel`, `declared`/`ending`, `card`, `target`, `ts`, `attachments`, `quotes`).
+/// Falls back to `fallback` only if the read view query fails.
+pub fn load_thread_entry_view(
+  st : station_store::Store,
+  agents : WholeAgents,
+  data_dir : String,
+  tid : Int64,
+  n : Int64,
+  viewer_opt : Option[station_api::Viewer],
+  fallback : base_codec::Json,
+) -> base_codec::Json {
+  let seen_names : Map[String, String] = Map::new()
+  let client_keys : Map[String, (String, Int64)] = Map::new()
+  let params = base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str("from"), base_codec::json_str(n.to_string())]),
+    base_codec::json_arr([base_codec::json_str("to"), base_codec::json_str(n.to_string())]),
+  ])
+  let af : Array[(String, base_codec::Json)] = [
+    ("thread", base_codec::json_int64(tid)),
+    ("params", params),
+  ]
+  match viewer_opt {
+    Some(v) => af.push(("viewer", viewer_to_readops_json(v)))
+    None => ()
+  }
+  let ask = ro_build_ask(agents, seen_names, client_keys, viewer_opt, af)
+  let sep = agents.jobs.fs.sep
+  match readops_views::thread_entries(st.db, builders_core::ShellClient::new(), data_dir, sep, ask) {
+    Ok(res) => match base_codec::json_get(res, "entries") {
+      Some(base_codec::Json::Arr(xs)) => if xs.length() > 0 { xs[0] } else { fallback }
+      _ => fallback
+    }
+    Err(_) => fallback
+  }
+}
+
 fn ro_ensure_session_list_index(db : sql_db::Db, budget : RoStepBudget) -> Result[Unit, station_api::ApiError] {
   let has = match db.has_schema("table", "session_list_meta") {
     Ok(b) => b
@@ -4309,6 +4347,464 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+
+  // 13. PR #9303 real SQLite E2E selftest:
+  //     - `POST /uploads` + `POST /uploads/parts` + `POST /threads/:id/messages` with attachments/quotes/client
+  //       emitting `"thread"` SSE via `load_thread_entry_view` matching `GET /threads/:id/entries`
+  //     - MCP `chat_post` on `STILLFAIL_SURFACE` ("chat") auto-attaching inline local PNG link & emitting SSE
+  //     - MCP `chat_post` on `slack` surface refusing `files` BEFORE mutating thread title
+  //     - SQLite `update_job_state` token guard + `list_adoptable_jobs` indexed UNION ALL +
+  //       `adopt_active_jobs` (`stopping` restored ONLY when token AND pgid both match)
+  let sse_captured : Array[(String, String)] = []
+  api.events.on_emit = Some(fn(ev : String, payload : base_codec::Json) -> Unit {
+    sse_captured.push((ev, base_codec::json_stringify(payload)))
+  })
+  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  let s_main_tok = match agents.issue_session_token("s-main") {
+    Ok(t) => t
+    Err(e) => return Err("issue_session_token s-main failed: " + e)
+  }
+  let png_bytes = Bytes::new(24)
+  png_bytes[0] = 0x89.to_byte()
+  png_bytes[1] = 0x50.to_byte()
+  png_bytes[2] = 0x4E.to_byte()
+  png_bytes[3] = 0x47.to_byte()
+  png_bytes[4] = 0x0D.to_byte()
+  png_bytes[5] = 0x0A.to_byte()
+  png_bytes[6] = 0x1A.to_byte()
+  png_bytes[7] = 0x0A.to_byte()
+  png_bytes[11] = 13.to_byte()
+  png_bytes[12] = 0x49.to_byte()
+  png_bytes[13] = 0x48.to_byte()
+  png_bytes[14] = 0x44.to_byte()
+  png_bytes[15] = 0x52.to_byte()
+  png_bytes[18] = 0x02.to_byte()
+  png_bytes[19] = 0x80.to_byte() // width 640
+  png_bytes[22] = 0x01.to_byte()
+  png_bytes[23] = 0xE0.to_byte() // height 480
+
+  // 13a. Real `POST /uploads?name=smoke.png`
+  let staged_path = match api.handle_authenticated_api(store, agents, home_peer, "POST", "/uploads?name=smoke.png", [], png_bytes, 1700000006000L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"width\":640") || !s.contains("\"height\":480") {
+        return Err("prod POST /uploads failed: status=" + r.status.to_string() + " body=" + s)
+      }
+      match base_codec::json_parse(s) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "path") {
+          Some(base_codec::Json::Str(p)) => p
+          _ => return Err("prod POST /uploads missing path")
+        }
+        _ => return Err("prod POST /uploads invalid json")
+      }
+    }
+    _ => return Err("prod POST /uploads unexpected action")
+  }
+  // 13b. Real `POST /uploads/parts` 2-chunk assembly
+  let p1 = Bytes::new(12)
+  let p2 = Bytes::new(12)
+  for pi in 0..<12 {
+    p1[pi] = png_bytes[pi]
+    p2[pi] = png_bytes[12 + pi]
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "POST", "/uploads/parts?id=smoke_part_01&name=chunk.png&size=24&offset=0", [], p1, 1700000006001L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || !r.body.to_string().contains("\"have\":12") {
+        return Err("prod POST /uploads/parts #1 failed: " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("prod POST /uploads/parts #1 unexpected action")
+  }
+  match api.handle_authenticated_api(store, agents, home_peer, "POST", "/uploads/parts?id=smoke_part_01&name=chunk.png&size=24&offset=12", [], p2, 1700000006002L) {
+    station_http::HandlerAction::Respond(r) => {
+      let s = r.body.to_string()
+      if r.status != 200 || !s.contains("\"have\":24") || !s.contains("\"width\":640") {
+        return Err("prod POST /uploads/parts #2 failed: " + r.status.to_string() + " " + s)
+      }
+    }
+    _ => return Err("prod POST /uploads/parts #2 unexpected action")
+  }
+  // 13c. Real `POST /threads/:id/messages` with attachment + quote + client -> SSE matches `GET /threads/:id/entries`
+  let chat_tid = match st.db.first("INSERT INTO threads (surface, channel, thread_ts, title, home, created_at) VALUES ('chat', 'CHAT', '1700000006.000001', 'Smoke Chat', 's-main', 1700000006000) RETURNING id", []) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => return Err("create smoke chat thread missing id")
+    }
+    _ => return Err("create smoke chat thread failed")
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, 's-main', 'chat', 1700000006000)",
+    [sql_db::int64_to_json(chat_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke chat thread_sessions failed: " + e.message)
+  }
+  let msg_body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("text", base_codec::json_str("  hello with image  ")),
+      ("client", base_codec::json_str("web-smoke")),
+      ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str(staged_path)), ("name", base_codec::json_str("smoke.png"))])])),
+      ("quotes", base_codec::json_arr([base_codec::json_obj([("author", base_codec::json_str("Bob")), ("text", base_codec::json_str("quoted"))])])),
+    ]),
+  ).to_bytes()
+  match api.handle_authenticated_api(store, agents, home_peer, "POST", "/threads/" + chat_tid.to_string() + "/messages", [], msg_body, 1700000006010L) {
+    station_http::HandlerAction::Respond(r) => {
+      if r.status != 200 || !r.body.to_string().contains("\"ts\":\"1700000006.") {
+        return Err("prod POST /threads/:id/messages failed: " + r.status.to_string() + " " + r.body.to_string())
+      }
+    }
+    _ => return Err("prod POST /threads/:id/messages unexpected action")
+  }
+  let mut saw_human_sse = false
+  for si in 0..<sse_captured.length() {
+    let (ev, pl) = sse_captured[si]
+    if ev == "thread" && pl.contains("\"thread\":" + chat_tid.to_string()) && pl.contains("\"authorName\":\"A\"") && pl.contains("\"smoke.png\"") && pl.contains("\"client\":\"web-smoke\"") && pl.contains("\"text\":\"hello with image\"") {
+      saw_human_sse = true
+    }
+  }
+  if !saw_human_sse {
+    return Err("prod POST /threads/:id/messages SSE missing readops view fields")
+  }
+  // 13d. Real MCP `chat_post` on `chat` (`STILLFAIL_SURFACE`) with inline local PNG link & `slack` refusing `files` before title mutation
+  let inline_png = tmp + "/sessions/s-main/workspace/agent-shot.png"
+  let _ = station_sys::write_file_atomic(inline_png, png_bytes, 420)
+  let rpc_chat_post = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(1)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("CHAT/1700000006.000001")),
+              ("text", base_codec::json_str("Look: ![](" + inline_png + ")")),
+              ("kind", base_codec::json_str("all_done")),
+              ("done", base_codec::json_str("verified screenshot")),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let mcp_chat_resp = agents.handle_mcp_http(
+    store,
+    "POST",
+    "/mcp",
+    Some("127.0.0.1:0"),
+    None,
+    Some("Bearer " + s_main_tok),
+    rpc_chat_post,
+    1700000006020L,
+  )
+  if mcp_chat_resp.status != 200 || mcp_chat_resp.body.contains("\"isError\":true") {
+    return Err("prod chat_post with inline png failed: status=" + mcp_chat_resp.status.to_string() + " body=" + mcp_chat_resp.body)
+  }
+  let mut saw_agent_sse = false
+  for si in 0..<sse_captured.length() {
+    let (ev, pl) = sse_captured[si]
+    if ev == "thread" && pl.contains("\"authorKind\":\"agent\"") && pl.contains("\"attachments\":[{") && pl.contains("\"name\":\"agent-shot.png\"") && pl.contains("\"width\":640") && pl.contains("\"authorRuntime\":\"claude\"") && pl.contains("\"ending\":\"all_done\"") {
+      saw_agent_sse = true
+    }
+  }
+  if !saw_agent_sse {
+    return Err("prod chat_post SSE missing inline attachment / authorRuntime / ending")
+  }
+  let slack_tid = match st.db.first("INSERT INTO threads (surface, channel, thread_ts, title, home, created_at) VALUES ('slack', 'C999', '1700000006.000002', 'Keep Title', 's-main', 1700000006000) RETURNING id", []) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => return Err("create smoke slack thread missing id")
+    }
+    _ => return Err("create smoke slack thread failed")
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, 's-main', 'slack', 1700000006000)",
+    [sql_db::int64_to_json(slack_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke slack thread_sessions failed: " + e.message)
+  }
+  let rpc_slack_post = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(2)),
+      ("method", base_codec::json_str("tools/call")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("name", base_codec::json_str("chat_post")),
+          (
+            "arguments",
+            base_codec::json_obj([
+              ("to", base_codec::json_str("C999/1700000006.000002")),
+              ("title", base_codec::json_str("Must Not Mutate")),
+              ("text", base_codec::json_str("hi")),
+              ("files", base_codec::json_arr([base_codec::json_str(inline_png)])),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let mcp_slack_resp = agents.handle_mcp_http(
+    store,
+    "POST",
+    "/mcp",
+    Some("127.0.0.1:0"),
+    None,
+    Some("Bearer " + s_main_tok),
+    rpc_slack_post,
+    1700000006030L,
+  )
+  if mcp_slack_resp.status != 200 || !mcp_slack_resp.body.contains("\"isError\":true") {
+    return Err("prod chat_post on slack with files must return isError=true, got: " + mcp_slack_resp.body)
+  }
+  match st.db.first("SELECT title FROM threads WHERE id = ?1", [sql_db::int64_to_json(slack_tid)]) {
+    Ok(Some(r)) => match r.get("title") {
+      Some(base_codec::Json::Str(t)) => if t != "Keep Title" { return Err("failed chat_post mutated slack thread title to " + t) }
+      _ => return Err("slack thread title missing")
+    }
+    _ => return Err("slack thread lookup failed")
+  }
+  // 13e. Real SQLite `update_job_state` token guard + `list_adoptable_jobs` indexed UNION ALL + `adopt_active_jobs` `pgid+token` guard
+  let smoke_job = station_jobs::JobRecord::{
+    id: "job_smoke_tok1",
+    session: "s-main",
+    name: "smoke-svc",
+    command: "sleep 1",
+    cwd: tmp,
+    port: Some(4399),
+    token: "tok-right-0123456789abcdef",
+    state: station_jobs::JobState::Running,
+    pgid: Some(2147483630),
+    start_time_ms: Some(1700000006000L),
+    exit_code: None,
+    started_at: 1700000006000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: tmp + "/jobs/logs/job_smoke_tok1.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(1700000006000L),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  match store.persist_job(smoke_job) {
+    Ok(_) => ()
+    Err(e) => return Err("smoke persist_job failed: " + e)
+  }
+  // Wrong token MUST NOT overwrite the row
+  match station_store::update_job_state(st.db, "job_smoke_tok1", "stopped", None, None, Some(1700000006999L), token=Some("tok-wrong")) {
+    Ok(updated) => if updated { return Err("update_job_state with wrong token must not update row") }
+    Err(e) => return Err("update_job_state wrong token errored: " + e.message)
+  }
+  // Stale Pion state file with mismatched pgid MUST NOT trigger Stopping restore
+  let _ = station_sys::mkdir_p(tmp + "/jobs/state")
+  let _ = station_sys::write_file_atomic(
+    tmp + "/jobs/state/job_smoke_tok1.json",
+    "{\"id\":\"job_smoke_tok1\",\"token\":\"tok-right-0123456789abcdef\",\"state\":\"stopping\",\"pgid\":66666}".to_bytes(),
+    384,
+  )
+  // Positive `pgid+token`-matched `Stopping` state file: dead job MUST restore `Stopping` and finalize to `Stopped`!
+  let smoke_stop_job = station_jobs::JobRecord::{
+    ..smoke_job,
+    id: "job_smoke_stop_match",
+    token: "tok-stop-match-0123456789ab",
+    pgid: Some(2147483631),
+    log_path: tmp + "/jobs/logs/job_smoke_stop_match.log",
+  }
+  match store.persist_job(smoke_stop_job) {
+    Ok(_) => ()
+    Err(e) => return Err("smoke persist_job stop_match failed: " + e)
+  }
+  let _ = station_sys::write_file_atomic(
+    tmp + "/jobs/state/job_smoke_stop_match.json",
+    "{\"id\":\"job_smoke_stop_match\",\"token\":\"tok-stop-match-0123456789ab\",\"state\":\"stopping\",\"pgid\":2147483631}".to_bytes(),
+    384,
+  )
+  match station_store::list_adoptable_jobs(st.db) {
+    Ok(rows) => if rows.length() < 2 { return Err("list_adoptable_jobs indexed UNION ALL returned < 2 rows") }
+    Err(e) => return Err("list_adoptable_jobs indexed UNION ALL failed: " + e.message)
+  }
+  let _ = store.adopt_active_jobs(agents.jobs, 1700000007000L)
+  match agents.jobs.get("job_smoke_tok1") {
+    Some(adopted_j) => {
+      // Mismatched pgid (66666 != 77777) MUST NOT restore Stopping; dead port service adopts as Queued!
+      if !(adopted_j.state is station_jobs::JobState::Queued) {
+        return Err("stale state file with mismatched pgid expected Queued, got " + station_jobs::job_state_to_str(adopted_j.state))
+      }
+    }
+    None => return Err("job_smoke_tok1 was not adopted")
+  }
+  match agents.jobs.get("job_smoke_stop_match") {
+    Some(stopped_j) => {
+      // Matched token + pgid (77778 == 77778) MUST restore Stopping and finalize dead process to Stopped!
+      if !(stopped_j.state is station_jobs::JobState::Stopped) {
+        return Err("matched token+pgid stopping state file expected Stopped, got " + station_jobs::job_state_to_str(stopped_j.state))
+      }
+    }
+    None => return Err("job_smoke_stop_match was not adopted")
+  }
+
+  // 13f. Real SQLite `edit` row via `load_thread_entry_view` preserves `kind:"edit"`, `target`, `ts:null`, attachments & quotes (P1-7/P1-8)
+  match st.db.run(
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, 99, 'edit', NULL, 'person', 'a@x.com', 'edited text', '[{\"name\":\"smoke.png\",\"path\":\"/tmp/x\",\"size\":24}]', '[{\"author\":\"Bob\",\"text\":\"quoted\",\"comment\":\"\"}]', 1, 1700000006500)",
+    [sql_db::int64_to_json(chat_tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert smoke edit entry failed: " + e.message)
+  }
+  let edit_view_s = base_codec::json_stringify(
+    load_thread_entry_view(st, agents, tmp, chat_tid, 99L, Some(station_api::Viewer::{ email: "a@x.com", sub: "u-a", name: "A", workspace: "ws-main", home: true, role: "owner", device: Some("d1"), lock_base: None, lock_proof: None }), base_codec::json_null()),
+  )
+  if !edit_view_s.contains("\"kind\":\"edit\"") || !edit_view_s.contains("\"target\":1") || !edit_view_s.contains("\"ts\":null") || !edit_view_s.contains("\"smoke.png\"") || !edit_view_s.contains("\"quoted\"") {
+    return Err("load_thread_entry_view edit row mismatch: " + edit_view_s)
+  }
+
+  // 13g. Real SQLite R3-P1-1: `WholeCore` startup queues dead-job notices during `adopt_active_jobs`
+  //      WITHOUT waking idle actors prematurely before live-runner adoption sets `Running` + `current_turn_id`,
+  //      and skips archived sessions when `release_job_notices()` runs!
+  let r3_dir = root_tmp + "/r3-notify-core"
+  let _ = station_sys::mkdir_p(r3_dir + "/sessions/s-live/workspace")
+  let _ = station_sys::mkdir_p(r3_dir + "/sessions/s-arch-n/workspace")
+  let r3_core = WholeCore::init_pre_handover(
+    WholeCoreConfig::{
+      station_id: "st-r3-notify",
+      station_build: "9.9.9",
+      home_workspace: "ws-main",
+      allowed_workspaces: ["ws-main"],
+      rig_workspaces: [],
+      rig_owner_email: "a@x.com",
+      rig_owner_name: "A",
+      rig_person_lock_id: "",
+      data_dir: r3_dir,
+      assets_dir: r3_dir + "/assets",
+      runner_bin: "/usr/bin/true",
+      mcp_port: 0,
+      drive_roots: [r3_dir],
+      drive_protected: [],
+    },
+    use_mem_rig_log=true,
+  )
+  // Seed SQLite DB BEFORE `open_after_predecessor_gone` with an active session (`s-live`),
+  // an archived session (`s-arch-n`), and two dead non-port jobs so `adopt_active_jobs` emits notices.
+  match station_store::Store::open(r3_dir + "/stillfail.db") {
+    Ok(seed_st) => {
+      match seed_st.db.run(
+        "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, ws) VALUES ('s-live', 'chat', 'chat', ?1, 'tok-sl', 'claude', 'default', 1, 1000, 1000, 'ws-main')",
+        [base_codec::json_str(r3_dir + "/sessions/s-live/workspace")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed s-live failed: " + e.message)
+      }
+      match seed_st.db.run(
+        "INSERT INTO sessions (key, connect, scope, workspace, token, runtime, profile, running, created_at, last_active_at, archived_at, ws) VALUES ('s-arch-n', 'chat', 'chat', ?1, 'tok-sa', 'claude', 'default', 0, 1000, 1000, 2000, 'ws-main')",
+        [base_codec::json_str(r3_dir + "/sessions/s-arch-n/workspace")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed s-arch-n failed: " + e.message)
+      }
+      match station_store::insert_job(
+        seed_st.db,
+        station_store::JobRecord::{
+          id: "job_died_live",
+          session_key: "s-live",
+          name: "build",
+          command: "make",
+          cwd: r3_dir,
+          port: None,
+          token: "tok-jl",
+          state: "running",
+          pgid: Some(2147483640L),
+          exit_code: None,
+          started_at: 1000L,
+          ended_at: None,
+          restarts: 0L,
+          log: r3_dir + "/jobs/logs/job_died_live.log",
+          watch: false,
+          queued: None,
+          screen: None,
+          size: None,
+          small: None,
+          ran_at: Some(1000L),
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed job_died_live failed: " + e.message)
+      }
+      match station_store::insert_job(
+        seed_st.db,
+        station_store::JobRecord::{
+          id: "job_died_arch",
+          session_key: "s-arch-n",
+          name: "old",
+          command: "make",
+          cwd: r3_dir,
+          port: None,
+          token: "tok-ja",
+          state: "running",
+          pgid: Some(2147483641L),
+          exit_code: None,
+          started_at: 1000L,
+          ended_at: None,
+          restarts: 0L,
+          log: r3_dir + "/jobs/logs/job_died_arch.log",
+          watch: false,
+          queued: None,
+          screen: None,
+          size: None,
+          small: None,
+          ran_at: Some(1000L),
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err("seed job_died_arch failed: " + e.message)
+      }
+      seed_st.close()
+    }
+    Err(e) => return Err("seed r3_core db failed: " + e.message)
+  }
+  // Open with NO Pion handover snapshot (Node->Pion cutover path!):
+  match r3_core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, now_ms=1700000008000L) {
+    Ok(_) => ()
+    Err(e) => return Err("r3_core open_after_predecessor_gone failed: " + e)
+  }
+  // BEFORE `release_job_notices()`, `s-live` actor MUST NOT have been woken yet (`started_entries` empty)!
+  if r3_core.agents.hub.actors.contains("s-live") {
+    return Err("r3_core must NOT wake s-live actor before runner adoption + release_job_notices")
+  }
+  // Simulate `adopt_live_runner_outcome` finding an in-flight open turn on `s-live`:
+  let live_actor = r3_core.agents.hub.ensure_actor("s-live", "claude")
+  live_actor.phase = station_sessions::ActorPhase::Running
+  // Now release queued job notices (as `whole_daemon` does right before `mark_role_ready()`):
+  let delivered_n = r3_core.release_job_notices()
+  if delivered_n != 1 {
+    return Err("release_job_notices expected 1 (s-live only, s-arch-n skipped), got " + delivered_n.to_string())
+  }
+  if live_actor.started_entries.length() != 0 {
+    return Err("in-flight open turn actor must NOT have premature started_entries after release_job_notices")
+  }
+  if live_actor.pending_internal_notices.length() != 1 {
+    return Err("in-flight open turn actor must buffer dead-job notice in pending_internal_notices")
+  }
+  // Once the adopted open turn finishes (`all_done`), `on_turn_ended` pops the buffered notice into `started_entries`!
+  live_actor.record_state(station_sessions::TurnDeclared::AllDone("finished prior turn"))
+  let _ = live_actor.on_turn_ended(false, 1700000008500L)
+  if live_actor.started_entries.length() != 1 || live_actor.pending_internal_notices.length() != 0 {
+    return Err("on_turn_ended must promote buffered dead-job notice into a new turn")
+  }
+  if r3_core.agents.hub.actors.contains("s-arch-n") {
+    return Err("archived session s-arch-n must NOT be woken by job notice")
+  }
+  r3_core.shutdown()
 
   let _ = (agents.jobs.fs.remove_dir_all)(root_tmp)
   host_shim::stop()

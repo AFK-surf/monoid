@@ -1445,6 +1445,7 @@ pub fn WholeApi::new(
   let get_home_ws = fn() -> String { auth_policy.home_workspace }
   let station_id_str = auth_policy.station_id
   let request_now_cell : Array[Int64] = [0L]
+  let upload_parts_state = UploadPartsState::new()
 
   let read_op = fn(
     op : String,
@@ -1698,6 +1699,69 @@ pub fn WholeApi::new(
         Err(e) => return Err(station_api::ApiError::new(500, e.message))
       }
     }
+    if op == "hub.upload" {
+      let name = match req.param("name") {
+        Some(n) => n
+        None => "file"
+      }
+      match save_staged_upload(
+        agents.jobs.fs,
+        agents.random_bytes_fn,
+        agents.config.data_dir,
+        name,
+        req.body,
+        now_ms,
+        disk_free_fn=station_ops::disk_free,
+      ) {
+        Ok(item) => return Ok(item.to_json())
+        Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))
+      }
+    }
+    if op == "hub.upload.parts" {
+      let id = match req.param("id") {
+        Some(s) => s
+        None => ""
+      }
+      let name = match req.param("name") {
+        Some(n) => if n.length() > 0 { n } else { "file" }
+        None => "file"
+      }
+      let size = match req.param("size") {
+        Some(s) => match base_codec::parse_int64_str(s) {
+          Some(v) => v
+          None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+        }
+        None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+      }
+      let offset = match req.param("offset") {
+        Some(s) => match base_codec::parse_int64_str(s) {
+          Some(v) => v
+          None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+        }
+        None => return Err(station_api::ApiError::new(400, "invalid upload size or offset"))
+      }
+      let sha256_opt = match req.param("sha256") {
+        Some(s) => if s.length() > 0 { Some(s) } else { None }
+        None => None
+      }
+      match save_staged_upload_part(
+        upload_parts_state,
+        agents.jobs.fs,
+        agents.random_bytes_fn,
+        agents.config.data_dir,
+        id,
+        name,
+        size,
+        offset,
+        sha256_opt,
+        req.body,
+        now_ms,
+        disk_free_fn=station_ops::disk_free,
+      ) {
+        Ok(j) => return Ok(j)
+        Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))
+      }
+    }
     if op == "hub.thread.messages" && params.length() >= 1 {
       let st = match whole_store.require_open() {
         Ok(s) => s
@@ -1708,24 +1772,56 @@ pub fn WholeApi::new(
         None => return Err(station_api::ApiError::new(404, "unknown thread " + params[0]))
       }
       let text = match json_field_str(body, "text") {
-        Some(t) => t
-        None => return Err(station_api::ApiError::new(400, "text is required"))
+        Some(t) => t.trim()
+        None => ""
       }
-      // Query real active member sessions of this thread as delivery recipients.
+      // Query real active member sessions of this thread as delivery recipients (ordered so
+      // `recipients[0]` is the chat's first session for moving staged uploads).
       let recipients : Array[String] = []
+      let recipient_workspaces : Array[String] = []
       match st.db.all(
-        "SELECT session FROM thread_sessions WHERE thread = ?1 AND left_at IS NULL",
+        "SELECT session FROM thread_sessions WHERE thread = ?1 AND left_at IS NULL ORDER BY rowid ASC",
         [sql_db::int64_to_json(tid)],
       ) {
         Ok(mrows) => {
           for i in 0..<mrows.length() {
             match mrows[i].get("session") {
-              Some(base_codec::Json::Str(sk)) => if sk.length() > 0 { recipients.push(sk) }
+              Some(base_codec::Json::Str(sk)) => {
+                if sk.length() > 0 {
+                  recipients.push(sk)
+                  match st.get_session(sk) {
+                    Ok(Some(srow)) => if srow.workspace.length() > 0 { recipient_workspaces.push(srow.workspace) }
+                    _ => ()
+                  }
+                }
+              }
               _ => ()
             }
           }
         }
         Err(e) => return Err(station_api::ApiError::new(500, "lookup recipients failed: " + e.message))
+      }
+      let parsed_attachments = match resolve_hub_message_attachments(
+        agents.jobs.fs,
+        agents.config.data_dir,
+        recipient_workspaces,
+        base_codec::json_get(body, "attachments"),
+      ) {
+        Ok(xs) => xs
+        Err(msg) => return Err(station_api::ApiError::new(400, msg))
+      }
+      let parsed_quotes = parse_quotes_from_json(base_codec::json_get(body, "quotes"))
+      let client_opt = clean_client_tag(json_field_str(body, "client"))
+      if text.trim().length() == 0 && parsed_attachments.length() == 0 && parsed_quotes.length() == 0 {
+        return Err(station_api::ApiError::new(400, "text is required"))
+      }
+      let att_json_arr = attachments_to_json(parsed_attachments)
+      let att_json_str = attachments_to_opt_json_str(parsed_attachments)
+      let quotes_json_arr = base_codec::json_arr(parsed_quotes)
+      let quotes_json_str : Option[String] = if parsed_quotes.length() > 0 {
+        Some(base_codec::json_stringify(quotes_json_arr))
+      } else {
+        None
       }
       let msg = station_store::NewMessage::{
         thread: tid,
@@ -1734,10 +1830,10 @@ pub fn WholeApi::new(
         author: req.viewer.email,
         agent_identity: None,
         text: Some(text),
-        attachments: None,
-        quotes: None,
+        attachments: att_json_str,
+        quotes: quotes_json_str,
         declared: None,
-        client: None,
+        client: client_opt,
         card: None,
         options: None,
         proposal: None,
@@ -1765,46 +1861,36 @@ pub fn WholeApi::new(
               _ => ()
             }
           }
-          // Publish live `"thread"` SSE event aligned with `station/src/api/events.ts:1064-1077`
-          // and `client/core-ts/src/station/sync.ts:2058-2064`.
-          let ev_payload = base_codec::json_obj([
-            ("id", base_codec::json_int64(tid)),
-            (
-              "entries",
-              base_codec::json_arr([
-                base_codec::json_obj([
-                  ("n", base_codec::json_int64(n)),
-                  ("kind", base_codec::json_str("message")),
-                  ("authorKind", base_codec::json_str("person")),
-                  ("author", base_codec::json_str(req.viewer.email)),
-                  ("text", base_codec::json_str(text)),
-                  ("at", base_codec::json_int64(now_ms)),
-                ]),
-              ]),
-            ),
-          ])
-          let ev_target = station_api::EventTarget::{
-            lang: None,
-            viewer: None,
-            device: None,
-            email: None,
-            workspace: Some(req.viewer.workspace),
-            subs: None,
-            read_only: None,
-            managers: None,
-            vault: None,
-            sees_ws: Some(Some(req.viewer.workspace)),
-            sees_session: None,
-            sees_thread: None,
-            sees_job: None,
-          }
-          // Never coalesce incremental `"thread"` message frames by thread ID (aligned with
-          // `station/src/api/events.ts:1152`) so consecutive messages replay individually.
-          let _ = events.emit("thread", ev_payload, ev_target, now_ms, None)
+          // Publish complete `"thread"` SSE event matching `GET /threads/:id/entries`
+          // (`readops_views::thread_entries` via `load_thread_entry_view`).
+          let eff_ts = station_store::format_message_ts(now_ms, n)
+          let fallback_entry = build_thread_entry_json(
+            tid,
+            n,
+            eff_ts,
+            "person",
+            req.viewer.email,
+            Some(text),
+            now_ms,
+            attachments=att_json_arr,
+            quotes=quotes_json_arr,
+            client=client_opt,
+          )
+          let entry_json = load_thread_entry_view(
+            st,
+            agents,
+            agents.config.data_dir,
+            tid,
+            n,
+            Some(req.viewer),
+            fallback_entry,
+          )
+          emit_thread_message_sse(events, req.viewer.workspace, tid, entry_json, now_ms)
           return Ok(
             base_codec::json_obj([
               ("thread", base_codec::json_int64(tid)),
               ("n", base_codec::json_int64(n)),
+              ("ts", base_codec::json_str(eff_ts)),
               ("fresh", base_codec::json_bool(fresh)),
               ("at", base_codec::json_int64(now_ms)),
               ("deliveredTo", base_codec::json_int(recipients.length())),

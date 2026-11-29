@@ -157,6 +157,18 @@ fn parse_count_param(raw : Option[String], fallback : Int) -> Int {
   }
 }
 
+fn call_raw(
+  host : ApiHost,
+  op : String,
+  r : ApiRequest,
+  params : Array[String],
+) -> RouteResult {
+  match (host.call)(op, r, params, base_codec::json_null()) {
+    Ok(v) => RouteResult::ok(v)
+    Err(e) => RouteResult::err(e)
+  }
+}
+
 fn call_with_json(
   host : ApiHost,
   op : String,
@@ -400,10 +412,10 @@ pub fn dispatch_core_route(
 
   // Uploads & Dev inject
   if m == "POST" && n == 1 && segs[0] == "uploads" {
-    return Some(call_with_json(host, "hub.upload", r, []))
+    return Some(call_raw(host, "hub.upload", r, []))
   }
   if m == "POST" && n == 2 && segs[0] == "uploads" && segs[1] == "parts" {
-    return Some(call_with_json(host, "hub.upload.parts", r, []))
+    return Some(call_raw(host, "hub.upload.parts", r, []))
   }
   if m == "POST" && n == 2 && segs[0] == "dev" && segs[1] == "inject" {
     if !host.dev_enabled || !r.viewer.manages_station() {

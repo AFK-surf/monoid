@@ -1,0 +1,998 @@
+// Shared thread entry SSE serialization, user/agent attachment handling, quote/client
+// sanitization, and Markdown inline local-link preparation for `station_whole`
+// (`hub.upload`, `hub.thread.messages`, `chat_post`, `session_send`).
+//
+// Reuses existing Pion primitives instead of duplicating codecs or parsers:
+// - `station_sessions::parse_image_size` (PNG / GIF / WebP VP8/VP8L/VP8X / JPEG+EXIF)
+// - `station_screens::prepare_local_links` (1:1 `station/native/mesh/src/local.rs`)
+// - `station_store::format_message_ts` (canonical `<sec>.<usec:06d>` timestamps)
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_api"
+import "station_jobs"
+import "station_ops"
+import "station_screens"
+import "station_sessions"
+import "station_store"
+
+pub let MAX_HUB_ATTACHMENTS : Int = 20
+pub let MAX_AGENT_FILES : Int = 10
+pub let MAX_AGENT_FILE_BYTES : Int64 = 52428800L // 50 MiB
+pub let MAX_UPLOAD_PART_BYTES : Int64 = 16777216L // 16 MiB
+pub let MAX_PARTS_UPLOAD_BYTES : Int64 = 1073741824L // 1 GiB
+pub let ASSEMBLED_KEEP_MS : Int64 = 3600000L // 1 hour
+pub let STAGED_UPLOAD_TTL_MS : Int64 = 86400000L // 24 hours
+pub let UPLOAD_DISK_SPARE_BYTES : Int64 = 1073741824L // 1 GiB
+pub let MAX_QUOTES : Int = 20
+pub let UPLOAD_PART_PREFIX : String = ".part-"
+
+pub struct AttachmentItem {
+  pub name : String
+  pub path : String
+  pub size : Int64
+  pub width : Option[Int]
+  pub height : Option[Int]
+  pub thumbhash : Option[String]
+  pub duration : Option[Int64]
+  pub frames : Option[Int]
+}
+
+pub fn AttachmentItem::to_json(self : AttachmentItem) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("name", base_codec::json_str(self.name)),
+    ("path", base_codec::json_str(self.path)),
+    ("size", base_codec::json_int64(self.size)),
+  ]
+  match (self.width, self.height) {
+    (Some(w), Some(h)) => {
+      fields.push(("width", base_codec::json_int(w)))
+      fields.push(("height", base_codec::json_int(h)))
+    }
+    _ => ()
+  }
+  match self.thumbhash {
+    Some(th) => if th.length() > 0 { fields.push(("thumbhash", base_codec::json_str(th))) }
+    None => ()
+  }
+  match self.duration {
+    Some(d) => fields.push(("duration", base_codec::json_int64(d)))
+    None => ()
+  }
+  match self.frames {
+    Some(f) => fields.push(("frames", base_codec::json_int(f)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn attachments_to_json(items : Array[AttachmentItem]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<items.length() {
+    out.push(items[i].to_json())
+  }
+  base_codec::json_arr(out)
+}
+
+pub fn attachments_to_opt_json_str(items : Array[AttachmentItem]) -> Option[String] {
+  if items.length() == 0 {
+    return None
+  }
+  Some(base_codec::json_stringify(attachments_to_json(items)))
+}
+
+// ---------------------------------------------------------------------------
+// Unified `"thread"` SSE entry JSON builder (1:1 with `readops_views::entry_json`)
+// ---------------------------------------------------------------------------
+
+pub fn build_thread_entry_json(
+  tid : Int64,
+  n : Int64,
+  ts : String,
+  author_kind : String,
+  author : String,
+  text : Option[String],
+  at : Int64,
+  kind : String = "message",
+  target : Option[Int64] = None,
+  allow_null_ts : Bool = false,
+  attachments : base_codec::Json = base_codec::json_arr([]),
+  quotes : base_codec::Json = base_codec::json_arr([]),
+  declared : Option[String] = None,
+  client : Option[String] = None,
+  card : Option[base_codec::Json] = None,
+  options : Option[base_codec::Json] = None,
+  agent_identity : Option[base_codec::Json] = None,
+  proposal : Option[base_codec::Json] = None,
+) -> base_codec::Json {
+  let ts_json = if allow_null_ts && ts.length() == 0 {
+    base_codec::json_null()
+  } else {
+    let eff_ts = if ts.length() > 0 { ts } else { station_store::format_message_ts(at, n) }
+    base_codec::json_str(eff_ts)
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  match agent_identity {
+    Some(id_j) => fields.push(("agentIdentity", id_j))
+    None => ()
+  }
+  fields.push(("thread", base_codec::json_int64(tid)))
+  fields.push(("n", base_codec::json_int64(n)))
+  fields.push(("kind", base_codec::json_str(kind)))
+  fields.push(
+    (
+      "target",
+      match target {
+        Some(tn) => base_codec::json_int64(tn)
+        None => base_codec::json_null()
+      },
+    ),
+  )
+  fields.push(("ts", ts_json))
+  fields.push(("authorKind", base_codec::json_str(author_kind)))
+  fields.push(("author", base_codec::json_str(author)))
+  fields.push(
+    (
+      "text",
+      match text {
+        Some(t) => base_codec::json_str(t)
+        None => base_codec::json_null()
+      },
+    ),
+  )
+  fields.push(("attachments", attachments))
+  fields.push(("quotes", quotes))
+  fields.push(
+    (
+      "declared",
+      match declared {
+        Some(d) => base_codec::json_str(d)
+        None => base_codec::json_null()
+      },
+    ),
+  )
+  match client {
+    Some(c) => if c.length() > 0 { fields.push(("client", base_codec::json_str(c))) }
+    None => ()
+  }
+  match options {
+    Some(o) => fields.push(("options", o))
+    None => ()
+  }
+  match card {
+    Some(c) => fields.push(("card", c))
+    None => ()
+  }
+  fields.push(("at", base_codec::json_int64(at)))
+  match proposal {
+    Some(p) => fields.push(("proposal", p))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn emit_thread_message_sse(
+  events : station_api::EventsHub,
+  ws : String,
+  tid : Int64,
+  entry_json : base_codec::Json,
+  now_ms : Int64,
+) -> Unit {
+  let ev_payload = base_codec::json_obj([
+    ("id", base_codec::json_int64(tid)),
+    ("entries", base_codec::json_arr([entry_json])),
+  ])
+  let ev_target = station_api::EventTarget::{
+    lang: None,
+    viewer: None,
+    device: None,
+    email: None,
+    workspace: Some(ws),
+    subs: None,
+    read_only: None,
+    managers: None,
+    vault: None,
+    sees_ws: Some(Some(ws)),
+    sees_session: None,
+    sees_thread: None,
+    sees_job: None,
+  }
+  // Never coalesce incremental `"thread"` message frames by thread ID so consecutive
+  // messages replay individually (`station/src/api/events.ts:1152`).
+  let _ = events.emit("thread", ev_payload, ev_target, now_ms, None)
+}
+
+// ---------------------------------------------------------------------------
+// String / UTF-8 / path helpers
+// ---------------------------------------------------------------------------
+
+fn att_bytes_slice_str(b : Bytes, start : Int, end_idx : Int) -> String {
+  if start >= end_idx || start < 0 || end_idx > b.length() {
+    return ""
+  }
+  let out = Bytes::new(end_idx - start)
+  for i in start..<end_idx {
+    out[i - start] = b[i]
+  }
+  out.to_string()
+}
+
+fn att_truncate_chars(s : String, max_chars : Int) -> String {
+  if max_chars <= 0 {
+    return ""
+  }
+  let b = s.to_bytes()
+  let mut count = 0
+  let mut i = 0
+  while i < b.length() {
+    let lead = b[i].to_int() & 0xFF
+    if (lead & 0xC0) != 0x80 {
+      if count == max_chars {
+        return att_bytes_slice_str(b, 0, i)
+      }
+      count = count + 1
+    }
+    i = i + 1
+  }
+  s
+}
+
+fn att_is_ascii_digit(ch : Int) -> Bool {
+  ch >= 48 && ch <= 57
+}
+
+fn att_strip_trailing_sep(p : String, sep : String) -> String {
+  let mut cur = p
+  while cur.length() > sep.length() && cur.ends_with(sep) {
+    cur = cur.slice(0, cur.length() - sep.length())
+  }
+  cur
+}
+
+fn att_path_inside(candidate : String, root : String, sep : String) -> Bool {
+  let c = att_strip_trailing_sep(candidate, sep)
+  let r = att_strip_trailing_sep(root, sep)
+  if c.length() <= r.length() {
+    return false
+  }
+  if r == sep {
+    return c.starts_with(sep)
+  }
+  c.starts_with(r + sep)
+}
+
+fn att_clean_path(raw : String, sep : String) -> String {
+  let trimmed = raw.trim()
+  if trimmed.length() == 0 {
+    return ""
+  }
+  nodepath::join(sep, [trimmed])
+}
+
+fn att_truncate_utf8_bytes(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 {
+    return ""
+  }
+  let b = s.to_bytes()
+  if b.length() <= max_bytes {
+    return s
+  }
+  let mut cut = max_bytes
+  // Walk back to a UTF-8 character boundary so multi-byte sequences are never split.
+  while cut > 0 && ((b[cut].to_int() & 0xC0) == 0x80) {
+    cut = cut - 1
+  }
+  att_bytes_slice_str(b, 0, cut)
+}
+
+fn att_safe_upload_basename(raw_name : String) -> String {
+  // Strip any directory prefix on either `/` or `\` before sanitizing, matching `hub.ts` `basename`.
+  let slash_parts = raw_name.split("/")
+  let last1 = if slash_parts.length() > 0 { slash_parts[slash_parts.length() - 1] } else { "" }
+  let bslash_parts = last1.split("\\")
+  let base_only = if bslash_parts.length() > 0 { bslash_parts[bslash_parts.length() - 1] } else { "" }
+  let b = base_only.to_bytes()
+  let out : Array[Byte] = []
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 47 || c == 92 || c < 32 || c == 127 {
+      out.push(95 as Byte) // '_'
+    } else {
+      out.push(b[i])
+    }
+  }
+  let res = Bytes::new(out.length())
+  for i in 0..<out.length() {
+    res[i] = out[i]
+  }
+  let mut s = res.to_string().trim()
+  // Strip leading dots so uploads never become dotfiles or `.part-*` / `..`.
+  while s.starts_with(".") {
+    s = s.slice(1, s.length())
+  }
+  if s.length() == 0 {
+    s = "file"
+  }
+  // Truncate by UTF-8 byte length (<= 160 bytes) so `ts-rand-safe_name` always stays under `NAME_MAX = 255`.
+  att_truncate_utf8_bytes(s, 160)
+}
+
+fn att_is_valid_ts(s : String) -> Bool {
+  let b = s.to_bytes()
+  let mut dot = -1
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 46 {
+      if dot >= 0 {
+        return false
+      }
+      dot = i
+    } else if !att_is_ascii_digit(c) {
+      return false
+    }
+  }
+  dot > 0 && dot + 1 < b.length()
+}
+
+/// Sanitize `client` tag (`station/src/api/routes/hub.ts:827`): trim, strip C0/DEL/C1 control chars, max 80 chars.
+pub fn clean_client_tag(raw : Option[String]) -> Option[String] {
+  match raw {
+    None => None
+    Some(s) => {
+      let tr = s.trim()
+      if tr.length() == 0 {
+        return None
+      }
+      let b = tr.to_bytes()
+      let kept : Array[Byte] = []
+      let mut i = 0
+      while i < b.length() {
+        let c = b[i].to_int() & 0xFF
+        // Skip C1 control characters U+0080..U+009F (UTF-8 `0xC2 0x80..0x9F`).
+        if c == 0xC2 && i + 1 < b.length() {
+          let next_b = b[i + 1].to_int() & 0xFF
+          if next_b >= 0x80 && next_b <= 0x9F {
+            i = i + 2
+            continue
+          }
+        }
+        if c >= 32 && c != 127 {
+          kept.push(b[i])
+        }
+        i = i + 1
+      }
+      let out = Bytes::new(kept.length())
+      for k in 0..<kept.length() {
+        out[k] = kept[k]
+      }
+      let cleaned = att_truncate_chars(out.to_string(), 80)
+      if cleaned.length() > 0 { Some(cleaned) } else { None }
+    }
+  }
+}
+
+/// Parse and sanitize `quotes` (`station/src/api/routes/hub.ts:248-264` `quotesOf`).
+pub fn parse_quotes_from_json(given : Option[base_codec::Json]) -> Array[base_codec::Json] {
+  let arr = match given {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return []
+  }
+  let limit = if arr.length() < MAX_QUOTES { arr.length() } else { MAX_QUOTES }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<limit {
+    let item = arr[i]
+    let read_str = fn(k : String, fallback : String, max_c : Int) -> String {
+      match base_codec::json_get(item, k) {
+        Some(base_codec::Json::Str(s)) => att_truncate_chars(s, max_c)
+        Some(base_codec::Json::Null) | None => fallback
+        Some(other) => att_truncate_chars(base_codec::json_stringify(other), max_c)
+      }
+    }
+    let author = read_str("author", "消息", 100)
+    let text = read_str("text", "", 4000)
+    let comment = read_str("comment", "", 4000)
+    if text.trim().length() == 0 {
+      continue
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("author", base_codec::json_str(author)),
+      ("text", base_codec::json_str(text)),
+      ("comment", base_codec::json_str(comment)),
+    ]
+    match base_codec::json_get(item, "ts") {
+      Some(base_codec::Json::Str(ts_s)) => {
+        if att_is_valid_ts(ts_s) {
+          fields.push(("ts", base_codec::json_str(ts_s)))
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(item, "role") {
+      Some(base_codec::Json::Str(role_s)) => {
+        if role_s == "agent"
+        || role_s == "person"
+        || role_s == "page"
+        || role_s == "image"
+        || role_s == "pdf"
+        || role_s == "file"
+        {
+          fields.push(("role", base_codec::json_str(role_s)))
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(item, "file") {
+      Some(base_codec::Json::Str(file_s)) => {
+        if file_s.length() > 0 {
+          fields.push(("file", base_codec::json_str(att_truncate_chars(file_s, 200))))
+        }
+      }
+      _ => ()
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+pub fn probe_image_dimensions(b : Bytes) -> Option[(Int, Int)] {
+  station_sessions::parse_image_size(b)
+}
+
+fn probe_file_dimensions(fs : station_jobs::FsPort, path : String) -> Option[(Int, Int)] {
+  match (fs.read_range)(path, 0L, 65536L) {
+    Some(head) => probe_image_dimensions(head)
+    None => None
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Staged uploads & Hub `POST /threads/:id/messages` attachments (`hub.ts:360-412`)
+// ---------------------------------------------------------------------------
+
+fn parse_valid_dim_json(j : base_codec::Json, k : String) -> Option[Int] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(v, _)) => {
+      let iv = v.to_int()
+      if iv.to_double() == v && iv > 0 && iv < 100000 { Some(iv) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn move_or_copy_file(fs : station_jobs::FsPort, src : String, dst : String) -> Bool {
+  if (fs.rename)(src, dst) {
+    return true
+  }
+  match (fs.read_bytes)(src) {
+    Some(data) => {
+      if (fs.write_file_mode)(dst, data, 384, false) {
+        let _ = (fs.remove_file)(src)
+        return true
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Sweep orphaned staged uploads and abandoned `.part-*` files older than `STAGED_UPLOAD_TTL_MS`
+/// (24 hours) inside `<data_dir>/uploads` (`station/src/api/routes/hub.ts` `sweepStaged`).
+/// Uses `lstat` and never follows symlinks or touches directories.
+pub fn sweep_staged_uploads(fs : station_jobs::FsPort, staged_dir : String, now_ms : Int64) -> Int {
+  let names = match (fs.read_dir)(staged_dir) {
+    Some(xs) => xs
+    None => return 0
+  }
+  let mut removed = 0
+  let sep = fs.sep
+  for i in 0..<names.length() {
+    let full = att_clean_path(nodepath::join(sep, [staged_dir, names[i]]), sep)
+    match (fs.lstat)(full) {
+      Some(st) => {
+        if st.is_file() && !st.is_symlink() && now_ms - st.mtime_ms > STAGED_UPLOAD_TTL_MS {
+          if (fs.remove_file)(full) {
+            removed = removed + 1
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  removed
+}
+
+/// Stage a raw binary upload from `POST /uploads?name=<name>` into `<data_dir>/uploads`
+/// (`station/src/api/routes/hub.ts:596-604` `saveUpload`).
+/// Returns `Err((status_code, message))` (`413` for oversize, `507` for low disk, `500` for CSPRNG/I/O).
+pub fn save_staged_upload(
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  data_dir : String,
+  raw_name : String,
+  data : Bytes,
+  now_ms : Int64,
+  disk_free_fn : (String) -> Option[Int64] = fn(_p : String) -> Option[Int64] { None },
+) -> Result[AttachmentItem, (Int, String)] {
+  let size = data.length().to_int64()
+  if size > MAX_AGENT_FILE_BYTES {
+    return Err((413, "upload too large (over 50 MB)"))
+  }
+  let sep = fs.sep
+  let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
+  let _ = (fs.mkdir_p)(staged_dir)
+  let _ = sweep_staged_uploads(fs, staged_dir, now_ms)
+  match disk_free_fn(staged_dir) {
+    Some(avail) => {
+      if avail < size + UPLOAD_DISK_SPARE_BYTES {
+        return Err((507, "not enough free disk space for upload"))
+      }
+    }
+    None => ()
+  }
+  let safe_name = att_safe_upload_basename(raw_name)
+  let rand_hex = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(e) => return Err((500, "failed to generate upload id: " + e))
+  }
+  let dest_path = att_clean_path(
+    nodepath::join(sep, [staged_dir, now_ms.to_string() + "-" + rand_hex + "-" + safe_name]),
+    sep,
+  )
+  if !(fs.write_file_mode)(dest_path, data, 384, false) {
+    return Err((500, "failed to save upload"))
+  }
+  let (w_opt, h_opt) = match probe_image_dimensions(data) {
+    Some((w, h)) => (Some(w), Some(h))
+    None => (None, None)
+  }
+  Ok(AttachmentItem::{
+    name: safe_name,
+    path: dest_path,
+    size: size,
+    width: w_opt,
+    height: h_opt,
+    thumbhash: None,
+    duration: None,
+    frames: None,
+  })
+}
+
+pub struct AssembledUpload {
+  pub at : Int64
+  pub file : AttachmentItem
+}
+
+pub struct UploadPartsState {
+  pub assembled : Map[String, AssembledUpload]
+}
+
+pub fn UploadPartsState::new() -> UploadPartsState {
+  UploadPartsState::{ assembled: Map::new() }
+}
+
+fn att_is_valid_upload_part_id(id : String) -> Bool {
+  let b = id.to_bytes()
+  if b.length() < 8 || b.length() > 64 {
+    return false
+  }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn att_is_valid_sha256_hex(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() != 64 {
+    return false
+  }
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Resumable chunked upload handler (`POST /uploads/parts?id=&name=&size=&offset=&sha256=`,
+/// 1:1 with `station/src/api/routes/hub.ts:184-245` `savePartNow`).
+pub fn save_staged_upload_part(
+  parts_state : UploadPartsState,
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  data_dir : String,
+  id : String,
+  raw_name : String,
+  size : Int64,
+  offset : Int64,
+  sha256_opt : Option[String],
+  body : Bytes,
+  now_ms : Int64,
+  disk_free_fn : (String) -> Option[Int64] = fn(_p : String) -> Option[Int64] { None },
+) -> Result[base_codec::Json, (Int, String)] {
+  // Prune expired assembled entries (> 1h).
+  let ks = parts_state.assembled.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    match parts_state.assembled.get(k) {
+      Some(v) => if now_ms - v.at > ASSEMBLED_KEEP_MS { parts_state.assembled.remove(k) }
+      None => ()
+    }
+  }
+  if !att_is_valid_upload_part_id(id) {
+    return Err((400, "invalid upload id"))
+  }
+  if size < 0L || offset < 0L || offset > size {
+    return Err((400, "invalid upload size or offset"))
+  }
+  if size > MAX_PARTS_UPLOAD_BYTES {
+    return Err((413, "upload too large (over 1 GB)"))
+  }
+  let body_len = body.length().to_int64()
+  if body_len > MAX_UPLOAD_PART_BYTES || offset + body_len > size {
+    return Err((413, "upload part too large"))
+  }
+  match sha256_opt {
+    Some(sh) => if !att_is_valid_sha256_hex(sh) { return Err((400, "invalid sha256")) }
+    None => ()
+  }
+  match parts_state.assembled.get(id) {
+    Some(done) => {
+      return Ok(
+        base_codec::json_obj([
+          ("have", base_codec::json_int64(size)),
+          ("file", done.file.to_json()),
+        ]),
+      )
+    }
+    None => ()
+  }
+  let sep = fs.sep
+  let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
+  let _ = (fs.mkdir_p)(staged_dir)
+  let _ = sweep_staged_uploads(fs, staged_dir, now_ms)
+  let part_path = att_clean_path(nodepath::join(sep, [staged_dir, UPLOAD_PART_PREFIX + id]), sep)
+  let have = match (fs.stat)(part_path) {
+    Some(st) => st.size
+    None => 0L
+  }
+  if have > size {
+    let _ = (fs.remove_file)(part_path)
+    return Err((400, "invalid upload size"))
+  }
+  if have == 0L && offset == 0L {
+    match disk_free_fn(staged_dir) {
+      Some(avail) => {
+        if avail < size + UPLOAD_DISK_SPARE_BYTES {
+          return Err((507, "not enough free disk space for upload"))
+        }
+      }
+      None => ()
+    }
+  }
+  if offset <= have && offset + body_len > have {
+    let skip = (have - offset).to_int()
+    let added = if skip == 0 {
+      body
+    } else {
+      let rem = body.length() - skip
+      let slice = Bytes::new(rem)
+      for i in 0..<rem {
+        slice[i] = body[skip + i]
+      }
+      slice
+    }
+    if !(fs.write_file_mode)(part_path, added, 384, true) {
+      return Err((500, "failed to append upload part"))
+    }
+  }
+  let got = match (fs.stat)(part_path) {
+    Some(st) => st.size
+    None => 0L
+  }
+  if got < size {
+    return Ok(base_codec::json_obj([("have", base_codec::json_int64(got))]))
+  }
+  let safe_name = att_safe_upload_basename(raw_name)
+  let rand_hex = match random_bytes_fn(4) {
+    Ok(rb) => crypto::bytes_to_hex(rb)
+    Err(e) => return Err((500, "failed to generate upload id: " + e))
+  }
+  let dest_path = att_clean_path(
+    nodepath::join(sep, [staged_dir, now_ms.to_string() + "-" + rand_hex + "-" + safe_name]),
+    sep,
+  )
+  // For zero-byte uploads the `.part-*` file may not exist yet; create the empty destination file.
+  if size == 0L && !(fs.exists)(part_path) {
+    if !(fs.write_file_mode)(dest_path, Bytes::new(0), 384, false) {
+      return Err((500, "failed to save upload"))
+    }
+  } else if !(fs.rename)(part_path, dest_path) {
+    return Err((500, "failed to finalize upload"))
+  }
+  let (w_opt, h_opt) = match probe_file_dimensions(fs, dest_path) {
+    Some((w, h)) => (Some(w), Some(h))
+    None => (None, None)
+  }
+  let file = AttachmentItem::{
+    name: safe_name,
+    path: dest_path,
+    size: size,
+    width: w_opt,
+    height: h_opt,
+    thumbhash: None,
+    duration: None,
+    frames: None,
+  }
+  parts_state.assembled.set(id, AssembledUpload::{ at: now_ms, file: file })
+  Ok(
+    base_codec::json_obj([
+      ("have", base_codec::json_int64(size)),
+      ("file", file.to_json()),
+    ]),
+  )
+}
+
+pub fn resolve_hub_message_attachments(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  session_workspaces : Array[String],
+  given : Option[base_codec::Json],
+) -> Result[Array[AttachmentItem], String] {
+  let arr = match given {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Ok([])
+  }
+  if arr.length() == 0 {
+    return Ok([])
+  }
+  let sep = fs.sep
+  let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
+  let upload_dirs : Array[String] = []
+  for i in 0..<session_workspaces.length() {
+    let ws = session_workspaces[i]
+    if ws.length() > 0 {
+      upload_dirs.push(att_clean_path(nodepath::join(sep, [ws, "uploads"]), sep))
+    }
+  }
+  let limit = if arr.length() < MAX_HUB_ATTACHMENTS { arr.length() } else { MAX_HUB_ATTACHMENTS }
+  let out : Array[AttachmentItem] = []
+  for i in 0..<limit {
+    let item = arr[i]
+    let raw_path = match base_codec::json_get(item, "path") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let mut path = att_clean_path(raw_path, sep)
+    if path.length() == 0 {
+      return Err("attachment file was not uploaded to this station")
+    }
+    let base = nodepath::basename(sep, path)
+    if att_path_inside(path, staged_dir, sep) && base.starts_with(UPLOAD_PART_PREFIX) {
+      return Err("attachment file was not uploaded to this station")
+    }
+    if att_path_inside(path, staged_dir, sep) && upload_dirs.length() > 0 {
+      let first_dir = upload_dirs[0]
+      let into = att_clean_path(nodepath::join(sep, [first_dir, base]), sep)
+      if (fs.exists)(path) {
+        let _ = (fs.mkdir_p)(first_dir)
+        let _ = move_or_copy_file(fs, path, into)
+      }
+      path = into
+    }
+    let mut owner_dir : Option[String] = None
+    for d in 0..<upload_dirs.length() {
+      if att_path_inside(path, upload_dirs[d], sep) {
+        owner_dir = Some(upload_dirs[d])
+        break
+      }
+    }
+    let matched_dir = match owner_dir {
+      Some(od) => od
+      None => return Err("attachment file was not uploaded to this station")
+    }
+    let st_meta = match (fs.stat)(path) {
+      Some(m) => if m.is_file() { m } else { return Err("attachment file was not uploaded to this station") }
+      None => return Err("attachment file was not uploaded to this station")
+    }
+    let given_w = parse_valid_dim_json(item, "width")
+    let given_h = parse_valid_dim_json(item, "height")
+    let (width, height) = match (given_w, given_h) {
+      (Some(w), Some(h)) => (Some(w), Some(h))
+      _ => match probe_file_dimensions(fs, path) {
+        Some((pw, ph)) => (Some(pw), Some(ph))
+        None => (None, None)
+      }
+    }
+    let fallback_name = if path.length() > matched_dir.length() + sep.length() {
+      path.slice(matched_dir.length() + sep.length(), path.length())
+    } else {
+      nodepath::basename(sep, path)
+    }
+    let raw_name = match base_codec::json_get(item, "name") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { fallback_name }
+      _ => fallback_name
+    }
+    let size = match base_codec::json_get(item, "size") {
+      Some(base_codec::Json::Num(v, _)) => if v > 0.0 { v.to_int64() } else { st_meta.size }
+      _ => st_meta.size
+    }
+    let thumbhash = match base_codec::json_get(item, "thumbhash") {
+      Some(base_codec::Json::Str(th)) => if th.length() > 0 { Some(th) } else { None }
+      _ => None
+    }
+    let duration = match base_codec::json_get(item, "duration") {
+      Some(base_codec::Json::Num(v, _)) => if v >= 0.0 { Some(v.to_int64()) } else { None }
+      _ => None
+    }
+    let frames = match base_codec::json_get(item, "frames") {
+      Some(base_codec::Json::Num(v, _)) => if v >= 0.0 { Some(v.to_int()) } else { None }
+      _ => None
+    }
+    out.push(AttachmentItem::{
+      name: att_truncate_chars(raw_name, 200),
+      path: path,
+      size: size,
+      width: width,
+      height: height,
+      thumbhash: thumbhash,
+      duration: duration,
+      frames: frames,
+    })
+  }
+  Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Agent `chat_post` / `session_send` file attachment copier (`conversations.ts:298-324`)
+// ---------------------------------------------------------------------------
+
+pub fn attach_agent_files(
+  fs : station_jobs::FsPort,
+  random_bytes_fn : (Int) -> Result[Bytes, String],
+  src_workspace : String,
+  target_workspace : String,
+  paths : Array[String],
+  now_ms : Int64,
+) -> Result[Array[AttachmentItem], String] {
+  if paths.length() == 0 {
+    return Ok([])
+  }
+  if paths.length() > MAX_AGENT_FILES {
+    return Err("at most 10 files per message")
+  }
+  let sep = fs.sep
+  let uploads_dir = att_clean_path(nodepath::join(sep, [target_workspace, "uploads"]), sep)
+  let _ = (fs.mkdir_p)(uploads_dir)
+  let out : Array[AttachmentItem] = []
+  for i in 0..<paths.length() {
+    let given = paths[i]
+    let full = if nodepath::is_absolute(sep, given) {
+      att_clean_path(given, sep)
+    } else {
+      att_clean_path(nodepath::join(sep, [src_workspace, given]), sep)
+    }
+    let meta = match (fs.stat)(full) {
+      Some(m) => m
+      None => return Err("no such file: " + given)
+    }
+    if !meta.is_file() {
+      return Err("not a file: " + given)
+    }
+    if meta.size > MAX_AGENT_FILE_BYTES {
+      return Err("too large (over 50 MB): " + given)
+    }
+    let name = nodepath::basename(sep, full)
+    let safe_name = att_safe_upload_basename(name)
+    let rand_hex = match random_bytes_fn(4) {
+      Ok(rb) => crypto::bytes_to_hex(rb)
+      Err(e) => return Err("failed to generate attachment id: " + e)
+    }
+    let dest_name = now_ms.to_string() + "-" + rand_hex + "-" + safe_name
+    let dest_path = att_clean_path(nodepath::join(sep, [uploads_dir, dest_name]), sep)
+    let bytes = match (fs.read_bytes)(full) {
+      Some(b) => b
+      None => return Err("failed to read file: " + given)
+    }
+    if !(fs.write_file_mode)(dest_path, bytes, 384, false) {
+      return Err("failed to copy attachment: " + given)
+    }
+    let (w_opt, h_opt) = match probe_image_dimensions(bytes) {
+      Some((w, h)) => (Some(w), Some(h))
+      None => (None, None)
+    }
+    out.push(AttachmentItem::{
+      name: att_truncate_chars(name, 200),
+      path: dest_path,
+      size: meta.size,
+      width: w_opt,
+      height: h_opt,
+      thumbhash: None,
+      duration: None,
+      frames: None,
+    })
+  }
+  Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Markdown inline local-link preparation (delegates to `station_screens::prepare_local_links`)
+// ---------------------------------------------------------------------------
+
+fn fs_port_to_link_drive_fs(fs : station_jobs::FsPort) -> station_screens::DriveFs {
+  let to_meta = fn(st : station_jobs::FsStat) -> station_ops::FileMeta {
+    station_ops::FileMeta::{
+      size: st.size,
+      mtime_ms: st.mtime_ms,
+      mtime_exact: st.mtime_ms.to_string(),
+      ino: st.ino,
+      mode: st.mode,
+      is_dir: st.is_dir(),
+      is_file: st.is_file(),
+      is_link: st.is_symlink(),
+    }
+  }
+  station_screens::DriveFs::{
+    read_range: fn(_p : String, _off : Int64, _len : Int) -> Result[(Bytes, Int64, Int64), station_ops::FsErr] {
+      Err(station_ops::FsErr::Other("unsupported"))
+    },
+    write_at: fn(_p : String, _off : Int64, _b : Bytes, _c : Bool, _al : Option[Int64], _tr : Option[Int64], _sy : Bool) -> Result[(Int64, Bool), station_ops::FsErr] {
+      Err(station_ops::FsErr::Other("unsupported"))
+    },
+    truncate: fn(_p : String, _sz : Int64) -> Result[Unit, station_ops::FsErr] {
+      Err(station_ops::FsErr::Other("unsupported"))
+    },
+    sync_file: fn(_p : String) -> Result[Unit, station_ops::FsErr] {
+      Err(station_ops::FsErr::Other("unsupported"))
+    },
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] {
+      Err(station_ops::FsErr::Other("unsupported"))
+    },
+    write_bytes: fn(_p : String, _b : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] {
+      Err(station_ops::FsErr::Other("unsupported"))
+    },
+    stat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      match (fs.stat)(p) {
+        Some(st) => Ok(to_meta(st))
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+    lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      match (fs.lstat)(p) {
+        Some(st) => Ok(to_meta(st))
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] {
+      match (fs.realpath)(p) {
+        Some(rp) => Ok(rp)
+        None => Err(station_ops::FsErr::NotFound)
+      }
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    remove: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    clone_file: None,
+  }
+}
+
+pub fn prepare_local_links(
+  fs : station_jobs::FsPort,
+  text : String,
+  given_paths : Array[String],
+  workspace : String,
+) -> Result[(String, Array[String]), String] {
+  let is_win = fs.sep == "\\"
+  match station_screens::prepare_local_links(text, given_paths, workspace, is_win, fs_port_to_link_drive_fs(fs)) {
+    Ok(prep) => Ok((prep.text, prep.paths))
+    Err(e) => Err(e)
+  }
+}

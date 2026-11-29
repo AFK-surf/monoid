@@ -352,6 +352,8 @@ pub struct WholeCore {
   pub mut started_at_ms : Int64
   pub mut ready : Bool
   pub mut shut_down : Bool
+  pending_job_notices : Array[(String, String)]
+  job_notify_ready : Array[Bool]
 }
 
 fn build_rig_for_core(
@@ -594,6 +596,12 @@ pub fn WholeCore::init_pre_handover_with_deps(
     station_api::SeenStore::empty(),
     di_host,
   )
+  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {
+    api.events.overview_changed("jobs")
+  }
   let rig = build_rig_for_core(
     config,
     remote,
@@ -626,6 +634,8 @@ pub fn WholeCore::init_pre_handover_with_deps(
     started_at_ms: clock_ms(),
     ready: false,
     shut_down: false,
+    pending_job_notices: [],
+    job_notify_ready: [false],
   }
 }
 
@@ -636,13 +646,20 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   }
   self.shut_down = true
   self.ready = false
+  self.job_notify_ready[0] = false
+  while self.pending_job_notices.length() > 0 {
+    let _ = self.pending_job_notices.pop()
+  }
   self.api.read_only_handover = true
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()
   }
   self.rig.close()
+  self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.on_thread_entry = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
@@ -776,6 +793,22 @@ pub fn WholeCore::init_pre_handover(
   api.hooks.on_overview_dirty = Some(fn(reason : String) -> Unit {
     api.events.overview_changed(reason)
   })
+  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  agents.jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = store.update_job_state(j)
+    api.events.overview_changed("jobs")
+  }
+  let pending_job_notices : Array[(String, String)] = []
+  let job_notify_ready : Array[Bool] = [false]
+  agents.jobs.on_notify = fn(session_key : String, notice_text : String) -> Unit {
+    if !job_notify_ready[0] {
+      pending_job_notices.push((session_key, notice_text))
+      return
+    }
+    let _ = deliver_job_notice_to_session(store, agents, session_key, notice_text)
+  }
   let grants_path = nodepath::join(sep, [config.data_dir, "rig-grants.json"])
   let log_path = nodepath::join(sep, [config.data_dir, "rig-commands.jsonl"])
   let log_backend = if use_mem_rig_log {
@@ -824,7 +857,59 @@ pub fn WholeCore::init_pre_handover(
     started_at_ms: live_clock(),
     ready: false,
     shut_down: false,
+    pending_job_notices: pending_job_notices,
+    job_notify_ready: job_notify_ready,
   }
+}
+
+/// Deliver a background job lifecycle/progress notification to its owning session via
+/// `SessionActor::enqueue_internal_notice` (waking waiting agents without spoofing human input).
+/// Returns `true` when delivered to an active (non-archived) session actor.
+fn deliver_job_notice_to_session(
+  store : WholeStore,
+  agents : WholeAgents,
+  session_key : String,
+  notice_text : String,
+) -> Bool {
+  if session_key.length() == 0 || notice_text.length() == 0 {
+    return false
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(_) => return false
+  }
+  let srow = match st.get_session(session_key) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  if srow.archived_at is Some(_) {
+    return false
+  }
+  let actor = agents.hub.ensure_actor(session_key, srow.runtime)
+  actor.enqueue_internal_notice(notice_text)
+  true
+}
+
+/// Enable live delivery of `JobManager::on_notify` and flush any notices queued during startup
+/// adoption (`adopt_active_jobs`). MUST be called AFTER live runners are adopted, orphan open
+/// turns are settled, and carried pending prompts are restored, and BEFORE `mark_role_ready()`,
+/// so an in-flight adopted turn is never interrupted by a premature `start_prompt_now`.
+pub fn WholeCore::release_job_notices(self : WholeCore) -> Int {
+  if self.shut_down {
+    return 0
+  }
+  self.job_notify_ready[0] = true
+  let mut delivered = 0
+  for ni in 0..<self.pending_job_notices.length() {
+    let (sk, txt) = self.pending_job_notices[ni]
+    if deliver_job_notice_to_session(self.store, self.agents, sk, txt) {
+      delivered = delivered + 1
+    }
+  }
+  while self.pending_job_notices.length() > 0 {
+    let _ = self.pending_job_notices.pop()
+  }
+  delivered
 }
 
 /// Extract and normalize `disabledRuntimes` from a parsed `config.json` value (`56d3d84e5b` #8793).
@@ -1036,6 +1121,8 @@ pub fn WholeCore::open_after_predecessor_gone(
   // Load station-level `disabledRuntimes` from `<data_dir>/config.json`.
   let _ = self.reload_config()
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!
+  // Note: `job_notify_ready` stays `false` until the daemon finishes live runner adoption,
+  // orphan open-turn recovery, and carried prompt restoration, then calls `release_job_notices()`.
   self.rig.grants.reload()
   self.api.read_only_handover = false
   self.ready = true
@@ -1376,6 +1463,7 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   }
   let _ = self.api.events.flush_workload(eff_now)
   let _ = self.api.screens.prune_held(eff_now)
+  let _ = self.agents.jobs.poll_followed(eff_now)
   let _ = self.agents.jobs.tick_stops(eff_now)
   let _ = self.agents.jobs.tick_restarts(eff_now)
   if self.api.events.is_overview_dirty() || self.api.events.fire_overview_soon(eff_now) {
@@ -1436,13 +1524,20 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   }
   self.shut_down = true
   self.ready = false
+  self.job_notify_ready[0] = false
+  while self.pending_job_notices.length() > 0 {
+    let _ = self.pending_job_notices.pop()
+  }
   self.api.read_only_handover = true
   match self.config_file {
     Some(cfg_file) => cfg_file.unwatch()
     None => ()
   }
   self.rig.close()
+  self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
+  self.agents.on_thread_entry = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
