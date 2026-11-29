@@ -1753,6 +1753,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let mut stopping = false
   let mut handover_stopping = false
   let mut ready_sent = false
+  let mut mcp_announce_refused_logged = false
   let mut role_ready = false
   let mut loopback_announced = false
   let mut loopback_bound_port = 0
@@ -3030,9 +3031,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     shown_loopback_port_fn: fn() -> Int { loopback_shown_port },
     announce_mcp_port_fn: fn(dport : Int) -> Bool {
       if !can_announce_mcp_port(handover_done, role_ready, ready_sent) {
-        log("refused announce_mcp_port before handover_done && role_ready && ready_sent")
+        if !mcp_announce_refused_logged {
+          mcp_announce_refused_logged = true
+          log("refused announce_mcp_port before handover_done && role_ready && ready_sent")
+        }
         return false
       }
+      mcp_announce_refused_logged = false
       let _ = ops_fs.write_text(station_ops::mcp_port_file(data, sep=sep), format_mcp_json(dport), 420)
       let _ = control.serving("mcp", dport)
       true
@@ -3445,6 +3450,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         }
       }
     }
+    let _ = control.taking()
     if !(hooks.on_predecessor_gone)(ctx) {
       return false
     }

@@ -1174,39 +1174,48 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         Some(st) => {
           // Wire `jobs.notify_url`, adopt jobs & reload grants, mark role ready, THEN announce
           // AgentsDoor port (`control.serving("mcp", dport)`) so takeover never completes early.
-          if !st.door_announced && st.door_srv.is_listening() {
-            let dport = st.door_srv.port()
-            st.job_mgr.notify_url = "http://127.0.0.1:" + dport.to_string() + "/jobs/notify"
-            if !st.jobs_adopted {
-              st.jobs_adopted = true
-              let w_now = host_shim::wall_ms()
-              let db_lookup = fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
-                station_store::lookup_job_status(st.store.db, jid)
+          if st.door_started && !st.door_announced {
+            match st.door_srv.listen_error() {
+              Some(err) => {
+                ctx.fail_and_stop("agents door listen failed: " + err)
+                return
               }
-              let _ = st.job_mgr.relaunch(w_now, lookup_job=Some(db_lookup))
-              match station_store::list_running_jobs(st.store.db) {
-                Ok(rows) => {
-                  for i in 0..<rows.length() {
-                    let rec = store_job_to_job_record(rows[i])
-                    let _ = st.job_mgr.adopt_from_store(rec, w_now)
-                  }
-                }
-                Err(_) => ()
-              }
-              let _ = st.remote_mgr.adopt_existing(w_now)
-              let _ = st.remote_mgr.adopt_incoming_tasks(
-                w_now,
-                lookup_job=Some(db_lookup),
-                lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
-                  station_store::lookup_job_started_at(st.store.db, jid)
-                }),
-              )
-              st.rig.grants.reload()
+              None => ()
             }
-            ctx.mark_role_ready()
-            if ctx.announce_mcp_port(dport) {
-              st.door_announced = true
-              ctx.log("agents door listening on 127.0.0.1:" + dport.to_string())
+            if st.door_srv.is_listening() {
+              let dport = st.door_srv.port()
+              st.job_mgr.notify_url = "http://127.0.0.1:" + dport.to_string() + "/jobs/notify"
+              if !st.jobs_adopted {
+                st.jobs_adopted = true
+                let w_now = host_shim::wall_ms()
+                let db_lookup = fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+                  station_store::lookup_job_status(st.store.db, jid)
+                }
+                let _ = st.job_mgr.relaunch(w_now, lookup_job=Some(db_lookup))
+                match station_store::list_running_jobs(st.store.db) {
+                  Ok(rows) => {
+                    for i in 0..<rows.length() {
+                      let rec = store_job_to_job_record(rows[i])
+                      let _ = st.job_mgr.adopt_from_store(rec, w_now)
+                    }
+                  }
+                  Err(_) => ()
+                }
+                let _ = st.remote_mgr.adopt_existing(w_now)
+                let _ = st.remote_mgr.adopt_incoming_tasks(
+                  w_now,
+                  lookup_job=Some(db_lookup),
+                  lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
+                    station_store::lookup_job_started_at(st.store.db, jid)
+                  }),
+                )
+                st.rig.grants.reload()
+              }
+              ctx.mark_role_ready()
+              if ctx.announce_mcp_port(dport) {
+                st.door_announced = true
+                ctx.log("agents door listening on 127.0.0.1:" + dport.to_string())
+              }
             }
           }
           let _ = st.door_srv.tick(st.door_cb)
@@ -1220,7 +1229,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           st.rig.grants.tick()
           let _ = st.job_mgr.tick_stops(wall)
           let _ = st.job_mgr.poll_followed(wall)
-          let _ = st.remote_mgr.drain_queue(wall)
+          if ctx.is_role_ready() {
+            let _ = st.remote_mgr.drain_queue(wall)
+          }
 
           // Enforce `vault.run` / `vault.capture` command + grant deadlines over active runs only (bounded).
           let wall_sec = wall / 1000L
