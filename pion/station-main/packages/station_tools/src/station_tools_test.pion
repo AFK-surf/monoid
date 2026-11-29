@@ -193,7 +193,7 @@ test "mcp: auth, HTTP method, parse error, notifications, initialize, ping, tool
 
 test "speaks: every station tool is uniquely classified and Slack write/spoken rules match" {
   let all = station_tools()
-  assert_eq_int(all.length(), 55, "55 total station tools")
+  assert_eq_int(all.length(), 58, "58 total station tools")
   let mut speak_n = 0
   let mut write_n = 0
   let mut asks_n = 0
@@ -210,8 +210,8 @@ test "speaks: every station tool is uniquely classified and Slack write/spoken r
   }
   assert_eq_int(speak_n, 8, "SPEAKS count")
   assert_eq_int(write_n, 1, "SPEAKS_WRITING count")
-  assert_eq_int(asks_n, 16, "ASKS count")
-  assert_eq_int(quiet_n, 26 + 4, "QUIET count")
+  assert_eq_int(asks_n, 18, "ASKS count")
+  assert_eq_int(quiet_n, 27 + 4, "QUIET count")
 
   // Slack writes and spoken methods
   let writes = [
@@ -269,14 +269,14 @@ test "speaks: unbound outward guard refuses OUTWARD and dynamic outward tools wh
   assert_true(is_visible_in_context(unbound_ctx, "chat_post"), "chat_post visible")
 }
 
-test "tools-weight: full 55-tool station registry passes all ceilings and schema type checks" {
+test "tools-weight: full 58-tool station registry passes all ceilings and schema type checks" {
   let all = station_tools()
   match check_tools_weight(all) {
     Err(e) => panic("check_tools_weight failed: " + e)
     Ok(rep) => {
-      assert_eq_int(rep.total_tools, 55, "total tools")
-      assert_eq_int(rep.visible_tools, 51, "visible tools (4 hidden)")
-      assert_true(rep.total_bytes <= WEIGHT_CEILING_TOTAL, "total bytes <= 63000")
+      assert_eq_int(rep.total_tools, 58, "total tools")
+      assert_eq_int(rep.visible_tools, 54, "visible tools (4 hidden)")
+      assert_true(rep.total_bytes <= WEIGHT_CEILING_TOTAL, "total bytes <= 66000")
       assert_true(rep.core_bytes <= WEIGHT_CEILING_CORE, "core bytes <= 14250")
       assert_true(rep.heaviest_bytes <= WEIGHT_CEILING_HEAVIEST, "heaviest <= 5000")
       assert_true(rep.widest_schema_bytes <= WEIGHT_CEILING_SCHEMA, "schema <= 4600")
@@ -677,6 +677,7 @@ test "dispatch: domain routing, upfront validation, and local door peer helpers"
     job: fn(_s, t, _a) { calls.push("job:" + t); text_reply("ok") },
     remote: fn(_s, t, _a) { calls.push("remote:" + t); text_reply("ok") },
     secret: fn(_s, t, _a) { calls.push("secret:" + t); text_reply("ok") },
+    password: fn(_s, t, _a) { calls.push("password:" + t); text_reply("ok") },
     device: fn(_s, t, _a) { calls.push("device:" + t); text_reply("ok") },
     screen: fn(_s, t, _a) { calls.push("screen:" + t); text_reply("ok") },
     browser: fn(_s, t, _a) { calls.push("browser:" + t); text_reply("ok") },

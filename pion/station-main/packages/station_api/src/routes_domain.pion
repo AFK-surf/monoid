@@ -17,6 +17,19 @@ pub fn dispatch_domain_route(
   }
   let head = segs[0]
 
+  // Third-party password managers (Bitwarden, etc.) — separate from the built-in vault.
+  if head == "passwords" && n == 2 {
+    if m == "GET" && segs[1] == "requests" {
+      return Some(call_with_json(host, "passwords.requests.get", r, []))
+    }
+    if m == "POST" && segs[1] == "grants" {
+      return Some(call_with_json(host, "passwords.grants.post", r, []))
+    }
+    if m == "POST" && segs[1] == "denials" {
+      return Some(call_with_json(host, "passwords.denials.post", r, []))
+    }
+  }
+
   // Accounts, Profiles, Logins, Automatic Decisions, Archiving, Auto-Chats, Runtimes, Skills Share
   if head == "profiles" {
     if m == "POST" && n == 1 {

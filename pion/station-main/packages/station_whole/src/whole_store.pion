@@ -498,6 +498,7 @@ pub struct WholeStore {
   vault_backfill_backoff : Map[String, (Int64, Int64)]
   pub mut vault_backfill_last_error : Option[String]
   pub vault_grants : station_vault::GrantStore
+  pub passwords : WholePasswords
   pub vault_incoming : station_vault::IncomingRegistry
   pub vault_boxes : Map[String, Bytes]
   pub vault_unsaved : Map[String, Map[String, String]]
@@ -531,6 +532,7 @@ pub fn WholeStore::new_pre_handover_with_sep(data_dir : String, sep : String) ->
     vault_backfill_backoff: Map::new(),
     vault_backfill_last_error: None,
     vault_grants: station_vault::GrantStore::new(),
+    passwords: WholePasswords::new(),
     vault_incoming: station_vault::IncomingRegistry::new(),
     vault_boxes: Map::new(),
     vault_unsaved: Map::new(),

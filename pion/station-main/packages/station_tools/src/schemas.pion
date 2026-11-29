@@ -1104,6 +1104,59 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
+      "password_use",
+      "Request approval via card to use an item from the person's external password manager (e.g. Bitwarden). Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).",
+      s_obj(
+        [
+          ("name", s_str("Item name to look up in the person's password manager.")),
+          ("uri", s_str("URL or hostname to match in the password manager.")),
+          ("kind", s_str_enum(["token", "login", "ssh_key"], "Optional credential kind expected from the matched item.")),
+          ("reason", s_str("Why you need it, for the person deciding, in their language.")),
+          ("command", s_str("The exact command you will run with it, shown on the card.")),
+          ("mode", s_str_enum(["proxy", "ssh", "env", "file"], "Delivery mode; prefer proxy when hosts are known.")),
+          ("hosts", s_str_arr("For proxy: allowed HTTPS hosts.")),
+          ("env", s_str("Optional env var name for the secret or placeholder.")),
+          (
+            "timeout",
+            s_obj(
+              [
+                ("kind", s_str_enum(["idle", "fixed"], "")),
+                ("seconds", s_int_range(Some(60), Some(2592000), "")),
+              ],
+              ["kind", "seconds"],
+            ),
+          ),
+          ("person", s_str("Approver email in this chat. Default: chat starter.")),
+        ],
+        ["reason"],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
+      "password_run",
+      "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.",
+      s_obj(
+        [
+          ("grant", s_str("The grant id (p_…) from password_use approval.")),
+          ("command", s_str("Shell command to run (sh -c).")),
+          ("env", s_str("Optional env var name for the secret or placeholder.")),
+          ("cwd", s_str("Working directory inside your workspace (default workspace root).")),
+          ("timeout", s_int_range(Some(1), Some(3600), "Command timeout in seconds (default 600).")),
+        ],
+        ["grant", "command"],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
+      "password_cancel",
+      "Withdraw an undecided password_use request of this chat when no longer needed, closing its card.",
+      s_obj([("request", s_str("The pending request id (p_…) from password_use."))], ["request"]),
+    ),
+  )
+  out.push(
+    make_tool_decl(
       "mcp_servers",
       "Manage station MCP servers (list/upsert/remove/reload; stdio/http/sse, shared). Writes need card.",
       s_obj(
