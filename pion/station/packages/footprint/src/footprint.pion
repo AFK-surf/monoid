@@ -4,7 +4,7 @@
 // - Max depth 32 below each walk root, deduplicates hard links (nlink > 1) by (dev, ino)
 // - Shared entry & monotonic-time budget across main walk and sub-walks (rebuildable, .git, uploads)
 // - Full rebuildable rules (named, Elixir, MoonBit up to 8 levels within checkout, Xcode DerivedData,
-//   Cargo CACHEDIR.TAG with non-blocking regular-file-only head read)
+//   Cargo CACHEDIR.TAG and Python virtual environment pyvenv.cfg with non-blocking regular-file-only head reads)
 // - Acyclic data structures with periodic BFS queue compaction to keep RSS bounded
 
 import "base_codec"
@@ -248,6 +248,58 @@ pub fn cargo_said(text : String) -> Bool {
   false
 }
 
+/// Whether the head of a `pyvenv.cfg` carries PEP 405's `home = <path>` entry (footprint.ts `pyvenvSaid`).
+pub fn pyvenv_said(text : String) -> Bool {
+  let b = text.to_bytes()
+  let n = b.length()
+  let mut start = 0
+  for i in 0..<(n + 1) {
+    let at_end = i == n
+    if at_end || b[i].to_int() == 10 {
+      let mut end = i
+      if !at_end && end > start && b[end - 1].to_int() == 13 {
+        end = end - 1
+      }
+      let mut eq = -1
+      for j in start..<end {
+        if b[j].to_int() == 61 {
+          eq = j
+          break
+        }
+      }
+      if eq >= 0 {
+        let mut ks = start
+        let mut ke = eq
+        while ks < ke && (b[ks].to_int() == 32 || b[ks].to_int() == 9) {
+          ks = ks + 1
+        }
+        while ke > ks && (b[ke - 1].to_int() == 32 || b[ke - 1].to_int() == 9) {
+          ke = ke - 1
+        }
+        if ke - ks == 4 &&
+        b[ks].to_int() == 104 &&
+        b[ks + 1].to_int() == 111 &&
+        b[ks + 2].to_int() == 109 &&
+        b[ks + 3].to_int() == 101 {
+          let mut vs = eq + 1
+          let mut ve = end
+          while vs < ve && (b[vs].to_int() == 32 || b[vs].to_int() == 9) {
+            vs = vs + 1
+          }
+          while ve > vs && (b[ve - 1].to_int() == 32 || b[ve - 1].to_int() == 9) {
+            ve = ve - 1
+          }
+          if ve > vs {
+            return true
+          }
+        }
+      }
+      start = i + 1
+    }
+  }
+  false
+}
+
 enum Visit {
   Go
   Skip
@@ -434,21 +486,27 @@ fn Measure::rebuildable(self : Measure, parent : String, name : String, path : S
   }
 
   let (head_bytes, head_err) = self.head_raw(join_path(self.sep, path, "CACHEDIR.TAG"), HEAD_BYTES)
-  if head_err != 0 || !cargo_said(bytes_to_str(head_bytes)) {
-    return false
-  }
-  if self.exists_raw(join_path(self.sep, path, ".rustc_info.json")) {
-    return true
-  }
-  let profiles = ["debug", "release"]
-  let owns = ["deps", ".fingerprint"]
-  for pi in 0..<profiles.length() {
-    let pdir = join_path(self.sep, path, profiles[pi])
-    for oi in 0..<owns.length() {
-      if self.is_dir_raw(join_path(self.sep, pdir, owns[oi])) {
-        return true
+  if head_err == 0 && cargo_said(bytes_to_str(head_bytes)) {
+    if self.exists_raw(join_path(self.sep, path, ".rustc_info.json")) {
+      return true
+    }
+    let profiles = ["debug", "release"]
+    let owns = ["deps", ".fingerprint"]
+    for pi in 0..<profiles.length() {
+      let pdir = join_path(self.sep, path, profiles[pi])
+      for oi in 0..<owns.length() {
+        if self.is_dir_raw(join_path(self.sep, pdir, owns[oi])) {
+          return true
+        }
       }
     }
+  }
+  let (py_bytes, py_err) = self.head_raw(join_path(self.sep, path, "pyvenv.cfg"), HEAD_BYTES)
+  if py_err == 0 &&
+  pyvenv_said(bytes_to_str(py_bytes)) &&
+  (self.is_dir_raw(join_path(self.sep, path, "bin")) || self.is_dir_raw(join_path(self.sep, path, "Scripts"))) &&
+  (self.is_dir_raw(join_path(self.sep, path, "lib")) || self.is_dir_raw(join_path(self.sep, path, "Lib"))) {
+    return true
   }
   false
 }
