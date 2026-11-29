@@ -69,13 +69,12 @@ test "starting: desktop stays ground-only before the splash's second while Andro
     msg="desktop before \{desk_before.1.length()} shapes, after \{desk_after.1.length()} shapes",
   )
   let and_before = splash_drawn(None, splash_label_ms - 50.0, platform=2)
-  let and_before_bar = @ui.view_tree().unwrap().drawn().iter().any(fn(d) { d.w == splash_bar_w })
   let and_after = splash_drawn(None, splash_label_ms + 50.0, platform=2)
-  let and_after_bar = @ui.view_tree().unwrap().drawn().iter().any(fn(d) { d.w == splash_bar_w })
+  let has_bar = @ui.view_tree().unwrap().drawn().iter().any(fn(d) { d.w == 120.0 })
   assert_eq(
-    (and_before.0.length(), and_before.1.length() > 0, and_before_bar, and_after.0.length(), and_after.1.length() > 0, and_after_bar),
-    (0, true, false, 0, true, true),
-    msg="android before \{and_before.1.length()} shapes (bar=\{and_before_bar}), after \{and_after.1.length()} shapes (bar=\{and_after_bar})",
+    (and_before.0.length(), and_before.1.length() > 0, and_after.0.length(), and_after.1.length() > 0, has_bar),
+    (0, true, 0, true, false),
+    msg="android before \{and_before.1.length()} shapes, after \{and_after.1.length()} shapes (bar=\{has_bar})",
   )
 }
 

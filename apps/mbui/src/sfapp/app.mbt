@@ -1448,10 +1448,10 @@ fn splash_tree(v : @view.View, src : Source, state : AppIs) -> Unit {
 
 ///|
 /// The splash as the window's tree's nodes in `v`: on Android (`platform == 2`), the centered 56pt brand mark shows
-/// immediately on the app's paper to match the system splash screen seamlessly while progress and status text stay
+/// immediately on the app's paper to match the system splash screen seamlessly while status text stays
 /// hidden until `splash_label_ms` (or `now()` on error); on other platforms, the ground alone shows until
-/// `splash_label_ms` or `now()`. The mark sits in its own centered overlay layer so revealing the progress bar or
-/// multi-line status/error text below it never shifts the mark vertically.
+/// `splash_label_ms` or `now()`. The mark sits in its own centered layer so revealing multi-line status/error text
+/// below it never shifts the mark vertically.
 fn splash_of_tree(
   v : @view.View,
   label : () -> String?,
@@ -1476,7 +1476,7 @@ fn splash_of_tree(
   let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
   let show_mark = fn() { android || show_detail() }
   let mark = fn() { if @sf.theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
-  // Layer 1: brand mark pinned to the exact geometric center of the window, immune to progress/label appearance.
+  // Layer 1: brand mark pinned to the exact geometric center of the window, immune to status/error label appearance.
   v.lies_along(Is(Middle)).lines_up(Is(Some(Middle))) |> ignore
   v.show(show_mark, fn(k) {
     k
@@ -1485,20 +1485,16 @@ fn splash_of_tree(
     .picture(By(fn() { @sf.drawable_vector(mark()) }))
     |> ignore
   })
-  // Layer 2: progress bar and status/error copy anchored 16pt below the centered 56pt mark slot.
-  v.show(show_detail, fn(s) {
+  // Layer 2: status/error copy anchored 16pt below the centered 56pt mark slot (no progress bar).
+  v.show(fn() { show_detail() && label() is Some(_) }, fn(s) {
     s.over(Is(true)).pad(Is(24.0)).lines_up(Is(Some(Middle))) |> ignore
     s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
     s.box(fn(anchor) { anchor.height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) })) |> ignore }) |> ignore
     s.box(fn(foot) {
       foot.grow(Is(1.0)).basis(Is(Some(0.0))).min_height(Is(Some(0.0))).lines_up(Is(Some(Middle))) |> ignore
       foot.box(fn(body) {
-        body.padding(Is((0.0, 16.0, 0.0, 0.0))).gap(Is(16.0)).lines_up(Is(Some(Middle))) |> ignore
-        body.show(fn() { !now() }, fn(b) {
-          b.width(Is(Some(splash_bar_w))) |> ignore
-          @sf.progress_node(b, fn() { None }, fn() { @ui.tree_theme().line }, fn() { @sf.theme().p.accent }) |> ignore
-        })
-        body.show(fn() { label() is Some(_) }, fn(w) {
+        body.padding(Is((0.0, 16.0, 0.0, 0.0))).lines_up(Is(Some(Middle))) |> ignore
+        body.box(fn(w) {
           w
           .words(By(fn() { label().unwrap_or("") }))
           .words_look(By(fn() { { size: @sf.theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 } }))
@@ -1506,16 +1502,13 @@ fn splash_of_tree(
           .words_centered(Is(true))
           |> ignore
         })
+        |> ignore
       })
       |> ignore
     })
     |> ignore
   })
 }
-
-///|
-/// How wide the splash's bar is, under still.fail's mark while it waits.
-let splash_bar_w : Double = 120.0
 
 ///|
 /// How long the splash shows the ground alone before it says that it waits, and for what (the app's first splash's
