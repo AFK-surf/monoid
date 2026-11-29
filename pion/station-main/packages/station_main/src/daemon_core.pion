@@ -25,6 +25,7 @@ import "nodepath"
 import "station_cli"
 import "station_cloud"
 import "station_http"
+import "station_jobs"
 import "station_mesh"
 import "station_ops"
 import "station_sys"
@@ -45,6 +46,7 @@ pub let EV_CTRL : Int64 = 10L
 pub let EV_SIG : Int64 = 11L
 pub let EV_RUN_WATCH : Int64 = 12L
 pub let EV_CONFIG_WATCH : Int64 = 13L
+pub let EV_MESH_WATCH : Int64 = 14L
 
 // Mesh/iroh & front.sock `MuxToken::Tagged` kinds on `mux_mesh`.
 let MESH_TOK_BIND : Int = 4001
@@ -935,6 +937,189 @@ pub fn can_announce_mcp_port(handover_done : Bool, role_ready : Bool, ready_sent
   handover_done && role_ready && ready_sent
 }
 
+/// Pure guard for `<data>/run/health.json` and `<data>/run/presence.json` writes:
+/// never overwrite predecessor files before `handover_done`, and stop writing once `stopping`.
+pub fn should_write_health(handover_done : Bool, stopping : Bool) -> Bool {
+  handover_done && !stopping
+}
+
+/// Compute `FrontLink` state from whether a shared mesh front is configured and currently connected.
+pub fn compute_front_link(uses_front : Bool, front_connected : Bool) -> station_ops::FrontLink {
+  if !uses_front {
+    station_ops::FrontLink::Direct
+  } else if front_connected {
+    station_ops::FrontLink::Ok
+  } else {
+    station_ops::FrontLink::Reconnecting
+  }
+}
+
+/// Extract an HTTP status code from a `client/shell` `ws.open` refusal message.
+/// Strictly matches only the `"websocket refused (<3-digit-code>)"` prefix emitted by
+/// `client/shell/src/net.rs::ws_error` so arbitrary body text (e.g. `"upstream answered 404"`)
+/// can never be misclassified as a 404 station removal.
+pub fn parse_ws_http_status(msg : String) -> Option[Int] {
+  let prefix = "websocket refused ("
+  if !msg.starts_with(prefix) {
+    return None
+  }
+  let b = msg.to_bytes()
+  let off = prefix.to_bytes().length()
+  if b.length() < off + 4 {
+    return None
+  }
+  let d0 = (b[off].to_int() & 0xFF) - 48
+  let d1 = (b[off + 1].to_int() & 0xFF) - 48
+  let d2 = (b[off + 2].to_int() & 0xFF) - 48
+  let close_paren = b[off + 3].to_int() & 0xFF
+  if d0 >= 1 && d0 <= 5 && d1 >= 0 && d1 <= 9 && d2 >= 0 && d2 <= 9 && close_paren == 41 {
+    Some(d0 * 100 + d1 * 10 + d2)
+  } else {
+    None
+  }
+}
+
+/// Which `<data>/mesh` file(s) need to be checked after an `fs_watch` event.
+pub enum MeshWatchReload {
+  Ignore
+  CloudOnly
+  LockOnly
+  Both
+}
+
+/// Classify a `<data>/mesh` filesystem watch event so `cloud.json` changes never re-verify
+/// `lock.json` and unrelated files are ignored.
+pub fn classify_mesh_watch_file(kind : station_sys::FsChangeKind, name : String) -> MeshWatchReload {
+  match kind {
+    station_sys::FsChangeKind::Error => MeshWatchReload::Ignore
+    station_sys::FsChangeKind::Overflow => MeshWatchReload::Both
+    _ => {
+      if name.length() == 0 {
+        MeshWatchReload::Both
+      } else if name == "cloud.json" {
+        MeshWatchReload::CloudOnly
+      } else if name == "lock.json" {
+        MeshWatchReload::LockOnly
+      } else {
+        MeshWatchReload::Ignore
+      }
+    }
+  }
+}
+
+/// Decide whether a `<data>/mesh` filesystem watch event should trigger any reload.
+pub fn should_reload_mesh_file(kind : station_sys::FsChangeKind, name : String) -> Bool {
+  match classify_mesh_watch_file(kind, name) {
+    MeshWatchReload::Ignore => false
+    _ => true
+  }
+}
+
+/// Generation-isolated presence WebSocket lifecycle guard:
+/// - Prevents stale `CLIENT_TOK_WS_NEXT` events from a replaced socket from clearing or closing the live socket.
+/// - Prevents concurrent in-flight `ws.open` calls when `cloud.json` reloads mid-connect by marking the
+///   in-flight `open_gen` stale and closing its socket as soon as `CLIENT_TOK_WS_OPEN` returns.
+pub struct PresenceWsGuard {
+  pub mut gen : Int64
+  pub mut handle : Option[Int]
+  pub mut connecting : Bool
+  pub mut open_gen : Int64
+}
+
+pub fn PresenceWsGuard::new() -> PresenceWsGuard {
+  PresenceWsGuard::{ gen: 0L, handle: None, connecting: false, open_gen: 0L }
+}
+
+pub fn PresenceWsGuard::can_start_connect(self : PresenceWsGuard) -> Bool {
+  self.handle is None && !self.connecting
+}
+
+pub fn PresenceWsGuard::begin_open(self : PresenceWsGuard) -> Int64 {
+  self.gen = self.gen + 1L
+  self.connecting = true
+  self.open_gen = self.gen
+  self.open_gen
+}
+
+/// Invalidate the current connection and any in-flight `ws.open` without clearing `connecting`
+/// (so a new `ws.open` waits for the stale in-flight open to finish and close).
+/// Returns any active socket handle that the caller must close.
+pub fn PresenceWsGuard::invalidate(self : PresenceWsGuard) -> Option[Int] {
+  self.gen = self.gen + 1L
+  let old = self.handle
+  self.handle = None
+  old
+}
+
+/// Handle `CLIENT_TOK_WS_OPEN` `Ok(wid)`. Returns `true` if `wid` belongs to the current generation;
+/// returns `false` if stale (caller must immediately `close_async(wid)` without adopting it).
+pub fn PresenceWsGuard::on_open_ok(self : PresenceWsGuard, wid : Int) -> Bool {
+  self.connecting = false
+  if self.open_gen != self.gen {
+    return false
+  }
+  self.handle = Some(wid)
+  true
+}
+
+/// Handle `CLIENT_TOK_WS_OPEN` `Err(_)`. Returns `true` if the failure belongs to the current generation;
+/// returns `false` if stale (caller should ignore backoff/error handling and reconnect if needed).
+pub fn PresenceWsGuard::on_open_err(self : PresenceWsGuard) -> Bool {
+  self.connecting = false
+  self.open_gen == self.gen
+}
+
+pub fn PresenceWsGuard::is_current_handle(self : PresenceWsGuard, owner_id : Int) -> Bool {
+  match self.handle {
+    Some(wid) => wid == owner_id
+    None => false
+  }
+}
+
+pub fn PresenceWsGuard::clear_if_current(self : PresenceWsGuard, owner_id : Int) -> Bool {
+  if self.is_current_handle(owner_id) {
+    self.handle = None
+    true
+  } else {
+    false
+  }
+}
+
+/// Connection-relevant identity tuple of `CloudState` (`origin`, `workspace`, `station`, `removed`).
+/// Any change requires reconnecting or disconnecting the presence WebSocket.
+pub fn cloud_connection_identity(st : Option[station_cloud::CloudState]) -> (String, String, String, Bool) {
+  match st {
+    Some(s) => (s.origin, s.workspace, s.station, s.removed_at is Some(_))
+    None => ("", "", "", false)
+  }
+}
+
+/// Atomically write `<data>/run/presence.json` via `<path>.<pid>` + `rename_retrying` (matches `write_health`).
+pub fn write_presence_atomic(
+  fs : station_ops::OpsFs,
+  data : String,
+  pid : Int,
+  body : String,
+  sep : String = "/",
+) -> Result[Unit, station_ops::FsErr] {
+  let path = station_cloud::presence_status_path(data, sep=sep)
+  let own = path + "." + pid.to_string()
+  match fs.write_text(own, body, 384) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = (fs.remove)(own)
+      return Err(e)
+    }
+  }
+  match station_ops::rename_retrying(fs, own, path, fn(_ms : Int) -> Unit { () }) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      let _ = (fs.remove)(own)
+      Err(e)
+    }
+  }
+}
+
 /// Pure FIFO handover queue helper (enforces `max_items` cap and `limit_ms` expiration).
 pub fn enqueue_handover_rpc(
   queue : Array[PendingHandoverRpc],
@@ -1137,6 +1322,10 @@ pub struct DaemonCtx {
   cancel_rescue_dial_fn : (Int64) -> Bool
   fetch_url_once_fn : (String, Int64, (Result[(Int, Bytes), String]) -> Unit) -> Int64
   cancel_fetch_once_fn : (Int64) -> Bool
+  emit_taking_fn : () -> Unit
+  current_health_fn : () -> station_ops::Health
+  current_front_and_online_fn : () -> (station_ops::FrontLink, Bool)
+  relay_load_fn : () -> Option[station_jobs::RelayLoad]
 }
 
 pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
@@ -1196,6 +1385,26 @@ pub fn DaemonCtx::fetch_url_once(
 
 pub fn DaemonCtx::cancel_fetch_once(self : DaemonCtx, fetch_id : Int64) -> Bool {
   (self.cancel_fetch_once_fn)(fetch_id)
+}
+
+/// Renew the launcher `taking` deadline during slow handover steps (`before_store`, runner adoption).
+pub fn DaemonCtx::emit_taking(self : DaemonCtx) -> Unit {
+  (self.emit_taking_fn)()
+}
+
+/// Snapshot current process health (`front`, `presence_online`, `held_max_ms`, `open_fds`, `rss_bytes`).
+pub fn DaemonCtx::current_health(self : DaemonCtx) -> station_ops::Health {
+  (self.current_health_fn)()
+}
+
+/// Lightweight `(front, presence_online)` getter for `GET /status` (avoids `/proc/self/fd` & RSS syscalls).
+pub fn DaemonCtx::current_front_and_online(self : DaemonCtx) -> (station_ops::FrontLink, Bool) {
+  (self.current_front_and_online_fn)()
+}
+
+/// Return the latest measured relay home + RTT ping for `load` / `station_list` reporting.
+pub fn DaemonCtx::relay_load(self : DaemonCtx) -> Option[station_jobs::RelayLoad] {
+  (self.relay_load_fn)()
 }
 
 /// Decode a tagged `MUX_TAG_ROLE` `ShellDone` (`id * 4 + 3`) and step `self.mux_role`
@@ -1628,10 +1837,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   // Standalone exclusive lock when not started by the launcher.
   let mut held_lock : Option[station_ops::HeldLock] = None
   let mut run_watcher : Option[station_sys::FsWatchHandle] = None
+  let mut mesh_watcher : Option[station_sys::FsWatchHandle] = None
 
   let cleanup_early = fn() -> Unit {
     control.close()
     match run_watcher {
+      Some(w) => {
+        let _ = w.close()
+      }
+      None => ()
+    }
+    match mesh_watcher {
       Some(w) => {
         let _ = w.close()
       }
@@ -2980,6 +3196,30 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
   }
 
+  // Cloud presence client, process health tracker, and relay RTT tracker (declared before `ctx`).
+  let presence = station_cloud::PresenceClient::new(cloud, station_key)
+  let net_relay = station_jobs::NetRelay::new()
+  let mut held_max_ms : Int64 = 0L
+  let current_front_link = fn() -> station_ops::FrontLink {
+    compute_front_link(front_sock_opt is Some(_), front_ctrl_id is Some(_) && mesh_bound)
+  }
+  let current_health_snapshot = fn() -> station_ops::Health {
+    let fds_raw = host_shim::open_fd_count()
+    let open_fds = if fds_raw >= 0 { Some(fds_raw) } else { None }
+    let rss_raw = host_shim::rss_bytes()
+    let rss_bytes = if rss_raw >= 0L { Some(rss_raw) } else { None }
+    station_ops::Health::{
+      pid: self_pid,
+      updated_at: host_shim::wall_ms(),
+      held_max_ms: held_max_ms,
+      front: current_front_link(),
+      presence_online: cloud.reached,
+      relay_conflict: false,
+      open_fds: open_fds,
+      rss_bytes: rss_bytes,
+    }
+  }
+
   let ctx = DaemonCtx::{
     role_name: hooks.role_name,
     station_version: station_version,
@@ -3158,6 +3398,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     cancel_rescue_dial_fn: cancel_rescue_dial_impl,
     fetch_url_once_fn: fetch_url_once_impl,
     cancel_fetch_once_fn: cancel_fetch_once_impl,
+    emit_taking_fn: fn() -> Unit { let _ = control.taking() },
+    current_health_fn: current_health_snapshot,
+    current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (current_front_link(), cloud.reached) },
+    relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
   }
   ctx_opt = Some(ctx)
 
@@ -3173,9 +3417,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
   }
 
-  // `EV_RUN_WATCH` -> answer `heap` diagnostic requests.
+  // `EV_RUN_WATCH` -> answer `heap` diagnostic requests; `EV_MESH_WATCH` -> hot-reload `mesh/cloud.json` & `lock.json`.
   let daemon_start_ms = host_shim::now_ms()
   run_watcher = station_sys::fs_watch_open(EV_RUN_WATCH, run_dir)
+  let mesh_watch_dir = nodepath::join(sep, [data, "mesh"])
+  let _ = (ops_fs.mkdir_p)(mesh_watch_dir)
+  mesh_watcher = station_sys::fs_watch_open(EV_MESH_WATCH, mesh_watch_dir)
   let cli_ops_fs = build_cli_ops_fs(station_ops::detect_os(), sep)
   let answer_daemon_heap = fn() -> Unit {
     let heap_ports = station_cli::CliPorts::{
@@ -3416,16 +3663,132 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
 
   // 3. Cloud presence WebSocket client (connects when `origin` is configured).
-  let presence = station_cloud::PresenceClient::new(cloud, station_key)
   let ws_client = station_http::WsClient::new(mux_mesh)
-  let mut ws_handle : Option[Int] = None
-  let mut ws_connecting = false
+  let ws_guard = PresenceWsGuard::new()
   let mut next_ws_connect_ms = host_shim::now_ms()
+  // timer: presence WebSocket keepalive ping
   let mut next_ws_ping_ms = host_shim::now_ms() + station_cloud::PING_MS
+  let mut lapse_due_ms : Int64 = 0L
+  let mut lapse_rosters_before : Int = 0
+  let mut last_health_front = current_front_link()
+  let mut last_health_online = cloud.reached
+  let mut last_written_presence_json = ""
+
+  let write_health_if_allowed = fn() -> Unit {
+    if !should_write_health(handover_done, stopping) {
+      return
+    }
+    let h = current_health_snapshot()
+    last_health_front = h.front
+    last_health_online = h.presence_online
+    let _ = station_ops::write_health(ops_fs, data, h, sep=sep)
+  }
+
+  let write_presence_status_if_changed = fn() -> Unit {
+    if !should_write_health(handover_done, stopping) {
+      return
+    }
+    let body = presence.last_presence_json
+    if body.length() > 0 && body != last_written_presence_json {
+      last_written_presence_json = body
+      let _ = write_presence_atomic(ops_fs, data, self_pid, body, sep=sep)
+    }
+  }
+
+  let schedule_presence_lapse = fn(now_ms : Int64) -> Unit {
+    if lapse_due_ms == 0L {
+      // timer: presence roster grace window before marking reached=false
+      lapse_due_ms = now_ms + station_cloud::ROSTER_GRACE_MS
+      lapse_rosters_before = cloud.rosters_said
+    }
+  }
+
+  // Non-blocking 2-step relay `/ping` RTT probe (`station/src/mesh/relays.ts` -> `NetRelay`).
+  // Allows 1 retry per relay (2 attempts total, matching TS `relays.ts:429`) and guards
+  // `net_relay.on && !stopping` before recording RTT so late callbacks never pollute detached state.
+  let mut next_relay_ping_ms : Int64 = 0L
+  let mut relay_ping_fetch_id : Int64 = 0L
+  let mut relay_ping_inflight = false
+  let relay_probe_step : Array[(Array[String], Int, Int) -> Unit] = []
+  relay_probe_step.push(fn(relays : Array[String], idx : Int, attempt : Int) -> Unit {
+    if stopping || !net_relay.on || idx >= relays.length() {
+      relay_ping_inflight = false
+      relay_ping_fetch_id = 0L
+      // timer: periodic relay RTT ping interval (30s)
+      next_relay_ping_ms = host_shim::now_ms() + 30000L
+      return
+    }
+    let advance_next = fn() -> Unit {
+      if relay_probe_step.length() > 0 {
+        if attempt < 1 {
+          (relay_probe_step[0])(relays, idx, attempt + 1)
+        } else {
+          (relay_probe_step[0])(relays, idx + 1, 0)
+        }
+      }
+    }
+    let bare = station_mesh::bare_relay_url(relays[idx])
+    if bare.length() == 0 {
+      if relay_probe_step.length() > 0 {
+        (relay_probe_step[0])(relays, idx + 1, 0)
+      }
+      return
+    }
+    let ping_url = bare + "/ping"
+    relay_ping_fetch_id = fetch_url_once_impl(
+      ping_url,
+      10000L,
+      fn(r1 : Result[(Int, Bytes), String]) -> Unit {
+        if stopping || !net_relay.on {
+          relay_ping_inflight = false
+          relay_ping_fetch_id = 0L
+          return
+        }
+        match r1 {
+          Ok((st1, _)) => {
+            if st1 >= 200 && st1 < 300 {
+              let t0 = host_shim::now_ms()
+              relay_ping_fetch_id = fetch_url_once_impl(
+                ping_url,
+                10000L,
+                fn(r2 : Result[(Int, Bytes), String]) -> Unit {
+                  if stopping || !net_relay.on {
+                    relay_ping_inflight = false
+                    relay_ping_fetch_id = 0L
+                    return
+                  }
+                  match r2 {
+                    Ok((st2, _)) => {
+                      if st2 >= 200 && st2 < 300 {
+                        let rtt = host_shim::now_ms() - t0
+                        if net_relay.on && !stopping {
+                          net_relay.pinged(bare, if rtt > 0L { rtt.to_int() } else { 0 })
+                        }
+                        relay_ping_inflight = false
+                        relay_ping_fetch_id = 0L
+                        // timer: periodic relay RTT ping interval (30s)
+                        next_relay_ping_ms = host_shim::now_ms() + 30000L
+                        return
+                      }
+                    }
+                    Err(_) => ()
+                  }
+                  advance_next()
+                },
+              )
+              return
+            }
+          }
+          Err(_) => ()
+        }
+        advance_next()
+      },
+    )
+  })
 
   // Periodic timer deadlines (every timer explicitly annotated with `// timer:`).
   let now0 = host_shim::now_ms()
-  // timer: launcher heartbeat every 10s
+  // timer: launcher heartbeat and health.json interval (10s)
   let mut next_heartbeat_ms = now0 + 10000L
   // timer: core/role periodic tick (100ms)
   let mut next_tick_ms = now0 + 100L
@@ -3457,6 +3820,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     if !mesh_bound && !mesh_binding && next_mesh_bind_ms == 0L {
       start_mesh_bind()
     }
+    write_health_if_allowed()
+    write_presence_status_if_changed()
     true
   }
 
@@ -3866,11 +4231,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         Some(s) => s.origin.length() > 0 && !cloud.removed()
         None => false
       }
-      if has_origin && ws_handle is None && !ws_connecting && now >= next_ws_connect_ms {
+      if has_origin && ws_guard.can_start_connect() && now >= next_ws_connect_ms {
         let now_s = wall / 1000L
         match presence.prepare_connect(station_version, now_s, now) {
           Ok((ws_url, ws_headers, _prov)) => {
-            ws_connecting = true
+            let _ = ws_guard.begin_open()
             let ws_opts = station_http::WsOpenOptions::{
               url: ws_url,
               headers: ws_headers,
@@ -3889,11 +4254,46 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         }
       }
 
-      // Periodic launcher heartbeat (`--launcher-heartbeat`).
-      if parsed.launcher.heartbeats && now >= next_heartbeat_ms {
-        let _ = control.heartbeat()
-        // timer: launcher heartbeat interval (10s)
+      // Periodic launcher heartbeat (`--launcher-heartbeat`) + `<data>/run/health.json` (10s window).
+      if now >= next_heartbeat_ms {
+        if parsed.launcher.heartbeats {
+          let _ = control.heartbeat()
+        }
+        write_health_if_allowed()
+        held_max_ms = 0L
+        // timer: launcher heartbeat and health.json interval (10s)
         next_heartbeat_ms = now + 10000L
+      }
+
+      // Immediately refresh `health.json` when `front` link or `presence_online` changes.
+      if should_write_health(handover_done, stopping) {
+        let cur_front = current_front_link()
+        if cloud.reached != last_health_online
+        || station_ops::front_link_str(cur_front) != station_ops::front_link_str(last_health_front)
+        {
+          write_health_if_allowed()
+        }
+      }
+
+      // Attach/detach `NetRelay` with mesh state and run periodic non-blocking relay `/ping` probe.
+      if mesh_bound && bound_relays.length() > 0 {
+        let home_bare = station_mesh::bare_relay_url(bound_relays[0])
+        let home_opt = if home_bare.length() > 0 { Some(home_bare) } else { None }
+        if !net_relay.on {
+          net_relay.attach(home_opt)
+        } else {
+          net_relay.home = home_opt
+        }
+        if !relay_ping_inflight && now >= next_relay_ping_ms && relay_probe_step.length() > 0 {
+          relay_ping_inflight = true
+          let snap_relays : Array[String] = []
+          for ri in 0..<bound_relays.length() {
+            snap_relays.push(bound_relays[ri])
+          }
+          (relay_probe_step[0])(snap_relays, 0, 0)
+        }
+      } else if !mesh_bound && net_relay.on {
+        net_relay.detach()
       }
 
       // Periodic 100ms tick: role tick, outbound tell timeout, handover RPC cap, stream timeouts, presence ping.
@@ -4124,12 +4524,39 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           }
         }
 
-        match ws_handle {
+        if lapse_due_ms > 0L && now >= lapse_due_ms {
+          lapse_due_ms = 0L
+          presence.lapse(lapse_rosters_before)
+        }
+
+        match ws_guard.handle {
           Some(wid) => {
             if now >= next_ws_ping_ms {
-              let _ = ws_client.send_text_async(wid, "ping")
-              // timer: presence WebSocket keepalive ping
-              next_ws_ping_ms = now + station_cloud::PING_MS
+              let w_s = wall / 1000L
+              match presence.on_ping_tick(w_s) {
+                Ok(frames) => {
+                  for fi in 0..<frames.length() {
+                    let _ = ws_client.send_text_async(wid, frames[fi])
+                  }
+                  // timer: presence WebSocket keepalive ping
+                  next_ws_ping_ms = now + station_cloud::PING_MS
+                }
+                Err(reason) => {
+                  log("presence ping timeout: " + reason)
+                  let _ = ws_guard.invalidate()
+                  let _ = ws_client.close_async(wid)
+                  let phase = presence.on_close(None, reason, w_s, now)
+                  write_presence_status_if_changed()
+                  schedule_presence_lapse(now)
+                  (hooks.on_cloud_changed)(ctx, w_s, wall, false)
+                  let delay = match phase {
+                    station_cloud::PresencePhase::BackingOff(ms) => ms
+                    _ => 3000L
+                  }
+                  // timer: presence reconnect backoff
+                  next_ws_connect_ms = now + delay
+                }
+              }
             }
           }
           None => ()
@@ -4153,6 +4580,68 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
               control.feed_sys_event(sev)
             } else if ev_id == EV_RUN_WATCH {
               answer_daemon_heap()
+            } else if ev_id == EV_MESH_WATCH {
+              let reload_kind = match sev {
+                station_sys::SysEvent::FsChange(kind, name) => classify_mesh_watch_file(kind, name)
+                _ => MeshWatchReload::Ignore
+              }
+              match reload_kind {
+                MeshWatchReload::Ignore => ()
+                _ => {
+                  let w_ms = host_shim::wall_ms()
+                  let w_s = w_ms / 1000L
+                  let now_m = host_shim::now_ms()
+                  let prev_id = cloud_connection_identity(cloud.state)
+                  let cloud_changed = match reload_kind {
+                    MeshWatchReload::CloudOnly => cloud.reload_state_if_changed()
+                    MeshWatchReload::Both => cloud.reload_state_if_changed()
+                    _ => false
+                  }
+                  let lock_changed = match reload_kind {
+                    MeshWatchReload::LockOnly => cloud.reload_lock_if_changed(w_s.to_double())
+                    MeshWatchReload::Both => cloud.reload_lock_if_changed(w_s.to_double())
+                    _ => false
+                  }
+                  if cloud_changed || lock_changed {
+                    let next_id = cloud_connection_identity(cloud.state)
+                    let (next_origin, _, _, next_removed) = next_id
+                    if cloud.peers_current {
+                      peer_ips = extract_peer_ips(cloud, w_s.to_double())
+                    }
+                    sync_mesh_relays()
+                    if next_removed {
+                      match ws_guard.invalidate() {
+                        Some(wid) => {
+                          let _ = ws_client.close_async(wid)
+                        }
+                        None => ()
+                      }
+                      lapse_due_ms = 0L
+                      presence.mark_removed(w_s)
+                      write_presence_status_if_changed()
+                      write_health_if_allowed()
+                      sync_rescue_trust_now()
+                    } else {
+                      schedule_rescue_trust_sync()
+                      if cloud_changed && next_id != prev_id {
+                        match ws_guard.invalidate() {
+                          Some(wid) => {
+                            let _ = ws_client.close_async(wid)
+                            let _ = presence.on_close(None, "cloud.json reloaded", w_s, now_m)
+                            write_presence_status_if_changed()
+                          }
+                          None => ()
+                        }
+                        if next_origin.length() > 0 {
+                          next_ws_connect_ms = now_m
+                        }
+                        write_health_if_allowed()
+                      }
+                    }
+                    (hooks.on_cloud_changed)(ctx, w_s, w_ms, ws_guard.handle is Some(_))
+                  }
+                }
+              }
             } else {
               (hooks.on_sys_event)(ctx, ev_id, sev)
             }
@@ -4161,6 +4650,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         }
         true
       }
+      let iter_work1_ms = host_shim::now_ms() - now
       let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
       let mut next_ev = (hub_transport.wait)(0L)
       if next_ev is None && edge_hub.deferred_sys_count() == 0 {
@@ -4169,6 +4659,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
         next_ev = (hub_transport.wait)(0L)
       }
+      let iter_work2_start = host_shim::now_ms()
       let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
       match next_ev {
         None => ()
@@ -6545,69 +7036,155 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                         }
                       }
                     } else if kind == station_http::CLIENT_TOK_WS_OPEN {
-                      ws_connecting = false
+                      let now_o = host_shim::now_ms()
+                      let w_ms = host_shim::wall_ms()
+                      let w_s = w_ms / 1000L
                       match station_http::decode_ws_open_done(d) {
                         Ok(wid) => {
-                          ws_handle = Some(wid)
-                          presence.on_open(wid, host_shim::wall_ms() / 1000L)
-                          let _ = ws_client.recv_async(wid)
+                          if !ws_guard.on_open_ok(wid) {
+                            // Stale open invalidated by `cloud.json` reload mid-connect: close immediately and allow fresh open.
+                            let _ = ws_client.close_async(wid)
+                            next_ws_connect_ms = now_o
+                          } else {
+                            lapse_due_ms = 0L
+                            presence.on_open(wid, w_s)
+                            write_presence_status_if_changed()
+                            write_health_if_allowed()
+                            // timer: presence WebSocket keepalive ping
+                            next_ws_ping_ms = now_o + station_cloud::PING_MS
+                            let _ = ws_client.recv_async(wid)
+                          }
                         }
-                        Err(_) => {
-                          // timer: presence reconnect backoff
-                          next_ws_connect_ms = host_shim::now_ms() + 3000L
+                        Err(he) => {
+                          if !ws_guard.on_open_err() {
+                            // Stale open failed after reload invalidated it; retry immediately on current config.
+                            next_ws_connect_ms = now_o
+                          } else {
+                            let phase = match parse_ws_http_status(he.message) {
+                              Some(status) => presence.on_http_error(status, w_s, now_o)
+                              None => presence.on_close(None, he.message, w_s, now_o)
+                            }
+                            write_presence_status_if_changed()
+                            if cloud.removed() {
+                              cloud.peers_current = false
+                              lapse_due_ms = 0L
+                              sync_rescue_trust_now()
+                            } else {
+                              schedule_presence_lapse(now_o)
+                            }
+                            (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+                            match phase {
+                              station_cloud::PresencePhase::Removed => ()
+                              station_cloud::PresencePhase::BackingOff(ms) => {
+                                // timer: presence reconnect backoff
+                                next_ws_connect_ms = now_o + ms
+                              }
+                              _ => {
+                                // timer: presence reconnect backoff
+                                next_ws_connect_ms = now_o + 3000L
+                              }
+                            }
+                          }
                         }
                       }
                     } else if kind == station_http::CLIENT_TOK_WS_NEXT {
-                      match station_http::decode_ws_next_done(d) {
-                        Ok(station_http::WsClientEvent::Text(txt)) => {
-                          let w_s = host_shim::wall_ms() / 1000L
-                          let w_ms = host_shim::wall_ms()
-                          let res = presence.on_text_frame(txt, w_s)
-                          if cloud.peers_current {
-                            peer_ips = extract_peer_ips(cloud, w_s.to_double())
+                      if !ws_guard.is_current_handle(owner_id) {
+                        // Residual event from an already-replaced socket: ensure closed and never touch live state.
+                        let _ = ws_client.close_async(owner_id)
+                      } else {
+                        match station_http::decode_ws_next_done(d) {
+                          Ok(station_http::WsClientEvent::Text(txt)) => {
+                            let w_ms = host_shim::wall_ms()
+                            let w_s = w_ms / 1000L
+                            let res = presence.on_text_frame(txt, w_s)
+                            if cloud.reached {
+                              lapse_due_ms = 0L
+                            }
+                            write_presence_status_if_changed()
+                            match res.cloud_said {
+                              Some(station_cloud::CloudSaid::Release) => {
+                                log("presence cloud_said: release available")
+                              }
+                              Some(station_cloud::CloudSaid::Models(etag_opt)) => {
+                                let tag = match etag_opt { Some(e) => e; None => "" }
+                                log("presence cloud_said: models updated" + (if tag.length() > 0 { " (" + tag + ")" } else { "" }))
+                              }
+                              None => ()
+                            }
+                            if cloud.peers_current {
+                              peer_ips = extract_peer_ips(cloud, w_s.to_double())
+                            }
+                            sync_mesh_relays()
+                            if cloud.removed() {
+                              sync_rescue_trust_now()
+                            } else {
+                              schedule_rescue_trust_sync()
+                            }
+                            for oi in 0..<res.outbound.length() {
+                              let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
+                            }
+                            (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
+                            let _ = ws_client.recv_async(owner_id)
                           }
-                          sync_mesh_relays()
-                          if cloud.removed() {
-                            sync_rescue_trust_now()
-                          } else {
-                            schedule_rescue_trust_sync()
+                          Ok(station_http::WsClientEvent::Closed(code_opt, why)) => {
+                            let _ = ws_guard.clear_if_current(owner_id)
+                            let _ = ws_client.close_async(owner_id)
+                            let now_c = host_shim::now_ms()
+                            let w_ms = host_shim::wall_ms()
+                            let w_s = w_ms / 1000L
+                            let phase = presence.on_close(code_opt, why, w_s, now_c)
+                            write_presence_status_if_changed()
+                            if cloud.removed() {
+                              cloud.peers_current = false
+                              lapse_due_ms = 0L
+                              sync_rescue_trust_now()
+                            } else {
+                              schedule_presence_lapse(now_c)
+                            }
+                            (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+                            match phase {
+                              station_cloud::PresencePhase::Removed => ()
+                              station_cloud::PresencePhase::BackingOff(ms) => {
+                                // timer: presence reconnect backoff
+                                next_ws_connect_ms = now_c + ms
+                              }
+                              _ => {
+                                // timer: presence reconnect backoff
+                                next_ws_connect_ms = now_c + 3000L
+                              }
+                            }
                           }
-                          for oi in 0..<res.outbound.length() {
-                            let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
+                          Ok(_) => {
+                            let _ = ws_client.recv_async(owner_id)
                           }
-                          (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
-                          let _ = ws_client.recv_async(owner_id)
-                        }
-                        Ok(station_http::WsClientEvent::Closed(code_opt, why)) => {
-                          ws_handle = None
-                          let _ = ws_client.close_async(owner_id)
-                          let now_c = host_shim::now_ms()
-                          let w_ms = host_shim::wall_ms()
-                          let w_s = w_ms / 1000L
-                          let phase = presence.on_close(code_opt, why, w_s, now_c)
-                          if cloud.removed() {
-                            cloud.peers_current = false
-                            sync_rescue_trust_now()
+                          Err(he) => {
+                            let _ = ws_guard.clear_if_current(owner_id)
+                            let _ = ws_client.close_async(owner_id)
+                            let now_c = host_shim::now_ms()
+                            let w_ms = host_shim::wall_ms()
+                            let w_s = w_ms / 1000L
+                            let phase = presence.on_close(None, he.message, w_s, now_c)
+                            write_presence_status_if_changed()
+                            if cloud.removed() {
+                              cloud.peers_current = false
+                              lapse_due_ms = 0L
+                              sync_rescue_trust_now()
+                            } else {
+                              schedule_presence_lapse(now_c)
+                            }
+                            (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+                            match phase {
+                              station_cloud::PresencePhase::Removed => ()
+                              station_cloud::PresencePhase::BackingOff(ms) => {
+                                // timer: presence reconnect backoff
+                                next_ws_connect_ms = now_c + ms
+                              }
+                              _ => {
+                                // timer: presence reconnect backoff
+                                next_ws_connect_ms = now_c + 3000L
+                              }
+                            }
                           }
-                          (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
-                          let delay = match phase {
-                            station_cloud::PresencePhase::BackingOff(ms) => ms
-                            _ => 3000L
-                          }
-                          // timer: presence reconnect backoff
-                          next_ws_connect_ms = now_c + delay
-                        }
-                        Ok(_) => {
-                          let _ = ws_client.recv_async(owner_id)
-                        }
-                        Err(_) => {
-                          ws_handle = None
-                          let _ = ws_client.close_async(owner_id)
-                          if cloud.removed() {
-                            cloud.peers_current = false
-                          }
-                          // timer: presence reconnect backoff
-                          next_ws_connect_ms = host_shim::now_ms() + 3000L
                         }
                       }
                     }
@@ -6619,6 +7196,12 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           }
         }
         _ => ()
+      }
+      let iter_work2_ms = host_shim::now_ms() - iter_work2_start
+      let iter_held = (if iter_work1_ms > 0L { iter_work1_ms } else { 0L })
+      + (if iter_work2_ms > 0L { iter_work2_ms } else { 0L })
+      if iter_held > held_max_ms {
+        held_max_ms = iter_held
       }
     }
     // The loop has ended: stop the role's threads (cancel their work, close their queues) so the scope joins them.
@@ -6704,7 +7287,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   if front_streams_path.length() > 0 {
     let _ = (ops_fs.remove)(front_streams_path)
   }
-  match ws_handle {
+  match ws_guard.invalidate() {
     Some(wid) => {
       let _ = ws_client.close_async(wid)
     }
@@ -6728,7 +7311,19 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     Err(_) => ()
   }
 
+  if relay_ping_fetch_id > 0L {
+    let _ = cancel_fetch_once_impl(relay_ping_fetch_id)
+    relay_ping_fetch_id = 0L
+  }
+  relay_probe_step.clear()
+  net_relay.detach()
   match run_watcher {
+    Some(w) => {
+      let _ = w.close()
+    }
+    None => ()
+  }
+  match mesh_watcher {
     Some(w) => {
       let _ = w.close()
     }

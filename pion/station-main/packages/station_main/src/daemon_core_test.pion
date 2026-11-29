@@ -321,3 +321,189 @@ test "daemon_core: authorize_peer_http_conn enforces role toggle and fail-closed
     Err((_, msg)) => panic("known workspace peer must be admitted: " + msg)
   }
 }
+
+test "daemon_core: health write gate, FrontLink derivation, ws HTTP status parser, and mesh watch filter" {
+  // 1. Health write gate: strictly requires `handover_done && !stopping`.
+  assert_true(!should_write_health(false, false), "must not write health.json before handover_done")
+  assert_true(!should_write_health(false, true), "must not write health.json before handover_done while stopping")
+  assert_true(should_write_health(true, false), "must write health.json after handover_done while running")
+  assert_true(!should_write_health(true, true), "must stop writing health.json once stopping")
+
+  // 2. FrontLink derivation.
+  assert_str_eq(station_ops::front_link_str(compute_front_link(false, false)), "direct")
+  assert_str_eq(station_ops::front_link_str(compute_front_link(false, true)), "direct")
+  assert_str_eq(station_ops::front_link_str(compute_front_link(true, true)), "ok")
+  assert_str_eq(station_ops::front_link_str(compute_front_link(true, false)), "reconnecting")
+
+  // 3. `ws.open` HTTP status parser for `PresenceClient::on_http_error` (strict prefix only).
+  match parse_ws_http_status("websocket refused (404)") {
+    Some(code) => assert_true(code == 404, "parsed 404 from websocket refused")
+    None => panic("expected 404 status")
+  }
+  match parse_ws_http_status("websocket refused (404): station removed") {
+    Some(code) => assert_true(code == 404, "parsed 404 with detail")
+    None => panic("expected 404 status with detail")
+  }
+  match parse_ws_http_status("websocket refused (502): upstream answered 404") {
+    Some(code) => assert_true(code == 502, "must parse outer 502, not body 404")
+    None => panic("expected 502 status")
+  }
+  match parse_ws_http_status("upstream answered 404") {
+    None => ()
+    Some(code) => panic("arbitrary body text must not parse as HTTP status: " + code.to_string())
+  }
+  match parse_ws_http_status("websocket: connection refused") {
+    None => ()
+    Some(code) => panic("unexpected status: " + code.to_string())
+  }
+
+  // 4. `mesh/` fs_watch classification (split cloud.json vs lock.json).
+  match classify_mesh_watch_file(station_sys::FsChangeKind::Change, "cloud.json") {
+    MeshWatchReload::CloudOnly => ()
+    _ => panic("cloud.json must map to CloudOnly")
+  }
+  match classify_mesh_watch_file(station_sys::FsChangeKind::Rename, "lock.json") {
+    MeshWatchReload::LockOnly => ()
+    _ => panic("lock.json must map to LockOnly")
+  }
+  match classify_mesh_watch_file(station_sys::FsChangeKind::Overflow, "") {
+    MeshWatchReload::Both => ()
+    _ => panic("overflow must map to Both")
+  }
+  match classify_mesh_watch_file(station_sys::FsChangeKind::Change, "ways.json") {
+    MeshWatchReload::Ignore => ()
+    _ => panic("unrelated file must map to Ignore")
+  }
+  match classify_mesh_watch_file(station_sys::FsChangeKind::Error, "cloud.json") {
+    MeshWatchReload::Ignore => ()
+    _ => panic("watch error must map to Ignore")
+  }
+}
+
+test "daemon_core: PresenceWsGuard isolates stale socket events and stale in-flight ws.open" {
+  let g = PresenceWsGuard::new()
+  assert_true(g.can_start_connect(), "fresh guard can connect")
+  let gen1 = g.begin_open()
+  assert_true(gen1 == 1L && !g.can_start_connect(), "in-flight open blocks concurrent open")
+
+  // Invalidate mid-connect (e.g. cloud.json reload): must NOT clear `connecting`!
+  let closed_mid = g.invalidate()
+  assert_true(closed_mid is None, "no active handle yet")
+  assert_true(g.connecting && !g.can_start_connect(), "in-flight open must still prevent concurrent ws.open")
+
+  // Stale `ws.open` finishes: must return false so caller closes socket 101 without adopting it.
+  assert_true(!g.on_open_ok(101), "stale open must be rejected")
+  assert_true(g.handle is None && g.can_start_connect(), "after stale open finishes, fresh open is allowed")
+
+  // Start fresh open gen 3 and succeed with handle 202.
+  let _ = g.begin_open()
+  assert_true(g.on_open_ok(202), "current open must succeed")
+  assert_true(g.is_current_handle(202), "202 is current handle")
+  assert_true(!g.is_current_handle(101), "stale 101 event must be ignored")
+  assert_true(!g.clear_if_current(101), "stale 101 must not clear handle 202")
+  assert_true(g.is_current_handle(202), "202 remains active after stale 101 event")
+
+  // Active handle 202 invalidated returns Some(202) and clears handle.
+  match g.invalidate() {
+    Some(old_id) => assert_true(old_id == 202, "invalidate returns replaced handle 202")
+    None => panic("expected Some(202)")
+  }
+  assert_true(!g.is_current_handle(202), "202 is no longer current after invalidate")
+}
+
+test "daemon_core: write_presence_atomic writes temp file and atomically renames to run/presence.json" {
+  let mem = station_ops::MemFs::new()
+  let fs = mem.ops()
+  let _ = (fs.mkdir_p)("/d/run")
+  let body = "{\"online\":true,\"at\":1700000000,\"error\":null}\n"
+  match write_presence_atomic(fs, "/d", 4242, body, sep="/") {
+    Ok(_) => ()
+    Err(_) => panic("write_presence_atomic must succeed")
+  }
+  match fs.read_text("/d/run/presence.json") {
+    Ok(txt) => assert_str_eq(txt, body)
+    Err(_) => panic("presence.json missing")
+  }
+  match fs.read_text("/d/run/presence.json.4242") {
+    Err(_) => ()
+    Ok(_) => panic("temp file must be renamed away")
+  }
+}
+
+test "whole_daemon: ensure_darwin_no_keychain_stub_with skips matching 0755, repairs 0644 atomically, and stays in private data dir" {
+  let stub_bytes = station_drivers::NO_KEYCHAIN_STUB.to_bytes()
+  let priv_dir = "/var/sf/data/run/no-keychain"
+  let sec_path = "/var/sf/data/run/no-keychain/security"
+
+  // Case 1: already exists with identical content AND mode 0755 (493) -> zero writes/renames.
+  let mut writes1 = 0
+  let mut renames1 = 0
+  let res1 = ensure_darwin_no_keychain_stub_with(
+    "/var/sf/data",
+    "/",
+    777,
+    fn(_d : String) -> Bool { true },
+    fn(p : String) -> Option[(Bytes, Int)] {
+      if p == sec_path { Some((stub_bytes, 493)) } else { None }
+    },
+    fn(_p : String, _b : Bytes, _m : Int) -> Bool {
+      writes1 = writes1 + 1
+      true
+    },
+    fn(_p : String, _m : Int) -> Bool { true },
+    fn(_a : String, _b : String) -> Bool {
+      renames1 = renames1 + 1
+      true
+    },
+    fn(_p : String) -> Unit {},
+  )
+  match res1 {
+    Some(d) => assert_str_eq(d, priv_dir)
+    None => panic("expected private dir")
+  }
+  assert_true(writes1 == 0 && renames1 == 0, "matching 0755 stub must skip rewrite")
+
+  // Case 2: exists with matching content but mode 0644 (420) -> atomic tmp write + chmod 0755 + rename.
+  let ops : Array[String] = []
+  let mut chmod_mode = 0
+  let mut renamed_from = ""
+  let mut renamed_to = ""
+  let res2 = ensure_darwin_no_keychain_stub_with(
+    "/var/sf/data",
+    "/",
+    888,
+    fn(d : String) -> Bool {
+      ops.push("mkdir:" + d)
+      true
+    },
+    fn(p : String) -> Option[(Bytes, Int)] {
+      if p == sec_path { Some((stub_bytes, 420)) } else { None }
+    },
+    fn(p : String, b : Bytes, m : Int) -> Bool {
+      assert_str_eq(b.to_string(), station_drivers::NO_KEYCHAIN_STUB)
+      assert_true(m == 493, "tmp write mode 493")
+      ops.push("write:" + p)
+      true
+    },
+    fn(p : String, m : Int) -> Bool {
+      chmod_mode = m
+      ops.push("chmod:" + p)
+      true
+    },
+    fn(a : String, b : String) -> Bool {
+      renamed_from = a
+      renamed_to = b
+      ops.push("rename")
+      true
+    },
+    fn(_p : String) -> Unit {},
+  )
+  match res2 {
+    Some(d) => assert_str_eq(d, priv_dir)
+    None => panic("expected private dir after 0644 repair")
+  }
+  assert_true(chmod_mode == 493, "must chmod tmp to 0755")
+  assert_str_eq(renamed_from, "/var/sf/data/run/no-keychain/security.888.tmp")
+  assert_str_eq(renamed_to, sec_path)
+  assert_true(ops.length() == 4 && ops[0] == "mkdir:" + priv_dir && ops[3] == "rename", "must perform mkdir -> write tmp -> chmod -> rename strictly inside private dir")
+}

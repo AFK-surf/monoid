@@ -1285,6 +1285,7 @@ pub struct WholeApi {
   pub cpu_window : station_api::CpuWindow
   pub mut read_only_handover : Bool
   pub mut edge_status_fn : Option[() -> base_codec::Json]
+  pub mut health_status_fn : Option[() -> station_api::HealthStatus]
   pub hooks : WholeApiRuntimeHooks
   pub waiting_trackers : Map[String, station_api::WaitingTracker]
   pub mut waiting_tracker_factory : Option[(String) -> station_api::WaitingTracker]
@@ -1329,6 +1330,7 @@ pub fn WholeApi::new_with_ports(
     cpu_window: station_api::CpuWindow::new(),
     read_only_handover: true,
     edge_status_fn: None,
+    health_status_fn: None,
     hooks: WholeApiRuntimeHooks::new(),
     waiting_trackers: Map::new(),
     waiting_tracker_factory: None,
@@ -2344,6 +2346,7 @@ pub fn WholeApi::new(
     cpu_window: station_api::CpuWindow::new(),
     read_only_handover: true,
     edge_status_fn: None,
+    health_status_fn: None,
     hooks: hooks,
     waiting_trackers: Map::new(),
     waiting_tracker_factory: waiting_tracker_factory,
@@ -2657,6 +2660,13 @@ pub fn WholeApi::handle_authenticated_api_with_status(
       }
       None => []
     }
+    let (status_reached, status_health) = match self.health_status_fn {
+      Some(hf) => {
+        let hs = hf()
+        (hs.presence_online, Some(hs))
+      }
+      None => (true, None)
+    }
     let st_out = station_api::status_of(station_api::StatusInput::{
       version: self.auth_policy.station_build,
       cloud: Some(station_api::StatusCloudState::{
@@ -2666,11 +2676,11 @@ pub fn WholeApi::handle_authenticated_api_with_status(
         station: Some(self.auth_policy.station_id),
         removed_at: None,
       }),
-      reached: true,
+      reached: status_reached,
       running: running,
       processes: processes,
       waiting: waiting_list,
-      health: None,
+      health: status_health,
     })
     let base_status_json = st_out.to_json()
     let final_status_json = match (self.edge_status_fn, base_status_json) {

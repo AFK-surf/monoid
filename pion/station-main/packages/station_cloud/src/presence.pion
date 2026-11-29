@@ -1400,6 +1400,21 @@ pub fn PresenceClient::lapse(self : PresenceClient, rosters_before : Int) -> Uni
   }
 }
 
+/// Immediately transition to `PresencePhase::Removed` (e.g. after `cloud.json` hot-reload
+/// observes `removedAt`), clearing `reached` and `peers_current` and refreshing `last_presence_json`.
+pub fn PresenceClient::mark_removed(self : PresenceClient, now_secs : Int64) -> Unit {
+  self.ws_handle = None
+  self.store.reached = false
+  self.store.peers_current = false
+  self.phase = PresencePhase::Removed
+  self.last_presence_json = format_presence_json(
+    false,
+    now_secs,
+    Some("removed from its workspace; enroll it again to bring it back"),
+    conflict=false,
+  )
+}
+
 /// Handle an unexpected HTTP status during WebSocket upgrade (e.g. 404 = station removed).
 pub fn PresenceClient::on_http_error(
   self : PresenceClient,

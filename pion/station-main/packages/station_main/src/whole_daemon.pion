@@ -9353,7 +9353,19 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         verify_fn=verify_fn,
         config_file_override=Some(ctx.config_file),
       )
-      core.load_sampler = Some(station_whole::CachedLoadSampler::new_live(ctx.data))
+      core.load_sampler = Some(
+        station_whole::CachedLoadSampler::new_live(
+          ctx.data,
+          relay_fn=Some(fn() -> Option[station_jobs::RelayLoad] { ctx.relay_load() }),
+        ),
+      )
+      core.api.health_status_fn = Some(fn() -> station_api::HealthStatus {
+        let (front, online) = ctx.current_front_and_online()
+        station_api::HealthStatus::{
+          front: station_ops::front_link_str(front),
+          presence_online: online,
+        }
+      })
       wire_whole_remote_callbacks(ctx, core)
       // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
       match core.config_file {
@@ -10311,13 +10323,12 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
       let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
       if station_sys::os_name() == "darwin" {
-        let nk_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-keychain"])
-        if station_sys::mkdir_p(nk_dir) {
-          let sec_path = nodepath::join(ctx.sep, [nk_dir, "security"])
-          if station_sys::write_file_mode(sec_path, station_drivers::NO_KEYCHAIN_STUB.to_bytes(), mode=493) {
-            accounts_logins.file_creds_stub_dir = Some(nk_dir)
-          }
-        }
+        accounts_logins.file_creds_stub_dir = ensure_darwin_no_keychain_stub(
+          ctx.data,
+          ctx.sep,
+          ctx.self_pid,
+          ctx.ops_fs,
+        )
       }
       let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp), live_runners=Some(live_runners))
       let move_sched = build_daemon_move_scheduler(core)
@@ -10572,10 +10583,20 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       true
                     })
                     // timer: bounded replica restore helper deadline (120s)
-                    let deadline = host_shim::now_ms() + 120000L
+                    let restore_start_ms = host_shim::now_ms()
+                    let deadline = restore_start_ms + 120000L
+                    // timer: periodic launcher taking renewal during restore (25s < 90s take_by)
+                    let mut next_taking_ms = restore_start_ms + 25000L
                     while exit_code is None && host_shim::now_ms() < deadline {
                       let _ = ctx.edge_hub.pump_one(50L)
+                      let now_r = host_shim::now_ms()
+                      if now_r >= next_taking_ms {
+                        ctx.emit_taking()
+                        // timer: periodic launcher taking renewal during restore (25s)
+                        next_taking_ms = now_r + 25000L
+                      }
                     }
+                    ctx.emit_taking()
                     ctx.edge_hub.restore_sys_router(prev_router)
                     match exit_code {
                       Some(0) => {
@@ -10729,12 +10750,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                 if rinfo.socket.length() > 0 {
                   match st.core.agents.adopted_session_by_runner_id.get(rinfo.id) {
                     Some(skey) => {
+                      ctx.emit_taking()
                       let _ = st.live_runners.adopt_live_runner(ctx, st.core, adopt_cfg, rinfo, skey, adopt_now_ms, adopt_wall_ms)
                     }
                     None => ()
                   }
                 }
               }
+              ctx.emit_taking()
               // P1-5: Settle any open turns whose runner could NOT be adopted (e.g. crash or host restart)
               // with `aborted` + `other: cut off by restart` + bound station notice (aligned with actor_run.mbt:724-749).
               let _ = st.live_runners.recover_orphan_open_turns_on_startup(ctx, st.core, adopt_wall_ms)
@@ -13792,4 +13815,93 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
   }
   let reconciled = reconcile_device_keys_with_person_chains(cloud, dk_cow, ok_fs, "/d3/mesh/device-keys.json", 42, "/")
   test_wd_assert(reconciled && dk_cow.of(ws, "alice", now).length() == 0, "reconcile_device_keys_with_person_chains must COW-clear stale records once disk is writable")
+}
+
+/// Pure dependency-injected helper for atomically ensuring the private macOS `no-keychain`
+/// `security` stub under `<data>/run/no-keychain/security` (0700 dir, 0755 executable script,
+/// aligned 1:1 with `station/src/agents/no-keychain.ts:30-43` without touching shared `/tmp`):
+/// - Skips rewriting when the file already exists with identical `NO_KEYCHAIN_STUB` content AND
+///   mode `0o755` (`493`).
+/// - Otherwise writes `<dir>/security.<pid>.tmp`, enforces `chmod 0755`, and atomically renames
+///   into `<dir>/security` (preventing concurrent readers from observing an `O_TRUNC` half-file
+///   and repairing drifted `0644` permissions).
+pub fn ensure_darwin_no_keychain_stub_with(
+  data_dir : String,
+  sep : String,
+  pid : Int,
+  mkdir_private : (String) -> Bool,
+  read_existing : (String) -> Option[(Bytes, Int)],
+  write_tmp : (String, Bytes, Int) -> Bool,
+  chmod_file : (String, Int) -> Bool,
+  rename_file : (String, String) -> Bool,
+  remove_file : (String) -> Unit,
+) -> Option[String] {
+  let nk_dir = station_whole::resolve_private_stub_dir(data_dir, sep)
+  let sec_path = nodepath::join(sep, [nk_dir, "security"])
+  let stub_bytes = station_drivers::NO_KEYCHAIN_STUB.to_bytes()
+  match read_existing(sec_path) {
+    Some((existing, mode)) => {
+      if existing.length() == stub_bytes.length()
+      && existing.to_string() == station_drivers::NO_KEYCHAIN_STUB
+      && (mode & 511) == 493
+      {
+        return Some(nk_dir)
+      }
+    }
+    None => ()
+  }
+  if !mkdir_private(nk_dir) {
+    return None
+  }
+  let tmp_path = nodepath::join(sep, [nk_dir, "security." + pid.to_string() + ".tmp"])
+  if !write_tmp(tmp_path, stub_bytes, 493) {
+    remove_file(tmp_path)
+    return None
+  }
+  if !chmod_file(tmp_path, 493) {
+    remove_file(tmp_path)
+    return None
+  }
+  if !rename_file(tmp_path, sec_path) {
+    remove_file(tmp_path)
+    return None
+  }
+  Some(nk_dir)
+}
+
+pub fn ensure_darwin_no_keychain_stub(
+  data_dir : String,
+  sep : String,
+  pid : Int,
+  ops_fs : station_ops::OpsFs,
+) -> Option[String] {
+  ensure_darwin_no_keychain_stub_with(
+    data_dir,
+    sep,
+    pid,
+    fn(d : String) -> Bool {
+      if !station_sys::mkdir_p(d) {
+        return false
+      }
+      let _ = station_sys::chmod(d, 448)
+      true
+    },
+    fn(p : String) -> Option[(Bytes, Int)] {
+      match (ops_fs.lstat)(p) {
+        Ok(meta) => {
+          match station_sys::read_file_strict(p) {
+            Ok(b) => Some((b, meta.mode))
+            Err(_) => None
+          }
+        }
+        Err(_) => None
+      }
+    },
+    fn(p : String, b : Bytes, m : Int) -> Bool { station_sys::write_file_mode(p, b, mode=m) },
+    station_sys::chmod,
+    station_sys::rename,
+    fn(p : String) -> Unit {
+      let _ = station_sys::unlink(p)
+    },
+  )
 }

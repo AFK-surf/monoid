@@ -1300,6 +1300,8 @@ pub struct CloudStore {
   mut lock_bodies : Map[String, LockBodies]
   pub mut skipped_rig_ws : Array[String]
   pub mut skipped_rig_frame : Option[base_codec::Json]
+  mut last_cloud_raw : Option[String]
+  mut last_lock_raw : Option[String]
 }
 
 pub fn CloudStore::open(
@@ -1336,6 +1338,14 @@ pub fn CloudStore::open(
     Some(_) => !removed
     None => false
   }
+  let initial_cloud_raw = match (fs.read_text)(sp) {
+    Ok(v) => v
+    Err(_) => None
+  }
+  let initial_lock_raw = match (fs.read_text)(lock_path(data, sep=sep)) {
+    Ok(v) => v
+    Err(_) => None
+  }
   let lock = read_lock(data, fs, ws=None, sep=sep, verify_fn=verify_fn)
   let pdoc = read_person_chains_doc(data, fs, sep=sep)
   CloudStore::{
@@ -1361,7 +1371,72 @@ pub fn CloudStore::open(
     lock_bodies: Map::new(),
     skipped_rig_ws: [],
     skipped_rig_frame: None,
+    last_cloud_raw: initial_cloud_raw,
+    last_lock_raw: initial_lock_raw,
   }
+}
+
+/// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
+/// Returns `false` when unchanged (avoids redundant parsing and never re-verifies `lock.json`).
+pub fn CloudStore::reload_state_if_changed(self : CloudStore) -> Bool {
+  let sp = state_path(self.data, sep=self.sep)
+  let raw_opt = match (self.fs.read_text)(sp) {
+    Ok(v) => v
+    Err(_) => return false
+  }
+  if raw_opt == self.last_cloud_raw {
+    return false
+  }
+  let prev_ws : Option[String] = match self.state {
+    Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
+    None => None
+  }
+  let next_state = match raw_opt {
+    None => None
+    Some(text) => match parse_cloud_state(text) {
+      Ok(s) => Some(s)
+      Err(_) => return false
+    }
+  }
+  self.last_cloud_raw = raw_opt
+  let next_ws : Option[String] = match next_state {
+    Some(s) => if s.workspace.length() > 0 { Some(s.workspace) } else { None }
+    None => None
+  }
+  self.state = next_state
+  if prev_ws != next_ws {
+    self.home_plane = None
+    self.peers_current = false
+  }
+  let removed = match next_state {
+    Some(s) => match s.removed_at {
+      Some(_) => true
+      None => false
+    }
+    None => false
+  }
+  if removed {
+    self.peers_current = false
+  }
+  true
+}
+
+/// Reload ONLY `lock.json` from disk if its raw content changed since the last load or `keep_lock`,
+/// then re-filter the roster with `refilter(now_secs)`. Returns `false` when unchanged.
+pub fn CloudStore::reload_lock_if_changed(self : CloudStore, now_secs : Double) -> Bool {
+  let lp = lock_path(self.data, sep=self.sep)
+  let raw_opt = match (self.fs.read_text)(lp) {
+    Ok(v) => v
+    Err(_) => return false
+  }
+  if raw_opt == self.last_lock_raw {
+    return false
+  }
+  self.last_lock_raw = raw_opt
+  self.lock = read_lock(self.data, self.fs, ws=None, sep=self.sep, verify_fn=self.verify_fn)
+  self.joined_locks = Map::new()
+  self.refilter(now_secs)
+  true
 }
 
 /// Reload `cloud.json` and pinned lock caches from disk after an external or join update
@@ -2208,7 +2283,16 @@ pub fn CloudStore::left_joined(self : CloudStore, ws : String) -> Unit {
 
 pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   match self.state {
-    Some(s) => write_state(self.data, s, self.fs, sep=self.sep)
+    Some(s) => {
+      let body = serialize_cloud_state(s)
+      match (self.fs.write_private_text)(state_path(self.data, sep=self.sep), body) {
+        Ok(_) => {
+          self.last_cloud_raw = Some(body)
+          Ok(())
+        }
+        Err(e) => Err(e)
+      }
+    }
     None => Ok(())
   }
 }
@@ -2644,8 +2728,13 @@ pub fn CloudStore::keep_lock(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    match (self.fs.write_private_text)(path, serialize_kept_lock(kept)) {
-      Ok(_) => ()
+    let lock_body = serialize_kept_lock(kept)
+    match (self.fs.write_private_text)(path, lock_body) {
+      Ok(_) => {
+        if ws is None {
+          self.last_lock_raw = Some(lock_body)
+        }
+      }
       Err(e) => return Err(e)
     }
     if state.disabled {
