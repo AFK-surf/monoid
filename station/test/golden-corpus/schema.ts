@@ -92,11 +92,16 @@ export function normalizeEvents(events: Json[]): Json[] {
   return out;
 }
 
-/// Patterns forbidden anywhere in the golden corpus (ensuring 100% synthetic data).
+/// Patterns forbidden anywhere in the golden corpus or scale gate (ensuring 100% synthetic data).
 const FORBIDDEN_PATTERNS: Array<{ name: string; re: RegExp }> = [
-  { name: "real corporate email domain", re: /@(?:cue\.surf|afk\.surf|toeverything\.info|gmail\.com|icloud\.com)\b/i },
+  {
+    name: "real email domain",
+    re: /@(?:cue\.surf|afk\.surf|toeverything\.info|gmail\.com|icloud\.com|outlook\.com|hotmail\.com|yahoo\.com|proton\.me|qq\.com|163\.com)\b/i,
+  },
   { name: "GitHub token", re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/ },
   { name: "Slack token", re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+  { name: "Slack user/channel ID", re: /\b[UC][0-9A-Z]{8,12}\b/ },
+  { name: "Feishu open/chat ID", re: /\b(?:ou|oc)_[0-9a-f]{16,}\b/i },
   { name: "OpenAI/Anthropic secret key", re: /\bsk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{20,}\b/ },
   { name: "real ULID workspace id", re: /\b01[A-Z0-9]{24}\b/ },
   { name: "real hex station id (64 chars)", re: /\b[0-9a-f]{64}\b/i },
