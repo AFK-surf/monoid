@@ -6,7 +6,7 @@
 // in by its owner on the card.
 import { joinPath } from "../ops/paths.ts";
 import { accountOf } from "./keeper.ts";
-import { placeholder } from "./proxy.ts";
+import { placeholder } from "../secret-run/proxy.ts";
 import type { Secrets } from "./secrets.ts";
 import type { SignIns } from "./signin.ts";
 import type { Tool } from "../tools/mcp.ts";

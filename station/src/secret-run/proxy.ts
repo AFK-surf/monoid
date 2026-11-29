@@ -1,6 +1,6 @@
-// The keeper's proxy (三种用法 › 代理): a command run with a grant gets HTTPS_PROXY pointing here, with
+// The secret-run proxy: a command run with a grant gets HTTPS_PROXY pointing here, with
 // credentials that name its run, and the grant's placeholder (`stillfail-secret:<grant>`) where its token goes. HTTPS to
-// one of the grant's hosts is opened here (with a certificate of the keeper's CA, which the command is told to trust)
+// one of the grant's hosts is opened here (with a certificate of the proxy's CA, which the command is told to trust)
 // so the placeholder in the request's headers can be replaced with the secret on its way out; nothing else of the
 // request or the answer is touched. HTTPS to any other host is passed through as it is, unopened: a placeholder sent
 // there is only a placeholder. Plain HTTP is refused, so the secret never goes out unencrypted.
@@ -11,7 +11,7 @@ import { type RequestOptions, request as httpsRequest } from "node:https";
 import { type Socket, connect } from "node:net";
 import { join } from "node:path";
 import { type SecureContext, TLSSocket, createSecureContext, rootCertificates } from "node:tls";
-import { hostAllowed } from "./keeper.ts";
+import { hostAllowed } from "./host.ts";
 import { makeCa, makeLeaf, pem } from "./x509.ts";
 
 /// What stands for a grant's secret in what a command sends.
@@ -19,7 +19,7 @@ export const placeholder = (grant: string) => `stillfail-secret:${grant}`;
 
 /// A command's run through the proxy: the hosts its secret may go to, the placeholder and the value it stands for, and
 /// what is told each time it is put in (the host).
-export type Run = { hosts: string[]; placeholder: string; value: string; used: (host: string) => void; allowed?: () => boolean };
+export type Run = { hosts: readonly string[]; placeholder: string; value: string; used: (host: string) => void; allowed?: () => boolean };
 
 const CA_NAME = "still.fail station vault";
 /// Leaf certificates are made again a day before the week they are good for runs out.
@@ -58,7 +58,7 @@ export class Proxy {
     this.#trust = trust;
   }
 
-  /// The CA bundle a command is told to trust: the usual roots and the keeper's CA.
+  /// The CA bundle a command is told to trust: the usual roots and the proxy's CA.
   get bundle(): string {
     return join(this.#dir, "ca-bundle.pem");
   }
