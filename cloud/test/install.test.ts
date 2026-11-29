@@ -1483,6 +1483,8 @@ test("install.sh seeds stillfail-rescue outside app on first install and never o
   assert.match(script, /Environment="STILLFAIL_DATA=\$data"/);
   assert.match(script, /OOMScoreAdjust=-500/);
   assert.match(script, /Environment="MALLOC_ARENA_MAX=2"/);
+  assert.match(script, /RestartPreventExitStatus=0/);
+  assert.match(script, /<key>KeepAlive<\/key><dict><key>SuccessfulExit<\/key><false\/><\/dict>/);
   assert.match(script, /<key>ThrottleInterval<\/key><integer>5<\/integer>/);
   assert.match(script, /cmp -s "\$tmp\/rescue\.service" "\$unit_dir\/\$rescue_unit"/);
   assert.match(script, /flock -n "\$rescue_dir\/rescue\.lock"/);

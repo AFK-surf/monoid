@@ -187,7 +187,10 @@ fn main() {
                     VERSION,
                     Some(tx.clone()),
                 ));
+                #[cfg(debug_assertions)]
                 let test_no_relays = std::env::var("STILLFAIL_RESCUE_TEST_NO_RELAYS").as_deref() == Ok("1");
+                #[cfg(not(debug_assertions))]
+                let test_no_relays = false;
                 let bind_addr = if test_no_relays {
                     Some("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
                 } else {
@@ -209,6 +212,7 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                #[cfg(debug_assertions)]
                 if let Ok(addr_file) = std::env::var("STILLFAIL_RESCUE_TEST_ADDR_FILE") {
                     if !addr_file.is_empty() {
                         let addrs: Vec<String> = endpoint

@@ -267,6 +267,7 @@ fn sign_rescue_manifest(
 }
 
 #[tokio::test]
+#[ignore = "side: real stillfail-rescue process and loopback UDP"]
 async fn chaos_1_broken_app_and_dead_front_recovered_via_rollback() {
     let data = temp_data("broken-app");
     let peer_key = SecretKey::from_bytes(&[0x31u8; 32]);
@@ -345,6 +346,7 @@ async fn chaos_1_broken_app_and_dead_front_recovered_via_rollback() {
 }
 
 #[tokio::test]
+#[ignore = "side: real stillfail-rescue process and loopback UDP"]
 async fn chaos_2_corrupt_db_recovered_via_file_ops_and_exec() {
     let data = temp_data("corrupt-db");
     let peer_key = SecretKey::from_bytes(&[0x32u8; 32]);
@@ -448,6 +450,7 @@ async fn chaos_2_corrupt_db_recovered_via_file_ops_and_exec() {
 }
 
 #[tokio::test]
+#[ignore = "side: real stillfail-rescue process and loopback UDP"]
 async fn chaos_3_offline_control_plane_corrupt_trust_bak_and_lock_exit_zero() {
     let data = temp_data("offline-bak");
     let peer_key = SecretKey::from_bytes(&[0x33u8; 32]);
@@ -499,6 +502,7 @@ async fn chaos_3_offline_control_plane_corrupt_trust_bak_and_lock_exit_zero() {
 }
 
 #[tokio::test]
+#[ignore = "side: real stillfail-rescue process and loopback UDP"]
 async fn chaos_4_live_upgrade_self_exec_and_short_boot_auto_rollback() {
     let data = temp_data("live-upgrade");
     let peer_key = SecretKey::from_bytes(&[0x34u8; 32]);

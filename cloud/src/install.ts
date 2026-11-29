@@ -554,7 +554,7 @@ ensure_rescue() {
     <key>ProgramArguments</key><array><string>$(xml "$rescue_bin")</string><string>run</string><string>--data</string><string>$(xml "$data")</string></array>
     <key>EnvironmentVariables</key><dict><key>STILLFAIL_DATA</key><string>$(xml "$data")</string></dict>
     <key>RunAtLoad</key><true/>
-    <key>KeepAlive</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
     <key>ThrottleInterval</key><integer>5</integer>
     <key>StandardOutPath</key><string>$(xml "$rescue_dir/rescue.log")</string>
     <key>StandardErrorPath</key><string>$(xml "$rescue_dir/rescue.log")</string>
@@ -583,6 +583,7 @@ ExecStart="$rescue_bin" run --data "$data"
 Environment="STILLFAIL_DATA=$data"
 Environment="MALLOC_ARENA_MAX=2"
 Restart=always
+RestartPreventExitStatus=0
 RestartSec=3
 KillMode=process
 OOMScoreAdjust=-500
