@@ -3017,7 +3017,7 @@ let en : Map[String, String] = {
   "web-pages.profiles.tokenIntro": "Or skip the browser: on any computer signed in to this Claude account, run claude setup-token and paste the token it prints here.",
   "web-pages.profiles.tokenStep": "Paste the token:",
   "web-pages.profiles.tokenPlaceholder": "sk-ant-oat01-xxxx",
-  "web-pages.profiles.tokenNote": "A token lasts about a year; then run the command again and paste a new one. This login shows its 5-hour and weekly limits, but cannot reset them or show per-model limits; sign in with a browser for those.",
+  "web-pages.profiles.tokenNote": "A token lasts about a year; then run the command again and paste a new one. This login shows its 5-hour and weekly limits, but cannot reset them or show per-model limits. For those, choose Sign in again in the account's ⋯ menu at the top right to sign in with a browser.",
   "web-pages.profiles.tokenTwice": "If the same Claude account is also added by browser sign-in, both share that account's subscription limits; only their concurrency caps are counted separately.",
   "web-pages.profiles.tokenSaved": "Signed in with the token",
   "web-pages.profiles.quota": "Quota",
