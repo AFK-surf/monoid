@@ -28,9 +28,9 @@ pub struct SegThumbLook {
   active : (() -> Bool)?
   /// Optional solid fallback colour for the lens glass recipe.
   solid : (() -> Int64)?
-  /// Optional outer track height for `glass_track=true` vertical overhang calibration (`th + 13.0`).
+  /// Optional outer track height for vertical overhang calibration (`th + 13.0`, matching native iOS 27.0).
   track_h : (() -> Double)?
-  /// Horizontal lens overhang in pt while held (default 18.0; `glass_track=true` uses 20.0).
+  /// Horizontal lens overhang in pt while held (default 18.0; segmented controls use 20.0).
   overhang_x : Double
   /// Vertical lens overhang in pt while held (default 16.0; ignored when `track_h` is set).
   overhang_y : Double
@@ -509,9 +509,9 @@ pub fn liquid_segmented_node(
               let pr = dd.pressing()
               pr && dd.lens_owned_by(g)
             },
-            track_h?=if glass_track { Some(total_h) } else { None },
-            overhang_x=if glass_track { 20.0 } else { 12.0 },
-            overhang_y=if glass_track { 16.0 } else { 8.0 },
+            track_h=total_h,
+            overhang_x=20.0,
+            overhang_y=16.0,
           ),
           loc~,
         )
