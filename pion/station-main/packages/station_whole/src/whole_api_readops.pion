@@ -4496,7 +4496,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     store,
     "POST",
     "/mcp",
-    Some("127.0.0.1"),
+    Some("127.0.0.1:0"),
     None,
     Some("Bearer " + s_main_tok),
     rpc_chat_post,
@@ -4555,7 +4555,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     store,
     "POST",
     "/mcp",
-    Some("127.0.0.1"),
+    Some("127.0.0.1:0"),
     None,
     Some("Bearer " + s_main_tok),
     rpc_slack_post,
@@ -4581,7 +4581,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     port: Some(4399),
     token: "tok-right-0123456789abcdef",
     state: station_jobs::JobState::Running,
-    pgid: Some(77777),
+    pgid: Some(2147483630),
     start_time_ms: Some(1700000006000L),
     exit_code: None,
     started_at: 1700000006000L,
@@ -4618,7 +4618,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     ..smoke_job,
     id: "job_smoke_stop_match",
     token: "tok-stop-match-0123456789ab",
-    pgid: Some(77778),
+    pgid: Some(2147483631),
     log_path: tmp + "/jobs/logs/job_smoke_stop_match.log",
   }
   match store.persist_job(smoke_stop_job) {
@@ -4627,7 +4627,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   }
   let _ = station_sys::write_file_atomic(
     tmp + "/jobs/state/job_smoke_stop_match.json",
-    "{\"id\":\"job_smoke_stop_match\",\"token\":\"tok-stop-match-0123456789ab\",\"state\":\"stopping\",\"pgid\":77778}".to_bytes(),
+    "{\"id\":\"job_smoke_stop_match\",\"token\":\"tok-stop-match-0123456789ab\",\"state\":\"stopping\",\"pgid\":2147483631}".to_bytes(),
     384,
   )
   match station_store::list_adoptable_jobs(st.db) {
