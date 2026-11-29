@@ -38,14 +38,12 @@ test "external password card: 1Password runs zero op calls before press, lists a
   assert_true(t.find("NPM Publish Token") is Some(_))
   assert_true(t.find("Work") is Some(_))
   assert_true(t.find("允许（来自 1Password）") is Some(_))
-  // Verify row order: 请求条目 < 匹配条目 < 方式 < 命令
-  let (_, y_req, _, _) = t.rect_of("请求条目：").unwrap()
-  let (_, y_match, _, _) = t.rect_of("匹配条目：").unwrap()
-  let (_, y_mode, _, _) = t.rect_of("方式：").unwrap()
-  let (_, y_cmd, _, _) = t.rect_of("命令：").unwrap()
-  assert_true(y_req < y_match)
-  assert_true(y_match < y_mode)
-  assert_true(y_mode < y_cmd)
+  // Verify visual hierarchy: title (`使用 NPM Publish Token`) < picker (`NPM Publish Token（Work）`) < command < delivery
+  let (_, y_title, _, _) = t.rect_of("使用 NPM Publish Token").unwrap()
+  let (_, y_cmd, _, _) = t.rect_of("npm publish").unwrap()
+  let (_, y_delivery, _, _) = t.rect_of("registry.npmjs.org").unwrap()
+  assert_true(y_title < y_cmd)
+  assert_true(y_cmd < y_delivery)
 
   // Approve from 1Password -> runs `op item get` -> calls `password.approve` with provider=1password
   t.tap_text("允许（来自 1Password）")
@@ -110,8 +108,7 @@ test "external password card: disconnected card opens one-time typed fill and ca
   t.tap_text("允许（不保存）")
   t.draw()
   assert_eq(named(calls, "password.approve").length(), 0)
-  let (x, y) = t.find_last("凭据值（支持粘贴）").unwrap()
-  t.tap(x, y + 28.0)
+  t.tap_text("凭据值（支持粘贴）")
   t.type_text("npm_typed_once_42")
   t.frame()
   t.tap_text("允许（不保存）")

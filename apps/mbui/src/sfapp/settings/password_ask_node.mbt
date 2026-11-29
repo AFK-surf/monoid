@@ -1,12 +1,14 @@
 // An agent's request for an external password (`$.password` / `passwordAsk`) rendered as a card in chat.
-// Separate from the built-in vault (`vault_ask_node.mbt`).
+// Separate from the built-in vault (`vault_ask_node.mbt`), matching its exact `@sf.ask_what` / `@sf.ask_title` /
+// `@sf.ask_note` / `ask_typed` visual language.
 //
 // Universal external password flow:
-// - Fixed short title ("密码管理器授权") + reason as lead line
-// - Same 5 labelled rows in every state: 请求条目 / 匹配条目 (with source) / 方式 / 允许主机 / 命令 (monospaced, wrapped)
-// - Base path: "这次手动填入（不保存）" is always available (token / login / ssh_key masked input with paste, cleared once sent)
+// - Title: `使用 <bold query/uri>` (matching `vault_title_runs`), reason directly below, wrapped mono command,
+//   matched item or on-demand 1Password picker, concise delivery mode & allowed hosts (warning ink for plaintext).
+// - Base path: "这次手动填入" is always available (token / login / ssh_key masked input with placeholder & paste,
+//   matching `vault_foot_node`'s `ask_typed` layout; cleared once sent).
 // - Desktop 1Password (`@hostapi.passwords()`): offers "用 1Password 查找"; only on press runs `op item list`,
-//   matches via `op_match_items`, shows candidates (picker when >1), then `允许（来自 1Password）` runs `op item get`
+//   matches via `op_match_items`, shows candidate (or picker when >1), then `允许（来自 1Password）` runs `op item get`
 //   and forwards through `password.approve(provider="1password")`. Never runs `op` before press.
 // - Android Autofill (`@hostapi.autofill()`): offers "从密码管理器填入" when request has a host; calls `autofill_ask(host)`,
 //   takes login via `autofill_take`, calls `autofill_end`, fills typed fields, approves with `provider="typed"`.
@@ -48,31 +50,15 @@ pub fn password_ask_reset() -> Unit {
 
 ///|
 // kept across runs: immutable styles
-let pw_card_body : @ui.Style = @ui.css("w=Full gap=S1_5")
-
-///|
-// kept across runs: immutable styles
 let pw_card_foot_col : @ui.Style = @ui.css("w=Full gap=S2")
 
 ///|
 // kept across runs: immutable styles
-let pw_detail_row : @ui.Style = @ui.css("w=Full gap=S0_5")
+let pw_detail_row : @ui.Style = @ui.css("w=Full gap=S1")
 
 ///|
-// kept across runs: immutable styles
-let pw_detail_strong : @ui.TextStyle = @ui.text_style(size=Ui, leading=L5, weight=Medium, color=Fg, w=Full)
-
-///|
-// kept across runs: immutable styles
-let pw_detail_muted : @ui.TextStyle = @ui.text_style(size=Caption, leading=L4_75, color=Muted, w=Full)
-
-///|
-// kept across runs: immutable styles
-let pw_detail_value : @ui.TextStyle = @ui.text_style(size=Caption, leading=L4_75, color=Fg, w=Full)
-
-///|
-// kept across runs: immutable styles
-let pw_command_style : @ui.TextStyle = @ui.text_style(size=Caption, leading=L4_75, color=Fg, wrap=true, w=Full)
+// kept across runs: immutable styles (matches `ask_command`, wrapped so full command is always readable)
+let pw_command_style : @ui.TextStyle = @ui.text_style(size=Caption, leading=L4_75, color=Muted, wrap=true, w=Full)
 
 ///|
 fn pw_provider_label(provider : String) -> String {
@@ -94,27 +80,38 @@ fn pw_mode_label(mode : String) -> String {
 }
 
 ///|
-fn pw_requested_text(a : PasswordAsked) -> String {
-  if a.query != "" && a.uri != "" && a.query != a.uri {
-    a.query + " · " + a.uri
-  } else if a.query != "" {
-    a.query
+fn pw_title_runs(a : PasswordAsked) -> Array[@ui.Run] {
+  let t = @sf.theme()
+  let named = fn(n : String) { @ui.span(n, weight=600, color=t.p.text) }
+  let words = fn(w : String) { @ui.span(w, weight=400, color=t.p.text) }
+  let target = if a.query != "" { a.query } else { a.uri }
+  if target != "" {
+    fill_named("android-settings.vault.ask.use", [("name", target)], named, words)
   } else {
-    a.uri
+    [words(tr("web-pages.passwords.card.title"))]
   }
 }
 
 ///|
-fn pw_labelled_runs(label : String, value : String, emphasis~ : Bool = false, warn~ : Bool = false) -> Array[@ui.Run] {
+fn pw_delivery_runs(a : PasswordAsked) -> Array[@ui.Run] {
   let t = @sf.theme()
-  let val_color = if warn { t.p.warn_ink } else { t.p.text }
-  let val_weight = if emphasis { 600 } else { 400 }
-  [@ui.span(label, color=t.p.muted), @ui.span(value, weight=val_weight, color=val_color)]
+  let runs : Array[@ui.Run] = []
+  let risky = a.mode == "env" || a.mode == "file"
+  if a.mode != "" {
+    runs.push(@ui.span(pw_mode_label(a.mode), color=if risky { t.p.warn_ink } else { t.p.muted }))
+  }
+  if !a.hosts.is_empty() {
+    if !runs.is_empty() {
+      runs.push(@ui.span("，", color=t.p.muted))
+    }
+    runs.push(@ui.span(fill("web-pages.passwords.card.hosts", [("hosts", a.hosts.join(", "))]), color=t.p.muted))
+  }
+  runs
 }
 
 ///|
-/// Render the body details of an external password request (same 5 labelled rows in every state:
-/// 请求条目 → 匹配条目 → 方式 → 允许主机 → 命令).
+/// Render the body details of an external password request, matching `vault_asked_node`'s hierarchy:
+/// title (`使用 <bold name>`) -> reason -> matched item / 1Password picker -> wrapped mono command -> delivery & hosts.
 pub fn password_ask_details_node(
   v : @view.View,
   ask : () -> PasswordAsked,
@@ -122,23 +119,14 @@ pub fn password_ask_details_node(
   has_op_matched? : () -> Bool = fn() { false },
 ) -> Unit {
   v.box(fn(b) {
-    @sf.style_node(b, fn() { pw_card_body })
-    // Fixed short title
-    @sf.words_node(b, fn() { tr("web-pages.passwords.card.title") }, fn() { pw_detail_strong }) |> ignore
-    // Reason as lead line
+    @sf.style_node(b, fn() { @sf.ask_what })
+    // 1. Title: 使用 <bold query/uri>
+    vault_runs_node(b, fn() { pw_title_runs(ask()) }, @sf.ask_title) |> ignore
+    // 2. Reason directly, no label
     b.show(fn() { ask().reason != "" }, fn(s) {
       @sf.words_node(s, fn() { ask().reason }, fn() { @sf.ask_note }) |> ignore
     })
-    // 1. Requested item (query · uri) — shown in every state
-    b.show(fn() { ask().query != "" || ask().uri != "" }, fn(s) {
-      vault_runs_node(
-        s,
-        fn() { pw_labelled_runs(tr("web-pages.passwords.card.labelRequest"), pw_requested_text(ask())) },
-        pw_detail_value,
-      )
-      |> ignore
-    })
-    // 2. Matched item with its source (Bitwarden / on-demand 1Password candidates)
+    // 3. Matched item / on-demand 1Password candidates
     match op_matched {
       Some(render_op) =>
         b.show(has_op_matched, fn(s) {
@@ -152,39 +140,25 @@ pub fn password_ask_details_node(
         s,
         fn() {
           let a = ask()
+          let t = @sf.theme()
           let src = pw_provider_label(a.provider)
-          pw_labelled_runs(tr("web-pages.passwords.card.labelMatched"), a.matched_item_name + "（" + src + "）", emphasis=true)
+          [
+            @ui.span(tr("web-pages.passwords.card.labelMatched"), color=t.p.muted),
+            @ui.span(a.matched_item_name, weight=500, color=t.p.text),
+            @ui.span("（" + src + "）", color=t.p.muted),
+          ]
         },
-        pw_detail_strong,
+        @sf.ask_note,
       )
       |> ignore
     })
-    // 3. Delivery mode (proxy / env / file / ssh — env & file highlighted as warning)
-    b.show(fn() { ask().mode != "" }, fn(s) {
-      vault_runs_node(
-        s,
-        fn() {
-          let m = ask().mode
-          pw_labelled_runs(tr("web-pages.passwords.card.labelMode"), pw_mode_label(m), warn=m == "env" || m == "file")
-        },
-        pw_detail_value,
-      )
-      |> ignore
-    })
-    // 4. Allowed hosts
-    b.show(fn() { !ask().hosts.is_empty() }, fn(s) {
-      vault_runs_node(
-        s,
-        fn() { pw_labelled_runs(tr("web-pages.passwords.card.labelHosts"), ask().hosts.join(", ")) },
-        pw_detail_value,
-      )
-      |> ignore
-    })
-    // 5. Command (monospaced, wrapped, never ellipsised)
+    // 4. Command in quiet mono (wrapped, never ellipsised)
     b.show(fn() { ask().command != "" }, fn(s) {
-      @sf.style_node(s, fn() { pw_detail_row })
-      @sf.words_node(s, fn() { tr("web-pages.passwords.card.labelCommand") }, fn() { pw_detail_muted }) |> ignore
       vault_runs_node(s, fn() { [@ui.span(ask().command, mono=true)] }, pw_command_style) |> ignore
+    })
+    // 5. Delivery mode & allowed hosts (warning ink for plaintext env/file)
+    b.show(fn() { ask().mode != "" || !ask().hosts.is_empty() }, fn(s) {
+      vault_runs_node(s, fn() { pw_delivery_runs(ask()) }, @sf.ask_note) |> ignore
     })
   })
   |> ignore
@@ -293,6 +267,38 @@ pub fn password_card_node(
       af_host_ref.val = host
       af_asking.set(true)
     }
+  }
+
+  let approve_typed = fn() {
+    let a = @signals.untracked(ask)
+    if a.request == "" || pw_pending.contains(a.request) || @signals.untracked(typed_empty) {
+      return
+    }
+    let params : Array[(String, Json)] = [
+      ("workspace", str(@signals.untracked(ws))),
+      ("request", str(a.request)),
+      ("provider", str("typed")),
+      ("matchedName", str(if a.query != "" { a.query } else { a.uri })),
+    ]
+    if a.kind == "ssh_key" || a.mode == "ssh" {
+      params.push(("privateKey", str(typed_ssh_field.text())))
+    } else if a.kind == "login" {
+      params.push(("username", str(typed_user_field.text())))
+      params.push(("password", str(typed_pass_field.text())))
+    } else {
+      params.push(("value", str(typed_value_field.text())))
+    }
+    pw_pending[a.request] = true
+    (core.call)("password.approve", obj(params), fn(res) {
+      pw_pending.remove(a.request)
+      match res {
+        Ok(_) => {
+          clear_typed()
+          pw_typed_open.remove(a.request)
+        }
+        Err(e) => (core.say)(error_text(e))
+      }
+    })
   }
 
   let deny_call = fn() {
@@ -471,39 +477,48 @@ pub fn password_card_node(
       ask,
       has_op_matched=fn() { op_step.get() == "candidates" },
       op_matched=Some(fn(s) {
-        vault_runs_node(
-          s,
-          fn() {
-            match selected_op_item() {
-              Some(it) => {
-                let suffix = if it.vault != "" { "（1Password · " + it.vault + "）" } else { "（1Password）" }
-                pw_labelled_runs(tr("web-pages.passwords.card.labelMatched"), it.title + suffix, emphasis=true)
-              }
-              None => []
-            }
-          },
-          pw_detail_strong,
-        )
-        |> ignore
-        s.show(
+        s.pick(
           fn() {
             let _ = op_candidates_ver.get()
             op_candidates_ref.val.length() > 1
           },
-          fn(ps) {
-            @sf.select_node(
-              ps,
-              fn() { op_picked_id.get() },
-              fn() {
-                let _ = op_candidates_ver.get()
-                op_candidates_ref.val.map(fn(it) {
-                  let lbl = if it.vault != "" { it.title + " · " + it.vault } else { it.title }
-                  (it.id, lbl)
-                })
-              },
-              fn(id) { op_picked_id.set(id) },
-              label=fn() { tr("web-pages.passwords.card.opPick") },
-            )
+          fn(ps, multiple) {
+            if multiple {
+              @sf.select_node(
+                ps,
+                fn() { op_picked_id.get() },
+                fn() {
+                  let _ = op_candidates_ver.get()
+                  op_candidates_ref.val.map(fn(it) {
+                    let lbl = if it.vault != "" { it.title + "（" + it.vault + "）" } else { it.title }
+                    (it.id, lbl)
+                  })
+                },
+                fn(id) { op_picked_id.set(id) },
+                label=fn() { tr("web-pages.passwords.card.opPick") },
+                whole=true,
+              )
+            } else {
+              vault_runs_node(
+                ps,
+                fn() {
+                  let t = @sf.theme()
+                  match selected_op_item() {
+                    Some(it) => {
+                      let suffix = if it.vault != "" { "（1Password / " + it.vault + "）" } else { "（1Password）" }
+                      [
+                        @ui.span(tr("web-pages.passwords.card.labelMatched"), color=t.p.muted),
+                        @ui.span(it.title, weight=500, color=t.p.text),
+                        @ui.span(suffix, color=t.p.muted),
+                      ]
+                    }
+                    None => []
+                  }
+                },
+                @sf.ask_note,
+              )
+              |> ignore
+            }
           },
         )
       }),
@@ -531,7 +546,6 @@ pub fn password_card_node(
         match mode {
           "typed" => {
             @sf.style_node(p, fn() { pw_card_foot_col })
-            @sf.words_node(p, fn() { tr("web-pages.passwords.card.typedNote") }, fn() { pw_detail_muted }) |> ignore
             p.pick(
               fn() {
                 let a = ask()
@@ -544,91 +558,62 @@ pub fn password_card_node(
                 }
               },
               fn(fp, fkind) {
-                @sf.style_node(fp, fn() { pw_card_body })
+                @sf.style_node(fp, fn() { ask_typed })
                 match fkind {
                   "login" => {
-                    @sf.field_node(fp, fn() { tr("web-pages.passwords.card.typedUsername") }, fn(f) {
-                      @sf.input_node(
-                        f,
-                        typed_user_field,
-                        label=tr("web-pages.passwords.card.typedUsername"),
-                        solid=true,
-                        edited=bump_typed,
-                      )
-                      |> ignore
-                    })
-                    @sf.field_node(fp, fn() { tr("web-pages.passwords.card.typedPassword") }, fn(f) {
-                      @sf.input_node(
-                        f,
-                        typed_pass_field,
-                        label=tr("web-pages.passwords.card.typedPassword"),
-                        solid=true,
-                        secret=true,
-                        edited=bump_typed,
-                      )
-                      |> ignore
-                    })
+                    @sf.input_node(
+                      fp,
+                      typed_user_field,
+                      placeholder=tr("web-pages.passwords.card.typedUsername"),
+                      solid=true,
+                      card_words=true,
+                      edited=bump_typed,
+                    )
+                    |> ignore
+                    @sf.input_node(
+                      fp,
+                      typed_pass_field,
+                      placeholder=tr("web-pages.passwords.card.typedPassword"),
+                      solid=true,
+                      secret=true,
+                      card_words=true,
+                      edited=bump_typed,
+                      submitted=fn(_) { approve_typed() },
+                    )
+                    |> ignore
                   }
                   "ssh" =>
-                    @sf.field_node(fp, fn() { tr("web-pages.passwords.card.typedSshKey") }, fn(f) {
-                      @sf.textarea_node(
-                        f,
-                        typed_ssh_field,
-                        label=tr("web-pages.passwords.card.typedSshKey"),
-                        edited=bump_typed,
-                      )
-                      |> ignore
-                    })
+                    @sf.textarea_node(
+                      fp,
+                      typed_ssh_field,
+                      rows=4,
+                      placeholder=tr("web-pages.passwords.card.typedSshKey"),
+                      solid=true,
+                      card_words=true,
+                      edited=bump_typed,
+                    )
+                    |> ignore
                   _ =>
-                    @sf.field_node(fp, fn() { tr("web-pages.passwords.card.typedValue") }, fn(f) {
-                      @sf.input_node(
-                        f,
-                        typed_value_field,
-                        label=tr("web-pages.passwords.card.typedValue"),
-                        solid=true,
-                        secret=true,
-                        edited=bump_typed,
-                      )
-                      |> ignore
-                    })
+                    @sf.input_node(
+                      fp,
+                      typed_value_field,
+                      placeholder=tr("web-pages.passwords.card.typedValue"),
+                      solid=true,
+                      secret=true,
+                      card_words=true,
+                      edited=bump_typed,
+                      submitted=fn(_) { approve_typed() },
+                    )
+                    |> ignore
                 }
               },
             )
+            @sf.words_node(p, fn() { tr("web-pages.passwords.card.typedNote") }, fn() { @sf.ask_note }) |> ignore
             @sf.ask_buttons_node(p, fn(row) {
               @sf.button_node(
                 row,
                 fn() { tr("web-pages.passwords.card.approveTyped") },
-                fn() {
-                  let a = @signals.untracked(ask)
-                  if a.request == "" || pw_pending.contains(a.request) {
-                    return
-                  }
-                  let params : Array[(String, Json)] = [
-                    ("workspace", str(@signals.untracked(ws))),
-                    ("request", str(a.request)),
-                    ("provider", str("typed")),
-                    ("matchedName", str(if a.query != "" { a.query } else { a.uri })),
-                  ]
-                  if a.kind == "ssh_key" || a.mode == "ssh" {
-                    params.push(("privateKey", str(typed_ssh_field.text())))
-                  } else if a.kind == "login" {
-                    params.push(("username", str(typed_user_field.text())))
-                    params.push(("password", str(typed_pass_field.text())))
-                  } else {
-                    params.push(("value", str(typed_value_field.text())))
-                  }
-                  pw_pending[a.request] = true
-                  (core.call)("password.approve", obj(params), fn(res) {
-                    pw_pending.remove(a.request)
-                    match res {
-                      Ok(_) => {
-                        clear_typed()
-                        pw_typed_open.remove(a.request)
-                      }
-                      Err(e) => (core.say)(error_text(e))
-                    }
-                  })
-                },
+                approve_typed,
                 tone=Primary,
                 disabled=fn() { busy() || typed_empty() },
                 card_words=true,
@@ -744,24 +729,22 @@ pub fn password_card_node(
             |> ignore
           "disconnected" => {
             @sf.style_node(p, fn() { pw_card_foot_col })
-            @sf.words_node(
-              p,
-              fn() {
-                if af_asking.get() {
-                  tr("web-pages.passwords.card.autofillWaiting")
-                } else {
-                  match op_step.get() {
-                    "listing" => tr("web-pages.passwords.card.finding1Password")
-                    "empty" => tr("web-pages.passwords.card.opNoMatch")
-                    "notSignedIn" => tr("web-pages.passwords.opNotSignedInGuide")
-                    "notInstalled" => tr("web-pages.passwords.opNotInstalledGuide")
-                    _ => tr("web-pages.passwords.card.disconnectedGuide")
-                  }
+            let status_note = fn() {
+              if af_asking.get() {
+                tr("web-pages.passwords.card.autofillWaiting")
+              } else {
+                match op_step.get() {
+                  "listing" => tr("web-pages.passwords.card.finding1Password")
+                  "empty" => tr("web-pages.passwords.card.opNoMatch")
+                  "notSignedIn" => tr("web-pages.passwords.opNotSignedInGuide")
+                  "notInstalled" => tr("web-pages.passwords.opNotInstalledGuide")
+                  _ => if !can_op() && !can_autofill() { tr("web-pages.passwords.card.disconnectedGuide") } else { "" }
                 }
-              },
-              fn() { pw_detail_muted },
-            )
-            |> ignore
+              }
+            }
+            p.show(fn() { status_note() != "" }, fn(s) {
+              @sf.words_node(s, status_note, fn() { @sf.ask_note }) |> ignore
+            })
             @sf.ask_buttons_node(p, fn(row) {
               row.show(can_op, fn(s) {
                 @sf.button_node(
@@ -828,7 +811,7 @@ pub fn password_card_node(
                   _ => tr("web-pages.passwords.card.lockedGuide")
                 }
               },
-              fn() { pw_detail_muted },
+              fn() { @sf.ask_note },
             )
             |> ignore
             @sf.ask_buttons_node(p, fn(row) {
@@ -895,7 +878,7 @@ pub fn password_card_node(
                   _ => tr("web-pages.passwords.card.notFoundGuide")
                 }
               },
-              fn() { pw_detail_muted },
+              fn() { @sf.ask_note },
             )
             |> ignore
             @sf.ask_buttons_node(p, fn(row) {
@@ -968,7 +951,7 @@ pub fn password_card_node(
             |> ignore
           }
           "elsewhere" =>
-            @sf.words_node(p, fn() { tr("web-pages.passwords.card.elsewhere") }, fn() { pw_detail_muted }) |> ignore
+            @sf.words_node(p, fn() { tr("web-pages.passwords.card.elsewhere") }, fn() { @sf.ask_note }) |> ignore
           _ => ()
         }
       },
@@ -1009,7 +992,7 @@ pub fn password_outcome_node(
         _ => tr("web-pages.passwords.card.expired")
       }
     },
-    fn() { pw_detail_muted },
+    fn() { @sf.ask_note },
   )
   |> ignore
 }
