@@ -681,20 +681,21 @@ pub fn Store::card_at(
 
 /// Withdraw one exact card posted by `agent` at `(thread_id, ts)` by inserting into `closed_cards`.
 /// SQLite triggers remove it from `pending_cards` / `pending_system_cards`.
+/// Returns `Ok(Some(n))` with the closed entry number when found, or `Ok(None)` if no matching card exists.
 pub fn Store::withdraw_card(
   self : Store,
   agent : String,
   thread_id : Int64,
   ts : String,
   at_ms : Int64,
-) -> Result[Bool, sql_db::SqlError] {
-  with_write_tx(self.db, "st_withdraw_card", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+) -> Result[Option[Int64], sql_db::SqlError] {
+  with_write_tx(self.db, "st_withdraw_card", fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
     let row = match t.first(
       "SELECT n FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 AND (card IS NOT NULL OR options IS NOT NULL) LIMIT 1",
       [sql_db::int64_to_json(thread_id), base_codec::json_str(ts), base_codec::json_str(agent)],
     ) {
       Ok(Some(r)) => r
-      Ok(None) => return Ok(false)
+      Ok(None) => return Ok(None)
       Err(e) => return Err(e)
     }
     let msg_n = row_i64(row, "n")
@@ -702,7 +703,7 @@ pub fn Store::withdraw_card(
       "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
       [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(msg_n), base_codec::json_str(agent), sql_db::int64_to_json(at_ms)],
     ) {
-      Ok(_) => Ok(true)
+      Ok(_) => Ok(Some(msg_n))
       Err(e) => Err(e)
     }
   })
@@ -723,6 +724,26 @@ pub fn Store::has_pending_card(
   }
 }
 
+/// Whether `thread_id` has a visible message posted by `agent` at `ts` that can serve as `about` for `need_human`:
+/// must be `author_kind = 'agent'`, `author = agent`, not a proposal, and not an already-closed/withdrawn card.
+pub fn Store::is_own_visible_asking_message(
+  self : Store,
+  agent : String,
+  thread_id : Int64,
+  ts : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT 1 AS ok FROM entries e WHERE e.thread = ?1 AND e.ts = ?2 AND e.kind = 'message'" +
+    " AND e.author_kind = 'agent' AND e.author = ?3 AND e.proposal IS NULL" +
+    " AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n) LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(ts), base_codec::json_str(agent)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
 /// Whether `thread_id` has a visible message with `ts`.
 pub fn Store::has_visible_message(
   self : Store,
@@ -732,6 +753,85 @@ pub fn Store::has_visible_message(
   match self.db.first(
     "SELECT 1 AS ok FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
     [sql_db::int64_to_json(thread_id), base_codec::json_str(ts)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// Whether `thread_id` was archived by hand (1:1 with Node `store.ts:2510` `manuallyArchived`).
+pub fn Store::thread_manually_archived(
+  self : Store,
+  thread_id : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  let row = match self.db.first(
+    "SELECT hidden_at, hidden_by FROM threads WHERE id = ?1 LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(false)
+    Err(e) => return Err(e)
+  }
+  let has_hidden = row_i64_opt(row, "hidden_at").is_some()
+  let has_live_session = match self.db.first(
+    "SELECT 1 AS ok FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_at IS NULL LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e)
+  }
+  let has_any_session = match self.db.first(
+    "SELECT 1 AS ok FROM thread_sessions WHERE thread = ?1 LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e)
+  }
+  let out_of_lists = has_hidden || (has_any_session && !has_live_session)
+  if !out_of_lists {
+    return Ok(false)
+  }
+  if row_str_opt(row, "hidden_by") == Some("manual") {
+    return Ok(true)
+  }
+  match self.db.first(
+    "SELECT 1 AS ok FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1 AND s.archived_by = 'manual' LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// Whether `session_key` has joined `thread_id` (regardless of `left_at`).
+pub fn Store::is_session_in_thread(
+  self : Store,
+  thread_id : Int64,
+  session_key : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT 1 AS ok FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+/// Whether `session_key` is currently following `thread_id` (`left_at IS NULL`).
+pub fn Store::is_session_following_thread(
+  self : Store,
+  thread_id : Int64,
+  session_key : String,
+) -> Result[Bool, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT 1 AS ok FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL LIMIT 1",
+    [sql_db::int64_to_json(thread_id), base_codec::json_str(session_key)],
   ) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)

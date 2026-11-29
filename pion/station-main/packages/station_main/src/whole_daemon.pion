@@ -2463,59 +2463,6 @@ struct WholeRuntimeState {
   bg_sids : BgSidAllocator
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
-  memory_sync : station_whole::ActiveMemorySync
-}
-
-fn collect_memory_sync_peers(ctx : DaemonCtx) -> Map[String, Array[String]] {
-  let out : Map[String, Array[String]] = Map::new()
-  if !ctx.cloud.peers_current {
-    return out
-  }
-  let cs = match ctx.cloud.state {
-    Some(s) => s
-    None => return out
-  }
-  // Task-only rigs keep no workspace memory and never initiate memory sync.
-  if cs.rig.is_some() {
-    return out
-  }
-  let self_id = cs.station
-  let add_peers = fn(ws : String, raw_peers : Array[base_codec::Json]) -> Unit {
-    if ws.length() == 0 { return }
-    let ids : Array[String] = []
-    for i in 0..<raw_peers.length() {
-      match base_codec::json_get(raw_peers[i], "id") {
-        Some(base_codec::Json::Str(pid)) => {
-          if pid.length() == 64 && pid != self_id {
-            ids.push(pid)
-          }
-        }
-        _ => ()
-      }
-    }
-    if ids.length() > 0 {
-      out.set(ws, ids)
-    }
-  }
-  add_peers(cs.workspace, cs.peers)
-  for ji in 0..<cs.joined.length() {
-    add_peers(cs.joined[ji].workspace, cs.joined[ji].peers)
-  }
-  out
-}
-
-fn build_memory_sync_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> station_whole::PeerSessionHooks {
-  let cloud_origin_opt : Option[String] = match ctx.cloud.state {
-    Some(cs) if cs.origin.length() > 0 => Some(cs.origin)
-    _ => None
-  }
-  let _ = st
-  station_whole::PeerSessionHooks::{
-    on_session_archived: None,
-    profiles_json: None,
-    agent_home: None,
-    cloud_origin: cloud_origin_opt,
-  }
 }
 
 fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
@@ -9691,26 +9638,84 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           },
         )
       })
-      core.agents.on_slack_api = Some(fn(
-        _session : String,
-        method : String,
-        params : base_codec::Json,
+      let collect_ws_connect_meta = fn(caller_ws : String, want_kind : String) -> (Array[String], Map[String, String], Map[String, String]) {
+        let allowed : Array[String] = []
+        let bot_names : Map[String, String] = Map::new()
+        let bound_runtimes : Map[String, String] = Map::new()
+        let live_cfg = live_config_raw(core, ctx.cfg_raw)
+        match base_codec::json_get(live_cfg, "connects") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for i in 0..<xs.length() {
+              let c = xs[i]
+              let cid = match base_codec::json_get(c, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+              let kind = match base_codec::json_get(c, "kind") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+              let enabled = match base_codec::json_get(c, "enabled") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+              if cid.length() == 0 || !enabled || kind != want_kind { continue }
+              let c_ws = match connect_meta.get(cid) {
+                Some(m) => m.ws
+                None => match base_codec::json_get(c, "workspace") {
+                  Some(base_codec::Json::Str(w)) if w.length() > 0 => w
+                  _ => core.config.home_workspace
+                }
+              }
+              if c_ws != caller_ws { continue }
+              allowed.push(cid)
+              match base_codec::json_get(c, "slack") {
+                Some(sl) => match base_codec::json_get(sl, "botName") {
+                  Some(base_codec::Json::Str(bn)) if bn.length() > 0 => bot_names.set(cid, bn)
+                  _ => ()
+                }
+                None => ()
+              }
+              match base_codec::json_get(c, "bind") {
+                Some(bd) => match base_codec::json_get(bd, "runtime") {
+                  Some(base_codec::Json::Str(rt)) if rt.length() > 0 => bound_runtimes.set(cid, rt)
+                  _ => ()
+                }
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        (allowed, bot_names, bound_runtimes)
+      }
+      core.agents.this_station_id = ctx.station_key.id
+      core.agents.this_station_name = match ctx.cloud.state {
+        Some(cs) => cs.name.trim()
+        None => ""
+      }
+      core.agents.on_resolve_slack_connect = Some(fn(
+        caller_ws : String,
         via : Option[String],
         bot : Option[String],
+        runtime_opt : Option[String],
+      ) -> Result[String, String] {
+        let (allowed, bot_names, bound_runtimes) = collect_ws_connect_meta(caller_ws, "slack")
+        connects.resolve_slack_connect(allowed, via, bot, runtime_opt, bot_names, bound_runtimes)
+      })
+      core.agents.on_slack_api = Some(fn(
+        _caller_ws : String,
+        _session : String,
+        connect_id : String,
+        method : String,
+        params : base_codec::Json,
         _save_files : Bool,
       ) -> Result[String, String] {
-        match connects.call_slack_api(via, bot, method, params) {
+        match connects.call_slack_api(connect_id, method, params) {
           Ok(j) => Ok(base_codec::json_stringify(j))
           Err(e) => Err(e)
         }
       })
       core.agents.on_feishu_api = Some(fn(
+        caller_ws : String,
         _session : String,
         method : String,
         params : base_codec::Json,
         via : Option[String],
       ) -> Result[String, String] {
-        match connects.call_feishu_api(via, method, params) {
+        let (allowed, _, _) = collect_ws_connect_meta(caller_ws, "feishu")
+        match connects.call_feishu_api(allowed, via, method, params) {
           Ok(j) => Ok(base_codec::json_stringify(j))
           Err(e) => Err(e)
         }
@@ -10487,7 +10492,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         bg_sids: BgSidAllocator::new(),
         station_marks: station_marks,
         marks_write_seq: 0,
-        memory_sync: station_whole::ActiveMemorySync::new(station_whole::ShareOsSync::new(ctx.ops_fs, ctx.station_key.id)),
       }
       core.api.hooks.resolved_update_channel = Some(fn() -> String {
         resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
@@ -10714,7 +10718,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
               recover_pending_workspace_join(ctx, st)
               run_pending_project_rename_continuations(ctx, st)
               w17e4d_on_predecessor_gone(ctx, st)
-              st.memory_sync.mark_all_dirty(st.core.config.allowed_workspaces, host_shim::now_ms())
               // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
               st.remote_outbox.load_pending_closes(
                 host_shim::now_ms(),
@@ -12714,21 +12717,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             // timer: periodic jobs and remote upkeep (10m)
             st.next_upkeep_ms = now + WHOLE_UPKEEP_EVERY_MS
           }
-          // Active workspace MEMORY.md & skills cross-station sync (debounced + periodic reconcile).
-          if st.core.store.require_open().is_ok() {
-            let mem_peers = collect_memory_sync_peers(ctx)
-            if mem_peers.length() > 0 {
-              let mhooks = build_memory_sync_hooks(ctx, st)
-              let _ = st.memory_sync.tick(st.core, mem_peers, now, mhooks, fn(
-                peer_id : String,
-                ws_id : String,
-                req_j : base_codec::Json,
-                cb : (Result[base_codec::Json, String]) -> Unit,
-              ) -> Unit {
-                ctx.ask_peer_rpc(peer_id, ws_id, req_j, cb)
-              })
-            }
-          }
         }
         None => ()
       }
@@ -12737,9 +12725,6 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           copilot_recheck_recipients(ctx, st)
-          if ctx.cloud.peers_current {
-            st.memory_sync.mark_all_dirty(st.core.config.allowed_workspaces, host_shim::now_ms())
-          }
           // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
           let now_s = w_s.to_double()
           let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)

@@ -203,6 +203,40 @@ pub fn emit_thread_message_sse(
   let _ = events.emit("thread", ev_payload, ev_target, now_ms, None)
 }
 
+/// Emit a `"thread"` SSE event for metadata/title updates or card closure (`closed: n`).
+pub fn emit_thread_change_sse(
+  events : station_api::EventsHub,
+  ws : String,
+  tid : Int64,
+  closed_n : Option[Int64],
+  now_ms : Int64,
+) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_int64(tid)),
+    ("entries", base_codec::json_arr([])),
+  ]
+  match closed_n {
+    Some(cn) => fields.push(("closed", base_codec::json_int64(cn)))
+    None => ()
+  }
+  let ev_target = station_api::EventTarget::{
+    lang: None,
+    viewer: None,
+    device: None,
+    email: None,
+    workspace: Some(ws),
+    subs: None,
+    read_only: None,
+    managers: None,
+    vault: None,
+    sees_ws: Some(Some(ws)),
+    sees_session: None,
+    sees_thread: None,
+    sees_job: None,
+  }
+  let _ = events.emit("thread", base_codec::json_obj(fields), ev_target, now_ms, None)
+}
+
 // ---------------------------------------------------------------------------
 // String / UTF-8 / path helpers
 // ---------------------------------------------------------------------------

@@ -2530,75 +2530,122 @@ fn ConnectsOsRuntime::comma_await_ask(
   Err("Comma ask abandoned")
 }
 
+/// Resolve the Slack connect ID for a session strictly within `allowed_ids` (same workspace).
+/// 1:1 with Node `slackConnectOf`:
+/// - Explicit `via` must be in `allowed_ids` and be a running Slack connector (never falls back).
+/// - Explicit `bot` matches connect ID or `bot_names[cid]` case-insensitively within `allowed_ids`.
+/// - Otherwise picks the sole Slack bot in `allowed_ids`, or the sole one bound to `runtime_opt`.
+/// - Error messages NEVER mention connect IDs outside `allowed_ids`.
+pub fn ConnectsOsRuntime::resolve_slack_connect(
+  self : ConnectsOsRuntime,
+  allowed_ids : Array[String],
+  via : Option[String],
+  bot : Option[String],
+  runtime_opt : Option[String],
+  bot_names : Map[String, String],
+  bound_runtimes : Map[String, String],
+) -> Result[String, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let slack_ids : Array[String] = []
+  for i in 0..<allowed_ids.length() {
+    let cid = allowed_ids[i]
+    match self.connectors.get(cid) {
+      Some(ConnectorEntry::Slack(_)) => slack_ids.push(cid)
+      _ => ()
+    }
+  }
+  let named = fn(cid : String) -> String {
+    match bot_names.get(cid) {
+      Some(bn) if bn.length() > 0 => cid + " (" + bn + ")"
+      _ => cid
+    }
+  }
+  let named_list = fn() -> String {
+    if slack_ids.length() == 0 {
+      return "none"
+    }
+    let parts : Array[String] = []
+    for i in 0..<slack_ids.length() {
+      parts.push(named(slack_ids[i]))
+    }
+    parts.join(", ")
+  }
+  match via {
+    Some(cid) if cid.length() > 0 => {
+      if bot.is_none() {
+        if !str_arr_contains(slack_ids, cid) {
+          return Err("Slack connect \"" + cid + "\" is not available in this chat's workspace")
+        }
+        return Ok(cid)
+      }
+    }
+    _ => ()
+  }
+  match bot {
+    Some(b) => {
+      let bl = jscase::lower(b.trim())
+      for i in 0..<slack_ids.length() {
+        let cid = slack_ids[i]
+        if jscase::lower(cid) == bl {
+          return Ok(cid)
+        }
+        match bot_names.get(cid) {
+          Some(bn) if jscase::lower(bn.trim()) == bl => return Ok(cid)
+          _ => ()
+        }
+      }
+      return Err("no Slack bot \"" + b + "\" here; bot is one of: " + named_list())
+    }
+    None => ()
+  }
+  if slack_ids.length() == 0 {
+    return Err("this station has no Slack bot in this chat's workspace")
+  }
+  if slack_ids.length() == 1 {
+    return Ok(slack_ids[0])
+  }
+  match runtime_opt {
+    Some(rt) if rt.length() > 0 => {
+      let bound : Array[String] = []
+      for i in 0..<slack_ids.length() {
+        let cid = slack_ids[i]
+        match bound_runtimes.get(cid) {
+          Some(br) if br == rt => bound.push(cid)
+          _ => ()
+        }
+      }
+      if bound.length() == 1 {
+        return Ok(bound[0])
+      }
+    }
+    _ => ()
+  }
+  Err("this chat has no Slack bot of its own: give bot= one of: " + named_list())
+}
+
 pub fn ConnectsOsRuntime::call_slack_api(
   self : ConnectsOsRuntime,
-  connect_id : Option[String],
-  bot : Option[String],
+  connect_id : String,
   method : String,
   params : base_codec::Json,
 ) -> Result[base_codec::Json, String] {
   if self.stopped {
     return Err("connects runtime is stopped")
   }
-  let mut target_id : Option[String] = None
-  match connect_id {
-    Some(cid) => {
-      if cid.length() > 0 {
-        match self.connectors.get(cid) {
-          Some(ConnectorEntry::Slack(_)) => target_id = Some(cid)
-          _ => ()
-        }
-      }
-    }
-    None => ()
-  }
-  if target_id.is_none() {
-    let keys = self.connectors.keys()
-    let slack_ids : Array[String] = []
-    for i in 0..<keys.length() {
-      let k = keys[i]
-      match self.connectors.get(k) {
-        Some(ConnectorEntry::Slack(_)) => slack_ids.push(k)
-        _ => ()
-      }
-    }
-    match bot {
-      Some(b) => {
-        let bl = jscase::lower(b.trim())
-        for i in 0..<slack_ids.length() {
-          if jscase::lower(slack_ids[i]) == bl {
-            target_id = Some(slack_ids[i])
-            break
-          }
-        }
-        if target_id.is_none() {
-          return Err("no Slack bot \"" + b + "\" here")
-        }
-      }
-      None => {
-        if slack_ids.length() == 1 {
-          target_id = Some(slack_ids[0])
-        } else if slack_ids.length() == 0 {
-          return Err("this station has no Slack bot in this chat's workspace")
-        } else {
-          return Err("this chat has no Slack bot of its own: give bot= one of: " + slack_ids.join(", "))
-        }
-      }
-    }
-  }
-  let cid = match target_id {
-    Some(c) => c
-    None => return Err("this station has no Slack bot in this chat's workspace")
-  }
   let tr = self.bridge.transport(async_ws_writes=true)
-  match self.connectors.get(cid) {
+  match self.connectors.get(connect_id) {
     Some(ConnectorEntry::Slack(s)) => s.call_api(tr, method, params)
-    _ => Err("connect " + cid + " is not a Slack bot")
+    _ => Err("connect " + connect_id + " is not a Slack bot")
   }
 }
 
+/// Call Feishu OpenAPI strictly on an authorized connect ID within `allowed_ids` (same workspace).
+/// Never falls back across workspaces or to unrelated bots.
 pub fn ConnectsOsRuntime::call_feishu_api(
   self : ConnectsOsRuntime,
+  allowed_ids : Array[String],
   connect_id : Option[String],
   method : String,
   params : base_codec::Json,
@@ -2606,44 +2653,17 @@ pub fn ConnectsOsRuntime::call_feishu_api(
   if self.stopped {
     return Err("connects runtime is stopped")
   }
-  let mut target_id : Option[String] = None
-  match connect_id {
-    Some(cid) => {
-      if cid.length() > 0 {
-        match self.connectors.get(cid) {
-          Some(ConnectorEntry::Feishu(_)) => target_id = Some(cid)
-          _ => ()
-        }
-      }
-    }
-    None => ()
+  let cid = match connect_id {
+    Some(c) if c.length() > 0 => c
+    _ => return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
   }
-  if target_id.is_none() {
-    let keys = self.connectors.keys()
-    let feishu_ids : Array[String] = []
-    for i in 0..<keys.length() {
-      let k = keys[i]
-      match self.connectors.get(k) {
-        Some(ConnectorEntry::Feishu(_)) => feishu_ids.push(k)
-        _ => ()
-      }
-    }
-    if feishu_ids.length() == 1 {
-      target_id = Some(feishu_ids[0])
-    } else if feishu_ids.length() == 0 {
-      return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
-    } else {
-      return Err("this chat has no Feishu bot of its own, and this workspace has several Feishu bots (" + feishu_ids.join(", ") + ")")
-    }
-  }
-  let cid = match target_id {
-    Some(c) => c
-    None => return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
+  if !str_arr_contains(allowed_ids, cid) {
+    return Err("this session has no Feishu conversation: give to= one of your Feishu chats")
   }
   let tr = self.bridge.transport(async_ws_writes=true)
   match self.connectors.get(cid) {
     Some(ConnectorEntry::Feishu(f)) => f.call_api(tr, method, params)
-    _ => Err("connect " + cid + " is not a Feishu bot")
+    _ => Err("this Feishu connect is not connected")
   }
 }
 

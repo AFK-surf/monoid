@@ -437,7 +437,8 @@ test "whole_agents_mcp_token_lifecycle_wired_catalog_and_strict_state_validation
   wc_assert(parse_turn_declared("all_done", base_codec::json_obj([("done", base_codec::json_str("做完了"))])).is_err(), "all_done with generic done must fail")
   wc_assert(parse_turn_declared("need_human", base_codec::json_obj([("need", base_codec::json_str("please confirm merge"))])).is_ok(), "need_human valid")
   wc_assert(parse_turn_declared("need_human", base_codec::json_obj([])).is_err(), "need_human without need must fail")
-  wc_assert(parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI run finishing"))])).is_ok(), "waiting valid")
+  wc_assert(parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI run finishing")), ("seconds", base_codec::json_int(60))])).is_ok(), "waiting valid")
+  wc_assert(parse_turn_declared("waiting", base_codec::json_obj([("for", base_codec::json_str("CI run finishing"))])).is_err(), "waiting without seconds or watch must fail")
   wc_assert(parse_turn_declared("waiting", base_codec::json_obj([])).is_err(), "waiting without for must fail")
   wc_assert(parse_turn_declared("bogus_kind", base_codec::json_obj([])).is_err(), "bogus_kind must fail")
 

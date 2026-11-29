@@ -670,6 +670,9 @@ pub fn WholeCore::init_pre_handover_with_deps(
   agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
     emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
   })
+  agents.on_thread_change = Some(fn(ws : String, tid : Int64, closed_n : Option[Int64], ts_ms : Int64) -> Unit {
+    emit_thread_change_sse(api.events, ws, tid, closed_n, ts_ms)
+  })
   agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {
     api.events.overview_changed("jobs")
   }
@@ -731,8 +734,16 @@ pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.on_thread_entry = None
+  self.agents.on_thread_change = None
   self.agents.on_external_post = None
   self.agents.on_platform_download = None
+  self.agents.on_resolve_slack_connect = None
+  self.agents.on_slack_api = None
+  self.agents.on_feishu_api = None
+  self.agents.comma_memory_managed_fn = None
+  self.agents.profiles_json_fn = None
+  self.agents.chat_link_fn = None
+  self.agents.session_history_fn = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
@@ -868,6 +879,9 @@ pub fn WholeCore::init_pre_handover(
   })
   agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
     emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
+  })
+  agents.on_thread_change = Some(fn(ws : String, tid : Int64, closed_n : Option[Int64], ts_ms : Int64) -> Unit {
+    emit_thread_change_sse(api.events, ws, tid, closed_n, ts_ms)
   })
   agents.jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
     let _ = store.update_job_state(j)
@@ -1619,8 +1633,16 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
   self.agents.on_thread_entry = None
+  self.agents.on_thread_change = None
   self.agents.on_external_post = None
   self.agents.on_platform_download = None
+  self.agents.on_resolve_slack_connect = None
+  self.agents.on_slack_api = None
+  self.agents.on_feishu_api = None
+  self.agents.comma_memory_managed_fn = None
+  self.agents.profiles_json_fn = None
+  self.agents.chat_link_fn = None
+  self.agents.session_history_fn = None
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()

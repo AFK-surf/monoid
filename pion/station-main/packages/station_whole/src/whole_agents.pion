@@ -377,10 +377,14 @@ pub struct WholeAgents {
   pub mut wired_extra_tool_names : Array[String]
   pub mut on_session_archived_dsb : Option[(String, Array[String], Int64) -> Unit]
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
+  pub mut on_thread_change : Option[(String, Int64, Option[Int64], Int64) -> Unit]
   pub mut on_external_post : Option[(ExternalPostRequest) -> Result[Option[String], String]]
   pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
-  pub mut on_slack_api : Option[(String, String, base_codec::Json, Option[String], Option[String], Bool) -> Result[String, String]]
-  pub mut on_feishu_api : Option[(String, String, base_codec::Json, Option[String]) -> Result[String, String]]
+  pub mut on_resolve_slack_connect : Option[(String, Option[String], Option[String], Option[String]) -> Result[String, String]]
+  pub mut on_slack_api : Option[(String, String, String, String, base_codec::Json, Bool) -> Result[String, String]]
+  pub mut on_feishu_api : Option[(String, String, String, base_codec::Json, Option[String]) -> Result[String, String]]
+  pub mut this_station_id : String
+  pub mut this_station_name : String
   pub mut agent_home_override : Option[String]
   pub mut assets_dir_override : Option[String]
   pub mut comma_memory_managed_fn : Option[(String) -> Bool]
@@ -460,10 +464,14 @@ pub fn WholeAgents::new_with_deps(
     wired_extra_tool_names: [],
     on_session_archived_dsb: None,
     on_thread_entry: None,
+    on_thread_change: None,
     on_external_post: None,
     on_platform_download: None,
+    on_resolve_slack_connect: None,
     on_slack_api: None,
     on_feishu_api: None,
+    this_station_id: "",
+    this_station_name: "",
     agent_home_override: None,
     assets_dir_override: None,
     comma_memory_managed_fn: None,
@@ -2610,27 +2618,84 @@ fn mcp_arg_bool(args : base_codec::Json, key : String) -> Option[Bool] {
 }
 
 fn is_builtin_skill(name : String) -> Bool {
-  let builtins : Array[String] = [
-    "stillfail-chats",
-    "stillfail-jobs",
-    "stillfail-show",
-    "stillfail-viz",
-    "stillfail-browser",
-    "stillfail-login",
-    "stillfail-vault",
-    "stillfail-cron",
-    "stillfail-github-ci",
-    "stillfail-move",
-    "stillfail-leading",
-    "stillfail-projects",
-    "stillfail-feedback",
-  ]
+  if name == "stillfail-feedback" {
+    return false
+  }
+  let builtins = station_sessions::builtin_skill_names()
   for i in 0..<builtins.length() {
     if builtins[i] == name {
       return true
     }
   }
   false
+}
+
+/// Normalize a Feishu OpenAPI path before security checks:
+/// - Strips query (`?...`) and fragment (`#...`).
+/// - Rejects `..`, `//`, `\`, and percent-encoded `.` / `/` / `\` (`%2e`, `%2f`, `%5c`).
+/// - Requires `/open-apis/` prefix.
+fn normalize_feishu_api_path(raw_path : String) -> Result[String, String] {
+  let mut end = raw_path.length()
+  let q = raw_path.index_of("?")
+  if q >= 0 && q < end { end = q }
+  let h = raw_path.index_of("#")
+  if h >= 0 && h < end { end = h }
+  let clean = raw_path.slice(0, end)
+  if !clean.starts_with("/open-apis/") {
+    return Err("feishu path must start with /open-apis/, got " + clean)
+  }
+  let low = jscase::lower(clean)
+  if clean.contains("..") || clean.contains("//") || clean.contains("\\") || low.contains("%2e") || low.contains("%2f") || low.contains("%5c") {
+    return Err("invalid feishu path: path traversal or encoded separators are not allowed")
+  }
+  Ok(clean)
+}
+
+/// Parse `/o/<ws>/<station>/<key>` segments from a chat link, if present.
+/// Returns `Some((ws_seg, station_seg))` for `/o/` links, `None` for non-`/o/` references.
+fn parse_o_link_scope(raw : String) -> Option[(String, String)] {
+  let idx = raw.index_of("/o/")
+  if idx < 0 {
+    return None
+  }
+  let mut rest = raw.slice(idx + 3, raw.length())
+  let q = rest.index_of("?")
+  if q >= 0 { rest = rest.slice(0, q) }
+  let h = rest.index_of("#")
+  if h >= 0 { rest = rest.slice(0, h) }
+  let s1 = rest.index_of("/")
+  if s1 <= 0 { return None }
+  let ws_seg = rest.slice(0, s1)
+  let after_ws = rest.slice(s1 + 1, rest.length())
+  let s2 = after_ws.index_of("/")
+  if s2 <= 0 { return None }
+  let st_seg = after_ws.slice(0, s2)
+  Some((ws_seg, st_seg))
+}
+
+/// Check if an explicit `station` parameter refers to another station (not this station).
+/// Returns `Some(given)` when it targets another station, `None` when omitted or matching this station.
+fn WholeAgents::other_station_arg(self : WholeAgents, station_opt : Option[String]) -> Option[String] {
+  match station_opt {
+    None => None
+    Some(raw) => {
+      let tr = raw.trim()
+      if tr.length() == 0 {
+        return None
+      }
+      let low = jscase::lower(tr)
+      if low == "this station" {
+        return None
+      }
+      if self.this_station_id.length() > 0 && jscase::lower(self.this_station_id) == low {
+        return None
+      }
+      if self.this_station_name.length() > 0 && jscase::lower(self.this_station_name) == low {
+        return None
+      }
+      Some(tr)
+    }
+  }
 }
 
 fn WholeAgents::is_comma_memory_managed(self : WholeAgents, session : String) -> Bool {
@@ -2665,15 +2730,7 @@ fn is_valid_slack_method(method : String) -> Bool {
 }
 
 fn is_slack_write_method(method : String) -> Bool {
-  method == "chat.postMessage" ||
-  method == "chat.postEphemeral" ||
-  method == "chat.update" ||
-  method == "chat.delete" ||
-  method == "chat.scheduleMessage" ||
-  method == "reactions.add" ||
-  method == "reactions.remove" ||
-  method == "pins.add" ||
-  method == "pins.remove"
+  station_tools::is_slack_write(method)
 }
 
 fn truncate_api_reply(text : String, suffix : String) -> String {
@@ -3408,8 +3465,29 @@ fn parse_turn_declared(
     if wt && !has_active_watch {
       return Err("watch: true is for waiting on a watch of yours that runs (job_start with watch); none does: leave it out, or start the watch first")
     }
-    let raw_sc = mcp_arg_int(args, "seconds", 60)
-    let sc = if raw_sc < 10 { 10 } else if raw_sc > 3600 { 3600 } else { raw_sc }
+    let sc = if wt {
+      let raw_sc = mcp_arg_int(args, "seconds", 60)
+      if raw_sc < 10 { 10 } else if raw_sc > 3600 { 3600 } else { raw_sc }
+    } else {
+      let parsed_sc : Option[Int] = match base_codec::json_get(args, "seconds") {
+        Some(base_codec::Json::Num(n, _)) => {
+          if n != n || n < -1000000000.0 || n > 1000000000.0 {
+            None
+          } else {
+            Some(n.to_int())
+          }
+        }
+        Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s.trim()) {
+          Some(v) => Some(v.to_int())
+          None => None
+        }
+        _ => None
+      }
+      match parsed_sc {
+        Some(v) => if v < 10 { 10 } else if v > 3600 { 3600 } else { v }
+        None => return Err("seconds is required for waiting (unless watch is true): how long until the work brings you back")
+      }
+    }
     Ok(station_sessions::TurnDeclared::Waiting(fw, sc, wt))
   } else {
     Err("kind must be \"all_done\", \"need_human\" or \"waiting\", got \"" + kind + "\"")
@@ -3632,8 +3710,14 @@ fn WholeAgents::build_domain_handlers(
             Err(e) => return station_tools::error_reply("card_at failed: " + e.message)
           }
           match st.withdraw_card(session, tid, w_ts, now_ms) {
-            Ok(true) => return station_tools::text_reply("Withdrew the answer card; its message is kept. Continue your work and record the appropriate ending state.")
-            Ok(false) => return station_tools::error_reply("withdraw must name your own message with a card in this conversation")
+            Ok(Some(closed_n)) => {
+              match self.on_thread_change {
+                Some(cb) => cb(caller_ws, tid, Some(closed_n), now_ms)
+                None => ()
+              }
+              return station_tools::text_reply("Withdrew the answer card; its message is kept. Continue your work and record the appropriate ending state.")
+            }
+            Ok(None) => return station_tools::error_reply("withdraw must name your own message with a card in this conversation")
             Err(e) => return station_tools::error_reply("withdraw_card failed: " + e.message)
           }
         }
@@ -3673,6 +3757,60 @@ fn WholeAgents::build_domain_handlers(
         }
       }
 
+      // 2b) Title-only path (1:1 with Node `conversations.ts:361-368`):
+      // When `title` is provided without `text`, `files`, or `card`, ONLY `to` and `title` are allowed.
+      let has_text_key = match base_codec::json_get(eff_args, "text") { None | Some(base_codec::Json::Null) => false, _ => true }
+      let has_files_key = match base_codec::json_get(eff_args, "files") { None | Some(base_codec::Json::Null) => false, _ => true }
+      let has_card_key = match base_codec::json_get(eff_args, "card") { None | Some(base_codec::Json::Null) => false, _ => true }
+      let has_title_key = match base_codec::json_get(eff_args, "title") { None | Some(base_codec::Json::Null) => false, _ => true }
+      if has_title_key && !has_text_key && !has_files_key && !has_card_key {
+        match eff_args {
+          base_codec::Json::Obj(fields) => {
+            for i in 0..<fields.length() {
+              let k = fields[i].0
+              if k != "to" && k != "title" {
+                return station_tools::error_reply("titling alone uses only to and title; post updates and record your ending separately")
+              }
+            }
+          }
+          _ => ()
+        }
+        let raw_title = match mcp_arg_str(eff_args, "title") { Some(s) => s, None => "" }
+        let cleaned = clean_chat_title(raw_title)
+        if cleaned.length() == 0 {
+          return station_tools::error_reply("title is empty")
+        }
+        let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
+        match st.thread_manually_archived(tid) {
+          Ok(true) => return station_tools::error_reply("this thread was archived by hand: it takes no messages until someone restores it")
+          Ok(false) => ()
+          Err(e) => return station_tools::error_reply("thread_manually_archived failed: " + e.message)
+        }
+        match st.set_auto_title(tid, cleaned) {
+          Ok(changed) => {
+            if changed {
+              match self.on_thread_change {
+                Some(cb) => cb(caller_ws, tid, None, now_ms)
+                None => ()
+              }
+            }
+            return station_tools::text_reply(
+              base_codec::json_stringify(
+                base_codec::json_obj([
+                  ("thread", base_codec::json_int64(tid)),
+                  ("updated", base_codec::json_bool(changed)),
+                  ("session", base_codec::json_str(session)),
+                ]),
+              ),
+            )
+          }
+          Err(e) => return station_tools::error_reply("set_auto_title failed: " + e.message)
+        }
+      }
+
       let text = match mcp_arg_str(eff_args, "text") {
         Some(s) => s
         None => ""
@@ -3686,6 +3824,16 @@ fn WholeAgents::build_domain_handlers(
         }
         None => None
       }
+      let about_ts_opt : Option[String] = match mcp_arg_str(eff_args, "about") {
+        Some(s) => {
+          let tr = s.trim()
+          if tr.length() > 0 { Some(tr) } else { None }
+        }
+        None => None
+      }
+      if kind_opt.is_none() && about_ts_opt.is_some() {
+        return station_tools::error_reply("about goes with kind: the message the state this post records is about")
+      }
       let card_val_opt : Option[base_codec::Json] = match validate_chat_post_card(eff_args) {
         Ok(c) => c
         Err(e) => return station_tools::error_reply(e)
@@ -3694,6 +3842,11 @@ fn WholeAgents::build_domain_handlers(
         match parsed_decl {
           Some(station_sessions::TurnDeclared::Waiting(_, _, _)) => {
             return station_tools::error_reply("a card waits on a person: end with kind \"need_human\"")
+          }
+          Some(station_sessions::TurnDeclared::NeedHuman(_)) => {
+            if about_ts_opt.is_some() {
+              return station_tools::error_reply("a new card is this post's question: omit about so the wait points to it")
+            }
           }
           _ => ()
         }
@@ -3712,6 +3865,11 @@ fn WholeAgents::build_domain_handlers(
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }
+      match st.thread_manually_archived(tid) {
+        Ok(true) => return station_tools::error_reply("this thread was archived by hand: it takes no messages until someone restores it")
+        Ok(false) => ()
+        Err(e) => return station_tools::error_reply("thread_manually_archived failed: " + e.message)
+      }
       let raw_files : Array[String] = []
       match base_codec::json_get(eff_args, "files") {
         Some(base_codec::Json::Arr(xs)) => {
@@ -3723,6 +3881,27 @@ fn WholeAgents::build_domain_handlers(
               }
               _ => ()
             }
+          }
+        }
+        _ => ()
+      }
+      if text.trim().length() == 0 && raw_files.length() == 0 {
+        return station_tools::error_reply("text is empty")
+      }
+      // Validate `about` for `chat_post` when provided.
+      match (parsed_decl, about_ts_opt) {
+        (Some(station_sessions::TurnDeclared::NeedHuman(_)), Some(ats)) => {
+          match st.is_own_visible_asking_message(session, tid, ats) {
+            Ok(true) => ()
+            Ok(false) => return station_tools::error_reply("about must be the ts of your own visible question message in this conversation (not a human message, proposal, or closed card), got " + ats)
+            Err(e) => return station_tools::error_reply("about lookup failed: " + e.message)
+          }
+        }
+        (Some(_), Some(ats)) => {
+          match st.has_visible_message(tid, ats) {
+            Ok(true) => ()
+            Ok(false) => return station_tools::error_reply("about must be the ts of a message in this conversation (or leave it out), got " + ats)
+            Err(e) => return station_tools::error_reply("about lookup failed: " + e.message)
           }
         }
         _ => ()
@@ -3771,37 +3950,45 @@ fn WholeAgents::build_domain_handlers(
       let has_payload_pre = final_text.length() > 0 || card_json_opt is Some(_) || resolved_paths.length() > 0
 
       // 3) `held` concurrency guard: if there are unseen human messages in this thread, hold the post back.
+      // 3) `held` concurrency guard (fail-closed): check undelivered DB messages AND in-memory steered messages.
       if has_payload_pre {
-        match st.pending_before(session, tid, 9223372036854775807L) {
-          Ok(unseen) => {
-            if unseen.length() > 0 {
-              let hid = self.store_held_post(session, held_id_opt, eff_args)
-              let one = unseen.length() == 1
-              let sb_ts = StringBuilder::new()
-              for ui in 0..<unseen.length() {
-                if ui > 0 { sb_ts.write_string(", ") }
-                sb_ts.write_string(unseen[ui])
-              }
-              let addr = thread_channel + "/" + thread_ts_val
-              let msg = "Not posted: " +
-              (if one { "a message" } else { "messages" }) +
-              " you had not read came in " +
-              addr +
-              " (ts " +
-              sb_ts.to_string() +
-              "), and " +
-              (if one { "it comes" } else { "they come" }) +
-              " to you next; no state was recorded. Held as " +
-              hid +
-              ". After reading " +
-              (if one { "it" } else { "them" }) +
-              ", if this post still stands as written, call chat_post with to, send=\"" +
-              hid +
-              "\" and the state the turn now ends with (kind and what goes with it, about), without writing it again; otherwise post what fits now."
-              return station_tools::text_reply(msg)
+        let unseen : Array[String] = match st.pending_before(session, tid, 9223372036854775807L) {
+          Ok(u) => u
+          Err(e) => return station_tools::error_reply("failed to check unseen messages: " + e.message)
+        }
+        match self.hub.actors.get(session) {
+          Some(act) => {
+            if act.steered_during_silence.length() > 0 && unseen.length() == 0 {
+              unseen.push("steered")
             }
           }
-          Err(_) => ()
+          None => ()
+        }
+        if unseen.length() > 0 {
+          let hid = self.store_held_post(session, held_id_opt, eff_args)
+          let one = unseen.length() == 1
+          let sb_ts = StringBuilder::new()
+          for ui in 0..<unseen.length() {
+            if ui > 0 { sb_ts.write_string(", ") }
+            sb_ts.write_string(unseen[ui])
+          }
+          let addr = thread_channel + "/" + thread_ts_val
+          let msg = "Not posted: " +
+          (if one { "a message" } else { "messages" }) +
+          " you had not read came in " +
+          addr +
+          " (ts " +
+          sb_ts.to_string() +
+          "), and " +
+          (if one { "it comes" } else { "they come" }) +
+          " to you next; no state was recorded. Held as " +
+          hid +
+          ". After reading " +
+          (if one { "it" } else { "them" }) +
+          ", if this post still stands as written, call chat_post with to, send=\"" +
+          hid +
+          "\" and the state the turn now ends with (kind and what goes with it, about), without writing it again; otherwise post what fits now."
+          return station_tools::text_reply(msg)
         }
       }
       match held_id_opt {
@@ -3871,7 +4058,15 @@ fn WholeAgents::build_domain_handlers(
           let cleaned = clean_chat_title(t)
           if cleaned.length() > 0 {
             match st.set_auto_title(tid, cleaned) {
-              Ok(changed) => title_updated = changed
+              Ok(changed) => {
+                title_updated = changed
+                if changed {
+                  match self.on_thread_change {
+                    Some(cb) => cb(caller_ws, tid, None, now_ms)
+                    None => ()
+                  }
+                }
+              }
               Err(e) => return station_tools::error_reply("set_auto_title failed: " + e.message)
             }
           }
@@ -3955,55 +4150,7 @@ fn WholeAgents::build_domain_handlers(
           Err(e) => return station_tools::error_reply("chat_post insert_message failed: " + e.message)
         }
       }
-      // Title-only or `to + title + kind` call without message payload: record `parsed_decl` if supplied.
-      let ends_no_payload = match parsed_decl {
-        Some(decl) => {
-          match decl {
-            station_sessions::TurnDeclared::NeedHuman(_) => {
-              if kind_opt != Some("block") {
-                let about_ok = match mcp_arg_str(eff_args, "about") {
-                  Some(ats) => {
-                    let tr = ats.trim()
-                    if tr.length() > 0 {
-                      match st.has_visible_message(tid, tr) {
-                        Ok(b) => b
-                        Err(_) => false
-                      }
-                    } else {
-                      false
-                    }
-                  }
-                  None => false
-                }
-                let card_ok = match st.has_pending_card(tid) {
-                  Ok(b) => b
-                  Err(_) => false
-                }
-                if !about_ok && !card_ok {
-                  return station_tools::error_reply(NEED_VISIBLE_QUESTION)
-                }
-              }
-            }
-            _ => ()
-          }
-          let rt = match self.session_runtimes.get(session) { Some(r) => r, None => "claude" }
-          let actor = self.hub.ensure_actor(session, rt)
-          actor.record_state(decl)
-          true
-        }
-        None => false
-      }
-      let out_payload = base_codec::json_stringify(
-        base_codec::json_obj([
-          ("thread", base_codec::json_int64(tid)),
-          ("updated", base_codec::json_bool(title_updated || ends_no_payload)),
-          ("session", base_codec::json_str(session)),
-        ]),
-      )
-      if ends_no_payload {
-        return station_tools::text_reply_ending_turn(out_payload)
-      }
-      return station_tools::text_reply(out_payload)
+      return station_tools::error_reply("text is empty")
     }
     if tool == "chat_state" {
       let kind = match mcp_arg_str(args, "kind") {
@@ -4021,7 +4168,8 @@ fn WholeAgents::build_domain_handlers(
         Ok(id) => id
         Err(_) => 0L
       }
-      // For `need_human`, require either `about` pointing to a visible message or a pending answer card.
+      // For `need_human`, require either `about` pointing to this session's own visible asking message
+      // (not a human message, other agent's message, proposal, or closed/withdrawn card) or a pending answer card.
       match decl {
         station_sessions::TurnDeclared::NeedHuman(_) => {
           if kind != "block" {
@@ -4047,13 +4195,13 @@ fn WholeAgents::build_domain_handlers(
               Some(ats) => {
                 let mut found_msg = false
                 for i in 0..<candidate_tids.length() {
-                  match st.has_visible_message(candidate_tids[i], ats) {
+                  match st.is_own_visible_asking_message(session, candidate_tids[i], ats) {
                     Ok(true) => { found_msg = true; break }
                     _ => ()
                   }
                 }
                 if !found_msg {
-                  return station_tools::error_reply("about must be the ts of a message in one of your conversations (or leave it out), got " + ats)
+                  return station_tools::error_reply("about must be the ts of your own visible question message in one of your conversations (or leave it out), got " + ats)
                 }
               }
               None => {
@@ -5047,6 +5195,11 @@ fn WholeAgents::build_domain_handlers(
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }
+      match st.is_session_in_thread(tid, session) {
+        Ok(true) => ()
+        Ok(false) => return station_tools::error_reply(to_str + " is not a conversation of this session")
+        Err(e) => return station_tools::error_reply("is_session_in_thread failed: " + e.message)
+      }
       let surface = match st.get_thread(tid) {
         Ok(Some(tr)) => tr.surface
         Ok(None) => return station_tools::error_reply("unknown thread")
@@ -5056,7 +5209,8 @@ fn WholeAgents::build_domain_handlers(
         return station_tools::error_reply(to_str + " is a still.fail chat: it cannot be left. Only Slack, Feishu and group threads can.")
       }
       match st.leave_thread(tid, session, now_ms) {
-        Ok(_) => return station_tools::text_reply("Left " + to_str + ": its messages no longer reach you until someone mentions you there; chat_history still reads it and chat_post still posts there.")
+        Ok(true) => return station_tools::text_reply("Left " + to_str + ": its messages no longer reach you until someone mentions you there; chat_history still reads it and chat_post still posts there.")
+        Ok(false) => return station_tools::error_reply(to_str + " was already left")
         Err(e) => return station_tools::error_reply("chat_leave failed: " + e.message)
       }
     }
@@ -5075,6 +5229,14 @@ fn WholeAgents::build_domain_handlers(
         Some(base_codec::Json::Obj(fields)) => base_codec::Json::Obj(fields)
         _ => base_codec::json_obj([])
       }
+      let sess_row_opt = match st.get_session(session) {
+        Ok(r) => r
+        Err(_) => None
+      }
+      let sess_runtime_opt : Option[String] = match sess_row_opt {
+        Some(sr) => Some(sr.runtime)
+        None => None
+      }
       let via_connect : Option[String] = match mcp_arg_str(args, "to") {
         Some(to_raw) => {
           let tr = to_raw.trim()
@@ -5082,6 +5244,11 @@ fn WholeAgents::build_domain_handlers(
             let tid = match resolve_scoped_thread_id(st, session, Some(tr), caller_ws, home_ws) {
               Ok(id) => id
               Err(e) => return station_tools::error_reply(e)
+            }
+            match st.is_session_in_thread(tid, session) {
+              Ok(true) => ()
+              Ok(false) => return station_tools::error_reply(tr + " is not a conversation of this session")
+              Err(e) => return station_tools::error_reply("is_session_in_thread failed: " + e.message)
             }
             match st.db.first(
               "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
@@ -5094,9 +5261,9 @@ fn WholeAgents::build_domain_handlers(
             None
           }
         }
-        None => match st.get_session(session) {
-          Ok(Some(sr)) => if sr.connect.length() > 0 && sr.connect != "internal" { Some(sr.connect) } else { None }
-          _ => None
+        None => match sess_row_opt {
+          Some(sr) => if sr.connect.length() > 0 && sr.connect != "internal" { Some(sr.connect) } else { None }
+          None => None
         }
       }
       let bot_opt : Option[String] = match mcp_arg_str(args, "bot") {
@@ -5110,7 +5277,18 @@ fn WholeAgents::build_domain_handlers(
         Some(b) => b
         None => false
       }
-      // Enforce Slack write-thread ownership guard before delegating.
+      // Resolve target Slack connect within `caller_ws` BEFORE write-thread ownership guard so `via=None` never bypasses it.
+      let resolved_cid : String = match self.on_resolve_slack_connect {
+        Some(resolver) => match resolver(caller_ws, via_connect, bot_opt, sess_runtime_opt) {
+          Ok(cid) => cid
+          Err(e) => return station_tools::error_reply(e)
+        }
+        None => match via_connect {
+          Some(cid) => cid
+          None => return station_tools::error_reply("this station has no Slack bot in this chat's workspace")
+        }
+      }
+      // Enforce Slack write-thread ownership guard using `station_tools::is_slack_write` on the resolved connect.
       if is_slack_write_method(method) {
         let channel_opt = match mcp_arg_str(params, "channel") {
           Some(c) => Some(c)
@@ -5123,11 +5301,11 @@ fn WholeAgents::build_domain_handlers(
             None => mcp_arg_str(params, "timestamp")
           }
         }
-        match (channel_opt, thread_ts_opt, via_connect) {
-          (Some(ch), Some(tts), Some(cid)) => {
+        match (channel_opt, thread_ts_opt) {
+          (Some(ch), Some(tts)) => {
             match st.db.first(
               "SELECT ts.session FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE t.channel = ?1 AND t.thread_ts = ?2 AND ts.connect = ?3 AND ts.session != ?4 LIMIT 1",
-              [base_codec::json_str(ch), base_codec::json_str(tts), base_codec::json_str(cid), base_codec::json_str(session)],
+              [base_codec::json_str(ch), base_codec::json_str(tts), base_codec::json_str(resolved_cid), base_codec::json_str(session)],
             ) {
               Ok(Some(_)) => return station_tools::error_reply(ch + "/" + tts + " is another session's conversation: this session cannot write there")
               _ => ()
@@ -5137,7 +5315,7 @@ fn WholeAgents::build_domain_handlers(
         }
       }
       match self.on_slack_api {
-        Some(cb) => match cb(session, method, params, via_connect, bot_opt, save_files) {
+        Some(cb) => match cb(caller_ws, session, resolved_cid, method, params, save_files) {
           Ok(reply) => return station_tools::text_reply(truncate_api_reply(reply, "… (cut at 60000 characters; ask for less, e.g. a smaller limit)"))
           Err(e) => return station_tools::error_reply(e)
         }
@@ -5167,11 +5345,16 @@ fn WholeAgents::build_domain_handlers(
       } else {
         ""
       }
-      let path = if parts.length() >= 2 { parts[1] } else { "" }
-      if path.starts_with("/open-apis/auth/") || path.starts_with("/open-apis/application/") || path.starts_with("/open-apis/app_engine/") {
-        return station_tools::error_reply(path + " is not for agents: it manages the Feishu app itself")
+      let raw_path = if parts.length() >= 2 { parts[1] } else { "" }
+      let clean_path = match normalize_feishu_api_path(raw_path) {
+        Ok(p) => p
+        Err(e) => return station_tools::error_reply(e)
       }
-      if verb != "GET" && path.starts_with("/open-apis/im/v1/messages") && !path.contains("/reactions") {
+      if clean_path.starts_with("/open-apis/auth/") || clean_path.starts_with("/open-apis/application/") || clean_path.starts_with("/open-apis/app_engine/") {
+        return station_tools::error_reply(clean_path + " is not for agents: it manages the Feishu app itself")
+      }
+      let is_reactions_seg = clean_path.ends_with("/reactions") || clean_path.contains("/reactions/")
+      if verb != "GET" && clean_path.starts_with("/open-apis/im/v1/messages") && !is_reactions_seg {
         return station_tools::error_reply("send, answer and change messages with chat_post (it keeps what is said in the conversation); feishu_api reads messages and adds reactions")
       }
       let params = match base_codec::json_get(args, "params") {
@@ -5186,6 +5369,11 @@ fn WholeAgents::build_domain_handlers(
               Ok(id) => id
               Err(e) => return station_tools::error_reply(e)
             }
+            match st.is_session_in_thread(tid, session) {
+              Ok(true) => ()
+              Ok(false) => return station_tools::error_reply(tr + " is not a conversation of this session")
+              Err(e) => return station_tools::error_reply("is_session_in_thread failed: " + e.message)
+            }
             match st.db.first(
               "SELECT connect FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
               [sql_db::int64_to_json(tid), base_codec::json_str(session)],
@@ -5197,13 +5385,26 @@ fn WholeAgents::build_domain_handlers(
             None
           }
         }
-        None => match st.get_session(session) {
-          Ok(Some(sr)) => if sr.connect.length() > 0 && sr.connect != "internal" { Some(sr.connect) } else { None }
-          _ => None
+        None => {
+          // Only use the session's own Feishu connect or one of its own joined Feishu threads.
+          let own_c = match st.get_session(session) {
+            Ok(Some(sr)) => if sr.connect.length() > 0 && sr.connect != "internal" { Some(sr.connect) } else { None }
+            _ => None
+          }
+          match own_c {
+            Some(c) => Some(c)
+            None => match st.db.first(
+              "SELECT ts.connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND t.surface LIKE 'feishu:%' ORDER BY ts.joined_at DESC, ts.rowid DESC LIMIT 1",
+              [base_codec::json_str(session)],
+            ) {
+              Ok(Some(r)) => match r.get("connect") { Some(base_codec::Json::Str(c)) => Some(c), _ => None }
+              _ => None
+            }
+          }
         }
       }
       match self.on_feishu_api {
-        Some(cb) => match cb(session, method, params, via_connect) {
+        Some(cb) => match cb(caller_ws, session, method, params, via_connect) {
           Ok(reply) => return station_tools::text_reply(truncate_api_reply(reply, "… (cut at 60000 characters; ask for less, e.g. a smaller page_size)"))
           Err(e) => return station_tools::error_reply(e)
         }
@@ -5215,6 +5416,18 @@ fn WholeAgents::build_domain_handlers(
         Some(c) => c.trim()
         None => ""
       }
+      // Reject cross-workspace or cross-station `/o/<ws>/<station>/<key>` links explicitly (never silently read locally).
+      match parse_o_link_scope(raw_ref) {
+        Some((link_ws, link_st)) => {
+          if link_ws != caller_ws {
+            return station_tools::error_reply("access denied: target session belongs to another workspace")
+          }
+          if self.other_station_arg(Some(link_st)).is_some() {
+            return station_tools::error_reply("cross-station session_history is not yet supported on Pion station for station \"" + link_st + "\"")
+          }
+        }
+        None => ()
+      }
       let mut target = if raw_ref.length() > 0 { raw_ref } else { session }
       let mut entry_hint : Option[Int] = None
       match parse_linked_session(target) {
@@ -5223,7 +5436,7 @@ fn WholeAgents::build_domain_handlers(
           entry_hint = ent_opt
         }
         None => {
-          // Support CHANNEL/THREAD_TS when the thread has exactly one agent session.
+          // Support CHANNEL/THREAD_TS when the thread is visible in `caller_ws` and has exactly one agent session.
           let slash = target.index_of("/")
           if slash > 0 && !target.starts_with("http://") && !target.starts_with("https://") {
             let ch = target.slice(0, slash)
@@ -5235,6 +5448,12 @@ fn WholeAgents::build_domain_handlers(
               Ok(Some(tr)) => match tr.get("id") {
                 Some(base_codec::Json::Num(tid_n, _)) => {
                   let tid = tid_n.to_int64()
+                  // MUST verify workspace visibility BEFORE inspecting thread_sessions (prevent cross-ws session enumeration!).
+                  match thread_visible_in_ws(st, tid, caller_ws, home_ws) {
+                    Ok(true) => ()
+                    Ok(false) => return station_tools::error_reply("access denied: target thread belongs to another workspace")
+                    Err(e) => return station_tools::error_reply(e)
+                  }
                   match st.db.all(
                     "SELECT session FROM thread_sessions WHERE thread = ?1 ORDER BY joined_at, rowid",
                     [sql_db::int64_to_json(tid)],
@@ -5368,6 +5587,10 @@ fn WholeAgents::build_domain_handlers(
     }
     let comma_managed = self.is_comma_memory_managed(session)
     if tool == "skill_read" {
+      match self.other_station_arg(mcp_arg_str(args, "station")) {
+        Some(other_st) => return station_tools::error_reply("cross-station skill_read is not yet supported on Pion station for station \"" + other_st + "\"")
+        None => ()
+      }
       let name = match mcp_arg_str(args, "name") {
         Some(s) => s.trim()
         None => ""
@@ -5393,15 +5616,23 @@ fn WholeAgents::build_domain_handlers(
       if comma_managed && !is_builtin_skill(name) {
         return station_tools::error_reply("Skill \"" + name + "\" is unavailable in this Comma Task because Comma manages memory for this Task")
       }
-      let ws_rel = match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
-        Ok(r) => r
-        Err(e) => return station_tools::error_reply(e)
-      }
-      let found = match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
-        Some(res) => Some(res)
-        None => match self.assets_dir_override {
+      // For Comma-managed sessions, ONLY read from the builtin assets root (never allow a workspace skill to spoof a builtin skill).
+      let found = if comma_managed {
+        match self.assets_dir_override {
           Some(ad) => if ad.length() > 0 { read_skill_from_root_nofollow(ad, "", name, file, sep) } else { None }
           None => None
+        }
+      } else {
+        let ws_rel = match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
+          Ok(r) => r
+          Err(e) => return station_tools::error_reply(e)
+        }
+        match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
+          Some(res) => Some(res)
+          None => match self.assets_dir_override {
+            Some(ad) => if ad.length() > 0 { read_skill_from_root_nofollow(ad, "", name, file, sep) } else { None }
+            None => None
+          }
         }
       }
       match found {
@@ -5421,6 +5652,10 @@ fn WholeAgents::build_domain_handlers(
     }
     if tool != "search" {
       return station_tools::error_reply("unsupported search tool: " + tool)
+    }
+    match self.other_station_arg(mcp_arg_str(args, "station")) {
+      Some(other_st) => return station_tools::error_reply("cross-station search is not yet supported on Pion station for station \"" + other_st + "\"")
+      None => ()
     }
     let q = match mcp_arg_str(args, "query") {
       Some(s) => s.trim()
