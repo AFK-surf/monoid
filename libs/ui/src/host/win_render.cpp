@@ -2121,7 +2121,7 @@ static const char *under_src =
     "  float r = min(mb_corner_of(p - box.xy - hh, rr), min(hh.x, hh.y));\n"
     "  float2 q = abs(p - box.xy - hh) - hh + r;\n"
     "  if (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r > 0.0) discard;\n"
-    "  float2 uv = saturate((p - box.xy) / max(box.zw, float2(1e-4, 1e-4)));\n"
+    "  float2 uv = map.xy + saturate((p - box.xy) / max(box.zw, float2(1e-4, 1e-4))) * map.zw;\n"
     "  return float4(src.SampleLevel(samp, uv, 0).rgb, 1.0);\n"
     "}\n";
 
@@ -2719,6 +2719,10 @@ static void make_pipeline(void) {
     dev->CreatePixelShader(vp->GetBufferPointer(), vp->GetBufferSize(), NULL, &veil_ps);
     vp->Release();
   }
+  if (under_ps) {
+    under_ps->Release();
+    under_ps = NULL;
+  }
   if (up) {
     dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), NULL, &under_ps);
     up->Release();
@@ -2768,6 +2772,10 @@ static void make_pipeline(void) {
   dev->CreateBlendState(&bd, &blend);
 
   // Porter-Duff DST_OVER: fill transparent stream holes in glass captures without overwriting opaque UI.
+  if (blend_under) {
+    blend_under->Release();
+    blend_under = NULL;
+  }
   D3D11_BLEND_DESC bdu = {};
   D3D11_RENDER_TARGET_BLEND_DESC &bu = bdu.RenderTarget[0];
   bu.BlendEnable = TRUE;
@@ -3577,6 +3585,7 @@ struct GrabStreamHole {
   float rect[4];
   float clip[4];
   float rr[4];
+  float uv[4];
 };
 
 struct Grab {
@@ -3829,6 +3838,18 @@ static void ensure_canvas(int tw, int th) {
   }
 }
 
+static float win_glass_reach_of(const float *b) {
+  int kind = (int)(b[5] + 0.5f);
+  int is_contained = (kind == 5 && b[7] < 0.0f);
+  int is_progressive = (kind == 5 && b[22] < -0.5f);
+  if (is_contained || is_progressive) return 0.0f;
+  float raw_blur = (kind == 6 && b[7] < 0.0f) ? 0.0f : fabsf(b[7]);
+  int is_clear_liq = (kind == 6 && b[7] >= -0.001f && b[7] <= 0.1f && b[11] < 0.12f);
+  float blur_r = (is_clear_liq && b[11] > 0.01f && raw_blur < 0.1f) ? 1.2f : raw_blur;
+  float clear_refract_scale = (kind == 6 && fabsf(b[7]) < 0.01f && b[11] > 0.005f && b[11] < 0.31f) ? 2.20f : 1.0f;
+  return 3.0f * blur_r + (kind == 6 ? b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) : 0.0f) + 2.0f;
+}
+
 static inline void fnv1a_mix(uint64_t *h, const void *data, size_t len) {
   const uint8_t *p = (const uint8_t *)data;
   uint64_t v = *h;
@@ -3874,7 +3895,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   int merged_liquid = (kind == 6 && a[23] > 0.0f);
   int unmerged_liquid = (kind == 6 && !merged_liquid);
   float clear_refract_scale = (kind == 6 && fabsf(a[7]) < 0.01f && a[11] > 0.005f && a[11] < 0.31f) ? 2.20f : 1.0f;
-  float margin = (is_contained || is_progressive) ? 0.0f : 3.0f * blur_r + (kind == 6 ? a[21] * clear_refract_scale * (1.0f + fabsf(a[22])) + fmaxf(a[23], 0.0f) : 0.0f) + 2.0f;
+  float margin = win_glass_reach_of(a);
   float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
   int n = 0;
   for (int32_t i = start; i < end; i++) {
@@ -3964,35 +3985,44 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   if (kind == 5 || kind == 6) {
     float gx0 = cap_x0 - margin, gy0 = cap_y0 - margin, gx1 = cap_x1 + margin, gy1 = cap_y1 + margin;
     uint64_t sig = 14695981039346656037ULL;
+    int any_hole = 0;
     for (int32_t hi = 0; hi < start; hi++) {
       const float *hb = f + (size_t)hi * MB_INST;
       if ((int)(hb[5] + 0.5f) != 9) continue;
       float hx0 = fmaxf(hb[0], hb[16]), hy0 = fmaxf(hb[1], hb[17]);
       float hx1 = fminf(hb[0] + hb[2], hb[18]), hy1 = fminf(hb[1] + hb[3], hb[19]);
       if (!(hx1 > hx0 && hy1 > hy0 && hx0 < gx1 && gx0 < hx1 && hy0 < gy1 && gy0 < hy1)) continue;
+      any_hole = 1;
       int32_t vid = (hb[20] > (float)MB_VIEW_TEX) ? ((int32_t)hb[20] - MB_VIEW_TEX) : 0;
       int sid = (vid > 0) ? mb_views_stream_of(vid) : 0;
-      if (sid > 0 && mb_stream_srv(sid) != NULL && m->stream_hole_n < MB_GRAB_STREAMS) {
+      int has_srv = (sid > 0 && mb_stream_srv(sid) != NULL) ? 1 : 0;
+      fnv1a_mix(&sig, &sid, sizeof sid);
+      fnv1a_mix(&sig, &has_srv, sizeof has_srv);
+      if (under_ps && blend_under && has_srv && m->stream_hole_n < MB_GRAB_STREAMS) {
         GrabStreamHole *sh = &m->stream_holes[m->stream_hole_n++];
         sh->sid = sid;
         sh->rect[0] = hb[0]; sh->rect[1] = hb[1]; sh->rect[2] = hb[2]; sh->rect[3] = hb[3];
         sh->clip[0] = hx0; sh->clip[1] = hy0; sh->clip[2] = hx1; sh->clip[3] = hy1;
-        if (fmaxf(fmaxf(hb[36], hb[37]), fmaxf(hb[38], hb[39])) > 0.0f) {
-          for (int rk = 0; rk < 4; rk++) sh->rr[rk] = hb[36 + rk];
+        for (int rk = 0; rk < 4; rk++) sh->rr[rk] = hb[36 + rk];
+        if (hb[14] > 0.0f || hb[15] > 0.0f) {
+          sh->uv[0] = hb[12]; sh->uv[1] = hb[13]; sh->uv[2] = hb[14]; sh->uv[3] = hb[15];
         } else {
-          for (int rk = 0; rk < 4; rk++) sh->rr[rk] = hb[4];
+          sh->uv[0] = 0.0f; sh->uv[1] = 0.0f; sh->uv[2] = 1.0f; sh->uv[3] = 1.0f;
         }
         uint64_t seq = mb_stream_frame_seq(sid);
-        fnv1a_mix(&sig, &sid, sizeof sid);
         fnv1a_mix(&sig, &seq, sizeof seq);
         fnv1a_mix(&sig, sh->rect, sizeof sh->rect);
         fnv1a_mix(&sig, sh->clip, sizeof sh->clip);
         fnv1a_mix(&sig, sh->rr, sizeof sh->rr);
+        fnv1a_mix(&sig, sh->uv, sizeof sh->uv);
       } else if (kind == 6) {
         through_hole = 1.0f;
       }
     }
-    if (m->stream_hole_n > 0) m->stream_sig = sig ? sig : 1ULL;
+    if (any_hole) {
+      fnv1a_mix(&sig, &through_hole, sizeof through_hole);
+      m->stream_sig = sig ? sig : 1ULL;
+    }
   }
   m->g.misc[1] = through_hole;
   m->g.gb[0] = x0 - 2; m->g.gb[1] = y0 - 2; m->g.gb[2] = x1 + 2; m->g.gb[3] = y1 + 2;
@@ -4220,8 +4250,8 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
     float tid = f[(size_t)i * MB_INST + 20];
     if (i > 0 && tid != f[(size_t)(i - 1) * MB_INST + 20]) run = i;
     if (!reaches(f, i, run, dep)) continue;
-    if (tid > (float)MB_STREAM_TEX) return 0;
-    if (tid > 0.0f) has_img = 1;
+    if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) return 0;
+    if (tid > 0.0f && tid < (float)MB_VIEW_TEX) has_img = 1;
     if ((int)(f[(size_t)i * MB_INST + 5] + 0.5f) == 11) has_shape = 1;
     memcpy(o, f + (size_t)i * MB_INST, MB_INST * sizeof(float));
     o += MB_INST;
@@ -4641,6 +4671,7 @@ static int blur_grab(ID3D11RenderTargetView *target, const Grab *m) {
       u.a[1] = (float)m->py0;
       u.a[2] = sc;
       for (int rk = 0; rk < 4; rk++) {
+        u.edge.map[rk] = sh->uv[rk];
         u.edge.box[rk] = sh->rect[rk];
         u.edge.rr[rk] = sh->rr[rk];
       }
@@ -5907,7 +5938,6 @@ void mb_render_pace_skipped(void) {
 
 void mb_render_stream_presented(int sid) {
   if (sid <= 0) return;
-  int wake = 0;
   for (int wi = 0; wi < MB_WINS; wi++) {
     RenderWin *w = &render_wins[wi];
     int n = w->stream_glass_n;
@@ -5915,11 +5945,23 @@ void mb_render_stream_presented(int sid) {
     for (int j = 0; j < n; j++) {
       if (w->stream_glass_sids[j] == sid) {
         InterlockedOr(&w->stream_glass_dirty_mask, 1L << j);
-        wake = 1;
       }
     }
   }
-  if (wake) mb_host_request_frame();
+}
+
+static LONG win_stream_glass_dirty_bits(RenderWin *w) {
+  if (!w || w->stream_glass_n <= 0) return 0;
+  if (w->target_hwnd && (!IsWindowVisible(w->target_hwnd) || IsIconic(w->target_hwnd))) return 0;
+  LONG bits = InterlockedCompareExchange(&w->stream_glass_dirty_mask, 0, 0);
+  int n = w->stream_glass_n;
+  if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
+  for (int j = 0; j < n; j++) {
+    if (mb_stream_frame_seq(w->stream_glass_sids[j]) != w->stream_glass_seqs[j]) {
+      bits |= (1L << j);
+    }
+  }
+  return bits;
 }
 
 static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) {
@@ -5956,23 +5998,13 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
     float gx0 = fmaxf(b[0], b[16]), gy0 = fmaxf(b[1], b[17]);
     float gx1 = fminf(b[0] + b[2], b[18]), gy1 = fminf(b[1] + b[3], b[19]);
     if (gx1 <= gx0 || gy1 <= gy0) continue;
-    float blur_r = (kind == 6 && b[7] < 0.0f) ? 0.0f : fabsf(b[7]);
-    float pad = 3.0f * blur_r + (kind == 6 ? fabsf(b[21]) + fmaxf(b[23], 0.0f) : 0.0f) + 2.0f;
+    float pad = win_glass_reach_of(b);
     float ex0 = gx0 - pad, ey0 = gy0 - pad, ex1 = gx1 + pad, ey1 = gy1 + pad;
     for (int hi = 0; hi < nholes; hi++) {
       if (holes[hi].idx >= i) break;
       if (!(holes[hi].x0 < ex1 && ex0 < holes[hi].x1 && holes[hi].y0 < ey1 && ey0 < holes[hi].y1)) continue;
       int sid = holes[hi].sid;
-      int slot = -1;
-      for (int j = 0; j < out_n; j++) {
-        if (w->stream_glass_sids[j] == sid) { slot = j; break; }
-      }
-      if (slot >= 0) {
-        if (gx0 < w->stream_glass_rects[slot][0]) w->stream_glass_rects[slot][0] = gx0;
-        if (gy0 < w->stream_glass_rects[slot][1]) w->stream_glass_rects[slot][1] = gy0;
-        if (gx1 > w->stream_glass_rects[slot][2]) w->stream_glass_rects[slot][2] = gx1;
-        if (gy1 > w->stream_glass_rects[slot][3]) w->stream_glass_rects[slot][3] = gy1;
-      } else if (out_n < MB_STREAM_GLASS_MAX) {
+      if (out_n < MB_STREAM_GLASS_MAX) {
         w->stream_glass_sids[out_n] = sid;
         w->stream_glass_seqs[out_n] = mb_stream_frame_seq(sid);
         w->stream_glass_rects[out_n][0] = gx0;
@@ -5980,6 +6012,16 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
         w->stream_glass_rects[out_n][2] = gx1;
         w->stream_glass_rects[out_n][3] = gy1;
         out_n++;
+      } else {
+        for (int j = out_n - 1; j >= 0; j--) {
+          if (w->stream_glass_sids[j] == sid) {
+            if (gx0 < w->stream_glass_rects[j][0]) w->stream_glass_rects[j][0] = gx0;
+            if (gy0 < w->stream_glass_rects[j][1]) w->stream_glass_rects[j][1] = gy0;
+            if (gx1 > w->stream_glass_rects[j][2]) w->stream_glass_rects[j][2] = gx1;
+            if (gy1 > w->stream_glass_rects[j][3]) w->stream_glass_rects[j][3] = gy1;
+            break;
+          }
+        }
       }
     }
   }
@@ -6105,9 +6147,9 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
   int streams = 0, has_images = 0;
   for (int32_t i = 0; i < last_count; i++) {
     float tid = last_inst[(size_t)i * MB_INST + 20];
-    if (tid > (float)MB_STREAM_TEX) {
+    if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
       streams = 1;
-    } else if (tid > 0.0f) {
+    } else if (tid > 0.0f && tid < (float)MB_VIEW_TEX) {
       has_images = 1;
     }
   }
@@ -6158,14 +6200,16 @@ int mb_render_present(const double *inst, int32_t count, double r, double g, dou
 
 int mb_render_adaptive_settling(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
-  return render_wins[wid].ad_settling;
+  RenderWin *w = &render_wins[wid];
+  return (w->ad_settling || win_stream_glass_dirty_bits(w) != 0) ? 1 : 0;
 }
 
 int mb_render_adaptive_step(int wid) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   RenderWin *back = rw;
   rw = &render_wins[wid];
-  if (!rw->ad_settling || !last_inst || !rtv || !dev || !ctx || !chain) {
+  LONG sbits = win_stream_glass_dirty_bits(rw);
+  if ((!rw->ad_settling && !sbits) || !last_inst || !rtv || !dev || !ctx || !chain) {
     rw->last_presented = 0;
     rw = back;
     return 0;
@@ -6175,6 +6219,9 @@ int mb_render_adaptive_step(int wid) {
     rw = back;
     return 0;
   }
+  if (sbits) {
+    sbits |= InterlockedExchange(&rw->stream_glass_dirty_mask, 0);
+  }
   dirty_told = dirty_whole = dirty_n = 0;
   for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
     if (rw->ad_slots[i].active && rw->ad_slots[i].settle_left > 0.0)
@@ -6183,6 +6230,16 @@ int mb_render_adaptive_step(int wid) {
                            rw->ad_slots[i].hx * 2.0 + 8.0, rw->ad_slots[i].hy * 2.0 + 8.0);
   }
   veil_settle_dirty(rw);
+  if (sbits) {
+    int n = rw->stream_glass_n;
+    if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
+    for (int j = 0; j < n; j++) {
+      if (!(sbits & (1L << j))) continue;
+      const float *gr = rw->stream_glass_rects[j];
+      mb_host_render_dirty((double)gr[0] - 2.0, (double)gr[1] - 2.0,
+                           (double)(gr[2] - gr[0]) + 4.0, (double)(gr[3] - gr[1]) + 4.0);
+    }
+  }
   compute_donor_plan(last_inst, last_count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
                      (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
   donor_plan_ready = 1;
@@ -6223,9 +6280,19 @@ int mb_render_adaptive_step(int wid) {
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->swap_needs_full = 0;
+    if (sbits) {
+      int n = rw->stream_glass_n;
+      if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
+      for (int j = 0; j < n; j++) {
+        if (sbits & (1L << j)) {
+          rw->stream_glass_seqs[j] = mb_stream_frame_seq(rw->stream_glass_sids[j]);
+        }
+      }
+    }
   } else {
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
+    if (sbits) InterlockedOr(&rw->stream_glass_dirty_mask, sbits);
   }
   pace_owed = hr != DXGI_STATUS_OCCLUDED ? 1 : pace_owed ? pace_owed : 2;
   rw = back;

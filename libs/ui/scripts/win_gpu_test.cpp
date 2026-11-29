@@ -2975,11 +2975,15 @@ static void test_stream_hole_glass_blur(void) {
   uint8_t *stripe_bgra = (uint8_t *)malloc(tex_bytes);
   uint8_t *red_bgra = (uint8_t *)malloc(tex_bytes);
   uint8_t *green_bgra = (uint8_t *)malloc(tex_bytes);
-  CHECK(stripe_bgra != NULL && red_bgra != NULL && green_bgra != NULL);
-  if (!stripe_bgra || !red_bgra || !green_bgra) {
+  uint8_t *split_rb_bgra = (uint8_t *)malloc(tex_bytes);
+  uint8_t *step_bgra = (uint8_t *)malloc(tex_bytes);
+  CHECK(stripe_bgra != NULL && red_bgra != NULL && green_bgra != NULL && split_rb_bgra != NULL && step_bgra != NULL);
+  if (!stripe_bgra || !red_bgra || !green_bgra || !split_rb_bgra || !step_bgra) {
     free(stripe_bgra);
     free(red_bgra);
     free(green_bgra);
+    free(split_rb_bgra);
+    free(step_bgra);
     return;
   }
   for (int y = 0; y < VH; y++) {
@@ -3007,24 +3011,52 @@ static void test_stream_hole_glass_blur(void) {
       green_bgra[off + 1] = 220;
       green_bgra[off + 2] = 30;
       green_bgra[off + 3] = 255;
+      // Left red / right blue for c2 UV sub-rect check
+      if (x < VW / 2) {
+        split_rb_bgra[off + 0] = 40;
+        split_rb_bgra[off + 1] = 40;
+        split_rb_bgra[off + 2] = 230;
+        split_rb_bgra[off + 3] = 255;
+        step_bgra[off + 0] = 0;
+        step_bgra[off + 1] = 0;
+        step_bgra[off + 2] = 0;
+        step_bgra[off + 3] = 255;
+      } else {
+        split_rb_bgra[off + 0] = 207;
+        split_rb_bgra[off + 1] = 158;
+        split_rb_bgra[off + 2] = 35;
+        split_rb_bgra[off + 3] = 255;
+        step_bgra[off + 0] = 207;
+        step_bgra[off + 1] = 158;
+        step_bgra[off + 2] = 35;
+        step_bgra[off + 3] = 255;
+      }
     }
   }
 
-  ID3D11Texture2D *stripe_tex = NULL, *red_tex = NULL, *green_tex = NULL;
+  ID3D11Texture2D *stripe_tex = NULL, *red_tex = NULL, *green_tex = NULL, *split_rb_tex = NULL, *step_tex = NULL;
   ID3D11ShaderResourceView *stripe_srv = make_bgra_srv(VW, VH, stripe_bgra, &stripe_tex);
   ID3D11ShaderResourceView *red_srv = make_bgra_srv(VW, VH, red_bgra, &red_tex);
   ID3D11ShaderResourceView *green_srv = make_bgra_srv(VW, VH, green_bgra, &green_tex);
+  ID3D11ShaderResourceView *split_rb_srv = make_bgra_srv(VW, VH, split_rb_bgra, &split_rb_tex);
+  ID3D11ShaderResourceView *step_srv = make_bgra_srv(VW, VH, step_bgra, &step_tex);
   free(stripe_bgra);
   free(red_bgra);
   free(green_bgra);
-  CHECK(stripe_srv != NULL && red_srv != NULL && green_srv != NULL);
-  if (!stripe_srv || !red_srv || !green_srv) {
+  free(split_rb_bgra);
+  free(step_bgra);
+  CHECK(stripe_srv != NULL && red_srv != NULL && green_srv != NULL && split_rb_srv != NULL && step_srv != NULL);
+  if (!stripe_srv || !red_srv || !green_srv || !split_rb_srv || !step_srv) {
     if (stripe_srv) stripe_srv->Release();
     if (red_srv) red_srv->Release();
     if (green_srv) green_srv->Release();
+    if (split_rb_srv) split_rb_srv->Release();
+    if (step_srv) step_srv->Release();
     if (stripe_tex) stripe_tex->Release();
     if (red_tex) red_tex->Release();
     if (green_tex) green_tex->Release();
+    if (split_rb_tex) split_rb_tex->Release();
+    if (step_tex) step_tex->Release();
     return;
   }
 
@@ -3036,6 +3068,7 @@ static void test_stream_hole_glass_blur(void) {
 
   double lh[2 * MB_INST];
   fill_p0_rect(lh, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+  lh[12] = 0.0; lh[13] = 0.0; lh[14] = 1.0; lh[15] = 1.0;
   // Light liquid_panel_glass (blur = 14.0)
   fill_p0_rect(lh + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -501.0);
   lh[MB_INST + 4] = 26.0; lh[MB_INST + 6] = 1.0; lh[MB_INST + 7] = 14.0;
@@ -3064,16 +3097,26 @@ static void test_stream_hole_glass_blur(void) {
 
   uint8_t *px_light = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
   CHECK(px_light != NULL);
+  int slot_s1 = last_captured_slot;
+  unsigned gen_s1 = (slot_s1 >= 0) ? gslots[slot_s1].gen : 0u;
+  CHECK(slot_s1 >= 0 && gslots[slot_s1].valid == 1);
   if (px_light) {
     check_blurred_blue_stripes(px_light, "light-liquid");
     free(px_light);
   }
 
-  // 2. Cache invalidation when stream advances to a new frame (identical instances, seq++).
+  // 2a. True gslots cache hit when stream seq is unchanged (same slot, unchanged gen).
+  uint8_t *px_hit = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_hit != NULL);
+  CHECK(last_captured_slot == slot_s1 && slot_s1 >= 0 && gslots[slot_s1].gen == gen_s1);
+  free(px_hit);
+
+  // 2b. Cache invalidation when stream advances to a new frame (identical instances, seq++).
   test_stream_hooks[0].srv = red_srv;
   test_stream_hooks[0].seq = 2ULL;
   uint8_t *px_red = render_rgba_pixels_of(lh, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
   CHECK(px_red != NULL);
+  CHECK(last_captured_slot >= 0 && (last_captured_slot != slot_s1 || gslots[slot_s1].gen != gen_s1));
   if (px_red) {
     const uint8_t *c = px_red + ((size_t)280 * (size_t)PW + 400u) * 4u;
     printf("win_gpu: stream-glass seq2-red=(%u,%u,%u,a=%u)\n", c[0], c[1], c[2], c[3]);
@@ -3117,7 +3160,9 @@ static void test_stream_hole_glass_blur(void) {
 
   double dual[3 * MB_INST];
   fill_p0_rect(dual + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 3.0);
+  dual[12] = 0.0; dual[13] = 0.0; dual[14] = 1.0; dual[15] = 1.0;
   fill_p0_rect(dual + 1 * MB_INST, 40, 80, 140, 120, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 5.0);
+  dual[MB_INST + 12] = 0.0; dual[MB_INST + 13] = 0.0; dual[MB_INST + 14] = 1.0; dual[MB_INST + 15] = 1.0;
   fill_p0_rect(dual + 2 * MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -504.0);
   dual[2 * MB_INST + 4] = 26.0; dual[2 * MB_INST + 6] = 1.0; dual[2 * MB_INST + 7] = 14.0;
   dual[2 * MB_INST + 12] = 0.55; dual[2 * MB_INST + 13] = 14.0; dual[2 * MB_INST + 15] = 1.0;
@@ -3137,6 +3182,7 @@ static void test_stream_hole_glass_blur(void) {
   // 4. Non-video hole (vid=99 -> sid=0) keeps translucent through_hole output unchanged.
   double nv[2 * MB_INST];
   fill_p0_rect(nv, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 99.0);
+  nv[12] = 0.0; nv[13] = 0.0; nv[14] = 1.0; nv[15] = 1.0;
   fill_p0_rect(nv + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -505.0);
   nv[MB_INST + 4] = 26.0; nv[MB_INST + 6] = 1.0; nv[MB_INST + 7] = 8.0;
   nv[MB_INST + 12] = 0.55; nv[MB_INST + 13] = 14.0; nv[MB_INST + 15] = 1.0;
@@ -3152,14 +3198,89 @@ static void test_stream_hole_glass_blur(void) {
     free(px_nv);
   }
 
+  // 5. P1 c2 UV sub-rect test: left-red / right-blue texture with c2=(0.5, 0.0, 0.5, 1.0) samples right blue half.
+  test_stream_hooks_reset();
+  test_stream_hooks[0] = {7, 1, split_rb_srv, 10ULL};
+  test_stream_hook_n = 1;
+  glass_free();
+  double uv_crop[2 * MB_INST];
+  fill_p0_rect(uv_crop, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+  uv_crop[12] = 0.5; uv_crop[13] = 0.0; uv_crop[14] = 0.5; uv_crop[15] = 1.0;
+  fill_p0_rect(uv_crop + MB_INST, 40, 80, 320, 120, 6, 253.0 / 255.0, 252.0 / 255.0, 253.0 / 255.0, 128.0 / 255.0, -506.0);
+  uv_crop[MB_INST + 4] = 26.0; uv_crop[MB_INST + 6] = 1.0; uv_crop[MB_INST + 7] = 14.0;
+  uv_crop[MB_INST + 12] = 0.55; uv_crop[MB_INST + 13] = 14.0; uv_crop[MB_INST + 15] = 1.0;
+  uv_crop[MB_INST + 21] = 14.0; uv_crop[MB_INST + 22] = 0.08;
+  uint8_t *px_uv = render_rgba_pixels_of(uv_crop, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_uv != NULL);
+  if (px_uv) {
+    const uint8_t *c = px_uv + ((size_t)280 * (size_t)PW + 400u) * 4u;
+    printf("win_gpu: stream-glass uv-crop=(%u,%u,%u,a=%u)\n", c[0], c[1], c[2], c[3]);
+    CHECK(c[3] == 255 && (int)c[2] > (int)c[0] + 25);
+    free(px_uv);
+  }
+
+  // 6. True 14pt step-edge blur width test: left black / right blue half-screen step has 10%->90% width >= 12px at 2x.
+  test_stream_hooks[0].srv = step_srv;
+  test_stream_hooks[0].seq = 11ULL;
+  uv_crop[12] = 0.0; uv_crop[13] = 0.0; uv_crop[14] = 1.0; uv_crop[15] = 1.0;
+  uv_crop[MB_INST + 20] = -507.0;
+  uint8_t *px_step = render_rgba_pixels_of(uv_crop, 2, 0.0, 0.0, 0.0, 2.0, PW, PH);
+  CHECK(px_step != NULL);
+  if (px_step) {
+    int lo_b = px_step[((size_t)280 * (size_t)PW + 160u) * 4u + 2u];
+    int hi_b = px_step[((size_t)280 * (size_t)PW + 640u) * 4u + 2u];
+    int span = hi_b - lo_b;
+    int t10 = lo_b + (span * 10 + 50) / 100;
+    int t90 = lo_b + (span * 90 + 50) / 100;
+    int x10 = -1, x90 = -1;
+    for (int x = 160; x <= 640; x++) {
+      int b = px_step[((size_t)280 * (size_t)PW + (size_t)x) * 4u + 2u];
+      if (x10 < 0 && b >= t10) x10 = x;
+      if (x90 < 0 && b >= t90) { x90 = x; break; }
+    }
+    int width_px = (x10 >= 0 && x90 >= x10) ? (x90 - x10) : 0;
+    printf("win_gpu: stream-glass step-edge loB=%d hiB=%d x10=%d x90=%d width=%dpx\n", lo_b, hi_b, x10, x90, width_px);
+    CHECK(span >= 40 && width_px >= 12);
+    free(px_step);
+  }
+
+  // 7. Per-glass-run tracking & host-side single-window adaptive settling notification.
+  {
+    double tr[3 * MB_INST];
+    fill_p0_rect(tr + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
+    fill_p0_rect(tr + 1 * MB_INST, 40, 20, 320, 48, 6, 1.0, 1.0, 1.0, 0.5, -508.0);
+    tr[1 * MB_INST + 7] = 14.0;
+    fill_p0_rect(tr + 2 * MB_INST, 40, 220, 320, 48, 6, 1.0, 1.0, 1.0, 0.5, -509.0);
+    tr[2 * MB_INST + 7] = 14.0;
+    float ftr[3 * MB_INST];
+    for (int i = 0; i < 3 * MB_INST; i++) ftr[i] = (float)tr[i];
+    render_wins[0].ad_settling = 0;
+    render_wins[1].ad_settling = 0;
+    render_wins[0].stream_glass_dirty_mask = 0;
+    render_wins[1].stream_glass_dirty_mask = 0;
+    win_track_stream_glass(&render_wins[0], ftr, 3);
+    win_track_stream_glass(&render_wins[1], NULL, 0);
+    CHECK(render_wins[0].stream_glass_n == 2);
+    CHECK(render_wins[0].stream_glass_rects[0][3] <= 70.0f && render_wins[0].stream_glass_rects[1][1] >= 218.0f);
+    CHECK(mb_render_adaptive_settling(0) == 0 && mb_render_adaptive_settling(1) == 0);
+    mb_render_stream_presented(1);
+    CHECK(mb_render_adaptive_settling(0) == 1 && mb_render_adaptive_settling(1) == 0);
+    render_wins[0].stream_glass_n = 0;
+    render_wins[0].stream_glass_dirty_mask = 0;
+  }
+
   test_stream_hooks_reset();
   glass_free();
   stripe_srv->Release();
   red_srv->Release();
   green_srv->Release();
+  split_rb_srv->Release();
+  step_srv->Release();
   stripe_tex->Release();
   red_tex->Release();
   green_tex->Release();
+  split_rb_tex->Release();
+  step_tex->Release();
 }
 
 int main(void) {
