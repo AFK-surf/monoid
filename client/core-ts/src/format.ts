@@ -556,6 +556,7 @@ export function failureText(detail: string): string {
     case "denied":
       return said("core-logic.format.failure.denied");
     case "model":
+    case "model_unsupported":
       return said("core-logic.format.failure.model");
     case "exited":
       return said("core-logic.format.failure.exited");

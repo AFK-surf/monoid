@@ -104,6 +104,7 @@ pub fn is_failed_again(
   match detail {
     Some(d) => d.starts_with("network:")
     || d.starts_with("model:")
+    || d.starts_with("model_unsupported:")
     || d.starts_with("other:")
     || d.starts_with("exited:")
     None => false
