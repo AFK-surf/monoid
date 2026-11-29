@@ -1591,6 +1591,15 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
       },
     )
   }
+  let _ = self.api.events.flush_host(
+    eff_now,
+    fn() -> Option[base_codec::Json] {
+      match (self.api.admin.host.host_sample)(station_api::Lang::En) {
+        Ok(v) => Some(v)
+        Err(_) => None
+      }
+    },
+  )
 }
 
 /// Export a complete handover snapshot (all idempotency `kept_sends` without row cap, active

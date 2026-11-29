@@ -1356,6 +1356,43 @@ pub fn encode_wire_chat_event(ev : station_connects::ChatEvent) -> base_codec::J
   }
 }
 
+/// Pure 1:1 predicate with TS `station/src/connects/workspace.ts` `askEvent`:
+/// retry an idempotent `connect.event` (`type != "loginCode"`) once when the peer closed its
+/// connection because its process stopped or handed over (`station stopping` / `PeerStopped`).
+pub fn should_retry_connect_event_on_peer_stopped(event_json : base_codec::Json, err : String) -> Bool {
+  let ev_type = match base_codec::json_get(event_json, "type") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if ev_type == "loginCode" {
+    return false
+  }
+  err.contains("station stopping") || err.contains("stopped or handed over") || err.contains("PeerStopped")
+}
+
+fn ask_connect_event_with_retry(
+  ctx : DaemonCtx,
+  target_station : String,
+  ws : String,
+  fwd_req : base_codec::Json,
+  ev_j : base_codec::Json,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  ctx.ask_peer_rpc(target_station, ws, fwd_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+    match res {
+      Ok(ans) => on_done(Ok(ans))
+      Err(e) => {
+        if should_retry_connect_event_on_peer_stopped(ev_j, e) {
+          ctx.log("[connects] connect.event to " + target_station + " met peer handover/stop; retrying once")
+          ctx.ask_peer_rpc(target_station, ws, fwd_req, on_done)
+        } else {
+          on_done(Err(e))
+        }
+      }
+    }
+  })
+}
+
 /// R8 P1-5: Shared `connect.event` peer RPC payload builder (1:1 with TS `knownOf(id, here)` and
 /// receiver `validate_connect_event`: `connect` is ALWAYS `{"id": connect_id, "origin": origin_station}`).
 pub fn encode_connect_event_rpc(
@@ -9479,7 +9516,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             return
           }
           let fwd_req = encode_connect_event_rpc(connect_id, ctx.station_key.id, ws, desc, ev_j)
-          ctx.ask_peer_rpc(target_station, ws, fwd_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+          ask_connect_event_with_retry(ctx, target_station, ws, fwd_req, ev_j, fn(res : Result[base_codec::Json, String]) -> Unit {
             match res {
               Ok(_) => on_done(true)
               Err(e) => {
@@ -11520,7 +11557,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                             ("described", desc),
                             ("event", ev_json),
                           ])
-                          ctx.ask_peer_rpc(moved, ws, fwd_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+                          ask_connect_event_with_retry(ctx, moved, ws, fwd_req, ev_json, fn(res : Result[base_codec::Json, String]) -> Unit {
                             match res {
                               Ok(ans) => {
                                 ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(ans, false, v2_bytes), None, v2_bytes, is_front)

@@ -14,11 +14,13 @@
 
 import "base_codec"
 import "form"
+import "host_shim"
 import "http1"
 import "sql_db"
 import "station_api"
 import "station_drivers"
 import "station_http"
+import "station_jobs"
 import "station_ops"
 import "station_rules_bridge"
 import "station_screens"
@@ -192,6 +194,200 @@ pub fn handle_hub_session_create_with(
 }
 
 /// Pure-Pion overview builder (zero SQLite FFI; populates real `profiles` from `config.json` with
+/// Compute the CLI sign-in command for a subscription profile (1:1 with Node `station/src/accounts/profiles.ts:173`).
+pub fn profile_login_command(runtime : String, home : String, machine : Bool, sep : String = "/") -> String {
+  if runtime.length() == 0 {
+    return ""
+  }
+  if machine {
+    return if runtime == "claude" {
+      "claude auth login"
+    } else if runtime == "codex" {
+      "codex login"
+    } else {
+      ""
+    }
+  }
+  if runtime == "claude" {
+    "CLAUDE_CONFIG_DIR=" + home + " claude auth login"
+  } else if runtime == "codex" {
+    "CODEX_HOME=" + home + " codex login"
+  } else if runtime == "grok" {
+    "GROK_HOME=" + home + sep + "grok grok login --device-auth"
+  } else if runtime == "devin" {
+    "XDG_DATA_HOME=" + home + sep + "devin" + sep + "data devin auth login --force-manual-token-flow"
+  } else if runtime == "agy" {
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true SSH_CLIENT='1' HOME=" + home + sep + "agy agy"
+  } else {
+    ""
+  }
+}
+
+/// Probe a drive root directory state (1:1 with Node `station/src/drive/drive.ts` `rootView`).
+pub fn probe_drive_root_view(path : String) -> station_api::DriveRootOverviewInput {
+  let name = station_api::drive_root_name(path)
+  let state = match station_sys::stat_raw_err(path) {
+    Ok(raw) => {
+      if raw.starts_with("dir|") {
+        "ok"
+      } else {
+        "not_a_directory"
+      }
+    }
+    Err(code) => {
+      if code == -3 {
+        "unreadable"
+      } else {
+        "missing"
+      }
+    }
+  }
+  station_api::DriveRootOverviewInput::{ path: path, name: name, state: state }
+}
+
+/// Format OS display name (matching Node `platform.host.osName`: e.g. `"Linux 6.18.65-l4h"`, `"macOS"`, `"Windows"`).
+pub fn host_os_display_name() -> String {
+  let raw = station_sys::os_name()
+  if raw == "linux" {
+    match station_sys::read_file_strict("/proc/sys/kernel/osrelease") {
+      Ok(b) => {
+        let rel = b.to_string().trim()
+        if rel.length() > 0 {
+          "Linux " + rel
+        } else {
+          "Linux"
+        }
+      }
+      Err(_) => "Linux"
+    }
+  } else if raw == "darwin" {
+    "macOS"
+  } else if raw == "win32" {
+    "Windows"
+  } else {
+    raw
+  }
+}
+
+/// Sample full `GET /host` telemetry (`HostSample::to_json()`) with 10s cache and sliding `CpuWindow`
+/// (1:1 with Node `station/src/api/host.ts` and `client/core-ts/src/shapes/station.ts` `Host` schema).
+pub fn sample_host_json_from_parts(
+  host_cache : station_api::HostCache,
+  cpu_window : station_api::CpuWindow,
+  data_dir : String,
+  now_ms : Int64,
+  hostname : String,
+  os_display : String,
+  arch : String,
+  machine_stats_raw : String,
+  disk_json_opt : Option[String],
+  own_rss_bytes : Int64,
+  is_win : Bool = false,
+) -> base_codec::Json {
+  match host_cache.get_fresh(now_ms) {
+    Some(cached) => return cached.to_json()
+    None => ()
+  }
+  let parsed = station_jobs::parse_machine_stats(machine_stats_raw)
+  let cpus = match parsed.cpus {
+    Some(c) if c > 0 => c
+    _ => 1
+  }
+  let uptime_sec : Int64 = match base_codec::json_parse(machine_stats_raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "uptime") {
+      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 { n.to_int64() } else { 0L }
+      _ => 0L
+    }
+    _ => 0L
+  }
+  let load_avg : Option[Array[Double]] = if is_win {
+    None
+  } else {
+    parsed.load_avg
+  }
+  let load_ratio : Double = match load_avg {
+    Some(avgs) if avgs.length() > 0 && cpus > 0 => avgs[0] / cpus.to_double()
+    _ => 0.0
+  }
+  let cpu_busy : Option[Double] = if parsed.cpu_total_ms > 0L {
+    let busy_ticks = if parsed.cpu_total_ms > parsed.cpu_idle_ms {
+      parsed.cpu_total_ms - parsed.cpu_idle_ms
+    } else {
+      0L
+    }
+    let ticks = station_api::CpuTicks::{ busy: busy_ticks, total: parsed.cpu_total_ms }
+    let recent = cpu_window.busy(now_ms, ticks)
+    cpu_window.note(now_ms, ticks)
+    match recent {
+      Some(r) => Some(r.busy)
+      None => None
+    }
+  } else {
+    None
+  }
+  let mem_total = match parsed.total_mem {
+    Some(t) if t >= 0L => t
+    _ => 0L
+  }
+  let mem_free = match parsed.free_mem {
+    Some(f) if f >= 0L => f
+    _ => 0L
+  }
+  let mem_used = if mem_total > mem_free { mem_total - mem_free } else { 0L }
+  let disk_parsed = match disk_json_opt {
+    Some(s) => station_jobs::parse_disk_of(s)
+    None => station_jobs::ParsedDisk::{ free: None, total: None }
+  }
+  let disk_total = match disk_parsed.total {
+    Some(t) if t >= 0L => t
+    _ => 0L
+  }
+  let disk_free = match disk_parsed.free {
+    Some(f) if f >= 0L => f
+    _ => 0L
+  }
+  let sample = station_api::HostSample::{
+    hostname: hostname,
+    os: os_display,
+    arch: arch,
+    cpus: cpus,
+    cpu_model: parsed.cpu_model,
+    load: load_ratio,
+    load_avg: load_avg,
+    cpu_busy: cpu_busy,
+    uptime_sec: uptime_sec,
+    mem_total_bytes: mem_total,
+    mem_used_bytes: mem_used,
+    swap_used_bytes: 0L,
+    disk_path: data_dir,
+    disk_total_bytes: disk_total,
+    disk_free_bytes: disk_free,
+    station_rss_bytes: if own_rss_bytes >= 0L { own_rss_bytes } else { 0L },
+    checked_at: now_ms,
+    gpus: None,
+    egress: None,
+  }
+  host_cache.put(sample)
+  sample.to_json()
+}
+
+fn own_process_rss_bytes() -> Int64 {
+  let pid = host_shim::pid()
+  if pid <= 0 {
+    return 0L
+  }
+  let raw = station_sys::process_usage_json([pid])
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) if xs.length() > 0 => {
+      match base_codec::json_get(xs[0], "footprint") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int64()
+        _ => 0L
+      }
+    }
+    _ => 0L
+  }
+}
+
 /// workspace visibility filtering and `sanitize_profiles` key redaction).
 pub fn build_overview_with_counts(
   station_id_str : String,
@@ -208,6 +404,11 @@ pub fn build_overview_with_counts(
   profile_quotas : Map[String, base_codec::Json] = Map::new(),
   profile_checked_models : Map[String, Array[String]] = Map::new(),
   profile_login_of : Option[(String, Bool) -> Option[base_codec::Json]] = None,
+  drive_root_views : Option[Array[station_api::DriveRootOverviewInput]] = None,
+  drive_home : String = "",
+  disk_free_bytes : Option[Int64] = None,
+  disk_total_bytes : Option[Int64] = None,
+  path_sep : String = "/",
 ) -> base_codec::Json {
   let raw_cfg = read_config_raw(cfg_opt)
   let raw_profiles = read_profiles_array(raw_cfg)
@@ -352,6 +553,11 @@ pub fn build_overview_with_counts(
       Some(f) => f(pid, manages)
       None => None
     }
+    let plogin_cmd = if acc_kind == "subscription" {
+      profile_login_command(prt, phome, pmachine, sep=path_sep)
+    } else {
+      ""
+    }
     profile_inputs.push(station_api::ProfileOverviewInput::{
       id: pid,
       runtime: prt,
@@ -373,9 +579,20 @@ pub fn build_overview_with_counts(
       model: pmodel,
       home: phome,
       serves: true,
+      login_command: plogin_cmd,
     })
   }
   let base_in = station_api::OverviewInput::minimal()
+  let accept_auto_chats = json_field_bool(raw_cfg, "acceptAutoChats") == Some(true)
+  let auto_archive_days = match base_codec::json_get(raw_cfg, "autoArchiveDays") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int()
+    _ => base_in.auto_archive_days
+  }
+  let slack_archive_days = match base_codec::json_get(raw_cfg, "slackArchiveDays") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => n.to_int()
+    _ => base_in.slack_archive_days
+  }
+  let auto_archive_reviewed = json_field_bool(raw_cfg, "autoArchiveReviewed") == Some(true)
   let input = station_api::OverviewInput::{
     cloud: Some(station_api::StatusCloudState::{
       origin: None,
@@ -394,20 +611,21 @@ pub fn build_overview_with_counts(
     total_sessions: total_sess,
     running_sessions: running_sess,
     warm_sessions: warm_sess,
-    auto_archive_days: base_in.auto_archive_days,
-    slack_archive_days: base_in.slack_archive_days,
-    auto_archive_reviewed: base_in.auto_archive_reviewed,
-    accept_auto_chats: base_in.accept_auto_chats,
+    auto_archive_days: auto_archive_days,
+    slack_archive_days: slack_archive_days,
+    auto_archive_reviewed: auto_archive_reviewed,
+    accept_auto_chats: accept_auto_chats,
     disabled_runtimes: disabled_runtimes,
-    disk_free_bytes: base_in.disk_free_bytes,
-    disk_total_bytes: base_in.disk_total_bytes,
+    disk_free_bytes: disk_free_bytes,
+    disk_total_bytes: disk_total_bytes,
     afresh_when_cold: base_in.afresh_when_cold,
     afresh_above: base_in.afresh_above,
     diagnostics_logs: base_in.diagnostics_logs,
     search_personal: base_in.search_personal,
     has_spotlight: base_in.has_spotlight,
     drive_roots: viewer_drive_roots,
-    drive_home: base_in.drive_home,
+    drive_root_views: drive_root_views,
+    drive_home: drive_home,
   }
   let _ = home_ws_str
   station_api::build_overview(input, viewer, lang)
@@ -456,6 +674,15 @@ fn build_whole_overview(
   }
   let profile_quotas = load_all_profile_quotas_sql(whole_store)
   let profile_checked_models = load_all_profile_checked_models_sql(whole_store)
+  let drive_root_views : Array[station_api::DriveRootOverviewInput] = []
+  for ri in 0..<viewer_drive_roots.length() {
+    drive_root_views.push(probe_drive_root_view(viewer_drive_roots[ri]))
+  }
+  let disk_parsed = match station_sys::disk_of_json(whole_store.data_dir) {
+    Some(s) => station_jobs::parse_disk_of(s)
+    None => station_jobs::ParsedDisk::{ free: None, total: None }
+  }
+  let path_sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let base_ov = build_overview_with_counts(
     station_id_str,
     home_ws_str,
@@ -471,6 +698,11 @@ fn build_whole_overview(
     profile_quotas=profile_quotas,
     profile_checked_models=profile_checked_models,
     profile_login_of=hooks.profile_login_of,
+    drive_root_views=Some(drive_root_views),
+    drive_home=station_sys::homedir(),
+    disk_free_bytes=disk_parsed.free,
+    disk_total_bytes=disk_parsed.total,
+    path_sep=path_sep,
   )
   let ov_out = match hooks.copies_restoring_json {
     Some(f) => match f(viewer.workspace) {
@@ -2049,13 +2281,26 @@ pub fn WholeApi::new(
     build_whole_overview(whole_store, agents, station_id_str, cur_home, viewer_drive_roots, config_file, hooks, viewer, lang)
   }
 
+  let host_cache = station_api::HostCache::new()
+  let cpu_window = station_api::CpuWindow::new()
+  let host_os_name = host_os_display_name()
+  let host_data_dir = whole_store.data_dir
   let host_sample_fn = fn(_lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+    let now_ms = host_shim::wall_ms()
     Ok(
-      base_codec::json_obj([
-        ("hostname", base_codec::json_str(station_sys::hostname())),
-        ("os", base_codec::json_str(station_sys::os_name())),
-        ("arch", base_codec::json_str(station_sys::arch_name())),
-      ]),
+      sample_host_json_from_parts(
+        host_cache,
+        cpu_window,
+        host_data_dir,
+        now_ms,
+        station_sys::hostname(),
+        host_os_name,
+        station_sys::arch_name(),
+        station_sys::machine_stats_json(),
+        station_sys::disk_of_json(host_data_dir),
+        own_process_rss_bytes(),
+        is_win=is_win,
+      ),
     )
   }
 
@@ -2342,8 +2587,8 @@ pub fn WholeApi::new(
     thumb_port: thumb_port,
     screens: screens,
     events: events,
-    host_cache: station_api::HostCache::new(),
-    cpu_window: station_api::CpuWindow::new(),
+    host_cache: host_cache,
+    cpu_window: cpu_window,
     read_only_handover: true,
     edge_status_fn: None,
     health_status_fn: None,
