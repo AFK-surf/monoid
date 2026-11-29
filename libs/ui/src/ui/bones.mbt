@@ -136,10 +136,10 @@ fn Ctx::emit_bone_text(
     if first < 0 {
       continue
     }
-    let x = ox + dx(l) + s.pad
+    let x = ox + dx(l)
     self.emit_bone_line(
-      x + tl.xs[first],
-      x + tl.xs[last] + s.adv[last] - 2.0 * s.pad,
+      x + tl.pen_x(first),
+      x + tl.xs[last] + s.adv[last] - s.pad,
       top,
       tl.line_h,
       size,

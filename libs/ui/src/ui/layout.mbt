@@ -72,13 +72,13 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
   }
   let mut lo = tl.w / lines.to_double()
   let mut hi = tl.w
-  let mut best = tl
+  // A paragraph with only hard breaks may not have needed its soft break table yet.
+  tl.shaped.breaks(tl.text) |> ignore
+  let set : Array[WordsSet] = []
   for _ in 0..<balance_steps {
     let mid = (lo + hi) / 2.0
-    let t = laid(mid)
-    if t.line_start.length() == lines {
+    if count_text_lines(tl.shaped, tl.text, mid, 0.0, set) == lines {
       hi = mid
-      best = t
     } else {
       lo = mid
     }
@@ -86,7 +86,7 @@ fn balanced(tl : TextLayout, laid : (Double) -> TextLayout) -> TextLayout {
       break
     }
   }
-  best
+  if hi < tl.w { laid(hi) } else { tl }
 }
 
 ///|
@@ -122,7 +122,7 @@ fn layout_words(
 }
 
 ///|
-/// How many times balanced lays words out at most: halving the width's range each time, to within half a pixel.
+/// Maximum number of width probes before laying out the balanced lines.
 let balance_steps : Int = 12
 
 ///|
@@ -180,6 +180,9 @@ fn said_in(
 ///|
 /// One-line words (`s`, laid out as `tl` by `lay`) cut to fit `w`, ending in an ellipsis.
 fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> TextLayout) -> TextLayout {
+  if tl.w <= w + 0.5 {
+    return tl
+  }
   let shaped = tl.shaped
   let dots = lay("…", false)
   let room = w - dots.w
@@ -193,6 +196,9 @@ fn ellipsized(s : String, tl : TextLayout, w : Double, lay : (String, Bool) -> T
   }
   let keep_tabular = has_digit(s)
   let cut_at = fn(end : Int) {
+    if end == 0 {
+      return if keep_tabular { lay("…", true) } else { dots }
+    }
     let cut = if end < shaped.starts.length() { shaped.starts[end] } else { shaped.len }
     lay(s.exact_view(end=cut).to_owned() + "…", keep_tabular)
   }

@@ -1335,7 +1335,7 @@ fn Ctx::emit_text(
       } else {
         0.0
       }
-      paint_ahead_push(glyph_sub(base_key, ox + dx + tl.xs[c] + s.pad, sc, z))
+      paint_ahead_push(glyph_sub(base_key, ox + dx + tl.pen_x(c), sc, z))
     }
     paint_ahead_flush()
   }
@@ -1363,7 +1363,7 @@ fn Ctx::emit_text(
       0.0
     }
     let base_key = key
-    let key = glyph_sub(base_key, ox + dx + tl.xs[c] + s.pad, sc, z)
+    let key = glyph_sub(base_key, ox + dx + tl.pen_x(c), sc, z)
     if rec_whole.val {
       if rec_glyph_early(key, sc / zoom, ox + tl.xs[c], top, ox + tl.xs[c] + s.adv[c], top + tl.line_h) {
         rec_skip(top, top + tl.line_h)
@@ -1377,7 +1377,7 @@ fn Ctx::emit_text(
       continue
     }
     let (gw, gh) = (g.gw / z, g.gh / z)
-    let gx = glyph_x(ox + dx + tl.xs[c] + s.pad, g.ox / z, sc, z~)
+    let gx = glyph_x(ox + dx + tl.pen_x(c), g.ox / z, sc, z~)
     let gy = glyph_row(oy, line.to_double() * tl.line_h + tl.ascent, g.oy / z, sc)
     let adaptive = glass_paint.ink_r > 0.0 && !g.color
     // (the uniform scale is about its ink's middle; an extra horizontal scale is about its advance's middle, so a
@@ -1398,7 +1398,7 @@ fn Ctx::emit_text(
       Some(u) =>
         u.push({
           at: self.ninst,
-          x: ox + dx + tl.xs[c] + s.pad,
+          x: ox + dx + tl.pen_x(c),
           ox: g.ox / z,
           base: top + tl.ascent,
           oy: g.oy / z,
