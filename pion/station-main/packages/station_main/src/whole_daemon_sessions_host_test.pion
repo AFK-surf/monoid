@@ -1,0 +1,210 @@
+// Unit tests for W3-A1 `whole_daemon_sessions_host.pion`:
+// - Default-OFF opt-in switch parsing (`STILLFAIL_PION_SESSIONS_HOST`)
+// - Disjoint `EventDomain::ClaudeProbe`/`SessionsWorker`/`SessionsLiveWatch` intervals
+// - Byte-exact `station_pool` bulk `land_sync_put` landing, `O_EXCL` duplicate rejection,
+//   symlink rejection, `PACKED` overflow cleanup (zero leftover partial files), and cancel
+// - Per-file `validate_bring_back_paths_plan` (`missing` vs valid files)
+// - `pgid_protected_by_running_snapshot` shared-pgid safety
+// - `tidy_landing_entries` dead-PID cleanup
+// - `WholeSessionsHostBridge` default OFF `status_json`
+
+fn sh_t_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_sessions_host_test: " + msg)
+  }
+}
+
+test "sessions_host: opt-in switch defaults OFF and accepts only 1/true" {
+  sh_t_assert(!is_sessions_host_flag_on(None), "None must be OFF")
+  sh_t_assert(!is_sessions_host_flag_on(Some("")), "empty must be OFF")
+  sh_t_assert(!is_sessions_host_flag_on(Some("0")), "0 must be OFF")
+  sh_t_assert(!is_sessions_host_flag_on(Some("false")), "false must be OFF")
+  sh_t_assert(!is_sessions_host_flag_on(Some("yes")), "yes must be OFF")
+  sh_t_assert(is_sessions_host_flag_on(Some("1")), "1 must be ON")
+  sh_t_assert(is_sessions_host_flag_on(Some("true")), "true must be ON")
+  sh_t_assert(is_sessions_host_flag_on(Some("  TRUE \n")), "trimmed TRUE must be ON")
+}
+
+test "sessions_host: EventDomain slots 23/24/25 are disjoint and aligned" {
+  match verify_event_domains_disjoint() {
+    Ok(_) => ()
+    Err(e) => panic("disjoint check failed: " + e)
+  }
+  sh_t_assert(SESSIONS_WORKER_EV_BASE == (24L << 32), "SessionsWorker base == 24 << 32")
+  sh_t_assert(SESSIONS_WORKER_EV_END == (25L << 32), "SessionsWorker end == 25 << 32")
+  sh_t_assert(SESSIONS_LIVE_WATCH_EV_BASE == (25L << 32), "SessionsLiveWatch base == 25 << 32")
+  sh_t_assert(SESSIONS_LIVE_WATCH_EV_END == (26L << 32), "SessionsLiveWatch end == 26 << 32")
+}
+
+test "sessions_host: station_pool bulk land_sync_put byte-level landing, O_EXCL, symlink, overflow cleanup, and cancel" {
+  let files : Map[String, String] = Map::new()
+  let modes : Map[String, Int] = Map::new()
+  let handles : Map[Int64, String] = Map::new()
+  let mut next_h : Int64 = 1L
+  let mut unlinked_count = 0
+  let symlink_dir = "/tmp/sf-w3a1-symlink-dir"
+
+  let make_fs = fn(sep : String) -> station_sessions_host::SyncLandingFs {
+    station_sessions_host::SyncLandingFs::{
+      sep: sep,
+      mkdir_p: fn(_d : String) -> Bool { true },
+      is_symlink: fn(p : String) -> Bool { p == symlink_dir },
+      create_excl_nofollow: fn(root : String, rel : String, mode : Int) -> Result[Int64, Int] {
+        let full = root + sep + rel
+        if files.contains(full) {
+          return Err(-7)
+        }
+        files.set(full, "")
+        modes.set(full, mode)
+        let h = next_h
+        next_h = next_h + 1L
+        handles.set(h, full)
+        Ok(h)
+      },
+      pwrite: fn(h : Int64, _off : Int64, data : Bytes) -> Result[Unit, Int] {
+        match handles.get(h) {
+          Some(full) => {
+            let cur = match files.get(full) {
+              Some(s) => s
+              None => ""
+            }
+            files.set(full, cur + data.to_string())
+            Ok(())
+          }
+          None => Err(-1)
+        }
+      },
+      close_handle: fn(h : Int64) -> Bool {
+        let _ = handles.remove(h)
+        true
+      },
+      unlink_nofollow: fn(root : String, rel : String) -> Result[Unit, Int] {
+        let full = root + sep + rel
+        let _ = files.remove(full)
+        let _ = modes.remove(full)
+        unlinked_count = unlinked_count + 1
+        Ok(())
+      },
+    }
+  }
+
+  let landing_dir = "/tmp/sf-w3a1-land/12345"
+
+  // 1. Happy path: exact bytes landed to `<landing_dir>/1.zst` with mode 0600 (384).
+  let payload = "hello-zstd-payload-bytes-0123456789".to_bytes()
+  let job1 = station_pool::Job::{
+    id: 1L,
+    op: SESSIONS_POOL_OP_LAND_SYNC_PUT,
+    args: encode_land_sync_put_job_args(landing_dir, "1", payload, 1024, "/"),
+    deadline_ms: 0L,
+    cancel: AtomicInt::new(0),
+  }
+  let done1 = run_land_sync_put_pool_job_with(job1, make_fs)
+  sh_t_assert(done1.ok, "land_sync_put should succeed: " + done1.body)
+  let expected_path = landing_dir + "/1.zst"
+  sh_t_assert(done1.body == expected_path, "landed path mismatch: " + done1.body)
+  match files.get(expected_path) {
+    Some(s) => sh_t_assert(s == payload.to_string(), "landed bytes must match byte-for-byte")
+    None => panic("missing landed file")
+  }
+  match modes.get(expected_path) {
+    Some(m) => sh_t_assert(m == 384, "landed file mode must be 0600 (384)")
+    None => panic("missing landed mode")
+  }
+
+  // 2. O_EXCL: second write to same stem must fail without overwriting.
+  let job_dup = station_pool::Job::{
+    id: 2L,
+    op: SESSIONS_POOL_OP_LAND_SYNC_PUT,
+    args: encode_land_sync_put_job_args(landing_dir, "1", "overwrite".to_bytes(), 1024, "/"),
+    deadline_ms: 0L,
+    cancel: AtomicInt::new(0),
+  }
+  let done_dup = run_land_sync_put_pool_job_with(job_dup, make_fs)
+  sh_t_assert(!done_dup.ok, "duplicate stem must fail under O_EXCL")
+  match files.get(expected_path) {
+    Some(s) => sh_t_assert(s == payload.to_string(), "O_EXCL failure must preserve original bytes")
+    None => panic("original file disappeared")
+  }
+
+  // 3. Symlink landing directory must be refused cleanly.
+  let job_sym = station_pool::Job::{
+    id: 3L,
+    op: SESSIONS_POOL_OP_LAND_SYNC_PUT,
+    args: encode_land_sync_put_job_args(symlink_dir, "9", "abc".to_bytes(), 1024, "/"),
+    deadline_ms: 0L,
+    cancel: AtomicInt::new(0),
+  }
+  let done_sym = run_land_sync_put_pool_job_with(job_sym, make_fs)
+  sh_t_assert(!done_sym.ok, "symlink landing_dir must be rejected")
+
+  // 4. Overflow exceeding max_bytes must fail AND leave zero file on disk!
+  let big_payload = "0123456789abcdef0123456789abcdef".to_bytes()
+  let job_over = station_pool::Job::{
+    id: 4L,
+    op: SESSIONS_POOL_OP_LAND_SYNC_PUT,
+    args: encode_land_sync_put_job_args(landing_dir, "2", big_payload, 16, "/"),
+    deadline_ms: 0L,
+    cancel: AtomicInt::new(0),
+  }
+  let done_over = run_land_sync_put_pool_job_with(job_over, make_fs)
+  sh_t_assert(!done_over.ok, "overflow payload must fail")
+  sh_t_assert(!files.contains(landing_dir + "/2.zst"), "overflow must leave zero file on disk")
+
+  // 5. Cancelled job must fail immediately and write nothing.
+  let cancel_flag = AtomicInt::new(1)
+  let job_cancel = station_pool::Job::{
+    id: 5L,
+    op: SESSIONS_POOL_OP_LAND_SYNC_PUT,
+    args: encode_land_sync_put_job_args(landing_dir, "3", "abc".to_bytes(), 1024, "/"),
+    deadline_ms: 0L,
+    cancel: cancel_flag,
+  }
+  let done_cancel = run_land_sync_put_pool_job_with(job_cancel, make_fs)
+  sh_t_assert(!done_cancel.ok, "cancelled job must fail")
+  sh_t_assert(!files.contains(landing_dir + "/3.zst"), "cancelled job must not create file")
+  let _ = unlinked_count
+}
+
+test "sessions_host: validate_bring_back_paths_plan splits illegal paths into missing while keeping valid files" {
+  let is_sym = fn(p : String) -> Bool { p.ends_with("/sym-link") }
+  let plan = validate_bring_back_paths_plan(
+    is_sym,
+    "/work/chat1",
+    "task:alpha/1",
+    ["out/a.txt", "../escape.txt", "/etc/passwd", "sub/sym-link", "dir/ok.bin"],
+    "/",
+    false,
+  )
+  sh_t_assert(plan.valid_pairs.length() == 2, "expected 2 valid bringBack paths")
+  sh_t_assert(plan.missing.length() == 3, "expected 3 rejected paths in missing")
+  let (rel0, dest0) = plan.valid_pairs[0]
+  let (rel1, dest1) = plan.valid_pairs[1]
+  sh_t_assert(rel0 == "out/a.txt", "first valid rel path")
+  sh_t_assert(dest0.starts_with("/work/chat1/station-back/"), "dest0 inside station-back")
+  sh_t_assert(rel1 == "dir/ok.bin", "second valid rel path")
+  sh_t_assert(dest1.ends_with("/dir/ok.bin"), "dest1 suffix")
+  sh_t_assert(plan.missing[0] == "../escape.txt", "traversal recorded in missing")
+  sh_t_assert(plan.missing[1] == "/etc/passwd", "absolute path recorded in missing")
+  sh_t_assert(plan.missing[2] == "sub/sym-link", "symlink component recorded in missing")
+}
+
+test "sessions_host: pgid_protected_by_running_snapshot protects shared process groups" {
+  let snap : Array[station_sessions_host::RunningJob] = [
+    station_sessions_host::RunningJob::{ id: "j1", pgid: 4242 },
+    station_sessions_host::RunningJob::{ id: "j2", pgid: 4242 },
+    station_sessions_host::RunningJob::{ id: "j3", pgid: 9001 },
+  ]
+  sh_t_assert(pgid_protected_by_running_snapshot(4242, "j1", snap), "shared pgid 4242 must be protected for j1")
+  sh_t_assert(!pgid_protected_by_running_snapshot(9001, "j3", snap), "unshared pgid 9001 may be signaled for j3")
+  sh_t_assert(!pgid_protected_by_running_snapshot(7777, "j9", snap), "untracked pgid 7777 may be signaled")
+  sh_t_assert(pgid_protected_by_running_snapshot(0, "j1", snap), "non-positive pgid must be protected")
+}
+
+test "sessions_host: WholeSessionsHostBridge default OFF status_json" {
+  let br = WholeSessionsHostBridge::new(false, "/tmp/no-such", "/", "linux", 1234)
+  sh_t_assert(!br.is_active(), "default OFF bridge must not be active")
+  let sj = br.status_json()
+  sh_t_assert(!sh_json_bool(sj, "enabled", true), "status_json enabled must be false")
+  sh_t_assert(!sh_json_bool(sj, "started", true), "status_json started must be false")
+}

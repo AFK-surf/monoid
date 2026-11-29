@@ -2519,6 +2519,7 @@ struct WholeRuntimeState {
   bg_sids : BgSidAllocator
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
+  sessions_host : WholeSessionsHostBridge
 }
 
 fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
@@ -6264,6 +6265,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                   return
                 }
                 let stopped = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+                st.sessions_host.stop_session(ctx, st, stop_skey)
                 let body_s = base_codec::json_stringify(
                   base_codec::json_obj([("ok", base_codec::json_bool(true)), ("stopped", base_codec::json_bool(stopped))]),
                 )
@@ -6781,8 +6783,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           match extract_session_stop_key(head.method, head.path) {
             Some(stop_skey) => {
               let _ = st.live_runners.stop_session(ctx, stop_skey, host_shim::now_ms())
+              st.sessions_host.stop_session(ctx, st, stop_skey)
             }
-            None => ()
+            None => {
+              if st.sessions_host.is_active() {
+                st.sessions_host.on_admin_http_success(ctx, st, head.method, head.path, resp.body)
+              }
+            }
           }
         }
         astream.mode = AdminStreamMode::Done
@@ -10002,7 +10009,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
       let mcp_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
       mcp_srv.set_conn_closed_hook(
-        Some(fn(cid : Int) -> Unit { on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid) }),
+        Some(fn(cid : Int) -> Unit {
+          on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
+          match state_opt {
+            Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
+            None => ()
+          }
+        }),
       )
       let secret_runs = SecretRunManager::new(ctx.data, ctx.sep)
       secret_runs.attach_store(core.store)
@@ -10702,6 +10715,13 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         bg_sids: BgSidAllocator::new(),
         station_marks: station_marks,
         marks_write_seq: 0,
+        sessions_host: WholeSessionsHostBridge::new(
+          sessions_host_enabled_from_env(),
+          ctx.data,
+          ctx.sep,
+          station_sys::os_name(),
+          ctx.self_pid,
+        ),
       }
       live_runners.set_rate_limit(
         Some(fn(pid : String, info : base_codec::Json) -> Unit { live_claude_rate_limit(ctx, st_made, pid, info) }),
@@ -10795,29 +10815,31 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           let ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_HANDOVER_FILE])
           let mut snap_valid_to_remove = false
           let mut snap_opt : Option[station_whole::WholeHandoverSnapshot] = None
-          match ctx.ops_fs.read_text(ho_path) {
-            Ok(raw) => {
-              match station_whole::WholeHandoverSnapshot::from_json(raw) {
-                Ok(s) => {
-                  snap_opt = Some(s)
-                  snap_valid_to_remove = true
-                }
-                Err(e) => {
-                  // Snapshot exists on disk but is corrupt/unparseable: KEEP the file AND fail takeover!
-                  let msg = "handover snapshot parse failed (preserving " + ho_path + "): " + e
-                  ctx.log(msg)
-                  ctx.fail_and_stop(msg)
-                  return false
+          if !st.sessions_host.enabled {
+            match ctx.ops_fs.read_text(ho_path) {
+              Ok(raw) => {
+                match station_whole::WholeHandoverSnapshot::from_json(raw) {
+                  Ok(s) => {
+                    snap_opt = Some(s)
+                    snap_valid_to_remove = true
+                  }
+                  Err(e) => {
+                    // Snapshot exists on disk but is corrupt/unparseable: KEEP the file AND fail takeover!
+                    let msg = "handover snapshot parse failed (preserving " + ho_path + "): " + e
+                    ctx.log(msg)
+                    ctx.fail_and_stop(msg)
+                    return false
+                  }
                 }
               }
-            }
-            Err(station_ops::FsErr::NotFound) => ()
-            Err(fe) => {
-              // Snapshot exists on disk but could not be read: KEEP the file AND fail takeover!
-              let msg = "handover snapshot read failed (preserving " + ho_path + "): " + station_ops::fs_err_msg(fe)
-              ctx.log(msg)
-              ctx.fail_and_stop(msg)
-              return false
+              Err(station_ops::FsErr::NotFound) => ()
+              Err(fe) => {
+                // Snapshot exists on disk but could not be read: KEEP the file AND fail takeover!
+                let msg = "handover snapshot read failed (preserving " + ho_path + "): " + station_ops::fs_err_msg(fe)
+                ctx.log(msg)
+                ctx.fail_and_stop(msg)
+                return false
+              }
             }
           }
           let lr_ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_LIVE_RUNNERS_HANDOVER_FILE])
@@ -10982,6 +11004,16 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           ) {
             Ok(_) => {
               let _ = read_opened.fetch_add(1)
+              if st.sessions_host.enabled {
+                match st.sessions_host.start_after_primary_store_open(ctx, st, live_runners.length()) {
+                  Ok(_) => ()
+                  Err(e) => {
+                    ctx.log("[sessions-host] startup failed: " + e)
+                    ctx.fail_and_stop(e)
+                    return false
+                  }
+                }
+              }
               ctx.sync_rescue_trust_now()
               st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
               recover_pending_workspace_join(ctx, st)
@@ -11065,6 +11097,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
                       ("stopped", base_codec::json_bool(st.connects.is_stopped())),
                     ]),
                   ),
+                  ("sessionsHost", st.sessions_host.status_json()),
                   (
                     "mux",
                     base_codec::json_obj([
@@ -11717,6 +11750,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
 
           // Wave 17F-1: Full-station & mixed-rig inbound remote tasks (`task.*`, `sync.*`, `file.*`, `session.{size,close}`).
           if is_whole_peer_task_method(method) {
+            if st.sessions_host.handle_peer_remote_rpc(ctx, sid, ws, auth.remote_id, req, bin_opt, v2_bytes, is_front) {
+              return
+            }
             handle_whole_peer_task_rpc_request(ctx, st.core, sid, line, bin_opt, auth, v2_bytes, is_front)
             return
           }
@@ -12505,15 +12541,23 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           spawn(s, fn() -> Unit {
             let worker = ReplicaBulkWorker::new(data_dir, sep)
             read_pool.serve(true, station_pool::HostBell::new(), fn(job : station_pool::Job) -> station_pool::Done {
-              worker.run(job)
+              match run_sessions_host_pool_bulk_job(job) {
+                Some(d) => d
+                None => worker.run(job)
+              }
             })
           })
-          st.replica_runner.set_bulk_submit(
-            fn(op : String, args : String, deadline_ms : Int64, on_done : (station_pool::Done) -> Unit) -> Option[Int64] {
-              read_client.submit(op, args, true, deadline_ms, on_done)
-            },
-            fn(id : Int64) -> Unit { read_client.forget(id) },
-          )
+          let bulk_submit = fn(
+            op : String,
+            args : String,
+            deadline_ms : Int64,
+            on_done : (station_pool::Done) -> Unit,
+          ) -> Option[Int64] {
+            read_client.submit(op, args, true, deadline_ms, on_done)
+          }
+          let bulk_forget = fn(id : Int64) -> Unit { read_client.forget(id) }
+          st.replica_runner.set_bulk_submit(bulk_submit, bulk_forget)
+          st.sessions_host.set_bulk_submit(bulk_submit, bulk_forget)
           if interactive <= 0 {
             return
           }
@@ -12602,6 +12646,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         Some(st) => {
           st.core.api.read_offload.clear_submit()
           st.replica_runner.clear_bulk_submit()
+          st.sessions_host.clear_bulk_submit()
         }
         None => ()
       }
@@ -12613,6 +12658,9 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           if route_whole_config_fs_event(st.core, ev_id, sev) {
             copilot_recheck_recipients(ctx, st)
             replica_daemon_on_cloud_changed(st, host_shim::now_ms())
+            return
+          }
+          if st.sessions_host.handle_sys_event(ctx, st, ev_id, sev) {
             return
           }
           if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
@@ -12847,6 +12895,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           st.core.on_tick(wall)
+          st.sessions_host.on_tick(st, now, wall)
           if st.core.store.is_primary_open() {
             let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
           }
@@ -13240,6 +13289,30 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           if st.handover_exported || !st.core.store.is_primary_open() {
             return Ok(())
           }
+          if st.sessions_host.is_active() {
+            st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
+            match st.sessions_host.export_handover(ctx, st) {
+              Ok(_) => {
+                if st.core.store.vault_boxes.keys().length() > 0 ||
+                st.core.store.vault_grants.len() > 0 ||
+                st.core.store.vault_unsaved.keys().length() > 0 {
+                  let vj = st.core.store.export_vault_carried_json()
+                  ctx.carry(base_codec::json_obj([("vault", vj)]))
+                }
+                st.connects.stop()
+                if st.replica.kept_log.entries.length() > 0 {
+                  let _ = st.replica.persist_kept_log()
+                }
+                st.handover_exported = true
+                st.core.agents.close_adopted_db()
+                return Ok(())
+              }
+              Err(e) => {
+                ctx.log("[sessions-host] handover export failed: " + e)
+                return Err(e)
+              }
+            }
+          }
           st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
           let ho_wall_ms = host_shim::wall_ms()
           let lr_ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_LIVE_RUNNERS_HANDOVER_FILE])
@@ -13374,6 +13447,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           st.drive_rpc_puts.clear()
           st.rig_put_streams.clear()
           st.mcp_srv.close_with_callbacks(st.mcp_cb)
+          st.sessions_host.shutdown()
 
           // Cleanly stop all Wave 16C/17E edge OS adapters with zero orphan processes / leaked FDs.
           st.managed_mcp.shutdown(host_shim::now_ms())

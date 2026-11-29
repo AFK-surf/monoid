@@ -1605,6 +1605,7 @@ pub struct DaemonCtx {
   mark_role_ready_fn : () -> Unit
   request_stop_fn : () -> Unit
   fail_and_stop_fn : (String) -> Unit
+  fail_stop_with_code_fn : (Int, String) -> Unit
   carry_fn : (base_codec::Json) -> Unit
   loopback_port_fn : () -> Int
   shown_loopback_port_fn : () -> Int
@@ -1832,6 +1833,12 @@ pub fn DaemonCtx::request_stop(self : DaemonCtx) -> Unit {
 
 pub fn DaemonCtx::fail_and_stop(self : DaemonCtx, msg : String) -> Unit {
   (self.fail_and_stop_fn)(msg)
+}
+
+/// Request immediate fail-stop exit with a specific process exit code (e.g. `70` for `--sessions`
+/// worker crash/stall per Contract Invariant 4), allowing clean shutdown before exiting.
+pub fn DaemonCtx::fail_stop_with_code(self : DaemonCtx, code : Int, msg : String) -> Unit {
+  (self.fail_stop_with_code_fn)(code, msg)
 }
 
 pub fn DaemonCtx::carry(self : DaemonCtx, v : base_codec::Json) -> Unit {
@@ -2347,6 +2354,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let prev_proc = station_ops::PreviousProcess::new(prev_pid_opt, host_shim::now_ms())
   let mut handover_done = prev_pid_opt is None
   let mut handover_failed = false
+  let mut fail_stop_exit_code : Option[Int] = None
 
   // Control flags & lifecycle state.
   let mut stopping = false
@@ -3939,6 +3947,11 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       log(msg)
       let _ = control.failed(msg)
       handover_failed = true
+      stopping = true
+    },
+    fail_stop_with_code_fn: fn(code : Int, msg : String) -> Unit {
+      log(msg)
+      fail_stop_exit_code = Some(code)
       stopping = true
     },
     carry_fn: fn(v : base_codec::Json) -> Unit {
@@ -8404,5 +8417,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   }
   while edge_hub.pump_one(0L) {}
   host_shim::stop()
-  if handover_failed { 1 } else { 0 }
+  match fail_stop_exit_code {
+    Some(rc) => rc
+    None => if handover_failed { 1 } else { 0 }
+  }
 }

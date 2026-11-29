@@ -25,6 +25,9 @@
 //   - Slot 20 (`[20<<32, 21<<32)`): `Pool` (`station_pool` read-worker doorbells)
 //   - Slot 21 (`[21<<32, 22<<32)`): `DirsyncGit` (`whole_daemon_dirsync` git workers)
 //   - Slot 22 (`[22<<32, 23<<32)`): `DirsyncFsync` (`whole_daemon_dirsync` fsync workers)
+//   - Slot 23 (`[23<<32, 24<<32)`): `ClaudeProbe` (`whole_claude_probe` allowance probe workers)
+//   - Slot 24 (`[24<<32, 25<<32)`): `SessionsWorker` (`whole_daemon_sessions_host` `--sessions` child worker)
+//   - Slot 25 (`[25<<32, 26<<32)`): `SessionsLiveWatch` (`whole_daemon_sessions_host` `#live` fs watches)
 //
 // `encode_event_id` explicitly rejects negative or `> EVENT_LOCAL_ID_MAX` local IDs so a
 // local counter can never silently overflow into an adjacent domain.
@@ -64,6 +67,9 @@ pub enum EventDomain {
   Pool
   DirsyncGit
   DirsyncFsync
+  ClaudeProbe
+  SessionsWorker
+  SessionsLiveWatch
 }
 
 /// Complete ordered list of every `EventDomain` variant (in ascending slot order).
@@ -92,6 +98,9 @@ pub fn all_event_domains() -> Array[EventDomain] {
     EventDomain::Pool,
     EventDomain::DirsyncGit,
     EventDomain::DirsyncFsync,
+    EventDomain::ClaudeProbe,
+    EventDomain::SessionsWorker,
+    EventDomain::SessionsLiveWatch,
   ]
 }
 
@@ -121,6 +130,9 @@ pub fn event_domain_slot(domain : EventDomain) -> Int64 {
     EventDomain::Pool => 20L
     EventDomain::DirsyncGit => 21L
     EventDomain::DirsyncFsync => 22L
+    EventDomain::ClaudeProbe => 23L
+    EventDomain::SessionsWorker => 24L
+    EventDomain::SessionsLiveWatch => 25L
   }
 }
 
@@ -150,6 +162,9 @@ pub fn event_domain_name(domain : EventDomain) -> String {
     EventDomain::Pool => "pool"
     EventDomain::DirsyncGit => "dirsync_git"
     EventDomain::DirsyncFsync => "dirsync_fsync"
+    EventDomain::ClaudeProbe => "claude_probe"
+    EventDomain::SessionsWorker => "sessions_worker"
+    EventDomain::SessionsLiveWatch => "sessions_live_watch"
   }
 }
 
@@ -240,6 +255,12 @@ fn event_domain_from_slot(slot : Int64) -> Option[EventDomain] {
     Some(EventDomain::DirsyncGit)
   } else if slot == 22L {
     Some(EventDomain::DirsyncFsync)
+  } else if slot == 23L {
+    Some(EventDomain::ClaudeProbe)
+  } else if slot == 24L {
+    Some(EventDomain::SessionsWorker)
+  } else if slot == 25L {
+    Some(EventDomain::SessionsLiveWatch)
   } else {
     None
   }

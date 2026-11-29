@@ -89,14 +89,14 @@ fn df_json_field(obj : base_codec::Json, key : String) -> base_codec::Json {
 
 // ── EventDomain static interval & round-trip tests ──
 
-test "event_domain: all 23 domains are pairwise strictly disjoint and match live subsystem constants" {
+test "event_domain: all 26 domains are pairwise strictly disjoint and match live subsystem constants" {
   match verify_event_domains_disjoint() {
     Ok(_) => ()
     Err(e) => panic("verify_event_domains_disjoint failed: " + e)
   }
 
   let domains = all_event_domains()
-  df_assert(domains.length() == 23, "expected 23 registered EventDomain variants")
+  df_assert(domains.length() == 26, "expected 26 registered EventDomain variants")
 
   // Verify strict ascending contiguous slots 0..22 with exact width 1<<32 and pairwise non-overlap.
   for i in 0..<domains.length() {
@@ -184,6 +184,21 @@ test "event_domain: all 23 domains are pairwise strictly disjoint and match live
     event_domain_end(EventDomain::DirsyncFsync) == DIRSYNC_FSYNC_EV_END,
     "DirsyncFsync matches DIRSYNC_FSYNC_EV_BASE..END",
   )
+  df_assert(
+    event_domain_base(EventDomain::ClaudeProbe) == station_whole::CLAUDE_PROBE_EVENT_BASE &&
+    event_domain_end(EventDomain::ClaudeProbe) == station_whole::CLAUDE_PROBE_EVENT_END,
+    "ClaudeProbe matches CLAUDE_PROBE_EVENT_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::SessionsWorker) == SESSIONS_WORKER_EV_BASE &&
+    event_domain_end(EventDomain::SessionsWorker) == SESSIONS_WORKER_EV_END,
+    "SessionsWorker matches SESSIONS_WORKER_EV_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::SessionsLiveWatch) == SESSIONS_LIVE_WATCH_EV_BASE &&
+    event_domain_end(EventDomain::SessionsLiveWatch) == SESSIONS_LIVE_WATCH_EV_END,
+    "SessionsLiveWatch matches SESSIONS_LIVE_WATCH_EV_BASE..END",
+  )
 }
 
 test "event_domain: full-range round-trip encode/decode and strict overflow/underflow rejection" {
@@ -249,9 +264,9 @@ test "event_domain: full-range round-trip encode/decode and strict overflow/unde
     Err(_) => ()
     Ok(_) => panic("negative event_id must fail decode_event_id")
   }
-  match decode_event_id(23L << 32) {
+  match decode_event_id(26L << 32) {
     Err(_) => ()
-    Ok(_) => panic("unregistered slot 23 must fail decode_event_id")
+    Ok(_) => panic("unregistered slot 26 must fail decode_event_id")
   }
   match decode_event_id(99L << 32) {
     Err(_) => ()
