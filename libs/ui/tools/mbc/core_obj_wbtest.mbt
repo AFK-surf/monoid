@@ -578,6 +578,7 @@ test "MBC_LIGHT_KEEP_OPT compiles kept units at the configured level while prefe
 ///|
 test "MBC_TEST_OPT_UNITS compiles matching non-test units at MBC_TEST_OPT while preferring flags from MBC_STORE" {
   let top = tmp_path("test-opt-units")
+  defer rmtree(top)
   let objdir = path_join(top, b"obj")
   makedirs(objdir)
   let c_file = path_join(top, b"prog.c")
@@ -593,6 +594,8 @@ test "MBC_TEST_OPT_UNITS compiles matching non-test units at MBC_TEST_OPT while 
 
   let prev_opt = getenv("MBC_TEST_OPT")
   let prev_units = getenv("MBC_TEST_OPT_UNITS")
+  defer ignore(c_setenv(b"MBC_TEST_OPT", prev_opt.unwrap_or(b"")))
+  defer ignore(c_setenv(b"MBC_TEST_OPT_UNITS", prev_units.unwrap_or(b"")))
   let cc = [b"clang"]
   let orig_flags = [b"-O2"]
   let init_flags = [b"-O0"]
@@ -688,7 +691,38 @@ test "MBC_TEST_OPT_UNITS compiles matching non-test units at MBC_TEST_OPT while 
     assert_true(j.alt_argv is None)
   }
 
-  let _ = c_setenv(b"MBC_TEST_OPT", prev_opt.unwrap_or(b""))
-  let _ = c_setenv(b"MBC_TEST_OPT_UNITS", prev_units.unwrap_or(b""))
-  rmtree(top)
+  // 5. MBC_LIGHT_TESTS program (alt_flags is Some): MBC_TEST_OPT_UNITS is inactive.
+  let (jobs5, _) = split_jobs(
+    c_file,
+    objdir,
+    cc,
+    [b"-O0"],
+    [],
+    init_flags,
+    false,
+    false,
+    alt_flags=Some(orig_flags),
+  )
+  let fn_jobs5 = jobs5.filter(fn(j) {
+    let n = basename(j.src)
+    !is_init(n) && !is_data(n)
+  })
+  assert_true(fn_jobs5.length() >= 1)
+  for j in fn_jobs5 {
+    assert_true(j.argv.contains(b"-O0"))
+    assert_true(!j.argv.contains(b"-O1"))
+    match j.alt_argv {
+      Some(alt) => assert_true(alt.contains(b"-O2"))
+      None => assert_true(false)
+    }
+  }
+
+  // 6. matches_unit_label handles single-chunk (<label>.c), multi-chunk (<label>_*.c),
+  //    trailing-underscore prefixes, and rejects partial-name false positives.
+  assert_true(matches_unit_label(b"pkg_replay.c", b"pkg_replay"))
+  assert_true(matches_unit_label(b"pkg_replay_0.c", b"pkg_replay"))
+  assert_true(!matches_unit_label(b"pkg_replay2.c", b"pkg_replay"))
+  assert_true(matches_unit_label(b"pkg_pages_6.c", b"pkg_pages_"))
+  assert_true(!matches_unit_label(b"pkg_pages.c", b"pkg_pages_"))
+  assert_true(!matches_unit_label(b"s0.c", b""))
 }

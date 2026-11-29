@@ -867,6 +867,22 @@ fn is_init(unit : Bytes) -> Bool {
 }
 
 ///|
+/// Whether a unit filename matches an entry in MBC_TEST_OPT_UNITS: either as an explicit trailing-underscore prefix
+/// (e.g. `foo_` matches `foo_*.c`) or as a package unit label (e.g. `foo` matches single-chunk `foo.c` and multi-chunk
+/// `foo_*.c`, without matching `foobar.c`). Unlike MBC_LIGHT_UNITS (which compiles at init_flags / -O0), matched units
+/// compile at MBC_TEST_OPT and still try the program's own level (flags) from MBC_STORE first via alt_argv.
+fn matches_unit_label(unit : Bytes, entry : Bytes) -> Bool {
+  if entry.length() == 0 {
+    return false
+  }
+  if entry[entry.length() - 1] == b'_' {
+    starts(unit, entry)
+  } else {
+    unit == cat([entry, b".c"]) || starts(unit, cat([entry, b"_"]))
+  }
+}
+
+///|
 /// Test source files' units (csplit): test.<unit>.c
 fn is_test_unit(unit : Bytes) -> Bool {
   starts(unit, b"test.")
@@ -1170,7 +1186,7 @@ fn split_jobs(
       _ => (None, None)
     }
     let in_test_opt = is_test_unit(name) ||
-      test_opt_prefixes.iter().any(fn(prefix) { starts(name, prefix) })
+      test_opt_prefixes.iter().any(fn(entry) { matches_unit_label(name, entry) })
     let tested = if test_level.length() > 0 && !unopt && !is_init(name) && in_test_opt {
       let f = with_level(flags, test_level)
       if f != flags {

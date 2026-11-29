@@ -160,7 +160,7 @@ for t in $targets; do
   # framework (ui_ and stillfail_sfgraphic_) stays at -O2 so test runtimes keep full speed, and unchanged app units
   # still hit existing -O2 store entries via alt_argv.
   export MBC_TEST_OPT=${MBC_TEST_OPT:--O1}
-  export MBC_TEST_OPT_UNITS=${MBC_TEST_OPT_UNITS:-"stillfail_sfbase_ stillfail_sfpages_ stillfail_sfdesk_ stillfail_sfapp_ stillfail_sfreplay_"}
+  export MBC_TEST_OPT_UNITS=${MBC_TEST_OPT_UNITS:-"stillfail_sfbase stillfail_sfpages stillfail_sfdesk stillfail_sfapp stillfail_sfreplay"}
   out=$(mktemp)
   # Built first on its own (TIMES=1, as CI's: each said with how long it took; its errors shown by the run), then run.
   s=$(date +%s)
