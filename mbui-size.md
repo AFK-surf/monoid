@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [21297dc52](https://github.com/AFK-surf/monoid/commit/21297dc524f324e89026b636dbe3fe732e1654e7) fix(rescue): add BBRv3 QUIC transport config and s | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [88d2d04c4](https://github.com/AFK-surf/monoid/commit/88d2d04c468dea590cb5316f17cdcbf0b00bb7fa) feat(station-pion): add device-side lock/ways/stat | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.79 | 125.71 |
 | [73caf9d6f](https://github.com/AFK-surf/monoid/commit/73caf9d6f37b005b0d34d834a79abcbb3f91b1fa) fix(mbui): morph expanded bottom-bar menu corner r | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.79 | 125.71 |
 | [4a83c9425](https://github.com/AFK-surf/monoid/commit/4a83c942589455c933dd3e873a751579ae8fa75d) feat(pion/station): P0-G3 chat_post/chat_state pro | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
-| [ba76f68f6](https://github.com/AFK-surf/monoid/commit/ba76f68f63db24177e129dcc4fce658adf65b027) Use copy-on-write cloning in mbc, worktree checkou | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [21297dc52](https://github.com/AFK-surf/monoid/commit/21297dc524f324e89026b636dbe3fe732e1654e7) fix(rescue): add BBRv3 QUIC transport config and s | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.89 |
 | [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [88d2d04c4](https://github.com/AFK-surf/monoid/commit/88d2d04c468dea590cb5316f17cdcbf0b00bb7fa) feat(station-pion): add device-side lock/ways/stat | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.75 |
 | [73caf9d6f](https://github.com/AFK-surf/monoid/commit/73caf9d6f37b005b0d34d834a79abcbb3f91b1fa) fix(mbui): morph expanded bottom-bar menu corner r | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.95 |
 | [4a83c9425](https://github.com/AFK-surf/monoid/commit/4a83c942589455c933dd3e873a751579ae8fa75d) feat(pion/station): P0-G3 chat_post/chat_state pro | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.75 |
-| [ba76f68f6](https://github.com/AFK-surf/monoid/commit/ba76f68f63db24177e129dcc4fce658adf65b027) Use copy-on-write cloning in mbc, worktree checkou | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.02 |
