@@ -460,6 +460,30 @@ fn slack_files_of(m : base_codec::Json) -> Array[InboundFile] {
         let u1 = json_str_field(f, "url_private_download")
         let u2 = json_str_field(f, "url_private")
         let chosen = if u1 != "" { u1 } else { u2 }
+        let tv = json_str_field(f, "thumb_video")
+        let t720 = json_str_field(f, "thumb_720")
+        let t480 = json_str_field(f, "thumb_480")
+        let t360 = json_str_field(f, "thumb_360")
+        let t160 = json_str_field(f, "thumb_160")
+        let thumb_chosen = if tv != "" { tv } else if t720 != "" { t720 } else if t480 != "" { t480 } else if t360 != "" { t360 } else { t160 }
+        let ow = match json_int64_field(f, "original_w") {
+          Some(v) => if v > 0L { Some(v) } else { None }
+          None => match json_int64_field(f, "thumb_video_w") {
+            Some(v) => if v > 0L { Some(v) } else { None }
+            None => None
+          }
+        }
+        let oh = match json_int64_field(f, "original_h") {
+          Some(v) => if v > 0L { Some(v) } else { None }
+          None => match json_int64_field(f, "thumb_video_h") {
+            Some(v) => if v > 0L { Some(v) } else { None }
+            None => None
+          }
+        }
+        let (fw, fh) = match (ow, oh) {
+          (Some(w), Some(h)) => (Some(w), Some(h))
+          _ => (None, None)
+        }
         let n1 = json_str_field(f, "name")
         let n2 = json_str_field(f, "title")
         let name = if n1 != "" { n1 } else if n2 != "" { n2 } else { id }
@@ -473,6 +497,9 @@ fn slack_files_of(m : base_codec::Json) -> Array[InboundFile] {
             name: name,
             size: size,
             url: if held && chosen != "" { Some(chosen) } else { None },
+            thumb_url: if held && thumb_chosen != "" { Some(thumb_chosen) } else { None },
+            width: fw,
+            height: fh,
           },
         )
       }

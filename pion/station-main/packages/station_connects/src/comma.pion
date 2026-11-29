@@ -877,6 +877,9 @@ pub fn CommaConnector::handle_frame(
                       name: fname,
                       size: fsize,
                       url: Some("comma:" + base_codec::json_stringify(base_codec::json_obj(loc_fields))),
+                      thumb_url: None,
+                      width: None,
+                      height: None,
                     },
                   )
                 }

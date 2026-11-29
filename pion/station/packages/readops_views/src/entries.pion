@@ -373,6 +373,41 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
   v
 }
 
+fn deferred_fallback_path(file_id : String, name : String) -> String {
+  let clean = fn(s : String) -> String {
+    let b = s.to_bytes()
+    let out = Bytes::new(b.length())
+    for i in 0..<b.length() {
+      let c = b[i].to_int()
+      if c == 0x5c || c == 0x2f || c < 0x20 {
+        out[i] = b'_'
+      } else {
+        out[i] = b[i]
+      }
+    }
+    out.to_string()
+  }
+  let stem = clean(file_id)
+  let safe_name = clean(name)
+  (if stem == "" { "file" } else { stem }) + "-" + (if safe_name == "" { "attachment" } else { safe_name })
+}
+
+fn attachment_basename(path : String) -> String {
+  let b = path.to_bytes()
+  let mut last = -1
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c == 0x2f || c == 0x5c {
+      last = i
+    }
+  }
+  if last < 0 {
+    path
+  } else {
+    b.slice(last + 1, b.length()).to_string()
+  }
+}
+
 /// views.ts `entryViews`: entries with their authors' names, an agent's with its session's model and runtime.
 fn entry_views(
   db : sql_db::Db,
@@ -389,14 +424,85 @@ fn entry_views(
   let origins : Map[String, base_codec::Json] = Map::new()
   let sidecar_proposals : Map[String, base_codec::Json] = Map::new()
   let outcomes : Map[String, Map[String, base_codec::Json]] = Map::new()
+  let deferred_by_n : Map[String, Array[base_codec::Json]] = Map::new()
   if !letter_log {
     let missing_ns : Array[base_codec::Json] = []
     let proposal_ns : Array[base_codec::Json] = []
+    let deferred_ns : Array[base_codec::Json] = []
+    let deferred_seen : Map[String, Bool] = Map::new()
     for i in 0..<rows.length() {
       let r = rows[i]
       match readops_core::field(r, "proposal") {
         base_codec::Json::Null => missing_ns.push(readops_core::field(r, "n"))
         _ => proposal_ns.push(readops_core::field(r, "n"))
+      }
+      let msg_n = match readops_core::field(r, "kind") {
+        base_codec::Json::Str("edit") => readops_core::field(r, "target")
+        _ => readops_core::field(r, "n")
+      }
+      match msg_n {
+        base_codec::Json::Null => ()
+        _ => {
+          let mk = readops_core::js_text(msg_n)
+          if deferred_seen.get(mk) is None {
+            deferred_seen.set(mk, true)
+            deferred_ns.push(msg_n)
+          }
+        }
+      }
+    }
+    if deferred_ns.length() > 0 {
+      let has_df = match readops_core::exists_in(db, "table", "deferred_files") {
+        Ok(b) => b
+        Err(e) => return Err(e)
+      }
+      if has_df {
+        let has_meta = match readops_core::one(
+          db,
+          "SELECT 1 AS x FROM pragma_table_info('deferred_files') WHERE name = 'upload_name' LIMIT 1",
+          [],
+        ) {
+          Ok(Some(_)) => true
+          Ok(None) => false
+          Err(e) => return Err(e)
+        }
+        let df_sql = if has_meta {
+          "SELECT CAST(n AS TEXT) AS n, file_id, name, size, upload_name, width, height FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+        } else {
+          "SELECT CAST(n AS TEXT) AS n, file_id, name, size FROM deferred_files WHERE thread = ? AND n IN (SELECT value FROM json_each(?)) AND resolved_at IS NULL ORDER BY n, ord LIMIT 500"
+        }
+        let df_rows = match db.all(df_sql, [thread, readops_core::ids_json(deferred_ns)]) {
+          Ok(rs) => rs
+          Err(e) => return Err(readops_core::ReadError::Sql(e))
+        }
+        for i in 0..<df_rows.length() {
+          let df = df_rows[i]
+          let ns = readops_core::js_text(readops_core::field(df, "n"))
+          let fid = readops_core::js_text(readops_core::field(df, "file_id"))
+          let fname = readops_core::js_text(readops_core::field(df, "name"))
+          let up = if has_meta { readops_core::js_text(readops_core::field(df, "upload_name")) } else { "" }
+          let path = if up != "" { up } else { deferred_fallback_path(fid, fname) }
+          let att : Array[(String, base_codec::Json)] = [
+            ("name", base_codec::json_str(fname)),
+            ("path", base_codec::json_str(path)),
+            ("size", readops_core::field(df, "size")),
+          ]
+          if has_meta {
+            match (readops_core::field(df, "width"), readops_core::field(df, "height")) {
+              (base_codec::Json::Num(w, _), base_codec::Json::Num(h, _)) => {
+                if w > 0.0 && h > 0.0 {
+                  att.push(("width", base_codec::json_num(w)))
+                  att.push(("height", base_codec::json_num(h)))
+                }
+              }
+              _ => ()
+            }
+          }
+          match deferred_by_n.get(ns) {
+            Some(arr) => arr.push(base_codec::json_obj(att))
+            None => deferred_by_n.set(ns, [base_codec::json_obj(att)])
+          }
+        }
       }
     }
     if missing_ns.length() > 0 {
@@ -479,6 +585,49 @@ fn entry_views(
           }
         }
         None => ()
+      }
+      let msg_n = match readops_core::field(r, "kind") {
+        base_codec::Json::Str("edit") => readops_core::field(r, "target")
+        _ => readops_core::field(r, "n")
+      }
+      match msg_n {
+        base_codec::Json::Null => ()
+        _ => {
+          match deferred_by_n.get(readops_core::js_text(msg_n)) {
+            Some(defs) => {
+              let merged : Array[base_codec::Json] = []
+              let seen_bases : Map[String, Bool] = Map::new()
+              match readops_chats::obj_get(v, "attachments") {
+                Some(base_codec::Json::Arr(existing)) => {
+                  for ai in 0..<existing.length() {
+                    let a = existing[ai]
+                    merged.push(a)
+                    match readops_core::json_val(a, "path") {
+                      Some(base_codec::Json::Str(p)) => seen_bases.set(attachment_basename(p), true)
+                      _ => ()
+                    }
+                  }
+                }
+                _ => ()
+              }
+              for di in 0..<defs.length() {
+                let d = defs[di]
+                match readops_core::json_val(d, "path") {
+                  Some(base_codec::Json::Str(p)) => {
+                    let b = attachment_basename(p)
+                    if seen_bases.get(b) is None {
+                      seen_bases.set(b, true)
+                      merged.push(d)
+                    }
+                  }
+                  _ => ()
+                }
+              }
+              readops_chats::obj_set(v, "attachments", base_codec::json_arr(merged))
+            }
+            None => ()
+          }
+        }
       }
     }
     let kind = readops_core::js_text(readops_core::or_null(readops_chats::obj_get(v, "authorKind")))
