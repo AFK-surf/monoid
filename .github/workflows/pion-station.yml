@@ -741,7 +741,7 @@ jobs:
           # stillfail-pion (build.sh) links libstillfail_shell.a (shell-station:linux-x64).
           # When client/shell/** changed, the pipeline's Linux x64 shell job builds it with cargo-zigbuild.
           # Wait only for shell-station here; if reader:linux-x64 is still missing afterwards, build-linux-reader
-          # acquires it in its own 5-minute job so build-linux never times out waiting for stage-2 readers.
+          # acquires it in its own 3-minute job so build-linux never times out waiting for stage-2 readers.
           run="" shell_state="" natives_state=""
           if [ -n "$missing_shell" ]; then
             echo "shell-station:linux-x64 not published yet; waiting for same-SHA pipeline shell-station"
@@ -841,7 +841,7 @@ jobs:
           if [ -f "$inbox/$shell_asset" ]; then missing_shell=""; fi
           if [ -f "$inbox/$reader_asset" ]; then missing_reader=""; fi
           if [ -n "$missing_shell" ]; then
-            echo "::error::shell-station:linux-x64 ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${shell_state:-${natives_state:-none}}; may have failed, been cancelled/superseded by a newer push, or timed out). Cold-building Rust shell-station does not fit in this 5m job."
+            echo "::error::shell-station:linux-x64 ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${shell_state:-${natives_state:-none}}; may have failed, been cancelled/superseded by a newer push, or timed out). Cold-building Rust shell-station does not fit in this 3m job."
             exit 1
           fi
           has_reader=$([ -z "$missing_reader" ] && echo true || echo false)
@@ -1540,23 +1540,27 @@ jobs:
             printf ',%s,\n' "$MODES_CSV" | grep -Fq ",$m," || { echo "FAIL: missing exact mode $m in $MODES_CSV" >&2; exit 1; }
           done
 
-          for suite in \
-            station/test/mb-replica.test.ts \
-            station/test/mb-replica-carry.test.ts \
-            station/test/replica-manifest.test.ts \
-            station/test/replica-transcript.test.ts \
-            station/test/carry-walk-bounded.test.ts; do
-            echo "=== Forced Pion suite: $suite ==="
-            if ! OUT="$(STILLFAIL_MB_READER="$BIN_PION" node --test --test-reporter=tap "$suite" 2>&1)"; then
-              printf '%s\n' "$OUT"
-              exit 1
-            fi
-            printf '%s\n' "$OUT"
-            grep -qE '^# tests [1-9]' <<<"$OUT"
-            grep -qE '^# skipped 0$' <<<"$OUT"
-          done
+          # Run the 9 independent suites concurrently across 4 lanes on the 4-vCPU runner (buffered per-lane logs)
+          # so the test step stays ~40 s instead of ~115-155 s serially under the 3-minute job cap.
+          LOG_DIR="$RUNNER_TEMP/w6-logs"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
 
-          echo "=== Pion replica-carry in Retire suite: station/test/replica-retire.test.ts ==="
+          run_tap_suite() {
+            local header="$1"
+            shift
+            echo "=== $header ==="
+            local out
+            if ! out="$("$@" 2>&1)"; then
+              printf '%s\n' "$out"
+              return 1
+            fi
+            printf '%s\n' "$out"
+            grep -qE '^# tests [1-9]' <<<"$out"
+            grep -qE '^# fail 0$' <<<"$out"
+            grep -qE '^# skipped 0$' <<<"$out"
+          }
+
           # Wrap BIN_PION to prove replica-carry spawns genuinely executed Pion (never silently fell back to MB).
           RETIRE_LOG="$RUNNER_TEMP/retire-pion-spawns.log"
           RETIRE_PION_WRAP="$RUNNER_TEMP/retire-pion-wrap.sh"
@@ -1567,19 +1571,7 @@ jobs:
           exec "$BIN_PION" "\$@"
           EOF
           chmod +x "$RETIRE_PION_WRAP"
-          if ! RET_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$RETIRE_PION_WRAP" STILLFAIL_READER_ENGINE=pion \
-            node --test --test-reporter=tap station/test/replica-retire.test.ts 2>&1)"; then
-            printf '%s\n' "$RET_OUT"
-            exit 1
-          fi
-          printf '%s\n' "$RET_OUT"
-          grep -qE '^# tests [1-9]' <<<"$RET_OUT"
-          grep -qE '^# skipped 0$' <<<"$RET_OUT"
-          CARRY_SPAWNS="$(grep -c -- '--builder replica-carry' "$RETIRE_LOG" || true)"
-          echo "replica-retire Pion replica-carry spawns: $CARRY_SPAWNS"
-          test "${CARRY_SPAWNS:-0}" -gt 0
 
-          echo "=== Pion replica-chat through the reader selection: station/test/replica-chat-bounded.test.ts ==="
           # Wrap BIN_PION to prove readChatSoon's spawns genuinely executed Pion (never a hard-coded MB binary).
           CHAT_LOG="$RUNNER_TEMP/chat-pion-spawns.log"
           CHAT_PION_WRAP="$RUNNER_TEMP/chat-pion-wrap.sh"
@@ -1590,39 +1582,72 @@ jobs:
           exec "$BIN_PION" "\$@"
           EOF
           chmod +x "$CHAT_PION_WRAP"
-          if ! CHAT_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$CHAT_PION_WRAP" STILLFAIL_READER_REPLICA_CHAT=pion \
-            node --test --test-reporter=tap station/test/replica-chat-bounded.test.ts 2>&1)"; then
-            printf '%s\n' "$CHAT_OUT"
-            exit 1
-          fi
-          printf '%s\n' "$CHAT_OUT"
-          grep -qE '^# tests [1-9]' <<<"$CHAT_OUT"
-          grep -qE '^# fail 0$' <<<"$CHAT_OUT"
-          grep -qE '^# skipped 0$' <<<"$CHAT_OUT"
-          CHAT_SPAWNS="$(grep -c -- '--builder replica-chat' "$CHAT_LOG" || true)"
-          echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"
-          test "${CHAT_SPAWNS:-0}" -ge 5
 
-          echo "=== Dual-engine 0-diff suite: station/test/replica-chat-pion-switch.test.ts ==="
-          if ! CSW_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/replica-chat-pion-switch.test.ts 2>&1)"; then
-            printf '%s\n' "$CSW_OUT"
-            exit 1
-          fi
-          printf '%s\n' "$CSW_OUT"
-          grep -qE '^# tests [1-9]' <<<"$CSW_OUT"
-          grep -qE '^# fail 0$' <<<"$CSW_OUT"
-          grep -qE '^# skipped 0$' <<<"$CSW_OUT"
+          (
+            set -euo pipefail
+            run_tap_suite "Pion replica-carry in Retire suite: station/test/replica-retire.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$RETIRE_PION_WRAP" STILLFAIL_READER_ENGINE=pion \
+              node --test --test-reporter=tap station/test/replica-retire.test.ts
+            CARRY_SPAWNS="$(grep -c -- '--builder replica-carry' "$RETIRE_LOG" || true)"
+            echo "replica-retire Pion replica-carry spawns: $CARRY_SPAWNS"
+            test "${CARRY_SPAWNS:-0}" -gt 0
+          ) > "$LOG_DIR/lane-1.log" 2>&1 &
+          pid1=$!
 
-          echo "=== Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts ==="
-          if ! SW_OUT="$(STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
-            node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts 2>&1)"; then
-            printf '%s\n' "$SW_OUT"
-            exit 1
-          fi
-          printf '%s\n' "$SW_OUT"
-          grep -qE '^# tests [1-9]' <<<"$SW_OUT"
-          grep -qE '^# skipped 0$' <<<"$SW_OUT"
+          (
+            set -euo pipefail
+            run_tap_suite "Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+              node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts
+          ) > "$LOG_DIR/lane-2.log" 2>&1 &
+          pid2=$!
+
+          (
+            set -euo pipefail
+            for suite in \
+              station/test/mb-replica.test.ts \
+              station/test/replica-manifest.test.ts \
+              station/test/mb-replica-carry.test.ts; do
+              run_tap_suite "Forced Pion suite: $suite" \
+                env STILLFAIL_MB_READER="$BIN_PION" \
+                node --test --test-reporter=tap "$suite"
+            done
+          ) > "$LOG_DIR/lane-3.log" 2>&1 &
+          pid3=$!
+
+          (
+            set -euo pipefail
+            run_tap_suite "Forced Pion suite: station/test/replica-transcript.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_PION" \
+              node --test --test-reporter=tap station/test/replica-transcript.test.ts
+            run_tap_suite "Dual-engine 0-diff suite: station/test/replica-chat-pion-switch.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+              node --test --test-reporter=tap station/test/replica-chat-pion-switch.test.ts
+            run_tap_suite "Pion replica-chat through the reader selection: station/test/replica-chat-bounded.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$CHAT_PION_WRAP" STILLFAIL_READER_REPLICA_CHAT=pion \
+              node --test --test-reporter=tap station/test/replica-chat-bounded.test.ts
+            CHAT_SPAWNS="$(grep -c -- '--builder replica-chat' "$CHAT_LOG" || true)"
+            echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"
+            test "${CHAT_SPAWNS:-0}" -ge 5
+            run_tap_suite "Forced Pion suite: station/test/carry-walk-bounded.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_PION" \
+              node --test --test-reporter=tap station/test/carry-walk-bounded.test.ts
+          ) > "$LOG_DIR/lane-4.log" 2>&1 &
+          pid4=$!
+
+          failed=0
+          lane_pids=("$pid1" "$pid2" "$pid3" "$pid4")
+          for idx in 0 1 2 3; do
+            lane=$((idx + 1))
+            rc=0
+            wait "${lane_pids[$idx]}" || rc=$?
+            cat "$LOG_DIR/lane-$lane.log"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::gate-w6-replica lane $lane failed (exit $rc)"
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
 
       - name: Warn if job exceeded 60s budget
         if: always()

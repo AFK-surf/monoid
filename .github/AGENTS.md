@@ -13,6 +13,9 @@
   holds no one back and is mended forward by whoever brought it, never rolled back: the run's
   `rates-said` says what merged since the last run that went through, the likeliest first (`scripts/rates-said.sh`).
 - Every job says `timeout-minutes`, 5 at most, except the limits listed in `scripts/ci-timeouts.py`'s `LONGER`.
+  Pion workflows (`pion-station.yml`, `pion-station-main.yml`, `pion-ui.yml`, `mbui-sync-invar.yml`) are capped at
+  3 minutes (`PION_LIMIT` in `scripts/ci-timeouts.py`) and emit a `::warning title=CI duration > 60s::` summary step
+  (`if: always()`).
   Those allow 10 minutes, except `prebuild.yml`'s `build` job, which allows 15. Cold Windows shell builds take around
   540 seconds and can exceed 10 minutes with setup and packaging. Other jobs that need longer are made faster,
   never finished over several pushes or reruns: a branch's

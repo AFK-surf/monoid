@@ -406,8 +406,8 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 40 s for R2 restore (~6 s), build.sh (~5-18 s, capped at JOB_END-15), and cache save (~2 s).
-            deadline=$(( JOB_END - 40 ))
+            # Leave >= 55 s for R2 restore (~6 s), build.sh + smoke (~26 s, capped at JOB_END-15), and cache save (~2 s).
+            deadline=$(( JOB_END - 55 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
@@ -585,8 +585,8 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 40 s for R2 restore (~6 s), build.sh (~5-18 s, capped at JOB_END-15), and cache save (~2 s).
-            deadline=$(( JOB_END - 40 ))
+            # Leave >= 75 s for R2 restore (~6 s), cross-build.sh (~45 s, capped at JOB_END-15), and cache save (~7 s).
+            deadline=$(( JOB_END - 75 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
@@ -731,8 +731,8 @@ jobs:
             echo "shell-station:$target not published yet; waiting for same-SHA pipeline natives"
             api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
             t0=$SECONDS
-            # Leave >= 40 s for R2 restore (~6 s), build.sh (~5-18 s, capped at JOB_END-15), and cache save (~2 s).
-            deadline=$(( JOB_END - 40 ))
+            # Leave >= 55 s for R2 restore (~6 s), cross-build.sh (~26 s, capped at JOB_END-15), and cache save (~7 s).
+            deadline=$(( JOB_END - 55 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ]; then
                 missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
