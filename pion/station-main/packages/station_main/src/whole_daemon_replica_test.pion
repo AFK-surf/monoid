@@ -634,8 +634,8 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
 fn wdr_gen_hex64(idx : Int) -> String {
   let digits = "0123456789abcdef"
   let sb = StringBuilder::new()
-  // Encode index uniquely in the first 16 hex chars, mixed across all 256 buckets, plus 48 deterministic hex chars
-  let mut v : Int64 = (idx.to_int64() + 1L) * 2654435761L
+  // Spread uniformly across all 256 2-hex-char buckets using 64-bit LCG mixing
+  let v : Int64 = (idx.to_int64() + 1L) * 6364136223846793005L + 1442695040888963407L
   for p in 0..<16 {
     let shift = (15 - p) * 4
     let nib = ((v >> shift) & 15L).to_int()
@@ -643,7 +643,7 @@ fn wdr_gen_hex64(idx : Int) -> String {
     sb.write_string(digits.slice(d, d + 1))
   }
   // Ensure strict uniqueness by embedding raw idx in hex (8 chars) + zero pad (40 chars)
-  let mut u = idx
+  let u = idx
   for p in 0..<8 {
     let shift = (7 - p) * 4
     let nib = (u >> shift) & 15
@@ -720,7 +720,6 @@ test "whole_daemon_replica: W2-C' 20,000 chunks bulk offload, stale epoch drop, 
   // 3. Wire deferred async bulk submit queue simulating `station_pool` bulk worker
   let runner = ReplicaDaemonRunner::new()
   runner.resolved_sources.set(chat_file, "/data/sessions/s1/attach/pic.png")
-  runner.sources_delta.push((chat_file, "/data/sessions/s1/attach/pic.png"))
   let pending_jobs : Array[(Int64, String, String, (station_pool::Done) -> Unit)] = []
   let mut next_bulk_id = 100L
   let forgotten : Map[Int64, Bool] = Map::new()
@@ -734,18 +733,18 @@ test "whole_daemon_replica: W2-C' 20,000 chunks bulk offload, stale epoch drop, 
     fn(id : Int64) -> Unit { forgotten.set(id, true) },
   )
 
-  // 4. Main-thread tick scheduling: claim + submit_target_plan must be strictly O(1) (< 25ms!)
+  // 4. Main-thread tick scheduling: claim + submit_target_plan must be < 25ms
   let tkey = "s3:bkt1"
   wdr_assert(runner.try_claim_target(ws, tkey, hk1, false, 1000L), "claim target for 20k head")
   let mut received_plan : Option[ReplicaPlannedQueue] = None
   let t_tick0 = pion_clock_monotonic_us()
-  let head_j = station_replica::head_to_json(compact_head)
+  let head_json_raw = runner.head_json_str_for(ws, hk1, compact_head)
   let ok_sub = runner.submit_target_plan(
     ws,
     tkey,
     compact_head,
     hk1,
-    head_j,
+    head_json_raw,
     true,
     1000L,
     fn(res : Result[ReplicaPlannedQueue, String]) -> Unit {
@@ -860,7 +859,7 @@ test "whole_daemon_replica: W2-C' 20,000 chunks bulk offload, stale epoch drop, 
     tkey,
     head_v2,
     hk2,
-    station_replica::head_to_json(head_v2),
+    runner.head_json_str_for(ws, hk2, head_v2),
     true,
     3000L,
     fn(_res : Result[ReplicaPlannedQueue, String]) -> Unit { stale_fired = true },
@@ -873,4 +872,275 @@ test "whole_daemon_replica: W2-C' 20,000 chunks bulk offload, stale epoch drop, 
   // Late delivery of stale epoch callback MUST be safely dropped!
   stale_cb(done1)
   wdr_assert(!stale_fired && runner.stale_plan_drops == 1, "stale generation/epoch callback safely dropped")
+}
+
+test "whole_daemon_replica: R1 regressions (P1 sources self-contained, P2-1 inline repeat, P2-4 manifest cancel, P2-5 sources timeout cap, P2-6 wire escape)" {
+  let ws = "ws_r1_reg"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let gen = "1700000000000-01234567"
+  let batch = "0000000001-0000000001-01234567.ndjson.zst"
+  let attach_h = "1111111111111111111111111111111111111111111111111111111111111111"
+  let attach_path = "/data/sessions/s1/attach/doc.pdf"
+  let tr_h = "2222222222222222222222222222222222222222222222222222222222222222"
+  let h1 = wdr_make_head(ws, origin, gen, 1000L, batch, attach_h, tr_h)
+  let hk1 = replica_head_identity_key(h1)
+
+  let stat_f = fn(p : String) -> Option[Int64] {
+    if p == attach_path {
+      Some(512L)
+    } else if p == "/data/replica/own/" + ws + "/" + gen + "/log/" + batch {
+      Some(1024L)
+    } else if p == "/data/replica/chunks/" + tr_h {
+      Some(256L)
+    } else {
+      None
+    }
+  }
+  let read_m_none = fn(_h : String, _max : Int) -> Result[Option[Bytes], String] { Ok(None) }
+
+  // 1. P1 regression: `s3:a` queued with attachment path, timed out & forgotten BEFORE worker runs;
+  //    subsequent `peer:p` executes on the worker and MUST still include the attachment (never silently skipped).
+  let runner = ReplicaDaemonRunner::new()
+  runner.resolved_sources.set(attach_h, attach_path)
+  let queued : Array[(Int64, String, String, (station_pool::Done) -> Unit)] = []
+  let mut next_id = 1L
+  runner.set_bulk_submit(
+    fn(op : String, args : String, _dl : Int64, cb : (station_pool::Done) -> Unit) -> Option[Int64] {
+      let id = next_id
+      next_id = next_id + 1L
+      queued.push((id, op, args, cb))
+      Some(id)
+    },
+    fn(_id : Int64) -> Unit {},
+  )
+  let h1_raw = runner.head_json_str_for(ws, hk1, h1)
+  wdr_assert(runner.try_claim_target(ws, "s3:a", hk1, false, 1000L), "claim s3:a")
+  wdr_assert(
+    runner.submit_target_plan(ws, "s3:a", h1, hk1, h1_raw, true, 1000L, fn(_r) -> Unit {}),
+    "enqueue s3:a",
+  )
+  wdr_assert(runner.try_claim_target(ws, "peer:p", hk1, false, 1000L), "claim peer:p")
+  let mut peer_plan : Option[ReplicaPlannedQueue] = None
+  wdr_assert(
+    runner.submit_target_plan(ws, "peer:p", h1, hk1, h1_raw, true, 1000L, fn(res : Result[ReplicaPlannedQueue, String]) -> Unit {
+      match res {
+        Ok(q) => peer_plan = Some(q)
+        Err(e) => panic("peer:p plan failed: " + e)
+      }
+    }),
+    "enqueue peer:p",
+  )
+  // Drop `s3:a` before it ever runs on the worker; only run `peer:p`!
+  let _ = runner.sweep_plan_timeouts(1000L + REPLICA_PLAN_TIMEOUT_MS + 1L)
+  // Re-claim `peer:p`? No: keep `peer:p` active by advancing only `s3:a` deadline via direct execution of `queued[1]` on a fresh runner/target:
+  let worker = ReplicaBulkWorker::new("/data", "/")
+  let (pid, pop, pargs, _) = queued[1]
+  let pdone = worker.run_with(
+    station_pool::Job::{ id: pid, op: pop, args: pargs, deadline_ms: 0L, cancel: AtomicInt::new(0) },
+    read_m_none,
+    stat_f,
+  )
+  wdr_assert(pdone.ok, "peer:p worker run succeeded even after s3:a was dropped")
+  let pq = match ReplicaPlannedQueue::from_wire(pdone.body) {
+    Ok(q) => q
+    Err(e) => panic("decode peer:p queue failed: " + e)
+  }
+  let mut saw_attach = false
+  while true {
+    match pq.next_item() {
+      Some(pi) => if replica_upload_item_key(pi.item) == "file:" + attach_h {
+        wdr_assert(pi.local_path == Some(attach_path) && pi.file_size == 512L, "peer:p preserved attachment path & size")
+        saw_attach = true
+      }
+      None => break
+    }
+  }
+  wdr_assert(saw_attach, "P1: peer:p MUST NOT silently skip attachment when earlier s3:a job was cancelled")
+  let _ = peer_plan
+
+  // 2. P2-1 regression: stateless inline fallback called twice consecutively both include the attachment
+  let r_inline = ReplicaDaemonRunner::new()
+  r_inline.resolved_sources.set(attach_h, attach_path)
+  let raw_i = r_inline.head_json_str_for(ws, hk1, h1)
+  let inline_run = Some(fn(j : station_pool::Job) -> station_pool::Done {
+    ReplicaBulkWorker::new("/data", "/").run_with(j, read_m_none, stat_f)
+  })
+  let mut count1 = 0
+  let mut count2 = 0
+  wdr_assert(r_inline.try_claim_target(ws, "s3:i1", hk1, false, 1000L), "claim inline 1")
+  wdr_assert(
+    r_inline.submit_target_plan(
+      ws,
+      "s3:i1",
+      h1,
+      hk1,
+      raw_i,
+      true,
+      1000L,
+      fn(res : Result[ReplicaPlannedQueue, String]) -> Unit {
+        match res {
+          Ok(q) => count1 = q.total_items
+          Err(e) => panic("inline 1 failed: " + e)
+        }
+      },
+      fallback_run=inline_run,
+    ),
+    "inline 1 ran",
+  )
+  wdr_assert(r_inline.try_claim_target(ws, "s3:i2", hk1, false, 1000L), "claim inline 2")
+  wdr_assert(
+    r_inline.submit_target_plan(
+      ws,
+      "s3:i2",
+      h1,
+      hk1,
+      raw_i,
+      true,
+      1000L,
+      fn(res : Result[ReplicaPlannedQueue, String]) -> Unit {
+        match res {
+          Ok(q) => count2 = q.total_items
+          Err(e) => panic("inline 2 failed: " + e)
+        }
+      },
+      fallback_run=inline_run,
+    ),
+    "inline 2 ran",
+  )
+  wdr_assert(count1 == 5 && count2 == 5, "P2-1: consecutive inline fallback plans both include attachment (" + count1.to_string() + ", " + count2.to_string() + ")")
+
+  // 3. P2-4 regression: cancel flag aborts 20k manifest loading early (before reading all leaves)
+  let tr20k : Map[String, Int64] = Map::new()
+  for i in 0..<20000 {
+    tr20k.set(wdr_gen_hex64(i), 1024L)
+  }
+  let enc20k = match station_replica::encode_transcript_manifest(tr20k) {
+    Ok(m) => m
+    Err(e) => panic("encode 20k manifest failed: " + e)
+  }
+  let m20k : Map[String, Bytes] = Map::new()
+  m20k.set(enc20k.root_hash, enc20k.root_bytes)
+  let lk20k = enc20k.leaves.keys()
+  for i in 0..<lk20k.length() {
+    let lh = lk20k[i]
+    match enc20k.leaves.get(lh) {
+      Some(le) => m20k.set(lh, le.bytes)
+      None => ()
+    }
+  }
+  let cancel_flag = AtomicInt::new(0)
+  let mut manifest_reads = 0
+  let read_m_cancel = fn(h : String, _max : Int) -> Result[Option[Bytes], String] {
+    manifest_reads = manifest_reads + 1
+    if manifest_reads >= 5 {
+      cancel_flag.store(1)
+    }
+    Ok(m20k.get(h))
+  }
+  let compact_h = station_replica::Head::{
+    ..h1,
+    transcript_files: None,
+    transcript_manifest: Some(enc20k.root_hash),
+  }
+  let r_cancel = ReplicaDaemonRunner::new()
+  wdr_assert(r_cancel.try_claim_target(ws, "s3:c", replica_head_identity_key(compact_h), false, 1000L), "claim cancel")
+  let cancel_args = r_cancel.build_plan_upload_args(
+    ws,
+    "s3:c",
+    compact_h,
+    r_cancel.head_json_str_for(ws, replica_head_identity_key(compact_h), compact_h),
+    true,
+  )
+  let cancel_done = ReplicaBulkWorker::new("/data", "/").run_with(
+    station_pool::Job::{ id: 77L, op: "plan_upload", args: cancel_args, deadline_ms: 0L, cancel: cancel_flag },
+    read_m_cancel,
+    stat_f,
+  )
+  wdr_assert(!cancel_done.ok && cancel_done.body == "cancelled", "P2-4: cancel flag aborts manifest loop with 'cancelled'")
+  wdr_assert(manifest_reads < 10, "P2-4: aborted early after " + manifest_reads.to_string() + " reads instead of all 257")
+
+  // 4. P2-5 regression: 3 consecutive sources timeouts mark unreturned hashes missing so upload unblocks
+  let r_to = ReplicaDaemonRunner::new()
+  let q_before = r_to.collect_unqueried_source_hashes(hk1, h1)
+  wdr_assert(q_before.length() == 1, "attachment initially unqueried")
+  for attempt in 1..<(REPLICA_SOURCES_MAX_TIMEOUTS + 1) {
+    r_to.sources_in_flight_id = attempt
+    r_to.sources_requested_head = hk1
+    r_to.sources_requested_hashes.clear()
+    r_to.sources_requested_hashes.push(attach_h)
+    let escalated = r_to.record_sources_timeout()
+    if attempt < REPLICA_SOURCES_MAX_TIMEOUTS {
+      wdr_assert(!escalated, "not escalated before max timeouts")
+    } else {
+      wdr_assert(escalated, "escalated on 3rd consecutive timeout")
+    }
+  }
+  wdr_assert(r_to.collect_unqueried_source_hashes(hk1, h1).length() == 0, "P2-5: timed-out hash marked missing, upload unblocked")
+
+  // 5. P2-6 regression: wire escaping roundtrips special chars in hash/gen/batch/path
+  let tricky_items : Array[ReplicaPlannedItem] = [
+    ReplicaPlannedItem::{
+      item: ReplicaUploadItem::FileObj("h\t1\\n\r"),
+      local_path: Some("/tmp/a\tb\\c\nd"),
+      file_size: 42L,
+    },
+    ReplicaPlannedItem::{
+      item: ReplicaUploadItem::BatchObj("g\t1", "b\n2\\3"),
+      local_path: Some("/tmp/batch\rfile"),
+      file_size: 99L,
+    },
+    ReplicaPlannedItem::{
+      item: ReplicaUploadItem::HeadObj("g\t1"),
+      local_path: None,
+      file_size: 2L,
+    },
+  ]
+  let wire_esc = replica_encode_planned_queue(tricky_items, "", "{}")
+  let q_esc = match ReplicaPlannedQueue::from_wire(wire_esc) {
+    Ok(q) => q
+    Err(e) => panic("wire escape decode failed: " + e)
+  }
+  match q_esc.next_item() {
+    Some(pi) => {
+      wdr_assert(replica_upload_item_key(pi.item) == "file:h\t1\\n\r", "escaped file hash roundtrip")
+      wdr_assert(pi.local_path == Some("/tmp/a\tb\\c\nd") && pi.file_size == 42L, "escaped file path roundtrip")
+    }
+    None => panic("missing escaped file item")
+  }
+  match q_esc.next_item() {
+    Some(pi) => {
+      wdr_assert(replica_upload_item_key(pi.item) == "batch:g\t1/b\n2\\3", "escaped batch gen/name roundtrip")
+      wdr_assert(pi.local_path == Some("/tmp/batch\rfile") && pi.file_size == 99L, "escaped batch path roundtrip")
+    }
+    None => panic("missing escaped batch item")
+  }
+  match q_esc.next_item() {
+    Some(pi) => wdr_assert(replica_upload_item_key(pi.item) == "head:g\t1", "escaped head gen roundtrip")
+    None => panic("missing escaped head item")
+  }
+
+  // 6. P2-2 regression: cached `head_json_str_for` reuses serialized head across targets, and
+  //    steady-state incremental delta with 20k already-uploaded objects builds args in < 25ms.
+  let r_cache = ReplicaDaemonRunner::new()
+  let hk_c = replica_head_identity_key(compact_h)
+  let raw_first = r_cache.head_json_str_for(ws, hk_c, compact_h)
+  let raw_second = r_cache.head_json_str_for(ws, hk_c, compact_h)
+  wdr_assert(raw_first == raw_second, "P2-2: cached head_json_str_for returns identical string")
+  wdr_assert(r_cache.try_claim_target(ws, "s3:steady", hk_c, false, 1000L), "claim steady")
+  match r_cache.targets.get(ws + "\u{0000}s3:steady") {
+    Some(ts) => {
+      for i in 0..<20000 {
+        ts.uploaded_objects.set("file:" + wdr_gen_hex64(i), true)
+      }
+      // Simulate worker already synced with initial 20k objects + 1 new delta upload
+      ts.worker_synced = true
+      ts.uploaded_delta.push("file:" + attach_h)
+    }
+    None => panic("missing steady target")
+  }
+  let t_delta0 = pion_clock_monotonic_us()
+  let delta_args = r_cache.build_plan_upload_args(ws, "s3:steady", compact_h, raw_second, true)
+  let delta_us = pion_clock_monotonic_us() - t_delta0
+  wdr_assert(delta_args.contains("\"uploadedReset\":false"), "P2-2: steady-state uses incremental delta")
+  wdr_assert(delta_us < 25000L, "P2-2: steady-state 20k-uploaded delta args must be < 25ms, got " + delta_us.to_string() + "us")
 }

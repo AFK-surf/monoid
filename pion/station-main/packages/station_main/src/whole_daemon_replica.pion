@@ -49,6 +49,7 @@ pub let REPLICA_HISTORY_MAX : Int = 50
 pub let REPLICA_S3_UPLOAD_TIMEOUT_MS : Int64 = 60000L
 pub let REPLICA_PLAN_TIMEOUT_MS : Int64 = 120000L
 pub let REPLICA_STEP_SKIP_CAP : Int = 8
+pub let REPLICA_SOURCES_MAX_TIMEOUTS : Int = 3
 
 /// Strictly verify that this station has a live full membership in `ws` AND `peer` is a current
 /// member station in `ws`'s roster (`CloudStore::full_memberships(now_secs)`).
@@ -296,6 +297,13 @@ pub fn replica_wire_head_for_target(
   }
 }
 
+fn replica_plan_is_cancelled(is_cancelled : Option[() -> Bool]) -> Bool {
+  match is_cancelled {
+    Some(f) => f()
+    None => false
+  }
+}
+
 /// Build the ordered list of objects to upload for `head`:
 /// 1. Chat attachment files (`head.files`) + batches (`<gen>/log/<b>`)
 /// 2. If `include_transcripts == true` and there are pending transcript chunks (from inline
@@ -307,10 +315,17 @@ pub fn replica_plan_upload_items_with_manifest(
   uploaded_objects : Map[String, Bool],
   include_transcripts : Bool,
   read_manifest_obj : Option[(String, Int) -> Result[Option[Bytes], String]] = None,
+  is_cancelled : Option[() -> Bool] = None,
 ) -> Result[(Array[ReplicaUploadItem], Option[Map[String, Int64]]), String] {
+  if replica_plan_is_cancelled(is_cancelled) {
+    return Err("cancelled")
+  }
   let out : Array[ReplicaUploadItem] = []
   let fkeys = station_replica::sort_strings(head.files.keys())
   for i in 0..<fkeys.length() {
+    if (i & 255) == 0 && replica_plan_is_cancelled(is_cancelled) {
+      return Err("cancelled")
+    }
     let h = fkeys[i]
     if !uploaded_objects.contains("file:" + h) {
       out.push(ReplicaUploadItem::FileObj(h))
@@ -328,11 +343,14 @@ pub fn replica_plan_upload_items_with_manifest(
     let seen_tr : Map[String, Bool] = Map::new()
     match head.transcript_manifest {
       Some(root_hash) => match read_manifest_obj {
-        Some(reader) => match station_replica::load_transcript_manifest(root_hash, reader) {
+        Some(reader) => match station_replica::load_transcript_manifest(root_hash, reader, is_cancelled=is_cancelled) {
           Ok(loaded) => {
             resolved_tf_opt = Some(loaded.files)
             let ckeys = station_replica::sort_strings(loaded.files.keys())
             for i in 0..<ckeys.length() {
+              if (i & 255) == 0 && replica_plan_is_cancelled(is_cancelled) {
+                return Err("cancelled")
+              }
               let ch = ckeys[i]
               if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
                 seen_tr.set(ch, true)
@@ -341,7 +359,7 @@ pub fn replica_plan_upload_items_with_manifest(
             }
           }
           // P1-3: Never silently degrade to an incomplete head without transcripts on manifest error.
-          Err(e) => return Err("transcriptManifest load failed: " + e)
+          Err(e) => if e == "cancelled" { return Err("cancelled") } else { return Err("transcriptManifest load failed: " + e) }
         }
         None => return Err("transcriptManifest present but no manifest reader provided")
       }
@@ -351,6 +369,9 @@ pub fn replica_plan_upload_items_with_manifest(
       Some(tf) => {
         let tkeys = station_replica::sort_strings(tf.keys())
         for i in 0..<tkeys.length() {
+          if (i & 255) == 0 && replica_plan_is_cancelled(is_cancelled) {
+            return Err("cancelled")
+          }
           let ch = tkeys[i]
           if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
             seen_tr.set(ch, true)
@@ -663,7 +684,7 @@ pub fn replica_encode_planned_queue(
     match pi.item {
       ReplicaUploadItem::FileObj(h) => {
         sb.write_string("F\t")
-        sb.write_string(h)
+        sb.write_string(replica_escape_wire_field(h))
         sb.write_string("\t")
         sb.write_string(pi.file_size.to_string())
         sb.write_string("\t")
@@ -675,9 +696,9 @@ pub fn replica_encode_planned_queue(
       }
       ReplicaUploadItem::BatchObj(g, b) => {
         sb.write_string("B\t")
-        sb.write_string(g)
+        sb.write_string(replica_escape_wire_field(g))
         sb.write_string("\t")
-        sb.write_string(b)
+        sb.write_string(replica_escape_wire_field(b))
         sb.write_string("\t")
         sb.write_string(pi.file_size.to_string())
         sb.write_string("\t")
@@ -689,12 +710,12 @@ pub fn replica_encode_planned_queue(
       }
       ReplicaUploadItem::PartialHeadObj(g) => {
         sb.write_string("P\t")
-        sb.write_string(g)
+        sb.write_string(replica_escape_wire_field(g))
         sb.write_string("\n")
       }
       ReplicaUploadItem::HeadObj(g) => {
         sb.write_string("H\t")
-        sb.write_string(g)
+        sb.write_string(replica_escape_wire_field(g))
         sb.write_string("\n")
       }
     }
@@ -809,7 +830,7 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
         }
       }
       if t2 > 2 && t3 > t2 {
-        let h = line.slice(2, t2)
+        let h = replica_unescape_wire_field(line.slice(2, t2))
         let sz = match replica_parse_uint64(line.slice(t2 + 1, t3)) {
           Some(v) => v
           None => 0L
@@ -841,8 +862,8 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
         }
       }
       if t2 > 2 && t3 > t2 && t4 > t3 {
-        let g = line.slice(2, t2)
-        let b = line.slice(t2 + 1, t3)
+        let g = replica_unescape_wire_field(line.slice(2, t2))
+        let b = replica_unescape_wire_field(line.slice(t2 + 1, t3))
         let sz = match replica_parse_uint64(line.slice(t3 + 1, t4)) {
           Some(v) => v
           None => 0L
@@ -858,7 +879,7 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
       }
     } else if kind == 80 {
       // P\t<gen>
-      let g = line.slice(2, ln)
+      let g = replica_unescape_wire_field(line.slice(2, ln))
       return Some(
         ReplicaPlannedItem::{
           item: ReplicaUploadItem::PartialHeadObj(g),
@@ -871,7 +892,7 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
       )
     } else if kind == 72 {
       // H\t<gen>
-      let g = line.slice(2, ln)
+      let g = replica_unescape_wire_field(line.slice(2, ln))
       return Some(
         ReplicaPlannedItem::{
           item: ReplicaUploadItem::HeadObj(g),
@@ -933,11 +954,12 @@ fn replica_resolve_and_stat_item(
 
 /// Worker-thread-owned state for `station_pool` bulk replica planning jobs.
 /// Lives exclusively inside the bulk worker `spawn`; only `station_pool::Job`/`Done` cross threads.
+/// Each job carries the self-contained `sources` subset for `head.files`, so cancelled/timed-out
+/// jobs or inline fallbacks can never drop attachment paths.
 pub struct ReplicaBulkWorker {
   data_dir : String
   sep : String
   target_uploaded : Map[String, Map[String, Bool]]
-  resolved_sources : Map[String, String]
 }
 
 pub fn ReplicaBulkWorker::new(data_dir : String, sep : String) -> ReplicaBulkWorker {
@@ -945,7 +967,6 @@ pub fn ReplicaBulkWorker::new(data_dir : String, sep : String) -> ReplicaBulkWor
     data_dir: data_dir,
     sep: sep,
     target_uploaded: Map::new(),
-    resolved_sources: Map::new(),
   }
 }
 
@@ -1013,19 +1034,13 @@ pub fn ReplicaBulkWorker::run_with(
     }
     _ => ()
   }
-  let sources_reset = match base_codec::json_get(req_j, "sourcesReset") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-  if sources_reset {
-    self.resolved_sources.clear()
-  }
-  match base_codec::json_get(req_j, "sourcesDelta") {
+  let job_sources : Map[String, String] = Map::new()
+  match base_codec::json_get(req_j, "sources") {
     Some(base_codec::Json::Obj(sfields)) => {
       for i in 0..<sfields.length() {
         let (h, pv) = sfields[i]
         match pv {
-          base_codec::Json::Str(p) => self.resolved_sources.set(h, p)
+          base_codec::Json::Str(p) => job_sources.set(h, p)
           _ => ()
         }
       }
@@ -1035,11 +1050,13 @@ pub fn ReplicaBulkWorker::run_with(
   if job.cancelled() {
     return station_pool::Done::failed(job.id, "cancelled")
   }
+  let cancel_check = Some(fn() -> Bool { job.cancelled() })
   let (raw_items, resolved_tf) = match replica_plan_upload_items_with_manifest(
     head,
     uploaded,
     include_transcripts,
     read_manifest_obj=Some(read_manifest_obj),
+    is_cancelled=cancel_check,
   ) {
     Ok(pair) => pair
     Err(e) => return station_pool::Done::failed(job.id, e)
@@ -1051,7 +1068,7 @@ pub fn ReplicaBulkWorker::run_with(
   let mut partial_head_str = ""
   let mut final_head_str = ""
   for i in 0..<raw_items.length() {
-    if (i & 511) == 0 && job.cancelled() {
+    if (i & 255) == 0 && job.cancelled() {
       return station_pool::Done::failed(job.id, "cancelled")
     }
     let item = raw_items[i]
@@ -1070,7 +1087,7 @@ pub fn ReplicaBulkWorker::run_with(
         self.data_dir,
         self.sep,
         ws,
-        self.resolved_sources,
+        job_sources,
         item,
         stat_file,
       ) {
@@ -1082,7 +1099,7 @@ pub fn ReplicaBulkWorker::run_with(
         self.data_dir,
         self.sep,
         ws,
-        self.resolved_sources,
+        job_sources,
         item,
         stat_file,
       ) {
@@ -1169,8 +1186,9 @@ pub struct ReplicaDaemonRunner {
   pub sources_requested_hashes : Array[String]
   pub sources_missing : Map[String, Bool]
   pub sources_checked_head : Map[String, String]
-  pub sources_delta : Array[(String, String)]
-  pub mut sources_worker_synced : Bool
+  pub mut sources_timeout_count : Int
+  pub mut sources_timeout_head : String
+  pub cached_head_json : Map[String, (String, String)]
   pub export_line_accum : station_replica::LineAccumulator
   pub mut export_busy : Bool
   pub mut export_pending_chat : Bool
@@ -1214,8 +1232,9 @@ pub fn ReplicaDaemonRunner::new() -> ReplicaDaemonRunner {
     sources_requested_hashes: [],
     sources_missing: Map::new(),
     sources_checked_head: Map::new(),
-    sources_delta: [],
-    sources_worker_synced: false,
+    sources_timeout_count: 0,
+    sources_timeout_head: "",
+    cached_head_json: Map::new(),
     export_line_accum: station_replica::LineAccumulator::new(REPLICA_EXPORT_MAX_LINE_BYTES),
     export_busy: false,
     export_pending_chat: false,
@@ -1252,7 +1271,6 @@ pub fn ReplicaDaemonRunner::set_bulk_submit(
 ) -> Unit {
   self.bulk_submit = Some(submit)
   self.bulk_forget = Some(forget)
-  self.sources_worker_synced = false
   let tkeys = self.targets.keys()
   for i in 0..<tkeys.length() {
     match self.targets.get(tkeys[i]) {
@@ -1282,7 +1300,6 @@ pub fn ReplicaDaemonRunner::clear_bulk_submit(self : ReplicaDaemonRunner) -> Uni
       None => ()
     }
   }
-  self.sources_worker_synced = false
   self.bulk_submit = None
   self.bulk_forget = None
 }
@@ -1305,13 +1322,33 @@ pub fn ReplicaDaemonRunner::record_uploaded_object(
   }
 }
 
-/// Build the compact JSON request args for `plan_upload` on the bulk worker, flushing incremental
-/// `uploaded_delta` and `sources_delta` so steady-state ticks are O(1).
+/// Return the cached serialized JSON for `(ws, head_key)`, serializing at most once per head
+/// instead of re-stringifying for every target or retry.
+pub fn ReplicaDaemonRunner::head_json_str_for(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  head_key : String,
+  head : station_replica::Head,
+) -> String {
+  match self.cached_head_json.get(ws) {
+    Some((cached_hk, raw)) if cached_hk == head_key => return raw
+    _ => ()
+  }
+  let raw = base_codec::json_stringify(station_replica::head_to_json(head))
+  self.cached_head_json.set(ws, (head_key, raw))
+  raw
+}
+
+/// Build the JSON request args for `plan_upload` on the bulk worker.
+/// Carries the self-contained `sources` subset for `head.files` (zero shared mutable state across
+/// jobs/targets, immune to cancellation/timeouts/inline fallbacks) and embeds pre-serialized
+/// `head_json_raw` directly without re-stringifying.
 pub fn ReplicaDaemonRunner::build_plan_upload_args(
   self : ReplicaDaemonRunner,
   ws : String,
   target_key : String,
-  head_j : base_codec::Json,
+  head : station_replica::Head,
+  head_json_raw : String,
   include_transcripts : Bool,
 ) -> String {
   let full_k = ws + "\u{0000}" + target_key
@@ -1336,39 +1373,32 @@ pub fn ReplicaDaemonRunner::build_plan_upload_args(
     }
     None => uploaded_reset = true
   }
-  let mut sources_reset = false
   let sources_fields : Array[(String, base_codec::Json)] = []
-  if !self.sources_worker_synced {
-    sources_reset = true
-    let sks = self.resolved_sources.keys()
-    for i in 0..<sks.length() {
-      let h = sks[i]
-      match self.resolved_sources.get(h) {
-        Some(p) => sources_fields.push((h, base_codec::json_str(p)))
-        None => ()
-      }
+  let fks = head.files.keys()
+  for i in 0..<fks.length() {
+    let h = fks[i]
+    match self.resolved_sources.get(h) {
+      Some(p) => sources_fields.push((h, base_codec::json_str(p)))
+      None => ()
     }
-    self.sources_delta.clear()
-    self.sources_worker_synced = true
-  } else {
-    for i in 0..<self.sources_delta.length() {
-      let (h, p) = self.sources_delta[i]
-      sources_fields.push((h, base_codec::json_str(p)))
-    }
-    self.sources_delta.clear()
   }
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("ws", base_codec::json_str(ws)),
-      ("targetKey", base_codec::json_str(target_key)),
-      ("includeTranscripts", base_codec::json_bool(include_transcripts)),
-      ("head", head_j),
-      ("uploadedReset", base_codec::json_bool(uploaded_reset)),
-      ("uploadedDelta", base_codec::json_arr(uploaded_arr)),
-      ("sourcesReset", base_codec::json_bool(sources_reset)),
-      ("sourcesDelta", base_codec::json_obj(sources_fields)),
-    ]),
-  )
+  let sb = StringBuilder::new()
+  sb.write_string("{\"ws\":")
+  sb.write_string(base_codec::json_stringify(base_codec::json_str(ws)))
+  sb.write_string(",\"targetKey\":")
+  sb.write_string(base_codec::json_stringify(base_codec::json_str(target_key)))
+  sb.write_string(",\"includeTranscripts\":")
+  sb.write_string(if include_transcripts { "true" } else { "false" })
+  sb.write_string(",\"head\":")
+  sb.write_string(head_json_raw)
+  sb.write_string(",\"uploadedReset\":")
+  sb.write_string(if uploaded_reset { "true" } else { "false" })
+  sb.write_string(",\"uploadedDelta\":")
+  sb.write_string(base_codec::json_stringify(base_codec::json_arr(uploaded_arr)))
+  sb.write_string(",\"sources\":")
+  sb.write_string(base_codec::json_stringify(base_codec::json_obj(sources_fields)))
+  sb.write_string("}")
+  sb.to_string()
 }
 
 /// Submit an async bulk upload-plan job for an already-claimed target `(ws, target_key)` with
@@ -1380,7 +1410,7 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
   target_key : String,
   head : station_replica::Head,
   head_key : String,
-  head_j : base_codec::Json,
+  head_json_raw : String,
   include_transcripts : Bool,
   now_ms : Int64,
   on_plan_ready : (Result[ReplicaPlannedQueue, String]) -> Unit,
@@ -1396,7 +1426,6 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
     (Some(old_id), Some(fg)) => {
       fg(old_id)
       ts.worker_synced = false
-      self.sources_worker_synced = false
     }
     _ => ()
   }
@@ -1404,7 +1433,7 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
   let expected_epoch = ts.plan_epoch
   ts.planning_head_key = head_key
   ts.planning_deadline_ms = now_ms + REPLICA_PLAN_TIMEOUT_MS
-  let args = self.build_plan_upload_args(ws, target_key, head_j, include_transcripts)
+  let args = self.build_plan_upload_args(ws, target_key, head, head_json_raw, include_transcripts)
   let handle_done = fn(d : station_pool::Done) -> Unit {
     match self.targets.get(full_k) {
       Some(cur) => {
@@ -1417,7 +1446,6 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
         cur.planning_deadline_ms = 0L
         if !d.ok {
           cur.worker_synced = false
-          self.sources_worker_synced = false
           on_plan_ready(Err(d.body))
           return
         }
@@ -1435,7 +1463,6 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
       None => {
         // Bulk queue full or closed: force full resync on retry and release busy cleanly.
         ts.worker_synced = false
-        self.sources_worker_synced = false
         ts.plan_epoch = ts.plan_epoch + 1L
         ts.planning_job_id = None
         ts.planning_head_key = ""
@@ -1445,6 +1472,8 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
     }
     None => match fallback_run {
       Some(run_fn) => {
+        // Stateless inline fallback: force full uploaded snapshot on next call too.
+        ts.worker_synced = false
         let inline_job = station_pool::Job::{
           id: 0L,
           op: "plan_upload",
@@ -1452,13 +1481,11 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
           deadline_ms: 0L,
           cancel: AtomicInt::new(0),
         }
-        let _ = head
         handle_done(run_fn(inline_job))
         true
       }
       None => {
         ts.worker_synced = false
-        self.sources_worker_synced = false
         ts.plan_epoch = ts.plan_epoch + 1L
         ts.planning_job_id = None
         ts.planning_head_key = ""
@@ -1484,7 +1511,6 @@ pub fn ReplicaDaemonRunner::sweep_plan_timeouts(self : ReplicaDaemonRunner, now_
               None => ()
             }
             ts.worker_synced = false
-            self.sources_worker_synced = false
             ts.plan_epoch = ts.plan_epoch + 1L
             ts.planning_job_id = None
             ts.planning_head_key = ""
@@ -1874,10 +1900,7 @@ pub fn ReplicaDaemonRunner::finish_sources_reply(
   for i in 0..<fks.length() {
     let h = fks[i]
     match found.get(h) {
-      Some(p) => {
-        self.resolved_sources.set(h, p)
-        self.sources_delta.push((h, p))
-      }
+      Some(p) => self.resolved_sources.set(h, p)
       None => ()
     }
   }
@@ -1893,6 +1916,34 @@ pub fn ReplicaDaemonRunner::finish_sources_reply(
   self.sources_deadline_ms = 0L
   self.sources_requested_head = ""
   self.sources_requested_hashes.clear()
+  self.sources_timeout_count = 0
+  self.sources_timeout_head = ""
+}
+
+/// Record a `sources` IPC timeout. After `REPLICA_SOURCES_MAX_TIMEOUTS` consecutive timeouts on
+/// the same head, marks the unreturned hashes missing so workspace uploads are never wedged.
+pub fn ReplicaDaemonRunner::record_sources_timeout(self : ReplicaDaemonRunner) -> Bool {
+  let hk = self.sources_requested_head
+  if hk.length() == 0 {
+    return false
+  }
+  if hk != self.sources_timeout_head {
+    self.sources_timeout_head = hk
+    self.sources_timeout_count = 0
+  }
+  self.sources_timeout_count = self.sources_timeout_count + 1
+  if self.sources_timeout_count >= REPLICA_SOURCES_MAX_TIMEOUTS {
+    for i in 0..<self.sources_requested_hashes.length() {
+      let h = self.sources_requested_hashes[i]
+      if !self.resolved_sources.contains(h) {
+        self.sources_missing.set(hk + "\u{0000}" + h, true)
+      }
+    }
+    self.sources_timeout_count = 0
+    self.sources_timeout_head = ""
+    return true
+  }
+  false
 }
 
 pub fn ReplicaDaemonRunner::complete_target_err(
@@ -3112,8 +3163,6 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       }
     }
 
-    let mut cached_head_j : Option[base_codec::Json] = None
-
     // 1. S3 targets (planning offloaded to `station_pool` bulk worker)
     for si in 0..<cfg.s3.length() {
       let target = cfg.s3[si]
@@ -3128,14 +3177,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
           continue
         }
       }
-      let head_j = match cached_head_j {
-        Some(j) => j
-        None => {
-          let j = station_replica::head_to_json(head)
-          cached_head_j = Some(j)
-          j
-        }
-      }
+      let head_json_raw = st.replica_runner.head_json_str_for(ws, head_key, head)
       let ws_c = ws
       let tkey_c = tkey
       let head_key_c = head_key
@@ -3146,7 +3188,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         tkey,
         head,
         head_key,
-        head_j,
+        head_json_raw,
         target.include_transcripts,
         now_ms,
         fn(plan_res : Result[ReplicaPlannedQueue, String]) -> Unit {
@@ -3213,14 +3255,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       if !st.replica_runner.try_claim_target(ws, tkey, head_key, false, now_ms) {
         continue
       }
-      let head_j = match cached_head_j {
-        Some(j) => j
-        None => {
-          let j = station_replica::head_to_json(head)
-          cached_head_j = Some(j)
-          j
-        }
-      }
+      let head_json_raw = st.replica_runner.head_json_str_for(ws, head_key, head)
       let ws_c = ws
       let peer_c = peer
       let tkey_c = tkey
@@ -3231,7 +3266,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         tkey,
         head,
         head_key,
-        head_j,
+        head_json_raw,
         true,
         now_ms,
         fn(plan_res : Result[ReplicaPlannedQueue, String]) -> Unit {
@@ -3279,6 +3314,7 @@ pub fn replica_daemon_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int
     kill_replica_export_worker(st)
     st.replica_runner.finish_export_err("replica-export timed out", now_ms)
   } else if st.replica_runner.sources_in_flight_id != 0 && now_ms >= st.replica_runner.sources_deadline_ms {
+    let _ = st.replica_runner.record_sources_timeout()
     kill_replica_export_worker(st)
   }
   let _ = st.replica_runner.sweep_plan_timeouts(now_ms)
