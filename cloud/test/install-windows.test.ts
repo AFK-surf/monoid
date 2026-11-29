@@ -355,7 +355,7 @@ test("an installed console-subsystem stillfail-rescue (a window at every logon) 
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   assert.match(script, /if \(\$rSrc -and \(PeSubsystem \$rescueBin\) -eq 3 -and \(PeSubsystem \$rSrc\) -eq 2\)/);
   // Only the processes running that exact file stop, never every stillfail-rescue by its name.
-  assert.match(script, /Where-Object \{ \$_\.ExecutablePath -eq \$rescueBin \}/);
+  assert.match(script, /Where-Object \{ \$_\.ExecutablePath -and \[IO\.Path\]::GetFullPath\(\$_\.ExecutablePath\) -eq \[IO\.Path\]::GetFullPath\(\$rescueBin\) \}/);
 });
 
 test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { skip: !powershell && "no PowerShell" }, () => {
@@ -374,9 +374,12 @@ test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { sk
     writeFileSync(join(dir, "gui.exe"), pe(2));
     writeFileSync(join(dir, "cui.exe"), pe(3));
     writeFileSync(join(dir, "short.exe"), Buffer.from("MZ"));
-    const run = spawnSync(powershell!, ["-NoProfile", "-Command", `${fn}\n'gui','cui','short','missing' | ForEach-Object { PeSubsystem (Join-Path '${dir}' "$_.exe") }`], { encoding: "utf8" });
+    const notPe = pe(2);
+    notPe.write("XX", 0x80, "latin1");
+    writeFileSync(join(dir, "notpe.exe"), notPe);
+    const run = spawnSync(powershell!, ["-NoProfile", "-Command", `${fn}\n'gui','cui','short','notpe','missing' | ForEach-Object { PeSubsystem (Join-Path '${dir}' "$_.exe") }`], { encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(run.stdout.trim().split(/\r?\n/), ["2", "3", "0", "0"]);
+    assert.deepEqual(run.stdout.trim().split(/\r?\n/), ["2", "3", "0", "0", "0"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
