@@ -154,6 +154,13 @@ fn failed_again(turn : Json) -> Bool {
 }
 
 ///|
+fn failed_continue(turn : Json) -> Bool {
+  str_of(turn.value("outcome")) == Some("failed") &&
+  turn.value("declared") is (None | Some(Null)) &&
+  ["rate_limit", "blocked", "denied", "context"].iter().any(r => str_of(turn.value("detail")).unwrap_or("").has_prefix(r + ":"))
+}
+
+///|
 /// A turn Codex's backend refused with nothing but `{"detail":"Bad Request"}` (FB-26, `codexErrorInfo` "other", read as
 /// `model`): the thread it was asked on, not the request, is what it refuses (openai/codex#58639, #61097), so trying it
 /// again as it is fails the same way for good. Only that body, its spacing aside: a detail that names what was wrong
@@ -193,7 +200,7 @@ fn cut_off_by_restart(turn : Json) -> Bool {
 
 ///|
 fn retryable(turn : Json) -> Bool {
-  failed_again(turn) || given_up(turn) || cut_off_by_restart(turn)
+  failed_again(turn) || failed_continue(turn) || given_up(turn) || cut_off_by_restart(turn)
 }
 
 ///|

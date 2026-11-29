@@ -432,7 +432,7 @@ test("connects (Slack & Feishu): overview state, inbound routing -> fake claude 
   assert.ok(Array.isArray(ov.apiProviders));
   assert.ok(Array.isArray(ov.machineLogins));
   assert.ok(Array.isArray(ov.rigs));
-  for (const flag of ["sessionRuntimeChange", "connectRuntimeChange", "accountSubsets", "modelSpeeds", "claudeTui", "consoleSignIn", "sharing"]) {
+  for (const flag of ["sessionRuntimeChange", "connectRuntimeChange", "accountSubsets", "modelSpeeds", "claudeTui", "continueFailed", "consoleSignIn", "sharing"]) {
     assert.equal(ov[flag], true, `overview.${flag} must be true`);
   }
   assert.ok(Array.isArray(ov.agentEnv), `overview.agentEnv must be an array: ${JSON.stringify(ov.agentEnv)}`);

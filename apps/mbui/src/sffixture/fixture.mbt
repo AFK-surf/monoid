@@ -3513,7 +3513,7 @@ pub fn fixture(mode : String) -> Source {
       }
       match name {
         "session.retry" => {
-          if f.mode == "chat-turn-failed" || f.mode == "chat-turn-unanswered" {
+          if f.mode == "chat-turn-failed" || f.mode == "chat-turn-unanswered" || f.mode == "chat-turn-quota" {
             f.step += 1
             f.changed()
           } else if f.mode == "chat-turn-failed-repeated" {

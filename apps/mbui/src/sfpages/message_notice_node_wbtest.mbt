@@ -22,6 +22,7 @@ fn nt_msg(
   reportable? : Bool = false,
   retry? : Bool = false,
   again? : Bool = false,
+  cont? : Bool = false,
   reassign? : Bool = false,
   short? : String = "",
   lines? : Array[String] = [],
@@ -53,6 +54,9 @@ fn nt_msg(
   }
   if again {
     n["againSession"] = "s-c1"
+  }
+  if cont {
+    n["continueSession"] = "s-c1"
   }
   if reassign {
     n["reassignSession"] = "s-c1"
@@ -229,6 +233,8 @@ fn nt_cases() -> Array[(String, Message, Json?, Bool)] {
     // 390 and 1.3, as 取消's are with words as long, with or without either)
     ("again", nt_msg(words="模型服务出错，回复即可重试", failed=true, again=true), None, false),
     ("trying again", nt_msg(words="模型服务出错，回复即可重试", failed=true, again=true), Some(nt_doing("session.retry")), false),
+    ("continue", nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true), None, false),
+    ("continuing", nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=true), Some(nt_doing("session.retry")), false),
     ("reassign", nt_msg(words="Fable 额度已用完", failed=true, reassign=true), None, false),
     ("reassigning", nt_msg(words="Fable 额度已用完", failed=true, reassign=true), Some(nt_doing("session.reassign")), false),
     ("run changed", run, None, false),
@@ -316,7 +322,7 @@ fn nt_audit(t : @ui.Tester, time : Int, copy : Int, act : Int, dot : Int) -> Arr
   let kinds : Array[(String, (String) -> Bool, Int)] = [
     ("time", fn(f) { room(f, ["1 分钟前"], "message_head_node.mbt") }, time),
     ("copy", fn(f) { room(f, ["复制"], "message_notice_node.mbt") }, copy),
-    ("act", fn(f) { room(f, ["安装", "上报", "取消", "重试", "重新分配账号", "重新登录", "设置代理", "用 npm 修复", "更新", "软件设置"], "message_notice_node.mbt") }, act),
+    ("act", fn(f) { room(f, ["安装", "上报", "取消", "重试", "继续", "重新分配账号", "重新登录", "设置代理", "用 npm 修复", "更新", "软件设置"], "message_notice_node.mbt") }, act),
     (
       "dot",
       // (the dot is the library's notice_end_action_node's, asked for by the notice's page)
@@ -528,6 +534,31 @@ test "重试 on a failed turn's notice tries it again (session.retry); gone once
   t.run_for(@ui.move_most_ms)
   assert_true(t.query(Button, label="重试") is None, msg="gone once its agent goes on")
   assert_true(t.query(Button, label="取消") is None, msg="never 取消 on its way out")
+  let faults = nt_audit(t, 0, 0, 0, 0)
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}
+
+///|
+test "继续 on an external-limit notice takes precedence over 上报 and resumes via session.retry" {
+  let calls : Array[(String, Json)] = []
+  let cont = @signals.signal(true)
+  let rep = @signals.signal(true)
+  let m = fn() { nt_msg(words="额度已用完，恢复后自动继续", failed=true, cont=cont.get(), reportable=rep.get()) }
+  let t = nt_new(760.0, nt_src(None, calls), m)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="上报") is None, msg="continueSession takes precedence over reportable")
+  t.click(Button, label="继续")
+  t.frame()
+  let sent = calls.filter(fn(c) { c.0 == "session.retry" })
+  assert_eq(sent.length(), 1)
+  assert_eq(text(Some(sent[0].1), "key"), "s-c1")
+  assert_eq(number(Some(sent[0].1), "thread"), 7.0)
+  assert_eq(number(Some(sent[0].1), "seq"), 9.0)
+  cont.set(false)
+  rep.set(false)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="继续") is None, msg="gone once its agent goes on")
+  assert_true(t.query(Button, label="上报") is None, msg="external notice has no 上报 once cont clears")
   let faults = nt_audit(t, 0, 0, 0, 0)
   assert_true(faults.is_empty(), msg=faults.join(" | "))
 }

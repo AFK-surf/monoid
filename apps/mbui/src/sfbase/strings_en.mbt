@@ -760,6 +760,7 @@ let en : Map[String, String] = {
   "common.confirmFact.version": "Target version",
   "common.confirmFact.workspace": "Workspace",
   "common.connecting": "Connecting",
+  "common.continue": "Continue",
   "common.copied": "Copied",
   "common.copy": "Copy",
   "common.decision": "Auto decisions",

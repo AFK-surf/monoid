@@ -902,6 +902,21 @@ test "sessions_actors: actor_base pure predicates, turn_summary/session_of, and 
   assert(cut_off_by_restart(cut_turn))
   assert(retryable(cut_turn))
 
+  let quota_turn = base_codec::json_obj([
+    ("outcome", sessions_core::jstr("failed")),
+    ("detail", sessions_core::jstr("rate_limit: usage limit reached")),
+  ])
+  assert(!failed_again(quota_turn))
+  assert(failed_continue(quota_turn))
+  assert(retryable(quota_turn))
+
+  let auth_turn = base_codec::json_obj([
+    ("outcome", sessions_core::jstr("failed")),
+    ("detail", sessions_core::jstr("auth: 401")),
+  ])
+  assert(!failed_continue(auth_turn))
+  assert(!retryable(auth_turn))
+
   let d_wait = parse_declared("waiting", 45.0)
   let is_waiting_kind = match kind_of(d_wait) {
     Some(k) => k == "waiting"

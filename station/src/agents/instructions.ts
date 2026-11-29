@@ -322,6 +322,8 @@ export const GO_ON_AFTER_OVERLOADED = `Your last turn was cut off: the model was
 
 export const GO_ON_AFTER_FAILED = `Your last turn failed (the model service or the connection to it went wrong), and a person asked to try again. Check where you were, then continue the work. Post only if people need to know.`;
 
+export const GO_ON_AFTER_CONTINUE = `Your last turn stopped on an external limit or refusal, and a person asked to continue. Check where you were, then continue the work. Post only if people need to know.`;
+
 export const GO_ON_AFTER_UNANSWERED = `Your last turns ended without a state (or without reaching anyone), and the station stopped asking; a person asked to try again. Check where you were, then post what people still need to see (your answer, results, questions) and end the turn with a state as usual.`;
 
 export const GO_ON_AFTER_REFILL = `Your last turn was cut off: the account it ran on hit its usage limit, and no other account could take over. Its allowance should have refilled by now. Check where you were, then continue the work. Post only if people need to know.`;
