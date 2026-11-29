@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fd4392340](https://github.com/AFK-surf/monoid/commit/fd4392340faed6588dddbad73b737eb352b840b9) feat(pion/station): cross-station & for=me session | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.61 | 133.9 |
 | [03066ed43](https://github.com/AFK-surf/monoid/commit/03066ed43b2a727d69da279d3e3073f7ba72a71c) feat(pion-station): add active cross-station memor | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.61 | 133.9 |
 | [747cefc28](https://github.com/AFK-surf/monoid/commit/747cefc2810b3062e79347471d708747ffea5031) fix(ui): composite layered video streams into Wind | 2.77 | 3.75 | 15.61 | 38.88 | 60.14 | 34.04 | 69.54 | 106.04 | 133.49 |
 | [10a0a6598](https://github.com/AFK-surf/monoid/commit/10a0a65984e117c158791bb0d48b2a3e8685f336) feat(i18n): add Traditional Chinese, Japanese, and | 2.77 | 3.75 | 15.61 | 38.88 | 60.14 | 34.04 | 69.54 | 105.87 | 129.54 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [57813da7f](https://github.com/AFK-surf/monoid/commit/57813da7f3ac1653845d0eb8dce98e120505b585) fix(pion-station): accept pooled rig-e2e tells, fi | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
 | [0e9211787](https://github.com/AFK-surf/monoid/commit/0e9211787e4e59a6ade2a96761bc8522f5e68abd) fix(rescue): silence macOS unreachable-code and de | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
 | [7b85d1d3f](https://github.com/AFK-surf/monoid/commit/7b85d1d3f12bd948cf95b7c32f0ad1a63e1109f2) fix(ui,sync-invar): stage --packages dep closure/A | 2.76 | 3.74 | 15.54 | 38.67 | 59.94 | 33.89 | 69.39 | 105.19 | 108.39 |
-| [12535a33a](https://github.com/AFK-surf/monoid/commit/12535a33a3947bbaf1ae9f84888374cefa230145) feat(comma): support Comma-managed memory takeover | 2.76 | 3.74 | 15.54 | 38.66 | 59.94 | 33.89 | 69.39 | 104.92 | 127.66 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fd4392340](https://github.com/AFK-surf/monoid/commit/fd4392340faed6588dddbad73b737eb352b840b9) feat(pion/station): cross-station & for=me session | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.8 |
 | [03066ed43](https://github.com/AFK-surf/monoid/commit/03066ed43b2a727d69da279d3e3073f7ba72a71c) feat(pion-station): add active cross-station memor | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.92 |
 | [747cefc28](https://github.com/AFK-surf/monoid/commit/747cefc2810b3062e79347471d708747ffea5031) fix(ui): composite layered video streams into Wind | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.87 |
 | [10a0a6598](https://github.com/AFK-surf/monoid/commit/10a0a65984e117c158791bb0d48b2a3e8685f336) feat(i18n): add Traditional Chinese, Japanese, and | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 59.25 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [57813da7f](https://github.com/AFK-surf/monoid/commit/57813da7f3ac1653845d0eb8dce98e120505b585) fix(pion-station): accept pooled rig-e2e tells, fi | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.98 |
 | [0e9211787](https://github.com/AFK-surf/monoid/commit/0e9211787e4e59a6ade2a96761bc8522f5e68abd) fix(rescue): silence macOS unreachable-code and de | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.75 |
 | [7b85d1d3f](https://github.com/AFK-surf/monoid/commit/7b85d1d3f12bd948cf95b7c32f0ad1a63e1109f2) fix(ui,sync-invar): stage --packages dep closure/A | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.36 | 58.8 |
-| [12535a33a](https://github.com/AFK-surf/monoid/commit/12535a33a3947bbaf1ae9f84888374cefa230145) feat(comma): support Comma-managed memory takeover | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.93 |
