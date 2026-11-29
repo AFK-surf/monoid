@@ -10381,6 +10381,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         w17e4d_reconcile_xshare_host(ctx, st_made, own_ws, host_st, target_ws)
       })
       w17e4d_follow_started_on_boot(ctx, st_made)
+      replica_daemon_wire_hooks(ctx, st_made)
       state_opt = Some(st_made)
       Ok(())
     },

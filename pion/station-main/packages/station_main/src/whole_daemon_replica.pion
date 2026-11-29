@@ -3,24 +3,24 @@
 // - Disjoint `event_id` segment `[17L << 32, 18L << 32)` (`REPLICA_RUNNER_EVENT_BASE..END`).
 // - Disjoint `MuxToken::Tagged` segment `5400..5409` (`REPLICA_TOK_S3_*`).
 // - Export passes run off-main-thread in `--internal-replica-export` (`builders_replica::run_replica_export`)
-//   via `station_sys::proc_spawn`, with single-flight anti-reentrancy and debounced change coalescing.
-// - S3 uploads reuse `station_replica` SFB1 (`sfb1_seal`) + `s3_ws_tag`/`s3_origin_tag`/`s3_file_tag` +
-//   `sign_s3_request` and run asynchronously via `ctx.mux_role.call_async_raw("stream.open", ...)`.
-// - Peer keeper uploads use `station_replica::select_keeper_targets`, `Pace`, and `ctx.ask_peer_rpc`.
-// - Inbound `replica.*` & `retire.*` peer RPCs authenticate against `CloudStore::full_memberships(now)`
-//   and delegate to `station_whole::handle_whole_replica_rpc` / `handle_whole_retire_rpc`.
-// - Pauses active backup scheduling & refuses mutating RPCs during `read_only_handover` / `becoming_rig`.
+//   via `station_sys::proc_spawn`, with incremental `ReplicaTold` coalescing + failure merge-back,
+//   strict request `id` matching, `more: true` immediate continuation, and monotonic timeout recovery.
+// - Source resolution uses `{"type":"sources"}` IPC against the export worker + `<gen>/log/<batch>`
+//   layout (1:1 with `builders_replica/export.pion` and Node `FolderPlace`).
+// - S3 uploads reuse `station_replica` SFB1 (`sfb1_seal`) with `s3_origin_tag` AAD for heads (`s3.ts:780`)
+//   and raw `origin` AAD for batches/files (`s3.ts:1043`), `sign_s3_request`, compact-head manifest
+//   expansion, `include_transcripts=false` stripping, and shared `Pace` rate limiting over `ctx.mux_role`.
+// - Peer keeper uploads stream over `PEER_BYTES_ALPN` (`stillfail/station/2`) in 64 KiB paced slices
+//   via `ctx.ask_peer_rpc_v2_bytes` with explicit timeout and rendezvous fallback to next keeper.
+// - Inbound `replica.*` & `retire.*` peer RPCs authenticate against `CloudStore::full_memberships(now)`.
 
-import "base64"
 import "base_codec"
 import "builders_core"
-import "crypto"
 import "host_shim"
 import "nodepath"
 import "station_cloud"
 import "station_http"
 import "station_mesh"
-import "station_ops"
 import "station_replica"
 import "station_sys"
 import "station_whole"
@@ -36,8 +36,12 @@ pub let REPLICA_TRANSCRIPT_GATHER_MS : Int64 = 30000L
 pub let REPLICA_PERIODIC_SWEEP_MS : Int64 = 300000L
 pub let REPLICA_RETRY_MS : Int64 = 5000L
 pub let REPLICA_RETRY_MOST_MS : Int64 = 600000L
+pub let REPLICA_EXPORT_TIMEOUT_MS : Int64 = 120000L
+pub let REPLICA_PEER_RPC_TIMEOUT_MS : Int64 = 60000L
 pub let REPLICA_CHAT_READ_MS : Int64 = 120000L
 pub let REPLICA_CHAT_READS_WAITING : Int = 3
+pub let REPLICA_CHAT_MAX_BYTES : Int = 2 * 1024 * 1024
+pub let REPLICA_EXPORT_MAX_LINE_BYTES : Int = 16 * 1024 * 1024
 pub let REPLICA_HISTORY_MAX : Int = 50
 pub let REPLICA_S3_UPLOAD_TIMEOUT_MS : Int64 = 60000L
 
@@ -106,16 +110,125 @@ pub fn replica_retry_backoff_ms(tries : Int) -> Int64 {
   delay
 }
 
+// ---------------------------------------------------------------------------
+// Incremental `ReplicaTold` (`station/src/replica/export.ts` `Told`)
+// ---------------------------------------------------------------------------
+
+pub struct ReplicaTold {
+  pub sessions : Array[String]
+  pub removed_sessions : Array[(String, Option[String])]
+  pub threads : Array[Int]
+  pub removed_threads : Array[(Int, Option[String])]
+  pub marks : Array[base_codec::Json]
+  pub mut transcripts : Bool
+}
+
+pub fn ReplicaTold::empty() -> ReplicaTold {
+  ReplicaTold::{
+    sessions: [],
+    removed_sessions: [],
+    threads: [],
+    removed_threads: [],
+    marks: [],
+    transcripts: false,
+  }
+}
+
+pub fn ReplicaTold::is_empty(self : ReplicaTold) -> Bool {
+  self.sessions.length() == 0
+  && self.removed_sessions.length() == 0
+  && self.threads.length() == 0
+  && self.removed_threads.length() == 0
+  && self.marks.length() == 0
+  && !self.transcripts
+}
+
+pub fn ReplicaTold::merge(self : ReplicaTold, other : ReplicaTold) -> Unit {
+  for i in 0..<other.sessions.length() {
+    self.sessions.push(other.sessions[i])
+  }
+  for i in 0..<other.removed_sessions.length() {
+    self.removed_sessions.push(other.removed_sessions[i])
+  }
+  for i in 0..<other.threads.length() {
+    self.threads.push(other.threads[i])
+  }
+  for i in 0..<other.removed_threads.length() {
+    self.removed_threads.push(other.removed_threads[i])
+  }
+  for i in 0..<other.marks.length() {
+    self.marks.push(other.marks[i])
+  }
+  if other.transcripts {
+    self.transcripts = true
+  }
+}
+
+pub fn ReplicaTold::to_json(self : ReplicaTold) -> base_codec::Json {
+  let s_arr : Array[base_codec::Json] = []
+  let s_seen : Map[String, Bool] = Map::new()
+  for i in 0..<self.sessions.length() {
+    let k = self.sessions[i]
+    if !s_seen.contains(k) {
+      s_seen.set(k, true)
+      s_arr.push(base_codec::json_str(k))
+    }
+  }
+  let rs_arr : Array[base_codec::Json] = []
+  for i in 0..<self.removed_sessions.length() {
+    let (k, ws_opt) = self.removed_sessions[i]
+    rs_arr.push(
+      base_codec::json_obj([
+        ("key", base_codec::json_str(k)),
+        ("ws", match ws_opt { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }),
+      ]),
+    )
+  }
+  let t_arr : Array[base_codec::Json] = []
+  let t_seen : Map[Int, Bool] = Map::new()
+  for i in 0..<self.threads.length() {
+    let tid = self.threads[i]
+    if !t_seen.contains(tid) {
+      t_seen.set(tid, true)
+      t_arr.push(base_codec::json_int(tid))
+    }
+  }
+  let rt_arr : Array[base_codec::Json] = []
+  for i in 0..<self.removed_threads.length() {
+    let (tid, ws_opt) = self.removed_threads[i]
+    rt_arr.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_int(tid)),
+        ("ws", match ws_opt { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }),
+      ]),
+    )
+  }
+  base_codec::json_obj([
+    ("sessions", base_codec::json_arr(s_arr)),
+    ("removedSessions", base_codec::json_arr(rs_arr)),
+    ("threads", base_codec::json_arr(t_arr)),
+    ("removedThreads", base_codec::json_arr(rt_arr)),
+    ("marks", base_codec::json_arr(self.marks)),
+    ("transcripts", base_codec::json_bool(self.transcripts)),
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// Upload Items, Compact-Head Manifest Expansion, & S3 SFB1 AAD Alignment
+// ---------------------------------------------------------------------------
+
 pub enum ReplicaUploadItem {
-  FileObj(String) // content sha256 hash
+  FileObj(String) // content sha256 hash (attachment, transcript chunk, or manifest obj)
   BatchObj(String, String) // (gen, batch_name)
-  HeadObj(String) // gen
+  PartialHeadObj(String) // gen (chat-first partial head before transcripts)
+  HeadObj(String) // gen (final full head)
 }
 
 pub fn replica_upload_item_key(item : ReplicaUploadItem) -> String {
   match item {
     ReplicaUploadItem::FileObj(h) => "file:" + h
     ReplicaUploadItem::BatchObj(g, b) => "batch:" + g + "/" + b
+    ReplicaUploadItem::PartialHeadObj(g) => "partial_head:" + g
     ReplicaUploadItem::HeadObj(g) => "head:" + g
   }
 }
@@ -124,67 +237,167 @@ pub fn replica_head_identity_key(head : station_replica::Head) -> String {
   head.gen + ":" + head.to.to_string() + ":" + head.made.to_string()
 }
 
-/// Build the ordered list of objects to upload for `head`: files first, then batches, then `head.json` last.
-/// Skips files/batches already recorded in `uploaded_objects`.
-pub fn replica_plan_upload_items(
+/// Produce the wire `Head` for a target: strips `transcriptFiles` and `transcriptManifest` when
+/// `include_transcripts == false` (matching `station/src/replica/s3.ts` / `places.ts`).
+pub fn replica_wire_head_for_target(
+  head : station_replica::Head,
+  include_transcripts : Bool,
+  resolved_tf : Option[Map[String, Int64]] = None,
+) -> station_replica::Head {
+  if !include_transcripts {
+    return station_replica::Head::{
+      v: head.v,
+      origin: head.origin,
+      workspace: head.workspace,
+      gen: head.gen,
+      name: head.name,
+      data_dir: head.data_dir,
+      made: head.made,
+      to: head.to,
+      batches: head.batches,
+      files: head.files,
+      transcript_files: None,
+      transcript_manifest: None,
+      partial: false,
+      chats: head.chats,
+      messages: head.messages,
+      bytes: head.bytes,
+      runs: head.runs,
+    }
+  }
+  // D72a invariant: outgoing wire `head.json` carries inline `transcriptFiles` when expanded.
+  let wire_tf = match resolved_tf {
+    Some(tf) => Some(tf)
+    None => head.transcript_files
+  }
+  station_replica::Head::{
+    v: head.v,
+    origin: head.origin,
+    workspace: head.workspace,
+    gen: head.gen,
+    name: head.name,
+    data_dir: head.data_dir,
+    made: head.made,
+    to: head.to,
+    batches: head.batches,
+    files: head.files,
+    transcript_files: wire_tf,
+    transcript_manifest: None,
+    partial: head.partial,
+    chats: head.chats,
+    messages: head.messages,
+    bytes: head.bytes,
+    runs: head.runs,
+  }
+}
+
+/// Build the ordered list of objects to upload for `head`:
+/// 1. Chat attachment files (`head.files`) + batches (`<gen>/log/<b>`)
+/// 2. If `include_transcripts == true` and there are pending transcript chunks (from inline
+///    `transcriptFiles` OR expanded from compact `transcriptManifest`), emit `PartialHeadObj` first,
+///    then all pending transcript chunks (+ manifest leaves/root if present)
+/// 3. Final `HeadObj` last!
+pub fn replica_plan_upload_items_with_manifest(
   head : station_replica::Head,
   uploaded_objects : Map[String, Bool],
   include_transcripts : Bool,
-) -> Array[ReplicaUploadItem] {
+  read_manifest_obj : Option[(String, Int) -> Result[Option[Bytes], String]] = None,
+) -> (Array[ReplicaUploadItem], Option[Map[String, Int64]]) {
   let out : Array[ReplicaUploadItem] = []
   let fkeys = station_replica::sort_strings(head.files.keys())
   for i in 0..<fkeys.length() {
     let h = fkeys[i]
-    let k = "file:" + h
-    if !uploaded_objects.contains(k) {
+    if !uploaded_objects.contains("file:" + h) {
       out.push(ReplicaUploadItem::FileObj(h))
     }
   }
+  for i in 0..<head.batches.length() {
+    let b = head.batches[i]
+    if !uploaded_objects.contains("batch:" + head.gen + "/" + b) {
+      out.push(ReplicaUploadItem::BatchObj(head.gen, b))
+    }
+  }
+  let mut resolved_tf_opt : Option[Map[String, Int64]] = head.transcript_files
   if include_transcripts {
+    let pending_tr : Array[String] = []
+    let seen_tr : Map[String, Bool] = Map::new()
+    match head.transcript_manifest {
+      Some(root_hash) => match read_manifest_obj {
+        Some(reader) => match station_replica::load_transcript_manifest(root_hash, reader) {
+          Ok(loaded) => {
+            resolved_tf_opt = Some(loaded.files)
+            let ckeys = station_replica::sort_strings(loaded.files.keys())
+            for i in 0..<ckeys.length() {
+              let ch = ckeys[i]
+              if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
+                seen_tr.set(ch, true)
+                pending_tr.push(ch)
+              }
+            }
+          }
+          Err(_) => ()
+        }
+        None => ()
+      }
+      None => ()
+    }
     match head.transcript_files {
       Some(tf) => {
         let tkeys = station_replica::sort_strings(tf.keys())
         for i in 0..<tkeys.length() {
-          let h = tkeys[i]
-          let k = "file:" + h
-          if !uploaded_objects.contains(k) {
-            out.push(ReplicaUploadItem::FileObj(h))
+          let ch = tkeys[i]
+          if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
+            seen_tr.set(ch, true)
+            pending_tr.push(ch)
           }
         }
       }
       None => ()
     }
-  }
-  for i in 0..<head.batches.length() {
-    let b = head.batches[i]
-    let k = "batch:" + head.gen + "/" + b
-    if !uploaded_objects.contains(k) {
-      out.push(ReplicaUploadItem::BatchObj(head.gen, b))
+    if pending_tr.length() > 0 {
+      out.push(ReplicaUploadItem::PartialHeadObj(head.gen))
+      for i in 0..<pending_tr.length() {
+        out.push(ReplicaUploadItem::FileObj(pending_tr[i]))
+      }
     }
   }
   out.push(ReplicaUploadItem::HeadObj(head.gen))
-  out
+  (out, resolved_tf_opt)
 }
 
-/// Compute S3 relative key and SFB1 logical path 1:1 with `station/src/replica/s3.ts`.
-pub fn replica_s3_key_and_logical(
+pub fn replica_plan_upload_items(
+  head : station_replica::Head,
+  uploaded_objects : Map[String, Bool],
+  include_transcripts : Bool,
+) -> Array[ReplicaUploadItem] {
+  let (items, _) = replica_plan_upload_items_with_manifest(head, uploaded_objects, include_transcripts)
+  items
+}
+
+/// Compute S3 relative key, SFB1 logical path, and SFB1 AAD `origin` 1:1 with `station/src/replica/s3.ts`:
+/// - `head/<gen>.enc`: AAD `origin` MUST be `s3_origin_tag(enc_key, origin)` (`s3.ts:602,780,1039`)!
+/// - `log/<gen>/<batch>.enc` & `files/<fileTag>.enc`: AAD `origin` is raw `origin` (`s3.ts:1043`).
+pub fn replica_s3_key_and_aad(
   enc_key : Bytes,
   ws : String,
   origin : String,
   item : ReplicaUploadItem,
-) -> (String, String) {
+) -> (String, String, String) {
   let ws_tag = station_replica::s3_ws_tag(enc_key, ws)
   let origin_tag = station_replica::s3_origin_tag(enc_key, origin)
   match item {
     ReplicaUploadItem::FileObj(h) => {
       let ftag = station_replica::s3_file_tag(enc_key, h)
-      (ws_tag + "/" + origin_tag + "/files/" + ftag + ".enc", "files/" + h)
+      (ws_tag + "/" + origin_tag + "/files/" + ftag + ".enc", "files/" + h, origin)
     }
     ReplicaUploadItem::BatchObj(g, b) => {
-      (ws_tag + "/" + origin_tag + "/log/" + g + "/" + b + ".enc", "log/" + g + "/" + b)
+      (ws_tag + "/" + origin_tag + "/log/" + g + "/" + b + ".enc", "log/" + g + "/" + b, origin)
+    }
+    ReplicaUploadItem::PartialHeadObj(g) => {
+      (ws_tag + "/" + origin_tag + "/head/" + g + ".enc", "head/" + g, origin_tag)
     }
     ReplicaUploadItem::HeadObj(g) => {
-      (ws_tag + "/" + origin_tag + "/head/" + g + ".enc", "head/" + g)
+      (ws_tag + "/" + origin_tag + "/head/" + g + ".enc", "head/" + g, origin_tag)
     }
   }
 }
@@ -198,8 +411,8 @@ pub fn replica_seal_s3_object(
   plain : Bytes,
   salt : Bytes,
 ) -> Result[(String, Bytes), String] {
-  let (rel_key, logical_path) = replica_s3_key_and_logical(enc_key, ws, origin, item)
-  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: logical_path }
+  let (rel_key, logical_path, aad_origin) = replica_s3_key_and_aad(enc_key, ws, origin, item)
+  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: aad_origin, logical_path: logical_path }
   match station_replica::sfb1_seal(enc_key, ctx, plain, salt) {
     Ok(cipher) => Ok((rel_key, cipher))
     Err(e) => Err(e)
@@ -214,9 +427,63 @@ pub fn replica_open_s3_object(
   item : ReplicaUploadItem,
   cipher : Bytes,
 ) -> Result[Bytes, String] {
-  let (_, logical_path) = replica_s3_key_and_logical(enc_key, ws, origin, item)
-  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: logical_path }
+  let (_, logical_path, aad_origin) = replica_s3_key_and_aad(enc_key, ws, origin, item)
+  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: aad_origin, logical_path: logical_path }
   station_replica::sfb1_open(enc_key, ctx, cipher)
+}
+
+/// Split complete `\n`-delimited lines from a raw byte buffer without corrupting multi-byte UTF-8
+/// split across chunk boundaries (P2-3).
+pub fn replica_drain_byte_lines(buf : Bytes, max_line_bytes : Int) -> (Array[String], Bytes, Bool) {
+  let lines : Array[String] = []
+  let n = buf.length()
+  let mut start = 0
+  let mut overflow = false
+  for i in 0..<n {
+    if (buf[i].to_int() & 0xFF) == 10 {
+      let line_len = i - start
+      if line_len > max_line_bytes {
+        overflow = true
+        return (lines, Bytes::new(0), true)
+      }
+      if line_len > 0 {
+        let mut end = i
+        if (buf[end - 1].to_int() & 0xFF) == 13 {
+          end = end - 1
+        }
+        if end > start {
+          lines.push(slice_bytes_local(buf, start, end).to_string())
+        }
+      }
+      start = i + 1
+    }
+  }
+  let rem_len = n - start
+  if rem_len > max_line_bytes {
+    return (lines, Bytes::new(0), true)
+  }
+  let rest = if start == 0 { buf } else if start >= n { Bytes::new(0) } else { slice_bytes_local(buf, start, n) }
+  (lines, rest, overflow)
+}
+
+/// Clean up leftover `<data>/replica/chat-*.db*` scratch databases on startup (P2-4).
+pub fn replica_sweep_stale_chat_dbs(data_dir : String, sep : String) -> Int {
+  let rdir = nodepath::join(sep, [data_dir, "replica"])
+  let mut removed = 0
+  match station_sys::read_dir(rdir) {
+    Some(entries) => {
+      for i in 0..<entries.length() {
+        let name = entries[i]
+        if name.starts_with("chat-") && (name.ends_with(".db") || name.ends_with(".db-wal") || name.ends_with(".db-shm") || name.ends_with(".db-journal")) {
+          if station_sys::unlink(nodepath::join(sep, [rdir, name])) {
+            removed = removed + 1
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  removed
 }
 
 pub struct ReplicaTargetSyncState {
@@ -253,6 +520,7 @@ struct ActiveS3UploadJob {
   enc_key : Bytes
   head : station_replica::Head
   head_key : String
+  resolved_tf : Option[Map[String, Int64]]
   items : Array[ReplicaUploadItem]
   mut idx : Int
   mut in_flight_http : Bool
@@ -267,6 +535,7 @@ struct ActivePeerUploadJob {
   peer : String
   head : station_replica::Head
   head_key : String
+  resolved_tf : Option[Map[String, Int64]]
   items : Array[ReplicaUploadItem]
   mut idx : Int
 }
@@ -283,6 +552,7 @@ struct PendingChatReadJob {
   is_front : Bool
   mut proc : Option[station_sys::ChildProcess]
   mut out_buf : Bytes
+  mut overflow : Bool
   mut deadline_ms : Int64
 }
 
@@ -293,10 +563,16 @@ pub struct ReplicaDaemonRunner {
   pub mut export_proc : Option[station_sys::ChildProcess]
   pub mut export_ev_id : Int64
   pub mut export_req_seq : Int
+  pub mut export_in_flight_id : Int
+  pub mut export_deadline_ms : Int64
+  pub mut sources_in_flight_id : Int
+  pub mut sources_deadline_ms : Int64
   pub mut export_out_buf : Bytes
   pub mut export_busy : Bool
   pub mut export_pending_chat : Bool
   pub mut export_pending_transcript : Bool
+  pub mut pending_told : ReplicaTold
+  pub mut in_flight_told : Option[ReplicaTold]
   pub mut chat_due_ms : Int64
   pub mut transcript_due_ms : Int64
   pub mut next_periodic_sweep_ms : Int64
@@ -304,8 +580,11 @@ pub struct ReplicaDaemonRunner {
   pub mut export_next_retry_ms : Int64
   pub mut last_export_error : Option[String]
   pub mut places_sent : Bool
+  pub mut swept_chat_dbs : Bool
   pub latest_heads : Map[String, station_replica::Head]
+  pub resolved_sources : Map[String, String]
   pub targets : Map[String, ReplicaTargetSyncState]
+  pub peer_offline : Map[String, Bool]
   active_s3_jobs : Map[Int64, ActiveS3UploadJob]
   active_peer_jobs : Map[String, ActivePeerUploadJob]
   chat_reads_running : Array[PendingChatReadJob]
@@ -320,10 +599,16 @@ pub fn ReplicaDaemonRunner::new() -> ReplicaDaemonRunner {
     export_proc: None,
     export_ev_id: 0L,
     export_req_seq: 0,
+    export_in_flight_id: 0,
+    export_deadline_ms: 0L,
+    sources_in_flight_id: 0,
+    sources_deadline_ms: 0L,
     export_out_buf: Bytes::new(0),
     export_busy: false,
     export_pending_chat: false,
     export_pending_transcript: false,
+    pending_told: ReplicaTold::empty(),
+    in_flight_told: None,
     chat_due_ms: 0L,
     transcript_due_ms: 0L,
     next_periodic_sweep_ms: 0L,
@@ -331,8 +616,11 @@ pub fn ReplicaDaemonRunner::new() -> ReplicaDaemonRunner {
     export_next_retry_ms: 0L,
     last_export_error: None,
     places_sent: false,
+    swept_chat_dbs: false,
     latest_heads: Map::new(),
+    resolved_sources: Map::new(),
     targets: Map::new(),
+    peer_offline: Map::new(),
     active_s3_jobs: Map::new(),
     active_peer_jobs: Map::new(),
     chat_reads_running: [],
@@ -359,6 +647,7 @@ pub fn ReplicaDaemonRunner::notify_change(
   now_ms : Int64,
 ) -> Unit {
   if is_transcript {
+    self.pending_told.transcripts = true
     self.export_pending_transcript = true
     if self.transcript_due_ms == 0L {
       self.transcript_due_ms = now_ms + REPLICA_TRANSCRIPT_GATHER_MS
@@ -369,6 +658,51 @@ pub fn ReplicaDaemonRunner::notify_change(
       self.chat_due_ms = now_ms + REPLICA_GATHER_MS
     }
   }
+}
+
+pub fn ReplicaDaemonRunner::record_session(self : ReplicaDaemonRunner, key : String, now_ms : Int64) -> Unit {
+  self.pending_told.sessions.push(key)
+  self.notify_change(false, now_ms)
+}
+
+pub fn ReplicaDaemonRunner::record_session_removed(
+  self : ReplicaDaemonRunner,
+  key : String,
+  ws : Option[String],
+  now_ms : Int64,
+) -> Unit {
+  self.pending_told.removed_sessions.push((key, ws))
+  self.notify_change(false, now_ms)
+}
+
+pub fn ReplicaDaemonRunner::record_thread(self : ReplicaDaemonRunner, thread_id : Int, now_ms : Int64) -> Unit {
+  self.pending_told.threads.push(thread_id)
+  self.notify_change(false, now_ms)
+}
+
+pub fn ReplicaDaemonRunner::record_thread_removed(
+  self : ReplicaDaemonRunner,
+  thread_id : Int,
+  ws : Option[String],
+  now_ms : Int64,
+) -> Unit {
+  self.pending_told.removed_threads.push((thread_id, ws))
+  self.notify_change(false, now_ms)
+}
+
+pub fn ReplicaDaemonRunner::record_mark(
+  self : ReplicaDaemonRunner,
+  table : String,
+  key_obj : base_codec::Json,
+  now_ms : Int64,
+) -> Unit {
+  self.pending_told.marks.push(
+    base_codec::json_obj([
+      ("table", base_codec::json_str(table)),
+      ("key", key_obj),
+    ]),
+  )
+  self.notify_change(false, now_ms)
 }
 
 /// Whether backup targets are configured/enabled in `NormalizedBackupConfig`.
@@ -408,12 +742,17 @@ pub fn ReplicaDaemonRunner::should_start_export(
   false
 }
 
-/// Transition into single-flight export state; returns `false` if already running (anti-reentrancy).
+/// Transition into single-flight export state, moving `pending_told` into `in_flight_told` and setting
+/// `export_deadline_ms` (`REPLICA_EXPORT_TIMEOUT_MS`). Returns `false` if already running.
 pub fn ReplicaDaemonRunner::begin_export(self : ReplicaDaemonRunner, now_ms : Int64) -> Bool {
   if self.export_busy {
     return false
   }
+  let taken = self.pending_told
+  self.pending_told = ReplicaTold::empty()
+  self.in_flight_told = Some(taken)
   self.export_busy = true
+  self.export_deadline_ms = now_ms + REPLICA_EXPORT_TIMEOUT_MS
   self.export_pending_chat = false
   self.export_pending_transcript = false
   self.chat_due_ms = 0L
@@ -426,14 +765,23 @@ pub fn ReplicaDaemonRunner::finish_export_ok(
   self : ReplicaDaemonRunner,
   heads : Array[station_replica::Head],
   now_ms : Int64,
+  more : Bool = false,
 ) -> Unit {
   self.export_busy = false
+  self.export_in_flight_id = 0
+  self.export_deadline_ms = 0L
+  self.in_flight_told = None
   self.export_tries = 0
   self.export_next_retry_ms = 0L
   self.last_export_error = None
   for i in 0..<heads.length() {
     let h = heads[i]
     self.latest_heads.set(h.workspace, h)
+  }
+  // P1-2: `more: true` schedules an immediate follow-up export pass instead of waiting 300s!
+  if more {
+    self.export_pending_chat = true
+    self.chat_due_ms = now_ms
   }
   if self.next_periodic_sweep_ms <= now_ms {
     self.next_periodic_sweep_ms = now_ms + REPLICA_PERIODIC_SWEEP_MS
@@ -446,9 +794,28 @@ pub fn ReplicaDaemonRunner::finish_export_err(
   now_ms : Int64,
 ) -> Unit {
   self.export_busy = false
+  self.export_in_flight_id = 0
+  self.export_deadline_ms = 0L
+  // P0-5: Merge unexported `in_flight_told` back into `pending_told` so no change is ever lost!
+  match self.in_flight_told {
+    Some(prev) => {
+      self.pending_told.merge(prev)
+      if !prev.is_empty() {
+        self.export_pending_chat = true
+        self.chat_due_ms = now_ms
+      }
+      self.in_flight_told = None
+    }
+    None => ()
+  }
   self.export_tries = self.export_tries + 1
   self.export_next_retry_ms = now_ms + replica_retry_backoff_ms(self.export_tries)
   self.last_export_error = Some(err)
+}
+
+/// Check if an in-flight export pass exceeded `export_deadline_ms` (`P1-3`).
+pub fn ReplicaDaemonRunner::is_export_timed_out(self : ReplicaDaemonRunner, now_ms : Int64) -> Bool {
+  self.export_busy && self.export_deadline_ms > 0L && now_ms >= self.export_deadline_ms
 }
 
 /// Claim single-flight upload slot for `(ws, target_key)` if due and head changed.
@@ -508,6 +875,10 @@ pub fn ReplicaDaemonRunner::complete_target_ok(
     }
     None => ()
   }
+  if target_key.starts_with("peer:") {
+    let pid = target_key.slice(5, target_key.length())
+    self.peer_offline.remove(ws + "\u{0000}" + pid)
+  }
 }
 
 pub fn ReplicaDaemonRunner::complete_target_err(
@@ -527,9 +898,49 @@ pub fn ReplicaDaemonRunner::complete_target_err(
     }
     None => ()
   }
+  // P1-4: Mark unreachable/timed-out keeper peer offline so rendezvous falls back to next keeper!
+  if target_key.starts_with("peer:") {
+    let pid = target_key.slice(5, target_key.length())
+    self.peer_offline.set(ws + "\u{0000}" + pid, true)
+  }
 }
 
-/// Compute upload pacing wait in ms using `station_replica::Pace` (`upload_mbps == 0` is unpaced).
+/// Select keeper peers for `(ws, self_id)` respecting `peer_accept_copies` AND `peer_offline`
+/// fallback to the next rendezvous keeper (P1-4).
+pub fn ReplicaDaemonRunner::select_keepers_for_ws(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  self_id : String,
+  roster_ids : Array[String],
+  cfg : station_replica::NormalizedBackupConfig,
+  peer_accept_copies : Map[String, Bool],
+) -> Array[String] {
+  let accepts_map : Map[String, Bool] = Map::new()
+  let offline_map : Map[String, Bool] = Map::new()
+  for i in 0..<roster_ids.length() {
+    let pid = roster_ids[i]
+    let k = ws + "\u{0000}" + pid
+    match peer_accept_copies.get(k) {
+      Some(b) => accepts_map.set(pid, b)
+      None => ()
+    }
+    match self.peer_offline.get(k) {
+      Some(true) => offline_map.set(pid, true)
+      _ => ()
+    }
+  }
+  station_replica::select_keeper_targets(
+    ws,
+    self_id,
+    roster_ids,
+    cfg.mode,
+    cfg.stations,
+    accepts_map,
+    offline_map,
+  )
+}
+
+/// Compute upload pacing wait in ms using shared `station_replica::Pace` (`upload_mbps == 0` is unpaced).
 pub fn ReplicaDaemonRunner::pace_wait_ms(
   self : ReplicaDaemonRunner,
   bytes_len : Int,
@@ -616,6 +1027,13 @@ pub fn handle_daemon_replica_rpc(
   let now_secs = (now_ms / 1000L).to_double()
   let cfg = replica_current_backup_cfg(ctx, st)
   let in_ws = fn(p : String, w : String) -> Bool { replica_peer_in_workspace(ctx.cloud, p, w, now_secs) }
+  // Clear offline mark when peer says `replica.hello`!
+  match base_codec::json_get(auth.env.request, "method") {
+    Some(base_codec::Json::Str("replica.hello")) => {
+      st.replica_runner.peer_offline.remove(auth.env.workspace + "\u{0000}" + auth.remote_id)
+    }
+    _ => ()
+  }
   let outcome = station_whole::handle_whole_replica_rpc(
     st.replica_rpc,
     auth.remote_id,
@@ -756,6 +1174,7 @@ fn enqueue_replica_chat_read(
     is_front: is_front,
     proc: None,
     out_buf: Bytes::new(0),
+    overflow: false,
     deadline_ms: host_shim::now_ms() + REPLICA_CHAT_READ_MS,
   }
   st.replica_runner.chat_reads_queued.push(job)
@@ -820,8 +1239,24 @@ fn pump_replica_chat_reads(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
-// Non-blocking Export Worker (`--internal-replica-export`) + S3/Peer Uploaders
+// Non-blocking Export Worker (`--internal-replica-export`) + Sources IPC + S3/Peer Uploaders
 // ---------------------------------------------------------------------------
+
+fn kill_replica_export_worker(st : WholeRuntimeState) -> Unit {
+  match st.replica_runner.export_proc {
+    Some(p) => {
+      let _ = p.kill(9, false)
+      let _ = p.close()
+    }
+    None => ()
+  }
+  st.replica_runner.export_proc = None
+  st.replica_runner.export_ev_id = 0L
+  st.replica_runner.export_out_buf = Bytes::new(0)
+  st.replica_runner.places_sent = false
+  st.replica_runner.sources_in_flight_id = 0
+  st.replica_runner.sources_deadline_ms = 0L
+}
 
 fn ensure_replica_export_worker(ctx : DaemonCtx, st : WholeRuntimeState) -> Result[station_sys::ChildProcess, String] {
   match st.replica_runner.export_proc {
@@ -916,49 +1351,128 @@ fn start_replica_export_pass(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : I
     send_replica_export_places(ctx, st, child, wall_ms)
   }
   st.replica_runner.export_req_seq = st.replica_runner.export_req_seq + 1
-  let told = base_codec::json_obj([
-    ("sessions", base_codec::json_arr([])),
-    ("removedSessions", base_codec::json_arr([])),
-    ("threads", base_codec::json_arr([])),
-    ("removedThreads", base_codec::json_arr([])),
-    ("marks", base_codec::json_arr([])),
-    ("transcripts", base_codec::json_bool(true)),
-  ])
+  let req_id = st.replica_runner.export_req_seq
+  st.replica_runner.export_in_flight_id = req_id
+  let told_j = match st.replica_runner.in_flight_told {
+    Some(t) => t.to_json()
+    None => ReplicaTold::empty().to_json()
+  }
   let msg = base_codec::json_obj([
     ("type", base_codec::json_str("pass")),
-    ("id", base_codec::json_int(st.replica_runner.export_req_seq)),
+    ("id", base_codec::json_int(req_id)),
     ("now", base_codec::json_int64(wall_ms)),
-    ("told", told),
+    ("told", told_j),
   ])
   if !child.write_stdin((base_codec::json_stringify(msg) + "\n").to_bytes()) {
+    kill_replica_export_worker(st)
     st.replica_runner.finish_export_err("write to replica-export stdin failed", now_ms)
   }
 }
 
-fn read_local_replica_item_bytes(
+/// Request real source paths for attachment & transcript hashes via exporter `{"type":"sources"}` IPC (P0-2).
+fn request_missing_replica_sources(ctx : DaemonCtx, st : WholeRuntimeState, hashes : Array[String], now_ms : Int64) -> Unit {
+  if st.replica_runner.sources_in_flight_id != 0 || hashes.length() == 0 {
+    return
+  }
+  let need : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<hashes.length() {
+    let h = hashes[i]
+    if !st.replica_runner.resolved_sources.contains(h) && !seen.contains(h) {
+      seen.set(h, true)
+      need.push(base_codec::json_str(h))
+    }
+  }
+  if need.length() == 0 {
+    return
+  }
+  let child = match ensure_replica_export_worker(ctx, st) {
+    Ok(c) => c
+    Err(_) => return
+  }
+  st.replica_runner.export_req_seq = st.replica_runner.export_req_seq + 1
+  let req_id = st.replica_runner.export_req_seq
+  st.replica_runner.sources_in_flight_id = req_id
+  st.replica_runner.sources_deadline_ms = now_ms + REPLICA_EXPORT_TIMEOUT_MS
+  let msg = base_codec::json_obj([
+    ("type", base_codec::json_str("sources")),
+    ("id", base_codec::json_int(req_id)),
+    ("now", base_codec::json_int64(host_shim::wall_ms())),
+    ("hashes", base_codec::json_arr(need)),
+  ])
+  let _ = child.write_stdin((base_codec::json_stringify(msg) + "\n").to_bytes())
+}
+
+/// Resolve the true local file path for a batch (`own/<ws>/<gen>/log/<b>`), transcript chunk
+/// (`replica/chunks/<h>`), manifest (`replica/manifests/<h>`), or chat attachment (`resolved_sources[h]`) (P0-2).
+pub fn resolve_local_replica_item_path_with(
   data_dir : String,
   sep : String,
   ws : String,
-  head : station_replica::Head,
+  resolved_sources : Map[String, String],
   item : ReplicaUploadItem,
-) -> Result[Bytes, String] {
-  let own_ws = nodepath::join(sep, [data_dir, "replica", "own", ws])
+  file_exists : (String) -> Bool,
+) -> Option[String] {
   match item {
-    ReplicaUploadItem::FileObj(h) => {
-      let p1 = nodepath::join(sep, [data_dir, "replica", "files", h])
-      match station_whole::rep_read_binary_file(p1) {
-        Ok(b) => Ok(b)
-        Err(_) => station_whole::rep_read_binary_file(nodepath::join(sep, [data_dir, "replica", "manifests", h]))
+    ReplicaUploadItem::BatchObj(g, b) => Some(nodepath::join(sep, [data_dir, "replica", "own", ws, g, "log", b]))
+    ReplicaUploadItem::FileObj(h) => match resolved_sources.get(h) {
+      Some(p) => Some(p)
+      None => {
+        let chunk_p = nodepath::join(sep, [data_dir, "replica", "chunks", h])
+        if file_exists(chunk_p) {
+          Some(chunk_p)
+        } else {
+          let man_p = nodepath::join(sep, [data_dir, "replica", "manifests", h])
+          if file_exists(man_p) { Some(man_p) } else { None }
+        }
       }
     }
-    ReplicaUploadItem::BatchObj(g, b) => station_whole::rep_read_binary_file(nodepath::join(sep, [own_ws, g, b]))
-    ReplicaUploadItem::HeadObj(g) => {
-      let hp = nodepath::join(sep, [own_ws, g, "head.json"])
-      match station_whole::rep_read_binary_file(hp) {
-        Ok(b) => Ok(b)
-        Err(_) => Ok(station_replica::head_to_bytes(head))
+    ReplicaUploadItem::PartialHeadObj(_) => None
+    ReplicaUploadItem::HeadObj(_) => None
+  }
+}
+
+pub fn resolve_local_replica_item_path(
+  data_dir : String,
+  sep : String,
+  ws : String,
+  resolved_sources : Map[String, String],
+  item : ReplicaUploadItem,
+) -> Option[String] {
+  resolve_local_replica_item_path_with(data_dir, sep, ws, resolved_sources, item, fn(p : String) -> Bool {
+    station_sys::lstat_raw(p) is Some(_)
+  })
+}
+
+fn read_local_manifest_obj(data_dir : String, sep : String, hash : String, _max_bytes : Int) -> Result[Option[Bytes], String] {
+  let p = nodepath::join(sep, [data_dir, "replica", "manifests", hash])
+  match station_whole::rep_read_binary_file(p) {
+    Ok(b) => Ok(Some(b))
+    Err(_) => Ok(None)
+  }
+}
+
+fn build_upload_head_bytes(
+  head : station_replica::Head,
+  include_transcripts : Bool,
+  resolved_tf : Option[Map[String, Int64]],
+  is_partial : Bool,
+  uploaded_objects : Map[String, Bool],
+) -> Bytes {
+  if is_partial {
+    let held_files : Map[String, Bool] = Map::new()
+    let ks = uploaded_objects.keys()
+    for i in 0..<ks.length() {
+      let k = ks[i]
+      if k.starts_with("file:") {
+        held_files.set(k.slice(5, k.length()), true)
       }
     }
+    let ph = station_replica::partial_head(head, held_files, resolved_tf)
+    station_replica::head_to_bytes(ph)
+  } else {
+    let wh = replica_wire_head_for_target(head, include_transcripts, resolved_tf=resolved_tf)
+    station_replica::head_to_bytes(wh)
   }
 }
 
@@ -972,7 +1486,27 @@ fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
     return
   }
   let item = job.items[job.idx]
-  let plain = match read_local_replica_item_bytes(ctx.data, ctx.sep, job.ws, job.head, item) {
+  let uploaded = match st.replica_runner.targets.get(job.ws + "\u{0000}s3:" + job.target.id) {
+    Some(ts) => ts.uploaded_objects
+    None => Map::new()
+  }
+  let plain_res : Result[Bytes, String] = match item {
+    ReplicaUploadItem::PartialHeadObj(_) => Ok(build_upload_head_bytes(job.head, job.target.include_transcripts, job.resolved_tf, true, uploaded))
+    ReplicaUploadItem::HeadObj(_) => Ok(build_upload_head_bytes(job.head, job.target.include_transcripts, job.resolved_tf, false, uploaded))
+    _ => match resolve_local_replica_item_path(ctx.data, ctx.sep, job.ws, st.replica_runner.resolved_sources, item) {
+      Some(p) => station_whole::rep_read_binary_file(p)
+      None => match item {
+        ReplicaUploadItem::FileObj(_) => {
+          // Missing source attachment (`missing++` per `places.ts:905`): skip without aborting head!
+          job.idx = job.idx + 1
+          step_active_s3_upload_job(ctx, st, job, now_ms)
+          return
+        }
+        _ => Err("missing local replica object")
+      }
+    }
+  }
+  let plain = match plain_res {
     Ok(b) => b
     Err(e) => {
       st.replica_runner.active_s3_jobs.remove(job.job_id)
@@ -1026,6 +1560,8 @@ fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
   )
 }
 
+/// Stream peer `replica.put` over `PEER_BYTES_ALPN` (`stillfail/station/2`) in 64 KiB paced slices
+/// with explicit timeout (P0-3, P1-4, P1-5).
 fn step_active_peer_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job_key : String) -> Unit {
   let job = match st.replica_runner.active_peer_jobs.get(job_key) {
     Some(j) => j
@@ -1037,64 +1573,126 @@ fn step_active_peer_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job_key 
     return
   }
   let item = job.items[job.idx]
-  let plain = match read_local_replica_item_bytes(ctx.data, ctx.sep, job.ws, job.head, item) {
-    Ok(b) => b
-    Err(e) => {
-      st.replica_runner.active_peer_jobs.remove(job_key)
-      st.replica_runner.complete_target_err(job.ws, "peer:" + job.peer, e, host_shim::now_ms())
-      return
-    }
+  let uploaded = match st.replica_runner.targets.get(job.ws + "\u{0000}peer:" + job.peer) {
+    Some(ts) => ts.uploaded_objects
+    None => Map::new()
   }
-  let req = match item {
-    ReplicaUploadItem::FileObj(h) => base_codec::json_obj([
-      ("method", base_codec::json_str("replica.put")),
-      ("workspace", base_codec::json_str(job.ws)),
-      ("origin", base_codec::json_str(job.origin)),
-      ("kind", base_codec::json_str("file")),
-      ("name", base_codec::json_str(h)),
-      ("data", base_codec::json_str(base64::encode(plain))),
-    ])
-    ReplicaUploadItem::BatchObj(g, b) => base_codec::json_obj([
-      ("method", base_codec::json_str("replica.put")),
-      ("workspace", base_codec::json_str(job.ws)),
-      ("origin", base_codec::json_str(job.origin)),
-      ("kind", base_codec::json_str("batch")),
-      ("gen", base_codec::json_str(g)),
-      ("name", base_codec::json_str(b)),
-      ("data", base_codec::json_str(base64::encode(plain))),
-    ])
-    ReplicaUploadItem::HeadObj(g) => base_codec::json_obj([
-      ("method", base_codec::json_str("replica.put")),
-      ("workspace", base_codec::json_str(job.ws)),
-      ("origin", base_codec::json_str(job.origin)),
-      ("kind", base_codec::json_str("head")),
-      ("gen", base_codec::json_str(g)),
-      ("name", base_codec::json_str("head.json")),
-      ("data", base_codec::json_str(base64::encode(plain))),
-    ])
+  let (req, source) : (base_codec::Json, PeerBytesSource) = match item {
+    ReplicaUploadItem::PartialHeadObj(g) => {
+      let hb = build_upload_head_bytes(job.head, true, job.resolved_tf, true, uploaded)
+      (
+        base_codec::json_obj([
+          ("method", base_codec::json_str("replica.put")),
+          ("workspace", base_codec::json_str(job.ws)),
+          ("origin", base_codec::json_str(job.origin)),
+          ("kind", base_codec::json_str("head")),
+          ("gen", base_codec::json_str(g)),
+          ("name", base_codec::json_str("head.json")),
+        ]),
+        PeerBytesSource::InMemory(hb),
+      )
+    }
+    ReplicaUploadItem::HeadObj(g) => {
+      let hb = build_upload_head_bytes(job.head, true, job.resolved_tf, false, uploaded)
+      (
+        base_codec::json_obj([
+          ("method", base_codec::json_str("replica.put")),
+          ("workspace", base_codec::json_str(job.ws)),
+          ("origin", base_codec::json_str(job.origin)),
+          ("kind", base_codec::json_str("head")),
+          ("gen", base_codec::json_str(g)),
+          ("name", base_codec::json_str("head.json")),
+        ]),
+        PeerBytesSource::InMemory(hb),
+      )
+    }
+    ReplicaUploadItem::FileObj(h) => match resolve_local_replica_item_path(ctx.data, ctx.sep, job.ws, st.replica_runner.resolved_sources, item) {
+      None => {
+        job.idx = job.idx + 1
+        step_active_peer_upload_job(ctx, st, job_key)
+        return
+      }
+      Some(path) => {
+        let fsz = match station_sys::lstat_raw(path) {
+          Some(raw_st) => match w17e4d_parse_lstat_file_size(raw_st) {
+            Some(sz) => sz
+            None => 0L
+          }
+          None => 0L
+        }
+        (
+          base_codec::json_obj([
+            ("method", base_codec::json_str("replica.put")),
+            ("workspace", base_codec::json_str(job.ws)),
+            ("origin", base_codec::json_str(job.origin)),
+            ("kind", base_codec::json_str("file")),
+            ("name", base_codec::json_str(h)),
+          ]),
+          PeerBytesSource::DiskFile(path, fsz),
+        )
+      }
+    }
+    ReplicaUploadItem::BatchObj(g, b) => match resolve_local_replica_item_path(ctx.data, ctx.sep, job.ws, st.replica_runner.resolved_sources, item) {
+      None => {
+        st.replica_runner.active_peer_jobs.remove(job_key)
+        st.replica_runner.complete_target_err(job.ws, "peer:" + job.peer, "missing batch " + b, host_shim::now_ms())
+        return
+      }
+      Some(path) => {
+        let fsz = match station_sys::lstat_raw(path) {
+          Some(raw_st) => match w17e4d_parse_lstat_file_size(raw_st) {
+            Some(sz) => sz
+            None => 0L
+          }
+          None => 0L
+        }
+        (
+          base_codec::json_obj([
+            ("method", base_codec::json_str("replica.put")),
+            ("workspace", base_codec::json_str(job.ws)),
+            ("origin", base_codec::json_str(job.origin)),
+            ("kind", base_codec::json_str("batch")),
+            ("gen", base_codec::json_str(g)),
+            ("name", base_codec::json_str(b)),
+          ]),
+          PeerBytesSource::DiskFile(path, fsz),
+        )
+      }
+    }
   }
   let item_key = replica_upload_item_key(item)
   let ws_c = job.ws
   let peer_c = job.peer
-  ctx.ask_peer_rpc(job.peer, job.ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-    match st.replica_runner.active_peer_jobs.get(job_key) {
-      Some(cur) => match res {
-        Ok(_) => {
-          match st.replica_runner.targets.get(ws_c + "\u{0000}peer:" + peer_c) {
-            Some(ts) => ts.uploaded_objects.set(item_key, true)
-            None => ()
+  let cfg = replica_current_backup_cfg(ctx, st)
+  let mbps = cfg.upload_mbps
+  let pace_fn = fn(n : Int, t_ms : Int64) -> Int64 { st.replica_runner.pace_wait_ms(n, mbps, t_ms) }
+  let _ = ctx.ask_peer_rpc_v2_bytes(
+    job.peer,
+    job.ws,
+    req,
+    source,
+    pace_fn,
+    REPLICA_PEER_RPC_TIMEOUT_MS,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      match st.replica_runner.active_peer_jobs.get(job_key) {
+        Some(cur) => match res {
+          Ok(_) => {
+            match st.replica_runner.targets.get(ws_c + "\u{0000}peer:" + peer_c) {
+              Some(ts) => ts.uploaded_objects.set(item_key, true)
+              None => ()
+            }
+            cur.idx = cur.idx + 1
+            step_active_peer_upload_job(ctx, st, job_key)
           }
-          cur.idx = cur.idx + 1
-          step_active_peer_upload_job(ctx, st, job_key)
+          Err(e) => {
+            st.replica_runner.active_peer_jobs.remove(job_key)
+            st.replica_runner.complete_target_err(ws_c, "peer:" + peer_c, e, host_shim::now_ms())
+          }
         }
-        Err(e) => {
-          st.replica_runner.active_peer_jobs.remove(job_key)
-          st.replica_runner.complete_target_err(ws_c, "peer:" + peer_c, e, host_shim::now_ms())
-        }
+        None => ()
       }
-      None => ()
-    }
-  })
+    },
+  )
 }
 
 fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, wall_ms : Int64) -> Unit {
@@ -1107,6 +1705,10 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
   }
   let now_secs = (wall_ms / 1000L).to_double()
   let memberships = ctx.cloud.full_memberships(now_secs)
+  let manifest_reader = Some(fn(h : String, max_b : Int) -> Result[Option[Bytes], String] {
+    read_local_manifest_obj(ctx.data, ctx.sep, h, max_b)
+  })
+
   let ws_keys = st.replica_runner.latest_heads.keys()
   for wi in 0..<ws_keys.length() {
     let ws = ws_keys[wi]
@@ -1115,6 +1717,19 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       None => continue
     }
     let head_key = replica_head_identity_key(head)
+
+    // Pre-request missing attachment/transcript source paths from exporter (`{"type":"sources"}`).
+    let missing_hashes : Array[String] = []
+    let hfks = head.files.keys()
+    for fi in 0..<hfks.length() {
+      if !st.replica_runner.resolved_sources.contains(hfks[fi]) {
+        missing_hashes.push(hfks[fi])
+      }
+    }
+    if missing_hashes.length() > 0 && st.replica_runner.sources_in_flight_id == 0 {
+      request_missing_replica_sources(ctx, st, missing_hashes, now_ms)
+      continue
+    }
 
     // 1. S3 targets
     for si in 0..<cfg.s3.length() {
@@ -1134,7 +1749,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         Some(ts) => ts.uploaded_objects
         None => Map::new()
       }
-      let items = replica_plan_upload_items(head, uploaded, target.include_transcripts)
+      let (items, resolved_tf) = replica_plan_upload_items_with_manifest(head, uploaded, target.include_transcripts, read_manifest_obj=manifest_reader)
       let jid = st.replica_runner.alloc_job_id()
       let job = ActiveS3UploadJob::{
         job_id: jid,
@@ -1144,6 +1759,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         enc_key: enc_key,
         head: head,
         head_key: head_key,
+        resolved_tf: resolved_tf,
         items: items,
         idx: 0,
         in_flight_http: false,
@@ -1155,7 +1771,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       step_active_s3_upload_job(ctx, st, job, now_ms)
     }
 
-    // 2. Peer keeper targets
+    // 2. Peer keeper targets (with rendezvous fallback on offline peers)
     let roster_ids : Array[String] = []
     for mi in 0..<memberships.length() {
       if memberships[mi].workspace == ws {
@@ -1168,23 +1784,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         break
       }
     }
-    let accepts_map : Map[String, Bool] = Map::new()
-    for ri in 0..<roster_ids.length() {
-      let pid = roster_ids[ri]
-      match st.replica_rpc.peer_accept_copies.get(ws + "\u{0000}" + pid) {
-        Some(b) => accepts_map.set(pid, b)
-        None => ()
-      }
-    }
-    let keepers = station_replica::select_keeper_targets(
-      ws,
-      ctx.station_key.id,
-      roster_ids,
-      cfg.mode,
-      cfg.stations,
-      accepts_map,
-      Map::new(),
-    )
+    let keepers = st.replica_runner.select_keepers_for_ws(ws, ctx.station_key.id, roster_ids, cfg, st.replica_rpc.peer_accept_copies)
     for ki in 0..<keepers.length() {
       let peer = keepers[ki]
       let tkey = "peer:" + peer
@@ -1195,7 +1795,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
         Some(ts) => ts.uploaded_objects
         None => Map::new()
       }
-      let items = replica_plan_upload_items(head, uploaded, true)
+      let (items, resolved_tf) = replica_plan_upload_items_with_manifest(head, uploaded, true, read_manifest_obj=manifest_reader)
       let job_key = ws + "\u{0000}" + peer
       st.replica_runner.active_peer_jobs.set(
         job_key,
@@ -1205,6 +1805,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
           peer: peer,
           head: head,
           head_key: head_key,
+          resolved_tf: resolved_tf,
           items: items,
           idx: 0,
         },
@@ -1218,6 +1819,19 @@ pub fn replica_daemon_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int
   if !ctx.is_role_ready() || !st.core.store.is_primary_open() {
     return
   }
+  if !st.replica_runner.swept_chat_dbs {
+    st.replica_runner.swept_chat_dbs = true
+    let _ = replica_sweep_stale_chat_dbs(ctx.data, ctx.sep)
+  }
+
+  // P1-3: Enforce export & sources monotonic deadlines (kill wedged child, release busy, backoff).
+  if st.replica_runner.is_export_timed_out(now_ms) {
+    kill_replica_export_worker(st)
+    st.replica_runner.finish_export_err("replica-export timed out", now_ms)
+  } else if st.replica_runner.sources_in_flight_id != 0 && now_ms >= st.replica_runner.sources_deadline_ms {
+    kill_replica_export_worker(st)
+  }
+
   // 1. Timeout stuck `replica.chat` child reads.
   let keep_running : Array[PendingChatReadJob] = []
   for i in 0..<st.replica_runner.chat_reads_running.length() {
@@ -1277,67 +1891,86 @@ pub fn replica_daemon_handle_sys_event(
     return false
   }
   let now_ms = host_shim::now_ms()
-  // 1. Export worker events
+  // 1. Export worker events (byte-level line framing + strict `id` matching + `more: true` + `sources`)
   if st.replica_runner.export_ev_id == ev_id && st.replica_runner.export_proc is Some(_) {
     match sev {
       station_sys::SysEvent::ProcStdout(chunk) => {
-        st.replica_runner.export_out_buf = concat_bytes_local(st.replica_runner.export_out_buf, chunk)
-        let s = st.replica_runner.export_out_buf.to_string()
-        let lines = s.split("\n")
-        if lines.length() > 1 {
-          let tail = lines[lines.length() - 1]
-          st.replica_runner.export_out_buf = tail.to_bytes()
-          for li in 0..<(lines.length() - 1) {
-            let line = lines[li].trim()
-            if line.length() == 0 {
-              continue
-            }
-            match base_codec::json_parse(line) {
-              base_codec::JsonParseResult::Ok(j) => {
+        let combined = concat_bytes_local(st.replica_runner.export_out_buf, chunk)
+        let (lines, rest, overflow) = replica_drain_byte_lines(combined, REPLICA_EXPORT_MAX_LINE_BYTES)
+        st.replica_runner.export_out_buf = rest
+        if overflow {
+          kill_replica_export_worker(st)
+          if st.replica_runner.export_busy {
+            st.replica_runner.finish_export_err("replica-export stdout exceeded line cap", now_ms)
+          }
+          return true
+        }
+        for li in 0..<lines.length() {
+          let line = lines[li].trim()
+          if line.length() == 0 {
+            continue
+          }
+          match base_codec::json_parse(line) {
+            base_codec::JsonParseResult::Ok(j) => {
+              let resp_id = match base_codec::json_get(j, "id") {
+                Some(base_codec::Json::Num(n, _)) => n.to_int()
+                _ => 0
+              }
+              if resp_id != 0 && resp_id == st.replica_runner.sources_in_flight_id {
+                st.replica_runner.sources_in_flight_id = 0
+                st.replica_runner.sources_deadline_ms = 0L
+                match base_codec::json_get(j, "answer") {
+                  Some(base_codec::Json::Obj(sfields)) => {
+                    for si in 0..<sfields.length() {
+                      let (h, pv) = sfields[si]
+                      match pv {
+                        base_codec::Json::Str(p) => st.replica_runner.resolved_sources.set(h, p)
+                        _ => ()
+                      }
+                    }
+                    schedule_replica_target_uploads(ctx, st, now_ms, host_shim::wall_ms())
+                  }
+                  _ => ()
+                }
+              } else if resp_id != 0 && resp_id == st.replica_runner.export_in_flight_id && st.replica_runner.export_busy {
                 match base_codec::json_get(j, "error") {
                   Some(base_codec::Json::Str(e)) => {
-                    if st.replica_runner.export_busy {
-                      st.replica_runner.finish_export_err(e, now_ms)
-                    }
+                    st.replica_runner.finish_export_err(e, now_ms)
                   }
                   _ => match base_codec::json_get(j, "answer") {
-                    Some(ans) => match base_codec::json_get(ans, "heads") {
-                      Some(base_codec::Json::Obj(hfields)) => {
-                        let parsed_heads : Array[station_replica::Head] = []
-                        for hi in 0..<hfields.length() {
-                          let (_, hv) = hfields[hi]
-                          match station_replica::as_head(hv) {
-                            Some(h) => parsed_heads.push(h)
-                            None => ()
+                    Some(ans) => {
+                      let more = match base_codec::json_get(ans, "more") {
+                        Some(base_codec::Json::Bool(true)) => true
+                        _ => false
+                      }
+                      let parsed_heads : Array[station_replica::Head] = []
+                      match base_codec::json_get(ans, "heads") {
+                        Some(base_codec::Json::Obj(hfields)) => {
+                          for hi in 0..<hfields.length() {
+                            let (_, hv) = hfields[hi]
+                            match station_replica::as_head(hv) {
+                              Some(h) => parsed_heads.push(h)
+                              None => ()
+                            }
                           }
                         }
-                        if st.replica_runner.export_busy {
-                          st.replica_runner.finish_export_ok(parsed_heads, now_ms)
-                          schedule_replica_target_uploads(ctx, st, now_ms, host_shim::wall_ms())
-                        }
+                        _ => ()
                       }
-                      _ => ()
+                      st.replica_runner.finish_export_ok(parsed_heads, now_ms, more=more)
+                      schedule_replica_target_uploads(ctx, st, now_ms, host_shim::wall_ms())
                     }
-                    None => ()
+                    None => st.replica_runner.finish_export_ok([], now_ms)
                   }
                 }
               }
-              _ => ()
             }
+            _ => ()
           }
         }
       }
       station_sys::SysEvent::ProcStderr(_) => ()
       station_sys::SysEvent::ProcExit(es) => {
-        match st.replica_runner.export_proc {
-          Some(p) => {
-            let _ = p.close()
-          }
-          None => ()
-        }
-        st.replica_runner.export_proc = None
-        st.replica_runner.export_ev_id = 0L
-        st.replica_runner.places_sent = false
+        kill_replica_export_worker(st)
         if st.replica_runner.export_busy {
           st.replica_runner.finish_export_err("replica-export exited (" + es.code.to_string() + ")", now_ms)
         }
@@ -1347,13 +1980,20 @@ pub fn replica_daemon_handle_sys_event(
     return true
   }
 
-  // 2. `replica.chat` worker events
+  // 2. `replica.chat` worker events (with `REPLICA_CHAT_MAX_BYTES` cap)
   for i in 0..<st.replica_runner.chat_reads_running.length() {
     let job = st.replica_runner.chat_reads_running[i]
     if job.ev_id == ev_id {
       match sev {
         station_sys::SysEvent::ProcStdout(chunk) => {
-          job.out_buf = concat_bytes_local(job.out_buf, chunk)
+          if !job.overflow {
+            if job.out_buf.length() + chunk.length() > REPLICA_CHAT_MAX_BYTES {
+              job.overflow = true
+              job.out_buf = Bytes::new(0)
+            } else {
+              job.out_buf = concat_bytes_local(job.out_buf, chunk)
+            }
+          }
         }
         station_sys::SysEvent::ProcStderr(_) => ()
         station_sys::SysEvent::ProcExit(es) => {
@@ -1375,7 +2015,10 @@ pub fn replica_daemon_handle_sys_event(
           for j in 0..<rest.length() {
             st.replica_runner.chat_reads_running.push(rest[j])
           }
-          if code == 0 && job.out_buf.length() > 0 {
+          if job.overflow {
+            let err_b = station_mesh::encode_peer_answer_err("chat read exceeded size limit", job.v2_bytes)
+            ctx.reply_peer_rpc(job.sid, err_b, None, job.v2_bytes, job.is_front)
+          } else if code == 0 && job.out_buf.length() > 0 {
             let trimmed = job.out_buf.to_string().trim()
             match base_codec::json_parse(trimmed) {
               base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "chat") {
@@ -1472,7 +2115,120 @@ pub fn replica_daemon_handle_role_done(
 
 pub fn replica_daemon_on_cloud_changed(st : WholeRuntimeState, now_ms : Int64) -> Unit {
   st.replica_runner.places_sent = false
+  st.replica_runner.peer_offline.clear()
   st.replica_runner.notify_change(false, now_ms)
+}
+
+/// Map a live `WholeEvents` emission onto `ReplicaDaemonRunner` incremental `told` tracking
+/// (P0-5: 1:1 with TS `StoreChange` -> `runner.tell(...)`).
+pub fn replica_daemon_record_sse_event(
+  runner : ReplicaDaemonRunner,
+  ev : String,
+  data : base_codec::Json,
+  now_ms : Int64,
+) -> Unit {
+  let ws_opt = match base_codec::json_get(data, "workspace") {
+    Some(base_codec::Json::Str(w)) if w.length() > 0 => Some(w)
+    _ => None
+  }
+  if ev == "session" || ev == "turn" {
+    let key_opt = match base_codec::json_get(data, "key") {
+      Some(base_codec::Json::Str(k)) if k.length() > 0 => Some(k)
+      _ => match base_codec::json_get(data, "session") {
+        Some(base_codec::Json::Str(k)) if k.length() > 0 => Some(k)
+        _ => None
+      }
+    }
+    match key_opt {
+      Some(k) => {
+        runner.record_session(k, now_ms)
+        if ev == "turn" {
+          runner.pending_told.transcripts = true
+        }
+      }
+      None => runner.notify_change(true, now_ms)
+    }
+  } else if ev == "sessionRemoved" {
+    let key_opt = match base_codec::json_get(data, "key") {
+      Some(base_codec::Json::Str(k)) if k.length() > 0 => Some(k)
+      _ => match base_codec::json_get(data, "session") {
+        Some(base_codec::Json::Str(k)) if k.length() > 0 => Some(k)
+        _ => None
+      }
+    }
+    match key_opt {
+      Some(k) => runner.record_session_removed(k, ws_opt, now_ms)
+      None => runner.notify_change(true, now_ms)
+    }
+  } else if ev == "thread" || ev == "message" || ev == "edit" {
+    let tid_opt = match base_codec::json_get(data, "thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => match base_codec::json_get(data, "id") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+    }
+    match tid_opt {
+      Some(tid) if tid > 0 => runner.record_thread(tid, now_ms)
+      _ => runner.notify_change(true, now_ms)
+    }
+  } else if ev == "threadRemoved" {
+    let tid_opt = match base_codec::json_get(data, "thread") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => match base_codec::json_get(data, "id") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+        _ => None
+      }
+    }
+    match tid_opt {
+      Some(tid) if tid > 0 => runner.record_thread_removed(tid, ws_opt, now_ms)
+      _ => runner.notify_change(true, now_ms)
+    }
+  } else if ev == "marks" || ev == "mark" {
+    runner.record_mark("marks", data, now_ms)
+  }
+}
+
+/// Wire live `StoreChange` hooks onto `st.core` (chaining existing callbacks) and sweep
+/// any leftover `chat-*.db*` scratch files on boot (P0-5, P2-4).
+pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  replica_sweep_stale_chat_dbs(ctx.data, ctx.sep)
+  let prev_session = st.core.api.hooks.on_session_changed
+  st.core.api.hooks.on_session_changed = Some(fn(key : String) -> Unit {
+    match prev_session {
+      Some(f) => f(key)
+      None => ()
+    }
+    if key.length() > 0 {
+      st.replica_runner.record_session(key, host_shim::now_ms())
+    } else {
+      st.replica_runner.notify_change(true, host_shim::now_ms())
+    }
+  })
+  let prev_emit = st.core.api.events.on_emit
+  st.core.api.events.on_emit = Some(fn(ev : String, data : base_codec::Json) -> Unit {
+    match prev_emit {
+      Some(f) => f(ev, data)
+      None => ()
+    }
+    replica_daemon_record_sse_event(st.replica_runner, ev, data, host_shim::now_ms())
+  })
+  let prev_thread_entry = st.core.agents.on_thread_entry
+  st.core.agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
+    match prev_thread_entry {
+      Some(f) => f(ws, tid, entry_j, ts_ms)
+      None => ()
+    }
+    st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
+  })
+  let prev_thread_change = st.core.agents.on_thread_change
+  st.core.agents.on_thread_change = Some(fn(ws : String, tid : Int64, closed_n : Option[Int64], ts_ms : Int64) -> Unit {
+    match prev_thread_change {
+      Some(f) => f(ws, tid, closed_n, ts_ms)
+      None => ()
+    }
+    st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
+  })
 }
 
 pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
