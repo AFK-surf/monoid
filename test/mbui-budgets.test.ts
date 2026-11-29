@@ -2,7 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BUDGETS, type Budget, describe, judge, parseBudget, raised, raiseLetBy, SCENE_FILES } from "../scripts/mbui-budgets.ts";
+import {
+  addedCommentReasons,
+  BUDGETS,
+  type Budget,
+  budgetDiffPaths,
+  describe,
+  judge,
+  parseBudget,
+  raised,
+  raiseLetBy,
+  raiseLetByTableComments,
+  SCENE_FILES,
+} from "../scripts/mbui-budgets.ts";
 
 const root = join(import.meta.dirname, "..");
 const budget = (name: string): Budget => BUDGETS.find((b) => b.name === name)!;
@@ -116,4 +128,45 @@ test("a raise is let through by a reason that says why, a line of its own", () =
   assert.equal(raiseLetBy("mbui: see Budget-raise: wide sidebar migrated from Ctx to Tree nodes").ok, false);
   // (one that does among several commits' messages)
   assert.equal(raiseLetBy(`${msg("Budget-raise: fix")}\n${msg("Budget-raise: 已归档 made as nodes, its old view's build now counted")}`).ok, true);
+});
+
+test("range checks accept newly added // Budget-raise comments in every raised table file", () => {
+  const validDiff = `@@ -10,0 +11,2 @@\n+  // Budget-raise: settings-profile-login-failed now opens profile page instead of settings root\n+  "wide x": 22,\n`;
+  const vagueDiff = `@@ -10,0 +11,2 @@\n+  // Budget-raise: update the budgets\n+  "wide x": 22,\n`;
+  const movedDiff = `@@ -1,1 +1,1 @@\n-  // Budget-raise: old reason moved intact to another line\n+    // Budget-raise: old reason moved intact to another line\n`;
+  const inlineDiff = `@@ -10,0 +11,1 @@\n+  "wide x": 22, // Budget-raise: inline comment after row does not match\n`;
+
+  assert.deepEqual(addedCommentReasons(validDiff), ["settings-profile-login-failed now opens profile page instead of settings root"]);
+  assert.deepEqual(addedCommentReasons(movedDiff), []);
+  assert.deepEqual(addedCommentReasons(inlineDiff), []);
+
+  assert.deepEqual(raiseLetByTableComments([bindings.path], () => validDiff), { ok: true, refused: [] });
+  assert.equal(raiseLetByTableComments([bindings.path, known.path], (p) => (p === bindings.path ? validDiff : "")).ok, false);
+  assert.equal(raiseLetByTableComments([bindings.path, known.path], () => validDiff).ok, true);
+  assert.equal(raiseLetByTableComments([bindings.path], () => movedDiff).ok, false);
+  assert.equal(raiseLetByTableComments([bindings.path], () => inlineDiff).ok, false);
+  const bad = raiseLetByTableComments([bindings.path], () => vagueDiff);
+  assert.equal(bad.ok, false);
+  assert.match(bad.refused[0]!, /says nothing of why/);
+  assert.deepEqual(raiseLetByTableComments([], () => validDiff), { ok: false, refused: [] });
+
+  // Moved table (`former` -> `path`): diffing both paths cancels old `// Budget-raise:` comments so moving a table
+  // cannot bypass a raise without adding a new reason.
+  assert.deepEqual(budgetDiffPaths(known.path), [known.path, ...known.former!]);
+  const movedTableDiff = [
+    `--- a/${known.former![0]}`,
+    `+++ /dev/null`,
+    `@@ -1,3 +0,0 @@`,
+    `-  // Budget-raise: historical reason from an older migration`,
+    `-  "phone home": (434, 499, 92),`,
+    `--- /dev/null`,
+    `+++ b/${known.path}`,
+    `@@ -0,0 +1,3 @@`,
+    `+  // Budget-raise: historical reason from an older migration`,
+    `+  "phone home": (434, 500, 92),`,
+  ].join("\n");
+  assert.deepEqual(addedCommentReasons(movedTableDiff), []);
+  assert.equal(raiseLetByTableComments([known.path], () => movedTableDiff).ok, false);
+  const movedWithNewReason = `${movedTableDiff}\n+  // Budget-raise: newly displayed status banner on phone home\n`;
+  assert.equal(raiseLetByTableComments([known.path], () => movedWithNewReason).ok, true);
 });
