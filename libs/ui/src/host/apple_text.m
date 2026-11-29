@@ -817,7 +817,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     for (CFIndex g = 0; g < gc; g++) {
       CFIndex ci = idx[g];
       if (run_1to1 && ci != rr.location + g) run_1to1 = 0;
-      if (run_1to1 && g > 0 && pos[g].x <= pos[g - 1].x) any_nonpos = 1;
+      if (!rtl && g > 0 && pos[g].x <= pos[g - 1].x) any_nonpos = 1;
       if (ci < 0 || ci >= len) continue;
       from[ci] = 1;
       if (isnan(glyph_x[ci]) || pos[g].x < glyph_x[ci]) glyph_x[ci] = pos[g].x;
@@ -897,7 +897,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   int32_t k = 0;
   NSUInteger i = 0;
   // a cluster starts where the one before it ended
-  double x0 = (units && !any_rtl) ? 0.0 : offset_at(line, u, (NSUInteger)len, 0);
+  double x0 = (units && !any_rtl && !any_nonpos) ? 0.0 : offset_at(line, u, (NSUInteger)len, 0);
   while (i < (NSUInteger)len && k < cap) {
     NSRange r;
     if (units) {
