@@ -1657,9 +1657,7 @@ export class Accounts {
     // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
     // nothing of a list asked before it), else the one the check itself says.
     const planAtStart = tierOf(this.quotas.get(id)?.plan);
-    // Its order among this profile's checks: one answering after a later one was kept is dropped (`checksKept`).
-    const order = (this.checksStarted.get(id) ?? 0) + 1;
-    this.checksStarted.set(id, order);
+    const order = this.checkOrder(id);
     const kimi = kimiSignedIn(profile);
     if (kimi) await this.renewKimi(id);
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
@@ -1784,9 +1782,7 @@ export class Accounts {
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
-    // A later check of it kept already: this one (a list asked under Pro answering after a Free one) is older news.
-    if (order < (this.checksKept.get(id) ?? 0)) return this.checks.get(id) ?? check;
-    this.checksKept.set(id, order);
+    if (!this.checkLatest(id, order)) return this.checks.get(id) ?? check;
     this.keepCheck(id, check);
     // One never asked yet (just made, however): its allowance now, not at the next round.
     if (check.state === "ok" && !this.quotas.has(id)) this.background.spawn(() => this.refreshQuota(id));
@@ -1797,8 +1793,12 @@ export class Accounts {
   /// after a transient grace period for background checks).
   private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
     let check: ProfileCheck;
+    const order = this.checkOrder(profile.id);
+    // (an answer of its host after a later one was kept is older news: nothing of it is kept, quota or check)
+    const older = () => this.checks.get(profile.id) ?? { state: "unknown", detail: "", models: null, checkedAt: 0 };
     try {
       const got = await this.deps.shared!.status(profile);
+      if (!this.checkLatest(profile.id, order)) return older();
       this.borrowedUnreachableSince.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
@@ -1822,6 +1822,7 @@ export class Accounts {
       }
       this.refreshMissingBorrowedResetDetails(profile);
     } catch (e) {
+      if (!this.checkLatest(profile.id, order)) return older();
       const host = this.deps.shared!.hostName?.(profile) ?? "";
       const previous = this.checks.get(profile.id);
       const now = this.background.now();
@@ -2042,6 +2043,21 @@ export class Accounts {
       this.background.spawn(() => this.check(id).catch(() => undefined));
     }
     return read;
+  }
+
+  /// A check of profile `id` starting: its order among the profile's checks, local or its host's.
+  private checkOrder(id: string): number {
+    const order = (this.checksStarted.get(id) ?? 0) + 1;
+    this.checksStarted.set(id, order);
+    return order;
+  }
+
+  /// Whether the check of `order` answering now is to be kept: none started after it was kept already (a list asked
+  /// under Pro answering after a Free one is older news). Kept: it is the latest.
+  private checkLatest(id: string, order: number): boolean {
+    if (order < (this.checksKept.get(id) ?? 0)) return false;
+    this.checksKept.set(id, order);
+    return true;
   }
 
   /// Whether subscription `id`'s models were read under another plan than the one an allowance names now: its check's

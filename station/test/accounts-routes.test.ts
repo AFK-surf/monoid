@@ -2031,7 +2031,8 @@ test("a borrowed Codex subscription whose lent login reads another plan asks its
 test("a list asked under Pro and answered after a Free allowance is said read under Pro", async () => {
   const data = temp("plan-in-flight");
   writeFileSync(join(data, "config.json"), JSON.stringify({
-    profiles: [{ id: "cx", runtime: "claude", home: "homes/cx", access: { kind: "subscription" }, models: ["gpt-6-luna", "gpt-6.2-astra"] }],
+    // (gpt-6.2-astra comes from a check's list alone: what runs it is the list kept)
+    profiles: [{ id: "cx", runtime: "claude", home: "homes/cx", access: { kind: "subscription" }, models: ["gpt-6-luna"] }],
     connects: [],
   }));
   let plan = "pro";
@@ -2068,7 +2069,44 @@ test("a list asked under Pro and answered after a Free allowance is said read un
     // The held Pro answer, older than the Free one kept, is dropped.
     assert.equal(t.accounts.health("cx").check?.modelsPlan, "free");
     assert.ok(!t.accounts.health("cx").check!.models!.includes("gpt-6.2-astra"));
+    assert.ok(!t.profile("cx")!.models.includes("gpt-6.2-astra"));
     assert.deepEqual(t.profile("cx")?.named, ["gpt-6-luna"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("a borrowed subscription's host answers out of order: a Pro one asked first and answering last is dropped", async () => {
+  const data = temp("plan-borrowed-order");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "bx", runtime: "claude", home: "homes/bx", access: { kind: "subscription" }, models: ["gpt-6-luna"], share: { id: "s1", borrowed: true, host: "H" } }],
+    connects: [],
+  }));
+  let held: (() => void) | null = null;
+  let calls = 0;
+  const shared = {
+    status: async () => {
+      calls++;
+      if (calls === 1) {
+        await new Promise<void>((go) => { held = go; });
+        return { check: { state: "ok" as const, detail: "pro", modelsPlan: "pro", models: ["gpt-6-luna", "gpt-6.2-astra"], checkedAt: 1 }, quota: { state: "ok", windows: [], detail: null, checkedAt: 1, plan: "pro" } };
+      }
+      return { check: { state: "ok" as const, detail: "free", modelsPlan: "free", models: ["gpt-6-luna"], checkedAt: 2 }, quota: { state: "ok", windows: [], detail: null, checkedAt: 2, plan: "free" } };
+    },
+    view: () => null,
+  };
+  const t = await rig({ data, shared: shared as any });
+  try {
+    const first = t.accounts.check("bx");
+    await until(() => held !== null, "the first asked");
+    await t.accounts.check("bx");
+    assert.equal(t.accounts.health("bx").check?.modelsPlan, "free");
+    held!();
+    await first;
+    await settle();
+    assert.equal(t.accounts.health("bx").check?.modelsPlan, "free");
+    assert.equal(t.accounts.health("bx").quota?.plan, "free");
+    assert.ok(!t.profile("bx")!.models.includes("gpt-6.2-astra"));
   } finally {
     await t.close();
   }
