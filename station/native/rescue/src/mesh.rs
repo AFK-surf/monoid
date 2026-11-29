@@ -36,6 +36,49 @@ const TRIM_INTERVAL: Duration = Duration::from_secs(60);
 const RELAY_SYNC_INTERVAL: Duration = Duration::from_secs(15);
 const REJECT_AUDIT_WINDOW: Duration = Duration::from_secs(60);
 const REJECT_AUDIT_MAX_PEERS: usize = 256;
+/// Refresh interval for `<data>/rescue/direct_addrs.json` (`binding v2` TTL is 24h;
+/// refreshing every 6h proves daemon liveness without churning disk on every 60s tick).
+const DIRECT_ADDRS_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+struct DirectAddrsSyncState {
+    last_addrs: Vec<SocketAddr>,
+    last_written: Instant,
+}
+
+impl DirectAddrsSyncState {
+    fn new(initial_addrs: Vec<SocketAddr>, now: Instant) -> Self {
+        Self {
+            last_addrs: initial_addrs,
+            last_written: now,
+        }
+    }
+
+    /// Writes `next_addrs` when either the candidate set changed or `DIRECT_ADDRS_REFRESH_INTERVAL`
+    /// has elapsed since the last successful write. In-memory state advances only on `Ok(())` so
+    /// transient write errors are retried on the next tick.
+    fn maybe_sync<E, F>(&mut self, next_addrs: Vec<SocketAddr>, now: Instant, write_fn: F) -> bool
+    where
+        E: std::fmt::Display,
+        F: FnOnce(&[SocketAddr]) -> Result<(), E>,
+    {
+        let changed = next_addrs != self.last_addrs;
+        let stale = now.saturating_duration_since(self.last_written) >= DIRECT_ADDRS_REFRESH_INTERVAL;
+        if !changed && !stale {
+            return false;
+        }
+        match write_fn(&next_addrs) {
+            Ok(()) => {
+                self.last_addrs = next_addrs;
+                self.last_written = now;
+                true
+            }
+            Err(e) => {
+                eprintln!("stillfail-rescue: failed to write direct_addrs.json: {e}");
+                false
+            }
+        }
+    }
+}
 
 /// Per-peer rate limiter for rejected connection/stream audit entries so a flood
 /// from unauthorized iroh nodes cannot drown out legitimate audit history or grow RAM.
@@ -291,7 +334,7 @@ pub async fn serve(
         allow_loopback: relay_state.disabled,
     };
     let mut addr_watcher = endpoint.watch_addr();
-    let mut last_direct_addrs: Vec<SocketAddr> = crate::direct::validate_direct_candidates(
+    let initial_direct_addrs: Vec<SocketAddr> = crate::direct::validate_direct_candidates(
         &endpoint
             .addr()
             .ip_addrs()
@@ -300,6 +343,7 @@ pub async fn serve(
         direct_policy,
     )
     .accepted;
+    let mut direct_addrs_sync = DirectAddrsSyncState::new(initial_direct_addrs, Instant::now());
 
     loop {
         tokio::select! {
@@ -312,15 +356,14 @@ pub async fn serve(
                 if let Ok(next_addr) = addr_res {
                     let raw: Vec<String> = next_addr.ip_addrs().map(ToString::to_string).collect();
                     let next_direct = crate::direct::validate_direct_candidates(&raw, direct_policy).accepted;
-                    if next_direct != last_direct_addrs {
-                        last_direct_addrs = next_direct;
-                        let _ = crate::identity::write_direct_addrs(
+                    direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
+                        crate::identity::write_direct_addrs(
                             &ops.data_dir,
                             &ops.rescue_id,
-                            &last_direct_addrs,
+                            addrs,
                             now_ms(),
-                        );
-                    }
+                        )
+                    });
                 }
             }
             _ = &mut stability_sleep, if !elapsed_60s => {
@@ -335,6 +378,16 @@ pub async fn serve(
             }
             _ = trim_tick.tick() => {
                 linux_malloc_trim();
+                let raw: Vec<String> = endpoint.addr().ip_addrs().map(ToString::to_string).collect();
+                let next_direct = crate::direct::validate_direct_candidates(&raw, direct_policy).accepted;
+                direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
+                    crate::identity::write_direct_addrs(
+                        &ops.data_dir,
+                        &ops.rescue_id,
+                        addrs,
+                        now_ms(),
+                    )
+                });
             }
             _ = relay_tick.tick() => {
                 let (ins, rem) = sync_endpoint_relays(&endpoint, &trust, &mut relay_state).await;
@@ -918,5 +971,90 @@ mod tests {
 
         // Smoke-build the QuicTransportConfig to confirm all builder settings are valid.
         let _cfg = rescue_transport_config();
+    }
+
+    #[test]
+    fn direct_addrs_sync_refreshes_written_at_after_6h_without_churn() {
+        let data = temp_data("direct-refresh");
+        let rescue_id = hex::encode([0x44u8; 32]);
+        let addrs: Vec<SocketAddr> = vec!["198.51.100.10:4242".parse().unwrap()];
+        let t0 = Instant::now();
+        let wall0: u64 = 1_795_900_000_000;
+        crate::identity::write_direct_addrs(&data, &rescue_id, &addrs, wall0).unwrap();
+
+        let mut state = DirectAddrsSyncState::new(addrs.clone(), t0);
+        let mut writes = 0usize;
+
+        // Before 6h with unchanged addresses: no disk write.
+        let before_6h = t0 + DIRECT_ADDRS_REFRESH_INTERVAL - Duration::from_secs(1);
+        let wrote = state.maybe_sync(addrs.clone(), before_6h, |a| {
+            writes += 1;
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall0 + 1000)
+        });
+        assert!(!wrote);
+        assert_eq!(writes, 0);
+
+        // At >= 6h with unchanged addresses: refreshes writtenAtMs to prove daemon liveness.
+        let at_6h = t0 + DIRECT_ADDRS_REFRESH_INTERVAL;
+        let wall_6h = wall0 + DIRECT_ADDRS_REFRESH_INTERVAL.as_millis() as u64;
+        let wrote = state.maybe_sync(addrs.clone(), at_6h, |a| {
+            writes += 1;
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall_6h)
+        });
+        assert!(wrote);
+        assert_eq!(writes, 1);
+        let parsed: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(crate::identity::direct_addrs_path(&data)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed["writtenAtMs"].as_u64(), Some(wall_6h));
+
+        // Immediately after refresh (e.g. next 60s trim_tick): no churn.
+        let wrote = state.maybe_sync(addrs.clone(), at_6h + TRIM_INTERVAL, |a| {
+            writes += 1;
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall_6h + 60_000)
+        });
+        assert!(!wrote);
+        assert_eq!(writes, 1);
+
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn direct_addrs_sync_does_not_advance_state_on_write_error_and_retries() {
+        let addrs_v1: Vec<SocketAddr> = vec!["198.51.100.10:4242".parse().unwrap()];
+        let addrs_v2: Vec<SocketAddr> = vec!["198.51.100.20:4242".parse().unwrap()];
+        let t0 = Instant::now();
+        let mut state = DirectAddrsSyncState::new(addrs_v1.clone(), t0);
+
+        // Address change fails to write: memory state must stay at addrs_v1 / t0.
+        let t1 = t0 + TRIM_INTERVAL;
+        let wrote = state.maybe_sync(addrs_v2.clone(), t1, |_| Err::<(), &str>("disk full"));
+        assert!(!wrote);
+        assert_eq!(state.last_addrs, addrs_v1);
+        assert_eq!(state.last_written, t0);
+
+        // Next tick retries with addrs_v2 and succeeds: memory state advances.
+        let t2 = t1 + TRIM_INTERVAL;
+        let mut seen = Vec::new();
+        let wrote = state.maybe_sync(addrs_v2.clone(), t2, |a| {
+            seen.extend_from_slice(a);
+            Ok::<(), &str>(())
+        });
+        assert!(wrote);
+        assert_eq!(seen, addrs_v2);
+        assert_eq!(state.last_addrs, addrs_v2);
+        assert_eq!(state.last_written, t2);
+
+        // Periodic 6h refresh fails to write: last_written must stay at t2 so next tick retries.
+        let t3 = t2 + DIRECT_ADDRS_REFRESH_INTERVAL;
+        let wrote = state.maybe_sync(addrs_v2.clone(), t3, |_| Err::<(), &str>("io timeout"));
+        assert!(!wrote);
+        assert_eq!(state.last_written, t2);
+
+        let t4 = t3 + TRIM_INTERVAL;
+        let wrote = state.maybe_sync(addrs_v2.clone(), t4, |_| Ok::<(), &str>(()));
+        assert!(wrote);
+        assert_eq!(state.last_written, t4);
     }
 }
