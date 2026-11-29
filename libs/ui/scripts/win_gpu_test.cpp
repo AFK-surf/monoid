@@ -34,8 +34,9 @@ struct TestStreamHook {
   ID3D11ShaderResourceView *srv;
   uint64_t seq;
 };
-static TestStreamHook test_stream_hooks[8];
+static TestStreamHook test_stream_hooks[24];
 static int test_stream_hook_n = 0;
+static uint64_t test_image_free_gen = 0;
 
 static void test_stream_hooks_reset(void) {
   test_stream_hook_n = 0;
@@ -48,7 +49,7 @@ const wchar_t *mb_win_app_id(void) { return L""; }
 void mb_host_request_frame(void) {}
 void *mb_image_srv(int) { return NULL; }
 uint64_t mb_image_generation(void) { return 0; }
-uint64_t mb_image_free_generation(void) { return 0; }
+uint64_t mb_image_free_generation(void) { return test_image_free_gen; }
 int32_t mb_atlas_gen_now(void) { return 0; }
 void *mb_stream_srv(int id) {
   for (int i = 0; i < test_stream_hook_n; i++) {
@@ -3240,11 +3241,11 @@ static void test_stream_hole_glass_blur(void) {
     }
     int width_px = (x10 >= 0 && x90 >= x10) ? (x90 - x10) : 0;
     printf("win_gpu: stream-glass step-edge loB=%d hiB=%d x10=%d x90=%d width=%dpx\n", lo_b, hi_b, x10, x90, width_px);
-    CHECK(span >= 40 && width_px >= 12);
+    CHECK(span >= 40 && width_px >= 45 && width_px <= 110);
     free(px_step);
   }
 
-  // 7. Per-glass-run tracking & host-side single-window adaptive settling notification.
+  // 7. Per-glass-run tracking, dirty-rect extraction, rollback/commit, staleness, and wildcard overflow.
   {
     double tr[3 * MB_INST];
     fill_p0_rect(tr + 0 * MB_INST, 0, 0, VW, VH, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + 7.0);
@@ -3254,6 +3255,7 @@ static void test_stream_hole_glass_blur(void) {
     tr[2 * MB_INST + 7] = 14.0;
     float ftr[3 * MB_INST];
     for (int i = 0; i < 3 * MB_INST; i++) ftr[i] = (float)tr[i];
+    mb_render_use(0);
     render_wins[0].ad_settling = 0;
     render_wins[1].ad_settling = 0;
     render_wins[0].stream_glass_dirty_mask = 0;
@@ -3265,6 +3267,61 @@ static void test_stream_hole_glass_blur(void) {
     CHECK(mb_render_adaptive_settling(0) == 0 && mb_render_adaptive_settling(1) == 0);
     mb_render_stream_presented(1);
     CHECK(mb_render_adaptive_settling(0) == 1 && mb_render_adaptive_settling(1) == 0);
+
+    // take_dirty emits 2 disjoint dirty rects; rollback keeps settling==1; commit clears settling==0 (no OCCLUDED spin).
+    dirty_told = dirty_whole = dirty_n = 0;
+    LONG sbits = win_stream_glass_take_dirty(&render_wins[0]);
+    CHECK(sbits == 3L && dirty_n == 2 && !dirty_whole);
+    win_stream_glass_finish_step(&render_wins[0], sbits, 0);
+    CHECK(mb_render_adaptive_settling(0) == 1);
+    dirty_told = dirty_whole = dirty_n = 0;
+    sbits = win_stream_glass_take_dirty(&render_wins[0]);
+    CHECK(sbits == 3L && dirty_n == 2);
+    win_stream_glass_finish_step(&render_wins[0], sbits, 1);
+    CHECK(mb_render_adaptive_settling(0) == 0);
+
+    // Staleness check: atlas overwrite or freed image invalidates adaptive step.
+    pictures_missing = 0;
+    render_wins[0].last_atlas_gen = mb_atlas_gen_now();
+    render_wins[0].last_atlas_overwrite_seq = g_atlas_overwrite_seq;
+    render_wins[0].last_image_free_seq = test_image_free_gen;
+    render_wins[0].last_has_images = 1;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 0);
+    render_wins[0].last_atlas_overwrite_seq = g_atlas_overwrite_seq + 1ULL;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 1);
+    render_wins[0].last_atlas_overwrite_seq = g_atlas_overwrite_seq;
+    test_image_free_gen++;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 1);
+    render_wins[0].last_image_free_seq = test_image_free_gen;
+    CHECK(win_adaptive_step_stale(&render_wins[0]) == 0);
+    test_image_free_gen = 0;
+    render_wins[0].last_image_free_seq = 0;
+    render_wins[0].last_has_images = 0;
+
+    // Overflow past MB_STREAM_GLASS_MAX (16 distinct streams + 17th new stream -> wildcard slot 15).
+    test_stream_hooks_reset();
+    for (int k = 0; k < 17; k++) {
+      test_stream_hooks[k] = {100 + k, 200 + k, stripe_srv, 1ULL};
+    }
+    test_stream_hook_n = 17;
+    double ov[34 * MB_INST];
+    for (int k = 0; k < 17; k++) {
+      double x = (double)(k * 16);
+      fill_p0_rect(ov + (size_t)(k * 2) * MB_INST, x, 0.0, 12.0, 12.0, 9, 0, 0, 0, 0, (double)MB_VIEW_TEX + (double)(100 + k));
+      fill_p0_rect(ov + (size_t)(k * 2 + 1) * MB_INST, x, 0.0, 12.0, 12.0, 6, 1.0, 1.0, 1.0, 0.5, (double)(-600 - k));
+      ov[(size_t)(k * 2 + 1) * MB_INST + 7] = 2.0;
+    }
+    float fov[34 * MB_INST];
+    for (int i = 0; i < 34 * MB_INST; i++) fov[i] = (float)ov[i];
+    render_wins[0].stream_glass_dirty_mask = 0;
+    win_track_stream_glass(&render_wins[0], fov, 34);
+    CHECK(render_wins[0].stream_glass_n == MB_STREAM_GLASS_MAX);
+    CHECK(render_wins[0].stream_glass_sids[MB_STREAM_GLASS_MAX - 1] == 0);
+    CHECK(mb_render_adaptive_settling(0) == 0);
+    mb_render_stream_presented(216);
+    CHECK(mb_render_adaptive_settling(0) == 1);
+
+    dirty_told = dirty_whole = dirty_n = 0;
     render_wins[0].stream_glass_n = 0;
     render_wins[0].stream_glass_dirty_mask = 0;
   }

@@ -208,6 +208,10 @@ struct RenderWin {
   uint64_t stream_glass_seqs[MB_STREAM_GLASS_MAX];
   float stream_glass_rects[MB_STREAM_GLASS_MAX][4];
   LONG stream_glass_dirty_mask;
+  int32_t last_atlas_gen;
+  uint64_t last_atlas_overwrite_seq;
+  uint64_t last_image_free_seq;
+  int last_has_images;
 };
 static RenderWin render_wins[MB_WINS];
 static RenderWin *rw = &render_wins[0];
@@ -222,6 +226,7 @@ static struct RenderWinsMade {
   }
 } render_wins_made;
 static inline HWND render_win_hwnd(const RenderWin *w) { return w->target_hwnd; }
+static inline int render_win_pictures_missing(const RenderWin *w) { return w->pictures_missing; }
 #define target_hwnd (rw->target_hwnd)
 #define chain (rw->chain)
 #define rtv (rw->rtv)
@@ -5944,7 +5949,7 @@ void mb_render_stream_presented(int sid) {
     int n = w->stream_glass_n;
     if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
     for (int j = 0; j < n; j++) {
-      if (w->stream_glass_sids[j] == sid) {
+      if (w->stream_glass_sids[j] == sid || w->stream_glass_sids[j] == 0) {
         InterlockedOr(&w->stream_glass_dirty_mask, 1L << j);
       }
     }
@@ -5959,11 +5964,54 @@ static LONG win_stream_glass_dirty_bits(RenderWin *w) {
   int n = w->stream_glass_n;
   if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
   for (int j = 0; j < n; j++) {
-    if (mb_stream_frame_seq(w->stream_glass_sids[j]) != w->stream_glass_seqs[j]) {
+    if (w->stream_glass_sids[j] > 0 &&
+        mb_stream_frame_seq(w->stream_glass_sids[j]) != w->stream_glass_seqs[j]) {
       bits |= (1L << j);
     }
   }
   return bits;
+}
+
+static LONG win_stream_glass_take_dirty(RenderWin *w) {
+  LONG sbits = win_stream_glass_dirty_bits(w);
+  if (!sbits) return 0;
+  sbits |= InterlockedExchange(&w->stream_glass_dirty_mask, 0);
+  RenderWin *saved = rw;
+  rw = w;
+  int n = w->stream_glass_n;
+  if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
+  for (int j = 0; j < n; j++) {
+    if (!(sbits & (1L << j))) continue;
+    const float *gr = w->stream_glass_rects[j];
+    mb_host_render_dirty((double)gr[0] - 2.0, (double)gr[1] - 2.0,
+                         (double)(gr[2] - gr[0]) + 4.0, (double)(gr[3] - gr[1]) + 4.0);
+  }
+  rw = saved;
+  return sbits;
+}
+
+static void win_stream_glass_finish_step(RenderWin *w, LONG sbits, int committed) {
+  if (!w || !sbits) return;
+  if (committed) {
+    int n = w->stream_glass_n;
+    if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
+    for (int j = 0; j < n; j++) {
+      if ((sbits & (1L << j)) && w->stream_glass_sids[j] > 0) {
+        w->stream_glass_seqs[j] = mb_stream_frame_seq(w->stream_glass_sids[j]);
+      }
+    }
+  } else {
+    InterlockedOr(&w->stream_glass_dirty_mask, sbits);
+  }
+}
+
+static int win_adaptive_step_stale(const RenderWin *w) {
+  if (!w) return 0;
+  if (render_win_pictures_missing(w)) return 1;
+  if (mb_atlas_gen_now() != w->last_atlas_gen) return 1;
+  if (g_atlas_overwrite_seq != w->last_atlas_overwrite_seq) return 1;
+  if (w->last_has_images && mb_image_free_generation() != w->last_image_free_seq) return 1;
+  return 0;
 }
 
 static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) {
@@ -5971,9 +6019,9 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
     if (w) w->stream_glass_n = 0;
     return;
   }
-  struct { int32_t idx; int sid; float x0, y0, x1, y1; } holes[MB_STREAM_GLASS_MAX];
+  struct { int32_t idx; int sid; float x0, y0, x1, y1; } holes[MB_STREAM_GLASS_MAX * 2];
   int nholes = 0;
-  for (int32_t i = 0; i < count && nholes < MB_STREAM_GLASS_MAX; i++) {
+  for (int32_t i = 0; i < count && nholes < MB_STREAM_GLASS_MAX * 2; i++) {
     const float *hb = f + (size_t)i * MB_INST;
     if ((int)(hb[5] + 0.5f) != 9) continue;
     int32_t vid = (hb[20] > (float)MB_VIEW_TEX) ? ((int32_t)hb[20] - MB_VIEW_TEX) : 0;
@@ -6015,14 +6063,25 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
         w->stream_glass_rects[out_n][3] = gy1;
         out_n++;
       } else {
+        int merged = 0;
         for (int j = out_n - 1; j >= 0; j--) {
           if (w->stream_glass_sids[j] == sid) {
             if (gx0 < w->stream_glass_rects[j][0]) w->stream_glass_rects[j][0] = gx0;
             if (gy0 < w->stream_glass_rects[j][1]) w->stream_glass_rects[j][1] = gy0;
             if (gx1 > w->stream_glass_rects[j][2]) w->stream_glass_rects[j][2] = gx1;
             if (gy1 > w->stream_glass_rects[j][3]) w->stream_glass_rects[j][3] = gy1;
+            merged = 1;
             break;
           }
+        }
+        if (!merged) {
+          int last = out_n - 1;
+          w->stream_glass_sids[last] = 0;
+          w->stream_glass_seqs[last] = 0;
+          if (gx0 < w->stream_glass_rects[last][0]) w->stream_glass_rects[last][0] = gx0;
+          if (gy0 < w->stream_glass_rects[last][1]) w->stream_glass_rects[last][1] = gy0;
+          if (gx1 > w->stream_glass_rects[last][2]) w->stream_glass_rects[last][2] = gx1;
+          if (gy1 > w->stream_glass_rects[last][3]) w->stream_glass_rects[last][3] = gy1;
         }
       }
     }
@@ -6042,7 +6101,8 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
 
   LONG dirty_bits = InterlockedExchange(&rw->stream_glass_dirty_mask, 0);
   for (int j = 0; j < rw->stream_glass_n; j++) {
-    if (mb_stream_frame_seq(rw->stream_glass_sids[j]) != rw->stream_glass_seqs[j]) {
+    if (rw->stream_glass_sids[j] > 0 &&
+        mb_stream_frame_seq(rw->stream_glass_sids[j]) != rw->stream_glass_seqs[j]) {
       dirty_bits |= (1L << j);
     }
   }
@@ -6132,7 +6192,20 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     extra_damage = 1;
   }
   int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted);
+  int streams = 0, has_images = 0;
   if (drawn) {
+    for (int32_t i = 0; i < last_count; i++) {
+      float tid = last_inst[(size_t)i * MB_INST + 20];
+      if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
+        streams = 1;
+      } else if (tid > 0.0f && tid < (float)MB_VIEW_TEX) {
+        has_images = 1;
+      }
+    }
+    rw->last_atlas_gen = atl_gen;
+    rw->last_atlas_overwrite_seq = atl_overwrite;
+    rw->last_image_free_seq = img_free;
+    rw->last_has_images = has_images;
     if (n != 0) rw->has_glass = (chain != NULL && glass_drawn) ? 1 : 0;
     win_track_stream_glass(rw, last_inst, last_count);
     ad_finalize_frame(rw, n < 0, rw->ad_frame_serial);
@@ -6145,15 +6218,6 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     commit_presented();
     if (drawn) rw->commit_owed = 0;
     return 0;
-  }
-  int streams = 0, has_images = 0;
-  for (int32_t i = 0; i < last_count; i++) {
-    float tid = last_inst[(size_t)i * MB_INST + 20];
-    if (tid > (float)MB_STREAM_TEX && tid < (float)MB_VIEW_TEX) {
-      streams = 1;
-    } else if (tid > 0.0f && tid < (float)MB_VIEW_TEX) {
-      has_images = 1;
-    }
   }
   // a hidden or minimized window does not wait for vsync; pace it as if it did. A flip model's swap chain is told the
   // parts that changed (what the compositor takes again; none: a pixel's), all of its buffer the canvas's
@@ -6216,13 +6280,15 @@ int mb_render_adaptive_step(int wid) {
     rw = back;
     return 0;
   }
+  if (win_adaptive_step_stale(rw)) {
+    rw->last_presented = 0;
+    rw = back;
+    return -1;
+  }
   if (!vbuf && !fill_vbuf(last_inst, last_count, last_bg)) {
     rw->last_presented = 0;
     rw = back;
     return 0;
-  }
-  if (sbits) {
-    sbits |= InterlockedExchange(&rw->stream_glass_dirty_mask, 0);
   }
   dirty_told = dirty_whole = dirty_n = 0;
   for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
@@ -6232,16 +6298,7 @@ int mb_render_adaptive_step(int wid) {
                            rw->ad_slots[i].hx * 2.0 + 8.0, rw->ad_slots[i].hy * 2.0 + 8.0);
   }
   veil_settle_dirty(rw);
-  if (sbits) {
-    int n = rw->stream_glass_n;
-    if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
-    for (int j = 0; j < n; j++) {
-      if (!(sbits & (1L << j))) continue;
-      const float *gr = rw->stream_glass_rects[j];
-      mb_host_render_dirty((double)gr[0] - 2.0, (double)gr[1] - 2.0,
-                           (double)(gr[2] - gr[0]) + 4.0, (double)(gr[3] - gr[1]) + 4.0);
-    }
-  }
+  sbits = win_stream_glass_take_dirty(rw);
   compute_donor_plan(last_inst, last_count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
                      (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
   donor_plan_ready = 1;
@@ -6282,20 +6339,11 @@ int mb_render_adaptive_step(int wid) {
   int visible_ok = win_record_present_stats(hr);
   if (visible_ok) {
     rw->swap_needs_full = 0;
-    if (sbits) {
-      int n = rw->stream_glass_n;
-      if (n > MB_STREAM_GLASS_MAX) n = MB_STREAM_GLASS_MAX;
-      for (int j = 0; j < n; j++) {
-        if (sbits & (1L << j)) {
-          rw->stream_glass_seqs[j] = mb_stream_frame_seq(rw->stream_glass_sids[j]);
-        }
-      }
-    }
   } else {
     rw->shown_ok = 0;
     rw->swap_needs_full = 1;
-    if (sbits) InterlockedOr(&rw->stream_glass_dirty_mask, sbits);
   }
+  win_stream_glass_finish_step(rw, sbits, (canvas_rtv != NULL || visible_ok) ? 1 : 0);
   pace_owed = hr != DXGI_STATUS_OCCLUDED ? 1 : pace_owed ? pace_owed : 2;
   rw = back;
   return SUCCEEDED(hr);
