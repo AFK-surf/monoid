@@ -95,6 +95,8 @@ pub fn reset() -> Unit {
   splash_waited.set(false)
   splash_from.val = -1.0
   splash_owner.val = None
+  launch_intro.put(1.0)
+  launch_intro_active.set(false)
   first_shown.set(false)
   first_shown_at.val = -1.0
   first_waiting.val = false
@@ -1067,8 +1069,14 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
           }
           match shell {
             Stacked => narrow_shell(s, src)
-            Taped => taped_shell(s, src)
-            Paned => paned_shell(s, src)
+            Taped => {
+              taped_shell(s, src)
+              first_splash_node(s)
+            }
+            Paned => {
+              paned_shell(s, src)
+              first_splash_node(s)
+            }
             Landing => landing_tree(s, src)
             Reading => reading_tree(s, src)
             Lone => lone_tree(s, src)
@@ -1077,9 +1085,6 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
             Unsized => ()
           }
         })
-        // the first page built, waiting for what it shows: not shown yet, the splash over it, its words as while the
-        // workspaces are read (first_words), on the window's ground (what the host clears to)
-        first_splash_node(v)
         }
       }
     },
@@ -1440,6 +1445,321 @@ fn splash_said(src : Source, state : AppIs) -> Unit {
 }
 
 ///|
+/// One-shot geometric whole-icon launch duration (ms) started at `t = 0` (`splash_begin`) in parallel with core boot
+/// and SQLite reads on Android: crisp gather (`56pt -> 47.6pt`) followed by a continuous, uninterrupted whole-icon
+/// scale-up (`47.6pt -> 280pt`, 5.0x) right up to `900ms` so the icon never freezes mid-load and continues scaling
+/// straight past the viewport into Home (never loops, zero cartoon motion, zero ring/portal).
+pub let launch_intro_ms : Double = 900.0
+
+///|
+/// Maximum resting scale of the brand mark after its one-shot `t = 0` Android cold-start scale-up (`56pt -> 280pt`).
+pub let launch_rest_scale : Double = 5.0
+
+///|
+/// Viewport-safe resting scale for `vh` so status/error copy `16pt` below the mark still fits on short landscape or
+/// split-screen windows while reaching full `launch_rest_scale` (`5.0x` = `280pt`) on standard portrait screens.
+fn launch_rest_scale_for(vh : Double) -> Double {
+  if vh <= 0.0 {
+    launch_rest_scale
+  } else {
+    dmax(1.0, dmin(launch_rest_scale, 0.55 * vh / 56.0))
+  }
+}
+
+///|
+/// Root-level one-shot opening progress (0 -> 1 over `launch_intro_ms` on Android, started once at `splash_begin`
+/// so `Starting -> SignedIn` shares one continuous timeline without restarting or looping).
+let launch_intro : @motion.Way = @motion.Way::new(1.0)
+
+///|
+/// Whether the current splash run started with `launch_intro` active (`true` on Android cold start, `false` on
+/// `Failed` at `t = 0` and non-Android platforms). Stored as a signal so `splash_of_tree`'s frame-0 bindings subscribe
+/// immediately when `splash_begin` fires during `Starting`. Reset in `reset()`.
+let launch_intro_active : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
+
+///|
+fn launch_smoothstep(t : Double) -> Double {
+  let u = dclamp(t, 0.0, 1.0)
+  u * u * (3.0 - 2.0 * u)
+}
+
+///|
+fn launch_ease_out_quad(t : Double) -> Double {
+  let r = 1.0 - dclamp(t, 0.0, 1.0)
+  1.0 - r * r
+}
+
+///|
+/// Pure geometric whole-icon launch scale over `p` (`0 -> 1`) for viewport height `vh`: exact `1.0` (`56pt`) at
+/// `t = 0` for pixel-identical Android system splash continuity, crisp gather (`1.00 -> 0.85`, `0..90ms`), then
+/// continuous forward scale-up (`0.85 -> rest_scale`, `90..900ms`) that keeps expanding without freezing (never loops).
+fn launch_mark_scale(p : Double, vh? : Double = 844.0) -> Double {
+  let rest = launch_rest_scale_for(vh)
+  if p <= 0.0 {
+    1.0
+  } else if p >= 1.0 {
+    rest
+  } else if p <= 0.10 {
+    1.0 - 0.15 * launch_smoothstep(p / 0.10)
+  } else {
+    0.85 + (rest - 0.85) * launch_ease_out_quad((p - 0.10) / 0.90)
+  }
+}
+
+///|
+let splash_pi : Double = 3.141592653589793
+
+///|
+/// Closed rounded-rectangle polygon `(x0, y0, ...)` for `(x, y, w, h)` with corner radius `r`, deduplicating
+/// coincident consecutive arc endpoints so the borderless `even_odd` brand-silhouette window stays crisp at every scale.
+fn splash_rounded_rect_outline(
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  r : Double,
+  segs? : Int = 16,
+) -> Array[Double] {
+  let cr = dclamp(r, 0.0, dmin(w, h) / 2.0)
+  let pts : Array[Double] = []
+  let push_pt = fn(px : Double, py : Double) {
+    let n = pts.length()
+    if n >= 2 && (px - pts[n - 2]).abs() < 1.0e-4 && (py - pts[n - 1]).abs() < 1.0e-4 {
+      return
+    }
+    pts.push(px)
+    pts.push(py)
+  }
+  let add_arc = fn(cx : Double, cy : Double, a0 : Double, a1 : Double) {
+    for i in 0..<=segs {
+      let a = a0 + (a1 - a0) * (i.to_double() / segs.to_double())
+      push_pt(cx + cr * @dmath.cos(a), cy + cr * @dmath.sin(a))
+    }
+  }
+  add_arc(x + w - cr, y + cr, -splash_pi / 2.0, 0.0)
+  add_arc(x + w - cr, y + h - cr, 0.0, splash_pi / 2.0)
+  add_arc(x + cr, y + h - cr, splash_pi / 2.0, splash_pi)
+  add_arc(x + cr, y + cr, splash_pi, 1.5 * splash_pi)
+  pts
+}
+
+///|
+/// Closed circle polygon `(x0, y0, ...)` centered at `(cx, cy)` with radius `r` for smooth GPU `even_odd` eye cutouts.
+fn splash_circle_outline(cx : Double, cy : Double, r : Double, segs? : Int = 72) -> Array[Double] {
+  let pts : Array[Double] = []
+  let step = 2.0 * splash_pi / segs.to_double()
+  for i in 0..<segs {
+    let a = step * i.to_double()
+    pts.push(cx + r * @dmath.cos(a))
+    pts.push(cy + r * @dmath.sin(a))
+  }
+  pts
+}
+
+///|
+let splash_eye_dilate_end : Double = 4.6
+
+///|
+/// Closed outer boundary polygon of the union of two equal circles of radius `r` centered at `(lx, cy)` and `(rx, cy)`
+/// where `r > (rx - lx) / 2.0` (symmetric binocular/visor contour, zero self-intersection for GPU `even_odd`).
+fn splash_twin_eye_union_outline(
+  lx : Double,
+  rx : Double,
+  cy : Double,
+  r : Double,
+  segs? : Int = 48,
+) -> Array[Double] {
+  let d = (rx - lx) * 0.5
+  let theta = @dmath.acos(dclamp(d / r, -1.0, 1.0))
+  let pts : Array[Double] = []
+  let push_pt = fn(px : Double, py : Double) {
+    let n = pts.length()
+    if n >= 2 && (px - pts[n - 2]).abs() < 1.0e-4 && (py - pts[n - 1]).abs() < 1.0e-4 {
+      return
+    }
+    pts.push(px)
+    pts.push(py)
+  }
+  // Right circle outer arc: -(pi - theta) -> +(pi - theta) (top pinch -> right outer -> bottom pinch)
+  let r0 = -(splash_pi - theta)
+  let r1 = splash_pi - theta
+  for i in 0..<=segs {
+    let a = r0 + (r1 - r0) * (i.to_double() / segs.to_double())
+    push_pt(rx + r * @dmath.cos(a), cy + r * @dmath.sin(a))
+  }
+  // Left circle outer arc: +theta -> 2*pi - theta (bottom pinch -> left outer -> top pinch)
+  let l0 = theta
+  let l1 = 2.0 * splash_pi - theta
+  for i in 0..<=segs {
+    let a = l0 + (l1 - l0) * (i.to_double() / segs.to_double())
+    push_pt(lx + r * @dmath.cos(a), cy + r * @dmath.sin(a))
+  }
+  pts
+}
+
+///|
+/// Final mascot side (pt) at which the symmetric merged twin-eye union (`r = 2.11/32 * 4.6 * side`, `d = 5.63/32 * side`)
+/// strictly encloses all 4 corners and all 4 edges of `(vw, vh)` with a 16pt margin.
+fn splash_eye_end_side(vw : Double, vh : Double) -> Double {
+  let r_ratio = 2.11 * splash_eye_dilate_end / 32.0
+  let d_ratio = 5.63 / 32.0
+  let pinch_h_ratio = (r_ratio * r_ratio - d_ratio * d_ratio).sqrt()
+  let half_diag = (vw * vw + vh * vh).sqrt() * 0.5
+  let need_pinch = (vh * 0.5 + 16.0) / pinch_h_ratio
+  let need_diag = (half_diag + 16.0) / r_ratio
+  dmax(56.0 * 2.0, dmax(need_pinch, need_diag))
+}
+
+///|
+/// Geometric state of the 100%-centered symmetric twin-eye hollow zoom-through at progress `lp in [0, 1]`:
+/// returns `(side, body_x, body_y, lx, rx, ly, eye_r, ccy)` with `dx == 0` (dead-center horizontally throughout),
+/// both eyes expanding symmetrically (`1.0 -> 4.6x`) until they merge at exact center into a wide binocular portal
+/// while both cheeks glide symmetrically below it (`<= 2` frames >50% body ink, zero fade-out, zero ring/ripple).
+fn splash_hollow_eye_geom(
+  vw : Double,
+  vh : Double,
+  start_scale : Double,
+  lp : Double,
+) -> (Double, Double, Double, Double, Double, Double, Double, Double) {
+  let start_side = 56.0 * start_scale
+  let end_side = dmax(start_side * 1.5, splash_eye_end_side(vw, vh))
+  let u = dclamp(lp, 0.0, 1.0)
+  let e = 0.35 * u + 0.65 * u * u
+  let side = start_side * @dmath.exp(@dmath.ln(end_side / start_side) * e)
+  let dilate = 1.0 + (splash_eye_dilate_end - 1.0) * launch_smoothstep(dclamp((u - 0.05) / 0.65, 0.0, 1.0))
+  // Stay 100% horizontally dead-center (`body_x = (vw - side)/2`), only smoothing the tiny 2.4% vertical eye offset.
+  let ey_off = (15.23 - 16.0) / 32.0
+  let vshift = launch_smoothstep(dclamp(u / 0.55, 0.0, 1.0))
+  let ly = vh * 0.5 + ey_off * start_side * (1.0 - vshift)
+  let body_x = (vw - side) * 0.5
+  let body_y = ly - 15.23 / 32.0 * side
+  let s = side / 32.0
+  let lx = body_x + 10.37 * s
+  let rx = body_x + 21.63 * s
+  let eye_r = 2.11 * s * dilate
+  let extra = eye_r - 2.11 * s
+  let ccy = body_y + 22.945 * s + dmin(extra, 6.2 * s)
+  (side, body_x, body_y, lx, rx, ly, eye_r, ccy)
+}
+
+///|
+/// Build opaque, zero-fade, 100%-centered symmetric twin-eye hollow mascot vector shapes for Android splash
+/// zoom-through (`lp: 0 -> 1`): starts at exact live centered `56.0 * start_scale` (0px jump) with both eyes cut out
+/// (`even_odd`) to reveal full-contrast Home inside them; both eyes open symmetrically and smoothly merge into a
+/// centered binocular visor that sweeps past all 4 corners (`alpha = 1.0`, zero fade-out, zero inverse-color flash).
+fn splash_hollow_eye_shapes(
+  vw : Double,
+  vh : Double,
+  start_scale : Double,
+  lp : Double,
+  bg_col : Int64,
+  mark_name : String,
+  dark : Bool,
+) -> Array[@ui.Shape] {
+  if vw <= 0.0 || vh <= 0.0 {
+    return []
+  }
+  let (side, body_x, body_y, lx, rx, ly, eye_r, ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
+  let s = side / 32.0
+  let d = (rx - lx) * 0.5
+  // Once the twin-eye union strictly encloses all 4 viewport corners and top/bottom centers, splash is 100% gone.
+  let max_dy = dmax((ly + 4.0).abs(), (vh + 4.0 - ly).abs())
+  let corner_dx = (vw * 0.5 + 4.0 - d).abs()
+  let farthest = (dmax(d, corner_dx) * dmax(d, corner_dx) + max_dy * max_dy).sqrt()
+  if farthest < eye_r - 2.0 {
+    return []
+  }
+  let (body_col, _eye_col, cheek_col) = splash_mark_colors(mark_name, dark)
+  let br = 7.2 * s
+  let screen_box = [-4.0, -4.0, vw + 4.0, -4.0, vw + 4.0, vh + 4.0, -4.0, vh + 4.0]
+  let body_covers_screen = body_x + br <= -4.0 &&
+    body_y + br <= -4.0 &&
+    body_x + side - br >= vw + 4.0 &&
+    body_y + side - br >= vh + 4.0
+  let out : Array[@ui.Shape] = []
+  // Layer 1: opaque splash backdrop outside the mascot body (0.5pt inset under body to prevent any AA seam).
+  if !body_covers_screen {
+    let bg_hole = splash_rounded_rect_outline(
+      body_x + 0.5,
+      body_y + 0.5,
+      dmax(1.0, side - 1.0),
+      dmax(1.0, side - 1.0),
+      dmax(0.0, br - 0.5),
+      segs=16,
+    )
+    out.push(@ui.shape_of([(screen_box, true), (bg_hole, true)], fill=bg_col, even_odd=true))
+  }
+  // Layer 2: opaque mascot body with symmetric hollow eyes (2 circles while disjoint, exact 2-circle union once met).
+  let body_outer = if body_covers_screen {
+    screen_box
+  } else {
+    splash_rounded_rect_outline(body_x, body_y, side, side, br, segs=16)
+  }
+  let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
+  if eye_r <= d - 0.05 {
+    body_contours.push((splash_circle_outline(lx, ly, eye_r, segs=48), true))
+    body_contours.push((splash_circle_outline(rx, ly, eye_r, segs=48), true))
+  } else {
+    body_contours.push((splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=48), true))
+  }
+  out.push(@ui.shape_of(body_contours, fill=body_col, even_odd=true))
+  // Layer 3: both symmetric opaque peach cheeks riding below the visor until they exit the bottom corners.
+  let cw = 4.61 * s
+  let ch = 2.49 * s
+  let cr = ch / 2.0
+  let lcx = body_x + 6.785 * s
+  if lcx + cw / 2.0 >= -4.0 && lcx - cw / 2.0 <= vw + 4.0 && ccy + ch / 2.0 >= -4.0 && ccy - ch / 2.0 <= vh + 4.0 {
+    let lc = splash_rounded_rect_outline(lcx - cw / 2.0, ccy - ch / 2.0, cw, ch, cr, segs=12)
+    out.push(@ui.shape_of([(lc, true)], fill=cheek_col))
+  }
+  let rcx = body_x + 25.215 * s
+  if rcx + cw / 2.0 >= -4.0 && rcx - cw / 2.0 <= vw + 4.0 && ccy + ch / 2.0 >= -4.0 && ccy - ch / 2.0 <= vh + 4.0 {
+    let rc = splash_rounded_rect_outline(rcx - cw / 2.0, ccy - ch / 2.0, cw, ch, cr, segs=12)
+    out.push(@ui.shape_of([(rc, true)], fill=cheek_col))
+  }
+  out
+}
+
+///|
+/// Derive `(body, eye, cheek)` fill colors directly from `drawable_data.mbt`'s `stillfail_mark` / `stillfail_mark_dark`
+/// vector so the analytic SDF brand mark can never drift out of sync with the static vector drawable.
+fn splash_mark_colors(mark_name : String, dark : Bool) -> (Int64, Int64, Int64) {
+  let def_body : Int64 = if dark { 0xF4F4F5FFL } else { 0x1C1D20FFL }
+  let def_eye : Int64 = if dark { 0x1C1D20FFL } else { 0xFFFFFFFFL }
+  let def_cheek : Int64 = 0xF6BC9FFFL
+  match @sf.drawable_vector(mark_name) {
+    Some(vec) if vec.layers.length() >= 4 => (vec.layers[0].fill, vec.layers[1].fill, vec.layers[3].fill)
+    _ => (def_body, def_eye, def_cheek)
+  }
+}
+
+///|
+/// Analytic GPU SDF `@ui.rect` brand mark layers for active scaling & fly-past frames: exact same 32x32 geometry and
+/// colors as `stillfail_mark` / `stillfail_mark_dark`, razor-sharp at every scale up to full-screen fly-past.
+fn splash_mascot_rects(side : Double, mark_name : String, dark : Bool) -> Array[@ui.Rect] {
+  let s = side / 32.0
+  let (body_col, eye_col, cheek_col) = splash_mark_colors(mark_name, dark)
+  let br = 7.2 * s
+  let er = 2.11 * s
+  let lx = 10.37 * s
+  let rx = 21.63 * s
+  let ey = 15.23 * s
+  let cw = 4.61 * s
+  let ch = 2.49 * s
+  let cr = ch / 2.0
+  let lcx = 6.785 * s
+  let rcx = 25.215 * s
+  let ccy = 22.945 * s
+  [
+    @ui.rect(0.0, 0.0, side, side, color=body_col, corners=(br, br, br, br)),
+    @ui.rect(lx - er, ey - er, 2.0 * er, 2.0 * er, color=eye_col, corners=(er, er, er, er)),
+    @ui.rect(rx - er, ey - er, 2.0 * er, 2.0 * er, color=eye_col, corners=(er, er, er, er)),
+    @ui.rect(lcx - cw / 2.0, ccy - ch / 2.0, cw, ch, color=cheek_col, corners=(cr, cr, cr, cr)),
+    @ui.rect(rcx - cw / 2.0, ccy - ch / 2.0, cw, ch, color=cheek_col, corners=(cr, cr, cr, cr)),
+  ]
+}
+
+///|
 /// The splash (`state` Starting or Failed) as the window's tree's nodes (app_state_tree's): splash_of_tree saying what
 /// it waits for or what failed (splash_label), at once where there is something to say.
 fn splash_tree(v : @view.View, src : Source, state : AppIs) -> Unit {
@@ -1447,18 +1767,23 @@ fn splash_tree(v : @view.View, src : Source, state : AppIs) -> Unit {
 }
 
 ///|
-/// The splash as the window's tree's nodes in `v`: on Android (`platform == 2`), the centered 56pt brand mark shows
-/// immediately on the app's paper to match the system splash screen seamlessly while status text stays
+/// The splash as the window's tree's nodes in `v`: on Android (`platform == 2`), the centered brand mark shows
+/// immediately at `56pt` on the app's paper to match the system splash screen seamlessly while status text stays
 /// hidden until `splash_label_ms` (or `now()` on error); on other platforms, the ground alone shows until
-/// `splash_label_ms` or `now()`. The mark sits in its own centered layer so revealing multi-line status/error text
-/// below it never shifts the mark vertically.
+/// `splash_label_ms` or `now()`. On Android cold start, `launch_intro` immediately starts at `t = 0` in parallel with
+/// loading — crisp gather (`56 -> 47.6pt`) into continuous whole-icon scale-up (`47.6 -> 280pt`, never looping;
+/// `Failed` at `t = 0` stays still at `56pt`). Once Home releases (`is_leaving`), the solid brand mark unmounts on
+/// frame 0 and hands off with zero jump to an opaque borderless `even_odd` brand-silhouette mask (`alpha = 1.0`, zero
+/// fade-out, zero ring/border) that sweeps past all 4 corners over full-contrast Home (0 extra nodes, 0 black flash).
 fn splash_of_tree(
   v : @view.View,
   label : () -> String?,
   now : () -> Bool,
   show_details? : () -> Bool = fn() { true },
   show_ground? : () -> Bool = fn() { true },
+  is_leaving? : () -> Bool = fn() { false },
   leave_progress? : () -> Double = fn() { 0.0 },
+  leave_start_scale? : () -> Double = fn() { launch_rest_scale },
 ) -> Unit {
   v.ground(By(fn() { if show_ground() { @sf.theme().p.bg } else { 0L } })) |> ignore
   v.show(fn() { @ui.window_inset_now() }, fn(o) {
@@ -1469,30 +1794,85 @@ fn splash_of_tree(
     Some(owner) if owner.alive() =>
       v.reacts(fn() { v.window_w() > 0.0 }, fn(sized) {
         if sized && owner.alive() {
-          splash_begin(owner, v.cause_at())
+          splash_begin(owner, v.cause_at(), animate_intro=!@signals.untracked(now))
         }
       })
     _ => ()
   }
   let android = @ui.platform() == 2
   let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
-  let show_mark = fn() { android || show_detail() }
+  let show_mark = fn() { (android || show_detail()) && !is_leaving() }
   let mark = fn() { if @sf.theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
-  // Layer 1: brand mark pinned to the exact geometric center of the window, blooming gently outward as the splash leaves.
+  let mark_h = fn() { @sf.drawable_height(mark(), 56.0) }
+  // Opaque, zero-fade, hollow-eye mascot zoom-through on Android splash exit (0 extra view nodes, zero fade-out,
+  // zero ring/ripple: both eyes are physically cut out (`even_odd`) and the whole solid mascot flies straight past
+  // the camera through the left eye into full-contrast Home).
+  v.shapes(By(fn() {
+    if !android || !is_leaving() {
+      return []
+    }
+    splash_hollow_eye_shapes(
+      v.window_w(),
+      v.window_h(),
+      leave_start_scale(),
+      leave_progress(),
+      @sf.theme().p.bg,
+      mark(),
+      @sf.theme().dark,
+    )
+  }))
+  |> ignore
+  // Layer 1: centered 56pt brand mark that gathers and scales up continuously from t = 0 on Android; the instant
+  // leave begins it unmounts cleanly (`at_once=true`) and hands off to the opaque borderless brand-silhouette mask.
   v.lies_along(Is(Middle)).lines_up(Is(Some(Middle))) |> ignore
-  v.show(show_mark, fn(k) {
+  v.show(at_once=true, show_mark, fn(k) {
     k
     .width(Is(Some(56.0)))
-    .height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) }))
-    .scale(By(fn() { 1.0 + 0.24 * leave_progress() }), about=At(0.5, 0.5))
-    .picture(By(fn() { @sf.drawable_vector(mark()) }))
+    .height(By(fn() { Some(mark_h()) }))
+    .scale(
+      By(fn() {
+        if android && launch_intro_active.get() {
+          launch_mark_scale(launch_intro.shown_on(k), vh=k.window_h())
+        } else {
+          1.0
+        }
+      }),
+      about=At(0.5, 0.5),
+    )
+    .rects(By(fn() {
+      if !android || !launch_intro_active.get() {
+        return []
+      }
+      if launch_intro.shown_on(k) <= 0.0 {
+        return []
+      }
+      splash_mascot_rects(56.0, mark(), @sf.theme().dark)
+    }))
+    .picture(By(fn() {
+      if android && launch_intro_active.get() && launch_intro.shown_on(k) > 0.0 {
+        return None
+      }
+      @sf.drawable_vector(mark())
+    }))
     |> ignore
   })
-  // Layer 2: status/error copy anchored 16pt below the centered 56pt mark slot (no progress bar).
-  v.show(fn() { show_detail() && label() is Some(_) }, fn(s) {
+  // Layer 2: status/error copy anchored 16pt below the centered mark slot (hidden once exit mask starts).
+  v.show(fn() { show_detail() && !is_leaving() && label() is Some(_) }, fn(s) {
     s.over(Is(true)).pad(Is(24.0)).lines_up(Is(Some(Middle))) |> ignore
     s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
-    s.box(fn(anchor) { anchor.height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) })) |> ignore }) |> ignore
+    s.box(fn(anchor) {
+      anchor.height(By(fn() {
+        let base_h = mark_h()
+        let mult = if android && launch_intro_active.get() {
+          launch_rest_scale_for(s.window_h())
+        } else {
+          1.0
+        }
+        Some(base_h * mult)
+      }))
+      |> ignore
+    })
+    |> ignore
     s.box(fn(foot) {
       foot.grow(Is(1.0)).basis(Is(Some(0.0))).min_height(Is(Some(0.0))).lines_up(Is(Some(Middle))) |> ignore
       foot.box(fn(body) {
@@ -1535,12 +1915,21 @@ let splash_owner : Ref[@view.View?] = Ref(None)
 
 ///|
 /// The app's first splash begun at `at` (once; a splash begun again, in another of the app's states, waits for the same
-/// moment): the moment it has waited its second kept by `owner`, splash_waited set then, at that moment.
-fn splash_begin(owner : @view.View, at : Double) -> Unit {
+/// moment): the moment it has waited its second kept by `owner`, splash_waited set then, at that moment. On Android,
+/// also kicks off the one-shot `launch_intro` opening motion at `t = 0` in parallel with loading (skipped on `Failed`).
+fn splash_begin(owner : @view.View, at : Double, animate_intro? : Bool = true) -> Unit {
   if splash_from.val >= 0.0 {
     return
   }
   splash_from.val = at
+  if animate_intro && @ui.platform() == 2 {
+    launch_intro_active.set(true)
+    launch_intro.put(0.0)
+    launch_intro.go(1.0, @motion.tween(launch_intro_ms, ease=Linear), at~)
+  } else {
+    launch_intro_active.set(false)
+    launch_intro.put(1.0)
+  }
   if first_due.val >= 0.0 && first_due.val <= at + splash_label_ms + first_splash_grace_ms {
     first_splash_suppressed.set(true)
   }
@@ -1875,15 +2264,16 @@ let first_splash_grace_ms : Double = 200.0
 let first_splash_suppressed : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
-/// How long the first-page splash dissolves out as Home enters (brand mark blooms 1.0 -> 1.24 while fading quadratically
-/// to 0 so it clears before Home rises to full opacity).
-pub let splash_leave_ms : Double = 120.0
+/// Non-blocking hollow-eye zoom-through duration (ms) on Android when Home releases: the whole solid mascot (with both
+/// eyes physically cut out via `even_odd`) keeps scaling straight past the camera through the left eye at full opacity
+/// (`alpha = 1.0`, zero fade-out, zero ring/ripple, `points(false)` so Home is interactive from frame 0).
+pub let splash_leave_ms : Double = 220.0
 
 ///|
 /// The splash over the first page while it is built and waits for what it shows (sfbase's first_page_waits, told by
-/// the frame as it is: first_hide), in node `v`, over all it holds: splash_of_tree saying first_words, once the app's
-/// first splash has waited its second (unless `first_due` is about to settle within `first_splash_grace_ms`); before
-/// it nothing over what the shell's nodes draw, its old views drawn at none (view_in), as the old view's splash was.
+/// the frame as it is: first_hide), in node `v`: on Android, keeps a non-blocking `splash_leave_ms` opaque
+/// borderless brand-silhouette zoom-through continuing directly from the live `launch_intro` scale straight past all
+/// 4 viewport corners over full-contrast Home; on non-Android platforms, unmounts immediately with `leave = 0.0`.
 fn first_splash_node(v : @view.View) -> Unit {
   let android = @ui.platform() == 2
   let leave_ms = if android { splash_leave_ms } else { 0.0 }
@@ -1894,10 +2284,16 @@ fn first_splash_node(v : @view.View) -> Unit {
       ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))
     }
     let shown = @signals.signal(@signals.untracked(want), same=fn(a, b) { a == b })
+    let leave_start_scale = Ref(1.0)
     host.reacts(
       want,
       fn(on) {
         if android && !on && @signals.untracked(fn() { shown.get() }) {
+          leave_start_scale.val = if @signals.untracked(fn() { launch_intro_active.get() }) {
+            launch_mark_scale(launch_intro.shown_on(host), vh=host.window_h())
+          } else {
+            1.0
+          }
           @view.transition(within=host, fn() { shown.set(false) })
         } else {
           shown.set(on)
@@ -1910,20 +2306,14 @@ fn first_splash_node(v : @view.View) -> Unit {
       leave=leave_ms,
       fn() { shown.get() },
       fn(s) {
-        s.over(Is(true)).points(By(fn() { !s.leaving() })) |> ignore
         let u = @motion.presence_in(
           s,
-          @motion.tween(0.0, ease=Out),
-          exit=@motion.tween(splash_leave_ms, ease=Out),
+          @motion.tween(0.0, ease=Linear),
+          exit=@motion.tween(splash_leave_ms, ease=Linear),
           from=1.0,
           carries=true,
         )
-        // Quadratic fade clears the mark rapidly (~50ms to <=0.1) so it never leaves a grey ghost over crisp Home text.
-        s.alpha(By(fn() {
-          let p = u()
-          p * p
-        }))
-        |> ignore
+        s.over(Is(true)).points(By(fn() { !s.leaving() })) |> ignore
         splash_of_tree(
           s,
           fn() { Some(first_words.get()) },
@@ -1935,7 +2325,9 @@ fn first_splash_node(v : @view.View) -> Unit {
               first_due.val <= splash_from.val + splash_label_ms + first_splash_grace_ms)
           },
           show_ground=fn() { !s.leaving() },
+          is_leaving=fn() { s.leaving() },
           leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } },
+          leave_start_scale=fn() { leave_start_scale.val },
         )
       },
     )

@@ -713,7 +713,7 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
 }
 
 ///|
-test "D5: cold-start entrance choreography (splash mark clears before Home rises, layered spring convergence) and skeleton-to-days pure fade while sync start stays static" {
+test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless squircle zoom-through over full-opacity Home, 0pt row shift, and skeleton-to-days pure fade" {
   // 1) Sync start: no wait -> alpha is 1.0 immediately on frame 0 with zero motion
   new_run()
   let sync_src = fixture("home")
@@ -721,60 +721,80 @@ test "D5: cold-start entrance choreography (splash mark clears before Home rises
   let sync_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   assert_eq(sync_row.alpha, 1.0, msg="sync first frame must not animate alpha")
 
-  // 2) Cold start waiting on splash -> brand mark blooms & clears before Home crosses 0.5 alpha,
-  //    while Home list rises and top bar glides down into rest
+  // 2) Cold start waiting on splash -> brand mark starts at exact 56pt on frame 0 (Android splash handoff),
+  //    gathers cleanly (<50pt), scales up smoothly to 56 * launch_rest_scale (134.4pt) in parallel with loading
+  //    (never loops), and on data arrival sweeps straight past the viewport corners as an even_odd squircle window
+  //    over full-opacity (alpha=1.0) Home with 0pt list-row displacement.
   new_run()
   let slow = @signals.signal(true)
   let t_ref : Ref[@ui.Tester?] = Ref(None)
   let src = first_slow_src(slow, [], fn() { t_ref.val.map(fn(t) { t.time() }).unwrap_or(0.0) })
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   t_ref.val = Some(t)
-  t.run_for(first_slow_ms)
   assert_true(@sfbase.first_page_waits.get())
-  let mark_id = @ui.view_tree()
+  let mark0 = @ui.view_tree()
     .unwrap()
     .drawn()
     .iter()
-    .find_first(fn(d) { d.w >= 55.0 && d.w <= 57.0 && d.x >= 165.0 && d.x <= 169.0 })
+    .filter(fn(d) { d.w >= 55.0 && d.w <= 57.0 && d.x >= 165.0 && d.x <= 169.0 })
+    .last()
     .unwrap()
-    .id
+  let mark_id = mark0.id
+  // Gather peak (~10% of launch_intro_ms): crisp tactile pull-in (<50pt)
+  t.run_for(launch_intro_ms * 0.10)
+  let mark_gather = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  assert_true(mark_gather.w < 50.0, msg="brand mark must gather cleanly before scaling up (<50pt): w=\{mark_gather.w}")
+  // Mid scale-up (~40% total): whole icon has grown continuously (>160pt)
+  t.run_for(launch_intro_ms * 0.30)
+  let mark_mid = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  assert_true(mark_mid.w > 160.0, msg="entire icon must keep scaling up continuously during loading (>160pt): w=\{mark_mid.w}")
+  // Later in load (~75% total): still growing (never freezes early at 400ms)
+  t.run_for(launch_intro_ms * 0.35)
+  let mark_late = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  assert_true(mark_late.w > mark_mid.w + 40.0, msg="entire icon must keep expanding through slow loads: late=\{mark_late.w} vs mid=\{mark_mid.w}")
+  // Rest (>launch_intro_ms): settles cleanly dead-center at 56 * launch_rest_scale (100% symmetric, zero jump)
+  t.run_for(launch_intro_ms * 0.30)
+  let mark_rest = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }).unwrap()
+  let rest_side = 56.0 * launch_rest_scale
+  let rest_cx = (390.0 - rest_side) / 2.0
+  let rest_cy = (844.0 - rest_side) / 2.0
+  assert_true(
+    (mark_rest.w - rest_side).abs() < 0.01 &&
+    (mark_rest.x - rest_cx).abs() < 0.01 &&
+    (mark_rest.y - rest_cy).abs() < 0.01,
+    msg="brand mark must settle dead-center at \{rest_side}: w=\{mark_rest.w}, x=\{mark_rest.x} vs \{rest_cx}, y=\{mark_rest.y} vs \{rest_cy}",
+  )
+  let (_, exit0_x, exit0_y, _, _, _, _, _) = splash_hollow_eye_geom(390.0, 844.0, launch_rest_scale, 0.0)
+  assert_true(
+    (exit0_x - mark_rest.x).abs() < 0.01 && (exit0_y - mark_rest.y).abs() < 0.01,
+    msg="exit frame 0 must match centered loading mark to 0.01pt: exit=(\{exit0_x}, \{exit0_y}) vs mark=(\{mark_rest.x}, \{mark_rest.y})",
+  )
+  // Data arrives -> Home renders at full alpha=1.0 immediately (0 black flash, 0 fade-out, 0 ring/border) while the
+  // solid brand mark unmounts cleanly and the opaque borderless brand-silhouette mask sweeps past all 4 corners.
   slow.set(false)
   t.frame()
   let mid_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   let mid_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
-  assert_true(mid_row.alpha > 0.0 && mid_row.alpha < 1.0, msg="first reveal must show mid-fade alpha: \{mid_row.alpha}")
-  let mut saw_mark_fading = false
-  let step = splash_leave_ms / 6.0
-  let mut elapsed = 0.0
-  while elapsed <= splash_leave_ms {
-    let drawn = @ui.view_tree().unwrap().drawn()
-    let row_now = drawn.iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
-    match drawn.iter().find_first(fn(d) { d.id == mark_id }) {
-      Some(m) => {
-        if m.alpha > 0.0 && m.alpha < 1.0 {
-          saw_mark_fading = true
-        }
-        if m.alpha > 0.1 {
-          assert_true(
-            row_now.alpha <= 0.5,
-            msg="brand mark (alpha=\{m.alpha}) must clear <=0.1 before Home exceeds 0.5 (row=\{row_now.alpha} at \{elapsed}ms)",
-          )
-        }
-      }
-      None => ()
-    }
-    t.run_for(step)
-    elapsed += step
-  }
-  assert_true(saw_mark_fading, msg="brand mark must visibly fade out while leaving")
-  let mark_after = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id })
-  assert_true(mark_after is None, msg="brand mark must unmount cleanly after splash_leave_ms")
-  t.run_for(first_reveal_fade_ms)
+  assert_eq(mid_row.alpha, 1.0, msg="Home must render at full alpha=1.0 immediately (zero black flash)")
+  assert_true(
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }) is None,
+    msg="solid brand mark must unmount on leave frame 0 (no semi-transparent wash over Home text)",
+  )
+  t.run_for(splash_leave_ms * 0.45)
+  assert_true(
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }) is None,
+    msg="no translucent mark over Home mid-leave (opaque borderless silhouette mask only)",
+  )
+  t.run_for(dmax(splash_leave_ms, first_reveal_fade_ms) + 20.0)
+  assert_true(
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.id == mark_id }) is None,
+    msg="splash silhouette mask must unmount cleanly after splash_leave_ms",
+  )
   let end_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   let end_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
-  assert_eq(end_row.alpha, 1.0, msg="first reveal must reach 1.0 after first_reveal_fade_ms")
-  assert_eq(mid_row.y, end_row.y, msg="chat list rows must stay at resting hit coordinates (mid=\{mid_row.y}, end=\{end_row.y})")
-  assert_true(mid_ws.y < end_ws.y, msg="top bar must glide downward into place (mid=\{mid_ws.y}, end=\{end_ws.y})")
+  assert_eq(end_row.alpha, 1.0, msg="Home alpha stays 1.0 after settle")
+  assert_eq(mid_row.y, end_row.y, msg="Home list rows must have exact 0pt displacement on handoff")
+  assert_true(mid_ws.y < end_ws.y, msg="top bar must glide cleanly downward into resting position")
 
   // 3) Skeleton wait (past first_page_ms) -> real days arrive -> pure alpha fade with zero vertical displacement
   new_run()
@@ -793,4 +813,52 @@ test "D5: cold-start entrance choreography (splash mark clears before Home rises
   let skel_end = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
   assert_eq(skel_end.alpha, 1.0, msg="skeleton->days must reach 1.0 after presence_in_ms")
   assert_eq(skel_mid.y, skel_end.y, msg="skeleton->days must have zero vertical displacement")
+
+  // 4) Symmetric twin-eye exit invariant: body stays dead-center horizontally (0 veer), body ink > 50% of viewport
+  // must be <= 2 frames at 60fps (no inverse-color flash), eye contours & cheeks stay strictly inside the body and
+  // disjoint from each other at every step, and lp=1.0 emits 0 shapes.
+  let vw = 390.0
+  let vh = 844.0
+  let screen_area = vw * vh
+  let frames = (splash_leave_ms / 16.6667).to_int()
+  for start_scale in [1.0, 2.5, 5.0] {
+    let mut heavy_frames = 0
+    for f in 0..<=frames {
+      let lp = dclamp(f.to_double() / frames.to_double(), 0.0, 1.0)
+      let (side, bx, by, lx, rx, ly, er, ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
+      let s = side / 32.0
+      assert_true((bx + side * 0.5 - vw * 0.5).abs() < 0.01, msg="mascot must stay dead-center horizontally at lp=\{lp}")
+      assert_true(
+        lx - er > bx && rx + er < bx + side && ly - er > by && ly + er < by + side,
+        msg="twin-eye contour must stay strictly inside body at lp=\{lp}",
+      )
+      assert_true(
+        ly + er < ccy - 1.245 * s && ccy + 1.245 * s < by + side,
+        msg="cheeks must stay strictly below eyes & inside body at lp=\{lp}",
+      )
+      let vis_w = dmax(0.0, dmin(vw, bx + side) - dmax(0.0, bx))
+      let vis_h = dmax(0.0, dmin(vh, by + side) - dmax(0.0, by))
+      let body_vis = vis_w * vis_h
+      let d = (rx - lx) * 0.5
+      let eye_area = if er <= d {
+        2.0 * splash_pi * er * er
+      } else {
+        let theta = @dmath.acos(dclamp(d / er, -1.0, 1.0))
+        2.0 * er * er * (splash_pi - theta + @dmath.sin(theta) * (d / er))
+      }
+      let eye_vis = dmin(body_vis, eye_area)
+      if (body_vis - eye_vis) / screen_area > 0.50 {
+        heavy_frames += 1
+      }
+    }
+    assert_true(
+      heavy_frames <= 2,
+      msg="body ink coverage >50% must be <=2 frames at 60fps (start_scale=\{start_scale}, got \{heavy_frames})",
+    )
+    assert_eq(
+      splash_hollow_eye_shapes(vw, vh, start_scale, 1.0, 0x141517FFL, "stillfail_mark_dark", true).length(),
+      0,
+      msg="hollow-eye exit must return 0 shapes at lp=1.0",
+    )
+  }
 }

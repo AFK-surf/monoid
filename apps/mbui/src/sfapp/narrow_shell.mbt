@@ -198,6 +198,9 @@ fn narrow_shell(v : @view.View, src : Source) -> Unit {
     @sfpages.search_over_ground_node(k)
     @sfpages.search_page_node(k, src, fn() { workspace_in_view(src).0 }, fn() { status_top_now(k.window_w()) }, Whole)
   })
+  // the first-page splash & whole-icon squircle zoom-through over the pages, right beneath the floating bottom bar
+  // (which stays hidden while `first_page_waits` and glides in smoothly above the opening squircle on release)
+  first_splash_node(v)
   // the bottom bar over the pages: its glass, a finger on it the bar's at each event's moment, the bar drawn in it
   // (bar_node.mbt); on a place's top page with nothing over it (narrow_bar_shown); none while this device waits to be
   // confirmed in the workspace's safe mode (its Home is the wait: lock_gate)

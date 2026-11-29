@@ -210,38 +210,54 @@ test "cold-start auth handshake leaves app_tree reactive so accounts transitions
 }
 
 ///|
-test "D4: Android splash mark stays pinned at exact 56x56 center across <1s, >1s, and Failed states" {
+test "D4: Android splash mark gathers and scales up centered from t=0 while loading, rests at 56*launch_rest_scale past 1s with label >=16pt below, and stays exact 56x56 on Failed" {
   let mark_box = fn() {
-    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.w == 56.0 && d.h == 56.0 })
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.w >= 45.0 && d.w <= 320.0 && d.h >= 45.0 && d.h <= 320.0 })
   }
   let (win_w, win_h) = (390.0, 844.0)
   let (cx, cy) = ((win_w - 56.0) / 2.0, (win_h - 56.0) / 2.0)
+  let rest_side = 56.0 * launch_rest_scale
+  let (cx_rest, cy_rest) = ((win_w - rest_side) / 2.0, (win_h - rest_side) / 2.0)
 
-  // 1) Android (platform=2): <1s -> mark centered at (cx, cy), progress/label hidden, frame_bare true
+  // 1) Android (platform=2) Starting: frame 0 exact (cx, cy, 56, 56); animates smoothly from t=0 during Starting
   new_run()
-  let accounts = @signals.signal(true, same=fn(a, b) { a == b })
+  let accounts = @signals.signal(false, same=fn(a, b) { a == b })
   let src_and = splash_src(accounts)
   let t_and = @ui.Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=win_w, h=win_h, platform=2)
-  t_and.run_for(splash_side)
+  let m0 = mark_box().unwrap()
+  assert_eq((m0.x, m0.y, m0.w, m0.h), (cx, cy, 56.0, 56.0), msg="frame-0 mark must match Android system splash exactly")
+  t_and.run_for(launch_intro_ms * 0.10)
+  let m_gather = mark_box().unwrap()
+  assert_true(m_gather.w < 50.0, msg="Starting frame must already gather (<50pt) from t=0: w=\{m_gather.w}")
+  t_and.run_for(launch_intro_ms * 0.35)
+  let m_grow = mark_box().unwrap()
+  assert_true(m_grow.w > 180.0, msg="Starting frame must keep growing continuously (>180pt) before SignedIn: w=\{m_grow.w}")
+  assert_true((m_grow.x + m_grow.w / 2.0 - win_w / 2.0).abs() < 0.5, msg="grown mark must stay horizontally centered")
+  accounts.set(true)
+  t_and.frame()
   assert_true(frame_bare.val, msg="Android frame_bare stays true before splash_label_ms")
   assert_false(splash_waited.get())
   assert_false(reads_workspaces(t_and), msg="progress/label hidden before splash_label_ms")
-  let m_early = mark_box().unwrap()
-  assert_eq((m_early.x, m_early.y, m_early.w, m_early.h), (cx, cy, 56.0, 56.0), msg="early mark must be centered 56x56")
 
-  // 2) Past 1s (splash_waited=true): status label appears >=16pt below mark (no progress bar) with 0.0 shift to mark y
+  // 2) Past 1s (splash_waited=true): one-shot scale-up settled at exact centered rest_side with status label >=16pt below
   t_and.run_for(splash_label_ms)
   assert_true(splash_waited.get())
   assert_true(reads_workspaces(t_and), msg="label shown after splash_label_ms")
   let m_late = mark_box().unwrap()
-  assert_eq((m_late.x, m_late.y, m_late.w, m_late.h), (cx, cy, 56.0, 56.0), msg="mark must not shift vertically when status label appears")
+  assert_true(
+    (m_late.x - cx_rest).abs() < 0.01 &&
+    (m_late.y - cy_rest).abs() < 0.01 &&
+    (m_late.w - rest_side).abs() < 0.01 &&
+    (m_late.h - rest_side).abs() < 0.01,
+    msg="mark must rest at exact centered \{rest_side} after one-shot scale-up: got (\{m_late.x}, \{m_late.y}, \{m_late.w}, \{m_late.h})",
+  )
   assert_false(
     @ui.view_tree().unwrap().drawn().iter().any(fn(d) { d.w == 120.0 }),
     msg="splash must not draw a progress bar",
   )
   let wait_label = t_and.words().iter().find_first(fn(w) { w.0.contains("workspace") }).unwrap()
   let wait_gap = wait_label.2 - (m_late.y + m_late.h)
-  assert_true(wait_gap >= 16.0 && wait_gap <= 24.0, msg="waiting label top must sit ~16pt below mark bottom, got \{wait_gap}")
+  assert_true(wait_gap >= 16.0 && wait_gap <= 24.0, msg="waiting label top must sit ~16pt below grown mark bottom, got \{wait_gap}")
 
   // 3) Failed frame 0: error text appears >=16pt below mark with 0.0 shift to mark y
   new_run()

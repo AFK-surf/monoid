@@ -940,9 +940,11 @@ fn chats_pane_node(
     fn() { (list_is_waiting(), list_has_days(), @sfbase.first_page_waits.get()) },
     fn(st) {
       let (waiting, has_days, first_waits) = st
-      if waiting && !first_waits {
+      if first_waits {
+        saw_wait.val = false
+      } else if waiting {
         saw_wait.val = true
-      } else if saw_wait.val && !waiting && has_days && !first_waits {
+      } else if saw_wait.val && has_days {
         saw_wait.val = false
         list_fade.go_from(v, 0.05, 1.0, @motion.tween(@motion.presence_in_ms, ease=Out))
       }
