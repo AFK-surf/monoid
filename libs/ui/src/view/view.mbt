@@ -19361,11 +19361,12 @@ fn Tree::withins_told(self : Tree) -> Bool {
 
 ///|
 /// Whether the pointer is along its right edge, `near` in from it (0: it has no bar to come out now, nothing to scroll),
-/// as what scrolls the bar of comes out there (a column that scrolls, its bar: scroll_bar.mbt), followed: of all those, the last drawn the pointer is in (the innermost of
-/// those holding one another, the upper of those over one another; where what holds it lets it be found, taking input:
-/// Tree::input_bounds), if the pointer is along its edge; none where that one's is not (as an old view's bar_near_at
-/// takes the innermost box that scrolls there). Told as the pointer moves, as the frame places what changed, and as
-/// what is drawn or found there changes otherwise.
+/// as what scrolls the bar of comes out there (a column that scrolls, its bar: scroll_bar.mbt), followed: of all those,
+/// the last drawn the pointer is in (the innermost of those holding one another, the upper of those over one another;
+/// where what holds it lets it be found, taking input: Tree::input_bounds), if the pointer is along its edge; none
+/// where that one's is not, except that a horizontal (`across`) scroller nested inside a vertical column does not
+/// shadow that ancestor's right edge while the pointer is off the horizontal scroller's foot. Told as the pointer
+/// moves, as the frame places what changed, and as what is drawn or found there changes otherwise.
 pub fn View::bar_near(self : View, near : Double, across? : Bool = false) -> Bool {
   guard self.live() is Some(n) else { return false }
   // (said anew, none where it has no bar now (nothing to scroll: 0): which one the pointer is along told anew too)
@@ -19395,9 +19396,13 @@ fn Tree::bar_near_at(self : Tree) -> Int? {
   guard px >= 0.0 && self.nodes.length() > 0 else { return None }
   // (of the columns whose bars come out so, the last drawn the pointer is in, found there within what holds it and
   // taking input: the innermost of those holding one another, the upper of those over one another; nothing else drawn
-  // counts, its bar's own room over it none of it)
-  let mut top = -1
-  let mut top_ord = -1
+  // counts, its bar's own room over it none of it. Vertical and horizontal (bar_across) scrollers track independently so
+  // a full-width horizontal scroller inside a vertical list never shadows the list's right edge while the pointer is
+  // off the horizontal scroller's foot.)
+  let mut top_v = -1
+  let mut top_v_ord = -1
+  let mut top_h = -1
+  let mut top_h_ord = -1
   for e in self.bar_cols {
     let (at, gen) = e
     guard at >= 0 && at < self.nodes.length() else { continue }
@@ -19406,34 +19411,62 @@ fn Tree::bar_near_at(self : Tree) -> Int? {
       continue
     }
     match self.drawn_one({ at, gen }) {
-      Some((c, cx, cy, _, s, _, _, ord)) if ord > top_ord &&
-        px >= cx &&
+      Some((c, cx, cy, _, s, _, _, ord)) if px >= cx &&
         py >= cy &&
         px < cx + c.w * s &&
         py < cy + c.h * s => {
-        let (bx0, by0, bx1, by1) = self.input_bounds({ at, gen })
-        if px >= bx0 && py >= by0 && px < bx1 && py < by1 {
-          top = at
-          top_ord = ord
+        let best = if n.bar_across { top_h_ord } else { top_v_ord }
+        if ord > best {
+          let (bx0, by0, bx1, by1) = self.input_bounds({ at, gen })
+          if px >= bx0 && py >= by0 && px < bx1 && py < by1 {
+            if n.bar_across {
+              top_h = at
+              top_h_ord = ord
+            } else {
+              top_v = at
+              top_v_ord = ord
+            }
+          }
         }
       }
       _ => ()
     }
   }
-  let i = top
-  if i >= 0 {
-    let n = self.nodes[i]
-    let (x, y, sc) = self.placed(i)
-    // (how near its edge in the window's points, the hand's, whatever it is drawn as big as: its right, or its foot
-    // where its bar is along that, View::bar_near's `across`)
-    if n.bar_across {
-      let foot = y + n.flex.height * sc
-      return if py >= foot - n.bar_near && py < foot { Some(i) } else { None }
-    }
-    let right = x + n.flex.width * sc
-    return if px >= right - n.bar_near && px < right { Some(i) } else { None }
+  let near_h = if top_h >= 0 {
+    let n = self.nodes[top_h]
+    let (_, y, sc) = self.placed(top_h)
+    let foot = y + n.flex.height * sc
+    py >= foot - n.bar_near && py < foot
+  } else {
+    false
   }
-  None
+  let near_v = if top_v >= 0 {
+    let n = self.nodes[top_v]
+    let (x, _, sc) = self.placed(top_v)
+    let right = x + n.flex.width * sc
+    px >= right - n.bar_near && px < right
+  } else {
+    false
+  }
+  let is_descendant = fn(child : Int, ancestor : Int) -> Bool {
+    let mut p = self.nodes[child].parent
+    while p >= 0 {
+      if p == ancestor {
+        return true
+      }
+      p = self.nodes[p].parent
+    }
+    false
+  }
+  if near_h && near_v {
+    Some(if top_h_ord > top_v_ord { top_h } else { top_v })
+  } else if near_h && top_h_ord > top_v_ord {
+    Some(top_h)
+  } else if near_v && (top_h < 0 || top_v_ord > top_h_ord || is_descendant(top_h, top_v)) {
+    Some(top_v)
+  } else {
+    None
+  }
 }
 
 ///|

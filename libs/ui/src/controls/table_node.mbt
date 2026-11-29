@@ -275,8 +275,9 @@ fn md_table_body_node(
     // (its columns by the room it is given, laid out in that same layout)
     outer.by_room(fn(outer, given) {
       // (the room its columns share: where the bleed past its column has room for its copy key, the column and that
-      // bleed past its end, out to the pane's edge, before it scrolls at all, the key's room kept at its end; else (a
-      // table shown whole, one in a quote or a list's item, a narrow pane's) its column)
+      // bleed past its end, out to the pane's edge, the key's room kept at its end; else (a table shown whole, one in
+      // a quote or a list's item, a narrow pane's) its column. Wider than its column, it still scrolls until its right
+      // edge lines up with the column's right edge)
       let reaches = fn(b : Double) { !fit && b >= table_key_room }
       let room = fn() {
         let b = bleed_now()
@@ -349,14 +350,9 @@ fn md_table_body_node(
         let id = outer.id()
         let key = "sf-table/\{id.at}.\{id.gen}"
         let in_rows = fn(held : @view.View) {
-          // (its start where the words' column starts; its end as far as the bleed past it goes where it reaches there
-          // (room), no room after it but its copy key's)
-          held.padding(
-            by_bleed(fn(b) {
-              (b, 0.0, if !reaches(b) { b } else if copy { table_key_room } else { 0.0 }, 0.0)
-            }),
-          )
-          |> ignore
+          // (its start where the words' column starts, and the same bleed past its end so any table wider than the
+          // words' column scrolls until its right edge lines up with the column's right edge)
+          held.padding(by_bleed(fn(b) { (b, 0.0, b, 0.0) })) |> ignore
           // (it, then its copy key past it, from their tops: table_beside's; the key hung out in `bleed` where that has
           // its whole room, as Md::table has it)
           held.box(fn(beside) {
@@ -418,6 +414,16 @@ fn md_table_body_node(
           bar_here?=has_foot,
           in_rows,
         )
+        |> ignore
+        // (only fade past the pane's edges where the table or its hung copy key is actually clipped,
+        // excluding the symmetric bleed padding on `held` that lets wide tables scroll to the column's right edge)
+        outer.fades(By(fn() {
+          let b = bleed_now()
+          let at = across.drawn(outer.tree)
+          let reach = across.reach()
+          let end_pad = if copy && b >= table_key_room { b - table_key_room } else { b }
+          (dclamp(at - b, 0.0, panel_list_fade), 0.0, dclamp(reach - at - end_pad, 0.0, panel_list_fade), 0.0)
+        }))
         |> ignore
       }
       // (as wide as its columns, scrolled across where wider than its room: every table but a chat's shared picture's,
