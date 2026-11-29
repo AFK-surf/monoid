@@ -944,12 +944,20 @@ fn chats_pane_node(
         saw_wait.val = true
       } else if saw_wait.val && !waiting && has_days && !first_waits {
         saw_wait.val = false
-        list_fade.go_from(v, 0.05, 1.0, @motion.tween(@motion.presence_in_ms, ease=Out))
+        list_fade.go_from(v, 0.03, 1.0, @motion.tween(@sf.enter_ms, ease=Out))
       }
     },
     at_start=false,
   )
-  v.grow(Is(1.0)).min_height(Is(Some(0.0))).alpha(By(fn() { list_fade.shown(v) })) |> ignore
+  v
+  .grow(Is(1.0))
+  .min_height(Is(Some(0.0)))
+  .alpha(By(fn() {
+    let p = list_fade.shown(v)
+    if p >= 0.65 { 1.0 } else { p / 0.65 }
+  }))
+  .offset(By(fn() { (0.0, 10.0 * (1.0 - list_fade.shown(v))) }))
+  |> ignore
   // (a chat's row in line `line`, its key as it is now (`key`: "r/" and its name, another's as the row is taken for
   // another, View::scrolls_window's reused): as its chat is now, the last it was where it is gone from the list (its
   // archive's 撤销 offered in its line, made again as that is scrolled back to))

@@ -4,27 +4,39 @@
 // own not looked at yet), not the list's: the chats come first on Home.
 
 ///|
-/// Shared pure-alpha fade-in helper for Home and the bottom bar: returns 0.0 while `first_page_waits`, fades from
-/// 0.05 to 1.0 over `first_reveal_fade_ms` (`@motion.presence_in_ms`) once after a real waiting frame (`first_was_hidden`),
-/// and stays at 1.0 with zero animation on synchronous first frames.
-fn first_reveal_alpha_node(v : @view.View) -> () -> Double {
-  let fade = @motion.NodeWay::new(if @signals.untracked(fn() { @sfbase.first_page_waits.get() }) { 0.0 } else { 1.0 })
-  let faded = Ref(false)
+/// Shared normalized cold-start reveal progress (0 -> 1 on `@motion.snappy_damped`) for Home layers and the bottom bar:
+/// returns 0.0 while `first_page_waits`, runs once after a real waiting frame (`first_was_hidden`), and stays at 1.0
+/// with zero animation on synchronous first frames.
+fn first_reveal_progress_node(v : @view.View) -> () -> Double {
+  let way = @motion.NodeWay::new(if @signals.untracked(fn() { @sfbase.first_page_waits.get() }) { 0.0 } else { 1.0 })
+  let ran = Ref(false)
   v.reacts(
     fn() { @sfbase.first_page_waits.get() },
     fn(waits) {
       if waits {
-        fade.put(0.0)
-      } else if first_was_hidden.untracked() && !faded.val {
-        faded.val = true
-        fade.go_from(v, 0.05, 1.0, @motion.tween(first_reveal_fade_ms, ease=Out))
+        way.put(0.0)
+      } else if first_was_hidden.untracked() && !ran.val {
+        ran.val = true
+        way.go_from(v, 0.03, 1.0, @motion.snappy_damped)
       } else {
-        fade.put(1.0)
+        way.put(1.0)
       }
     },
     at_start=false,
   )
-  fn() { if @sfbase.first_page_waits.get() { 0.0 } else { fade.shown(v) } }
+  fn() { if @sfbase.first_page_waits.get() { 0.0 } else { way.shown(v) } }
+}
+
+///|
+/// Opacity ramp from normalized reveal progress `p` (reaches crisp 1.0 at p=0.58 while spatial settle completes smoothly).
+fn reveal_alpha(p : Double) -> Double {
+  if p <= 0.0 {
+    0.0
+  } else if p >= 0.58 {
+    1.0
+  } else {
+    p / 0.58
+  }
 }
 
 ///|
@@ -111,19 +123,24 @@ fn home_node(
   // (a search the app starts with open: sfpages' search.mbt)
   @sfpages.search_start_now()
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are;
-  // once revealed after waiting at least one frame, softly fades alpha from 0.05 to 1.0 over presence_in_ms with zero displacement)
-  let home_alpha = first_reveal_alpha_node(v)
+  // once revealed after waiting at least one frame, coordinates a critically damped entrance: list rises 18pt and scales
+  // 0.965 -> 1.0 from recessed depth while the top liquid-glass bar glides down 12pt into place)
+  let home_reveal = first_reveal_progress_node(v)
   v
   .grow(Is(1.0))
   .min_height(Is(Some(0.0)))
-  .alpha(By(home_alpha))
+  .alpha(By(fn() { reveal_alpha(home_reveal()) }))
   .takes_unseen(Is(true))
   |> ignore
   // under a finger's search the bar faded with the lists going away, the search over them (its old
   // view, hosted)
   let away = @sfpages.search_away_node(v)
   v.box(fn(lists) {
-    lists.over(Is(true)) |> ignore
+    lists
+    .over(Is(true))
+    .offset(By(fn() { (0.0, 18.0 * (1.0 - home_reveal())) }))
+    .scale(By(fn() { 0.965 + 0.035 * home_reveal() }), about=At(0.5, 0.35))
+    |> ignore
     if serial != 0 {
       tab_body_comes_in(lists, serial)
     }
@@ -158,6 +175,7 @@ fn home_node(
     bar
     .over(Is(true))
     .lies_along(Is(Start))
+    .offset(By(fn() { (0.0, -12.0 * (1.0 - home_reveal())) }))
     .alpha(By(fn() { if serial != 0 && app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 - away() } }))
     |> ignore
     home_top_bar_node(bar, src, tips, workspace, view, chats_err~, shown~)
@@ -521,8 +539,8 @@ let home_bell_dot_at : Double = 5.0
 let home_ws_dot_x : Double = 6.0
 
 ///|
-/// Pure-alpha fade-in duration (ms) when Home and the bottom bar reveal after waiting on the splash.
-pub let first_reveal_fade_ms : Double = @motion.presence_in_ms
+/// Conservative settle bound (ms) for cold-start Home & bottom bar entrance choreography (`@motion.snappy_damped`).
+pub let first_reveal_fade_ms : Double = 480.0
 
 ///|
 /// Cold-start grace period (ms) after first reveal before Home's top bar shows routine catch-up syncing.

@@ -1457,8 +1457,10 @@ fn splash_of_tree(
   label : () -> String?,
   now : () -> Bool,
   show_details? : () -> Bool = fn() { true },
+  show_ground? : () -> Bool = fn() { true },
+  leave_progress? : () -> Double = fn() { 0.0 },
 ) -> Unit {
-  v.ground(By(fn() { @sf.theme().p.bg })) |> ignore
+  v.ground(By(fn() { if show_ground() { @sf.theme().p.bg } else { 0L } })) |> ignore
   v.show(fn() { @ui.window_inset_now() }, fn(o) {
     o.over(Is(true)) |> ignore
     o.box(fn(b) { b.height(By(fn() { Some(window_band_now()) })).moves_window(Is(true)) |> ignore }) |> ignore
@@ -1476,12 +1478,13 @@ fn splash_of_tree(
   let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
   let show_mark = fn() { android || show_detail() }
   let mark = fn() { if @sf.theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
-  // Layer 1: brand mark pinned to the exact geometric center of the window, immune to status/error label appearance.
+  // Layer 1: brand mark pinned to the exact geometric center of the window, blooming gently outward as the splash leaves.
   v.lies_along(Is(Middle)).lines_up(Is(Some(Middle))) |> ignore
   v.show(show_mark, fn(k) {
     k
     .width(Is(Some(56.0)))
     .height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) }))
+    .scale(By(fn() { 1.0 + 0.24 * leave_progress() }), about=At(0.5, 0.5))
     .picture(By(fn() { @sf.drawable_vector(mark()) }))
     |> ignore
   })
@@ -1872,32 +1875,66 @@ let first_splash_grace_ms : Double = 200.0
 let first_splash_suppressed : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
+/// How long the first-page splash dissolves out as Home enters (brand mark blooms 1.0 -> 1.24 while fading to 0).
+pub let splash_leave_ms : Double = 240.0
+
+///|
 /// The splash over the first page while it is built and waits for what it shows (sfbase's first_page_waits, told by
 /// the frame as it is: first_hide), in node `v`, over all it holds: splash_of_tree saying first_words, once the app's
 /// first splash has waited its second (unless `first_due` is about to settle within `first_splash_grace_ms`); before
 /// it nothing over what the shell's nodes draw, its old views drawn at none (view_in), as the old view's splash was.
 fn first_splash_node(v : @view.View) -> Unit {
   let android = @ui.platform() == 2
-  v.show(
-    fn() {
+  v.box(fn(host) {
+    host.transitions_only().over(Is(true)).points(Is(false)) |> ignore
+    let want = fn() {
       @sfbase.first_page_waits.get() &&
       ((android && first_was_hidden.get()) || (splash_waited.get() && !first_splash_suppressed.get()))
-    },
-    fn(s) {
-      s.over(Is(true)) |> ignore
-      splash_of_tree(
-        s,
-        fn() { Some(first_words.get()) },
-        fn() { false },
-        show_details=fn() {
-          !first_splash_suppressed.get() &&
-          !(splash_from.val >= 0.0 &&
-            first_due.val >= 0.0 &&
-            first_due.val <= splash_from.val + splash_label_ms + first_splash_grace_ms)
-        },
-      )
-    },
-  )
+    }
+    let shown = @signals.signal(@signals.untracked(want), same=fn(a, b) { a == b })
+    host.reacts(
+      want,
+      fn(on) {
+        if !on && @signals.untracked(fn() { shown.get() }) {
+          @view.transition(within=host, fn() { shown.set(false) })
+        } else {
+          shown.set(on)
+        }
+      },
+      at_start=false,
+    )
+    host.show(
+      at_once=true,
+      leave=splash_leave_ms,
+      fn() { shown.get() },
+      fn(s) {
+        s.over(Is(true)).points(By(fn() { !s.leaving() })) |> ignore
+        let u = @motion.presence_in(
+          s,
+          @motion.tween(0.0, ease=Out),
+          exit=@motion.tween(splash_leave_ms, ease=Out),
+          from=1.0,
+          carries=true,
+        )
+        s.alpha(By(fn() { u() })) |> ignore
+        splash_of_tree(
+          s,
+          fn() { Some(first_words.get()) },
+          fn() { false },
+          show_details=fn() {
+            !s.leaving() &&
+            !first_splash_suppressed.get() &&
+            !(splash_from.val >= 0.0 &&
+              first_due.val >= 0.0 &&
+              first_due.val <= splash_from.val + splash_label_ms + first_splash_grace_ms)
+          },
+          show_ground=fn() { !s.leaving() },
+          leave_progress=fn() { if s.leaving() { 1.0 - u() } else { 0.0 } },
+        )
+      },
+    )
+  })
+  |> ignore
 }
 
 ///|

@@ -713,15 +713,15 @@ test "D2: home_cold_opens releases without longJobs while workspace-switch home_
 }
 
 ///|
-test "D5: first-page reveal and skeleton-to-days transition fade pure alpha over 150ms while sync start stays at 1.0" {
-  // 1) Sync start: no wait -> alpha is 1.0 immediately on frame 0
+test "D5: cold-start entrance choreography (splash mark bloom-out, list rise+scale, top/bottom bar framing) and skeleton-to-days settle cleanly while sync start stays static" {
+  // 1) Sync start: no wait -> alpha is 1.0 immediately on frame 0 with zero motion
   new_run()
   let sync_src = fixture("home")
   let _ = @ui.Tester::new(fn(c) { view(c, sync_src) }, tree=app_tree(sync_src), w=390.0, h=844.0, platform=2)
-  let sync_alpha = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
-  assert_eq(sync_alpha, 1.0, msg="sync first frame must not animate alpha")
+  let sync_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  assert_eq(sync_row.alpha, 1.0, msg="sync first frame must not animate alpha")
 
-  // 2) Cold start waiting on splash -> reveals with 0 < alpha < 1 and reaches 1.0 after 150ms
+  // 2) Cold start waiting on splash -> reveals with coordinated alpha + spatial rise + top bar glide, then settles to rest
   new_run()
   let slow = @signals.signal(true)
   let t_ref : Ref[@ui.Tester?] = Ref(None)
@@ -732,13 +732,17 @@ test "D5: first-page reveal and skeleton-to-days transition fade pure alpha over
   assert_true(@sfbase.first_page_waits.get())
   slow.set(false)
   t.frame()
-  let mid_alpha = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
-  assert_true(mid_alpha > 0.0 && mid_alpha < 1.0, msg="first reveal must show mid-fade alpha: \{mid_alpha}")
+  let mid_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  let mid_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
+  assert_true(mid_row.alpha > 0.0 && mid_row.alpha < 1.0, msg="first reveal must show mid-fade alpha: \{mid_row.alpha}")
   t.run_for(first_reveal_fade_ms)
-  let end_alpha = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
-  assert_eq(end_alpha, 1.0, msg="first reveal must reach 1.0 after 150ms")
+  let end_row = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  let end_ws = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "星火工作室" }).unwrap()
+  assert_eq(end_row.alpha, 1.0, msg="first reveal must reach 1.0 after first_reveal_fade_ms")
+  assert_true(mid_row.y > end_row.y, msg="chat list must rise upward into place (mid=\{mid_row.y}, end=\{end_row.y})")
+  assert_true(mid_ws.y < end_ws.y, msg="top bar must glide downward into place (mid=\{mid_ws.y}, end=\{end_ws.y})")
 
-  // 3) Skeleton wait (past first_page_ms) -> real days arrive -> mid-fade alpha then 1.0 after 150ms
+  // 3) Skeleton wait (past first_page_ms) -> real days arrive -> mid-fade + rise, then 1.0 at rest
   new_run()
   let skel = @signals.signal(true)
   let t2_ref : Ref[@ui.Tester?] = Ref(None)
@@ -749,9 +753,10 @@ test "D5: first-page reveal and skeleton-to-days transition fade pure alpha over
   assert_false(@sfbase.first_page_waits.get(), msg="past first_page_ms, showing skeleton")
   skel.set(false)
   t2.frame()
-  let skel_mid = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
-  assert_true(skel_mid > 0.0 && skel_mid < 1.0, msg="skeleton->days must show mid-fade alpha: \{skel_mid}")
-  t2.run_for(first_reveal_fade_ms)
-  let skel_end = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap().alpha
-  assert_eq(skel_end, 1.0, msg="skeleton->days must reach 1.0 after 150ms")
+  let skel_mid = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  assert_true(skel_mid.alpha > 0.0 && skel_mid.alpha < 1.0, msg="skeleton->days must show mid-fade alpha: \{skel_mid.alpha}")
+  t2.run_for(@sf.enter_ms + 20.0)
+  let skel_end = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.words == "整理发布清单" }).unwrap()
+  assert_eq(skel_end.alpha, 1.0, msg="skeleton->days must reach 1.0 after enter_ms")
+  assert_true(skel_mid.y > skel_end.y, msg="skeleton->days list must glide up into place")
 }
