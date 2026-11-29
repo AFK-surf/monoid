@@ -430,6 +430,12 @@ fn vault_asked_of(ask : VaultAsk) -> @settings.Asked {
 }
 
 ///|
+/// Compact desktop width for standard/typed/once vault cards so a short prompt + input does not
+/// stretch into a hollow 560pt rectangle.
+// kept across runs: an immutable style
+let vault_card_room_compact : @ui.Style = @ui.css("w=Cut min_w=Within(320) max_w=Fixed(400)")
+
+///|
 /// Post `m`'s request about a vault item in place of its words (vault_ask_card's, as nodes) in `v`: its card while it
 /// waits, as wide as what it says (320 at least where there is the room), its answer at its foot as the core said it
 /// with the message (`vaultAsk.answer`), answered with `vault.approve` / `vault.deny`; where nothing is answered (no
@@ -455,7 +461,14 @@ fn vault_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core?
     m,
     fn(open_m) {
       let a = ask_of(open_m())
-      (if a.typed && a.save_kind == "file" { @sf.ask_card_room_most } else { @sf.ask_card_room }).then(ask_card_under_head)
+      let room = if a.typed && a.save_kind == "file" {
+        @sf.ask_card_room_most
+      } else if a.describe {
+        @sf.ask_card_room
+      } else {
+        vault_card_room_compact
+      }
+      room.then(ask_card_under_head)
     },
     fn(r, open_m) {
       let open_asking = @signals.computed(fn(_) { ask_of(open_m()) })

@@ -846,7 +846,7 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
       if @signals.untracked(fn() { ask().once_kind != "" }) {
         vault_once_head_node(s, ask)
       } else {
-        vault_std_head_node(s, ask)
+        vault_runs_node(s, fn() { vault_title_runs(ask()) }, @sf.ask_title) |> ignore
       }
     })
     w.show(fn() { vault_asked_notes_text(ask(), request()) != "" }, fn(s) {
@@ -854,83 +854,50 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
     })
     // (what signing in lets agents do, and that it stays theirs: the card's how it is given, in the person's words)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_gives_node(s, ask) })
-    // Command line for standard cards, or icon-prefixed scope/risk + error rows for `secret_once`
-    // (matching `vault_oauth_give` visual rhythm). Optional raw command details open in a native
-    // sheet via the top-right info button (never inline expand/collapse).
+    // Command line for standard cards, or flush-left scope/risk + error lines for `secret_once`.
+    // Optional raw command details open in a native sheet via the top-right info button (never inline expand/collapse).
     // Sharing this single `show` ensures standard vault cards allocate zero extra nodes.
     w.show(fn() { ask().command != "" || ask().once_kind != "" }, fn(s) {
       if @signals.untracked(fn() { ask().once_kind != "" }) {
-        @sf.style_node(s, fn() { vault_oauth_gives })
-        // 1. Icon-prefixed safety/scope row (`shield-check` for proxy/ssh, `eye` in warn_ink for plaintext env/file).
-        let once_scope_info = fn() -> (String, String, Bool) {
-          let a = ask()
-          match a.mode {
-            "proxy" =>
-              if a.once_hosts.is_empty() {
-                ("shield-check", tr("android-settings.vault.ask.once.scope.proxy"), false)
-              } else {
-                (
-                  "shield-check",
-                  fill("android-settings.vault.ask.once.scope.proxyHosts", [("hosts", a.once_hosts.join(tr("android-settings.vault.ask.once.listSep")))]),
-                  false,
-                )
-              }
-            "ssh" => ("shield-check", tr("android-settings.vault.ask.once.scope.ssh"), false)
-            "env" => ("eye", tr("android-settings.vault.ask.once.scope.env"), true)
-            "file" => ("eye", tr("android-settings.vault.ask.once.scope.file"), true)
-            _ => ("shield-check", a.how_text, false)
-          }
-        }
-        s.box(fn(r) {
-          @sf.style_node(r, fn() { vault_oauth_give }, in_row=true)
-          r.box(fn(i) {
-            @sf.style_node(i, fn() { vault_oauth_give_icon })
-            @sf.icon_node(
-              i,
-              "",
-              vault_oauth_glyph,
-              By(fn() { if once_scope_info().2 { @sf.theme().p.warn_ink } else { @sf.theme().p.muted } }),
-              name_now=fn() { once_scope_info().0 },
-            )
-            |> ignore
-          })
-          |> ignore
-          vault_runs_node(
-            r,
-            fn() {
-              let (_, desc, warn) = once_scope_info()
-              [@ui.span(desc, color=if warn { @sf.theme().p.warn_ink } else { @sf.theme().p.text })]
-            },
-            vault_oauth_give_words,
-          )
-          .grow(Is(1.0))
-          .shrink(Is(1.0))
-          .min_width(Is(Some(0.0)))
-          |> ignore
-        })
+        @sf.style_node(s, fn() { @sf.ask_what })
+        // 1. Concise safety/scope line (flush-left on the card's 24pt rail; warn_ink when plaintext env/file).
+        vault_runs_node(
+          s,
+          fn() {
+            let a = ask()
+            let (desc, warn) = match a.mode {
+              "proxy" =>
+                if a.once_hosts.is_empty() {
+                  (tr("android-settings.vault.ask.once.scope.proxy"), false)
+                } else {
+                  (
+                    fill("android-settings.vault.ask.once.scope.proxyHosts", [("hosts", a.once_hosts.join(tr("android-settings.vault.ask.once.listSep")))]),
+                    false,
+                  )
+                }
+              "ssh" => (tr("android-settings.vault.ask.once.scope.ssh"), false)
+              "env" => (tr("android-settings.vault.ask.once.scope.env"), true)
+              "file" => (tr("android-settings.vault.ask.once.scope.file"), true)
+              _ => (a.how_text, false)
+            }
+            [@ui.span(desc, color=if warn { @sf.theme().p.warn_ink } else { @sf.theme().p.muted })]
+          },
+          @sf.ask_note,
+        )
         |> ignore
-        // 2. Fetch failure row (always visible while pending).
+        // 2. Fetch failure line (always visible while pending, flush-left).
         let once_err_text = fn() {
           let local_err = vault_once_errors.get(request()).unwrap_or("")
           if local_err != "" { local_err } else { ask().once_fetch_error }
         }
         s.show(fn() { once_err_text() != "" }, fn(r) {
-          @sf.style_node(r, fn() { vault_oauth_give }, in_row=true)
-          r.box(fn(i) {
-            @sf.style_node(i, fn() { vault_oauth_give_icon })
-            @sf.icon_node(i, "info", vault_oauth_glyph, By(fn() { @sf.theme().p.warn_ink })) |> ignore
-          })
-          |> ignore
           vault_runs_node(
             r,
             fn() {
               [@ui.span(fill("android-settings.vault.ask.once.fetchFailed", [("error", once_err_text())]), color=@sf.theme().p.warn_ink)]
             },
-            vault_oauth_give_words,
+            @sf.ask_note,
           )
-          .grow(Is(1.0))
-          .shrink(Is(1.0))
-          .min_width(Is(Some(0.0)))
           |> ignore
         })
       } else {
@@ -1061,117 +1028,55 @@ fn open_once_details_sheet(a : Asked) -> Unit {
 }
 
 ///|
-/// Unified header row for standard (non-OAuth, non-once) vault cards: 17pt semantic icon aligned on
-/// the first line + clean weighted title, laid directly on the caller's `show` box (only +1 node).
-fn vault_std_head_node(v : @view.View, ask : () -> Asked) -> Unit {
+/// Clean single-row header for a `secret_once` card: concise headline on the card's 24pt rail
+/// + subtle top-right info button opening the native `命令详情` sheet (zero extra row height).
+fn vault_once_head_node(v : @view.View, ask : () -> Asked) -> Unit {
   @sf.style_node(v, fn() { vault_head_row }, in_row=true)
-  let icon_kind = fn() -> (String, Bool, Bool) {
-    let a = ask()
-    if a.remove {
-      ("trash", true, false)
-    } else if a.describe {
-      ("edit", false, true)
-    } else if a.browse {
-      ("shield-check", false, false)
-    } else {
-      ("key", false, false)
-    }
-  }
-  @sf.icon_node(
+  @sf.words_node(
     v,
-    "",
-    17.0,
-    By(fn() {
-      let (_, warn, muted) = icon_kind()
-      let p = @sf.theme().p
-      if warn { p.warn_ink } else if muted { p.muted } else { p.accent }
-    }),
-    name_now=fn() { icon_kind().0 },
+    fn() {
+      let a = ask()
+      let src = if a.once_source == "keychain" {
+        tr("android-settings.vault.ask.once.source.keychain")
+      } else {
+        a.once_source
+      }
+      if src != "" && a.once_item != "" {
+        fill("android-settings.vault.ask.once.headline.sourceItem", [("source", src), ("item", a.once_item)])
+      } else if src != "" {
+        fill("android-settings.vault.ask.once.headline.sourceOnly", [("source", src)])
+      } else if a.once_fetch_command != "" {
+        tr("android-settings.vault.ask.once.headline.command")
+      } else {
+        tr("android-settings.vault.ask.once.headline.manual")
+      }
+    },
+    fn() { vault_oauth_title },
   )
-  .margin(Is((0.0, 1.5, 0.0, 0.0)))
-  |> ignore
-  vault_runs_node(v, fn() { vault_title_runs(ask()) }, @sf.ask_title)
   .grow(Is(1.0))
   .shrink(Is(1.0))
   .min_width(Is(Some(0.0)))
   |> ignore
-}
-
-///|
-/// Human-friendly header row for a `secret_once` card: inline 18pt source icon + concise single-line headline
-/// + subtle top-right info button opening the native `命令详情` sheet (keeping all body lines flush-left).
-fn vault_once_head_node(v : @view.View, ask : () -> Asked) -> Unit {
-  v.box(fn(r) {
-    @sf.style_node(r, fn() { vault_head_row }, in_row=true)
-    let icon_name = fn() {
-      let ic = ask().once_icon
-      if ic == "shield-check" || ic == "key" || ic == "terminal" {
-        ic
-      } else if ask().once_fetch_command != "" {
-        "terminal"
-      } else {
-        "key"
-      }
-    }
-    r.box(fn(i) {
-      @sf.style_node(i, fn() { vault_oauth_give_icon })
-      @sf.icon_node(
-        i,
-        "",
-        17.0,
-        By(fn() { if icon_name() == "terminal" { @sf.theme().p.muted } else { @sf.theme().p.accent } }),
-        name_now=icon_name,
-      )
-      |> ignore
-    })
-    |> ignore
-    @sf.words_node(
-      r,
-      fn() {
-        let a = ask()
-        let src = if a.once_source == "keychain" {
-          tr("android-settings.vault.ask.once.source.keychain")
-        } else {
-          a.once_source
-        }
-        if src != "" && a.once_item != "" {
-          fill("android-settings.vault.ask.once.headline.sourceItem", [("source", src), ("item", a.once_item)])
-        } else if src != "" {
-          fill("android-settings.vault.ask.once.headline.sourceOnly", [("source", src)])
-        } else if a.once_fetch_command != "" {
-          tr("android-settings.vault.ask.once.headline.command")
-        } else {
-          tr("android-settings.vault.ask.once.headline.manual")
-        }
-      },
-      fn() { vault_oauth_title },
+  v.show(fn() { ask().once_fetch_command != "" || ask().command != "" }, fn(ib) {
+    // Pull the 36pt hit-box out around its 16pt glyph so the header row stays 20pt tall
+    // (matching standard `ask_title` cards with no extra top/bottom gap) and the glyph aligns
+    // flush with the card's right padding.
+    ib.margin(Is((0.0, -8.0, -10.0, -8.0))) |> ignore
+    @sf.icon_button_node(
+      ib,
+      "info",
+      fn() { tr("android-settings.vault.ask.once.showDetails") },
+      fn() { open_once_details_sheet(@signals.untracked(ask)) },
+      size=36.0,
+      icon_size=16.0,
+      grounded=false,
     )
-    .grow(Is(1.0))
-    .shrink(Is(1.0))
-    .min_width(Is(Some(0.0)))
     |> ignore
-    r.show(fn() { ask().once_fetch_command != "" || ask().command != "" }, fn(ib) {
-      // Pull the 36pt hit-box out around its 16pt glyph so the header row stays 20pt tall
-      // (matching standard `ask_title` cards with no extra top/bottom gap) and the glyph aligns
-      // flush with the card's right padding.
-      ib.margin(Is((0.0, -8.0, -10.0, -8.0))) |> ignore
-      @sf.icon_button_node(
-        ib,
-        "info",
-        fn() { tr("android-settings.vault.ask.once.showDetails") },
-        fn() { open_once_details_sheet(@signals.untracked(ask)) },
-        size=36.0,
-        icon_size=16.0,
-        grounded=false,
-      )
-      |> ignore
-    })
   })
-  |> ignore
 }
 
 ///|
-/// Unified header row for vault cards: first-line aligned semantic icon + growing title (+ optional info button).
+/// Header row for a `secret_once` card: growing headline on the 24pt rail + top-right info button.
 // kept across runs: an immutable style
 let vault_head_row : @ui.Style = @ui.css("row w=Full gap=S2 align=AStart")
 

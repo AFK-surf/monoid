@@ -20,10 +20,6 @@ pub fn ask_card_node(
     .gap(Is(ask_card_gap))
     .radius(Is(card_corner))
     .ground(By(ground))
-    .edge(By(fn() {
-      let t = theme()
-      if ground() == t.p.card { (1.0, t.p.line) } else { (0.0, 0L) }
-    }))
     |> ignore
     corner_card_node(k, fn() { card_corner }, inset=fn() { card_pad })
     body(k)
