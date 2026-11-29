@@ -186,6 +186,12 @@ pub let selection_intent_feature : @signals.Signal[Bool] = @signals.signal(false
 pub let cmd_quote_feature : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
+/// Whether collaborative bookmarks, workspace @mentions, and human-only side discussions are enabled on this device
+/// (实验性功能 › 协作书签, default OFF).
+// kept across runs: false as a run begins (reset)
+pub let bookmarks_feature : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
+
+///|
 /// How a chat's column is laid out as the shell has it at a node's moment (chat_page_made's `narrower`): how much narrower
 /// than it is drawn (`by`), how far across it is moved (`across`), and the width it is laid out at (`laid`: where that
 /// steps, all it holds is laid out anew at once, View::lays_anew); the width at the other end of its way (`toward`:
@@ -1784,6 +1790,8 @@ pub fn reset() -> Unit {
   selection_intent_pins_reset()
   intent_notes_reset()
   cmd_quote_feature.set(false)
+  bookmarks_feature.set(false)
+  bookmarks_transient_reset()
   // a chat's messages out of avatars (emit.mbt)
   emits.clear()
   chat_foot_dropped.set(None)

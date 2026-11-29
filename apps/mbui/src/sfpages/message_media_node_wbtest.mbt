@@ -185,7 +185,7 @@ test "a picture of a message that offers itself, right clicked or held by a fing
       let asks = []
       let went = Ref(0)
       let share : MessageShare? = if offers {
-        Some({ key: fn() { "m:1" }, link: fn() { "https://app.still.fail/o/ws1/st1/s-c1?message=3" }, words: fn() { "" }, go: fn() { went.val += 1 } })
+        Some({ key: fn() { "m:1" }, link: fn() { "https://app.still.fail/o/ws1/st1/s-c1?message=3" }, words: fn() { "" }, go: fn() { went.val += 1 }, bookmark: None })
       } else {
         None
       }

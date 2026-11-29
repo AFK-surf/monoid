@@ -42,6 +42,12 @@ fn words_in(a : Array[Json]) -> Array[String] {
 /// 对话列表看板视图 is on (board_rail_at).
 pub fn rail_items(src : Source, ws : String) -> Array[String] {
   let places = words_in(items(rail_of(src, ws), "items"))
+  if @sfbase.bookmarks_feature.get() && !places.contains("bookmarks") {
+    match places.search_by(fn(p) { p == "attention" }) {
+      Some(i) => places.insert(i + 1, "bookmarks")
+      None => places.insert(0, "bookmarks")
+    }
+  }
   match board_rail_at(src, ws, places) {
     Some(at) => places.insert(at, "board")
     None => ()
@@ -112,6 +118,9 @@ fn board_rail_changed(src : Source, ws : String) -> Bool {
 fn rail_label(src : Source, place : String) -> String {
   if place == "board" {
     return @sf.t("web-main.board.board")
+  }
+  if place == "bookmarks" {
+    return @sf.t("web-main.bookmarks.railTitle")
   }
   match items(rail_view(src), "places").search_by(fn(p) { text(Some(p), "id") == place }) {
     Some(i) => text(Some(items(rail_view(src), "places")[i]), "label")
@@ -432,7 +441,12 @@ fn rail_go_told(src : Source, w : Workspace, place : String, tell : (String, () 
   let from = if app.nav.pages().contains(Archived) { "archive" } else { lit_place() }
   match place {
     "attention" => {
+      @sfbase.bookmark_inbox_open.set(false)
       attention_set(!wide.attention_open.get())
+    }
+    "bookmarks" => {
+      attention_set(false)
+      @sfbase.bookmark_inbox_open.set(!@sfbase.bookmark_inbox_open.untracked())
     }
     "board" => board_go(src, w)
     "chats" | "mine" | "watching" | "hidden" => {
@@ -470,7 +484,7 @@ fn rail_go_told(src : Source, w : Workspace, place : String, tell : (String, () 
       })
     p => @sfbase.go_place(p, kept=true) |> ignore
   }
-  if place != "attention" {
+  if place != "attention" && place != "bookmarks" {
     let target_serial = if app.nav.top() is @sfbase.Page::Home && place != "board" { None } else { Some(app.nav.top_stay().0) }
     @sfbase.bar_placed_wide(from, place, target_serial?)
   }
@@ -481,7 +495,7 @@ fn rail_go_told(src : Source, w : Workspace, place : String, tell : (String, () 
 /// place apart (board_rail_key: where it stands among the rest, "closed" where it is not in `items`, nothing where it
 /// stands where it starts), in the same change.
 fn rail_keep(src : Source, ws : String, items : Array[String]) -> Unit {
-  let rest = items.filter(fn(i) { i != "board" })
+  let rest = items.filter(fn(i) { i != "board" && i != "bookmarks" })
   let said : Map[String, Json] = { "rails": Json::object(Map::from_array([(ws, Json::array(rest.map(fn(i) { Json::string(i) })))])) }
   if @sfbase.board_feature.get() {
     let at = match items.search_by(fn(i) { i == "board" }) {
@@ -545,6 +559,7 @@ let rail_slop : Double = 4.0
 fn rail_icon(place : String) -> String {
   match place {
     "attention" => "bell"
+    "bookmarks" => "pin"
     "chats" => "chats"
     "board" => "view-columns"
     "mine" => "user"

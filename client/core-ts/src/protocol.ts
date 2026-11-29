@@ -214,6 +214,8 @@ export const TOPICS = {
   chatFeedback: { station: S, session: S },
   chatThings: { station: S, thread: ["u64", "req"], q: ["string", "skip"] },
   chatOutline: { station: S, thread: ["u64", "req"] },
+  chatBookmarks: { station: S, thread: ["u64", "req"] },
+  workspaceBookmarks: { scope: S },
   chatSubchats: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], q: S },
   imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"] },
   longJobs: { scope: S },

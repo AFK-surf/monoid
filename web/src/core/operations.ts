@@ -43,6 +43,11 @@ export interface OperationParams {
   "chat.rename": { session?: string | null | undefined; title?: string | null | undefined; thread?: number | null | undefined };
   "chat.regenerateTitle": { thread: number };
   "chat.selectionIntent": { thread: number; selection: string; messageTs?: string | null | undefined; author?: string | null | undefined };
+  "bookmark.create": { thread: number; anchorSeq: number; anchorTs?: string | null | undefined; quote?: string | null | undefined; title?: string | null | undefined; comment?: string | null | undefined; mentions?: string[] | null | undefined };
+  "bookmark.comment": { thread: number; bookmarkId: string; text: string; mentions?: string[] | null | undefined };
+  "bookmark.resolve": { thread: number; bookmarkId: string; resolved: boolean };
+  "bookmark.read": { thread: number; bookmarkId: string };
+  "bookmark.delete": { thread: number; bookmarkId: string };
   "chat.pin": { pinned?: boolean | null | undefined; session: string };
   "chat.relayPlaces": { thread: number };
   "chat.relay": { thread: number; connect?: string | null | undefined; channel?: string | null | undefined; link?: string | null | undefined; note?: string | null | undefined; join?: boolean | null | undefined };
@@ -269,6 +274,11 @@ export function bindStationOperations(call: Call) {
     chatRename: <T = unknown>(params: OperationParams["chat.rename"] = {}) => call("chat.rename", params) as Promise<T>,
     chatRegenerateTitle: <T = unknown>(params: OperationParams["chat.regenerateTitle"]) => call("chat.regenerateTitle", params) as Promise<T>,
     chatSelectionIntent: <T = unknown>(params: OperationParams["chat.selectionIntent"]) => call("chat.selectionIntent", params) as Promise<T>,
+    bookmarkCreate: <T = unknown>(params: OperationParams["bookmark.create"]) => call("bookmark.create", params) as Promise<T>,
+    bookmarkComment: <T = unknown>(params: OperationParams["bookmark.comment"]) => call("bookmark.comment", params) as Promise<T>,
+    bookmarkResolve: <T = unknown>(params: OperationParams["bookmark.resolve"]) => call("bookmark.resolve", params) as Promise<T>,
+    bookmarkRead: <T = unknown>(params: OperationParams["bookmark.read"]) => call("bookmark.read", params) as Promise<T>,
+    bookmarkDelete: <T = unknown>(params: OperationParams["bookmark.delete"]) => call("bookmark.delete", params) as Promise<T>,
     chatPin: <T = unknown>(params: OperationParams["chat.pin"]) => call("chat.pin", params) as Promise<T>,
     chatRelayPlaces: <T = unknown>(params: OperationParams["chat.relayPlaces"]) => call("chat.relayPlaces", params) as Promise<T>,
     chatRelay: <T = unknown>(params: OperationParams["chat.relay"]) => call("chat.relay", params) as Promise<T>,

@@ -36,7 +36,7 @@ fn topic_policy_param_str(params : Json, key : String) -> String? {
 }
 
 ///|
-/// Whether topic `name` is one of the 127 protocol topics in `client/core-ts/src/protocol.ts`.
+/// Whether topic `name` is one of the 129 protocol topics in `client/core-ts/src/protocol.ts`.
 #warnings("-unused_value") // verified by sfbase/topic_policy_wbtest.mbt
 fn topic_policy_known(name : String, _params : Json) -> Bool {
   match name {
@@ -116,6 +116,8 @@ fn topic_policy_known(name : String, _params : Json) -> Bool {
     "chatFeedback" => true
     "chatThings" => true
     "chatOutline" => true
+    "chatBookmarks" => true
+    "workspaceBookmarks" => true
     "chatSubchats" => true
     "imageNear" => true
     "longJobs" => true

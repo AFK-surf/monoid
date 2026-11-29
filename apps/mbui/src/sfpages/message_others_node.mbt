@@ -13,6 +13,7 @@ pub(all) struct MessageShare {
   link : () -> String
   words : () -> String
   go : () -> Unit
+  bookmark : (() -> Unit)?
 }
 
 ///|
@@ -97,7 +98,7 @@ fn message_others_node(
                   @sfbase.message_more.set(k)
                   lit_for.val = k
                   @sf.menu(
-                    @sfbase.message_items(@signals.untracked(s.link), @signals.untracked(s.words), s.go),
+                    @sfbase.message_items(@signals.untracked(s.link), @signals.untracked(s.words), s.go, bookmark=s.bookmark),
                     from=Node(room),
                     along=End,
                   )

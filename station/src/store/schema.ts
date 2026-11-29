@@ -658,6 +658,43 @@ CREATE TABLE IF NOT EXISTS host_15m (
   cpus INTEGER NOT NULL,
   mem_total_kib INTEGER NOT NULL
 ) WITHOUT ROWID;
+-- Collaborative bookmarks anchored to a message in a thread (routes/bookmarks.ts): human-only annotations, @mentions,
+-- and side discussions that never wake agents or enter agent context.
+CREATE TABLE IF NOT EXISTS thread_bookmarks (
+  id TEXT PRIMARY KEY,
+  thread INTEGER NOT NULL,
+  anchor_seq INTEGER NOT NULL,
+  anchor_ts TEXT NOT NULL DEFAULT '',
+  quote TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  mentions TEXT NOT NULL DEFAULT '[]',
+  resolved_at INTEGER,
+  resolved_by TEXT,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS thread_bookmarks_by_thread ON thread_bookmarks (thread, updated_at DESC);
+CREATE INDEX IF NOT EXISTS thread_bookmarks_updated ON thread_bookmarks (updated_at DESC);
+CREATE TABLE IF NOT EXISTS thread_bookmark_comments (
+  id TEXT PRIMARY KEY,
+  bookmark_id TEXT NOT NULL,
+  thread INTEGER NOT NULL,
+  author TEXT NOT NULL,
+  author_name TEXT NOT NULL DEFAULT '',
+  text TEXT NOT NULL,
+  mentions TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS thread_bookmark_comments_bm ON thread_bookmark_comments (bookmark_id, created_at ASC);
+CREATE TABLE IF NOT EXISTS thread_bookmark_reads (
+  bookmark_id TEXT NOT NULL,
+  viewer TEXT NOT NULL,
+  read_at INTEGER NOT NULL,
+  PRIMARY KEY (bookmark_id, viewer)
+);
+CREATE INDEX IF NOT EXISTS thread_bookmark_reads_viewer ON thread_bookmark_reads (viewer, bookmark_id);
 `;
 
 /// Each message as it reads now: its latest edit's words, files and quotes.

@@ -622,6 +622,100 @@ fn outline_body(
     }
   })
   |> ignore
+  // Collaborative bookmarks toggle (`全部 / 书签`) inside Outline panel when `bookmarks_feature` is ON
+  let show_bookmarks : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
+  v.show(fn() { @sfbase.bookmarks_feature.get() }, at_once=true, fn(seg) {
+    seg.row(Is(true)).fills_across(Is(true)).padding(Is((12.0, 4.0, 12.0, 4.0))).gap(Is(6.0)) |> ignore
+    @sf.filter_toggle_chip_node(seg, fn() { @sf.t("web-main.bookmarks.outlineAll") }, fn() { !show_bookmarks.get() }, fn() { show_bookmarks.set(false) }) |> ignore
+    @sf.filter_toggle_chip_node(
+      seg,
+      fn() {
+        let n = @sfbase.chat_bookmarks_of(src, r, thread).length()
+        if n > 0 { @sf.t("web-main.bookmarks.outlineBookmarks") + " (" + n.to_string() + ")" } else { @sf.t("web-main.bookmarks.outlineBookmarks") }
+      },
+      fn() { show_bookmarks.get() },
+      fn() { show_bookmarks.set(true) },
+    )
+    |> ignore
+  })
+  // When `书签` tab is chosen inside Outline, show all collaborative bookmarks in this chat (including agent-message bookmarks)
+  v.show(fn() { @sfbase.bookmarks_feature.get() && show_bookmarks.get() }, at_once=true, fn(bm_wrap) {
+    bm_wrap.fills_across(Is(true)).padding(Is((10.0, 6.0, 10.0, 10.0))).gap(Is(6.0)) |> ignore
+    let list_sig = @signals.computed(fn(_) { @sfbase.chat_bookmarks_of(src, r, thread) }, same=fn(a, b) { a == b })
+    bm_wrap.owns(fn() { list_sig.dispose() }) |> ignore
+    bm_wrap.show(fn() { list_sig.get().is_empty() }, at_once=true, fn(em) {
+      em.padding(Is((8.0, 16.0, 8.0, 16.0))).lines_up(Is(Some(Middle))) |> ignore
+      @sf.words_node(em, fn() { @sf.t("web-main.bookmarks.empty") }, fn() { bm_empty_words }) |> ignore
+    })
+    bm_wrap.each(fn() { list_sig.get() }, fn(b) { b.id }, fn(slot, bm_sig) {
+      @sf.action_box_node(
+        slot,
+        fn() {
+          let b = bm_sig.get()
+          if b.title != "" { b.title } else { @sf.t("web-main.bookmarks.title") }
+        },
+        fn(_) {
+          let b = @signals.untracked(fn() { bm_sig.get() })
+          close()
+          @sfbase.bookmark_jump_to(src, r, thread, b.anchor_seq, b.id)
+        },
+        fn(row) {
+          row
+          .row(Is(true))
+          .fills_across(Is(true))
+          .radius(Is(@sf.row_corner))
+          .padding(Is((8.0, 8.0, 8.0, 8.0)))
+          .gap(Is(8.0))
+          .lines_up(Is(Some(Middle)))
+          .ground(By(fn() {
+            if row.pointed_in() {
+              @sf.theme().p.hover
+            } else if bm_sig.get().unread && !bm_sig.get().resolved {
+              bm_tint_ground()
+            } else {
+              0L
+            }
+          }))
+          |> ignore
+          bm_avatar_node(
+            row,
+            fn() {
+              let b = bm_sig.get()
+              if b.created_by_name != "" { b.created_by_name } else { b.created_by }
+            },
+            20.0,
+          )
+          row.box(fn(tw) {
+            tw.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).gap(Is(2.0)) |> ignore
+            @sf.words_node(
+              tw,
+              fn() {
+                let b = bm_sig.get()
+                if b.title != "" { b.title } else { b.quote }
+              },
+              fn() { bm_row_title_words },
+            )
+            |> ignore
+            @sf.words_node(
+              tw,
+              fn() {
+                let b = bm_sig.get()
+                let who = if b.created_by_name != "" { b.created_by_name } else { b.created_by }
+                who + " · " + b.comments.length().to_string() + " 条讨论"
+              },
+              fn() { bm_muted_line_words },
+            )
+            |> ignore
+          })
+          |> ignore
+          row.show(at_once=true, fn() { bm_sig.get().unread && !bm_sig.get().resolved }, fn(u) {
+            bm_solid_pill_node(u, fn() { @sf.t("web-main.bookmarks.mentionYou") })
+          })
+        },
+      )
+      |> ignore
+    })
+  })
   // while not all of the chat is on the device (the outline's, or what is found's), said so over the rows, as the
   // chat's find says it at its bar
   let bringing = fn() {

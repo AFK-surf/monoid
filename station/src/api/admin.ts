@@ -21,6 +21,7 @@ import { routes as usage } from "./routes/usage.ts";
 import { routes as sessions } from "./routes/sessions.ts";
 import { routes as events } from "./routes/events.ts";
 import { routes as marks } from "./routes/marks.ts";
+import { routes as bookmarkRoutes } from "./routes/bookmarks.ts";
 import { routes as updates } from "./routes/updates.ts";
 import { routes as accounts } from "./routes/accounts.ts";
 import { routes as xshare } from "./routes/xshare.ts";
@@ -63,6 +64,8 @@ import { tr } from "../ops/i18n.ts";
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
 /// dismissed), which change nothing anyone else sees.
 const OWN_MARKS = /^\/*threads\/+[^/]+\/+(read|hidden|muted|dismissed|closed-card)(?:\/.*)?$/;
+/// Bookmark read receipts (POST /threads/:id/bookmarks/:bid/read): viewer's own mark, allowed for read-only members.
+const OWN_BOOKMARK_READ = /^\/*threads\/+[^/]+\/+bookmarks\/+[^/]+\/+read\/?$/;
 /// Reads that send what the client holds (routes/changed.ts), and several reads in one (`batch`).
 const READS = /^\/*(changed\/+(chats|threads|sessions|shared)|batch)$/;
 /// What a batch may read (POST /batch): the history a client brings onto its device in the background, each a read
@@ -73,7 +76,7 @@ const BATCH_AT_ONCE = 4;
 
 /// Whether `r` is one a read-only member may make: reads (GET, HEAD, and a list's changes), and their own marks.
 export function readOnlyMay(r: { method: string; path: string }): boolean {
-  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && OWN_MARKS.test(r.path)) || (r.method === "POST" && READS.test(r.path));
+  return r.method === "GET" || r.method === "HEAD" || (r.method === "PUT" && OWN_MARKS.test(r.path)) || (r.method === "POST" && (READS.test(r.path) || OWN_BOOKMARK_READ.test(r.path)));
 }
 
 export type Handler = (r: Request, args: string[]) => Promise<Answer>;
@@ -187,7 +190,7 @@ export class Admin {
       packed: deps.packed,
     };
     this.tools = tools;
-    this.routes = [...chats(tools), ...projectRoutes(tools, cloud), ...usage(tools), ...sessions(tools), ...events(tools), ...marks(tools), ...hub(tools),
+    this.routes = [...chats(tools), ...projectRoutes(tools, cloud), ...usage(tools), ...sessions(tools), ...events(tools), ...marks(tools), ...bookmarkRoutes(tools), ...hub(tools),
       ...(config ? networkSettings({ config, changed: () => deps.events?.overviewChanged(), ...(data !== undefined ? { restart: pageRestart(data, deps.restartFront) } : {}) }) : []),
       ...(config ? deviceTools({ config, changed: () => deps.events?.overviewChanged() }) : []),
       ...(cloud && data !== undefined ? workspaces({ cloud, data, changed: () => deps.events?.overviewChanged() }) : []),

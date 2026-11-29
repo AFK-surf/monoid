@@ -85,6 +85,7 @@ pub fn fixture_chat_tabs(mode : String) -> Map[String, Json] {
     "chat-letters-side" => { "ws1/st1:s-c1": kept("letters") }
     "chat-things-side" => { "ws1/st1:s-c1": kept("things") }
     "chat-jobs-side" => { "ws1/st1:s-c1": kept("jobs") }
+    "bookmarks-sidepanel" => { "ws1/st1:s-c1": kept("bookmarks") }
     "chat-subchats-panel" => { "ws1/st1:s-c1": kept("subchats") }
     "chat-files-side" => { "ws1/st1:s-c1": kept("files") }
     "chat-drive-side" => { "ws1/st1:s-c1": kept("drive:[\"ws1/st1\"]") }
@@ -130,6 +131,7 @@ pub fn fixture_tabs_shown(mode : String) -> Map[String, Json] {
   match mode {
     "chat-screen-tab" | "chat-browser-tab" | "chat-browser-agent-driving" => { "ws1/st1:s-c1": { "open": ["screen:[\"ws-1/st-1\",\"browser:tab-1\"]"], "shown": "screen:[\"ws-1/st-1\",\"browser:tab-1\"]" } }
     "chat-tabs-side" => { "ws1/st1:s-c1": { "open": ["s-c1", "jobs"], "shown": "jobs" } }
+    "bookmarks-sidepanel" => { "ws1/st1:s-c1": { "open": ["bookmarks"], "shown": "bookmarks" } }
     "chat-terminal-side" => { "ws1/st1:s-c1": { "open": ["terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]", "s-c1"], "shown": "terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]" } }
     "chat-view-side" | "chat-view-side-md-long" | "chat-view-side-md-wide" | "chat-view-side-image" | "chat-view-side-video" | "chat-view-side-audio" | "chat-view-side-mbui" | "chat-view-side-memory-mbui" => {
       let tab = fixture_view_tab(mode)
@@ -207,7 +209,7 @@ pub fn fixture_tabs_call(f : Fixture, name : String, params : Json) -> Result[Js
     _ => ""
   }
   let existing_open = items(f.tabs_shown.get(key), "open")
-  if tab_str.has_prefix("terminal:") || existing_open.any(fn(x) { x is String(s) && s.has_prefix("terminal:") }) {
+  if tab_str.has_prefix("terminal:") || tab_str == "bookmarks" || existing_open.any(fn(x) { x is String(s) && (s.has_prefix("terminal:") || s == "bookmarks") }) {
     let cur : Array[String] = []
     for x in existing_open {
       if x is String(s) && !cur.contains(s) {
@@ -2256,6 +2258,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
       }
     // a chat's files downloaded (downloads_fixture.mbt)
     "downloads" => Some(fixture_downloads_topic())
+    // collaborative bookmarks & workspace @mentions (bookmarks_fixture.mbt)
+    "chatBookmarks" | "workspaceBookmarks" => fixture_bookmarks_topic(f, name, params)
     // the phone's 共享调试 as a request's card for it goes by: its switch on (chat-phone-off, chat-phone-step-off: off);
     // this device off the person's own lock, its request to be approved first (chat-phone-outside), or no lock of
     // theirs yet, the request as the core says it then: nothing first (chat-phone-none). Granted on the phone (-linked-,
@@ -3024,6 +3028,7 @@ let fixture_experimental_features : Array[(String, Bool)] = [
   ("board", false),
   ("selectionIntent", false),
   ("cmdQuote", false),
+  ("bookmarks", false),
 ]
 
 ///|
@@ -3075,6 +3080,8 @@ fn fixture_experimental_items_json(test_channel : Bool, on : Map[String, Bool]) 
 fn fixture_experimental(mode : String) -> Map[String, Bool] {
   if board_mode(mode) {
     { "board": true }
+  } else if mode.has_prefix("bookmarks-") && mode != "bookmarks-off" && mode != "bookmarks-settings" {
+    { "bookmarks": true }
   } else {
     Map([])
   }
@@ -3820,6 +3827,9 @@ pub fn fixture(mode : String) -> Source {
               match fixture_card_call(f, name, params) {
                 Some(r) => done(r)
                 None =>
+              match fixture_bookmarks_call(f, name, params) {
+                Some(r) => done(r)
+                None =>
               match fixture_chat_call(f, name, params) {
                 Some(r) => done(r)
                 None if name == "link.parse" =>
@@ -3829,6 +3839,7 @@ pub fn fixture(mode : String) -> Source {
                     Some(r) => done(r)
                     None => done(Err({ "code": "unknown_call", "message": "这份假数据没有 " + name }))
                   }
+              }
               }
               }
           }

@@ -1632,6 +1632,8 @@ let en : Map[String, String] = {
   "web-pages.drive.viewAll": "View all files",
   "web-pages.experimental.board.description": "View chats in columns by status, station, or person and manage pending tasks; turning it off returns to the chat list",
   "web-pages.experimental.board.title": "Board view for chats",
+  "web-pages.experimental.bookmarks.description": "Bookmark any spot in a chat, @mention workspace teammates, and discuss in a human-only side thread without waking AI (off by default)",
+  "web-pages.experimental.bookmarks.title": "Collaborative Bookmarks",
   "web-pages.experimental.cmdQuote.description": "Hold ⌘ (Ctrl on Windows/Linux) and hover over message text to highlight and underline a sentence, then click to quote it into the composer",
   "web-pages.experimental.cmdQuote.title": "Hold ⌘/Ctrl to highlight & quote text",
   "web-pages.experimental.enabledCount": "{n} on",

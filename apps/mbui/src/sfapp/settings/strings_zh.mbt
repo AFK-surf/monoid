@@ -1595,6 +1595,8 @@ let zh : Map[String, String] = {
   "web-pages.drive.viewAll": "查看所有文件",
   "web-pages.experimental.board.description": "在主页按状态、机器或成员分列查看对话并管理待派发事项；关闭后自动退回普通对话列表",
   "web-pages.experimental.board.title": "对话列表看板视图",
+  "web-pages.experimental.bookmarks.description": "标记对话任意位置、@ 工作区同事，并在不触发 AI 的微型讨论里协作沟通（默认关闭）",
+  "web-pages.experimental.bookmarks.title": "协作书签",
   "web-pages.experimental.cmdQuote.description": "按住 ⌘（Windows/Linux 为 Ctrl）悬停消息文本时高亮并显示下划线，点击直接加入输入框引用",
   "web-pages.experimental.cmdQuote.title": "按住 ⌘/Ctrl 点击引用文本",
   "web-pages.experimental.enabledCount": "已开 {n} 项",

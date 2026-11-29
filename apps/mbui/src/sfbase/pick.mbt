@@ -114,9 +114,21 @@ pub fn share_offer(x : Double, y : Double, go : () -> Unit, link : String, words
 }
 
 ///|
-/// A message's own items (its ⋯, its right click's): its words, link and turn's picture, where each exists.
-pub fn message_items(link : String, words : String, go : () -> Unit) -> Array[@sf.MenuItem?] {
+/// A message's own items (its ⋯, its right click's): its words, link, optional collaborative bookmark action, and turn's picture.
+pub fn message_items(link : String, words : String, go : () -> Unit, bookmark? : (() -> Unit)? = None) -> Array[@sf.MenuItem?] {
   let items : Array[@sf.MenuItem?] = []
+  match bookmark {
+    Some(bm) if bookmarks_feature.get() =>
+      items.push(
+        Some(
+          @sf.menu_item_of(@sf.t("web-main.bookmarks.createAction"), icon="pin", fn() {
+            pick_clear()
+            bm()
+          }),
+        ),
+      )
+    _ => ()
+  }
   if words.trim(chars=" \n\t") != "" {
     items.push(
       Some(

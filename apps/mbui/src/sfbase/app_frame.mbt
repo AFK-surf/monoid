@@ -43,6 +43,15 @@ pub fn features_from_prefs(prefs : Json?) -> Unit {
     cmd_quote_told.val = cq
     cmd_quote_feature.set(cq)
   }
+  let bm = @settings.feature_from(prefs, "bookmarks")
+  if bm != bookmarks_told.val {
+    let was_on = bookmarks_told.val
+    bookmarks_told.val = bm
+    bookmarks_feature.set(bm)
+    if was_on && !bm {
+      bookmarks_transient_reset()
+    }
+  }
 }
 
 ///|
@@ -54,6 +63,9 @@ let selection_intent_told : Ref[Bool] = Ref(false)
 
 ///|
 let cmd_quote_told : Ref[Bool] = Ref(false)
+
+///|
+let bookmarks_told : Ref[Bool] = Ref(false)
 
 ///|
 /// Light or dark, as this device is set (the prefs' `appearance`), or as the system is (@hostapi.system_dark)
@@ -554,6 +566,7 @@ fn app_frame_reset() -> Unit {
   board_told.val = false
   selection_intent_told.val = false
   cmd_quote_told.val = false
+  bookmarks_told.val = false
   attention.told = false
   attention.visible = false
   attention.focused = false

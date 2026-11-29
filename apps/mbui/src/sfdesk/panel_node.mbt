@@ -12,7 +12,7 @@
 /// Whether `front` (one the panel shows: side_shows) is one of the chat's agents' histories.
 fn side_history_tab(front : String) -> Bool {
   front != "" &&
-  !(front is ("jobs" | "files" | "letters" | "things" | "subchats")) &&
+  !(front is ("jobs" | "files" | "letters" | "things" | "subchats" | "bookmarks")) &&
   tab_service(front) is None &&
   tab_file(front) is None &&
   station_tab(front) is None &&
@@ -53,7 +53,7 @@ fn side_tab_passive(front : String) -> Bool {
 ///|
 /// Whether `front` is one of the chat's own tabs made as nodes (side_own_node): 任务, agent 往来, 图片、文件和链接.
 fn side_own_tab(front : String) -> Bool {
-  front is ("jobs" | "letters" | "things" | "subchats")
+  front is ("jobs" | "letters" | "things" | "subchats" | "bookmarks")
 }
 
 ///|
@@ -854,6 +854,8 @@ fn side_own_node(
         let first = @signals.untracked(fn() { @sfbase.chat_view_now(src, r) })
         guard first is Some(first) else { return }
         letters_tab_node(t, src, r, th, fn() { @sfbase.chat_view_now(src, r).unwrap_or(first) }, tips)
+      } else if tab == "bookmarks" {
+        bookmarks_tab_node(t, src, r, th)
       } else {
         @sfpages.things_node(t, src, r, th, fn(seq) { @sfbase.go_to(r, seq) }, beside=true)
       }

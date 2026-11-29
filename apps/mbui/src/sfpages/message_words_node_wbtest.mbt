@@ -387,7 +387,7 @@ test "someone else's: their picture out in the margin before the name, the time 
 /// What the fixture's message offers of itself (MessageShare): its key, a link, its words; its turn shared counted in
 /// `went`.
 fn said_share(m : Message, went : Ref[Int]) -> MessageShare {
-  { key: fn() { "m:ts5" }, link: fn() { "https://app.still.fail/m/5" }, words: fn() { m.text }, go: fn() { went.val += 1 } }
+  { key: fn() { "m:ts5" }, link: fn() { "https://app.still.fail/m/5" }, words: fn() { m.text }, go: fn() { went.val += 1 }, bookmark: None }
 }
 
 ///|
