@@ -2112,6 +2112,49 @@ test("a borrowed subscription's host answers out of order: a Pro one asked first
   }
 });
 
+test("a borrowed subscription's host unreachable for a moment keeps nothing: a Free answer asked before still lands", async () => {
+  const data = temp("plan-borrowed-grace");
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    profiles: [{ id: "bx", runtime: "claude", home: "homes/bx", access: { kind: "subscription" }, models: ["gpt-6-luna"], share: { id: "s1", borrowed: true, host: "H" } }],
+    connects: [],
+  }));
+  let calls = 0;
+  let held: (() => void) | null = null;
+  const pro = { check: { state: "ok" as const, detail: "pro", modelsPlan: "pro", models: ["gpt-6-luna", "gpt-6.2-astra"], checkedAt: 1 }, quota: { state: "ok", windows: [], detail: null, checkedAt: 1, plan: "pro" } };
+  const free = { check: { state: "ok" as const, detail: "free", modelsPlan: "free", models: ["gpt-6-luna"], checkedAt: 2 }, quota: { state: "ok", windows: [], detail: null, checkedAt: 2, plan: "free" } };
+  const shared = {
+    status: async () => {
+      calls++;
+      if (calls === 1) return pro;
+      if (calls === 2) {
+        // (asked first, its Free answer late)
+        await new Promise<void>((go) => { held = go; });
+        return free;
+      }
+      // (asked after, in the background: the host unreachable a moment)
+      throw new Error("host unreachable");
+    },
+    view: () => null,
+  };
+  const t = await rig({ data, shared: shared as any, readQuota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }) });
+  try {
+    await t.accounts.check("bx");
+    assert.ok(t.profile("bx")!.models.includes("gpt-6.2-astra"));
+    const late = t.accounts.check("bx");
+    await until(() => held !== null, "the first asked");
+    await t.accounts.refreshQuota("bx");
+    assert.equal(calls, 3);
+    assert.ok(t.profile("bx")!.models.includes("gpt-6.2-astra"), "the check of before stands through the moment");
+    held!();
+    await late;
+    await settle();
+    assert.equal(t.accounts.health("bx").check?.modelsPlan, "free");
+    assert.ok(!t.profile("bx")!.models.includes("gpt-6.2-astra"));
+  } finally {
+    await t.close();
+  }
+});
+
 test("a check kept from before modelsPlan (Pro models, no plan) is read again on a Free allowance after the upgrade", async () => {
   const data = temp("plan-legacy");
   const db = join(data, "stillfail.db");

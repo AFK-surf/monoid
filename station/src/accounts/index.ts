@@ -1782,7 +1782,8 @@ export class Accounts {
       if (check.state === "ok" && !kept && (check.models?.length ?? 0) > 0 && plan !== "") check.modelsPlan = plan;
       else if (previous?.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
     }
-    if (!this.checkLatest(id, order)) return this.checks.get(id) ?? check;
+    if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
+    this.checkKept(id, order);
     this.keepCheck(id, check);
     // One never asked yet (just made, however): its allowance now, not at the next round.
     if (check.state === "ok" && !this.quotas.has(id)) this.background.spawn(() => this.refreshQuota(id));
@@ -1798,7 +1799,8 @@ export class Accounts {
     const older = () => this.checks.get(profile.id) ?? { state: "unknown", detail: "", models: null, checkedAt: 0 };
     try {
       const got = await this.deps.shared!.status(profile);
-      if (!this.checkLatest(profile.id, order)) return older();
+      if (this.checkStale(profile.id, order)) return older();
+      this.checkKept(profile.id, order);
       this.borrowedUnreachableSince.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
@@ -1822,7 +1824,7 @@ export class Accounts {
       }
       this.refreshMissingBorrowedResetDetails(profile);
     } catch (e) {
-      if (!this.checkLatest(profile.id, order)) return older();
+      if (this.checkStale(profile.id, order)) return older();
       const host = this.deps.shared!.hostName?.(profile) ?? "";
       const previous = this.checks.get(profile.id);
       const now = this.background.now();
@@ -1837,6 +1839,7 @@ export class Accounts {
           return previous;
         }
       }
+      this.checkKept(profile.id, order);
       check = { state: "failed", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
       if (previous !== undefined && previous.models !== null) {
         check.models = previous.models;
@@ -2052,12 +2055,15 @@ export class Accounts {
     return order;
   }
 
-  /// Whether the check of `order` answering now is to be kept: none started after it was kept already (a list asked
-  /// under Pro answering after a Free one is older news). Kept: it is the latest.
-  private checkLatest(id: string, order: number): boolean {
-    if (order < (this.checksKept.get(id) ?? 0)) return false;
+  /// Whether the check of `order` answering now is older news: one started after it was kept already (a list asked
+  /// under Pro answering after a Free one).
+  private checkStale(id: string, order: number): boolean {
+    return order < (this.checksKept.get(id) ?? 0);
+  }
+
+  /// The check of `order` is kept (only as something of it is: one answering with what stood before keeps nothing).
+  private checkKept(id: string, order: number) {
     this.checksKept.set(id, order);
-    return true;
   }
 
   /// Whether subscription `id`'s models were read under another plan than the one an allowance names now: its check's
