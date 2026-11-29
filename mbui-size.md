@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [26202440f](https://github.com/AFK-surf/monoid/commit/26202440f19824b9b71cd99669c46d8487295d78) feat(ui): trim CJK line-edge punctuation, space in | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.51 | 142.39 |
 | [6adb141f2](https://github.com/AFK-surf/monoid/commit/6adb141f2365c6096f458ffb1da79aec93ec686f) fix(ui): align bracket selection and reuse text la | 2.99 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.49 | 133.3 |
 | [5fe35b142](https://github.com/AFK-surf/monoid/commit/5fe35b1425dcd1c4b52c9ed2a30d046cf42d27bf) feat(station): add JobsHost and RemoteHost to stat | 2.99 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.44 | 113.85 | 137.68 |
 | [b94d922b3](https://github.com/AFK-surf/monoid/commit/b94d922b3f40447efa5e505a1577e4bc47e43326) fix(ui): pair quotes past apostrophes, bound width | 2.99 | 4.1 | 17.42 | 39.71 | 62.06 | 34.89 | 71.44 | 113.85 | 137.68 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0617e5c35](https://github.com/AFK-surf/monoid/commit/0617e5c3517452ada225160a43ee2e7ed7beca26) feat(station): post chat notice when an account st | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.76 | 139.59 |
 | [d536ee5d0](https://github.com/AFK-surf/monoid/commit/d536ee5d02ecf50c56bc60c39e79b8e6f219ca10) feat(mbui,ui): redesign Medium/Large viewer top ba | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.26 | 129.29 |
 | [77675ed38](https://github.com/AFK-surf/monoid/commit/77675ed38adc966ad633a77d8aa8cf3c69218dcc) fix(station,pion-station): match client overview/h | 2.99 | 4.09 | 17.39 | 39.68 | 61.97 | 34.86 | 71.36 | 113.2 | 135.83 |
-| [6348c4b79](https://github.com/AFK-surf/monoid/commit/6348c4b790613b048b039db48f63226aad842a8c) feat(core,mbui,station): drop Report and offer Con | 2.99 | 4.09 | 17.39 | 39.68 | 61.97 | 34.86 | 71.36 | 113.2 | 135.83 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [26202440f](https://github.com/AFK-surf/monoid/commit/26202440f19824b9b71cd99669c46d8487295d78) feat(ui): trim CJK line-edge punctuation, space in | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.03 |
 | [6adb141f2](https://github.com/AFK-surf/monoid/commit/6adb141f2365c6096f458ffb1da79aec93ec686f) fix(ui): align bracket selection and reuse text la | 0.6 | 0.79 | 3.07 | 4.1 | 7.63 | 2.26 | 6.39 | 58.85 |
 | [5fe35b142](https://github.com/AFK-surf/monoid/commit/5fe35b1425dcd1c4b52c9ed2a30d046cf42d27bf) feat(station): add JobsHost and RemoteHost to stat | 0.6 | 0.79 | 3.07 | 4.09 | 7.62 | 2.26 | 6.39 | 58.84 |
 | [b94d922b3](https://github.com/AFK-surf/monoid/commit/b94d922b3f40447efa5e505a1577e4bc47e43326) fix(ui): pair quotes past apostrophes, bound width | 0.6 | 0.79 | 3.07 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0617e5c35](https://github.com/AFK-surf/monoid/commit/0617e5c3517452ada225160a43ee2e7ed7beca26) feat(station): post chat notice when an account st | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.43 |
 | [d536ee5d0](https://github.com/AFK-surf/monoid/commit/d536ee5d02ecf50c56bc60c39e79b8e6f219ca10) feat(mbui,ui): redesign Medium/Large viewer top ba | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [77675ed38](https://github.com/AFK-surf/monoid/commit/77675ed38adc966ad633a77d8aa8cf3c69218dcc) fix(station,pion-station): match client overview/h | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
-| [6348c4b79](https://github.com/AFK-surf/monoid/commit/6348c4b790613b048b039db48f63226aad842a8c) feat(core,mbui,station): drop Report and offer Con | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.92 |
