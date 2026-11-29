@@ -277,7 +277,8 @@ test "a picture looked at elsewhere: its own bar, as it was" {
   let t = native_chat(951.0, 669.0, false, mode="chat-preview-image")
   t.run_for(@ui.move_most_ms)
   assert_false(@sf.native_over.up)
-  assert_true(t.find("界面草图.png") is Some(_))
+  assert_true(t.query(@ui.Role::Image, label="界面草图.png") is Some(_))
+  assert_true(t.query(@ui.Role::Button, label=@sf.t("web-main.preview.info")) is Some(_))
 }
 
 ///|

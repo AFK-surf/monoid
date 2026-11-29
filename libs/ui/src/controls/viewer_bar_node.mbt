@@ -19,6 +19,37 @@ pub fn viewer_bars_at_once_lend(parent : @view.View, at_once : (Double) -> Bool)
 }
 
 ///|
+/// Backdrop drawn behind a frameless `viewer_bar_node` title: none for standalone non-overlay bars (`opened_head_node`,
+/// `screen_bars_node`, `viewer_frame`, `tab_full_node`, `viz_page`) and images, a progressive soft scroll-edge blur for
+/// scrollable documents (`reader_node`, non-image `image_bar`), or a lightweight zero-blur dark top gradient over video
+/// frames (`player_node`).
+#derive(Eq)
+pub(all) enum ViewerBarBackdrop {
+  NoBackdrop
+  ScrollEdge
+  DarkScrim
+}
+
+///|
+/// Lent backdrop mode for `viewer_bar_node` (defaults to `NoBackdrop` so non-overlay bars never spill over content).
+let viewer_bar_backdrop_lent : @view.Lent[() -> ViewerBarBackdrop] = @view.Lent::new()
+
+///|
+/// Lend a `ViewerBarBackdrop` policy to `viewer_bar_node` descendants under `parent`.
+pub fn viewer_bar_backdrop_lend(parent : @view.View, backdrop : () -> ViewerBarBackdrop) -> Unit {
+  parent.lends(viewer_bar_backdrop_lent, backdrop) |> ignore
+}
+
+///|
+/// Active backdrop policy for `viewer_bar_node` `n`.
+fn viewer_bar_backdrop(n : @view.View) -> ViewerBarBackdrop {
+  match n.lent(viewer_bar_backdrop_lent) {
+    Some(f) => f()
+    None => NoBackdrop
+  }
+}
+
+///|
 /// Whether a viewer's bar or way in `n` comes or goes at once at the moment of the change being told.
 fn viewer_bars_at_once(n : @view.View) -> Bool {
   match n.lent(viewer_bars_at_once_lent) {
@@ -28,18 +59,21 @@ fn viewer_bars_at_once(n : @view.View) -> Bool {
 }
 
 ///|
-/// The bar across the top in `parent` (a layer over the viewer's, all of its room): a progressive blur soft scroll-edge
-/// backdrop, 45 high under the room's top (`top`: a tablet's status bar); the way back first as a 36pt circular liquid
-/// glass button (18pt radius: centered chevron, `back` as its accessible label and hover tooltip, `went` as it is
-/// pressed), clear of the system's window buttons on the left or of rounded window corners (`window_corner_past`);
-/// `name` and `meta` under it in the middle, as wide as they are, where the file is (`title`, none: "") its tip while
-/// the pointer is over them; what `tools` makes in the 36pt full-capsule liquid glass pill (18pt radius, concentric
-/// 16pt inner tool corner) at its end, clear of the app's own window buttons or of rounded window corners
-/// (`window_corner_past`). There while `hidden` holds not (gone up its height and faded over 240 ms, eased out, from
-/// where it is at the moment it is told, and back so; at once with motion reduced or where its viewer says so:
-/// viewer_bars_at_once), as far in as `shown` says of the node as it is drawn (the viewer's fade). A press on it where
-/// nothing of it takes one is its own, moving the window while it has none of the system's title bar (the app's own top
-/// row). Its tips in `tips`. The bar's node.
+/// The bar across the top in `parent` (a layer over the viewer's, all of its room): 45 high under the room's top
+/// (`top`: a tablet's status bar); the way back first as a 36pt circular liquid glass button (18pt radius: centered
+/// chevron, `back` as its accessible label and hover tooltip, `went` as it is pressed), clear of the system's window
+/// buttons on the left or of rounded window corners (`window_corner_past`). Beside it on the left: when `name` is
+/// non-empty (documents, readers, code), a frameless single-line middle-truncated title (with optional baseline-aligned
+/// `meta` and soft progressive top scroll-edge backdrop so scrolled text melts cleanly underneath), leaving the center
+/// open for content and window dragging; when `name` is empty and `meta` is non-empty (multi-image counter such as
+/// `5 / 5`), a compact 36pt single-line liquid glass counter pill beside the back button with zero scroll-edge scrim;
+/// when both are empty (single image), only the back button on the left and full open sky in the center. At the right
+/// end, what `tools` makes in the 36pt full-capsule liquid glass pill (18pt radius, concentric 16pt inner tool corner),
+/// clear of the app's own window buttons or of rounded window corners (`window_corner_past`). There while `hidden`
+/// holds not (gone up its height and faded over 240 ms, eased out, from where it is at the moment it is told, and back
+/// so; at once with motion reduced or where its viewer says so: viewer_bars_at_once), as far in as `shown` says of the
+/// node as it is drawn (the viewer's fade). A press on it where nothing of it takes one is its own, moving the window
+/// while it has none of the system's title bar (the app's own top row). Its tips in `tips`. The bar's node.
 #callsite(autofill(loc))
 pub fn viewer_bar_node(
   parent : @view.View,
@@ -59,8 +93,7 @@ pub fn viewer_bar_node(
   middle_shown? : () -> Bool = fn() { true },
   loc~ : SourceLoc,
 ) -> @view.View {
-  // (what stands in the name's place while `middle_shown` says so (a screen's tabs: viewer_bar's `middle`), the way
-  // back as wide as it alone then)
+  // (what stands in the name's place while `middle_shown` says so (a screen's tabs: viewer_bar's `middle`))
   let held = fn() { middle is Some(_) && middle_shown() }
   // (hidden as it is made: gone whole, not gone up; its way a motion's, there at once with motion reduced)
   let gone = @motion.NodeWay::new(if @signals.untracked(hidden) { 1.0 } else { 0.0 })
@@ -85,11 +118,34 @@ pub fn viewer_bar_node(
       |> ignore
       // (the app's own top row while the window has none of the system's: not full screen)
       b.moves_window(By(@ui.window_inset_now)) |> ignore
+      // soft progressive scroll-edge behind frameless scrollable-document titles (explicitly opted in by overlay callers)
+      b.show(at_once=true, fn() { !held() && name() != "" && viewer_bar_backdrop(b) == ScrollEdge }, fn(edge) {
+        edge.over(Is(true)).lies_along(Is(Start)) |> ignore
+        top_scroll_edge_node(
+          edge,
+          fn(_) { top() + viewer_bar_h + bar_over() + @ui.Space::px(S4) },
+          fn(_) { viewer_bar_h + bar_over() + @ui.Space::px(S4) },
+          bg=fn() { ink().ground },
+          shield=false,
+        )
+        |> ignore
+      })
+      // lightweight zero-blur dark top gradient over bright or dark video frames (`player_node`)
+      b.show(at_once=true, fn() { !held() && name() != "" && viewer_bar_backdrop(b) == DarkScrim }, fn(scrim) {
+        scrim
+        .over(Is(true))
+        .lies_along(Is(Start))
+        .width_share(Is(1.0))
+        .height(By(fn() { Some(top() + viewer_bar_h + bar_over() + @ui.Space::px(S6)) }))
+        .fades(By(fn() { (0.0, 0.0, 0.0, viewer_bar_h + bar_over() + @ui.Space::px(S6)) }))
+        |> ignore
+        scrim.box(fn(fill) {
+          fill.width_share(Is(1.0)).height_share(Is(1.0)).ground(Is(0x00000099L)).points(Is(false)) |> ignore
+        })
+        |> ignore
+      })
       // (its ground on under the status bar where the system's bars are over the window: a tablet's)
       b.box(fn(s) { s.height(By(fn() { Some(top()) })) |> ignore }) |> ignore
-      // (what the window's buttons take of each side, the system's at its left (a Mac's), the app's at its right
-      // (Windows', Linux's): the way back's and the tools' sides given what the other side has more, so the name
-      // stands in the window's middle whichever side they are on; short of room, that given first)
       let left_edge = fn() {
         bar_start_in() +
         (if @ui.window_keys_left_now() { viewer_buttons_w + @ui.Space::px(S4) } else { 0.0 })
@@ -109,108 +165,127 @@ pub fn viewer_bar_node(
         |> ignore
         // clear of the window's buttons at its left, the system's (not in full screen)
         row.show(@ui.window_keys_left_now, fn(k) { k.width(Is(Some(viewer_buttons_w))) |> ignore })
-        // the circular way back, at its start; stays 36pt so the middle title pill truncates first
+        // left cluster: circular 36pt back button + either compact counter pill (images) or frameless left-aligned title
         row.box(fn(start) {
-          // (as wide as the tools' side, whatever each holds: the middle in the window's middle, viewer_bar's grow)
           start
           .row(Is(true))
           .lines_up(Is(Some(Middle)))
-          .basis(By(fn() { if held() { None } else { Some(dmax(0.0, right_edge() - left_edge())) } }))
+          .gap(By(fn() { @ui.Space::px(if name() == "" { S2 } else { S3 }) }))
           .grow(By(fn() { if held() { 0.0 } else { 1.0 } }))
-          // (short of room, what it was given for the other side's buttons given back first, before the name is cut;
-          // a way back in it keeps room for its circular 36pt chevron button so the middle title pill truncates first)
-          .shrink(By(fn() { if held() || back() != "" { 1.0 } else { viewer_side_gives } }))
+          .shrink(Is(1.0))
           .min_width(By(fn() { Some(if back() != "" { bar_back_side } else { 0.0 }) }))
           |> ignore
-          // (no way back where there is nowhere to go back to: a page alone in a window of its own, whose window's own
-          // close closes it; its room kept, the name in the middle as ever)
           start.show(fn() { back() != "" }, fn(k) { back_node(k, back, ink, went, tips) |> ignore })
+          // compact 36pt liquid glass counter capsule (e.g. "5 / 5") when no title is shown in the bar
+          start.show(at_once=true, fn() { !held() && name() == "" && meta() != "" }, fn(pill_slot) {
+            let counter = pill_slot.box(fn(m) {
+              m
+              .row(Is(true))
+              .lines_up(Is(Some(Middle)))
+              .lies_along(Is(Middle))
+              .min_height(Is(Some(bar_back_side)))
+              .padding(Is((@ui.Space::px(S3_5), @ui.Space::px(S1), @ui.Space::px(S3_5), @ui.Space::px(S1))))
+              .radius(Is(1.0e6))
+              .shrink(Is(0.0))
+              |> ignore
+              @glass.liquid_capsule_decorate(
+                m,
+                glass=fn(_) { viewer_bar_pill_glass(ink()) },
+                shadow=glass_control_shadow,
+                solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) },
+                clips=true,
+              )
+              |> ignore
+              m.box(fn(l) {
+                l
+                .words(By(meta))
+                .words_look(By(fn() { bar_words(Ui, L6, 600) }))
+                .ink(By(fn() { ink().ink }))
+                .says(By(fn() { Some(@view.said(@view.Role::Text, label=meta())) }))
+                |> ignore
+              })
+              |> ignore
+            })
+            tip_node(tips, counter, title, within=true) |> ignore
+          })
+          // frameless single-line title beside the back button (documents, readers, code)
+          start.show(at_once=true, fn() { !held() && name() != "" }, fn(title_slot) {
+            title_slot.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+            let title_box = title_slot.box(fn(m) {
+              m
+              .row(Is(true))
+              .lines_up_baseline(Is(true))
+              .gap(Is(@ui.Space::px(S2)))
+              .shrink(Is(1.0))
+              .min_width(Is(Some(0.0)))
+              .max_width(Is(Some(viewer_title_most)))
+              |> ignore
+              m.box(fn(n) {
+                n
+                .words(By(name))
+                .words_look(By(fn() { bar_words(Ui, L6, 600) }))
+                .cuts(Is(true))
+                .allow_ellipsis(Is(true))
+                .cut_middle(Is(true))
+                .shrink(Is(1.0))
+                .min_width(Is(Some(0.0)))
+                .ink(By(fn() { ink().ink }))
+                .says(By(fn() { Some(@view.said(@view.Role::Text, label=name())) }))
+                |> ignore
+              })
+              |> ignore
+              m.show(at_once=true, fn() { meta() != "" }, fn(l) {
+                l
+                .words(By(meta))
+                .words_look(By(fn() { bar_words(Caption, L4, 400) }))
+                .cuts(Is(true))
+                .allow_ellipsis(Is(true))
+                // keep short status badges (e.g. "控制", "1 / 5") intact while name middle-truncates first
+                .shrink(By(fn() { if meta().length() <= 6 { 0.0 } else { 1.0 } }))
+                .min_width(Is(Some(0.0)))
+                .ink(By(fn() { ink().muted }))
+                .says(By(fn() { Some(@view.said(@view.Role::Text, label=meta())) }))
+                |> ignore
+              })
+            })
+            // Path tooltip when provided, else full filename (shown only when middle-truncated via shows_words_now/words_cut_now)
+            tip_node(
+              tips,
+              title_box,
+              fn() {
+                let tip_text = title()
+                if tip_text != "" { tip_text } else { name() }
+              },
+              within=true,
+            )
+            |> ignore
+          })
         })
         |> ignore
-        row.pick(at_once=true, held, fn(slot, is_held) {
-          slot
-          .shrink(Is(if is_held { 1.0 } else { 8.0 }))
-          .min_width(Is(Some(0.0)))
-          .grow(Is(if is_held { 1.0 } else { 0.0 }))
-          |> ignore
+        // middle: custom slot (e.g. remote screen browser tabs) mounted only when held, avoiding a redundant S4 gap
+        row.show(at_once=true, held, fn(slot) {
+          slot.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
           match middle {
-            // what stands in the name's place (a screen's tabs): grown between the way back and the tools
-            Some(made) if is_held => {
+            Some(made) => {
               slot.row(Is(true)).lines_up(Is(Some(Middle))).clips(Is(true)) |> ignore
               made(slot)
             }
-            _ => {
-              // the middle: floating liquid glass title capsule (hidden when both name and meta are empty)
-              slot.show(at_once=true, fn() { name() != "" || meta() != "" }, fn(pill_slot) {
-                pill_slot.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-                let middle = pill_slot.box(fn(m) {
-                  m
-                  .lines_up(Is(Some(Middle)))
-                  .lies_along(Is(Middle))
-                  .min_height(Is(Some(36.0)))
-                  .padding(Is((12.0, 2.0, 12.0, 2.0)))
-                  .radius(Is(1.0e6))
-                  .max_width(By(fn() {
-                    Some(dmax(viewer_none, width() - (left_edge() + right_edge() + 2.0 * @ui.Space::px(S4))))
-                  }))
-                  .shrink(Is(1.0))
-                  .min_width(Is(Some(0.0)))
-                  |> ignore
-                  @glass.liquid_capsule_decorate(
-                    m,
-                    glass=fn(_) { viewer_bar_pill_glass(ink()) },
-                    shadow=glass_control_shadow,
-                    solid_edge=fn() { viewer_bar_pill_solid_edge(ink()) },
-                    clips=true,
-                  )
-                  |> ignore
-                  m.box(fn(n) {
-                    n
-                    .words(By(name))
-                    .words_look(By(fn() { bar_words(Ui, if meta() != "" { L5 } else { L6 }, 600) }))
-                    .cuts(Is(true))
-                    .allow_ellipsis(Is(true))
-                    .min_width(Is(Some(0.0)))
-                    .ink(By(fn() { ink().ink }))
-                    .says(By(fn() { Some(@view.said(@view.Role::Text, label=name())) }))
-                    |> ignore
-                  })
-                  |> ignore
-                  m.show(fn() { meta() != "" }, fn(l) {
-                    l
-                    .words(By(meta))
-                    .words_look(By(fn() { bar_words(Caption, L4, 400) }))
-                    .cuts(Is(true))
-                    .allow_ellipsis(Is(true))
-                    .min_width(Is(Some(0.0)))
-                    .ink(By(fn() { ink().muted }))
-                    .says(By(fn() { Some(@view.said(@view.Role::Text, label=meta())) }))
-                    |> ignore
-                  })
-                })
-                // (where the file is, over its name while the pointer is there)
-                tip_node(tips, middle, title, within=true) |> ignore
-              })
-            }
+            None => ()
           }
         })
-        // (short of room, the tools kept whole: the way back and the name give way)
+        // right tools pill: kept intact while the left title gives way first; preserves side balance when `held`
         row.box(fn(end) {
-          // (its tools kept whole, the way back and the name giving way first: viewer_bar's keep; what of them may leave
-          // (View::drops: a file's keys in a window of its own at its least) leaving into their ⋯ before that, the rest
-          // kept whole: View::fits)
           end
           .row(Is(true))
           .lines_up(Is(Some(Middle)))
           .gap(Is(keys_apart()))
-          .basis(By(fn() { Some(dmax(0.0, left_edge() - right_edge())) }))
-          .grow(Is(1.0))
-          .shrink(Is(viewer_side_gives))
+          .basis(By(fn() { if held() { Some(dmax(0.0, left_edge() - right_edge())) } else { None } }))
+          .grow(By(fn() { if held() { 1.0 } else { 0.0 } }))
+          .shrink(By(fn() { if held() { viewer_side_gives } else { 0.0 } }))
           .fits(Is(true))
           .keeps_held(Is(true))
           |> ignore
-          // (at its end, nothing before them but what is left: viewer_bar_end's justify end)
-          end.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
+          end.show(at_once=true, held, fn(g) { g.grow(Is(1.0)) |> ignore })
           let pill_corner = bar_tools_pill_corner
           end.box(fn(pill) {
             pill
@@ -249,10 +324,13 @@ pub fn viewer_bar_node(
 }
 
 ///|
-/// How much more readily the way back's and the tools' sides give way than the name, short of room
-/// (viewer_bar_node's): what each was given for the window's buttons on the other side goes before a letter of the
-/// name is cut.
+/// How much more readily a side gives way than the center in `player_node`'s bar.
 let viewer_side_gives : Double = 10000.0
+
+///|
+/// Maximum width of the left-aligned frameless title cluster in `viewer_bar_node`, keeping the center open for window
+/// dragging even on ultra-wide windows.
+let viewer_title_most : Double = 420.0
 
 ///|
 /// Padding inside the right tools liquid glass pill (`2.0`, matching `window_keys_pill_pad`: 32pt tools + 2×2pt = 36pt).

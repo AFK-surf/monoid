@@ -2036,6 +2036,7 @@ fn desk_player_node(
         joined([pn.pl.which(), file_size(file.size), f], " · ")
       }
       viewer_bar_watch_back(b, fn(v) { pn.watch_focus(v) })
+      viewer_bar_backdrop_lend(b, fn() { if picture() { DarkScrim } else { NoBackdrop } })
       viewer_bar_node(
         b,
         back_label,

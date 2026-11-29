@@ -1333,7 +1333,7 @@ fn beside_window_rect(t : @ui.Tester, wid : Int, role : @ui.Role, label : String
 }
 
 ///|
-test "大屏: a file's tab in a window of its own on a Mac and on Windows, its buttons in its top row, at 960 × 720 and at its least 420 × 320: nothing the audit finds; its name in its middle; Windows' own buttons on its bar's line after 移到侧边; at its least its keys in its ⋯; its own close button and Ctrl+W close it, the tab let go" {
+test "大屏: a file's tab in a window of its own on a Mac and on Windows, its buttons in its top row, at 960 × 720 and at its least 420 × 320: nothing the audit finds; its name at its start; Windows' own buttons on its bar's line after 移到侧边; at its least its keys in its ⋯; its own close button and Ctrl+W close it, the tab let go" {
   for platform in [0, 3] {
     let corner = if platform == 3 { 8.0 } else { 16.0 }
     let at = "platform \{platform}"
@@ -1346,11 +1346,16 @@ test "大屏: a file's tab in a window of its own on a Mac and on Windows, its b
     let wid = t.windows_beside()[0].0
     t.run_for(@ui.move_most_ms)
     assert_eq(beside_window_audit(t, wid), [], msg="\{at}, 960 × 720: \{Repr(beside_window_audit(t, wid))}")
-    // its name in the window's middle, whichever side the window's buttons are on
+    // its name frameless and left-aligned at the bar's start, clear of macOS left window buttons on platform 0
     let name = Ref(None)
     t.in_window(wid, fn() { name.val = t.words().iter().find_first(fn(w) { w.0 == "说明.md" }) })
     match name.val {
-      Some((_, x, _, w, _, _)) => assert_true(((x + w / 2.0) - 480.0).abs() < 2.0, msg="\{at}: its name at \{x}, \{w} wide")
+      Some((_, x, _, w, _, _)) =>
+        if platform == 0 {
+          assert_true(x >= 80.0 && x + w < 480.0, msg="\{at}: its name at \{x}, \{w} wide")
+        } else {
+          assert_true(x >= 12.0 && x <= 28.0 && x + w < 480.0, msg="\{at}: its name at \{x}, \{w} wide")
+        }
       None => fail("\{at}: no name in its bar")
     }
     let beside = beside_window_rect(t, wid, Button, @sf.t("web-main.preview.moveBeside"))

@@ -170,8 +170,14 @@ fn image_layer(n : @view.View, src : Source, vw : Viewer, stage : () -> (Double,
   vw.tree_layers += 1
   let layer = vw.tree_layers
   vw.in_tree = true
+  n.reacts(live, fn(active) {
+    if !active {
+      close_viewer_info(serial=vw.serial)
+    }
+  })
   n.owns(fn() {
     if vw.tree_layers == layer {
+      close_viewer_info(serial=vw.serial)
       vw.in_tree = false
       (vw.hold_off)()
       vw.hold_off = fn() {  }
@@ -395,6 +401,7 @@ fn image_layer(n : @view.View, src : Source, vw : Viewer, stage : () -> (Double,
     n.box(fn(canvas) {
       canvas
       .over(Is(true))
+      .says(By(fn() { Some(@view.said(@view.Role::Image, label=vw.file.name)) }))
       .alpha(By(fn() {
         // (its picture the window's tree's flight: whole, its fade what is round it alone, Viewer::tree_way_told)
         if vw.tree_way.get() {
@@ -1722,12 +1729,33 @@ fn image_bar(h : @view.View, src : Source, vw : Viewer, stage : () -> (Double, D
   let focus_seen : Map[@view.NodeId, Bool] = Map([])
   let watch_focus = fn(v : @view.View) { watch_bar_focus_node(v, vw, focus_seen) }
   @sf.viewer_bar_watch_back(h, watch_focus)
+  @sf.viewer_bar_backdrop_lend(h, fn() {
+    if vw.shown_kind() == Some(KImage) {
+      NoBackdrop
+    } else {
+      ScrollEdge
+    }
+  })
   let bar = @sf.viewer_bar_node(
     h,
     fn() { vw.desk_back(src) },
-    fn() { vf_title(vw) },
-    fn() { vf_meta(vw, src) },
-    fn() { if vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) || vw.file.path.has_prefix("draft:") { "" } else { vw.file.path } },
+    fn() { if vw.shown_kind() == Some(KImage) { "" } else { vf_title(vw) } },
+    fn() { if vw.shown_kind() == Some(KImage) { vf_place(vw, src) } else { "" } },
+    fn() {
+      if vw.shown_kind() == Some(KMbui) || is_mbui_viz(vw.file.name) {
+        ""
+      } else if vw.shown_kind() == Some(KImage) {
+        if vw.file.path.has_prefix("draft:") || vw.file.path == "" {
+          vw.file.name
+        } else {
+          vw.file.path
+        }
+      } else if vw.file.path.has_prefix("draft:") {
+        ""
+      } else {
+        vw.file.path
+      }
+    },
     // (marking, there: Viewer::bars_shown; anything but a picture's stays)
     fn() { vw.shown_kind() == Some(KImage) && !vw.bars_shown() },
     fn(node) { vw.shown_on(node) },
@@ -1746,7 +1774,7 @@ fn image_bar(h : @view.View, src : Source, vw : Viewer, stage : () -> (Double, D
       // (its tools; marking, marking's actions in their place)
       row.show(fn() { !marked() }, fn(r) {
         r.row(Is(true)).lines_up(Is(Some(Middle))).gap(Is(@sf.keys_apart())) |> ignore
-        image_tools(r, src, vw, ink, corner, tips, watch_focus~)
+        image_tools(r, src, vw, ink, corner, tips, watch_focus~, show_info=true)
       })
       row.show(marked, fn(r) { marks_actions_node_of(r, vw, ink, tips) })
     },
@@ -1812,6 +1840,7 @@ fn image_tools(
   tips : @sf.TipLayer,
   seg_most? : () -> Double? = fn() { None },
   watch_focus? : (@view.View) -> Unit = fn(_) {  },
+  show_info? : Bool = false,
 ) -> Unit {
   let whole = fn() { vw.bytes.get() is Some(_) }
   let dl = fn() { vw.download(src) }
@@ -1893,6 +1922,33 @@ fn image_tools(
       ),
     )
   })
+  // 文件信息: anchored popover (Medium/Large) or sheet (Small) with full wrapped filename and structured metadata
+  row.show(fn() { show_info && !is_mini_app() && !vw.coming() }, fn(r) {
+    let btn_ref : Ref[@view.View?] = Ref(None)
+    let btn = @sf.tool_node(
+      r,
+      fn() {
+        {
+          icon: "info",
+          label: @sf.t("web-main.preview.info"),
+          on: pv_info_open.get() == vw.serial,
+          disabled: false,
+        }
+      },
+      ink,
+      corner,
+      fn() {
+        if pv_info_open.untracked() == vw.serial {
+          close_viewer_info(serial=vw.serial)
+        } else {
+          open_viewer_info(vw, src, btn_ref.val)
+        }
+      },
+      tip=tips,
+    )
+    btn_ref.val = Some(btn)
+    watch_focus(btn)
+  })
   // 在访达中显示: where this file is on this device (local station or downloaded here)
   row.show(fn() { @hostapi.reveals_files() && !is_mini_app() && !vw.coming() && vw.saved_path() != "" }, fn(r) {
     watch_focus(
@@ -1923,6 +1979,157 @@ fn image_tools(
       ),
     )
   })
+}
+
+///|
+/// Compact read-only metadata row style inside the viewer's file-info popover: matches `quiet_row_top`'s horizontal
+/// inset and gap without forcing interactive 44pt button height on non-interactive key-value lines.
+// kept across runs: a value (no field of it changes)
+let viewer_info_row_style : @ui.Style = @ui.css("row w=Full py=S1_5 gap=S3 align=AStart").then(@ui.style(px=@sf.room_of(@sf.text_in)))
+
+///|
+/// Full filename style inside the viewer's file-info popover: wrapped Semibold Ui so long screenshot names read whole.
+// kept across runs: a value (no field of it changes)
+let viewer_info_name_words : @ui.TextStyle = @ui.text_style(size=Ui, weight=Semibold, leading=L6, color=Fg, wrap=true)
+
+///|
+/// Value style for single-line structured rows in the viewer's file-info popover.
+// kept across runs: a value (no field of it changes)
+let viewer_info_value_words : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, color=Fg, wrap=true, tabular=true)
+
+///|
+/// Wrapped path style in the viewer's file-info popover.
+// kept across runs: a value (no field of it changes)
+let viewer_info_path_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color=Muted, wrap=true)
+
+///|
+/// Anchored popover (Medium/Large) or bottom sheet (Small) showing the full wrapped filename and structured file
+/// metadata (dimensions, size, format, position, path with one-click copy) for viewer `vw`.
+fn open_viewer_info(vw : Viewer, src : Source, anchor : @view.View?) -> Unit {
+  close_viewer_info()
+  pv_info_open.set(vw.serial)
+  let from = match anchor {
+    Some(v) => @sf.Anchor::Node(v)
+    None => @sf.Anchor::Unanchored
+  }
+  @sf.panel_nodes(
+    @sf.t("web-main.preview.info"),
+    from~,
+    w=320.0,
+    gone=fn() {
+      if pv_info_open.untracked() == vw.serial {
+        pv_info_panel.val = 0
+        pv_info_open.set(0)
+      }
+    },
+    fn(v, _close) {
+      let place = fn() { vf_place(vw, src) }
+      let dims = fn() {
+        match vf_image_dims(vw) {
+          Some((w, h)) => "\{w} × \{h}"
+          None => ""
+        }
+      }
+      let size = fn() {
+        let n = vf_file_size(vw)
+        if n > 0.0 { @sf.file_size(n) } else { "" }
+      }
+      let format = fn() { vf_format_label(vw) }
+      let path = fn() {
+        if vw.file.path.has_prefix("draft:") { "" } else { vw.file.path }
+      }
+      let has_meta = fn() {
+        place() != "" || dims() != "" || size() != "" || format() != "" || path() != ""
+      }
+      @sf.quiet_card_node(v, last=fn() { true }, fn(card) {
+        let label_w = fn() {
+          let labels : Array[String] = []
+          if place() != "" {
+            labels.push(@sf.t("web-main.preview.position"))
+          }
+          if dims() != "" {
+            labels.push(@sf.t("web-main.preview.dimensions"))
+          }
+          if size() != "" {
+            labels.push(@sf.t("web-main.preview.size"))
+          }
+          if format() != "" {
+            labels.push(@sf.t("web-main.preview.format"))
+          }
+          if path() != "" {
+            labels.push(@sf.t("web-main.preview.path"))
+          }
+          @sf.labels_across(card, labels)
+        }
+        // Full wrapped filename at the top of the card (never truncated)
+        card.box(fn(head) {
+          head
+          .padding(Is((@sf.text_in, @ui.Space::px(S1), @sf.text_in, @ui.Space::px(S2))))
+          |> ignore
+          @sf.words_node(head, fn() { vw.file.name }, fn() { viewer_info_name_words }) |> ignore
+        })
+        |> ignore
+        // Hairline separator only when structured metadata rows follow
+        card.show(at_once=true, has_meta, fn(sep) {
+          sep
+          .padding(Is((@sf.text_in, @ui.Space::px(S1), @sf.text_in, @ui.Space::px(S1_5))))
+          |> ignore
+          sep.box(fn(line) { @sf.style_node(line, fn() { @sf.rule_line }) }) |> ignore
+        })
+        let info_row = fn(label_key : String, val : () -> String) {
+          card.show(at_once=true, fn() { val() != "" }, fn(slot) {
+            @sf.quiet_row_node(
+              slot,
+              fn() { @sf.t(label_key) + " " + val() },
+              look=viewer_info_row_style,
+              fn(row) {
+                @sf.row_label_node(row, @sf.t(label_key), label_w)
+                row.box(fn(val_box) {
+                  val_box.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+                  @sf.words_node(val_box, val, fn() { viewer_info_value_words }) |> ignore
+                })
+                |> ignore
+              },
+            )
+            |> ignore
+          })
+        }
+        info_row("web-main.preview.position", place)
+        info_row("web-main.preview.dimensions", dims)
+        info_row("web-main.preview.size", size)
+        info_row("web-main.preview.format", format)
+        card.show(at_once=true, fn() { path() != "" }, fn(slot) {
+          @sf.quiet_row_node(
+            slot,
+            fn() { @sf.t("web-main.preview.copyPath") },
+            look=@sf.quiet_row_top,
+            press=fn() { copy_out(path(), said=@sf.t("web-pages.drive.pathCopied")) },
+            fn(row) {
+              @sf.row_label_node(row, @sf.t("web-main.preview.path"), label_w)
+              row.box(fn(val_box) {
+                val_box.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+                @sf.on_baseline(
+                  @sf.words_node(val_box, path, fn() { viewer_info_path_words }),
+                  Ui,
+                  Meta,
+                  own_leading=L5,
+                )
+                |> ignore
+              })
+              |> ignore
+              row.box(fn(ic) {
+                @sf.quiet_first_line(ic)
+                @sf.icon_node(ic, "copy", 14.0, By(fn() { @sf.theme().p.subtle })) |> ignore
+              })
+              |> ignore
+            },
+          )
+          |> ignore
+        })
+      })
+    },
+  )
+  pv_info_panel.val = @sf.last_presented()
 }
 
 ///|

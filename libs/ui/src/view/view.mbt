@@ -460,6 +460,9 @@ struct Node {
   mut parent : Int
   /// A last-resort ellipsis in its own words was deliberately allowed, without changing their sizing.
   mut allow_ellipsis : Bool
+  /// Single-line words truncate in the middle (preserving file extensions and trailing grapheme clusters) when laid out
+  /// narrower than their full width, computed from actual laid-out width (`Tree::shorter_in`).
+  mut cut_middle : Bool
   /// Whether `View::offset_snapped` snaps `look.dx`/`look.dy` onto `Tree::pixel_grid` (half-up) in `Tree::place`.
   mut offset_snap : Bool
   /// its words, and all made in it, at the size they are said, whatever the system's size of words (View::box's
@@ -2161,6 +2164,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.went = None
       n.parent = parent
       n.allow_ellipsis = false
+      n.cut_middle = false
       n.offset_snap = false
       n.words_as_said = words_as_said
       n.slot = false
@@ -2325,6 +2329,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
         look: { ground: 0L, ground_over: 0L, ink: 0L, words: "", words_drawn: None, words_look: words_plain, runs: [], runs_look: runs_plain, runs_pressed: -1, runs_picked: (0, 0), runs_marks: [], shadow: (0.0, 0.0, 0L), halo: (0.0, 0L), rects: [], shapes: [], tint: 0L, lines: [], edge: (0.0, 0L), ring: (0.0, 0.0, 0L), focus_ring: None, image: None, image_for: (0.0, 0.0), image_cover: false, image_contain: false, image_cover_at: None, image_fade: false, stretch: 0.0, image_in: None, radius: 0.0, corners: None, glass: None, adaptive_ink: false, content_lens: @paint.ContentLens::none(), alpha: 1.0, dx: 0.0, dy: 0.0, sx: 0.0, sy: 0.0, scale: 1.0, pivot: At(0.5, 0.5), scale_shift: 0.0, scale_peak: 0.0, scale_for_beside: true, turn: 0.0, turn_drawn: false, fades: (0.0, 0.0, 0.0, 0.0), drawn_off: (0.0, 0.0), drawn_exact: false, ground_drawn: ground_as_laid, cut_soft: false, drawn_as: "", clips: false, clips_past: 0.0, fades_past_in: None, fades_past: 0.0, words_center: false, words_breaks: false, words_optical: false, words_tabular: None, glyphs_said: 0, ellipsis_past: false, picture: None },
         parent,
         allow_ellipsis: false,
+        cut_middle: false,
         offset_snap: false,
         words_as_said,
         kids: [],
@@ -4560,6 +4565,7 @@ priv enum Prop {
   WordsOptical
   WordsTabular
   ContentLens
+  CutMiddle
 }
 
 ///|
@@ -4681,6 +4687,7 @@ impl Show for Prop with output(self, logger) {
       WordsOptical => "WordsOptical"
       WordsTabular => "WordsTabular"
       ContentLens => "ContentLens"
+      CutMiddle => "CutMiddle"
     },
   )
 }
@@ -4837,6 +4844,7 @@ fn Prop::ord(self : Prop) -> Int {
     ContentLens => 108
     AdaptiveInk => 109
     FitKeeps => 110
+    CutMiddle => 111
   }
 }
 
@@ -16056,8 +16064,8 @@ fn Tree::walk(self : Tree, at : Int, gen : Int, holder_laid : Bool) -> Unit {
       n.drawn_stale = true
     }
   }
-  // (where it says shorter words, or drew some: what it draws decided anew, its own where it says none now)
-  if laid && (n.shorter.length() > 0 || n.look.words_drawn is Some(_)) {
+  // (where it says shorter words, cuts in the middle, or drew some: what it draws decided anew, its own where it says none now)
+  if laid && (n.shorter.length() > 0 || n.cut_middle || n.look.words_drawn is Some(_)) {
     self.shorter_in(at)
   }
   self.place(at)
@@ -16413,24 +16421,124 @@ fn shorter_w_by(
 }
 
 ///|
-/// What node `at` shows where it says shorter words (View::shorter), as it is laid out: its words where they have the
-/// room it is laid out in, else the first of the shorter ones that has, else the last (cut short there where it lets
-/// its words be: View::allow_ellipsis), as an old view's one-line words are (said_in): drawn so, read out, found and
-/// measured as its words.
+/// Middle-truncate `s` to fit within the laid-out width predicate `fits`, splitting strictly on UAX #29 extended
+/// grapheme cluster boundaries (`@text.graphemes`) so combining marks, Hangul Jamo, and emoji sequences are never torn.
+/// When `s` ends with a file extension (a dot within the last 12 clusters, excluding a leading dotfile prefix), keeps
+/// the extension and trailing stem clusters while binary-searching the widest fitting head prefix so the result fits
+/// with a single ellipsis and never triggers a second tail ellipsis at paint time.
+fn words_middle_cut(s : String, fits : (String) -> Bool) -> String {
+  let g = @text.graphemes(s)
+  let k = g.length() - 1
+  if k <= 1 {
+    return s
+  }
+  let slice = fn(a : Int, b : Int) -> String {
+    if a >= b { "" } else { s.unsafe_substring(start=g[a], end=g[b]) }
+  }
+  let mut dot = -1
+  let scan_from = if k > 12 { k - 12 } else { 1 }
+  for i = k - 1; i >= scan_from; i = i - 1 {
+    if g[i + 1] - g[i] == 1 && s.unsafe_substring(start=g[i], end=g[i + 1]) == "." {
+      dot = i
+      break
+    }
+  }
+  let best_head = fn(max_head : Int, tail : String) -> Int {
+    if max_head < 1 {
+      return 0
+    }
+    if !fits(slice(0, 1) + "…" + tail) {
+      return 0
+    }
+    let mut lo = 1
+    let mut hi = max_head
+    while lo < hi {
+      let mid = (lo + hi + 1) / 2
+      if fits(slice(0, mid) + "…" + tail) {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    lo
+  }
+  // 1. Extension-preserving path: keep `.ext` plus up to 6 trailing stem clusters before the dot while preserving
+  //    a readable head prefix (`>= 3` clusters when room allows, never letting tail stem exceed head), in a single pass.
+  if dot > 0 && dot < k - 1 {
+    let ext = slice(dot, k)
+    let ext_h = best_head(dot, ext)
+    if ext_h >= 1 {
+      let mut best_h = ext_h
+      let mut best_tail = ext
+      let min_stem_before = if dot > 6 { dot - 6 } else { 1 }
+      let want_head = if dot >= 4 { 3 } else { 1 }
+      let mut probe = dot - 1
+      while probe >= min_stem_before && probe >= want_head {
+        let cand_tail = slice(probe, k)
+        let h = best_head(probe, cand_tail)
+        let stem = dot - probe
+        if h >= want_head && h + (k - probe) < k && (h >= stem || stem <= 2) {
+          best_h = h
+          best_tail = cand_tail
+          probe -= 1
+        } else {
+          break
+        }
+      }
+      return slice(0, best_h) + "…" + best_tail
+    }
+  }
+  // 2. Balanced middle-cut fallback (no extension, hidden dotfile, or extension wider than available width).
+  let make_balanced = fn(kept : Int) -> String {
+    let head_n = (kept * 3 + 2) / 5
+    let head_n = if head_n < 1 { 1 } else { head_n }
+    let tail_n = kept - head_n
+    let tail_n = if tail_n < 1 { 1 } else { tail_n }
+    slice(0, head_n) + "…" + slice(k - tail_n, k)
+  }
+  if k >= 3 && fits(make_balanced(2)) {
+    let mut lo = 2
+    let mut hi = k - 1
+    while lo < hi {
+      let mid = (lo + hi + 1) / 2
+      if fits(make_balanced(mid)) {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    return make_balanced(lo)
+  }
+  // 3. Extremely narrow fallback: first cluster + ellipsis, or bare ellipsis.
+  if fits(slice(0, 1) + "…") {
+    return slice(0, 1) + "…"
+  }
+  "…"
+}
+
+///|
+/// What node `at` shows where it says shorter words (View::shorter) or middle-truncates (View::cut_middle), as it is
+/// laid out: its words where they have the room it is laid out in, else the first of the shorter ones that has (or the
+/// middle-truncated string fitted to its laid-out width), else the last (cut short there where it lets its words be:
+/// View::allow_ellipsis), as an old view's one-line words are (said_in): drawn so, read out, found and measured as its
+/// words.
 fn Tree::shorter_in(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   let w = n.flex.width
   let fits = fn(s : String) { (self.measure)(s, n.look.words_look, -1.0, self.words_scale_at(at)).0 <= w + 0.5 }
   let mut shown : String? = None
-  // (one line's words alone, saying shorter ones: words that wrap have the room of their lines, as an old view's do;
-  // none said now, its own)
-  if n.look.runs.is_empty() && !n.look.words_look.wrap && n.shorter.length() > 0 && !fits(n.look.words) {
-    shown = Some(n.shorter[n.shorter.length() - 1])
-    for alt in n.shorter {
-      if fits(alt) {
-        shown = Some(alt)
-        break
+  // (one line's words alone: words that wrap have the room of their lines, as an old view's do; none said now, its own)
+  if n.look.runs.is_empty() && !n.look.words_look.wrap && !fits(n.look.words) {
+    if n.shorter.length() > 0 {
+      shown = Some(n.shorter[n.shorter.length() - 1])
+      for alt in n.shorter {
+        if fits(alt) {
+          shown = Some(alt)
+          break
+        }
       }
+    } else if n.cut_middle && n.look.words != "" {
+      shown = Some(words_middle_cut(n.look.words, fits))
     }
   }
   if shown != n.look.words_drawn {
