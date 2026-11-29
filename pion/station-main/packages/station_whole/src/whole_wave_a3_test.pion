@@ -232,10 +232,28 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
   }
   wa3_assert(has_leave && has_skill && has_slack && has_feishu && has_search && has_hist, "all P0-G4 tools must be in wired_mcp_tool_names")
 
-  // Comma builtin skills come from `station_sessions::builtin_skill_names()` (excludes `stillfail-feedback` and team skills).
-  wa3_assert(is_builtin_skill("stillfail-chats"), "stillfail-chats is builtin")
-  wa3_assert(is_builtin_skill("stillfail-jobs"), "stillfail-jobs is builtin")
+  // Comma builtin skills come from `station_sessions::builtin_skill_names()` matching Node `BUILTIN_SKILLS` exact 12 items.
+  let expected_builtins : Array[String] = [
+    "stillfail-chats",
+    "stillfail-jobs",
+    "stillfail-show",
+    "stillfail-viz",
+    "stillfail-browser",
+    "stillfail-login",
+    "stillfail-vault",
+    "stillfail-cron",
+    "stillfail-github-ci",
+    "stillfail-move",
+    "stillfail-leading",
+    "stillfail-projects",
+  ]
+  let actual_builtins = station_sessions::builtin_skill_names()
+  wa3_assert(actual_builtins.length() == expected_builtins.length(), "builtin_skill_names must have exact 12 items")
+  for i in 0..<expected_builtins.length() {
+    wa3_assert(is_builtin_skill(expected_builtins[i]), "missing builtin skill: " + expected_builtins[i])
+  }
   wa3_assert(!is_builtin_skill("stillfail-feedback"), "stillfail-feedback is NOT in builtin_skill_names")
+  wa3_assert(!is_builtin_skill("stillfail-retire"), "stillfail-retire is NOT in builtin_skill_names")
   wa3_assert(!is_builtin_skill("team-deploy"), "team-deploy is not builtin")
 
   // Slack write guard reuses `station_tools::is_slack_write` (includes chat.meMessage, files.completeUploadExternal, assistant.threads.*).
@@ -248,12 +266,19 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
   wa3_assert(is_slack_write_method("assistant.threads.setStatus"), "assistant.threads.* is write")
   wa3_assert(!is_slack_write_method("conversations.history"), "conversations.history is read")
 
-  // Feishu path normalization blocks traversal, double slashes, encoded dots/slashes, and strips query before guard checks.
-  wa3_assert(normalize_feishu_api_path("/open-apis/im/v1/messages/om_1/reactions?type=emoji") == Ok("/open-apis/im/v1/messages/om_1/reactions"), "strips query cleanly")
-  wa3_assert(normalize_feishu_api_path("/open-apis/im/../auth/v3/token").is_err(), "rejects .. traversal")
-  wa3_assert(normalize_feishu_api_path("/open-apis/im/%2e%2e/auth/v3/token").is_err(), "rejects %2e traversal")
-  wa3_assert(normalize_feishu_api_path("/open-apis//im/v1/messages").is_err(), "rejects //")
-  wa3_assert(normalize_feishu_api_path("/not-open-apis/foo").is_err(), "rejects non-/open-apis/")
+  // Feishu method parsing & path normalization blocks extra spaces, '.', '..', '//', control chars (TAB), backslashes, and encoded escapes.
+  wa3_assert(
+    parse_feishu_api_method("GET /open-apis/im/v1/messages/om_1/reactions?type=emoji") == Ok(("GET", "/open-apis/im/v1/messages/om_1/reactions", "type=emoji")),
+    "parses valid verb, clean path, and query cleanly",
+  )
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/v1/x /../../../auth/v3/y").is_err(), "rejects extra space smuggling")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/./auth/v3/y").is_err(), "rejects single-dot segment")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/a\tuth/v3/y").is_err(), "rejects control char TAB")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/../auth/v3/token").is_err(), "rejects .. traversal")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/%2e%2e/auth/v3/token").is_err(), "rejects %2e traversal")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/%09/v1/messages").is_err(), "rejects percent-encoded control char")
+  wa3_assert(parse_feishu_api_method("GET /open-apis//im/v1/messages").is_err(), "rejects // empty segment")
+  wa3_assert(parse_feishu_api_method("GET /not-open-apis/foo").is_err(), "rejects non-/open-apis/")
 
   // Cross-station link scope parsing & `other_station_arg`.
   wa3_assert(
@@ -273,4 +298,92 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
 
   let fmt = format_timeline_entry(3, base_codec::json_obj([("kind", base_codec::json_str("tool")), ("text", base_codec::json_str("hello world"))]), 5)
   wa3_assert(fmt == "#3 [tool] hello…", "format_timeline_entry truncates to max_chars: " + fmt)
+}
+
+test "wave_a3 P1-8: real ConnectsOsRuntime + collect_ws_connect_meta_from_config dual-workspace isolation" {
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-wa3-iso", ConnectsCallbacks::noop())
+  // Register real Slack & Feishu connectors across two workspaces (`ws-a` and `ws-b`).
+  wa3_assert(rt.register_slack("sl-a1", "xapp-a1", "xoxb-a1", base_url="http://127.0.0.1:9991") is Ok(_), "register sl-a1")
+  wa3_assert(rt.register_slack("sl-a2", "xapp-a2", "xoxb-a2", base_url="http://127.0.0.1:9992") is Ok(_), "register sl-a2")
+  wa3_assert(rt.register_slack("sl-a-off", "xapp-off", "xoxb-off", base_url="http://127.0.0.1:9993") is Ok(_), "register sl-a-off")
+  wa3_assert(rt.register_slack("sl-secret-b", "xapp-b", "xoxb-b", base_url="http://127.0.0.1:9994") is Ok(_), "register sl-secret-b")
+  wa3_assert(rt.register_feishu("fs-a", "cli_a", "sec_a", base_url=Some("http://127.0.0.1:9995")) is Ok(_), "register fs-a")
+  wa3_assert(rt.register_feishu("fs-secret-b", "cli_b", "sec_b", base_url=Some("http://127.0.0.1:9996")) is Ok(_), "register fs-secret-b")
+
+  // Config exercises omitted `enabled` (defaults true), omitted `kind` (defaults slack), `enabled: false`,
+  // top-level `botName`, nested `slack.botName`, and `bind.runtime`.
+  let cfg_raw = base_codec::json_obj([
+    (
+      "connects",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-a1")),
+          ("workspace", base_codec::json_str("ws-a")),
+          ("botName", base_codec::json_str("AlphaBot")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-a2")),
+          ("kind", base_codec::json_str("slack")),
+          ("enabled", base_codec::json_bool(true)),
+          ("workspace", base_codec::json_str("ws-a")),
+          ("slack", base_codec::json_obj([("botName", base_codec::json_str("BetaBot"))])),
+          ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))])),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-a-off")),
+          ("enabled", base_codec::json_bool(false)),
+          ("workspace", base_codec::json_str("ws-a")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-secret-b")),
+          ("workspace", base_codec::json_str("ws-b")),
+          ("botName", base_codec::json_str("SecretB")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-a")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-a")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-secret-b")),
+          ("kind", base_codec::json_str("feishu")),
+          ("workspace", base_codec::json_str("ws-b")),
+        ]),
+      ]),
+    ),
+  ])
+  let empty_ov : Map[String, String] = Map::new()
+  let (sl_a_ids, sl_a_names, sl_a_rts) = collect_ws_connect_meta_from_config(cfg_raw, empty_ov, "ws-a", "ws-a", "slack")
+  wa3_assert(sl_a_ids.length() == 2, "ws-a has 2 enabled slack bots (omitted enabled/kind included, disabled excluded)")
+  // 1) Cross-ws explicit `via` MUST be rejected with NO fallback.
+  let r_via_xws = rt.resolve_slack_connect(sl_a_ids, Some("sl-secret-b"), None, None, sl_a_names, sl_a_rts)
+  wa3_assert(r_via_xws.is_err(), "explicit cross-ws via rejected without fallback")
+  // 2) `bot` matches both top-level `botName` and nested `slack.botName` case-insensitively.
+  wa3_assert(rt.resolve_slack_connect(sl_a_ids, None, Some("alphabot"), None, sl_a_names, sl_a_rts) == Ok("sl-a1"), "top-level botName match")
+  wa3_assert(rt.resolve_slack_connect(sl_a_ids, None, Some("BETABOT"), None, sl_a_names, sl_a_rts) == Ok("sl-a2"), "nested slack.botName match")
+  // 3) `bind.runtime` disambiguates when multiple bots exist in ws-a.
+  wa3_assert(rt.resolve_slack_connect(sl_a_ids, None, None, Some("claude"), sl_a_names, sl_a_rts) == Ok("sl-a2"), "runtime binding match")
+  // 4) Ambiguous error lists ONLY ws-a bots and NEVER leaks ws-b connect ID or botName.
+  match rt.resolve_slack_connect(sl_a_ids, None, None, None, sl_a_names, sl_a_rts) {
+    Err(msg) => {
+      wa3_assert(msg.contains("sl-a1 (AlphaBot)") && msg.contains("sl-a2 (BetaBot)"), "error lists ws-a bots: " + msg)
+      wa3_assert(!msg.contains("sl-secret-b") && !msg.contains("SecretB"), "error must NOT leak ws-b connect IDs: " + msg)
+    }
+    Ok(cid) => panic("expected ambiguity error, got " + cid)
+  }
+  // 5) Feishu rejects cross-ws connect and missing connect.
+  let (fs_a_ids, _, _) = collect_ws_connect_meta_from_config(cfg_raw, empty_ov, "ws-a", "ws-a", "feishu")
+  wa3_assert(fs_a_ids.length() == 1 && fs_a_ids[0] == "fs-a", "ws-a has only fs-a")
+  wa3_assert(
+    rt.call_feishu_api(fs_a_ids, Some("fs-secret-b"), "GET", "/open-apis/im/v1/chats", "", base_codec::json_obj([])).is_err(),
+    "feishu refuses cross-ws connect",
+  )
+  wa3_assert(
+    rt.call_feishu_api(fs_a_ids, None, "GET", "/open-apis/im/v1/chats", "", base_codec::json_obj([])).is_err(),
+    "feishu refuses missing connect",
+  )
+  rt.stop()
 }

@@ -724,22 +724,86 @@ pub fn Store::has_pending_card(
   }
 }
 
-/// Whether `thread_id` has a visible message posted by `agent` at `ts` that can serve as `about` for `need_human`:
-/// must be `author_kind = 'agent'`, `author = agent`, not a proposal, and not an already-closed/withdrawn card.
+/// Whether `thread_id` has a visible message posted by `agent` at `ts` that can serve as `about` for `need_human`
+/// (1:1 with Node `checkQuestion` in `station/src/sessions/conversations.ts:51-63`):
+/// - Must be `author_kind = 'agent'`, `author = agent`, and `proposal IS NULL`.
+/// - If carded (`card IS NOT NULL OR options IS NOT NULL`), `(thread_id, n)` must still be in
+///   `pending_cards` or `pending_system_cards` (excludes closed/withdrawn, answered, and superseded cards).
+/// - If plain text, `text.trim()` must be non-empty and no person message after `n` that reached an agent
+///   (`ANSWER_AFTER`) may exist.
 pub fn Store::is_own_visible_asking_message(
   self : Store,
   agent : String,
   thread_id : Int64,
   ts : String,
 ) -> Result[Bool, sql_db::SqlError] {
-  match self.db.first(
-    "SELECT 1 AS ok FROM entries e WHERE e.thread = ?1 AND e.ts = ?2 AND e.kind = 'message'" +
-    " AND e.author_kind = 'agent' AND e.author = ?3 AND e.proposal IS NULL" +
-    " AND NOT EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = e.thread AND c.n = e.n) LIMIT 1",
+  let row = match self.db.first(
+    "SELECT e.n, e.text, e.card, e.options FROM entries e WHERE e.thread = ?1 AND e.ts = ?2 AND e.kind = 'message'" +
+    " AND e.author_kind = 'agent' AND e.author = ?3 AND e.proposal IS NULL LIMIT 1",
     [sql_db::int64_to_json(thread_id), base_codec::json_str(ts), base_codec::json_str(agent)],
   ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(false)
+    Err(e) => return Err(e)
+  }
+  let msg_n = row_i64(row, "n")
+  let has_card = match row.get("card") {
+    Some(base_codec::Json::Null) | None => false
+    _ => true
+  }
+  let has_opts = match row.get("options") {
+    Some(base_codec::Json::Null) | None => false
+    _ => true
+  }
+  if has_card || has_opts {
+    return match self.db.first(
+      "SELECT 1 AS ok FROM pending_cards WHERE thread = ?1 AND n = ?2" +
+      " UNION ALL SELECT 1 AS ok FROM pending_system_cards WHERE thread = ?1 AND n = ?2 LIMIT 1",
+      [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(msg_n)],
+    ) {
+      Ok(Some(_)) => Ok(true)
+      Ok(None) => Ok(false)
+      Err(e) => Err(e)
+    }
+  }
+  let text = row_str(row, "text")
+  if text.trim().length() == 0 {
+    return Ok(false)
+  }
+  match self.db.first(
+    "SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2" +
+    " AND ((SELECT surface FROM threads WHERE id = ?1) = '" + STILLFAIL_SURFACE + "' OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1",
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(msg_n)],
+  ) {
+    Ok(Some(_)) => Ok(false)
+    Ok(None) => Ok(true)
+    Err(e) => Err(e)
+  }
+}
+
+/// Find the thread owning message `(surface, channel, ts)`, falling back to `thread_ts = ts`
+/// (1:1 with Node `store.ts:3158` `threadOfMessage`).
+pub fn Store::thread_of_message(
+  self : Store,
+  surface : String,
+  channel : String,
+  ts : String,
+) -> Result[Option[ThreadRow], sql_db::SqlError] {
+  let surf = own_name(surface)
+  match self.db.first(
+    "SELECT t.* FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface = ?1 AND t.channel = ?2 AND e.ts = ?3 LIMIT 1",
+    [base_codec::json_str(surf), base_codec::json_str(channel), base_codec::json_str(ts)],
+  ) {
+    Ok(Some(r)) => return Ok(Some(decode_thread_row(r)))
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  match self.db.first(
+    "SELECT * FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3 LIMIT 1",
+    [base_codec::json_str(surf), base_codec::json_str(channel), base_codec::json_str(ts)],
+  ) {
+    Ok(Some(r)) => Ok(Some(decode_thread_row(r)))
+    Ok(None) => Ok(None)
     Err(e) => Err(e)
   }
 }

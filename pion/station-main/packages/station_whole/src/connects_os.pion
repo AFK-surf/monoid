@@ -2641,13 +2641,93 @@ pub fn ConnectsOsRuntime::call_slack_api(
   }
 }
 
-/// Call Feishu OpenAPI strictly on an authorized connect ID within `allowed_ids` (same workspace).
+/// Collect authorized connect IDs, bot names, and bound runtimes for `caller_ws` and `want_kind`
+/// from raw `config.json` (1:1 with Node `config.ts:174` & `enabled_external_connects_in_config`):
+/// - Omitted/non-bool `enabled` defaults to `true`; only `enabled: false` is skipped.
+/// - `kind` defaults to `"slack"` unless explicitly `"feishu"` / `"comma"` / `"group"`.
+/// - Supports both top-level `botName` and nested `slack.botName`.
+pub fn collect_ws_connect_meta_from_config(
+  cfg_raw : base_codec::Json,
+  ws_override : Map[String, String],
+  home_workspace : String,
+  caller_ws : String,
+  want_kind : String,
+) -> (Array[String], Map[String, String], Map[String, String]) {
+  let allowed : Array[String] = []
+  let bot_names : Map[String, String] = Map::new()
+  let bound_runtimes : Map[String, String] = Map::new()
+  match base_codec::json_get(cfg_raw, "connects") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let c = xs[i]
+        match c {
+          base_codec::Json::Obj(_) => ()
+          _ => continue
+        }
+        let cid = match base_codec::json_get(c, "id") {
+          Some(base_codec::Json::Str(s)) => s.trim()
+          _ => ""
+        }
+        let enabled = match base_codec::json_get(c, "enabled") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => true
+        }
+        let kind = match base_codec::json_get(c, "kind") {
+          Some(base_codec::Json::Str("feishu")) => "feishu"
+          Some(base_codec::Json::Str("comma")) => "comma"
+          Some(base_codec::Json::Str("group")) => "group"
+          _ => "slack"
+        }
+        if cid.length() == 0 || !enabled || kind != want_kind {
+          continue
+        }
+        let c_ws = match ws_override.get(cid) {
+          Some(w) if w.length() > 0 => w
+          _ => match base_codec::json_get(c, "workspace") {
+            Some(base_codec::Json::Str(w)) if w.length() > 0 => w
+            _ => home_workspace
+          }
+        }
+        if c_ws != caller_ws {
+          continue
+        }
+        allowed.push(cid)
+        // Support both top-level `botName` and nested `slack.botName`.
+        match base_codec::json_get(c, "botName") {
+          Some(base_codec::Json::Str(bn)) if bn.trim().length() > 0 => bot_names.set(cid, bn.trim())
+          _ => ()
+        }
+        match base_codec::json_get(c, "slack") {
+          Some(sl) => match base_codec::json_get(sl, "botName") {
+            Some(base_codec::Json::Str(bn)) if bn.trim().length() > 0 => bot_names.set(cid, bn.trim())
+            _ => ()
+          }
+          None => ()
+        }
+        match base_codec::json_get(c, "bind") {
+          Some(bd) => match base_codec::json_get(bd, "runtime") {
+            Some(base_codec::Json::Str(rt)) if rt.length() > 0 => bound_runtimes.set(cid, rt)
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  (allowed, bot_names, bound_runtimes)
+}
+
+/// Call Feishu OpenAPI strictly on an authorized connect ID within `allowed_ids` (same workspace),
+/// passing already-validated `(verb, clean_path, raw_query)` directly to `FeishuConnector::call_api_parsed`.
 /// Never falls back across workspaces or to unrelated bots.
 pub fn ConnectsOsRuntime::call_feishu_api(
   self : ConnectsOsRuntime,
   allowed_ids : Array[String],
   connect_id : Option[String],
-  method : String,
+  verb : String,
+  clean_path : String,
+  raw_query : String,
   params : base_codec::Json,
 ) -> Result[base_codec::Json, String] {
   if self.stopped {
@@ -2662,7 +2742,7 @@ pub fn ConnectsOsRuntime::call_feishu_api(
   }
   let tr = self.bridge.transport(async_ws_writes=true)
   match self.connectors.get(cid) {
-    Some(ConnectorEntry::Feishu(f)) => f.call_api(tr, method, params)
+    Some(ConnectorEntry::Feishu(f)) => f.call_api_parsed(tr, verb, clean_path, raw_query, params)
     _ => Err("this Feishu connect is not connected")
   }
 }

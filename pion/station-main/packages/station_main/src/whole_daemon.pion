@@ -3190,7 +3190,10 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
     data_dir: ctx.data,
     drive_roots: home_drive_roots,
     drive_protected: [ctx.data],
-    assets_dir: nodepath::join(ctx.sep, [ctx.data, "assets"]),
+    assets_dir: match ctx.args.app {
+      Some(a) if a.trim().length() > 0 => nodepath::join(ctx.sep, [a.trim(), "station", "assets"])
+      _ => nodepath::join(ctx.sep, [ctx.data, "assets"])
+    },
     runner_bin: runner_bin,
     mcp_port: 0,
     home_workspace: home_ws,
@@ -9639,46 +9642,17 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         )
       })
       let collect_ws_connect_meta = fn(caller_ws : String, want_kind : String) -> (Array[String], Map[String, String], Map[String, String]) {
-        let allowed : Array[String] = []
-        let bot_names : Map[String, String] = Map::new()
-        let bound_runtimes : Map[String, String] = Map::new()
         let live_cfg = live_config_raw(core, ctx.cfg_raw)
-        match base_codec::json_get(live_cfg, "connects") {
-          Some(base_codec::Json::Arr(xs)) => {
-            for i in 0..<xs.length() {
-              let c = xs[i]
-              let cid = match base_codec::json_get(c, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let kind = match base_codec::json_get(c, "kind") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              let enabled = match base_codec::json_get(c, "enabled") { Some(base_codec::Json::Bool(b)) => b, _ => false }
-              if cid.length() == 0 || !enabled || kind != want_kind { continue }
-              let c_ws = match connect_meta.get(cid) {
-                Some(m) => m.ws
-                None => match base_codec::json_get(c, "workspace") {
-                  Some(base_codec::Json::Str(w)) if w.length() > 0 => w
-                  _ => core.config.home_workspace
-                }
-              }
-              if c_ws != caller_ws { continue }
-              allowed.push(cid)
-              match base_codec::json_get(c, "slack") {
-                Some(sl) => match base_codec::json_get(sl, "botName") {
-                  Some(base_codec::Json::Str(bn)) if bn.length() > 0 => bot_names.set(cid, bn)
-                  _ => ()
-                }
-                None => ()
-              }
-              match base_codec::json_get(c, "bind") {
-                Some(bd) => match base_codec::json_get(bd, "runtime") {
-                  Some(base_codec::Json::Str(rt)) if rt.length() > 0 => bound_runtimes.set(cid, rt)
-                  _ => ()
-                }
-                None => ()
-              }
-            }
+        let ws_override : Map[String, String] = Map::new()
+        let keys = connect_meta.keys()
+        for ki in 0..<keys.length() {
+          let cid = keys[ki]
+          match connect_meta.get(cid) {
+            Some(m) => ws_override.set(cid, m.ws)
+            None => ()
           }
-          _ => ()
         }
-        (allowed, bot_names, bound_runtimes)
+        station_whole::collect_ws_connect_meta_from_config(live_cfg, ws_override, core.config.home_workspace, caller_ws, want_kind)
       }
       core.agents.this_station_id = ctx.station_key.id
       core.agents.this_station_name = match ctx.cloud.state {
@@ -9690,9 +9664,18 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         via : Option[String],
         bot : Option[String],
         runtime_opt : Option[String],
-      ) -> Result[String, String] {
+      ) -> Result[(String, String), String] {
         let (allowed, bot_names, bound_runtimes) = collect_ws_connect_meta(caller_ws, "slack")
-        connects.resolve_slack_connect(allowed, via, bot, runtime_opt, bot_names, bound_runtimes)
+        match connects.resolve_slack_connect(allowed, via, bot, runtime_opt, bot_names, bound_runtimes) {
+          Ok(cid) => {
+            let surf = match connect_meta.get(cid) {
+              Some(m) if m.config_surface.length() > 0 => m.config_surface
+              _ => "slack:" + cid
+            }
+            Ok((cid, surf))
+          }
+          Err(e) => Err(e)
+        }
       })
       core.agents.on_slack_api = Some(fn(
         _caller_ws : String,
@@ -9710,12 +9693,14 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       core.agents.on_feishu_api = Some(fn(
         caller_ws : String,
         _session : String,
-        method : String,
+        verb : String,
+        clean_path : String,
+        raw_query : String,
         params : base_codec::Json,
         via : Option[String],
       ) -> Result[String, String] {
         let (allowed, _, _) = collect_ws_connect_meta(caller_ws, "feishu")
-        match connects.call_feishu_api(allowed, via, method, params) {
+        match connects.call_feishu_api(allowed, via, verb, clean_path, raw_query, params) {
           Ok(j) => Ok(base_codec::json_stringify(j))
           Err(e) => Err(e)
         }

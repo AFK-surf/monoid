@@ -5206,33 +5206,119 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     return Err("wa3 session_history cross-station must fail explicitly: " + wa3_reply_str(sh_xst))
   }
 
-  // 15b. Dual-workspace `slack_api` / `feishu_api` isolation (ws-main cannot borrow ws-b bot or see its ID)
-  agents.on_resolve_slack_connect = Some(fn(cws : String, via : Option[String], bot : Option[String], _rt : Option[String]) -> Result[String, String] {
+  // 15b. Dual-workspace `slack_api` / `feishu_api` isolation, `save_files` refusal, `thread_of_message` write guard & ledger.
+  agents.on_resolve_slack_connect = Some(fn(cws : String, via : Option[String], bot : Option[String], _rt : Option[String]) -> Result[(String, String), String] {
     let _ = via
-    let _ = bot
     if cws == "ws-b" {
-      Ok("slack-secret-wsb")
+      Ok(("slack-secret-wsb", "slack:TB"))
+    } else if bot == Some("slack-secret-wsb") {
+      Err("no Slack bot \"slack-secret-wsb\" here; bot is one of: slack-main")
     } else {
-      Err("this station has no Slack bot in this chat's workspace")
+      Ok(("slack-main", "slack:TMAIN"))
     }
   })
-  agents.on_slack_api = Some(fn(_cws, _s, cid, _m, _p, _sf) -> Result[String, String] { Ok("{\"cid\":\"" + cid + "\"}") })
+  agents.on_slack_api = Some(fn(_cws, _s, cid, method, _p, _sf) -> Result[String, String] {
+    if method == "chat.postMessage" {
+      Ok("{\"ok\":true,\"channel\":\"C_LEDGER\",\"ts\":\"1700000099.000100\",\"cid\":\"" + cid + "\"}")
+    } else {
+      Ok("{\"ok\":true,\"cid\":\"" + cid + "\"}")
+    }
+  })
   let sl_xws = (wa3_handlers.chat)(
     "s-main",
     "slack_api",
     base_codec::json_obj([("method", base_codec::json_str("conversations.history")), ("bot", base_codec::json_str("slack-secret-wsb"))]),
   )
-  if !sl_xws.is_error || wa3_reply_str(sl_xws).contains("slack-secret-wsb") {
+  if !sl_xws.is_error || !wa3_reply_str(sl_xws).contains("slack-main") {
     return Err("wa3 slack_api cross-ws borrow/leak: " + wa3_reply_str(sl_xws))
   }
-  // `feishu_api` rejects path traversal & `?x=/reactions` bypass!
+  // `save_files: true` MUST return explicit unsupported error (never silently ignored).
+  let sl_sf = (wa3_handlers.chat)(
+    "s-main",
+    "slack_api",
+    base_codec::json_obj([("method", base_codec::json_str("conversations.history")), ("save_files", base_codec::json_bool(true))]),
+  )
+  if !sl_sf.is_error || !wa3_reply_str(sl_sf).contains("save_files") {
+    return Err("wa3 slack_api save_files must return explicit error: " + wa3_reply_str(sl_sf))
+  }
+  // `chat.postMessage` writes ledger (`ensure_thread` + `join_thread` + `insert_message`), and `thread_of_message`
+  // blocks another session writing to a reply `ts` inside that thread!
+  let sl_post = (wa3_handlers.chat)(
+    "s-main",
+    "slack_api",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("chat.postMessage")),
+      ("params", base_codec::json_obj([("channel", base_codec::json_str("C_LEDGER")), ("text", base_codec::json_str("hello ledger"))])),
+    ]),
+  )
+  if sl_post.is_error {
+    return Err("wa3 slack_api chat.postMessage failed: " + wa3_reply_str(sl_post))
+  }
+  let ledger_tr = match st.thread_of_message("slack:TMAIN", "C_LEDGER", "1700000099.000100") {
+    Ok(Some(tr)) => tr
+    _ => return Err("wa3 slack_api chat.postMessage did not record thread/message in SQLite")
+  }
+  let _ = st.insert_message(
+    station_store::NewMessage::{
+      thread: ledger_tr.id,
+      ts: Some("1700000099.000200"),
+      author_kind: "agent",
+      author: "s-main",
+      agent_identity: None,
+      text: Some("reply in thread"),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: 1700000009010L,
+    },
+  )
+  // Another session in ws-main trying to react/write to reply ts `1700000099.000200` (not root thread_ts!) MUST be refused via `thread_of_message`!
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-main-peer",
+    connect: "internal",
+    sess_scope: "CHAT/main.peer",
+    title: None,
+    created_by: Some("alice@example.com"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: tmp + "/sessions/s-main-peer/workspace",
+    cwd: None,
+    token: "tok-s-main-peer",
+    created_at: 1700000009000L,
+    last_active_at: 1700000009000L,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  let sl_reply_guard = (wa3_handlers.chat)(
+    "s-main-peer",
+    "slack_api",
+    base_codec::json_obj([
+      ("method", base_codec::json_str("reactions.add")),
+      ("params", base_codec::json_obj([("channel", base_codec::json_str("C_LEDGER")), ("timestamp", base_codec::json_str("1700000099.000200")), ("name", base_codec::json_str("thumbsup"))])),
+    ]),
+  )
+  if !sl_reply_guard.is_error || !wa3_reply_str(sl_reply_guard).contains("another session's conversation") {
+    return Err("wa3 slack_api thread_of_message write guard failed: " + wa3_reply_str(sl_reply_guard))
+  }
+  // `feishu_api` rejects extra spaces, single-dot, TAB control char, traversal, and `?x=/reactions` bypass!
   let fs_trav = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/im/../auth/v3/token"))]))
+  let fs_sp = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/im/v1/x /../../../auth/v3/y"))]))
+  let fs_dot = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/./auth/v3/y"))]))
+  let fs_tab = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("GET /open-apis/a\tuth/v3/y"))]))
   let fs_q_bypass = (wa3_handlers.chat)("s-main", "feishu_api", base_codec::json_obj([("method", base_codec::json_str("POST /open-apis/im/v1/messages?x=/reactions"))]))
-  if !fs_trav.is_error || !fs_q_bypass.is_error {
-    return Err("wa3 feishu_api must reject traversal and ?x=/reactions bypass")
+  if !fs_trav.is_error || !fs_sp.is_error || !fs_dot.is_error || !fs_tab.is_error || !fs_q_bypass.is_error {
+    return Err("wa3 feishu_api must reject traversal, extra space, single dot, TAB, and ?x=/reactions bypass")
   }
 
-  // 15c. `skill_read`: traversal `..`, symlink, `0600` private rejected; Comma-managed reads ONLY builtin assets!
+  // 15c. `skill_read`: traversal `..`, symlink, `0600` private rejected; Comma-managed reads ONLY builtin release assets
+  //      using the REAL flat `<assets>/skills/<name>.md` + `<assets>/skills/<name>/<file>` layout!
   let wa3_agent_home = tmp + "/wa3-agent-home"
   let wa3_assets = tmp + "/wa3-assets"
   let _ = station_sys::mkdir_p(wa3_agent_home + "/skills/team-sk")
@@ -5242,7 +5328,8 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/team-sk/secret.md", "private 0600".to_bytes(), mode=384)
   let _ = station_sys::symlink(wa3_agent_home + "/skills/team-sk/SKILL.md", wa3_agent_home + "/skills/team-sk/link.md")
   let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/stillfail-chats/SKILL.md", "SPOOFED WORKSPACE".to_bytes(), mode=420)
-  let _ = station_sys::write_file_mode(wa3_assets + "/skills/stillfail-chats/SKILL.md", "REAL BUILTIN".to_bytes(), mode=420)
+  let _ = station_sys::write_file_mode(wa3_assets + "/skills/stillfail-chats.md", "REAL BUILTIN FLAT".to_bytes(), mode=420)
+  let _ = station_sys::write_file_mode(wa3_assets + "/skills/stillfail-chats/ref.md", "REAL BUILTIN REF".to_bytes(), mode=420)
   agents.agent_home_override = Some(wa3_agent_home)
   agents.assets_dir_override = Some(wa3_assets)
   let sk_ok = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("team-sk"))]))
@@ -5256,22 +5343,43 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   if !sk_priv.is_error || !sk_sym.is_error || !sk_dot.is_error || !sk_xst.is_error {
     return Err("wa3 skill_read must reject 0600, symlink, traversal, and remote station")
   }
-  // Comma-managed session reading `stillfail-chats` MUST get REAL BUILTIN from assets, NOT SPOOFED WORKSPACE!
+  // Comma-managed session reading `stillfail-chats` MUST get REAL BUILTIN FLAT from assets (+ `ref.md`), NOT SPOOFED WORKSPACE!
   agents.comma_memory_managed_fn = Some(fn(k : String) -> Bool { k == "s-main" })
   let sk_comma = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats"))]))
-  if sk_comma.is_error || !wa3_reply_str(sk_comma).contains("REAL BUILTIN") || wa3_reply_str(sk_comma).contains("SPOOFED") {
-    return Err("wa3 Comma skill_read must read ONLY builtin assets: " + wa3_reply_str(sk_comma))
+  let sk_comma_ref = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats")), ("file", base_codec::json_str("ref.md"))]))
+  if sk_comma.is_error || !wa3_reply_str(sk_comma).contains("REAL BUILTIN FLAT") || !wa3_reply_str(sk_comma).contains("\"ref.md\"") || wa3_reply_str(sk_comma).contains("SPOOFED") {
+    return Err("wa3 Comma skill_read must read ONLY builtin flat assets: " + wa3_reply_str(sk_comma))
+  }
+  if sk_comma_ref.is_error || !wa3_reply_str(sk_comma_ref).contains("REAL BUILTIN REF") {
+    return Err("wa3 Comma skill_read subfile failed: " + wa3_reply_str(sk_comma_ref))
   }
   agents.comma_memory_managed_fn = None
 
-  // 15d. Card persistence -> `pending_cards` -> `withdraw` -> `pending_cards` cleared + SSE `closed`,
-  //      `chat_state(need_human)` rejects human/withdrawn `about`, accepts own visible message `about`,
+  // 15d. `runnerAssignee`, card persistence -> `pending_cards` -> `withdraw` -> real `"chat-changed"` SSE with `"thread"`,
+  //      `chat_state(need_human)` rejects withdrawn, superseded, and human-answered `about`,
   //      manual title lock, `to+title+kind` rejected, `chat_leave` unjoined & already-left rejected.
-  let mut saw_closed_sse = false
-  agents.on_thread_change = Some(fn(_ws : String, tid_c : Int64, closed_opt : Option[Int64], _ts : Int64) -> Unit {
-    if tid_c == chat_tid && closed_opt.is_some() {
-      saw_closed_sse = true
-    }
+  agents.profiles_json_fn = Some(fn() -> Array[base_codec::Json] {
+    [base_codec::json_obj([("name", base_codec::json_str("claude-runner")), ("email", base_codec::json_str("runner@bot.example"))])]
+  })
+  let cp_runner_assignee = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("text", base_codec::json_str("Approve?")),
+      ("card", base_codec::json_obj([
+        ("type", base_codec::json_str("text")),
+        ("assignee", base_codec::json_str("runner@bot.example")),
+      ])),
+    ]),
+  )
+  if !cp_runner_assignee.is_error || !wa3_reply_str(cp_runner_assignee).contains("account agents run on here") {
+    return Err("wa3 runnerAssignee must reject runner profile email: " + wa3_reply_str(cp_runner_assignee))
+  }
+  // Wire `agents.on_thread_change` -> `emit_thread_change_sse` to assert real `"chat-changed"` SSE on `sse_captured`!
+  let sse_before_wd = sse_captured.length()
+  agents.on_thread_change = Some(fn(ws_c : String, tid_c : Int64, closed_opt : Option[Int64], ts_c : Int64) -> Unit {
+    emit_thread_change_sse(api.events, ws_c, tid_c, closed_opt, ts_c)
   })
   let cp_card = (wa3_handlers.chat)(
     "s-main",
@@ -5304,8 +5412,15 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     "chat_post",
     base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000006.000001")), ("withdraw", base_codec::json_str(cp_card_ts))]),
   )
-  if wd_r.is_error || !saw_closed_sse || !(match st.has_pending_card(chat_tid) { Ok(false) => true, _ => false }) {
-    return Err("wa3 withdraw must clear pending_cards and emit closed SSE")
+  let mut saw_chat_changed_sse = false
+  for si in sse_before_wd..<sse_captured.length() {
+    let (ev, pl) = sse_captured[si]
+    if ev == "chat-changed" && pl.contains("\"thread\":" + chat_tid.to_string()) {
+      saw_chat_changed_sse = true
+    }
+  }
+  if wd_r.is_error || !saw_chat_changed_sse || !(match st.has_pending_card(chat_tid) { Ok(false) => true, _ => false }) {
+    return Err("wa3 withdraw must clear pending_cards and emit event: chat-changed with thread payload")
   }
   // `chat_state(need_human)` with withdrawn card ts as `about` MUST be rejected!
   let cs_closed = (wa3_handlers.chat)(
@@ -5315,6 +5430,92 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   )
   if !cs_closed.is_error {
     return Err("wa3 chat_state need_human with withdrawn card about must fail")
+  }
+  // Superseded card: post card c1, then post card c2 -> c1 is no longer pending and MUST be rejected as `about`!
+  let cp_c1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("text", base_codec::json_str("Old card?")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("text"))])),
+    ]),
+  )
+  let c1_ts = match base_codec::json_parse(wa3_reply_str(cp_c1)) {
+    Ok(j) => match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    Err(_) => ""
+  }
+  let cp_c2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000006.000001")),
+      ("text", base_codec::json_str("New card?")),
+      ("card", base_codec::json_obj([("type", base_codec::json_str("text"))])),
+    ]),
+  )
+  let c2_ts = match base_codec::json_parse(wa3_reply_str(cp_c2)) {
+    Ok(j) => match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    Err(_) => ""
+  }
+  let cs_superseded = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("Pick")), ("about", base_codec::json_str(c1_ts))]),
+  )
+  if !cs_superseded.is_error {
+    return Err("wa3 chat_state need_human with superseded card about must fail")
+  }
+  // Withdraw c2 so we can test plain-text question answered by human!
+  let _ = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000006.000001")), ("withdraw", base_codec::json_str(c2_ts))]),
+  )
+  let cp_q = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000006.000001")), ("text", base_codec::json_str("Which region?"))]),
+  )
+  let q_ts = match base_codec::json_parse(wa3_reply_str(cp_q)) {
+    Ok(j) => match base_codec::json_get(j, "ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    Err(_) => ""
+  }
+  // Before human reply, plain-text question is valid `about`.
+  let cs_q_ok = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("Need region")), ("about", base_codec::json_str(q_ts))]),
+  )
+  if cs_q_ok.is_error {
+    return Err("wa3 chat_state need_human with open plain-text question failed: " + wa3_reply_str(cs_q_ok))
+  }
+  // After human replies, old plain-text question MUST be rejected as `about` (`ANSWER_AFTER`)!
+  let _ = st.insert_message(
+    station_store::NewMessage::{
+      thread: chat_tid,
+      ts: Some("1700000009.900000"),
+      author_kind: "person",
+      author: "alice@example.com",
+      agent_identity: None,
+      text: Some("us-east-1"),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: 1700000009900L,
+    },
+  )
+  let cs_q_answered = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([("kind", base_codec::json_str("need_human")), ("need", base_codec::json_str("Need region")), ("about", base_codec::json_str(q_ts))]),
+  )
+  if !cs_q_answered.is_error {
+    return Err("wa3 chat_state need_human with human-answered plain-text question must fail")
   }
   // `to + title + kind` without text MUST be rejected!
   let cp_tk = (wa3_handlers.chat)(
