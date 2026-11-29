@@ -180,8 +180,8 @@ test "health, forewarn, pressure, awake, own, restart, nice, disk, loopback" {
     rss_bytes: None,
   }
   match working_of(true, Some(h_probe_fail), true, true, false, 15000L) {
-    Working::Front => ()
-    _ => panic("expected Front when mesh_reachable is false despite presenceOnline")
+    Working::Normal => ()
+    _ => panic("remote peer probe failure alone must not false-red local station as Front")
   }
   let h_conflict = Health::{
     pid: 10,
@@ -329,18 +329,20 @@ test "health: LoopLagHistogram percentiles, compute_mesh_reachable, pick_probe_t
   assert_true(!compute_mesh_reachable(FrontLink::Ok, true, false, Some(fail_probe)), "failed probe unreachable")
   assert_true(compute_mesh_reachable(FrontLink::Ok, true, false, Some(ok_probe)), "ok probe reachable")
 
-  // pick_probe_targets deduplication and rotation
+  // pick_probe_targets home-only, online-only, deduplication, and rotation
   let cands = [
-    ProbeTarget::{ id: "self", workspace: "ws1" },
-    ProbeTarget::{ id: "peer-a", workspace: "ws1" },
-    ProbeTarget::{ id: "peer-a", workspace: "ws2" },
-    ProbeTarget::{ id: "peer-b", workspace: "ws1" },
-    ProbeTarget::{ id: "peer-c", workspace: "ws1" },
+    ProbeTarget::{ id: "self", workspace: "ws1", home: true, online: true },
+    ProbeTarget::{ id: "guest-peer", workspace: "ws-customer", home: false, online: true },
+    ProbeTarget::{ id: "offline-peer", workspace: "ws1", home: true, online: false },
+    ProbeTarget::{ id: "peer-a", workspace: "ws1", home: true, online: true },
+    ProbeTarget::{ id: "peer-a", workspace: "ws1", home: true, online: true },
+    ProbeTarget::{ id: "peer-b", workspace: "ws1", home: true, online: true },
+    ProbeTarget::{ id: "peer-c", workspace: "ws1", home: true, online: true },
   ]
-  let t0 = pick_probe_targets(cands, "self", 0, 2)
-  assert_true(t0.length() == 2 && t0[0].id == "peer-a" && t0[1].id == "peer-b", "start 0")
-  let t2 = pick_probe_targets(cands, "self", 2, 2)
-  assert_true(t2.length() == 2 && t2[0].id == "peer-c" && t2[1].id == "peer-a", "wrap rotation")
+  let (t0, n0) = pick_probe_targets(cands, "self", 0, 2)
+  assert_true(n0 == 3 && t0.length() == 2 && t0[0].id == "peer-a" && t0[1].id == "peer-b", "start 0")
+  let (t2, n2) = pick_probe_targets(cands, "self", 2, 2)
+  assert_true(n2 == 3 && t2.length() == 2 && t2[0].id == "peer-c" && t2[1].id == "peer-a", "wrap rotation")
 
   // JSON roundtrip with new fields + backward compatibility with legacy JSON
   let full = Health::{

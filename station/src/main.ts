@@ -9,7 +9,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
-import { PerformanceObserver, monitorEventLoopDelay, performance } from "node:perf_hooks";
+import { PerformanceObserver, monitorEventLoopDelay } from "node:perf_hooks";
 import { join } from "node:path";
 import { Effect, Fiber, Layer, SubscriptionRef } from "effect";
 import { enroll, id, isRig, joinWorkspace, lockCommand, staysIn, status } from "./cli.ts";
@@ -73,6 +73,7 @@ import {
   writeHealth,
   type LoopLag,
   type PeerProbe,
+  type ProbeCandidate,
 } from "./ops/health.ts";
 import { answerHeapRequests, heapCommand } from "./ops/heap.ts";
 import { timeFiles, timeProcesses } from "./ops/file-waits.ts";
@@ -353,27 +354,36 @@ function run() {
       const front = mesh.frontLink?.() ?? ("direct" as const);
       if (front === "reconnecting") return;
       const now = wall.now();
-      if (reason !== "attach" && reason !== "front" && lastProbeAt > 0 && now - lastProbeAt < PEER_PROBE_MIN_INTERVAL_MS) return;
-      const candidates: { id: string; workspace: string }[] = [];
+      if (!(reason === "attach" && lastProbeAt === 0) && lastProbeAt > 0 && now - lastProbeAt < PEER_PROBE_MIN_INTERVAL_MS) return;
+      const candidates: ProbeCandidate[] = [];
       for (const m of plane.state.memberships()) {
+        if (!m.home) continue;
         for (const p of m.peers ?? []) {
-          if (typeof p?.id === "string" && p.id.length > 0) candidates.push({ id: p.id, workspace: m.workspace });
+          if (typeof p?.id === "string" && p.id.length > 0) {
+            candidates.push({ id: p.id, workspace: m.workspace, home: m.home, online: p.online === true });
+          }
         }
       }
-      const targets = pickProbeTargets(candidates, stationKey, probeCursor, 2);
+      const { targets, total } = pickProbeTargets(
+        candidates,
+        stationKey,
+        probeCursor,
+        2,
+        (id, ws) => peers.cameHere(id, ws),
+      );
       if (targets.length === 0) {
         lastProbeAt = now;
         return;
       }
       probeInFlight = true;
       lastProbeAt = now;
-      probeCursor = (probeCursor + 1) % Math.max(1, candidates.length);
+      probeCursor = (probeCursor + 1) % total;
       try {
         let lastErr = "";
         let lastTarget = targets[0]!;
         for (const target of targets) {
           lastTarget = target;
-          const t0 = performance.now();
+          const t0 = wall.now();
           try {
             await wall.within(
               PEER_PROBE_TIMEOUT_MS,
@@ -384,7 +394,7 @@ function run() {
               ok: true,
               checkedAt: wall.now(),
               peer: target.id,
-              rttMs: Math.max(0, Math.round(performance.now() - t0)),
+              rttMs: Math.max(0, wall.now() - t0),
             };
             sayHealth();
             return;
@@ -416,7 +426,7 @@ function run() {
         online = plane.state.reached;
         sayHealth();
       }
-      if (plane.state.reached && (becameOnline || lastPeerProbe === null || !lastPeerProbe.ok)) {
+      if (becameOnline && (lastPeerProbe === null || !lastPeerProbe.ok)) {
         void runPeerProbe("online");
       }
     });

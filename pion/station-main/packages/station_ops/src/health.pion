@@ -5,7 +5,7 @@ import "base_codec"
 import "nodepath"
 
 pub let HEALTH_FRESH_MS : Int64 = 60000.to_int64()
-pub let LOOP_LAG_RESOLUTION_MS : Int = 10
+pub let LOOP_LAG_RESOLUTION_MS : Int = 50
 pub let PEER_PROBE_HEARTBEAT_MS : Int64 = 300000L
 pub let PEER_PROBE_MIN_INTERVAL_MS : Int64 = 15000L
 pub let PEER_PROBE_TIMEOUT_MS : Int64 = 10000L
@@ -36,6 +36,10 @@ pub fn front_link_from_str(s : String) -> Option[FrontLink] {
   }
 }
 
+/// Event-loop lag histogram summary over the last sampling window (milliseconds, monotonic clock).
+/// `samples` semantics differ by engine: Node counts `monitorEventLoopDelay` resolution timer ticks in the window,
+/// while Pion counts `run_daemon` main event-loop iterations in the window; `p50_ms`/`p99_ms`/`max_ms` are excess lag
+/// above the idle baseline (0 ms when idle on both engines).
 pub struct LoopLag {
   pub p50_ms : Int64
   pub p99_ms : Int64
@@ -44,6 +48,10 @@ pub struct LoopLag {
   pub window_ms : Int64
 }
 
+/// Result of the latest authenticated outbound peer `describe` probe over the mesh.
+/// Scope: directly detects local `front` detachment (such as `part(client_id)` leaving `client.gone=true, bound=0`,
+/// where subsequent `front` `connect`/`describe` immediately fails locally). Pure inbound-only routing failures where
+/// outbound dials still succeed are outside this probe's scope and require reverse probing from a remote peer.
 pub struct PeerProbe {
   pub ok : Bool
   pub checked_at : Int64
@@ -55,6 +63,8 @@ pub struct PeerProbe {
 pub struct ProbeTarget {
   pub id : String
   pub workspace : String
+  pub home : Bool
+  pub online : Bool
 }
 
 /// Fixed 256-bucket piecewise linear/log histogram for monotonic event-loop lag (ms).
@@ -206,17 +216,20 @@ pub fn compute_mesh_reachable(
   true
 }
 
+/// Pick up to `limit` unique online remote peers strictly from the station's home workspace, rotated from `start_index`.
+/// Excludes guest/joined workspaces (`!c.home`), offline peers (`!c.online`), and `self_id`.
+/// Returns `(targets, total_unique)` so callers rotate the cursor modulo the deduplicated eligible count.
 pub fn pick_probe_targets(
   candidates : Array[ProbeTarget],
   self_id : String,
   start_index : Int,
   limit : Int = 2,
-) -> Array[ProbeTarget] {
+) -> (Array[ProbeTarget], Int) {
   let unique : Array[ProbeTarget] = []
   let seen : Map[String, Bool] = Map::new()
   for i in 0..<candidates.length() {
     let c = candidates[i]
-    if c.id.length() == 0 || c.id == self_id || seen.get(c.id) is Some(_) {
+    if !c.home || !c.online || c.id.length() == 0 || c.id == self_id || seen.get(c.id) is Some(_) {
       continue
     }
     seen.set(c.id, true)
@@ -224,7 +237,7 @@ pub fn pick_probe_targets(
   }
   let n = unique.length()
   if n == 0 || limit <= 0 {
-    return []
+    return ([], 0)
   }
   let rem = start_index % n
   let start = if rem < 0 { rem + n } else { rem }
@@ -233,7 +246,7 @@ pub fn pick_probe_targets(
   for i in 0..<count {
     out.push(unique[(start + i) % n])
   }
-  out
+  (out, n)
 }
 
 pub struct Health {
@@ -511,10 +524,6 @@ pub fn working_of(
         }
         if h.relay_conflict {
           return Working::Conflict
-        }
-        match h.mesh_reachable {
-          Some(false) => return Working::Front
-          _ => ()
         }
       }
     }

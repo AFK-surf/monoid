@@ -1042,11 +1042,14 @@ pub fn compute_iter_loop_lag(work1_ms : Int64, wakeup_overrun_ms : Int64, work2_
   w1 + ov + w2
 }
 
-/// Extract `(peer_id, workspace)` candidates for authenticated peer `describe` probes from `CloudStore`.
+/// Extract home-workspace online peer candidates for authenticated peer `describe` probes from `CloudStore`.
 pub fn extract_probe_targets(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[station_ops::ProbeTarget] {
   let out : Array[station_ops::ProbeTarget] = []
   let ms = cloud.memberships(now_secs)
   for i in 0..<ms.length() {
+    if !ms[i].home {
+      continue
+    }
     let ws = ms[i].workspace
     for pi in 0..<ms[i].peers.length() {
       let p = ms[i].peers[pi]
@@ -1054,8 +1057,12 @@ pub fn extract_probe_targets(cloud : station_cloud::CloudStore, now_secs : Doubl
         Some(base_codec::Json::Str(s)) => s
         _ => ""
       }
-      if pid.length() > 0 {
-        out.push(station_ops::ProbeTarget::{ id: pid, workspace: ws })
+      let is_online = match base_codec::json_get(p, "online") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      if pid.length() > 0 && is_online {
+        out.push(station_ops::ProbeTarget::{ id: pid, workspace: ws, home: true, online: true })
       }
     }
   }
@@ -4263,11 +4270,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       station_ops::PEER_PROBE_TIMEOUT_MS,
     )
   })
-  let trigger_peer_probe = fn(now_ms : Int64, wall_ms : Int64, force : Bool) -> Unit {
+  let trigger_peer_probe = fn(now_ms : Int64, wall_ms : Int64, is_initial_attach : Bool) -> Unit {
     if stopping || peer_probe_inflight || !should_write_health(handover_done, stopping) || !current_front_attached() {
       return
     }
-    if !force && last_peer_probe_ms > 0L && now_ms - last_peer_probe_ms < station_ops::PEER_PROBE_MIN_INTERVAL_MS {
+    if !(is_initial_attach && last_peer_probe_ms == 0L)
+    && last_peer_probe_ms > 0L
+    && now_ms - last_peer_probe_ms < station_ops::PEER_PROBE_MIN_INTERVAL_MS
+    {
       return
     }
     let self_id = match cloud.state {
@@ -4275,15 +4285,14 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       None => ""
     }
     let candidates = extract_probe_targets(cloud, (wall_ms / 1000L).to_double())
-    let targets = station_ops::pick_probe_targets(candidates, self_id, peer_probe_cursor, 2)
+    let (targets, total_unique) = station_ops::pick_probe_targets(candidates, self_id, peer_probe_cursor, 2)
     if targets.length() == 0 {
       last_peer_probe_ms = now_ms
       return
     }
     peer_probe_inflight = true
     last_peer_probe_ms = now_ms
-    let cand_len = candidates.length()
-    peer_probe_cursor = if cand_len > 0 { (peer_probe_cursor + 1) % cand_len } else { 0 }
+    peer_probe_cursor = if total_unique > 0 { (peer_probe_cursor + 1) % total_unique } else { 0 }
     if peer_probe_step.length() > 0 {
       (peer_probe_step[0])(targets, 0, "")
     } else {
@@ -5321,22 +5330,24 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         }
         true
       }
-      let iter_work1_ms = host_shim::now_ms() - now
       let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
       let mut next_ev = (hub_transport.wait)(0L)
+      let iter_work1_ms = host_shim::now_ms() - now
       let mut wakeup_overrun_ms : Int64 = 0L
+      let mut iter_work2_start = host_shim::now_ms()
       if next_ev is None && edge_hub.deferred_sys_count() == 0 {
         let wait_start = host_shim::now_ms()
         // timer: unified EdgeMuxHub event loop wait slice (50ms)
         let _ = edge_hub.pump_one(50L)
-        let wait_elapsed = host_shim::now_ms() - wait_start
+        let wait_end = host_shim::now_ms()
+        let wait_elapsed = wait_end - wait_start
         if wait_elapsed > 50L {
           wakeup_overrun_ms = wait_elapsed - 50L
         }
+        iter_work2_start = wait_end
         let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
         next_ev = (hub_transport.wait)(0L)
       }
-      let iter_work2_start = host_shim::now_ms()
       let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
       match next_ev {
         None => ()

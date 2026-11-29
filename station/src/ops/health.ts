@@ -13,6 +13,9 @@ import { renameRetrying, type RenameRetry } from "./files.ts";
 export type FrontLink = "ok" | "reconnecting" | "direct";
 
 /// Event-loop lag histogram summary over the last sampling window (milliseconds, monotonic clock).
+/// `samples` semantics differ by engine: Node counts `monitorEventLoopDelay` resolution timer ticks in the window,
+/// while Pion counts `run_daemon` main event-loop iterations in the window; `p50Ms`/`p99Ms`/`maxMs` are excess lag
+/// above the idle baseline (0 ms when idle on both engines).
 export type LoopLag = {
   p50Ms: number;
   p99Ms: number;
@@ -21,13 +24,23 @@ export type LoopLag = {
   windowMs: number;
 };
 
-/// Result of the latest authenticated peer `describe` probe over the mesh.
+/// Result of the latest authenticated outbound peer `describe` probe over the mesh.
+/// Scope: directly detects local `front` detachment (such as `part(client_id)` leaving `client.gone=true, bound=0`,
+/// where subsequent `front` `connect`/`describe` immediately fails locally). Pure inbound-only routing failures where
+/// outbound dials still succeed are outside this probe's scope and require reverse probing from a remote peer.
 export type PeerProbe = {
   ok: boolean;
   checkedAt: number;
   peer?: string;
   rttMs?: number;
   error?: string;
+};
+
+export type ProbeCandidate = {
+  id: string;
+  workspace: string;
+  home: boolean;
+  online: boolean;
 };
 
 export type Health = {
@@ -62,13 +75,15 @@ export type Health = {
 /// killed and started again.
 export const HEALTH_FRESH_MS = 60_000;
 
-/// Event-loop delay histogram resolution (ms): fine enough to observe p99 < 50 ms without hot-loop overhead.
-export const LOOP_LAG_RESOLUTION_MS = 10;
+/// Event-loop delay histogram resolution (ms): kept at 50 ms (20 Hz) to avoid extra laptop wakeups and preserve
+/// `heldMaxMs` comparability; `loopLagFromHistogram` subtracts this baseline so idle p50 is 0 ms while sub-50 ms
+/// excess lag remains observable.
+export const LOOP_LAG_RESOLUTION_MS = 50;
 
 /// Low-frequency fallback heartbeat interval (ms) for authenticated peer `describe` reachability probe.
 export const PEER_PROBE_HEARTBEAT_MS = 300_000;
 
-/// Minimum cooldown (ms) between event-driven peer `describe` probes to avoid burst storms.
+/// Minimum cooldown (ms) between event-driven peer `describe` probes to avoid burst storms (including front flaps).
 export const PEER_PROBE_MIN_INTERVAL_MS = 15_000;
 
 /// Per-attempt timeout (ms) for an authenticated peer `describe` probe.
@@ -80,19 +95,28 @@ export type EventLoopDelayLike = {
   percentile(percentile: number): number;
 };
 
-/// Extract a non-negative integer-ms `LoopLag` snapshot from Node's `monitorEventLoopDelay` histogram.
-export function loopLagFromHistogram(hist: EventLoopDelayLike, windowMs: number): LoopLag {
+/// Extract a non-negative integer-ms excess `LoopLag` snapshot from Node's `monitorEventLoopDelay` histogram,
+/// subtracting `resolutionMs` (since Node's histogram includes the sampling interval itself) so an idle loop
+/// reports `p50Ms === 0` matching Pion.
+export function loopLagFromHistogram(
+  hist: EventLoopDelayLike,
+  windowMs: number,
+  resolutionMs = LOOP_LAG_RESOLUTION_MS,
+): LoopLag {
   const win = Number.isFinite(windowMs) && windowMs > 0 ? Math.round(windowMs) : 0;
+  const base = Number.isFinite(resolutionMs) && resolutionMs > 0 ? resolutionMs : 0;
   const samples = Number.isFinite(hist.count) && hist.count > 0 ? Math.trunc(hist.count) : 0;
   if (samples === 0) return { p50Ms: 0, p99Ms: 0, maxMs: 0, samples: 0, windowMs: win };
-  const toMs = (ns: number) => (Number.isFinite(ns) && ns > 0 ? Math.round(ns / 1e6) : 0);
-  const p50Ms = toMs(hist.percentile(50));
-  const p99Ms = Math.max(p50Ms, toMs(hist.percentile(99)));
-  const maxMs = Math.max(p99Ms, toMs(hist.max));
+  const toExcessMs = (ns: number) => (Number.isFinite(ns) && ns > 0 ? Math.max(0, Math.round(ns / 1e6 - base)) : 0);
+  const p50Ms = toExcessMs(hist.percentile(50));
+  const p99Ms = Math.max(p50Ms, toExcessMs(hist.percentile(99)));
+  const maxMs = Math.max(p99Ms, toExcessMs(hist.max));
   return { p50Ms, p99Ms, maxMs, samples, windowMs: win };
 }
 
 /// Derive end-to-end mesh/front reachability independently of outbound cloud `presenceOnline`.
+/// Note: outbound `peerProbe.ok === false` marks `meshReachable = false` for diagnostics/monitoring without
+/// causing `workingOf` to misclassify a healthy station as `frontDown` when remote peers sleep/restart.
 export function computeMeshReachable(i: {
   front: FrontLink;
   frontAttached: boolean;
@@ -105,26 +129,32 @@ export function computeMeshReachable(i: {
   return true;
 }
 
-/// Pick up to `limit` unique remote peers from workspace memberships, rotated from `startIndex`.
+/// Pick up to `limit` unique online remote peers strictly from the station's home workspace, rotated from `startIndex`.
+/// Excludes guest/joined workspaces (`!c.home`), offline peers (`!c.online`), `selfId`, and any peer matching `exclude`
+/// (e.g. `peers.cameHere` aliases redirected back to self). Returns `{ targets, total }` where `total` is the
+/// deduplicated eligible candidate count for cursor modulo rotation.
 export function pickProbeTargets(
-  candidates: readonly { id: string; workspace: string }[],
+  candidates: readonly ProbeCandidate[],
   selfId: string | null,
   startIndex: number,
   limit = 2,
-): { id: string; workspace: string }[] {
+  exclude?: (id: string, workspace: string) => boolean,
+): { targets: { id: string; workspace: string }[]; total: number } {
   const unique: { id: string; workspace: string }[] = [];
   const seen = new Set<string>();
   for (const c of candidates) {
-    if (!c.id || c.id === selfId || seen.has(c.id)) continue;
+    if (!c.home || !c.online || !c.id || c.id === selfId || seen.has(c.id)) continue;
+    if (exclude?.(c.id, c.workspace)) continue;
     seen.add(c.id);
-    unique.push(c);
+    unique.push({ id: c.id, workspace: c.workspace });
   }
-  if (unique.length === 0 || limit <= 0) return [];
-  const start = ((startIndex % unique.length) + unique.length) % unique.length;
-  const count = Math.min(limit, unique.length);
-  const out: { id: string; workspace: string }[] = [];
-  for (let i = 0; i < count; i++) out.push(unique[(start + i) % unique.length]!);
-  return out;
+  const total = unique.length;
+  if (total === 0 || limit <= 0) return { targets: [], total: 0 };
+  const start = ((startIndex % total) + total) % total;
+  const count = Math.min(limit, total);
+  const targets: { id: string; workspace: string }[] = [];
+  for (let i = 0; i < count; i++) targets.push(unique[(start + i) % total]!);
+  return { targets, total };
 }
 
 export const healthPath = (data: string) => join(data, "run", "health.json");
@@ -211,7 +241,6 @@ export function workingOf(i: { running: boolean; health: Health | null; healthAl
     if (silentMs > HEALTH_FRESH_MS) return { is: "unresponsive", silentMs };
     if (h.front === "reconnecting" || h.frontAttached === false) return { is: "front" };
     if (h.relayConflict === true) return { is: "conflict" };
-    if (h.meshReachable === false) return { is: "front" };
   }
   // (the cloud's word: its presence socket replaced again and again, cloud/presence.ts `Replaced`)
   if (i.conflict === true) return { is: "conflict" };
