@@ -5373,6 +5373,71 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   if b2a_arch_2.is_error || !wa3_reply_str(b2a_arch_2).contains("Already archived") {
     return Err("b2a chat_archive idempotent check failed: " + wa3_reply_str(b2a_arch_2))
   }
+  // R3 P1-3: `project_locked` MUST refuse BOTH `project` and `tags` modifications!
+  let b2a_main_tid = match session_home_or_latest_thread(st, "s-main") {
+    Ok((id, _, _, _, _)) => id
+    Err(e) => return Err("b2a s-main tid lookup failed: " + e)
+  }
+  let _ = st.update_thread_metadata(b2a_main_tid, None, Some("LockedProj"), Some(true), None)
+  let b2a_lock_p = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("project", base_codec::json_str(""))]),
+  )
+  if !b2a_lock_p.is_error || !wa3_reply_str(b2a_lock_p).contains("locked") {
+    return Err("b2a project_locked must reject project change: " + wa3_reply_str(b2a_lock_p))
+  }
+  let b2a_lock_t = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("tags", base_codec::json_arr([base_codec::json_str("t1")]))]),
+  )
+  if !b2a_lock_t.is_error || !wa3_reply_str(b2a_lock_t).contains("locked") {
+    return Err("b2a project_locked must reject tags change: " + wa3_reply_str(b2a_lock_t))
+  }
+  let _ = st.update_thread_metadata(b2a_main_tid, None, None, Some(false), None)
+  // R3 P1-4: Newly created empty project in `PROJECTS.jsonl` MUST be accepted by `chat_configure`!
+  let b2a_fs = agents.jobs.fs
+  let b2a_agent_home = nodepath::join(b2a_fs.sep, [agents.config.data_dir, "agent-home-b2a"])
+  agents.agent_home_override = Some(b2a_agent_home)
+  let b2a_pjsonl = match workspace_projects_jsonl_path(b2a_agent_home, "ws-main", "ws-main", b2a_fs.sep) {
+    Ok(p) => p
+    Err(e) => return Err("b2a workspace_projects_jsonl_path failed: " + e)
+  }
+  let _ = (b2a_fs.mkdir_p)(nodepath::dirname(b2a_fs.sep, b2a_pjsonl))
+  let _ = (b2a_fs.write_file)(
+    b2a_pjsonl,
+    "{\"name\":\"FreshEmptyProj\",\"note\":\"\",\"noteAt\":0,\"refs\":[],\"refsAt\":0,\"refAts\":{},\"updatedAt\":1700000000000}\n",
+  )
+  let b2a_jsonl_ok = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([("project", base_codec::json_str("FreshEmptyProj"))]),
+  )
+  if b2a_jsonl_ok.is_error || !wa3_reply_str(b2a_jsonl_ok).contains("FreshEmptyProj") {
+    return Err("b2a PROJECTS.jsonl empty project classify failed: " + wa3_reply_str(b2a_jsonl_ok))
+  }
+  // R3 P1-6: `clearRemoteMirror` hook fires when leadership transfers away from a remote `parent_station`!
+  let mirror_cleared : Array[String] = []
+  agents.on_clear_remote_mirror = Some(fn(pst : String, mws : String, mchild : String) -> Unit {
+    mirror_cleared.push(pst + "|" + mws + "|" + mchild)
+  })
+  let _ = st.db.run(
+    "UPDATE opened_chats SET parent_station = 'st-old-leader', parent = 's-old', led = 1 WHERE child_station = '' AND child = ?1",
+    [base_codec::json_str(b2a_leader2)],
+  )
+  let b2a_takeover = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_leader2)),
+      ("for", base_codec::json_str("person")),
+    ]),
+  )
+  if b2a_takeover.is_error || mirror_cleared.length() != 1 || mirror_cleared[0] != "st-old-leader|ws-main|" + b2a_leader2 {
+    return Err("b2a clearRemoteMirror hook did not fire: " + wa3_reply_str(b2a_takeover))
+  }
+  agents.on_clear_remote_mirror = None
 
   // 15b. Dual-workspace `slack_api` / `feishu_api` isolation, `save_files` refusal, `thread_of_message` write guard & ledger.
   agents.on_resolve_slack_connect = Some(fn(cws : String, via : Option[String], bot : Option[String], _rt : Option[String]) -> Result[(String, String), String] {

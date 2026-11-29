@@ -9557,6 +9557,28 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
         "/" +
         station_whole::ps_percent_encode_segment(session_key)
       })
+      core.agents.on_clear_remote_mirror = Some(fn(peer_station : String, ws : String, child_session : String) -> Unit {
+        if peer_station.length() == 0 || ws.length() == 0 || child_session.length() == 0 {
+          return
+        }
+        match verify_peer_in_full_memberships(ctx, ws, peer_station, allow_rig=false) {
+          Ok(_) => {
+            let req = base_codec::json_obj([
+              ("method", base_codec::json_str("session.configure")),
+              ("workspace", base_codec::json_str(ws)),
+              ("leadMirror", base_codec::json_obj([("child", base_codec::json_str(child_session))])),
+            ])
+            let _ = ctx.ask_peer_rpc_cancellable(
+              peer_station,
+              ws,
+              req,
+              fn(_res : Result[base_codec::Json, String]) -> Unit { () },
+              timeout_ms=15000L,
+            )
+          }
+          Err(_) => ()
+        }
+      })
       core.agents.on_resolve_slack_connect = Some(fn(
         caller_ws : String,
         via : Option[String],

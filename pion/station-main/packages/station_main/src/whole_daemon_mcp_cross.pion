@@ -234,21 +234,39 @@ fn csm_bool(j : base_codec::Json, key : String) -> Bool {
   }
 }
 
-fn csm_concat_bytes(chunks : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for i in 0..<chunks.length() {
-    total = total + chunks[i].length()
+/// Build a collision-free relative path by inserting an 8-hex-char FNV-1a hash of `remote_path`
+/// before the file extension (P1-5: prevents returning chat A's `image.png` for chat B).
+pub fn csm_disambiguate_rel_path(rel_path : String, remote_path : String) -> String {
+  let bs = remote_path.to_bytes()
+  let mut h : Int64 = 2166136261L
+  for i in 0..<bs.length() {
+    h = (h ^ (bs[i].to_int() & 0xFF).to_int64()) * 16777619L
+    h = h & 0xFFFFFFFFL
   }
-  let out = Bytes::new(total)
-  let mut pos = 0
-  for i in 0..<chunks.length() {
-    let c = chunks[i]
-    for j in 0..<c.length() {
-      out[pos + j] = c[j]
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for s in 0..<8 {
+    let nib = ((h >> ((7 - s) * 4)) & 15L).to_int()
+    sb.write_string(hex.slice(nib, nib + 1))
+  }
+  let tag = sb.to_string()
+  let rbs = rel_path.to_bytes()
+  let mut last_slash = -1
+  let mut last_dot = -1
+  for i in 0..<rbs.length() {
+    let c = rbs[i].to_int() & 0xFF
+    if c == 47 || c == 92 {
+      last_slash = i
+      last_dot = -1
+    } else if c == 46 {
+      last_dot = i
     }
-    pos = pos + c.length()
   }
-  out
+  if last_dot > last_slash + 1 {
+    rel_path.slice(0, last_dot) + "-" + tag + rel_path.slice(last_dot, rel_path.length())
+  } else {
+    rel_path + "-" + tag
+  }
 }
 
 fn csm_replace_all(hay : String, needle : String, repl : String) -> String {
@@ -326,8 +344,9 @@ fn csm_upload_files_then(
   idx : Int,
   uploaded : Array[base_codec::Json],
   on_done : (Result[Array[base_codec::Json], String]) -> Unit,
+  allow_detached : Bool = false,
 ) -> Unit {
-  if !mcp_pending.is_active(conn_id, req_gen) {
+  if !allow_detached && !mcp_pending.is_active(conn_id, req_gen) {
     return
   }
   if idx >= files.length() {
@@ -347,7 +366,7 @@ fn csm_upload_files_then(
     on_done(Err("too large (over 50 MB): " + f.name))
     return
   }
-  if !mcp_pending.set_upload_fd(conn_id, req_gen, Some(ro.handle)) {
+  if !mcp_pending.set_upload_fd(conn_id, req_gen, Some(ro.handle)) && !allow_detached {
     let _ = ro.close()
     return
   }
@@ -375,7 +394,7 @@ fn csm_upload_files_then(
       match res {
         Err(e) => on_done(Err(e))
         Ok(()) => {
-          let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 30000L)
+          let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 35000L)
           uploaded.push(
             base_codec::json_obj([
               ("id", base_codec::json_str(file_id)),
@@ -396,10 +415,12 @@ fn csm_upload_files_then(
             idx + 1,
             uploaded,
             on_done,
+            allow_detached=allow_detached,
           )
         }
       }
     },
+    allow_detached=allow_detached,
   )
 }
 
@@ -418,8 +439,9 @@ fn csm_pump_session_put_chunks(
   ro : station_sys::ReadOnlyFile,
   offset : Int64,
   on_file_done : (Result[Unit, String]) -> Unit,
+  allow_detached : Bool = false,
 ) -> Unit {
-  if !mcp_pending.is_active(conn_id, req_gen) {
+  if !allow_detached && !mcp_pending.is_active(conn_id, req_gen) {
     return
   }
   let want = station_whole::PEER_SESSION_CHUNK_BYTES.to_int64()
@@ -453,7 +475,7 @@ fn csm_pump_session_put_chunks(
     caller_ws,
     req,
     fn(res : Result[base_codec::Json, String]) -> Unit {
-      if !mcp_pending.is_active(conn_id, req_gen) {
+      if !allow_detached && !mcp_pending.is_active(conn_id, req_gen) {
         return
       }
       match res {
@@ -462,7 +484,7 @@ fn csm_pump_session_put_chunks(
           if is_final {
             on_file_done(Ok(()))
           } else {
-            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 30000L)
+            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 35000L)
             csm_pump_session_put_chunks(
               ctx,
               fs,
@@ -478,6 +500,7 @@ fn csm_pump_session_put_chunks(
               ro,
               next_off,
               on_file_done,
+              allow_detached=allow_detached,
             )
           }
         }
@@ -489,7 +512,7 @@ fn csm_pump_session_put_chunks(
 }
 
 // ---------------------------------------------------------------------------
-// 5. Async Chunked `session.file` (Download Remote Attachments for `chat_read`)
+// 5. Async Chunked `session.file` (Streaming `.part` FD + Async Atomic Publish)
 // ---------------------------------------------------------------------------
 
 struct PendingDownloadFile {
@@ -530,53 +553,52 @@ fn csm_download_attachments_then(
     return
   }
   let item = queue[idx]
-  // Never overwrite an existing local file on collision (P1-11): reuse matching auto-fetch or existing explicit fetch.
-  match (fs.lstat)(item.local_path) {
-    Some(st) if st.is_file() => {
-      if item.asked || (item.declared_size > 0L && st.size == item.declared_size) {
-        fetched_map.push((item.remote_path, item.local_path, item.asked))
-      } else {
-        left.push(item.remote_path + " (local file already exists with different size)")
-      }
-      csm_download_attachments_then(
-        ctx,
-        fs,
-        mcp_pending,
-        conn_id,
-        req_gen,
-        peer_id,
-        caller_ws,
-        ws_root,
-        chat_ref,
-        queue,
-        idx + 1,
-        budget,
-        fetched_map,
-        left,
-        on_done,
-      )
+  let advance = fn() -> Unit {
+    csm_download_attachments_then(
+      ctx,
+      fs,
+      mcp_pending,
+      conn_id,
+      req_gen,
+      peer_id,
+      caller_ws,
+      ws_root,
+      chat_ref,
+      queue,
+      idx + 1,
+      budget,
+      fetched_map,
+      left,
+      on_done,
+    )
+  }
+  // P1-5: Both explicit `fetch` and auto-fetch ONLY reuse an existing local file when it is a regular
+  // file of the exact same size (`declared_size > 0L && st.size == declared_size`). On collision with
+  // different size or unknown size, disambiguate filename with a short hash of `remote_path`!
+  let mut target_rel = item.rel_path
+  let mut target_local = item.local_path
+  match (fs.lstat)(target_local) {
+    Some(st) if st.is_file() && item.declared_size > 0L && st.size == item.declared_size => {
+      fetched_map.push((item.remote_path, target_local, item.asked))
+      advance()
       return
     }
     Some(_) => {
-      left.push(item.remote_path + " (local path exists and is not a regular file)")
-      csm_download_attachments_then(
-        ctx,
-        fs,
-        mcp_pending,
-        conn_id,
-        req_gen,
-        peer_id,
-        caller_ws,
-        ws_root,
-        chat_ref,
-        queue,
-        idx + 1,
-        budget,
-        fetched_map,
-        left,
-        on_done,
-      )
-      return
+      target_rel = csm_disambiguate_rel_path(item.rel_path, item.remote_path)
+      target_local = nodepath::join(fs.sep, [ws_root, target_rel])
+      match (fs.lstat)(target_local) {
+        Some(st2) if st2.is_file() && item.declared_size > 0L && st2.size == item.declared_size => {
+          fetched_map.push((item.remote_path, target_local, item.asked))
+          advance()
+          return
+        }
+        Some(_) => {
+          left.push(item.remote_path + " (local path already exists)")
+          advance()
+          return
+        }
+        None => ()
+      }
     }
     None => ()
   }
@@ -584,25 +606,38 @@ fn csm_download_attachments_then(
     Some(c) => c
     None => {
       left.push(item.remote_path + " (total download budget exhausted)")
-      csm_download_attachments_then(
-        ctx,
-        fs,
-        mcp_pending,
-        conn_id,
-        req_gen,
-        peer_id,
-        caller_ws,
-        ws_root,
-        chat_ref,
-        queue,
-        idx + 1,
-        budget,
-        fetched_map,
-        left,
-        on_done,
-      )
+      advance()
       return
     }
+  }
+  // P1-7: Stream chunks directly into an exclusive `.part` FD under `ws_root` (zero whole-file buffering),
+  // then hand off to non-blocking `file_fsync_publish_noreplace_async`.
+  let rand_suffix = match station_sys::random_bytes(8) {
+    Ok(b) => dm_bytes_to_hex(b)
+    Err(_) => host_shim::now_ms().to_string() + "-" + idx.to_string()
+  }
+  let part_rel = target_rel + "." + rand_suffix + ".part"
+  let part_fd = match station_sys::create_excl_open_under_nofollow(ws_root, part_rel, 420) {
+    Ok(fd) => fd
+    Err(_) => {
+      left.push(item.remote_path + " (failed to create temp attachment file)")
+      advance()
+      return
+    }
+  }
+  if !mcp_pending.set_part_fd(conn_id, req_gen, Some(part_fd)) {
+    let _ = station_sys::file_rw_close(part_fd)
+    let _ = station_sys::unlink_under_nofollow(ws_root, part_rel)
+    return
+  }
+  mcp_pending.set_part_location(conn_id, req_gen, Some(ws_root), Some(part_rel))
+  let cleanup_part_on_err = fn() -> Unit {
+    match mcp_pending.take_part_fd(conn_id, req_gen) {
+      Some(fd) => { let _ = station_sys::file_rw_close(fd) }
+      None => ()
+    }
+    mcp_pending.set_part_location(conn_id, req_gen, None, None)
+    let _ = station_sys::unlink_under_nofollow(ws_root, part_rel)
   }
   csm_pump_session_file_chunks(
     ctx,
@@ -615,44 +650,62 @@ fn csm_download_attachments_then(
     item.remote_path,
     0L,
     cap,
-    [],
-    fn(res : Result[Bytes, String]) -> Unit {
+    fn(res : Result[Int64, String]) -> Unit {
       if !mcp_pending.is_active(conn_id, req_gen) {
         return
       }
-      let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 30000L)
+      let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 35000L)
       match res {
-        Err(e) => left.push(item.remote_path + " (" + e + ")")
-        Ok(raw) => {
-          let got_bytes = raw.length().to_int64()
-          if item.asked {
-            budget.fetch_used = budget.fetch_used + got_bytes
-          } else {
-            budget.auto_used = budget.auto_used + got_bytes
+        Err(e) => {
+          cleanup_part_on_err()
+          left.push(item.remote_path + " (" + e + ")")
+          advance()
+        }
+        Ok(got_bytes) => {
+          let pfd = match mcp_pending.take_part_fd(conn_id, req_gen) {
+            Some(h) => h
+            None => return
           }
-          match station_sys::write_atomic_under_nofollow(ws_root, item.rel_path, raw, mode=420) {
-            Ok(()) => fetched_map.push((item.remote_path, item.local_path, item.asked))
-            Err(_) => left.push(item.remote_path + " (failed to save attachment safely)")
+          let ev_id = mcp_pending.alloc_fsync_event_id()
+          mcp_pending.set_fsync_ev_id(conn_id, req_gen, ev_id)
+          mcp_pending.register_fsync(
+            ev_id,
+            station_whole::PendingFsyncEntry::{
+              conn_id: conn_id,
+              req_gen: req_gen,
+              ws_root: ws_root,
+              part_rel: part_rel,
+              local_rel: target_rel,
+              local_path: target_local,
+              total_bytes: got_bytes,
+              on_done: Some(fn(rc : Int) -> Unit {
+                let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 35000L)
+                if rc == 0 {
+                  if item.asked {
+                    budget.fetch_used = budget.fetch_used + got_bytes
+                  } else {
+                    budget.auto_used = budget.auto_used + got_bytes
+                  }
+                  fetched_map.push((item.remote_path, target_local, item.asked))
+                } else {
+                  let reason = if rc == -7 { "local file already exists" } else { "failed to save attachment safely" }
+                  left.push(item.remote_path + " (" + reason + ")")
+                }
+                advance()
+              }),
+            },
+          )
+          if !station_sys::file_fsync_publish_noreplace_async(ev_id, pfd, ws_root, part_rel, target_rel) {
+            let _ = mcp_pending.take_fsync(ev_id)
+            mcp_pending.set_fsync_ev_id(conn_id, req_gen, 0L)
+            mcp_pending.set_part_location(conn_id, req_gen, None, None)
+            let _ = station_sys::file_rw_close(pfd)
+            let _ = station_sys::unlink_under_nofollow(ws_root, part_rel)
+            left.push(item.remote_path + " (failed to schedule async attachment publish)")
+            advance()
           }
         }
       }
-      csm_download_attachments_then(
-        ctx,
-        fs,
-        mcp_pending,
-        conn_id,
-        req_gen,
-        peer_id,
-        caller_ws,
-        ws_root,
-        chat_ref,
-        queue,
-        idx + 1,
-        budget,
-        fetched_map,
-        left,
-        on_done,
-      )
     },
   )
 }
@@ -668,8 +721,7 @@ fn csm_pump_session_file_chunks(
   remote_path : String,
   offset : Int64,
   max_bytes : Int64,
-  chunks : Array[Bytes],
-  on_file_done : (Result[Bytes, String]) -> Unit,
+  on_file_done : (Result[Int64, String]) -> Unit,
 ) -> Unit {
   if !mcp_pending.is_active(conn_id, req_gen) {
     return
@@ -710,15 +762,25 @@ fn csm_pump_session_file_chunks(
             return
           }
           if decoded.length() > 0 {
-            chunks.push(decoded)
+            let pfd = match mcp_pending.get_part_fd(conn_id, req_gen) {
+              Some(h) => h
+              None => return
+            }
+            match station_sys::file_pwrite(pfd, offset, decoded) {
+              Ok(()) => ()
+              Err(_) => {
+                on_file_done(Err("failed to write attachment chunk"))
+                return
+              }
+            }
           }
           let is_eof = csm_bool(ans, "eof")
           if is_eof {
-            on_file_done(Ok(csm_concat_bytes(chunks)))
+            on_file_done(Ok(next_off))
           } else if decoded.length() == 0 {
             on_file_done(Err("the file stopped coming"))
           } else {
-            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 30000L)
+            let _ = mcp_pending.touch(conn_id, req_gen, host_shim::now_ms() + 35000L)
             csm_pump_session_file_chunks(
               ctx,
               mcp_pending,
@@ -730,7 +792,6 @@ fn csm_pump_session_file_chunks(
               remote_path,
               next_off,
               max_bytes,
-              chunks,
               on_file_done,
             )
           }
@@ -767,8 +828,10 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       "chat_create",
       now_mono,
-      timeout_ms=30000L,
+      timeout_ms=35000L,
     )
+    // P1-1: Detach rather than cancel on MCP disconnect/timeout so `opened_chats` + first message still settle.
+    mcp_pending.set_detach_on_abort(intent.conn_id, req_gen, true)
     match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
       Err(e) => {
         complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
@@ -788,8 +851,7 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       rpc_req,
       fn(res : Result[base_codec::Json, String]) -> Unit {
-        // P1-4: Persist `opened_chats` BEFORE checking `mcp_pending.is_active`, so even if the caller
-        // timed out/disconnected right as `session.create` succeeded, `session.notice` and retries still find it.
+        // P1-1 / P1-4: Persist `opened_chats` and continue first-message delivery even if caller detached.
         match res {
           Ok(made) => {
             let child = csm_str(made, "session")
@@ -812,29 +874,30 @@ pub fn dispatch_cross_station_deferred_mcp(
                 Err(_) => ()
               }
             }
-            if !mcp_pending.is_active(intent.conn_id, req_gen) {
-              return
-            }
             if child.length() == 0 {
-              complete_deferred_mcp(
-                mcp_srv,
-                mcp_cb,
-                mcp_pending,
-                fs,
-                intent.conn_id,
-                req_gen,
-                station_tools::error_reply("station " + intent.peer_id + " answered without the chat it opened"),
-              )
+              if mcp_pending.is_active(intent.conn_id, req_gen) {
+                complete_deferred_mcp(
+                  mcp_srv,
+                  mcp_cb,
+                  mcp_pending,
+                  fs,
+                  intent.conn_id,
+                  req_gen,
+                  station_tools::error_reply("station " + intent.peer_id + " answered without the chat it opened"),
+                )
+              }
               return
             }
             let thread_addr = match csm_opt_str(made, "thread") { Some(t) => t, None => child }
             let already_said = csm_bool(made, "said")
             if already_said {
-              let msg = station_whole::cs_format_opened_reply(child, link_opt, thread_addr, Some(intent.peer_id), true, led)
-              complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(msg))
+              if mcp_pending.is_active(intent.conn_id, req_gen) {
+                let msg = station_whole::cs_format_opened_reply(child, link_opt, thread_addr, Some(intent.peer_id), true, led)
+                complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(msg))
+              }
               return
             }
-            let _ = mcp_pending.touch(intent.conn_id, req_gen, host_shim::now_ms() + 30000L)
+            let _ = mcp_pending.touch(intent.conn_id, req_gen, host_shim::now_ms() + 35000L)
             csm_upload_files_then(
               ctx,
               fs,
@@ -849,23 +912,22 @@ pub fn dispatch_cross_station_deferred_mcp(
               0,
               [],
               fn(up_res : Result[Array[base_codec::Json], String]) -> Unit {
-                if !mcp_pending.is_active(intent.conn_id, req_gen) {
-                  return
-                }
                 match up_res {
                   Err(e) => {
-                    complete_deferred_mcp(
-                      mcp_srv,
-                      mcp_cb,
-                      mcp_pending,
-                      fs,
-                      intent.conn_id,
-                      req_gen,
-                      station_tools::error_reply("opened " + child + " on station " + intent.peer_id + ", but its first message files failed: " + e),
-                    )
+                    if mcp_pending.is_active(intent.conn_id, req_gen) {
+                      complete_deferred_mcp(
+                        mcp_srv,
+                        mcp_cb,
+                        mcp_pending,
+                        fs,
+                        intent.conn_id,
+                        req_gen,
+                        station_tools::error_reply("opened " + child + " on station " + intent.peer_id + ", but its first message files failed: " + e),
+                      )
+                    }
                   }
                   Ok(sent_files) => {
-                    let _ = mcp_pending.touch(intent.conn_id, req_gen, host_shim::now_ms() + 30000L)
+                    let _ = mcp_pending.touch(intent.conn_id, req_gen, host_shim::now_ms() + 35000L)
                     let msg_fields : Array[(String, base_codec::Json)] = [
                       ("method", base_codec::json_str("session.message")),
                       ("workspace", base_codec::json_str(intent.caller_ws)),
@@ -909,6 +971,7 @@ pub fn dispatch_cross_station_deferred_mcp(
                   }
                 }
               },
+              allow_detached=true,
             )
           }
           Err(e) => {
@@ -1071,8 +1134,10 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       "session_send",
       now_mono,
-      timeout_ms=30000L,
+      timeout_ms=35000L,
     )
+    // P1-1: Detach rather than cancel on MCP disconnect/timeout once write orchestration begins.
+    mcp_pending.set_detach_on_abort(intent.conn_id, req_gen, true)
     match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
       Err(e) => {
         complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::error_reply(e))
@@ -1469,7 +1534,7 @@ pub fn dispatch_cross_station_deferred_mcp(
       intent.caller_ws,
       "chat_archive",
       now_mono,
-      timeout_ms=30000L,
+      timeout_ms=35000L,
     )
     match verify_peer_in_full_memberships(ctx, intent.caller_ws, intent.peer_id, allow_rig=false) {
       Err(e) => {
@@ -1713,6 +1778,127 @@ pub fn dispatch_cross_station_deferred_mcp(
             Some(parts) => {
               let body = "Search for \"" + query + "\":\n\n" + parts.join("\n\n")
               complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, station_tools::text_reply(body))
+            }
+            None => ()
+          }
+        },
+        timeout_ms=station_whole::CROSS_PEER_TIMEOUT_MS,
+      )
+      mcp_pending.add_ask_id(intent.conn_id, req_gen, aid)
+    }
+    return true
+  }
+
+  // 11) `cross_local_classify_check` (P1-4: check `projects.names { check }` across workspace peers)
+  if intent.tool == "cross_local_classify_check" {
+    let req_gen = mcp_pending.register(
+      intent.conn_id,
+      intent.rpc_id,
+      intent.session,
+      intent.caller_ws,
+      "chat_configure",
+      now_mono,
+      timeout_ms=25000L,
+    )
+    let tid = match dm_json_i64(intent.args, "tid") { Some(v) => v, None => 0L }
+    let project = csm_str(intent.args, "project")
+    let tags_opt : Option[Array[String]] = match base_codec::json_get(intent.args, "tags") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let out : Array[String] = []
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) => out.push(s)
+            _ => ()
+          }
+        }
+        Some(out)
+      }
+      _ => None
+    }
+    let verified_peers : Array[String] = []
+    match base_codec::json_get(intent.args, "peers") {
+      Some(base_codec::Json::Arr(parr)) => {
+        for i in 0..<parr.length() {
+          let pid = csm_str(parr[i], "id")
+          match verify_peer_in_full_memberships(ctx, intent.caller_ws, pid, allow_rig=false) {
+            Ok(_) => verified_peers.push(pid)
+            Err(_) => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let unknown_reply = fn() -> station_tools::ToolReply {
+      station_tools::error_reply(
+        "unknown project \"" + project + "\": classify into an existing project or propose a new one with project_manage",
+      )
+    }
+    if verified_peers.length() == 0 {
+      complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, unknown_reply())
+      return true
+    }
+    let collector = CrossFanoutCollector::new(verified_peers.length(), verified_peers.length())
+    for i in 0..<verified_peers.length() {
+      let pid = verified_peers[i]
+      let slot_idx = i
+      let rpc_req = base_codec::json_obj([
+        ("method", base_codec::json_str("projects.names")),
+        ("workspace", base_codec::json_str(intent.caller_ws)),
+        ("check", base_codec::json_str(project)),
+      ])
+      let aid = ctx.ask_peer_rpc_cancellable(
+        pid,
+        intent.caller_ws,
+        rpc_req,
+        fn(res : Result[base_codec::Json, String]) -> Unit {
+          if !mcp_pending.is_active(intent.conn_id, req_gen) {
+            return
+          }
+          let hit = match res {
+            Ok(ans) => csm_bool(ans, "exists")
+            Err(_) => false
+          }
+          match collector.finish_slot(slot_idx, if hit { "1" } else { "0" }) {
+            Some(parts) => {
+              let mut any_hit = false
+              for pi in 0..<parts.length() {
+                if parts[pi] == "1" { any_hit = true; break }
+              }
+              if !any_hit {
+                complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, unknown_reply())
+                return
+              }
+              let reply = match core.store.require_open() {
+                Err(e) => station_tools::error_reply("chat_configure failed: " + e)
+                Ok(st) => {
+                  match st.get_thread(tid) {
+                    Ok(Some(tr)) if tr.project_locked => station_tools::error_reply(
+                      "this chat's project classification is locked by a person and cannot be changed by an agent",
+                    )
+                    Ok(Some(cur_thread)) => match st.update_thread_metadata(tid, None, Some(project), None, tags_opt) {
+                      Ok(changed) => {
+                        let after_t = match st.get_thread(tid) { Ok(Some(t)) => t, _ => cur_thread }
+                        let tgs_j : Array[base_codec::Json] = []
+                        for ti in 0..<after_t.tags.length() { tgs_j.push(base_codec::json_str(after_t.tags[ti])) }
+                        station_tools::text_reply(
+                          base_codec::json_stringify(
+                            base_codec::json_obj([
+                              ("updated", base_codec::json_bool(changed)),
+                              ("thread", base_codec::json_int64(tid)),
+                              ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
+                              ("projectLocked", base_codec::json_bool(after_t.project_locked)),
+                              ("tags", base_codec::json_arr(tgs_j)),
+                            ]),
+                          ),
+                        )
+                      }
+                      Err(e) => station_tools::error_reply("chat_configure failed: " + e.message)
+                    }
+                    _ => station_tools::error_reply("unknown thread")
+                  }
+                }
+              }
+              complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
             }
             None => ()
           }

@@ -803,12 +803,16 @@ fn cleanup_aborted_mcp_req(
   req : station_whole::McpPendingReq,
   worker_owns_part : Bool = false,
 ) -> Unit {
-  if req.ask_id > 0L {
-    let _ = ctx.cancel_peer_rpc(req.ask_id)
-  }
-  for ai in 0..<req.ask_ids.length() {
-    if req.ask_ids[ai] > 0L {
-      let _ = ctx.cancel_peer_rpc(req.ask_ids[ai])
+  // P1-1: Orchestrated write RPCs (`detach_on_abort == true`) detach rather than cancelling in-flight
+  // peer RPCs so `session.create` / `session.message` callbacks still persist `opened_chats` and finish delivery.
+  if !req.detach_on_abort {
+    if req.ask_id > 0L {
+      let _ = ctx.cancel_peer_rpc(req.ask_id)
+    }
+    for ai in 0..<req.ask_ids.length() {
+      if req.ask_ids[ai] > 0L {
+        let _ = ctx.cancel_peer_rpc(req.ask_ids[ai])
+      }
     }
   }
   if req.rescue_dial_id > 0L {
@@ -894,6 +898,15 @@ pub fn on_mcp_fsync_done(
   if !mcp_pending.is_active(entry.conn_id, entry.req_gen) {
     // Worker exclusively owns `.part` cleanup by handle/inode on all paths; never unlink by path here.
     return true
+  }
+  match entry.on_done {
+    Some(cb) => {
+      mcp_pending.set_fsync_ev_id(entry.conn_id, entry.req_gen, 0L)
+      mcp_pending.set_part_location(entry.conn_id, entry.req_gen, None, None)
+      cb(rc)
+      return true
+    }
+    None => ()
   }
   if rc == 0 {
     mcp_pending.set_part_location(entry.conn_id, entry.req_gen, None, None)
@@ -1149,6 +1162,19 @@ pub fn handle_inbound_task_changed(
   true
 }
 
+/// Tool-aware timeout error formatting so uncertain write timeouts always include recovery guidance (P1-2).
+pub fn format_mcp_pending_timeout_error(tool : String) -> String {
+  if tool == "chat_create" {
+    "MCP tool chat_create timed out waiting for remote response. If it timed out, it may have opened: call chat_create again with the same key"
+  } else if tool == "session_send" {
+    "MCP tool session_send timed out waiting for remote response. If it timed out, it may have arrived: ask before sending it again"
+  } else if tool == "chat_archive" {
+    "MCP tool chat_archive timed out waiting for remote response. If it timed out, it may have been archived: check chat_list before retrying"
+  } else {
+    "MCP tool " + tool + " timed out waiting for remote response"
+  }
+}
+
 /// Complete any timed-out deferred `/mcp` requests using monotonic clock `now_mono_ms`,
 /// cancelling their mesh RPCs and removing residual `.part` files.
 pub fn sweep_expired_mcp_pending(
@@ -1175,7 +1201,7 @@ pub fn sweep_expired_mcp_pending(
     // and never unlink `.part` by path from main thread once handed to the async worker.
     p.fsync_ev_id = 0L
     cleanup_aborted_mcp_req(ctx, fs, p, worker_owns_part=worker_owns_part)
-    let reply = station_tools::error_reply("MCP tool " + p.tool + " timed out waiting for remote response")
+    let reply = station_tools::error_reply(format_mcp_pending_timeout_error(p.tool))
     let body_str = station_whole::encode_mcp_tool_jsonrpc(p.rpc_id, reply)
     let resp = station_http::HttpResponse::json(200, body_str)
     let _ = mcp_srv.respond_with_callbacks(p.conn_id, station_http::HandlerAction::Respond(resp), mcp_cb)
@@ -2261,6 +2287,7 @@ fn pump_async_file_download_stream(
                 local_rel: local_rel,
                 local_path: local_path,
                 total_bytes: next_off,
+                on_done: None,
               },
             )
             if !station_sys::file_fsync_publish_noreplace_async(ev_id, pfd, ws_root, part_rel, local_rel) {

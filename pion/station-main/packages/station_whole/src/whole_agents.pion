@@ -392,6 +392,7 @@ pub struct WholeAgents {
   pub mut comma_memory_managed_fn : Option[(String) -> Bool]
   pub mut profiles_json_fn : Option[() -> Array[base_codec::Json]]
   pub mut chat_link_fn : Option[(String, String) -> String]
+  pub mut on_clear_remote_mirror : Option[(String, String, String) -> Unit]
   pub mut session_history_fn : Option[(String, Int, Int, Int) -> Result[String, String]]
   held_posts : Map[String, Array[(String, base_codec::Json)]]
   mut held_counter : Int64
@@ -480,6 +481,7 @@ pub fn WholeAgents::new_with_deps(
     comma_memory_managed_fn: None,
     profiles_json_fn: None,
     chat_link_fn: None,
+    on_clear_remote_mirror: None,
     session_history_fn: None,
     held_posts: Map::new(),
     held_counter: 0L,
@@ -4951,7 +4953,7 @@ fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "chat_configure" {
-      return mcp_handle_chat_configure(self, st, session, caller_ws, home_ws, args, now_ms)
+      return mcp_handle_chat_configure(self, whole_store, st, session, caller_ws, home_ws, args, now_ms)
     }
     if tool == "chat_archive" {
       match mcp_handle_chat_archive_cross(self, session, caller_ws, args) {

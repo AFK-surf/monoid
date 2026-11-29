@@ -509,11 +509,7 @@ pub fn cs_local_ancestors(st : station_store::Store, start : String) -> Array[(S
       [base_codec::json_str(cur)],
     ) {
       Ok(Some(r)) => {
-        let led_off = match ps_row_opt_i64(r, "led") {
-          Some(v) => v == 0L
-          None => false
-        }
-        if led_off {
+        if ps_row_opt_i64(r, "led") != Some(1L) {
           break
         }
         let pst = ps_row_str(r, "parent_station")
@@ -539,10 +535,7 @@ pub fn cs_is_led_child(st : station_store::Store, session : String) -> Bool {
     "SELECT led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
     [base_codec::json_str(session)],
   ) {
-    Ok(Some(r)) => match ps_row_opt_i64(r, "led") {
-      Some(v) => v != 0L
-      None => true
-    }
+    Ok(Some(r)) => ps_row_opt_i64(r, "led") == Some(1L)
     _ => false
   }
 }
@@ -672,16 +665,13 @@ pub fn cs_adopt_opened_chat(
     Some(r) => {
       let prev_ps = ps_row_str(r, "parent_station")
       let prev_p = ps_row_str(r, "parent")
-      let prev_led = match ps_row_opt_i64(r, "led") {
-        Some(v) => v != 0L
-        None => true
-      }
+      let prev_led = ps_row_opt_i64(r, "led") == Some(1L)
       if prev_ps == parent_station && prev_p == parent && prev_led {
         return Ok((false, None))
       }
       match st.db.run(
         "UPDATE opened_chats SET parent_station = ?1, parent = ?2," +
-        " title = COALESCE(?3, title), link = COALESCE(?4, link), opener_title = COALESCE(?5, opener_title), led = 1" +
+        " title = COALESCE(?3, title), link = COALESCE(?4, link), opener_title = ?5, led = 1" +
         " WHERE child_station = ?6 AND child = ?7",
         [
           base_codec::json_str(parent_station),
@@ -742,10 +732,7 @@ pub fn cs_set_opened_led_false(
   }
   match existing {
     Some(r) => {
-      let prev_led = match ps_row_opt_i64(r, "led") {
-        Some(v) => v != 0L
-        None => true
-      }
+      let prev_led = ps_row_opt_i64(r, "led") == Some(1L)
       if !prev_led {
         return Ok((false, None))
       }
@@ -1546,6 +1533,7 @@ pub fn mcp_handle_chat_create(
 /// including `for: "me" | "person"` with cycle detection, `fast`, `context`, `tags_add`, `tags_remove`.
 pub fn mcp_handle_chat_configure(
   agents : WholeAgents,
+  whole_store : WholeStore,
   st : station_store::Store,
   session : String,
   caller_ws : String,
@@ -1804,38 +1792,42 @@ pub fn mcp_handle_chat_configure(
       Ok(Some(t)) => t
       _ => return station_tools::error_reply("unknown thread")
     }
+    let mut needs_remote_project_check : Option[String] = None
     let req_proj_opt : Option[String] = match base_codec::json_get(args, "project") {
       None | Some(base_codec::Json::Null) => None
       Some(base_codec::Json::Str(raw_p)) => match station_api::normalize_project_name(raw_p) {
         Ok(clean) => {
           if clean.length() > 0 {
-            // Enforce `assertKnownProject` against existing projects in `caller_ws` (threads + projects-info.json).
-            let mut is_known = false
-            match st.db.first(
-              "SELECT 1 FROM threads t LEFT JOIN sessions h ON h.key = t.home" +
-              " WHERE t.project = ?1 AND CASE" +
-              "  WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?3" +
-              "  WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?3" +
-              "  ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?3) END" +
-              " LIMIT 1",
-              [base_codec::json_str(clean), base_codec::json_str(home_ws), base_codec::json_str(caller_ws)],
-            ) {
-              Ok(Some(_)) => is_known = true
-              _ => ()
-            }
+            // P1-4: Authoritative known-project check aligned with API/A3b:
+            // 1) active unarchived threads (`has_active_project_in_workspace_sql`),
+            // 2) `PROJECTS.jsonl` (`workspace_projects_jsonl_path` + `parse_projects_jsonl`),
+            // 3) cross-station `projects.names { check }` if remote peers exist.
+            let mut is_known = has_active_project_in_workspace_sql(whole_store, caller_ws, home_ws, clean)
             if !is_known {
-              match read_projects_info_map(agents.jobs.fs, agents.config.data_dir) {
-                Ok(entries) => {
-                  let ek = caller_ws + ":" + clean
-                  for ei in 0..<entries.length() {
-                    if entries[ei].0 == ek { is_known = true; break }
+              let agent_home = match agents.agent_home_override {
+                Some(ah) if ah.trim().length() > 0 => ah.trim()
+                _ => nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "agent"])
+              }
+              match workspace_projects_jsonl_path(agent_home, caller_ws, home_ws, agents.jobs.fs.sep) {
+                Ok(jpath) => match (agents.jobs.fs.read_file)(jpath) {
+                  Some(txt) => match station_api::parse_projects_jsonl(txt, false) {
+                    Ok(parsed) => {
+                      for ei in 0..<parsed.entries.length() {
+                        if parsed.entries[ei].name == clean {
+                          is_known = true
+                          break
+                        }
+                      }
+                    }
+                    Err(_) => ()
                   }
+                  None => ()
                 }
                 Err(_) => ()
               }
             }
             if !is_known {
-              return station_tools::error_reply("unknown project \"" + clean + "\": classify into an existing project or propose a new one with project_manage")
+              needs_remote_project_check = Some(clean)
             }
           }
           Some(clean)
@@ -1906,15 +1898,59 @@ pub fn mcp_handle_chat_configure(
         None
       }
     }
-    // Respect `project_locked`: never overwrite a locked project via agent `chat_configure`.
-    let eff_proj_opt : Option[String] = if cur_thread.project_locked && req_proj_opt.is_some() {
-      None
-    } else {
-      req_proj_opt
+    // P1-3: When `project_locked`, explicitly refuse ANY `project` or `tags` change by an agent (1:1 with TS).
+    if cur_thread.project_locked && (req_proj_opt.is_some() || tags_opt.is_some()) {
+      return station_tools::error_reply("this chat's project classification is locked by a person and cannot be changed by an agent")
+    }
+    // P1-4: If project not known locally, fan out `projects.names { check }` across workspace peers if available.
+    match needs_remote_project_check {
+      Some(check_name) => {
+        let peers = cs_list_remote_peers(agents, caller_ws, allow_rig=false)
+        let can_defer = match agents.remote_system_port {
+          Some(p) => p.defer_capture.is_some()
+          None => false
+        }
+        if peers.length() > 0 && can_defer {
+          let peers_j : Array[base_codec::Json] = []
+          for pi in 0..<peers.length() {
+            peers_j.push(base_codec::json_obj([("id", base_codec::json_str(peers[pi].id))]))
+          }
+          let payload_kvs : Array[(String, base_codec::Json)] = [
+            ("tid", base_codec::json_int64(tid)),
+            ("project", base_codec::json_str(check_name)),
+            ("peers", base_codec::json_arr(peers_j)),
+          ]
+          match tags_opt {
+            Some(tgs) => {
+              let tj : Array[base_codec::Json] = []
+              for ti in 0..<tgs.length() { tj.push(base_codec::json_str(tgs[ti])) }
+              payload_kvs.push(("tags", base_codec::json_arr(tj)))
+            }
+            None => ()
+          }
+          match cs_capture_deferred_intent(
+            agents,
+            caller_ws,
+            session,
+            "cross_local_classify_check",
+            "",
+            "all",
+            "projects.names",
+            base_codec::json_obj(payload_kvs),
+          ) {
+            Ok(r) => return r
+            Err(e) => return station_tools::error_reply(e)
+          }
+        }
+        return station_tools::error_reply(
+          "unknown project \"" + check_name + "\": classify into an existing project or propose a new one with project_manage",
+        )
+      }
+      None => ()
     }
     let mut changed = false
-    if eff_proj_opt.is_some() || tags_opt.is_some() {
-      match st.update_thread_metadata(tid, None, eff_proj_opt, None, tags_opt) {
+    if req_proj_opt.is_some() || tags_opt.is_some() {
+      match st.update_thread_metadata(tid, None, req_proj_opt, None, tags_opt) {
         Ok(ch) => changed = ch
         Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
       }
@@ -2134,14 +2170,21 @@ pub fn mcp_handle_chat_configure(
     }
     Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
   }
-  // Apply `for: "me" | "person"` preserving `opened_chats` columns + inserting visible lead notice (P1-3).
+  // Apply `for: "me" | "person"` preserving `opened_chats` columns + inserting visible lead notice (P1-3, P1-6).
   match for_mode {
     Some(fm) => {
       if fm == "person" {
         match cs_set_opened_led_false(st, "", target_sess) {
-          Ok((chg, _)) => if chg {
+          Ok((chg, prev)) => if chg {
             updated = true
             cs_insert_lead_notice(agents, st, caller_ws, tid, "Handed back to people.", now_ms)
+            match prev {
+              Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
+                Some(cb) => cb(prev_ps, caller_ws, target_sess)
+                None => ()
+              }
+              _ => ()
+            }
           }
           Err(e) => return station_tools::error_reply("chat_configure lead update failed: " + e)
         }
@@ -2152,9 +2195,16 @@ pub fn mcp_handle_chat_configure(
           None => None
         }
         match cs_adopt_opened_chat(st, "", target_sess, "", session, None, tlink, Some(from_title), now_ms) {
-          Ok((chg, _)) => if chg {
+          Ok((chg, prev)) => if chg {
             updated = true
             cs_insert_lead_notice(agents, st, caller_ws, tid, "Now led by " + from_title + ".", now_ms)
+            match prev {
+              Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
+                Some(cb) => cb(prev_ps, caller_ws, target_sess)
+                None => ()
+              }
+              _ => ()
+            }
           }
           Err(e) => return station_tools::error_reply("chat_configure lead update failed: " + e)
         }

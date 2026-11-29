@@ -320,6 +320,7 @@ pub struct PendingFsyncEntry {
   pub local_rel : String
   pub local_path : String
   pub total_bytes : Int64
+  pub on_done : Option[(Int) -> Unit]
 }
 
 pub struct McpPendingReq {
@@ -341,6 +342,7 @@ pub struct McpPendingReq {
   pub mut part_root : Option[String]
   pub mut part_rel : Option[String]
   pub mut part_path : Option[String]
+  pub mut detach_on_abort : Bool
 }
 
 pub struct McpPendingTable {
@@ -435,9 +437,22 @@ pub fn McpPendingTable::register(
       part_root: None,
       part_rel: None,
       part_path: None,
+      detach_on_abort: false,
     },
   )
   g
+}
+
+pub fn McpPendingTable::set_detach_on_abort(
+  self : McpPendingTable,
+  conn_id : Int,
+  req_gen : Int64,
+  detach : Bool,
+) -> Unit {
+  match self.by_conn.get(conn_id) {
+    Some(r) => if r.req_gen == req_gen { r.detach_on_abort = detach }
+    None => ()
+  }
 }
 
 pub fn McpPendingTable::touch(
