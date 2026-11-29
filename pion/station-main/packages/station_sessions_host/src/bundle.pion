@@ -24,7 +24,7 @@ pub fn SessionsHostBundle::new(
   jobs_clock : Option[() -> Int64] = None,
   remote_clock : Option[() -> Int64] = None,
   landing_root : String = "",
-  pid : Int = 1,
+  pid : Int = 0,
 ) -> SessionsHostBundle {
   let actors = ActorsHost::new(transport, now_fn)
   let agents = AgentsHost::new(transport, os)

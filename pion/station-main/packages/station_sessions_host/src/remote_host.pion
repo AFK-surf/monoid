@@ -328,26 +328,56 @@ pub fn is_portable_name(name : String) -> Bool {
 }
 
 /// 1:1 with `station/src/ops/paths.ts:62` `portableComponent`:
-/// returns `name` unchanged if portable; otherwise sanitizes forbidden chars & leading `.` to `_`
-/// (up to 64 bytes) and appends `-<sha256(name)[0..12]>` so two names never collide.
+/// returns `name` unchanged if portable; otherwise sanitizes forbidden chars & leading `.` to `_`,
+/// truncates at 64 UTF-16 code units (BMP = 1 unit, supplementary U+10000..U+10FFFF = 2 units)
+/// without ever splitting a UTF-8 multi-byte character, and appends `-<sha256(name)[0..12]>`.
 pub fn portable_component(name : String) -> String {
   if is_portable_name(name) {
     return name
   }
   let b = name.to_bytes()
-  let take = if b.length() > 64 { 64 } else { b.length() }
-  let kept = Bytes::new(take)
-  for i in 0..<take {
-    let c = b[i].to_int() & 0xFF
-    if is_portable_forbidden_byte(c) || (i == 0 && c == 46) {
-      kept[i] = 95 as Byte // '_'
+  let n = b.length()
+  let kept : Array[Byte] = []
+  let mut utf16_units = 0
+  let mut i = 0
+  while i < n && utf16_units < 64 {
+    let b0 = b[i].to_int() & 0xFF
+    let (seq_len, cp_units) = if b0 < 0x80 {
+      (1, 1)
+    } else if (b0 & 0xE0) == 0xC0 {
+      (2, 1)
+    } else if (b0 & 0xF0) == 0xE0 {
+      (3, 1)
+    } else if (b0 & 0xF8) == 0xF0 {
+      (4, 2)
     } else {
-      kept[i] = b[i]
+      (1, 1)
     }
+    let end = if i + seq_len <= n { i + seq_len } else { n }
+    if utf16_units + cp_units > 64 {
+      break
+    }
+    if seq_len == 1 {
+      if is_portable_forbidden_byte(b0) || (kept.length() == 0 && b0 == 46) {
+        kept.push(95 as Byte) // '_'
+      } else {
+        kept.push(b[i])
+      }
+    } else {
+      for k in i..<end {
+        kept.push(b[k])
+      }
+    }
+    utf16_units = utf16_units + cp_units
+    i = end
+  }
+  let out = Bytes::new(kept.length())
+  for k in 0..<kept.length() {
+    out[k] = kept[k]
   }
   let digest = transcript_io::sha256_utf8_hex(name)
   let short_hash = slice_str_bytes(digest, 0, 12)
-  kept.to_string() + "-" + short_hash
+  out.to_string() + "-" + short_hash
 }
 
 /// Split and validate a relative transfer path (`station/src/jobs/remote.ts:261` `filePath` parity):
@@ -513,7 +543,7 @@ struct BulkQueueEntry {
 pub struct RemoteBulkQueue {
   pub max_pending : Int
   pub timeout_ms : Int64
-  now_fn : () -> Int64
+  now_fn : Option[() -> Int64]
   mut next_id : Int
   entries : Array[BulkQueueEntry]
   mut head : Int
@@ -530,11 +560,11 @@ pub struct RemoteBulkQueue {
 
 pub fn RemoteBulkQueue::new(
   max_pending : Int = DEFAULT_BULK_MAX_PENDING,
-  timeout_ms : Int64 = DEFAULT_BULK_TIMEOUT_MS,
-  now_fn : () -> Int64 = fn() -> Int64 { 0L },
+  timeout_ms : Int64 = 0L,
+  now_fn : Option[() -> Int64] = None,
 ) -> RemoteBulkQueue {
   let cap = if max_pending > 0 { max_pending } else { 1 }
-  let to = if timeout_ms > 0L { timeout_ms } else { DEFAULT_BULK_TIMEOUT_MS }
+  let to = if timeout_ms > 0L { timeout_ms } else { 0L }
   RemoteBulkQueue::{
     max_pending: cap,
     timeout_ms: to,
@@ -736,7 +766,17 @@ fn RemoteBulkQueue::pump(self : RemoteBulkQueue) -> Unit {
       let _ = self.cancelled.remove(entry.id)
       continue
     }
-    entry.deadline_ms = (self.now_fn)() + self.timeout_ms
+    entry.deadline_ms = match self.now_fn {
+      Some(clock) => {
+        if self.timeout_ms > 0L {
+          let now = clock()
+          if now > 0L { now + self.timeout_ms } else { 0L }
+        } else {
+          0L
+        }
+      }
+      None => 0L
+    }
     self.active = true
     self.active_entry = Some(entry)
     let step_done = ReplyOnceGuard::{ replied: false }
@@ -1022,7 +1062,7 @@ pub fn RemoteHost::new(
   clock_now : Option[() -> Int64] = None,
   os : String = "linux",
   landing_root : String = "",
-  pid : Int = 1,
+  pid : Int = 0,
 ) -> RemoteHost {
   let sep = if os == "win32" { "\\" } else { "/" }
   RemoteHost::{
@@ -1506,6 +1546,10 @@ pub fn RemoteHost::handle_peer_request(
       None => ()
     }
     let finish_answer = fn(res : Result[base_codec::Json, String]) -> Unit {
+      if self.closed || self.actors.closed {
+        on_done(Err(RpcError::actor_closed()))
+        return
+      }
       match res {
         Err(e) => on_done(Err(RpcError::simple(e)))
         Ok(answer) => {
@@ -1532,13 +1576,13 @@ pub fn RemoteHost::handle_peer_request(
     match incoming_bytes {
       Some(raw_bytes) => {
         if method == "sync.put" {
+          if self.landing_root.length() == 0 || self.pid <= 0 {
+            on_done(Err(RpcError::simple("sync.put landing_root and positive pid must be configured")))
+            return
+          }
           self.bytes_next = self.bytes_next + 1
           let counter = self.bytes_next
-          let landing_dir = if self.landing_root.length() > 0 {
-            nodepath::join(self.sep, [self.landing_root, self.pid.to_string()])
-          } else {
-            nodepath::join(self.sep, ["landing", self.pid.to_string()])
-          }
+          let landing_dir = nodepath::join(self.sep, [self.landing_root, self.pid.to_string()])
           let stem = counter.to_string()
           let req_gen = self.generation
           (self.ports.land_sync_put_async)(landing_dir, stem, raw_bytes, DIRSYNC_PACKED_MAX, fn(
@@ -1601,7 +1645,7 @@ pub fn RemoteHost::handle_peer_request(
     return
   }
   if !is_valid_sandbox_name(sb_name) {
-    on_done(Err(RpcError::simple("invalid sandbox name")))
+    on_done(Err(RpcError::refused("invalid sandbox name")))
     return
   }
   let want_lower = ascii_lower(sb_name)
@@ -1616,13 +1660,13 @@ pub fn RemoteHost::handle_peer_request(
     match matched {
       Some(sb) => {
         if !sb.is_colab {
-          on_done(Err(RpcError::simple("sandbox " + sb_name + " cannot be called from another station")))
+          on_done(Err(RpcError::refused("sandbox " + sb_name + " cannot be called from another station")))
           return
         }
         if !is_remote_sandbox_read_or_cleanup(method) && sb.accounts <= 0 {
           on_done(
             Err(
-              RpcError::simple(
+              RpcError::refused(
                 "Colab sandbox " + sb_name + " is not available for this workspace on this station",
               ),
             ),
@@ -1635,7 +1679,7 @@ pub fn RemoteHost::handle_peer_request(
         if !is_remote_sandbox_read_or_cleanup(method) {
           on_done(
             Err(
-              RpcError::simple(
+              RpcError::refused(
                 "Colab sandbox " + sb_name + " is not available for this workspace on this station",
               ),
             ),
@@ -1950,46 +1994,12 @@ pub fn RemoteHost::handle_rpc(
     return
   }
   if name == "bringBack" {
+    // 1:1 `remote.ts:1538-1551`: `entry.back` is the query parameter sent to the peer, not untrusted
+    // peer output. Never reject the entire request up-front because of a single bad pattern in `back`;
+    // the `bring_back` port validates each peer-returned file path individually via
+    // `validate_bring_back_path_with` and records invalid items in `missing` while other files and
+    // `dir` sync continue normally.
     let entry = if args.length() >= 1 { args[0] } else { base_codec::json_obj([]) }
-    let is_win = self.os == "win32"
-    // Validate `entry.back` relative paths and `workspace` (when supplied) before invoking port.
-    match base_codec::json_get(entry, "back") {
-      Some(base_codec::Json::Arr(items)) => {
-        let ws_root = match base_codec::json_get(entry, "workspaceRoot") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let key = match base_codec::json_get(entry, "key") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        for i in 0..<items.length() {
-          match items[i] {
-            base_codec::Json::Str(rel) => {
-              if ws_root.length() > 0 {
-                match validate_bring_back_path_with(self.ports.is_symlink, ws_root, key, rel, self.sep, is_win) {
-                  Err(e) => {
-                    reply(Err(RpcError::simple(e)))
-                    return
-                  }
-                  Ok(_) => ()
-                }
-              } else {
-                match validate_relative_transfer_parts(rel, is_win) {
-                  Err(e) => {
-                    reply(Err(RpcError::simple(e)))
-                    return
-                  }
-                  Ok(_) => ()
-                }
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
     (self.ports.bring_back)(entry, reply)
     return
   }

@@ -1515,7 +1515,7 @@ test "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, P
     },
   }
 
-  let bulk = RemoteBulkQueue::new(16, 5000L, fn() -> Int64 { now_ms })
+  let bulk = RemoteBulkQueue::new(16, 5000L, Some(fn() -> Int64 { now_ms }))
   let mut used_ready_seen = false
   let mut written_port_calls = 0
   let remote_ports = RemoteHostPorts::{
@@ -2022,8 +2022,9 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
   }
   expect(got_ok, "handle returned ok")
 
-  // 2. Sandbox gate: non-Colab rejected, 0-account Colab rejected on mutating op, valid Colab canonicalized
+  // 2. Sandbox gate: non-Colab rejected with `refused=true`, 0-account Colab rejected with `refused=true`, valid Colab canonicalized
   let mut non_colab_err = ""
+  let mut non_colab_refused = false
   remote.handle_peer_request(
     "ws1",
     "peerA",
@@ -2031,14 +2032,18 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
     None,
     fn(res) -> Unit {
       match res {
-        Err(e) => non_colab_err = e.message
+        Err(e) => {
+          non_colab_err = e.message
+          non_colab_refused = e.refused && e.kind == "Refused"
+        }
         Ok(_) => ()
       }
     },
   )
-  expect(non_colab_err == "sandbox local-box cannot be called from another station", "non-Colab sandbox rejected")
+  expect(non_colab_err == "sandbox local-box cannot be called from another station" && non_colab_refused, "non-Colab sandbox rejected with Refused marker")
 
   let mut empty_colab_err = ""
+  let mut empty_colab_refused = false
   remote.handle_peer_request(
     "ws1",
     "peerA",
@@ -2046,12 +2051,15 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
     None,
     fn(res) -> Unit {
       match res {
-        Err(e) => empty_colab_err = e.message
+        Err(e) => {
+          empty_colab_err = e.message
+          empty_colab_refused = e.refused && e.kind == "Refused"
+        }
         Ok(_) => ()
       }
     },
   )
-  expect(empty_colab_err.index_of("is not available") >= 0, "Colab sandbox with 0 accounts rejected")
+  expect(empty_colab_err.index_of("is not available") >= 0 && empty_colab_refused, "Colab sandbox with 0 accounts rejected with Refused marker")
 
   // 3. `sync.put` with binary payload lands at `/data/remote/landing/4242/1.zst`, canonicalizes sandbox,
   //    and unlinks in `finally` when worker answers!
@@ -2151,7 +2159,7 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
 
 test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 65 concurrent workspaceSize never rejected, treeBytes/bringBack concurrent" {
   let mut now_ms : Int64 = 1000L
-  let q = RemoteBulkQueue::new(4, 5000L, fn() -> Int64 { now_ms })
+  let q = RemoteBulkQueue::new(4, 5000L, Some(fn() -> Int64 { now_ms }))
 
   // PROBE B: Cancel active stuck task -> MUST immediately release active slot and run queued task 2!
   let mut t1_err = ""
@@ -2245,7 +2253,7 @@ test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 6
       reply(Ok(base_codec::json_obj([])))
     },
   }
-  let tiny_bulk = RemoteBulkQueue::new(1, 5000L, fn() -> Int64 { now_ms })
+  let tiny_bulk = RemoteBulkQueue::new(1, 5000L, Some(fn() -> Int64 { now_ms }))
   let remote = RemoteHost::new(actors, rports, PlacesPort::noop(), tiny_bulk)
   let _ = remote.register()
 
@@ -2289,19 +2297,27 @@ test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 6
   )
   expect(tree_ran && bring_back_ran, "treeBytes and bringBack ran concurrently outside bulk_queue")
 
-  // `node.bringBack` rejects traversal inside `entry.back` BEFORE calling port!
-  let mut bb_reject_err = ""
+  // PROBE F: `node.bringBack` passes `back: ["good.txt", "../bad.txt"]` + `dir` straight to
+  // `ports.bring_back` without whole-request rejection (port validates peer-returned paths per-file).
+  let mut probe_f_ok = false
+  bring_back_ran = false
   remote.handle_rpc(
     "node.bringBack",
-    [base_codec::json_obj([("key", base_codec::json_str("k1")), ("back", base_codec::json_arr([base_codec::json_str("../etc/passwd")]))])],
+    [
+      base_codec::json_obj([
+        ("key", base_codec::json_str("k1")),
+        ("dir", base_codec::json_str("/ws/a")),
+        ("back", base_codec::json_arr([base_codec::json_str("good.txt"), base_codec::json_str("../bad.txt")])),
+      ]),
+    ],
     fn(r) -> Unit {
       match r {
-        Err(e) => bb_reject_err = e.message
-        Ok(_) => ()
+        Ok(_) => probe_f_ok = true
+        Err(_) => ()
       }
     },
   )
-  expect(bb_reject_err.length() > 0, "node.bringBack rejected traversal path directly")
+  expect(bring_back_ran && probe_f_ok, "PROBE F: node.bringBack passed mixed back[] + dir to port without whole-request reject")
   actors.close()
 }
 
@@ -2407,13 +2423,15 @@ test "W2-B2 R1 P2 (PROBE D + grace pgid + usedAsked/usedHeld + close listeners +
 
   // Trigger `{"db": "/data/new.db"}` epoch rotation!
   let _ = actors.post_db(Some("/data/new.db"))
-  expect(jobs.running_count() == 0, "db rotation cleared JobsHost.running")
+  // P2-6 (R2): live OS processes survive a DB switch, so `JobsHost.running` preserves `j_live`,
+  // while generation increment still blocks stale spawn callbacks from the previous epoch!
+  expect(jobs.is_running("j_live") && jobs.running_count() == 1, "db rotation preserved live JobsHost.running entry")
   // Late spawn reply from old epoch MUST NOT write back into `jobs.running`!
   match late_spawn_reply {
     Some(r) => r(Ok(base_codec::json_int(8888)))
     None => panic("missing late_spawn_reply")
   }
-  expect(!jobs.is_running("j_stale") && jobs.running_count() == 0, "PROBE D: stale spawn reply after db rotation did NOT write back to running")
+  expect(!jobs.is_running("j_stale") && jobs.running_count() == 1, "PROBE D: stale spawn reply after db rotation did NOT write back to running")
   expect(sp_rot_err == "db epoch rotated" && !bulk.closed, "db rotation cancelled old syncPut while keeping bulk_queue open for new gen")
   expect(w_rot_err == "db epoch rotated" && !remote.is_writing("/m/rot.json"), "db rotation cleared writing barrier and rejected old waiter")
 
@@ -2427,4 +2445,110 @@ test "W2-B2 R1 P2 (PROBE D + grace pgid + usedAsked/usedHeld + close listeners +
   expect(close_listener_hits == 1, "ActorsHost::close() notified worker_exit_listeners exactly once")
   expect(jobs.closed && remote.closed && bulk.closed, "JobsHost, RemoteHost, and bulk_queue all closed via ActorsHost::close()")
   let _ = unlinked_on_rotate
+}
+
+test "W2-B2 R2 regressions (PROBE G default bulk timeout, PROBE I handle Err on close, PROBE J UTF-16 portable_component, landing_root/pid guard)" {
+  // PROBE G: Default `RemoteBulkQueue::new(8)` and `new(8, 5000L)` (without `now_fn`) MUST NOT
+  // mis-kill an active `syncPut` when `tick(real_epoch_ms)` is called!
+  let q_default = RemoteBulkQueue::new(8)
+  let mut default_err = ""
+  let _ = q_default.enqueue(
+    fn(_id : Int, _c : () -> Bool, _done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit { () },
+    fn(r) -> Unit {
+      match r {
+        Err(e) => default_err = e.message
+        Ok(_) => ()
+      }
+    },
+  )
+  expect(q_default.tick(1795980000000L) == 0 && q_default.active && default_err.length() == 0, "PROBE G: default RemoteBulkQueue never mis-kills on real wall tick")
+
+  let q_no_clock = RemoteBulkQueue::new(8, 5000L)
+  let mut no_clock_err = ""
+  let _ = q_no_clock.enqueue(
+    fn(_id : Int, _c : () -> Bool, _done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit { () },
+    fn(r) -> Unit {
+      match r {
+        Err(e) => no_clock_err = e.message
+        Ok(_) => ()
+      }
+    },
+  )
+  expect(q_no_clock.tick(1795980000000L) == 0 && q_no_clock.active && no_clock_err.length() == 0, "PROBE G: RemoteBulkQueue without now_fn never mis-kills on tick")
+
+  // PROBE I: In-flight `RemoteHost::handle` / `handle_peer_request` MUST return `Err` (never `Ok(null)`)
+  // when `ActorsHost::close()` is called!
+  let dummy_tr = WorkerTransport::{
+    post_line: fn(_l : String) -> Bool { true },
+    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(dummy_tr, fn() -> Int64 { 1000L })
+  let remote_unconfigured = RemoteHost::new(actors, RemoteHostPorts::noop(), PlacesPort::noop(), RemoteBulkQueue::new(4))
+  let _ = remote_unconfigured.register()
+
+  // Tightened `landing_root` / `pid` guard: `sync.put` with binary payload rejects when unconfigured
+  let mut landing_cfg_err = ""
+  remote_unconfigured.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put"))]),
+    Some("payload".to_bytes()),
+    fn(res) -> Unit {
+      match res {
+        Err(e) => landing_cfg_err = e.message
+        Ok(_) => ()
+      }
+    },
+  )
+  expect(landing_cfg_err.index_of("landing_root") >= 0, "unconfigured landing_root/pid explicitly rejected")
+
+  // In-flight `handle()` when `actors.close()` runs -> MUST receive Err, not Ok(null)!
+  let mut close_handle_got_ok = false
+  let mut close_handle_err = ""
+  remote_unconfigured.handle(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("task.list"))]),
+    fn(res) -> Unit {
+      match res {
+        Ok(_) => close_handle_got_ok = true
+        Err(e) => close_handle_err = e
+      }
+    },
+  )
+  actors.close()
+  expect(!close_handle_got_ok && close_handle_err.length() > 0, "PROBE I: handle() returned Err on ActorsHost::close(), never Ok(null)")
+
+  // PROBE J: `portable_component` truncates by 64 UTF-16 code units without splitting UTF-8 multi-byte chars!
+  // 70 CJK characters (each 3 UTF-8 bytes, 1 UTF-16 unit) + forbidden ':' -> keeps 64 CJK chars = 192 UTF-8 bytes + '-' + 12 hex = 205 bytes
+  let mut cjk70 = ""
+  for i in 0..<70 {
+    let _ = i
+    cjk70 = cjk70 + "中"
+  }
+  let p_cjk = portable_component(cjk70 + ":x")
+  expect(p_cjk.to_bytes().length() == 64 * 3 + 1 + 12, "PROBE J: 70 CJK chars truncated to exact 64 UTF-16 units (192 UTF-8 bytes) + -<12hex>")
+  expect(is_portable_name(p_cjk), "PROBE J: CJK portable_component is valid portable name")
+
+  // 35 supplementary emoji (each 4 UTF-8 bytes, 2 UTF-16 units) + forbidden ':' -> keeps 32 emoji (64 UTF-16 units, 128 UTF-8 bytes) + '-' + 12 hex = 141 bytes
+  let mut emoji35 = ""
+  for i in 0..<35 {
+    let _ = i
+    emoji35 = emoji35 + "🚀"
+  }
+  let p_emoji = portable_component(emoji35 + ":x")
+  expect(p_emoji.to_bytes().length() == 32 * 4 + 1 + 12, "PROBE J: 35 emoji truncated to 32 emoji (64 UTF-16 units, 128 UTF-8 bytes) without splitting UTF-8")
+  // Boundary: 63 ASCII chars + 1 emoji (2 UTF-16 units = 65 > 64) -> keeps 63 ASCII chars, does NOT split emoji!
+  let mut a63 = ""
+  for i in 0..<63 {
+    let _ = i
+    a63 = a63 + "a"
+  }
+  let p_bound = portable_component(a63 + "🚀:x")
+  expect(p_bound.to_bytes().length() == 63 + 1 + 12, "PROBE J: 63 ASCII + emoji stops cleanly at 63 without emitting lone surrogate or split UTF-8")
 }

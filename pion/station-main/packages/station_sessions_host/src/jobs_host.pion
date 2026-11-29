@@ -336,8 +336,9 @@ pub fn JobsHost::has_running_pgid(self : JobsHost, pgid : Int) -> Bool {
 }
 
 pub fn JobsHost::on_db_epoch_changed(self : JobsHost) -> Unit {
+  // Keep `running` intact across `{"db"}` epoch rotation: live OS processes survive a DB switch
+  // and `endLeftBehind` / `grace` still rely on `running` to avoid killing live process groups.
   self.generation = self.generation + 1
-  self.running.clear()
 }
 
 pub fn JobsHost::on_worker_exited(self : JobsHost) -> Unit {
