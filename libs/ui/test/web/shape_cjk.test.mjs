@@ -377,3 +377,160 @@ test('unsafe combining BMP code points, CRLF, cap truncation, ideographic space 
   bLru.H.shape('a', 10, 400, 0, evOut);
   assert.ok(bLru.measured.calls > beforeLruRe, 'oldest font evicted past FONT_STATES_MOST');
 });
+
+test('H.glyphPut routes rc only to window 0 and ImageData to popups when winActive is 0 or 1', async () => {
+  const uploads = [];
+  let getImageDataCalls = 0;
+  let lastText = '';
+  const canvases = [];
+  const ctx2d = {
+    font: '', textBaseline: '', fillStyle: '',
+    measureText: () => ({ width: 10, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 10, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 3 }),
+    clearRect() {},
+    fillText(s) { lastText = s; },
+    getImageData(_x, _y, w, h) {
+      getImageDataCalls++;
+      const data = new Uint8ClampedArray(w * h * 4);
+      if (lastText === '🔥') { data[0] = 255; data[3] = 255; } else { data[3] = 255; }
+      return { data, width: w, height: h };
+    },
+  };
+  const makeGl = (winId) => new Proxy({}, {
+    get: (_, name) => {
+      if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+      if (name === 'isContextLost') return () => false;
+      if (name === 'getParameter') return () => 4096;
+      if (name === 'texSubImage2D') return (...args) => { uploads.push({ winId, src: args[args.length - 1] }); };
+      return () => ({});
+    },
+  });
+  const style = () => ({ borderTopLeftRadius: '0', borderTopRightRadius: '0', borderBottomRightRadius: '0', borderBottomLeftRadius: '0' });
+  const makeDoc = (gl, trackCanvases) => {
+    const makeEl = (tag) => {
+      const el = {
+        tag, style: {}, children: [], listeners: new Map(), width: 0, height: 0,
+        addEventListener(n, f) { this.listeners.set(n, [...(this.listeners.get(n) || []), f]); },
+        setAttribute(n, v) { this[n] = v; },
+        appendChild(c) { this.children.push(c); return c; },
+        insertBefore(c) { this.children.push(c); return c; },
+        remove() {},
+        getContext: (kind) => (kind === '2d' ? ctx2d : gl),
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 }),
+        setPointerCapture() {},
+      };
+      if (trackCanvases && tag === 'canvas') canvases.push(el);
+      return el;
+    };
+    const doc = {
+      title: '', fonts: new Set(), listeners: new Map(), addEventListener() {},
+      createElement: (tag) => makeEl(tag), querySelector: () => null,
+    };
+    doc.body = makeEl('body'); doc.head = makeEl('head'); doc.documentElement = makeEl('html');
+    return doc;
+  };
+  const gl0 = makeGl(0);
+  const doc0 = makeDoc(gl0, true);
+  const mainCanvas = doc0.createElement('canvas');
+  const ime = doc0.createElement('textarea');
+  doc0.body.appendChild(mainCanvas);
+  doc0.body.appendChild(ime);
+  doc0.getElementById = (id) => (id === 'c' ? mainCanvas : ime);
+  const popups = [];
+  const mainFrames = [];
+  const win = {
+    document: doc0, navigator: { platform: 'MacIntel' }, location: { search: '', href: 'http://localhost/' },
+    URL, URLSearchParams, Intl, crypto: { randomUUID: () => 'site' }, queueMicrotask, Promise,
+    devicePixelRatio: 1, performance: { now: () => 0 }, requestAnimationFrame: (f) => mainFrames.push(f),
+    getComputedStyle: style, addEventListener() {}, focus() {}, console: { log() {} },
+    open() {
+      const wid = popups.length + 1;
+      const cdoc = makeDoc(makeGl(wid), false);
+      const child = {
+        document: cdoc, devicePixelRatio: 1, innerWidth: 400, innerHeight: 300, screenX: 100, screenY: 50,
+        closed: false, frames: [], listeners: new Map(), getComputedStyle: style,
+        requestAnimationFrame(f) { this.frames.push(f); return this.frames.length; },
+        cancelAnimationFrame() {},
+        addEventListener(n, f) { this.listeners.set(n, [...(this.listeners.get(n) || []), f]); },
+        dispatch(n, e = {}) { for (const f of this.listeners.get(n) || []) f(e); },
+        focus() {}, resizeBy() {}, close() { this.closed = true; this.dispatch('pagehide'); },
+      };
+      popups.push(child);
+      return child;
+    },
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  const todo = new Map();
+  H.run('main', () => {
+    const wid = H.windows(4, 0, '');
+    const fn = todo.get(wid);
+    todo.delete(wid);
+    if (fn) fn();
+  }, () => {}, () => {}, () => {}, () => {});
+  await new Promise((r) => setImmediate(r));
+  // canvases[0] is mainCanvas; canvases[1] is the measurement canvas `mc`; canvases[2] is the raster canvas `rc`.
+  const rc = canvases[2];
+  const out = new Float64Array(8);
+
+  // 1) Single window (winActive === 0, winsOpen === 0): direct rc upload, 0 getImageData
+  uploads.length = 0; getImageDataCalls = 0;
+  const kA = H.textKey('A', 16, 400, 0);
+  H.glyph(kA, out);
+  H.glyphPut(kA, 0, 0);
+  assert.equal(getImageDataCalls, 0);
+  assert.deepEqual(uploads.map((u) => [u.winId, u.src === rc]), [[0, true]]);
+
+  // Open two secondary popup windows (wid 1 and wid 2)
+  const w1 = H.windows(1, 0, JSON.stringify({ role: 'aux', w: 400, h: 300 }));
+  const w2 = H.windows(1, 0, JSON.stringify({ role: 'aux', w: 400, h: 300 }));
+  assert.equal(w1, 1);
+  assert.equal(w2, 2);
+
+  // 2) Multi-window with main window active (winActive === 0):
+  //    win 0 gets rc; win 1 & win 2 share a single lazily read ImageData
+  uploads.length = 0; getImageDataCalls = 0;
+  const kB = H.textKey('B', 16, 400, 0);
+  H.glyph(kB, out);
+  H.glyphPut(kB, 20, 0);
+  assert.equal(getImageDataCalls, 1, 'one shared getImageData across both popups');
+  const byWin0 = new Map(uploads.map((u) => [u.winId, u.src]));
+  assert.equal(byWin0.get(0), rc, 'window 0 uploads rc directly when active');
+  assert.ok(byWin0.get(1) !== rc && byWin0.get(1).data, 'popup 1 gets ImageData');
+  assert.equal(byWin0.get(2), byWin0.get(1), 'popup 2 reuses the same ImageData');
+
+  // 3) Multi-window with secondary popup active (winActive === 1):
+  //    active popup 1 gets ImageData (NOT rc!), inactive window 0 gets rc, popup 2 reuses ImageData
+  let ranInPopup = false;
+  todo.set(1, () => {
+    ranInPopup = true;
+    assert.equal(H.windows(4, 0, ''), 1, 'inside popup 1 frame winActive must be 1');
+    uploads.length = 0; getImageDataCalls = 0;
+    const kC = H.textKey('C', 16, 400, 0);
+    H.glyph(kC, out);
+    H.glyphPut(kC, 40, 0);
+    assert.equal(getImageDataCalls, 1, 'popup-active monochrome glyph reads ImageData once');
+    const byWin1 = new Map(uploads.map((u) => [u.winId, u.src]));
+    assert.ok(byWin1.get(1) !== rc && byWin1.get(1).data, 'active popup 1 must upload ImageData, never main-doc rc');
+    assert.equal(byWin1.get(0), rc, 'inactive main window 0 still uploads rc directly');
+    assert.equal(byWin1.get(2), byWin1.get(1), 'popup 2 shares the same ImageData');
+
+    // 4) Color glyph while popup 1 is active: H.glyph reads ImageData once, H.glyphPut does 0 extra reads
+    uploads.length = 0; getImageDataCalls = 0;
+    const kEmoji = H.textKey('🔥', 16, 400, 0);
+    H.glyph(kEmoji, out);
+    assert.equal(out[6], 1);
+    assert.equal(getImageDataCalls, 1);
+    H.glyphPut(kEmoji, 60, 0);
+    assert.equal(getImageDataCalls, 1, 'color glyph reuses held.img across all windows without extra getImageData');
+    const byWinColor = new Map(uploads.map((u) => [u.winId, u.src]));
+    assert.ok(byWinColor.get(0) !== rc && byWinColor.get(0).data);
+    assert.equal(byWinColor.get(1), byWinColor.get(0));
+    assert.equal(byWinColor.get(2), byWinColor.get(0));
+  });
+  for (const f of popups[0].frames.splice(0)) f(16);
+  assert.equal(ranInPopup, true, 'popup 1 frame callback executed');
+
+  H.windows(3, w1, '');
+  H.windows(3, w2, '');
+});
