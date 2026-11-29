@@ -33,11 +33,8 @@ export type KeeperDeps = { ended?(session: string): boolean; kept?: {
   expire?(h: Held, now: number): boolean | null;
 } };
 
-/// Whether `host` is one of `patterns`: the same name, or under a `*.` pattern's domain (not the domain itself).
-export function hostAllowed(host: string, patterns: string[]): boolean {
-  const h = host.toLowerCase().replace(/\.$/, "");
-  return patterns.some((p) => (p.startsWith("*.") ? h.endsWith(p.slice(1)) && h.length > p.length - 1 : h === p));
-}
+import { hostAllowed } from "../secret-run/host.ts";
+export { hostAllowed };
 
 /// The value a grant's secret is used as: a token's value, a login's password, an SSH key's private key, a file's
 /// content (its bytes in base64), a sign-in's cookies.
