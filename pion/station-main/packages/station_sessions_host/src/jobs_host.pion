@@ -8,13 +8,16 @@
 //   `jobEnded`, `jobsUp`, `now`, `remoteQueueJobs`, `runningJobsAtLeast`), enforcing the critical
 //   invariant that `store.jobEnded` immediately removes `args[0]` from `running` before replying.
 // - All 2 `#jobs` `tell` ops (`log`, `node.endGroup`).
-// - Full teardown on worker exit / close with zero dangling callbacks or stale `running` entries.
+// - Generation-guarded `running` tracking (late async replies after worker exit, close, or `{"db"}`
+//   epoch rotation never write stale entries back into `running`).
+// - `node.grace` preserves `(id, pgid)` and exposes a `running` snapshot to `grace` & `endLeftBehind`
+//   so process groups shared with live tracked jobs are protected (1:1 with `jobs.ts:826`).
 
 import "base_codec"
 
 pub let JOBS_KEY : String = "#jobs"
 
-/// Host-side tracking record for a live job process group until `store.jobEnded` or exit teardown.
+/// Host-side tracking record for a live job process group until `store.jobEnded` or exit/epoch teardown.
 pub struct RunningJob {
   pub id : String
   pub pgid : Int
@@ -27,12 +30,12 @@ pub struct JobsHostPorts {
   pub store_call : (String, Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   /// 1. `node.append(path, text)`
   pub append : (String, String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 2. `node.endLeftBehind(pgid, job_id)`
-  pub end_left_behind : (Int, String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
+  /// 2. `node.endLeftBehind(pgid, job_id, running_snapshot)`
+  pub end_left_behind : (Int, String, Array[RunningJob], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   /// 3. `node.follow(job_id, pgid)`
   pub follow : (String, Int, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// 4. `node.grace(job_id)`
-  pub grace : (String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
+  /// 4. `node.grace(job_id, pgid_opt, running_snapshot)`
+  pub grace : (String, Option[Int], Array[RunningJob], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   /// 5. `node.inputIdle()`
   pub input_idle : ((Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   /// 6. `node.isDir(path)`
@@ -77,13 +80,23 @@ pub fn JobsHostPorts::noop() -> JobsHostPorts {
     append: fn(_path : String, _text : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_null()))
     },
-    end_left_behind: fn(_pgid : Int, _job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+    end_left_behind: fn(
+      _pgid : Int,
+      _job_id : String,
+      _running : Array[RunningJob],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
       reply(Ok(base_codec::json_null()))
     },
     follow: fn(_job_id : String, _pgid : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_null()))
     },
-    grace: fn(_job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+    grace: fn(
+      _job_id : String,
+      _pgid : Option[Int],
+      _running : Array[RunningJob],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
       reply(Ok(base_codec::json_null()))
     },
     input_idle: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
@@ -148,14 +161,29 @@ pub fn JobsHostPorts::from_dispatch(
     append: fn(path : String, text : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       node_call("append", [base_codec::json_str(path), base_codec::json_str(text)], reply)
     },
-    end_left_behind: fn(pgid : Int, job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+    end_left_behind: fn(
+      pgid : Int,
+      job_id : String,
+      _running : Array[RunningJob],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
       node_call("endLeftBehind", [base_codec::json_int(pgid), base_codec::json_str(job_id)], reply)
     },
     follow: fn(job_id : String, pgid : Int, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       node_call("follow", [base_codec::json_str(job_id), base_codec::json_int(pgid)], reply)
     },
-    grace: fn(job_id : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      node_call("grace", [base_codec::json_str(job_id)], reply)
+    grace: fn(
+      job_id : String,
+      pgid : Option[Int],
+      _running : Array[RunningJob],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
+      let args : Array[base_codec::Json] = [base_codec::json_str(job_id)]
+      match pgid {
+        Some(p) => args.push(base_codec::json_int(p))
+        None => ()
+      }
+      node_call("grace", args, reply)
     },
     input_idle: fn(reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       node_call("inputIdle", [], reply)
@@ -212,6 +240,8 @@ pub struct JobsHost {
   pub clock_now : Option[() -> Int64]
   /// Active job process groups tracked on the host (`store.jobEnded` deletes immediately before replying).
   pub running : Map[String, RunningJob]
+  /// Monotonic generation bumped on `{"db"}` epoch rotation, worker exit, or close to guard late async replies.
+  pub mut generation : Int
   pub mut end_group_count : Int
   pub mut closed : Bool
 }
@@ -226,15 +256,19 @@ pub fn JobsHost::new(
     ports: ports,
     clock_now: clock_now,
     running: Map::new(),
+    generation: 0,
     end_group_count: 0,
     closed: false,
   }
 }
 
-/// Register `#jobs` as a `ProgramShell` on `ActorsHost` and attach worker-exit cleanup.
+/// Register `#jobs` as a `ProgramShell` on `ActorsHost` and attach worker-exit & `{"db"}`-epoch cleanup.
 pub fn JobsHost::register(self : JobsHost) -> Int {
   self.actors.add_worker_exit_listener(fn(_code : Int) -> Unit {
     self.on_worker_exited()
+  })
+  self.actors.add_db_epoch_listener(fn(_epoch : Int) -> Unit {
+    self.on_db_epoch_changed()
   })
   self.actors.register_shell(ProgramShell::{
     key: JOBS_KEY,
@@ -254,9 +288,9 @@ pub fn JobsHost::register(self : JobsHost) -> Int {
   })
 }
 
-/// Track a running job process group on the host (removed immediately on `store.jobEnded`).
+/// Track a running job process group on the host (ignored if closed; removed on `store.jobEnded`).
 pub fn JobsHost::track_running(self : JobsHost, id : String, pgid : Int) -> Unit {
-  if id.length() > 0 {
+  if !self.closed && id.length() > 0 {
     self.running.set(id, RunningJob::{ id: id, pgid: pgid })
   }
 }
@@ -272,13 +306,49 @@ pub fn JobsHost::running_count(self : JobsHost) -> Int {
   self.running.keys().length()
 }
 
+/// Return a snapshot of all currently tracked running jobs (for `grace` and `endLeftBehind` pgid protection).
+pub fn JobsHost::running_snapshot(self : JobsHost) -> Array[RunningJob] {
+  let out : Array[RunningJob] = []
+  let keys = self.running.keys()
+  for i in 0..<keys.length() {
+    match self.running.get(keys[i]) {
+      Some(r) => out.push(r)
+      None => ()
+    }
+  }
+  out
+}
+
+/// Return `true` iff any currently tracked running job owns process group `pgid` (`jobs.ts:826` `leftBehind`).
+pub fn JobsHost::has_running_pgid(self : JobsHost, pgid : Int) -> Bool {
+  let keys = self.running.keys()
+  for i in 0..<keys.length() {
+    match self.running.get(keys[i]) {
+      Some(r) => {
+        if r.pgid == pgid {
+          return true
+        }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+pub fn JobsHost::on_db_epoch_changed(self : JobsHost) -> Unit {
+  self.generation = self.generation + 1
+  self.running.clear()
+}
+
 pub fn JobsHost::on_worker_exited(self : JobsHost) -> Unit {
   self.closed = true
+  self.generation = self.generation + 1
   self.running.clear()
 }
 
 pub fn JobsHost::close(self : JobsHost) -> Unit {
   self.closed = true
+  self.generation = self.generation + 1
   self.running.clear()
 }
 
@@ -497,6 +567,17 @@ fn jarg_int(args : Array[base_codec::Json], idx : Int, def : Int = 0) -> Int {
   }
 }
 
+fn jarg_opt_int(args : Array[base_codec::Json], idx : Int) -> Option[Int] {
+  if idx < args.length() {
+    match args[idx] {
+      base_codec::Json::Num(n, _) => Some(n.to_int())
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
 fn jarg_bool(args : Array[base_codec::Json], idx : Int) -> Bool {
   if idx < args.length() {
     match args[idx] {
@@ -525,6 +606,7 @@ pub fn JobsHost::handle_rpc(
   }
   let prefix = slice_str_bytes(f, 0, dot)
   let name = slice_str_bytes(f, dot + 1, f.length() - dot - 1)
+  let req_gen = self.generation
 
   if prefix == "store" {
     if !is_jobs_store_rpc(name) {
@@ -538,11 +620,13 @@ pub fn JobsHost::handle_rpc(
       (self.ports.store_call)(name, args, fn(res : Result[base_codec::Json, RpcError]) -> Unit {
         match res {
           Ok(v) => {
-            match job_id_opt {
-              Some(jid) => {
-                let _ = self.running.remove(jid)
+            if !self.closed && self.generation == req_gen {
+              match job_id_opt {
+                Some(jid) => {
+                  let _ = self.running.remove(jid)
+                }
+                None => ()
               }
-              None => ()
             }
             reply(Ok(v))
           }
@@ -565,18 +649,20 @@ pub fn JobsHost::handle_rpc(
     return
   }
   if name == "endLeftBehind" {
-    (self.ports.end_left_behind)(jarg_int(args, 0), jarg_str(args, 1), reply)
+    (self.ports.end_left_behind)(jarg_int(args, 0), jarg_str(args, 1), self.running_snapshot(), reply)
     return
   }
   if name == "follow" {
     let jid = jarg_str(args, 0)
     let pgid = jarg_int(args, 1)
-    self.track_running(jid, pgid)
+    if !self.closed && self.generation == req_gen {
+      self.track_running(jid, pgid)
+    }
     (self.ports.follow)(jid, pgid, reply)
     return
   }
   if name == "grace" {
-    (self.ports.grace)(jarg_str(args, 0), reply)
+    (self.ports.grace)(jarg_str(args, 0), jarg_opt_int(args, 1), self.running_snapshot(), reply)
     return
   }
   if name == "inputIdle" {
@@ -631,9 +717,12 @@ pub fn JobsHost::handle_rpc(
     (self.ports.spawn_job)(jid, restarted, extra, fn(res : Result[base_codec::Json, RpcError]) -> Unit {
       match res {
         Ok(v) => {
-          match v {
-            base_codec::Json::Num(pgid, _) => self.track_running(jid, pgid.to_int())
-            _ => ()
+          // Guard against late async reply after worker exit, close, or `{"db"}` epoch rotation!
+          if !self.closed && self.generation == req_gen {
+            match v {
+              base_codec::Json::Num(pgid, _) => self.track_running(jid, pgid.to_int())
+              _ => ()
+            }
           }
           reply(Ok(v))
         }

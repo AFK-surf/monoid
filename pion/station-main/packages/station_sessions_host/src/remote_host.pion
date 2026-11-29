@@ -8,16 +8,25 @@
 //   `seenAt`, `stationFile`, `syncPacking`, `syncPut`, `tail`, `treeBytes`, `workspaceSize`, `written`).
 // - All 6 `store.*` RPCs (`getJob`, `getSession`, `jobNotices`, `jobsEnds`, `jobsUp`, `now`).
 // - All 6 `tell` ops (`log`, `trace`, `used`, `usedReady`, `writing`, `wrote`).
-// - Safe `sync.put` landing file helper (`<landing>/<id>.zst`, illegal-id guard, `O_NOFOLLOW`, `0600`,
-//   hard `PACKED` byte limit with partial-file cleanup on overflow/failure).
-// - Async `RemoteBulkQueue` with backpressure & cancellation offloading heavy dirsync/scan/pack ops.
-// - `PlacesPort` for macOS protected directories (`~/Desktop`, `~/Documents`, `~/Downloads`).
-// - `writing`/`wrote` manifest write barrier tracking (`is_writing(path)`) + worker-exit cleanup.
-// - `bringBack` destination path validator rejecting traversal, absolute paths, and symlink components.
+// - Full `handle_peer_request` (`remote.ts:469-523` `answer()` parity):
+//   - Unconditionally strips peer-supplied `landed` field.
+//   - Async sandbox gate rejecting non-Colab cross-station calls & missing Colab accounts, canonicalizing name.
+//   - Host-monotonic-counter `<landingRoot>/<pid>/<counter>.zst` async `sync.put` landing (`O_NOFOLLOW`,
+//     `O_EXCL`, `0600`, `PACKED` 17 MiB cap, unlink on error and in `finally` on completion/exit/rotation),
+//     plus `tidy_landing` for dead-pid landing dirs.
+//   - `inBytes` / `outBytes` binary payload channel for `file.put` / `file.get` / `sync.get`.
+// - `when_written(path)` waiting for host `asking` writes first, then `programWriting` (`writing`/`wrote`).
+// - `RemoteBulkQueue` scoped strictly to outbound `syncPut` (with tick-driven timeout & `cancel` immediately
+//   advancing queue head); `workspaceSize` non-blocking pending coalescing; `treeBytes`/`bringBack` concurrent.
+// - `usedAsked` / `usedHeld` concurrency guard for `used` tell.
+// - `portable_component` + OS-aware `validate_relative_transfer_parts` wired into `node.bringBack`.
+// - `PlacesPort` mapping `PlaceError::Gone` / `PlaceError::NotADirectory` -> `"<dir> is not a directory"`.
+// - Full cleanup on worker exit, `close()`, and `{"db"}` epoch rotation.
 
 import "base_codec"
 import "nodepath"
 import "station_sys"
+import "transcript_io"
 
 pub let REMOTE_KEY : String = "#remote"
 
@@ -27,8 +36,11 @@ pub let DIRSYNC_RAW_MAX : Int = 16 * 1024 * 1024
 /// Dirsync packed payload hard limit (`RAW + 1 MiB` = 17 MiB, matching `dirsync.ts:19`).
 pub let DIRSYNC_PACKED_MAX : Int = DIRSYNC_RAW_MAX + 1024 * 1024
 
-/// Default maximum queued operations in `RemoteBulkQueue` before backpressure rejects new work.
+/// Default maximum queued `syncPut` requests in `RemoteBulkQueue`.
 pub let DEFAULT_BULK_MAX_PENDING : Int = 64
+
+/// Default per-task timeout for `RemoteBulkQueue` active `syncPut` requests (60 s).
+pub let DEFAULT_BULK_TIMEOUT_MS : Int64 = 60000L
 
 /// File mode `0600` (owner read/write only) for `sync.put` landing files.
 pub let SYNC_LANDING_FILE_MODE : Int = 384
@@ -36,43 +48,6 @@ pub let SYNC_LANDING_FILE_MODE : Int = 384
 // ---------------------------------------------------------------------------
 // 1. Safe `sync.put` Landing File Helper (`O_NOFOLLOW`, `0600`, `PACKED` Cap)
 // ---------------------------------------------------------------------------
-
-/// Validate a `sync.put` landing file `id`: strictly a single safe filename stem
-/// (`[A-Za-z0-9._-]`, non-empty, no leading `.`, no `..`, no `/`, `\`, or NUL).
-pub fn validate_landing_id(id : String) -> Result[Unit, String] {
-  let b = id.to_bytes()
-  let n = b.length()
-  if n == 0 {
-    return Err("sync.put landing id must not be empty")
-  }
-  if n > 128 {
-    return Err("sync.put landing id exceeds 128 bytes")
-  }
-  if (b[0].to_int() & 0xFF) == 46 {
-    return Err("sync.put landing id must not start with '.'")
-  }
-  let mut prev_dot = false
-  for i in 0..<n {
-    let c = b[i].to_int() & 0xFF
-    if c == 0 || c == 47 || c == 92 {
-      return Err("sync.put landing id contains illegal path separator or NUL")
-    }
-    let is_alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-    let is_safe_punct = c == 45 || c == 95 || c == 46
-    if !is_alnum && !is_safe_punct {
-      return Err("sync.put landing id contains illegal character")
-    }
-    if c == 46 {
-      if prev_dot {
-        return Err("sync.put landing id must not contain '..'")
-      }
-      prev_dot = true
-    } else {
-      prev_dot = false
-    }
-  }
-  Ok(())
-}
 
 /// Filesystem capability for `sync.put` landing and `bringBack` symlink checks
 /// (production uses `SyncLandingFs::live()` over `station_sys`; unit tests inject deterministic fakes).
@@ -105,8 +80,48 @@ pub fn SyncLandingFs::live(sep : String = "/") -> SyncLandingFs {
   }
 }
 
+/// Validate a numeric or safe host-generated landing stem (rejects empty, `.`, `..`, separators,
+/// NUL, leading `.`, and Windows reserved device names `CON`/`PRN`/`AUX`/`NUL`/`COMn`/`LPTn`).
+pub fn validate_landing_id(id : String) -> Result[Unit, String] {
+  let b = id.to_bytes()
+  let n = b.length()
+  if n == 0 {
+    return Err("sync.put landing id must not be empty")
+  }
+  if n > 128 {
+    return Err("sync.put landing id exceeds 128 bytes")
+  }
+  if (b[0].to_int() & 0xFF) == 46 {
+    return Err("sync.put landing id must not start with '.'")
+  }
+  let mut prev_dot = false
+  for i in 0..<n {
+    let c = b[i].to_int() & 0xFF
+    if c == 0 || c == 47 || c == 92 {
+      return Err("sync.put landing id contains illegal path separator or NUL")
+    }
+    let is_alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    let is_safe_punct = c == 45 || c == 95 || c == 46
+    if !is_alnum && !is_safe_punct {
+      return Err("sync.put landing id contains illegal character")
+    }
+    if c == 46 {
+      if prev_dot {
+        return Err("sync.put landing id must not contain '..'")
+      }
+      prev_dot = true
+    } else {
+      prev_dot = false
+    }
+  }
+  if is_windows_reserved_name(id) {
+    return Err("sync.put landing id must not be a Windows reserved device name")
+  }
+  Ok(())
+}
+
 /// Land a chunked `sync.put` payload safely into `<landing_dir>/<id>.zst` using `fs`:
-/// - Rejects illegal `id` (traversal, separators, NUL, leading `.`, `..`).
+/// - Rejects illegal `id` (traversal, separators, NUL, leading `.`, `..`, Windows reserved names).
 /// - Opens via `fs.create_excl_nofollow` (`O_CREAT|O_EXCL|O_NOFOLLOW`, mode `0600`).
 /// - Enforces hard byte ceiling `max_bytes` (default `DIRSYNC_PACKED_MAX` = 17 MiB).
 /// - On overflow or any I/O error, closes and unlinks the partial landing file immediately.
@@ -212,36 +227,144 @@ pub fn land_sync_put(
   land_sync_put_with(SyncLandingFs::live(sep), landing_dir, id, payload, max_bytes)
 }
 
-// ---------------------------------------------------------------------------
-// 2. `bringBack` Destination Path Validation (No Traversal, No Symlinks)
-// ---------------------------------------------------------------------------
-
-fn validate_portable_key(key : String) -> Result[Unit, String] {
-  let b = key.to_bytes()
-  let n = b.length()
-  if n == 0 || key == "." || key == ".." {
-    return Err("bringBack key must be a non-empty portable component")
-  }
-  for i in 0..<n {
-    let c = b[i].to_int() & 0xFF
-    if c == 0 || c == 47 || c == 92 || c == 58 {
-      return Err("bringBack key contains illegal path character")
+/// Clean up stale per-pid landing directories under `<landing_root>` whose owning PID is no longer
+/// alive (`station/src/jobs/remote.ts:287` `tidyLanding`). Returns number of removed entries.
+pub fn tidy_landing_entries(
+  entries : Array[String],
+  own_pid : Int,
+  pid_alive : (Int) -> Bool,
+  remove_entry : (String) -> Unit,
+) -> Int {
+  let mut removed = 0
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    let parsed_pid = parse_positive_int_strict(name)
+    let keep = match parsed_pid {
+      Some(pid) => pid == own_pid || pid_alive(pid)
+      None => false
+    }
+    if !keep {
+      remove_entry(name)
+      removed = removed + 1
     }
   }
-  Ok(())
+  removed
+}
+
+fn parse_positive_int_strict(s : String) -> Option[Int] {
+  let b = s.to_bytes()
+  if b.length() == 0 || b.length() > 10 {
+    return None
+  }
+  let mut acc : Int64 = 0L
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+    acc = acc * 10L + (c - 48).to_int64()
+  }
+  if acc <= 0L || acc > 2147483647L {
+    None
+  } else {
+    Some(acc.to_int())
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. `portableComponent` & OS-Aware `bringBack` Path Validation (1:1 `paths.ts`)
+// ---------------------------------------------------------------------------
+
+fn is_windows_reserved_name(name : String) -> Bool {
+  let lower = ascii_lower(name)
+  let dot = lower.index_of(".")
+  let stem = if dot >= 0 { slice_str_bytes(lower, 0, dot) } else { lower }
+  if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" {
+    return true
+  }
+  let sb = stem.to_bytes()
+  if sb.length() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) {
+    let d = sb[3].to_int() & 0xFF
+    if d >= 48 && d <= 57 {
+      return true
+    }
+  }
+  false
+}
+
+fn is_portable_forbidden_byte(c : Int) -> Bool {
+  c < 32 ||
+  c == 60 || // <
+  c == 62 || // >
+  c == 58 || // :
+  c == 34 || // "
+  c == 47 || // /
+  c == 92 || // \
+  c == 124 || // |
+  c == 63 || // ?
+  c == 42 // *
+}
+
+/// 1:1 with `station/src/ops/paths.ts:52` `portableName`.
+pub fn is_portable_name(name : String) -> Bool {
+  let b = name.to_bytes()
+  let n = b.length()
+  if n == 0 || n > 255 {
+    return false
+  }
+  if (b[0].to_int() & 0xFF) == 46 {
+    return false
+  }
+  let last = b[n - 1].to_int() & 0xFF
+  if last == 46 || last == 32 {
+    return false
+  }
+  for i in 0..<n {
+    if is_portable_forbidden_byte(b[i].to_int() & 0xFF) {
+      return false
+    }
+  }
+  !is_windows_reserved_name(name)
+}
+
+/// 1:1 with `station/src/ops/paths.ts:62` `portableComponent`:
+/// returns `name` unchanged if portable; otherwise sanitizes forbidden chars & leading `.` to `_`
+/// (up to 64 bytes) and appends `-<sha256(name)[0..12]>` so two names never collide.
+pub fn portable_component(name : String) -> String {
+  if is_portable_name(name) {
+    return name
+  }
+  let b = name.to_bytes()
+  let take = if b.length() > 64 { 64 } else { b.length() }
+  let kept = Bytes::new(take)
+  for i in 0..<take {
+    let c = b[i].to_int() & 0xFF
+    if is_portable_forbidden_byte(c) || (i == 0 && c == 46) {
+      kept[i] = 95 as Byte // '_'
+    } else {
+      kept[i] = b[i]
+    }
+  }
+  let digest = transcript_io::sha256_utf8_hex(name)
+  let short_hash = slice_str_bytes(digest, 0, 12)
+  kept.to_string() + "-" + short_hash
 }
 
 /// Split and validate a relative transfer path (`station/src/jobs/remote.ts:261` `filePath` parity):
-/// rejects empty paths, absolute paths, Windows drives/UNC/streams (`:`), NUL bytes, leading `.`,
-/// and any `..` component.
-pub fn validate_relative_transfer_parts(rel_path : String) -> Result[Array[String], String] {
+/// - POSIX (`is_windows == false`): only `/` separates components; `:` and `\` are valid filename chars.
+/// - Windows (`is_windows == true`): `/` and `\` separate components; rejects `:` (drive/stream) and rooted paths.
+/// - Both platforms reject empty paths, NUL bytes, leading `.`, and any `..` segment.
+pub fn validate_relative_transfer_parts(
+  rel_path : String,
+  is_windows : Bool = false,
+) -> Result[Array[String], String] {
   let b = rel_path.to_bytes()
   let n = b.length()
   if n == 0 {
     return Err("file path must be relative, without . or ..")
   }
   let first = b[0].to_int() & 0xFF
-  if first == 47 || first == 92 {
+  if first == 47 || (is_windows && first == 92) {
     return Err("file path must be relative, without . or ..")
   }
   let parts : Array[String] = []
@@ -252,10 +375,13 @@ pub fn validate_relative_transfer_parts(rel_path : String) -> Result[Array[Strin
       true
     } else {
       let c = b[i].to_int() & 0xFF
-      if c == 0 || c == 58 {
-        return Err("file path contains illegal character")
+      if c == 0 {
+        return Err("file path contains NUL byte")
       }
-      c == 47 || c == 92
+      if is_windows && c == 58 {
+        return Err("file path must be relative, without . or ..")
+      }
+      c == 47 || (is_windows && c == 92)
     }
     if at_sep {
       if i > start {
@@ -282,23 +408,21 @@ pub fn validate_relative_transfer_parts(rel_path : String) -> Result[Array[Strin
 }
 
 /// Validate and resolve a `bringBack` destination path strictly inside
-/// `<workspace_root>/station-back/<key>/<rel_path>`, rejecting path traversal, out-of-bounds
-/// targets, and any symlink along `<workspace_root>`, `station-back`, `<key>`, or `<rel_path>`.
+/// `<workspace_root>/station-back/<portable_component(key)>/<rel_path>`, sanitizing `key` via
+/// `portable_component` (1:1 `remote.ts:1521`) and rejecting path traversal or symlink components.
 pub fn validate_bring_back_path_with(
   is_symlink : (String) -> Bool,
   workspace_root : String,
   key : String,
   rel_path : String,
   sep : String = "/",
+  is_windows : Bool = false,
 ) -> Result[String, String] {
   if workspace_root.length() == 0 {
     return Err("bringBack workspace_root must not be empty")
   }
-  match validate_portable_key(key) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
-  let parts = match validate_relative_transfer_parts(rel_path) {
+  let safe_key = portable_component(key)
+  let parts = match validate_relative_transfer_parts(rel_path, is_windows) {
     Ok(p) => p
     Err(e) => return Err(e)
   }
@@ -309,7 +433,7 @@ pub fn validate_bring_back_path_with(
   if is_symlink(station_back) {
     return Err("bringBack station-back root is a symbolic link")
   }
-  let dest_root = nodepath::join(sep, [station_back, key])
+  let dest_root = nodepath::join(sep, [station_back, safe_key])
   if is_symlink(dest_root) {
     return Err("bringBack key directory is a symbolic link")
   }
@@ -329,6 +453,7 @@ pub fn validate_bring_back_path(
   key : String,
   rel_path : String,
   sep : String = "/",
+  is_windows : Bool = false,
 ) -> Result[String, String] {
   validate_bring_back_path_with(
     fn(p : String) -> Bool {
@@ -341,78 +466,37 @@ pub fn validate_bring_back_path(
     key,
     rel_path,
     sep,
+    is_windows,
   )
 }
 
 // ---------------------------------------------------------------------------
-// 3. macOS Protected Directory Check (`PlacesPort` — Never Raw Blocking `stat`)
+// 3. `PlacesPort` (`node.directory` — `PlaceError` Mapping 1:1 `remote.ts:611-617`)
 // ---------------------------------------------------------------------------
 
-fn trim_trailing_slashes(path : String) -> String {
-  let b = path.to_bytes()
-  let mut end = b.length()
-  while end > 1 {
-    let c = b[end - 1].to_int() & 0xFF
-    if c == 47 || c == 92 {
-      end = end - 1
-    } else {
-      break
-    }
-  }
-  if end == b.length() {
-    path
-  } else {
-    slice_str_bytes(path, 0, end)
-  }
+/// Structured refusal from `station_ops` Places / still.fail Helper (`places.ts:44`).
+pub enum PlaceError {
+  Gone
+  NotADirectory
+  Other(RpcError)
 }
 
-/// Return `true` iff `path` is inside a macOS TCC-protected user directory
-/// (`~/Desktop`, `~/Documents`, `~/Downloads`, case-insensitive prefix match).
-pub fn is_macos_protected_path(path : String, home_dir : String) -> Bool {
-  if path.length() == 0 {
-    return false
-  }
-  let norm_p = ascii_lower(trim_trailing_slashes(path))
-  if norm_p == "~/desktop" ||
-  norm_p.starts_with("~/desktop/") ||
-  norm_p == "~/documents" ||
-  norm_p.starts_with("~/documents/") ||
-  norm_p == "~/downloads" ||
-  norm_p.starts_with("~/downloads/") {
-    return true
-  }
-  if home_dir.length() == 0 {
-    return false
-  }
-  let norm_h = ascii_lower(trim_trailing_slashes(home_dir))
-  let protected = [norm_h + "/desktop", norm_h + "/documents", norm_h + "/downloads"]
-  for i in 0..<protected.length() {
-    let base = protected[i]
-    if norm_p == base || norm_p.starts_with(base + "/") {
-      return true
-    }
-  }
-  false
-}
-
-/// Async `PlacesPort` (corresponding to `station_ops` Places / still.fail Helper).
-/// Routes `#remote` `node.directory` through an async Helper/Places check rather than raw `stat`.
+/// Async `PlacesPort` routing `#remote` `node.directory` through `station_ops` Places / Helper
+/// without raw blocking `stat` on macOS protected folders.
 pub struct PlacesPort {
-  pub is_protected : (String) -> Bool
-  pub check_directory : (String, (Result[Unit, RpcError]) -> Unit) -> Unit
+  pub check_directory : (String, (Result[Unit, PlaceError]) -> Unit) -> Unit
 }
 
-pub fn PlacesPort::noop(home_dir : String = "") -> PlacesPort {
+pub fn PlacesPort::noop() -> PlacesPort {
   PlacesPort::{
-    is_protected: fn(path : String) -> Bool { is_macos_protected_path(path, home_dir) },
-    check_directory: fn(_path : String, reply : (Result[Unit, RpcError]) -> Unit) -> Unit {
+    check_directory: fn(_path : String, reply : (Result[Unit, PlaceError]) -> Unit) -> Unit {
       reply(Ok(()))
     },
   }
 }
 
 // ---------------------------------------------------------------------------
-// 4. Async `RemoteBulkQueue` (FIFO Serialization, Cancellation, Backpressure)
+// 4. Async `RemoteBulkQueue` (Strictly for Outbound `syncPut`, Timeout + Cancel Advances Head)
 // ---------------------------------------------------------------------------
 
 struct BulkQueueEntry {
@@ -420,13 +504,16 @@ struct BulkQueueEntry {
   run : (Int, () -> Bool, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   reply : (Result[base_codec::Json, RpcError]) -> Unit
   once : ReplyOnceGuard
+  mut deadline_ms : Int64
 }
 
-/// Asynchronous FIFO bulk queue for offloading heavy `#remote` operations
-/// (`sync.put`, `syncPacking`, `listLocal`, `treeBytes`, `workspaceSize`, `bringBack`)
-/// without blocking the main event loop. Supports cancellation and bounded backpressure.
+/// Asynchronous FIFO bulk queue scoped strictly to outbound `syncPut` network requests
+/// (matching Node `dirsync.ts` `Bulk`), with bounded backpressure, tick-driven per-task timeout,
+/// and immediate slot release + head advancement on `cancel()` or timeout.
 pub struct RemoteBulkQueue {
   pub max_pending : Int
+  pub timeout_ms : Int64
+  now_fn : () -> Int64
   mut next_id : Int
   entries : Array[BulkQueueEntry]
   mut head : Int
@@ -437,13 +524,21 @@ pub struct RemoteBulkQueue {
   pub mut closed : Bool
   pub mut total_completed : Int
   pub mut total_cancelled : Int
+  pub mut total_timed_out : Int
   pub mut total_rejected_backpressure : Int
 }
 
-pub fn RemoteBulkQueue::new(max_pending : Int = DEFAULT_BULK_MAX_PENDING) -> RemoteBulkQueue {
+pub fn RemoteBulkQueue::new(
+  max_pending : Int = DEFAULT_BULK_MAX_PENDING,
+  timeout_ms : Int64 = DEFAULT_BULK_TIMEOUT_MS,
+  now_fn : () -> Int64 = fn() -> Int64 { 0L },
+) -> RemoteBulkQueue {
   let cap = if max_pending > 0 { max_pending } else { 1 }
+  let to = if timeout_ms > 0L { timeout_ms } else { DEFAULT_BULK_TIMEOUT_MS }
   RemoteBulkQueue::{
     max_pending: cap,
+    timeout_ms: to,
+    now_fn: now_fn,
     next_id: 0,
     entries: [],
     head: 0,
@@ -454,6 +549,7 @@ pub fn RemoteBulkQueue::new(max_pending : Int = DEFAULT_BULK_MAX_PENDING) -> Rem
     closed: false,
     total_completed: 0,
     total_cancelled: 0,
+    total_timed_out: 0,
     total_rejected_backpressure: 0,
   }
 }
@@ -473,7 +569,14 @@ pub fn RemoteBulkQueue::is_cancelled(self : RemoteBulkQueue, id : Int) -> Bool {
   }
 }
 
-/// Enqueue an async bulk operation. Returns `Ok(ticket_id)` if accepted, or `Err(RpcError)` if
+pub fn RemoteBulkQueue::active_ticket_id(self : RemoteBulkQueue) -> Option[Int] {
+  match self.active_entry {
+    Some(e) => Some(e.id)
+    None => None
+  }
+}
+
+/// Enqueue an async `syncPut` operation. Returns `Ok(ticket_id)` if accepted, or `Err(RpcError)` if
 /// the queue is closed or at `max_pending` backpressure capacity (immediately invoking `reply`).
 pub fn RemoteBulkQueue::enqueue(
   self : RemoteBulkQueue,
@@ -498,6 +601,7 @@ pub fn RemoteBulkQueue::enqueue(
     run: run,
     reply: reply,
     once: ReplyOnceGuard::{ replied: false },
+    deadline_ms: 0L,
   })
   if !self.active && !self.pumping {
     self.pump()
@@ -506,7 +610,8 @@ pub fn RemoteBulkQueue::enqueue(
 }
 
 /// Cancel a queued or active bulk operation by ticket ID.
-/// Queued operations are immediately rejected with `"bulk task cancelled"`.
+/// If `id` is the active entry, immediately releases the active slot and advances the queue head
+/// so a stuck peer never stalls subsequent queued tasks!
 pub fn RemoteBulkQueue::cancel(self : RemoteBulkQueue, id : Int) -> Bool {
   if self.is_cancelled(id) {
     return false
@@ -514,10 +619,17 @@ pub fn RemoteBulkQueue::cancel(self : RemoteBulkQueue, id : Int) -> Bool {
   self.cancelled.set(id, true)
   match self.active_entry {
     Some(cur) => {
-      if cur.id == id && !cur.once.replied {
-        cur.once.replied = true
-        self.total_cancelled = self.total_cancelled + 1
-        (cur.reply)(Err(RpcError::simple("bulk task cancelled")))
+      if cur.id == id {
+        self.active_entry = None
+        self.active = false
+        if !cur.once.replied {
+          cur.once.replied = true
+          self.total_cancelled = self.total_cancelled + 1
+          (cur.reply)(Err(RpcError::simple("bulk task cancelled")))
+        }
+        if !self.pumping && !self.closed {
+          self.pump()
+        }
         return true
       }
     }
@@ -535,12 +647,42 @@ pub fn RemoteBulkQueue::cancel(self : RemoteBulkQueue, id : Int) -> Bool {
   false
 }
 
-/// Reject and drain all active and queued bulk operations (called on worker exit or `close`).
-pub fn RemoteBulkQueue::cancel_all(self : RemoteBulkQueue, reason : String) -> Int {
-  self.closed = true
+/// Host event-loop tick checking whether the active `syncPut` task exceeded `timeout_ms`.
+/// On timeout, immediately rejects the active task, releases the slot, and pumps the next queued task!
+/// Returns `1` if the active task timed out, `0` otherwise.
+pub fn RemoteBulkQueue::tick(self : RemoteBulkQueue, now_ms : Int64) -> Int {
+  if self.closed || !self.active {
+    return 0
+  }
+  match self.active_entry {
+    Some(cur) => {
+      if cur.deadline_ms > 0L && now_ms >= cur.deadline_ms {
+        self.cancelled.set(cur.id, true)
+        self.active_entry = None
+        self.active = false
+        if !cur.once.replied {
+          cur.once.replied = true
+          self.total_timed_out = self.total_timed_out + 1
+          (cur.reply)(Err(RpcError::simple("bulk task timed out")))
+        }
+        if !self.pumping && !self.closed {
+          self.pump()
+        }
+        return 1
+      }
+    }
+    None => ()
+  }
+  0
+}
+
+/// Reject and drain all active and queued operations WITHOUT permanently closing the queue
+/// (used on `{"db"}` epoch rotation so the new generation can continue enqueuing).
+pub fn RemoteBulkQueue::cancel_in_flight(self : RemoteBulkQueue, reason : String) -> Int {
   let mut count = 0
   match self.active_entry {
     Some(cur) => {
+      self.cancelled.set(cur.id, true)
       self.active_entry = None
       self.active = false
       if !cur.once.replied {
@@ -558,7 +700,6 @@ pub fn RemoteBulkQueue::cancel_all(self : RemoteBulkQueue, reason : String) -> I
   }
   self.entries.clear()
   self.head = 0
-  self.cancelled.clear()
   for i in 0..<pending.length() {
     let e = pending[i]
     if !e.once.replied {
@@ -568,6 +709,14 @@ pub fn RemoteBulkQueue::cancel_all(self : RemoteBulkQueue, reason : String) -> I
       (e.reply)(Err(RpcError::simple(reason)))
     }
   }
+  count
+}
+
+/// Permanently close the queue and reject all active and queued operations (on worker exit / close).
+pub fn RemoteBulkQueue::cancel_all(self : RemoteBulkQueue, reason : String) -> Int {
+  self.closed = true
+  let count = self.cancel_in_flight(reason)
+  self.cancelled.clear()
   count
 }
 
@@ -587,6 +736,7 @@ fn RemoteBulkQueue::pump(self : RemoteBulkQueue) -> Unit {
       let _ = self.cancelled.remove(entry.id)
       continue
     }
+    entry.deadline_ms = (self.now_fn)() + self.timeout_ms
     self.active = true
     self.active_entry = Some(entry)
     let step_done = ReplyOnceGuard::{ replied: false }
@@ -605,9 +755,7 @@ fn RemoteBulkQueue::pump(self : RemoteBulkQueue) -> Unit {
             self.active = false
           }
         }
-        None => {
-          self.active = false
-        }
+        None => ()
       }
       if !entry.once.replied {
         entry.once.replied = true
@@ -627,28 +775,130 @@ fn RemoteBulkQueue::pump(self : RemoteBulkQueue) -> Unit {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Async `RemoteHostPorts` & `RemoteHost` (`#remote` `ProgramShell`)
+// 5. Sandbox Gate, Peer Request `HandleResult`, `RemoteHostPorts`, `RemoteHost`
 // ---------------------------------------------------------------------------
 
-/// Async host ports answering `#remote`'s 28 `node.*` RPCs, 6 `store.*` RPCs, and 6 `tell` ops.
-/// Every RPC handler receives an asynchronous once-only `reply` callback (never blocking the loop).
+/// Local sandbox descriptor for peer request admission (`remote.ts:474-485`).
+pub struct SandboxInfo {
+  pub name : String
+  pub is_colab : Bool
+  pub accounts : Int
+}
+
+/// Result of `RemoteHost::handle_peer_request` carrying the JSON answer and optional binary `outBytes`.
+pub struct HandleResult {
+  pub response : base_codec::Json
+  pub out_bytes : Option[Bytes]
+}
+
+fn is_valid_sandbox_name(name : String) -> Bool {
+  let b = name.to_bytes()
+  let n = b.length()
+  if n == 0 || n > 64 {
+    return false
+  }
+  let c0 = b[0].to_int() & 0xFF
+  let start_ok = (c0 >= 48 && c0 <= 57) || (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)
+  if !start_ok {
+    return false
+  }
+  for i in 1..<n {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c == 45 ||
+    c == 95 ||
+    c == 46
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn is_remote_sandbox_read_or_cleanup(method : String) -> Bool {
+  method == "task.get" ||
+  method == "task.gets" ||
+  method == "task.log" ||
+  method == "task.stop" ||
+  method == "task.files" ||
+  method == "task.collected" ||
+  method == "task.list" ||
+  method == "task.mirrors" ||
+  method == "task.clean" ||
+  method == "sync.changes" ||
+  method == "file.get" ||
+  method == "session.close" ||
+  method == "session.size"
+}
+
+fn json_obj_strip_key(v : base_codec::Json, drop_key : String) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(kvs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<kvs.length() {
+        let (k, entry_val) = kvs[i]
+        if k != drop_key {
+          out.push((k, entry_val))
+        }
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => v
+  }
+}
+
+fn json_obj_set_key(v : base_codec::Json, key : String, new_val : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Obj(kvs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for i in 0..<kvs.length() {
+        let (k, existing) = kvs[i]
+        if k == key {
+          if !replaced {
+            out.push((key, new_val))
+            replaced = true
+          }
+        } else {
+          out.push((k, existing))
+        }
+      }
+      if !replaced {
+        out.push((key, new_val))
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => base_codec::json_obj([(key, new_val)])
+  }
+}
+
+/// Async host ports answering `#remote`'s 28 `node.*` RPCs, 6 `store.*` RPCs, 6 `tell` ops,
+/// plus async peer-request pre-processing (`sandboxes_for`, `land_sync_put_async`, `unlink_landed_async`).
 pub struct RemoteHostPorts {
   /// Async handler for all 6 `#remote` `store.*` RPCs (`getJob`, `getSession`, `jobNotices`, `jobsEnds`, `jobsUp`, `now`).
   pub store_call : (String, Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   /// Async handler for `node.*` RPCs (`name` without `"node."` prefix).
-  /// `directory` is routed through `PlacesPort`, `written` through write-barrier tracking,
-  /// and `syncPacking`/`syncPut`/`treeBytes`/`workspaceSize`/`bringBack` through `RemoteBulkQueue`.
   pub node_call : (String, Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// Async `node.syncPacking` bulk port (returns landing/packing output path).
+  /// Async `node.syncPacking` port (returns landing/packing output path).
   pub sync_packing : ((Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// Async `node.syncPut(station, req, file_path, send_bytes)` bulk port.
+  /// Async `node.syncPut(station, req, file_path, send_bytes)` port (serialized by `RemoteBulkQueue`).
   pub sync_put : (String, base_codec::Json, String, Bool, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// Async `node.treeBytes(path)` bulk port.
+  /// Async `node.treeBytes(path)` port (runs concurrently, outside `RemoteBulkQueue`).
   pub tree_bytes : (String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// Async `node.workspaceSize(path, limit)` bulk port.
+  /// Async `node.workspaceSize(path, limit)` port (coalesced non-blockingly with `pending: true`).
   pub workspace_size : (String, Int64, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
-  /// Async `node.bringBack(entry)` bulk port.
+  /// Async `node.bringBack(entry)` port (runs concurrently after `bringBack` path validation).
   pub bring_back : (base_codec::Json, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
+  /// Async local sandbox lookup for peer request admission (`workspace -> Array[SandboxInfo]`).
+  pub sandboxes_for : (String, (Array[SandboxInfo]) -> Unit) -> Unit
+  /// Async off-main-loop `sync.put` landing write (`landing_dir, counter_stem, payload, max_bytes -> path`).
+  pub land_sync_put_async : (String, String, Bytes, Int, (Result[String, String]) -> Unit) -> Unit
+  /// Async cleanup of a landed `sync.put` file in `finally` / teardown paths.
+  pub unlink_landed_async : (String, () -> Unit) -> Unit
+  /// Symlink check used by `node.bringBack` path validation.
+  pub is_symlink : (String) -> Bool
   /// `tell("log", [level, message, fields])`
   pub on_log : (String, String, base_codec::Json) -> Unit
   /// `tell("trace", [payload])`
@@ -705,6 +955,22 @@ pub fn RemoteHostPorts::noop() -> RemoteHostPorts {
     bring_back: fn(_entry : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
       reply(Ok(base_codec::json_obj([])))
     },
+    sandboxes_for: fn(_ws : String, reply : (Array[SandboxInfo]) -> Unit) -> Unit { reply([]) },
+    land_sync_put_async: fn(
+      landing_dir : String,
+      stem : String,
+      payload : Bytes,
+      max_bytes : Int,
+      reply : (Result[String, String]) -> Unit,
+    ) -> Unit {
+      if payload.length() > max_bytes {
+        reply(Err("sync.put payload exceeds PACKED limit"))
+      } else {
+        reply(Ok(landing_dir + "/" + stem + ".zst"))
+      }
+    },
+    unlink_landed_async: fn(_path : String, done : () -> Unit) -> Unit { done() },
+    is_symlink: fn(_path : String) -> Bool { false },
     on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
     on_trace: fn(_payload : base_codec::Json) -> Unit { () },
     on_used: fn(_path : String, _rec : base_codec::Json) -> Unit { () },
@@ -718,13 +984,33 @@ pub struct RemoteHost {
   pub places : PlacesPort
   pub bulk_queue : RemoteBulkQueue
   pub clock_now : Option[() -> Int64]
+  pub os : String
+  pub sep : String
+  pub mut landing_root : String
+  pub pid : Int
+  /// Monotonic host counter for `<landing_root>/<pid>/<counter>.zst` and `inBytes`/`outBytes` IDs.
+  mut bytes_next : Int
+  /// In-flight binary payloads from peers (`file.put`, etc.) keyed by `bytes` ID.
+  in_bytes : Map[Int, Bytes]
+  /// Outgoing binary payloads for peers (`file.get` / `sync.get`) keyed by `outBytes` ID.
+  out_bytes : Map[Int, Bytes]
+  /// In-flight landed `sync.put` file paths cleaned up on completion, worker exit, close, or db rotation.
+  active_landed : Map[Int, String]
+  /// Host-initiated in-flight writes (`asking` in `remote.ts:231`): waited before `programWriting`.
+  asking_count : Map[String, Int]
+  asking_waiters : Map[String, Array[(Result[Unit, RpcError]) -> Unit]]
   /// Active manifest write barriers from `tell("writing", [path, id])` / `tell("wrote", [path, id])`.
   writing_barriers : Map[String, Array[Int]]
-  /// Pending `node.written(path)` RPC callbacks waiting for `writing_barriers[path]` to drain.
-  written_waiters : Map[String, Array[(Result[base_codec::Json, RpcError]) -> Unit]]
-  /// Cached chat use records reported by `tell("used", [path, record])`.
+  /// Pending `when_written` / `node.written` callbacks waiting for `writing_barriers[path]` to drain.
+  written_waiters : Map[String, Array[(Result[Unit, RpcError]) -> Unit]]
+  /// In-flight `workspaceSize` measurements (non-blocking coalescing returning `pending: true`).
+  workspace_size_inflight : Map[String, Bool]
+  /// Cached chat use records reported by `tell("used", [path, record])` with `usedAsked`/`usedHeld` guard.
   pub used_cache : Map[String, base_codec::Json]
+  used_asked : Map[String, Int]
+  used_held : Map[String, base_codec::Json]
   pub mut used_ready : Bool
+  pub mut generation : Int
   pub mut closed : Bool
 }
 
@@ -734,25 +1020,46 @@ pub fn RemoteHost::new(
   places : PlacesPort,
   bulk_queue : RemoteBulkQueue,
   clock_now : Option[() -> Int64] = None,
+  os : String = "linux",
+  landing_root : String = "",
+  pid : Int = 1,
 ) -> RemoteHost {
+  let sep = if os == "win32" { "\\" } else { "/" }
   RemoteHost::{
     actors: actors,
     ports: ports,
     places: places,
     bulk_queue: bulk_queue,
     clock_now: clock_now,
+    os: os,
+    sep: sep,
+    landing_root: landing_root,
+    pid: pid,
+    bytes_next: 0,
+    in_bytes: Map::new(),
+    out_bytes: Map::new(),
+    active_landed: Map::new(),
+    asking_count: Map::new(),
+    asking_waiters: Map::new(),
     writing_barriers: Map::new(),
     written_waiters: Map::new(),
+    workspace_size_inflight: Map::new(),
     used_cache: Map::new(),
+    used_asked: Map::new(),
+    used_held: Map::new(),
     used_ready: false,
+    generation: 0,
     closed: false,
   }
 }
 
-/// Register `#remote` as a `ProgramShell` on `ActorsHost` and attach worker-exit cleanup.
+/// Register `#remote` as a `ProgramShell` on `ActorsHost` and attach worker-exit & `{"db"}`-epoch cleanup.
 pub fn RemoteHost::register(self : RemoteHost) -> Int {
   self.actors.add_worker_exit_listener(fn(_code : Int) -> Unit {
     self.on_worker_exited()
+  })
+  self.actors.add_db_epoch_listener(fn(_epoch : Int) -> Unit {
+    self.on_db_epoch_changed()
   })
   self.actors.register_shell(ProgramShell::{
     key: REMOTE_KEY,
@@ -772,10 +1079,41 @@ pub fn RemoteHost::register(self : RemoteHost) -> Int {
   })
 }
 
+/// Consume incoming peer binary bytes by handle ID (`node.filePut`).
+pub fn RemoteHost::take_in_bytes(self : RemoteHost, id : Int) -> Option[Bytes] {
+  match self.in_bytes.get(id) {
+    Some(b) => {
+      let _ = self.in_bytes.remove(id)
+      Some(b)
+    }
+    None => None
+  }
+}
+
+/// Register outgoing binary bytes to be attached to `HandleResult.out_bytes` (`node.fileGet` / `sync.get`).
+pub fn RemoteHost::put_out_bytes(self : RemoteHost, data : Bytes) -> Int {
+  self.bytes_next = self.bytes_next + 1
+  let id = self.bytes_next
+  self.out_bytes.set(id, data)
+  id
+}
+
+pub fn RemoteHost::active_landed_count(self : RemoteHost) -> Int {
+  self.active_landed.keys().length()
+}
+
 /// Returns `true` while any `writing` manifest barrier is active for `path_or_mirror`.
 pub fn RemoteHost::is_writing(self : RemoteHost, path_or_mirror : String) -> Bool {
   match self.writing_barriers.get(path_or_mirror) {
     Some(ids) => ids.length() > 0
+    None => false
+  }
+}
+
+/// Returns `true` while any host-initiated `asking` write is in flight for `path`.
+pub fn RemoteHost::is_asking(self : RemoteHost, path : String) -> Bool {
+  match self.asking_count.get(path) {
+    Some(n) => n > 0
     None => false
   }
 }
@@ -793,43 +1131,256 @@ pub fn RemoteHost::pending_written_waiters(self : RemoteHost) -> Int {
       None => ()
     }
   }
+  let akeys = self.asking_waiters.keys()
+  for i in 0..<akeys.length() {
+    match self.asking_waiters.get(akeys[i]) {
+      Some(arr) => total = total + arr.length()
+      None => ()
+    }
+  }
   total
 }
 
-fn RemoteHost::clear_barriers_with_error(self : RemoteHost, reason : String) -> Unit {
-  self.writing_barriers.clear()
-  let waiters_all : Array[(Result[base_codec::Json, RpcError]) -> Unit] = []
-  let keys = self.written_waiters.keys()
+/// Track a host-initiated write for `path` (`remote.ts:234` `track`).
+/// Returns a once-only `done()` callback that releases the `asking` barrier and wakes `when_written`.
+pub fn RemoteHost::track_asking(self : RemoteHost, path : String) -> () -> Unit {
+  if path.length() == 0 {
+    return fn() -> Unit { () }
+  }
+  let gen = self.generation
+  let prev = match self.asking_count.get(path) {
+    Some(n) => n
+    None => 0
+  }
+  self.asking_count.set(path, prev + 1)
+  let once = ReplyOnceGuard::{ replied: false }
+  fn() -> Unit {
+    if once.replied {
+      return
+    }
+    once.replied = true
+    if self.generation != gen {
+      return
+    }
+    let drained = match self.asking_count.get(path) {
+      Some(n) => {
+        if n <= 1 {
+          let _ = self.asking_count.remove(path)
+          true
+        } else {
+          self.asking_count.set(path, n - 1)
+          false
+        }
+      }
+      None => true
+    }
+    if drained {
+      match self.asking_waiters.get(path) {
+        Some(waiters) => {
+          let _ = self.asking_waiters.remove(path)
+          for i in 0..<waiters.length() {
+            (waiters[i])(Ok(()))
+          }
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+/// Public async barrier waiter (`remote.ts:247` `written(path)`):
+/// 1. Waits for all host-initiated `asking` writes on `path` to settle.
+/// 2. Then waits for all worker `programWriting` (`writing`/`wrote`) barriers on `path` to drain.
+/// Exposed for `node.seen` (`if (!seen.write) await written(room/session.json)`) and `node.written`.
+pub fn RemoteHost::when_written(
+  self : RemoteHost,
+  path : String,
+  cb : (Result[Unit, RpcError]) -> Unit,
+) -> Unit {
+  if self.closed {
+    cb(Err(RpcError::actor_closed()))
+    return
+  }
+  if self.is_asking(path) {
+    let arr = match self.asking_waiters.get(path) {
+      Some(existing) => existing
+      None => {
+        let fresh : Array[(Result[Unit, RpcError]) -> Unit] = []
+        self.asking_waiters.set(path, fresh)
+        fresh
+      }
+    }
+    arr.push(fn(res : Result[Unit, RpcError]) -> Unit {
+      match res {
+        Err(e) => cb(Err(e))
+        Ok(_) => self.wait_program_writing(path, cb)
+      }
+    })
+    return
+  }
+  self.wait_program_writing(path, cb)
+}
+
+fn RemoteHost::wait_program_writing(
+  self : RemoteHost,
+  path : String,
+  cb : (Result[Unit, RpcError]) -> Unit,
+) -> Unit {
+  if self.closed {
+    cb(Err(RpcError::actor_closed()))
+    return
+  }
+  if self.is_writing(path) {
+    let arr = match self.written_waiters.get(path) {
+      Some(existing) => existing
+      None => {
+        let fresh : Array[(Result[Unit, RpcError]) -> Unit] = []
+        self.written_waiters.set(path, fresh)
+        fresh
+      }
+    }
+    arr.push(cb)
+    return
+  }
+  cb(Ok(()))
+}
+
+/// Begin an in-flight `used` record mutation for `path` (`remote.ts:905` `changed`).
+/// While active, incoming `tell("used", [path, rec])` updates are held in `used_held` instead of
+/// clobbering optimistic host cache state.
+pub fn RemoteHost::begin_used_change(self : RemoteHost, path : String) -> Unit {
+  if path.length() == 0 {
+    return
+  }
+  let prev = match self.used_asked.get(path) {
+    Some(n) => n
+    None => 0
+  }
+  self.used_asked.set(path, prev + 1)
+}
+
+/// Finish an in-flight `used` record mutation for `path` (`remote.ts:909-917`).
+pub fn RemoteHost::finish_used_change(
+  self : RemoteHost,
+  path : String,
+  answered : Option[base_codec::Json],
+) -> Unit {
+  if path.length() == 0 {
+    return
+  }
+  let left = match self.used_asked.get(path) {
+    Some(n) => n - 1
+    None => 0
+  }
+  if left > 0 {
+    self.used_asked.set(path, left)
+    return
+  }
+  let _ = self.used_asked.remove(path)
+  match self.used_held.get(path) {
+    Some(held) => {
+      let _ = self.used_held.remove(path)
+      self.used_cache.set(path, held)
+    }
+    None => {
+      match answered {
+        Some(rec) => self.used_cache.set(path, rec)
+        None => ()
+      }
+    }
+  }
+}
+
+fn RemoteHost::cleanup_active_landed(self : RemoteHost) -> Unit {
+  let paths : Array[String] = []
+  let keys = self.active_landed.keys()
   for i in 0..<keys.length() {
-    match self.written_waiters.get(keys[i]) {
+    match self.active_landed.get(keys[i]) {
+      Some(p) => paths.push(p)
+      None => ()
+    }
+  }
+  self.active_landed.clear()
+  for i in 0..<paths.length() {
+    (self.ports.unlink_landed_async)(paths[i], fn() -> Unit { () })
+  }
+}
+
+fn RemoteHost::clear_barriers_with_error(self : RemoteHost, reason : String) -> Unit {
+  self.asking_count.clear()
+  self.writing_barriers.clear()
+  let all_waiters : Array[(Result[Unit, RpcError]) -> Unit] = []
+  let akeys = self.asking_waiters.keys()
+  for i in 0..<akeys.length() {
+    match self.asking_waiters.get(akeys[i]) {
       Some(arr) => {
         for j in 0..<arr.length() {
-          waiters_all.push(arr[j])
+          all_waiters.push(arr[j])
+        }
+      }
+      None => ()
+    }
+  }
+  self.asking_waiters.clear()
+  let wkeys = self.written_waiters.keys()
+  for i in 0..<wkeys.length() {
+    match self.written_waiters.get(wkeys[i]) {
+      Some(arr) => {
+        for j in 0..<arr.length() {
+          all_waiters.push(arr[j])
         }
       }
       None => ()
     }
   }
   self.written_waiters.clear()
-  for i in 0..<waiters_all.length() {
-    (waiters_all[i])(Err(RpcError::simple(reason)))
+  for i in 0..<all_waiters.length() {
+    (all_waiters[i])(Err(RpcError::simple(reason)))
   }
+}
+
+/// Handle `{"db"}` epoch rotation: cancel old-generation `syncPut` tasks, clear old barriers/asking/
+/// byte maps, and unlink any orphaned landed files while keeping `RemoteHost` open for the new epoch.
+pub fn RemoteHost::on_db_epoch_changed(self : RemoteHost) -> Unit {
+  self.generation = self.generation + 1
+  self.clear_barriers_with_error("db epoch rotated")
+  let _ = self.bulk_queue.cancel_in_flight("db epoch rotated")
+  self.cleanup_active_landed()
+  self.in_bytes.clear()
+  self.out_bytes.clear()
+  self.workspace_size_inflight.clear()
+  self.used_asked.clear()
+  self.used_held.clear()
 }
 
 pub fn RemoteHost::on_worker_exited(self : RemoteHost) -> Unit {
   self.closed = true
+  self.generation = self.generation + 1
   self.clear_barriers_with_error("sessions worker exited")
   let _ = self.bulk_queue.cancel_all("sessions worker exited")
+  self.cleanup_active_landed()
+  self.in_bytes.clear()
+  self.out_bytes.clear()
+  self.workspace_size_inflight.clear()
+  self.used_asked.clear()
+  self.used_held.clear()
 }
 
 pub fn RemoteHost::close(self : RemoteHost) -> Unit {
   self.closed = true
+  self.generation = self.generation + 1
   self.clear_barriers_with_error("remote host closed")
   let _ = self.bulk_queue.cancel_all("remote host closed")
+  self.cleanup_active_landed()
+  self.in_bytes.clear()
+  self.out_bytes.clear()
+  self.workspace_size_inflight.clear()
+  self.used_asked.clear()
+  self.used_held.clear()
 }
 
 // ---------------------------------------------------------------------------
-// All 17 `#remote` `call` Methods
+// All 17 `#remote` `call` Methods + Full `handle_peer_request` (`answer()` 1:1)
 // ---------------------------------------------------------------------------
 
 fn RemoteHost::call_remote(
@@ -875,14 +1426,31 @@ pub fn RemoteHost::call_close(self : RemoteHost, on_done : (Result[base_codec::J
   self.call_remote("close", [], on_done)
 }
 
-/// 5. `closeSession(session, since)`
+/// 5. `closeSession(session, since)` (with optional `used_path` tracking for `asking` + `usedAsked`/`usedHeld`)
 pub fn RemoteHost::close_session(
   self : RemoteHost,
   session : String,
   since_ms : Int64,
   on_done : (Result[base_codec::Json, String]) -> Unit,
+  used_path : String = "",
 ) -> Int {
-  self.call_remote("closeSession", [base_codec::json_str(session), base_codec::json_int64(since_ms)], on_done)
+  let done_asking = self.track_asking(used_path)
+  if used_path.length() > 0 {
+    self.begin_used_change(used_path)
+  }
+  self.call_remote("closeSession", [base_codec::json_str(session), base_codec::json_int64(since_ms)], fn(
+    res : Result[base_codec::Json, String],
+  ) -> Unit {
+    done_asking()
+    if used_path.length() > 0 {
+      let ans = match res {
+        Ok(v) => Some(v)
+        Err(_) => None
+      }
+      self.finish_used_change(used_path, ans)
+    }
+    on_done(res)
+  })
 }
 
 /// 6. `expire(now)`
@@ -894,15 +1462,207 @@ pub fn RemoteHost::expire(
   self.call_remote("expire", [base_codec::json_int64(now_ms)], on_done)
 }
 
-/// 7. `handle(workspace, peer, request)`
+/// 7. Full `handle_peer_request` (`station/src/jobs/remote.ts:469-523` `answer()` 1:1):
+/// - Sandbox gate: rejects invalid names, non-Colab cross-station calls (`cannot be called from
+///   another station`), and unavailable Colab sandboxes; canonicalizes matched sandbox name.
+/// - Unconditionally strips any peer-supplied `landed` field.
+/// - For `sync.put` with binary `incoming_bytes`: lands asynchronously to
+///   `<landing_root>/<pid>/<monotonic_counter>.zst` via `ports.land_sync_put_async`, injects host
+///   `landed`, and unlinks in `finally` regardless of success, error, or worker exit.
+/// - For other methods with `incoming_bytes`: registers `in_bytes[id]`, injects `"bytes": id`, and
+///   cleans up in `finally`.
+/// - Extracts `outBytes` from worker response into `HandleResult.out_bytes` and strips `"outBytes"`.
+pub fn RemoteHost::handle_peer_request(
+  self : RemoteHost,
+  workspace : String,
+  peer : String,
+  request : base_codec::Json,
+  incoming_bytes : Option[Bytes],
+  on_done : (Result[HandleResult, RpcError]) -> Unit,
+) -> Unit {
+  if self.closed {
+    on_done(Err(RpcError::actor_closed()))
+    return
+  }
+  let method = match base_codec::json_get(request, "method") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let sb_name = match base_codec::json_get(request, "sandbox") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let proceed = fn(canonical_sb : Option[String]) -> Unit {
+    if self.closed {
+      on_done(Err(RpcError::actor_closed()))
+      return
+    }
+    // Security invariant: NEVER trust peer-supplied `landed` path!
+    let mut asked = json_obj_strip_key(request, "landed")
+    match canonical_sb {
+      Some(cname) => {
+        asked = json_obj_set_key(asked, "sandbox", base_codec::json_str(cname))
+      }
+      None => ()
+    }
+    let finish_answer = fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(e) => on_done(Err(RpcError::simple(e)))
+        Ok(answer) => {
+          let mut out_opt : Option[Bytes] = None
+          let mut final_resp = answer
+          match base_codec::json_get(answer, "outBytes") {
+            Some(base_codec::Json::Num(n, _)) => {
+              let oid = n.to_int()
+              match self.out_bytes.get(oid) {
+                Some(ob) => {
+                  let _ = self.out_bytes.remove(oid)
+                  out_opt = Some(ob)
+                  final_resp = json_obj_strip_key(answer, "outBytes")
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+          on_done(Ok(HandleResult::{ response: final_resp, out_bytes: out_opt }))
+        }
+      }
+    }
+    match incoming_bytes {
+      Some(raw_bytes) => {
+        if method == "sync.put" {
+          self.bytes_next = self.bytes_next + 1
+          let counter = self.bytes_next
+          let landing_dir = if self.landing_root.length() > 0 {
+            nodepath::join(self.sep, [self.landing_root, self.pid.to_string()])
+          } else {
+            nodepath::join(self.sep, ["landing", self.pid.to_string()])
+          }
+          let stem = counter.to_string()
+          let req_gen = self.generation
+          (self.ports.land_sync_put_async)(landing_dir, stem, raw_bytes, DIRSYNC_PACKED_MAX, fn(
+            land_res : Result[String, String],
+          ) -> Unit {
+            match land_res {
+              Err(e) => on_done(Err(RpcError::simple(e)))
+              Ok(landed_path) => {
+                if self.closed || self.generation != req_gen {
+                  (self.ports.unlink_landed_async)(landed_path, fn() -> Unit { () })
+                  on_done(Err(RpcError::actor_closed()))
+                  return
+                }
+                self.active_landed.set(counter, landed_path)
+                let with_landed = json_obj_set_key(asked, "landed", base_codec::json_str(landed_path))
+                let _ = self.call_remote(
+                  "handle",
+                  [base_codec::json_str(workspace), base_codec::json_str(peer), with_landed],
+                  fn(res : Result[base_codec::Json, String]) -> Unit {
+                    // `finally`: always unlink landed file on success or error!
+                    match self.active_landed.get(counter) {
+                      Some(p) => {
+                        let _ = self.active_landed.remove(counter)
+                        (self.ports.unlink_landed_async)(p, fn() -> Unit { () })
+                      }
+                      None => ()
+                    }
+                    finish_answer(res)
+                  },
+                )
+              }
+            }
+          })
+          return
+        }
+        self.bytes_next = self.bytes_next + 1
+        let bid = self.bytes_next
+        self.in_bytes.set(bid, raw_bytes)
+        let with_bid = json_obj_set_key(asked, "bytes", base_codec::json_int(bid))
+        let _ = self.call_remote(
+          "handle",
+          [base_codec::json_str(workspace), base_codec::json_str(peer), with_bid],
+          fn(res : Result[base_codec::Json, String]) -> Unit {
+            let _ = self.in_bytes.remove(bid)
+            finish_answer(res)
+          },
+        )
+      }
+      None => {
+        let _ = self.call_remote(
+          "handle",
+          [base_codec::json_str(workspace), base_codec::json_str(peer), asked],
+          finish_answer,
+        )
+      }
+    }
+  }
+  if sb_name.length() == 0 {
+    proceed(None)
+    return
+  }
+  if !is_valid_sandbox_name(sb_name) {
+    on_done(Err(RpcError::simple("invalid sandbox name")))
+    return
+  }
+  let want_lower = ascii_lower(sb_name)
+  (self.ports.sandboxes_for)(workspace, fn(boxes : Array[SandboxInfo]) -> Unit {
+    let mut matched : Option[SandboxInfo] = None
+    for i in 0..<boxes.length() {
+      if ascii_lower(boxes[i].name) == want_lower {
+        matched = Some(boxes[i])
+        break
+      }
+    }
+    match matched {
+      Some(sb) => {
+        if !sb.is_colab {
+          on_done(Err(RpcError::simple("sandbox " + sb_name + " cannot be called from another station")))
+          return
+        }
+        if !is_remote_sandbox_read_or_cleanup(method) && sb.accounts <= 0 {
+          on_done(
+            Err(
+              RpcError::simple(
+                "Colab sandbox " + sb_name + " is not available for this workspace on this station",
+              ),
+            ),
+          )
+          return
+        }
+        proceed(Some(sb.name))
+      }
+      None => {
+        if !is_remote_sandbox_read_or_cleanup(method) {
+          on_done(
+            Err(
+              RpcError::simple(
+                "Colab sandbox " + sb_name + " is not available for this workspace on this station",
+              ),
+            ),
+          )
+          return
+        }
+        proceed(None)
+      }
+    }
+  })
+}
+
+/// 7b. Convenience wrapper over `handle_peer_request` for JSON-only peer requests (still strips
+/// `landed` and enforces the sandbox gate).
 pub fn RemoteHost::handle(
   self : RemoteHost,
   workspace : String,
   peer : String,
   request : base_codec::Json,
   on_done : (Result[base_codec::Json, String]) -> Unit,
-) -> Int {
-  self.call_remote("handle", [base_codec::json_str(workspace), base_codec::json_str(peer), request], on_done)
+) -> Unit {
+  self.handle_peer_request(workspace, peer, request, None, fn(res : Result[HandleResult, RpcError]) -> Unit {
+    match res {
+      Ok(hr) => on_done(Ok(hr.response))
+      Err(e) => on_done(Err(e.message))
+    }
+  })
 }
 
 /// 8. `listLocal(dir)`
@@ -928,18 +1688,33 @@ pub fn RemoteHost::push_out(
   self.call_remote("pushOut", [base_codec::json_str(task_id)], on_done)
 }
 
-/// 11. `recordUse(workspace, session, station)`
+/// 11. `recordUse(workspace, session, station)` (with optional `used_path` tracking)
 pub fn RemoteHost::record_use(
   self : RemoteHost,
   workspace : String,
   session : String,
   station : String,
   on_done : (Result[base_codec::Json, String]) -> Unit,
+  used_path : String = "",
 ) -> Int {
+  let done_asking = self.track_asking(used_path)
+  if used_path.length() > 0 {
+    self.begin_used_change(used_path)
+  }
   self.call_remote(
     "recordUse",
     [base_codec::json_str(workspace), base_codec::json_str(session), base_codec::json_str(station)],
-    on_done,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      done_asking()
+      if used_path.length() > 0 {
+        let ans = match res {
+          Ok(v) => Some(v)
+          Err(_) => None
+        }
+        self.finish_used_change(used_path, ans)
+      }
+      on_done(res)
+    },
   )
 }
 
@@ -968,6 +1743,9 @@ pub fn RemoteHost::start(
   root : String,
   on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Int {
+  if self.landing_root.length() == 0 && root.length() > 0 {
+    self.landing_root = nodepath::join(self.sep, [root, "landing"])
+  }
   self.call_remote("start", [base_codec::json_str(root)], on_done)
 }
 
@@ -991,7 +1769,7 @@ pub fn RemoteHost::tool(
   self.call_remote("tool", [base_codec::json_str(tool_name), base_codec::json_str(session), args], on_done)
 }
 
-/// 17. `writeSession(workspace, peer, session, seen_ms)`
+/// 17. `writeSession(workspace, peer, session, seen_ms)` (with optional `session_json_path` `asking` tracking)
 pub fn RemoteHost::write_session(
   self : RemoteHost,
   workspace : String,
@@ -999,7 +1777,9 @@ pub fn RemoteHost::write_session(
   session : String,
   seen_ms : Int64,
   on_done : (Result[base_codec::Json, String]) -> Unit,
+  session_json_path : String = "",
 ) -> Int {
+  let done_asking = self.track_asking(session_json_path)
   self.call_remote(
     "writeSession",
     [
@@ -1008,7 +1788,10 @@ pub fn RemoteHost::write_session(
       base_codec::json_str(session),
       base_codec::json_int64(seen_ms),
     ],
-    on_done,
+    fn(res : Result[base_codec::Json, String]) -> Unit {
+      done_asking()
+      on_done(res)
+    },
   )
 }
 
@@ -1066,6 +1849,7 @@ pub fn RemoteHost::handle_rpc(
   }
   let prefix = slice_str_bytes(f, 0, dot)
   let name = slice_str_bytes(f, dot + 1, f.length() - dot - 1)
+  let req_gen = self.generation
 
   if prefix == "store" {
     if !is_remote_store_rpc(name) {
@@ -1081,51 +1865,33 @@ pub fn RemoteHost::handle_rpc(
     return
   }
 
-  // `node.directory` MUST route through `PlacesPort` (never raw blocking `stat` on macOS protected dirs).
+  // `node.directory` routes through `PlacesPort` and maps `Gone`/`NotADirectory` -> `"<dir> is not a directory"`.
   if name == "directory" {
     let dir = rarg_str(args, 0)
-    (self.places.check_directory)(dir, fn(res : Result[Unit, RpcError]) -> Unit {
+    (self.places.check_directory)(dir, fn(res : Result[Unit, PlaceError]) -> Unit {
       match res {
         Ok(_) => reply(Ok(base_codec::json_null()))
-        Err(e) => reply(Err(e))
+        Err(PlaceError::Gone) => reply(Err(RpcError::simple(dir + " is not a directory")))
+        Err(PlaceError::NotADirectory) => reply(Err(RpcError::simple(dir + " is not a directory")))
+        Err(PlaceError::Other(e)) => reply(Err(e))
       }
     })
     return
   }
 
-  // `node.written` awaits any in-flight `writing`/`wrote` manifest write barrier for `path`.
+  // `node.written(path)` waits for host `asking` first, then `programWriting`, then delegates to host port.
   if name == "written" {
     let path = rarg_str(args, 0)
-    if self.is_writing(path) {
-      let arr = match self.written_waiters.get(path) {
-        Some(existing) => existing
-        None => {
-          let fresh : Array[(Result[base_codec::Json, RpcError]) -> Unit] = []
-          self.written_waiters.set(path, fresh)
-          fresh
-        }
+    self.when_written(path, fn(wres : Result[Unit, RpcError]) -> Unit {
+      match wres {
+        Err(e) => reply(Err(e))
+        Ok(_) => (self.ports.node_call)(name, args, reply)
       }
-      arr.push(reply)
-      return
-    }
-    (self.ports.node_call)(name, args, reply)
+    })
     return
   }
 
-  // Heavy dirsync / scan / transfer RPCs offload through `RemoteBulkQueue` (never blocking main loop).
-  if name == "syncPacking" {
-    let _ = self.bulk_queue.enqueue(
-      fn(_tid : Int, is_cancelled : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-        if is_cancelled() {
-          done(Err(RpcError::simple("bulk task cancelled")))
-          return
-        }
-        (self.ports.sync_packing)(done)
-      },
-      reply,
-    )
-    return
-  }
+  // ONLY `node.syncPut` enters the serialized `RemoteBulkQueue` (matching Node `remote.ts:632,635`).
   if name == "syncPut" {
     let station = rarg_str(args, 0)
     let req = if args.length() >= 2 { args[1] } else { base_codec::json_obj([]) }
@@ -1143,47 +1909,88 @@ pub fn RemoteHost::handle_rpc(
     )
     return
   }
-  if name == "treeBytes" {
-    let path = rarg_str(args, 0)
-    let _ = self.bulk_queue.enqueue(
-      fn(_tid : Int, is_cancelled : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-        if is_cancelled() {
-          done(Err(RpcError::simple("bulk task cancelled")))
-          return
-        }
-        (self.ports.tree_bytes)(path, done)
-      },
-      reply,
-    )
-    return
-  }
+
+  // `node.workspaceSize`: non-blocking coalescing returning `{ present: true, pending: true, path }`
+  // when a measurement for `path` is already in flight (NEVER fails with bulk backpressure!).
   if name == "workspaceSize" {
     let path = rarg_str(args, 0)
     let limit = rarg_i64(args, 1, 0L)
-    let _ = self.bulk_queue.enqueue(
-      fn(_tid : Int, is_cancelled : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-        if is_cancelled() {
-          done(Err(RpcError::simple("bulk task cancelled")))
-          return
-        }
-        (self.ports.workspace_size)(path, limit, done)
-      },
-      reply,
-    )
+    match self.workspace_size_inflight.get(path) {
+      Some(true) => {
+        reply(
+          Ok(
+            base_codec::json_obj([
+              ("present", base_codec::json_bool(true)),
+              ("pending", base_codec::json_bool(true)),
+              ("path", base_codec::json_str(path)),
+            ]),
+          ),
+        )
+        return
+      }
+      _ => ()
+    }
+    self.workspace_size_inflight.set(path, true)
+    (self.ports.workspace_size)(path, limit, fn(res : Result[base_codec::Json, RpcError]) -> Unit {
+      if self.generation == req_gen {
+        let _ = self.workspace_size_inflight.remove(path)
+      }
+      reply(res)
+    })
+    return
+  }
+
+  // `node.syncPacking`, `node.treeBytes`, `node.bringBack` run concurrently (outside `RemoteBulkQueue`).
+  if name == "syncPacking" {
+    (self.ports.sync_packing)(reply)
+    return
+  }
+  if name == "treeBytes" {
+    (self.ports.tree_bytes)(rarg_str(args, 0), reply)
     return
   }
   if name == "bringBack" {
     let entry = if args.length() >= 1 { args[0] } else { base_codec::json_obj([]) }
-    let _ = self.bulk_queue.enqueue(
-      fn(_tid : Int, is_cancelled : () -> Bool, done : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-        if is_cancelled() {
-          done(Err(RpcError::simple("bulk task cancelled")))
-          return
+    let is_win = self.os == "win32"
+    // Validate `entry.back` relative paths and `workspace` (when supplied) before invoking port.
+    match base_codec::json_get(entry, "back") {
+      Some(base_codec::Json::Arr(items)) => {
+        let ws_root = match base_codec::json_get(entry, "workspaceRoot") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
         }
-        (self.ports.bring_back)(entry, done)
-      },
-      reply,
-    )
+        let key = match base_codec::json_get(entry, "key") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        for i in 0..<items.length() {
+          match items[i] {
+            base_codec::Json::Str(rel) => {
+              if ws_root.length() > 0 {
+                match validate_bring_back_path_with(self.ports.is_symlink, ws_root, key, rel, self.sep, is_win) {
+                  Err(e) => {
+                    reply(Err(RpcError::simple(e)))
+                    return
+                  }
+                  Ok(_) => ()
+                }
+              } else {
+                match validate_relative_transfer_parts(rel, is_win) {
+                  Err(e) => {
+                    reply(Err(RpcError::simple(e)))
+                    return
+                  }
+                  Ok(_) => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    (self.ports.bring_back)(entry, reply)
     return
   }
 
@@ -1234,7 +2041,7 @@ pub fn RemoteHost::handle_tell(self : RemoteHost, f : String, args : Array[base_
           Some(waiters) => {
             let _ = self.written_waiters.remove(path)
             for i in 0..<waiters.length() {
-              (waiters[i])(Ok(base_codec::json_null()))
+              (waiters[i])(Ok(()))
             }
           }
           None => ()
@@ -1247,7 +2054,15 @@ pub fn RemoteHost::handle_tell(self : RemoteHost, f : String, args : Array[base_
     let path = rarg_str(args, 0)
     let rec = if args.length() >= 2 { args[1] } else { base_codec::json_null() }
     if path.length() > 0 {
-      self.used_cache.set(path, rec)
+      let has_asked = match self.used_asked.get(path) {
+        Some(n) => n > 0
+        None => false
+      }
+      if has_asked {
+        self.used_held.set(path, rec)
+      } else {
+        self.used_cache.set(path, rec)
+      }
     }
     (self.ports.on_used)(path, rec)
     return

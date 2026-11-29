@@ -23,12 +23,14 @@ pub fn SessionsHostBundle::new(
   live_clock : Option[() -> Int64] = None,
   jobs_clock : Option[() -> Int64] = None,
   remote_clock : Option[() -> Int64] = None,
+  landing_root : String = "",
+  pid : Int = 1,
 ) -> SessionsHostBundle {
   let actors = ActorsHost::new(transport, now_fn)
   let agents = AgentsHost::new(transport, os)
   let live = LiveHost::new(actors, live_ports, fs_watch, live_clock)
   let jobs = JobsHost::new(actors, jobs_ports, jobs_clock)
-  let remote = RemoteHost::new(actors, remote_ports, places, bulk_queue, remote_clock)
+  let remote = RemoteHost::new(actors, remote_ports, places, bulk_queue, remote_clock, os, landing_root, pid)
   actors.attach_transport()
   agents.attach_to_actors_host(actors)
   let _ = live.register()
