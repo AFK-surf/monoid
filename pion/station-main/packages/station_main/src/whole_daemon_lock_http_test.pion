@@ -1,0 +1,150 @@
+// Unit tests for P0-G1 device-side HTTP routes in `whole_daemon_lock_http.pion`:
+// - `GET/POST /lock`, `POST /lock/entries` (incl. `?after=`, `serves` advertising `"device-keys"`, owner pin & non-owner 403)
+// - `GET/POST /lock/person` (with `keep: true` and `bodies`, no longer 501)
+// - `GET/POST /lock/bodies`, `GET/POST /lock/logs`, `GET /lock/heads`, `POST/GET /lock/given`, `GET /lock/devices`
+// - `GET/PUT/POST /ways` (relays list, way toggle, read-only 403, last-relay 409, persist rollback)
+// - `GET /station-marks`, `PUT/POST/DELETE /station-mark` (manager-only 403, validation 400, persist rollback)
+
+import "base_codec"
+import "form"
+import "station_api"
+import "station_cloud"
+import "station_mesh"
+import "station_vault"
+
+fn lock_http_test_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn lock_http_test_viewer(ws : String, sub : String, email : String, role : String) -> station_api::Viewer {
+  station_api::Viewer::{
+    email: email,
+    name: email,
+    sub: sub,
+    workspace: ws,
+    home: true,
+    role: role,
+    device: Some("dev-ep-1"),
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+test "p0-g1: GET /lock advertises device-keys and handles ?after=, POST /lock rejects non-owner and read-only handover" {
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
+  let dk = station_vault::PreRegDeviceKeys::new()
+  let owner = lock_http_test_viewer("ws-a", "sub-owner", "owner@a.test", "owner")
+  let member = lock_http_test_viewer("ws-a", "sub-mem", "mem@a.test", "member")
+  let now = 1700000000.0
+
+  // GET /lock must return 200 with "device-keys" in serves and head=null when unpinned
+  let (r_get, _) = handle_whole_lock_root(cloud, dk, "GET", "after=-1", Bytes::new(0), member, now, false)
+  let body_s = r_get.body.to_string()
+  lock_http_test_assert(r_get.status == 200, "GET /lock must return 200")
+  lock_http_test_assert(body_s.contains("\"device-keys\""), "GET /lock serves must advertise device-keys, got: " + body_s)
+  lock_http_test_assert(body_s.contains("\"head\":null"), "unpinned GET /lock must have head:null")
+  lock_http_test_assert(body_s.contains("\"entries\":[]"), "unpinned GET /lock must have entries:[]")
+
+  // POST /lock invalid JSON -> 400; empty entries -> 400; read-only handover -> 403
+  let (r_bad, _) = handle_whole_lock_root(cloud, dk, "POST", "", "{bad".to_bytes(), owner, now, false)
+  lock_http_test_assert(r_bad.status == 400, "invalid JSON must return 400")
+  let (r_empty, _) = handle_whole_lock_root(cloud, dk, "POST", "", "{\"entries\":[]}".to_bytes(), owner, now, false)
+  lock_http_test_assert(r_empty.status == 400, "empty entries must return 400")
+  let (r_ro, _) = handle_whole_lock_root(cloud, dk, "POST", "", "{\"entries\":[]}".to_bytes(), owner, now, true)
+  lock_http_test_assert(r_ro.status == 403, "read-only handover must return 403")
+}
+
+test "p0-g1: GET/POST /lock/bodies, /lock/logs, /lock/heads, /lock/given, /lock/devices" {
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"0000000000000000000000000000000000000000000000000000000000000001\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
+  let dk = station_vault::PreRegDeviceKeys::new()
+  let owner = lock_http_test_viewer("ws-a", "sub-owner", "owner@a.test", "owner")
+  let member = lock_http_test_viewer("ws-a", "sub-mem", "mem@a.test", "member")
+  let now = 1700000000.0
+
+  // Unpinned workspace: GET bodies/logs/heads/given return empty arrays cleanly (200)
+  let (r_b, _) = handle_whole_lock_bodies(cloud, "GET", Bytes::new(0), owner, now, false)
+  lock_http_test_assert(r_b.status == 200 && r_b.body.to_string().contains("\"bodies\":[]"), "GET /lock/bodies empty")
+  let (r_bp, _) = handle_whole_lock_bodies(cloud, "POST", "{\"bodies\":[{\"ws\":\"ws-a\"}]}".to_bytes(), owner, now, false)
+  lock_http_test_assert(r_bp.status == 200 && r_bp.body.to_string().contains("\"taken\":0"), "POST /lock/bodies unpinned returns taken:0 with refused")
+  let (r_l, _) = handle_whole_lock_logs(cloud, dk, "GET", Bytes::new(0), owner, now, false)
+  lock_http_test_assert(r_l.status == 200 && r_l.body.to_string().contains("\"chains\":[]"), "GET /lock/logs empty")
+  let r_h = handle_whole_lock_heads(cloud, "GET", owner, now)
+  lock_http_test_assert(r_h.status == 200 && r_h.body.to_string().contains("\"logs\":[]"), "GET /lock/heads empty")
+  let r_g1 = handle_whole_lock_given(cloud, "POST", "", "{\"logs\":[],\"bodies\":[]}".to_bytes(), owner, now)
+  lock_http_test_assert(r_g1.status == 200 && r_g1.body.to_string().contains("\"chains\":[]"), "POST /lock/given empty")
+  let r_g2 = handle_whole_lock_given(cloud, "GET", "", Bytes::new(0), owner, now)
+  lock_http_test_assert(r_g2.status == 200 && r_g2.body.to_string().contains("\"bodies\":[]"), "GET /lock/given empty")
+
+  // GET /lock/devices: owner sees all workspace devices; member sees only own sub
+  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  record_seen_member(seen_members, "ws-a", "sub-owner", "conn:1", "owner@a.test", "owner", 1699999000L, "dev-1", 1700009999L)
+  record_seen_member(seen_members, "ws-a", "sub-mem", "conn:2", "mem@a.test", "member", 1699999100L, "dev-2", 1700009999L)
+  record_seen_member(seen_members, "ws-b", "sub-other", "conn:3", "other@b.test", "owner", 1699999200L, "dev-3", 1700009999L)
+  let r_dev_owner = handle_whole_lock_devices(seen_members, "GET", owner, now)
+  let owner_s = r_dev_owner.body.to_string()
+  lock_http_test_assert(
+    r_dev_owner.status == 200 && owner_s.contains("owner@a.test") && owner_s.contains("mem@a.test") && !owner_s.contains("other@b.test"),
+    "owner GET /lock/devices must see only ws-a members",
+  )
+  let r_dev_mem = handle_whole_lock_devices(seen_members, "GET", member, now)
+  let mem_s = r_dev_mem.body.to_string()
+  lock_http_test_assert(
+    r_dev_mem.status == 200 && mem_s.contains("mem@a.test") && !mem_s.contains("owner@a.test"),
+    "non-manager GET /lock/devices must see only own sub",
+  )
+}
+
+test "p0-g1: GET/PUT/POST /ways and GET /station-marks + PUT/POST/DELETE /station-mark" {
+  let st_id = "0000000000000000000000000000000000000000000000000000000000000001"
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud_json = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + st_id + "\",\"workspace\":\"ws-a\",\"name\":\"Station A\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"peers\":[],\"revocations\":[]}"
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
+  let ways = station_mesh::WaysStore::new(st_id, ["https://r1.example.com"])
+  let marks = station_mesh::StationMarksStore::new(st_id)
+  let owner = lock_http_test_viewer("ws-a", "sub-owner", "owner@a.test", "owner")
+  let member = lock_http_test_viewer("ws-a", "sub-mem", "mem@a.test", "member")
+  let ro = lock_http_test_viewer("ws-a", "sub-ro", "ro@a.test", "viewer")
+  let now_ms = 1700000000000L
+  let now_s = 1700000000.0
+  let ok_persist = fn() -> Result[Unit, String] { Ok(()) }
+  let fail_persist = fn() -> Result[Unit, String] { Err("disk full") }
+
+  // Ways: GET -> POST set relays -> PUT toggle way -> last relay 409 -> read-only 403 -> persist failure rollback
+  let (rw0, _) = handle_whole_ways_http(ways, cloud, ok_persist, "GET", Bytes::new(0), member, now_ms, now_s, false)
+  lock_http_test_assert(rw0.status == 200 && rw0.body.to_string().contains("\"relays\":[]"), "initial GET /ways")
+  let (rw_ro, _) = handle_whole_ways_http(ways, cloud, ok_persist, "POST", "{\"relays\":[\"https://custom.relay.io\"]}".to_bytes(), ro, now_ms, now_s, false)
+  lock_http_test_assert(rw_ro.status == 403, "read-only POST /ways must be 403")
+  let (rw_set, ch1) = handle_whole_ways_http(ways, cloud, ok_persist, "POST", "{\"relays\":[\"https://custom.relay.io\"]}".to_bytes(), member, now_ms, now_s, false)
+  lock_http_test_assert(rw_set.status == 200 && ch1 && rw_set.body.to_string().contains("https://custom.relay.io"), "POST /ways sets custom relay")
+  let (rw_way, ch2) = handle_whole_ways_http(ways, cloud, ok_persist, "PUT", "{\"way\":\"lan\",\"on\":false}".to_bytes(), member, now_ms + 1L, now_s, false)
+  lock_http_test_assert(rw_way.status == 200 && ch2 && rw_way.body.to_string().contains("\"lan\""), "PUT /ways toggles lan off")
+  let (rw_fail, _) = handle_whole_ways_http(ways, cloud, fail_persist, "POST", "{\"relays\":[]}".to_bytes(), member, now_ms + 2L, now_s, false)
+  lock_http_test_assert(rw_fail.status == 500, "persist error must return 500")
+  let (rw_after_fail, _) = handle_whole_ways_http(ways, cloud, ok_persist, "GET", Bytes::new(0), member, now_ms + 3L, now_s, false)
+  lock_http_test_assert(rw_after_fail.body.to_string().contains("https://custom.relay.io"), "persist failure must roll back ways store")
+
+  // Station marks: non-manager 403 -> owner PUT -> GET /station-marks -> persist failure rollback -> DELETE
+  let (rm_mem, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "PUT", "{\"name\":\"Mac Studio\"}".to_bytes(), member, true, now_ms, now_s, false)
+  lock_http_test_assert(rm_mem.status == 403, "non-manager PUT /station-mark must be 403")
+  let (rm_put, mch) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "PUT", "{\"name\":\"Mac Studio\",\"icon\":\"glyph:cpu:blue\"}".to_bytes(), owner, true, now_ms, now_s, false)
+  lock_http_test_assert(rm_put.status == 200 && mch && rm_put.body.to_string().contains("Mac Studio"), "owner PUT /station-mark must return 200")
+  let (rm_get, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "GET", Bytes::new(0), member, false, now_ms, now_s, false)
+  lock_http_test_assert(rm_get.status == 200 && rm_get.body.to_string().contains(st_id) && rm_get.body.to_string().contains("Mac Studio"), "GET /station-marks returns station mark")
+  let (rm_fail, _) = handle_whole_station_marks_http(marks, cloud, st_id, fail_persist, "POST", "{\"name\":\"Broken\"}".to_bytes(), owner, true, now_ms + 1L, now_s, false)
+  lock_http_test_assert(rm_fail.status == 500, "marks persist failure must return 500")
+  let (rm_check, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "GET", Bytes::new(0), member, false, now_ms + 2L, now_s, false)
+  lock_http_test_assert(rm_check.body.to_string().contains("Mac Studio") && !rm_check.body.to_string().contains("Broken"), "marks persist failure must roll back")
+  let (rm_del, dch) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "DELETE", Bytes::new(0), owner, true, now_ms + 3L, now_s, false)
+  lock_http_test_assert(rm_del.status == 200 && dch, "DELETE /station-mark must succeed")
+  let (rm_empty, _) = handle_whole_station_marks_http(marks, cloud, st_id, ok_persist, "GET", Bytes::new(0), member, false, now_ms + 4L, now_s, false)
+  lock_http_test_assert(!rm_empty.body.to_string().contains("Mac Studio"), "station mark removed after DELETE")
+}

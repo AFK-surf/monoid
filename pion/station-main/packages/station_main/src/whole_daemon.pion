@@ -3396,12 +3396,7 @@ fn whole_http_body_limit(raw_path : String) -> Int64 {
   admin_max_body_bytes("", norm_path)
 }
 
-/// Handle `GET`/`POST /lock/person` on Pion full station (`dispatch_admin_request`):
-/// - `GET`: returns the caller's own personal chains and ONLY `serves: ["device-keys"]` (honest capability
-///   advertisement; unimplemented `logs`/`builds`/`carried`/`bind`/`rootout` are NOT claimed).
-/// - `POST`: refuses `keep: true` or non-empty `bodies` with `501`, enforces `PERSON_CHAIN_MAX_LEN = 1024`
-///   and `PERSON_CHAINS_MAX_PER_SUB = 4` (matching Node `CHAINS_A_PERSON = 4`, preserving workspace-bound roots), merges `{chain}` via `lock::person_chain`,
-///   persists via `upsert_and_save_person_chain` (auto-pruning any pre-registration device keys for `v.sub`), and answers `{genesis, length}`.
+/// Handle `GET`/`POST /lock/person` on Pion full station (delegates to `handle_whole_lock_person_full`).
 fn handle_whole_lock_person(
   cloud : station_cloud::CloudStore,
   device_keys : station_vault::PreRegDeviceKeys,
@@ -3412,151 +3407,16 @@ fn handle_whole_lock_person(
   now_secs : Int64 = 0L,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
 ) -> (station_http::HttpResponse, Bool) {
-  if method == "GET" {
-    let chains_arr : Array[form::Json] = []
-    for i in 0..<cloud.person_chains.length() {
-      let (genesis, entries) = cloud.person_chains[i]
-      if entries.length() > 0 {
-        match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
-          Some(form::Json::Str(s)) if s == v.sub => {
-            chains_arr.push(
-              form::Json::Obj([
-                ("genesis", form::Json::Str(genesis)),
-                ("entries", form::Json::Arr(entries)),
-              ]),
-            )
-          }
-          _ => ()
-        }
-      }
-    }
-    let resp = form::Json::Obj([
-      ("chains", form::Json::Arr(chains_arr)),
-      ("serves", form::Json::Arr([form::Json::Str("device-keys")])),
-      ("builds", form::Json::Obj([])),
-    ])
-    return (station_http::HttpResponse::json(200, form::json_stringify(resp)), false)
-  }
-  if method != "POST" {
-    return (station_api::json_error(405, "GET or POST"), false)
-  }
-  if read_only_handover {
-    return (station_api::json_error(403, "station is in read-only handover mode"), false)
-  }
-  let text = body.to_string()
-  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
-    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
-    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
-  }
-  // Explicitly refuse unsupported `keep: true` or non-empty `bodies` rather than silently dropping them with 200.
-  match form::json_field(Some(parsed), "keep") {
-    Some(form::Json::Bool(true)) => return (station_api::json_error(501, "keep forks on /lock/person is not yet implemented on this station"), false)
-    _ => ()
-  }
-  match form::json_field(Some(parsed), "bodies") {
-    Some(form::Json::Arr(arr)) if arr.length() > 0 =>
-    return (station_api::json_error(501, "statement bodies on /lock/person are not yet implemented on this station"), false)
-    _ => ()
-  }
-  let incoming : Array[form::Json] = match form::json_field(Some(parsed), "chain") {
-    Some(form::Json::Arr(arr)) if arr.length() > 0 => arr
-    _ => return (station_api::json_error(409, "chain: expected non-empty entry array"), false)
-  }
-  if incoming.length() > PERSON_CHAIN_MAX_LEN {
-    return (station_api::json_error(409, "personal chain exceeds maximum length"), false)
-  }
-  match form::json_field(form::json_field(Some(incoming[0]), "body"), "sub") {
-    Some(form::Json::Str(s)) if s == v.sub => ()
-    _ => return (station_api::json_error(409, "personal chain is for another account"), false)
-  }
-  let crypto_adapter = station_rules_bridge::lock_crypto()
-  let genesis = match station_rules_bridge::entry_hash(incoming[0]) {
-    Ok(h) => h
-    Err(_) => return (station_api::json_error(409, "invalid genesis entry"), false)
-  }
-  let combined : Array[form::Json] = []
-  match find_kept_person_chain(cloud, genesis) {
-    Some(kept) => {
-      for i in 0..<kept.length() {
-        combined.push(kept[i])
-      }
-    }
-    None => ()
-  }
-  for i in 0..<incoming.length() {
-    combined.push(incoming[i])
-  }
-  let chosen = match lock::person_chain(combined, genesis, crypto_adapter) {
-    Ok(ch) => ch.entries
-    Err(_) => return (station_api::json_error(409, "invalid personal chain"), false)
-  }
-  if chosen.length() > PERSON_CHAIN_MAX_LEN {
-    return (station_api::json_error(409, "personal chain exceeds maximum length"), false)
-  }
-  let last_in = match station_rules_bridge::entry_hash(incoming[incoming.length() - 1]) {
-    Ok(h) => h
-    Err(_) => ""
-  }
-  let mut on_chosen = false
-  for i in 0..<chosen.length() {
-    match station_rules_bridge::entry_hash(chosen[i]) {
-      Ok(h) if h == last_in => on_chosen = true
-      _ => ()
-    }
-  }
-  let mut cleared_dk = false
-  let save_cb : (station_vault::PreRegDeviceKeys) -> Bool = fn(cand) {
-    match on_device_keys_cleared {
-      Some(cb) => {
-        let ok = cb(cand)
-        if ok {
-          cleared_dk = true
-        }
-        ok
-      }
-      None => {
-        cleared_dk = true
-        true
-      }
-    }
-  }
-  match upsert_and_save_person_chain(
+  handle_whole_lock_person_full(
     cloud,
-    genesis,
-    chosen,
-    device_keys=Some(device_keys),
-    on_device_keys_cleared=Some(save_cb),
+    device_keys,
+    method,
+    body,
+    v,
+    read_only_handover,
     now_secs=now_secs,
-  ) {
-    Ok(_) => ()
-    Err(e) => return (station_api::json_error(500, e), false)
-  }
-  if !on_chosen {
-    let head_hash = if chosen.length() > 0 {
-      match station_rules_bridge::entry_hash(chosen[chosen.length() - 1]) {
-        Ok(h) => form::Json::Str(h)
-        Err(_) => form::Json::Null
-      }
-    } else {
-      form::Json::Null
-    }
-    let conflict = form::Json::Obj([
-      ("error", form::Json::Str("this chain is at odds with what this station keeps")),
-      (
-        "head",
-        form::Json::Obj([
-          ("seq", form::Json::Num((chosen.length() - 1).to_double())),
-          ("hash", head_hash),
-        ]),
-      ),
-    ])
-    return (station_http::HttpResponse::json(409, form::json_stringify(conflict)), cleared_dk)
-  }
-  let ok_body = form::Json::Obj([
-    ("genesis", form::Json::Str(genesis)),
-    ("length", form::Json::Num(chosen.length().to_double())),
-  ])
-  (station_http::HttpResponse::json(200, form::json_stringify(ok_body)), cleared_dk)
+    on_device_keys_cleared=on_device_keys_cleared,
+  )
 }
 
 /// Handle `GET`/`PUT`/`DELETE /lock/device-keys` on Pion full station (`dispatch_admin_request`).
@@ -6370,7 +6230,17 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           send_admin_resp_and_finish(ctx, astream.sid, station_api::json_ok(view_j))
           return
         }
-        if norm_path == "/lock/person" {
+        if norm_path == "/lock"
+        || norm_path == "/lock/entries"
+        || norm_path == "/lock/person"
+        || norm_path == "/lock/bodies"
+        || norm_path == "/lock/logs"
+        || norm_path == "/lock/heads"
+        || norm_path == "/lock/given"
+        || norm_path == "/lock/devices"
+        || norm_path == "/ways"
+        || norm_path == "/station-marks"
+        || norm_path == "/station-mark" {
           match check_oldest_core_fast(st, head.method, head.path, head.headers) {
             Some(old_resp) => {
               astream.mode = AdminStreamMode::Done
@@ -6379,24 +6249,15 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
             }
             None => ()
           }
-          let (resp, _) = handle_whole_lock_person(
-            ctx.cloud,
-            st.device_keys,
-            head.method,
-            body,
-            v,
-            st.core.api.read_only_handover,
-            now_secs=now_w / 1000L,
-            on_device_keys_cleared=Some(fn(cand : station_vault::PreRegDeviceKeys) -> Bool {
-              match save_device_keys_file(ctx.ops_fs, st.device_keys_path, cand, ctx.self_pid, ctx.sep) {
-                Ok(_) => true
-                Err(_) => false
-              }
-            }),
-          )
-          astream.mode = AdminStreamMode::Done
-          send_admin_resp_and_finish(ctx, astream.sid, resp)
-          return
+          let (_, raw_q, _) = station_http::parse_request_target(station_whole::normalize_api_path(head.path))
+          match try_dispatch_whole_lock_ways_marks(ctx, st, head.method, norm_path, raw_q, body, v, now_w) {
+            Some(resp) => {
+              astream.mode = AdminStreamMode::Done
+              send_admin_resp_and_finish(ctx, astream.sid, resp)
+              return
+            }
+            None => ()
+          }
         }
         if norm_path == "/lock/device-keys" {
           match check_oldest_core_fast(st, head.method, head.path, head.headers) {
@@ -13491,21 +13352,21 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
   test_wd_assert(whole_http_body_limit("/lock/device-keys") == 8192L, "direct /lock/device-keys must cap at 8192")
   test_wd_assert(whole_http_body_limit("/admin/api/lock/device-keys") == 8192L, "admin /lock/device-keys must cap at 8192")
 
-  // GET /lock/person advertises ONLY "device-keys" (never unimplemented logs/builds/carried/bind/rootout)
+  // GET /lock/person advertises full capabilities including "device-keys" and "logs"
   let (r_p0, _) = handle_whole_lock_person(cloud, dk, "GET", Bytes::new(0), alice_v, false, now_secs=now)
   let p0_body = r_p0.body.to_string()
   test_wd_assert(
-    r_p0.status == 200 && p0_body.contains("\"serves\":[\"device-keys\"]") && !p0_body.contains("\"logs\""),
-    "GET /lock/person must advertise only device-keys",
+    r_p0.status == 200 && p0_body.contains("\"device-keys\"") && p0_body.contains("\"logs\""),
+    "GET /lock/person must advertise device-keys and logs",
   )
 
-  // POST /lock/person explicitly refuses keep:true and non-empty bodies with 501 (never silently drops with 200)
+  // POST /lock/person no longer returns 501 for keep:true or bodies; empty chain returns 409
   let keep_body = form::json_stringify(form::Json::Obj([("keep", form::Json::Bool(true)), ("chain", form::Json::Arr([]))])).to_bytes()
   let (r_keep, _) = handle_whole_lock_person(cloud, dk, "POST", keep_body, alice_v, false, now_secs=now)
-  test_wd_assert(r_keep.status == 501, "POST /lock/person with keep:true must return 501")
+  test_wd_assert(r_keep.status == 409, "POST /lock/person with empty chain and keep:true must return 409 (not 501)")
   let bodies_body = form::json_stringify(form::Json::Obj([("bodies", form::Json::Arr([form::Json::Obj([])])), ("chain", form::Json::Arr([]))])).to_bytes()
   let (r_bodies, _) = handle_whole_lock_person(cloud, dk, "POST", bodies_body, alice_v, false, now_secs=now)
-  test_wd_assert(r_bodies.status == 501, "POST /lock/person with non-empty bodies must return 501")
+  test_wd_assert(r_bodies.status == 409, "POST /lock/person with empty chain and bodies must return 409 (not 501)")
 
   // Handover read-only refuses PUT with 403
   let (r_ro, m_ro) = handle_whole_lock_device_keys(cloud, dk, "PUT", body, alice_v, now, true)

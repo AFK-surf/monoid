@@ -2099,6 +2099,7 @@ pub struct LiveRunnerManager {
   mut handover_state_path : Option[String]
   mut handover_state_dirty : Bool
   reprompt_restarts : Map[String, Int]
+  interrupted_by_restart : Map[String, Bool]
   mut comma_memory_lookup : Option[(String) -> Option[String]]
   mut next_conn_id : Int
   mut next_ev_id : Int64
@@ -2127,6 +2128,7 @@ pub fn LiveRunnerManager::new() -> LiveRunnerManager {
     handover_state_path: None,
     handover_state_dirty: false,
     reprompt_restarts: Map::new(),
+    interrupted_by_restart: Map::new(),
     comma_memory_lookup: None,
     next_conn_id: 1,
     next_ev_id: LIVE_RUNNER_EV_BASE,
@@ -8982,6 +8984,322 @@ pub fn LiveRunnerManager::retry_session(
   Ok(())
 }
 
+/// Evicts a session's idle warm runner process and actor (`hub.session.evict`).
+pub fn LiveRunnerManager::evict_session(
+  self : LiveRunnerManager,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  session_key : String,
+  now_ms : Int64,
+) -> Result[Unit, station_api::ApiError] {
+  match self.sessions.get(session_key) {
+    Some(sess) => {
+      let busy = sess.current_turn_id is Some(_) || sess.pending_end_turn is Some(_)
+      if !busy {
+        let _ = self.stop_session(ctx, session_key, now_ms)
+      }
+    }
+    None => ()
+  }
+  match core.agents.hub.actors.get(session_key) {
+    Some(actor) => {
+      if !actor.is_busy() {
+        let _ = core.agents.hub.actors.remove(session_key)
+      }
+    }
+    None => ()
+  }
+  Ok(())
+}
+
+/// Ensures a session actor is warm/ready ahead of incoming messages (`hub.session.warm`).
+pub fn LiveRunnerManager::warm_session(
+  self : LiveRunnerManager,
+  _ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  session_key : String,
+) -> Result[Unit, station_api::ApiError] {
+  let _ = self
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match st.get_session(session_key) {
+    Ok(Some(row)) => {
+      let _ = core.agents.hub.ensure_actor(session_key, row.runtime)
+      Ok(())
+    }
+    Ok(None) => Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => Err(station_api::ApiError::new(500, e.message))
+  }
+}
+
+/// Reassigns a failed session to another eligible profile and retries (`hub.session.reassign`).
+pub fn LiveRunnerManager::reassign_session(
+  self : LiveRunnerManager,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  cfg_raw : base_codec::Json,
+  session_key : String,
+  tid : Int64,
+  seq : Int64,
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Result[Unit, station_api::ApiError] {
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match st.db.run("UPDATE sessions SET profile_pinned = 0 WHERE key = ?1", [base_codec::json_str(session_key)]) {
+    Ok(_) => ()
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  self.retry_session(ctx, core, cfg_raw, session_key, tid, seq, now_ms, wall_ms)
+}
+
+/// Cancels a pending retry notice if still queued (`hub.session.cancel-retry`).
+pub fn LiveRunnerManager::cancel_retry_session(
+  self : LiveRunnerManager,
+  core : station_whole::WholeCore,
+  session_key : String,
+  _tid : Int64,
+  _seq : Int64,
+) -> Result[Unit, station_api::ApiError] {
+  let _ = self
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  match st.get_session(session_key) {
+    Ok(Some(_)) => {
+      let _ = self.reprompt_restarts.remove(session_key)
+      Ok(())
+    }
+    Ok(None) => Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => Err(station_api::ApiError::new(500, e.message))
+  }
+}
+
+/// Clears a session's runtime context between turns (`hub.session.clear`).
+/// Refuses with 409 while the session is running or compacting.
+pub fn LiveRunnerManager::clear_session(
+  self : LiveRunnerManager,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  session_key : String,
+  _read_back : Bool,
+  now_ms : Int64,
+) -> Result[Unit, station_api::ApiError] {
+  let lang = station_ops::station_lang()
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  let row = match st.get_session(session_key) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let actor = core.agents.hub.ensure_actor(session_key, row.runtime)
+  let runner_busy = match self.sessions.get(session_key) {
+    Some(s) => s.current_turn_id is Some(_) || s.pending_end_turn is Some(_)
+    None => false
+  }
+  if row.running
+  || actor.compacting
+  || actor.pending_compaction is Some(_)
+  || actor.is_busy()
+  || runner_busy
+  || self.has_draining_session(session_key)
+  || self.pending_end_turns.get(session_key) is Some(_) {
+    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.busy")))
+  }
+  match st.db.run(
+    "UPDATE sessions SET runtime_session_id = NULL, context_before = NULL WHERE key = ?1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let _ = self.evict_session(ctx, core, session_key, now_ms)
+  Ok(())
+}
+
+fn interrupted_key_wanted(keys_opt : Option[Array[String]], key : String) -> Bool {
+  match keys_opt {
+    None => true
+    Some(xs) => {
+      for i in 0..<xs.length() {
+        if xs[i] == key {
+          return true
+        }
+      }
+      false
+    }
+  }
+}
+
+/// Resumes sessions interrupted by a non-update restart visible to `viewer` (`hub.sessions.resume-interrupted`).
+pub fn LiveRunnerManager::resume_interrupted_sessions(
+  self : LiveRunnerManager,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  cfg_raw : base_codec::Json,
+  viewer : station_api::Viewer,
+  keys_opt : Option[Array[String]],
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Result[Int, station_api::ApiError] {
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  let lang = station_ops::station_lang()
+  let all_keys = self.interrupted_by_restart.keys()
+  let mut resumed = 0
+  for i in 0..<all_keys.length() {
+    let key = all_keys[i]
+    if !interrupted_key_wanted(keys_opt, key) {
+      continue
+    }
+    let row = match st.get_session(key) {
+      Ok(Some(r)) => r
+      _ => {
+        let _ = self.interrupted_by_restart.remove(key)
+        continue
+      }
+    }
+    if row.running || row.archived_at is Some(_) {
+      let _ = self.interrupted_by_restart.remove(key)
+      continue
+    }
+    let eff_ws = match row.ws {
+      Some(w) if w.length() > 0 => w
+      _ => core.config.home_workspace
+    }
+    if eff_ws != viewer.workspace {
+      continue
+    }
+    let _ = self.interrupted_by_restart.remove(key)
+    let actor = core.agents.hub.ensure_actor(key, row.runtime)
+    if actor.start_resume(station_ops::tr(lang, "station.actor.resumed")) {
+      resumed = resumed + 1
+    }
+  }
+  if resumed > 0 {
+    self.pump(ctx, core, live_config_raw(core, cfg_raw), now_ms, wall_ms)
+  }
+  Ok(resumed)
+}
+
+/// Dismisses sessions interrupted by a non-update restart visible to `viewer` (`hub.sessions.dismiss-interrupted`).
+pub fn LiveRunnerManager::dismiss_interrupted_sessions(
+  self : LiveRunnerManager,
+  core : station_whole::WholeCore,
+  viewer : station_api::Viewer,
+  keys_opt : Option[Array[String]],
+) -> Result[Int, station_api::ApiError] {
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  let all_keys = self.interrupted_by_restart.keys()
+  let mut dismissed = 0
+  for i in 0..<all_keys.length() {
+    let key = all_keys[i]
+    if !interrupted_key_wanted(keys_opt, key) {
+      continue
+    }
+    match st.get_session(key) {
+      Ok(Some(row)) => {
+        let eff_ws = match row.ws {
+          Some(w) if w.length() > 0 => w
+          _ => core.config.home_workspace
+        }
+        if eff_ws != viewer.workspace {
+          continue
+        }
+      }
+      _ => ()
+    }
+    let _ = self.interrupted_by_restart.remove(key)
+    dismissed = dismissed + 1
+  }
+  Ok(dismissed)
+}
+
+/// Regenerates a thread's title from its recent conversation messages (`hub.thread.regenerate-title`).
+pub fn regenerate_thread_title_local(
+  core : station_whole::WholeCore,
+  tid : Int64,
+  lang : station_api::Lang,
+  wall_ms : Int64,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let ops_lang = match lang {
+    station_api::Lang::Zh => station_ops::Lang::Zh
+    station_api::Lang::En => station_ops::Lang::En
+  }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(station_api::ApiError::new(503, e))
+  }
+  let rows = match st.db.all(
+    "SELECT text FROM entries WHERE thread = ?1 AND kind = 'message' AND author_kind IN ('person', 'agent') AND text IS NOT NULL AND TRIM(text) != '' ORDER BY n ASC LIMIT 1",
+    [sql_db::int64_to_json(tid)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  if rows.length() == 0 {
+    return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.title.empty")))
+  }
+  let raw_text = match rows[0].get("text") {
+    Some(base_codec::Json::Str(s)) => s.trim()
+    _ => ""
+  }
+  if raw_text.length() == 0 {
+    return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.title.empty")))
+  }
+  // Extract first non-empty line, trimmed and capped to 60 UTF-8 bytes without splitting mid-codepoint.
+  let mut line = raw_text
+  let nl = line.index_of("\n")
+  if nl >= 0 {
+    line = line.slice(0, nl).trim()
+  }
+  let cr = line.index_of("\r")
+  if cr >= 0 {
+    line = line.slice(0, cr).trim()
+  }
+  let title = if line.length() > 60 {
+    let b = line.to_bytes()
+    let mut cut = 60
+    while cut > 0 && ((b[cut].to_int() & 0xC0) == 0x80) {
+      cut = cut - 1
+    }
+    line.slice(0, cut).trim()
+  } else {
+    line
+  }
+  if title.length() == 0 {
+    return Err(station_api::ApiError::new(400, station_ops::tr(ops_lang, "station.title.empty")))
+  }
+  match st.db.run(
+    "UPDATE threads SET auto_title = ?1, auto_title_changes = auto_title_changes + 1 WHERE id = ?2",
+    [base_codec::json_str(title), sql_db::int64_to_json(tid)],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+  }
+  let _ = core.api.events.emit(
+    "thread",
+    base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
+    station_api::EventTarget::{ ..station_api::EventTarget::everyone(), sees_thread: Some(tid.to_int()) },
+    wall_ms,
+    None,
+  )
+  Ok(base_codec::json_obj([("id", base_codec::json_int64(tid)), ("title", base_codec::json_str(title))]))
+}
+
 /// Starts manual context compaction (`hub.session.compact`) using the first-class
 /// `PendingCompaction` state machine (never reuses ordinary turn reprompt!).
 /// Shares `validate_compact_candidate` with unit tests:
@@ -11352,6 +11670,7 @@ pub fn LiveRunnerManager::recover_orphan_open_turns_on_startup(
     }) {
       Ok(notice_opt) => {
         settled = settled + 1
+        self.interrupted_by_restart.set(skey, true)
         match notice_opt {
           Some((ntid, nn, nts, ntxt)) => emit_thread_sse_event(core, sess_ws, ntid, nn, "message", "station", "station", ntxt, wall_ms, ts=Some(nts))
           None => ()

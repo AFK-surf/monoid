@@ -1,0 +1,1530 @@
+// Device-side HTTP handlers for `/lock`, `/lock/entries`, `/lock/person`, `/lock/logs`,
+// `/lock/bodies`, `/lock/devices`, `/lock/heads`, `/lock/given`, `/ways`, `/station-marks`,
+// and `/station-mark`.
+// 1:1 with `station/src/mesh/serve.ts` (`lockRoute`, `lockPartRoute`, `waysRoute`, `stationMarksRoute`).
+
+import "base_codec"
+import "form"
+import "lock"
+import "station_api"
+import "station_cloud"
+import "station_http"
+import "station_mesh"
+import "station_rules_bridge"
+import "station_vault"
+
+let LOCK_HTTP_BODIES_MOST : Int = 1024
+
+fn lock_http_joined_ws(cloud : station_cloud::CloudStore, ws : String) -> Option[String] {
+  if ws.length() == 0 || cloud.is_home(Some(ws)) {
+    None
+  } else {
+    Some(ws)
+  }
+}
+
+fn lock_http_head_json(cloud : station_cloud::CloudStore, ws_opt : Option[String]) -> form::Json {
+  match cloud.chain(ws=ws_opt) {
+    Some(kl) => match kl.state {
+      Some(s) => form::Json::Obj([
+        ("seq", form::Json::Num(s.seq)),
+        ("hash", form::Json::Str(s.head)),
+        ("genesis", form::Json::Str(s.genesis)),
+      ])
+      None => form::Json::Null
+    }
+    None => form::Json::Null
+  }
+}
+
+fn lock_http_off_chain_json(o : station_cloud::OffChain) -> form::Json {
+  let fields : Array[(String, form::Json)] = [
+    ("why", form::Json::Str(o.why)),
+    ("hash", form::Json::Str(o.hash)),
+    ("seq", form::Json::Num(o.seq.to_double())),
+    ("kept", form::Json::Bool(o.kept)),
+  ]
+  match o.refusal {
+    Some(r) => fields.push(("refusal", form::Json::Str(r)))
+    None => ()
+  }
+  match o.winner {
+    Some(w) => fields.push(("winner", form::Json::Str(w)))
+    None => ()
+  }
+  match o.step {
+    Some(st) => fields.push(("step", form::Json::Str(st)))
+    None => ()
+  }
+  match o.under {
+    Some(u) => fields.push(("under", form::Json::Str(u)))
+    None => ()
+  }
+  form::Json::Obj(fields)
+}
+
+fn lock_http_off_array_json(off : Array[station_cloud::OffChain]) -> form::Json {
+  let arr : Array[form::Json] = []
+  for i in 0..<off.length() {
+    arr.push(lock_http_off_chain_json(off[i]))
+  }
+  form::Json::Arr(arr)
+}
+
+fn lock_http_gives_device(
+  cloud : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  now_secs : Double,
+) -> Bool {
+  match cloud.locked(now_secs, ws=ws_opt) {
+    Some(eff) => return !eff.waiting
+    None => ()
+  }
+  let moved_chain = match cloud.chain(ws=ws_opt) {
+    Some(kl) => match kl.state {
+      Some(s) => s.moved is Some(_)
+      None => false
+    }
+    None => false
+  }
+  if !moved_chain {
+    return false
+  }
+  match cloud.list(now_secs, ws=ws_opt) {
+    Some(li) => {
+      if li.waiting {
+        return false
+      }
+      match li.state {
+        Some(s) => (s.moved is None) && s.disabled
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
+fn lock_http_logs_of(
+  cloud : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  now_secs : Double,
+) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let push_g = fn(g : String) -> Unit {
+    if g.length() > 0 && !seen.contains(g) {
+      seen.set(g, true)
+      out.push(g)
+    }
+  }
+  let kl = match cloud.chain(ws=ws_opt) {
+    Some(l) => l
+    None => return out
+  }
+  let st = match kl.state {
+    Some(s) => s
+    None => return out
+  }
+  match st.moved {
+    Some(root) => {
+      push_g(root)
+      let needed = cloud.needs(now_secs, ws=ws_opt)
+      let nkeys = needed.keys()
+      for i in 0..<nkeys.length() {
+        push_g(nkeys[i])
+      }
+    }
+    None => {
+      let pkeys = st.persons.keys()
+      for i in 0..<pkeys.length() {
+        match st.persons.get(pkeys[i]) {
+          Some(g) => push_g(g)
+          None => ()
+        }
+      }
+    }
+  }
+  out
+}
+
+fn lock_http_lacking(
+  cloud : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  now_secs : Double,
+) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let id = cloud.id_of(ws_opt)
+  if id.length() == 0 {
+    return out
+  }
+  let kept_bodies = cloud.bodies(ws=ws_opt)
+  let logs = lock_http_logs_of(cloud, ws_opt, now_secs)
+  for li in 0..<logs.length() {
+    let g = logs[li]
+    let tag = station_rules_bridge::ws_tag(id, g)
+    match find_kept_person_chain(cloud, g) {
+      Some(entries) => {
+        for ei in 0..<entries.length() {
+          let e = entries[ei]
+          if station_cloud::entry_kind(e) == "ws" {
+            let body_f = form::json_field(Some(e), "body")
+            let t_match = match form::json_field(body_f, "t") {
+              Some(form::Json::Str(t)) => t == tag
+              _ => false
+            }
+            if t_match {
+              match form::json_field(body_f, "h") {
+                Some(form::Json::Str(h)) if h.length() > 0 && !kept_bodies.has(h) && !seen.contains(h) => {
+                  seen.set(h, true)
+                  out.push(h)
+                }
+                _ => ()
+              }
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn lock_http_own_chains(
+  cloud : station_cloud::CloudStore,
+  sub : String,
+  ws : String,
+  now_secs : Double,
+) -> Array[(String, Array[form::Json])] {
+  let ws_opt = lock_http_joined_ws(cloud, ws)
+  let root_opt : Option[String] = match cloud.chain(ws=ws_opt) {
+    Some(kl) => match kl.state {
+      Some(s) => s.moved
+      None => None
+    }
+    None => None
+  }
+  let bound_opt : Option[String] = match root_opt {
+    Some(_) => match cloud.locked(now_secs, ws=ws_opt) {
+      Some(eff) => match eff.state {
+        Some(s) => s.persons.get(sub)
+        None => None
+      }
+      None => None
+    }
+    None => None
+  }
+  let out : Array[(String, Array[form::Json])] = []
+  for i in 0..<cloud.person_chains.length() {
+    let (g, entries) = cloud.person_chains[i]
+    if entries.length() == 0 {
+      continue
+    }
+    let is_mine = match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
+      Some(form::Json::Str(s)) => s == sub
+      _ => false
+    }
+    if !is_mine {
+      continue
+    }
+    let skip_root = match (root_opt, bound_opt) {
+      (Some(root), Some(bound)) => bound != root && g == root
+      _ => false
+    }
+    if !skip_root {
+      out.push((g, entries))
+    }
+  }
+  out
+}
+
+fn lock_http_bodies_taken(
+  cloud : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  bodies : Array[form::Json],
+  now_secs : Double,
+) -> Result[(Int, Array[station_cloud::BodyRefused]), String] {
+  if cloud.chain(ws=ws_opt) is None || bodies.length() > LOCK_HTTP_BODIES_MOST {
+    let refused : Array[station_cloud::BodyRefused] = []
+    let cap = if bodies.length() > LOCK_HTTP_BODIES_MOST { LOCK_HTTP_BODIES_MOST } else { bodies.length() }
+    for _ in 0..<cap {
+      refused.push(station_cloud::BodyRefused::{ hash: None, why: "this workspace keeps no statements here" })
+    }
+    return Ok((0, refused))
+  }
+  match cloud.take_bodies(
+    ws_opt,
+    bodies,
+    fn(h : String) -> Array[lock::Commit] {
+      commits_to_body(cloud.person_chains, cloud.person_chains_aside, h)
+    },
+  ) {
+    Ok(res) => {
+      if res.taken > 0 {
+        cloud.refilter(now_secs)
+      }
+      Ok((res.taken, res.refused))
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn lock_http_refused_bodies_json(refused : Array[station_cloud::BodyRefused]) -> form::Json {
+  let arr : Array[form::Json] = []
+  for i in 0..<refused.length() {
+    let h_j = match refused[i].hash {
+      Some(h) => form::Json::Str(h)
+      None => form::Json::Null
+    }
+    arr.push(form::Json::Obj([("hash", h_j), ("why", form::Json::Str(refused[i].why))]))
+  }
+  form::Json::Arr(arr)
+}
+
+fn lock_http_person_head_json(chain : Array[form::Json]) -> form::Json {
+  let hash_j = if chain.length() == 0 {
+    form::Json::Null
+  } else {
+    let h = station_cloud::hash_of_entry(chain[chain.length() - 1])
+    if h.length() > 0 { form::Json::Str(h) } else { form::Json::Null }
+  }
+  form::Json::Obj([
+    ("seq", form::Json::Num((chain.length() - 1).to_double())),
+    ("hash", hash_j),
+  ])
+}
+
+/// Core personal chain ingestion supporting both `keep: false` (head-extending) and `keep: true`
+/// (fork-choice + aside storage), transactional persistence, and `device_keys` auto-pruning.
+fn lock_http_take_person_chain(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  sub : String,
+  ws : String,
+  incoming : Array[form::Json],
+  keep : Bool,
+  now_secs : Double,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool],
+) -> Result[(String, Array[form::Json], Bool, Array[station_cloud::OffChain], Bool), (Int, String)] {
+  if incoming.length() == 0 {
+    return Err((409, "chain: expected non-empty entry array"))
+  }
+  if incoming.length() > PERSON_CHAIN_MAX_LEN {
+    return Err((409, "personal chain exceeds maximum length"))
+  }
+  let valid_entries : Array[form::Json] = []
+  for i in 0..<incoming.length() {
+    match station_rules_bridge::as_entry(incoming[i]) {
+      Some(e) => valid_entries.push(e)
+      None => return Err((409, "invalid personal chain entry"))
+    }
+  }
+  match form::json_field(form::json_field(Some(valid_entries[0]), "body"), "sub") {
+    Some(form::Json::Str(s)) if s == sub => ()
+    _ => return Err((409, "personal chain is for another account"))
+  }
+  let lock_crypto = station_rules_bridge::lock_crypto_with(cloud.verify_fn)
+  let genesis = match station_rules_bridge::entry_hash(valid_entries[0]) {
+    Ok(h) if h.length() > 0 => h
+    _ => return Err((409, "invalid genesis entry"))
+  }
+  let had_active = match find_kept_person_chain(cloud, genesis) {
+    Some(es) => es
+    None => []
+  }
+  let had_aside = person_aside_for(cloud.person_chains_aside, genesis)
+  let expected_ws = "person:" + sub
+  let took = if keep || had_active.length() == 0 {
+    match station_cloud::keep_entries(
+      station_cloud::Kept::{ entries: had_active, aside: had_aside },
+      valid_entries,
+      fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
+        lock::person_chain(all, genesis, lock_crypto)
+      },
+      pre_fn=Some(fn(e : form::Json) -> Option[String] {
+        if station_cloud::entry_ws(e) != expected_ws {
+          Some("an entry of another lock")
+        } else {
+          None
+        }
+      }),
+    ) {
+      Ok(t) => t
+      Err(e) => return Err((409, e))
+    }
+  } else {
+    // Non-keep submission: only entries extending the active chain head are accepted.
+    let head_seq = had_active.length().to_int64() - 1L
+    let head_hash = station_cloud::hash_of_entry(had_active[had_active.length() - 1])
+    let active_hashes : Map[String, Bool] = Map::new()
+    for i in 0..<had_active.length() {
+      active_hashes.set(station_cloud::hash_of_entry(had_active[i]), true)
+    }
+    let tail_entries : Array[form::Json] = []
+    let mut prev_h = head_hash
+    let mut next_seq = head_seq + 1L
+    let mut mismatch = false
+    for i in 0..<valid_entries.length() {
+      let e = valid_entries[i]
+      let eh = station_cloud::hash_of_entry(e)
+      if active_hashes.contains(eh) {
+        continue
+      }
+      let eseq = station_cloud::entry_seq(e)
+      let eprev = match station_cloud::entry_prev(e) { Some(p) => p, None => "" }
+      if eseq == next_seq && eprev == prev_h {
+        tail_entries.push(e)
+        prev_h = eh
+        next_seq = next_seq + 1L
+      } else {
+        mismatch = true
+        break
+      }
+    }
+    if mismatch {
+      let off_arr : Array[station_cloud::OffChain] = []
+      for i in 0..<valid_entries.length() {
+        let e = valid_entries[i]
+        let eh = station_cloud::hash_of_entry(e)
+        if !active_hashes.contains(eh) {
+          off_arr.push(station_cloud::OffChain::{
+            why: "not on the head",
+            refusal: None,
+            winner: None,
+            step: None,
+            under: None,
+            hash: eh,
+            seq: station_cloud::entry_seq(e),
+            kept: false,
+          })
+        }
+      }
+      return Ok((genesis, had_active, false, off_arr, false))
+    }
+    if tail_entries.length() == 0 {
+      // All entries already present on active chain.
+      return Ok((genesis, had_active, true, [], false))
+    }
+    match station_cloud::keep_entries(
+      station_cloud::Kept::{ entries: had_active, aside: had_aside },
+      tail_entries,
+      fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
+        lock::person_chain(all, genesis, lock_crypto)
+      },
+      pre_fn=Some(fn(e : form::Json) -> Option[String] {
+        if station_cloud::entry_ws(e) != expected_ws {
+          Some("an entry of another lock")
+        } else {
+          None
+        }
+      }),
+    ) {
+      Ok(t) => t
+      Err(e) => return Err((409, e))
+    }
+  }
+  let chosen = took.kept.entries
+  if chosen.length() == 0 {
+    return Err((409, "invalid personal chain"))
+  }
+  if chosen.length() > PERSON_CHAIN_MAX_LEN {
+    return Err((409, "personal chain exceeds maximum length"))
+  }
+  let last_in = station_cloud::hash_of_entry(valid_entries[valid_entries.length() - 1])
+  let mut on_chosen = false
+  for i in 0..<chosen.length() {
+    if station_cloud::hash_of_entry(chosen[i]) == last_in {
+      on_chosen = true
+      break
+    }
+  }
+  let mut cleared_dk = false
+  match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs) {
+    Ok(_) => {
+      if clear_device_keys_for_chain(device_keys, chosen) {
+        match on_device_keys_cleared {
+          Some(cb) => {
+            if cb(device_keys) {
+              cleared_dk = true
+            }
+          }
+          None => cleared_dk = true
+        }
+      }
+    }
+    Err(e) => return Err((500, e))
+  }
+  Ok((genesis, chosen, on_chosen, took.off, cleared_dk))
+}
+
+/// Handle `GET`/`POST /lock` and `POST /lock/entries` (1:1 with `serve.ts` `lockRoute`).
+pub fn handle_whole_lock_root(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  method : String,
+  raw_query : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_secs : Double,
+  read_only_handover : Bool,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
+) -> (station_http::HttpResponse, Bool) {
+  let ws_opt = lock_http_joined_ws(cloud, v.workspace)
+  if method == "GET" {
+    let mut after : Int64 = -1L
+    let (_, _, qparams) = station_http::parse_request_target(if raw_query.length() > 0 { "/?" + raw_query } else { "/" })
+    match qparams.get("after") {
+      Some(a_str) => match base_codec::parse_int64_str(a_str) {
+        Some(n) => after = n
+        None => ()
+      }
+      None => ()
+    }
+    let entries = cloud.lock_after(after, ws=ws_opt)
+    let fields : Array[(String, form::Json)] = [
+      ("head", lock_http_head_json(cloud, ws_opt)),
+      ("entries", form::Json::Arr(entries)),
+    ]
+    if after >= 0L {
+      let at_list = cloud.lock_after(after - 1L, ws=ws_opt)
+      if at_list.length() > 0 && station_cloud::entry_seq(at_list[0]) == after {
+        let ah = station_cloud::hash_of_entry(at_list[0])
+        if ah.length() > 0 {
+          fields.push(("after_hash", form::Json::Str(ah)))
+        }
+      }
+    }
+    fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
+    fields.push((
+      "serves",
+      form::Json::Arr([
+        form::Json::Str("person"),
+        form::Json::Str("devices"),
+        form::Json::Str("device-keys"),
+        form::Json::Str("told"),
+        form::Json::Str("forks"),
+        form::Json::Str("bodies"),
+        form::Json::Str("logs"),
+        form::Json::Str("builds"),
+        form::Json::Str("carried"),
+        form::Json::Str("bind"),
+        form::Json::Str("rootout"),
+        form::Json::Str("heads"),
+      ]),
+    ))
+    fields.push(("builds", form::Json::Obj([("since", form::Json::Num(0.0)), ("devices", form::Json::Obj([]))])))
+    return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(fields))), false)
+  }
+  if method != "POST" {
+    return (station_api::json_error(405, "GET or POST"), false)
+  }
+  if read_only_handover {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  let text = body.to_string()
+  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
+    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
+  }
+  let keep = match form::json_field(Some(parsed), "keep") {
+    Some(form::Json::Bool(true)) => true
+    _ => false
+  }
+  // `{ person: [...] }`: `personTold` path (1:1 with `serve.ts:414,506-518`).
+  match form::json_field(Some(parsed), "person") {
+    Some(form::Json::Arr(person_chain)) => {
+      let pin_opt : Option[String] = match cloud.locked(now_secs, ws=ws_opt) {
+        Some(eff) => match eff.state {
+          Some(s) => s.persons.get(v.sub)
+          None => None
+        }
+        None => None
+      }
+      let pin = match pin_opt {
+        Some(p) => p
+        None => return (station_api::json_error(409, "no lock of their own bound here"), false)
+      }
+      match station_rules_bridge::person_fold(person_chain, v.sub, verify_fn=cloud.verify_fn) {
+        Ok(pf) => {
+          if pf.genesis != pin {
+            return (station_api::json_error(409, "not the lock bound here"), false)
+          }
+        }
+        Err(e) => return (station_api::json_error(409, lock::error_msg(e)), false)
+      }
+      match lock_http_take_person_chain(cloud, device_keys, v.sub, v.workspace, person_chain, keep, now_secs, on_device_keys_cleared) {
+        Ok((_, chosen, on_chosen, off_arr, _)) => {
+          let fields : Array[(String, form::Json)] = []
+          if off_arr.length() > 0 {
+            fields.push(("off", lock_http_off_array_json(off_arr)))
+          }
+          if !on_chosen {
+            fields.push(("error", form::Json::Str(PERSON_AT_ODDS)))
+            fields.push(("head", lock_http_person_head_json(chosen)))
+            return (station_http::HttpResponse::json(409, form::json_stringify(form::Json::Obj(fields))), false)
+          }
+          return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(fields))), true)
+        }
+        Err((status, msg)) => return (station_api::json_error(status, msg), false)
+      }
+    }
+    _ => ()
+  }
+  let raw_entries = match form::json_field(Some(parsed), "entries") {
+    Some(form::Json::Arr(arr)) if arr.length() > 0 => arr
+    _ => return (station_api::json_error(400, "entries: lock entries"), false)
+  }
+  let entries : Array[form::Json] = []
+  let mut has_moved = false
+  for i in 0..<raw_entries.length() {
+    match station_rules_bridge::as_entry(raw_entries[i]) {
+      Some(e) => {
+        if station_cloud::entry_kind(e) == "moved" {
+          has_moved = true
+        }
+        entries.push(e)
+      }
+      None => return (station_api::json_error(400, "entries: lock entries"), false)
+    }
+  }
+  // Unpinned workspace: only owner on an admitted device may pin a new lock (1:1 with `serve.ts:422-438`).
+  if cloud.chain(ws=ws_opt) is None {
+    if v.role != "owner" {
+      return (station_api::json_error(403, "only the workspace's owner turns its lock on"), false)
+    }
+    if !has_moved {
+      let brought = match station_rules_bridge::fold(entries, Some(now_secs), verify_fn=cloud.verify_fn) {
+        Ok(s) => s
+        Err(e) => return (station_api::json_error(409, lock::error_msg(e)), false)
+      }
+      let dev_ep = match v.device { Some(d) => d, None => "" }
+      let lock_crypto = station_rules_bridge::lock_crypto_with(cloud.verify_fn)
+      match lock::admit(brought, v.sub, dev_ep, v.lock_base, v.lock_proof, now_secs, lock_crypto) {
+        Ok(_) => ()
+        Err(e) => return (station_api::json_error(409, lock::error_msg(e)), false)
+      }
+      match brought.members.get(v.sub) {
+        Some(m) if m.role == "owner" => ()
+        _ => return (station_api::json_error(403, "the lock is brought by its owner"), false)
+      }
+    } else {
+      // Moved chain pin: also ingest accompanying `logs` and `bodies` if provided.
+      match form::json_field(Some(parsed), "logs") {
+        Some(form::Json::Arr(log_items)) => {
+          for li in 0..<log_items.length() {
+            let chain_arr = match log_items[li] {
+              form::Json::Arr(a) => a
+              form::Json::Obj(_) => match form::json_field(Some(log_items[li]), "entries") {
+                Some(form::Json::Arr(a)) => a
+                _ => []
+              }
+              _ => []
+            }
+            if chain_arr.length() > 0 {
+              match person_sub_of_entries(chain_arr) {
+                Some(psub) => {
+                  let _ = lock_http_take_person_chain(cloud, device_keys, psub, v.workspace, chain_arr, true, now_secs, on_device_keys_cleared)
+                }
+                None => ()
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  match cloud.keep_lock(entries, Some(now_secs), ws=ws_opt, fork=keep) {
+    Ok(t) => {
+      if has_moved {
+        match form::json_field(Some(parsed), "bodies") {
+          Some(form::Json::Arr(b_arr)) if b_arr.length() > 0 => {
+            let _ = lock_http_bodies_taken(cloud, ws_opt, b_arr, now_secs)
+          }
+          _ => ()
+        }
+      }
+      let head_j = lock_http_head_json(cloud, ws_opt)
+      let last_h = station_cloud::hash_of_entry(entries[entries.length() - 1])
+      let active = cloud.lock_after(-1L, ws=ws_opt)
+      let mut on_active = false
+      for i in 0..<active.length() {
+        if station_cloud::hash_of_entry(active[i]) == last_h {
+          on_active = true
+          break
+        }
+      }
+      if on_active {
+        let resp_f : Array[(String, form::Json)] = [
+          ("taken", form::Json::Num(t.taken.to_double())),
+          ("head", head_j),
+        ]
+        if t.off.length() > 0 {
+          resp_f.push(("off", lock_http_off_array_json(t.off)))
+        }
+        return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(resp_f))), t.taken > 0)
+      }
+      let mut last_why = ""
+      for i in 0..<t.off.length() {
+        if t.off[i].hash == last_h {
+          last_why = t.off[i].why
+          break
+        }
+      }
+      if last_why == "beaten" || last_why == "below" || last_why == "again" {
+        let resp_f : Array[(String, form::Json)] = [
+          ("error", form::Json::Str(station_cloud::FORK_MSG)),
+          ("head", head_j),
+        ]
+        if t.off.length() > 0 {
+          resp_f.push(("off", lock_http_off_array_json(t.off)))
+        }
+        return (station_http::HttpResponse::json(409, form::json_stringify(form::Json::Obj(resp_f))), t.taken > 0)
+      }
+      if t.taken > 0 {
+        let resp_f : Array[(String, form::Json)] = [
+          ("taken", form::Json::Num(t.taken.to_double())),
+          ("head", head_j),
+        ]
+        if t.off.length() > 0 {
+          resp_f.push(("off", lock_http_off_array_json(t.off)))
+        }
+        return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(resp_f))), true)
+      }
+      let err_msg = match t.refusal {
+        Some(m) => m
+        None => station_cloud::FORK_MSG
+      }
+      let resp_f : Array[(String, form::Json)] = [
+        ("error", form::Json::Str(err_msg)),
+        ("head", head_j),
+      ]
+      if t.off.length() > 0 {
+        resp_f.push(("off", lock_http_off_array_json(t.off)))
+      }
+      (station_http::HttpResponse::json(409, form::json_stringify(form::Json::Obj(resp_f))), false)
+    }
+    Err(e) => {
+      let resp = form::Json::Obj([
+        ("error", form::Json::Str(e)),
+        ("head", lock_http_head_json(cloud, ws_opt)),
+      ])
+      (station_http::HttpResponse::json(409, form::json_stringify(resp)), false)
+    }
+  }
+}
+
+/// Upgraded `GET`/`POST /lock/person` supporting `keep: true` and `bodies` (1:1 with `serve.ts:550-572`).
+pub fn handle_whole_lock_person_full(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  read_only_handover : Bool,
+  now_secs : Int64 = 0L,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
+) -> (station_http::HttpResponse, Bool) {
+  let now_d = now_secs.to_double()
+  if method == "GET" {
+    let mine = lock_http_own_chains(cloud, v.sub, v.workspace, now_d)
+    let chains_arr : Array[form::Json] = []
+    for i in 0..<mine.length() {
+      chains_arr.push(form::Json::Obj([
+        ("genesis", form::Json::Str(mine[i].0)),
+        ("entries", form::Json::Arr(mine[i].1)),
+      ]))
+    }
+    let resp = form::Json::Obj([
+      ("chains", form::Json::Arr(chains_arr)),
+      (
+        "serves",
+        form::Json::Arr([
+          form::Json::Str("logs"),
+          form::Json::Str("builds"),
+          form::Json::Str("carried"),
+          form::Json::Str("bind"),
+          form::Json::Str("rootout"),
+          form::Json::Str("device-keys"),
+        ]),
+      ),
+      ("builds", form::Json::Obj([("since", form::Json::Num(0.0)), ("devices", form::Json::Obj([]))])),
+    ])
+    return (station_http::HttpResponse::json(200, form::json_stringify(resp)), false)
+  }
+  if method != "POST" {
+    return (station_api::json_error(405, "GET or POST"), false)
+  }
+  if read_only_handover {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  let text = body.to_string()
+  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
+    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
+  }
+  let keep = match form::json_field(Some(parsed), "keep") {
+    Some(form::Json::Bool(true)) => true
+    _ => false
+  }
+  let incoming : Array[form::Json] = match form::json_field(Some(parsed), "chain") {
+    Some(form::Json::Arr(arr)) if arr.length() > 0 => arr
+    _ => return (station_api::json_error(409, "chain: expected non-empty entry array"), false)
+  }
+  let (genesis, chosen, on_chosen, off_arr, cleared_dk) = match lock_http_take_person_chain(
+    cloud,
+    device_keys,
+    v.sub,
+    v.workspace,
+    incoming,
+    keep,
+    now_d,
+    on_device_keys_cleared,
+  ) {
+    Ok(res) => res
+    Err((status, msg)) => return (station_api::json_error(status, msg), false)
+  }
+  let ws_opt = lock_http_joined_ws(cloud, v.workspace)
+  let mut bodies_taken_opt : Option[(Int, Array[station_cloud::BodyRefused])] = None
+  match form::json_field(Some(parsed), "bodies") {
+    Some(form::Json::Arr(b_arr)) => {
+      match lock_http_bodies_taken(cloud, ws_opt, b_arr, now_d) {
+        Ok(res) => bodies_taken_opt = Some(res)
+        Err(e) => return (station_api::json_error(500, "not kept on this station, try again: " + e), cleared_dk)
+      }
+    }
+    _ => ()
+  }
+  let fields : Array[(String, form::Json)] = if on_chosen {
+    [
+      ("genesis", form::Json::Str(genesis)),
+      ("length", form::Json::Num(chosen.length().to_double())),
+    ]
+  } else {
+    [
+      ("error", form::Json::Str(PERSON_AT_ODDS)),
+      ("head", lock_http_person_head_json(chosen)),
+    ]
+  }
+  if off_arr.length() > 0 {
+    fields.push(("off", lock_http_off_array_json(off_arr)))
+  }
+  match bodies_taken_opt {
+    Some((bt, bref)) => {
+      fields.push(("taken", form::Json::Num(bt.to_double())))
+      if bref.length() > 0 {
+        fields.push(("refused", lock_http_refused_bodies_json(bref)))
+      }
+    }
+    None => ()
+  }
+  let status = if on_chosen { 200 } else { 409 }
+  (station_http::HttpResponse::json(status, form::json_stringify(form::Json::Obj(fields))), cleared_dk)
+}
+
+/// Handle `GET`/`POST /lock/bodies` (1:1 with `serve.ts:574-589`).
+pub fn handle_whole_lock_bodies(
+  cloud : station_cloud::CloudStore,
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_secs : Double,
+  read_only_handover : Bool,
+) -> (station_http::HttpResponse, Bool) {
+  let ws_opt = lock_http_joined_ws(cloud, v.workspace)
+  if method == "GET" {
+    if !lock_http_gives_device(cloud, ws_opt, now_secs) {
+      return (station_http::HttpResponse::json(200, "{\"bodies\":[],\"lacking\":[]}"), false)
+    }
+    let vals = cloud.bodies(ws=ws_opt).values()
+    let lacking = lock_http_lacking(cloud, ws_opt, now_secs)
+    let lack_j : Array[form::Json] = []
+    for i in 0..<lacking.length() {
+      lack_j.push(form::Json::Str(lacking[i]))
+    }
+    let resp = form::Json::Obj([
+      ("bodies", form::Json::Arr(vals)),
+      ("lacking", form::Json::Arr(lack_j)),
+    ])
+    return (station_http::HttpResponse::json(200, form::json_stringify(resp)), false)
+  }
+  if method != "POST" {
+    return (station_api::json_error(405, "GET or POST"), false)
+  }
+  if read_only_handover {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  let text = body.to_string()
+  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
+    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
+  }
+  let bodies = match form::json_field(Some(parsed), "bodies") {
+    Some(form::Json::Arr(arr)) if arr.length() <= LOCK_HTTP_BODIES_MOST => arr
+    _ => return (station_api::json_error(400, "bodies: the statements' bodies"), false)
+  }
+  match lock_http_bodies_taken(cloud, ws_opt, bodies, now_secs) {
+    Ok((taken, refused)) => {
+      let fields : Array[(String, form::Json)] = [("taken", form::Json::Num(taken.to_double()))]
+      if refused.length() > 0 {
+        fields.push(("refused", lock_http_refused_bodies_json(refused)))
+      }
+      (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(fields))), taken > 0)
+    }
+    Err(e) => (station_api::json_error(500, "not kept on this station, try again: " + e), false)
+  }
+}
+
+/// Handle `GET`/`POST /lock/logs` (1:1 with `serve.ts:590-593` + `POST` log ingestion).
+pub fn handle_whole_lock_logs(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_secs : Double,
+  read_only_handover : Bool,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
+) -> (station_http::HttpResponse, Bool) {
+  let ws_opt = lock_http_joined_ws(cloud, v.workspace)
+  if method == "GET" {
+    if !lock_http_gives_device(cloud, ws_opt, now_secs) {
+      return (station_http::HttpResponse::json(200, "{\"chains\":[]}"), false)
+    }
+    let logs = lock_http_logs_of(cloud, ws_opt, now_secs)
+    let out : Array[form::Json] = []
+    for i in 0..<logs.length() {
+      let g = logs[i]
+      match find_kept_person_chain(cloud, g) {
+        Some(entries) => {
+          out.push(form::Json::Obj([
+            ("genesis", form::Json::Str(g)),
+            ("entries", form::Json::Arr(entries)),
+          ]))
+        }
+        None => ()
+      }
+    }
+    return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj([("chains", form::Json::Arr(out))]))), false)
+  }
+  if method != "POST" {
+    return (station_api::json_error(405, "GET or POST"), false)
+  }
+  if read_only_handover {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  let text = body.to_string()
+  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+    base_codec::JsonParseResult::Ok(j) => station_rules_bridge::base_to_form(j)
+    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
+  }
+  let keep = match form::json_field(Some(parsed), "keep") {
+    Some(form::Json::Bool(false)) => false
+    _ => true
+  }
+  let batches : Array[Array[form::Json]] = []
+  match form::json_field(Some(parsed), "chains") {
+    Some(form::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          form::Json::Arr(a) if a.length() > 0 => batches.push(a)
+          form::Json::Obj(_) => match form::json_field(Some(items[i]), "entries") {
+            Some(form::Json::Arr(a)) if a.length() > 0 => batches.push(a)
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => match form::json_field(Some(parsed), "chain") {
+      Some(form::Json::Arr(a)) if a.length() > 0 => batches.push(a)
+      _ => return (station_api::json_error(400, "chains: expected non-empty log array"), false)
+    }
+  }
+  let mut taken = 0
+  for i in 0..<batches.length() {
+    let entries = batches[i]
+    match person_sub_of_entries(entries) {
+      Some(psub) => {
+        match lock_http_take_person_chain(cloud, device_keys, psub, v.workspace, entries, keep, now_secs, on_device_keys_cleared) {
+          Ok((_, _, on_c, _, _)) => if on_c { taken = taken + 1 }
+          Err((500, msg)) => return (station_api::json_error(500, msg), taken > 0)
+          Err(_) => ()
+        }
+      }
+      None => ()
+    }
+  }
+  (station_http::HttpResponse::json(200, "{\"taken\":" + taken.to_string() + "}"), taken > 0)
+}
+
+/// Handle `GET /lock/heads` (1:1 with `serve.ts:598-605`).
+pub fn handle_whole_lock_heads(
+  cloud : station_cloud::CloudStore,
+  method : String,
+  v : station_api::Viewer,
+  now_secs : Double,
+) -> station_http::HttpResponse {
+  if method != "GET" {
+    return station_api::json_error(405, "GET")
+  }
+  let ws_opt = lock_http_joined_ws(cloud, v.workspace)
+  if !lock_http_gives_device(cloud, ws_opt, now_secs) {
+    return station_http::HttpResponse::json(200, "{\"logs\":[],\"bodies\":[],\"lacking\":[]}")
+  }
+  let logs_ids = lock_http_logs_of(cloud, ws_opt, now_secs)
+  let logs_j : Array[form::Json] = []
+  for i in 0..<logs_ids.length() {
+    let g = logs_ids[i]
+    match find_kept_person_chain(cloud, g) {
+      Some(entries) if entries.length() > 0 => {
+        let hh = station_cloud::hash_of_entry(entries[entries.length() - 1])
+        if hh.length() > 0 {
+          logs_j.push(form::Json::Arr([form::Json::Str(g), form::Json::Str(hh)]))
+        }
+      }
+      _ => ()
+    }
+  }
+  let body_entries = cloud.bodies(ws=ws_opt).all_entries()
+  let bodies_j : Array[form::Json] = []
+  for i in 0..<body_entries.length() {
+    bodies_j.push(form::Json::Str(body_entries[i].0))
+  }
+  let lacking = lock_http_lacking(cloud, ws_opt, now_secs)
+  let lack_j : Array[form::Json] = []
+  for i in 0..<lacking.length() {
+    lack_j.push(form::Json::Str(lacking[i]))
+  }
+  let resp = form::Json::Obj([
+    ("logs", form::Json::Arr(logs_j)),
+    ("bodies", form::Json::Arr(bodies_j)),
+    ("lacking", form::Json::Arr(lack_j)),
+  ])
+  station_http::HttpResponse::json(200, form::json_stringify(resp))
+}
+
+/// Handle `POST`/`GET /lock/given` (1:1 with `serve.ts:608-621`).
+pub fn handle_whole_lock_given(
+  cloud : station_cloud::CloudStore,
+  method : String,
+  raw_query : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_secs : Double,
+) -> station_http::HttpResponse {
+  if method != "POST" && method != "GET" {
+    return station_api::json_error(405, "POST")
+  }
+  let ws_opt = lock_http_joined_ws(cloud, v.workspace)
+  let want_logs : Map[String, Bool] = Map::new()
+  let want_bodies : Array[String] = []
+  let seen_bodies : Map[String, Bool] = Map::new()
+  if method == "POST" {
+    let text = body.to_string()
+    let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return station_api::json_error(400, "invalid JSON")
+    }
+    match base_codec::json_get(parsed, "logs") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) if s.length() > 0 => want_logs.set(s, true)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    match base_codec::json_get(parsed, "bodies") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) if s.length() > 0 && !seen_bodies.contains(s) => {
+              seen_bodies.set(s, true)
+              want_bodies.push(s)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  } else {
+    let (_, _, qparams) = station_http::parse_request_target(if raw_query.length() > 0 { "/?" + raw_query } else { "/" })
+    match qparams.get("logs") {
+      Some(s) if s.length() > 0 => want_logs.set(s, true)
+      _ => ()
+    }
+    match qparams.get("bodies") {
+      Some(s) if s.length() > 0 && !seen_bodies.contains(s) => {
+        seen_bodies.set(s, true)
+        want_bodies.push(s)
+      }
+      _ => ()
+    }
+  }
+  if !lock_http_gives_device(cloud, ws_opt, now_secs) {
+    return station_http::HttpResponse::json(200, "{\"chains\":[],\"bodies\":[]}")
+  }
+  let chains_j : Array[form::Json] = []
+  if want_logs.length() > 0 {
+    let allowed_logs = lock_http_logs_of(cloud, ws_opt, now_secs)
+    for i in 0..<allowed_logs.length() {
+      let g = allowed_logs[i]
+      if want_logs.contains(g) {
+        match find_kept_person_chain(cloud, g) {
+          Some(entries) => {
+            chains_j.push(form::Json::Obj([
+              ("genesis", form::Json::Str(g)),
+              ("entries", form::Json::Arr(entries)),
+            ]))
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  let bodies_store = cloud.bodies(ws=ws_opt)
+  let bodies_j : Array[form::Json] = []
+  for i in 0..<want_bodies.length() {
+    match bodies_store.get(want_bodies[i]) {
+      Some(b) => bodies_j.push(b)
+      None => ()
+    }
+  }
+  let resp = form::Json::Obj([
+    ("chains", form::Json::Arr(chains_j)),
+    ("bodies", form::Json::Arr(bodies_j)),
+  ])
+  station_http::HttpResponse::json(200, form::json_stringify(resp))
+}
+
+/// Handle `GET /lock/devices` (1:1 with `serve.ts:622-625` and `seen-devices.ts:72-76`).
+pub fn handle_whole_lock_devices(
+  seen_members : Map[String, Map[String, Map[String, SeenMember]]],
+  method : String,
+  v : station_api::Viewer,
+  now_secs : Double,
+) -> station_http::HttpResponse {
+  if method != "GET" {
+    return station_api::json_error(405, "GET")
+  }
+  let manages = v.manages_station()
+  let out : Array[base_codec::Json] = []
+  match seen_members.get(v.workspace) {
+    Some(by_sub) => {
+      let subs = by_sub.keys()
+      for si in 0..<subs.length() {
+        let sub = subs[si]
+        if !manages && sub != v.sub {
+          continue
+        }
+        match by_sub.get(sub) {
+          Some(by_sess) => {
+            let sks = by_sess.keys()
+            for ki in 0..<sks.length() {
+              let sk = sks[ki]
+              match by_sess.get(sk) {
+                Some(m) => {
+                  if m.exp_unix.to_double() < now_secs && m.exp_unix > 0L {
+                    continue
+                  }
+                  let fields : Array[(String, base_codec::Json)] = [
+                    ("workspace", base_codec::json_str(v.workspace)),
+                    ("sub", base_codec::json_str(sub)),
+                    ("email", base_codec::json_str(m.email)),
+                    ("device", base_codec::json_str(if m.sid_claim.length() > 0 { m.sid_claim } else { sk })),
+                    ("base", base_codec::json_null()),
+                    ("kind", base_codec::json_null()),
+                    ("label", base_codec::json_null()),
+                    ("first_seen", base_codec::json_int64(m.iat)),
+                    ("last_seen", base_codec::json_int64(m.iat)),
+                  ]
+                  if m.role.length() > 0 {
+                    fields.push(("role", base_codec::json_str(m.role)))
+                  }
+                  out.push(base_codec::json_obj(fields))
+                }
+                None => ()
+              }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  station_api::json_ok(base_codec::json_obj([("devices", base_codec::json_arr(out))]))
+}
+
+/// Handle `GET`/`POST`/`PUT /ways` (1:1 with `serve.ts:457-478`).
+pub fn handle_whole_ways_http(
+  ways_store : station_mesh::WaysStore,
+  cloud : station_cloud::CloudStore,
+  persist_ways : () -> Result[Unit, String],
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_ms : Int64,
+  now_secs : Double,
+  read_only_handover : Bool,
+) -> (station_http::HttpResponse, Bool) {
+  let ws = if v.workspace.length() > 0 {
+    v.workspace
+  } else {
+    match cloud.home() { Some(h) => h, None => "" }
+  }
+  if method == "GET" {
+    let rec = match ways_store.record(ws) {
+      Some(r) => r
+      None => {
+        let relays : Array[station_mesh::OwnRelay] = []
+        let off : Array[String] = []
+        match cloud.membership(ws, now_secs) {
+          Some(m) => match m.ways {
+            Some(w) => {
+              for i in 0..<w.relays.length() {
+                match station_mesh::validate_relay_url(w.relays[i], insecure=true) {
+                  Some(u) => relays.push(station_mesh::OwnRelay::{ url: u, by: None })
+                  None => ()
+                }
+              }
+              for i in 0..<w.off.length() {
+                off.push(w.off[i])
+              }
+            }
+            None => ()
+          }
+          None => ()
+        }
+        station_mesh::WaysRecord::{ relays: relays, off: off, at: 0L, station: "" }
+      }
+    }
+    return (station_api::json_ok(station_mesh::ways_record_to_json(rec)), false)
+  }
+  if method != "POST" && method != "PUT" {
+    return (station_api::json_error(405, "GET or POST"), false)
+  }
+  if read_only_handover {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  if v.is_read_only() {
+    return (station_api::json_error(403, "read-only members cannot change this workspace's ways"), false)
+  }
+  let text = body.to_string()
+  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
+  }
+  let prev = ways_store.record(ws)
+  let by_str = if v.name.length() > 0 { Some(v.name) } else if v.email.length() > 0 { Some(v.email) } else { None }
+  let res : Result[station_mesh::WaysRecord, String] = match base_codec::json_get(parsed, "relays") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let raws : Array[String] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => raws.push(s)
+          _ => return (station_api::json_error(400, "not a relay's URL: https://host[:port][/path], with no account, query or fragment"), false)
+        }
+      }
+      ways_store.set_relays(ws, raws, by_str, now_ms)
+    }
+    _ => match (base_codec::json_get(parsed, "way"), base_codec::json_get(parsed, "on")) {
+      (Some(base_codec::Json::Str(way)), Some(base_codec::Json::Bool(on))) => ways_store.set_way(ws, way, on, now_ms)
+      _ => return (station_api::json_error(400, "relays: a list of URLs, or way and on"), false)
+    }
+  }
+  match res {
+    Ok(rec) => {
+      match persist_ways() {
+        Ok(_) => (station_api::json_ok(station_mesh::ways_record_to_json(rec)), true)
+        Err(e) => {
+          ways_store.restore_record(ws, prev)
+          (station_api::json_error(500, "ways not written: " + e), false)
+        }
+      }
+    }
+    Err(msg) => {
+      let code = if msg.starts_with("the last relay") { 409 } else { 400 }
+      (station_api::json_error(code, msg), false)
+    }
+  }
+}
+
+/// Handle `GET /station-marks` and `PUT`/`POST`/`DELETE /station-mark` (1:1 with `serve.ts:483-504`).
+pub fn handle_whole_station_marks_http(
+  marks : station_mesh::StationMarksStore,
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  persist_marks : () -> Result[Unit, String],
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  own : Bool,
+  now_ms : Int64,
+  now_secs : Double,
+  read_only_handover : Bool,
+) -> (station_http::HttpResponse, Bool) {
+  let ws = if v.workspace.length() > 0 {
+    v.workspace
+  } else {
+    match cloud.home() { Some(h) => h, None => "" }
+  }
+  if !own {
+    if method != "GET" {
+      return (station_api::json_error(405, "GET"), false)
+    }
+    let allowed = match sync_membership_station_ids(cloud, self_station_id, ws, now_secs) {
+      Some(ids) => ids
+      None => if self_station_id.length() > 0 { [self_station_id] } else { [] }
+    }
+    let fields : Array[(String, base_codec::Json)] = []
+    for i in 0..<allowed.length() {
+      let id = allowed[i]
+      match marks.record(id) {
+        Some(r) => fields.push((id, station_mesh::mark_record_to_json(r)))
+        None => ()
+      }
+    }
+    return (station_api::json_ok(base_codec::json_obj([("marks", base_codec::json_obj(fields))])), false)
+  }
+  if method != "PUT" && method != "POST" && method != "DELETE" {
+    return (station_api::json_error(405, "PUT"), false)
+  }
+  if read_only_handover {
+    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+  }
+  if !v.manages_station() {
+    return (station_api::json_error(403, "only the workspace's owners and admins change a station's name and icon"), false)
+  }
+  let prev = marks.record(self_station_id)
+  if method == "DELETE" {
+    let _ = marks.remove_self()
+    match persist_marks() {
+      Ok(_) => return (station_api::json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])), true)
+      Err(e) => {
+        marks.restore_record(self_station_id, prev)
+        return (station_api::json_error(500, "station-marks not written: " + e), false)
+      }
+    }
+  }
+  let text = body.to_string()
+  let parsed = match base_codec::json_parse(if text == "" { "{}" } else { text }) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    base_codec::JsonParseResult::Ok(_) => return (station_api::json_error(400, "name, emoji, icon"), false)
+    base_codec::JsonParseResult::Err(_) => return (station_api::json_error(400, "invalid JSON"), false)
+  }
+  let name_opt : Option[String] = match base_codec::json_get(parsed, "name") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    Some(_) => return (station_api::json_error(400, "name: 1 to 80 characters"), false)
+    None => None
+  }
+  let emoji_opt : Option[String] = match base_codec::json_get(parsed, "emoji") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    Some(base_codec::Json::Null) => Some("")
+    Some(_) => return (station_api::json_error(400, "emoji: one emoji, or empty for none"), false)
+    None => None
+  }
+  let icon_opt : Option[String] = match base_codec::json_get(parsed, "icon") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    Some(base_codec::Json::Null) => Some("")
+    Some(_) => return (station_api::json_error(400, "icon: glyph:<name>[:<colour>], a picture's address in still.fail cloud (/v1/icons/…), or empty for none"), false)
+    None => None
+  }
+  let was_name = match cloud.membership(ws, now_secs) {
+    Some(m) if m.name.length() > 0 => m.name
+    _ => match cloud.state {
+      Some(s) => s.name
+      None => ""
+    }
+  }
+  match marks.change(name_opt, emoji_opt, icon_opt, was_name, "", "", now_ms) {
+    Ok(rec) => {
+      match persist_marks() {
+        Ok(_) => (station_api::json_ok(station_mesh::mark_record_to_json(rec)), true)
+        Err(e) => {
+          marks.restore_record(self_station_id, prev)
+          (station_api::json_error(500, "station-marks not written: " + e), false)
+        }
+      }
+    }
+    Err(msg) => (station_api::json_error(400, msg), false)
+  }
+}
+
+/// Unified dispatch for device-side `/lock*`, `/ways`, `/station-marks`, `/station-mark` routes.
+/// Returns `Some(HttpResponse)` if the path matched one of these routes, or `None` to fall through.
+fn try_dispatch_whole_lock_ways_marks(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  method : String,
+  norm_path : String,
+  raw_query : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  now_w : Int64,
+) -> Option[station_http::HttpResponse] {
+  let now_secs = now_w / 1000L
+  let now_d = now_secs.to_double()
+  let read_only_ho = st.core.api.read_only_handover
+  let on_dk_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = Some(fn(cand : station_vault::PreRegDeviceKeys) -> Bool {
+    match save_device_keys_file(ctx.ops_fs, st.device_keys_path, cand, ctx.self_pid, ctx.sep) {
+      Ok(_) => true
+      Err(_) => false
+    }
+  })
+  if norm_path == "/lock" || norm_path == "/lock/entries" {
+    let (resp, changed) = handle_whole_lock_root(
+      ctx.cloud,
+      st.device_keys,
+      method,
+      raw_query,
+      body,
+      v,
+      now_d,
+      read_only_ho,
+      on_device_keys_cleared=on_dk_cleared,
+    )
+    if changed {
+      let ws_opt = lock_http_joined_ws(ctx.cloud, v.workspace)
+      let head_j = station_rules_bridge::form_to_base(lock_http_head_json(ctx.cloud, ws_opt))
+      let _ = st.core.api.events.emit(
+        "lock",
+        base_codec::json_obj([("workspace", base_codec::json_str(v.workspace)), ("head", head_j)]),
+        station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(v.workspace) },
+        now_w,
+        Some("lock\u{0}" + v.workspace),
+      )
+    }
+    return Some(resp)
+  }
+  if norm_path == "/lock/person" {
+    let (resp, _) = handle_whole_lock_person_full(
+      ctx.cloud,
+      st.device_keys,
+      method,
+      body,
+      v,
+      read_only_ho,
+      now_secs=now_secs,
+      on_device_keys_cleared=on_dk_cleared,
+    )
+    if method == "POST" && resp.status == 200 {
+      let _ = st.core.api.events.emit(
+        "person",
+        base_codec::json_obj([("sub", base_codec::json_str(v.sub))]),
+        station_api::EventTarget::{ ..station_api::EventTarget::everyone(), subs: Some([v.sub]) },
+        now_w,
+        Some("person\u{0}" + v.sub),
+      )
+    }
+    return Some(resp)
+  }
+  if norm_path == "/lock/bodies" {
+    let (resp, changed) = handle_whole_lock_bodies(ctx.cloud, method, body, v, now_d, read_only_ho)
+    if changed {
+      let ws_opt = lock_http_joined_ws(ctx.cloud, v.workspace)
+      let head_j = station_rules_bridge::form_to_base(lock_http_head_json(ctx.cloud, ws_opt))
+      let _ = st.core.api.events.emit(
+        "lock",
+        base_codec::json_obj([("workspace", base_codec::json_str(v.workspace)), ("head", head_j)]),
+        station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(v.workspace) },
+        now_w,
+        Some("lock\u{0}" + v.workspace),
+      )
+    }
+    return Some(resp)
+  }
+  if norm_path == "/lock/logs" {
+    let (resp, _) = handle_whole_lock_logs(
+      ctx.cloud,
+      st.device_keys,
+      method,
+      body,
+      v,
+      now_d,
+      read_only_ho,
+      on_device_keys_cleared=on_dk_cleared,
+    )
+    return Some(resp)
+  }
+  if norm_path == "/lock/heads" {
+    return Some(handle_whole_lock_heads(ctx.cloud, method, v, now_d))
+  }
+  if norm_path == "/lock/given" {
+    return Some(handle_whole_lock_given(ctx.cloud, method, raw_query, body, v, now_d))
+  }
+  if norm_path == "/lock/devices" {
+    return Some(handle_whole_lock_devices(st.seen_members, method, v, now_d))
+  }
+  if norm_path == "/ways" {
+    let (resp, changed) = handle_whole_ways_http(
+      ctx.ways_store,
+      ctx.cloud,
+      fn() -> Result[Unit, String] { ctx.persist_ways() },
+      method,
+      body,
+      v,
+      now_w,
+      now_d,
+      read_only_ho,
+    )
+    if changed {
+      let _ = st.core.api.events.emit(
+        "ways",
+        base_codec::json_obj([("workspace", base_codec::json_str(v.workspace))]),
+        station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(v.workspace) },
+        now_w,
+        Some("ways\u{0}" + v.workspace),
+      )
+    }
+    return Some(resp)
+  }
+  if norm_path == "/station-marks" || norm_path == "/station-mark" {
+    let persist_marks = fn() -> Result[Unit, String] {
+      let marks_path = nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])
+      let body_s = base_codec::json_stringify(st.station_marks.to_json())
+      st.marks_write_seq = st.marks_write_seq + 1
+      match station_ops::write_private(ctx.ops_fs, marks_path, body_s.to_bytes(), ctx.self_pid, st.marks_write_seq, sep=ctx.sep) {
+        Ok(_) => Ok(())
+        Err(e) => {
+          let msg = station_ops::fs_err_msg(e)
+          ctx.log("station-marks.json not written: " + msg)
+          Err("station-marks.json not written: " + msg)
+        }
+      }
+    }
+    let (resp, changed) = handle_whole_station_marks_http(
+      st.station_marks,
+      ctx.cloud,
+      ctx.station_key.id,
+      persist_marks,
+      method,
+      body,
+      v,
+      norm_path == "/station-mark",
+      now_w,
+      now_d,
+      read_only_ho,
+    )
+    if changed {
+      let mems = ctx.cloud.full_memberships(now_d)
+      for mi in 0..<mems.length() {
+        let mws = mems[mi].workspace
+        let _ = st.core.api.events.emit(
+          "stationMarks",
+          base_codec::json_obj([("workspace", base_codec::json_str(mws))]),
+          station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(mws) },
+          now_w,
+          Some("stationMarks\u{0}" + mws),
+        )
+      }
+    }
+    return Some(resp)
+  }
+  None
+}
