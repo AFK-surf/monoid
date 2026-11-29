@@ -2,7 +2,7 @@
 // lock-device verification, generic secret-run execution, and handover (with a fake device).
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync as mkdtempFs, rmSync } from "node:fs";
+import { mkdtempSync as mkdtempFs, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -296,11 +296,125 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
       workspace: dir,
     });
     assert.match(out, /dbadmin:\[已隐藏\]/);
+    // History records requested, granted, uses (with command & host/detail), denied, and withdrawn
+    const histRes = await call("GET", "/passwords/requests");
+    const histJson = JSON.parse(Buffer.isBuffer(histRes.body) ? histRes.body.toString("utf8") : String(histRes.body));
+    assert.ok(Array.isArray(histJson.history));
+    const h3 = histJson.history.find((h: any) => h.id === req3.id);
+    assert.ok(h3, "granted request appears in history");
+    assert.equal(h3.status, "granted");
+    assert.equal(h3.provider, "bitwarden");
+    assert.equal(h3.matchedName, "DB Login");
+    assert.equal(h3.uses.length, 1);
+    assert.match(h3.uses[0].command, /STILLFAIL_USERNAME/);
+    assert.equal(h3.uses[0].host, "environment");
+    assert.equal(histJson.history.find((h: any) => h.id === a1.request)?.status, "denied");
+    assert.equal(histJson.history.find((h: any) => h.id === a2.request)?.status, "withdrawn");
     await pw2.close();
   } finally {
     await pw.close();
     proxy.close();
     db.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cross-layer fixed vector: Node PasswordKeeper accepts client-format grant & denial, and vault ids never start with p_", async () => {
+  // Deterministic vector shared verbatim with `client/core-ts/test/passwords.test.ts` and
+  // `pion/station-main/packages/station_passwords/src/passwords_test.pion`.
+  // Fixed keys: Ed25519 seed = 32x0x11, box priv = 32x0x22, eph priv = 32x0x33.
+  const edKeyId = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737";
+  const boxPub = "x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20";
+  const boxPriv = new Uint8Array(32).fill(0x22);
+  const ws = "ws_vec";
+  const reqId = "p_01J00000000000000000000001";
+  const at = 1700000000;
+  const exp = 1700000600;
+  const sealed = "ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxSv-6-5IUdEqOB7uoURe-Wb2EubcCG0L4vsSBLU0SLBwiCB1nsW27CRtdVTozXGAwOn0Mg9M0Cf2rR79RehaJRUtJ0KDstWIHtN_GwnH38GZfgAYcmwlnOBRxpdG5Zk2yGr0b366iiUDQNr_NJMniTbM0JppsByy0xG";
+  const grant: PasswordGrant = {
+    v: 1,
+    ws,
+    request: reqId,
+    provider: "bitwarden",
+    matchedName: "GitHub Deploy",
+    mode: "proxy",
+    hosts: ["api.github.com"],
+    scope: "once",
+    exp,
+    secret: sealed,
+    at,
+    sig: {
+      key: edKeyId,
+      alg: "Ed25519",
+      sig: "064f8b2de2436be7b2572787b311784fe4b956ad19c019549c0d62611aff1eb9a70487b384f1b00c7d2dd47a973073e2b534aa5023509afc8b0425755da25c0d",
+    },
+  };
+  const deny: PasswordDeny = {
+    v: 1,
+    ws,
+    request: reqId,
+    at,
+    sig: {
+      key: edKeyId,
+      alg: "Ed25519",
+      sig: "e7d4038f880ab594f6be4d972cb603b1d9331bf97a1a2c8ef10c9ea9d2edc72def15a8db6ee432e16af94adadda3cf886dcf6267b655ff9d435a647ae768d80f",
+    },
+  };
+  const lock: LockState = {
+    ws,
+    genesis: "g1",
+    head: "h1",
+    seq: 1,
+    disabled: false,
+    origins: [],
+    rp_id: "app.still.fail",
+    cloud_keys: {},
+    members: new Map([["u_vec", { sub: "u_vec", email: "vec@example.com", role: "owner" }]]),
+    devices: new Map([
+      ["dev-vec", { id: "dev-vec", sub: "u_vec", kind: "app", label: "Vec Mac", sign_key: edKeyId, own: true, by: "u_vec" }],
+    ]),
+    passkeys: new Map(),
+    stations: new Map(),
+    gateways: new Set(),
+    signKeys: new Map([["dev-vec", [edKeyId]]]),
+    signed: new Set(),
+    persons: new Map(),
+  };
+  const req = {
+    id: reqId,
+    ws,
+    session: "chat:c-vec",
+    chat: "vec",
+    owner: "vec@example.com",
+    query: "GitHub Deploy",
+    uri: "https://github.com",
+    kind: "token" as const,
+    reason: "deploy",
+    command: "gh release list",
+    mode: "proxy" as const,
+    hosts: ["api.github.com"],
+    box: boxPub,
+    at,
+    status: "pending" as const,
+  };
+  const { PasswordKeeper } = await import("../src/passwords/keeper.ts");
+  const keeper = new PasswordKeeper(() => at + 10);
+  keeper.carry({ boxes: [[reqId, Buffer.from(boxPriv).toString("base64")]], held: [] });
+  assert.equal(keeper.verifyDeny(lock, req, deny, "u_vec"), null);
+  const prepared = keeper.prepareAccept(lock, req, grant, "u_vec");
+  assert.equal(typeof prepared, "function", `prepareAccept failed: ${String(prepared)}`);
+  const committed = (prepared as () => { error: string | null; held?: any })();
+  assert.equal(committed.error, null);
+  assert.equal(committed.held.secret.fields.value, "ghp_vector_secret_123");
+  assert.equal(committed.held.grant.matchedName, "GitHub Deploy");
+  keeper.close();
+
+  // Vault grant/request IDs always start with `r_` (`r_<ULID>`), never `p_`, so `p_` prefix dispatch cannot misroute.
+  const vaultSecretsSrc = readFileSync(join(import.meta.dirname, "../src/vault/secrets.ts"), "utf8");
+  const idMatches = [...vaultSecretsSrc.matchAll(/const id = `([^`]+)`/g)].map((m) => m[1]);
+  assert.ok(idMatches.length > 0, "found vault request id templates");
+  for (const tpl of idMatches) {
+    assert.ok(/^[rnx]_/.test(tpl), `vault request id template must start with r_, n_, or x_, got: ${tpl}`);
+    assert.ok(!tpl.startsWith("p_"), `vault request id template must never start with p_: ${tpl}`);
   }
 });

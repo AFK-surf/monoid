@@ -24,6 +24,7 @@ export function passwordTools(passwords: Passwords, workspace: (session: string)
         properties: {
           name: { type: "string", description: "Item name to look up in the person's password manager." },
           uri: { type: "string", description: "URL or hostname to match in the password manager." },
+          kind: { type: "string", enum: ["token", "login", "ssh_key"], description: "Optional credential kind expected from the matched item." },
           reason: { type: "string", description: "Why you need it, for the person deciding, in their language." },
           command: { type: "string", description: "The exact command you will run with it, shown on the card." },
           mode: { type: "string", enum: ["proxy", "ssh", "env", "file"], description: "Delivery mode; prefer proxy when hosts are known." },
@@ -48,6 +49,7 @@ export function passwordTools(passwords: Passwords, workspace: (session: string)
         passwords.ask(key, {
           ...(text(args, "name").trim() ? { name: text(args, "name").trim() } : {}),
           ...(text(args, "uri").trim() ? { uri: text(args, "uri").trim() } : {}),
+          ...(text(args, "kind").trim() ? { kind: text(args, "kind").trim() } : {}),
           reason: text(args, "reason"),
           ...(text(args, "command") ? { command: text(args, "command") } : {}),
           ...(text(args, "mode") ? { mode: text(args, "mode") } : {}),

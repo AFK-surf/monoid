@@ -1110,6 +1110,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
         [
           ("name", s_str("Item name to look up in the person's password manager.")),
           ("uri", s_str("URL or hostname to match in the password manager.")),
+          ("kind", s_str_enum(["token", "login", "ssh_key"], "Optional credential kind expected from the matched item.")),
           ("reason", s_str("Why you need it, for the person deciding, in their language.")),
           ("command", s_str("The exact command you will run with it, shown on the card.")),
           ("mode", s_str_enum(["proxy", "ssh", "env", "file"], "Delivery mode; prefer proxy when hosts are known.")),

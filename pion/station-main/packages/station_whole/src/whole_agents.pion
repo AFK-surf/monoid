@@ -1422,6 +1422,7 @@ pub fn WholeAgents::archive_session(
     let (sk, dropped_ids, ended_signins) = archived_entries[i]
     let _ = self.revoke_session_token(sk)
     purge_vault_mem_for_archived_session(whole_store, sk, dropped_ids)
+    archive_passwords_for_session(whole_store, sk, now_ms / 1000L)
     match self.on_session_archived_dsb {
       Some(f) => f(sk, ended_signins, now_ms)
       None => ()
@@ -1455,6 +1456,7 @@ pub fn WholeAgents::delete_session(
     Err(e) => return Err("delete_session failed: " + e.message)
   }
   let _ = self.revoke_session_token(key)
+  archive_passwords_for_session(whole_store, key, 0L)
   let _ = self.hub.actors.remove(key)
   let _ = self.session_runtimes.remove(key)
   Ok(deleted)

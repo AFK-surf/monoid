@@ -3,6 +3,7 @@
 
 import "form"
 import "lock"
+import "vault"
 
 let SLACK_SEC : Int64 = 60L
 
@@ -49,12 +50,17 @@ pub struct HeldPasswordGrant {
 pub struct PasswordKeeper {
   boxes : Map[String, Bytes]
   held : Map[String, HeldPasswordGrant]
+  /// In-flight single-use (`scope == "once"`) grants: removed from `held` on `spend` so a second
+  /// `password_run` cannot reuse them, while proxy/SSH callbacks stay active until the run ends or
+  /// the chat is archived/deleted.
+  in_flight_once : Map[String, (String, Int64)]
 }
 
 pub fn PasswordKeeper::new() -> PasswordKeeper {
   PasswordKeeper::{
     boxes: Map::new(),
     held: Map::new(),
+    in_flight_once: Map::new(),
   }
 }
 
@@ -80,22 +86,45 @@ pub fn PasswordKeeper::drop_box(self : PasswordKeeper, request_id : String) -> U
   self.boxes.remove(request_id)
 }
 
-fn signer_sub_of(state : lock::LockState, key_id : String) -> Option[String] {
-  let keys = state.devices.keys()
-  for i in 0..<keys.length() {
-    match state.devices.get(keys[i]) {
-      Some(dev) => {
-        if dev.own && dev.kind == "app" {
-          match dev.sign_key {
-            Some(sk) if sk == key_id => return Some(dev.sub)
-            _ => ()
-          }
-        }
-      }
-      None => ()
-    }
+fn lock_view_of(l : lock::LockState) -> vault::LockView {
+  let members : form::OrderedMap[Bool] = form::OrderedMap::new()
+  let roles : form::OrderedMap[String] = form::OrderedMap::new()
+  let m_entries = l.members.entries()
+  for i in 0..<m_entries.length() {
+    let (sub, m) = m_entries[i]
+    members.set(sub, true)
+    roles.set(sub, m.role)
   }
-  None
+  let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
+  let d_entries = l.devices.entries()
+  for i in 0..<d_entries.length() {
+    let (id, d) = d_entries[i]
+    devices.set(
+      id,
+      vault::Device::{
+        sub: d.sub,
+        kind: d.kind,
+        sign_key: d.sign_key,
+        own: d.own,
+      },
+    )
+  }
+  vault::LockView::{
+    ws: l.ws,
+    members: members,
+    roles: roles,
+    devices: devices,
+    sign_keys: l.sign_keys,
+  }
+}
+
+/// Resolve the member `sub` whose own app device signs with `key_id`, honoring `sign_keys`
+/// via the exact same `vault::signer_of` rule used by Node (`rules.signer_of_js`) and `station_vault`.
+fn signer_sub_of(state : lock::LockState, key_id : String) -> Option[String] {
+  match vault::signer_of(lock_view_of(state), key_id) {
+    Some((sub, _)) => Some(sub)
+    None => None
+  }
 }
 
 fn field_str(obj : form::Json, key : String) -> Option[String] {
@@ -309,9 +338,16 @@ pub fn PasswordKeeper::is_active(
   now_sec : Int64,
 ) -> Bool {
   match self.held.get(id) {
-    Some(h) if h.session == session && effective_exp(h) > now_sec => true
+    Some(h) if h.session == session && effective_exp(h) > now_sec => return true
     Some(_) => {
       self.held.remove(id)
+    }
+    None => ()
+  }
+  match self.in_flight_once.get(id) {
+    Some((sess, exp)) if sess == session && exp > now_sec => true
+    Some(_) => {
+      self.in_flight_once.remove(id)
       false
     }
     None => false
@@ -334,7 +370,9 @@ pub fn PasswordKeeper::spend(
   }
   h.uses = h.uses + 1
   if h.grant_scope == "once" {
+    let exp = effective_exp(h)
     self.held.remove(id)
+    self.in_flight_once.set(id, (session, exp))
   } else {
     match (h.timeout_kind, h.timeout_seconds, password_scope_max_sec(h.grant_scope)) {
       (Some("idle"), Some(secs), Some(max_sec)) => {
@@ -351,12 +389,24 @@ pub fn PasswordKeeper::spend(
   Some(h)
 }
 
+/// Clear an in-flight `once` grant once its `password_run` command has finished.
+pub fn PasswordKeeper::finish_once(self : PasswordKeeper, id : String) -> Unit {
+  self.in_flight_once.remove(id)
+}
+
+/// Drop all active and in-flight grants for an archived or deleted session.
 pub fn PasswordKeeper::archive(self : PasswordKeeper, session : String) -> Unit {
-  let keys = self.held.keys()
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match self.held.get(k) {
-      Some(h) if h.session == session => self.held.remove(k)
+  let hkeys = self.held.keys()
+  for i in 0..<hkeys.length() {
+    match self.held.get(hkeys[i]) {
+      Some(h) if h.session == session => self.held.remove(hkeys[i])
+      _ => ()
+    }
+  }
+  let fkeys = self.in_flight_once.keys()
+  for i in 0..<fkeys.length() {
+    match self.in_flight_once.get(fkeys[i]) {
+      Some((sess, _)) if sess == session => self.in_flight_once.remove(fkeys[i])
       _ => ()
     }
   }

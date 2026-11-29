@@ -36,7 +36,14 @@ export const routes = ({ passwords, lock }: PasswordRoutesDeps): Route[] => {
     {
       method: "GET",
       pattern: /^\/passwords\/requests$/,
-      handle: async (r) => json(200, JSON.stringify({ requests: passwords.pending(r.viewer.workspace, r.viewer.email) })),
+      handle: async (r) =>
+        json(
+          200,
+          JSON.stringify({
+            requests: passwords.pending(r.viewer.workspace, r.viewer.email),
+            history: passwords.history(r.viewer.workspace, r.viewer.email),
+          }),
+        ),
     },
     {
       method: "POST",

@@ -7,6 +7,8 @@ import { wall } from "../ops/fibers.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender } from "../sessions/messages.ts";
 import { ControlPlane, Events, Parts, Paths, Store } from "../services.ts";
+import { type BoxCert, certOk } from "../vault/crypto.ts";
+import { vaultStore } from "../vault/store.ts";
 import { Passwords } from "./passwords.ts";
 import { passwordTools } from "./tool.ts";
 
@@ -19,9 +21,18 @@ export const PasswordsLive = Layer.effectDiscard(
     const plane = yield* ControlPlane;
     const cloud = plane.state;
     const { hub, cardOutcomes } = yield* Agents;
+    // Read-only view of the station's vault store for personal-lock selection outside safe mode
+    // (same `VaultsHeld` singleton as `vault/module.ts`; no vault storage is written here).
+    const vaults = vaultStore(store.db);
+    const held = {
+      version: () => vaults.version(),
+      vaults: (w: string) => vaults.vaults(w),
+      boxes: (w: string) => vaults.boxes(w),
+      certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null,
+    };
     const lock = (ws: string, viewer?: { workspace: string; sub: string; email: string; role?: string }): LockState | null => {
       if (viewer !== undefined) seenDevicesOf(cloud).remember(viewer.workspace, viewer.sub, viewer.email.toLowerCase(), viewer.role);
-      return cloud.vaultLock(ws, { version: () => 0, vaults: () => [], boxes: () => [], certOk: () => false });
+      return cloud.vaultLock(ws, held);
     };
     const passwords = new Passwords({
       db: store.db,

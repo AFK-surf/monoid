@@ -1,5 +1,6 @@
 // Cryptographic primitives and wire types for third-party password-manager grants.
 // Kept separate from `station_vault` with its own signature tags and seal HKDF domain separation.
+// Canonical wire spec: see `station/src/passwords/crypto.ts`.
 
 import "base64"
 import "base_codec"
@@ -97,7 +98,7 @@ fn slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {
 
 fn password_seal_key(shared : Bytes, eph_pub : Bytes, to_pub : Bytes) -> Result[Bytes, String] {
   let salt = concat_bytes(eph_pub, to_pub)
-  match crypto::hkdf_sha256(shared, salt, PASSWORD_SEAL_INFO.to_bytes(), 32) {
+  match crypto::hkdf_sha256(salt, shared, PASSWORD_SEAL_INFO.to_bytes(), 32) {
     Ok(k) => Ok(k)
     Err(_) => Err("hkdf failed")
   }

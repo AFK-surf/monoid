@@ -9727,7 +9727,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       secret_runs.check_active_override = Some(
         fn(sess : String, gid : String, now_sec : Int64) -> Bool {
           if gid.starts_with("p_") {
-            sr_store.passwords.keeper.is_active(sess, gid, now_sec)
+            station_whole::password_is_grant_active_live(sr_store, sess, gid, now_sec)
           } else {
             station_whole::vault_is_grant_active_live(sr_store, sess, gid, now_sec)
           }
@@ -9735,8 +9735,17 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       )
       secret_runs.on_use_override = Some(
         fn(sess : String, gid : String, detail : String, now_sec : Int64) -> Unit {
-          if !gid.starts_with("p_") {
+          if gid.starts_with("p_") {
+            station_whole::password_record_use(sr_store, sess, gid, detail, now_sec)
+          } else {
             station_whole::vault_renew_and_audit_use(sr_store, sess, gid, detail, now_sec)
+          }
+        },
+      )
+      secret_runs.on_run_end_override = Some(
+        fn(gid : String) -> Unit {
+          if gid.starts_with("p_") {
+            sr_store.passwords.keeper.finish_once(gid)
           }
         },
       )

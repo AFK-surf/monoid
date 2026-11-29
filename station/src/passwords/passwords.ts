@@ -11,12 +11,16 @@ import type { SessionThread } from "../store/store.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { ACCOUNT_VAR, SECRET_VAR, runWithGrant } from "../secret-run/run.ts";
 import {
+  PASSWORD_KINDS,
   PASSWORD_MODES,
   type PasswordDeny,
   type PasswordGrant,
+  type PasswordHistoryEntry,
+  type PasswordKind,
   type PasswordMode,
   type PasswordRequest,
   type PasswordTimeout,
+  type PasswordUseEntry,
   passwordAccountOf,
   passwordValueOf,
 } from "./crypto.ts";
@@ -32,10 +36,13 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS password_requests (
   body TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner ON password_requests (ws, owner, status, at DESC);
+CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner_at ON password_requests (ws, owner, at DESC);
 CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);`;
 
 const RUN_MS = 10 * 60_000;
 const PENDING_SECS = 86400;
+const MAX_USES_PER_REQUEST = 20;
+const MAX_HISTORY_ROWS = 50;
 
 const CROCK = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 function ulid(ms: number): string {
@@ -88,6 +95,7 @@ export type PasswordsDeps = {
 export type AskPasswordParams = {
   name?: string;
   uri?: string;
+  kind?: string;
   reason: string;
   command?: string;
   mode?: string;
@@ -200,6 +208,7 @@ export class Passwords {
       }
       if (nowSec - r.at > PENDING_SECS) {
         r.status = "expired";
+        r.decidedAt = nowSec;
         this.#keeper.dropBox(r.id);
         this.#save(r);
         this.#closeCard(r, true);
@@ -214,12 +223,66 @@ export class Passwords {
     return out;
   }
 
+  /// Recent request/grant/use/deny/withdraw/expire history for `ownerEmail` in `ws` (newest first).
+  history(ws: string, ownerEmail: string): PasswordHistoryEntry[] {
+    const owner = ownerEmail.trim().toLowerCase();
+    const rows = this.#d.db
+      .prepare(`SELECT body FROM password_requests WHERE ws = ? AND owner = ? ORDER BY at DESC LIMIT ${MAX_HISTORY_ROWS}`)
+      .all(ws, owner) as { body: string }[];
+    const out: PasswordHistoryEntry[] = [];
+    for (const row of rows) {
+      let r: PasswordRequest;
+      try {
+        r = JSON.parse(row.body) as PasswordRequest;
+      } catch {
+        continue;
+      }
+      out.push({
+        id: r.id,
+        ws: r.ws,
+        session: r.session,
+        chat: r.chat,
+        query: r.query,
+        ...(r.uri ? { uri: r.uri } : {}),
+        ...(r.kind ? { kind: r.kind } : {}),
+        mode: r.mode,
+        hosts: r.hosts,
+        status: r.status,
+        at: r.at,
+        ...(r.decidedAt !== undefined ? { decidedAt: r.decidedAt } : {}),
+        ...(r.matched?.provider ? { provider: r.matched.provider } : {}),
+        ...(r.matched?.name ? { matchedName: r.matched.name } : {}),
+        uses: Array.isArray(r.uses) ? r.uses : [],
+      });
+    }
+    return out;
+  }
+
+  #recordUse(id: string, command: string, host?: string): void {
+    const req = this.#get(id);
+    if (req === null) return;
+    const entry: PasswordUseEntry = {
+      at: Math.floor(this.#d.now() / 1000),
+      command: command.length > 500 ? command.slice(0, 500) : command,
+      ...(host && host.trim() !== "" ? { host: host.trim() } : {}),
+    };
+    const next = [...(Array.isArray(req.uses) ? req.uses : []), entry].slice(-MAX_USES_PER_REQUEST);
+    const updated: PasswordRequest = { ...req, uses: next };
+    this.#save(updated);
+    this.#emit(updated);
+  }
+
   /// Create a new `password_use` request and post its approval card in the chat.
   async ask(session: string, p: AskPasswordParams): Promise<string> {
     const name = (p.name ?? "").trim();
     const uri = (p.uri ?? "").trim();
     const query = name || uri;
     if (query === "") throw new Error("give name or uri so the person's device can look up the item");
+    const kindRaw = (p.kind ?? "").trim();
+    if (kindRaw !== "" && !PASSWORD_KINDS.includes(kindRaw as PasswordKind)) {
+      throw new Error(`unsupported kind "${kindRaw}": use token, login, or ssh_key`);
+    }
+    const kind = kindRaw !== "" ? (kindRaw as PasswordKind) : undefined;
     const reason = (p.reason ?? "").trim();
     if (reason === "") throw new Error("reason is required: explain why you need this credential");
     const hosts = (p.hosts ?? []).map((h) => h.trim().toLowerCase()).filter(Boolean);
@@ -263,6 +326,7 @@ export class Passwords {
       owner,
       query,
       ...(uri ? { uri } : {}),
+      ...(kind ? { kind } : {}),
       reason,
       ...(p.command ? { command: p.command } : {}),
       mode,
@@ -282,6 +346,7 @@ export class Passwords {
           ws,
           query,
           ...(uri ? { uri } : {}),
+          ...(kind ? { kind } : {}),
           reason,
           ...(p.command ? { command: p.command } : {}),
           mode,
@@ -322,7 +387,7 @@ export class Passwords {
     if (typeof prepared === "string") return prepared;
     const committed = prepared();
     if (committed.error !== null || !committed.held) return committed.error ?? "failed to hold grant";
-    const updated = committed.held.request;
+    const updated: PasswordRequest = { ...committed.held.request, decidedAt: Math.floor(this.#d.now() / 1000) };
     this.#save(updated);
     this.#closeCard(updated, true);
     this.#emit(updated);
@@ -346,7 +411,7 @@ export class Passwords {
     const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub);
     if (err !== null) return err;
     this.#keeper.dropBox(req.id);
-    const updated: PasswordRequest = { ...req, status: "denied" };
+    const updated: PasswordRequest = { ...req, status: "denied", decidedAt: Math.floor(this.#d.now() / 1000) };
     this.#save(updated);
     this.#closeCard(updated, true);
     this.#emit(updated);
@@ -361,7 +426,7 @@ export class Passwords {
     if (req === null || req.session !== session) throw new Error(`no such password request ${requestId} for this chat`);
     if (req.status !== "pending") throw new Error(`password request ${requestId} is already ${req.status}`);
     this.#keeper.dropBox(req.id);
-    const updated: PasswordRequest = { ...req, status: "withdrawn" };
+    const updated: PasswordRequest = { ...req, status: "withdrawn", decidedAt: Math.floor(this.#d.now() / 1000) };
     this.#save(updated);
     this.#closeCard(updated, true);
     this.#emit(updated);
@@ -393,7 +458,7 @@ export class Passwords {
       { command: p.command, cwd, timeoutMs, ...(envVar ? { env: envVar } : {}) },
       this.proxy,
       baseEnv(),
-      () => {},
+      (host) => this.#recordUse(held.request.id, p.command, host),
       () => this.#keeper.active(session, held.request.id, isOnce),
     );
     const status = ran.timedOut ? "timed out" : ran.signal ? `signal ${ran.signal}` : `exit ${ran.code ?? "error"}`;
