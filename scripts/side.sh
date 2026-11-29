@@ -34,10 +34,12 @@ for part in $parts; do
         node --import ./test/setup-env.mjs --test --test-concurrency=1 "$@"
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
-    # `station-pion` binary via scripts/native.ts instead of compiling from scratch inside each run.
+    # `station-pion` and `pion-reader` binaries via scripts/native.ts instead of resolving/building per test file.
+    # Run up to 3 independent files in parallel (each uses its own mkdtempSync dir and ephemeral ports; Node sorts
+    # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
-      cd station && node ../scripts/native.ts run mesh runner archive-rs reader launcher station-pion -- \
-        node --import ./test/setup-env.mjs --test --test-concurrency=1 side/pion-station-*.test.ts
+      cd station && node ../scripts/native.ts run mesh runner archive-rs reader pion-reader launcher station-pion -- \
+        node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" side/pion-station-*.test.ts
     ) || status=1 ;;
     # The native parts' tests of real processes' timing (#[ignore = "side: …"]): a handover with no gap on real ports,
     # restarts' backoff, a signal that leaves a grandchild be, and live-binary rescue chaos recovery.
