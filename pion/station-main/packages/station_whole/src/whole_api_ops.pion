@@ -1936,11 +1936,11 @@ pub fn dispatch_extra_read_op(
   }
   if op == "thread.letters" {
     let id_s = match json_field_str(args, "id") { Some(s) => s, None => "" }
-    let tid = match base_codec::parse_int64_str(id_s) {
-      Some(n) => n
+    let (_, tid_i) = match parse_safe_tid(id_s) {
+      Some(pair) => pair
       None => return Some(Err(station_api::ApiError::new(404, "unknown thread " + id_s)))
     }
-    if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
+    if !station_api::thread_seen(seen_store, req.viewer, tid_i) {
       return Some(Err(station_api::ApiError::new(404, "unknown thread " + id_s)))
     }
     return Some((port.readops.read_thread_letters)(req, id_s))

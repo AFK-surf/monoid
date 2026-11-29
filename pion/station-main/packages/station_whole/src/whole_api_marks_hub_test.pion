@@ -301,6 +301,11 @@ test "p0-g2: R2 adversarial checks — read-only handover 503 on marks.*, 64-bit
       Ok(_) => panic(op + " must reject 64-bit tid overflow")
     }
   }
+  // R3 P2: thread.letters must also reject 64-bit tid overflow with 404
+  match (api.admin.host.read_op)("thread.letters", make_test_api_req_as("GET", "/threads/" + overflow_tid + "/letters", owner), base_codec::json_obj([("id", base_codec::json_str(overflow_tid))])) {
+    Err(e) => marks_test_assert(e.status == 404, "thread.letters must reject 64-bit tid overflow with 404, got " + e.status.to_string())
+    Ok(_) => panic("thread.letters must reject 64-bit tid overflow")
+  }
 
   // 3. P1-5: Unhooked hub.thread.regenerate-title returns honest 501 (never fake first-line truncation)
   hooks.on_thread_regenerate_title = None

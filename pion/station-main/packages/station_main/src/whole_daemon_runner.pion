@@ -9137,81 +9137,199 @@ pub fn LiveRunnerManager::reassign_session(
   }
 }
 
-/// Cancels a pending retry notice if still queued and matching `(tid, seq)` (`hub.session.cancel-retry`).
+/// Snapshot of the latest turn row needed to decide `cancelRetry` (`actor_run.mbt:146-156`).
+pub struct LastTurnRetryInfo {
+  pub turn_id : String
+  pub ended : Bool
+  pub outcome : Option[String]
+  pub declared : Option[String]
+  pub detail : Option[String]
+  pub about_thread : Option[Int64]
+  pub about_n : Option[Int64]
+}
+
+/// 1:1 with `actor_base.mbt` `retrying(turn)`: a turn the provider had no room for (`overloaded*`),
+/// waiting to be tried again.
+fn is_retrying_turn(
+  outcome_opt : Option[String],
+  declared_opt : Option[String],
+  detail_opt : Option[String],
+) -> Bool {
+  outcome_opt == Some("failed") &&
+  declared_opt == Some("waiting") &&
+  match detail_opt {
+    Some(d) => d.starts_with("overloaded")
+    None => false
+  }
+}
+
+/// Core state-machine implementation of `cancelRetry` (1:1 with `actor_run.mbt:146-156`),
+/// returning `Ok(true)` when a waiting overload retry was canceled and `Ok(false)` on no-op.
+/// NEVER deletes `self.pending_prompts` or calls `actor.clear_started_prompts()`.
+pub fn LiveRunnerManager::cancel_retry_session_with(
+  self : LiveRunnerManager,
+  hub : station_sessions::SessionHub,
+  session_key : String,
+  tid : Int64,
+  seq : Int64,
+  wall_ms : Int64,
+  last_turn : Option[LastTurnRetryInfo],
+  commit_cancel : (String, String) -> Result[(Int64, String), String],
+  on_notice : (Int64, Int64, String, String) -> Unit,
+  on_live_turn_ended : (String, Int64) -> Unit,
+) -> Result[Bool, station_api::ApiError] {
+  let runner_busy = match self.sessions.get(session_key) {
+    Some(s) => s.current_turn_id is Some(_) || s.pending_end_turn is Some(_)
+    None => false
+  }
+  let actor_busy = match hub.actors.get(session_key) {
+    Some(a) => a.is_active()
+    None => false
+  }
+  if runner_busy || actor_busy {
+    return Ok(false)
+  }
+  let turn_id = match last_turn {
+    Some(last) => {
+      if last.turn_id.length() > 0 &&
+      last.ended &&
+      is_retrying_turn(last.outcome, last.declared, last.detail) &&
+      last.about_thread == Some(tid) &&
+      last.about_n == Some(seq) {
+        last.turn_id
+      } else {
+        return Ok(false)
+      }
+    }
+    None => return Ok(false)
+  }
+  let notice_txt = station_ops::tr(station_ops::station_lang(), "station.notice.retryCanceled")
+  let notice_meta = match commit_cancel(turn_id, notice_txt) {
+    Ok(pair) => pair
+    Err(msg) => return Err(station_api::ApiError::new(500, msg))
+  }
+  // Clear retry/waiting state ONLY; NEVER touch `pending_prompts` or `actor.started_prompts` / `actor.queue`.
+  let _ = self.reprompt_restarts.remove(session_key)
+  match hub.actors.get(session_key) {
+    Some(actor) => {
+      if actor.declared is station_sessions::TurnDeclared::Waiting(_, _, _) {
+        actor.declared = station_sessions::TurnDeclared::None
+      }
+      actor.reprompt_count = 0
+    }
+    None => ()
+  }
+  on_notice(tid, notice_meta.0, notice_meta.1, notice_txt)
+  on_live_turn_ended(session_key, wall_ms)
+  Ok(true)
+}
+
+/// Cancels a pending overload retry notice if and only if the session is idle/not busy and its
+/// latest turn matches `retrying(last) && about_is(last, tid, seq)` (1:1 with `actor_run.mbt:146-156`
+/// `cancelRetry` + `stop_waiting(a, say=false)` + `station.notice.retryCanceled` + `live_turn_ended`).
+/// NEVER drops `pending_prompts` or `actor.started_prompts` / `actor.queue`.
 pub fn LiveRunnerManager::cancel_retry_session(
   self : LiveRunnerManager,
   core : station_whole::WholeCore,
   session_key : String,
   tid : Int64,
   seq : Int64,
+  wall_ms : Int64,
 ) -> Result[Unit, station_api::ApiError] {
   let st = match core.store.require_open() {
     Ok(s) => s
     Err(e) => return Err(station_api::ApiError::new(503, e))
   }
-  match st.get_session(session_key) {
-    Ok(Some(_)) => ()
+  let row = match st.get_session(session_key) {
+    Ok(Some(r)) => r
     Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
     Err(e) => return Err(station_api::ApiError::new(500, e.message))
   }
-  let runner_busy = match self.sessions.get(session_key) {
-    Some(s) => s.current_turn_id is Some(_) || s.pending_end_turn is Some(_)
-    None => false
-  }
-  let actor_busy = match core.agents.hub.actors.get(session_key) {
-    Some(a) => a.is_busy()
-    None => false
-  }
-  if runner_busy || actor_busy {
-    return Ok(())
-  }
-  // Match `actor_run.mbt` `cancelRetry`: only cancel when the latest turn matches `(tid, seq)`.
-  let matched = match st.db.all(
-    "SELECT about_thread, about_n FROM turns WHERE session = ?1 ORDER BY id DESC LIMIT 1",
+  let last_turn : Option[LastTurnRetryInfo] = match st.db.all(
+    "SELECT id, ended_at, outcome, declared, detail, about_thread, about_n FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
     [base_codec::json_str(session_key)],
   ) {
     Ok(rows) if rows.length() > 0 => {
-      let row_m = rows[0]
-      let at_ok = match row_m.get("about_thread") {
-        Some(base_codec::Json::Num(d, _)) => d.to_int64() == tid
+      let m = rows[0]
+      let turn_id = match m.get("id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let ended = match m.get("ended_at") {
+        Some(base_codec::Json::Num(_, _)) => true
         _ => false
       }
-      let an_ok = match row_m.get("about_n") {
-        Some(base_codec::Json::Num(d, _)) => d.to_int64() == seq
-        _ => false
+      let outcome = match m.get("outcome") {
+        Some(base_codec::Json::Str(s)) => Some(s)
+        _ => None
       }
-      at_ok && an_ok
-    }
-    _ => false
-  }
-  if !matched {
-    return Ok(())
-  }
-  let _ = self.reprompt_restarts.remove(session_key)
-  let _ = self.interrupted_by_restart.remove(session_key)
-  if self.pending_prompts.length() > 0 {
-    let kept : Array[CarriedHandoverPrompt] = []
-    for i in 0..<self.pending_prompts.length() {
-      if self.pending_prompts[i].session_key != session_key {
-        kept.push(self.pending_prompts[i])
+      let declared = match m.get("declared") {
+        Some(base_codec::Json::Str(s)) => Some(s)
+        _ => None
       }
-    }
-    if kept.length() != self.pending_prompts.length() {
-      self.pending_prompts.clear()
-      for i in 0..<kept.length() {
-        self.pending_prompts.push(kept[i])
+      let detail = match m.get("detail") {
+        Some(base_codec::Json::Str(s)) => Some(s)
+        _ => None
       }
-    }
-  }
-  match core.agents.hub.actors.get(session_key) {
-    Some(actor) => {
-      if !actor.is_busy() {
-        actor.clear_started_prompts()
+      let about_thread = match m.get("about_thread") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+        _ => None
       }
+      let about_n = match m.get("about_n") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+        _ => None
+      }
+      Some(LastTurnRetryInfo::{ turn_id, ended, outcome, declared, detail, about_thread, about_n })
     }
-    None => ()
+    _ => None
   }
-  Ok(())
+  let ws = match row.ws {
+    Some(w) if w.length() > 0 => w
+    _ => core.config.home_workspace
+  }
+  match self.cancel_retry_session_with(
+    core.agents.hub,
+    session_key,
+    tid,
+    seq,
+    wall_ms,
+    last_turn,
+    fn(turn_id : String, notice_txt : String) -> Result[(Int64, String), String] {
+      match st.tx(fn(t : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+        match t.run(
+          "UPDATE turns SET outcome = 'aborted', declared = NULL, wait_seconds = NULL, detail = 'other: stopped while waiting' WHERE id = ?1 AND ended_at IS NOT NULL AND declared = 'waiting'",
+          [base_codec::json_str(turn_id)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+        insert_unique_station_notice_in_tx(t, tid, wall_ms, notice_txt)
+      }) {
+        Ok(pair) => Ok(pair)
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(ntid : Int64, n : Int64, nts : String, ntxt : String) -> Unit {
+      emit_thread_sse_event(core, ws, ntid, n, "message", "station", "station", ntxt, wall_ms, ts=Some(nts))
+    },
+    fn(skey : String, at_ms : Int64) -> Unit {
+      live_runner_emit_session_event(core, ws, skey, false, None, at_ms)
+      let _ = core.api.events.emit(
+        "live",
+        base_codec::json_obj([
+          ("session", base_codec::json_str(skey)),
+          ("ended", base_codec::json_bool(true)),
+          ("at", base_codec::json_int64(at_ms)),
+        ]),
+        station_api::EventTarget::{ ..station_api::EventTarget::everyone(), workspace: Some(ws) },
+        at_ms,
+        None,
+      )
+    },
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
 }
 
 /// Clears a session's runtime context between turns (`hub.session.clear`).

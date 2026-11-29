@@ -457,10 +457,9 @@ fn lock_http_take_person_chain(
 /// Validates a moved workspace chain + its logs + its bodies BEFORE mutating any state.
 /// Returns `Ok((logs_arr, bodies_arr))` iff:
 /// 1. `logs` is an array of non-empty entry arrays and `bodies` is an array;
-/// 2. `state4_moved` produces an active `"on"` state;
-/// 3. `lock::admit` admits the caller's device proof in that state;
-/// 4. the caller has role `"owner"` in that state;
-/// 5. `state.stations` names `self_station_id`.
+/// 2. `lock::admit` admits the caller's device proof in the `state4_moved` state;
+/// 3. the caller has role `"owner"` in that state;
+/// 4. `state.stations` names `self_station_id`.
 /// On ANY failure, returns `Err(msg)` with ZERO writes to `cloud`, `person_chains`, or `bodies`.
 fn lock_http_validate_pin_brought(
   cloud : station_cloud::CloudStore,
@@ -504,9 +503,6 @@ fn lock_http_validate_pin_brought(
     now_secs,
     verify_fn=cloud.verify_fn,
   )
-  if s4.on != "on" {
-    return Err("the moved lock's logs and bodies do not produce an active state")
-  }
   let dev_ep = match v.device { Some(d) => d, None => "" }
   let lock_crypto = station_rules_bridge::lock_crypto_with(cloud.verify_fn)
   match lock::admit(s4.lock, v.sub, dev_ep, v.lock_base, v.lock_proof, now_secs, lock_crypto) {

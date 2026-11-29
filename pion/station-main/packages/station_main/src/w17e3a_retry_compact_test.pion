@@ -1224,3 +1224,177 @@ test "w17e3a-read-beats-write-delivery-commit: agent turn result settles in-flig
     panic("WriteCommitMeta::subtract must remove 1-for-1 matching entries only")
   }
 }
+
+test "p0-g2 R3: cancel_retry_session_with 1:1 actor_run.mbt — no-op on non-retrying, preserves pending/started prompts, cancels retry & emits retryCanceled + live_turn_ended" {
+  let skey = "chat:cancel-retry-r3"
+  let tid = 42L
+  let seq = 7L
+  let wall_ms = 1700000500000L
+
+  // 1. Non-retrying last turn (completed / non-overloaded failed / wrong tid-seq) -> complete no-op
+  let mgr1 = LiveRunnerManager::new()
+  let hub1 = station_sessions::SessionHub::new()
+  let actor1 = hub1.ensure_actor(skey, "claude")
+  actor1.declared = station_sessions::TurnDeclared::Waiting("retrying after overload", 30, false)
+  actor1.started_prompts.push("queued user prompt 1")
+  mgr1.reprompt_restarts.set(skey, 2)
+  mgr1.pending_prompts.push(CarriedHandoverPrompt::{
+    id: "carry-1",
+    session_key: skey,
+    runtime: "claude",
+    text: "carried handover prompt 1",
+    is_internal: false,
+    kind: "message",
+    handed: [(tid, 8L, false)],
+  })
+  let mut commits1 = 0
+  let mut notices1 = 0
+  let mut live_ends1 = 0
+  let non_retrying_cases : Array[Option[LastTurnRetryInfo]] = [
+    None,
+    Some(LastTurnRetryInfo::{
+      turn_id: "t-done",
+      ended: true,
+      outcome: Some("completed"),
+      declared: Some("all_done"),
+      detail: None,
+      about_thread: Some(tid),
+      about_n: Some(seq),
+    }),
+    Some(LastTurnRetryInfo::{
+      turn_id: "t-net",
+      ended: true,
+      outcome: Some("failed"),
+      declared: Some("waiting"),
+      detail: Some("network: connection reset"),
+      about_thread: Some(tid),
+      about_n: Some(seq),
+    }),
+    Some(LastTurnRetryInfo::{
+      turn_id: "t-wrong-seq",
+      ended: true,
+      outcome: Some("failed"),
+      declared: Some("waiting"),
+      detail: Some("overloaded: 529"),
+      about_thread: Some(tid),
+      about_n: Some(seq + 1L),
+    }),
+  ]
+  for i in 0..<non_retrying_cases.length() {
+    match mgr1.cancel_retry_session_with(
+      hub1,
+      skey,
+      tid,
+      seq,
+      wall_ms,
+      non_retrying_cases[i],
+      fn(_id : String, _txt : String) -> Result[(Int64, String), String] {
+        commits1 = commits1 + 1
+        Ok((99L, "1700000500.000001"))
+      },
+      fn(_t : Int64, _n : Int64, _ts : String, _txt : String) -> Unit { notices1 = notices1 + 1 },
+      fn(_k : String, _at : Int64) -> Unit { live_ends1 = live_ends1 + 1 },
+    ) {
+      Ok(canceled) => if canceled { panic("non-retrying turn must be a no-op") }
+      Err(e) => panic("unexpected error on non-retrying turn: " + e.message)
+    }
+  }
+  if commits1 != 0 || notices1 != 0 || live_ends1 != 0 {
+    panic("non-retrying cancel_retry must not commit, emit notice, or emit live_turn_ended")
+  }
+  if mgr1.reprompt_restarts.get(skey) != Some(2)
+  || mgr1.pending_prompts.length() != 1
+  || actor1.started_prompts.length() != 1
+  || !(actor1.declared is station_sessions::TurnDeclared::Waiting(_, _, _)) {
+    panic("non-retrying cancel_retry must leave all state and queues untouched")
+  }
+
+  // 2 & 3. Matching retrying turn: cancels waiting/retry, preserves pending_prompts & started_prompts & queue,
+  // emits station.notice.retryCanceled and live_turn_ended, and subsequent call is a no-op.
+  actor1.enqueue(station_sessions::ActorWork::Prompt("user message waiting in queue"))
+  let mut committed_turn_id = ""
+  let mut emitted_notice_txt = ""
+  let mut live_ended_key = ""
+  let retrying_turn = LastTurnRetryInfo::{
+    turn_id: "t-overload-1",
+    ended: true,
+    outcome: Some("failed"),
+    declared: Some("waiting"),
+    detail: Some("overloaded: 529 overloaded_error"),
+    about_thread: Some(tid),
+    about_n: Some(seq),
+  }
+  match mgr1.cancel_retry_session_with(
+    hub1,
+    skey,
+    tid,
+    seq,
+    wall_ms,
+    Some(retrying_turn),
+    fn(turn_id : String, txt : String) -> Result[(Int64, String), String] {
+      committed_turn_id = turn_id
+      commits1 = commits1 + 1
+      Ok((100L, "1700000500.000002"))
+    },
+    fn(_t : Int64, _n : Int64, _ts : String, txt : String) -> Unit {
+      emitted_notice_txt = txt
+      notices1 = notices1 + 1
+    },
+    fn(k : String, _at : Int64) -> Unit {
+      live_ended_key = k
+      live_ends1 = live_ends1 + 1
+    },
+  ) {
+    Ok(canceled) => if !canceled { panic("matching retrying turn must be canceled") }
+    Err(e) => panic("unexpected error canceling retrying turn: " + e.message)
+  }
+  let expected_notice = station_ops::tr(station_ops::station_lang(), "station.notice.retryCanceled")
+  if committed_turn_id != "t-overload-1"
+  || commits1 != 1
+  || notices1 != 1
+  || emitted_notice_txt != expected_notice
+  || live_ends1 != 1
+  || live_ended_key != skey {
+    panic("cancel_retry must commit stopWait, emit station.notice.retryCanceled, and emit live_turn_ended")
+  }
+  if mgr1.reprompt_restarts.get(skey) is Some(_) || !(actor1.declared is station_sessions::TurnDeclared::None) {
+    panic("cancel_retry must clear reprompt_restarts and reset Waiting declared state to None")
+  }
+  // CRITICAL: pending_prompts, started_prompts, and actor.queue MUST remain 100% intact (ZERO dropped messages!)
+  if mgr1.pending_prompts.length() != 1
+  || mgr1.pending_prompts[0].text != "carried handover prompt 1"
+  || actor1.started_prompts.length() != 1
+  || actor1.started_prompts[0] != "queued user prompt 1"
+  || actor1.queue.length() != 1 {
+    panic("cancel_retry MUST NOT drop pending_prompts, started_prompts, or actor.queue")
+  }
+  // After stopWait transitions the turn to outcome='aborted' / declared=None, a second call must be a no-op
+  let aborted_turn = LastTurnRetryInfo::{
+    turn_id: "t-overload-1",
+    ended: true,
+    outcome: Some("aborted"),
+    declared: None,
+    detail: Some("other: stopped while waiting"),
+    about_thread: Some(tid),
+    about_n: Some(seq),
+  }
+  match mgr1.cancel_retry_session_with(
+    hub1,
+    skey,
+    tid,
+    seq,
+    wall_ms + 100L,
+    Some(aborted_turn),
+    fn(_id : String, _txt : String) -> Result[(Int64, String), String] {
+      commits1 = commits1 + 1
+      Ok((101L, "1700000500.000003"))
+    },
+    fn(_t : Int64, _n : Int64, _ts : String, _txt : String) -> Unit { notices1 = notices1 + 1 },
+    fn(_k : String, _at : Int64) -> Unit { live_ends1 = live_ends1 + 1 },
+  ) {
+    Ok(canceled) => if canceled || commits1 != 1 || notices1 != 1 || live_ends1 != 1 {
+      panic("second cancel_retry after stopWait must be a complete no-op")
+    }
+    Err(e) => panic("unexpected error on second cancel_retry: " + e.message)
+  }
+}

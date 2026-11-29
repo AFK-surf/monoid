@@ -439,10 +439,118 @@ test "p0-g1: P0-2 unpinned moved-chain pinBrought rejects forged/non-owner/unlis
   lock_http_test_assert(r3.status == 403, "moved pinBrought without valid device proof must return 403, got: " + r3.status.to_string())
   lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "no-proof pinBrought MUST perform ZERO writes")
 
-  // Attack 4: Non-owner caller -> 403 and ZERO writes
+  // Attack 4: Non-owner caller (outer credential role) -> 403 and ZERO writes
   let (r4, _) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_valid, member_v, now, false)
   lock_http_test_assert(r4.status == 403, "non-owner moved pinBrought must return 403, got: " + r4.status.to_string())
   lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "non-owner pinBrought MUST perform ZERO writes")
+
+  // Attack 5 (R3 P2): Outer credential claims role="owner" AND device proof is admitted in state4_moved,
+  // but inside the moved lock state the member's role is "member" (not "owner") -> 403 and ZERO writes!
+  let mem_key = ps_make_key(49)
+  let mem_ep_hex = ps_make_key(50).id
+  let mem_ep_proof = lock_http_test_sign_ep_proof(mem_key, "ws-m", mem_ep_hex)
+  let p_mem_gen = ps_sign_person_genesis(mem_key, "sub-member-only")
+  let owner_id = "ed25519:" + owner_key.id
+  let mem_id = "ed25519:" + mem_key.id
+  let gen_with_mem = ps_sign_lock_entry(owner_key, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-m")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("owner", form::Json::Str("sub-owner")),
+        ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+        ("rp_id", form::Json::Str("app.still.fail")),
+        ("cloud_keys", form::Json::Obj([])),
+        (
+          "members",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("sub", form::Json::Str("sub-owner")),
+              ("email", form::Json::Str("owner@m.test")),
+              ("role", form::Json::Str("owner")),
+            ]),
+            form::Json::Obj([
+              ("sub", form::Json::Str("sub-member-only")),
+              ("email", form::Json::Str("memonly@m.test")),
+              ("role", form::Json::Str("member")),
+            ]),
+          ]),
+        ),
+        (
+          "devices",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("id", form::Json::Str(owner_key.id)),
+              ("sub", form::Json::Str("sub-owner")),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("Owner Mac")),
+              ("sign_key", form::Json::Str(owner_id)),
+            ]),
+            form::Json::Obj([
+              ("id", form::Json::Str(mem_key.id)),
+              ("sub", form::Json::Str("sub-member-only")),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("Member Mac")),
+              ("sign_key", form::Json::Str(mem_id)),
+            ]),
+          ]),
+        ),
+        ("passkeys", form::Json::Arr([])),
+        (
+          "stations",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("key", form::Json::Str(st_id)),
+              ("name", form::Json::Str("Station M")),
+            ]),
+          ]),
+        ),
+        ("gateways", form::Json::Arr([])),
+      ]),
+    ),
+  ])
+  let gen_with_mem_h = match station_rules_bridge::entry_hash(gen_with_mem) {
+    Ok(h) => h
+    Err(e) => panic(lock::error_msg(e))
+  }
+  let moved_with_mem = ps_sign_lock_entry(owner_key, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-m")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gen_with_mem_h)),
+    ("at", form::Json::Num(1700000001.0)),
+    ("kind", form::Json::Str("moved")),
+    ("body", form::Json::Obj([("root", form::Json::Str(p_root))])),
+  ])
+  let spoofed_owner_v = station_api::Viewer::{
+    email: "memonly@m.test",
+    name: "Member",
+    sub: "sub-member-only",
+    workspace: "ws-m",
+    home: true,
+    role: "owner",
+    device: Some(mem_ep_hex),
+    lock_base: Some(mem_key.id),
+    lock_proof: Some(mem_ep_proof),
+  }
+  let body_state_member = form::json_stringify(
+    form::Json::Obj([
+      ("entries", form::Json::Arr([gen_with_mem, moved_with_mem])),
+      ("logs", form::Json::Arr([form::Json::Arr([p_gen]), form::Json::Arr([p_mem_gen])])),
+      ("bodies", form::Json::Arr([])),
+    ]),
+  ).to_bytes()
+  let (r5, _) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_state_member, spoofed_owner_v, now, false)
+  lock_http_test_assert(
+    r5.status == 403 && r5.body.to_string().contains("brought by its owner"),
+    "admitted member in state4_moved with outer role=owner must be rejected with 403 brought by its owner, got: " + r5.body.to_string(),
+  )
+  lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "state-member pinBrought MUST perform ZERO writes")
 
   // Valid case: Owner + admitted device proof + station named in state.stations -> 200 and persisted
   let (r_ok, changed) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_valid, owner_v, now, false)

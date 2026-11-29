@@ -793,7 +793,7 @@ pub fn wire_whole_core_runtime_hooks(
         lr.reassign_session(ctx, core, live_config_raw(core, ctx.cfg_raw), key, tid, seq, host_shim::now_ms(), host_shim::wall_ms())
       })
       core.api.hooks.on_session_cancel_retry = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
-        lr.cancel_retry_session(core, key, tid, seq)
+        lr.cancel_retry_session(core, key, tid, seq, host_shim::wall_ms())
       })
       core.api.hooks.on_session_clear = Some(fn(key : String, read_back : Bool) -> Result[Unit, station_api::ApiError] {
         lr.clear_session(ctx, core, key, read_back, host_shim::now_ms())
