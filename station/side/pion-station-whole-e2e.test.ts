@@ -147,6 +147,36 @@ function resolveLauncherBinary(): string {
   return candidate;
 }
 
+function readProcCmdline(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
+  } catch {
+    if (process.platform === "darwin") {
+      const r = spawnSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
+      if (r.status === 0) return r.stdout.trim();
+    }
+    return "";
+  }
+}
+
+async function assertFrontEngine(data: string, engine: "pion" | "mb"): Promise<number> {
+  const pid = await until(`${engine} front pid`, () => {
+    try {
+      const p = Number(readFileSync(join(data, "run/front.pid"), "utf8").trim());
+      return Number.isInteger(p) && p > 0 && isAlive(p) ? p : null;
+    } catch {
+      return null;
+    }
+  }, 15_000);
+  const cmd = readProcCmdline(pid);
+  const wantBin = engine === "pion" ? "stillfail-pion" : "stillfail-reader";
+  assert.ok(
+    cmd.includes(wantBin) && cmd.includes("--builder") && cmd.includes("mesh"),
+    `expected ${engine} front (${wantBin} --builder mesh), got pid=${pid} cmdline=${cmd}`,
+  );
+  return pid;
+}
+
 function resolvePionFrontBinary(): string {
   if (process.env.STILLFAIL_PION_READER && existsSync(process.env.STILLFAIL_PION_READER)) {
     return process.env.STILLFAIL_PION_READER;
@@ -1012,6 +1042,7 @@ test("W16B.3-6: REAL Rust Launcher + Pion Front: admin/1 JWT auth, anti-escalati
   const adminPort = await until("admin port", () => readAdminPort(), 10_000);
   const mcpPort = await until("mcp.json port", () => readMcpPort(), 10_000);
   await until("/healthz 200", async () => (await httpCall(adminPort, "GET", "/healthz")).status === 200, 10_000);
+  await assertFrontEngine(data, "pion");
   await until("front.sock bound & describe ready", async () => {
     try {
       const r = await peerRpc(peerStation, stationId, frontAddr, ws, { method: "describe" }, undefined, 3_000);
@@ -2333,6 +2364,7 @@ test("W16B.11: Corrupt snapshot fails takeover while preserved on disk + real la
     } catch { return null; }
   };
   const pid1 = await until("pid1 ready", () => readHubPid(), 15_000);
+  await assertFrontEngine(data, "pion");
   await until("DB open before blocking handover path", () => existsSync(join(data, "stillfail.db")), 10_000);
   // R5 Item 6: Wait until launcher logs confirm `pid1` has taken over before triggering `SIGUSR2`!
   await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
@@ -2416,6 +2448,7 @@ test("W16B.11b: Real launcher SIGUSR2 handover where primary DB open fails AFTER
     } catch { return null; }
   };
   const pid1 = await until("pid1 ready", () => readHubPid(), 15_000);
+  await assertFrontEngine(data, "pion");
   await until("DB open before corrupting path", () => existsSync(join(data, "stillfail.db")), 10_000);
   await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
   await until("station.json written for pid1", () => existsSync(join(data, "run/station.json")), 10_000);
@@ -2656,6 +2689,7 @@ test("W16B.13: ACID adopted-runners.db — (a) pre-ACKed real stillfail-runner +
     } catch { return null; }
   };
   const pid1 = await until("r7 pid1 ready", () => readHubPid(), 15_000);
+  await assertFrontEngine(data, "pion");
   await until(`launcher confirms Node ${pid1} has taken over`, () => logs.includes(`Node ${pid1} has taken over`), 15_000);
 
   const frontAddr = `127.0.0.1:${frontPort}`;
@@ -5656,11 +5690,11 @@ test("W17E-4B: durable projects.rename/merge (with restart recovery), non-blocki
   assert.equal(roRen.status, 403, `read-only member must be rejected with 403, got ${roRen.status}`);
   await connRo.close(0, "done");
 
-  const create1 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ prompt: "hello alpha" })));
+  const create1 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ key: "sess-w17e4b-alpha", prompt: "hello alpha" })));
   assert.equal(create1.status, 200, `POST /sessions 1 failed: ${create1.body.toString()}`);
   const tid1 = JSON.parse(create1.body.toString("utf8")).thread as number;
 
-  const create2 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ prompt: "hello target" })));
+  const create2 = await adminCall(conn, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ key: "sess-w17e4b-target", prompt: "hello target" })));
   assert.equal(create2.status, 200, `POST /sessions 2 failed: ${create2.body.toString()}`);
   const tid2 = JSON.parse(create2.body.toString("utf8")).thread as number;
 

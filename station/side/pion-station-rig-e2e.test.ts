@@ -105,6 +105,36 @@ function resolveLauncherBinary(): string | null {
   return null;
 }
 
+function readProcCmdline(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ").trim();
+  } catch {
+    if (process.platform === "darwin") {
+      const r = spawnSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
+      if (r.status === 0) return r.stdout.trim();
+    }
+    return "";
+  }
+}
+
+async function assertFrontEngine(data: string, engine: "pion" | "mb"): Promise<number> {
+  const pid = await until(`${engine} front pid`, () => {
+    try {
+      const p = Number(readFileSync(join(data, "run/front.pid"), "utf8").trim());
+      return Number.isInteger(p) && p > 0 && isAlive(p) ? p : null;
+    } catch {
+      return null;
+    }
+  }, 15_000);
+  const cmd = readProcCmdline(pid);
+  const wantBin = engine === "pion" ? "stillfail-pion" : "stillfail-reader";
+  assert.ok(
+    cmd.includes(wantBin) && cmd.includes("--builder") && cmd.includes("mesh"),
+    `expected ${engine} front (${wantBin} --builder mesh), got pid=${pid} cmdline=${cmd}`,
+  );
+  return pid;
+}
+
 function resolvePionFrontBinary(): string | null {
   if (process.env.STILLFAIL_PION_READER && existsSync(process.env.STILLFAIL_PION_READER)) {
     return process.env.STILLFAIL_PION_READER;
@@ -753,6 +783,7 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
   }
   const adminPort = await until("launcher admin port", () => readAdminPort(), 10_000);
   await until("Node /healthz 200", async () => (await httpGet(adminPort, "/healthz")).status === 200, 10_000);
+  const frontPid0 = await assertFrontEngine(data, "pion");
   await verifyMeshStage("node", "req-front-node", "k-front-node");
 
   // Helper: continuous `describe` + `task.list` loop running from BEFORE `SIGUSR2` across handover -> 0 `this rig is stopping` / 0 refused!
@@ -807,6 +838,8 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     },
   );
   assert.equal((await httpGet(adminPort, "/healthz")).status, 200);
+  const frontPid1 = await assertFrontEngine(data, "pion");
+  assert.equal(frontPid1, frontPid0, "Pion Front PID must be preserved across Node -> Pion SIGUSR2 handover");
   // Opus P1 (R7): 0ms zero-disruption handover on `Node -> Pion` via front: 30 serial `task.list` calls immediately succeed (0 refused)!
   for (let i = 0; i < 30; i++) {
     const r = (await peerRpc(peerL, rigId, frontAddr, wsL, { method: "task.list", session: "chat:front" })).result;
@@ -834,6 +867,8 @@ test("Gate 12.2b: REAL Rust launcher coordinates Node -> Pion and Pion -> Pion h
     },
   );
   assert.equal((await httpGet(adminPort, "/healthz")).status, 200);
+  const frontPid2 = await assertFrontEngine(data, "pion");
+  assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Pion SIGUSR2 handover");
   await verifyMeshStage("pion2", "req-front-pion2", "k-front-pion2");
 
   // 3b. Concurrency race gate (Opus P1): 2 rounds x 32 concurrent fresh-connection `task.list` calls via REAL MB front -> 0 failures!

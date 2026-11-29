@@ -427,12 +427,24 @@ pub fn credential_lease_kind_to_str(k : CredentialLeaseKind) -> String {
   }
 }
 
+/// Explicit runtime credential lease bound to a session/process (decoupled from concurrency slots).
+/// Hot-reloadability is derived solely from `kind` via `CredentialLease::is_hot_reloadable` so invalid
+/// combinations (`ProcessBound` + hot-reloadable) are unrepresentable.
+/// Note: wired into Pion runtime sessions in W2-B1 / W3-A.
 pub struct CredentialLease {
   pub profile_id : String
   pub kind : CredentialLeaseKind
   pub expires_at_ms : Option[Int64]
-  pub hot_reloadable : Bool
   pub opened_at_ms : Option[Int64]
+}
+
+/// Single source of truth for whether a credential lease can be hot-reloaded without evicting the runtime process.
+pub fn CredentialLease::is_hot_reloadable(self : CredentialLease) -> Bool {
+  match self.kind {
+    CredentialLeaseKind::ProcessBound => false
+    CredentialLeaseKind::HotReloadable => true
+    CredentialLeaseKind::External => true
+  }
 }
 
 pub fn external_credential_lease(profile_id : String) -> CredentialLease {
@@ -440,7 +452,6 @@ pub fn external_credential_lease(profile_id : String) -> CredentialLease {
     profile_id: profile_id,
     kind: CredentialLeaseKind::External,
     expires_at_ms: None,
-    hot_reloadable: true,
     opened_at_ms: None,
   }
 }
@@ -454,7 +465,6 @@ pub fn hot_reloadable_credential_lease(
     profile_id: profile_id,
     kind: CredentialLeaseKind::HotReloadable,
     expires_at_ms: expires_at_ms,
-    hot_reloadable: true,
     opened_at_ms: opened_at_ms,
   }
 }
@@ -468,7 +478,6 @@ pub fn process_bound_credential_lease(
     profile_id: profile_id,
     kind: CredentialLeaseKind::ProcessBound,
     expires_at_ms: expires_at_ms,
-    hot_reloadable: false,
     opened_at_ms: opened_at_ms,
   }
 }
@@ -476,7 +485,7 @@ pub fn process_bound_credential_lease(
 /// Between turns, whether a session's process must be evicted because its non-hot-reloadable credential lease
 /// is within `renew_margin_ms` of expiry (or has unknown expiry `0L` after crash adoption).
 pub fn credential_lease_needs_eviction(lease : CredentialLease, now_ms : Int64, renew_margin_ms : Int64) -> Bool {
-  if lease.hot_reloadable {
+  if lease.is_hot_reloadable() {
     return false
   }
   match lease.expires_at_ms {
@@ -501,7 +510,7 @@ pub fn credential_lease_lent_expired(
   expire_margin_ms : Int64,
   min_run_ms : Int64,
 ) -> Bool {
-  if lease.hot_reloadable {
+  if lease.is_hot_reloadable() {
     return false
   }
   let exp = match lease.expires_at_ms {

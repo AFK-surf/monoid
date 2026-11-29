@@ -1269,8 +1269,8 @@ export class AgySession extends AcpSession {
   }
 
   /// Explicit credential lease bound to this Antigravity CLI process:
-  /// - borrowed sign-ins are `process_bound` (`hotReloadable: false`) because `agy` never re-reads its token file;
-  /// - own sign-ins / API keys are `external` (`hotReloadable: true`, `expiresAtMs: null`).
+  /// - borrowed sign-ins are `process_bound` (`isCredentialLeaseHotReloadable === false`) because `agy` never re-reads its token file;
+  /// - own sign-ins / API keys are `external` (`isCredentialLeaseHotReloadable === true`, `expiresAtMs: null`).
   credentialLease(): CredentialLease {
     if (this.signInUntil !== null) {
       return processBoundCredentialLease(this.profileId, this.signInUntil, this.signInOpenedAt);

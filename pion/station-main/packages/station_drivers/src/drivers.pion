@@ -1858,6 +1858,9 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
 }
 
 /// Explicit capability table across all 10 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
+/// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
+/// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
+/// Wired into Pion runtime sessions in W2-B1 / W3-A.
 pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
   match runtime {
     RuntimeKind::Claude => DriverCapabilities::{
@@ -1885,7 +1888,7 @@ pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
       outlived: false,
       sign_in_expired: false,
       set_model: true,
-      opening_meta: false,
+      opening_meta: true,
       notice_failure: false,
     }
     RuntimeKind::Cursor => DriverCapabilities::{

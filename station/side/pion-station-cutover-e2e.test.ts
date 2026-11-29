@@ -463,19 +463,25 @@ const runnerBin = resolveNativeTool("STILLFAIL_RUNNER", "runner", "stillfail-run
 function lockedLauncherEnv(
   appDir: string,
   extra: NodeJS.ProcessEnv = {},
-  frontMode: "pion" | "mb" = "pion",
+  frontMode: "pion" | "mb" | "default" = "pion",
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     STILLFAIL_STATION_PION: join(appDir, "station", "stillfail-station-pion"),
     STILLFAIL_MB_READER: join(appDir, "station", "stillfail-reader"),
     STILLFAIL_RUNNER: join(appDir, "station", "stillfail-runner"),
-    STILLFAIL_READER_MESH: frontMode,
     ...extra,
   };
-  if (frontMode === "pion") {
+  if (frontMode === "default") {
+    // Verify production `CHANNEL=beta` default selects real Pion Front without STILLFAIL_READER_MESH override.
+    delete env.STILLFAIL_READER_MESH;
+    delete env.STILLFAIL_READER_ENGINE;
+    env.STILLFAIL_PION_READER = join(appDir, "station", "stillfail-pion");
+  } else if (frontMode === "pion") {
+    env.STILLFAIL_READER_MESH = "pion";
     env.STILLFAIL_PION_READER = join(appDir, "station", "stillfail-pion");
   } else {
+    env.STILLFAIL_READER_MESH = "mb";
     delete env.STILLFAIL_PION_READER;
   }
   return env;
@@ -520,11 +526,15 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
   const wholeUdp = await pickFreeUdpPort();
   const wholeLogs: string[] = [];
   const wholeLauncher = spawn(launcherBin, ["run", "--app", wholeApp, "--data", wholeData, "--port", "0"], {
-    env: lockedLauncherEnv(wholeApp, {
-      STILLFAIL_NO_DISCOVERY: "1",
-      STILLFAIL_NO_DHT: "1",
-      STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${wholeUdp}`,
-    }),
+    env: lockedLauncherEnv(
+      wholeApp,
+      {
+        STILLFAIL_NO_DISCOVERY: "1",
+        STILLFAIL_NO_DHT: "1",
+        STILLFAIL_MESH_BIND_ADDR: `127.0.0.1:${wholeUdp}`,
+      },
+      "default",
+    ),
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(wholeLauncher);
@@ -612,6 +622,7 @@ test("W17A.1: Zero-wrapper real Launcher routes whole station -> whole_daemon an
     return p > 0 && isAlive(p) ? p : null;
   });
   assert.match(readProcCmdline(rigPid), /stillfail-station-pion/);
+  await assertFrontEngine(rigData, "pion");
   const rigPort = await until("rig loopback port", () => readPorts(rigData).admin || null);
   const rigHz = await httpCall(rigPort, "GET", "/healthz");
   assert.equal(rigHz.status, 200);
@@ -683,7 +694,7 @@ test("W17A.2: Real Node Station <-> Pion Whole Station bidirectional SIGUSR2 han
     readProcComm(nodePid1).includes("node") || readProcCmdline(nodePid1).includes("main.js"),
     `expected Node station first, got cmdline=${readProcCmdline(nodePid1)}`,
   );
-  await assertFrontEngine(dataDir, "pion");
+  const frontPid0 = await assertFrontEngine(dataDir, "pion");
 
   // Spawn a REAL `stillfail-runner` hosting a live process that emits pre-handover output,
   // waits on a gate file, then emits post-handover UTF-8 output and exits.
@@ -796,6 +807,8 @@ exit 0
   );
   assert.notEqual(pionPid, nodePid1);
   assert.match(readProcCmdline(pionPid), /stillfail-station-pion/);
+  const frontPid1 = await assertFrontEngine(dataDir, "pion");
+  assert.equal(frontPid1, frontPid0, "Pion Front PID must be preserved across Node -> Pion SIGUSR2 handover");
 
   // Release the live runner so Pion receives & commits post-handover UTF-8 output seamlessly!
   writeFileSync(gateFile, "go\n");
@@ -846,6 +859,8 @@ exit 0
     30_000,
   );
   assert.notEqual(nodePid2, pionPid);
+  const frontPid2 = await assertFrontEngine(dataDir, "pion");
+  assert.equal(frontPid2, frontPid0, "Pion Front PID must be preserved across Pion -> Node SIGUSR2 handover");
 
   const portAfter = await until("loopback port after rollback", () => readPorts(dataDir).admin || null);
   const hzAfter = await httpCall(portAfter, "GET", "/healthz");

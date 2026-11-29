@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   AGY_LENT_EXPIRE_MARGIN_MS,
   AGY_LENT_MIN_RUN_MS,
@@ -8,7 +10,6 @@ import {
   AgySession,
 } from "../src/agents/agy.ts";
 import {
-  DRIVER_CAPABILITIES,
   RUNTIME_KINDS,
   credentialLeaseExpired,
   credentialLeaseLentExpired,
@@ -16,36 +17,40 @@ import {
   driverCapabilities,
   externalCredentialLease,
   hotReloadableCredentialLease,
+  isCredentialLeaseHotReloadable,
   processBoundCredentialLease,
   type AgentDriver,
   type AgentSession,
   type OpenOptions,
+  type RuntimeKind,
 } from "../src/agents/runtime.ts";
 
 describe("CredentialLease contract", () => {
-  test("distinguishes hot_reloadable, process_bound, and external leases", () => {
+  test("derives hot-reloadability solely from kind across hot_reloadable, process_bound, and external leases", () => {
     const hot = hotReloadableCredentialLease("p-codex", 1_000_000, 100_000);
     assert.equal(hot.profileId, "p-codex");
     assert.equal(hot.kind, "hot_reloadable");
-    assert.equal(hot.hotReloadable, true);
+    assert.equal(isCredentialLeaseHotReloadable(hot), true);
     assert.equal(hot.expiresAtMs, 1_000_000);
     assert.equal(hot.openedAtMs, 100_000);
 
     const bound = processBoundCredentialLease("p-agy", 1_000_000, 100_000);
     assert.equal(bound.profileId, "p-agy");
     assert.equal(bound.kind, "process_bound");
-    assert.equal(bound.hotReloadable, false);
+    assert.equal(isCredentialLeaseHotReloadable(bound), false);
     assert.equal(bound.expiresAtMs, 1_000_000);
     assert.equal(bound.openedAtMs, 100_000);
 
     const ext = externalCredentialLease("p-own");
     assert.equal(ext.profileId, "p-own");
     assert.equal(ext.kind, "external");
-    assert.equal(ext.hotReloadable, true);
+    assert.equal(isCredentialLeaseHotReloadable(ext), true);
     assert.equal(ext.expiresAtMs, null);
+    assert.equal(isCredentialLeaseHotReloadable(null), true);
+    assert.equal(isCredentialLeaseHotReloadable(undefined), true);
   });
 
-  test("hotReloadable === false triggers eviction before renew margin, while hotReloadable === true never evicts", () => {
+  test("process_bound triggers eviction before renew margin, while hot_reloadable and external never evict", () => {
     const now = 10_000_000;
     const soon = now + AGY_LENT_RENEW_MS - 1;
     const plenty = now + AGY_LENT_RENEW_MS;
@@ -104,19 +109,19 @@ describe("CredentialLease contract", () => {
       profileId: "p-agy-1",
       kind: "external",
       expiresAtMs: null,
-      hotReloadable: true,
     });
+    assert.equal(isCredentialLeaseHotReloadable(ownLease), true);
     assert.equal(session.outlived(), false);
     assert.equal(session.signInExpired(), false);
     assert.equal(session.lentExpired(), false);
 
-    // Borrowed agy nearing expiry: process_bound, hotReloadable === false, outlived === true.
+    // Borrowed agy nearing expiry: process_bound, not hot-reloadable, outlived === true.
     session.signInUntil = Date.now() + AGY_LENT_RENEW_MS - 60_000;
     session.signInOpenedAt = Date.now() - AGY_LENT_MIN_RUN_MS - 10_000;
     const borrowedLease = session.credentialLease();
     assert.equal(borrowedLease.profileId, "p-agy-1");
     assert.equal(borrowedLease.kind, "process_bound");
-    assert.equal(borrowedLease.hotReloadable, false);
+    assert.equal(isCredentialLeaseHotReloadable(borrowedLease), false);
     assert.equal(borrowedLease.expiresAtMs, session.signInUntil);
     assert.equal(session.outlived(), true);
     assert.equal(session.signInExpired(), false);
@@ -130,60 +135,49 @@ describe("CredentialLease contract", () => {
 });
 
 describe("DriverCapabilities contract", () => {
-  test("covers every RuntimeKind and matches actual driver semantics", () => {
+  test("structurally matches actual driver implementations across all 10 runtimes", () => {
+    const driverFiles: Record<RuntimeKind, string> = {
+      claude: "claude.ts",
+      codex: "codex.ts",
+      dsh: "dsh.ts",
+      grok: "grok.ts",
+      cursor: "cursor.ts",
+      devin: "devin.ts",
+      hermes: "hermes.ts",
+      agy: "agy.ts",
+      pi: "pi.ts",
+      copilot: "copilot.ts",
+    };
+
     for (const kind of RUNTIME_KINDS) {
+      const src = readFileSync(fileURLToPath(new URL(`../src/agents/${driverFiles[kind]}`, import.meta.url)), "utf8");
       const caps = driverCapabilities(kind);
-      assert.deepEqual(caps, DRIVER_CAPABILITIES[kind]);
-      assert.equal(typeof caps.outlived, "boolean");
-      assert.equal(typeof caps.signInExpired, "boolean");
-      assert.equal(typeof caps.setModel, "boolean");
-      assert.equal(typeof caps.openMeta, "boolean");
-      assert.equal(typeof caps.noticeFailure, "boolean");
+
+      const hasOutlived = /^\s*outlived\s*\(\s*\)/m.test(src);
+      const hasSignInExpired = /^\s*signInExpired\s*\(\s*\)/m.test(src);
+      const hasSetModel = /^\s*retune\s*\(/m.test(src);
+      // ACP protocol `_meta` attached on session open/load: either `meta:` in `AcpStart` (grok.ts) or `_meta:` in opening builder (agy.ts).
+      const hasOpenMeta = /\bstarting\s*\([^)]*\)[\s\S]*?(?:\bmeta\s*:|\bopening\s*:\s*agyOpening\b)/m.test(src);
+      const hasNoticeFailure = /^export\s+function\s+noticeFailure\s*\(/m.test(src);
+
+      assert.equal(caps.outlived, hasOutlived, `${kind}: outlived capability drifted from ${driverFiles[kind]}`);
+      assert.equal(caps.signInExpired, hasSignInExpired, `${kind}: signInExpired capability drifted from ${driverFiles[kind]}`);
+      assert.equal(caps.setModel, hasSetModel, `${kind}: setModel capability drifted from ${driverFiles[kind]}`);
+      assert.equal(caps.openMeta, hasOpenMeta, `${kind}: openMeta capability drifted from ${driverFiles[kind]}`);
+      assert.equal(caps.noticeFailure, hasNoticeFailure, `${kind}: noticeFailure capability drifted from ${driverFiles[kind]}`);
     }
 
-    // Antigravity CLI supports all five capabilities.
-    const agyCaps = driverCapabilities("agy");
-    assert.deepEqual(agyCaps, {
+    // Spot-check key runtimes & AgyDriver.capabilities() wiring.
+    const agyDriver = new AgyDriver({ data: "/tmp/stillfail-test-caps" });
+    assert.deepEqual(agyDriver.capabilities(), {
       outlived: true,
       signInExpired: true,
       setModel: true,
       openMeta: true,
       noticeFailure: true,
     });
-    const agyDriver = new AgyDriver({ data: "/tmp/stillfail-test-caps" });
-    assert.deepEqual(agyDriver.capabilities(), agyCaps);
-
-    // Codex and Copilot hot-reload credentials (outlived: false) and support setModel.
-    assert.deepEqual(driverCapabilities("codex"), {
-      outlived: false,
-      signInExpired: false,
-      setModel: true,
-      openMeta: false,
-      noticeFailure: false,
-    });
-    assert.deepEqual(driverCapabilities("copilot"), {
-      outlived: false,
-      signInExpired: false,
-      setModel: true,
-      openMeta: false,
-      noticeFailure: false,
-    });
-
-    // Claude supports outlived (TUI machine token) and setModel.
-    assert.equal(driverCapabilities("claude").outlived, true);
-    assert.equal(driverCapabilities("claude").setModel, true);
-    assert.equal(driverCapabilities("claude").openMeta, false);
-
-    // Minimal drivers (dsh, hermes, pi) declare no optional capabilities.
-    for (const minimal of ["dsh", "hermes", "pi"] as const) {
-      assert.deepEqual(driverCapabilities(minimal), {
-        outlived: false,
-        signInExpired: false,
-        setModel: false,
-        openMeta: false,
-        noticeFailure: false,
-      });
-    }
+    assert.equal(driverCapabilities("grok").openMeta, true);
+    assert.equal(driverCapabilities("pi").openMeta, false);
   });
 
   test("remains backward compatible with drivers/sessions omitting optional capability methods", () => {

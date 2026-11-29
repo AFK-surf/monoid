@@ -1912,10 +1912,10 @@ test "subscription overage credits keep 100% window usable after included subscr
 test "credential_lease: borrowed agy expiry, hot_reloadable eviction, and external non-eviction" {
   let now = 20000000L
 
-  // Borrowed agy: process-bound (hot_reloadable == false), evicted when remaining < AGY_LENT_RENEW_MS
+  // Borrowed agy: process-bound (is_hot_reloadable() == false), evicted when remaining < AGY_LENT_RENEW_MS
   let agy_soon = agy_credential_lease("p-agy-b", Some(now + AGY_LENT_RENEW_MS - 1L), Some(now - 60000L))
   expect(agy_soon.profile_id == "p-agy-b", "profile_id preserved")
-  expect(!agy_soon.hot_reloadable, "borrowed agy is not hot_reloadable")
+  expect(!agy_soon.is_hot_reloadable(), "borrowed agy is not hot_reloadable")
   expect(credential_lease_kind_to_str(agy_soon.kind) == "process_bound", "borrowed agy is process_bound")
   expect(agy_lease_outlived(agy_soon, now), "borrowed agy within renew margin requires eviction")
   expect(!agy_lease_sign_in_expired(agy_soon, now), "not yet within expire margin")
@@ -1940,13 +1940,13 @@ test "credential_lease: borrowed agy expiry, hot_reloadable eviction, and extern
 
   // Own agy / external credential: never evicted and never expired
   let agy_own = agy_credential_lease("p-agy-own", None, None)
-  expect(agy_own.hot_reloadable && credential_lease_kind_to_str(agy_own.kind) == "external", "own agy is external")
+  expect(agy_own.is_hot_reloadable() && credential_lease_kind_to_str(agy_own.kind) == "external", "own agy is external")
   expect(!agy_lease_outlived(agy_own, now), "external lease never evicts")
   expect(!agy_lease_sign_in_expired(agy_own, now), "external lease never expires")
 
   // Hot-reloadable borrowed lease (Codex auth.json / Copilot local door): never requires process eviction
   let codex_hot = hot_reloadable_credential_lease("p-codex-b", Some(now + 1000L), Some(now - 600000L))
-  expect(codex_hot.hot_reloadable && credential_lease_kind_to_str(codex_hot.kind) == "hot_reloadable", "codex borrowed is hot_reloadable")
+  expect(codex_hot.is_hot_reloadable() && credential_lease_kind_to_str(codex_hot.kind) == "hot_reloadable", "codex borrowed is hot_reloadable")
   expect(!credential_lease_needs_eviction(codex_hot, now, AGY_LENT_RENEW_MS), "hot_reloadable never evicts process")
   expect(!credential_lease_lent_expired(codex_hot, now, AGY_LENT_EXPIRE_MARGIN_MS, AGY_LENT_MIN_RUN_MS), "hot_reloadable never triggers lent_expired")
 }
@@ -1957,6 +1957,26 @@ test "driver_capabilities: opening_meta, set_model, outlived, sign_in_expired, a
     agy.outlived && agy.sign_in_expired && agy.set_model && agy.opening_meta && agy.notice_failure,
     "agy enables all 5 capabilities",
   )
+
+  let grok = driver_capabilities(RuntimeKind::Grok)
+  expect(
+    !grok.outlived && !grok.sign_in_expired && grok.set_model && grok.opening_meta && !grok.notice_failure,
+    "grok enables set_model and opening_meta (_meta.rules)",
+  )
+
+  // Verify opening_meta aligns with actual DriverLaunchSpec.opening_meta_json for agy & grok
+  let p_agy = Profile::default("p-agy", Some(RuntimeKind::Agy), "/homes/agy")
+  let o_agy = OpenOptions::{ ..test_opts("chat:c-cap-agy", p_agy, "/ws/agy", "http://127.0.0.1:9000/mcp", "tok"), instructions: "rules" }
+  match build_agy_launch(o_agy) {
+    Ok(spec) => expect(opt_str_is_some(spec.opening_meta_json), "agy launch carries opening_meta_json")
+    Err(e) => panic(e)
+  }
+  let p_grok = make_profile("p-grok", Some(RuntimeKind::Grok), "/homes/grok", true, false, None, AccessKind::ApiProvider, "xai-k", Some("xai"), None, [], None)
+  let o_grok = OpenOptions::{ ..test_opts("chat:c-cap-grok", p_grok, "/ws/grok", "http://127.0.0.1:9000/mcp", "tok"), instructions: "rules" }
+  match build_grok_launch(o_grok) {
+    Ok(spec) => expect(opt_str_is_some(spec.opening_meta_json), "grok launch carries opening_meta_json")
+    Err(e) => panic(e)
+  }
 
   let claude = driver_capabilities(RuntimeKind::Claude)
   expect(
