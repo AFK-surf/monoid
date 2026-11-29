@@ -269,19 +269,44 @@ test "wave_b1_r3 real wire parity: task.files tuples (N3) & sync.changes patch +
     Err(e) => panic("parse_sync_changes_reply failed: " + e)
   }
 
-  // 3. Unified diff `changes.patch` generation & binary `notInPatch` blocking `task.collected`.
-  let bin_b = Bytes::new(3)
-  bin_b[0] = b'A'
-  bin_b[1] = 0.to_byte()
-  bin_b[2] = b'B'
-  let (patch, skipped_bin) = build_unified_changes_patch([
-    ("src/a.txt", Some("hello\n".to_bytes()), Some("hello\nworld\n".to_bytes())),
-    ("bin/img.dat", None, Some(bin_b)),
-  ])
-  wb1_assert(patch.contains("diff --git a/src/a.txt b/src/a.txt"), "patch contains git diff header")
-  wb1_assert(patch.contains("-hello\n") && patch.contains("+world\n"), "patch contains unified hunks")
-  wb1_assert(skipped_bin.length() == 1 && skipped_bin[0] == "bin/img.dat", "binary file recorded in notInPatch")
-  wb1_assert(!should_send_task_collected(true, 0, 0, false, skipped_bin.length()), "notInPatch MUST block task.collected")
+  // 3. P1-1 / P1-2 / P1-3: `git` fail-closed (NEVER falls back to non-Git walk on ls-files failure),
+  //    1h `DIRSYNC_GIT_TIMEOUT_MS`, `GIT_OPTIONAL_LOCKS=0`, and `git diff --binary` args with `--show-prefix`.
+  wb1_assert(DIRSYNC_GIT_TIMEOUT_MS == 3600000L, "DIRSYNC_GIT_TIMEOUT_MS must be 1 hour (3600000ms)")
+  match dirsync_git_extra_env().get("GIT_OPTIONAL_LOCKS") {
+    Some("0") => ()
+    _ => panic("GIT_OPTIONAL_LOCKS=0 must be set for all dirsync git subprocesses")
+  }
+  match classify_git_rev_parse_result(0, "true\nsub/\n") {
+    Ok(Some("sub/")) => ()
+    _ => panic("rev-parse true + prefix must classify as Git worktree")
+  }
+  match classify_git_rev_parse_result(128, "") {
+    Ok(None) => ()
+    _ => panic("rev-parse exit 128 must classify as non-Git dir")
+  }
+  match classify_git_rev_parse_result(-1, "") {
+    Err(e) => wb1_assert(e.contains("refusing to fall back"), "timeout/spawn error must fail closed")
+    Ok(_) => panic("rev-parse timeout/spawn error must NEVER fall back to non-Git walk")
+  }
+  match check_git_ls_files_exit("ls-files -z -s", 1) {
+    Err(e) => wb1_assert(e.contains("refusing to fall back"), "git ls-files non-zero exit must fail closed")
+    Ok(()) => panic("git ls-files failure must NEVER fall back to non-Git walk")
+  }
+  match check_git_ls_files_exit("ls-files -z -m", -1) {
+    Err(e) => wb1_assert(e.contains("refusing to fall back"), "git ls-files timeout must fail closed")
+    Ok(()) => panic("git ls-files timeout must NEVER fall back to non-Git walk")
+  }
+  let diff_args = dirsync_git_diff_args("sub/")
+  let mut saw_binary = false
+  let mut saw_src_prefix = false
+  let mut saw_dst_prefix = false
+  for di in 0..<diff_args.length() {
+    if diff_args[di] == "--binary" { saw_binary = true }
+    if diff_args[di] == "--src-prefix=a/sub/" { saw_src_prefix = true }
+    if diff_args[di] == "--dst-prefix=b/sub/" { saw_dst_prefix = true }
+  }
+  wb1_assert(saw_binary && saw_src_prefix && saw_dst_prefix, "git diff must pass --binary and --src/dst-prefix=a/b/<prefix>")
+  wb1_assert(!should_send_task_collected(true, 0, 0, false, 1), "notInPatch MUST block task.collected")
   wb1_assert(should_send_task_collected(true, 0, 0, false, 0), "clean dir pull with no missing/more/notInPatch allows task.collected")
 
   // 4. `file.get` explicit `eof` & no-progress error + destination safety.

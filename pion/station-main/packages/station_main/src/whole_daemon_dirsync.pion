@@ -29,7 +29,7 @@ pub let DIRSYNC_MAX_SCAN_FILES : Int = 50000
 pub let DIRSYNC_WALK_DEPTH : Int = 32
 pub let DIRSYNC_BACK_MAX_TOTAL_BYTES : Int64 = 1073741824L // 1 GiB total `back` pull cap
 pub let DIRSYNC_PATCH_MAX_BYTES : Int64 = 4194304L // 4 MiB total `sync.changes` patch fetch cap
-pub let DIRSYNC_GIT_TIMEOUT_MS : Int64 = 30000L // 30s per `git` subprocess deadline
+pub let DIRSYNC_GIT_TIMEOUT_MS : Int64 = 3600000L // 1 hour per `git` subprocess deadline (aligned with `dirsync_source.mbt`)
 // Disjoint MuxToken & `station_sys` event_id ranges (clear of 5201..5211 and 1..20 << 32):
 pub let DIRSYNC_TOK_SHELL : Int = 5220
 pub let DIRSYNC_GIT_EV_BASE : Int64 = 21L << 32
@@ -767,92 +767,52 @@ pub fn parse_sync_changes_reply(reply : base_codec::Json) -> Result[SyncChangesR
   Ok(SyncChangesReply::{ base: base, changes: items, more: more })
 }
 
-fn ds_bytes_has_nul(b : Bytes) -> Bool {
-  for i in 0..<b.length() {
-    if b[i] == 0.to_byte() {
-      return true
-    }
+/// Classifies `git rev-parse --is-inside-work-tree --show-prefix` exit status (P1-2):
+/// - `rc == 0` with line 0 == `"true"` -> `Ok(Some(prefix))` (Git worktree)
+/// - `rc == 0` with line 0 != `"true"` or `rc == 128` ("not a git repository") -> `Ok(None)` (non-Git dir)
+/// - any other `rc` (spawn failure, timeout `-1`, etc.) -> `Err(...)` (fail-closed; NEVER silently fall back to non-Git walk).
+pub fn classify_git_rev_parse_result(rc : Int, stdout : String) -> Result[Option[String], String] {
+  if rc == 128 {
+    return Ok(None)
   }
-  false
+  if rc != 0 {
+    return Err("git rev-parse failed (exit " + rc.to_string() + "); refusing to fall back to non-Git walk")
+  }
+  let lines = stdout.split("\n")
+  if lines.length() == 0 || lines[0].trim() != "true" {
+    return Ok(None)
+  }
+  let prefix = if lines.length() > 1 { lines[1].trim() } else { "" }
+  Ok(Some(prefix))
 }
 
-fn ds_split_lines_for_patch(text : String) -> Array[String] {
-  if text.length() == 0 {
-    return []
+/// Fail-closed check for `git ls-files` inside a confirmed Git worktree (P1-2):
+/// any non-zero exit code MUST fail the sync and NEVER fall back to non-Git walk (which could leak gitignored secrets).
+pub fn check_git_ls_files_exit(subcmd : String, rc : Int) -> Result[Unit, String] {
+  if rc != 0 {
+    return Err("git " + subcmd + " failed (exit " + rc.to_string() + "); refusing to fall back to non-Git walk")
   }
-  let raw = text.split("\n")
-  // Drop trailing empty element after final `\n` so line count matches unified diff hunk header.
-  if raw.length() > 0 && raw[raw.length() - 1].length() == 0 {
-    let out : Array[String] = []
-    for i in 0..<(raw.length() - 1) {
-      out.push(raw[i])
-    }
-    return out
-  }
-  raw
+  Ok(())
 }
 
-/// Builds a `git apply`-compatible unified diff `changes.patch` from `(path, old_bytes, new_bytes)`.
-/// Binary files (containing NUL) are omitted from the patch and returned in `not_in_patch`.
-pub fn build_unified_changes_patch(
-  diffs : Array[(String, Option[Bytes], Option[Bytes])],
-) -> (String, Array[String]) {
-  let sb = StringBuilder::new()
-  let skipped_bin : Array[String] = []
-  for i in 0..<diffs.length() {
-    let (path, old_opt, new_opt) = diffs[i]
-    let old_bin = match old_opt { Some(b) => ds_bytes_has_nul(b), None => false }
-    let new_bin = match new_opt { Some(b) => ds_bytes_has_nul(b), None => false }
-    if old_bin || new_bin {
-      skipped_bin.push(path)
-      continue
-    }
-    let old_lines = match old_opt { Some(b) => ds_split_lines_for_patch(b.to_string()), None => [] }
-    let new_lines = match new_opt { Some(b) => ds_split_lines_for_patch(b.to_string()), None => [] }
-    sb.write_string("diff --git a/")
-    sb.write_string(path)
-    sb.write_string(" b/")
-    sb.write_string(path)
-    sb.write_string("\n")
-    match old_opt {
-      None => sb.write_string("--- /dev/null\n")
-      Some(_) => {
-        sb.write_string("--- a/")
-        sb.write_string(path)
-        sb.write_string("\n")
-      }
-    }
-    match new_opt {
-      None => sb.write_string("+++ /dev/null\n")
-      Some(_) => {
-        sb.write_string("+++ b/")
-        sb.write_string(path)
-        sb.write_string("\n")
-      }
-    }
-    let old_start = if old_lines.length() == 0 { 0 } else { 1 }
-    let new_start = if new_lines.length() == 0 { 0 } else { 1 }
-    sb.write_string("@@ -")
-    sb.write_string(old_start.to_string())
-    sb.write_string(",")
-    sb.write_string(old_lines.length().to_string())
-    sb.write_string(" +")
-    sb.write_string(new_start.to_string())
-    sb.write_string(",")
-    sb.write_string(new_lines.length().to_string())
-    sb.write_string(" @@\n")
-    for oi in 0..<old_lines.length() {
-      sb.write_string("-")
-      sb.write_string(old_lines[oi])
-      sb.write_string("\n")
-    }
-    for ni in 0..<new_lines.length() {
-      sb.write_string("+")
-      sb.write_string(new_lines[ni])
-      sb.write_string("\n")
-    }
-  }
-  (sb.to_string(), skipped_bin)
+/// Extra environment variables applied to every dirsync `git` subprocess (1:1 with `dirsync_source.mbt`).
+pub fn dirsync_git_extra_env() -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  m.set("GIT_OPTIONAL_LOCKS", "0")
+  m.set("GIT_TERMINAL_PROMPT", "0")
+  m
+}
+
+/// Canonical `git diff --binary` arguments matching `station/src/jobs/dirsync.ts:104` `patchOf`.
+pub fn dirsync_git_diff_args(prefix : String) -> Array[String] {
+  [
+    "-c", "core.autocrlf=false",
+    "-c", "core.symlinks=true",
+    "-c", "core.filemode=true",
+    "diff", "--binary",
+    "--src-prefix=a/" + prefix,
+    "--dst-prefix=b/" + prefix,
+  ]
 }
 
 /// Decides whether `task.collected` may safely release the remote mirror (N3 + N4):
@@ -1157,10 +1117,10 @@ fn ds_spawn_git(
   let opts = station_sys::SpawnOptions::{
     program: "git",
     args: argv,
-    env: None,
+    env: Some(cli_build_clean_git_env(Some(dirsync_git_extra_env()))),
     cwd: dir_path,
     new_pgid: false,
-    strip_malloc_space_efficient: false,
+    strip_malloc_space_efficient: true,
     pipe_stdin: false,
     pipe_stdout: true,
     pipe_stderr: false,
@@ -1919,24 +1879,36 @@ fn ds_resolve_submodules_async(
   prefix : String,
   links : Array[(String, String)],
   job : ActiveDirsyncJob,
-  on_done : () -> Unit,
+  on_done : (Result[Unit, String]) -> Unit,
 ) -> Unit {
   if links.length() == 0 {
-    on_done()
+    on_done(Ok(()))
     return
   }
   ds_spawn_git(table, dir_path, ["config", "-z", "--blob", ":.gitmodules", "--get-regexp", "^submodule\\..*\\.(path|url)$"], fn(lrc : Int, lout : Bytes) -> Unit {
+    if lrc < 0 || lrc >= 2 {
+      on_done(Err("git config .gitmodules failed (exit " + lrc.to_string() + ")"))
+      return
+    }
     let listed = if lrc == 0 { parse_git_config_z(lout.to_string()) } else { Map::new() }
     ds_spawn_git(table, dir_path, ["config", "-z", "--get-regexp", "^submodule\\..*\\.url$"], fn(orc : Int, oout : Bytes) -> Unit {
+      if orc < 0 || orc >= 2 {
+        on_done(Err("git config submodule url failed (exit " + orc.to_string() + ")"))
+        return
+      }
       let own = if orc == 0 { parse_git_config_z(oout.to_string()) } else { Map::new() }
       ds_spawn_git(table, dir_path, ["config", "--get", "remote.origin.url"], fn(rrc : Int, rout : Bytes) -> Unit {
+        if rrc < 0 || rrc >= 2 {
+          on_done(Err("git config remote.origin.url failed (exit " + rrc.to_string() + ")"))
+          return
+        }
         let origin = if rrc == 0 { rout.to_string().trim() } else { "" }
         let (resolved, skipped) = resolve_dirsync_submodules(prefix, links, listed, own, origin)
         job.submodules = resolved
         for si in 0..<skipped.length() {
           job.skipped.push(skipped[si])
         }
-        on_done()
+        on_done(Ok(()))
       })
     })
   })
@@ -1980,20 +1952,24 @@ fn ds_list_local_async(
     )
   }
   ds_spawn_git(table, job.dir_path, ["rev-parse", "--is-inside-work-tree", "--show-prefix"], fn(rc : Int, out : Bytes) -> Unit {
-    if rc != 0 {
-      run_non_git()
-      return
-    }
-    let lines = out.to_string().split("\n")
-    if lines.length() == 0 || lines[0].trim() != "true" {
-      run_non_git()
-      return
-    }
-    let prefix = if lines.length() > 1 { lines[1].trim() } else { "" }
-    ds_spawn_git(table, job.dir_path, ["ls-files", "-z", "-m"], fn(mrc : Int, mout : Bytes) -> Unit {
-      if mrc != 0 {
+    let prefix = match classify_git_rev_parse_result(rc, out.to_string()) {
+      Err(why) => {
+        ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+        return
+      }
+      Ok(None) => {
         run_non_git()
         return
+      }
+      Ok(Some(p)) => p
+    }
+    ds_spawn_git(table, job.dir_path, ["ls-files", "-z", "-m"], fn(mrc : Int, mout : Bytes) -> Unit {
+      match check_git_ls_files_exit("ls-files -z -m", mrc) {
+        Err(why) => {
+          ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+          return
+        }
+        Ok(()) => ()
       }
       let mod_paths = parse_git_ls_files_z_paths(mout.to_string())
       let mod_set : Map[String, Bool] = Map::new()
@@ -2001,15 +1977,21 @@ fn ds_list_local_async(
         mod_set.set(mod_paths[mi], true)
       }
       ds_spawn_git(table, job.dir_path, ["ls-files", "-z", "-s"], fn(src : Int, sout : Bytes) -> Unit {
-        if src != 0 {
-          run_non_git()
-          return
+        match check_git_ls_files_exit("ls-files -z -s", src) {
+          Err(why) => {
+            ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+            return
+          }
+          Ok(()) => ()
         }
         let (staged, sub_links) = parse_git_ls_files_s(sout.to_string())
         ds_spawn_git(table, job.dir_path, ["ls-files", "-z", "-o", "--exclude-standard"], fn(orc : Int, oout : Bytes) -> Unit {
-          if orc != 0 {
-            run_non_git()
-            return
+          match check_git_ls_files_exit("ls-files -z -o --exclude-standard", orc) {
+            Err(why) => {
+              ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, why)
+              return
+            }
+            Ok(()) => ()
           }
           let untracked = parse_git_ls_files_z_paths(oout.to_string())
           let to_hash : Array[String] = []
@@ -2049,7 +2031,12 @@ fn ds_list_local_async(
           ds_scan_batches_async(ctx, fs, table, job.dir_path, to_hash, 0, job.local_files, job.skipped, fn(sres : Result[Unit, String]) -> Unit {
             match sres {
               Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, e)
-              Ok(()) => ds_resolve_submodules_async(table, job.dir_path, prefix, sub_links, job, finish_scan)
+              Ok(()) => ds_resolve_submodules_async(table, job.dir_path, prefix, sub_links, job, fn(sub_res : Result[Unit, String]) -> Unit {
+                match sub_res {
+                  Err(e) => ds_fail_job(ctx, mcp_srv, mcp_cb, mcp_pending, fs, remote_outbox, table, job, e)
+                  Ok(()) => finish_scan()
+                }
+              })
             }
           })
         })
@@ -2235,7 +2222,7 @@ struct BackPullState {
   mut changes_idx : Int
   mut changes_more : Bool
   mut patch_fetched_bytes : Int64
-  patch_diffs : Array[(String, Option[Bytes], Option[Bytes])]
+  patch_items : Array[(SyncChangeItem, Option[Bytes])]
   not_in_patch : Array[String]
   mut patch_path : Option[String]
   on_complete : () -> Unit
@@ -2341,19 +2328,42 @@ fn back_pull_maybe_collect(
   back_pull_deliver_and_finish(core, remote_outbox, table, st)
 }
 
-fn back_pull_write_patch(
+fn back_pull_stage_scratch_entry(
+  fs : station_jobs::FsPort,
+  scratch : String,
+  rel : String,
+  content : Option[Bytes],
+  mode : String,
+) -> Bool {
+  let abs = nodepath::join(fs.sep, [scratch, rel])
+  let _ = (fs.remove_file)(abs)
+  match content {
+    None => true
+    Some(data) => {
+      let parent = nodepath::dirname(fs.sep, abs)
+      if !(fs.mkdir_p)(parent) {
+        return false
+      }
+      if mode == station_jobs::DIRSYNC_LINK_MODE {
+        station_sys::symlink(data.to_string(), abs, is_dir=false)
+      } else {
+        let perm = if mode == station_jobs::DIRSYNC_EXEC_MODE { 0x1ED } else { 0x1A4 }
+        (fs.write_file_mode)(abs, data, perm, false)
+      }
+    }
+  }
+}
+
+fn back_pull_publish_patch_bytes(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   fs : station_jobs::FsPort,
   remote_outbox : station_whole::RemoteTaskOutbox,
   table : ActiveDirsyncTable,
   st : BackPullState,
+  patch_bytes : Bytes,
 ) -> Unit {
-  let (patch_text, skipped_bin) = build_unified_changes_patch(st.patch_diffs)
-  for bi in 0..<skipped_bin.length() {
-    st.not_in_patch.push(skipped_bin[bi])
-  }
-  if patch_text.length() == 0 {
+  if patch_bytes.length() == 0 {
     back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
     return
   }
@@ -2384,7 +2394,7 @@ fn back_pull_write_patch(
               back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
             }
             Ok(pfd) => {
-              match station_sys::file_pwrite(pfd, 0L, patch_text.to_bytes()) {
+              match station_sys::file_pwrite(pfd, 0L, patch_bytes) {
                 Err(_) => {
                   let _ = station_sys::file_rw_close(pfd)
                   let _ = station_sys::unlink_under_nofollow(st.ws_root, part_rel)
@@ -2421,6 +2431,195 @@ fn back_pull_write_patch(
       }
     }
   }
+}
+
+/// Async `git diff --binary` patch generation (1:1 with `station/src/jobs/dirsync.ts:49-109` `patchOf`):
+/// resolves `before` off the main loop via `fs.scan` + `fs.bytes` (never following symlinks) or
+/// `git cat-file blob <old>`, stages before/after in a scratch git repo, and runs `git diff --binary`.
+fn back_pull_stage_before_next(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+  dir_path : String,
+  prefix : String,
+  scratch : String,
+  idx : Int,
+  kept : Array[(SyncChangeItem, Option[Bytes])],
+) -> Unit {
+  if idx >= st.patch_items.length() {
+    if kept.length() == 0 {
+      let _ = (fs.remove_dir_all)(scratch)
+      back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+      return
+    }
+    let add_args : Array[String] = [
+      "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true",
+      "add", "-A",
+    ]
+    ds_spawn_git(table, scratch, add_args, fn(arc : Int, _aout : Bytes) -> Unit {
+      if arc != 0 {
+        let _ = (fs.remove_dir_all)(scratch)
+        st.failed.push("changes.patch (git add failed)")
+        back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+        return
+      }
+      for ki in 0..<kept.length() {
+        let (item, after_opt) = kept[ki]
+        let amode = match item.new_mode {
+          Some(m) if m.length() > 0 => m
+          _ => item.old_mode
+        }
+        if !back_pull_stage_scratch_entry(fs, scratch, item.path, after_opt, amode) {
+          let _ = (fs.remove_dir_all)(scratch)
+          st.failed.push("changes.patch (failed to stage after for " + item.path + ")")
+          back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+          return
+        }
+      }
+      ds_spawn_git(table, scratch, dirsync_git_diff_args(prefix), fn(drc : Int, dout : Bytes) -> Unit {
+        let _ = (fs.remove_dir_all)(scratch)
+        if drc != 0 {
+          st.failed.push("changes.patch (git diff failed)")
+          back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+          return
+        }
+        back_pull_publish_patch_bytes(ctx, core, fs, remote_outbox, table, st, dout)
+      })
+    })
+    return
+  }
+  let (item, after_opt) = st.patch_items[idx]
+  let on_before = fn(before_opt : Option[Bytes]) -> Unit {
+    match before_opt {
+      None => {
+        st.not_in_patch.push(item.path)
+        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, idx + 1, kept)
+      }
+      Some(before_bytes) => {
+        if back_pull_stage_scratch_entry(fs, scratch, item.path, Some(before_bytes), item.old_mode) {
+          kept.push((item, after_opt))
+        } else {
+          st.not_in_patch.push(item.path)
+        }
+        back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, idx + 1, kept)
+      }
+    }
+  }
+  let fallback_cat_file = fn() -> Unit {
+    if item.old_hash.length() == 0 {
+      on_before(None)
+      return
+    }
+    ds_spawn_git(table, dir_path, ["cat-file", "blob", item.old_hash], fn(crc : Int, cout : Bytes) -> Unit {
+      if crc == 0 && station_jobs::dirsync_blob_id(cout) == item.old_hash {
+        on_before(Some(cout))
+      } else {
+        on_before(None)
+      }
+    })
+  }
+  let abs = nodepath::join(fs.sep, [dir_path, item.path])
+  // Check local `lstat` + streaming SHA-1 off the main loop via `fs.scan` (never follows symlinks).
+  ds_call_shell(
+    ctx,
+    table,
+    "fs.scan",
+    base_codec::json_obj([
+      ("paths", base_codec::json_arr([base_codec::json_str(abs)])),
+      ("hash", base_codec::json_bool(true)),
+      ("most", base_codec::json_int64(DIRSYNC_PATCH_MAX_BYTES)),
+    ]),
+    fn(sd : host_shim::ShellDone) -> Unit {
+      match builders_core::decode_shell_done(sd) {
+        Ok((Some(base_codec::Json::Arr(got)), _)) if got.length() == 1 => {
+          let ent = got[0]
+          let kind = dm_json_str(ent, "kind")
+          if kind == "link" {
+            let link_t = dm_json_str(ent, "link")
+            let lb = link_t.to_bytes()
+            if station_jobs::dirsync_blob_id(lb) == item.old_hash {
+              on_before(Some(lb))
+            } else {
+              fallback_cat_file()
+            }
+          } else if kind == "file" && dm_json_str(ent, "hash") == item.old_hash {
+            ds_call_shell(
+              ctx,
+              table,
+              "fs.bytes",
+              base_codec::json_obj([("path", base_codec::json_str(abs))]),
+              fn(bd : host_shim::ShellDone) -> Unit {
+                match builders_core::decode_shell_done(bd) {
+                  Ok((Some(base_codec::Json::Str(hex)), _)) => match ds_hex_to_bytes(hex) {
+                    Some(b) if station_jobs::dirsync_blob_id(b) == item.old_hash => on_before(Some(b))
+                    _ => fallback_cat_file()
+                  }
+                  _ => fallback_cat_file()
+                }
+              },
+            )
+          } else {
+            fallback_cat_file()
+          }
+        }
+        _ => fallback_cat_file()
+      }
+    },
+  )
+}
+
+fn back_pull_run_git_patch(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  fs : station_jobs::FsPort,
+  remote_outbox : station_whole::RemoteTaskOutbox,
+  table : ActiveDirsyncTable,
+  st : BackPullState,
+) -> Unit {
+  if st.patch_items.length() == 0 {
+    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+    return
+  }
+  let dir_path = match st.dir_path {
+    Some(dp) if dp.length() > 0 => dp
+    _ => {
+      st.failed.push("changes.patch (missing local dir)")
+      back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+      return
+    }
+  }
+  let sfx = match station_sys::random_bytes(6) {
+    Ok(b) => dm_bytes_to_hex(b)
+    Err(_) => host_shim::now_ms().to_string()
+  }
+  let scratch = nodepath::join(fs.sep, [ctx.args.data, "run", "dirsync-tmp", "patch-" + sfx])
+  if !(fs.mkdir_p)(scratch) {
+    st.failed.push("changes.patch (failed to create scratch dir)")
+    back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+    return
+  }
+  ds_spawn_git(table, dir_path, ["rev-parse", "--is-inside-work-tree", "--show-prefix"], fn(prc : Int, pout : Bytes) -> Unit {
+    let prefix = match classify_git_rev_parse_result(prc, pout.to_string()) {
+      Ok(Some(p)) => p
+      _ => ""
+    }
+    let init_args : Array[String] = [
+      "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true",
+      "init", "-q",
+    ]
+    ds_spawn_git(table, scratch, init_args, fn(irc : Int, _iout : Bytes) -> Unit {
+      if irc != 0 {
+        let _ = (fs.remove_dir_all)(scratch)
+        st.failed.push("changes.patch (git init failed)")
+        back_pull_maybe_collect(ctx, core, remote_outbox, table, st)
+        return
+      }
+      back_pull_stage_before_next(ctx, core, fs, remote_outbox, table, st, dir_path, prefix, scratch, 0, [])
+    })
+  })
 }
 
 fn back_pull_fetch_change_file(
@@ -2475,11 +2674,7 @@ fn back_pull_fetch_change_file(
               }
               if eof {
                 let after = ds_concat_bytes(chunks)
-                let old_bytes : Option[Bytes] = match st.dir_path {
-                  Some(dp) => (fs.read_bytes)(nodepath::join(fs.sep, [dp, item.path]))
-                  None => None
-                }
-                st.patch_diffs.push((item.path, old_bytes, Some(after)))
+                st.patch_items.push((item, Some(after)))
                 st.changes_idx = st.changes_idx + 1
                 back_pull_next_change(ctx, core, fs, remote_outbox, table, st)
               } else {
@@ -2503,19 +2698,14 @@ fn back_pull_next_change(
 ) -> Unit {
   while st.changes_idx < st.changes_items.length() {
     let item = st.changes_items[st.changes_idx]
-    let old_bytes : Option[Bytes] = match st.dir_path {
-      Some(dp) => (fs.read_bytes)(nodepath::join(fs.sep, [dp, item.path]))
-      None => None
-    }
     match item.new_mode {
       Some(nm) if nm == station_jobs::DIRSYNC_LINK_MODE => {
-        st.patch_diffs.push((item.path, old_bytes, Some(item.link_target.to_bytes())))
+        st.patch_items.push((item, Some(item.link_target.to_bytes())))
         st.changes_idx = st.changes_idx + 1
       }
       _ => match item.new_hash {
         None => {
-          // Deleted on remote mirror.
-          st.patch_diffs.push((item.path, old_bytes, None))
+          st.patch_items.push((item, None))
           st.changes_idx = st.changes_idx + 1
         }
         Some(_) => {
@@ -2530,7 +2720,7 @@ fn back_pull_next_change(
       }
     }
   }
-  back_pull_write_patch(ctx, core, fs, remote_outbox, table, st)
+  back_pull_run_git_patch(ctx, core, fs, remote_outbox, table, st)
 }
 
 fn back_pull_sync_changes(
@@ -2773,7 +2963,7 @@ pub fn start_back_artifacts_pull(
     changes_idx: 0,
     changes_more: false,
     patch_fetched_bytes: 0L,
-    patch_diffs: [],
+    patch_items: [],
     not_in_patch: [],
     patch_path: None,
     on_complete: on_complete,
