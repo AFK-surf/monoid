@@ -114,3 +114,170 @@ test('words with no ligatures (letter spacing) are measured the same way', () =>
   const segs = [...text];
   assert.deepEqual(advances, segs.map((c) => own(c)));
 });
+
+test('long unbroken ASCII URL/path/JSON is measured in O(L), not O(L^2), with exact advances', () => {
+  const url = 'https://app.still.fail/o/01M3HNG540559HJG7H4RCWW0TE/021f71b0713034920b2879b925aaaf3f6e177668046da38347495a3fe573904b/AVTo';
+  const b = browser();
+  const advances = shaped(b.H, url);
+  assert.deepEqual(advances, prefixAdvances(url));
+  // O(L^2) would measure ~120 prefixes (~7260 chars); pairwise + wholeW measures unique chars + unique pairs + whole word once.
+  assert.ok(b.measured.chars < 4 * url.length, `expected O(L) chars measured, got ${b.measured.chars}`);
+  // Repeat call on same URL must not explode calls either; repeated shorter words hit wordAdv with 0 measureText calls.
+  const b2 = browser();
+  const prose = 'AVATAR Total To AVATAR Total To';
+  assert.deepEqual(shaped(b2.H, prose), prefixAdvances(prose));
+  const afterFirst = b2.measured.calls;
+  assert.deepEqual(shaped(b2.H, prose), prefixAdvances(prose));
+  assert.equal(b2.measured.calls, afterFirst, 'warm repeated words make 0 measureText calls');
+});
+
+test('3-char ligature width divergence triggers exact prefix fallback and caches the fallback', () => {
+  const trigramWidth = (s) => {
+    let w = modelWidth(s);
+    for (let i = 0; i + 2 < s.length; i++) {
+      if (s.slice(i, i + 3) === 'ffi') w -= 2.5;
+    }
+    return w;
+  };
+  const element = () => ({
+    style: {}, listeners: new Map(),
+    addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
+  });
+  let calls = 0;
+  const ctx2d = { font: '', measureText(s) {
+    calls++;
+    return { width: trigramWidth(s), actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 };
+  } };
+  const document = { createElement: () => ({ ...element(), getContext: () => ctx2d }),
+    getElementById: () => element(), addEventListener() {} };
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 }, requestAnimationFrame() {} };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+
+  const word = 'office';
+  const expected = (() => {
+    const xs = [];
+    for (let i = 0; i < word.length; i++) xs[i] = trigramWidth(word.slice(0, i + 1)) - trigramWidth(word[i]);
+    return xs.map((x, i) => Math.max(0, (i + 1 < word.length ? xs[i + 1] : trigramWidth(word)) - x));
+  })();
+  assert.deepEqual(shaped(H, word), expected, '3-char ligature falls back to exact prefix advances');
+  const callsAfterFirst = calls;
+  assert.deepEqual(shaped(H, word), expected, 'cached fallback stays exact');
+  assert.equal(calls, callsAfterFirst, 'warm fallback word makes 0 measureText calls');
+});
+
+test('style & 8 (no ligatures) and style & 32 (tabular digits) stay isolated across wordAdv cache', () => {
+  const b = browser();
+  // 'AV' has -1 kerning under style=0, 0 kerning under style=8
+  assert.deepEqual(shaped(b.H, 'AV', 0), [7, 8]);
+  assert.deepEqual(shaped(b.H, 'AV', 8), [8, 8]);
+  assert.deepEqual(shaped(b.H, 'AV', 0), [7, 8]);
+  // Tabular digits (style=32) vs regular (style=0): custom model where '1' is narrower than '8'
+  const element = () => ({ style: {}, addEventListener() {} });
+  let tabCalls = 0;
+  const ctx2d = { font: '', measureText(s) {
+    tabCalls++;
+    let w = 0;
+    for (const ch of s) w += ch === '1' ? 5 : ch === '8' ? 10 : 8;
+    return { width: w, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 };
+  } };
+  const document = { createElement: () => ({ ...element(), getContext: () => ctx2d }),
+    getElementById: () => element(), addEventListener() {} };
+  const win = { ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    Intl, queueMicrotask, devicePixelRatio: 1, performance: { now: () => 0 }, requestAnimationFrame() {} };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  assert.deepEqual(shaped(H, '18A', 0), [5, 10, 8]);
+  assert.deepEqual(shaped(H, '18A', 32), [10, 10, 8]);
+  assert.deepEqual(shaped(H, '18A', 0), [5, 10, 8]);
+  const beforeDigits = tabCalls;
+  shaped(H, '1111111111', 32);
+  assert.ok(tabCalls - beforeDigits <= 2, `tabWidth should be cached per font, saw ${tabCalls - beforeDigits} calls`);
+});
+
+test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases, and color glyphs still scan pixels', async () => {
+  const element = () => ({ style: {}, addEventListener() {} });
+  let measureCalls = 0, getImageDataCalls = 0;
+  const uploadedSources = [];
+  const gl = new Proxy({}, { get(_, name) {
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'texSubImage2D') return (...args) => uploadedSources.push(args.at(-1));
+    if (typeof name === 'string' && /^[A-Z0-9_]+$/.test(name)) return 1;
+    return () => ({});
+  } });
+  const mainCanvas = { ...element(), width: 0, height: 0, getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 256, height: 256, left: 0, top: 0 }) };
+  const canvases = [];
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText(s) {
+      measureCalls++;
+      return { width: 10, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 9, actualBoundingBoxAscent: 11, actualBoundingBoxDescent: 3 };
+    },
+    clearRect() {},
+    fillText() {},
+    getImageData(x, y, w, h) {
+      getImageDataCalls++;
+      const data = new Uint8ClampedArray(w * h * 4);
+      // Mark one bright orange pixel to verify color detection
+      data[0] = 255; data[1] = 128; data[2] = 0; data[3] = 255;
+      return { data, width: w, height: h };
+    },
+  };
+  const fonts = new Set();
+  const document = {
+    ...element(), fonts, body: element(), title: '',
+    createElement: (tag) => {
+      const c = { ...element(), width: 0, height: 0, getContext: () => ctx2d };
+      if (tag === 'canvas') canvases.push(c);
+      return c;
+    },
+    getElementById: (id) => id === 'c' ? mainCanvas : element(),
+  };
+  const win = {
+    ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
+    Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {},
+    FontFace: class { load() { return Promise.resolve(this); } },
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  const out = new Float64Array(8);
+
+  // Monochrome Han char across all 4 subpixel phases: 1 measureText, 0 getImageData, uploads rc directly
+  const baseKey = H.textKey('中', 16, 400, 0);
+  measureCalls = 0; getImageDataCalls = 0; uploadedSources.length = 0;
+  for (let sub = 0; sub < 4; sub++) {
+    const k = baseKey | (sub << 26);
+    H.glyph(k, out);
+    assert.equal(out[6], 0, 'Han glyph is monochrome');
+    H.glyphPut(k, sub * 40, 0);
+  }
+  assert.equal(measureCalls, 1, 'bounds cached across all 4 subpixel phases');
+  assert.equal(getImageDataCalls, 0, 'monochrome glyph skips getImageData');
+  assert.equal(uploadedSources.length, 4);
+  const rc = canvases[1];
+  for (const src of uploadedSources) assert.equal(src, rc, 'monochrome glyph uploads rc canvas directly');
+
+  // Color-capable emoji/symbols still run getImageData and detect color=1
+  for (const ch of ['🔥', '©', '®', '〰', '〽', '1️⃣']) {
+    const prev = getImageDataCalls;
+    const k = H.textKey(ch, 16, 400, 0);
+    H.glyph(k, out);
+    assert.equal(getImageDataCalls, prev + 1, `${ch} must run getImageData`);
+    assert.equal(out[6], 1, `${ch} detects color`);
+    H.glyphPut(k, 0, 64);
+    assert.ok(uploadedSources.at(-1) !== rc && uploadedSources.at(-1).data, `${ch} uploads ImageData`);
+  }
+
+  // Face change invalidates cached bounds (boundsGen++)
+  H.faceAddBytes(1, new Uint8Array(4), 400);
+  await new Promise((r) => setTimeout(r, 0));
+  const beforeAfterFace = measureCalls;
+  H.glyph(baseKey, out);
+  assert.equal(measureCalls, beforeAfterFace + 1, 'face change invalidates cached glyph bounds');
+});
