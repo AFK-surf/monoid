@@ -3964,10 +3964,14 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double) -> Bool {
   let sc = self.scale
   let n = b.glyphs.length()
   let zoom = words_zoom.val
-  if paint_phase.val == 1 && n >= paint_ahead_min_batch && words_ahead_able() {
+  if paint_phase.val == 1 && n >= paint_ahead_min_batch && paint_ahead_able() {
+    let has_kept = b.kept.length() == n
     for i in 0..<n {
       let gl = b.glyphs[i]
       let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
+      if has_kept && key == b.kept[i].0 {
+        continue
+      }
       paint_ahead_push(key)
     }
     paint_ahead_flush()

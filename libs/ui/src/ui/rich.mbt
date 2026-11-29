@@ -2126,7 +2126,7 @@ fn Ctx::emit_rich_glyphs(
     rn >= paint_ahead_min_batch &&
     !rec_whole.val &&
     glyph_look.val is None &&
-    words_ahead_able() {
+    paint_ahead_able() {
     for c in 0..<rn {
       let key = lay.keys[c]
       if key < 0 {

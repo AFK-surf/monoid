@@ -1319,7 +1319,7 @@ fn Ctx::emit_text(
     n >= paint_ahead_min_batch &&
     !rec_whole.val &&
     glyph_look.val is None &&
-    words_ahead_able() {
+    paint_ahead_able() {
     for c in 0..<n {
       let base_key = keys[c]
       if base_key < 0 {

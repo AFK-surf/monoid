@@ -1131,11 +1131,11 @@ test "words_ahead retries exact phased keys at same origin_x without glyph_moves
 }
 
 ///|
-test "mid-paint view_rephase dispatches batch glyphs_ahead for shifted cached ViewBlock with zero duplicates" {
+test "mid-paint view_rephase dispatches batch glyphs_ahead on Windows only and skips unchanged kept glyphs" {
   let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: false }
   let sample = "缓存块平移子像素重排批量预热验证"
   let shift_x = @signals.signal(16.0)
-  let t = Tester::new(fn(_c) {  }, w=400.0, h=120.0, scale=2.0)
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=120.0, scale=2.0, platform=3)
   set_view_app(fn(root) {
     root.box(fn(p) {
       p.width(Is(Some(400.0))).padding(By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) })) |> ignore
@@ -1167,11 +1167,11 @@ test "mid-paint view_rephase dispatches batch glyphs_ahead for shifted cached Vi
 }
 
 ///|
-test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blocks with zero duplicates" {
+test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blocks on Windows with zero duplicates" {
   let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: true }
   let asked : Array[Int] = []
   fake_ahead.val = Some(asked)
-  let t = Tester::new(fn(_c) {  }, w=361.0, h=240.0, scale=2.0)
+  let t = Tester::new(fn(_c) {  }, w=361.0, h=240.0, scale=2.0, platform=3)
   t.latin_advances(
     FixedArray::makei(95, fn(i) { 0.45 + (i % 7).to_double() * 0.037 }),
     FixedArray::makei(95, fn(i) { 0.48 + (i % 5).to_double() * 0.041 }),
@@ -1223,12 +1223,13 @@ test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blo
 }
 
 ///|
-test "mid-paint prewarm skips glyphs_by callback blocks and undoes tiny (< 4) batch marks cleanly" {
+test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, and undoes tiny (< 4) marks" {
   let look = { ..@view.words_plain, size: 15.0, line: 22.0, wrap: false }
   let asked : Array[Int] = []
   let seen_indices : Array[Int] = []
-  let t = Tester::new(fn(_c) {  }, w=300.0, h=120.0, scale=2.0)
-  // 1. Tiny batch (< 4) undoes optimistic paint_ahead_asked marks so a larger block later in the frame can batch them.
+  let t = Tester::new(fn(_c) {  }, w=300.0, h=120.0, scale=2.0, platform=3)
+  // 1. Tiny batch (< 4) undoes optimistic paint_ahead_asked marks so a larger block later in the frame can batch them;
+  //    batch >= 4 dispatches in reverse order so workers meet UI scan in the middle.
   fake_ahead.val = Some(asked)
   paint_ahead_clear()
   paint_ahead_push(101)
@@ -1240,7 +1241,7 @@ test "mid-paint prewarm skips glyphs_by callback blocks and undoes tiny (< 4) ba
   paint_ahead_push(103)
   paint_ahead_push(104)
   paint_ahead_flush()
-  assert_eq(asked, [101, 102, 103, 104])
+  assert_eq(asked, [104, 103, 102, 101])
   paint_ahead_clear()
   asked.clear()
 
@@ -1266,4 +1267,82 @@ test "mid-paint prewarm skips glyphs_by callback blocks and undoes tiny (< 4) ba
   t.draw()
   fake_ahead.val = None
   assert_eq(seen_indices, [0, 1, 2, 3, 4, 5, 6, 7])
+}
+
+///|
+test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole, zoom, carried, and glyphs_forget" {
+  let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: false }
+  // 1. Non-Windows platforms (macOS=0, iOS=1, Android=2, Linux=5) must keep paint_ahead_able() == false.
+  for plat in [0, 1, 2, 5] {
+    let asked : Array[Int] = []
+    fake_ahead.val = Some(asked)
+    let _t = Tester::new(fn(_c) {  }, w=360.0, h=120.0, scale=2.0, platform=plat)
+    assert_false(paint_ahead_able(), msg="platform \{plat}: expected paint_ahead_able == false")
+    fake_ahead.val = None
+  }
+  // Verify macOS view_rephase does NOT emit mid-paint h_glyphs_ahead.
+  let shift_x = @signals.signal(16.0)
+  let t_mac = Tester::new(fn(_c) {  }, w=400.0, h=120.0, scale=2.0, platform=0)
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(400.0))).padding(By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) })) |> ignore
+      p.box(fn(v) { v.words(Is("非Windows平台不触发绘制期补预热"), look~) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t_mac.draw()
+  let mac_asked : Array[Int] = []
+  fake_ahead.val = Some(mac_asked)
+  shift_x.set(16.0 + 0.25 / 2.0)
+  t_mac.draw()
+  fake_ahead.val = None
+  assert_eq(mac_asked.length(), 0, msg="expected zero mid-paint dispatches on macOS")
+
+  // 2. Windows: paint_ahead_able == true, glyphs_forget clears paint_ahead_asked, rec_whole suppresses prewarm,
+  //    and glyphs_carried != 0 produces exact painted phases.
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  let t_win = Tester::new(fn(_c) {  }, w=360.0, h=120.0, scale=2.0, platform=3)
+  assert_true(paint_ahead_able())
+  paint_ahead_note(777)
+  assert_true(paint_ahead_asked.contains(777))
+  glyphs_forget()
+  assert_false(paint_ahead_asked.contains(777))
+
+  // rec_whole == true suppresses emit_text mid-paint prewarm.
+  let tl = layout_text("整行录制跳过预扫测试文字", 15.3, 400, 320.0, false)
+  glyphs_ahead()
+  paint_ahead_clear()
+  asked.clear()
+  let prev_phase = paint_phase.val
+  let prev_rec = rec_whole.val
+  paint_phase.val = 1
+  rec_whole.val = true
+  g().emit_text(tl, 0.25 / 2.0, 0.0, 0xFF000000L, 1.0)
+  rec_whole.val = prev_rec
+  paint_phase.val = prev_phase
+  assert_eq(asked.length(), 0, msg="expected rec_whole == true to skip mid-paint prewarm")
+
+  // glyphs_carried[0] != 0.0 + take_picture (words_zoom != 1.0) on Windows prewarms exact painted phases.
+  let shot_asked : Array[Int] = []
+  fake_ahead.val = Some(shot_asked)
+  let got_shot : Ref[Bool] = Ref(false)
+  take_picture("perf70_win_shot", 240.0, fn(b) {
+    b.box(fn(v) {
+      v
+      .width(Is(Some(240.0)))
+      .words_centered(Is(true))
+      .words(Is("截图缩放居中绘制期补预热"), look~)
+      |> ignore
+    })
+    |> ignore
+  }, fn(_png) { got_shot.val = true }, scale=3.0)
+  t_win.draw()
+  fake_ahead.val = None
+  assert_true(got_shot.val)
+  let seen_shot : Map[Int, Bool] = Map([])
+  for k in shot_asked {
+    assert_true(!seen_shot.contains(k), msg="duplicate key in zoomed Windows shot: \{k}")
+    seen_shot[k] = true
+  }
 }

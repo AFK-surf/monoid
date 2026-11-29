@@ -2062,9 +2062,11 @@ let glyphs_ahead_laid_keys : Map[Int, Bool] = Map([])
 let glyphs_ahead_laid_bases : Map[Int, Bool] = Map([])
 
 ///|
-/// Phased glyph keys already dispatched to the host's background rasterizer during the current frame (from layout
-/// `glyphs_laid_flush` / `glyphs_ahead` or mid-paint block prewarm), cleared at the end of `frame_paint` and in
-/// `glyphs_forget`. Prevents duplicate `h_glyphs_ahead` dispatches when mid-paint prewarm scans blocks.
+/// Phased glyph keys dispatched to the host's background rasterizer since the previous `frame_paint` (covering
+/// between-frame `glyphs_ahead` / `words_ahead_flush`, layout `glyphs_laid_flush`, and mid-paint block prewarm),
+/// cleared at the end of `frame_paint` and in `glyphs_forget`. Avoids duplicate `h_glyphs_ahead` dispatches when
+/// mid-paint prewarm scans blocks (if the host evicted an entry under `AHEAD_MOST`, mid-paint prewarm skips it until
+/// the next `frame_paint` clears the map; correctness is unaffected).
 // kept across runs: cleared at end of frame_paint and in glyphs_forget
 let paint_ahead_asked : Map[Int, Bool] = Map([])
 
@@ -2075,6 +2077,14 @@ let paint_ahead_buf : Array[Int] = []
 
 ///|
 let paint_ahead_min_batch : Int = 4
+
+///|
+/// Whether mid-paint batch glyph prewarming is active on the current host: enabled only on Windows
+/// (`@hostapi.platform() == 3`), where `win_text.cpp` pairs mid-paint batches with lookahead/paint-priority workers
+/// and deferred `fg_pending` without contending with Apple's GCD/CoreText `ahead_rest_q` or no-op Linux hosts.
+fn paint_ahead_able() -> Bool {
+  words_ahead_able() && @hostapi.platform() == 3
+}
 
 ///|
 fn paint_ahead_clear() -> Unit {
@@ -2106,7 +2116,9 @@ fn paint_ahead_flush() -> Unit {
     return
   }
   if n >= paint_ahead_min_batch {
-    let keys = FixedArray::makei(n, fn(i) { paint_ahead_buf[i] })
+    // Dispatch in reverse block order so background workers popping from the front of the batch meet the UI thread's
+    // forward paint scan in the middle without lockstep collision from glyph 0.
+    let keys = FixedArray::makei(n, fn(i) { paint_ahead_buf[n - 1 - i] })
     paint_ahead_buf.clear()
     h_glyphs_ahead(keys, n)
   } else {
