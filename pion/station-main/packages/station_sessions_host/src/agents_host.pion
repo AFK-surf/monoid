@@ -1,6 +1,8 @@
 // `AgentsHost` + `HostedProcess` (`station/src/agents/mb-agents.ts` equivalent),
 // covering all 24 Agents-routed `post`s, all 8 outbound frames (including `at`-sliced binary
-// `lines` payloads), Windows `detach` `leave: true`, and direct `routed` batch handoff to `ActorsHost`.
+// `lines` payloads), per-session async `inTurn` FIFO serialization (matching Node `mb-agents.ts:484`),
+// Windows `detach` `leave: true`, direct `routed` batch handoff (with `outcome`, never process-level
+// `routed` on Codex), `freeze([])` fast-path no-op, and exit/close settlement of pending freezes/replays.
 
 import "base_codec"
 
@@ -24,28 +26,66 @@ pub struct HeardBatch {
 }
 
 /// Route handle connecting a `HostedProcess` to its `ActorsHost` session actor for direct batch handoff.
+/// Carries optional turn `outcome` (from the session's `turnEnded` event) alongside `(batch, proc_n)`.
 pub struct BatchRouter {
   pub actor_key : String
   pub generation : Int
-  pub took : (Int, Int) -> Bool
+  pub took : (Int, Int, Option[base_codec::Json]) -> Bool
 }
 
+/// Async per-process callbacks; every handler invokes its `done` callback once disk/async work finishes,
+/// allowing `HostedProcess::in_turn` to strictly serialize `lines`/`exit`/`closed`/`detach` in FIFO order.
 pub struct HostedProcessCallbacks {
-  pub on_heard : (HeardBatch) -> Bool
-  pub on_exit : (Option[Int], Option[String], String) -> Unit
-  pub on_closed : (String) -> Unit
+  /// Async `heard` callback: invoke `done(already_handled, outcome_opt)` when processing finishes.
+  pub on_heard : (HeardBatch, (Bool, Option[base_codec::Json]) -> Unit) -> Unit
+  pub on_exit : (Option[Int], Option[String], String, () -> Unit) -> Unit
+  pub on_closed : (String, () -> Unit) -> Unit
   pub on_left : () -> Unit
   pub on_ended : () -> Unit
 }
 
 pub fn HostedProcessCallbacks::noop() -> HostedProcessCallbacks {
   HostedProcessCallbacks::{
-    on_heard: fn(_b : HeardBatch) -> Bool { false },
-    on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String) -> Unit { () },
-    on_closed: fn(_stderr : String) -> Unit { () },
+    on_heard: fn(_b : HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
+      done(false, None)
+    },
+    on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String, done : () -> Unit) -> Unit {
+      done()
+    },
+    on_closed: fn(_stderr : String, done : () -> Unit) -> Unit { done() },
     on_left: fn() -> Unit { () },
     on_ended: fn() -> Unit { () },
   }
+}
+
+/// Lightweight sync adapter for in-memory tests.
+pub fn HostedProcessCallbacks::from_sync(
+  on_heard : (HeardBatch) -> Bool,
+  on_exit : (Option[Int], Option[String], String) -> Unit,
+  on_closed : (String) -> Unit,
+  on_left : () -> Unit,
+  on_ended : () -> Unit,
+) -> HostedProcessCallbacks {
+  HostedProcessCallbacks::{
+    on_heard: fn(b : HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
+      done(on_heard(b), None)
+    },
+    on_exit: fn(code : Option[Int], sig : Option[String], stderr : String, done : () -> Unit) -> Unit {
+      on_exit(code, sig, stderr)
+      done()
+    },
+    on_closed: fn(stderr : String, done : () -> Unit) -> Unit {
+      on_closed(stderr)
+      done()
+    },
+    on_left: on_left,
+    on_ended: on_ended,
+  }
+}
+
+/// Leaf once-only guard for an `in_turn` task's completion callback.
+struct TurnDoneGuard {
+  mut done : Bool
 }
 
 pub struct HostedProcess {
@@ -62,6 +102,54 @@ pub struct HostedProcess {
   pub mut detaching : Bool
   pub mut router : Option[BatchRouter]
   pub callbacks : HostedProcessCallbacks
+  /// Per-process FIFO serial async queue (`mb-agents.ts:484` `inTurn`).
+  turn_queue : Array[(() -> Unit) -> Unit]
+  mut turn_head : Int
+  pub mut turn_busy : Bool
+}
+
+/// Enqueue an async task on this process's strict FIFO `in_turn` queue.
+/// Runs immediately if idle; otherwise waits until all preceding tasks invoke their `finish` callback.
+pub fn HostedProcess::in_turn(self : HostedProcess, task : (() -> Unit) -> Unit) -> Unit {
+  self.turn_queue.push(task)
+  if !self.turn_busy {
+    self.pump_turn_queue()
+  }
+}
+
+fn HostedProcess::pump_turn_queue(self : HostedProcess) -> Unit {
+  if self.turn_busy {
+    return
+  }
+  while self.turn_head < self.turn_queue.length() {
+    let task = self.turn_queue[self.turn_head]
+    self.turn_head = self.turn_head + 1
+    if self.turn_head == self.turn_queue.length() {
+      self.turn_queue.clear()
+      self.turn_head = 0
+    }
+    self.turn_busy = true
+    let g = TurnDoneGuard::{ done: false }
+    let mut completed_sync = false
+    task(fn() -> Unit {
+      if g.done {
+        return
+      }
+      g.done = true
+      self.turn_busy = false
+      if !completed_sync {
+        // Asynchronous completion: resume pumping remaining queued tasks.
+        self.pump_turn_queue()
+      }
+    })
+    if g.done {
+      // Completed synchronously: continue loop without deep recursion.
+      completed_sync = true
+    } else {
+      // Suspended on async work: return to event loop until callback runs.
+      return
+    }
+  }
 }
 
 pub struct AgentsHost {
@@ -71,7 +159,7 @@ pub struct AgentsHost {
   pub sessions : Map[Int, HostedProcess]
   freezes : Map[Int, (base_codec::Json) -> Unit]
   replays : Map[Int, (base_codec::Json) -> Unit]
-  own_replays : Map[Int, (base_codec::Json) -> Unit]
+  own_replays : Map[Int, (Result[base_codec::Json, String]) -> Unit]
   pub posted_counts : Map[String, Int]
   pub mut closed : Bool
 }
@@ -90,10 +178,14 @@ pub fn AgentsHost::new(transport : WorkerTransport, os : String = "linux") -> Ag
   }
 }
 
-/// Wire `AgentsHost` onto `ActorsHost`'s demultiplexer so non-`"active"` stdout frames arrive here.
+/// Wire `AgentsHost` onto `ActorsHost`'s demultiplexer so non-`"active"` stdout frames arrive here
+/// AND unexpected worker exits settle all pending `freeze`/`replay`/`ownReplay` waiters.
 pub fn AgentsHost::attach_to_actors_host(self : AgentsHost, actors : ActorsHost) -> Unit {
   actors.on_agent_frame = Some(fn(frame : SaidFrame) -> Unit {
     self.on_frame(frame)
+  })
+  actors.on_worker_exit_notify = Some(fn(code : Int) -> Unit {
+    self.on_worker_exited(code)
   })
 }
 
@@ -102,7 +194,7 @@ pub fn AgentsHost::next_agent_id(self : AgentsHost) -> Int {
   self.next_id
 }
 
-/// Build a `BatchRouter` that directly posts `{"routed": proc_n, "batch": batch, "generation": gen, "actor": key}`
+/// Build a `BatchRouter` that directly posts `{"routed": proc_n, "batch": batch, "generation": gen, ["outcome": ...,] "actor": key}`
 /// to `actors` when a `lines` frame carries `batch`.
 pub fn make_actors_batch_router(
   actors : ActorsHost,
@@ -112,8 +204,8 @@ pub fn make_actors_batch_router(
   BatchRouter::{
     actor_key: actor_key,
     generation: generation,
-    took: fn(batch : Int, proc_n : Int) -> Bool {
-      actors.post_routed(actor_key, proc_n, batch, generation)
+    took: fn(batch : Int, proc_n : Int, outcome : Option[base_codec::Json]) -> Bool {
+      actors.post_routed(actor_key, proc_n, batch, generation, outcome)
     },
   }
 }
@@ -150,7 +242,11 @@ pub fn AgentsHost::post_wall(self : AgentsHost, wall_ms : Int64) -> Bool {
 }
 
 /// 2. `{"attach": n, "socket": ..., "turn": ..., "live": ..., "kind": ..., ...}`
+/// Never marks `kind == "codex"` as process-level `routed: true` (Codex routes per-thread).
 pub fn AgentsHost::attach(self : AgentsHost, p : HostedProcess) -> Bool {
+  if p.kind == "codex" {
+    p.router = None
+  }
   self.sessions.set(p.n, p)
   let rest : Array[(String, base_codec::Json)] = [
     ("socket", base_codec::json_str(p.socket)),
@@ -168,19 +264,26 @@ pub fn AgentsHost::attach(self : AgentsHost, p : HostedProcess) -> Bool {
   if p.orphans {
     rest.push(("orphans", base_codec::json_bool(true)))
   }
-  match p.router {
-    Some(_) => rest.push(("routed", base_codec::json_bool(true)))
-    None => ()
+  if p.kind != "codex" {
+    match p.router {
+      Some(_) => rest.push(("routed", base_codec::json_bool(true)))
+      None => ()
+    }
   }
   self.post_agent("attach", base_codec::json_int(p.n), rest)
 }
 
-/// 3. `{"freeze": id, "only": [...]}`
+/// 3. `{"freeze": id, "only": [...]}`.
+/// When `only` is empty, returns immediately with `{}` without posting a wire frame (`mb-agents.ts:292`).
 pub fn AgentsHost::freeze(
   self : AgentsHost,
   only : Array[Int],
   on_frozen : (base_codec::Json) -> Unit,
 ) -> Int {
+  if only.length() == 0 || self.closed {
+    on_frozen(base_codec::json_obj([]))
+    return 0
+  }
   let id = self.next_agent_id()
   self.freezes.set(id, on_frozen)
   let arr : Array[base_codec::Json] = []
@@ -206,6 +309,10 @@ pub fn AgentsHost::finish_codex_replay(
   replay_id : Int,
   on_replayed : (base_codec::Json) -> Unit,
 ) -> Bool {
+  if self.closed {
+    on_replayed(base_codec::json_obj([]))
+    return false
+  }
   self.replays.set(replay_id, on_replayed)
   self.post_agent("codexReplayed", base_codec::json_int(replay_id), [])
 }
@@ -217,8 +324,12 @@ pub fn AgentsHost::own_replay(
   path : String,
   at : Int64,
   extra : Array[(String, base_codec::Json)],
-  on_done : (base_codec::Json) -> Unit,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Int {
+  if self.closed {
+    on_done(Err("the program reading agents was closed"))
+    return 0
+  }
   let id = self.next_agent_id()
   self.own_replays.set(id, on_done)
   let rest : Array[(String, base_codec::Json)] = [
@@ -361,7 +472,7 @@ pub fn AgentsHost::post_write(self : AgentsHost, n : Int, line : String) -> Bool
 }
 
 // ---------------------------------------------------------------------------
-// HostedProcess Convenience Methods
+// HostedProcess Lifecycle & Exit/Close Settlement
 // ---------------------------------------------------------------------------
 
 pub fn AgentsHost::new_process(
@@ -375,6 +486,7 @@ pub fn AgentsHost::new_process(
   orphans : Bool = false,
 ) -> HostedProcess {
   let n = self.next_agent_id()
+  let effective_router = if kind == "codex" { None } else { router }
   HostedProcess::{
     n: n,
     socket: socket,
@@ -387,8 +499,11 @@ pub fn AgentsHost::new_process(
     frozen: false,
     gone: false,
     detaching: false,
-    router: router,
+    router: effective_router,
     callbacks: callbacks,
+    turn_queue: [],
+    turn_head: 0,
+    turn_busy: false,
   }
 }
 
@@ -397,28 +512,90 @@ pub fn AgentsHost::forget(self : AgentsHost, n : Int) -> Unit {
 }
 
 pub fn AgentsHost::set_route(self : AgentsHost, p : HostedProcess, router : Option[BatchRouter]) -> Unit {
+  // Codex processes route per-thread via `post_route(n, on, Some(thread))`, NEVER process-level (`mb-agents.ts:405`).
+  let effective = if p.kind == "codex" { None } else { router }
   let was = match p.router {
     Some(_) => true
     None => false
   }
-  let now = match router {
+  let now = match effective {
     Some(_) => true
     None => false
   }
-  p.router = router
+  p.router = effective
   if now != was {
     let _ = self.post_route(p.n, now)
   }
 }
 
+/// Detach a process strictly after any in-flight `in_turn` `heard` write & ACK finishes (`mb-agents.ts:625-643`).
 pub fn AgentsHost::detach_process(self : AgentsHost, p : HostedProcess) -> Unit {
   p.frozen = true
   if p.gone || p.detaching {
     return
   }
   p.detaching = true
-  p.gone = true
-  let _ = self.post_detach(p.n)
+  p.in_turn(fn(finish : () -> Unit) -> Unit {
+    if !p.gone {
+      p.gone = true
+      let _ = self.post_detach(p.n)
+    }
+    finish()
+  })
+}
+
+/// Settle all pending `freeze`/`replay`/`ownReplay` waiters on worker exit or host close (`mb-agents.ts:330`).
+pub fn AgentsHost::settle_pending(self : AgentsHost, why : String) -> Unit {
+  let fids = self.freezes.keys()
+  let fcbs : Array[(base_codec::Json) -> Unit] = []
+  for i in 0..<fids.length() {
+    match self.freezes.get(fids[i]) {
+      Some(cb) => fcbs.push(cb)
+      None => ()
+    }
+  }
+  self.freezes.clear()
+  for i in 0..<fcbs.length() {
+    (fcbs[i])(base_codec::json_obj([]))
+  }
+
+  let rids = self.replays.keys()
+  let rcbs : Array[(base_codec::Json) -> Unit] = []
+  for i in 0..<rids.length() {
+    match self.replays.get(rids[i]) {
+      Some(cb) => rcbs.push(cb)
+      None => ()
+    }
+  }
+  self.replays.clear()
+  for i in 0..<rcbs.length() {
+    (rcbs[i])(base_codec::json_obj([]))
+  }
+
+  let oids = self.own_replays.keys()
+  let ocbs : Array[(Result[base_codec::Json, String]) -> Unit] = []
+  for i in 0..<oids.length() {
+    match self.own_replays.get(oids[i]) {
+      Some(cb) => ocbs.push(cb)
+      None => ()
+    }
+  }
+  self.own_replays.clear()
+  for i in 0..<ocbs.length() {
+    (ocbs[i])(Err(why))
+  }
+}
+
+pub fn AgentsHost::on_worker_exited(self : AgentsHost, _code : Int) -> Unit {
+  self.settle_pending("the program reading agents ended while it read an output again")
+}
+
+pub fn AgentsHost::close(self : AgentsHost) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  self.settle_pending("the program reading agents was let go while it read an output again")
 }
 
 // ---------------------------------------------------------------------------
@@ -480,7 +657,7 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
       match self.own_replays.get(id) {
         Some(cb) => {
           let _ = self.own_replays.remove(id)
-          cb(said)
+          cb(Ok(said))
         }
         None => ()
       }
@@ -525,7 +702,7 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
 
-  // Per-session frames: `lines`, `exit`, `closed`, `left`, `ended`
+  // Per-session frames serialized through `p.in_turn(...)` (`lines`, `exit`, `closed`, `left`, `ended`)
   // 4. `lines`
   match j_opt_int(said, "lines") {
     Some(n) => {
@@ -533,20 +710,11 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
         Some(proc) => proc
         None => return
       }
-      if p.gone || p.frozen {
-        return
-      }
       let events = match base_codec::json_get(said, "events") {
         Some(base_codec::Json::Arr(a)) => a
         _ => []
       }
-      let turn = match base_codec::json_get(said, "turn") {
-        Some(v) => {
-          p.turn = v
-          v
-        }
-        None => p.turn
-      }
+      let turn_opt = base_codec::json_get(said, "turn")
       let to = j_i64(said, "to", 0.to_int64())
       let lines = match base_codec::json_get(said, "at") {
         Some(at_val) => {
@@ -567,33 +735,54 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
         _ => []
       }
       let batch_opt = j_opt_int(said, "batch")
-      let has_router = match (batch_opt, p.router) {
-        (Some(_), Some(_)) => true
-        _ => false
-      }
-      let heard = HeardBatch::{
-        events: events,
-        turn: turn,
-        to: to,
-        lines: lines,
-        marks: marks,
-        threads: threads,
-        batch: batch_opt,
-        routed: has_router,
-      }
-      let already_handled = (p.callbacks.on_heard)(heard)
-      if !already_handled && !p.gone {
-        let mut routed_ok = false
-        match (batch_opt, p.router) {
-          (Some(b), Some(r)) => {
-            routed_ok = (r.took)(b, p.n)
+      p.in_turn(fn(finish : () -> Unit) -> Unit {
+        if p.gone || p.frozen {
+          finish()
+          return
+        }
+        let turn = match turn_opt {
+          Some(v) => {
+            p.turn = v
+            v
           }
-          _ => ()
+          None => p.turn
         }
-        if !routed_ok {
-          let _ = self.post_ack(p.n, to)
+        let has_router = if p.kind == "codex" {
+          false
+        } else {
+          match (batch_opt, p.router) {
+            (Some(_), Some(_)) => true
+            _ => false
+          }
         }
-      }
+        let heard = HeardBatch::{
+          events: events,
+          turn: turn,
+          to: to,
+          lines: lines,
+          marks: marks,
+          threads: threads,
+          batch: batch_opt,
+          routed: has_router,
+        }
+        (p.callbacks.on_heard)(heard, fn(already_handled : Bool, outcome : Option[base_codec::Json]) -> Unit {
+          if !already_handled && !p.gone {
+            let mut routed_ok = false
+            if p.kind != "codex" {
+              match (batch_opt, p.router) {
+                (Some(b), Some(r)) => {
+                  routed_ok = (r.took)(b, p.n, outcome)
+                }
+                _ => ()
+              }
+            }
+            if !routed_ok {
+              let _ = self.post_ack(p.n, to)
+            }
+          }
+          finish()
+        })
+      })
       return
     }
     None => ()
@@ -609,7 +798,9 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
             Some(s) => s
             None => ""
           }
-          (p.callbacks.on_exit)(code, sig, stderr)
+          p.in_turn(fn(finish : () -> Unit) -> Unit {
+            (p.callbacks.on_exit)(code, sig, stderr, finish)
+          })
         }
         None => ()
       }
@@ -626,7 +817,9 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
             Some(s) => s
             None => ""
           }
-          (p.callbacks.on_closed)(stderr)
+          p.in_turn(fn(finish : () -> Unit) -> Unit {
+            (p.callbacks.on_closed)(stderr, finish)
+          })
         }
         None => ()
       }
@@ -639,8 +832,11 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     Some(n) => {
       match self.sessions.get(n) {
         Some(p) => {
-          (p.callbacks.on_ended)()
-          self.forget(n)
+          p.in_turn(fn(finish : () -> Unit) -> Unit {
+            (p.callbacks.on_ended)()
+            self.forget(n)
+            finish()
+          })
         }
         None => ()
       }
@@ -653,8 +849,11 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     Some(n) => {
       match self.sessions.get(n) {
         Some(p) => {
-          (p.callbacks.on_left)()
-          self.forget(n)
+          p.in_turn(fn(finish : () -> Unit) -> Unit {
+            (p.callbacks.on_left)()
+            self.forget(n)
+            finish()
+          })
         }
         None => ()
       }

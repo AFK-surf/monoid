@@ -1,18 +1,19 @@
 // `LiveHost` (`#live` `ProgramShell`, `uncounted: true`, `station/src/sessions/live.ts` equivalent):
 // - All 13 `#live` `call` methods (`carried`, `event`, `forget`, `moved`, `now`, `running`, `soon`,
 //   `subscribe`, `takePlans`, `takeTails`, `turnEnded`, `unsubscribe`, `usage`).
-// - All 4 bare RPCs (no `node.` prefix): `locate`, `page`, `state`, `tailRead`.
+// - All 4 bare RPCs (no `node.` prefix) with async callback reply signatures: `locate`, `page`, `state`, `tailRead`.
 // - All 11 `#live` `tell` ops: `arm`, `begun`, `count`, `disarm`, `held`, `length`, `log`,
 //   `pending`, `told`, `unfollow`, `watching`.
-// - `FsWatchPort` abstraction for `arm`/`disarm` with `rename` re-arming and `<path>.zst` fallback.
+// - `LiveFsWatchHub` + `FsWatchPort` wiring `station_sys::fs_watch_open` `event_id`s to real
+//   `dispatch_fs_event(event_id, kind)` callbacks (supporting `Rename` re-arming & `.zst` fallback).
 
 import "base_codec"
 import "station_sys"
 
 pub let LIVE_KEY : String = "#live"
 
-/// Abstract `fs.watch` capability for `#live` `arm`/`disarm` (production uses `station_sys::fs_watch_open`,
-/// unit tests inject an in-memory watcher).
+/// Abstract `fs.watch` capability for `#live` `arm`/`disarm` (production uses `LiveFsWatchHub`
+/// over `station_sys::fs_watch_open`; unit tests inject an in-memory watcher or drive `LiveFsWatchHub`).
 pub struct FsWatchPort {
   pub exists : (String) -> Bool
   /// Open a watch on `file_path` (which may be `<path>` or `<path>.zst`); returns a watch handle ID (> 0).
@@ -20,23 +21,109 @@ pub struct FsWatchPort {
   pub close_watch : (Int64) -> Bool
 }
 
-pub fn FsWatchPort::live(event_id : Int64) -> FsWatchPort {
-  FsWatchPort::{
-    exists: fn(path : String) -> Bool {
+struct LiveWatchSlot {
+  event_id : Int64
+  handle : Int64
+  on_change : (Bool) -> Unit
+}
+
+/// Bridges `station_sys::fs_watch_open` `event_id`s back to `LiveHost`'s `arm`/`rename`/`soon` callbacks.
+/// The daemon main loop calls `hub.dispatch_fs_event(event_id, kind)` whenever `SysEvent::FsChange` arrives.
+pub struct LiveFsWatchHub {
+  mut next_event_id : Int64
+  by_event_id : Map[Int64, LiveWatchSlot]
+  by_handle : Map[Int64, Int64]
+  exists_fn : (String) -> Bool
+  open_raw : (Int64, String) -> Option[Int64]
+  close_raw : (Int64) -> Bool
+}
+
+pub fn LiveFsWatchHub::new_with(
+  base_event_id : Int64,
+  exists_fn : (String) -> Bool,
+  open_raw : (Int64, String) -> Option[Int64],
+  close_raw : (Int64) -> Bool,
+) -> LiveFsWatchHub {
+  LiveFsWatchHub::{
+    next_event_id: base_event_id,
+    by_event_id: Map::new(),
+    by_handle: Map::new(),
+    exists_fn: exists_fn,
+    open_raw: open_raw,
+    close_raw: close_raw,
+  }
+}
+
+pub fn LiveFsWatchHub::live(base_event_id : Int64) -> LiveFsWatchHub {
+  LiveFsWatchHub::new_with(
+    base_event_id,
+    fn(path : String) -> Bool {
       match station_sys::lstat_raw(path) {
         Some(_) => true
         None => false
       }
     },
-    open_watch: fn(path : String, _on_change : (Bool) -> Unit) -> Option[Int64] {
-      match station_sys::fs_watch_open(event_id, path) {
+    fn(ev_id : Int64, path : String) -> Option[Int64] {
+      match station_sys::fs_watch_open(ev_id, path) {
         Some(h) => Some(h.id)
         None => None
       }
     },
-    close_watch: fn(id : Int64) -> Bool {
+    fn(id : Int64) -> Bool {
       let h = station_sys::FsWatchHandle::{ id: id }
       h.close()
+    },
+  )
+}
+
+pub fn LiveFsWatchHub::active_count(self : LiveFsWatchHub) -> Int {
+  self.by_event_id.keys().length()
+}
+
+/// Route an incoming `station_sys::SysEvent::FsChange(kind, _name)` for `event_id` into the
+/// registered `LiveHost` watch callback (triggering `rename` re-arming + `soon(key)`).
+/// Returns `true` if `event_id` matched an active watch.
+pub fn LiveFsWatchHub::dispatch_fs_event(
+  self : LiveFsWatchHub,
+  event_id : Int64,
+  kind : station_sys::FsChangeKind,
+) -> Bool {
+  let slot = match self.by_event_id.get(event_id) {
+    Some(s) => s
+    None => return false
+  }
+  let is_rename = match kind {
+    station_sys::FsChangeKind::Rename => true
+    _ => false
+  }
+  (slot.on_change)(is_rename)
+  true
+}
+
+pub fn LiveFsWatchHub::as_port(self : LiveFsWatchHub) -> FsWatchPort {
+  FsWatchPort::{
+    exists: self.exists_fn,
+    open_watch: fn(path : String, on_change : (Bool) -> Unit) -> Option[Int64] {
+      self.next_event_id = self.next_event_id + 1L
+      let ev_id = self.next_event_id
+      match (self.open_raw)(ev_id, path) {
+        Some(handle) => {
+          self.by_event_id.set(ev_id, LiveWatchSlot::{ event_id: ev_id, handle: handle, on_change: on_change })
+          self.by_handle.set(handle, ev_id)
+          Some(handle)
+        }
+        None => None
+      }
+    },
+    close_watch: fn(handle : Int64) -> Bool {
+      match self.by_handle.get(handle) {
+        Some(ev_id) => {
+          let _ = self.by_handle.remove(handle)
+          let _ = self.by_event_id.remove(ev_id)
+        }
+        None => ()
+      }
+      (self.close_raw)(handle)
     },
   }
 }
@@ -49,13 +136,13 @@ pub fn FsWatchPort::noop() -> FsWatchPort {
   }
 }
 
-/// Host callbacks answering `#live`'s 4 bare RPCs (`locate`, `page`, `state`, `tailRead`)
+/// Async host callbacks answering `#live`'s 4 bare RPCs (`locate`, `page`, `state`, `tailRead`)
 /// and consuming `#live`'s `tell` notifications.
 pub struct LiveHostPorts {
-  pub locate : (String, Bool) -> Result[base_codec::Json, RpcError]
-  pub page : (String, Int, Int, Bool) -> Result[base_codec::Json, RpcError]
-  pub state : (String) -> Result[base_codec::Json, RpcError]
-  pub tail_read : (String, base_codec::Json) -> Result[base_codec::Json, RpcError]
+  pub locate : (String, Bool, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
+  pub page : (String, Int, Int, Bool, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
+  pub state : (String, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
+  pub tail_read : (String, base_codec::Json, (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
   pub on_held_told : (String, base_codec::Json) -> Unit
   pub on_length : (String, Int) -> Unit
   pub on_count : (String) -> Unit
@@ -65,28 +152,32 @@ pub struct LiveHostPorts {
 
 pub fn LiveHostPorts::noop() -> LiveHostPorts {
   LiveHostPorts::{
-    locate: fn(_key : String, _following : Bool) -> Result[base_codec::Json, RpcError] {
-      Ok(base_codec::json_null())
+    locate: fn(_key : String, _following : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(Ok(base_codec::json_null()))
     },
-    page: fn(_key : String, _before : Int, _limit : Int, _brief : Bool) -> Result[base_codec::Json, RpcError] {
-      Ok(
-        base_codec::json_obj([
-          ("start", base_codec::json_int(0)),
-          ("entries", base_codec::json_arr([])),
-          (WIRE_KEY_END, base_codec::json_int(0)),
-        ]),
+    page: fn(_key : String, _before : Int, _limit : Int, _brief : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(
+        Ok(
+          base_codec::json_obj([
+            ("start", base_codec::json_int(0)),
+            ("entries", base_codec::json_arr([])),
+            (WIRE_KEY_END, base_codec::json_int(0)),
+          ]),
+        ),
       )
     },
-    state: fn(_key : String) -> Result[base_codec::Json, RpcError] {
-      Ok(base_codec::json_null())
+    state: fn(_key : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(Ok(base_codec::json_null()))
     },
-    tail_read: fn(_runtime : String, _st : base_codec::Json) -> Result[base_codec::Json, RpcError] {
-      Ok(
-        base_codec::json_obj([
-          ("start", base_codec::json_int(0)),
-          ("entries", base_codec::json_arr([])),
-          ("state", base_codec::json_obj([("count", base_codec::json_int(0))])),
-        ]),
+    tail_read: fn(_runtime : String, _st : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(
+        Ok(
+          base_codec::json_obj([
+            ("start", base_codec::json_int(0)),
+            ("entries", base_codec::json_arr([])),
+            ("state", base_codec::json_obj([("count", base_codec::json_int(0))])),
+          ]),
+        ),
       )
     },
     on_held_told: fn(_key : String, _msg : base_codec::Json) -> Unit { () },
@@ -94,6 +185,39 @@ pub fn LiveHostPorts::noop() -> LiveHostPorts {
     on_count: fn(_key : String) -> Unit { () },
     on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
     usage_of: fn(_key : String) -> Option[base_codec::Json] { None },
+  }
+}
+
+/// Lightweight sync adapter for pure in-memory tests.
+pub fn LiveHostPorts::from_sync(
+  locate : (String, Bool) -> Result[base_codec::Json, RpcError],
+  page : (String, Int, Int, Bool) -> Result[base_codec::Json, RpcError],
+  state : (String) -> Result[base_codec::Json, RpcError],
+  tail_read : (String, base_codec::Json) -> Result[base_codec::Json, RpcError],
+  on_held_told : (String, base_codec::Json) -> Unit,
+  on_length : (String, Int) -> Unit,
+  on_count : (String) -> Unit,
+  on_log : (String, String, base_codec::Json) -> Unit,
+  usage_of : (String) -> Option[base_codec::Json],
+) -> LiveHostPorts {
+  LiveHostPorts::{
+    locate: fn(k : String, f : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(locate(k, f))
+    },
+    page: fn(k : String, b : Int, l : Int, br : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(page(k, b, l, br))
+    },
+    state: fn(k : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(state(k))
+    },
+    tail_read: fn(rt : String, st : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
+      reply(tail_read(rt, st))
+    },
+    on_held_told: on_held_told,
+    on_length: on_length,
+    on_count: on_count,
+    on_log: on_log,
+    usage_of: usage_of,
   }
 }
 
@@ -114,6 +238,7 @@ pub struct LiveHost {
   actors : ActorsHost
   pub ports : LiveHostPorts
   pub fs_watch : FsWatchPort
+  pub clock_now : Option[() -> Int64]
   mut next_sub_id : Int
   pub subs : Map[Int, LiveSub]
   pub held_keys : Array[String]
@@ -129,11 +254,13 @@ pub fn LiveHost::new(
   actors : ActorsHost,
   ports : LiveHostPorts,
   fs_watch : FsWatchPort,
+  clock_now : Option[() -> Int64] = None,
 ) -> LiveHost {
   LiveHost::{
     actors: actors,
     ports: ports,
     fs_watch: fs_watch,
+    clock_now: clock_now,
     next_sub_id: 0,
     subs: Map::new(),
     held_keys: [],
@@ -152,8 +279,13 @@ pub fn LiveHost::register(self : LiveHost) -> Int {
     key: LIVE_KEY,
     runtime: "claude",
     uncounted: true,
-    asked: fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, RpcError] {
-      self.handle_rpc(f, args)
+    clock_now: self.clock_now,
+    asked: fn(
+      f : String,
+      args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
+      self.handle_rpc(f, args, reply)
     },
     told: fn(f : String, args : Array[base_codec::Json]) -> Unit {
       self.handle_tell(f, args)
@@ -299,7 +431,8 @@ pub fn LiveHost::handle_rpc(
   self : LiveHost,
   f : String,
   args : Array[base_codec::Json],
-) -> Result[base_codec::Json, RpcError] {
+  reply : (Result[base_codec::Json, RpcError]) -> Unit,
+) -> Unit {
   if f == "locate" {
     let key = if args.length() >= 1 {
       match args[0] {
@@ -317,7 +450,8 @@ pub fn LiveHost::handle_rpc(
     } else {
       false
     }
-    return (self.ports.locate)(key, following)
+    (self.ports.locate)(key, following, reply)
+    return
   }
   if f == "page" {
     let key = if args.length() >= 1 {
@@ -352,7 +486,8 @@ pub fn LiveHost::handle_rpc(
     } else {
       false
     }
-    return (self.ports.page)(key, before, limit, in_brief)
+    (self.ports.page)(key, before, limit, in_brief, reply)
+    return
   }
   if f == "state" {
     let key = if args.length() >= 1 {
@@ -363,15 +498,16 @@ pub fn LiveHost::handle_rpc(
     } else {
       ""
     }
-    // If begun from carried-over tails, do not ask readers (`live.ts:353`).
     match self.begun.get(key) {
       Some(true) => {
         let _ = self.begun.remove(key)
-        return Ok(base_codec::json_null())
+        reply(Ok(base_codec::json_null()))
+        return
       }
       _ => ()
     }
-    return (self.ports.state)(key)
+    (self.ports.state)(key, reply)
+    return
   }
   if f == "tailRead" {
     let runtime = if args.length() >= 1 {
@@ -383,16 +519,16 @@ pub fn LiveHost::handle_rpc(
       "claude"
     }
     let st = if args.length() >= 2 { args[1] } else { base_codec::json_null() }
-    return (self.ports.tail_read)(runtime, st)
+    (self.ports.tail_read)(runtime, st, reply)
+    return
   }
-  Err(RpcError::simple("the live view asks nothing called " + f))
+  reply(Err(RpcError::simple("the live view asks nothing called " + f)))
 }
 
 // ---------------------------------------------------------------------------
 // All 11 `#live` `tell` Ops + `fs.watch` `arm` / `disarm` with `.zst` Fallback
 // ---------------------------------------------------------------------------
 
-/// Strip `"~brief"` field to produce a whole entry (`live.ts:478`).
 fn entry_whole(e : base_codec::Json) -> base_codec::Json {
   match e {
     base_codec::Json::Obj(kvs) => {
@@ -409,7 +545,6 @@ fn entry_whole(e : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// Project an entry in brief (`e["~brief"] ?? whole(e)`, `live.ts:480`).
 fn entry_brief(e : base_codec::Json) -> base_codec::Json {
   match base_codec::json_get(e, "~brief") {
     Some(b) => b
@@ -457,7 +592,6 @@ pub fn LiveHost::arm(self : LiveHost, key : String, base_path : String) -> Unit 
     return
   }
   self.disarm(key)
-  // Check `<path>` first; fall back to `<path>.zst` when packed (Contract Invariant 7).
   let target = if (self.fs_watch.exists)(base_path) {
     base_path
   } else {

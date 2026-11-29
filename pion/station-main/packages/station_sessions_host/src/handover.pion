@@ -6,9 +6,11 @@ import "nodepath"
 import "station_sys"
 
 /// Minimal filesystem capability for handover read/write/unlink (injectable in unit tests).
+/// `read_file` returns `Ok(None)` ONLY on `ENOENT` (`-2`), and `Err(msg)` on real I/O / permission errors
+/// so corrupt permissions or disk failures are NEVER silently treated as a missing handover file.
 pub struct HandoverFs {
   pub sep : String
-  pub read_file : (String) -> Option[String]
+  pub read_file : (String) -> Result[Option[String], String]
   pub write_atomic : (String, String) -> Result[Unit, String]
   pub unlink : (String) -> Bool
   pub exists : (String) -> Bool
@@ -18,10 +20,13 @@ pub struct HandoverFs {
 pub fn HandoverFs::live(sep : String = "/") -> HandoverFs {
   HandoverFs::{
     sep: sep,
-    read_file: fn(path : String) -> Option[String] {
+    read_file: fn(path : String) -> Result[Option[String], String] {
       match station_sys::read_file_strict(path) {
-        Ok(b) => Some(b.to_string())
-        Err(_) => None
+        Ok(b) => Ok(Some(b.to_string()))
+        Err(station_sys::StrictReadErr::NotFound) => Ok(None)
+        Err(station_sys::StrictReadErr::PermissionDenied) => Err("permission denied: " + path)
+        Err(station_sys::StrictReadErr::TooLarge) => Err("file too large: " + path)
+        Err(station_sys::StrictReadErr::Other) => Err("io error reading: " + path)
       }
     },
     write_atomic: fn(path : String, content : String) -> Result[Unit, String] {
@@ -112,8 +117,9 @@ pub fn read_handover_file(
 ) -> Result[Option[HandoverFile], String] {
   let path = handover_file_path(data_dir, fs.sep)
   match (fs.read_file)(path) {
-    None => Ok(None)
-    Some(raw) => {
+    Err(e) => Err(e)
+    Ok(None) => Ok(None)
+    Ok(Some(raw)) => {
       match decode_handover_json(raw) {
         Ok(f) => Ok(Some(f))
         Err(e) => Err(e)
@@ -183,7 +189,8 @@ pub fn plan_legacy_migration(
   let db_exists = (fs.exists)(db_path)
   let legacy_path = legacy_whole_handover_path(data_dir, fs.sep)
   match (fs.read_file)(legacy_path) {
-    None => {
+    Err(e) => return Err(e)
+    Ok(None) => {
       Ok(LegacyMigrationPlan::{
         found_legacy_handover: false,
         cut_off_keys: [],
@@ -192,7 +199,7 @@ pub fn plan_legacy_migration(
         retain_adopted_runners_db: db_exists && alive_legacy_runners > 0,
       })
     }
-    Some(raw) => {
+    Ok(Some(raw)) => {
       let parsed = match base_codec::json_parse(raw) {
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(e) => return Err("corrupt legacy whole-handover.json: " + e)
