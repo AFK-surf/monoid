@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 3
     steps:
       - name: Record job start time
-        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Checkout monoid
         uses: actions/checkout@v5
@@ -115,8 +115,8 @@ jobs:
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
-          ELAPSED=$(( $(date +%s) - JOB_START ))
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning::invar-sync-gate took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::invar-sync-gate took ${ELAPSED}s (> 60s budget)"
           fi
