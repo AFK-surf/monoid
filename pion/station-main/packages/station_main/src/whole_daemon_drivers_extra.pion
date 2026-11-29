@@ -1,0 +1,964 @@
+// Wave B2b (PR B2b / P0-G6): Native wire-protocol drivers for `cursor`, `copilot`, `dsh`, and `pi`
+// in `station_main`, 1:1 aligned with `station/src/agents/{cursor,copilot,dsh,pi}.ts` and their
+// repo-native parsers `parse_cursor`, `parse_dsh`, and `parse_pi`.
+
+import "base_codec"
+import "nodepath"
+import "parse_cursor"
+import "parse_dsh"
+import "parse_pi"
+import "station_drivers"
+import "station_sys"
+
+fn default_cursor_live() -> parse_cursor::Session {
+  parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new())
+}
+
+fn default_dsh_live() -> parse_dsh::Session {
+  parse_dsh::Session::new(parse_dsh::Turn::{ busy: false, prompted: false, aborting: false }, parse_dsh::Live::new())
+}
+
+fn default_pi_live() -> parse_pi::Session {
+  parse_pi::Session::new(parse_pi::Turn::new(), parse_pi::Live::new())
+}
+
+/// Whether `kind` uses one of the 4 bridge/RPC own-process protocols (`cursor`, `copilot`, `dsh`, `pi`).
+pub fn is_bridge_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Cursor
+    | station_drivers::RuntimeKind::Copilot
+    | station_drivers::RuntimeKind::Dsh
+    | station_drivers::RuntimeKind::Pi => true
+    _ => false
+  }
+}
+
+/// Whether `kind` speaks Cursor's bridge line protocol (`cursor` and `copilot`).
+pub fn is_cursor_like_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Cursor | station_drivers::RuntimeKind::Copilot => true
+    _ => false
+  }
+}
+
+/// Whether `kind` is DeepSeek Harness (`dsh`).
+pub fn is_dsh_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Dsh => true
+    _ => false
+  }
+}
+
+/// Whether `kind` is Pi (`pi`).
+pub fn is_pi_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Pi => true
+    _ => false
+  }
+}
+
+fn json_i64_any(u : base_codec::Json, keys : Array[String]) -> Int64 {
+  for i in 0..<keys.length() {
+    match base_codec::json_get(u, keys[i]) {
+      Some(base_codec::Json::Num(n, _)) => return n.to_int64()
+      _ => ()
+    }
+  }
+  0L
+}
+
+/// Parses a `usage` object across all runtime shapes:
+/// - Claude snake_case (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`)
+/// - Cursor/Copilot camelCase (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`)
+/// - Pi/DSH short form (`input`, `output`, `cacheRead`, `cacheWrite`)
+pub fn parse_bridge_usage_obj(j : base_codec::Json) -> Option[ParsedUsage] {
+  match base_codec::json_get(j, "usage") {
+    Some(u) => {
+      let inp = json_i64_any(u, ["input_tokens", "inputTokens", "input"])
+      let out = json_i64_any(u, ["output_tokens", "outputTokens", "output"])
+      let cr = json_i64_any(u, ["cache_read_input_tokens", "cacheReadTokens", "cacheRead"])
+      let cw = json_i64_any(u, ["cache_creation_input_tokens", "cacheWriteTokens", "cacheWrite"])
+      if inp > 0L || out > 0L || cr > 0L || cw > 0L {
+        Some(ParsedUsage::{ input: inp, output: out, cache_read: cr, cache_write: cw })
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+fn str_field_or_empty(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+/// Extracts the pre-generated Pi `sessionId` from `DriverLaunchSpec.opening_meta_json`.
+pub fn extract_pi_opening_session_id(opening_meta_json : Option[String]) -> Option[String] {
+  match opening_meta_json {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let sid = str_field_or_empty(j, "sessionId")
+        if sid.length() > 0 { Some(sid) } else { None }
+      }
+      _ => None
+    }
+    None => None
+  }
+}
+
+/// Encodes the initial open/handshake frame for `cursor`, `copilot`, `dsh`, or `pi`.
+pub fn encode_bridge_open_for_runtime(
+  kind : station_drivers::RuntimeKind,
+  setup_json : Option[String],
+) -> String {
+  let raw_setup = match setup_json {
+    Some(s) => s
+    None => "{}"
+  }
+  match kind {
+    station_drivers::RuntimeKind::Cursor => station_drivers::encode_cursor_open(raw_setup)
+    station_drivers::RuntimeKind::Copilot => station_drivers::encode_copilot_open(raw_setup)
+    station_drivers::RuntimeKind::Dsh => station_drivers::encode_dsh_open(raw_setup)
+    station_drivers::RuntimeKind::Pi => station_drivers::encode_pi_open()
+    _ => ""
+  }
+}
+
+/// Parses a single stdout JSON object for Cursor and Copilot (`cursor-bridge.mjs` / `copilot-bridge.mjs`).
+pub fn parse_cursor_like_stdout_line(j : base_codec::Json) -> ParsedAgentEvent {
+  let ev = str_field_or_empty(j, "ev")
+  if ev == "message" {
+    match base_codec::json_get(j, "message") {
+      Some(msg) => {
+        let mtype = str_field_or_empty(msg, "type")
+        if mtype == "tool_call" {
+          let call_id = str_field_or_empty(msg, "call_id")
+          let status = str_field_or_empty(msg, "status")
+          if call_id.length() > 0 {
+            if status == "running" {
+              return ParsedAgentEvent::ToolStart(call_id)
+            } else {
+              return ParsedAgentEvent::ToolEnd(call_id)
+            }
+          }
+        }
+      }
+      None => ()
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev == "e" + "nd" {
+    let usage = parse_bridge_usage_obj(j)
+    match station_drivers::cursor_outcome_from_end(j) {
+      station_drivers::TurnOutcome::Completed => return ParsedAgentEvent::TurnCompleted(None, usage)
+      station_drivers::TurnOutcome::Aborted => return ParsedAgentEvent::TurnAborted
+      station_drivers::TurnOutcome::Failed(reason, msg) => {
+        return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), usage)
+      }
+    }
+  }
+  if str_field_or_empty(j, "note") == "compacted" {
+    return ParsedAgentEvent::CompactedNote
+  }
+  let id_str = str_field_or_empty(j, "id")
+  let err_str = str_field_or_empty(j, "error")
+  let code_str = str_field_or_empty(j, "code")
+  if id_str == "open" {
+    if err_str.length() > 0 {
+      let reason = station_drivers::cursor_classify_failure(code_str, err_str)
+      return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, err_str), None)
+    }
+    let sid = str_field_or_empty(j, "session")
+    if sid.length() > 0 {
+      return ParsedAgentEvent::BridgeSessionOpened(sid)
+    }
+    return ParsedAgentEvent::TurnFailed("other: bridge named no session", None)
+  }
+  if (id_str.starts_with("prompt:") || id_str.starts_with("compact:")) && err_str.length() > 0 {
+    let reason = station_drivers::cursor_classify_failure(code_str, err_str)
+    return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, err_str), None)
+  }
+  if id_str.starts_with("prompt:") {
+    return ParsedAgentEvent::BridgePromptAck(id_str)
+  }
+  if id_str.starts_with("steer:") {
+    if err_str.length() > 0 {
+      return ParsedAgentEvent::BridgeSteerResult(id_str, false)
+    }
+    let delivered = match base_codec::json_get(j, "delivered") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    return ParsedAgentEvent::BridgeSteerResult(id_str, delivered)
+  }
+  if id_str.length() > 0 {
+    return ParsedAgentEvent::LiveActivity
+  }
+  ParsedAgentEvent::Ignore
+}
+
+/// Parses a single stdout JSON object for DeepSeek Harness (`dsh-bridge.mjs`).
+pub fn parse_dsh_stdout_line(j : base_codec::Json) -> ParsedAgentEvent {
+  let ev = str_field_or_empty(j, "ev")
+  if ev == "stream" {
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev == "event" {
+    let etype = str_field_or_empty(j, "type")
+    let data_opt = base_codec::json_get(j, "data")
+    if etype == "tool/call" {
+      match data_opt {
+        Some(data) => {
+          let cid = str_field_or_empty(data, "callId")
+          if cid.length() > 0 {
+            return ParsedAgentEvent::ToolStart(cid)
+          }
+        }
+        None => ()
+      }
+      return ParsedAgentEvent::LiveActivity
+    }
+    if etype == "tool/result" {
+      match data_opt {
+        Some(data) => match base_codec::json_get(data, "message") {
+          Some(msg) => {
+            let cid = str_field_or_empty(msg, "toolCallId")
+            if cid.length() > 0 {
+              return ParsedAgentEvent::ToolEnd(cid)
+            }
+          }
+          None => ()
+        }
+        None => ()
+      }
+      return ParsedAgentEvent::LiveActivity
+    }
+    if etype == "turn/end" {
+      let usage = match data_opt {
+        Some(data) => parse_bridge_usage_obj(data)
+        None => None
+      }
+      let reason_v = match data_opt {
+        Some(data) => match base_codec::json_get(data, "reason") {
+          Some(r) => r
+          None => base_codec::json_obj([])
+        }
+        None => base_codec::json_obj([])
+      }
+      match station_drivers::dsh_outcome_from_reason(reason_v) {
+        station_drivers::TurnOutcome::Completed => return ParsedAgentEvent::TurnCompleted(None, usage)
+        station_drivers::TurnOutcome::Aborted => return ParsedAgentEvent::TurnAborted
+        station_drivers::TurnOutcome::Failed(reason, msg) => {
+          return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), usage)
+        }
+      }
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  let id_str = str_field_or_empty(j, "id")
+  let err_str = str_field_or_empty(j, "error")
+  if id_str == "open" {
+    if err_str.length() > 0 {
+      if str_field_or_empty(j, "lacks") == "tools" {
+        return ParsedAgentEvent::TurnFailed("other: dsh could not mount station tools: " + err_str, None)
+      }
+      let reason = station_drivers::dsh_classify_failure("", err_str)
+      return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, err_str), None)
+    }
+    let sid = str_field_or_empty(j, "session")
+    if sid.length() > 0 {
+      return ParsedAgentEvent::BridgeSessionOpened(sid)
+    }
+    return ParsedAgentEvent::TurnFailed("other: dsh named no session", None)
+  }
+  if id_str.starts_with("prompt:") && err_str.length() > 0 {
+    return ParsedAgentEvent::TurnFailed("other: " + err_str, None)
+  }
+  if id_str.length() > 0 {
+    return ParsedAgentEvent::LiveActivity
+  }
+  ParsedAgentEvent::Ignore
+}
+
+/// Parses a single stdout JSON object for Pi (`pi --mode rpc` + `pi-bridge.mjs`).
+pub fn parse_pi_stdout_line(j : base_codec::Json) -> ParsedAgentEvent {
+  let ev_type = str_field_or_empty(j, "type")
+  if ev_type == "response" {
+    let id_str = str_field_or_empty(j, "id")
+    let cmd = str_field_or_empty(j, "command")
+    let failed = match base_codec::json_get(j, "success") {
+      Some(base_codec::Json::Bool(false)) => true
+      _ => false
+    }
+    let err_str = str_field_or_empty(j, "error")
+    if id_str == "open" {
+      if failed {
+        let msg = if err_str.length() > 0 { err_str } else { "pi get_state refused" }
+        let reason = station_drivers::pi_classify_failure(msg)
+        return ParsedAgentEvent::TurnFailed(format_turn_outcome_failed(reason, msg), None)
+      }
+      // P0-3 (`pi.ts:155,179`): Pi's resume filename is ALWAYS the station-generated sessionId
+      // passed via `--session <home>/pi/sessions/<id>.jsonl` (`opening_meta_json.sessionId`);
+      // NEVER adopt `get_state.data.sessionId` (Pi's internal header id).
+      return ParsedAgentEvent::BridgeSessionOpened("")
+    }
+    if cmd == "prompt" && failed {
+      let msg = if err_str.length() > 0 { err_str } else { "Pi refused the prompt" }
+      return ParsedAgentEvent::TurnFailed("other: " + msg, None)
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "extension_ui_request" {
+    match base_codec::json_get(j, "id") {
+      Some(raw_id) => {
+        let method = str_field_or_empty(j, "method")
+        return ParsedAgentEvent::PiExtensionUiRequest(raw_id, station_drivers::is_pi_dialog_method(method))
+      }
+      None => return ParsedAgentEvent::Ignore
+    }
+  }
+  if ev_type == "agent_start" {
+    // Clear any stale assistant error from an earlier turn.
+    return ParsedAgentEvent::PiAssistantMessageEnd(None, true, None)
+  }
+  if ev_type == "message_end" {
+    match base_codec::json_get(j, "message") {
+      Some(msg) => {
+        if str_field_or_empty(msg, "role") == "assistant" {
+          let usage = parse_bridge_usage_obj(msg)
+          let stop_reason = str_field_or_empty(msg, "stopReason")
+          if stop_reason == "error" {
+            let em = str_field_or_empty(msg, "errorMessage")
+            let err_msg = if em.length() > 0 { em } else { "the model's answer failed" }
+            return ParsedAgentEvent::PiAssistantMessageEnd(Some(err_msg), false, usage)
+          }
+          if stop_reason == "aborted" {
+            return ParsedAgentEvent::PiAssistantMessageEnd(None, false, usage)
+          }
+          if stop_reason.length() > 0 {
+            return ParsedAgentEvent::PiAssistantMessageEnd(None, true, usage)
+          }
+          if usage is Some(_) {
+            return ParsedAgentEvent::PiAssistantMessageEnd(None, false, usage)
+          }
+        }
+      }
+      None => ()
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "tool_execution_start" {
+    let cid = str_field_or_empty(j, "toolCallId")
+    if cid.length() > 0 {
+      return ParsedAgentEvent::ToolStart(cid)
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "tool_execution_end" {
+    let cid = str_field_or_empty(j, "toolCallId")
+    if cid.length() > 0 {
+      return ParsedAgentEvent::ToolEnd(cid)
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "compaction_end" {
+    let has_res = match base_codec::json_get(j, "result") {
+      Some(base_codec::Json::Obj(_)) => true
+      _ => false
+    }
+    let was_aborted = match base_codec::json_get(j, "aborted") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    if has_res && !was_aborted {
+      return ParsedAgentEvent::CompactedNote
+    }
+    return ParsedAgentEvent::LiveActivity
+  }
+  if ev_type == "agent_settled" {
+    let aborted = match base_codec::json_get(j, "aborted") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    return ParsedAgentEvent::PiSettled(aborted)
+  }
+  if ev_type == "message_start"
+  || ev_type == "message_update"
+  || ev_type == "auto_retry_start"
+  || ev_type == "compaction_start" {
+    return ParsedAgentEvent::LiveActivity
+  }
+  ParsedAgentEvent::Ignore
+}
+
+pub fn is_safe_resume_id(id : String) -> Bool {
+  if id.length() == 0 || id == "." || id == ".." {
+    return false
+  }
+  let raw = id.to_bytes()
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    // Reject NUL, '/', '\', and ':' (Windows drive letters like C:x)
+    if b == 0 || b == 47 || b == 92 || b == 58 {
+      return false
+    }
+  }
+  !path_has_parent_traversal(id)
+}
+
+fn lstat_json_has_type(stat_json : Option[String], want : String) -> Bool {
+  match stat_json {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => str_field_or_empty(j, "type") == want
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn dsh_session_exists_os(profile_home : String, resume : String, sep : String) -> Bool {
+  let root = station_drivers::dsh_sessions_root(profile_home, sep)
+  match station_sys::read_dir(root) {
+    Some(entries) => {
+      for i in 0..<entries.length() {
+        let cand = nodepath::join(sep, [root, entries[i], resume])
+        if lstat_json_has_type(station_sys::lstat_raw(cand), "dir") {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Pure dependency-injected pre-spawn filesystem preparation for `cursor`, `copilot`, `dsh`, `pi`.
+/// Testable without C FFI (`station_sys`) and wired to real `station_sys` by `prepare_bridge_runtime_files`.
+pub fn prepare_bridge_runtime_files_with(
+  rt_kind : station_drivers::RuntimeKind,
+  profile : station_drivers::Profile,
+  session_key : String,
+  resume : Option[String],
+  instructions : String,
+  skills : Option[String],
+  spec : station_drivers::DriverLaunchSpec,
+  sep : String,
+  mkdir_p_fn : (String) -> Bool,
+  is_file_fn : (String) -> Bool,
+  dsh_session_exists_fn : (String, String) -> Bool,
+  dir_exists_fn : (String) -> Bool,
+  write_atomic_0600_fn : (String, Bytes) -> Bool,
+  unlink_fn : (String) -> Bool,
+  link_dir_fn : (String, String) -> Bool,
+  warn_fn : (String) -> Unit,
+) -> Result[Unit, String] {
+  match rt_kind {
+    station_drivers::RuntimeKind::Cursor => {
+      let sessions_dir = nodepath::join(sep, [profile.home, "cursor", "sessions"])
+      let _ = mkdir_p_fn(sessions_dir)
+      match resume {
+        Some(r) => if r.length() > 0 {
+          if !is_safe_resume_id(r) {
+            return Err("invalid Cursor session id: " + r)
+          }
+          let f = station_drivers::cursor_session_file(profile.home, r, sep)
+          if !is_file_fn(f) {
+            return Err("no Cursor session " + r)
+          }
+        }
+        None => ()
+      }
+      let plan = station_drivers::plan_cursor_rules_folder(profile.home, session_key, instructions, skills, sep)
+      let _ = mkdir_p_fn(plan.rules_dir)
+      if !write_atomic_0600_fn(plan.rule_file_path, plan.rule_text.to_bytes()) {
+        return Err("failed to write Cursor rules file: " + plan.rule_file_path)
+      }
+      let _ = unlink_fn(plan.remove_agents_md_path)
+      match (plan.skills_source, plan.skills_link_path) {
+        (Some(src), Some(dst)) => {
+          if dir_exists_fn(src) {
+            let _ = unlink_fn(dst)
+            if !link_dir_fn(src, dst) {
+              warn_fn("the workspace's skills not linked for Cursor: " + dst)
+            }
+          }
+        }
+        _ => ()
+      }
+      Ok(())
+    }
+    station_drivers::RuntimeKind::Copilot => {
+      let sessions_dir = nodepath::join(sep, [profile.home, "copilot", "sessions"])
+      let _ = mkdir_p_fn(sessions_dir)
+      match resume {
+        Some(r) => if r.length() > 0 {
+          if !is_safe_resume_id(r) {
+            return Err("invalid Copilot session id: " + r)
+          }
+          let f = station_drivers::copilot_session_file(profile.home, r, sep)
+          if !is_file_fn(f) {
+            return Err("no Copilot session " + r)
+          }
+        }
+        None => ()
+      }
+      Ok(())
+    }
+    station_drivers::RuntimeKind::Dsh => {
+      let _ = mkdir_p_fn(profile.home)
+      let _ = mkdir_p_fn(station_drivers::dsh_sessions_root(profile.home, sep))
+      match resume {
+        Some(r) => if r.length() > 0 {
+          if !is_safe_resume_id(r) {
+            return Err("invalid dsh session id: " + r)
+          }
+          if !dsh_session_exists_fn(profile.home, r) {
+            return Err("no dsh session " + r)
+          }
+        }
+        None => ()
+      }
+      let patch_path = station_drivers::dsh_patch_file_path(profile.home, session_key, sep)
+      let patch_dir = nodepath::join(sep, [profile.home, "stillfail"])
+      let _ = mkdir_p_fn(patch_dir)
+      match spec.patch_yaml {
+        Some(yaml) => {
+          if !write_atomic_0600_fn(patch_path, yaml.to_bytes()) {
+            return Err("failed to write DSH patch file: " + patch_path)
+          }
+        }
+        None => return Err("dsh launch spec missing patch_yaml")
+      }
+      Ok(())
+    }
+    station_drivers::RuntimeKind::Pi => {
+      let sessions_dir = nodepath::join(sep, [profile.home, "pi", "sessions"])
+      let _ = mkdir_p_fn(sessions_dir)
+      match resume {
+        Some(r) => if r.length() > 0 {
+          if !is_safe_resume_id(r) {
+            return Err("invalid Pi session id: " + r)
+          }
+          let f = station_drivers::pi_session_file(profile.home, r, sep)
+          if !is_file_fn(f) {
+            return Err("no Pi session " + r)
+          }
+        }
+        None => ()
+      }
+      if instructions.length() > 0 {
+        let inst_dir = nodepath::join(sep, [profile.home, "pi", "stillfail"])
+        let _ = mkdir_p_fn(inst_dir)
+        let inst_path = station_drivers::pi_instructions_file_path(profile.home, session_key, sep)
+        if !write_atomic_0600_fn(inst_path, instructions.to_bytes()) {
+          return Err("failed to write Pi instructions file: " + inst_path)
+        }
+      }
+      Ok(())
+    }
+    _ => Ok(())
+  }
+}
+
+/// Production OS wrapper for `prepare_bridge_runtime_files_with` using `station_sys`.
+pub fn prepare_bridge_runtime_files(
+  rt_kind : station_drivers::RuntimeKind,
+  profile : station_drivers::Profile,
+  session_key : String,
+  resume : Option[String],
+  instructions : String,
+  skills : Option[String],
+  spec : station_drivers::DriverLaunchSpec,
+  sep : String,
+  warn_fn : (String) -> Unit,
+) -> Result[Unit, String] {
+  prepare_bridge_runtime_files_with(
+    rt_kind,
+    profile,
+    session_key,
+    resume,
+    instructions,
+    skills,
+    spec,
+    sep,
+    fn(p : String) -> Bool { station_sys::mkdir_p(p) },
+    fn(p : String) -> Bool { lstat_json_has_type(station_sys::lstat_raw(p), "file") },
+    fn(home : String, r : String) -> Bool { dsh_session_exists_os(home, r, sep) },
+    fn(p : String) -> Bool { lstat_json_has_type(station_sys::stat_raw(p), "dir") },
+    fn(p : String, data : Bytes) -> Bool { station_sys::write_file_atomic(p, data, mode=384) },
+    fn(p : String) -> Bool { station_sys::unlink(p) },
+    fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=true) },
+    warn_fn,
+  )
+}
+
+/// Whether a failed resume open should clear the persisted `runtime_session_id` and retry fresh
+/// with a `resumeLost` notice (`actor.ts:516-528`). Non-session errors (network, auth, quota,
+/// timeout, missing SDK/tools) keep the conversation intact so a later turn can resume it.
+pub fn should_fallback_resume_open(resumed_id : Option[String], err_msg : String) -> Bool {
+  match resumed_id {
+    Some(r) => r.length() > 0 && !station_drivers::is_non_session_open_error(err_msg)
+    None => false
+  }
+}
+
+/// Clears `sessions.runtime_session_id` in SQLite when a broken runtime session falls back fresh.
+fn clear_persisted_runtime_session_id(core : station_whole::WholeCore, session_key : String) -> Unit {
+  match core.store.require_open() {
+    Ok(st) => {
+      let _ = st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        match t.run("UPDATE sessions SET runtime_session_id = NULL WHERE key = ?1", [base_codec::json_str(session_key)]) {
+          Err(e) => Err(e)
+          Ok(_) => Ok(())
+        }
+      })
+    }
+    Err(_) => ()
+  }
+}
+
+/// Checks whether a `BridgeOpening` session has exceeded its 120s handshake deadline (`P0-1`).
+pub fn check_bridge_opening_timeout(
+  sess : LiveRunnerSession,
+  now_ms : Int64,
+) -> Option[String] {
+  match sess.phase {
+    LiveRunnerPhase::BridgeOpening(_, _, open_deadline) => {
+      if open_deadline > 0L && now_ms >= open_deadline {
+        Some(station_drivers::bridge_open_timeout_message(sess.runtime_kind))
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+/// Resolves the workspace-isolated skills directory for a session (`P0-R2`).
+/// - Normal sessions use `<policy.agent_home>/skills` (`<data>/agent/skills` for home workspace,
+///   `<data>/agent/workspaces/<ws>/skills` for joined workspaces — never leaking home workspace skills).
+/// - Comma-managed sessions (`comma_memory` is `Some(_)`) return `None` so workspace skills are never exposed.
+pub fn resolve_session_skills_dir(
+  agent_home : String,
+  comma_memory : Option[String],
+  sep : String,
+) -> Option[String] {
+  match comma_memory {
+    Some(_) => None
+    None => if agent_home.length() > 0 {
+      Some(nodepath::join(sep, [agent_home, "skills"]))
+    } else {
+      None
+    }
+  }
+}
+
+/// Immediately aborts a session stuck in `LiveRunnerPhase::BridgeOpening` (`P0-1`),
+/// clearing queued prompts/steers, sending SIGTERM via `send_term_fn`, transitioning to
+/// `Stopping`, and moving the session into `draining`.
+pub fn abort_bridge_opening_with(
+  mgr : LiveRunnerManager,
+  session_key : String,
+  sess : LiveRunnerSession,
+  now_ms : Int64,
+  send_term_fn : (Int64, String) -> Unit,
+) -> Bool {
+  match sess.phase {
+    LiveRunnerPhase::BridgeOpening(info, sock_id, _) => {
+      sess.stopping = true
+      sess.stop_guard.busy = true
+      sess.stop_guard.aborting = true
+      sess.pending_prompt = None
+      sess.pending_prompt_raw = None
+      sess.pending_prompt_meta = None
+      sess.pending_steers.clear()
+      sess.pending_steer_raws.clear()
+      sess.pending_steer_metas.clear()
+      send_term_fn(sock_id, station_drivers::encode_runner_signal("TERM", true))
+      // timer: kill grace escalation after SIGTERM (5s) while runner stops its child group
+      sess.phase = LiveRunnerPhase::Stopping(info, sock_id, now_ms + station_drivers::KILL_GRACE_MS, false)
+      mgr.move_to_draining(session_key, sess)
+      true
+    }
+    _ => false
+  }
+}
+
+/// Enqueues a steer (enveloped wire text + original raw text + delivery commit metadata)
+/// onto `sess` in lockstep across all 3 parallel arrays (`P1-A` / `P1-B`).
+pub fn enqueue_pending_steer(
+  sess : LiveRunnerSession,
+  wrapped_steer : String,
+  raw_steer : String,
+  steer_commit : WriteCommitMeta,
+) -> Unit {
+  sess.pending_steers.push(wrapped_steer)
+  sess.pending_steer_raws.push(raw_steer)
+  sess.pending_steer_metas.push(steer_commit)
+}
+
+/// Flushes queued steers from `sess` through a single production path (`P1-A`):
+/// - Codex waits until `codex_active_turn_id` is non-empty.
+/// - Cursor/Copilot waits until `bridge_prompt_acked == true`, passes `commit=None` so delivery is
+///   NOT prematurely committed before `BridgeSteerResult(_, true)`, and records `(raw_steer, commit)`
+///   in `sess.inflight_steers` so `delivered: false` re-queues raw text without double-enveloping.
+pub fn flush_ready_steers_with(
+  sess : LiveRunnerSession,
+  rsid : String,
+  sock_id : Int64,
+  send_fn : (Int64, String, Option[WriteCommitMeta]) -> Bool,
+) -> Bool {
+  while sess.pending_steers.length() > 0 {
+    if sess.is_codex {
+      match sess.codex_active_turn_id {
+        Some(tid) => if tid.length() == 0 { break }
+        None => break
+      }
+    }
+    if is_cursor_like_runtime(sess.runtime_kind) && !sess.bridge_prompt_acked {
+      break
+    }
+    let first = sess.pending_steers[0]
+    let raw_first = if sess.pending_steer_raws.length() > 0 { sess.pending_steer_raws[0] } else { first }
+    let steer_commit : Option[WriteCommitMeta] = if sess.pending_steer_metas.length() > 0 {
+      Some(sess.pending_steer_metas[0])
+    } else {
+      None
+    }
+    let next_seq = sess.prompt_seq + 1
+    let frame = encode_runtime_steer(sess.runtime_kind, first, rsid, next_seq, turn_id=sess.codex_active_turn_id)
+    let send_commit = if is_cursor_like_runtime(sess.runtime_kind) { None } else { steer_commit }
+    if !send_fn(sock_id, station_drivers::encode_runner_write(frame), send_commit) {
+      return false
+    }
+    sess.prompt_seq = next_seq
+    if is_cursor_like_runtime(sess.runtime_kind) {
+      sess.inflight_steers.set("steer:" + next_seq.to_string(), (raw_first, steer_commit))
+    }
+    let rest : Array[String] = []
+    for i in 1..<sess.pending_steers.length() {
+      rest.push(sess.pending_steers[i])
+    }
+    sess.pending_steers.clear()
+    for i in 0..<rest.length() {
+      sess.pending_steers.push(rest[i])
+    }
+    if sess.pending_steer_raws.length() > 0 {
+      let rest_r : Array[String] = []
+      for i in 1..<sess.pending_steer_raws.length() {
+        rest_r.push(sess.pending_steer_raws[i])
+      }
+      sess.pending_steer_raws.clear()
+      for i in 0..<rest_r.length() {
+        sess.pending_steer_raws.push(rest_r[i])
+      }
+    }
+    if sess.pending_steer_metas.length() > 0 {
+      let rest_m : Array[WriteCommitMeta] = []
+      for i in 1..<sess.pending_steer_metas.length() {
+        rest_m.push(sess.pending_steer_metas[i])
+      }
+      sess.pending_steer_metas.clear()
+      for i in 0..<rest_m.length() {
+        sess.pending_steer_metas.push(rest_m[i])
+      }
+    }
+  }
+  true
+}
+
+/// Handles `ParsedAgentEvent::BridgeSteerResult(req_id, delivered)` (`P1-A` / `P1-B`):
+/// - `delivered == true`: commits deferred `WriteCommitMeta` via `commit_fn`.
+/// - `delivered == false`: re-queues the ORIGINAL raw steer text as `ActorWork::Prompt` with full
+///   `WorkDeliveryMeta` (preserving all `carried_ids`, zero double-envelope, zero duplicate commit).
+pub fn handle_bridge_steer_result_with(
+  sess : LiveRunnerSession,
+  actor : station_sessions::SessionActor,
+  req_id : String,
+  delivered : Bool,
+  commit_fn : (WriteCommitMeta) -> Unit,
+) -> Bool {
+  match sess.inflight_steers.get(req_id) {
+    Some((raw_steer_text, commit_opt)) => {
+      sess.inflight_steers.remove(req_id)
+      if delivered {
+        match commit_opt {
+          Some(cm) => if !cm.is_empty() { commit_fn(cm) }
+          None => ()
+        }
+      } else {
+        let wmeta = match commit_opt {
+          Some(cm) => cm.to_delivery_meta()
+          None => station_sessions::WorkDeliveryMeta::empty()
+        }
+        actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(raw_steer_text), wmeta)
+      }
+      true
+    }
+    None => false
+  }
+}
+
+fn steer_req_seq(req_id : String) -> Int {
+  if req_id.starts_with("steer:") && req_id.length() > 6 {
+    let mut acc = 0
+    let mut valid = true
+    for i in 6..<req_id.length() {
+      let c = req_id[i]
+      if c >= 48 && c <= 57 {
+        acc = acc * 10 + (c - 48)
+      } else {
+        valid = false
+        break
+      }
+    }
+    if valid { return acc }
+  }
+  2147483647
+}
+
+/// Re-queues all unanswered `sess.inflight_steers` onto `actor` as `ActorWork::Prompt` in FIFO
+/// numeric `steer:<seq>` order (preserving original raw text and all `carried_ids`), then clears
+/// `sess.inflight_steers`. Called on runner exit and `reclaim_session` — NEVER on `TurnCompleted` /
+/// `TurnFailed` / `TurnAborted`, because `ev:"end"` and `{id:"steer:N", delivered}` are asynchronous.
+pub fn requeue_inflight_steers(
+  sess : LiveRunnerSession,
+  actor : station_sessions::SessionActor,
+) -> Int {
+  let keys = sess.inflight_steers.keys()
+  if keys.length() == 0 {
+    return 0
+  }
+  // Insertion sort by numeric steer sequence (then lexicographical tiebreak) for deterministic FIFO order.
+  for i in 1..<keys.length() {
+    let k = keys[i]
+    let k_seq = steer_req_seq(k)
+    let mut j = i - 1
+    while j >= 0 {
+      let p = keys[j]
+      let p_seq = steer_req_seq(p)
+      if p_seq > k_seq || (p_seq == k_seq && p > k) {
+        keys[j + 1] = p
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    keys[j + 1] = k
+  }
+  let mut count = 0
+  for i in 0..<keys.length() {
+    match sess.inflight_steers.get(keys[i]) {
+      Some((raw_steer_text, commit_opt)) => {
+        let wmeta = match commit_opt {
+          Some(cm) => cm.to_delivery_meta()
+          None => station_sessions::WorkDeliveryMeta::empty()
+        }
+        actor.push_queue_with_meta(station_sessions::ActorWork::Prompt(raw_steer_text), wmeta)
+        count = count + 1
+      }
+      None => ()
+    }
+  }
+  sess.inflight_steers.clear()
+  count
+}
+
+/// Silent in-turn resume fallback when `BridgeOpening` fails with a session/model/effort mismatch
+/// (`P0-2` / `P1-B`): clears persisted `runtime_session_id`, detaches `current_turn_id` into
+/// `mgr.resume_fallback_turn_ids` so the draining runner never fails the turn, re-queues any
+/// pending steers onto `actor.queue`, reclaims the broken runner, and enqueues the raw prompt
+/// (prefixed with `resumeLost`) onto `actor.started_entries` — ZERO `finish_turn("failed")` and
+/// ZERO double envelope! Returns `true` when handled silently in-turn, `false` if no unsent prompt existed.
+pub fn handle_bridge_opening_resume_fallback_with(
+  mgr : LiveRunnerManager,
+  sess : LiveRunnerSession,
+  actor : station_sessions::SessionActor,
+  clear_db_fn : () -> Unit,
+  reclaim_fn : () -> Unit,
+) -> Bool {
+  clear_db_fn()
+  sess.open_resumed_id = None
+  sess.runtime_session_id = None
+  let unsent_raw_opt = match sess.pending_prompt_raw {
+    Some(raw) => Some(raw)
+    None => sess.pending_prompt
+  }
+  let unsent_meta_opt = sess.pending_prompt_meta
+  sess.pending_prompt = None
+  sess.pending_prompt_raw = None
+  sess.pending_prompt_meta = None
+  while sess.pending_steers.length() > 0 {
+    let s_raw = if sess.pending_steer_raws.length() > 0 { sess.pending_steer_raws[0] } else { sess.pending_steers[0] }
+    let s_meta = if sess.pending_steer_metas.length() > 0 {
+      sess.pending_steer_metas[0].to_delivery_meta()
+    } else {
+      station_sessions::WorkDeliveryMeta::empty()
+    }
+    let r_s : Array[String] = []
+    for si in 1..<sess.pending_steers.length() { r_s.push(sess.pending_steers[si]) }
+    sess.pending_steers.clear()
+    for si in 0..<r_s.length() { sess.pending_steers.push(r_s[si]) }
+    if sess.pending_steer_raws.length() > 0 {
+      let r_r : Array[String] = []
+      for si in 1..<sess.pending_steer_raws.length() { r_r.push(sess.pending_steer_raws[si]) }
+      sess.pending_steer_raws.clear()
+      for si in 0..<r_r.length() { sess.pending_steer_raws.push(r_r[si]) }
+    }
+    if sess.pending_steer_metas.length() > 0 {
+      let r_m : Array[WriteCommitMeta] = []
+      for si in 1..<sess.pending_steer_metas.length() { r_m.push(sess.pending_steer_metas[si]) }
+      sess.pending_steer_metas.clear()
+      for si in 0..<r_m.length() { sess.pending_steer_metas.push(r_m[si]) }
+    }
+    actor.push_queue_with_meta(station_sessions::ActorWork::Steer(s_raw), s_meta)
+  }
+  match unsent_raw_opt {
+    Some(raw_text) => {
+      match sess.current_turn_id {
+        Some(tid) => mgr.resume_fallback_turn_ids.set(sess.session_key, tid)
+        None => ()
+      }
+      sess.current_turn_id = None
+      reclaim_fn()
+      actor.has_process = false
+      let fresh_text = station_drivers::resume_lost_notice(sess.session_key) + "\n\n" + raw_text
+      let wmeta = match unsent_meta_opt {
+        Some(cm) => cm.to_delivery_meta()
+        None => station_sessions::WorkDeliveryMeta::empty()
+      }
+      actor.started_entries.push(station_sessions::StartedPromptEntry::{
+        text: fresh_text,
+        is_internal: false,
+        kind: "prompt",
+        meta: wmeta,
+      })
+      true
+    }
+    None => {
+      reclaim_fn()
+      false
+    }
+  }
+}
+
+/// Sends the initial open/handshake frame (`open` for cursor/copilot/dsh, `get_state` for pi)
+/// and transitions `sess.phase` to `LiveRunnerPhase::BridgeOpening` with a 120s deadline.
+fn live_runner_start_bridge_open(
+  ctx : DaemonCtx,
+  sess : LiveRunnerSession,
+  info : station_drivers::RunnerInfo,
+  sock_id : Int64,
+  now_ms : Int64,
+) -> Unit {
+  // timer: bounded deadline for bridge open/get_state handshake (120s, own-process.ts ANSWER_MS)
+  let deadline = now_ms + station_drivers::BRIDGE_OPEN_TIMEOUT_MS
+  sess.phase = LiveRunnerPhase::BridgeOpening(info, sock_id, deadline)
+  let frame = encode_bridge_open_for_runtime(sess.runtime_kind, sess.setup_json)
+  if frame.length() > 0 {
+    let _ = live_runner_send_sess(ctx, sess, sock_id, station_drivers::encode_runner_write(frame))
+  }
+}
