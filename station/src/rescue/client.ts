@@ -394,7 +394,7 @@ export async function resolveRescueTarget(
   cache: RescuePeerCache,
   workspace: string,
   stationArg: string,
-  addrFor: (stationId: string, workspace: string) => { relays: string[]; disabledRelays: string[]; ips?: string[] },
+  addrFor: (stationId: string, workspace: string) => { relays: string[]; disabledRelays: string[] },
 ): Promise<ResolvedRescueTarget> {
   const named = stationArg.trim();
   if (named.length === 0) throw new Error("station is required (station_list lists them)");
@@ -482,7 +482,6 @@ export async function resolveRescueTarget(
           wall.now(),
         )
       : null;
-  const validatedIps = validateDirectDialCandidates([...(verifiedCachedDirect ?? []), ...(live.ips ?? [])]);
   return {
     stationId,
     name: stationName,
@@ -491,7 +490,7 @@ export async function resolveRescueTarget(
       id: cached.rescueId,
       ...(relays.length > 0 ? { relays } : {}),
       ...(disabledRelays.length > 0 ? { disabledRelays } : {}),
-      ...(validatedIps.accepted.length > 0 ? { ips: validatedIps.accepted } : {}),
+      ...(verifiedCachedDirect !== null && verifiedCachedDirect.length > 0 ? { ips: verifiedCachedDirect } : {}),
     },
   };
 }

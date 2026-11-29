@@ -1074,8 +1074,8 @@ pub fn RescuePeerCache::to_json(self : RescuePeerCache) -> base_codec::Json {
   ])
 }
 
-/// Load persisted `peers.json`, re-verifying every Ed25519 binding signature on load.
-pub fn RescuePeerCache::from_json(raw : String) -> RescuePeerCache {
+/// Load persisted `peers.json`, re-verifying every Ed25519 binding signature (and v2 expiry when `now_ms > 0`) on load.
+pub fn RescuePeerCache::from_json(raw : String, now_ms : Int64 = 0L) -> RescuePeerCache {
   let cache = RescuePeerCache::new()
   let parsed = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -1108,6 +1108,7 @@ pub fn RescuePeerCache::from_json(raw : String) -> RescuePeerCache {
       raw_direct,
       raw_expiry,
       raw_v2_sig,
+      now_ms=now_ms,
     ) {
       Some(valid) => (valid, raw_expiry, raw_v2_sig)
       None => ([], 0L, "")

@@ -287,11 +287,40 @@ pub async fn serve(
     let active_conn_slots = Arc::new(Semaphore::new(MAX_ACTIVE_CONNS));
     let reject_limiter = Arc::new(RejectAuditLimiter::new());
 
+    let direct_policy = crate::direct::DirectDialPolicy {
+        allow_loopback: relay_state.disabled,
+    };
+    let mut addr_watcher = endpoint.watch_addr();
+    let mut last_direct_addrs: Vec<SocketAddr> = crate::direct::validate_direct_candidates(
+        &endpoint
+            .addr()
+            .ip_addrs()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        direct_policy,
+    )
+    .accepted;
+
     loop {
         tokio::select! {
             _ = shutdown.changed() => {
                 if *shutdown.borrow() != ShutdownMode::Running {
                     break;
+                }
+            }
+            addr_res = addr_watcher.updated() => {
+                if let Ok(next_addr) = addr_res {
+                    let raw: Vec<String> = next_addr.ip_addrs().map(ToString::to_string).collect();
+                    let next_direct = crate::direct::validate_direct_candidates(&raw, direct_policy).accepted;
+                    if next_direct != last_direct_addrs {
+                        last_direct_addrs = next_direct;
+                        let _ = crate::identity::write_direct_addrs(
+                            &ops.data_dir,
+                            &ops.rescue_id,
+                            &last_direct_addrs,
+                            now_ms(),
+                        );
+                    }
                 }
             }
             _ = &mut stability_sleep, if !elapsed_60s => {

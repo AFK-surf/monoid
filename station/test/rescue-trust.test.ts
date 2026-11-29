@@ -240,7 +240,7 @@ test("RescuePeerCache verifies signatures before caching and reloading from disk
   }
 });
 
-test("binding v2 signs and verifies directAddrs with expiry, backward-compatible with v1", async () => {
+test("binding v2 signs and verifies directAddrs with writtenAtMs expiry, backward-compatible with v1", async () => {
   const dir = makeTempDir("bind-v2");
   try {
     const key = new StationKey(Buffer.alloc(32, 0x66));
@@ -249,43 +249,59 @@ test("binding v2 signs and verifies directAddrs with expiry, backward-compatible
 
     mkdirSync(join(dir, "rescue"), { recursive: true });
     writeFileSync(rescueNodeIdPath(dir), `${rescueId}\n`);
+    const writtenAtMs = 1_795_900_000_000;
     writeFileSync(
       rescueDirectAddrsPath(dir),
       JSON.stringify({
         v: 1,
         rescueId,
+        writtenAtMs,
         addrs: ["198.51.100.10:4433", "169.254.169.254:4433", "[2001:0db8::10]:4433"],
       }),
     );
 
-    const addrs = await readOwnRescueDirectAddrs(dir, rescueId);
-    assert.deepEqual(addrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
+    const ownDirect = await readOwnRescueDirectAddrs(dir, rescueId);
+    assert.deepEqual(ownDirect, {
+      addrs: ["198.51.100.10:4433", "[2001:db8::10]:4433"],
+      writtenAtMs,
+    });
 
-    const bound = await readOwnRescueBinding(dir, key, 10_000);
-    assert.ok(bound !== null);
-    assert.equal(verifyRescueBinding(key.id, bound.rescueId, bound.rescueBindSig), true);
-    assert.deepEqual(bound.rescueDirectAddrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
-    assert.ok(bound.rescueBindV2Sig !== undefined && bound.rescueDirectExpiryMs !== undefined);
+    const bound1 = await readOwnRescueBinding(dir, key, writtenAtMs + 10_000);
+    const bound2 = await readOwnRescueBinding(dir, key, writtenAtMs + 50_000);
+    assert.ok(bound1 !== null && bound2 !== null);
+    assert.equal(verifyRescueBinding(key.id, bound1.rescueId, bound1.rescueBindSig), true);
+    assert.deepEqual(bound1.rescueDirectAddrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
+    assert.equal(bound1.rescueDirectExpiryMs, writtenAtMs + 86_400_000);
+    assert.equal(bound1.rescueBindV2Sig, bound2.rescueBindV2Sig, "unchanged snapshot must produce stable signature");
     assert.deepEqual(
-      verifyRescueBindingV2(key.id, rescueId, bound.rescueDirectAddrs!, bound.rescueDirectExpiryMs!, bound.rescueBindV2Sig!, 10_000),
+      verifyRescueBindingV2(key.id, rescueId, bound1.rescueDirectAddrs!, bound1.rescueDirectExpiryMs!, bound1.rescueBindV2Sig!, writtenAtMs + 10_000),
       ["198.51.100.10:4433", "[2001:db8::10]:4433"],
     );
+    // Stale direct_addrs.json (> 24h after writtenAtMs) is NOT infinitely renewed; falls back to v1.
+    const staleBound = await readOwnRescueBinding(dir, key, writtenAtMs + 86_400_001);
+    assert.ok(staleBound !== null);
+    assert.equal(staleBound.rescueDirectAddrs, undefined);
+    assert.equal(staleBound.rescueBindV2Sig, undefined);
+
     // Tampered addr or expired timestamp fails v2 verification.
     assert.equal(
-      verifyRescueBindingV2(key.id, rescueId, ["198.51.100.99:4433"], bound.rescueDirectExpiryMs!, bound.rescueBindV2Sig!, 10_000),
+      verifyRescueBindingV2(key.id, rescueId, ["198.51.100.99:4433"], bound1.rescueDirectExpiryMs!, bound1.rescueBindV2Sig!, writtenAtMs + 10_000),
       null,
     );
     assert.equal(
-      verifyRescueBindingV2(key.id, rescueId, bound.rescueDirectAddrs!, bound.rescueDirectExpiryMs!, bound.rescueBindV2Sig!, bound.rescueDirectExpiryMs! + 1),
+      verifyRescueBindingV2(key.id, rescueId, bound1.rescueDirectAddrs!, bound1.rescueDirectExpiryMs!, bound1.rescueBindV2Sig!, bound1.rescueDirectExpiryMs! + 1),
       null,
     );
 
-    // Persists & reloads v2 directAddrs in RescuePeerCache.
+    // Persists & reloads v2 directAddrs in RescuePeerCache, dropping expired ones on load(nowMs).
     const cache = new RescuePeerCache(dir);
-    assert.equal(await cache.recordFromDescribe(key.id, "peer-v2", bound, ["https://r.example"], [], 10_000), true);
-    const reloaded = new RescuePeerCache(dir);
-    await reloaded.load();
-    assert.deepEqual(reloaded.get(key.id)?.directAddrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
+    assert.equal(await cache.recordFromDescribe(key.id, "peer-v2", bound1, ["https://r.example"], [], writtenAtMs + 10_000), true);
+    const reloadedFresh = new RescuePeerCache(dir);
+    await reloadedFresh.load(writtenAtMs + 20_000);
+    assert.deepEqual(reloadedFresh.get(key.id)?.directAddrs, ["198.51.100.10:4433", "[2001:db8::10]:4433"]);
+    const reloadedExpired = new RescuePeerCache(dir);
+    await reloadedExpired.load(bound1.rescueDirectExpiryMs! + 1);
+    assert.equal(reloadedExpired.get(key.id)?.directAddrs, undefined, "expired v2 directAddrs must be dropped on load()");
 
     // Sign with no valid addrs stays pure v1.
     const v1Only = signRescueBindingV2(key, rescueId, ["169.254.169.254:4433"], 99_999)!;

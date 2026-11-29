@@ -89,6 +89,26 @@ pub fn extract_direct_remote_id(v : base_codec::Json) -> String {
   }
 }
 
+/// Synchronous pre-`open_bi` peer EndpointId verification for native direct `iroh.connect` rescue dials.
+/// `conn.remoteId` is registered exclusively on `client/shell`'s synchronous dispatch (`run_iroh_sync`),
+/// so callers MUST invoke `shell_sync_json("conn.remoteId", ...)` before opening any stream.
+pub fn verify_direct_rescue_before_open_bi(
+  expected_rescue_id : String,
+  dial_cid : Int64,
+  sync_remote_id : (Int64) -> Result[base_codec::Json, String],
+  on_open_bi : (Int64) -> Unit,
+  on_reject_close : (Int64, Int, String, String) -> Unit,
+) -> Unit {
+  let got_remote = match sync_remote_id(dial_cid) {
+    Ok(v) => extract_direct_remote_id(v)
+    Err(_) => ""
+  }
+  match verify_rescue_peer_id(expected_rescue_id, got_remote) {
+    Ok(()) => on_open_bi(dial_cid)
+    Err(msg) => on_reject_close(dial_cid, 403, "rescue-id-mismatch", msg)
+  }
+}
+
 /// Splits a rescue call timeout into independent connect and post-connect execution/read budgets,
 /// bounded by `RESCUE_MAX_TIMEOUT_MS` (1:1 with Node `splitRescueBudgets` in `station/src/rescue/client.ts`).
 pub fn split_rescue_budgets(timeout_ms : Int64) -> RescueTimeoutBudgets {

@@ -169,6 +169,10 @@ async fn direct_dial_real_daemon_exec_mitm_and_cross_workspace_isolation() {
     assert_eq!(direct_addrs_json["v"], 1);
     assert_eq!(direct_addrs_json["rescueId"], srv.rescue_id);
     assert!(
+        direct_addrs_json["writtenAtMs"].as_u64().unwrap_or(0) > 0,
+        "direct_addrs.json must include positive writtenAtMs: {direct_addrs_raw}"
+    );
+    assert!(
         direct_addrs_json["addrs"]
             .as_array()
             .unwrap()

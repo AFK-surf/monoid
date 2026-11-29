@@ -22,28 +22,28 @@ When relays are unreachable, partitioned, or severely degraded while the target 
    - The initiator resolves the target station strictly inside the caller's workspace roster (`resolveRescueTarget` / `resolve_verified_rescue_target`).
    - Self, task-only `rig` stations, safe-mode `unprotected` peers, and foreign workspaces are refused before any network I/O.
 2. **Rescue-Owned Direct Address Source (Never Mixing Main Station Ports)**:
-   - On startup after binding its own ephemeral UDP socket, `stillfail-rescue` filters its local `endpoint.addr().ip_addrs()` via `validate_direct_candidates` and atomically writes `<data>/rescue/direct_addrs.json` (`0600`, `{"v":1,"rescueId":"<64-hex>","addrs":[...]}`).
-   - The co-located main station (Node `readOwnRescueBinding` / Pion `rescue_attach_describe_binding`) reads `<data>/rescue/node_id` and `<data>/rescue/direct_addrs.json` (rejecting symlinks, oversized files, and mismatched `rescueId`) and never substitutes its own main-station UDP sockets.
+   - On startup after binding its own ephemeral UDP socket (and dynamically whenever `endpoint.watch_addr()` reports an address change, including becoming empty), `stillfail-rescue` filters its local `endpoint.addr().ip_addrs()` via `validate_direct_candidates` and atomically writes `<data>/rescue/direct_addrs.json` (`0600`, `{"v":1,"rescueId":"<64-hex>","writtenAtMs":<unix_ms>,"addrs":[...]}`).
+   - The co-located main station (Node `readOwnRescueBinding` / Pion `rescue_attach_describe_binding`) reads `<data>/rescue/node_id` and `<data>/rescue/direct_addrs.json` (rejecting symlinks, oversized files, missing/non-positive `writtenAtMs`, and mismatched `rescueId`) and never substitutes its own main-station UDP sockets.
 3. **Domain-Separated Ed25519 Binding (`v1` + backward-compatible `v2`)**:
    - **`v1` (always emitted & accepted for backward compatibility)**:
      - Payload: `"stillfail-rescue-bind-v1\0" || stationId || rescueId`
      - `describe` fields: `rescueId`, `rescueBindSig`
-   - **`v2` (emitted alongside `v1` when validated direct addresses exist)**:
+   - **`v2` (emitted alongside `v1` when non-expired validated direct addresses exist)**:
      - Payload: `"stillfail-rescue-bind-v2\0" || stationId || rescueId || "\0" || canonicalAddrsCsv || "\0" || expiryMsDecimal`
      - `canonicalAddrsCsv`: RFC 5952 lowercase canonical IPv6 / decimal IPv4 `ip:port` strings (filtered, deduped, truncated to `<= 4`), joined by `","`.
-     - `expiryMs`: unix ms (`nowMs + 24h`, TTL = `86_400_000 ms`).
+     - `expiryMs`: anchored to `writtenAtMs + 24h` (`86_400_000 ms`) so stale `direct_addrs.json` snapshots can never be infinitely renewed across `describe` calls and unchanged snapshots produce stable signatures (zero `peers.json` write churn).
      - `describe` fields: `rescueDirectAddrs`, `rescueDirectExpiryMs`, `rescueBindV2Sig`.
-   - Old stations ignore unknown `rescueDirect*`/`rescueBindV2Sig` fields and verify `v1` seamlessly. New stations verify `v1` (fail-closed) and, when `v2` fields are present, verify `v2` signature + `nowMs <= expiryMs` + candidate filter on `describe` ingest, on `peers.json` reload, and again at dial resolution time (`resolveRescueTarget` / `resolve_verified_rescue_target`). Invalid or expired `v2` fields drop `directAddrs` cleanly while preserving `v1` relay rescue.
+   - Old stations ignore unknown `rescueDirect*`/`rescueBindV2Sig` fields and verify `v1` seamlessly. New stations verify `v1` (fail-closed) and, when `v2` fields are present, verify `v2` signature + `nowMs <= expiryMs` + candidate filter on `describe` ingest, on `peers.json` reload (`load(nowMs)` / `from_json(raw, now_ms)`), and again at dial resolution time (`resolveRescueTarget` / `resolve_verified_rescue_target`, which accepts direct candidates **exclusively** from verified `binding v2`). Invalid or expired `v2` fields drop `directAddrs` cleanly while preserving `v1` relay rescue.
 4. **End-to-End Mutual QUIC / TLS 1.3 Authentication**:
    - Every rescue connection uses iroh QUIC/TLS 1.3 with ALPN `stillfail/rescue/1`, cryptographically verifying that the responder possesses the Ed25519 private key for `verified_rescue_id`.
-   - **Defense-in-depth pre-`openBi` identity check**: Both Node (`dialRescueOnce`) and Pion (`daemon_core.pion` on BOTH front `rescue_connect` via `verify_front_rescue_connect_reply` and native direct `iroh.connect` via `conn.remoteId` + `verify_rescue_peer_id`) verify `remoteId == verified_rescue_id` **before** opening any bidirectional stream, closing with code `403` (`"rescue-id-mismatch"`) on mismatch.
+   - **Defense-in-depth pre-`openBi` identity check**: Both Node (`dialRescueOnce`) and Pion (`daemon_core.pion` on BOTH front `rescue_connect` via `verify_front_rescue_connect_reply` and native direct `iroh.connect` via synchronous `shell_sync_json("conn.remoteId", ...)` + `verify_direct_rescue_before_open_bi`) verify `remoteId == verified_rescue_id` **before** opening any bidirectional stream, closing with code `403` (`"rescue-id-mismatch"`) on mismatch.
    - On the responder (`station/native/rescue/src/mesh.rs`), `TrustStore::admit(&remote_id)` is checked on connection accept **and re-checked on every incoming stream**, refusing self, `rig: true` workspaces, and unauthorized peers regardless of transport path.
 
 ---
 
 ## 3. Single-Connect Concurrent Racing (No Relay Budget Haircut)
 
-- Initiators make **one** `endpoint.connect` / `front.connect` call per rescue RPC, passing **both** merged workspace `relays` (with `disabledRelays` and `meshScope` preserved) **and** verified, filtered `ips` (`<= 4`), using **100% of `W1-C1`'s `connectMs` budget** (`<= 10_000 ms`).
+- Initiators make **one** `endpoint.connect` / `front.connect` call per rescue RPC, passing **both** merged workspace `relays` (with `disabledRelays`, plus `meshScope` passthrough in Node's low-level `dialRescueOnce`) **and** verified, filtered `ips` (`<= 4`), using **100% of `W1-C1`'s `connectMs` budget** (`<= 10_000 ms`).
 - iroh QUIC natively races relay and direct UDP paths concurrently under the same Ed25519 `EndpointId` handshake, avoiding any artificial 60%/40% relay timeout haircut on slow cross-border cold dials and eliminating two-phase state-machine / late-callback races.
 - Node uses monotonic time (`performance.now()`) for all connect/exec deadlines and explicitly closes any late-arriving connection (`conn.close(0, "too late")`) if `connect` resolves after `connectMs` timeout (matching Pion's `"too late"` close), preventing connection-slot exhaustion on the responder (`MAX_ACTIVE_CONNS = 32`).
 - Note on iroh hole-punching: once a relay path succeeds, iroh's own NAT traversal may exchange signed endpoint addresses with the already-authenticated peer over the encrypted connection. Our candidate filter strictly governs the **unauthenticated pre-handshake `ips` hints** passed into `connect()`.

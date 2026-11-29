@@ -464,31 +464,41 @@ export async function readOwnRescueId(data: string): Promise<string | null> {
   }
 }
 
+export type OwnRescueDirectAddrs = {
+  addrs: string[];
+  writtenAtMs: number;
+};
+
 /// Lazily reads `<data>/rescue/direct_addrs.json` written by `stillfail-rescue` (rejecting symlinks,
-/// oversized files, and mismatched `rescueId`), returning validated direct `ip:port` candidates.
+/// oversized files, mismatched `rescueId`, and missing/non-positive `writtenAtMs`), returning
+/// validated direct `ip:port` candidates and their authoritative `writtenAtMs` timestamp.
 export async function readOwnRescueDirectAddrs(
   data: string,
   expectedRescueId: string,
   policy: DirectDialPolicy = {},
-): Promise<string[]> {
-  if (!isValidRescueNodeId(expectedRescueId)) return [];
+): Promise<OwnRescueDirectAddrs | null> {
+  if (!isValidRescueNodeId(expectedRescueId)) return null;
   const path = rescueDirectAddrsPath(data);
   try {
     const st = await lstat(path);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > 16 * 1024) return [];
+    if (!st.isFile() || st.isSymbolicLink() || st.size > 16 * 1024) return null;
     const parsed: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const o = parsed as Record<string, unknown>;
-    if (o.v !== 1 || o.rescueId !== expectedRescueId || !Array.isArray(o.addrs)) return [];
+    if (o.v !== 1 || o.rescueId !== expectedRescueId || !Array.isArray(o.addrs)) return null;
+    if (typeof o.writtenAtMs !== "number" || !Number.isSafeInteger(o.writtenAtMs) || o.writtenAtMs <= 0) return null;
     const raw = o.addrs.filter((a): a is string => typeof a === "string");
-    return validateDirectDialCandidates(raw, policy).accepted;
+    const addrs = validateDirectDialCandidates(raw, policy).accepted;
+    return addrs.length > 0 ? { addrs, writtenAtMs: o.writtenAtMs } : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
 /// Lazily reads `<data>/rescue/node_id` and `<data>/rescue/direct_addrs.json`, signing both v1
-/// (`stationId -> rescueId`) and, when validated direct addresses exist, backward-compatible v2.
+/// (`stationId -> rescueId`) and, when non-expired validated direct addresses exist, backward-compatible v2.
+/// Anchors `expiryMs = writtenAtMs + RESCUE_BIND_V2_TTL_MS` so stale snapshots are never infinitely renewed
+/// and unchanged snapshots produce identical signatures across `describe` calls (zero `peers.json` churn).
 export async function readOwnRescueBinding(
   data: string,
   key: StationKey,
@@ -497,11 +507,15 @@ export async function readOwnRescueBinding(
 ): Promise<RescueBinding | null> {
   const rescueId = await readOwnRescueId(data);
   if (rescueId === null) return null;
-  const directAddrs = await readOwnRescueDirectAddrs(data, rescueId, policy);
-  if (directAddrs.length === 0) {
+  const direct = await readOwnRescueDirectAddrs(data, rescueId, policy);
+  if (direct === null) {
     return signRescueBinding(key, rescueId);
   }
-  return signRescueBindingV2(key, rescueId, directAddrs, nowMs + RESCUE_BIND_V2_TTL_MS, policy);
+  const expiryMs = direct.writtenAtMs + RESCUE_BIND_V2_TTL_MS;
+  if (nowMs > expiryMs) {
+    return signRescueBinding(key, rescueId);
+  }
+  return signRescueBindingV2(key, rescueId, direct.addrs, expiryMs, policy);
 }
 
 function dedupeUrls(urls: string[]): string[] {
@@ -756,7 +770,7 @@ export class RescuePeerCache {
     this.data = data;
   }
 
-  async load(): Promise<void> {
+  async load(nowMs = wall.now()): Promise<void> {
     if (this.loading !== null) return this.loading;
     this.loading = (async () => {
       const path = rescuePeersPath(this.data);
@@ -778,7 +792,7 @@ export class RescuePeerCache {
           const rawV2Sig = typeof raw.rescueBindV2Sig === "string" ? raw.rescueBindV2Sig : "";
           const verifiedDirect =
             rawDirect.length > 0 && rawExpiry > 0 && rawV2Sig.length > 0
-              ? verifyRescueBindingV2(stationId, rescueId, rawDirect, rawExpiry, rawV2Sig)
+              ? verifyRescueBindingV2(stationId, rescueId, rawDirect, rawExpiry, rawV2Sig, nowMs)
               : null;
           this.entries.set(stationId, {
             stationId,

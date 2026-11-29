@@ -231,7 +231,7 @@ fn main() {
                     allow_loopback: test_no_relays,
                 };
                 let validated_bind = direct::validate_direct_candidates(&raw_bind_addrs, direct_policy);
-                if let Err(e) = identity::write_direct_addrs(&data, &rescue_id, &validated_bind.accepted) {
+                if let Err(e) = identity::write_direct_addrs(&data, &rescue_id, &validated_bind.accepted, audit::now_ms()) {
                     eprintln!("stillfail-rescue: failed to write direct_addrs.json: {e}");
                 }
                 #[cfg(debug_assertions)]

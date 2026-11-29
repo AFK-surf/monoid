@@ -413,4 +413,77 @@ test "rescue direct single-connect front ask, binding v2 resolution, and pre-ope
     Ok(t) => rd_assert(t.direct_addrs.length() == 0, "expired v2 direct addr must be dropped")
     Err(e) => panic(e)
   }
+
+  // Reloading from JSON with expired now_ms also drops expired direct_addrs.
+  let reloaded_exp = station_cloud::RescuePeerCache::from_json(base_codec::json_stringify(cache.to_json()), now_ms=50001L)
+  match reloaded_exp.get(key.id) {
+    Some(e) => rd_assert(e.direct_addrs.length() == 0, "from_json(now_ms) must drop expired v2 direct_addrs")
+    None => panic("v1 entry must remain after v2 expiry")
+  }
+}
+
+test "rescue native direct connect verifies conn.remoteId via sync shell dispatch before open_bi" {
+  let rid = rd_hex64("a")
+  let wrong_rid = rd_hex64("b")
+
+  // Mock transport faithfully mirrors client/shell: async `conn.remoteId` fails with `no operation`,
+  // while sync `conn.remoteId` returns the authenticated peer EndpointId.
+  let mock_async = fn(op : String) -> Result[base_codec::Json, String] { Err("no operation " + op) }
+  rd_assert(mock_async("conn.remoteId") is Err(_), "async conn.remoteId must fail like client/shell")
+
+  let mut opened_cid = -1L
+  let mut closed_code = 0
+  let mut closed_reason = ""
+  verify_direct_rescue_before_open_bi(
+    rid,
+    42L,
+    fn(cid : Int64) -> Result[base_codec::Json, String] {
+      rd_assert(cid == 42L, "expected cid 42")
+      Ok(base_codec::json_str(rid))
+    },
+    fn(cid : Int64) -> Unit { opened_cid = cid },
+    fn(_cid : Int64, code : Int, reason : String, _err : String) -> Unit {
+      closed_code = code
+      closed_reason = reason
+    },
+  )
+  rd_assert(opened_cid == 42L && closed_code == 0, "matching sync conn.remoteId must open_bi")
+
+  // Mismatched EndpointId closes with 403 before open_bi.
+  opened_cid = -1L
+  verify_direct_rescue_before_open_bi(
+    rid,
+    43L,
+    fn(_cid : Int64) -> Result[base_codec::Json, String] { Ok(base_codec::json_str(wrong_rid)) },
+    fn(cid : Int64) -> Unit { opened_cid = cid },
+    fn(_cid : Int64, code : Int, reason : String, _err : String) -> Unit {
+      closed_code = code
+      closed_reason = reason
+    },
+  )
+  rd_assert(opened_cid == -1L, "mismatched EndpointId must never call open_bi")
+  rd_assert(closed_code == 403 && closed_reason == "rescue-id-mismatch", "must close with 403 rescue-id-mismatch")
+
+  // Stable binding v2 expiry anchored to writtenAtMs (no infinite renewal, zero describe churn).
+  let key = rd_make_key(77)
+  let base = base_codec::json_obj([("name", base_codec::json_str("box"))])
+  let written_at = 1795900000000L
+  let read_addrs = fn(_r : String) -> Option[(Array[String], Int64)] { Some((["198.51.100.10:4433"], written_at)) }
+  let d1 = base_codec::json_stringify(
+    rescue_attach_describe_with(fn() -> Option[String] { Some(rid) }, key, base, read_addrs=read_addrs, now_ms=written_at + 1000L),
+  )
+  let d2 = base_codec::json_stringify(
+    rescue_attach_describe_with(fn() -> Option[String] { Some(rid) }, key, base, read_addrs=read_addrs, now_ms=written_at + 50000L),
+  )
+  rd_assert(d1 == d2 && d1.contains("rescueBindV2Sig"), "unchanged direct_addrs.json must produce identical v2 describe")
+  let d_stale = base_codec::json_stringify(
+    rescue_attach_describe_with(
+      fn() -> Option[String] { Some(rid) },
+      key,
+      base,
+      read_addrs=read_addrs,
+      now_ms=written_at + station_cloud::RESCUE_BIND_V2_TTL_MS + 1L,
+    ),
+  )
+  rd_assert(!d_stale.contains("rescueBindV2Sig") && d_stale.contains("rescueBindSig"), "stale direct_addrs.json must fall back to v1")
 }

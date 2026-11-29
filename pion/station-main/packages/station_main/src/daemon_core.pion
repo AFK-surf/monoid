@@ -86,7 +86,6 @@ let RESCUE_TOK_FINISH : Int = 4063
 let RESCUE_TOK_READ : Int = 4064
 let RESCUE_TOK_FRONT_WRITE : Int = 4065
 let RESCUE_TOK_FETCH : Int = 4066
-let RESCUE_TOK_REMOTE_ID : Int = 4067
 let V2_BYTES_TOK_CONNECT : Int = 4070
 let V2_BYTES_TOK_OPEN_BI : Int = 4071
 let V2_BYTES_TOK_WRITE : Int = 4072
@@ -7786,13 +7785,28 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                         Some(rd) => {
                           rd.direct_connect_call_id = 0L
                           if dial_cid >= 0L {
-                            rd.conn_id = Some(dial_cid)
-                            // Defense-in-depth: verify peer EndpointId via conn.remoteId BEFORE open_bi.
-                            let _ = mux_mesh.call_async_raw(
-                              builders_core::MuxToken::Tagged(0, RESCUE_TOK_REMOTE_ID, did),
-                              "conn.remoteId",
-                              base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(dial_cid))])),
-                              None,
+                            verify_direct_rescue_before_open_bi(
+                              rd.rescue_node_id,
+                              dial_cid,
+                              fn(cid : Int64) -> Result[base_codec::Json, String] {
+                                // sync: read peer Ed25519 id from in-memory iroh connection handle (`run_iroh_sync`)
+                                match shell_client.shell_sync_json(
+                                  "conn.remoteId",
+                                  base_codec::json_obj([("id", base_codec::json_int64(cid))]),
+                                ) {
+                                  Ok(v) => Ok(v)
+                                  Err(e) => Err(e.message)
+                                }
+                              },
+                              fn(cid : Int64) -> Unit {
+                                rd.conn_id = Some(cid)
+                                call_envelope(mux_mesh, 0, RESCUE_TOK_OPEN_BI, did, mesh_door::direct_conn_open_bi(cid))
+                              },
+                              fn(cid : Int64, code : Int, reason : String, err_msg : String) -> Unit {
+                                rd.conn_id = None
+                                call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, cid, mesh_door::direct_conn_close(cid, code, reason))
+                                finish_rescue_dial_err(did, err_msg)
+                              },
                             )
                           } else {
                             finish_rescue_dial_err(did, err_str)
@@ -7803,33 +7817,6 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                             call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, dial_cid, mesh_door::direct_conn_close(dial_cid, 0, "too late"))
                           }
                         }
-                      }
-                    } else if kind == RESCUE_TOK_REMOTE_ID {
-                      let did = tag
-                      let mut got_remote = ""
-                      match builders_core::decode_shell_done(d) {
-                        Ok((Some(v), _)) => got_remote = extract_direct_remote_id(v)
-                        _ => ()
-                      }
-                      match rescue_dials.get(did) {
-                        Some(rd) => {
-                          match rd.conn_id {
-                            Some(dial_cid) => {
-                              match verify_rescue_peer_id(rd.rescue_node_id, got_remote) {
-                                Ok(()) => {
-                                  call_envelope(mux_mesh, 0, RESCUE_TOK_OPEN_BI, did, mesh_door::direct_conn_open_bi(dial_cid))
-                                }
-                                Err(msg) => {
-                                  rd.conn_id = None
-                                  call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, dial_cid, mesh_door::direct_conn_close(dial_cid, 403, "rescue-id-mismatch"))
-                                  finish_rescue_dial_err(did, msg)
-                                }
-                              }
-                            }
-                            None => finish_rescue_dial_err(did, "rescue connection missing before remoteId verification")
-                          }
-                        }
-                        None => ()
                       }
                     } else if kind == RESCUE_TOK_OPEN_BI {
                       let did = tag
