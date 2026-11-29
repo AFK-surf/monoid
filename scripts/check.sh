@@ -333,6 +333,11 @@ if part ts; then
 
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step "AGENTS.md paths" node scripts/agents-paths.ts
+  # A front is kept across updates: a change to its source closure raises GENERATION in
+  # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
+  # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
+  step "mesh front: a change to its sources raises GENERATION or says it need not" node scripts/front-generation.ts --check
+  if touches '^scripts/front-generation\.(ts|json)$|^test/front-generation\.test\.ts$'; then step "mesh front generation guard test" node --test test/front-generation.test.ts; fi
   # What the core imports of the station's is in core_station, core_test_paths and core_test_inputs (above).
   if touches '^client/core-ts/|^scripts/(check\.sh|core-station\.ts)$'; then
     step "core's imports of the station's checked with it" node scripts/core-station.ts "$core_station" "$core_test_paths" "$core_test_inputs"
