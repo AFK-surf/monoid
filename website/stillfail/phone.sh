@@ -48,7 +48,7 @@ fetch "$CACHE/iphone-18-pro.usdz" \
 fetch "$CACHE/studio_small_09_4k.exr" \
   "https://dl.polyhaven.org/file/ph-assets/HDRIs/exr/4k/studio_small_09_4k.exr"
 
-grep -v '^mobile-' "$OUT/sizes.txt" > "$WORK/sizes"
+grep -v '^mobile-' "$OUT/sizes.txt" > "$WORK/sizes" 2>/dev/null || true
 for theme in dark:1 light:0; do
   name="${theme%%:*}"
   env MBUI_MEDIA_RUNTIME="$RUNTIME" MBUI_FIXTURE="webdemo" MBUI_DARK="${theme##*:}" MBUI_LOCALE="zh-CN" \
