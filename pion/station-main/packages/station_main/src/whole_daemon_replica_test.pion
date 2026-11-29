@@ -1,0 +1,180 @@
+// Wave B3a (P0-G8) tests for `whole_daemon_replica.pion`:
+// - Backup runner config enable/disable, debounce, single-flight anti-reentrancy, incremental upload
+//   planning, exponential retry backoff, `Pace` throttling, and `read_only_handover` pause.
+// - Live `CloudStore::full_memberships(now)` workspace & peer isolation (`replica_peer_in_workspace`).
+// - End-to-end SFB1 pack -> unpack roundtrip + cross-context AAD tamper rejection.
+// - Disjoint `event_id` (`17L << 32 .. 18L << 32`) and `MuxToken` (`5400..5401`) invariants.
+
+import "base_codec"
+import "station_cloud"
+import "station_replica"
+
+fn wdr_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_replica_test: " + msg)
+  }
+}
+
+fn wdr_make_head(ws : String, origin : String, gen : String, to_ms : Int64, batch : String, file_h : String, tr_h : String) -> station_replica::Head {
+  let files : Map[String, Int64] = Map::new()
+  files.set(file_h, 128L)
+  let tf : Map[String, Int64] = Map::new()
+  tf.set(tr_h, 256L)
+  station_replica::Head::{
+    v: 1,
+    origin: origin,
+    workspace: ws,
+    gen: gen,
+    name: "station-pion",
+    data_dir: "/data",
+    made: to_ms,
+    to: to_ms,
+    batches: [batch],
+    files: files,
+    transcript_files: Some(tf),
+    transcript_manifest: None,
+    partial: false,
+    chats: 1,
+    messages: 3,
+    bytes: 384L,
+    runs: [],
+  }
+}
+
+test "whole_daemon_replica: disjoint event_id and MuxToken ranges" {
+  wdr_assert(REPLICA_RUNNER_EVENT_BASE == (17L << 32), "event base must be 17 << 32")
+  wdr_assert(REPLICA_RUNNER_EVENT_END == (18L << 32), "event end must be 18 << 32")
+  wdr_assert(REPLICA_RUNNER_EVENT_BASE > UPDATES_RESTORE_EVENT_END, "disjoint from w17e4d")
+  wdr_assert(REPLICA_RUNNER_EVENT_END <= PEER_VAULT_EV_BASE, "disjoint from peer_vault")
+  wdr_assert(REPLICA_TOK_S3_PUT_OPEN == 5400 && REPLICA_TOK_S3_PUT_READ == 5401, "disjoint MuxToken 5400..5401")
+}
+
+test "whole_daemon_replica: backup runner config, debounce, single-flight, backoff, pace, and read_only_handover" {
+  // 1. Config enable/disable
+  let disabled_cfg = station_replica::read_backup_config(
+    base_codec::json_obj([
+      (
+        "backup",
+        base_codec::json_obj([
+          ("stations", base_codec::json_arr([])),
+          ("s3", base_codec::json_arr([])),
+        ]),
+      ),
+    ]),
+  )
+  wdr_assert(!replica_backup_has_targets(disabled_cfg), "empty stations + empty s3 disables backup")
+
+  let auto_cfg = station_replica::read_backup_config(base_codec::json_obj([]))
+  wdr_assert(replica_backup_has_targets(auto_cfg), "default auto mode enables backup")
+
+  // 2. Debounce & single-flight anti-reentrancy
+  let r = ReplicaDaemonRunner::new()
+  r.notify_change(false, 10000L)
+  wdr_assert(!r.should_start_export(true, false, 10500L), "debounced before GATHER_MS")
+  wdr_assert(!r.should_start_export(false, false, 11500L), "disabled config blocks export")
+  wdr_assert(!r.should_start_export(true, true, 11500L), "read_only_handover pauses export")
+  wdr_assert(r.should_start_export(true, false, 11000L), "due at GATHER_MS")
+
+  wdr_assert(r.begin_export(11000L), "first begin_export succeeds")
+  wdr_assert(!r.begin_export(11001L), "single-flight rejects re-entrant begin_export")
+  wdr_assert(!r.should_start_export(true, false, 12000L), "busy blocks should_start_export")
+
+  // Change arriving while export is busy is coalesced for the next pass
+  r.notify_change(false, 11200L)
+  let ws = "ws_alpha_01"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let gen = "1700000000000-01234567"
+  let batch = "0000000001-0000000001-01234567.ndjson.zst"
+  let fh = "1111111111111111111111111111111111111111111111111111111111111111"
+  let th = "2222222222222222222222222222222222222222222222222222222222222222"
+  let h1 = wdr_make_head(ws, origin, gen, 11500L, batch, fh, th)
+  r.finish_export_ok([h1], 11500L)
+  wdr_assert(r.should_start_export(true, false, 12200L), "coalesced change triggers next pass after GATHER_MS")
+
+  // 3. Failure backoff (5s -> 10s -> ... -> 600s cap)
+  wdr_assert(replica_retry_backoff_ms(1) == 5000L, "backoff 1 = 5s")
+  wdr_assert(replica_retry_backoff_ms(2) == 10000L, "backoff 2 = 10s")
+  wdr_assert(replica_retry_backoff_ms(3) == 20000L, "backoff 3 = 20s")
+  wdr_assert(replica_retry_backoff_ms(20) == 600000L, "backoff capped at 600s")
+
+  wdr_assert(r.begin_export(12200L), "start pass 2")
+  r.finish_export_err("sqlite busy", 12300L)
+  r.notify_change(false, 12400L)
+  wdr_assert(!r.should_start_export(true, false, 15000L), "backoff suppresses immediate retry")
+  wdr_assert(r.should_start_export(true, false, 17300L), "retry allowed after 5s backoff")
+
+  // 4. Target single-flight, incremental planning, unchanged skip, and read_only_handover pause
+  let hk1 = replica_head_identity_key(h1)
+  wdr_assert(!r.try_claim_target(ws, "s3:t1", hk1, true, 20000L), "read_only_handover blocks target claim")
+  wdr_assert(r.try_claim_target(ws, "s3:t1", hk1, false, 20000L), "claim target s3:t1")
+  wdr_assert(!r.try_claim_target(ws, "s3:t1", hk1, false, 20001L), "single-flight blocks concurrent target claim")
+  r.complete_target_ok(ws, "s3:t1", hk1, 20100L)
+  wdr_assert(!r.try_claim_target(ws, "s3:t1", hk1, false, 20200L), "unchanged head skipped")
+
+  // Incremental upload planning: files -> batches -> head last; skips already uploaded
+  let uploaded : Map[String, Bool] = Map::new()
+  let items_all = replica_plan_upload_items(h1, uploaded, true)
+  wdr_assert(items_all.length() == 4, "2 files + 1 batch + 1 head")
+  wdr_assert(replica_upload_item_key(items_all[3]) == "head:" + gen, "head uploaded last")
+
+  uploaded.set("file:" + fh, true)
+  uploaded.set("batch:" + gen + "/" + batch, true)
+  let items_inc = replica_plan_upload_items(h1, uploaded, false)
+  wdr_assert(items_inc.length() == 1, "only head remains when include_transcripts=false and file/batch uploaded")
+
+  // 5. Pace throttling
+  wdr_assert(r.pace_wait_ms(65536, 0.0, 30000L) == 0L, "uploadMbps=0 is unpaced")
+  let w1 = r.pace_wait_ms(262144, 1.0, 30000L)
+  let w2 = r.pace_wait_ms(262144, 1.0, 30000L)
+  wdr_assert(w1 >= 0L && w2 > 0L, "paced upload computes positive wait when bursting past 1 Mbps")
+}
+
+test "whole_daemon_replica: CloudStore full_memberships workspace and peer isolation" {
+  let self_id = "1111111111111111111111111111111111111111111111111111111111111111"
+  let peer_ok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_other_ws = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer_revoked = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws_alpha_01", self_id, [peer_ok], mem)
+  wdr_assert(replica_peer_in_workspace(cloud, peer_ok, "ws_alpha_01", 1700000000.0), "member peer admitted in own workspace")
+  wdr_assert(!replica_peer_in_workspace(cloud, peer_other_ws, "ws_alpha_01", 1700000000.0), "cross-workspace peer rejected")
+  wdr_assert(!replica_peer_in_workspace(cloud, peer_ok, "ws_beta_02", 1700000000.0), "member peer rejected in other workspace")
+  wdr_assert(!replica_peer_in_workspace(cloud, peer_revoked, "ws_alpha_01", 1700000000.0), "non-member/revoked peer rejected")
+  wdr_assert(!replica_peer_in_workspace(cloud, peer_ok, "../escape", 1700000000.0), "invalid workspace rejected")
+}
+
+test "whole_daemon_replica: SFB1 seal -> open roundtrip and AAD tamper rejection" {
+  let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let enc_key = match w17e4d_hex_to_bytes32(key_hex) {
+    Some(k) => k
+    None => panic("invalid test key")
+  }
+  let salt = Bytes::new(16)
+  for i in 0..<16 {
+    salt[i] = (i * 13 + 7).to_byte()
+  }
+  let ws = "ws_alpha_01"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let gen = "1700000000000-01234567"
+  let batch = "0000000001-0000000001-01234567.ndjson.zst"
+  let item = ReplicaUploadItem::BatchObj(gen, batch)
+  let plain = "{\"t\":\"entries\",\"n\":1,\"text\":\"hello SFB1\"}\n".to_bytes()
+
+  let (rel_key, cipher) = match replica_seal_s3_object(enc_key, ws, origin, item, plain, salt) {
+    Ok(p) => p
+    Err(e) => panic("seal failed: " + e)
+  }
+  wdr_assert(rel_key.ends_with("/log/" + gen + "/" + batch + ".enc"), "S3 batch key layout matches s3.ts")
+
+  let opened = match replica_open_s3_object(enc_key, ws, origin, item, cipher) {
+    Ok(b) => b
+    Err(e) => panic("open failed: " + e)
+  }
+  wdr_assert(opened.to_string() == plain.to_string(), "SFB1 roundtrip plaintext matches exactly")
+
+  // Cross-workspace AAD swap must be rejected by ChaCha20-Poly1305 AEAD!
+  match replica_open_s3_object(enc_key, "ws_beta_02", origin, item, cipher) {
+    Err(_) => ()
+    Ok(_) => panic("cross-workspace AAD swap must fail AEAD open")
+  }
+}

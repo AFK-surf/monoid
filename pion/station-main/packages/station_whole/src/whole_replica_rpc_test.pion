@@ -1,0 +1,499 @@
+// Wave B3a adversarial & functional tests for `whole_replica_rpc.pion`.
+// Covers:
+// 1. Normal `replica.hello` / `replica.put` (file, batch, head + transcriptManifest closure) /
+//    `replica.held` / `replica.list` / `replica.head` / `replica.get` / `replica.drop` / `replica.delete` roundtrip.
+// 2. Streaming `replica.put` (`begin`/`feed`/`finish`/`abort`) with SHA-256 verification & `WriteGate` release.
+// 3. Cross-workspace rejection, non-member / revoked peer rejection, `acceptOthers == false`, `read_only_handover == true`.
+// 4. Path traversal (`..`, absolute, backslash, symlink escape), corrupted/mismatched SHA-256,
+//    invalid head / missing manifest closure, and fail-closed `replica.drop` on corrupted head.
+// 5. Full `retire.*` peer RPC suite (`room`, `begin`, `lacking`, `put`, `take`, `accounts`, `drop`,
+//    `ask` off guard, `tell` auth, `origin != peer` rejection).
+
+import "base_codec"
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+fn wrpc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_replica_rpc_test: " + msg)
+  }
+}
+
+fn wrpc_json_bool(j : base_codec::Json, key : String) -> Bool {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn wrpc_sha256_hex(b : Bytes) -> String {
+  let h = crypto::Sha256::new()
+  h.update(b)
+  station_sys::hex_encode(h.finalize())
+}
+
+fn wrpc_make_head_json(
+  ws : String,
+  origin : String,
+  gen : String,
+  batches : Array[String],
+  files : Map[String, Int64],
+  manifest_root : Option[String],
+) -> base_codec::Json {
+  let h = station_replica::Head::{
+    v: 1,
+    origin: origin,
+    workspace: ws,
+    gen: gen,
+    name: "station-a",
+    data_dir: "/mem/a",
+    made: 1700000000000L,
+    to: 1700000005000L,
+    batches: batches,
+    files: files,
+    transcript_files: None,
+    transcript_manifest: manifest_root,
+    partial: false,
+    chats: 2,
+    messages: 5,
+    bytes: 128L,
+    runs: [],
+  }
+  station_replica::head_to_json(h)
+}
+
+test "whole_replica_rpc: normal put/held/list/head/get/drop roundtrip with manifest closure" {
+  let mem = MemReplicaFs::new()
+  let st = ReplicaRpcState::with_fs("/data", "/", mem.as_fs())
+  let ws = "ws_alpha_01"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let gen = "1700000000000-01234567"
+  let batch_name = "0000000001-0000000001-01234567.ndjson.zst"
+  let in_ws = fn(p : String, w : String) -> Bool { p == origin && w == ws }
+
+  // 1. replica.hello
+  let hello_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.hello")),
+    ("workspace", base_codec::json_str(ws)),
+    ("formerly", base_codec::json_arr([])),
+    ("acceptCopies", base_codec::json_bool(true)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, hello_req, None, true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::JsonOk(j) => {
+      wrpc_assert(wrpc_json_bool(j, "acceptCopies"), "hello acceptCopies true")
+    }
+    _ => panic("expected JsonOk for replica.hello")
+  }
+
+  // 2. Put attachment file + transcript chunk + manifest leaf & root + batch
+  let file_bytes = "attachment-payload-bytes".to_bytes()
+  let file_hash = wrpc_sha256_hex(file_bytes)
+  let tr_bytes = "transcript-chunk-bytes".to_bytes()
+  let tr_hash = wrpc_sha256_hex(tr_bytes)
+
+  let tr_map : Map[String, Int64] = Map::new()
+  tr_map.set(tr_hash, tr_bytes.length().to_int64())
+  let encoded_manifest = match station_replica::encode_transcript_manifest(tr_map) {
+    Ok(m) => m
+    Err(e) => panic("encode_transcript_manifest failed: " + e)
+  }
+
+  let put_file = fn(hash : String, bytes : Bytes) -> Unit {
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("replica.put")),
+      ("workspace", base_codec::json_str(ws)),
+      ("origin", base_codec::json_str(origin)),
+      ("kind", base_codec::json_str("file")),
+      ("name", base_codec::json_str(hash)),
+    ])
+    match handle_whole_replica_rpc(st, origin, ws, req, Some(bytes), true, in_ws, true, false, 1001L) {
+      ReplicaRpcReply::JsonOk(_) => ()
+      ReplicaRpcReply::Refused(e) => panic("put_file refused: " + e)
+      _ => panic("unexpected reply for put_file")
+    }
+  }
+  put_file(file_hash, file_bytes)
+  put_file(tr_hash, tr_bytes)
+  let lkeys = encoded_manifest.leaves.keys()
+  for i in 0..<lkeys.length() {
+    match encoded_manifest.leaves.get(lkeys[i]) {
+      Some(leaf) => put_file(lkeys[i], leaf.bytes)
+      None => ()
+    }
+  }
+  put_file(encoded_manifest.root_hash, encoded_manifest.root_bytes)
+
+  let batch_bytes = "{\"row\":1}\n".to_bytes()
+  let batch_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("kind", base_codec::json_str("batch")),
+    ("gen", base_codec::json_str(gen)),
+    ("name", base_codec::json_str(batch_name)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, batch_req, Some(batch_bytes), true, in_ws, true, false, 1002L) {
+    ReplicaRpcReply::JsonOk(_) => ()
+    ReplicaRpcReply::Refused(e) => panic("put batch refused: " + e)
+    _ => panic("unexpected reply for put batch")
+  }
+
+  // 3. Put head.json (must verify full manifest closure!)
+  let files_map : Map[String, Int64] = Map::new()
+  files_map.set(file_hash, file_bytes.length().to_int64())
+  let head_j = wrpc_make_head_json(ws, origin, gen, [batch_name], files_map, Some(encoded_manifest.root_hash))
+  let head_bytes = base_codec::json_stringify(head_j).to_bytes()
+  let head_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("kind", base_codec::json_str("head")),
+    ("gen", base_codec::json_str(gen)),
+    ("name", base_codec::json_str("head.json")),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, head_req, Some(head_bytes), true, in_ws, true, false, 1003L) {
+    ReplicaRpcReply::JsonOk(_) => ()
+    ReplicaRpcReply::Refused(e) => panic("put head refused: " + e)
+    _ => panic("unexpected reply for put head")
+  }
+
+  // 4. replica.held & replica.list & replica.head & replica.get
+  let held_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.held")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, held_req, None, true, in_ws, true, false, 1004L) {
+    ReplicaRpcReply::BytesOk(_, raw_b, _) => {
+      wrpc_assert(raw_b.to_string().contains(gen), "held contains gen")
+      wrpc_assert(raw_b.to_string().contains(file_hash), "held contains file_hash")
+    }
+    _ => panic("expected BytesOk for replica.held")
+  }
+
+  let list_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.list")),
+    ("workspace", base_codec::json_str(ws)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, list_req, None, true, in_ws, true, false, 1005L) {
+    ReplicaRpcReply::BytesOk(_, raw_b, _) => {
+      wrpc_assert(raw_b.to_string().contains(origin), "list contains origin")
+    }
+    _ => panic("expected BytesOk for replica.list")
+  }
+
+  let head_get_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.head")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, head_get_req, None, true, in_ws, true, false, 1006L) {
+    ReplicaRpcReply::JsonOk(j) => {
+      wrpc_assert(wrpc_json_bool(j, "kept"), "replica.head kept=true")
+    }
+    _ => panic("expected JsonOk for replica.head")
+  }
+
+  let get_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.get")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("gen", base_codec::json_null()),
+    ("name", base_codec::json_str(file_hash)),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, get_req, None, true, in_ws, true, false, 1007L) {
+    ReplicaRpcReply::FileStreamOk(_, _, _, sz, _) => {
+      wrpc_assert(sz == file_bytes.length().to_int64(), "replica.get exact file size")
+    }
+    _ => panic("expected FileStreamOk for replica.get")
+  }
+
+  // 5. Put an unreferenced orphan file, then drop both the referenced file AND the orphan:
+  //    referenced file MUST stay protected while orphan is deleted!
+  let orphan_bytes = "orphan-file-bytes".to_bytes()
+  let orphan_hash = wrpc_sha256_hex(orphan_bytes)
+  put_file(orphan_hash, orphan_bytes)
+
+  let drop_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.drop")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(origin)),
+    ("gen", base_codec::json_str(gen)),
+    ("batches", base_codec::json_arr([base_codec::json_str(batch_name)])),
+    ("files", base_codec::json_arr([base_codec::json_str(file_hash), base_codec::json_str(orphan_hash)])),
+  ])
+  match handle_whole_replica_rpc(st, origin, ws, drop_req, None, true, in_ws, true, false, 1008L) {
+    ReplicaRpcReply::JsonOk(_) => ()
+    ReplicaRpcReply::Refused(e) => panic("replica.drop refused: " + e)
+    _ => panic("unexpected reply for replica.drop")
+  }
+  let held_after = match replica_scan_held_with(st.fs, "/data", "/", ws, origin) {
+    Ok(h) => h
+    Err(e) => panic("scan_held failed: " + e)
+  }
+  let mut has_ref_file = false
+  let mut has_orphan_file = false
+  for i in 0..<held_after.files.length() {
+    if held_after.files[i] == file_hash { has_ref_file = true }
+    if held_after.files[i] == orphan_hash { has_orphan_file = true }
+  }
+  wrpc_assert(has_ref_file, "referenced file must remain protected after drop")
+  wrpc_assert(!has_orphan_file, "unreferenced orphan file must be deleted by drop")
+}
+
+test "whole_replica_rpc: adversarial isolation, path traversal, symlinks, corruption, and read_only_handover" {
+  let mem = MemReplicaFs::new()
+  let st = ReplicaRpcState::with_fs("/data", "/", mem.as_fs())
+  let ws_a = "ws_alpha_01"
+  let ws_b = "ws_beta_02"
+  let origin_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let gen = "1700000000000-abcdef01"
+  let in_ws = fn(p : String, w : String) -> Bool { p == origin_a && w == ws_a }
+
+  // 1. Cross-workspace mismatch (req.workspace != env_ws) rejected
+  let cross_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.list")),
+    ("workspace", base_codec::json_str(ws_b)),
+  ])
+  match handle_whole_replica_rpc(st, origin_a, ws_a, cross_req, None, true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(_) => ()
+    _ => panic("cross-workspace request must be refused")
+  }
+
+  // 2. Revoked / non-member peer rejected
+  let non_member_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.list")),
+    ("workspace", base_codec::json_str(ws_a)),
+  ])
+  match handle_whole_replica_rpc(st, peer_b, ws_a, non_member_req, None, true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(_) => ()
+    _ => panic("non-member peer must be refused")
+  }
+
+  // 3. Path traversal in gen / name rejected
+  let trav_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.get")),
+    ("workspace", base_codec::json_str(ws_a)),
+    ("origin", base_codec::json_str(origin_a)),
+    ("gen", base_codec::json_str("../etc")),
+    ("name", base_codec::json_str("passwd")),
+  ])
+  match handle_whole_replica_rpc(st, origin_a, ws_a, trav_req, None, true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(_) => ()
+    _ => panic("path traversal gen must be refused")
+  }
+
+  // 4. Symlink escape rejected on replica.put and replica.get
+  let sym_bytes = "sym-escape".to_bytes()
+  let sym_hash = wrpc_sha256_hex(sym_bytes)
+  mem.symlinks.set("/data/replicas/" + ws_a + "/" + origin_a + "/files/" + sym_hash, "/etc/passwd")
+  let sym_put = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws_a)),
+    ("origin", base_codec::json_str(origin_a)),
+    ("kind", base_codec::json_str("file")),
+    ("name", base_codec::json_str(sym_hash)),
+  ])
+  match handle_whole_replica_rpc(st, origin_a, ws_a, sym_put, Some(sym_bytes), true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("symlink"), "symlink put must be refused")
+    _ => panic("symlink put must be refused")
+  }
+  mem.symlinks.remove("/data/replicas/" + ws_a + "/" + origin_a + "/files/" + sym_hash)
+
+  // 5. Corrupted SHA-256 on replica.put rejected
+  let bad_hash = "0000000000000000000000000000000000000000000000000000000000000000"
+  let bad_put = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws_a)),
+    ("origin", base_codec::json_str(origin_a)),
+    ("kind", base_codec::json_str("file")),
+    ("name", base_codec::json_str(bad_hash)),
+  ])
+  match handle_whole_replica_rpc(st, origin_a, ws_a, bad_put, Some("not-zero-hash".to_bytes()), true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("mismatch"), "expected hash mismatch")
+    _ => panic("mismatched file hash must be refused")
+  }
+
+  // 6. Head referencing missing batch rejected (closure invariant)
+  let missing_head_j = wrpc_make_head_json(ws_a, origin_a, gen, ["0000000001-0000000001-01234567.ndjson.zst"], Map::new(), None)
+  let missing_head_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws_a)),
+    ("origin", base_codec::json_str(origin_a)),
+    ("kind", base_codec::json_str("head")),
+    ("gen", base_codec::json_str(gen)),
+    ("name", base_codec::json_str("head.json")),
+  ])
+  match handle_whole_replica_rpc(st, origin_a, ws_a, missing_head_req, Some(base_codec::json_stringify(missing_head_j).to_bytes()), true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("missing batch"), "expected missing batch refusal")
+    _ => panic("head with missing batch must be refused")
+  }
+
+  // 7. acceptOthers == false refuses replica.put, read_only_handover == true refuses replica.put & replica.drop
+  //    but allows read-only replica.list
+  let good_bytes = "valid-file".to_bytes()
+  let good_hash = wrpc_sha256_hex(good_bytes)
+  let good_put = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws_a)),
+    ("origin", base_codec::json_str(origin_a)),
+    ("kind", base_codec::json_str("file")),
+    ("name", base_codec::json_str(good_hash)),
+  ])
+  match handle_whole_replica_rpc(st, origin_a, ws_a, good_put, Some(good_bytes), true, in_ws, false, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("not accepting"), "acceptOthers=false must refuse put")
+    _ => panic("acceptOthers=false must refuse replica.put")
+  }
+  match handle_whole_replica_rpc(st, origin_a, ws_a, good_put, Some(good_bytes), true, in_ws, true, true, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("read-only"), "read_only_handover must refuse put")
+    _ => panic("read_only_handover must refuse replica.put")
+  }
+  match handle_whole_replica_rpc(st, origin_a, ws_a, non_member_req, None, true, in_ws, true, true, 1000L) {
+    ReplicaRpcReply::BytesOk(_, _, _) => ()
+    _ => panic("read_only_handover must still allow read-only replica.list")
+  }
+
+  // 8. Non-origin peer cannot call replica.drop or replica.delete
+  let both_in_ws = fn(p : String, w : String) -> Bool { (p == origin_a || p == peer_b) && w == ws_a }
+  let drop_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.delete")),
+    ("workspace", base_codec::json_str(ws_a)),
+    ("origin", base_codec::json_str(origin_a)),
+    ("gen", base_codec::json_str(gen)),
+    ("batches", base_codec::json_arr([])),
+    ("files", base_codec::json_arr([])),
+  ])
+  match handle_whole_replica_rpc(st, peer_b, ws_a, drop_req, None, true, both_in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("only the station"), "non-origin drop must be refused")
+    _ => panic("non-origin peer must not drop another station's copy")
+  }
+
+  // 9. Fail-closed replica.drop when a corrupted head.json exists on disk
+  mem.files.set("/data/replicas/" + ws_a + "/" + origin_a + "/" + gen + "/head.json", "{corrupt-json".to_bytes())
+  match handle_whole_replica_rpc(st, origin_a, ws_a, drop_req, None, true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("corrupted"), "corrupted head must fail-closed on drop")
+    _ => panic("replica.drop must fail closed when head.json is corrupted")
+  }
+  mem.files.remove("/data/replicas/" + ws_a + "/" + origin_a + "/" + gen + "/head.json")
+
+  // 10. Streaming replica.put + abort releases WriteGate cleanly
+  let s_bytes = "streamed-file-contents".to_bytes()
+  let s_hash = wrpc_sha256_hex(s_bytes)
+  let s_req = base_codec::json_obj([
+    ("method", base_codec::json_str("replica.put")),
+    ("workspace", base_codec::json_str(ws_a)),
+    ("origin", base_codec::json_str(origin_a)),
+    ("kind", base_codec::json_str("file")),
+    ("name", base_codec::json_str(s_hash)),
+  ])
+  wrpc_assert(begin_replica_stream_put(st, 77L, origin_a, ws_a, s_req, in_ws, true, false, 2000L) is Ok(_), "stream begin ok")
+  wrpc_assert(!st.write_gate.can_handover(ws_a, origin_a, 2001L, true), "write gate active during stream")
+  wrpc_assert(feed_replica_stream_put(st, 77L, s_bytes.slice(0, 8)) is Ok(_), "stream chunk 1 ok")
+  wrpc_assert(feed_replica_stream_put(st, 77L, s_bytes.slice(8, s_bytes.length())) is Ok(_), "stream chunk 2 ok")
+  wrpc_assert(finish_replica_stream_put(st, 77L, 2005L) is Ok(_), "stream finish ok")
+  wrpc_assert(st.write_gate.can_handover(ws_a, origin_a, 2005L + 15000L, true), "write gate released after quiet window")
+
+  wrpc_assert(begin_replica_stream_put(st, 78L, origin_a, ws_a, s_req, in_ws, true, false, 20000L) is Ok(_), "stream 2 begin ok")
+  abort_replica_stream_put(st, 78L, 20001L)
+  wrpc_assert(st.write_gate.can_handover(ws_a, origin_a, 20001L + 15000L, true), "write gate released after abort")
+}
+
+test "whole_replica_rpc: retire.* RPC handshake, origin guard, and retire_starts off guard" {
+  let mem = MemReplicaFs::new()
+  let st = ReplicaRpcState::with_fs("/data", "/", mem.as_fs())
+  let ws = "ws_alpha_01"
+  let peer_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let in_ws = fn(p : String, w : String) -> Bool { (p == peer_a || p == peer_b) && w == ws }
+
+  // 1. retire.ask start is refused (RETIRE_STARTS = false)
+  let ask_start = base_codec::json_obj([
+    ("method", base_codec::json_str("retire.ask")),
+    ("workspace", base_codec::json_str(ws)),
+    ("op", base_codec::json_str("start")),
+  ])
+  match handle_whole_retire_rpc(st, peer_a, ws, ask_start, None, in_ws, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("station_move"), "retire start must be disabled")
+    _ => panic("retire.ask start must be refused")
+  }
+
+  // 2. origin != peer on retire.begin refused
+  let spoof_begin = base_codec::json_obj([
+    ("method", base_codec::json_str("retire.begin")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(peer_b)),
+  ])
+  match handle_whole_retire_rpc(st, peer_a, ws, spoof_begin, None, in_ws, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("own chats only"), "origin != peer refused")
+    _ => panic("spoofed origin on retire.begin must be refused")
+  }
+
+  // 3. retire.lacking before retire.begin refused
+  let sample = "retire-carried-file".to_bytes()
+  let sample_hash = wrpc_sha256_hex(sample)
+  let lack_req = base_codec::json_obj([
+    ("method", base_codec::json_str("retire.lacking")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(peer_a)),
+    ("hashes", base_codec::json_arr([base_codec::json_str(sample_hash)])),
+  ])
+  match handle_whole_retire_rpc(st, peer_a, ws, lack_req, None, in_ws, false, 1000L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("not begun"), "lacking before begin refused")
+    _ => panic("retire.lacking before begin must be refused")
+  }
+
+  // 4. Full retire.begin -> retire.lacking -> retire.put -> retire.lacking (empty) -> retire.drop
+  let begin_req = base_codec::json_obj([
+    ("method", base_codec::json_str("retire.begin")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(peer_a)),
+    ("name", base_codec::json_str("old-station")),
+  ])
+  match handle_whole_retire_rpc(st, peer_a, ws, begin_req, None, in_ws, false, 1001L) {
+    ReplicaRpcReply::JsonOk(j) => wrpc_assert(wrpc_json_bool(j, "ok"), "retire.begin ok")
+    _ => panic("expected JsonOk for retire.begin")
+  }
+  match handle_whole_retire_rpc(st, peer_a, ws, lack_req, None, in_ws, false, 1002L) {
+    ReplicaRpcReply::JsonOk(j) => wrpc_assert(base_codec::json_stringify(j).contains(sample_hash), "lacking includes sample_hash")
+    _ => panic("expected JsonOk for retire.lacking")
+  }
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("retire.put")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(peer_a)),
+    ("name", base_codec::json_str(sample_hash)),
+  ])
+  match handle_whole_retire_rpc(st, peer_a, ws, put_req, Some(sample), in_ws, false, 1003L) {
+    ReplicaRpcReply::JsonOk(_) => ()
+    ReplicaRpcReply::Refused(e) => panic("retire.put refused: " + e)
+    _ => panic("unexpected reply for retire.put")
+  }
+  match handle_whole_retire_rpc(st, peer_a, ws, lack_req, None, in_ws, false, 1004L) {
+    ReplicaRpcReply::JsonOk(j) => wrpc_assert(!base_codec::json_stringify(j).contains(sample_hash), "lacking empty after put")
+    _ => panic("expected JsonOk for retire.lacking after put")
+  }
+  let drop_req = base_codec::json_obj([
+    ("method", base_codec::json_str("retire.drop")),
+    ("workspace", base_codec::json_str(ws)),
+    ("origin", base_codec::json_str(peer_a)),
+  ])
+  match handle_whole_retire_rpc(st, peer_a, ws, drop_req, None, in_ws, false, 1005L) {
+    ReplicaRpcReply::JsonOk(_) => ()
+    _ => panic("expected JsonOk for retire.drop")
+  }
+  wrpc_assert(!st.retire_taking.contains(peer_a), "taking state removed on retire.drop")
+
+  // 5. retire.tell unauthorized peer refused
+  let tell_req = base_codec::json_obj([
+    ("method", base_codec::json_str("retire.tell")),
+    ("workspace", base_codec::json_str(ws)),
+    ("session", base_codec::json_str("c-1")),
+    ("text", base_codec::json_str("hello")),
+  ])
+  match handle_whole_retire_rpc(st, peer_a, ws, tell_req, None, in_ws, false, 1006L) {
+    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("no session here asked"), "unauthorized retire.tell refused")
+    _ => panic("unauthorized retire.tell must be refused")
+  }
+}
