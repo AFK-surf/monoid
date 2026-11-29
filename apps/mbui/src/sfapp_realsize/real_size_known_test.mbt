@@ -795,7 +795,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide screen-trackpad-command": (1286, 884, 80),
   "wide settings-home": (591, 460, 68),
   "wide settings-appearance": (709, 549, 107),
-  "wide settings-experimental": (526, 419, 64),
+  // (+secretOnce experimental toggle row shown on Settings -> Experimental)
+  "wide settings-experimental": (562, 446, 72),
   "wide settings-me": (591, 460, 68),
   "wide settings-me-reading": (616, 477, 74),
   "wide settings-workspace": (764, 572, 110),

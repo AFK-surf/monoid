@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { TAG as APP_TAG, onceContext as appOnceContext, sealWith as appSealWith, sign as appSign } from "../../client/core-ts/src/vault/crypto.ts";
+import { TAG as APP_TAG, type Sig, onceContext as appOnceContext, seal, signedBytes } from "../src/vault/crypto.ts";
 import { type Entry, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
 import { HIDDEN } from "../src/secret-run/scrub.ts";
 import { PlainStore } from "../src/vault/plain.ts";
@@ -31,6 +31,18 @@ function makeSigner() {
     id,
     signBytes: (bytes: Uint8Array) => nodeSign(null, Buffer.from(bytes), key).toString("hex"),
   };
+}
+
+function appSign<T extends Record<string, unknown>>(
+  body: T,
+  tag: string,
+  signer: ReturnType<typeof makeSigner>,
+): T & { sig: Sig } {
+  return { ...body, sig: { key: signer.id, alg: "Ed25519", sig: signer.signBytes(signedBytes(body, tag)) } };
+}
+
+function appSealWith(box: string, plain: Uint8Array, ctx: string, _seed?: Uint8Array) {
+  return seal(box, plain, ctx);
 }
 
 function makeWorld() {

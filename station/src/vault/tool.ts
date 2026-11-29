@@ -32,7 +32,7 @@ export const SECRET_USE_DESCRIPTION =
   "Request approval via card to use a secret from secret_list. Non-blocking: you are notified once approved in the app (gives a grant id for secret_run; chat replies never grant). Skill stillfail-vault.";
 
 export const SECRET_ONCE_DESCRIPTION =
-  "Request a generic one-time secret via card without saving it to the vault. Give either fetch_command (run by the station after biometric approval — e.g. `bw get password <id>`, `op read op://…`, `pass show …`; stdout never enters chat/context) or omit fetch_command so the person enters it manually (Android supports system password-manager autofill). Specify the exact command you will run and delivery mode (proxy/ssh/env/file). Non-blocking: once approved, run the exact command with secret_run. Skill stillfail-vault.";
+  "Request a one-time secret via card without saving to the vault (either via fetch_command run after approval, or manual entry on the card). Non-blocking: once approved, run the exact command with secret_run. Skill stillfail-vault.";
 
 export const SECRET_RUN_DESCRIPTION =
   "Run a shell command (sh -c, in your workspace) with a secret_use or secret_once grant. Proxy swaps placeholder (item env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; file writes a temp file path to env/STILLFAIL_SECRET; logins set STILLFAIL_USERNAME. Output redacts values (never try to extract them). Single-use grants expire after one run.";
@@ -157,15 +157,15 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
       inputSchema: {
         type: "object",
         properties: {
-          reason: { type: "string", description: "Why you need this secret, for the person deciding, in the language they use." },
-          command: { type: "string", description: "The exact shell command you will run with secret_run (shown in full on the card and enforced at run time)." },
-          fetch_command: { type: "string", description: "Optional shell command the station runs itself after biometric approval to print the secret on stdout (e.g. `bw get password <id>`, `op read 'op://Vault/Item/password'`). Omit to ask the person to enter/paste the secret manually on the card." },
-          fetch_env: { type: "object", additionalProperties: { type: "string" }, description: "Optional environment variables (name -> value) passed ONLY to fetch_command (e.g. `{\"BW_SESSION\": \"...\"}` for unlocked Bitwarden CLI `bw`; `op` with 1Password desktop app integration does not need this). Only variable names are shown on the card; values stay in station memory, are never persisted or logged, and are scrubbed from output." },
-          mode: { type: "string", enum: ["proxy", "ssh", "env", "file"], description: "How the secret is delivered to command (prefer proxy with hosts; ssh for SSH keys; env or file deliver plaintext to the command)." },
-          hosts: { type: "array", items: { type: "string" }, description: "By proxy: allowed HTTPS hosts (required when mode is proxy)." },
-          env: { type: "string", description: "Optional variable name for the command (e.g. NPM_TOKEN, GH_TOKEN, KUBECONFIG; STILLFAIL_SECRET is always set too)." },
-          kind: { type: "string", enum: ["token", "login", "ssh_key", "file"], description: "Secret kind (default token). Affects manual entry fields (masked value, username+password, multiline SSH key)." },
-          filename: { type: "string", description: "For mode file: temp filename written inside an isolated 0700 directory (default secret)." },
+          reason: { type: "string", description: "Why you need it, in the person's language." },
+          command: { type: "string", description: "Exact shell command for secret_run (shown on card and enforced)." },
+          fetch_command: { type: "string", description: "Optional shell command the station runs after approval to print the secret on stdout; omit for manual entry." },
+          fetch_env: { type: "object", additionalProperties: { type: "string" }, description: "Optional env map passed only to fetch_command (e.g. BW_SESSION); names shown on card, values memory-only and scrubbed." },
+          mode: { type: "string", enum: ["proxy", "ssh", "env", "file"], description: "Delivery mode (prefer proxy with hosts)." },
+          hosts: { type: "array", items: { type: "string" }, description: "Allowed HTTPS hosts (required for proxy)." },
+          env: { type: "string", description: "Env var name (STILLFAIL_SECRET is also set)." },
+          kind: { type: "string", enum: ["token", "login", "ssh_key", "file"], description: "Secret kind (default token)." },
+          filename: { type: "string", description: "Temp filename for mode file (default secret)." },
           person: PERSON,
         },
         required: ["reason", "command"],

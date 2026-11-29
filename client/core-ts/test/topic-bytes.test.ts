@@ -139,8 +139,9 @@ const chatEmpty = (older: boolean, compact: boolean): Record<string, string> => 
   "agents[].session.profiles": STATE,
   // (a Slack message given to the agent with files)
   "messages[].elsewhere[].attachments": STATE,
-  // (a secret_save card when the workspace has more than one keyed vault: the fixture's card is secret_use with one vault)
+  // (a secret_save / secret_once card: the fixture's card is secret_use with one vault)
   "messages[].card.vaultAsk.saveTargets": STATE, "decision.card.vaultAsk.saveTargets": STATE,
+  "messages[].card.vaultAsk.once.fetchEnvNames": STATE, "decision.card.vaultAsk.once.fetchEnvNames": STATE,
   // (what its agents said in Slack before its first message read: one read from its first message has said nothing before it)
   elsewhere: older ? OLDER : STATE,
   // (the chat weighed is a top-level user chat in the main list, not a led sub-chat)
@@ -175,7 +176,7 @@ const EMPTY: Record<string, Record<string, string>> = {
   "chats mine": { "note.failing": ERROR, interrupted: STATE, groups: ASKED_SO },
   "chats grouped": { "note.failing": ERROR, interrupted: STATE, days: ASKED_SO },
   // (foundMarks: a search's alone, views/search.ts foundChat; the chat weighed is shared with no other workspace)
-  "chatRow": { foundMarks: NEVER, "xshare.to": STATE, "decision.card.vaultAsk.saveTargets": STATE },
+  "chatRow": { foundMarks: NEVER, "xshare.to": STATE, "decision.card.vaultAsk.saveTargets": STATE, "decision.card.vaultAsk.once.fetchEnvNames": STATE },
   // (profiles.ts gives its note no failing)
   "profiles": { "wait.failing": NEVER },
   // (a ChatGPT account's allowance: a count of resets and when each ends, no kinds, as a station tells Codex's,
@@ -207,12 +208,13 @@ const EMPTY: Record<string, Record<string, string>> = {
   "archive": { errors: ERROR, "wait.failing": ERROR },
   // (none of the chats found is one shared, or one waiting on a card)
   "search": {
-    "items[].xshare.to": STATE, "items[].decision.card.vaultAsk.saveTargets": STATE, "messages[].chat.decision.options": STATE, "messages[].chat.decision.card.options": STATE, "messages[].chat.decision.card.vaultAsk.hosts": STATE,
-    "messages[].chat.decision.card.vaultAsk.saveTargets": STATE,
+    "items[].xshare.to": STATE, "items[].decision.card.vaultAsk.saveTargets": STATE, "items[].decision.card.vaultAsk.once.fetchEnvNames": STATE,
+    "messages[].chat.decision.options": STATE, "messages[].chat.decision.card.options": STATE, "messages[].chat.decision.card.vaultAsk.hosts": STATE,
+    "messages[].chat.decision.card.vaultAsk.saveTargets": STATE, "messages[].chat.decision.card.vaultAsk.once.fetchEnvNames": STATE,
     "messages[].chat.foundMarks": NEVER, "wait.failing": ERROR,
   },
   // (words, messages: asked with `messages`, which the app does not pass)
-  "chatSearch": { "items[].xshare.to": STATE, "items[].decision.card.vaultAsk.saveTargets": STATE, "items[].foundMarks": NEVER, words: ASKED_SO, messages: ASKED_SO },
+  "chatSearch": { "items[].xshare.to": STATE, "items[].decision.card.vaultAsk.saveTargets": STATE, "items[].decision.card.vaultAsk.once.fetchEnvNames": STATE, "items[].foundMarks": NEVER, words: ASKED_SO, messages: ASKED_SO },
   // (asked for its news alone: no tab is made, changelog.ts)
   "changelog news": { tabs: ASKED_SO },
   // (a rig's devices', a station that only runs tasks: the workspace has none)
@@ -225,12 +227,13 @@ const EMPTY: Record<string, Record<string, string>> = {
   // (this device being approved face to face)
   // (`upgrade`: a handover of safe mode under way on the owner's device, which none is while it is not done by itself)
   "lock": { "me.pair.approvers": STATE, "upgrade.lines": STATE },
-  "vaults": { refused: ERROR, "vaults[].pendingDevices": STATE },
+  "vaults": { refused: ERROR, "vaults[].pendingDevices": STATE, "requests[].once.fetchEnvNames": STATE },
   // (a simulator's panels and case: none is up)
   "screens": { "screens[].panels": STATE, "screens[].chrome": STATE },
+  "chatPeek": { "decision.card.vaultAsk.once.fetchEnvNames": STATE },
   "chatLetters": {
     "chats[].letters[].quotes": LETTER, "chats[].letters[].notice.lines": LETTER, "chats[].letters[].options": LETTER, "chats[].letters[].card.options": LETTER,
-    "chats[].letters[].card.vaultAsk.hosts": LETTER, "chats[].letters[].card.vaultAsk.saveTargets": LETTER, "chats[].letters[].elsewhere": LETTER, "chats[].letters[].chats": LETTER,
+    "chats[].letters[].card.vaultAsk.hosts": LETTER, "chats[].letters[].card.vaultAsk.saveTargets": LETTER, "chats[].letters[].card.vaultAsk.once.fetchEnvNames": LETTER, "chats[].letters[].elsewhere": LETTER, "chats[].letters[].chats": LETTER,
     "chats[].letters[].proposal.refs": LETTER,
   },
   // (what is looked for, `png`, only pictures' names have)

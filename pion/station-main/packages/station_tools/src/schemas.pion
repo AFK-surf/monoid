@@ -1010,22 +1010,22 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "secret_once",
-      "Request a generic one-time secret via card without saving it to the vault. Give either fetch_command (run by the station after biometric approval — e.g. `bw get password <id>`, `op read op://…`, `pass show …`; stdout never enters chat/context) or omit fetch_command so the person enters it manually (Android supports system password-manager autofill). Specify the exact command you will run and delivery mode (proxy/ssh/env/file). Non-blocking: once approved, run the exact command with secret_run. Skill stillfail-vault.",
+      "Request a one-time secret via card without saving to the vault (either via fetch_command run after approval, or manual entry on the card). Non-blocking: once approved, run the exact command with secret_run. Skill stillfail-vault.",
       s_obj(
         [
-          ("reason", s_str("Why you need this secret, for the person deciding, in the language they use.")),
-          ("command", s_str("The exact shell command you will run with secret_run (shown in full on the card and enforced at run time).")),
-          ("fetch_command", s_str("Optional shell command the station runs itself after biometric approval to print the secret on stdout (e.g. `bw get password <id>`, `op read 'op://Vault/Item/password'`). Omit to ask the person to enter/paste the secret manually on the card.")),
+          ("reason", s_str("Why you need it, in the person's language.")),
+          ("command", s_str("Exact shell command for secret_run (shown on card and enforced).")),
+          ("fetch_command", s_str("Optional shell command the station runs after approval to print the secret on stdout; omit for manual entry.")),
           ("fetch_env", base_codec::json_obj([
             ("type", base_codec::json_str("object")),
             ("additionalProperties", base_codec::json_obj([("type", base_codec::json_str("string"))])),
-            ("description", base_codec::json_str("Optional environment variables (name -> value) passed ONLY to fetch_command (e.g. `{\"BW_SESSION\": \"...\"}` for unlocked Bitwarden CLI `bw`; `op` with 1Password desktop app integration does not need this). Only variable names are shown on the card; values stay in station memory, are never persisted or logged, and are scrubbed from output.")),
+            ("description", base_codec::json_str("Optional env map passed only to fetch_command (e.g. BW_SESSION); names shown on card, values memory-only and scrubbed.")),
           ])),
-          ("mode", s_str_enum(["proxy", "ssh", "env", "file"], "How the secret is delivered to command (prefer proxy with hosts; ssh for SSH keys; env or file deliver plaintext to the command).")),
-          ("hosts", s_str_arr("By proxy: allowed HTTPS hosts (required when mode is proxy).")),
-          ("env", s_str("Optional variable name for the command (e.g. NPM_TOKEN, GH_TOKEN, KUBECONFIG; STILLFAIL_SECRET is always set too).")),
-          ("kind", s_str_enum(["token", "login", "ssh_key", "file"], "Secret kind (default token). Affects manual entry fields (masked value, username+password, multiline SSH key).")),
-          ("filename", s_str("For mode file: temp filename written inside an isolated 0700 directory (default secret).")),
+          ("mode", s_str_enum(["proxy", "ssh", "env", "file"], "Delivery mode (prefer proxy with hosts).")),
+          ("hosts", s_str_arr("Allowed HTTPS hosts (required for proxy).")),
+          ("env", s_str("Env var name (STILLFAIL_SECRET is also set).")),
+          ("kind", s_str_enum(["token", "login", "ssh_key", "file"], "Secret kind (default token).")),
+          ("filename", s_str("Temp filename for mode file (default secret).")),
           ("person", person_prop()),
         ],
         ["reason", "command"],

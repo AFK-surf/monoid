@@ -40,8 +40,11 @@ const PARTS_GIVE = 15;
 // station/front is down or wedged (no existing tool can reach an unreachable station). Kept as its own non-CORE,
 // non-PRIORITY tool rather than folded into station_task so Claude Code defers it, agy routes it through
 // station_tool (zero per-turn cost), and CORE_TOTAL (14,184 / 14,200) is not blown up by rescue parameters.
+// TOTAL raised to 64,500 (2026-11-29: 64,342 bytes) for secret_once, the generic one-time secret card (fetch_command or manual
+// entry without saving to the vault; no existing tool provides unsaved one-time secret approval). Kept as a non-CORE,
+// non-PRIORITY tool so Claude Code defers it and agy routes it through station_tool (zero per-turn cost).
 // TOOLS_WEIGHT_TABLE=1 prints every tool's.
-const TOTAL = 63_000;
+const TOTAL = 64_500;
 const CORE_TOTAL = 14_200;
 const HEAVIEST = 5_000;
 // One tool's input schema, as compact JSON. Not a rounding: Codex 0.169.0 strips every description from an MCP tool's
