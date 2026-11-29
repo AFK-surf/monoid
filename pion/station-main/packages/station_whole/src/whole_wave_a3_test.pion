@@ -276,9 +276,29 @@ test "wave_a3 P0-G4: wired MCP catalog, Comma builtin skill filter, Slack/Feishu
   wa3_assert(parse_feishu_api_method("GET /open-apis/a\tuth/v3/y").is_err(), "rejects control char TAB")
   wa3_assert(parse_feishu_api_method("GET /open-apis/im/../auth/v3/token").is_err(), "rejects .. traversal")
   wa3_assert(parse_feishu_api_method("GET /open-apis/im/%2e%2e/auth/v3/token").is_err(), "rejects %2e traversal")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/im/%252e%252e/auth/v3/token").is_err(), "rejects %25 double-encoding")
+  wa3_assert(parse_feishu_api_method("GET /open-apis/%61uth/v3/token").is_err(), "rejects unreserved ASCII %61 encoding")
   wa3_assert(parse_feishu_api_method("GET /open-apis/im/%09/v1/messages").is_err(), "rejects percent-encoded control char")
   wa3_assert(parse_feishu_api_method("GET /open-apis//im/v1/messages").is_err(), "rejects // empty segment")
   wa3_assert(parse_feishu_api_method("GET /not-open-apis/foo").is_err(), "rejects non-/open-apis/")
+
+  // `resolve_assets_dir` covers all 3 layouts: release bundle, dev checkout, and fallback.
+  wa3_assert(
+    resolve_assets_dir(Some("/opt/stillfail"), "/var/data", fn(p) { p == "/opt/stillfail/station/skills" }) == "/opt/stillfail/station",
+    "release bundle layout resolves to <app>/station",
+  )
+  wa3_assert(
+    resolve_assets_dir(Some("/repo/monoid"), "/var/data", fn(p) { p == "/repo/monoid/station/assets/skills" }) == "/repo/monoid/station/assets",
+    "source checkout dev layout resolves to <app>/station/assets",
+  )
+  wa3_assert(
+    resolve_assets_dir(Some("/opt/empty"), "/var/data", fn(_) { false }) == "/opt/empty/station",
+    "app fallback without skills dir defaults to <app>/station",
+  )
+  wa3_assert(
+    resolve_assets_dir(None, "/var/data", fn(_) { false }) == "/var/data/assets",
+    "no-app fallback resolves to <data>/assets",
+  )
 
   // Cross-station link scope parsing & `other_station_arg`.
   wa3_assert(

@@ -2617,6 +2617,36 @@ fn mcp_arg_bool(args : base_codec::Json, key : String) -> Option[Bool] {
   }
 }
 
+/// Resolve the station assets root directory (`<assets_dir>/skills/<name>.md` and bridge scripts):
+/// 1. Release bundle layout (`scripts/station-bundle.sh`): `<app>/station/skills` exists -> `<app>/station`
+/// 2. Source checkout dev layout: `<app>/station/assets/skills` exists -> `<app>/station/assets`
+/// 3. Fallback: `<app>/station` when `app` is given, else `<data>/assets`.
+pub fn resolve_assets_dir(
+  app : Option[String],
+  data : String,
+  exists : (String) -> Bool,
+  sep : String = "/",
+) -> String {
+  match app {
+    Some(raw_a) => {
+      let a = raw_a.trim()
+      if a.length() > 0 {
+        let rel_root = nodepath::join(sep, [a, "station"])
+        if exists(nodepath::join(sep, [rel_root, "skills"])) {
+          return rel_root
+        }
+        let dev_root = nodepath::join(sep, [rel_root, "assets"])
+        if exists(nodepath::join(sep, [dev_root, "skills"])) {
+          return dev_root
+        }
+        return rel_root
+      }
+    }
+    None => ()
+  }
+  nodepath::join(sep, [data, "assets"])
+}
+
 fn is_builtin_skill(name : String) -> Bool {
   let builtins = station_sessions::builtin_skill_names()
   for i in 0..<builtins.length() {
@@ -2660,8 +2690,17 @@ fn has_forbidden_pct_escape(s : String) -> Bool {
         return true
       }
       let byte_val = v1 * 16 + v2
-      // Reject percent-encoded control chars (<0x20, 0x7f), '.', '/', '\'.
-      if byte_val < 0x20 || byte_val == 0x7f || byte_val == 0x2e || byte_val == 0x2f || byte_val == 0x5c {
+      // Reject percent-encoded control chars (<0x20, 0x7f), '%', '.', '/', '\', and unreserved ASCII
+      // (A-Z, a-z, 0-9, '-', '.', '_', '~') to prevent server-side double-decode or path-prefix bypasses.
+      let is_unreserved =
+      (byte_val >= 0x41 && byte_val <= 0x5a) ||
+      (byte_val >= 0x61 && byte_val <= 0x7a) ||
+      (byte_val >= 0x30 && byte_val <= 0x39) ||
+      byte_val == 0x2d ||
+      byte_val == 0x2e ||
+      byte_val == 0x5f ||
+      byte_val == 0x7e
+      if byte_val < 0x20 || byte_val == 0x7f || byte_val == 0x25 || byte_val == 0x2f || byte_val == 0x5c || is_unreserved {
         return true
       }
     }
@@ -5471,7 +5510,7 @@ fn WholeAgents::build_domain_handlers(
             match resolved_thread_ts {
               Some(tts) => {
                 match st.db.first(
-                  "SELECT ts.session FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 AND ts.connect = ?4 AND ts.session != ?5 AND ts.left_at IS NULL LIMIT 1",
+                  "SELECT ts.session FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE t.surface = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 AND ts.connect = ?4 AND ts.session != ?5 LIMIT 1",
                   [
                     base_codec::json_str(resolved_surface),
                     base_codec::json_str(ch),

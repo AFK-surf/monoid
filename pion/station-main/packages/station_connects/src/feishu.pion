@@ -2341,42 +2341,6 @@ pub fn FeishuConnector::call_api_parsed(
   Err("feishu " + method_label + ": failed after token refresh")
 }
 
-/// Call a Feishu/Lark OpenAPI method (`"GET /open-apis/..."`, `"POST /open-apis/..."`, etc.)
-/// using this connector's tenant_access_token, retrying once on token expiry.
-pub fn FeishuConnector::call_api(
-  self : FeishuConnector,
-  transport : ConnectTransport,
-  method : String,
-  params : base_codec::Json,
-) -> Result[base_codec::Json, String] {
-  let trimmed = str_trim(method)
-  let sp = str_index_of(trimmed, " ", 0)
-  if sp <= 0 {
-    return Err("feishu method must be \"VERB /open-apis/...\", got " + trimmed)
-  }
-  let raw_verb = str_trim(str_slice(trimmed, 0, sp))
-  let vb = raw_verb.to_bytes()
-  let up_abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-  let vsb = StringBuilder::new()
-  for vi in 0..<vb.length() {
-    let c = vb[vi].to_int() & 0xFF
-    if c >= 97 && c <= 122 {
-      vsb.write_string(up_abc.slice(c - 97, c - 96))
-    } else {
-      vsb.write_string(raw_verb.slice(vi, vi + 1))
-    }
-  }
-  let verb = vsb.to_string()
-  let rest = str_trim(str_slice(trimmed, sp + 1, trimmed.to_bytes().length()))
-  let q_idx = str_index_of(rest, "?", 0)
-  let (clean_path, raw_query) = if q_idx >= 0 {
-    (str_slice(rest, 0, q_idx), str_slice(rest, q_idx + 1, rest.to_bytes().length()))
-  } else {
-    (rest, "")
-  }
-  self.call_api_parsed(transport, verb, clean_path, raw_query, params)
-}
-
 // ---------------------------------------------------------------------------
 // Feishu `called` / `said` Tracking & Status Card Gating (#9052)
 // ---------------------------------------------------------------------------

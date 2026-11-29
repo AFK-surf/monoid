@@ -1560,11 +1560,11 @@ test "wave_a3 SlackConnector::call_api and FeishuConnector::call_api" {
   fm.push_http(HttpResponse::ok_text(200, "{\"code\":99991663,\"msg\":\"expired\"}"))
   fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"ftok2\",\"expire\":7200}"))
   fm.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"name\":\"Dev Chat\"}}"))
-  match fs.call_api(ftr, "GET /open-apis/im/v1/chats/oc_123", base_codec::json_obj([("user_id_type", base_codec::json_str("open_id"))])) {
-    Ok(j) => debug_assert(json_int64_field(j, "code") == Some(i64(0)), "feishu call_api retried and succeeded")
-    Err(e) => debug_assert(false, "feishu call_api failed: " + e)
+  match fs.call_api_parsed(ftr, "GET", "/open-apis/im/v1/chats/oc_123", "", base_codec::json_obj([("user_id_type", base_codec::json_str("open_id"))])) {
+    Ok(j) => debug_assert(json_int64_field(j, "code") == Some(i64(0)), "feishu call_api_parsed retried and succeeded")
+    Err(e) => debug_assert(false, "feishu call_api_parsed failed: " + e)
   }
-  debug_assert(fm.http_reqs.length() == 4, "feishu call_api token + expired + refresh + retry")
+  debug_assert(fm.http_reqs.length() == 4, "feishu call_api_parsed token + expired + refresh + retry")
   debug_assert(str_contains(fm.http_reqs[3].url, "/open-apis/im/v1/chats/oc_123?user_id_type=open_id"), "feishu GET query encoded")
-  debug_assert(fs.call_api(ftr, "GET /not-open-apis/x", base_codec::json_obj([])) is Err(_), "feishu rejects non-/open-apis/ path")
+  debug_assert(fs.call_api_parsed(ftr, "GET", "/not-open-apis/x", "", base_codec::json_obj([])) is Err(_), "feishu rejects non-/open-apis/ path")
 }

@@ -1018,7 +1018,7 @@ pub fn collect_skills(fs : SkillFs, opts : CollectSkillsOptions) -> Array[Resolv
           SkillSource::Workspace,
           [],
           Some(fn(entry_name : String, desc : String, real_dir : String) -> SkillSource {
-            if str_arr_has(builtins, entry_name) || path_is_inside(real_dir, site_root) {
+            if str_arr_has(builtins, entry_name) || entry_name == "stillfail-feedback" || path_is_inside(real_dir, site_root) {
               SkillSource::Builtin
             } else if desc.starts_with(PROJECT_MEMORY_PREFIX) {
               SkillSource::Project

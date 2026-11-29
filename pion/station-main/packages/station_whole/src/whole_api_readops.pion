@@ -4128,9 +4128,19 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     Err(e) => return Err("insert usage u2 failed: " + e.message)
   }
 
+  // Stage real release-bundle skills layout under `<tmp>/station/skills/<name>.md` (matching `scripts/station-bundle.sh`)
+  // and resolve `assets_dir` via `resolve_assets_dir(Some(tmp), tmp, ...)` without any `assets_dir_override` shortcut!
+  let _ = station_sys::mkdir_p(tmp + "/station/skills/stillfail-chats")
+  let _ = station_sys::write_file_mode(tmp + "/station/skills/stillfail-chats.md", "REAL BUILTIN FLAT".to_bytes(), mode=420)
+  let _ = station_sys::write_file_mode(tmp + "/station/skills/stillfail-chats/ref.md", "REAL BUILTIN REF".to_bytes(), mode=420)
+  let resolved_smoke_assets = resolve_assets_dir(Some(tmp), tmp, fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() })
+  if resolved_smoke_assets != tmp + "/station" {
+    return Err("resolve_assets_dir release layout mismatch: " + resolved_smoke_assets)
+  }
+
   let agents = WholeAgents::new(WholeAgentsConfig::{
     data_dir: tmp,
-    assets_dir: tmp + "/assets",
+    assets_dir: resolved_smoke_assets,
     runner_bin: "/usr/bin/true",
     mcp_port: 0,
     home_ws: "ws-main",
@@ -5318,20 +5328,16 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   }
 
   // 15c. `skill_read`: traversal `..`, symlink, `0600` private rejected; Comma-managed reads ONLY builtin release assets
-  //      using the REAL flat `<assets>/skills/<name>.md` + `<assets>/skills/<name>/<file>` layout!
+  //      via `agents.config.assets_dir` resolved from `app = Some(tmp)` -> `<tmp>/station/skills/<name>.md` (NO `assets_dir_override`!).
   let wa3_agent_home = tmp + "/wa3-agent-home"
-  let wa3_assets = tmp + "/wa3-assets"
   let _ = station_sys::mkdir_p(wa3_agent_home + "/skills/team-sk")
   let _ = station_sys::mkdir_p(wa3_agent_home + "/skills/stillfail-chats")
-  let _ = station_sys::mkdir_p(wa3_assets + "/skills/stillfail-chats")
   let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/team-sk/SKILL.md", "team ok".to_bytes(), mode=420)
   let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/team-sk/secret.md", "private 0600".to_bytes(), mode=384)
   let _ = station_sys::symlink(wa3_agent_home + "/skills/team-sk/SKILL.md", wa3_agent_home + "/skills/team-sk/link.md")
   let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/stillfail-chats/SKILL.md", "SPOOFED WORKSPACE".to_bytes(), mode=420)
-  let _ = station_sys::write_file_mode(wa3_assets + "/skills/stillfail-chats.md", "REAL BUILTIN FLAT".to_bytes(), mode=420)
-  let _ = station_sys::write_file_mode(wa3_assets + "/skills/stillfail-chats/ref.md", "REAL BUILTIN REF".to_bytes(), mode=420)
   agents.agent_home_override = Some(wa3_agent_home)
-  agents.assets_dir_override = Some(wa3_assets)
+  agents.assets_dir_override = None
   let sk_ok = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("team-sk"))]))
   if sk_ok.is_error || !wa3_reply_str(sk_ok).contains("team ok") {
     return Err("wa3 skill_read team-sk failed: " + wa3_reply_str(sk_ok))

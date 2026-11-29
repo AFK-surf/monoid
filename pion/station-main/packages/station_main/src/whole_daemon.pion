@@ -3190,10 +3190,12 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
     data_dir: ctx.data,
     drive_roots: home_drive_roots,
     drive_protected: [ctx.data],
-    assets_dir: match ctx.args.app {
-      Some(a) if a.trim().length() > 0 => nodepath::join(ctx.sep, [a.trim(), "station", "assets"])
-      _ => nodepath::join(ctx.sep, [ctx.data, "assets"])
-    },
+    assets_dir: station_whole::resolve_assets_dir(
+      ctx.args.app,
+      ctx.data,
+      fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() },
+      sep=ctx.sep,
+    ),
     runner_bin: runner_bin,
     mcp_port: 0,
     home_workspace: home_ws,
