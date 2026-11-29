@@ -355,7 +355,11 @@ pub fn ProcIoPort::live(event_id : Int64, cwd : String = "") -> ProcIoPort {
       let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
       child.write_stdin(data)
     },
-    stdin_queued_bytes: fn(_handle : Int64) -> Option[Int] { None },
+    stdin_queued_bytes: fn(handle : Int64) -> Option[Int] {
+      let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
+      let q = child.stdin_queued_bytes()
+      if q < 0.to_int64() { None } else { Some(q.to_int()) }
+    },
     close_stdin: fn(handle : Int64) -> Bool {
       let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
       child.close_stdin()
@@ -447,29 +451,29 @@ pub fn ProcessWorkerTransport::outbox_len(self : ProcessWorkerTransport) -> Int 
   self.outbox.length() - self.outbox_head
 }
 
-/// Synchronize `backpressure.unread_bytes` with actual `outbox_bytes + in_pipe_bytes`
-/// (or exact C queue depth when `io.stdin_queued_bytes` returns `Some(q)`).
+/// Synchronize `backpressure.unread_bytes` with `outbox_bytes + c_queued` (1:1 with Node `writableLength`).
+/// When `io.stdin_queued_bytes` returns `None` (no C-side queue depth available), `in_pipe_bytes` is `0`
+/// so only `outbox_bytes` is counted — NEVER monotonically accumulating already-accepted writes that would
+/// falsely kill a healthy worker after 64 MiB of cumulative traffic.
 fn ProcessWorkerTransport::sync_unread_from_io(self : ProcessWorkerTransport) -> Unit {
-  match self.handle {
+  let c_queued = match self.handle {
     Some(h) => {
       match (self.io.stdin_queued_bytes)(h) {
-        Some(c_queued) => {
-          let q = if c_queued < 0 { 0 } else { c_queued }
-          self.in_pipe_bytes = q
-          let total = self.outbox_bytes + self.in_pipe_bytes
-          if total < self.backpressure.unread_bytes {
-            self.backpressure.on_flushed(self.backpressure.unread_bytes - total)
-          } else {
-            self.backpressure.unread_bytes = total
-          }
-          if total == 0 {
-            self.backpressure.on_drain()
-          }
-        }
-        None => ()
+        Some(q) => if q < 0 { 0 } else { q }
+        None => 0
       }
     }
-    None => ()
+    None => 0
+  }
+  self.in_pipe_bytes = c_queued
+  let total = self.outbox_bytes + self.in_pipe_bytes
+  if total < self.backpressure.unread_bytes {
+    self.backpressure.on_flushed(self.backpressure.unread_bytes - total)
+  } else {
+    self.backpressure.unread_bytes = total
+  }
+  if total == 0 {
+    self.backpressure.on_drain()
   }
 }
 
@@ -493,7 +497,7 @@ pub fn ProcessWorkerTransport::credit_worker_read(self : ProcessWorkerTransport,
 
 /// Drive non-blocking outbox draining from the host event loop tick / timer / stdout wakeup.
 /// Ensures `outbox` never stalls permanently when `station_sys` has no stdin-drain event.
-/// Does NOT falsely zero `unread_bytes` when C's `sts_proc_write_stdin` buffers data internally.
+/// Syncs `unread_bytes` to `outbox_bytes + stdin_queued_bytes` (or `outbox_bytes` alone when `None`).
 pub fn ProcessWorkerTransport::pump_outbox(self : ProcessWorkerTransport, _now_ms : Int64) -> Int {
   if self.closed || self.exited || self.backpressure.stalled {
     return 0
@@ -510,7 +514,6 @@ pub fn ProcessWorkerTransport::pump_outbox(self : ProcessWorkerTransport, _now_m
       let n = chunk.length()
       self.outbox_head = self.outbox_head + 1
       self.outbox_bytes = self.outbox_bytes - n
-      self.in_pipe_bytes = self.in_pipe_bytes + n
       pushed = pushed + n
     } else {
       break

@@ -220,18 +220,22 @@ test "SaidParser: mixed binary frames with arbitrary chunking, multi-byte UTF-8,
 //    Binary Resolver / ProbeCache 30s TTL, and Exact-Once Teardown Order
 // ---------------------------------------------------------------------------
 
-test "P1-1: ProcessWorkerTransport tracks unread across C queue, warns at 8 MiB, resets <= 4 MiB, stalls at 64 MiB, and pumps outbox on recovery" {
-  // Part A: `write_stdin` returns true (like `sts_proc_write_stdin` C 64 MiB buffer) while worker is hung ->
-  // MUST still warn at 8 MiB, reset at <= 4 MiB via `credit_worker_read`, and stall at 64 MiB!
+test "P1-1: ProcessWorkerTransport tracks real C stdin queue, never mis-kills healthy 70 MiB worker, warns at 8 MiB, resets <= 4 MiB, stalls at 64 MiB, and pumps outbox" {
+  // Part A: Slow consumer whose C-side `stdin_queued_bytes` (`sts_proc_stdin_queued`) grows on each write ->
+  // MUST warn at behind watermark, reset at <= reset watermark when worker drains C queue, and stall at ceiling!
   let warned : Array[Int] = []
   let stalled : Array[Int] = []
   let killed : Array[Int64] = []
   let fail_stops : Array[Int] = []
   let mut now_ms : Int64 = 1000L
+  let mut c_queued : Int = 0
   let io_c_buf = ProcIoPort::{
     spawn_proc: fn(_prog : String, _args : Array[String]) -> Result[Int64, String] { Ok(77L) },
-    write_stdin: fn(_h : Int64, _d : Bytes) -> Bool { true },
-    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { None },
+    write_stdin: fn(_h : Int64, d : Bytes) -> Bool {
+      c_queued = c_queued + d.length()
+      true
+    },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { Some(c_queued) },
     close_stdin: fn(_h : Int64) -> Bool { true },
     kill_tree: fn(h : Int64) -> Int {
       killed.push(h)
@@ -240,7 +244,6 @@ test "P1-1: ProcessWorkerTransport tracks unread across C queue, warns at 8 MiB,
     close_handle: fn(_h : Int64) -> Bool { true },
     now_ms: fn() -> Int64 { now_ms },
   }
-  // Use scaled watermarks (1000 / 500 / 4000) to avoid allocating 80 MiB strings in unit test
   let pwt = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io_c_buf, 1000, 500, 4000)
   pwt.on_warn_behind = Some(fn(u : Int) -> Unit { warned.push(u) })
   pwt.on_stall = Some(fn(u : Int, _bm : Int64, _rb : Int64) -> Unit { stalled.push(u) })
@@ -254,13 +257,14 @@ test "P1-1: ProcessWorkerTransport tracks unread across C queue, warns at 8 MiB,
   let line_600 = chunk_600.to_string() // + "\n" = 600 bytes
 
   expect(pwt.post_line(line_600), "write 1 (600B)")
-  expect(warned.length() == 0 && pwt.backpressure.unread_bytes == 600, "600B tracked even though write_stdin returned true")
+  expect(warned.length() == 0 && pwt.backpressure.unread_bytes == 600, "600B tracked from C stdin_queued")
   expect(pwt.post_line(line_600), "write 2 (1200B > 1000B)")
   expect(warned.length() == 1, "warned once crossing behind watermark")
 
-  // Worker consumes 800B -> unread drops to 400B (<= 500B reset watermark)
-  pwt.credit_worker_read(800)
-  expect(pwt.backpressure.unread_bytes == 400, "unread dropped to 400B")
+  // Worker drains 800B from C stdin queue -> unread drops to 400B (<= 500B reset watermark)
+  c_queued = c_queued - 800
+  let _ = pwt.pump_outbox(1100L)
+  expect(pwt.backpressure.unread_bytes == 400, "unread dropped to 400B after C queue drained")
   expect(pwt.post_line(line_600), "write 3 (1000B)")
   expect(pwt.post_line(line_600), "write 4 (1600B > 1000B -> re-warns!)")
   expect(warned.length() == 2, "re-warned after <= reset watermark")
@@ -304,6 +308,76 @@ test "P1-1: ProcessWorkerTransport tracks unread across C queue, warns at 8 MiB,
   let drained = pwt2.pump_outbox(1100L)
   expect(drained > 0 && pwt2.outbox_len() == 0, "pump_outbox drained outbox to 0 on recovery")
   expect(written_chunks.length() == 1, "chunk actually written to pipe")
+
+  // Part C (R2 P0 Probe 1): Healthy consumer receiving 70 MiB continuously (exceeding 64 MiB STDIN_MOST)
+  // MUST NOT warn, stall, kill, or fail-stop — both with `stdin_queued_bytes = Some(0)` AND with `None`!
+  let one_mib_buf = Bytes::new(1024 * 1024 - 1)
+  for i in 0..<one_mib_buf.length() {
+    one_mib_buf[i] = 120 as Byte
+  }
+  let one_mib_line = one_mib_buf.to_string() // + "\n" = 1 MiB exact
+
+  // C1: `stdin_queued_bytes` returns `Some(0)` (healthy worker draining native C queue)
+  let mut h1_warned = 0
+  let mut h1_stalls = 0
+  let mut h1_kills = 0
+  let mut h1_fail_stops = 0
+  let io_healthy_some = ProcIoPort::{
+    spawn_proc: fn(_prog : String, _args : Array[String]) -> Result[Int64, String] { Ok(91L) },
+    write_stdin: fn(_h : Int64, _d : Bytes) -> Bool { true },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { Some(0) },
+    close_stdin: fn(_h : Int64) -> Bool { true },
+    kill_tree: fn(_h : Int64) -> Int {
+      h1_kills = h1_kills + 1
+      0
+    },
+    close_handle: fn(_h : Int64) -> Bool { true },
+    now_ms: fn() -> Int64 { 2000L },
+  }
+  let pwt_h1 = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io_healthy_some)
+  pwt_h1.on_warn_behind = Some(fn(_u : Int) -> Unit { h1_warned = h1_warned + 1 })
+  pwt_h1.on_stall = Some(fn(_u : Int, _bm : Int64, _rb : Int64) -> Unit { h1_stalls = h1_stalls + 1 })
+  pwt_h1.on_fail_stop = Some(fn(_c : Int) -> Unit { h1_fail_stops = h1_fail_stops + 1 })
+  let _ = pwt_h1.start()
+  for _ in 0..<70 {
+    expect(pwt_h1.post_line(one_mib_line), "healthy Some(0) write succeeds across 70 MiB")
+  }
+  expect(h1_warned == 0, "healthy Some(0) 70 MiB: warned == 0")
+  expect(h1_stalls == 0, "healthy Some(0) 70 MiB: stalls == 0")
+  expect(h1_kills == 0, "healthy Some(0) 70 MiB: kills == 0")
+  expect(h1_fail_stops == 0, "healthy Some(0) 70 MiB: fail_stop == 0")
+  expect(pwt_h1.backpressure.unread_bytes == 0, "healthy Some(0) 70 MiB: unread == 0")
+
+  // C2: `stdin_queued_bytes` returns `None` (must count ONLY `outbox_bytes`, never accumulate written bytes)
+  let mut h2_warned = 0
+  let mut h2_stalls = 0
+  let mut h2_kills = 0
+  let mut h2_fail_stops = 0
+  let io_healthy_none = ProcIoPort::{
+    spawn_proc: fn(_prog : String, _args : Array[String]) -> Result[Int64, String] { Ok(92L) },
+    write_stdin: fn(_h : Int64, _d : Bytes) -> Bool { true },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { None },
+    close_stdin: fn(_h : Int64) -> Bool { true },
+    kill_tree: fn(_h : Int64) -> Int {
+      h2_kills = h2_kills + 1
+      0
+    },
+    close_handle: fn(_h : Int64) -> Bool { true },
+    now_ms: fn() -> Int64 { 2000L },
+  }
+  let pwt_h2 = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io_healthy_none)
+  pwt_h2.on_warn_behind = Some(fn(_u : Int) -> Unit { h2_warned = h2_warned + 1 })
+  pwt_h2.on_stall = Some(fn(_u : Int, _bm : Int64, _rb : Int64) -> Unit { h2_stalls = h2_stalls + 1 })
+  pwt_h2.on_fail_stop = Some(fn(_c : Int) -> Unit { h2_fail_stops = h2_fail_stops + 1 })
+  let _ = pwt_h2.start()
+  for _ in 0..<70 {
+    expect(pwt_h2.post_line(one_mib_line), "healthy None write succeeds across 70 MiB")
+  }
+  expect(h2_warned == 0, "healthy None 70 MiB: warned == 0")
+  expect(h2_stalls == 0, "healthy None 70 MiB: stalls == 0")
+  expect(h2_kills == 0, "healthy None 70 MiB: kills == 0")
+  expect(h2_fail_stops == 0, "healthy None 70 MiB: fail_stop == 0")
+  expect(pwt_h2.backpressure.unread_bytes == 0, "healthy None 70 MiB: unread == 0")
 }
 
 test "P1-4: stall and unexpected exit execute strict teardown order and fire fail_stop(70) ONCE and LAST" {
@@ -913,4 +987,162 @@ test "Handover: unified <data>/run/handover.json roundtrip, legacy migration, an
   expect(cleanup_adopted_runners_db_if_drained(fs, "/data", 0), "cleaned up once 0 legacy runners alive")
   expect(!(fs.exists)("/data/run/adopted-runners.db"), "adopted-runners.db unlinked")
   expect(unlink_legacy_whole_handover(fs, "/data"), "whole-handover.json unlinked")
+}
+
+// ---------------------------------------------------------------------------
+// 8. Opus R2 Regressions: Probe 3c (no spurious 503), P2-1 outcomes cap,
+//    P2-2 iterative HostedProcess::pump_turn_queue
+// ---------------------------------------------------------------------------
+
+test "R2 P1 & P2: stateForTurn direct return cleans up without 503, outcomes cap at 256, iterative in_turn handles 500 sync tasks" {
+  let mut now_ms : Int64 = 10000L
+  let mut frame_cb : Option[(SaidFrame) -> Unit] = None
+  let transport = WorkerTransport::{
+    post_line: fn(_l : String) -> Bool { true },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(transport, fn() -> Int64 { now_ms })
+  actors.attach_transport()
+  let a = actors.create_actor("s-r2-3c", "claude", ActorDispatchPorts::noop())
+
+  // Probe 3c-1: worker returns `false` directly from `stateForTurn` without ever calling `node.stateWrite`
+  let http_statuses : Array[Int] = []
+  let mut got_false = false
+  let (cid1, _tok1) = actors.actor_state_for_turn(
+    a,
+    "turn-direct-false",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+    fn(status : Int) -> Unit { http_statuses.push(status) },
+    fn(r : Result[base_codec::Json, String]) -> Unit {
+      match r {
+        Ok(base_codec::Json::Bool(false)) => got_false = true
+        _ => ()
+      }
+    },
+  )
+  expect(actors.state_write_records.length() == 1, "1 pending state_write_record before return")
+  match frame_cb {
+    Some(cb) => {
+      cb(
+        SaidFrame::{
+          head: base_codec::json_obj([
+            ("active", base_codec::json_int(0)),
+            ("returned", base_codec::json_int(cid1)),
+            ("value", base_codec::json_bool(false)),
+          ]),
+          body: None,
+        },
+      )
+    }
+    None => panic("missing frame_cb")
+  }
+  expect(got_false, "stateForTurn caller received false")
+  expect(actors.state_write_records.length() == 0, "state_write_records cleaned immediately on direct return")
+
+  // Probe 3c-2: worker returns an error from `stateForTurn` without ever calling `node.stateWrite`
+  let mut got_err = false
+  let (cid2, _tok2) = actors.actor_state_for_turn(
+    a,
+    "turn-direct-err",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+    fn(status : Int) -> Unit { http_statuses.push(status) },
+    fn(r : Result[base_codec::Json, String]) -> Unit {
+      match r {
+        Err(_) => got_err = true
+        _ => ()
+      }
+    },
+  )
+  match frame_cb {
+    Some(cb) => {
+      cb(
+        SaidFrame::{
+          head: base_codec::json_obj([
+            ("active", base_codec::json_int(0)),
+            ("returned", base_codec::json_int(cid2)),
+            ("error", base_codec::json_str("not in turn")),
+          ]),
+          body: None,
+        },
+      )
+    }
+    None => panic("missing frame_cb")
+  }
+  expect(got_err, "stateForTurn caller received error")
+  expect(actors.state_write_records.length() == 0, "state_write_records cleaned immediately on error return")
+
+  // Advance clock +35s past 30s deadline -> MUST emit ZERO spurious 503s!
+  now_ms = now_ms + 35000L
+  let expired = actors.check_state_write_deadlines(now_ms)
+  expect(expired.length() == 0, "no expired records after direct returns")
+  expect(http_statuses.length() == 0, "zero spurious 503s after 35s")
+  expect(actors.state_write_records.length() == 0, "state_write_records still empty")
+
+  // P2-1: `state_write_outcomes` FIFO eviction capped at `MAX_STATE_WRITE_OUTCOMES` (256)
+  let mut first_tok = 0
+  let mut last_tok = 0
+  for i in 0..<300 {
+    let (_c, tok) = actors.actor_state_for_turn(
+      a,
+      "turn-cap-" + i.to_string(),
+      base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+      fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+      fn(_status : Int) -> Unit { () },
+      fn(_r : Result[base_codec::Json, String]) -> Unit { () },
+    )
+    if i == 0 {
+      first_tok = tok
+    }
+    last_tok = tok
+    let _ = actors.on_mcp_disconnect(tok)
+  }
+  expect(actors.state_write_outcomes.length() == MAX_STATE_WRITE_OUTCOMES, "state_write_outcomes capped at 256")
+  expect(!actors.state_write_outcomes.contains(first_tok), "oldest outcome evicted")
+  expect(actors.state_write_outcomes.contains(last_tok), "newest outcome retained")
+
+  // P2-2: `HostedProcess::pump_turn_queue` executes 500 synchronous tasks iteratively (O(1) stack, FIFO order)
+  let agents = AgentsHost::new(transport, "linux")
+  let proc = agents.new_process(
+    "/tmp/s.sock",
+    "claude",
+    HostedProcessCallbacks::from_sync(
+      fn(_b : HeardBatch) -> Bool { true },
+      fn(_c : Option[Int], _s : Option[String], _e : String) -> Unit { () },
+      fn(_e : String) -> Unit { () },
+      fn() -> Unit { () },
+      fn() -> Unit { () },
+    ),
+  )
+  let order : Array[Int] = []
+  let mut gate_done : Option[() -> Unit] = None
+  // Hold the queue with 1 async task, enqueue 499 synchronous tasks behind it, then release!
+  proc.in_turn(fn(done : () -> Unit) -> Unit {
+    order.push(0)
+    gate_done = Some(done)
+  })
+  for i in 1..<500 {
+    let idx = i
+    proc.in_turn(fn(done : () -> Unit) -> Unit {
+      order.push(idx)
+      done()
+    })
+  }
+  expect(order.length() == 1 && proc.turn_busy, "only task 0 ran while async gate open")
+  match gate_done {
+    Some(done) => done()
+    None => panic("missing gate_done")
+  }
+  expect(order.length() == 500, "all 500 tasks drained iteratively")
+  expect(!proc.turn_busy, "turn_busy false after drain")
+  for i in 0..<500 {
+    expect(order[i] == i, "strict FIFO order preserved across 500 tasks")
+  }
+  actors.close()
 }

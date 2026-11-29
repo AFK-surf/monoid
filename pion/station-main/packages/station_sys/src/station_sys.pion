@@ -24,6 +24,7 @@ extern "C" fn sts_proc_spawn(
   err_cap : Int64,
 ) -> Int64
 extern "C" fn sts_proc_write_stdin(handle : Int64, data : Ptr, len : Int64) -> Int
+extern "C" fn sts_proc_stdin_queued(handle : Int64) -> Int64
 extern "C" fn sts_proc_close_stdin(handle : Int64) -> Int
 extern "C" fn sts_proc_kill_handle(handle : Int64, sig : Int, group : Int) -> Int
 extern "C" fn sts_proc_close(handle : Int64) -> Int
@@ -638,6 +639,12 @@ pub fn ChildProcess::write_stdin(self : ChildProcess, data : Bytes) -> Bool {
   let ok = sts_proc_write_stdin(self.handle, bytes_data_ptr(data), data.length().to_int64())
   let _ = data.length()
   ok != 0
+}
+
+/// Read-only snapshot of bytes currently buffered in the native C stdin queue for this child.
+/// Returns `-1` if the handle is invalid, closed, unpiped, or its stdin writer aborted.
+pub fn ChildProcess::stdin_queued_bytes(self : ChildProcess) -> Int64 {
+  sts_proc_stdin_queued(self.handle)
 }
 
 pub fn ChildProcess::close_stdin(self : ChildProcess) -> Bool {

@@ -23,6 +23,9 @@ pub let MAX_IDLE_RETIRED_ACTORS : Int = 512
 /// Maximum retained structured RPC errors in `ActorsHost.error_registry` (`mb-actor.ts:569`).
 pub let MAX_ERROR_REGISTRY : Int = 256
 
+/// Maximum terminal `/mcp` stateWrite outcomes retained in `state_write_outcomes` (FIFO eviction).
+pub let MAX_STATE_WRITE_OUTCOMES : Int = 256
+
 // ---------------------------------------------------------------------------
 // Structured RPC Error & Call Error Recovery
 // ---------------------------------------------------------------------------
@@ -496,6 +499,7 @@ pub struct StateWriteOutcome {
 pub struct PendingCall {
   pub id : Int
   pub owner_id : Option[Int]
+  pub state_write_token : Option[Int]
   pub on_done : (Result[base_codec::Json, String]) -> Unit
 }
 
@@ -622,8 +626,10 @@ pub struct ActorsHost {
   pub state_write_owners : Map[Int, Int]
   /// Active in-flight `/mcp` stateWrite records (deleted on settle/timeout/disconnect to prevent closure leaks).
   pub state_write_records : Map[Int, StateWriteRecord]
-  /// Lightweight terminal outcomes of settled/expired stateWrites (zero closures).
+  /// Lightweight terminal outcomes of settled/expired stateWrites (zero closures, capped at `MAX_STATE_WRITE_OUTCOMES`).
   pub state_write_outcomes : Map[Int, StateWriteOutcome]
+  state_write_outcome_order : Array[Int]
+  mut state_write_outcome_head : Int
   pub provisional_deliveries : Map[Int, Int]
   provisional_by_actor : Map[Int, Array[Int]]
   pending_calls : Map[Int, PendingCall]
@@ -670,6 +676,8 @@ pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> Act
     state_write_owners: Map::new(),
     state_write_records: Map::new(),
     state_write_outcomes: Map::new(),
+    state_write_outcome_order: [],
+    state_write_outcome_head: 0,
     provisional_deliveries: Map::new(),
     provisional_by_actor: Map::new(),
     pending_calls: Map::new(),
@@ -992,7 +1000,10 @@ pub fn ActorsHost::call_raw(
     Some(oid) => Some(oid)
     None => self.active_by_key.get(key)
   }
-  self.pending_calls.set(id, PendingCall::{ id: id, owner_id: resolved_owner, on_done: on_done })
+  self.pending_calls.set(
+    id,
+    PendingCall::{ id: id, owner_id: resolved_owner, state_write_token: None, on_done: on_done },
+  )
   match resolved_owner {
     Some(oid) => {
       let n = match self.pending_calls_by_actor.get(oid) {
@@ -1216,7 +1227,71 @@ pub fn ActorsHost::actor_state_for_turn(
     [base_codec::json_str(turn_id), state, base_codec::json_int(token)],
     on_done,
   )
+  match self.pending_calls.get(cid) {
+    Some(call) => {
+      self.pending_calls.set(
+        cid,
+        PendingCall::{
+          id: call.id,
+          owner_id: call.owner_id,
+          state_write_token: Some(token),
+          on_done: call.on_done,
+        },
+      )
+    }
+    None => ()
+  }
   (cid, token)
+}
+
+/// Record a terminal `StateWriteOutcome` with FIFO eviction capped at `MAX_STATE_WRITE_OUTCOMES`.
+fn ActorsHost::record_state_write_outcome(
+  self : ActorsHost,
+  token : Int,
+  outcome : StateWriteOutcome,
+) -> Unit {
+  let existed = self.state_write_outcomes.contains(token)
+  self.state_write_outcomes.set(token, outcome)
+  if !existed {
+    self.state_write_outcome_order.push(token)
+    while self.state_write_outcome_order.length() - self.state_write_outcome_head > MAX_STATE_WRITE_OUTCOMES {
+      let evict = self.state_write_outcome_order[self.state_write_outcome_head]
+      self.state_write_outcome_head = self.state_write_outcome_head + 1
+      let _ = self.state_write_outcomes.remove(evict)
+    }
+    if self.state_write_outcome_head >= MAX_STATE_WRITE_OUTCOMES {
+      let kept : Array[Int] = []
+      for i in self.state_write_outcome_head..<self.state_write_outcome_order.length() {
+        kept.push(self.state_write_outcome_order[i])
+      }
+      self.state_write_outcome_order.clear()
+      for i in 0..<kept.length() {
+        self.state_write_outcome_order.push(kept[i])
+      }
+      self.state_write_outcome_head = 0
+    }
+  }
+}
+
+/// Unconditionally remove any still-pending `StateWriteRecord` when `stateForTurn` returns
+/// directly (e.g. `false` or error) without ever committing via `node.stateWrite` (Node `finally`).
+/// Does NOT fire `on_http_status(503)` because the caller already received the `stateForTurn`
+/// return value/error — preventing a spurious 503 when the 30s deadline later elapses.
+fn ActorsHost::cleanup_state_write_on_return(self : ActorsHost, token : Int) -> Unit {
+  match self.state_write_records.get(token) {
+    Some(rec) => {
+      let _ = self.state_write_records.remove(token)
+      self.unregister_state_write(rec.token, rec.actor_id)
+      match rec.pending_rpc_reply {
+        Some(reply_fn) => {
+          rec.pending_rpc_reply = None
+          reply_fn(Err(RpcError::simple("stateForTurn returned before stateWrite committed")))
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
 }
 
 /// Remove and finalize a `StateWriteRecord`, freeing its `commit_fn` / `on_http_status` closures
@@ -1229,7 +1304,7 @@ fn ActorsHost::finish_state_write_record(
 ) -> Unit {
   let _ = self.state_write_records.remove(rec.token)
   self.unregister_state_write(rec.token, rec.actor_id)
-  self.state_write_outcomes.set(
+  self.record_state_write_outcome(
     rec.token,
     StateWriteOutcome::{
       committed: committed,
@@ -1573,6 +1648,10 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
               self.dec_pending_call(oid)
               self.maybe_prune_retired(oid)
             }
+            None => ()
+          }
+          match call.state_write_token {
+            Some(tok) => self.cleanup_state_write_on_return(tok)
             None => ()
           }
           match j_opt_str(said, "error") {

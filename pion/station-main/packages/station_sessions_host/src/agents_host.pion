@@ -106,21 +106,23 @@ pub struct HostedProcess {
   turn_queue : Array[(() -> Unit) -> Unit]
   mut turn_head : Int
   pub mut turn_busy : Bool
+  mut turn_pumping : Bool
 }
 
 /// Enqueue an async task on this process's strict FIFO `in_turn` queue.
 /// Runs immediately if idle; otherwise waits until all preceding tasks invoke their `finish` callback.
 pub fn HostedProcess::in_turn(self : HostedProcess, task : (() -> Unit) -> Unit) -> Unit {
   self.turn_queue.push(task)
-  if !self.turn_busy {
+  if !self.turn_busy && !self.turn_pumping {
     self.pump_turn_queue()
   }
 }
 
 fn HostedProcess::pump_turn_queue(self : HostedProcess) -> Unit {
-  if self.turn_busy {
+  if self.turn_pumping || self.turn_busy {
     return
   }
+  self.turn_pumping = true
   while self.turn_head < self.turn_queue.length() {
     let task = self.turn_queue[self.turn_head]
     self.turn_head = self.turn_head + 1
@@ -130,26 +132,25 @@ fn HostedProcess::pump_turn_queue(self : HostedProcess) -> Unit {
     }
     self.turn_busy = true
     let g = TurnDoneGuard::{ done: false }
-    let mut completed_sync = false
     task(fn() -> Unit {
       if g.done {
         return
       }
       g.done = true
       self.turn_busy = false
-      if !completed_sync {
-        // Asynchronous completion: resume pumping remaining queued tasks.
+      if !self.turn_pumping {
+        // Asynchronous completion: resume pumping remaining queued tasks iteratively.
         self.pump_turn_queue()
       }
     })
-    if g.done {
-      // Completed synchronously: continue loop without deep recursion.
-      completed_sync = true
-    } else {
-      // Suspended on async work: return to event loop until callback runs.
+    if !g.done {
+      // Suspended on async work: leave `turn_busy = true` and return to event loop.
+      self.turn_pumping = false
       return
     }
+    // Completed synchronously: `turn_busy` is already `false`; continue loop with O(1) stack depth.
   }
+  self.turn_pumping = false
 }
 
 pub struct AgentsHost {
@@ -504,6 +505,7 @@ pub fn AgentsHost::new_process(
     turn_queue: [],
     turn_head: 0,
     turn_busy: false,
+    turn_pumping: false,
   }
 }
 
