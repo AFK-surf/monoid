@@ -1915,6 +1915,53 @@ pub fn WriteCommitMeta::merge(a : WriteCommitMeta, b : WriteCommitMeta) -> Write
   WriteCommitMeta::{ handed: hs, carried_ids: cs }
 }
 
+/// Remove one matching occurrence per entry in `sub` from `self`, preserving any remaining
+/// coalesced steer tokens/carried IDs.
+pub fn WriteCommitMeta::subtract(self : WriteCommitMeta, sub : WriteCommitMeta) -> WriteCommitMeta {
+  if sub.is_empty() || self.is_empty() {
+    return self
+  }
+  let used_h : Array[Bool] = []
+  for _i in 0..<sub.handed.length() {
+    used_h.push(false)
+  }
+  let rem_h : Array[(Int64, Int64, Bool)] = []
+  for i in 0..<self.handed.length() {
+    let cur = self.handed[i]
+    let mut matched = false
+    for j in 0..<sub.handed.length() {
+      if !used_h[j] && sub.handed[j].0 == cur.0 && sub.handed[j].1 == cur.1 && sub.handed[j].2 == cur.2 {
+        used_h[j] = true
+        matched = true
+        break
+      }
+    }
+    if !matched {
+      rem_h.push(cur)
+    }
+  }
+  let used_c : Array[Bool] = []
+  for _i in 0..<sub.carried_ids.length() {
+    used_c.push(false)
+  }
+  let rem_c : Array[String] = []
+  for i in 0..<self.carried_ids.length() {
+    let cur = self.carried_ids[i]
+    let mut matched = false
+    for j in 0..<sub.carried_ids.length() {
+      if !used_c[j] && sub.carried_ids[j] == cur {
+        used_c[j] = true
+        matched = true
+        break
+      }
+    }
+    if !matched {
+      rem_c.push(cur)
+    }
+  }
+  WriteCommitMeta::{ handed: rem_h, carried_ids: rem_c }
+}
+
 struct LiveRunnerSession {
   conn_id : Int
   session_key : String
@@ -1970,12 +2017,11 @@ struct LiveRunnerSession {
   mut write_inflight : Bool
   mut write_inflight_bytes : Int
   mut write_inflight_commit : WriteCommitMeta
-  mut write_inflight_is_turn_prompt : Bool
+  mut write_inflight_prompt_commit : Option[WriteCommitMeta]
   write_queue : Array[String]
   write_queue_commits : Array[WriteCommitMeta]
-  mut write_queue_has_turn_prompt : Bool
+  mut write_queue_prompt_commit : Option[WriteCommitMeta]
   mut write_queue_bytes : Int
-  mut turn_prompt_commit : WriteCommitMeta
   mut codex_active_turn_id : Option[String]
   mut dropping_oversized_out_line : Bool
   mut stopping : Bool
@@ -3254,7 +3300,10 @@ fn live_runner_send_sess_mux(
     sess.write_queue.push(payload)
     sess.write_queue_commits.push(cmeta)
     if is_turn_prompt {
-      sess.write_queue_has_turn_prompt = true
+      sess.write_queue_prompt_commit = match sess.write_queue_prompt_commit {
+        Some(prev) => Some(WriteCommitMeta::merge(prev, cmeta))
+        None => Some(cmeta)
+      }
     }
     sess.write_queue_bytes = sess.write_queue_bytes + plen
     return true
@@ -3262,7 +3311,7 @@ fn live_runner_send_sess_mux(
   sess.write_inflight = true
   sess.write_inflight_bytes = plen
   sess.write_inflight_commit = cmeta
-  sess.write_inflight_is_turn_prompt = is_turn_prompt
+  sess.write_inflight_prompt_commit = if is_turn_prompt { Some(cmeta) } else { None }
   let _ = live_runner_send_sock_raw_mux(mux, sess.conn_id, sock_id, payload)
   true
 }
@@ -3477,18 +3526,14 @@ fn live_runner_on_write_done_with(
   on_finish_draining : (Int) -> Unit,
 ) -> Unit {
   let finished_commit = sess.write_inflight_commit
-  let was_turn_prompt = sess.write_inflight_is_turn_prompt
   sess.write_inflight_commit = WriteCommitMeta::empty()
-  sess.write_inflight_is_turn_prompt = false
-  if was_turn_prompt {
-    sess.turn_prompt_commit = WriteCommitMeta::empty()
-  }
+  sess.write_inflight_prompt_commit = None
   on_commit_written(finished_commit)
   if sess.write_queue.length() == 0 {
     sess.write_inflight = false
     sess.write_inflight_bytes = 0
     sess.write_queue_bytes = 0
-    sess.write_queue_has_turn_prompt = false
+    sess.write_queue_prompt_commit = None
     sess.prompt_write_pending = false
     if sess.close_after_write && sock_id >= 0L {
       match sess.phase {
@@ -3518,7 +3563,7 @@ fn live_runner_on_write_done_with(
     next_commit = WriteCommitMeta::merge(next_commit, sess.write_queue_commits[i])
   }
   let next_bytes = sess.write_queue_bytes
-  let next_is_turn_prompt = sess.write_queue_has_turn_prompt
+  let next_prompt_commit = sess.write_queue_prompt_commit
   while sess.write_queue.length() > 0 {
     let _ = sess.write_queue.pop()
   }
@@ -3526,26 +3571,28 @@ fn live_runner_on_write_done_with(
     let _ = sess.write_queue_commits.pop()
   }
   sess.write_queue_bytes = 0
-  sess.write_queue_has_turn_prompt = false
+  sess.write_queue_prompt_commit = None
   if sock_id < 0L {
     sess.write_inflight = false
     sess.write_inflight_bytes = 0
+    sess.write_inflight_prompt_commit = None
     return
   }
   sess.write_inflight = true
   sess.write_inflight_bytes = next_bytes
   sess.write_inflight_commit = next_commit
-  sess.write_inflight_is_turn_prompt = next_is_turn_prompt
+  sess.write_inflight_prompt_commit = next_prompt_commit
   let _ = live_runner_send_sock_raw_mux(mux, sess.conn_id, sock_id, sb.to_string())
   let _ = mgr
 }
 
-/// When the runner returns a turn result (`TurnCompleted` / `TurnFailed` / `TurnAborted`) on
+/// When the runner returns an agent turn result (`TurnCompleted` / `TurnFailed` / `TurnAborted`) on
 /// `LIVE_RUNNER_TOK_UNIX_READ` before the shell worker's `LIVE_RUNNER_TOK_UNIX_WRITE` completion
-/// event is drained on the daemon event loop, the agent's response proves the in-flight prompt
-/// bytes were already received by the runner. Settle ONLY the turn's initial prompt
-/// `WriteCommitMeta` (never unconfirmed queued writes or coalesced steers) BEFORE committing
-/// `turns.ended_at` / `about_n` so `deliveries.delivered_at` is never still `NULL` on turn end.
+/// event is drained on the daemon event loop, settle ONLY the turn prompt commit bound to the
+/// currently in-flight write batch (never a prompt still in `write_queue` and never a coalesced
+/// steer) BEFORE committing `turns.ended_at` / `about_n` so `deliveries.delivered_at` is settled
+/// first. `RunnerFrame::Exit`, EOF, and read errors intentionally do NOT auto-settle because
+/// they do not indicate that the runner received the prompt.
 fn live_runner_settle_inflight_turn_prompt_with(
   mgr : LiveRunnerManager,
   sess : LiveRunnerSession,
@@ -3553,21 +3600,20 @@ fn live_runner_settle_inflight_turn_prompt_with(
   mark_fn : (String, Array[(Int64, Int64, Bool)], Int64) -> Result[Unit, String],
   persist_fn : () -> Unit,
 ) -> Bool {
-  if !sess.write_inflight_is_turn_prompt || sess.turn_prompt_commit.is_empty() {
-    return false
+  let pc = match sess.write_inflight_prompt_commit {
+    Some(m) => m
+    None => return false
   }
-  let pc = sess.turn_prompt_commit
-  sess.turn_prompt_commit = WriteCommitMeta::empty()
-  sess.write_inflight_is_turn_prompt = false
-  if !sess.write_queue_has_turn_prompt {
+  sess.write_inflight_prompt_commit = None
+  if sess.write_queue_prompt_commit is None {
     sess.prompt_write_pending = false
   }
-  if sess.write_inflight_commit.handed.length() == pc.handed.length()
-  && sess.write_inflight_commit.carried_ids.length() == pc.carried_ids.length() {
-    // No steer was coalesced into this in-flight write batch: clear it so the later
-    // `LIVE_RUNNER_TOK_UNIX_WRITE` completion does not re-commit or double-enqueue `pending_db_acks`.
-    sess.write_inflight_commit = WriteCommitMeta::empty()
+  if pc.is_empty() {
+    return false
   }
+  // Subtract `pc` from `write_inflight_commit` so the later `LIVE_RUNNER_TOK_UNIX_WRITE`
+  // completion commits ONLY any coalesced steer entries and never re-commits or double-enqueues `pc`.
+  sess.write_inflight_commit = sess.write_inflight_commit.subtract(pc)
   let _ = mgr.commit_written_delivery_with(
     sess.session_key,
     pc,
@@ -4689,7 +4735,6 @@ fn live_runner_commit_end_turn(
           // 1. SQLite committed durably! Now clear pending turn markers & Codex turn cache.
           sess.current_turn_id = None
           sess.pending_end_turn = None
-          sess.turn_prompt_commit = WriteCommitMeta::empty()
           core.agents.codex_active_turns.remove(sess.session_key)
           // 2. Unfreeze & advance `acked_out` past the terminal `result` line ONLY AFTER SQLite commit!
           if sess.pending_ack_out > sess.acked_out {
@@ -5040,13 +5085,10 @@ fn live_runner_flush_ready(
     Some(text) => {
       let next_seq = sess.prompt_seq + 1
       let frame = encode_runtime_prompt(sess.runtime_kind, text, rsid, next_seq)
-      let prompt_commit = match sess.pending_prompt_meta {
-        Some(m) => m
-        None => WriteCommitMeta::empty()
-      }
       // Abstraction 2 / R8 P1-4 / R6 P1-1: Bind exact `pending_prompt_meta` (`handed` + `carried_id`)
-      // to this socket write batch so `deliveries` and `pending_prompts` are committed ONLY when
-      // `LIVE_RUNNER_TOK_UNIX_WRITE` succeeds (or when the runner returns a turn result proving receipt).
+      // directly to this socket write batch (`write_inflight_prompt_commit` / `write_queue_prompt_commit`)
+      // so `deliveries` and `pending_prompts` are committed ONLY when `LIVE_RUNNER_TOK_UNIX_WRITE`
+      // succeeds (or when an agent turn result arrives while this exact write batch is in-flight).
       if !live_runner_send_sess(
         ctx,
         sess,
@@ -5059,7 +5101,6 @@ fn live_runner_flush_ready(
       }
       sess.pending_prompt = None
       sess.pending_prompt_meta = None
-      sess.turn_prompt_commit = prompt_commit
       sess.prompt_write_pending = true
       sess.adopted_passive_only = false
       sess.prompt_seq = next_seq
@@ -6156,12 +6197,11 @@ pub fn LiveRunnerManager::adopt_live_runner_outcome(
     write_inflight: false,
     write_inflight_bytes: 0,
     write_inflight_commit: WriteCommitMeta::empty(),
-    write_inflight_is_turn_prompt: false,
+    write_inflight_prompt_commit: None,
     write_queue: [],
     write_queue_commits: [],
-    write_queue_has_turn_prompt: false,
+    write_queue_prompt_commit: None,
     write_queue_bytes: 0,
-    turn_prompt_commit: WriteCommitMeta::empty(),
     codex_active_turn_id: restored_codex_tid,
     dropping_oversized_out_line: false,
     stopping: unauthorized_stop,
@@ -7161,12 +7201,11 @@ fn LiveRunnerManager::dispatch_prompt(
           write_inflight: false,
           write_inflight_bytes: 0,
           write_inflight_commit: WriteCommitMeta::empty(),
-          write_inflight_is_turn_prompt: false,
+          write_inflight_prompt_commit: None,
           write_queue: [],
           write_queue_commits: [],
-          write_queue_has_turn_prompt: false,
+          write_queue_prompt_commit: None,
           write_queue_bytes: 0,
-          turn_prompt_commit: WriteCommitMeta::empty(),
           codex_active_turn_id: None,
           dropping_oversized_out_line: false,
           stopping: false,
@@ -7565,16 +7604,15 @@ pub fn LiveRunnerManager::handle_role_done(
             sess.write_inflight = false
             sess.write_inflight_bytes = 0
             sess.write_inflight_commit = WriteCommitMeta::empty()
-            sess.write_inflight_is_turn_prompt = false
+            sess.write_inflight_prompt_commit = None
             while sess.write_queue.length() > 0 {
               let _ = sess.write_queue.pop()
             }
             while sess.write_queue_commits.length() > 0 {
               let _ = sess.write_queue_commits.pop()
             }
-            sess.write_queue_has_turn_prompt = false
+            sess.write_queue_prompt_commit = None
             sess.write_queue_bytes = 0
-            sess.turn_prompt_commit = WriteCommitMeta::empty()
             match sess.phase {
               LiveRunnerPhase::ClosingDone(info_opt, _, _, _) => {
                 live_runner_close_sock(ctx, conn_id, cur_sock)
@@ -8916,12 +8954,11 @@ pub fn LiveRunnerManager::compact_session(
         write_inflight: false,
         write_inflight_bytes: 0,
         write_inflight_commit: WriteCommitMeta::empty(),
-        write_inflight_is_turn_prompt: false,
+        write_inflight_prompt_commit: None,
         write_queue: [],
         write_queue_commits: [],
-        write_queue_has_turn_prompt: false,
+        write_queue_prompt_commit: None,
         write_queue_bytes: 0,
-        turn_prompt_commit: WriteCommitMeta::empty(),
         codex_active_turn_id: None,
         dropping_oversized_out_line: false,
         stopping: false,
@@ -9257,6 +9294,12 @@ pub fn LiveRunnerManager::tick(
   }
 
   let keys = self.sessions.keys()
+  // R7 Item 5: Retry any deferred `pending_db_acks` (from transient SQLite errors after `UNIX_WRITE`)
+  // BEFORE retrying deferred `pending_end_turn` commits so `deliveries.delivered_at` settles first.
+  let _ = self.retry_pending_db_acks_with(
+    fn(sk, h, w) { live_runner_mark_handed_in_store(core, sk, h, w) },
+    fn() { let _ = self.sync_handover_state_with_ctx(ctx) },
+  )
   let idle_candidates : Array[(String, Int64)] = []
   for i in 0..<keys.length() {
     let skey = keys[i]
@@ -9361,11 +9404,6 @@ pub fn LiveRunnerManager::tick(
       _ => ()
     }
   }
-  // R7 Item 5: Retry any deferred `pending_db_acks` (from transient SQLite errors after `UNIX_WRITE`).
-  let _ = self.retry_pending_db_acks_with(
-    fn(sk, h, w) { live_runner_mark_handed_in_store(core, sk, h, w) },
-    fn() { let _ = self.sync_handover_state_with_ctx(ctx) },
-  )
   // P1-2: Fail-open compaction deadline sweep across all actors.
   // Reclaims any stuck runner FIRST (moving it to `draining` so late Claude `result` / Codex
   // `turn/completed` frames are strictly isolated and NEVER end the next queued human turn!).
