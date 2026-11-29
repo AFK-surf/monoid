@@ -2681,7 +2681,16 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
       match u.conn_id {
         Some(cid) => {
-          let _ = front_send_ask("close", [("conn", base_codec::json_int64(cid))], "v2b_close", 0L)
+          let _ = front_send_ask(
+            "conn.close",
+            [
+              ("conn", base_codec::json_int64(cid)),
+              ("code", base_codec::json_int(0)),
+              ("reason", base_codec::json_str("v2 bytes done")),
+            ],
+            "v2b_close",
+            0L,
+          )
           u.conn_id = None
         }
         None => ()
@@ -6311,7 +6320,16 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
                                       }
                                       None => {
                                         if fconn >= 0L {
-                                          let _ = front_send_ask("close", [("conn", base_codec::json_int64(fconn))], "v2b_close", 0L)
+                                          let _ = front_send_ask(
+                                            "conn.close",
+                                            [
+                                              ("conn", base_codec::json_int64(fconn)),
+                                              ("code", base_codec::json_int(0)),
+                                              ("reason", base_codec::json_str("v2 bytes abandoned")),
+                                            ],
+                                            "v2b_close",
+                                            0L,
+                                          )
                                         }
                                       }
                                     }
