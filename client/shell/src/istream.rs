@@ -395,7 +395,11 @@ impl Inner {
 
     /// A stream carried whole into a socket, both ways (`istream.pipe`, which says how), till both ways are done.
     async fn pipe(&self, id: u64, halves: Arc<Halves>, read: SocketRead, write: SocketWrite) {
+        // The socket's program let it go (`up` read its end, or what it could not take, before a `PIPE_END`): `down`
+        // stops too, though nothing more comes on the stream to find out by a write.
+        let (lost, _) = tokio::sync::watch::channel(false);
         let down = async {
+            let mut socket_lost = lost.subscribe();
             let mut write = write.lock().await;
             let mut reset = halves.reset.subscribe();
             let mut ack_ready = halves.ack_ready.subscribe();
@@ -454,6 +458,10 @@ impl Inner {
                             },
                             d = acks.next() => acks.take_waiting(d),
                             _ = reset.changed() => break,
+                            _ = socket_lost.changed() => {
+                                socket_gone = true;
+                                break;
+                            }
                         }
                         continue;
                     }
@@ -466,6 +474,10 @@ impl Inner {
                         read = recv.read_chunk(PIPE_CHUNK) => Some(read.map(|first| first.map(|first| gathered(recv, first)))),
                         _ = ack_ready.changed() => None,
                         _ = reset.changed() => break,
+                        _ = socket_lost.changed() => {
+                            socket_gone = true;
+                            break;
+                        }
                     }
                 };
                 let Some(read) = read else { continue };
@@ -551,6 +563,9 @@ impl Inner {
                     buf = Vec::new();
                 }
             };
+            if !finished && !written_end && reset.borrow().is_none() {
+                lost.send_replace(true);
+            }
             if !written_end && reset.borrow().is_none() {
                 let mut send = halves.send.lock().await;
                 if let Some(send) = send.as_mut() {
@@ -1426,10 +1441,10 @@ mod tests {
     }
 
     /// A stream whose socket's program let it go (the station's process ended, or closed it) while the other end
-    /// never ends its sending half (a device's event stream) is let go: its handle, and with it the stream's state,
-    /// went only with its connection before, which a device keeps up for as long as it runs.
+    /// neither ends its sending half nor sends more (a device's event stream) is let go: its handle, and with it the
+    /// stream's state, went only with its connection before, which a device keeps up for as long as it runs.
     #[test]
-    fn a_pipe_whose_socket_is_gone_lets_its_stream_go_though_the_other_end_sends_on() {
+    fn a_pipe_whose_socket_is_gone_lets_its_stream_go_though_the_other_end_goes_quiet() {
         let dir = std::env::temp_dir().join(format!("stillfail-shell-gone-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let shell = crate::Shell::start(dir, no_answers, std::ptr::null_mut()).unwrap();
@@ -1446,8 +1461,7 @@ mod tests {
             };
             // (the program goes: its socket is closed both ways)
             drop(theirs);
-            // what the device still sends finds the socket gone
-            csend.write_all(b"more").await.unwrap();
+            // (and the device sends nothing more: nothing on the stream tells `down` the socket is gone)
             tokio::time::timeout(std::time::Duration::from_secs(10), piping).await.expect("the pipe went on once its socket was gone").unwrap();
             assert!(inner.handles.lock().unwrap().get(&42).is_none(), "the stream's handle kept after its socket was gone");
             // the device is told to stop sending
