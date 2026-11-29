@@ -3,9 +3,9 @@
 // change and told to whoever listens; the file is watched only for `enroll` writing it from another process.
 import { CloudTransport, type CloudEntry } from "./transport.ts";
 import type { Clock } from "effect";
-import { type FSWatcher, existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch } from "node:fs";
+import { type FSWatcher, existsSync, mkdirSync, readFileSync, rmSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
-import { nowSecs, writePrivate } from "../ops/files.ts";
+import { nowSecs, renameSyncRetrying, writePrivate } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
 import { readJsonFile } from "../ops/json-file.ts";
 import { log } from "../ops/log.ts";
@@ -1041,7 +1041,7 @@ export class Cloud {
           [turnedOffPath(lockPath(this.data)), turnedOffPath(joinedLockPath(this.data, oldHome))],
           [pendingLockPath(this.data), joinedPendingPath(this.data, oldHome)],
         ] as const) {
-          if (existsSync(from)) renameSync(from, to); // sync: atomic lock handover beside cloud.json
+          if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
           else rmSync(to, { force: true }); // sync: atomic lock handover beside cloud.json
         }
       }
@@ -1050,7 +1050,7 @@ export class Cloud {
         [turnedOffPath(joinedLockPath(this.data, ws)), turnedOffPath(lockPath(this.data))],
         [joinedPendingPath(this.data, ws), pendingLockPath(this.data)],
       ] as const) {
-        if (existsSync(from)) renameSync(from, to);
+        if (existsSync(from)) renameSyncRetrying(from, to); // sync: atomic lock handover beside cloud.json
         else rmSync(to, { force: true });
       }
     } finally {
@@ -1284,7 +1284,7 @@ export class Cloud {
   /// Takes the lock away on this machine (`stillfail lock reset`): kept beside as lock.json.reset-<time>.
   static resetLock(data: string): boolean {
     if (!existsSync(lockPath(data))) return false;
-    renameSync(lockPath(data), `${lockPath(data)}.reset-${nowSecs()}`);
+    renameSyncRetrying(lockPath(data), `${lockPath(data)}.reset-${nowSecs()}`); // sync: the command line's lock reset
     return true;
   }
 

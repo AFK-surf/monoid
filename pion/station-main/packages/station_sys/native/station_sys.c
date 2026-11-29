@@ -4014,6 +4014,25 @@ void *sts_read_file_strict(const char *path, int64_t *out_len, int32_t *out_err)
     return sts_read_file_strict_capped(path, (int64_t)(1LL << 30), out_len, out_err);
 }
 
+// MoveFileExW that waits out a transient lock on the target (a virus scanner, the indexer, a process that has just
+// exited still holding a handle), as station/src/ops/files.ts `renameSyncRetrying` does: at most 300 ms in all.
+static BOOL sts_win_move_replace_retrying(const wchar_t *wsrc, const wchar_t *wdst, DWORD flags, DWORD *out_gle) {
+    static const DWORD backoff_ms[4] = { 20, 40, 80, 160 };
+    for (int attempt = 0;; attempt++) {
+        if (MoveFileExW(wsrc, wdst, flags)) {
+            if (out_gle != NULL) *out_gle = 0;
+            return TRUE;
+        }
+        DWORD gle = GetLastError();
+        if (attempt < 4 && (gle == ERROR_ACCESS_DENIED || gle == ERROR_SHARING_VIOLATION || gle == ERROR_LOCK_VIOLATION)) {
+            Sleep(backoff_ms[attempt]);
+            continue;
+        }
+        if (out_gle != NULL) *out_gle = gle;
+        return FALSE;
+    }
+}
+
 int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len, int32_t mode) {
     (void)mode;
     if (path == NULL || path[0] == '\0' || len < 0) return 0;
@@ -4088,7 +4107,7 @@ int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len
     }
     if (ok) ok = FlushFileBuffers(h);
     CloseHandle(h);
-    if (ok) ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (ok) ok = sts_win_move_replace_retrying(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, NULL);
     if (!ok) DeleteFileW(wtmp);
     free(wtmp);
     free(wdst);
@@ -4214,11 +4233,8 @@ int32_t sts_clone_file(const char *src, const char *dst, int32_t excl) {
     BOOL ok = CopyFileW(wsrc, wtmp, TRUE);
     DWORD gle = ok ? 0 : GetLastError();
     if (ok) {
-        ok = MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-        if (!ok) {
-            gle = GetLastError();
-            DeleteFileW(wtmp);
-        }
+        ok = sts_win_move_replace_retrying(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH, &gle);
+        if (!ok) DeleteFileW(wtmp);
     }
     free(wtmp);
     free(wsrc);

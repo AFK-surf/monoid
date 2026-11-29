@@ -666,6 +666,66 @@ static void test_win_cli_prims(void) {
     printf("  [PASS] win cli prims (200B atomic write + dangling dir/file symlink)\n");
 }
 
+typedef struct {
+    HANDLE h;
+    DWORD hold_ms;
+} win_held_file;
+
+static DWORD WINAPI win_release_after(LPVOID arg) {
+    win_held_file *held = (win_held_file *)arg;
+    Sleep(held->hold_ms);
+    CloseHandle(held->h);
+    return 0;
+}
+
+// A target held open without FILE_SHARE_DELETE (as a virus scanner or the indexer holds it) refuses MoveFileExW's
+// replace until it is closed: `sts_write_file_atomic` waits it out, then replaces it, leaving no temp file beside.
+static void test_win_atomic_write_retry(void) {
+    char dir[256];
+    win_make_temp_dir(dir, sizeof(dir));
+    char fpath[320];
+    int fn = snprintf(fpath, sizeof(fpath), "%s\\held.json", dir);
+    assert(fn > 0 && (size_t)fn < sizeof(fpath));
+    const uint8_t old_msg[] = "old";
+    const uint8_t new_msg[] = "new content";
+    assert(sts_write_file_atomic(fpath, old_msg, (int64_t)(sizeof(old_msg) - 1), -1) == 1);
+
+    int wn = MultiByteToWideChar(CP_UTF8, 0, fpath, -1, NULL, 0);
+    assert(wn > 0);
+    wchar_t *wpath = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)wn);
+    assert(wpath != NULL);
+    assert(MultiByteToWideChar(CP_UTF8, 0, fpath, -1, wpath, wn) == wn);
+    win_held_file held;
+    held.h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wpath);
+    assert(held.h != INVALID_HANDLE_VALUE);
+    held.hold_ms = 35;
+    HANDLE th = CreateThread(NULL, 0, win_release_after, &held, 0, NULL);
+    assert(th != NULL);
+
+    assert(sts_write_file_atomic(fpath, new_msg, (int64_t)(sizeof(new_msg) - 1), -1) == 1);
+    assert(WaitForSingleObject(th, 5000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+
+    int64_t rlen = 0;
+    int32_t rerr = 0;
+    uint8_t *got = (uint8_t *)sts_read_file_strict(fpath, &rlen, &rerr);
+    assert(got != NULL && rerr == 0 && rlen == (int64_t)(sizeof(new_msg) - 1));
+    assert(memcmp(got, new_msg, sizeof(new_msg) - 1) == 0);
+    sts_free(got);
+
+    char pattern[320];
+    int pn = snprintf(pattern, sizeof(pattern), "%s\\.sf-tmp.*", dir);
+    assert(pn > 0 && (size_t)pn < sizeof(pattern));
+    WIN32_FIND_DATAA fd;
+    HANDLE fh = FindFirstFileA(pattern, &fd);
+    assert(fh == INVALID_HANDLE_VALUE);
+
+    assert(DeleteFileA(fpath) != 0);
+    assert(RemoveDirectoryA(dir) != 0);
+    printf("  [PASS] win sts_write_file_atomic waits out a target held without FILE_SHARE_DELETE\n");
+}
+
 static void test_win_utimes_now(void) {
     int64_t tlen = 0;
     char *tmp = (char *)sts_tmpdir(&tlen);
@@ -699,6 +759,7 @@ int main(void) {
     test_win_udp_and_info();
     test_win_drive_io_and_reparse();
     test_win_cli_prims();
+    test_win_atomic_write_retry();
     test_win_utimes_now();
     test_js_lower_utf8();
     assert(sts_selftest_verified_send_cancel() == 0);
