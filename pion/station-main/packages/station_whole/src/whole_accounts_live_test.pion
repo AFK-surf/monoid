@@ -647,6 +647,19 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
   if !ov_built.contains("\"loginCommand\":\"CLAUDE_CONFIG_DIR=homes/p-all-dis claude auth login\"") {
     panic("subscription profile must include loginCommand: " + ov_built)
   }
+
+  let zh_notice = format_overage_credits_notice(station_ops::Lang::Zh, "jiachen@cue.surf", false, Some("60822.8163200000"))
+  if zh_notice != "账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分" {
+    panic("unexpected zh overage notice: " + zh_notice)
+  }
+  let en_notice = format_overage_credits_notice(station_ops::Lang::En, "jiachen@cue.surf", false, Some("60822.8163200000"))
+  if en_notice != "Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)" {
+    panic("unexpected en overage notice: " + en_notice)
+  }
+  let unlim_notice = format_overage_credits_notice(station_ops::Lang::Zh, "jiachen@cue.surf", true, None)
+  if unlim_notice != "账号「jiachen@cue.surf」已开始使用积分（不限额）" {
+    panic("unexpected unlimited overage notice: " + unlim_notice)
+  }
 }
 
 test "sample_host_json_from_parts emits full Host schema with cache and cpuBusy delta" {

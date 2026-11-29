@@ -139,6 +139,8 @@ export type AccountsDeps = {
     profileGone?(id: string): Promise<void>;
     /// A manual reset lets sessions waiting on this account continue.
     allowanceReset?(id: string): void | Promise<void>;
+    /// A profile's allowance was updated: active sessions that crossed into overage credits are told once.
+    quotaUpdated?(id: string): void;
     /// A profile signed in anew (here, or on the station it is borrowed from): its sessions' processes, which keep the
     /// sign-in they started with, are started again (an idle one now, a busy one once its turn is over).
     profileLoginChanged?(id: string): void | Promise<void>;
@@ -830,6 +832,7 @@ export class Accounts {
   #keepQuota(id: string, quota: Json): void {
     this.deps.store.setProfileQuota(id, quota);
     this.#dirtyQuotaProfiles.add(id);
+    this.deps.hub?.quotaUpdated?.(id);
   }
 
   /// DELETE /profiles/:id. Its home stays. Taken even while sessions or connects use it (the pages say so first): its

@@ -4004,6 +4004,177 @@ fn live_runner_emit_session_event(
   let _ = core.api.events.emit("session", base_codec::json_obj(fields), ev_target, wall_ms, None)
 }
 
+fn profile_display_name_from_config(cfg_raw : base_codec::Json, profile_id : String) -> String {
+  match base_codec::json_get(cfg_raw, "profiles") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let item = arr[i]
+        match base_codec::json_get(item, "id") {
+          Some(base_codec::Json::Str(id)) if id == profile_id => {
+            match base_codec::json_get(item, "name") {
+              Some(base_codec::Json::Str(name)) if name.trim().length() > 0 => return name.trim()
+              _ => return profile_id
+            }
+          }
+          _ => ()
+        }
+      }
+      profile_id
+    }
+    _ => profile_id
+  }
+}
+
+/// Computes the effective deduplication lower-bound timestamp (`>= since_ms`) by advancing past the
+/// most recent turn on another profile in `turn_rows` (ordered by `started_at DESC`).
+pub fn overage_notice_cutoff_ms(
+  turn_rows : Array[Map[String, base_codec::Json]],
+  profile_ids : Array[String],
+  since_ms : Int64,
+) -> Int64 {
+  let in_set = fn(pid : String) -> Bool {
+    for i in 0..<profile_ids.length() {
+      if profile_ids[i] == pid {
+        return true
+      }
+    }
+    false
+  }
+  let mut cutoff_ms = since_ms
+  let mut latest_own_start : Option[Int64] = None
+  for i in 0..<turn_rows.length() {
+    let tr_row = turn_rows[i]
+    let p_str = match tr_row.get("profile") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if p_str.length() > 0 && in_set(p_str) {
+      if latest_own_start is None {
+        match tr_row.get("started_at") {
+          Some(base_codec::Json::Num(n, _)) => latest_own_start = Some(n.to_int64())
+          _ => ()
+        }
+      }
+      continue
+    }
+    if p_str.length() > 0 && !in_set(p_str) {
+      match tr_row.get("started_at") {
+        Some(base_codec::Json::Num(n, _)) => {
+          let raw_cut = n.to_int64() + 1L
+          let next_cut = match latest_own_start {
+            Some(own_ms) => if raw_cut > own_ms { own_ms } else { raw_cut }
+            None => raw_cut
+          }
+          if next_cut > cutoff_ms {
+            cutoff_ms = next_cut
+          }
+        }
+        _ => ()
+      }
+      break
+    }
+  }
+  cutoff_ms
+}
+
+/// Scans `entry_rows` (ordered newest-first by `n DESC`, restricted to `at >= cutoff_ms`) and returns
+/// `true` iff a non-failure station notice for `profile_ids` appears before any `RunChange` involving another profile.
+pub fn overage_notice_found_in_entries(
+  entry_rows : Array[Map[String, base_codec::Json]],
+  profile_ids : Array[String],
+) -> Bool {
+  if profile_ids.length() == 0 {
+    return false
+  }
+  let in_set = fn(pid : String) -> Bool {
+    for i in 0..<profile_ids.length() {
+      if profile_ids[i] == pid {
+        return true
+      }
+    }
+    false
+  }
+  for i in 0..<entry_rows.length() {
+    let r = entry_rows[i]
+    match r.get("change") {
+      Some(base_codec::Json::Str(ch_s)) if ch_s.length() > 0 => {
+        match base_codec::json_parse(ch_s) {
+          base_codec::JsonParseResult::Ok(ch) => {
+            let was_p = match base_codec::json_get(ch, "was") {
+              Some(w_obj) => match base_codec::json_get(w_obj, "profile") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              None => ""
+            }
+            let now_p = match base_codec::json_get(ch, "now") {
+              Some(n_obj) => match base_codec::json_get(n_obj, "profile") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              None => ""
+            }
+            if (was_p.length() > 0 && !in_set(was_p)) || (now_p.length() > 0 && !in_set(now_p)) {
+              return false
+            }
+          }
+          base_codec::JsonParseResult::Err(_) => ()
+        }
+        continue
+      }
+      _ => ()
+    }
+    let ak = match r.get("author_kind") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let prof = match r.get("profile") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if (ak == "ember" || ak == "station") && prof.length() > 0 && in_set(prof) {
+      let txt = match r.get("text") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if !txt.starts_with("⚠️") {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// Checks inside `t` whether `thread` already recorded a non-failure station notice for `profile_ids`
+/// at or after `since_ms` with no intervening turn or `RunChange` on another account (`store.ts` `hasOverageNoticeSince` 1:1).
+pub fn has_overage_notice_since_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  thread : Int64,
+  profile_ids : Array[String],
+  since_ms : Int64,
+) -> Result[Bool, sql_db::SqlError] {
+  if profile_ids.length() == 0 {
+    return Ok(false)
+  }
+  let turn_rows = match t.all(
+    "SELECT profile, started_at FROM turns WHERE session_key = ?1 AND started_at >= ?2 ORDER BY started_at DESC, rowid DESC",
+    [base_codec::json_str(session_key), sql_db::int64_to_json(since_ms)],
+  ) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let cutoff_ms = overage_notice_cutoff_ms(turn_rows, profile_ids, since_ms)
+  let rows = match t.all(
+    "SELECT author_kind, profile, text, change FROM entries WHERE thread = ?1 AND n > COALESCE((SELECT n FROM entries WHERE thread = ?1 AND at < ?2 ORDER BY n DESC LIMIT 1), 0) AND (change IS NOT NULL OR author_kind IN ('ember', 'station')) ORDER BY n DESC",
+    [sql_db::int64_to_json(thread), sql_db::int64_to_json(cutoff_ms)],
+  ) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  Ok(overage_notice_found_in_entries(rows, profile_ids))
+}
+
 fn live_runner_record_turn_start(
   core : station_whole::WholeCore,
   turn_id : String,
@@ -4013,6 +4184,9 @@ fn live_runner_record_turn_start(
   thread_id : Option[Int64],
   wall_ms : Int64,
   kind~ : String = "prompt",
+  profile_obj~ : Option[station_drivers::Profile] = None,
+  cfg_raw~ : base_codec::Json = base_codec::json_null(),
+  ws~ : String = "",
 ) -> Result[Unit, String] {
   let person_j = match person {
     Some(p) => if p.length() > 0 { base_codec::json_str(p) } else { base_codec::json_null() }
@@ -4023,9 +4197,63 @@ fn live_runner_record_turn_start(
     None => base_codec::json_null()
   }
   let eff_kind = if kind.length() > 0 { kind } else { "prompt" }
+  let mut emitted_overage : Option[(Int64, Int64, String, String)] = None
   match core.store.require_open() {
     Ok(st) => {
-      match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      match st.tx(fn(t : sql_db::Db) -> Result[Option[(Int64, Int64, String, String)], sql_db::SqlError] {
+        let mut overage_out : Option[(Int64, Int64, String, String)] = None
+        match (profile_obj, thread_id) {
+          (Some(prof), Some(tid)) if tid > 0L && !station_drivers::billed_per_use(prof) => {
+            let quota_raw_opt = match t.first(
+              "SELECT quota_json FROM profile_status WHERE profile = ?1 LIMIT 1",
+              [base_codec::json_str(prof.id)],
+            ) {
+              Ok(Some(qrow)) => match qrow.get("quota_json") {
+                Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+                _ => None
+              }
+              Ok(None) => None
+              Err(e) => return Err(e)
+            }
+            match quota_raw_opt {
+              Some(q_str) => {
+                let parsed_q = station_drivers::parse_stored_profile_quota(q_str)
+                match station_drivers::overage_window_since_ms(parsed_q, wall_ms) {
+                  Some((_, since_ms, credits)) => {
+                    let already = match has_overage_notice_since_in_tx(t, session_key, tid, [prof.id], since_ms) {
+                      Ok(v) => v
+                      Err(e) => return Err(e)
+                    }
+                    if !already {
+                      let pname = profile_display_name_from_config(cfg_raw, prof.id)
+                      let notice_txt = station_whole::format_overage_credits_notice(
+                        station_ops::station_lang(),
+                        pname,
+                        credits.unlimited,
+                        credits.balance,
+                      )
+                      let (notice_n, notice_ts) = match insert_unique_station_notice_in_tx(t, tid, wall_ms, notice_txt) {
+                        Ok(v) => v
+                        Err(e) => return Err(e)
+                      }
+                      match t.run(
+                        "UPDATE entries SET profile = ?3 WHERE thread = ?1 AND n = ?2",
+                        [sql_db::int64_to_json(tid), sql_db::int64_to_json(notice_n), base_codec::json_str(prof.id)],
+                      ) {
+                        Err(e) => return Err(e)
+                        Ok(_) => ()
+                      }
+                      overage_out = Some((tid, notice_n, notice_ts, notice_txt))
+                    }
+                  }
+                  None => ()
+                }
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
         match t.run(
           "INSERT OR REPLACE INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
           [
@@ -4048,14 +4276,19 @@ fn live_runner_record_turn_start(
           Err(e) => return Err(e)
           Ok(_) => ()
         }
-        Ok(())
+        Ok(overage_out)
       }) {
-        Ok(_) => Ok(())
-        Err(e) => Err("turn_start SQLite tx failed: " + e.message)
+        Ok(ov) => emitted_overage = ov
+        Err(e) => return Err("turn_start SQLite tx failed: " + e.message)
       }
     }
-    Err(e) => Err("store not open for turn_start: " + e)
+    Err(e) => return Err("store not open for turn_start: " + e)
   }
+  match emitted_overage {
+    Some((tid, n, nts, txt)) => emit_thread_sse_event(core, ws, tid, n, "message", "station", "station", txt, wall_ms, ts=Some(nts))
+    None => ()
+  }
+  Ok(())
 }
 
 /// Formats a Slack/still.fail `<secs>.<6-digit-micros>` timestamp for station notices so
@@ -7440,7 +7673,19 @@ fn LiveRunnerManager::dispatch_prompt(
           match existing.phase {
             LiveRunnerPhase::Ready(_, sock_id) => {
               // R6 Invariant 3: `turn_start` SQLite failure MUST abort (no running SSE, no prompt write!).
-              match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
+              match live_runner_record_turn_start(
+                core,
+                turn_id,
+                session_key,
+                profile.id,
+                eff_person,
+                tid_opt,
+                wall_ms,
+                kind=turn_kind,
+                profile_obj=Some(profile),
+                cfg_raw=live_cfg,
+                ws=sess_ws,
+              ) {
                 Err(e) => {
                   fail_before_spawn(e)
                   return
@@ -7474,7 +7719,19 @@ fn LiveRunnerManager::dispatch_prompt(
             | LiveRunnerPhase::CodexInit(_, _)
             | LiveRunnerPhase::CodexOpening(_, _)
             | LiveRunnerPhase::BridgeOpening(_, _, _) => {
-              match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
+              match live_runner_record_turn_start(
+                core,
+                turn_id,
+                session_key,
+                profile.id,
+                eff_person,
+                tid_opt,
+                wall_ms,
+                kind=turn_kind,
+                profile_obj=Some(profile),
+                cfg_raw=live_cfg,
+                ws=sess_ws,
+              ) {
                 Err(e) => {
                   fail_before_spawn(e)
                   return
@@ -7804,7 +8061,19 @@ fn LiveRunnerManager::dispatch_prompt(
     // R7 P1-4: Record `turn_start` in SQLite BEFORE `proc_spawn` so a SQLite failure NEVER leaves
     // an already-detached `stillfail-runner` process group; if `proc_spawn` fails, `fail_before_spawn`
     // atomically rolls back `turns.ended_at` + `outcome = 'failed'` + `sessions.running = 0`!
-    match live_runner_record_turn_start(core, turn_id, session_key, profile.id, eff_person, tid_opt, wall_ms, kind=turn_kind) {
+    match live_runner_record_turn_start(
+      core,
+      turn_id,
+      session_key,
+      profile.id,
+      eff_person,
+      tid_opt,
+      wall_ms,
+      kind=turn_kind,
+      profile_obj=Some(profile),
+      cfg_raw=live_cfg,
+      ws=sess_ws,
+    ) {
       Err(e) => {
         fail_before_spawn(e)
         return

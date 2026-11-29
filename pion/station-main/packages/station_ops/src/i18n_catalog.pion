@@ -41,11 +41,11 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 912
-pub let CATALOG_ZH_TW_COUNT : Int = 912
-pub let CATALOG_EN_COUNT : Int = 912
-pub let CATALOG_JA_COUNT : Int = 912
-pub let CATALOG_KO_COUNT : Int = 912
+pub let CATALOG_ZH_COUNT : Int = 915
+pub let CATALOG_ZH_TW_COUNT : Int = 915
+pub let CATALOG_EN_COUNT : Int = 915
+pub let CATALOG_JA_COUNT : Int = 915
+pub let CATALOG_KO_COUNT : Int = 915
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -550,6 +550,7 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.notice.compactFailed" => Some(CatalogEntry::Plain("无法压缩上下文：{why}"))
     "station.notice.compacted" => Some(CatalogEntry::Plain("已压缩上下文"))
     "station.notice.context" => Some(CatalogEntry::Plain("对话超出上下文上限，压缩后再试"))
+    "station.notice.creditsBalance" => Some(CatalogEntry::Plain("{balance} 积分"))
     "station.notice.cutOffRestart" => Some(CatalogEntry::Plain("station 重启导致本轮中断，回复即可继续"))
     "station.notice.denied" => Some(CatalogEntry::Plain("模型服务拒绝了请求（403），未说明原因"))
     "station.notice.exited" => Some(CatalogEntry::Plain("agent 进程意外退出，回复即可恢复"))
@@ -566,6 +567,8 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.notice.noResult" => Some(CatalogEntry::Plain("本轮未产出结果即停止，回复即可继续"))
     "station.notice.noResultSaid" => Some(CatalogEntry::Plain("本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发布的消息）；回复即可继续："))
     "station.notice.openTimedOut" => Some(CatalogEntry::Plain("启动超时，回复即可重试"))
+    "station.notice.overageCredits" => Some(CatalogEntry::Plain("账号「{profile}」已开始使用积分，当前剩余 {credits}"))
+    "station.notice.overageCreditsUnlimited" => Some(CatalogEntry::Plain("账号「{profile}」已开始使用积分（不限额）"))
     "station.notice.overloaded" => Some(CatalogEntry::Plain("模型满载，自动重试，与额度无关"))
     "station.notice.profileLogin" => Some(CatalogEntry::Plain("账号 {profile}（{runtime} · {station}）登录已失效，请重新登录"))
     "station.notice.profileRestricted" => Some(CatalogEntry::Plain("账号 {profile}（{runtime} · {station}）已被服务商限制，请前往验证或从共享池移除"))
@@ -1468,6 +1471,7 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.notice.compactFailed" => Some(CatalogEntry::Plain("無法壓縮上下文：{why}"))
     "station.notice.compacted" => Some(CatalogEntry::Plain("已壓縮上下文"))
     "station.notice.context" => Some(CatalogEntry::Plain("對話超出上下文上限，請壓縮後再試"))
+    "station.notice.creditsBalance" => Some(CatalogEntry::Plain("{balance} 點數"))
     "station.notice.cutOffRestart" => Some(CatalogEntry::Plain("station 重新啟動導致本輪中斷，回覆即可繼續"))
     "station.notice.denied" => Some(CatalogEntry::Plain("模型服務拒絕了請求（403），未說明原因"))
     "station.notice.exited" => Some(CatalogEntry::Plain("agent 處理程序意外結束，回覆即可恢復"))
@@ -1484,6 +1488,8 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.notice.noResult" => Some(CatalogEntry::Plain("本輪未產出結果即停止，回覆即可繼續"))
     "station.notice.noResultSaid" => Some(CatalogEntry::Plain("本輪 agent 未在對話中回覆，以下是它最後輸出的文字，由 station 代為轉發（並非它發布的訊息）；回覆即可繼續："))
     "station.notice.openTimedOut" => Some(CatalogEntry::Plain("啟動逾時，回覆即可重試"))
+    "station.notice.overageCredits" => Some(CatalogEntry::Plain("帳號「{profile}」已開始使用點數，目前剩餘 {credits}"))
+    "station.notice.overageCreditsUnlimited" => Some(CatalogEntry::Plain("帳號「{profile}」已開始使用點數（不限額）"))
     "station.notice.overloaded" => Some(CatalogEntry::Plain("模型滿載，自動重試，與額度無關"))
     "station.notice.profileLogin" => Some(CatalogEntry::Plain("帳號 {profile}（{runtime} · {station}）登入已失效，請重新登入"))
     "station.notice.profileRestricted" => Some(CatalogEntry::Plain("帳號 {profile}（{runtime} · {station}）已被服務商限制，請前往驗證或從共享池移除"))
@@ -2386,6 +2392,7 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.notice.compactFailed" => Some(CatalogEntry::Plain("Couldn't compact the context: {why}"))
     "station.notice.compacted" => Some(CatalogEntry::Plain("Context compacted"))
     "station.notice.context" => Some(CatalogEntry::Plain("Over the context limit; compact, then retry"))
+    "station.notice.creditsBalance" => Some(CatalogEntry::Plain("{balance} credits"))
     "station.notice.cutOffRestart" => Some(CatalogEntry::Plain("Station restarted and interrupted this turn; reply to continue"))
     "station.notice.denied" => Some(CatalogEntry::Plain("The provider refused the request (403) without saying why"))
     "station.notice.exited" => Some(CatalogEntry::Plain("Agent exited; reply to resume"))
@@ -2402,6 +2409,8 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.notice.noResult" => Some(CatalogEntry::Plain("This turn stopped without a result; reply to continue"))
     "station.notice.noResultSaid" => Some(CatalogEntry::Plain("The agent didn't reply in the chat this turn. Below is its last output, forwarded by the station as a fallback (not a message it posted). Reply to continue:"))
     "station.notice.openTimedOut" => Some(CatalogEntry::Plain("Startup timed out; reply to retry"))
+    "station.notice.overageCredits" => Some(CatalogEntry::Plain("Account “{profile}” is now using credits ({credits} remaining)"))
+    "station.notice.overageCreditsUnlimited" => Some(CatalogEntry::Plain("Account “{profile}” is now using credits (unlimited)"))
     "station.notice.overloaded" => Some(CatalogEntry::Plain("Model busy; retrying (not quota)"))
     "station.notice.profileLogin" => Some(CatalogEntry::Plain("Account {profile} ({runtime} · {station}) signed out; please sign in again"))
     "station.notice.profileRestricted" => Some(CatalogEntry::Plain("Account {profile} ({runtime} · {station}) is restricted by the provider; verify it or remove it from sharing"))
@@ -3304,6 +3313,7 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.notice.compactFailed" => Some(CatalogEntry::Plain("コンテキストを圧縮できませんでした：{why}"))
     "station.notice.compacted" => Some(CatalogEntry::Plain("コンテキストを圧縮しました"))
     "station.notice.context" => Some(CatalogEntry::Plain("コンテキストの上限を超えました。圧縮してから再試行してください"))
+    "station.notice.creditsBalance" => Some(CatalogEntry::Plain("{balance} クレジット"))
     "station.notice.cutOffRestart" => Some(CatalogEntry::Plain("station の再起動によりこのターンが中断されました。返信すると続行できます"))
     "station.notice.denied" => Some(CatalogEntry::Plain("モデルプロバイダーが理由を示さずリクエストを拒否しました（403）"))
     "station.notice.exited" => Some(CatalogEntry::Plain("agent プロセスが終了しました。返信すると再開します"))
@@ -3320,6 +3330,8 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.notice.noResult" => Some(CatalogEntry::Plain("このターンは結果を出さずに停止しました。返信すると続行します"))
     "station.notice.noResultSaid" => Some(CatalogEntry::Plain("このターンでは agent がチャットに返信しませんでした。以下は最後の出力を station が代わりに転送したものです（agent が投稿したメッセージではありません）。返信すると続行します："))
     "station.notice.openTimedOut" => Some(CatalogEntry::Plain("起動がタイムアウトしました。返信すると再試行します"))
+    "station.notice.overageCredits" => Some(CatalogEntry::Plain("アカウント「{profile}」でクレジットの使用を開始しました（残り {credits}）"))
+    "station.notice.overageCreditsUnlimited" => Some(CatalogEntry::Plain("アカウント「{profile}」でクレジットの使用を開始しました（無制限）"))
     "station.notice.overloaded" => Some(CatalogEntry::Plain("モデルが混雑しているため自動再試行します（利用枠とは無関係です）"))
     "station.notice.profileLogin" => Some(CatalogEntry::Plain("アカウント {profile}（{runtime} · {station}）はサインアウトされています。再度サインインしてください"))
     "station.notice.profileRestricted" => Some(CatalogEntry::Plain("アカウント {profile}（{runtime}・{station}）はプロバイダにより制限されています。認証を完了するか、共有から削除してください"))
@@ -4222,6 +4234,7 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.notice.compactFailed" => Some(CatalogEntry::Plain("컨텍스트를 압축할 수 없습니다: {why}"))
     "station.notice.compacted" => Some(CatalogEntry::Plain("컨텍스트 압축됨"))
     "station.notice.context" => Some(CatalogEntry::Plain("대화가 컨텍스트 한도를 초과했습니다. 압축한 후 다시 시도하세요"))
+    "station.notice.creditsBalance" => Some(CatalogEntry::Plain("{balance} 크레딧"))
     "station.notice.cutOffRestart" => Some(CatalogEntry::Plain("station이 재시작되어 이번 차례가 중단되었습니다. 답장하면 계속 진행합니다"))
     "station.notice.denied" => Some(CatalogEntry::Plain("모델 제공자가 이유 설명 없이 요청을 거부했습니다(403)"))
     "station.notice.exited" => Some(CatalogEntry::Plain("agent 프로세스가 종료되었습니다. 답장하면 재개됩니다"))
@@ -4238,6 +4251,8 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.notice.noResult" => Some(CatalogEntry::Plain("이번 턴이 결과 없이 중지되었습니다. 답장하면 계속합니다"))
     "station.notice.noResultSaid" => Some(CatalogEntry::Plain("이번 턴에 agent가 대화에 답장하지 않았습니다. 아래는 station이 대신 전달한 agent의 마지막 출력입니다(agent가 게시한 메시지가 아님). 답장하면 계속합니다:"))
     "station.notice.openTimedOut" => Some(CatalogEntry::Plain("시작 시간이 초과되었습니다. 답장하면 다시 시도합니다"))
+    "station.notice.overageCredits" => Some(CatalogEntry::Plain("계정 \"{profile}\"에서 크레딧 사용을 시작했습니다 (잔액 {credits})"))
+    "station.notice.overageCreditsUnlimited" => Some(CatalogEntry::Plain("계정 \"{profile}\"에서 크레딧 사용을 시작했습니다 (무제한)"))
     "station.notice.overloaded" => Some(CatalogEntry::Plain("모델 과부하로 자동 재시도 중 (한도 무관)"))
     "station.notice.profileLogin" => Some(CatalogEntry::Plain("계정 {profile} ({runtime} · {station}) 로그인이 만료되었습니다. 다시 로그인하세요"))
     "station.notice.profileRestricted" => Some(CatalogEntry::Plain("계정 {profile}({runtime} · {station})이 서비스 제공자에 의해 제한되었습니다. 인증을 진행하거나 공유에서 제외하세요"))
