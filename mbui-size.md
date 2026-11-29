@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e96d9e77f](https://github.com/AFK-surf/monoid/commit/e96d9e77f16b6b94270fd697206c0f69140c96e1) fix(pion-station): defer MCP door bind and announc | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.76 | 128.45 |
 | [4c41ba265](https://github.com/AFK-surf/monoid/commit/4c41ba265510bcc80871c89bc1e7378124272167) fix(test): return unique Slack ts per chat.postMes | 2.77 | 3.76 | 15.6 | 38.89 | 60.17 | 34.06 | 69.56 | 105.76 | 128.45 |
 | [6ac314832](https://github.com/AFK-surf/monoid/commit/6ac314832191b4473d5e4e909489f9381d8a4a5f) fix(website): center vertical dot annotations in W | 2.77 | 3.75 | 15.57 | 38.75 | 60.09 | 33.92 | 69.49 | 105.1 | 117.23 |
 | [4db9ed903](https://github.com/AFK-surf/monoid/commit/4db9ed903be31ec9b9034037028790b904631ef7) fix(mbui): stabilize narrow Profiles Manage table  | 2.77 | 3.75 | 15.57 | 38.75 | 60.09 | 33.92 | 69.49 | 105.1 | 117.23 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [56b2b329d](https://github.com/AFK-surf/monoid/commit/56b2b329dd3f057959a858178d9e32cb7b6cc66f) feat(station): add minimal failure-domain-isolated | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [a7544e848](https://github.com/AFK-surf/monoid/commit/a7544e848190386ca9c82a52097ae699ed76ca02) feat(pion-station): answer device reads on the rea | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
-| [8e282e802](https://github.com/AFK-surf/monoid/commit/8e282e8021f16428b8dab940eb298553a2c5e7c2) fix(pion-station): flush runner done frame before  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e96d9e77f](https://github.com/AFK-surf/monoid/commit/e96d9e77f16b6b94270fd697206c0f69140c96e1) fix(pion-station): defer MCP door bind and announc | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.87 |
 | [4c41ba265](https://github.com/AFK-surf/monoid/commit/4c41ba265510bcc80871c89bc1e7378124272167) fix(test): return unique Slack ts per chat.postMes | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.57 |
 | [6ac314832](https://github.com/AFK-surf/monoid/commit/6ac314832191b4473d5e4e909489f9381d8a4a5f) fix(website): center vertical dot annotations in W | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59.05 |
 | [4db9ed903](https://github.com/AFK-surf/monoid/commit/4db9ed903be31ec9b9034037028790b904631ef7) fix(mbui): stabilize narrow Profiles Manage table  | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [56b2b329d](https://github.com/AFK-surf/monoid/commit/56b2b329dd3f057959a858178d9e32cb7b6cc66f) feat(station): add minimal failure-domain-isolated | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.74 |
 | [a7544e848](https://github.com/AFK-surf/monoid/commit/a7544e848190386ca9c82a52097ae699ed76ca02) feat(pion-station): answer device reads on the rea | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
 | [31c1967d6](https://github.com/AFK-surf/monoid/commit/31c1967d6f363067fbf6187e47725724d481b597) perf(pion-station): eliminate O(N^2) sync sorting, | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.89 |
-| [8e282e802](https://github.com/AFK-surf/monoid/commit/8e282e8021f16428b8dab940eb298553a2c5e7c2) fix(pion-station): flush runner done frame before  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.82 |
