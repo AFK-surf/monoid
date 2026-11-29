@@ -322,22 +322,32 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("统一设置") is Some(_), msg="unified heading: \{at}")
     assert_true(t.find("各 Station") is Some(_), msg="stations heading: \{at}")
-    assert_true(t.find("应用到全部在线 Station") is Some(_), msg="apply button: \{at}")
+    assert_true(t.find("应用统一设置") is Some(_), msg="apply button: \{at}")
+    assert_true(
+      t.find("将上方的备份方式和上传限速应用到全部 2 台在线 Station，不改动各台现有的 R2 / S3。") is Some(_),
+      msg="apply scope note before S3 edit: \{at}",
+    )
     assert_true(t.find("Willow") is Some(_), msg="station Willow: \{at}")
     assert_true(t.find("Maple") is Some(_), msg="station Maple: \{at}")
     assert_true(t.find("手动互备：Cedar · Cloudflare R2 · 接收互备") is Some(_), msg="Willow settingsSummary: \{at}")
     assert_true(t.find("自动互备（2 台） · 接收互备") is Some(_), msg="Maple settingsSummary: \{at}")
     assert_eq(t.audit(), [], msg="audit backup tab \{at}: \{Repr(t.audit())}")
     assert_eq(t.squeeze_faults(), [], msg="squeeze backup tab \{at}: \{Repr(t.squeeze_faults())}")
-    // Bug A: clicking 应用到全部在线 Station without touching S3 must NOT send `s3` field
-    t.click(Button, label="应用到全部在线 Station")
+    // 1.3x font scale check on unified backup page
+    t.set_font_scale(1.3)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(t.squeeze_faults(), [], msg="squeeze backup tab 1.3x \{at}: \{Repr(t.squeeze_faults())}")
+    t.set_font_scale(1.0)
+    t.run_for(@ui.move_most_ms)
+    // Bug A: clicking 应用统一设置 without touching S3 must NOT send `s3` field
+    t.click(Button, label="应用统一设置")
     t.run_for(@ui.move_most_ms)
     assert_eq(calls.length(), 2, msg="two online stations updated (mode only): \{at}")
     assert_eq(text(Some(calls[0].1), "station"), "ws1/st1", msg="first station: \{at}")
     assert_eq(text(Some(calls[1].1), "station"), "ws1/st2", msg="second station: \{at}")
     assert_true(field(Some(calls[0].1), "s3") is None, msg="no s3 sent when untouched (st1): \{at}")
     assert_true(field(Some(calls[1].1), "s3") is None, msg="no s3 sent when untouched (st2): \{at}")
-    // Bug B: adding a new R2 target marks s3 dirty and propagates BOTH generated id and encryptionKey from first succeeding station to rest
+    // Bug B: adding a new R2 target marks s3 dirty, updates scope note, and propagates BOTH generated id and encryptionKey from first succeeding station to rest
     calls.clear()
     t.tap_text("添加")
     t.run_for(@ui.move_most_ms)
@@ -354,8 +364,16 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.run_for(@ui.move_most_ms)
     t.click(Button, label="保存")
     t.run_for(@ui.move_most_ms)
-    t.click(Button, label="应用到全部在线 Station")
+    assert_true(
+      t.find("将上方的备份方式、上传限速和 R2 / S3 对象存储应用到全部 2 台在线 Station。") is Some(_),
+      msg="apply scope note after S3 edit: \{at}",
+    )
+    t.click(Button, label="应用统一设置")
     t.run_for(@ui.move_most_ms)
+    assert_true(
+      t.find("将上方的备份方式和上传限速应用到全部 2 台在线 Station，不改动各台现有的 R2 / S3。") is Some(_),
+      msg="apply scope note resets after S3 apply: \{at}",
+    )
     assert_eq(calls.length(), 2, msg="two online stations updated (with new s3): \{at}")
     let second_s3 = items(Some(calls[1].1), "s3")
     assert_eq(second_s3.length(), 2, msg="second station s3 count: \{at}")
@@ -468,7 +486,28 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     assert_eq(t.squeeze_faults(), [], msg="en squeeze \{at}: \{Repr(t.squeeze_faults())}")
     @sf.set_language(None)
   }
-  // 4. 320px narrow Backup & StationBackup clean
+  // 4. 320px narrow Backup & StationBackup clean (zh + en + 1.3x font scale)
+  let b320 = setting_tester(Backup, 320.0, platform=2, mode="settings-backup", h=2600.0)
+  b320.run_for(@ui.move_most_ms)
+  assert_true(b320.find("应用统一设置") is Some(_), msg="320px backup apply button")
+  assert_eq(b320.audit(), [], msg="320px backup audit: \{Repr(b320.audit())}")
+  assert_eq(b320.squeeze_faults(), [], msg="320px backup squeeze: \{Repr(b320.squeeze_faults())}")
+  let b320_en = setting_tester(
+    Backup,
+    320.0,
+    platform=2,
+    mode="settings-backup",
+    h=2600.0,
+    host=fn(t) {
+      @sf.set_language(Some("en"))
+      t.set_font_scale(1.3)
+    },
+  )
+  b320_en.run_for(@ui.move_most_ms)
+  assert_true(b320_en.find("Apply these settings") is Some(_), msg="320px en backup apply button")
+  assert_eq(b320_en.audit(), [], msg="320px en 1.3x backup audit: \{Repr(b320_en.audit())}")
+  assert_eq(b320_en.squeeze_faults(), [], msg="320px en 1.3x backup squeeze: \{Repr(b320_en.squeeze_faults())}")
+  @sf.set_language(None)
   let n320 = setting_tester(StationBackup("ws1/st1"), 320.0, platform=2, mode="settings-backup-station", h=2600.0)
   n320.run_for(@ui.move_most_ms)
   assert_true(n320.find("备份记录") is Some(_), msg="320px history heading")
