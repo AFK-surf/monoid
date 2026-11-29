@@ -1,0 +1,1195 @@
+// Whole-daemon inbound peer sync handlers (`lock.*`, `lock.person.*`, `lock.bodies.*`,
+// `ways.*`, `stationMarks.*`, `meshScopes.exchange`, `meshRelays.exchange`, `meshRelays.revoke`).
+// 1:1 with `station/src/mesh/{peer,ways,station-marks,lock-sync,person-sync,person-chains,scope-sync}.ts`.
+
+import "base_codec"
+import "form"
+import "js_json"
+import "lock"
+import "station_cloud"
+import "station_mesh"
+import "station_ops"
+import "station_rules_bridge"
+
+let PERSON_CHAINS_A_PERSON : Int = 4
+let PERSON_CHAIN_MOST : Int = 1024
+let PERSON_AT_ODDS : String = "this device brought a lock at odds with the one its person has here"
+let MESH_EXCHANGE_PAGE_MAX : Int = 16
+let MESH_SCOPE_MAX_NODES : Int = 256
+
+fn sync_is_lower_hex64(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() != 64 {
+    return false
+  }
+  for i in 0..<64 {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+fn sync_str_in(xs : Array[String], target : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == target {
+      return true
+    }
+  }
+  false
+}
+
+fn sync_membership_station_ids(
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  ws : String,
+  now_secs : Double,
+) -> Option[Array[String]] {
+  let m = match cloud.membership(ws, now_secs) {
+    Some(mem) => mem
+    None => return None
+  }
+  let ids : Array[String] = []
+  if sync_is_lower_hex64(self_station_id) {
+    ids.push(self_station_id)
+  }
+  for i in 0..<m.peers.length() {
+    match base_codec::json_get(m.peers[i], "id") {
+      Some(base_codec::Json::Str(pid)) => {
+        if sync_is_lower_hex64(pid) && !sync_str_in(ids, pid) {
+          ids.push(pid)
+        }
+      }
+      _ => ()
+    }
+  }
+  Some(ids)
+}
+
+fn sync_peer_in_membership(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  peer : String,
+  now_secs : Double,
+) -> Bool {
+  match cloud.membership(ws, now_secs) {
+    Some(m) => {
+      for i in 0..<m.peers.length() {
+        match base_codec::json_get(m.peers[i], "id") {
+          Some(base_codec::Json::Str(pid)) => {
+            if pid == peer {
+              return true
+            }
+          }
+          _ => ()
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+// ── 1. Workspace ways sync (`ways.get`, `ways.put`) ──
+
+pub fn handle_whole_peer_ways_sync(
+  ways_store : station_mesh::WaysStore,
+  persist_ways : () -> Result[Unit, String],
+  ws : String,
+  req : base_codec::Json,
+) -> Result[base_codec::Json, String] {
+  let method = json_str_field(req, "method")
+  let prev = if method == "ways.put" { ways_store.record(ws) } else { None }
+  match station_mesh::answer_ways(ways_store, req, ws) {
+    Ok(res_j) => {
+      if method == "ways.put" && json_bool_field(res_j, "taken") {
+        match persist_ways() {
+          Ok(_) => ()
+          Err(e) => {
+            ways_store.restore_record(ws, prev)
+            return Err(e)
+          }
+        }
+      }
+      Ok(res_j)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+// ── 2. Station marks sync (`stationMarks.get`, `stationMarks.put`) ──
+
+pub fn handle_whole_peer_station_marks_sync(
+  store : station_mesh::StationMarksStore,
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  persist_marks : () -> Result[Unit, String],
+  ws : String,
+  req : base_codec::Json,
+  now_secs : Double,
+) -> Result[base_codec::Json, String] {
+  let allowed_ids = match sync_membership_station_ids(cloud, self_station_id, ws, now_secs) {
+    Some(ids) => ids
+    None => []
+  }
+  let method = json_str_field(req, "method")
+  let prev_by_id : Map[String, Option[station_mesh::MarkRecord]] = Map::new()
+  if method == "stationMarks.put" {
+    match base_codec::json_get(req, "marks") {
+      Some(base_codec::Json::Obj(entries)) => {
+        for i in 0..<entries.length() {
+          let id = entries[i].0
+          if !prev_by_id.contains(id) {
+            prev_by_id.set(id, store.record(id))
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  match station_mesh::answer_marks(store, allowed_ids, req) {
+    Ok(res_j) => {
+      if method == "stationMarks.put" {
+        match base_codec::json_get(res_j, "taken") {
+          Some(base_codec::Json::Arr(items)) => {
+            if items.length() > 0 {
+              match persist_marks() {
+                Ok(_) => ()
+                Err(e) => {
+                  for i in 0..<items.length() {
+                    match items[i] {
+                      base_codec::Json::Str(id) => {
+                        let prev_opt = match prev_by_id.get(id) {
+                          Some(p) => p
+                          None => None
+                        }
+                        store.restore_record(id, prev_opt)
+                      }
+                      _ => ()
+                    }
+                  }
+                  return Err(e)
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      Ok(res_j)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+// ── 3. Lock, person-lock, and lock-bodies sync (`lock.*`) ──
+
+fn person_sub_of_entries(entries : Array[form::Json]) -> Option[String] {
+  if entries.length() == 0 {
+    return None
+  }
+  let ws_str = station_cloud::entry_ws(entries[0])
+  if ws_str.starts_with("person:") && ws_str.length() > 7 {
+    Some(ws_str.slice(7, ws_str.length()))
+  } else {
+    None
+  }
+}
+
+fn person_heard_set_for(heard_opt : Option[form::Json], genesis : String) -> Array[String] {
+  let out : Array[String] = []
+  match form::json_field(heard_opt, genesis) {
+    Some(form::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          form::Json::Str(w) => if !sync_str_in(out, w) { out.push(w) }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn person_aside_for(aside_opt : Option[form::Json], genesis : String) -> Array[form::Json] {
+  let out : Array[form::Json] = []
+  match form::json_field(aside_opt, genesis) {
+    Some(form::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        out.push(items[i])
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn workspace_needed_person_geneses(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  now_secs : Double,
+) -> Map[String, Bool] {
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  cloud.needs(now_secs, ws=ws_opt)
+}
+
+fn person_genesis_needed_anywhere_cached(
+  cloud : station_cloud::CloudStore,
+  genesis : String,
+  now_secs : Double,
+  cache : Map[String, Map[String, Bool]],
+) -> Bool {
+  let ws_list = person_heard_set_for(cloud.person_chains_heard, genesis)
+  for i in 0..<ws_list.length() {
+    let w = ws_list[i]
+    let needed = match cache.get(w) {
+      Some(m) => m
+      None => {
+        let m = workspace_needed_person_geneses(cloud, w, now_secs)
+        cache.set(w, m)
+        m
+      }
+    }
+    if needed.contains(genesis) {
+      return true
+    }
+  }
+  false
+}
+
+fn entries_all_on_chain(
+  active : Array[form::Json],
+  brought : Array[form::Json],
+) -> Bool {
+  let on : Map[String, Bool] = Map::new()
+  for i in 0..<active.length() {
+    let h = station_cloud::hash_of_entry(active[i])
+    if h.length() > 0 {
+      on.set(h, true)
+    }
+  }
+  for i in 0..<brought.length() {
+    let h = station_cloud::hash_of_entry(brought[i])
+    if h.length() == 0 || !on.contains(h) {
+      return false
+    }
+  }
+  true
+}
+
+fn rebuild_person_json_map(
+  entries : Array[(String, form::Json)],
+) -> Option[form::Json] {
+  if entries.length() == 0 {
+    None
+  } else {
+    Some(form::Json::Obj(entries))
+  }
+}
+
+fn store_person_chain_and_save(
+  cloud : station_cloud::CloudStore,
+  genesis : String,
+  kept : station_cloud::Kept,
+  ws : String,
+  changed : Bool,
+  now_secs : Double,
+) -> Result[Unit, String] {
+  let prev_chains = cloud.person_chains
+  let prev_heard = cloud.person_chains_heard
+  let prev_aside = cloud.person_chains_aside
+
+  let heard_ws = person_heard_set_for(prev_heard, genesis)
+  let newly_heard = ws.length() > 0 && !sync_str_in(heard_ws, ws)
+  if !changed && !newly_heard {
+    return Ok(())
+  }
+
+  let next_chains : Array[(String, Array[form::Json])] = []
+  let kept_geneses : Map[String, Bool] = Map::new()
+  if changed {
+    for i in 0..<prev_chains.length() {
+      let (g, es) = prev_chains[i]
+      if g != genesis {
+        next_chains.push((g, es))
+        kept_geneses.set(g, true)
+      }
+    }
+    next_chains.push((genesis, kept.entries))
+    kept_geneses.set(genesis, true)
+  } else {
+    for i in 0..<prev_chains.length() {
+      let (g, es) = prev_chains[i]
+      next_chains.push((g, es))
+      kept_geneses.set(g, true)
+    }
+  }
+
+  // Build updated `heard` map first so eviction checks see `ws`.
+  let next_heard_entries : Array[(String, form::Json)] = []
+  match prev_heard {
+    Some(form::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        let (g, v) = fields[i]
+        if g != genesis && kept_geneses.contains(g) {
+          next_heard_entries.push((g, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  let g_heard : Array[form::Json] = []
+  for i in 0..<heard_ws.length() {
+    g_heard.push(form::Json::Str(heard_ws[i]))
+  }
+  if newly_heard {
+    g_heard.push(form::Json::Str(ws))
+  }
+  if g_heard.length() > 0 && kept_geneses.contains(genesis) {
+    next_heard_entries.push((genesis, form::Json::Arr(g_heard)))
+  }
+
+  // Build updated `aside` map.
+  let next_aside_entries : Array[(String, form::Json)] = []
+  match prev_aside {
+    Some(form::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        let (g, v) = fields[i]
+        if g != genesis && kept_geneses.contains(g) {
+          next_aside_entries.push((g, v))
+        }
+      }
+    }
+    _ => ()
+  }
+  if changed {
+    if kept.aside.length() > 0 {
+      next_aside_entries.push((genesis, form::Json::Arr(kept.aside)))
+    }
+  } else {
+    match form::json_field(prev_aside, genesis) {
+      Some(v) => if kept_geneses.contains(genesis) { next_aside_entries.push((genesis, v)) }
+      None => ()
+    }
+  }
+
+  // Apply before eviction check so `person_genesis_needed_anywhere` sees the new `heard`.
+  cloud.set_person_chains(next_chains)
+  cloud.person_chains_heard = rebuild_person_json_map(next_heard_entries)
+  cloud.person_chains_aside = rebuild_person_json_map(next_aside_entries)
+
+  // Enforce `CHAINS_A_PERSON = 4` eviction per person, preserving chains needed by moved workspaces.
+  if changed {
+    match person_sub_of_entries(kept.entries) {
+      Some(sub) => {
+        let needs_cache : Map[String, Map[String, Bool]] = Map::new()
+        let evictable : Array[String] = []
+        for i in 0..<cloud.person_chains.length() {
+          let (g, es) = cloud.person_chains[i]
+          match person_sub_of_entries(es) {
+            Some(s2) => {
+              if s2 == sub && !person_genesis_needed_anywhere_cached(cloud, g, now_secs, needs_cache) {
+                evictable.push(g)
+              }
+            }
+            None => ()
+          }
+        }
+        if evictable.length() > PERSON_CHAINS_A_PERSON {
+          let drop_count = evictable.length() - PERSON_CHAINS_A_PERSON
+          let drop_set : Map[String, Bool] = Map::new()
+          for di in 0..<drop_count {
+            drop_set.set(evictable[di], true)
+          }
+          let kept_c : Array[(String, Array[form::Json])] = []
+          for i in 0..<cloud.person_chains.length() {
+            if !drop_set.contains(cloud.person_chains[i].0) {
+              kept_c.push(cloud.person_chains[i])
+            }
+          }
+          let kept_h : Array[(String, form::Json)] = []
+          for i in 0..<next_heard_entries.length() {
+            if !drop_set.contains(next_heard_entries[i].0) {
+              kept_h.push(next_heard_entries[i])
+            }
+          }
+          let kept_a : Array[(String, form::Json)] = []
+          for i in 0..<next_aside_entries.length() {
+            if !drop_set.contains(next_aside_entries[i].0) {
+              kept_a.push(next_aside_entries[i])
+            }
+          }
+          cloud.set_person_chains(kept_c)
+          cloud.person_chains_heard = rebuild_person_json_map(kept_h)
+          cloud.person_chains_aside = rebuild_person_json_map(kept_a)
+        }
+      }
+      None => ()
+    }
+  }
+
+  match cloud.save_person_chains() {
+    Ok(_) => {
+      if changed {
+        cloud.refilter(now_secs)
+      }
+      Ok(())
+    }
+    Err(e) => {
+      cloud.set_person_chains(prev_chains)
+      cloud.person_chains_heard = prev_heard
+      cloud.person_chains_aside = prev_aside
+      Err("failed to persist personal lock chains: " + e)
+    }
+  }
+}
+
+fn handle_whole_peer_person_lock_sync(
+  cloud : station_cloud::CloudStore,
+  lock_crypto : lock::Crypto,
+  ws : String,
+  req : base_codec::Json,
+  now_secs : Double,
+) -> Result[base_codec::Json, String] {
+  let needed = workspace_needed_person_geneses(cloud, ws, now_secs)
+  let heard : Array[station_mesh::PersonChainView] = []
+  for ci in 0..<cloud.person_chains.length() {
+    let (genesis, active) = cloud.person_chains[ci]
+    let ws_heard = person_heard_set_for(cloud.person_chains_heard, genesis)
+    if !sync_str_in(ws_heard, ws) && !needed.contains(genesis) {
+      continue
+    }
+    let chain_base : Array[base_codec::Json] = []
+    let all_items : Array[station_mesh::LockEntryItem] = []
+    for i in 0..<active.length() {
+      let b = station_rules_bridge::form_to_base(active[i])
+      chain_base.push(b)
+      let h = station_cloud::hash_of_entry(active[i])
+      if h.length() > 0 {
+        all_items.push(
+          station_mesh::LockEntryItem::{
+            hash: h,
+            seq: station_cloud::entry_seq(active[i]).to_int(),
+            raw: b,
+          },
+        )
+      }
+    }
+    let aside = person_aside_for(cloud.person_chains_aside, genesis)
+    for i in 0..<aside.length() {
+      let b = station_rules_bridge::form_to_base(aside[i])
+      let h = station_cloud::hash_of_entry(aside[i])
+      if h.length() > 0 {
+        all_items.push(
+          station_mesh::LockEntryItem::{
+            hash: h,
+            seq: station_cloud::entry_seq(aside[i]).to_int(),
+            raw: b,
+          },
+        )
+      }
+    }
+    heard.push(
+      station_mesh::PersonChainView::{
+        genesis: genesis,
+        chain: chain_base,
+        all_entries: all_items,
+      },
+    )
+  }
+
+  let take_person = fn(
+    genesis_in : Option[String],
+    raw_entries : Array[base_codec::Json],
+    is_put : Bool,
+  ) -> Result[(Int, Array[form::Json], Bool), String] {
+    let max_entries = if is_put { PERSON_CHAIN_MOST } else { PERSON_CHAIN_MOST + station_cloud::ASIDE_MOST }
+    if raw_entries.length() == 0 || raw_entries.length() > max_entries {
+      return Err("a person's lock: its entries")
+    }
+    let form_entries : Array[form::Json] = []
+    for i in 0..<raw_entries.length() {
+      let f = station_rules_bridge::base_to_form(raw_entries[i])
+      match station_rules_bridge::as_entry(f) {
+        Some(valid_e) => form_entries.push(valid_e)
+        None => return Err("a malformed lock entry")
+      }
+    }
+    let sub = match person_sub_of_entries(form_entries) {
+      Some(s) => s
+      None => return Err(if is_put { "a lock of another person's" } else { "a person's lock: its entries" })
+    }
+    let genesis = match genesis_in {
+      Some(g) => g
+      None => {
+        match station_rules_bridge::person_fold(form_entries, sub, verify_fn=cloud.verify_fn) {
+          Ok(pf) => pf.genesis
+          Err(e) => return Err(lock::error_msg(e))
+        }
+      }
+    }
+    if genesis.length() == 0 {
+      return Err("a malformed lock entry")
+    }
+    let had_active = match find_kept_person_chain(cloud, genesis) {
+      Some(es) => es
+      None => []
+    }
+    let had_aside = person_aside_for(cloud.person_chains_aside, genesis)
+    let expected_ws = "person:" + sub
+    let took = match station_cloud::keep_entries(
+      station_cloud::Kept::{ entries: had_active, aside: had_aside },
+      form_entries,
+      fn(all : Array[form::Json]) -> Result[lock::Chain, lock::LockError] {
+        lock::person_chain(all, genesis, lock_crypto)
+      },
+      pre_fn=Some(fn(e : form::Json) -> Option[String] {
+        if station_cloud::entry_ws(e) != expected_ws {
+          Some("an entry of another lock")
+        } else {
+          None
+        }
+      }),
+    ) {
+      Ok(t) => t
+      Err(e) => return Err(e)
+    }
+    if took.kept.entries.length() == 0 {
+      return Ok((0, had_active, false))
+    }
+    let already_heard = sync_str_in(person_heard_set_for(cloud.person_chains_heard, genesis), ws) || needed.contains(genesis)
+    if !already_heard && had_active.length() > 0 && took.taken == 0 {
+      // Deliberate fail-closed hardening beyond Node: do not expand `heard` across workspaces
+      // when zero new entries were accepted unless every brought entry matches an already-verified
+      // kept entry canonically INCLUDING its `sig` (not just unsigned `hash_of_entry`) with zero
+      // refusals, proving the peer already possesses signed entries of this genesis.
+      let had_canonical : Map[String, String] = Map::new()
+      for hi in 0..<had_active.length() {
+        let h = station_cloud::hash_of_entry(had_active[hi])
+        if h.length() > 0 {
+          match form::canonical(had_active[hi]) {
+            Ok(c) => had_canonical.set(h, c)
+            Err(_) => ()
+          }
+        }
+      }
+      for hi in 0..<had_aside.length() {
+        let h = station_cloud::hash_of_entry(had_aside[hi])
+        if h.length() > 0 {
+          match form::canonical(had_aside[hi]) {
+            Ok(c) => had_canonical.set(h, c)
+            Err(_) => ()
+          }
+        }
+      }
+      let mut all_signed_known = form_entries.length() > 0 && took.off.length() == 0
+      if all_signed_known {
+        for fi in 0..<form_entries.length() {
+          let h = station_cloud::hash_of_entry(form_entries[fi])
+          if h.length() == 0 {
+            all_signed_known = false
+            break
+          }
+          match (had_canonical.get(h), form::canonical(form_entries[fi])) {
+            (Some(exp_c), Ok(got_c)) => {
+              if exp_c != got_c {
+                all_signed_known = false
+                break
+              }
+            }
+            _ => {
+              all_signed_known = false
+              break
+            }
+          }
+        }
+      }
+      if !all_signed_known {
+        return Ok((0, [], false))
+      }
+    }
+    match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let is_on = entries_all_on_chain(took.kept.entries, form_entries)
+    Ok((took.taken, took.kept.entries, is_on))
+  }
+
+  station_mesh::answer_person(
+    heard,
+    req,
+    fn(chain_raw : Array[base_codec::Json]) -> Result[Int, String] {
+      match take_person(None, chain_raw, true) {
+        Ok((_, active, is_on)) => {
+          if !is_on {
+            return Err(PERSON_AT_ODDS)
+          }
+          Ok(active.length())
+        }
+        Err(e) => Err(e)
+      }
+    },
+    fn(gen : String, entries_raw : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
+      match take_person(Some(gen), entries_raw, false) {
+        Ok((taken, active, _)) => {
+          let head_h : Option[String] = if active.length() == 0 {
+            None
+          } else {
+            let hh = station_cloud::hash_of_entry(active[active.length() - 1])
+            if hh.length() > 0 { Some(hh) } else { None }
+          }
+          Ok(
+            station_mesh::LockWriteResult::{
+              taken: taken,
+              seq: active.length() - 1,
+              hash: head_h,
+            },
+          )
+        }
+        Err(e) => Err(e)
+      }
+    },
+  )
+}
+
+fn lock_bodies_given_to(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  peer : String,
+  now_secs : Double,
+) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  if peer.length() == 0 {
+    return out
+  }
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  let st = match cloud.list(now_secs, ws=ws_opt) {
+    Some(eff) => {
+      if eff.waiting {
+        return out
+      }
+      match eff.state {
+        Some(s) => s
+        None => return out
+      }
+    }
+    None => return out
+  }
+  let mut admitted = st.stations.contains(peer) || st.devices.contains(peer)
+  if !admitted {
+    let dkeys = st.devices.keys()
+    for di in 0..<dkeys.length() {
+      match st.devices.get(dkeys[di]) {
+        Some(dev) => {
+          match dev.sign_key {
+            Some(sk) => {
+              if sk == peer {
+                admitted = true
+                break
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  if !admitted {
+    return out
+  }
+  let all_bodies = cloud.bodies(ws=ws_opt).all_entries()
+  for i in 0..<all_bodies.length() {
+    let (h, b) = all_bodies[i]
+    out.set(h, station_rules_bridge::form_to_base(b))
+  }
+  out
+}
+
+fn handle_whole_peer_lock_bodies_sync(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  peer : String,
+  req : base_codec::Json,
+  now_secs : Double,
+) -> Result[base_codec::Json, String] {
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  let given = lock_bodies_given_to(cloud, ws, peer, now_secs)
+  station_mesh::answer_bodies(
+    given,
+    req,
+    fn(raw_bodies : Array[base_codec::Json]) -> Result[Int, String] {
+      let form_bodies : Array[form::Json] = []
+      for i in 0..<raw_bodies.length() {
+        form_bodies.push(station_rules_bridge::base_to_form(raw_bodies[i]))
+      }
+      match cloud.take_bodies(
+        ws_opt,
+        form_bodies,
+        fn(h : String) -> Array[lock::Commit] {
+          commits_to_body(cloud.person_chains, cloud.person_chains_aside, h)
+        },
+      ) {
+        Ok(res) => {
+          if res.taken > 0 && cloud.is_home(Some(ws)) {
+            cloud.refilter(now_secs)
+          }
+          Ok(res.taken)
+        }
+        Err(e) => Err(e)
+      }
+    },
+  )
+}
+
+pub fn handle_whole_peer_lock_sync(
+  cloud : station_cloud::CloudStore,
+  verify_cb : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+  ws : String,
+  peer : String,
+  req : base_codec::Json,
+  now_secs : Double,
+) -> Result[base_codec::Json, String] {
+  let method = json_str_field(req, "method")
+  let eff_verify : Option[(String, Bytes, Bytes, Bytes) -> Bool] = match verify_cb {
+    Some(f) => Some(f)
+    None => cloud.verify_fn
+  }
+  let lock_crypto = station_rules_bridge::lock_crypto_with(eff_verify)
+  if method.starts_with("lock.person.") {
+    return handle_whole_peer_person_lock_sync(cloud, lock_crypto, ws, req, now_secs)
+  }
+  if method.starts_with("lock.bodies.") {
+    return handle_whole_peer_lock_bodies_sync(cloud, ws, peer, req, now_secs)
+  }
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  let locked_opt = cloud.chain(ws=ws_opt)
+  let (seq, head, genesis) = match locked_opt {
+    Some(ch) => {
+      match ch.state {
+        Some(st) => (st.seq.to_int(), Some(st.head), Some(st.genesis))
+        None => (-1, None, None)
+      }
+    }
+    None => (-1, None, None)
+  }
+  let kept_items : Array[station_mesh::LockEntryItem] = []
+  if locked_opt is Some(_) {
+    let kept_form = cloud.lock_kept(ws=ws_opt)
+    for i in 0..<kept_form.length() {
+      let h = station_cloud::hash_of_entry(kept_form[i])
+      if h.length() > 0 {
+        kept_items.push(
+          station_mesh::LockEntryItem::{
+            hash: h,
+            seq: station_cloud::entry_seq(kept_form[i]).to_int(),
+            raw: station_rules_bridge::form_to_base(kept_form[i]),
+          },
+        )
+      }
+    }
+  }
+  let parse_wire_entries = fn(raw : Array[base_codec::Json]) -> Result[Array[form::Json], String] {
+    let out : Array[form::Json] = []
+    for i in 0..<raw.length() {
+      let f = station_rules_bridge::base_to_form(raw[i])
+      match station_rules_bridge::as_entry(f) {
+        Some(valid_e) => out.push(valid_e)
+        None => return Err("a malformed lock entry")
+      }
+    }
+    Ok(out)
+  }
+  let current_head_seq = fn() -> (Int, Option[String]) {
+    match cloud.chain(ws=ws_opt) {
+      Some(ch2) => {
+        match ch2.state {
+          Some(st2) => (st2.seq.to_int(), Some(st2.head))
+          None => (-1, None)
+        }
+      }
+      None => (-1, None)
+    }
+  }
+  station_mesh::answer_lock(
+    seq,
+    head,
+    genesis,
+    kept_items,
+    req,
+    fn(entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
+      if locked_opt is None {
+        return Err("this station has no workspace lock")
+      }
+      let form_entries = match parse_wire_entries(entries) {
+        Ok(es) => es
+        Err(e) => return Err(e)
+      }
+      match cloud.take_lock(form_entries, Some(now_secs), ws=ws_opt, fork=true) {
+        Ok(taken) => {
+          let (n_seq, n_head) = current_head_seq()
+          Ok(station_mesh::LockWriteResult::{ taken: taken, seq: n_seq, hash: n_head })
+        }
+        Err(e) => Err(e)
+      }
+    },
+    fn(entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
+      let form_entries = match parse_wire_entries(entries) {
+        Ok(es) => es
+        Err(e) => return Err(e)
+      }
+      if locked_opt is None {
+        match cloud.lock_off(ws=ws_opt) {
+          Some(off) => {
+            if off.entries.length() == 0 || form_entries.length() == 0 || (station_cloud::entry_prev(form_entries[0]) is None) {
+              return Err("this station has no workspace lock")
+            }
+            let with_gen : Array[form::Json] = [off.entries[0]]
+            for i in 0..<form_entries.length() {
+              with_gen.push(form_entries[i])
+            }
+            match cloud.keep_lock(with_gen, Some(now_secs), ws=ws_opt, fork=true) {
+              Ok(took) => {
+                let (n_seq, n_head) = current_head_seq()
+                return Ok(station_mesh::LockWriteResult::{ taken: took.taken, seq: n_seq, hash: n_head })
+              }
+              Err(e) => {
+                if e.contains("turned off by its owner") {
+                  return Ok(station_mesh::LockWriteResult::{ taken: 0, seq: -1, hash: None })
+                }
+                return Err(e)
+              }
+            }
+          }
+          None => return Err("this station has no workspace lock")
+        }
+      }
+      match cloud.keep_lock(form_entries, Some(now_secs), ws=ws_opt, fork=true) {
+        Ok(took) => {
+          let (n_seq, n_head) = current_head_seq()
+          Ok(station_mesh::LockWriteResult::{ taken: took.taken, seq: n_seq, hash: n_head })
+        }
+        Err(e) => Err(e)
+      }
+    },
+    chain_after=Some(fn(after : Int64) -> Array[base_codec::Json] {
+      let after_form = cloud.lock_after(after, ws=ws_opt)
+      let out : Array[base_codec::Json] = []
+      for i in 0..<after_form.length() {
+        out.push(station_rules_bridge::form_to_base(after_form[i]))
+      }
+      out
+    }),
+  )
+}
+
+// ── 4. Mesh directory sync (`meshRelays.exchange`, `meshRelays.revoke`, `meshScopes.exchange`) ──
+
+fn parse_signed_pairs(
+  raw_opt : Option[base_codec::Json],
+  container_err : String,
+  item_err : String,
+) -> Result[Array[(String, String)], String] {
+  let out : Array[(String, String)] = []
+  match raw_opt {
+    None | Some(base_codec::Json::Null) => return Ok(out)
+    Some(base_codec::Json::Arr(items)) => {
+      if items.length() > MESH_EXCHANGE_PAGE_MAX {
+        return Err(container_err)
+      }
+      for i in 0..<items.length() {
+        let body = match base_codec::json_get(items[i], "body") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => return Err(item_err)
+        }
+        let sig = match base_codec::json_get(items[i], "signature") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => return Err(item_err)
+        }
+        out.push((body, sig))
+      }
+      Ok(out)
+    }
+    _ => Err(container_err)
+  }
+}
+
+fn parse_want_hex64(
+  raw_opt : Option[base_codec::Json],
+  err_msg : String,
+) -> Result[Array[String], String] {
+  let out : Array[String] = []
+  match raw_opt {
+    None | Some(base_codec::Json::Null) => return Ok(out)
+    Some(base_codec::Json::Arr(items)) => {
+      if items.length() > MESH_EXCHANGE_PAGE_MAX {
+        return Err(err_msg)
+      }
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(id) => {
+            if !sync_is_lower_hex64(id) {
+              return Err(err_msg)
+            }
+            out.push(id)
+          }
+          _ => return Err(err_msg)
+        }
+      }
+      Ok(out)
+    }
+    _ => Err(err_msg)
+  }
+}
+
+fn row_str_col(row : Map[String, base_codec::Json], col : String) -> String {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn row_i64_col(row : Map[String, base_codec::Json], col : String) -> Int64 {
+  match row.get(col) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn signed_pair_json(body : String, signature : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("body", base_codec::json_str(body)),
+    ("signature", base_codec::json_str(signature)),
+  ])
+}
+
+pub struct MeshRelayRow {
+  pub node : String
+  pub issuer : String
+  pub generation : Int64
+  pub body : String
+  pub signature : String
+}
+
+pub struct MeshAnnouncementRow {
+  pub node : String
+  pub revision : Int64
+  pub body : String
+  pub signature : String
+}
+
+pub struct MeshDirectoryStore {
+  pub list_relays : (String) -> Result[Array[MeshRelayRow], String]
+  pub upsert_relays : (String, Array[(station_mesh::RelayRegistration, station_mesh::SignedRelayRecord)]) -> Result[Unit, String]
+  pub revoke_relay : (String, String, String, (station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String]) -> Result[station_mesh::SignedRelayRecord, String]
+  pub list_announcements : (String, Array[String]) -> Result[Array[MeshAnnouncementRow], String]
+  pub upsert_announcements : (String, Array[(String, Int64, String, String)]) -> Result[Unit, String]
+}
+
+pub fn handle_whole_peer_mesh_directory_sync_with_store(
+  store : MeshDirectoryStore,
+  cloud : station_cloud::CloudStore,
+  station_key : station_cloud::StationKey,
+  ws : String,
+  peer : String,
+  req : base_codec::Json,
+  now_secs : Double,
+) -> Result[base_codec::Json, String] {
+  let method = json_str_field(req, "method")
+  if method != "meshScopes.exchange" && method != "meshRelays.exchange" && method != "meshRelays.revoke" {
+    return Err("mesh workspace membership required")
+  }
+  if !sync_peer_in_membership(cloud, ws, peer, now_secs) {
+    return Err("mesh workspace membership required")
+  }
+  let origin = match cloud.state {
+    Some(s) => s.origin
+    None => return Err("mesh workspace membership required")
+  }
+  if origin.length() == 0 {
+    return Err("mesh workspace membership required")
+  }
+  let issuers = match sync_membership_station_ids(cloud, station_key.id, ws, now_secs) {
+    Some(ids) => ids
+    None => return Err("mesh workspace membership required")
+  }
+  let scope_id = station_mesh::workspace_scope(origin, ws)
+
+  if method == "meshRelays.revoke" {
+    let node = json_str_field(req, "node")
+    if !sync_is_lower_hex64(node) {
+      return Err("invalid relay workspace or identity")
+    }
+    let signed = match (store.revoke_relay)(
+      scope_id,
+      node,
+      station_key.id,
+      fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+        station_mesh::sign_relay_record_ed25519(reg, station_key.seed)
+      },
+    ) {
+      Ok(s) => s
+      Err(e) => return Err(e)
+    }
+    return Ok(signed_pair_json(signed.body, signed.signature))
+  }
+
+  if method == "meshRelays.exchange" {
+    let give_pairs = match parse_signed_pairs(base_codec::json_get(req, "give"), "invalid relay record exchange", "invalid relay record") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let want_ids = match parse_want_hex64(base_codec::json_get(req, "want"), "invalid relay record exchange") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let verified : Array[(station_mesh::RelayRegistration, station_mesh::SignedRelayRecord)] = []
+    for i in 0..<give_pairs.length() {
+      let (body, sig) = give_pairs[i]
+      let signed = station_mesh::SignedRelayRecord::{ body: body, signature: sig }
+      match station_mesh::verify_relay_record(signed, scope_id, issuers) {
+        Ok(reg) => verified.push((reg, signed))
+        Err(e) => return Err(e)
+      }
+    }
+    if verified.length() > 0 {
+      match (store.upsert_relays)(scope_id, verified) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    let rows = match (store.list_relays)(scope_id) {
+      Ok(rs) => rs
+      Err(e) => return Err(e)
+    }
+    let versions_fields : Array[(String, base_codec::Json)] = []
+    let records_arr : Array[base_codec::Json] = []
+    for i in 0..<rows.length() {
+      let row = rows[i]
+      let signed = station_mesh::SignedRelayRecord::{ body: row.body, signature: row.signature }
+      match station_mesh::verify_relay_record(signed, scope_id, issuers) {
+        Ok(_) => {
+          versions_fields.push((row.node, base_codec::json_int64(row.generation)))
+          if sync_str_in(want_ids, row.node) {
+            records_arr.push(signed_pair_json(row.body, row.signature))
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    return Ok(
+      base_codec::json_obj([
+        ("versions", base_codec::json_obj(versions_fields)),
+        ("records", base_codec::json_arr(records_arr)),
+      ]),
+    )
+  }
+
+  // `meshScopes.exchange`: bounded anti-entropy over verified scoped announcements.
+  let allowed_nodes : Array[String] = []
+  let min_gens : Map[String, Int64] = Map::new()
+  for i in 0..<issuers.length() {
+    if !sync_str_in(allowed_nodes, issuers[i]) {
+      allowed_nodes.push(issuers[i])
+      if allowed_nodes.length() > MESH_SCOPE_MAX_NODES {
+        return Err("mesh scope roster exceeds maximum size")
+      }
+    }
+  }
+  let relay_rows = match (store.list_relays)(scope_id) {
+    Ok(rs) => rs
+    Err(e) => return Err(e)
+  }
+  for i in 0..<relay_rows.length() {
+    let row = relay_rows[i]
+    match station_mesh::verify_relay_record(
+      station_mesh::SignedRelayRecord::{ body: row.body, signature: row.signature },
+      scope_id,
+      issuers,
+    ) {
+      Ok(reg) => {
+        if reg.revoked == 0 {
+          if sync_str_in(allowed_nodes, reg.node) {
+            min_gens.set(reg.node, reg.generation)
+          } else {
+            if allowed_nodes.length() >= MESH_SCOPE_MAX_NODES {
+              return Err("mesh scope roster exceeds maximum size")
+            }
+            allowed_nodes.push(reg.node)
+            min_gens.set(reg.node, reg.generation)
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  let give_pairs = match parse_signed_pairs(base_codec::json_get(req, "give"), "invalid mesh directory exchange", "invalid mesh announcement") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let want_ids = match parse_want_hex64(base_codec::json_get(req, "want"), "invalid mesh directory exchange") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  for i in 0..<want_ids.length() {
+    if !sync_str_in(allowed_nodes, want_ids[i]) {
+      return Err("invalid mesh directory exchange")
+    }
+  }
+  let verified_anns : Array[(String, Int64, String, String)] = []
+  for i in 0..<give_pairs.length() {
+    let (body, sig) = give_pairs[i]
+    match station_mesh::verify_mesh_announcement(body, sig, scope_id, allowed_nodes, min_generation=0L) {
+      Ok((node, rev, b_gen)) => {
+        let min_g = match min_gens.get(node) {
+          Some(g) => g
+          None => 0L
+        }
+        if b_gen < min_g {
+          return Err("stale mesh binding generation")
+        }
+        verified_anns.push((node, rev, body, sig))
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  if verified_anns.length() > 0 {
+    match (store.upsert_announcements)(scope_id, verified_anns) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let ann_rows = match (store.list_announcements)(scope_id, allowed_nodes) {
+    Ok(rs) => rs
+    Err(e) => return Err(e)
+  }
+  let versions_fields : Array[(String, base_codec::Json)] = []
+  let records_arr : Array[base_codec::Json] = []
+  for i in 0..<ann_rows.length() {
+    let row = ann_rows[i]
+    match station_mesh::verify_mesh_announcement(row.body, row.signature, scope_id, allowed_nodes, min_generation=0L) {
+      Ok((node, rev, b_gen)) => {
+        let min_g = match min_gens.get(node) {
+          Some(g) => g
+          None => 0L
+        }
+        if b_gen >= min_g {
+          versions_fields.push((node, base_codec::json_int64(rev)))
+          if sync_str_in(want_ids, node) {
+            records_arr.push(signed_pair_json(row.body, row.signature))
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  Ok(
+    base_codec::json_obj([
+      ("versions", base_codec::json_obj(versions_fields)),
+      ("records", base_codec::json_arr(records_arr)),
+    ]),
+  )
+}

@@ -741,12 +741,9 @@ pub fn apply_frame(
       Some(base_codec::Json::Arr(_)) => Some(json_str_array(base_codec::json_get(body, "gateway_keys")))
       _ => None
     }
-    store.set_plane_lists(body_peers, body_gws)
-    store.peers_current = has_peers
-    store.reached = has_peers
-    store.rosters_said = store.rosters_said + 1
     let cleared_rig_ws : Array[String] = []
     let skipped_rig_ws : Array[String] = []
+    let mut committed_home_roster = false
     match store.state {
       Some(st) => {
         // Save existing local RigSelf per workspace
@@ -962,12 +959,14 @@ pub fn apply_frame(
           pi = pi + 1
         }
         st.joined = next_joined
-        let (f_peers, f_gws) = store.filtered(st, now_f)
-        st.peers = if has_peers { f_peers } else { [] }
-        match body_gws {
-          Some(_) => st.gateway_keys = f_gws
-          None => ()
-        }
+        store.commit_home_roster(
+          body_ws,
+          if has_peers { Some(body_peers) } else { None },
+          body_gws,
+          now_f,
+          wrong_home=wrong_home,
+        )
+        committed_home_roster = true
         // Mode transitions per workspace BEFORE assigning `rigs` (1:1 with `checkMode` in `presence.ts`)
         if st.workspace != "" && listed_by_ws.contains(st.workspace) {
           let listed_rig = match listed_by_ws.get(st.workspace) {
@@ -1084,6 +1083,14 @@ pub fn apply_frame(
         let _ = store.save_state()
       }
       None => ()
+    }
+    if !committed_home_roster {
+      store.commit_home_roster(
+        body_ws,
+        if has_peers { Some(body_peers) } else { None },
+        body_gws,
+        now_f,
+      )
     }
     if skipped_rig_ws.length() > 0 {
       store.skipped_rig_ws = skipped_rig_ws

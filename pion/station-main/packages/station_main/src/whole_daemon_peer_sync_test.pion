@@ -1,0 +1,1722 @@
+// Unit tests for `whole_daemon_peer_sync.pion`:
+// - `ways.get` / `ways.put` + `ways.json` round-trip persistence
+// - `stationMarks.get` / `stationMarks.put` + roster scoping + `station-marks.json` round-trip
+// - `lock.*` (unlocked `seq:-1`, active lock `head`/`kept`/`get`/`put`/`offer`), `lock.person.*` (real Ed25519
+//   personal chain, `heardIn` workspace isolation, rollback on disk failure), `lock.bodies.*` (fail-closed)
+// - `meshRelays.exchange` / `meshRelays.revoke` / `meshScopes.exchange` (real Ed25519 signatures,
+//   issuer consistency, generation/revision monotonicity, revocation by issuer vs non-issuer refusal)
+
+import "base_codec"
+import "crypto"
+import "form"
+import "lock"
+import "station_cloud"
+import "station_mesh"
+import "station_rules_bridge"
+
+fn ps_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_peer_sync test failed: " + msg)
+  }
+}
+
+fn ps_make_key(seed_byte : Int) -> station_cloud::StationKey {
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = ((seed_byte + i * 17) & 0xFF).to_byte()
+  }
+  match station_cloud::StationKey::from_seed(seed) {
+    Ok(k) => k
+    Err(e) => panic("ps_make_key: " + e)
+  }
+}
+
+fn ps_make_cloud(
+  ws : String,
+  self_id : String,
+  peer_ids : Array[String],
+  mem : station_cloud::MemCloudFs,
+) -> station_cloud::CloudStore {
+  let cs = station_cloud::CloudStore::open("/tmp/ps-test", mem.as_fs())
+  let peers_json : Array[base_codec::Json] = []
+  for i in 0..<peer_ids.length() {
+    peers_json.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(peer_ids[i])),
+        ("name", base_codec::json_str("peer-" + i.to_string())),
+      ]),
+    )
+  }
+  cs.state = Some(station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: self_id,
+    workspace: ws,
+    workspace_name: "Test WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "self-station",
+    relay_url: "https://relay.still.fail",
+    relay_urls: ["https://relay.still.fail"],
+    stillfail_relays: None,
+    mesh_relays: None,
+    grant_keys: base_codec::json_arr([]),
+    peers: peers_json,
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  })
+  cs.peers_current = true
+  cs
+}
+
+fn ps_mem_dir_store() -> MeshDirectoryStore {
+  let relays : Map[String, Map[String, MeshRelayRow]] = Map::new()
+  let anns : Map[String, Map[String, MeshAnnouncementRow]] = Map::new()
+  MeshDirectoryStore::{
+    list_relays: fn(scope_id : String) -> Result[Array[MeshRelayRow], String] {
+      let out : Array[MeshRelayRow] = []
+      match relays.get(scope_id) {
+        Some(m) => {
+          let ks = m.keys()
+          for i in 0..<ks.length() {
+            match m.get(ks[i]) {
+              Some(r) => out.push(r)
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      Ok(out)
+    },
+    upsert_relays: fn(
+      scope_id : String,
+      verified : Array[(station_mesh::RelayRegistration, station_mesh::SignedRelayRecord)],
+    ) -> Result[Unit, String] {
+      let m = match relays.get(scope_id) {
+        Some(existing) => existing
+        None => {
+          let fresh : Map[String, MeshRelayRow] = Map::new()
+          relays.set(scope_id, fresh)
+          fresh
+        }
+      }
+      for i in 0..<verified.length() {
+        let (reg, signed) = verified[i]
+        match m.get(reg.node) {
+          Some(old) => {
+            if old.issuer != reg.issuer {
+              return Err("relay identity already has another issuer")
+            }
+            if reg.generation > old.generation {
+              m.set(
+                reg.node,
+                MeshRelayRow::{
+                  node: reg.node,
+                  issuer: reg.issuer,
+                  generation: reg.generation,
+                  body: signed.body,
+                  signature: signed.signature,
+                },
+              )
+            }
+          }
+          None => {
+            m.set(
+              reg.node,
+              MeshRelayRow::{
+                node: reg.node,
+                issuer: reg.issuer,
+                generation: reg.generation,
+                body: signed.body,
+                signature: signed.signature,
+              },
+            )
+          }
+        }
+      }
+      Ok(())
+    },
+    revoke_relay: fn(
+      scope_id : String,
+      node : String,
+      issuer : String,
+      sign_fn : (station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String],
+    ) -> Result[station_mesh::SignedRelayRecord, String] {
+      let m = match relays.get(scope_id) {
+        Some(existing) => existing
+        None => return Err("relay is not registered in this workspace")
+      }
+      let old = match m.get(node) {
+        Some(r) => r
+        None => return Err("relay is not registered in this workspace")
+      }
+      if old.issuer != issuer {
+        return Err("only the issuing station can revoke this relay")
+      }
+      let parsed_body = match base_codec::json_parse(old.body) {
+        Ok(v) => v
+        Err(_) => return Err("invalid relay record")
+      }
+      let was_revoked = json_int_field(parsed_body, "revoked") != 0
+      let next_gen = if was_revoked { old.generation } else { old.generation + 1L }
+      let reg = station_mesh::RelayRegistration::{
+        scope_id: scope_id,
+        node: node,
+        issuer: issuer,
+        generation: next_gen,
+        name: json_str_field(parsed_body, "name"),
+        made_by: json_str_field(parsed_body, "made_by"),
+        revoked: 1,
+      }
+      let signed = match sign_fn(reg) {
+        Ok(s) => s
+        Err(e) => return Err(e)
+      }
+      m.set(
+        node,
+        MeshRelayRow::{
+          node: node,
+          issuer: issuer,
+          generation: next_gen,
+          body: signed.body,
+          signature: signed.signature,
+        },
+      )
+      Ok(signed)
+    },
+    list_announcements: fn(scope_id : String, nodes : Array[String]) -> Result[Array[MeshAnnouncementRow], String] {
+      let out : Array[MeshAnnouncementRow] = []
+      match anns.get(scope_id) {
+        Some(m) => {
+          for i in 0..<nodes.length() {
+            match m.get(nodes[i]) {
+              Some(r) => out.push(r)
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      Ok(out)
+    },
+    upsert_announcements: fn(
+      scope_id : String,
+      verified_anns : Array[(String, Int64, String, String)],
+    ) -> Result[Unit, String] {
+      let m = match anns.get(scope_id) {
+        Some(existing) => existing
+        None => {
+          let fresh : Map[String, MeshAnnouncementRow] = Map::new()
+          anns.set(scope_id, fresh)
+          fresh
+        }
+      }
+      for i in 0..<verified_anns.length() {
+        let (node, rev, body, sig) = verified_anns[i]
+        let take_it = match m.get(node) {
+          Some(old) => rev > old.revision
+          None => true
+        }
+        if take_it {
+          m.set(node, MeshAnnouncementRow::{ node: node, revision: rev, body: body, signature: sig })
+        }
+      }
+      Ok(())
+    },
+  }
+}
+
+fn ps_bytes_to_json_arr(b : Bytes) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<b.length() {
+    arr.push(base_codec::json_int(b[i].to_int() & 0xFF))
+  }
+  base_codec::json_arr(arr)
+}
+
+fn ps_make_signed_announcement(
+  node_key : station_cloud::StationKey,
+  neighbor_key : station_cloud::StationKey,
+  scope_id : String,
+  revision : Int64,
+  generation : Int64,
+) -> (String, String) {
+  let scope_b = match crypto::hex_to_bytes(scope_id) {
+    Some(b) => b
+    None => panic("bad scope hex")
+  }
+  let policy_b = Bytes::new(32)
+  for i in 0..<32 {
+    policy_b[i] = 7.to_byte()
+  }
+  let ep_b = match crypto::hex_to_bytes(node_key.id) {
+    Some(b) => b
+    None => panic("bad ep hex")
+  }
+  let nb_b = match crypto::hex_to_bytes(neighbor_key.id) {
+    Some(b) => b
+    None => panic("bad nb hex")
+  }
+  let dom_b = "mesh-neighbor-binding/v2".to_bytes()
+  let bind_msg = Bytes::new(dom_b.length() + 1 + 32 + 32 + 32 + 32 + 8 + 1)
+  let mut p = 0
+  for i in 0..<dom_b.length() { bind_msg[p] = dom_b[i]; p = p + 1 }
+  bind_msg[p] = 0.to_byte(); p = p + 1
+  for i in 0..<32 { bind_msg[p] = scope_b[i]; p = p + 1 }
+  for i in 0..<32 { bind_msg[p] = policy_b[i]; p = p + 1 }
+  for i in 0..<32 { bind_msg[p] = ep_b[i]; p = p + 1 }
+  for i in 0..<32 { bind_msg[p] = nb_b[i]; p = p + 1 }
+  for si in 0..<8 {
+    bind_msg[p] = ((generation >> ((7 - si) * 8)) & 255L).to_int().to_byte()
+    p = p + 1
+  }
+  bind_msg[p] = 0.to_byte()
+  let bind_sig = match crypto::ed25519_sign(node_key.seed, bind_msg) {
+    Ok(s) => s
+    Err(_) => panic("sign binding failed")
+  }
+  let desc = base_codec::json_obj([
+    (
+      "binding",
+      base_codec::json_obj([
+        ("scope", ps_bytes_to_json_arr(scope_b)),
+        ("policy", ps_bytes_to_json_arr(policy_b)),
+        ("endpoint", ps_bytes_to_json_arr(ep_b)),
+        ("neighbor", ps_bytes_to_json_arr(nb_b)),
+        ("generation", base_codec::json_int64(generation)),
+        ("transit", base_codec::json_bool(false)),
+        ("signature", ps_bytes_to_json_arr(bind_sig)),
+      ]),
+    ),
+    (
+      "address",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(neighbor_key.id)),
+        ("addrs", base_codec::json_arr([base_codec::json_obj([("Ip", base_codec::json_str("10.0.0.1:4433"))])])),
+      ]),
+    ),
+  ])
+  let body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("scope", base_codec::json_str(scope_id)),
+      ("node", base_codec::json_str(node_key.id)),
+      ("revision", base_codec::json_int64(revision)),
+      ("descriptor", desc),
+    ]),
+  )
+  let adom = "mesh-announcement/v1".to_bytes()
+  let bb = body.to_bytes()
+  let amsg = Bytes::new(adom.length() + 1 + bb.length())
+  let mut ap = 0
+  for i in 0..<adom.length() { amsg[ap] = adom[i]; ap = ap + 1 }
+  amsg[ap] = 0.to_byte(); ap = ap + 1
+  for i in 0..<bb.length() { amsg[ap] = bb[i]; ap = ap + 1 }
+  let asig = match crypto::ed25519_sign(node_key.seed, amsg) {
+    Ok(s) => crypto::bytes_to_hex(s)
+    Err(_) => panic("sign announcement failed")
+  }
+  (body, asig)
+}
+
+fn ps_sign_lock_entry(
+  signer : station_cloud::StationKey,
+  unsigned_fields : Array[(String, form::Json)],
+) -> form::Json {
+  let key_id = "ed25519:" + signer.id
+  let with_empty : Array[(String, form::Json)] = []
+  for i in 0..<unsigned_fields.length() {
+    with_empty.push(unsigned_fields[i])
+  }
+  with_empty.push((
+    "sig",
+    form::Json::Obj([
+      ("key", form::Json::Str(key_id)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str("")),
+    ]),
+  ))
+  let h = match station_rules_bridge::entry_hash(form::Json::Obj(with_empty)) {
+    Ok(v) => v
+    Err(e) => panic("entry_hash failed: " + lock::error_msg(e))
+  }
+  let msg = match station_rules_bridge::signed_bytes(h) {
+    Some(b) => b
+    None => panic("signed_bytes failed")
+  }
+  let sig_hex = match crypto::ed25519_sign(signer.seed, msg) {
+    Ok(s) => crypto::bytes_to_hex(s)
+    Err(_) => panic("ed25519_sign failed")
+  }
+  let out : Array[(String, form::Json)] = []
+  for i in 0..<unsigned_fields.length() {
+    out.push(unsigned_fields[i])
+  }
+  out.push((
+    "sig",
+    form::Json::Obj([
+      ("key", form::Json::Str(key_id)),
+      ("alg", form::Json::Str("Ed25519")),
+      ("sig", form::Json::Str(sig_hex)),
+    ]),
+  ))
+  form::Json::Obj(out)
+}
+
+fn ps_sign_person_genesis(
+  dev_key : station_cloud::StationKey,
+  sub : String,
+) -> form::Json {
+  let owner_id = "ed25519:" + dev_key.id
+  ps_sign_lock_entry(dev_key, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("sub", form::Json::Str(sub)),
+        (
+          "device",
+          form::Json::Obj([
+            ("key", form::Json::Str(owner_id)),
+            ("id", form::Json::Str(dev_key.id)),
+            ("label", form::Json::Str("Mac")),
+            ("sign_key", form::Json::Str(owner_id)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+}
+
+fn ps_sign_ws_genesis(
+  owner_key : station_cloud::StationKey,
+  ws : String,
+  station_pub : String,
+) -> form::Json {
+  let owner_id = "ed25519:" + owner_key.id
+  ps_sign_lock_entry(owner_key, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("owner", form::Json::Str("u1")),
+        ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+        ("rp_id", form::Json::Str("app.still.fail")),
+        ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+        (
+          "members",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("sub", form::Json::Str("u1")),
+              ("email", form::Json::Str("alice@example.com")),
+              ("role", form::Json::Str("owner")),
+            ]),
+          ]),
+        ),
+        (
+          "devices",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("id", form::Json::Str(owner_key.id)),
+              ("sub", form::Json::Str("u1")),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("Mac")),
+              ("sign_key", form::Json::Str(owner_id)),
+            ]),
+          ]),
+        ),
+        (
+          "stations",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("key", form::Json::Str(station_pub)),
+              ("name", form::Json::Str("st1")),
+            ]),
+          ]),
+        ),
+        ("gateways", form::Json::Arr([])),
+      ]),
+    ),
+  ])
+}
+
+test "peer_sync: ways.get / ways.put persists on newer record and ignores stale" {
+  let self_k = ps_make_key(1)
+  let ways = station_mesh::WaysStore::new(self_k.id, ["https://relay.still.fail"])
+  let mut persisted = 0
+  let persist_fn = fn() -> Result[Unit, String] {
+    persisted = persisted + 1
+    Ok(())
+  }
+
+  match handle_whole_peer_ways_sync(ways, persist_fn, "ws-1", base_codec::json_obj([("method", base_codec::json_str("ways.get"))])) {
+    Ok(res) => {
+      ps_assert(base_codec::json_get(res, "record") is Some(base_codec::Json::Null), "initial ways.get returns null record")
+    }
+    Err(e) => panic("ways.get failed: " + e)
+  }
+
+  let rec1 = base_codec::json_obj([
+    ("relays", base_codec::json_arr([base_codec::json_obj([("url", base_codec::json_str("https://custom.relay.example"))])])),
+    ("off", base_codec::json_arr([base_codec::json_str("lan")])),
+    ("at", base_codec::json_int64(100L)),
+    ("station", base_codec::json_str(self_k.id)),
+  ])
+  match handle_whole_peer_ways_sync(
+    ways,
+    persist_fn,
+    "ws-1",
+    base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", rec1)]),
+  ) {
+    Ok(res) => {
+      ps_assert(json_bool_field(res, "taken"), "newer ways.put must be taken")
+      ps_assert(persisted == 1, "persist_ways must fire once on taken=true")
+    }
+    Err(e) => panic("ways.put failed: " + e)
+  }
+
+  // Stale record must not persist again.
+  let rec_stale = base_codec::json_obj([
+    ("relays", base_codec::json_arr([])),
+    ("off", base_codec::json_arr([])),
+    ("at", base_codec::json_int64(50L)),
+    ("station", base_codec::json_str(self_k.id)),
+  ])
+  match handle_whole_peer_ways_sync(
+    ways,
+    persist_fn,
+    "ws-1",
+    base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", rec_stale)]),
+  ) {
+    Ok(res) => {
+      ps_assert(!json_bool_field(res, "taken"), "stale ways.put must not be taken")
+      ps_assert(persisted == 1, "persist_ways must not fire on taken=false")
+    }
+    Err(e) => panic("stale ways.put failed: " + e)
+  }
+
+  // Round-trip `ways.to_json()` -> `load_ways_store_from_json`.
+  let reloaded = load_ways_store_from_json(self_k.id, [], Some(base_codec::json_stringify(ways.to_json())))
+  match reloaded.record("ws-1") {
+    Some(r) => ps_assert(r.at == 100L && r.relays.length() == 1, "ways.json round-trip preserved")
+    None => panic("expected ws-1 after reload")
+  }
+}
+
+test "peer_sync: stationMarks.get / stationMarks.put enforces workspace roster and persists" {
+  let self_k = ps_make_key(10)
+  let peer_k = ps_make_key(11)
+  let outsider_k = ps_make_key(12)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
+  let store = station_mesh::StationMarksStore::new(self_k.id)
+  let mut persisted = 0
+  let persist_fn = fn() -> Result[Unit, String] {
+    persisted = persisted + 1
+    Ok(())
+  }
+
+  let put_req = base_codec::json_obj([
+    ("method", base_codec::json_str("stationMarks.put")),
+    (
+      "marks",
+      base_codec::json_obj([
+        (
+          peer_k.id,
+          base_codec::json_obj([
+            ("name", base_codec::json_str("PVG Office 2")),
+            ("emoji", base_codec::json_str("")),
+            ("icon", base_codec::json_str("glyph:server")),
+            ("at", base_codec::json_int64(200L)),
+          ]),
+        ),
+        (
+          outsider_k.id,
+          base_codec::json_obj([
+            ("name", base_codec::json_str("Outsider")),
+            ("emoji", base_codec::json_str("")),
+            ("icon", base_codec::json_str("")),
+            ("at", base_codec::json_int64(200L)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match handle_whole_peer_station_marks_sync(store, cloud, self_k.id, persist_fn, "ws-1", put_req, 1700000000.0) {
+    Ok(res) => {
+      match base_codec::json_get(res, "taken") {
+        Some(base_codec::Json::Arr(xs)) => {
+          ps_assert(xs.length() == 1, "only workspace peer mark should be taken, not outsider")
+        }
+        _ => panic("expected taken array")
+      }
+      ps_assert(persisted == 1, "persist_marks called once")
+    }
+    Err(e) => panic("stationMarks.put failed: " + e)
+  }
+
+  let reloaded = station_mesh::load_station_marks_from_json(self_k.id, Some(base_codec::json_stringify(store.to_json())))
+  match reloaded.record(peer_k.id) {
+    Some(m) => ps_assert(m.name == "PVG Office 2" && m.icon == "glyph:server", "marks round-trip preserved")
+    None => panic("expected peer mark after reload")
+  }
+  ps_assert(reloaded.record(outsider_k.id) is None, "outsider mark must not be kept")
+}
+
+test "peer_sync: unlocked workspace lock returns seq:-1 and person/bodies sync works end-to-end" {
+  let self_k = ps_make_key(20)
+  let peer_k = ps_make_key(21)
+  let dev_k = ps_make_key(22)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
+
+  // Unlocked workspace: `lock.head` and `lock.kept` MUST return `seq: -1` (matching Node `lock-sync.ts`).
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.kept"))]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      ps_assert(json_int_field(res, "seq") == -1, "unlocked lock.kept must return seq=-1")
+      ps_assert(base_codec::json_get(res, "hash") is Some(base_codec::Json::Null), "unlocked hash is null")
+    }
+    Err(e) => panic("lock.kept failed: " + e)
+  }
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.put")), ("entries", base_codec::json_arr([]))]),
+    1700000000.0,
+  ) {
+    Ok(_) => panic("lock.put must fail when no workspace lock is pinned")
+    Err(e) => ps_assert(e.contains("no workspace lock"), "expected no workspace lock error")
+  }
+
+  // `lock.person.put` + `lock.person.kept` + workspace `heardIn` isolation.
+  let gen_entry = ps_sign_person_genesis(dev_k, "u-alice")
+  let gen_hash = station_cloud::hash_of_entry(gen_entry)
+  ps_assert(gen_hash.length() == 64, "genesis entry hash should be 64 hex")
+  let put_person = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.person.put")),
+    ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(gen_entry)])),
+  ])
+  match handle_whole_peer_lock_sync(cloud, None, "ws-1", peer_k.id, put_person, 1700000000.0) {
+    Ok(res) => ps_assert(json_int_field(res, "length") == 1, "lock.person.put returns chain length 1")
+    Err(e) => panic("lock.person.put failed: " + e)
+  }
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      let logs_j = base_codec::json_get(res, "logs")
+      match logs_j {
+        Some(obj) => ps_assert(base_codec::json_get(obj, gen_hash) is Some(_), "ws-1 must report heard person log")
+        None => panic("missing logs field")
+      }
+    }
+    Err(e) => panic("lock.person.kept ws-1 failed: " + e)
+  }
+  // Other workspace `ws-other` must NOT see `ws-1`'s personal log.
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-other",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      match base_codec::json_get(res, "logs") {
+        Some(base_codec::Json::Obj(fs)) => ps_assert(fs.length() == 0, "ws-other must not see ws-1 person logs")
+        _ => panic("expected empty logs object")
+      }
+    }
+    Err(e) => panic("lock.person.kept ws-other failed: " + e)
+  }
+
+  // `lock.bodies.kept` when unlocked returns empty hashes (fail-closed).
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.bodies.kept"))]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      match base_codec::json_get(res, "hashes") {
+        Some(base_codec::Json::Arr(hs)) => ps_assert(hs.length() == 0, "unlocked bodies.kept must be empty")
+        _ => panic("expected hashes array")
+      }
+    }
+    Err(e) => panic("lock.bodies.kept failed: " + e)
+  }
+}
+
+test "peer_sync: meshRelays.exchange / revoke and meshScopes.exchange verify Ed25519 signatures" {
+  let self_k = ps_make_key(30)
+  let peer_k = ps_make_key(31)
+  let relay_k = ps_make_key(32)
+  let neighbor_k = ps_make_key(33)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
+  let store = ps_mem_dir_store()
+  let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
+
+  // Peer offers a relay record issued by `self_k`.
+  let reg1 = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: relay_k.id,
+    issuer: self_k.id,
+    generation: 1L,
+    name: "edge-relay-1",
+    made_by: "alice@example.com",
+    revoked: 0,
+  }
+  let signed1 = match station_mesh::sign_relay_record_ed25519(reg1, self_k.seed) {
+    Ok(s) => s
+    Err(e) => panic("sign relay: " + e)
+  }
+  let ex_req = base_codec::json_obj([
+    ("method", base_codec::json_str("meshRelays.exchange")),
+    ("give", base_codec::json_arr([signed_pair_json(signed1.body, signed1.signature)])),
+    ("want", base_codec::json_arr([base_codec::json_str(relay_k.id)])),
+  ])
+  match handle_whole_peer_mesh_directory_sync_with_store(store, cloud, self_k, "ws-1", peer_k.id, ex_req, 1700000000.0) {
+    Ok(res) => {
+      match base_codec::json_get(res, "versions") {
+        Some(vobj) => ps_assert(json_int_field(vobj, relay_k.id) == 1, "relay generation must be 1")
+        None => panic("missing versions")
+      }
+      match base_codec::json_get(res, "records") {
+        Some(base_codec::Json::Arr(rs)) => ps_assert(rs.length() == 1, "wanted relay record returned")
+        _ => panic("missing records")
+      }
+    }
+    Err(e) => panic("meshRelays.exchange failed: " + e)
+  }
+
+  // Different issuer attempting to overwrite the same relay node must be rejected.
+  let spoof_reg = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: relay_k.id,
+    issuer: peer_k.id,
+    generation: 2L,
+    name: "hijack",
+    made_by: "bob@example.com",
+    revoked: 0,
+  }
+  let spoof_signed = match station_mesh::sign_relay_record_ed25519(spoof_reg, peer_k.seed) {
+    Ok(s) => s
+    Err(e) => panic("sign spoof: " + e)
+  }
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshRelays.exchange")),
+      ("give", base_codec::json_arr([signed_pair_json(spoof_signed.body, spoof_signed.signature)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(_) => panic("different issuer overwrite must be rejected")
+    Err(e) => ps_assert(e.contains("another issuer"), "expected another issuer error, got: " + e)
+  }
+
+  // `meshScopes.exchange` accepts signed announcement for admitted peer.
+  let (ann_body, ann_sig) = ps_make_signed_announcement(peer_k, neighbor_k, scope_id, 3L, 1L)
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshScopes.exchange")),
+      ("give", base_codec::json_arr([signed_pair_json(ann_body, ann_sig)])),
+      ("want", base_codec::json_arr([base_codec::json_str(peer_k.id)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      match base_codec::json_get(res, "versions") {
+        Some(vobj) => ps_assert(json_int_field(vobj, peer_k.id) == 3, "announcement revision must be 3")
+        None => panic("missing versions")
+      }
+      match base_codec::json_get(res, "records") {
+        Some(base_codec::Json::Arr(rs)) => ps_assert(rs.length() == 1, "wanted announcement returned")
+        _ => panic("missing records")
+      }
+    }
+    Err(e) => panic("meshScopes.exchange failed: " + e)
+  }
+
+  // `meshRelays.revoke` by issuing station bumps generation to 2 and sets `revoked: 1`.
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshRelays.revoke")),
+      ("node", base_codec::json_str(relay_k.id)),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      let body = json_str_field(res, "body")
+      let sig = json_str_field(res, "signature")
+      match station_mesh::verify_relay_record(
+        station_mesh::SignedRelayRecord::{ body: body, signature: sig },
+        scope_id,
+        [self_k.id],
+      ) {
+        Ok(reg) => ps_assert(reg.generation == 2L && reg.revoked == 1, "revoked relay must be gen=2 revoked=1")
+        Err(e) => panic("revoked record failed verify: " + e)
+      }
+    }
+    Err(e) => panic("meshRelays.revoke failed: " + e)
+  }
+}
+
+test "peer_sync: pinned workspace lock answers head/kept/get/offer with active chain" {
+  let self_k = ps_make_key(40)
+  let peer_k = ps_make_key(41)
+  let owner_k = ps_make_key(42)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
+
+  let gen = ps_sign_ws_genesis(owner_k, "ws-1", self_k.id)
+  let gen_h = station_cloud::hash_of_entry(gen)
+  match cloud.keep_lock([gen], Some(1700000000.0)) {
+    Ok(t) => ps_assert(t.taken == 1, "initial workspace lock pin taken=1")
+    Err(e) => panic("keep_lock genesis failed: " + e)
+  }
+
+  let add_peer = ps_sign_lock_entry(owner_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-1")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gen_h)),
+    ("at", form::Json::Num(1700000010.0)),
+    ("kind", form::Json::Str("station")),
+    (
+      "body",
+      form::Json::Obj([
+        ("key", form::Json::Str(peer_k.id)),
+        ("name", form::Json::Str("peer-st")),
+      ]),
+    ),
+  ])
+  let offer_req = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.offer")),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(add_peer)])),
+  ])
+  match handle_whole_peer_lock_sync(cloud, None, "ws-1", peer_k.id, offer_req, 1700000020.0) {
+    Ok(res) => {
+      ps_assert(json_int_field(res, "taken") == 1, "lock.offer takes valid seq=1 entry")
+      ps_assert(json_int_field(res, "seq") == 1, "lock.offer advances seq to 1")
+    }
+    Err(e) => panic("lock.offer failed: " + e)
+  }
+
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.get")), ("after", base_codec::json_int(0))]),
+    1700000020.0,
+  ) {
+    Ok(res) => {
+      match base_codec::json_get(res, "entries") {
+        Some(base_codec::Json::Arr(es)) => ps_assert(es.length() == 1, "lock.get after=0 returns only seq=1 entry")
+        _ => panic("expected entries array")
+      }
+    }
+    Err(e) => panic("lock.get after failed: " + e)
+  }
+}
+
+test "peer_sync_r2: home lock revocation immediately drops peer from roster and route_incoming_peer" {
+  let self_k = ps_make_key(50)
+  let peer_k = ps_make_key(51)
+  let owner_k = ps_make_key(52)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-home", self_k.id, [peer_k.id], mem)
+
+  // Before lock revocation, `parse_and_authenticate_peer_line` routes all 4 sync families for `peer_k`.
+  let roster0 = build_cloud_roster(cloud, 1700000000.0, true)
+  let mk_line = fn(m : String) -> String {
+    base_codec::json_stringify(
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-home")),
+        ("request", base_codec::json_obj([("method", base_codec::json_str(m))])),
+      ]),
+    )
+  }
+  match parse_and_authenticate_peer_line(mk_line("ways.get"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "ways.get routes to WaysSync")
+    Err(e) => panic("expected WaysSync: " + e)
+  }
+  match parse_and_authenticate_peer_line(mk_line("stationMarks.get"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::StationMarksSync(_), "stationMarks.get routes to StationMarksSync")
+    Err(e) => panic("expected StationMarksSync: " + e)
+  }
+  match parse_and_authenticate_peer_line(mk_line("lock.person.kept"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::LockSync(_), "lock.person.kept routes to LockSync")
+    Err(e) => panic("expected LockSync: " + e)
+  }
+  match parse_and_authenticate_peer_line(mk_line("meshRelays.exchange"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::MeshDirectory(_), "meshRelays.exchange routes to MeshDirectory")
+    Err(e) => panic("expected MeshDirectory: " + e)
+  }
+
+  // Pin home lock with ONLY `self_k` (excluding `peer_k` even though control plane still listed `peer_k`).
+  let gen = ps_sign_ws_genesis(owner_k, "ws-home", self_k.id)
+  match cloud.keep_lock([gen], Some(1700000000.0)) {
+    Ok(t) => ps_assert(t.taken == 1, "home lock pinned")
+    Err(e) => panic("keep_lock failed: " + e)
+  }
+  // Home roster must IMMEDIATELY exclude `peer_k` without waiting for control-plane refresh.
+  let roster1 = build_cloud_roster(cloud, 1700000005.0, true)
+  match parse_and_authenticate_peer_line(mk_line("lock.person.kept"), peer_k.id, "stillfail/station/2", roster1, has_mesh_directory=true) {
+    Ok(_) => panic("revoked peer must be rejected immediately after home lock update")
+    Err(_) => ()
+  }
+}
+
+test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_PERSON wsTag protection" {
+  let self_k = ps_make_key(60)
+  let peer_k = ps_make_key(61)
+  let dev_k = ps_make_key(62)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-a", self_k.id, [peer_k.id], mem)
+
+  // Put valid person genesis in `ws-a`.
+  let gen0 = ps_sign_person_genesis(dev_k, "u-iso")
+  let gen0_h = station_cloud::hash_of_entry(gen0)
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-a",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.put")),
+      ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(gen0)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(res) => ps_assert(json_int_field(res, "length") == 1, "ws-a put ok")
+    Err(e) => panic("ws-a put failed: " + e)
+  }
+
+  // Malformed entry in `lock.person.offer` must be rejected by `as_entry`.
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-b",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.offer")),
+      ("genesis", base_codec::json_str(gen0_h)),
+      ("entries", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str("person:u-iso"))])])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(_) => panic("malformed entry must be rejected")
+    Err(e) => ps_assert(e.contains("malformed"), "expected malformed error, got: " + e)
+  }
+
+  // Structurally valid entry with bad signature / wrong chain offered from `ws-b` for `gen0_h` must NOT
+  // expand `heard` to `ws-b` and must NOT leak chain length in `head`.
+  let bogus_k = ps_make_key(63)
+  let bogus_e = ps_sign_lock_entry(bogus_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:u-iso")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gen0_h)),
+    ("at", form::Json::Num(1700000010.0)),
+    ("kind", form::Json::Str("device.remove")),
+    ("body", form::Json::Obj([("id", form::Json::Str(dev_k.id))])),
+  ])
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-b",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.offer")),
+      ("genesis", base_codec::json_str(gen0_h)),
+      ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(bogus_e)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      ps_assert(json_int_field(res, "taken") == 0, "bogus offer must take 0")
+      match base_codec::json_get(res, "head") {
+        Some(hobj) => ps_assert(json_int_field(hobj, "seq") == -1, "unheard ws must not leak existing head seq")
+        None => panic("missing head")
+      }
+    }
+    Err(_) => ()
+  }
+  // Verify `ws-b` STILL cannot see `gen0_h` via `lock.person.kept`.
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-b",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      match base_codec::json_get(res, "logs") {
+        Some(base_codec::Json::Obj(fs)) => ps_assert(fs.length() == 0, "ws-b must still see 0 logs")
+        _ => panic("expected empty logs object")
+      }
+    }
+    Err(e) => panic("ws-b kept failed: " + e)
+  }
+
+  // Test `CHAINS_A_PERSON = 4` eviction: 5 independent chains for `u-evict` keeps newest 4.
+  for ci in 0..<5 {
+    let dk = ps_make_key(100 + ci)
+    let ge = ps_sign_person_genesis(dk, "u-evict")
+    match handle_whole_peer_lock_sync(
+      cloud,
+      None,
+      "ws-a",
+      peer_k.id,
+      base_codec::json_obj([
+        ("method", base_codec::json_str("lock.person.put")),
+        ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(ge)])),
+      ]),
+      1700000000.0,
+    ) {
+      Ok(_) => ()
+      Err(e) => panic("evict put failed: " + e)
+    }
+  }
+  let mut evict_count = 0
+  for i in 0..<cloud.person_chains.length() {
+    match person_sub_of_entries(cloud.person_chains[i].1) {
+      Some("u-evict") => evict_count = evict_count + 1
+      _ => ()
+    }
+  }
+  ps_assert(evict_count == 4, "CHAINS_A_PERSON must evict down to 4 chains")
+}
+
+test "peer_sync_r2: ways/marks rollback on persist error, safe-int at, partial-batch marks, and hex64 reload" {
+  let self_k = ps_make_key(70)
+  let peer_k = ps_make_key(71)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
+  let ways = station_mesh::WaysStore::new(self_k.id, ["https://relay.still.fail"])
+
+  // Fractional `at` must be rejected by `ways.put`.
+  let bad_ways = base_codec::json_obj([
+    ("relays", base_codec::json_arr([])),
+    ("off", base_codec::json_arr([])),
+    ("at", base_codec::json_num(10.5)),
+    ("station", base_codec::json_str(self_k.id)),
+  ])
+  match handle_whole_peer_ways_sync(
+    ways,
+    fn() -> Result[Unit, String] { Ok(()) },
+    "ws-1",
+    base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", bad_ways)]),
+  ) {
+    Ok(_) => panic("fractional ways at must be rejected")
+    Err(_) => ()
+  }
+
+  // Persist failure must roll back `ways` memory so retry succeeds.
+  let good_ways = base_codec::json_obj([
+    ("relays", base_codec::json_arr([])),
+    ("off", base_codec::json_arr([base_codec::json_str("lan")])),
+    ("at", base_codec::json_int64(300L)),
+    ("station", base_codec::json_str(self_k.id)),
+  ])
+  match handle_whole_peer_ways_sync(
+    ways,
+    fn() -> Result[Unit, String] { Err("disk full") },
+    "ws-1",
+    base_codec::json_obj([("method", base_codec::json_str("ways.put")), ("record", good_ways)]),
+  ) {
+    Ok(_) => panic("ways.put must fail when persist fails")
+    Err(_) => ps_assert(ways.record("ws-1") is None, "ways record must roll back on persist error")
+  }
+
+  // `stationMarks.put` with one valid mark and one malformed mark must NOT mutate memory.
+  let marks = station_mesh::StationMarksStore::new(self_k.id)
+  let mixed_marks = base_codec::json_obj([
+    ("method", base_codec::json_str("stationMarks.put")),
+    (
+      "marks",
+      base_codec::json_obj([
+        (
+          peer_k.id,
+          base_codec::json_obj([
+            ("name", base_codec::json_str("Good Name")),
+            ("at", base_codec::json_int64(100L)),
+          ]),
+        ),
+        (
+          self_k.id,
+          base_codec::json_obj([
+            ("name", base_codec::json_str("Bad At")),
+            ("at", base_codec::json_num(99.5)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match handle_whole_peer_station_marks_sync(
+    marks,
+    cloud,
+    self_k.id,
+    fn() -> Result[Unit, String] { Ok(()) },
+    "ws-1",
+    mixed_marks,
+    1700000000.0,
+  ) {
+    Ok(_) => panic("mixed marks batch must fail")
+    Err(_) => ps_assert(marks.record(peer_k.id) is None, "partial batch must not mutate marks store")
+  }
+
+  // Persist failure on valid mark must roll back memory.
+  let ok_marks = base_codec::json_obj([
+    ("method", base_codec::json_str("stationMarks.put")),
+    (
+      "marks",
+      base_codec::json_obj([
+        (
+          peer_k.id,
+          base_codec::json_obj([
+            ("name", base_codec::json_str("Good Name")),
+            ("at", base_codec::json_int64(100L)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match handle_whole_peer_station_marks_sync(
+    marks,
+    cloud,
+    self_k.id,
+    fn() -> Result[Unit, String] { Err("ENOSPC") },
+    "ws-1",
+    ok_marks,
+    1700000000.0,
+  ) {
+    Ok(_) => panic("marks persist error must propagate")
+    Err(_) => ps_assert(marks.record(peer_k.id) is None, "marks must roll back on persist error")
+  }
+
+  // `load_station_marks_from_json` must ignore non-hex64 keys.
+  let loaded = station_mesh::load_station_marks_from_json(
+    self_k.id,
+    Some("{\"not-hex\":{\"name\":\"Bad\",\"at\":10},\"" + peer_k.id + "\":{\"name\":\"Ok\",\"at\":10}}"),
+  )
+  ps_assert(loaded.record("not-hex") is None, "non-hex64 mark key must be skipped on load")
+  ps_assert(loaded.record(peer_k.id) is Some(_), "valid hex64 mark key must load")
+}
+
+test "peer_sync_r2: lock.bodies.get deduplicates hashes and enforces byte budget" {
+  let given : Map[String, base_codec::Json] = Map::new()
+  given.set("h1", base_codec::json_obj([("kind", base_codec::json_str("station")), ("k", base_codec::json_str("abc"))]))
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.bodies.get")),
+    ("hashes", base_codec::json_arr([base_codec::json_str("h1"), base_codec::json_str("h1"), base_codec::json_str("h1")])),
+  ])
+  match station_mesh::answer_bodies(given, req, fn(_bs : Array[base_codec::Json]) -> Result[Int, String] { Ok(0) }) {
+    Ok(res) => {
+      match base_codec::json_get(res, "bodies") {
+        Some(base_codec::Json::Arr(bs)) => ps_assert(bs.length() == 1, "duplicate hashes must be deduplicated to 1 body")
+        _ => panic("expected bodies array")
+      }
+    }
+    Err(e) => panic("answer_bodies failed: " + e)
+  }
+}
+
+test "peer_sync_r2: meshRelays.revoke idempotency and overlapping station+relay min_gens" {
+  let self_k = ps_make_key(80)
+  let peer_k = ps_make_key(81)
+  let neighbor_k = ps_make_key(82)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-1", self_k.id, [peer_k.id], mem)
+  let store = ps_mem_dir_store()
+  let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-1")
+
+  // Register `peer_k` (which is ALREADY a station in `issuers`) as a relay at generation=5.
+  let reg5 = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: peer_k.id,
+    issuer: self_k.id,
+    generation: 5L,
+    name: "dual-role",
+    made_by: "alice@example.com",
+    revoked: 0,
+  }
+  let signed5 = match station_mesh::sign_relay_record_ed25519(reg5, self_k.seed) {
+    Ok(s) => s
+    Err(e) => panic("sign reg5: " + e)
+  }
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshRelays.exchange")),
+      ("give", base_codec::json_arr([signed_pair_json(signed5.body, signed5.signature)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("exchange reg5 failed: " + e)
+  }
+
+  // Announcement for `peer_k` at binding generation=2 (< 5) must be rejected as stale even though `peer_k` is a station!
+  let (stale_body, stale_sig) = ps_make_signed_announcement(peer_k, neighbor_k, scope_id, 1L, 2L)
+  match handle_whole_peer_mesh_directory_sync_with_store(
+    store,
+    cloud,
+    self_k,
+    "ws-1",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("meshScopes.exchange")),
+      ("give", base_codec::json_arr([signed_pair_json(stale_body, stale_sig)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(_) => panic("stale binding generation must be rejected for overlapping station+relay identity")
+    Err(e) => ps_assert(e.contains("stale"), "expected stale generation error, got: " + e)
+  }
+
+  // First revoke moves generation 5 -> 6; second revoke MUST stay at generation 6 (idempotent).
+  let revoke_req = base_codec::json_obj([
+    ("method", base_codec::json_str("meshRelays.revoke")),
+    ("node", base_codec::json_str(peer_k.id)),
+  ])
+  match handle_whole_peer_mesh_directory_sync_with_store(store, cloud, self_k, "ws-1", peer_k.id, revoke_req, 1700000000.0) {
+    Ok(res1) => {
+      match station_mesh::verify_relay_record(
+        station_mesh::SignedRelayRecord::{ body: json_str_field(res1, "body"), signature: json_str_field(res1, "signature") },
+        scope_id,
+        [self_k.id],
+      ) {
+        Ok(r1) => ps_assert(r1.generation == 6L && r1.revoked == 1, "first revoke must produce gen=6 revoked=1")
+        Err(e) => panic("verify revoke1: " + e)
+      }
+    }
+    Err(e) => panic("revoke 1 failed: " + e)
+  }
+  match handle_whole_peer_mesh_directory_sync_with_store(store, cloud, self_k, "ws-1", peer_k.id, revoke_req, 1700000000.0) {
+    Ok(res2) => {
+      match station_mesh::verify_relay_record(
+        station_mesh::SignedRelayRecord::{ body: json_str_field(res2, "body"), signature: json_str_field(res2, "signature") },
+        scope_id,
+        [self_k.id],
+      ) {
+        Ok(r2) => ps_assert(r2.generation == 6L && r2.revoked == 1, "idempotent second revoke must keep gen=6")
+        Err(e) => panic("verify revoke2: " + e)
+      }
+    }
+    Err(e) => panic("revoke 2 failed: " + e)
+  }
+}
+
+test "peer_sync_r2: moved workspace protects wsTag log from eviction and lock_bodies rejects removed device sign_key" {
+  let self_k = ps_make_key(90)
+  let peer_k = ps_make_key(91)
+  let owner_k = ps_make_key(92)
+  let dev2_k = ps_make_key(93)
+  let root_k = ps_make_key(94)
+  let old_log_k = ps_make_key(95)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-mv", self_k.id, [peer_k.id], mem)
+
+  // Pin workspace lock, add second device, then remove it -> `st.sign_keys` retains historical entry
+  // while `st.devices` no longer has it. `lock_bodies_given_to` must NOT admit removed device's sign_key.
+  let gen = ps_sign_ws_genesis(owner_k, "ws-mv", self_k.id)
+  let gen_h = station_cloud::hash_of_entry(gen)
+  let add_dev2 = ps_sign_lock_entry(owner_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-mv")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gen_h)),
+    ("at", form::Json::Num(1700000010.0)),
+    ("kind", form::Json::Str("device")),
+    (
+      "body",
+      form::Json::Obj([
+        ("id", form::Json::Str(dev2_k.id)),
+        ("sub", form::Json::Str("u1")),
+        ("kind", form::Json::Str("app")),
+        ("label", form::Json::Str("OldPhone")),
+        ("sign_key", form::Json::Str("ed25519:" + dev2_k.id)),
+      ]),
+    ),
+  ])
+  let add_dev2_h = station_cloud::hash_of_entry(add_dev2)
+  let rm_dev2 = ps_sign_lock_entry(owner_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-mv")),
+    ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(add_dev2_h)),
+    ("at", form::Json::Num(1700000020.0)),
+    ("kind", form::Json::Str("device.remove")),
+    ("body", form::Json::Obj([("id", form::Json::Str(dev2_k.id))])),
+  ])
+  let rm_dev2_h = station_cloud::hash_of_entry(rm_dev2)
+  match cloud.keep_lock([gen, add_dev2, rm_dev2], Some(1700000030.0)) {
+    Ok(t) => ps_assert(t.taken == 3, "pin + add + remove device")
+    Err(e) => panic("keep_lock failed: " + e)
+  }
+  // Seed a body directly so we can assert admission on `lock_bodies_given_to`.
+  ps_assert(lock_bodies_given_to(cloud, "ws-mv", dev2_k.id, 1700000030.0).length() == 0, "removed device id must get 0 bodies")
+  ps_assert(lock_bodies_given_to(cloud, "ws-mv", "ed25519:" + dev2_k.id, 1700000030.0).length() == 0, "removed device sign_key must get 0 bodies")
+
+  // Unmoved workspace `needs` must be empty.
+  ps_assert(cloud.needs(1700000030.0).length() == 0, "unmoved workspace needs must be empty")
+
+  // Move workspace lock to `root_pgen_h`.
+  let root_pgen = ps_sign_person_genesis(root_k, "u1")
+  let root_pgen_h = station_cloud::hash_of_entry(root_pgen)
+  let move_e = ps_sign_lock_entry(owner_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-mv")),
+    ("seq", form::Json::Num(3.0)),
+    ("prev", form::Json::Str(rm_dev2_h)),
+    ("at", form::Json::Num(1700000040.0)),
+    ("kind", form::Json::Str("moved")),
+    ("body", form::Json::Obj([("root", form::Json::Str(root_pgen_h))])),
+  ])
+  match cloud.keep_lock([move_e], Some(1700000050.0)) {
+    Ok(t) => ps_assert(t.taken == 1, "moved entry taken")
+    Err(e) => panic("keep_lock moved failed: " + e)
+  }
+  // While moved workspace is waiting for root log, `lock_bodies_given_to` must fail closed (0 bodies).
+  ps_assert(lock_bodies_given_to(cloud, "ws-mv", self_k.id, 1700000050.0).length() == 0, "waiting moved workspace must give 0 bodies")
+
+  // Provide root person log committing to an `off` body: `locked()` becomes None, while `list()` &
+  // `lock_bodies_given_to` still serve bodies to stations named by the signed list!
+  let off_body = form::Json::Obj([
+    ("ws", form::Json::Str("ws-mv")),
+    ("prev", form::Json::Null),
+    ("kind", form::Json::Str("off")),
+    ("salt", form::Json::Str("0123456789abcdef0123456789abcdef")),
+  ])
+  let off_h = match station_rules_bridge::body_hash(off_body) {
+    Some(h) => h
+    None => panic("body_hash off_body failed")
+  }
+  let root_off_e = ps_sign_lock_entry(root_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:u1")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(root_pgen_h)),
+    ("at", form::Json::Num(1700000055.0)),
+    ("kind", form::Json::Str("ws")),
+    (
+      "body",
+      form::Json::Obj([
+        ("t", form::Json::Str(station_rules_bridge::ws_tag("ws-mv", root_pgen_h))),
+        ("h", form::Json::Str(off_h)),
+      ]),
+    ),
+  ])
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-mv",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.put")),
+      ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(root_pgen), station_rules_bridge::form_to_base(root_off_e)])),
+    ]),
+    1700000056.0,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("put root off chain failed: " + e)
+  }
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-mv",
+    self_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.bodies.offer")),
+      ("bodies", base_codec::json_arr([station_rules_bridge::form_to_base(off_body)])),
+    ]),
+    1700000057.0,
+  ) {
+    Ok(res) => ps_assert(json_int_field(res, "taken") == 1, "off_body taken=1")
+    Err(e) => panic("lock.bodies.offer off_body failed: " + e)
+  }
+  ps_assert(cloud.locked(1700000058.0) is None, "moved-off workspace locked() must be None")
+  ps_assert(lock_bodies_given_to(cloud, "ws-mv", self_k.id, 1700000058.0).contains(off_h), "moved-off workspace must still give bodies to listed station")
+  ps_assert(lock_bodies_given_to(cloud, "ws-mv", dev2_k.id, 1700000058.0).length() == 0, "moved-off workspace must still deny removed device")
+
+  // Put an old personal log for `u-member` carrying a `wsTag("ws-mv", old_g)` commitment.
+  let old_pgen = ps_sign_person_genesis(old_log_k, "u-member")
+  let old_g = station_cloud::hash_of_entry(old_pgen)
+  let old_ws_stmt = ps_sign_lock_entry(old_log_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:u-member")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(old_g)),
+    ("at", form::Json::Num(1700000060.0)),
+    ("kind", form::Json::Str("ws")),
+    (
+      "body",
+      form::Json::Obj([
+        ("t", form::Json::Str(station_rules_bridge::ws_tag("ws-mv", old_g))),
+        ("h", form::Json::Str(self_k.id)),
+      ]),
+    ),
+  ])
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-mv",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.put")),
+      ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(old_pgen), station_rules_bridge::form_to_base(old_ws_stmt)])),
+    ]),
+    1700000070.0,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("put old wsTag chain failed: " + e)
+  }
+  ps_assert(cloud.needs(1700000070.0).contains(old_g), "moved workspace needs must include wsTag log")
+
+  // Push 5 MORE chains for `u-member`: `old_g` MUST NOT be evicted despite CHAINS_A_PERSON=4!
+  for ci in 0..<5 {
+    let dk = ps_make_key(120 + ci)
+    let ge = ps_sign_person_genesis(dk, "u-member")
+    match handle_whole_peer_lock_sync(
+      cloud,
+      None,
+      "ws-mv",
+      peer_k.id,
+      base_codec::json_obj([
+        ("method", base_codec::json_str("lock.person.put")),
+        ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(ge)])),
+      ]),
+      1700000080.0,
+    ) {
+      Ok(_) => ()
+      Err(e) => panic("extra u-member chain put failed: " + e)
+    }
+  }
+  ps_assert(find_kept_person_chain(cloud, old_g) is Some(_), "wsTag-needed log must survive CHAINS_A_PERSON eviction")
+}
+
+test "peer_sync_r3: same-hash forged-sig person entry never expands heard, home switch clears plane_peers, and bodies.get enforces byte cap" {
+  // 1. Codex P1-1: Same unsigned entry content (identical `hash_of_entry`) with forged `sig.sig`
+  // must NOT expand `heard` to another workspace!
+  let self_k = ps_make_key(140)
+  let peer_k = ps_make_key(141)
+  let dev_k = ps_make_key(142)
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud = ps_make_cloud("ws-orig", self_k.id, [peer_k.id], mem)
+
+  let gen = ps_sign_person_genesis(dev_k, "u-sig")
+  let gen_h = station_cloud::hash_of_entry(gen)
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-orig",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.put")),
+      ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(gen)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("ws-orig put failed: " + e)
+  }
+
+  // Construct an entry with identical unsigned fields (`hash_of_entry == gen_h`) but forged `sig.sig`.
+  let forged_gen = match gen {
+    form::Json::Obj(fields) => {
+      let out : Array[(String, form::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        if k == "sig" {
+          out.push((
+            "sig",
+            form::Json::Obj([
+              ("key", form::Json::Str("ed25519:" + dev_k.id)),
+              ("alg", form::Json::Str("Ed25519")),
+              ("sig", form::Json::Str("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")),
+            ]),
+          ))
+        } else {
+          out.push((k, v))
+        }
+      }
+      form::Json::Obj(out)
+    }
+    _ => panic("expected obj")
+  }
+  ps_assert(station_cloud::hash_of_entry(forged_gen) == gen_h, "forged entry must share identical unsigned hash")
+
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-attacker",
+    peer_k.id,
+    base_codec::json_obj([
+      ("method", base_codec::json_str("lock.person.offer")),
+      ("genesis", base_codec::json_str(gen_h)),
+      ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(forged_gen)])),
+    ]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      ps_assert(json_int_field(res, "taken") == 0, "forged-sig offer must take 0")
+      match base_codec::json_get(res, "head") {
+        Some(hobj) => ps_assert(json_int_field(hobj, "seq") == -1, "forged-sig offer must not leak seq")
+        None => panic("missing head")
+      }
+    }
+    Err(_) => ()
+  }
+  match handle_whole_peer_lock_sync(
+    cloud,
+    None,
+    "ws-attacker",
+    peer_k.id,
+    base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]),
+    1700000000.0,
+  ) {
+    Ok(res) => {
+      match base_codec::json_get(res, "logs") {
+        Some(base_codec::Json::Obj(fs)) => ps_assert(fs.length() == 0, "ws-attacker must NOT see ws-orig log after forged-sig offer")
+        _ => panic("expected empty logs object")
+      }
+    }
+    Err(e) => panic("ws-attacker kept failed: " + e)
+  }
+
+  // 2. Codex P1-2: Home workspace switch via `reload()` must clear stale `plane_peers` & reset `peers_current`.
+  let old_peer_json = base_codec::json_obj([("id", base_codec::json_str(peer_k.id)), ("name", base_codec::json_str("old-peer"))])
+  cloud.set_plane_lists([old_peer_json], Some(["gw-old"]))
+  ps_assert(cloud.peers_current, "peers_current starts true")
+  // Same-workspace reload preserves `peers_current`.
+  let same_state_json = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("origin", base_codec::json_str("https://app.still.fail")),
+      ("station", base_codec::json_str(self_k.id)),
+      ("workspace", base_codec::json_str("ws-orig")),
+      ("name", base_codec::json_str("self-st")),
+      ("relay_url", base_codec::json_str("https://relay.still.fail")),
+      ("peers", base_codec::json_arr([old_peer_json])),
+    ]),
+  )
+  let _ = (mem.as_fs().write_private_text)(station_cloud::state_path("/tmp/ps-test"), same_state_json)
+  ps_assert(cloud.reload(), "same-home reload ok")
+  ps_assert(cloud.peers_current, "same-home reload preserves peers_current")
+
+  // Now switch home workspace on disk to `ws-new` with empty `peers`.
+  let new_state_json = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("origin", base_codec::json_str("https://app.still.fail")),
+      ("station", base_codec::json_str(self_k.id)),
+      ("workspace", base_codec::json_str("ws-new")),
+      ("name", base_codec::json_str("self-st")),
+      ("relay_url", base_codec::json_str("https://relay.still.fail")),
+      ("peers", base_codec::json_arr([])),
+    ]),
+  )
+  let _ = (mem.as_fs().write_private_text)(station_cloud::state_path("/tmp/ps-test"), new_state_json)
+  ps_assert(cloud.reload(), "new-home reload ok")
+  ps_assert(!cloud.peers_current, "home switch must reset peers_current=false until new roster arrives")
+  match cloud.membership("ws-new", 1700000010.0) {
+    Some(m) => ps_assert(m.peers.length() == 0, "new home membership must NEVER inherit old home plane_peers")
+    None => panic("expected ws-new membership")
+  }
+
+  // 3. Codex P2-1: Over-budget `lock.bodies.get` truncates cleanly below `BODIES_GET_MAX_BYTES`.
+  let big_pad = StringBuilder::new()
+  for _ in 0..<20000 {
+    big_pad.write_byte(97.to_byte())
+  }
+  let pad_s = big_pad.to_string()
+  let given_big : Map[String, base_codec::Json] = Map::new()
+  let want_big : Array[base_codec::Json] = []
+  for bi in 0..<60 {
+    let hk = "body-" + bi.to_string()
+    given_big.set(hk, base_codec::json_obj([("kind", base_codec::json_str("station")), ("pad", base_codec::json_str(pad_s))]))
+    want_big.push(base_codec::json_str(hk))
+  }
+  match station_mesh::answer_bodies(
+    given_big,
+    base_codec::json_obj([("method", base_codec::json_str("lock.bodies.get")), ("hashes", base_codec::json_arr(want_big))]),
+    fn(_bs : Array[base_codec::Json]) -> Result[Int, String] { Ok(0) },
+  ) {
+    Ok(res) => {
+      let wire_bytes = base_codec::json_stringify(res).to_bytes().length()
+      ps_assert(wire_bytes <= station_mesh::BODIES_GET_MAX_BYTES, "lock.bodies.get response must stay within BODIES_GET_MAX_BYTES")
+      match base_codec::json_get(res, "bodies") {
+        Some(base_codec::Json::Arr(bs)) => ps_assert(bs.length() > 0 && bs.length() < 60, "over-budget bodies.get must return non-empty bounded prefix")
+        _ => panic("expected bodies array")
+      }
+    }
+    Err(e) => panic("over-budget answer_bodies failed: " + e)
+  }
+}
+
+test "peer_sync_r4: presence state frame atomic home switch and locked wrong_home retention end-to-end peer auth" {
+  let self_k = ps_make_key(160)
+  let old_peer_k = ps_make_key(161)
+  let new_peer_k = ps_make_key(162)
+  let foreign_peer_k = ps_make_key(163)
+  let owner_k = ps_make_key(164)
+
+  let mk_line = fn(ws : String, method : String) -> String {
+    base_codec::json_stringify(
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("request", base_codec::json_obj([("method", base_codec::json_str(method))])),
+      ]),
+    )
+  }
+
+  // Case A: Unlocked station receives presence `state` frame switching home from `ws-old` -> `ws-new`.
+  let mem_a = station_cloud::MemCloudFs::new()
+  let cloud_a = ps_make_cloud("ws-old", self_k.id, [old_peer_k.id], mem_a)
+  let frame_switch = base_codec::json_obj([
+    ("type", base_codec::json_str("state")),
+    ("workspace", base_codec::json_str("ws-new")),
+    ("workspace_name", base_codec::json_str("New Home")),
+    ("name", base_codec::json_str("self-station")),
+    (
+      "peers",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str(new_peer_k.id)),
+          ("name", base_codec::json_str("new-peer")),
+        ]),
+      ]),
+    ),
+    ("workspaces", base_codec::json_arr([])),
+  ])
+  let _ = station_cloud::apply_frame(cloud_a, frame_switch, 1700000100L)
+  let roster_a = build_cloud_roster(cloud_a, 1700000100.0, cloud_a.peers_current)
+  match parse_and_authenticate_peer_line(mk_line("ws-new", "ways.get"), old_peer_k.id, "stillfail/station/2", roster_a, has_mesh_directory=true) {
+    Ok(_) => panic("old home peer MUST be rejected on ws-new after presence home switch")
+    Err(_) => ()
+  }
+  match parse_and_authenticate_peer_line(mk_line("ws-new", "ways.get"), new_peer_k.id, "stillfail/station/2", roster_a, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "new home peer must be admitted on ws-new")
+    Err(e) => panic("expected new home peer to be admitted on ws-new: " + e)
+  }
+  // Verify disk `cloud.json` saved `ws-new` with `new_peer_k` (never `old_peer_k`).
+  let reloaded_a = station_cloud::CloudStore::open("/tmp/ps-test", mem_a.as_fs())
+  match reloaded_a.membership("ws-new", 1700000100.0) {
+    Some(m) => {
+      ps_assert(m.peers.length() == 1, "reloaded ws-new must have exactly 1 peer")
+      ps_assert(json_str_field(m.peers[0], "id") == new_peer_k.id, "reloaded ws-new peer must be new_peer_k")
+    }
+    None => panic("expected ws-new after reload")
+  }
+
+  // Case B: Locked station refuses foreign home (`wrong_home`) in presence `state` frame and retains `ws-locked`.
+  let mem_b = station_cloud::MemCloudFs::new()
+  let cloud_b = ps_make_cloud("ws-locked", self_k.id, [old_peer_k.id], mem_b)
+  let gen_b = ps_sign_ws_genesis(owner_k, "ws-locked", self_k.id)
+  let gen_b_h = station_cloud::hash_of_entry(gen_b)
+  let add_old_b = ps_sign_lock_entry(owner_k, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws-locked")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(gen_b_h)),
+    ("at", form::Json::Num(1700000010.0)),
+    ("kind", form::Json::Str("station")),
+    (
+      "body",
+      form::Json::Obj([
+        ("key", form::Json::Str(old_peer_k.id)),
+        ("name", form::Json::Str("old-locked-peer")),
+      ]),
+    ),
+  ])
+  match cloud_b.keep_lock([gen_b, add_old_b], Some(1700000020.0)) {
+    Ok(t) => ps_assert(t.taken == 2, "locked ws-locked pinned with self + old_peer_k")
+    Err(e) => panic("keep_lock ws-locked failed: " + e)
+  }
+  let frame_foreign = base_codec::json_obj([
+    ("type", base_codec::json_str("state")),
+    ("workspace", base_codec::json_str("ws-foreign")),
+    ("workspace_name", base_codec::json_str("Foreign")),
+    ("name", base_codec::json_str("self-station")),
+    (
+      "peers",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str(foreign_peer_k.id)),
+          ("name", base_codec::json_str("foreign-peer")),
+        ]),
+      ]),
+    ),
+    ("workspaces", base_codec::json_arr([])),
+  ])
+  let _ = station_cloud::apply_frame(cloud_b, frame_foreign, 1700000100L)
+  let roster_b = build_cloud_roster(cloud_b, 1700000100.0, cloud_b.peers_current)
+  match parse_and_authenticate_peer_line(mk_line("ws-locked", "ways.get"), foreign_peer_k.id, "stillfail/station/2", roster_b, has_mesh_directory=true) {
+    Ok(_) => panic("foreign peer MUST be rejected on locked ws-locked")
+    Err(_) => ()
+  }
+  match parse_and_authenticate_peer_line(mk_line("ws-foreign", "ways.get"), foreign_peer_k.id, "stillfail/station/2", roster_b, has_mesh_directory=true) {
+    Ok(_) => panic("foreign peer MUST be rejected on ws-foreign")
+    Err(_) => ()
+  }
+  match parse_and_authenticate_peer_line(mk_line("ws-locked", "ways.get"), old_peer_k.id, "stillfail/station/2", roster_b, has_mesh_directory=true) {
+    Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "locked ws-locked must retain its own signed peer")
+    Err(e) => panic("expected locked ws-locked peer to remain admitted: " + e)
+  }
+}

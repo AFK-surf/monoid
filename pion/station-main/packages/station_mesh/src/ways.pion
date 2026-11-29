@@ -1,6 +1,7 @@
 // Workspace ways & custom relays store + LWW sync (mirrors `station/src/mesh/ways.ts`).
 
 import "base_codec"
+import "js_json"
 import "mesh_wire"
 
 pub let MAX_OWN_RELAYS : Int = 4
@@ -322,7 +323,12 @@ pub fn ways_record_from_json(raw : base_codec::Json) -> Option[WaysRecord] {
     _ => return None
   }
   let at = match base_codec::json_get(raw, "at") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    Some(base_codec::Json::Num(n, _)) => {
+      if !js_json::is_safe_integer(n) {
+        return None
+      }
+      n.to_int64()
+    }
     _ => return None
   }
   if at < 0.to_int64() {
@@ -405,6 +411,43 @@ pub fn WaysStore::new(
 
 pub fn WaysStore::record(self : WaysStore, ws : String) -> Option[WaysRecord] {
   self.kept.get(ws)
+}
+
+pub fn WaysStore::restore_record(
+  self : WaysStore,
+  ws : String,
+  prev : Option[WaysRecord],
+) -> Unit {
+  match prev {
+    Some(r) => self.kept.set(ws, r)
+    None => self.kept.remove(ws)
+  }
+}
+
+pub fn WaysStore::all_records(self : WaysStore) -> Array[(String, WaysRecord)] {
+  let out : Array[(String, WaysRecord)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => out.push((k, r))
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn WaysStore::to_json(self : WaysStore) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => fields.push((k, ways_record_to_json(r)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
 }
 
 pub fn WaysStore::view(self : WaysStore, ws : String) -> WaysRecord {

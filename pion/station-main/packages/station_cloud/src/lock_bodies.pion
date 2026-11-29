@@ -80,6 +80,21 @@ pub fn LockBodies::values(self : LockBodies) -> Array[form::Json] {
   out
 }
 
+pub fn LockBodies::all_entries(self : LockBodies) -> Array[(String, form::Json)] {
+  let out : Array[(String, form::Json)] = []
+  let keys = self.bodies.keys()
+  let mut i = 0
+  while i < keys.length() {
+    let k = keys[i]
+    match self.bodies.get(k) {
+      Some(v) => out.push((k, v))
+      None => ()
+    }
+    i = i + 1
+  }
+  out
+}
+
 pub fn LockBodies::serialize(self : LockBodies) -> String {
   let vals = self.values()
   form::json_stringify(form::Json::Obj([("bodies", form::Json::Arr(vals))]))

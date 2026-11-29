@@ -9,6 +9,9 @@ import "mesh_wire"
 pub let SYNC_RETRY_MS : Int64 = 5000.to_int64()
 pub let SYNC_RETRY_MOST_MS : Int64 = 600000.to_int64()
 pub let BODIES_OFFERED_MAX : Int = 4096
+// Bounded response payload cap (768 KiB < 1 MiB peer RPC frame limit). Node's `followPersons`
+// re-runs whenever the received prefix advances local body count, converging across rounds.
+pub let BODIES_GET_MAX_BYTES : Int = 786432
 
 pub fn next_sync_retry_ms(prev_ms : Option[Int64]) -> Int64 {
   match prev_ms {
@@ -74,6 +77,7 @@ pub fn answer_lock(
   request : base_codec::Json,
   on_put : (Array[base_codec::Json]) -> Result[LockWriteResult, String],
   on_offer : (Array[base_codec::Json]) -> Result[LockWriteResult, String],
+  chain_after : Option[(Int64) -> Array[base_codec::Json]] = None,
 ) -> Result[base_codec::Json, String] {
   let method = match base_codec::json_get(request, "method") {
     Some(base_codec::Json::Str(m)) => m
@@ -128,24 +132,29 @@ pub fn answer_lock(
         return Ok(base_codec::json_obj([("entries", base_codec::json_arr(entries))]))
       }
       _ => {
-        let after = match base_codec::json_get(request, "after") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => -1
+        let after : Int64 = match base_codec::json_get(request, "after") {
+          Some(base_codec::Json::Num(n, _)) => if js_json::is_safe_integer(n) { n.to_int64() } else { -1L }
+          _ => -1L
         }
-        let entries : Array[base_codec::Json] = []
-        for i in 0..<kept.length() {
-          if kept[i].seq > after {
-            entries.push(kept[i].raw)
+        match chain_after {
+          Some(f) => return Ok(base_codec::json_obj([("entries", base_codec::json_arr(f(after)))]))
+          None => {
+            let entries : Array[base_codec::Json] = []
+            for i in 0..<kept.length() {
+              if kept[i].seq.to_int64() > after {
+                entries.push(kept[i].raw)
+              }
+            }
+            return Ok(base_codec::json_obj([("entries", base_codec::json_arr(entries))]))
           }
         }
-        return Ok(base_codec::json_obj([("entries", base_codec::json_arr(entries))]))
       }
     }
   }
   if method == "lock.put" {
     let entries = match base_codec::json_get(request, "entries") {
       Some(base_codec::Json::Arr(arr)) => arr
-      _ => return Err("a malformed lock entry")
+      _ => []
     }
     match on_put(entries) {
       Ok(wr) => return Ok(
@@ -160,7 +169,7 @@ pub fn answer_lock(
   if method == "lock.offer" {
     let entries = match base_codec::json_get(request, "entries") {
       Some(base_codec::Json::Arr(arr)) => arr
-      _ => return Err("a malformed lock entry")
+      _ => []
     }
     match on_offer(entries) {
       Ok(wr) => {
@@ -329,13 +338,26 @@ pub fn answer_bodies(
   }
   if method == "lock.bodies.get" {
     let out : Array[base_codec::Json] = []
+    let seen : Map[String, Bool] = Map::new()
+    let mut used_bytes = 16
     match base_codec::json_get(request, "hashes") {
       Some(base_codec::Json::Arr(want)) => {
         for i in 0..<want.length() {
           match want[i] {
             base_codec::Json::Str(h) => {
+              if seen.contains(h) {
+                continue
+              }
+              seen.set(h, true)
               match given.get(h) {
-                Some(b) => out.push(b)
+                Some(b) => {
+                  let item_bytes = base_codec::json_stringify(b).to_bytes().length() + 1
+                  if used_bytes + item_bytes > BODIES_GET_MAX_BYTES {
+                    break
+                  }
+                  used_bytes = used_bytes + item_bytes
+                  out.push(b)
+                }
                 None => ()
               }
             }
@@ -350,7 +372,7 @@ pub fn answer_bodies(
   if method == "lock.bodies.offer" {
     let bodies = match base_codec::json_get(request, "bodies") {
       Some(base_codec::Json::Arr(arr)) => arr
-      _ => return Err("a malformed bodies offer")
+      _ => []
     }
     if bodies.length() > BODIES_OFFERED_MAX {
       return Err("too many bodies")
@@ -778,9 +800,28 @@ pub fn mark_record_to_json(r : MarkRecord) -> base_codec::Json {
   ])
 }
 
+fn is_lower_hex64_str(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() != 64 {
+    return false
+  }
+  for i in 0..<64 {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
 pub fn mark_record_from_json(raw : base_codec::Json) -> Option[MarkRecord] {
   let at = match base_codec::json_get(raw, "at") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    Some(base_codec::Json::Num(n, _)) => {
+      if !js_json::is_safe_integer(n) {
+        return None
+      }
+      n.to_int64()
+    }
     _ => return None
   }
   if at <= 0.to_int64() {
@@ -828,6 +869,73 @@ pub fn StationMarksStore::record(self : StationMarksStore, id : String) -> Optio
   self.kept.get(id)
 }
 
+pub fn StationMarksStore::restore_record(
+  self : StationMarksStore,
+  id : String,
+  prev : Option[MarkRecord],
+) -> Unit {
+  match prev {
+    Some(r) => self.kept.set(id, r)
+    None => self.kept.remove(id)
+  }
+}
+
+pub fn StationMarksStore::all_records(self : StationMarksStore) -> Array[(String, MarkRecord)] {
+  let out : Array[(String, MarkRecord)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => out.push((k, r))
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn StationMarksStore::to_json(self : StationMarksStore) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => fields.push((k, mark_record_to_json(r)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
+}
+
+pub fn load_station_marks_from_json(
+  station_id : String,
+  raw_json : Option[String],
+) -> StationMarksStore {
+  let store = StationMarksStore::new(station_id)
+  match raw_json {
+    Some(text) => {
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+          for i in 0..<entries.length() {
+            let (id, v) = entries[i]
+            if !is_lower_hex64_str(id) {
+              continue
+            }
+            match mark_record_from_json(v) {
+              Some(rec) => {
+                let _ = store.take(id, rec)
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  store
+}
+
 pub fn StationMarksStore::take(self : StationMarksStore, id : String, rec : MarkRecord) -> Bool {
   match self.kept.get(id) {
     Some(mine) => {
@@ -866,7 +974,7 @@ pub fn answer_marks(
     return Ok(base_codec::json_obj([("marks", base_codec::json_obj(fields))]))
   }
   if method == "stationMarks.put" {
-    let taken : Array[base_codec::Json] = []
+    let parsed : Array[(String, MarkRecord)] = []
     match base_codec::json_get(request, "marks") {
       Some(base_codec::Json::Obj(entries)) => {
         for i in 0..<entries.length() {
@@ -875,12 +983,17 @@ pub fn answer_marks(
             Some(r) => r
             None => return Err("a malformed mark")
           }
-          if allowed.contains(id) && store.take(id, rec) {
-            taken.push(base_codec::json_str(id))
-          }
+          parsed.push((id, rec))
         }
       }
       _ => ()
+    }
+    let taken : Array[base_codec::Json] = []
+    for i in 0..<parsed.length() {
+      let (id, rec) = parsed[i]
+      if allowed.contains(id) && store.take(id, rec) {
+        taken.push(base_codec::json_str(id))
+      }
     }
     return Ok(base_codec::json_obj([("taken", base_codec::json_arr(taken))]))
   }
