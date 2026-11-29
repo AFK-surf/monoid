@@ -243,6 +243,111 @@ pub fn live_tells() -> Array[String] {
   ]
 }
 
+/// Worker -> Host: 17 `#jobs` `node.*` RPC names (without `node.` prefix).
+pub fn jobs_node_rpcs() -> Array[String] {
+  [
+    "append",
+    "endLeftBehind",
+    "follow",
+    "grace",
+    "inputIdle",
+    "isDir",
+    "keepClaims",
+    "lost",
+    "newJob",
+    "notify",
+    "pidAlive",
+    "pressure",
+    "readExit",
+    "recordedGroups",
+    "signal",
+    "spawn",
+    "tail",
+  ]
+}
+
+/// Worker -> Host: 10 `#jobs` `store.*` RPC names (without `store.` prefix).
+pub fn jobs_store_rpcs() -> Array[String] {
+  [
+    "addJobNotice",
+    "forgetProcess",
+    "getJob",
+    "jobAtPort",
+    "jobByToken",
+    "jobEnded",
+    "jobsUp",
+    "now",
+    "remoteQueueJobs",
+    "runningJobsAtLeast",
+  ]
+}
+
+/// Worker -> Host: 2 `#jobs` `tell` ops.
+pub fn jobs_tells() -> Array[String] {
+  [
+    "log",
+    "node.endGroup",
+  ]
+}
+
+/// Worker -> Host: 28 `#remote` `node.*` RPC names (without `node.` prefix).
+pub fn remote_node_rpcs() -> Array[String] {
+  [
+    "ask",
+    "bringBack",
+    "closeRoom",
+    "cloudState",
+    "directory",
+    "diskLow",
+    "ensureIdentity",
+    "fileGet",
+    "filePut",
+    "jobJson",
+    "listStations",
+    "load",
+    "notify",
+    "remoteSandboxes",
+    "removeMirror",
+    "removeTask",
+    "resolve",
+    "roomInfo",
+    "sandboxes",
+    "seen",
+    "seenAt",
+    "stationFile",
+    "syncPacking",
+    "syncPut",
+    "tail",
+    "treeBytes",
+    "workspaceSize",
+    "written",
+  ]
+}
+
+/// Worker -> Host: 6 `#remote` `store.*` RPC names (without `store.` prefix).
+pub fn remote_store_rpcs() -> Array[String] {
+  [
+    "getJob",
+    "getSession",
+    "jobNotices",
+    "jobsEnds",
+    "jobsUp",
+    "now",
+  ]
+}
+
+/// Worker -> Host: 6 `#remote` `tell` ops.
+pub fn remote_tells() -> Array[String] {
+  [
+    "log",
+    "trace",
+    "used",
+    "usedReady",
+    "writing",
+    "wrote",
+  ]
+}
+
 /// Host -> Worker: 10 Actors-routed top-level `post` first-keys (`sessions_core::actors_line`).
 pub fn inbound_actors_posts() -> Array[String] {
   [
@@ -356,6 +461,46 @@ pub fn inbound_live_calls() -> Array[String] {
   ]
 }
 
+/// Host -> Worker: 11 `#jobs` `call` method names.
+pub fn inbound_jobs_calls() -> Array[String] {
+  [
+    "claims",
+    "exited",
+    "memorySeen",
+    "notified",
+    "queueOf",
+    "relaunch",
+    "screenAsked",
+    "screenHolder",
+    "shutdown",
+    "startId",
+    "stop",
+  ]
+}
+
+/// Host -> Worker: 17 `#remote` `call` method names.
+pub fn inbound_remote_calls() -> Array[String] {
+  [
+    "attached",
+    "budget",
+    "changed",
+    "close",
+    "closeSession",
+    "expire",
+    "handle",
+    "listLocal",
+    "movePrepared",
+    "pushOut",
+    "recordUse",
+    "relieve",
+    "revoke",
+    "start",
+    "sweep",
+    "tool",
+    "writeSession",
+  ]
+}
+
 /// Post-forget cleanup allowlist (`CLEANUP_AFTER_FORGET_RPCS`, `mb-actor.ts:67`).
 pub fn cleanup_after_forget_rpcs() -> Array[String] {
   [
@@ -425,4 +570,36 @@ pub fn is_live_node_rpc(name : String) -> Bool {
 
 pub fn is_live_tell(name : String) -> Bool {
   str_list_contains(live_tells(), name)
+}
+
+pub fn is_jobs_call_method(method : String) -> Bool {
+  str_list_contains(inbound_jobs_calls(), method)
+}
+
+pub fn is_jobs_node_rpc(name : String) -> Bool {
+  str_list_contains(jobs_node_rpcs(), name)
+}
+
+pub fn is_jobs_store_rpc(name : String) -> Bool {
+  str_list_contains(jobs_store_rpcs(), name)
+}
+
+pub fn is_jobs_tell(name : String) -> Bool {
+  str_list_contains(jobs_tells(), name)
+}
+
+pub fn is_remote_call_method(method : String) -> Bool {
+  str_list_contains(inbound_remote_calls(), method)
+}
+
+pub fn is_remote_node_rpc(name : String) -> Bool {
+  str_list_contains(remote_node_rpcs(), name)
+}
+
+pub fn is_remote_store_rpc(name : String) -> Bool {
+  str_list_contains(remote_store_rpcs(), name)
+}
+
+pub fn is_remote_tell(name : String) -> Bool {
+  str_list_contains(remote_tells(), name)
 }

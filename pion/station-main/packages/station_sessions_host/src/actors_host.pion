@@ -38,6 +38,7 @@ pub struct RpcError {
   pub timed_out : Bool
   pub actor_closed : Bool
   pub busy : Bool
+  pub refused : Bool
   pub open_abort : Option[String]
   pub auth : Bool
   pub auth_profile : Option[String]
@@ -52,9 +53,18 @@ pub fn RpcError::simple(message : String) -> RpcError {
     timed_out: false,
     actor_closed: false,
     busy: false,
+    refused: false,
     open_abort: None,
     auth: false,
     auth_profile: None,
+  }
+}
+
+pub fn RpcError::refused(message : String) -> RpcError {
+  RpcError::{
+    ..RpcError::simple(message),
+    kind: "Refused",
+    refused: true,
   }
 }
 
@@ -110,6 +120,9 @@ pub fn RpcError::to_json(self : RpcError, id : Int, runtime : String) -> base_co
   }
   if self.actor_closed {
     fields.push(("actorClosed", base_codec::json_bool(true)))
+  }
+  if self.refused {
+    fields.push(("refused", base_codec::json_bool(true)))
   }
   match self.open_abort {
     Some(why) => fields.push(("openAbort", base_codec::json_str(why)))
@@ -647,6 +660,9 @@ pub struct ActorsHost {
   pub mut on_fail_stop : Option[(Int) -> Unit]
   pub mut on_agent_frame : Option[(SaidFrame) -> Unit]
   pub mut on_worker_exit_notify : Option[(Int) -> Unit]
+  worker_exit_listeners : Array[(Int) -> Unit]
+  mut exit_listeners_fired : Bool
+  db_epoch_listeners : Array[(Int) -> Unit]
 }
 
 pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> ActorsHost {
@@ -693,6 +709,35 @@ pub fn ActorsHost::new(transport : WorkerTransport, now_fn : () -> Int64) -> Act
     on_fail_stop: None,
     on_agent_frame: None,
     on_worker_exit_notify: None,
+    worker_exit_listeners: [],
+    exit_listeners_fired: false,
+    db_epoch_listeners: [],
+  }
+}
+
+/// Register a listener invoked idempotently when the worker exits or `ActorsHost::close()` runs.
+/// Used by sibling hosts (`#jobs`, `#remote`, `#live`, `AgentsHost`) to settle in-flight state cleanly.
+pub fn ActorsHost::add_worker_exit_listener(self : ActorsHost, cb : (Int) -> Unit) -> Unit {
+  self.worker_exit_listeners.push(cb)
+}
+
+/// Register a listener invoked whenever `{"db": ...}` rotates the worker's `HubGen` epoch.
+/// Used by `#jobs` and `#remote` to cancel old-generation in-flight work and clear stale barriers.
+pub fn ActorsHost::add_db_epoch_listener(self : ActorsHost, cb : (Int) -> Unit) -> Unit {
+  self.db_epoch_listeners.push(cb)
+}
+
+fn ActorsHost::notify_exit_listeners_once(self : ActorsHost, code : Int) -> Unit {
+  if self.exit_listeners_fired {
+    return
+  }
+  self.exit_listeners_fired = true
+  match self.on_worker_exit_notify {
+    Some(cb) => cb(code)
+    None => ()
+  }
+  for i in 0..<self.worker_exit_listeners.length() {
+    (self.worker_exit_listeners[i])(code)
   }
 }
 
@@ -870,6 +915,9 @@ fn ActorsHost::post_actors(
     self.provisional_by_actor.clear()
     for i in 0..<owners_to_prune.length() {
       self.maybe_prune_retired(owners_to_prune[i])
+    }
+    for i in 0..<self.db_epoch_listeners.length() {
+      (self.db_epoch_listeners[i])(self.db_epoch)
     }
   }
   self.sent = self.sent + 1
@@ -2209,11 +2257,8 @@ pub fn ActorsHost::on_worker_exited(self : ActorsHost, code : Int) -> Unit {
       None => ()
     }
   }
-  // 3. Notify sibling AgentsHost
-  match self.on_worker_exit_notify {
-    Some(cb) => cb(code)
-    None => ()
-  }
+  // 3. Notify sibling hosts (AgentsHost, JobsHost, RemoteHost, LiveHost) idempotently
+  self.notify_exit_listeners_once(code)
   self.handle_owners.clear()
   self.state_write_owners.clear()
   self.provisional_deliveries.clear()
@@ -2267,6 +2312,7 @@ pub fn ActorsHost::close(self : ActorsHost) -> Unit {
       None => ()
     }
   }
+  self.notify_exit_listeners_once(0)
   (self.transport.close)()
 }
 
