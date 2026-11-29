@@ -47,7 +47,7 @@ export const timed = (text: string, now: number) => `[Delivered at ${new Date(no
 
 /// The reasons a failed turn can be taken up again by a press of its notice's 重试 (`retryFailed`), as a person's reply
 /// would: what failed was the provider's or the connection's, or not said (`other`).
-const AGAIN = ["network", "model", "other", "exited"];
+const AGAIN = ["network", "model", "model_unsupported", "other", "exited"];
 
 /// The reasons a failed turn can be resumed by a press of its notice's 继续 (`retryFailed`): clearly external limits or
 /// refusals where the person can resume once ready rather than reporting a still.fail bug.
@@ -180,7 +180,7 @@ export type SessionDeps = {
   /// `model`'s own limit there (that model alone passed over on it): the profile left and the one moved to, when it moved,
   /// `{ retry, credit: true }` when a billed-per-use key should wait and retry before failing over,
   /// or `{ paused: "session_cap", ... }` when only capped accounts remain.
-  spend(key: string, ranOn: string | null, model?: string | null, message?: string): [string, string] | { paused: "session_cap"; profile: string; profileId: string; active: number; cap: number } | { retry: number; credit: true } | null;
+  spend(key: string, ranOn: string | null, model?: string | null, message?: string, reason?: string, tried?: readonly string[]): [string, string] | { paused: "session_cap"; profile: string; profileId: string; active: number; cap: number } | { retry: number; credit: true } | null;
   /// A turn completed on session `key`: clears transient credit-failure strikes on its profile.
   turnSucceeded?(key: string): void;
   /// When session `key`'s profile, its allowance run out, is expected to run again (absent: in an hour).
@@ -842,10 +842,11 @@ export const codexTooOld = (message: string) => /\bmodel requires a newer versio
 /// left read as a mistake (#4365).
 export function failureNotice(outcome: TurnOutcome): string {
   if (outcome.kind !== "failed") return "";
-  const model = outcome.reason === "rate_limit" ? modelLimitOf(outcome.message) : null;
+  const reason = outcome.reason as string;
+  const model = reason === "rate_limit" ? modelLimitOf(outcome.message) : null;
   if (model !== null) return `⚠️ ${withSaid(t("station.notice.modelLimit", { model }), outcome.message)}`;
-  const key = outcome.reason === "rate_limit" ? "rateLimit" : outcome.reason === "other" ? "failed" : outcome.reason;
-  const why = outcome.reason === "model" || outcome.reason === "other" ? firstLine(outcome.message) : "";
+  const key = reason === "rate_limit" ? "rateLimit" : reason === "other" ? "failed" : reason === "model_unsupported" ? "model" : reason;
+  const why = reason === "model" || reason === "model_unsupported" || reason === "other" ? firstLine(outcome.message) : "";
   return `⚠️ ${withSaid(why === "" ? t(`station.notice.${key}`) : t(`station.notice.${key}Why`, { why }), outcome.message)}`;
 }
 
@@ -890,7 +891,8 @@ export function compactFailedNotice(outcome: TurnOutcome & { kind: "failed" }): 
 }
 
 /// A failure's reason in a few words, after what failed ("Couldn't compact the context: …").
-const failureWords = (reason: FailureReason) => t(`station.failure.${reason === "rate_limit" ? "rateLimit" : reason}`);
+const failureWords = (reason: FailureReason | "model_unsupported") =>
+  t(`station.failure.${reason === "rate_limit" ? "rateLimit" : reason === "model_unsupported" ? "model" : reason}`);
 
 /// Why its agent could not start, as its chat is told it: the station's own words as they are (`Said`); else what the
 /// error means where that is the account, the provider or the network, and otherwise only that it could not.

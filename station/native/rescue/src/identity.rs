@@ -24,8 +24,33 @@ pub fn node_id_path(data: &Path) -> PathBuf {
     rescue_dir(data).join("node_id")
 }
 
+pub fn direct_addrs_path(data: &Path) -> PathBuf {
+    rescue_dir(data).join("direct_addrs.json")
+}
+
 pub fn lock_path(data: &Path) -> PathBuf {
     rescue_dir(data).join("rescue.lock")
+}
+
+/// Atomically writes `<data>/rescue/direct_addrs.json` (`0600`) with this daemon's
+/// validated local UDP bind addresses so the co-located main station can sign a
+/// backward-compatible `binding v2` for `describe` without ever mixing its own ports.
+pub fn write_direct_addrs(
+    data: &Path,
+    rescue_id: &str,
+    addrs: &[std::net::SocketAddr],
+    written_at_ms: u64,
+) -> io::Result<()> {
+    ensure_rescue_dir(data)?;
+    let list: Vec<String> = addrs.iter().map(ToString::to_string).collect();
+    let payload = serde_json::json!({
+        "v": 1,
+        "rescueId": rescue_id,
+        "writtenAtMs": written_at_ms,
+        "addrs": list,
+    });
+    let body = format!("{payload}\n");
+    write_atomic_private(&direct_addrs_path(data), body.as_bytes())
 }
 
 pub fn ensure_rescue_dir(data: &Path) -> io::Result<PathBuf> {

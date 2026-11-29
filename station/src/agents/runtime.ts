@@ -127,6 +127,12 @@ export interface AgentSession {
   /// Between turns, its process can no longer take one as it is (an Antigravity CLI process whose borrowed sign-in
   /// runs out): ended and opened again before the next turn. Absent: never.
   outlived?(): boolean;
+  /// When a turn ends on an unnamed runtime termination, whether the process's borrowed sign-in has already reached
+  /// expiry under the turn. Absent: never.
+  signInExpired?(): boolean;
+  /// Explicit credential lease currently bound to this session's process (decoupled from concurrency slot leases).
+  /// Absent or null: externally managed credential with no process-bound expiry.
+  credentialLease?(): CredentialLease | null;
   /// Releases the session; ends the runtime process when it is not shared.
   dispose(): Promise<void>;
   /// What a next station needs to take this session up (its turn's state): written by the session layer at handover.
@@ -257,8 +263,99 @@ export function failureOf(text: string, extra: FailureWords = {}): FailureReason
   return failureRest(text);
 }
 
+/// How a session's runtime process holds its credential, strictly decoupled from concurrency slot leases.
+/// `kind` is the single source of truth for hot-reloadability (`isCredentialLeaseHotReloadable`):
+/// - `hot_reloadable`: credential can be refreshed on disk or via a local door under a running process (e.g. borrowed Codex `auth.json`, borrowed Copilot local door).
+/// - `process_bound`: credential is read once at process start and never hot-reloaded (e.g. borrowed `agy`, wired via `AgySession.credentialLease()`; Claude TUI machine token semantics); process must be evicted before expiry.
+/// - `external`: externally managed or CLI self-refreshed credential with no station-enforced process expiry (e.g. own subscription, API key, env).
+export type CredentialLeaseKind = "hot_reloadable" | "process_bound" | "external";
+
+/// Explicit runtime credential lease bound to a session/process (decoupled from concurrency slots).
+/// Hot-reloadability is derived solely from `kind` via `isCredentialLeaseHotReloadable(lease)` so invalid
+/// combinations (such as `process_bound` with hot-reload enabled) are unrepresentable.
+export type CredentialLease = {
+  profileId: string;
+  kind: CredentialLeaseKind;
+  /// Epoch ms when the leased credential expires (`0` = borrowed with unknown expiry after crash adoption; `null` = no expiry).
+  expiresAtMs: number | null;
+  /// Epoch ms when the process opened on this lease (used by `credentialLeaseLentExpired` anti-loop guard).
+  openedAtMs?: number | null;
+};
+
+/// Single source of truth for whether a credential lease can be hot-reloaded without evicting the runtime process.
+export function isCredentialLeaseHotReloadable(lease: CredentialLease | null | undefined): boolean {
+  return !lease || lease.kind !== "process_bound";
+}
+
+export function externalCredentialLease(profileId: string): CredentialLease {
+  return { profileId, kind: "external", expiresAtMs: null };
+}
+
+export function hotReloadableCredentialLease(profileId: string, expiresAtMs: number | null, openedAtMs?: number | null): CredentialLease {
+  return { profileId, kind: "hot_reloadable", expiresAtMs, ...(openedAtMs !== undefined ? { openedAtMs } : {}) };
+}
+
+export function processBoundCredentialLease(profileId: string, expiresAtMs: number | null, openedAtMs?: number | null): CredentialLease {
+  return { profileId, kind: "process_bound", expiresAtMs, ...(openedAtMs !== undefined ? { openedAtMs } : {}) };
+}
+
+/// Between turns, whether a session's process must be evicted because its non-hot-reloadable credential lease
+/// is within `renewMarginMs` of expiry (or has unknown expiry `0` after crash adoption).
+export function credentialLeaseNeedsEviction(lease: CredentialLease | null | undefined, nowMs: number, renewMarginMs: number): boolean {
+  if (!lease || isCredentialLeaseHotReloadable(lease) || lease.expiresAtMs === null) return false;
+  return lease.expiresAtMs - nowMs < renewMarginMs;
+}
+
+/// Whether a credential lease has reached expiry within `expireMarginMs` (including `expiresAtMs === 0` after crash adoption).
+export function credentialLeaseExpired(lease: CredentialLease | null | undefined, nowMs: number, expireMarginMs: number): boolean {
+  if (!lease || lease.expiresAtMs === null) return false;
+  return lease.expiresAtMs - nowMs <= expireMarginMs;
+}
+
+/// Whether a process-bound borrowed lease opened with a known expiry, ran for at least `minRunMs`, and has now expired.
+export function credentialLeaseLentExpired(lease: CredentialLease | null | undefined, nowMs: number, expireMarginMs: number, minRunMs: number): boolean {
+  if (!lease || isCredentialLeaseHotReloadable(lease) || lease.expiresAtMs === null || lease.expiresAtMs <= 0) return false;
+  if (lease.openedAtMs === undefined || lease.openedAtMs === null) return false;
+  return lease.expiresAtMs - nowMs <= expireMarginMs && nowMs - lease.openedAtMs >= minRunMs;
+}
+
+/// Explicit capability table for a runtime driver (backward-compatible: drivers omitting optional methods default to false).
+export type DriverCapabilities = {
+  /// Session reports between-turn process eviction via `outlived()`.
+  outlived: boolean;
+  /// Session classifies unnamed mid-turn terminations as expired borrowed sign-in via `signInExpired()`.
+  signInExpired: boolean;
+  /// Session supports in-process model/effort switching between turns (`retune()` / `session/set_model`).
+  setModel: boolean;
+  /// Driver sends runtime protocol `_meta` on session open/load (e.g. `agy` `_meta.antigravity.systemPrompt.append`,
+  /// `grok` `_meta.rules`; `pi` uses `STILLFAIL_PI_SETUP` env instead and its Pion `opening_meta_json` carries only
+  /// host-side session file paths, so `pi.openMeta` is `false`).
+  openMeta: boolean;
+  /// Driver classifies runtime-emitted plain-text warning lines as turn failures (`noticeFailure()`).
+  noticeFailure: boolean;
+};
+
+export const DRIVER_CAPABILITIES: Readonly<Record<RuntimeKind, DriverCapabilities>> = {
+  claude: { outlived: true, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  codex: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  dsh: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
+  grok: { outlived: false, signInExpired: false, setModel: true, openMeta: true, noticeFailure: false },
+  cursor: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  devin: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  hermes: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
+  agy: { outlived: true, signInExpired: true, setModel: true, openMeta: true, noticeFailure: true },
+  pi: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
+  copilot: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+};
+
+export function driverCapabilities(runtime: RuntimeKind): DriverCapabilities {
+  return DRIVER_CAPABILITIES[runtime];
+}
+
 export interface AgentDriver {
   runtime(): RuntimeKind;
+  /// Explicit driver capability table. Optional for backward compatibility with drivers that do not declare one.
+  capabilities?(): DriverCapabilities;
   open(options: OpenOptions, events: (event: RuntimeEvent) => void): Promise<AgentSession>;
   /// Takes up a session whose process a runner kept: `snapshot` as the previous station left it, or null after a crash
   /// (then what the runner kept unread says where the turn is). What it does comes to `events` from now on.

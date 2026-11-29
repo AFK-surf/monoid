@@ -36,6 +36,54 @@ const TRIM_INTERVAL: Duration = Duration::from_secs(60);
 const RELAY_SYNC_INTERVAL: Duration = Duration::from_secs(15);
 const REJECT_AUDIT_WINDOW: Duration = Duration::from_secs(60);
 const REJECT_AUDIT_MAX_PEERS: usize = 256;
+/// Refresh interval for `<data>/rescue/direct_addrs.json` (`binding v2` TTL is 24h;
+/// refreshing every 6h proves daemon liveness without churning disk on every 60s tick).
+const DIRECT_ADDRS_REFRESH_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+pub(crate) struct DirectAddrsSyncState {
+    last_addrs: Vec<SocketAddr>,
+    last_written: Option<Instant>,
+}
+
+impl DirectAddrsSyncState {
+    pub(crate) fn new() -> Self {
+        Self {
+            last_addrs: Vec::new(),
+            last_written: None,
+        }
+    }
+
+    /// Writes `next_addrs` when not yet persisted, when the candidate set changed, or when
+    /// `DIRECT_ADDRS_REFRESH_INTERVAL` has elapsed since the last successful write.
+    /// In-memory state advances only on `Ok(())` so transient write errors retry on the next tick.
+    pub(crate) fn maybe_sync<E, F>(&mut self, next_addrs: Vec<SocketAddr>, now: Instant, write_fn: F) -> bool
+    where
+        E: std::fmt::Display,
+        F: FnOnce(&[SocketAddr]) -> Result<(), E>,
+    {
+        let needs_write = match self.last_written {
+            None => true,
+            Some(last_written) => {
+                next_addrs != self.last_addrs
+                    || now.saturating_duration_since(last_written) >= DIRECT_ADDRS_REFRESH_INTERVAL
+            }
+        };
+        if !needs_write {
+            return false;
+        }
+        match write_fn(&next_addrs) {
+            Ok(()) => {
+                self.last_addrs = next_addrs;
+                self.last_written = Some(now);
+                true
+            }
+            Err(e) => {
+                eprintln!("stillfail-rescue: failed to write direct_addrs.json: {e}");
+                false
+            }
+        }
+    }
+}
 
 /// Per-peer rate limiter for rejected connection/stream audit entries so a flood
 /// from unauthorized iroh nodes cannot drown out legitimate audit history or grow RAM.
@@ -261,13 +309,14 @@ pub async fn bind_endpoint(
     Ok((ep, relay_state))
 }
 
-pub async fn serve(
+pub(crate) async fn serve(
     endpoint: Endpoint,
     mut relay_state: RelayState,
     trust: Arc<TrustStore>,
     audit: Arc<AuditLog>,
     ops: Arc<OpsContext>,
     mut shutdown: watch::Receiver<ShutdownMode>,
+    mut direct_addrs_sync: DirectAddrsSyncState,
 ) -> ShutdownMode {
     let mut trim_tick = tokio::time::interval(TRIM_INTERVAL);
     trim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -287,11 +336,30 @@ pub async fn serve(
     let active_conn_slots = Arc::new(Semaphore::new(MAX_ACTIVE_CONNS));
     let reject_limiter = Arc::new(RejectAuditLimiter::new());
 
+    let direct_policy = crate::direct::DirectDialPolicy {
+        allow_loopback: relay_state.disabled,
+    };
+    let mut addr_watcher = endpoint.watch_addr();
+
     loop {
         tokio::select! {
             _ = shutdown.changed() => {
                 if *shutdown.borrow() != ShutdownMode::Running {
                     break;
+                }
+            }
+            addr_res = addr_watcher.updated() => {
+                if let Ok(next_addr) = addr_res {
+                    let raw: Vec<String> = next_addr.ip_addrs().map(ToString::to_string).collect();
+                    let next_direct = crate::direct::validate_direct_candidates(&raw, direct_policy).accepted;
+                    direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
+                        crate::identity::write_direct_addrs(
+                            &ops.data_dir,
+                            &ops.rescue_id,
+                            addrs,
+                            now_ms(),
+                        )
+                    });
                 }
             }
             _ = &mut stability_sleep, if !elapsed_60s => {
@@ -306,6 +374,16 @@ pub async fn serve(
             }
             _ = trim_tick.tick() => {
                 linux_malloc_trim();
+                let raw: Vec<String> = endpoint.addr().ip_addrs().map(ToString::to_string).collect();
+                let next_direct = crate::direct::validate_direct_candidates(&raw, direct_policy).accepted;
+                direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
+                    crate::identity::write_direct_addrs(
+                        &ops.data_dir,
+                        &ops.rescue_id,
+                        addrs,
+                        now_ms(),
+                    )
+                });
             }
             _ = relay_tick.tick() => {
                 let (ins, rem) = sync_endpoint_relays(&endpoint, &trust, &mut relay_state).await;
@@ -345,10 +423,42 @@ pub async fn serve(
     mode
 }
 
+fn chosen_way(ways: &[(bool, bool, u64)]) -> Option<usize> {
+    if let Some(i) = ways.iter().position(|w| w.0) {
+        return Some(i);
+    }
+    let busiest = ways
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.2 > 0)
+        .max_by_key(|(i, w)| (!w.1, w.2, std::cmp::Reverse(*i)));
+    if let Some((i, _)) = busiest {
+        return Some(i);
+    }
+    (ways.len() == 1 || (!ways.is_empty() && ways.iter().all(|w| !w.1))).then_some(0)
+}
+
+/// Classifies the active transport path of an iroh connection (`"direct"`, `"relay"`, or `"unknown"`),
+/// matching `station/native/mesh/src/lib.rs`'s `chosen_way` semantics 1:1.
+pub fn connection_path_kind(conn: &iroh::endpoint::Connection) -> &'static str {
+    let paths = conn.paths();
+    let ways: Vec<_> = paths.iter().collect();
+    let summary: Vec<(bool, bool, u64)> = ways
+        .iter()
+        .map(|p| (p.is_selected(), p.is_relay(), p.stats().udp_tx.datagrams))
+        .collect();
+    match chosen_way(&summary) {
+        Some(i) if ways[i].is_relay() => "relay",
+        Some(_) => "direct",
+        None => "unknown",
+    }
+}
+
 fn record_rejected_audit(
     audit: &AuditLog,
     limiter: &RejectAuditLimiter,
     remote_id: &str,
+    path: Option<&str>,
     op: &str,
     reason: &str,
 ) {
@@ -362,6 +472,7 @@ fn record_rejected_audit(
             ts_ms: 0,
             remote_id,
             workspace: None,
+            path,
             admitted: false,
             op,
             summary: summary.as_deref(),
@@ -391,11 +502,12 @@ async fn handle_incoming(
         }
     };
     let remote_id = hex::encode(conn.remote_id().as_bytes());
+    let conn_path = connection_path_kind(&conn);
     let workspace = match trust.admit(&remote_id) {
         Admission::Allowed { workspace } => workspace,
         Admission::Denied(reason) => {
             drop(hs_permit);
-            record_rejected_audit(&audit, &reject_limiter, &remote_id, "connect", reason);
+            record_rejected_audit(&audit, &reject_limiter, &remote_id, Some(conn_path), "connect", reason);
             conn.close(403u32.into(), reason.as_bytes());
             return;
         }
@@ -411,6 +523,7 @@ async fn handle_incoming(
         ts_ms: 0,
         remote_id: &remote_id,
         workspace: Some(&workspace),
+        path: Some(conn_path),
         admitted: true,
         op: "connect",
         summary: None,
@@ -427,11 +540,12 @@ async fn handle_incoming(
             Ok(pair) => pair,
             Err(_) => break,
         };
+        let stream_path = connection_path_kind(&conn);
         // Re-check admission on every stream so mid-connection revocation or rig downgrade takes effect immediately.
         let workspace = match trust.admit(&remote_id) {
             Admission::Allowed { workspace } => workspace,
             Admission::Denied(reason) => {
-                record_rejected_audit(&audit, &reject_limiter, &remote_id, "stream", reason);
+                record_rejected_audit(&audit, &reject_limiter, &remote_id, Some(stream_path), "stream", reason);
                 let _ = write_response(&mut send, &crate::proto::ResponseHead::err(reason), &[]).await;
                 let _ = send.finish();
                 conn.close(403u32.into(), reason.as_bytes());
@@ -464,6 +578,7 @@ async fn handle_incoming(
                         ts_ms: 0,
                         remote_id: &remote_id,
                         workspace: Some(&workspace),
+                        path: Some(stream_path),
                         admitted: true,
                         op: &op_name,
                         summary: outcome.summary.as_deref(),
@@ -482,6 +597,7 @@ async fn handle_incoming(
                         ts_ms: 0,
                         remote_id: &remote_id,
                         workspace: Some(&workspace),
+                        path: Some(stream_path),
                         admitted: true,
                         op: "decode",
                         summary: None,
@@ -587,7 +703,15 @@ mod tests {
         .unwrap();
         let srv_addr = srv_ep.addr();
         let (tx, rx) = watch::channel(ShutdownMode::Running);
-        let srv_task = tokio::spawn(serve(srv_ep, srv_relays, trust.clone(), audit.clone(), ops.clone(), rx));
+        let srv_task = tokio::spawn(serve(
+            srv_ep,
+            srv_relays,
+            trust.clone(),
+            audit.clone(),
+            ops.clone(),
+            rx,
+            DirectAddrsSyncState::new(),
+        ));
 
         // 1. Authorized peer dials and executes ping + diag + exec.
         let cli_ok = Endpoint::builder(Minimal)
@@ -851,5 +975,131 @@ mod tests {
 
         // Smoke-build the QuicTransportConfig to confirm all builder settings are valid.
         let _cfg = rescue_transport_config();
+    }
+
+    #[test]
+    fn direct_addrs_sync_refreshes_written_at_after_6h_without_churn() {
+        let data = temp_data("direct-refresh");
+        let rescue_id = hex::encode([0x44u8; 32]);
+        let addrs: Vec<SocketAddr> = vec!["198.51.100.10:4242".parse().unwrap()];
+        let t0 = Instant::now();
+        let wall0: u64 = 1_795_900_000_000;
+
+        let mut state = DirectAddrsSyncState::new();
+        let mut writes = 0usize;
+        assert!(state.maybe_sync(addrs.clone(), t0, |a| {
+            writes += 1;
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall0)
+        }));
+        assert_eq!(writes, 1);
+
+        // Before 6h with unchanged addresses: no disk write.
+        let before_6h = t0 + DIRECT_ADDRS_REFRESH_INTERVAL - Duration::from_secs(1);
+        let wrote = state.maybe_sync(addrs.clone(), before_6h, |a| {
+            writes += 1;
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall0 + 1000)
+        });
+        assert!(!wrote);
+        assert_eq!(writes, 1);
+
+        // At >= 6h with unchanged addresses: refreshes writtenAtMs to prove daemon liveness.
+        let at_6h = t0 + DIRECT_ADDRS_REFRESH_INTERVAL;
+        let wall_6h = wall0 + DIRECT_ADDRS_REFRESH_INTERVAL.as_millis() as u64;
+        let wrote = state.maybe_sync(addrs.clone(), at_6h, |a| {
+            writes += 1;
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall_6h)
+        });
+        assert!(wrote);
+        assert_eq!(writes, 2);
+        let parsed: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(crate::identity::direct_addrs_path(&data)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed["writtenAtMs"].as_u64(), Some(wall_6h));
+
+        // Immediately after refresh (e.g. next 60s trim_tick): no churn.
+        let wrote = state.maybe_sync(addrs.clone(), at_6h + TRIM_INTERVAL, |a| {
+            writes += 1;
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall_6h + 60_000)
+        });
+        assert!(!wrote);
+        assert_eq!(writes, 2);
+
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn direct_addrs_sync_does_not_advance_state_on_write_error_and_retries() {
+        let addrs_v1: Vec<SocketAddr> = vec!["198.51.100.10:4242".parse().unwrap()];
+        let addrs_v2: Vec<SocketAddr> = vec!["198.51.100.20:4242".parse().unwrap()];
+        let t0 = Instant::now();
+        let mut state = DirectAddrsSyncState::new();
+        assert!(state.maybe_sync(addrs_v1.clone(), t0, |_| Ok::<(), &str>(())));
+
+        // Address change fails to write: memory state must stay at addrs_v1 / Some(t0).
+        let t1 = t0 + TRIM_INTERVAL;
+        let wrote = state.maybe_sync(addrs_v2.clone(), t1, |_| Err::<(), &str>("disk full"));
+        assert!(!wrote);
+        assert_eq!(state.last_addrs, addrs_v1);
+        assert_eq!(state.last_written, Some(t0));
+
+        // Next tick retries with addrs_v2 and succeeds: memory state advances.
+        let t2 = t1 + TRIM_INTERVAL;
+        let mut seen = Vec::new();
+        let wrote = state.maybe_sync(addrs_v2.clone(), t2, |a| {
+            seen.extend_from_slice(a);
+            Ok::<(), &str>(())
+        });
+        assert!(wrote);
+        assert_eq!(seen, addrs_v2);
+        assert_eq!(state.last_addrs, addrs_v2);
+        assert_eq!(state.last_written, Some(t2));
+
+        // Periodic 6h refresh fails to write: last_written must stay at Some(t2) so next tick retries.
+        let t3 = t2 + DIRECT_ADDRS_REFRESH_INTERVAL;
+        let wrote = state.maybe_sync(addrs_v2.clone(), t3, |_| Err::<(), &str>("io timeout"));
+        assert!(!wrote);
+        assert_eq!(state.last_written, Some(t2));
+
+        let t4 = t3 + TRIM_INTERVAL;
+        let wrote = state.maybe_sync(addrs_v2.clone(), t4, |_| Ok::<(), &str>(()));
+        assert!(wrote);
+        assert_eq!(state.last_written, Some(t4));
+    }
+
+    #[test]
+    fn direct_addrs_sync_initial_write_failure_retries_on_next_tick_with_unchanged_addrs() {
+        let data = temp_data("direct-init-retry");
+        let rescue_id = hex::encode([0x55u8; 32]);
+        let addrs: Vec<SocketAddr> = vec!["198.51.100.30:4242".parse().unwrap()];
+        let t0 = Instant::now();
+        let wall1: u64 = 1_795_900_060_000;
+        let mut state = DirectAddrsSyncState::new();
+
+        // Initial startup write fails: last_written remains None.
+        let wrote = state.maybe_sync(addrs.clone(), t0, |_| Err::<(), &str>("disk temporarily ro"));
+        assert!(!wrote);
+        assert_eq!(state.last_written, None);
+        assert!(!crate::identity::direct_addrs_path(&data).exists());
+
+        // One minute later (well before 6h) with unchanged addresses and disk recovered: retries immediately.
+        let t1 = t0 + TRIM_INTERVAL;
+        let wrote = state.maybe_sync(addrs.clone(), t1, |a| {
+            crate::identity::write_direct_addrs(&data, &rescue_id, a, wall1)
+        });
+        assert!(wrote);
+        assert_eq!(state.last_addrs, addrs);
+        assert_eq!(state.last_written, Some(t1));
+        let parsed: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(crate::identity::direct_addrs_path(&data)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(parsed["writtenAtMs"].as_u64(), Some(wall1));
+
+        // Subsequent tick with unchanged addresses does not churn.
+        let wrote = state.maybe_sync(addrs.clone(), t1 + TRIM_INTERVAL, |_| Ok::<(), &str>(()));
+        assert!(!wrote);
+
+        let _ = fs::remove_dir_all(&data);
     }
 }

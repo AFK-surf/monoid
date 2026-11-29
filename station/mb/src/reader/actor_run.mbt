@@ -2078,6 +2078,9 @@ async fn Actors::start_turn(
   if kind != "auth_retry" {
     a.auth_tried = []
   }
+  if kind != "model_retry" {
+    a.model_unsupported_tried = []
+  }
   self.start_turn_body(a, kind, text, by, retry_about, delivery, passive, notices_taken, fresh) catch {
     e => {
       let turn = a.turn
@@ -3079,6 +3082,10 @@ async fn Actors::on_turn_ended(self : Actors, a : Actor, generation : Int, outco
   if !refused {
     a.auth_tried = []
   }
+  let model_unsupported = kind == "failed" && reason == "model_unsupported" && !stop_requested && turn is Some({ declared: None, .. })
+  if !model_unsupported {
+    a.model_unsupported_tried = []
+  }
   let had_steered = a.steered.length() > 0
   // A turn that already declared its end state (all_done, need_human, waiting) only needed the runtime's trailing LLM
   // call to emit unread closing text. If that call fails with auth (an hourly borrowed token expiring right after
@@ -3371,6 +3378,71 @@ async fn Actors::on_turn_ended(self : Actors, a : Actor, generation : Int, outco
     self.set_agent(a, None)
     self.end_process(a, agent)
     self.notify_store(a)
+  }
+  if model_unsupported && !self.held(a) && turn is Some(t) && a.model_unsupported_tried.length() < AUTH_TRIED_MOST {
+    a.nudges = 0
+    let tried_before = Json::array(a.model_unsupported_tried.map(jstr))
+    match a.profile {
+      String(p) if p != "" =>
+        if !a.model_unsupported_tried.contains(p) {
+          a.model_unsupported_tried.push(p)
+        }
+      _ => ()
+    }
+    let moved = self.deps(a, "spend", [jstr(a.key), a.profile, Json::null(), jstr(message), jstr("model_unsupported"), tried_before]) catch {
+      e => {
+        self.log(a, "warn", "could not move off a profile that rejected the model", fields={ "error": jstr(e.to_string()) })
+        Json::null()
+      }
+    }
+    if moved is Array(m) {
+      let agent = a.agent
+      self.set_agent(a, None)
+      self.end_process(a, agent)
+      ignore(self.requeue_unread_steered(a))
+      self.log(a, "info", "model unsupported on profile; going on on another profile", fields={ "from": m[0], "to": m[1] })
+      a.refill = None
+      let retry_text = if a.turn_text != "" { a.turn_text } else { self.words(a, "GO_ON_AFTER_FAILED") }
+      if self.max_concurrent_turns > 0 && self.active_turn_slots() > self.max_concurrent_turns {
+        a.queued_retry = Some({ kind: "model_retry", text: retry_text, by: t.by, codex_retried: t.codex_retried, passive: false, fresh: false })
+        self.enqueue_turn_wait(a)
+        return
+      }
+      self.start_turn(a, "model_retry", retry_text, by=t.by)
+      if a.turn is Some(nt) {
+        if t.codex_retried {
+          nt.codex_retried = true
+        }
+        if self.has_pending(a) {
+          self.pump(a)
+        }
+        if a.notices.length() > 0 {
+          self.give_notices(a)
+        }
+      }
+      return
+    }
+    if moved is Object(o) && str_of(o.get("paused")) == Some("session_cap") {
+      let agent = a.agent
+      self.set_agent(a, None)
+      self.end_process(a, agent)
+      ignore(self.requeue_unread_steered(a))
+      a.refill = None
+      let retry_text = if a.turn_text != "" { a.turn_text } else { self.words(a, "GO_ON_AFTER_FAILED") }
+      a.queued_retry = Some({ kind: "model_retry", text: retry_text, by: t.by, codex_retried: t.codex_retried, passive: false, fresh: false })
+      self.pause_for_session_cap(
+        a,
+        str_of(o.get("profile")).unwrap_or(""),
+        num_of(o.get("active")).unwrap_or(0.0).to_int(),
+        num_of(o.get("cap")).unwrap_or(0.0).to_int(),
+        o.get("protection") is Some(True),
+        "model_retry",
+        t.by,
+        None,
+      )
+      return
+    }
+    a.model_unsupported_tried = []
   }
   let spent = kind == "failed" && reason == "rate_limit"
   if !spent {

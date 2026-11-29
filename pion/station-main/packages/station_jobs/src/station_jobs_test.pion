@@ -3087,3 +3087,28 @@ test "queued small task persists across handover, reports queue_info, preserves 
     None => panic("missing k-node-ts")
   }
 }
+
+test "upkeep_state v2 resets idleMeasured on upgrade to v3 while preserving timestamps" {
+  let mfs = MemFs::new(10000L)
+  let fs = mfs.to_port()
+  mfs.put_dir("/data", 1L, 10000L)
+  mfs.put_file(
+    "/data/upkeep-state.json",
+    "{\"idleMeasuredVersion\":2,\"idleMeasured\":{\"s-old\":1000},\"lastRepoBranchesAt\":111,\"lastOrphanRoomsAt\":222,\"lastFullRelieveAt\":333,\"lastArchiveUpkeepAt\":444,\"lastExternalCachesAt\":555}",
+    10000L,
+  )
+  let st = read_upkeep_state(fs, "/data")
+  expect(st.idle_measured_keys.length() == 0, "v2 idleMeasured cleared on upgrade to v3")
+  expect(st.last_repo_branches_at == Some(111L), "lastRepoBranchesAt preserved")
+  expect(st.last_orphan_rooms_at == Some(222L), "lastOrphanRoomsAt preserved")
+  expect(st.last_full_relieve_at == Some(333L), "lastFullRelieveAt preserved")
+  expect(st.last_archive_upkeep_at == Some(444L), "lastArchiveUpkeepAt preserved")
+  expect(st.last_external_caches_at == Some(555L), "lastExternalCachesAt preserved")
+
+  let patch = UpkeepStatePatch::{ ..empty_upkeep_patch(), idle_measured: Some((["s-old"], [1000L])) }
+  expect(patch_upkeep_state(fs, "/data", patch, 42), "patch upgrades v2 state file to v3")
+  let upgraded = read_upkeep_state(fs, "/data")
+  expect(upgraded.idle_measured_version == 3, "upgraded to IDLE_MEASURED_VERSION 3")
+  expect(upgraded.idle_measured_keys.length() == 1 && upgraded.idle_measured_keys[0] == "s-old", "new idleMeasured persisted")
+  expect(upgraded.last_archive_upkeep_at == Some(444L), "timestamps preserved after upgrade")
+}

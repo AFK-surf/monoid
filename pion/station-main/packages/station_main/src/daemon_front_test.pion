@@ -1,0 +1,688 @@
+// Contract and unit tests for:
+// 1. `event_domain.pion`: exhaustive pairwise non-overlapping interval check across all 23
+//    `EventDomain` slots, full-range round-trip encode/decode reversibility, explicit overflow/
+//    underflow/unregistered-slot errors, and exact parity with exported subsystem constants.
+// 2. `daemon_core.pion` + `front_wire`: `TypedFrontClient` byte-for-byte parity with all 32 ops
+//    in `station/test/front-wire-golden.json`, `daemon_core` typed ask builders, strict
+//    `ConnClose` (`"conn.close"`) vs `ShutdownClient` (`"close"`) isolation, error reply
+//    propagation, `meshScopes` cap, and disconnect/reconnect lifecycle.
+
+import "base_codec"
+import "front_wire"
+import "mesh_door"
+import "station_cloud"
+import "station_mesh"
+import "station_pool"
+import "station_whole"
+
+extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
+extern "C" fn fgetc(f : Ptr) -> Int
+extern "C" fn fclose(f : Ptr) -> Int
+
+fn df_try_read_file_libc(path : String) -> Option[String] {
+  let mode = "rb"
+  let f = fopen(path.as_cstr(), mode.as_cstr())
+  let _ = path.length()
+  let _ = mode.length()
+  if ptr_is_null(f) {
+    return None
+  }
+  let sb = StringBuilder::new()
+  while true {
+    let ch = fgetc(f)
+    if ch < 0 {
+      break
+    }
+    sb.write_byte((ch & 0xFF) as Byte)
+  }
+  let _ = fclose(f)
+  Some(sb.to_string())
+}
+
+fn df_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("daemon_front_test failed: " + msg)
+  }
+}
+
+fn df_str_eq(actual : String, expected : String, label : String) -> Unit {
+  if actual != expected {
+    panic(label + ": expected=" + expected + " actual=" + actual)
+  }
+}
+
+fn df_bytes_to_str(b : Bytes) -> String {
+  bytes_to_str_local(b, b.length())
+}
+
+fn df_strip_trailing_nl(s : String) -> String {
+  let b = s.to_bytes()
+  if b.length() > 0 && (b[b.length() - 1].to_int() & 0xFF) == 10 {
+    bytes_to_str_local(b, b.length() - 1)
+  } else {
+    s
+  }
+}
+
+fn df_read_golden_fixture() -> String {
+  let candidates = [
+    "station/test/front-wire-golden.json",
+    "../../station/test/front-wire-golden.json",
+    "../../../station/test/front-wire-golden.json",
+    "../../../../station/test/front-wire-golden.json",
+  ]
+  for i in 0..<candidates.length() {
+    match df_try_read_file_libc(candidates[i]) {
+      Some(s) => return s
+      None => ()
+    }
+  }
+  panic("could not locate station/test/front-wire-golden.json")
+}
+
+fn df_json_field(obj : base_codec::Json, key : String) -> base_codec::Json {
+  match base_codec::json_get(obj, key) {
+    Some(v) => v
+    None => base_codec::json_null()
+  }
+}
+
+// ── EventDomain static interval & round-trip tests ──
+
+test "event_domain: all 23 domains are pairwise strictly disjoint and match live subsystem constants" {
+  match verify_event_domains_disjoint() {
+    Ok(_) => ()
+    Err(e) => panic("verify_event_domains_disjoint failed: " + e)
+  }
+
+  let domains = all_event_domains()
+  df_assert(domains.length() == 23, "expected 23 registered EventDomain variants")
+
+  // Verify strict ascending contiguous slots 0..22 with exact width 1<<32 and pairwise non-overlap.
+  for i in 0..<domains.length() {
+    let di = domains[i]
+    df_assert(event_domain_slot(di) == i.to_int64(), "slot index matches position for " + event_domain_name(di))
+    let bi = event_domain_base(di)
+    let ei = event_domain_end(di)
+    df_assert(bi == (i.to_int64() << 32), "base == slot << 32 for " + event_domain_name(di))
+    df_assert(ei == ((i.to_int64() + 1L) << 32), "end == (slot + 1) << 32 for " + event_domain_name(di))
+    df_assert(ei - bi == EVENT_DOMAIN_STRIDE, "interval width == 1<<32 for " + event_domain_name(di))
+    for j in (i + 1)..<domains.length() {
+      let dj = domains[j]
+      let bj = event_domain_base(dj)
+      let ej = event_domain_end(dj)
+      df_assert(ei <= bj || ej <= bi, "overlap between " + event_domain_name(di) + " and " + event_domain_name(dj))
+    }
+  }
+
+  // Exact alignment with daemon_core fixed CoreControl IDs.
+  df_assert(EV_CTRL == 10L && event_domain_contains(EventDomain::CoreControl, EV_CTRL), "EV_CTRL == 10")
+  df_assert(EV_SIG == 11L && event_domain_contains(EventDomain::CoreControl, EV_SIG), "EV_SIG == 11")
+  df_assert(EV_RUN_WATCH == 12L && event_domain_contains(EventDomain::CoreControl, EV_RUN_WATCH), "EV_RUN_WATCH == 12")
+  df_assert(EV_CONFIG_WATCH == 13L && event_domain_contains(EventDomain::CoreControl, EV_CONFIG_WATCH), "EV_CONFIG_WATCH == 13")
+  df_assert(EV_MESH_WATCH == 14L && event_domain_contains(EventDomain::CoreControl, EV_MESH_WATCH), "EV_MESH_WATCH == 14")
+
+  // Exact alignment with every exported subsystem event_id base/end across station_main, station_whole, station_pool.
+  df_assert(event_domain_base(EventDomain::LiveRunner) == LIVE_RUNNER_EV_BASE, "LiveRunner matches LIVE_RUNNER_EV_BASE")
+  df_assert(event_domain_base(EventDomain::Upkeep) == UPKEEP_EVENT_ID_BASE, "Upkeep matches UPKEEP_EVENT_ID_BASE")
+  df_assert(event_domain_base(EventDomain::Mdns) == station_whole::MDNS_EVENT_ID_BASE, "Mdns matches MDNS_EVENT_ID_BASE")
+  df_assert(
+    event_domain_base(EventDomain::SecretRun) == SECRET_RUN_EVENT_BASE &&
+    event_domain_end(EventDomain::SecretRun) == SECRET_RUN_EVENT_END,
+    "SecretRun matches SECRET_RUN_EVENT_BASE..END",
+  )
+  df_assert(event_domain_base(EventDomain::McpFsync) == station_whole::MCP_FSYNC_EVENT_BASE, "McpFsync matches MCP_FSYNC_EVENT_BASE")
+  df_assert(
+    event_domain_base(EventDomain::ProjectsWs) == PROJECTS_WS_EVENT_BASE &&
+    event_domain_end(EventDomain::ProjectsWs) == PROJECTS_WS_EVENT_END,
+    "ProjectsWs matches PROJECTS_WS_EVENT_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::AccountsLive) == station_whole::ACCOUNTS_LIVE_EVENT_BASE &&
+    event_domain_end(EventDomain::AccountsLive) == station_whole::ACCOUNTS_LIVE_EVENT_END,
+    "AccountsLive matches ACCOUNTS_LIVE_EVENT_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::UpdatesRestore) == UPDATES_RESTORE_EVENT_BASE &&
+    event_domain_end(EventDomain::UpdatesRestore) == UPDATES_RESTORE_EVENT_END,
+    "UpdatesRestore matches UPDATES_RESTORE_EVENT_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::ManagedMcp) == station_whole::MANAGED_MCP_EVENT_BASE &&
+    event_domain_end(EventDomain::ManagedMcp) == station_whole::MANAGED_MCP_EVENT_END,
+    "ManagedMcp matches MANAGED_MCP_EVENT_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::ReplicaRunner) == REPLICA_RUNNER_EVENT_BASE &&
+    event_domain_end(EventDomain::ReplicaRunner) == REPLICA_RUNNER_EVENT_END,
+    "ReplicaRunner matches REPLICA_RUNNER_EVENT_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::PeerVault) == PEER_VAULT_EV_BASE &&
+    event_domain_end(EventDomain::PeerVault) == PEER_VAULT_EV_END,
+    "PeerVault matches PEER_VAULT_EV_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::MemoryWatch) == MEMORY_WATCH_EV_BASE &&
+    event_domain_end(EventDomain::MemoryWatch) == MEMORY_WATCH_EV_END,
+    "MemoryWatch matches MEMORY_WATCH_EV_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::Pool) == POOL_EVENTS_FROM &&
+    event_domain_end(EventDomain::Pool) == POOL_EVENTS_TO &&
+    POOL_EVENTS_FROM == station_pool::POOL_EVENT_BASE &&
+    POOL_EVENTS_TO == station_pool::POOL_EVENT_END,
+    "Pool matches POOL_EVENTS_FROM..TO and station_pool::POOL_EVENT_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::DirsyncGit) == DIRSYNC_GIT_EV_BASE &&
+    event_domain_end(EventDomain::DirsyncGit) == DIRSYNC_GIT_EV_END,
+    "DirsyncGit matches DIRSYNC_GIT_EV_BASE..END",
+  )
+  df_assert(
+    event_domain_base(EventDomain::DirsyncFsync) == DIRSYNC_FSYNC_EV_BASE &&
+    event_domain_end(EventDomain::DirsyncFsync) == DIRSYNC_FSYNC_EV_END,
+    "DirsyncFsync matches DIRSYNC_FSYNC_EV_BASE..END",
+  )
+}
+
+test "event_domain: full-range round-trip encode/decode and strict overflow/underflow rejection" {
+  let domains = all_event_domains()
+  let sample_locals : Array[Int64] = [
+    0L,
+    1L,
+    10L,
+    14L,
+    255L,
+    65535L,
+    2147483647L,
+    EVENT_LOCAL_ID_MAX - 1L,
+    EVENT_LOCAL_ID_MAX,
+  ]
+
+  for i in 0..<domains.length() {
+    let dom = domains[i]
+    for li in 0..<sample_locals.length() {
+      let local_id = sample_locals[li]
+      let encoded = match encode_event_id(dom, local_id) {
+        Ok(v) => v
+        Err(e) => panic("encode_event_id failed for " + event_domain_name(dom) + ": " + e)
+      }
+      df_assert(event_domain_contains(dom, encoded), "encoded id must be contained in its own domain")
+      // Must NOT match any other domain.
+      for j in 0..<domains.length() {
+        if j != i {
+          df_assert(
+            !event_domain_contains(domains[j], encoded),
+            "encoded id leaked from " + event_domain_name(dom) + " into " + event_domain_name(domains[j]),
+          )
+        }
+      }
+      match decode_event_id(encoded) {
+        Ok((dec_dom, dec_local)) => {
+          df_assert(
+            event_domain_slot(dec_dom) == event_domain_slot(dom),
+            "decoded domain mismatch for " + event_domain_name(dom),
+          )
+          df_assert(dec_local == local_id, "decoded local_id mismatch for " + event_domain_name(dom))
+        }
+        Err(e) => panic("decode_event_id failed for " + event_domain_name(dom) + ": " + e)
+      }
+    }
+
+    // Half-open boundary checks: base - 1 and end must never be contained in `dom`.
+    df_assert(!event_domain_contains(dom, event_domain_base(dom) - 1L), "base - 1 must be outside domain")
+    df_assert(!event_domain_contains(dom, event_domain_end(dom)), "end must be outside domain")
+
+    // Overflow & underflow local_id MUST return Err instead of colliding into adjacent domain.
+    let bad_locals : Array[Int64] = [-1L, -42L, EVENT_LOCAL_ID_MAX + 1L, EVENT_DOMAIN_STRIDE + 7L, EVENT_DOMAIN_STRIDE * 3L]
+    for bi in 0..<bad_locals.length() {
+      match encode_event_id(dom, bad_locals[bi]) {
+        Ok(v) => panic("expected out-of-bounds local_id to fail, got " + v.to_string())
+        Err(_) => ()
+      }
+    }
+  }
+
+  // Negative and unregistered domain slots must fail decode_event_id.
+  match decode_event_id(-1L) {
+    Err(_) => ()
+    Ok(_) => panic("negative event_id must fail decode_event_id")
+  }
+  match decode_event_id(23L << 32) {
+    Err(_) => ()
+    Ok(_) => panic("unregistered slot 23 must fail decode_event_id")
+  }
+  match decode_event_id(99L << 32) {
+    Err(_) => ()
+    Ok(_) => panic("unregistered slot 99 must fail decode_event_id")
+  }
+}
+
+// ── front_wire / TypedFrontClient golden & contract tests ──
+
+test "daemon_front: TypedFrontClient matches all 32 ops in station/test/front-wire-golden.json byte-for-byte" {
+  let raw = df_read_golden_fixture()
+  let root = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("invalid golden json: " + e)
+  }
+
+  let valid_arr = match df_json_field(root, "valid") {
+    base_codec::Json::Arr(items) => items
+    _ => panic("golden fixture missing valid array")
+  }
+  df_assert(valid_arr.length() == 32, "golden fixture must have all 32 front ops")
+
+  let client = TypedFrontClient::new()
+  for i in 0..<valid_arr.length() {
+    let entry = valid_arr[i]
+    let want_id = match df_json_field(entry, "id") {
+      base_codec::Json::Num(n, _) => n.to_int64()
+      _ => panic("golden entry missing numeric id")
+    }
+    let want_op = match df_json_field(entry, "op") {
+      base_codec::Json::Str(s) => s
+      _ => panic("golden entry missing op")
+    }
+    let want_wire = match df_json_field(entry, "wire") {
+      base_codec::Json::Str(s) => s
+      _ => panic("golden entry missing wire")
+    }
+    let parsed = match base_codec::json_parse(want_wire) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("golden wire parse failed: " + e)
+    }
+    let ask = match front_wire::decode_ask(parsed) {
+      Ok(a) => a
+      Err(e) => panic("front_wire::decode_ask failed for " + want_op + ": " + e)
+    }
+    df_str_eq(front_wire::op_name(ask), want_op, "op_name mismatch")
+
+    let (got_id, wire_bytes) = match client.build_ask(ask) {
+      Ok(pair) => pair
+      Err(e) => panic("TypedFrontClient::build_ask failed for " + want_op + ": " + e)
+    }
+    df_assert(got_id == want_id, "sequential request id mismatch for " + want_op)
+    df_str_eq(df_bytes_to_str(wire_bytes), want_wire + "\n", "wire line mismatch for " + want_op)
+
+    // Round-trip decode the emitted line back through front_wire::decode_ask.
+    let emitted_line = df_strip_trailing_nl(df_bytes_to_str(wire_bytes))
+    let emitted_json = match base_codec::json_parse(emitted_line) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("emitted json parse failed: " + e)
+    }
+    let redecoded = match front_wire::decode_ask(emitted_json) {
+      Ok(a) => a
+      Err(e) => panic("re-decode failed for " + want_op + ": " + e)
+    }
+    df_str_eq(front_wire::op_name(redecoded), want_op, "re-decoded op mismatch")
+  }
+  df_assert(client.pending_count() == 32, "all 32 asks registered as pending")
+
+  // Compat entries must decode cleanly (forward-compatible with unknown optional fields).
+  let compat_arr = match df_json_field(root, "compat") {
+    base_codec::Json::Arr(items) => items
+    _ => panic("golden fixture missing compat array")
+  }
+  df_assert(compat_arr.length() >= 4, "golden fixture must have >= 4 compat entries")
+  for i in 0..<compat_arr.length() {
+    let entry = compat_arr[i]
+    let want_op = match df_json_field(entry, "op") {
+      base_codec::Json::Str(s) => s
+      _ => panic("compat entry missing op")
+    }
+    let wire = match df_json_field(entry, "wire") {
+      base_codec::Json::Str(s) => s
+      _ => panic("compat entry missing wire")
+    }
+    let parsed = match base_codec::json_parse(wire) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("compat parse failed: " + e)
+    }
+    match front_wire::decode_ask(parsed) {
+      Ok(a) => df_str_eq(front_wire::op_name(a), want_op, "compat op mismatch")
+      Err(e) => panic("compat decode failed: " + e)
+    }
+  }
+
+  // Rejected entries (including close+conn, conn.close without conn, unknown op) must fail with exact errors.
+  let rejected_arr = match df_json_field(root, "rejected") {
+    base_codec::Json::Arr(items) => items
+    _ => panic("golden fixture missing rejected array")
+  }
+  df_assert(rejected_arr.length() >= 7, "golden fixture must have >= 7 rejected entries")
+  for i in 0..<rejected_arr.length() {
+    let entry = rejected_arr[i]
+    let wire = match df_json_field(entry, "wire") {
+      base_codec::Json::Str(s) => s
+      _ => panic("rejected entry missing wire")
+    }
+    let want_err = match df_json_field(entry, "error") {
+      base_codec::Json::Str(s) => s
+      _ => panic("rejected entry missing error")
+    }
+    let parsed = match base_codec::json_parse(wire) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("rejected parse failed: " + e)
+    }
+    match front_wire::decode_ask(parsed) {
+      Ok(_) => panic("expected rejected wire to fail: " + wire)
+      Err(msg) => df_str_eq(msg, want_err, "rejected error mismatch")
+    }
+  }
+}
+
+test "daemon_front: daemon_core typed ask builders decode to exact FrontAsk variants and isolate ConnClose vs ShutdownClient" {
+  let client = TypedFrontClient::new()
+
+  // 1. bind
+  let bind_ask = front_wire::bind_ask(
+    "/tmp/streams-1.sock",
+    "00112233",
+    base_codec::json_obj([
+      ("alpns", base_codec::json_arr([base_codec::json_str(base_codec::hex_encode(station_mesh::PEER_ALPN.to_bytes()))])),
+      ("discovery", base_codec::json_bool(true)),
+    ]),
+  )
+  let (_, bind_bytes) = match client.build_ask(bind_ask) {
+    Ok(p) => p
+    Err(e) => panic("bind build_ask failed: " + e)
+  }
+  let bind_json = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(bind_bytes))) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(bind_json) {
+    Ok(front_wire::FrontAsk::Bind(streams, key_hex, _)) => {
+      df_str_eq(streams, "/tmp/streams-1.sock", "bind streams")
+      df_str_eq(key_hex, "00112233", "bind key")
+    }
+    _ => panic("expected FrontAsk::Bind")
+  }
+
+  // 2. keep & insertRelay & removeRelay
+  let keep_urls = ["https://r1.example.com", "https://r2.example.com"]
+  let (_, keep_bytes) = match client.build_ask(build_front_keep_ask(keep_urls)) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let keep_json = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(keep_bytes))) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(keep_json) {
+    Ok(front_wire::FrontAsk::Keep(args)) => {
+      let legacy_keep = base_codec::json_obj(build_front_keep_args(keep_urls))
+      df_str_eq(
+        base_codec::json_stringify(args),
+        base_codec::json_stringify(df_json_field(legacy_keep, "args")),
+        "keep args parity",
+      )
+    }
+    _ => panic("expected FrontAsk::Keep")
+  }
+
+  let (_, ins_bytes) = match client.build_ask(build_front_insert_relay_ask("https://r3.example.com")) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let ins_json = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(ins_bytes))) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(ins_json) {
+    Ok(front_wire::FrontAsk::InsertRelay(args)) => {
+      df_str_eq(base_codec::json_stringify(args), "{\"url\":\"https://r3.example.com\"}", "insertRelay args")
+    }
+    _ => panic("expected FrontAsk::InsertRelay")
+  }
+
+  let (_, rem_bytes) = match client.build_ask(build_front_remove_relay_ask("https://r1.example.com")) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let rem_json = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(rem_bytes))) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(rem_json) {
+    Ok(front_wire::FrontAsk::RemoveRelay(args)) => {
+      df_str_eq(base_codec::json_stringify(args), "{\"url\":\"https://r1.example.com\"}", "removeRelay args")
+    }
+    _ => panic("expected FrontAsk::RemoveRelay")
+  }
+
+  // 3. connect (peer & rescue) parity with legacy arg builders
+  let (_, conn_bytes) = match client.build_ask(
+    build_front_connect_ask(
+      "peer-1",
+      ["https://r1.example.com"],
+      ["https://off.example.com"],
+      ["10.0.0.2:4433"],
+      station_mesh::PEER_BYTES_ALPN,
+      [],
+    ),
+  ) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let conn_json = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(conn_bytes))) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(conn_json) {
+    Ok(front_wire::FrontAsk::Connect(addr, alpn_hex, _)) => {
+      let legacy_conn = base_codec::json_obj(
+        build_front_connect_args_with_alpn(
+          "peer-1",
+          ["https://r1.example.com"],
+          ["https://off.example.com"],
+          ["10.0.0.2:4433"],
+          station_mesh::PEER_BYTES_ALPN,
+          [],
+        ),
+      )
+      df_str_eq(
+        base_codec::json_stringify(addr),
+        base_codec::json_stringify(df_json_field(legacy_conn, "addr")),
+        "connect addr parity",
+      )
+      df_str_eq(alpn_hex, base_codec::hex_encode(station_mesh::PEER_BYTES_ALPN.to_bytes()), "connect alpn parity")
+    }
+    _ => panic("expected FrontAsk::Connect")
+  }
+
+  let (_, rconn_bytes) = match client.build_ask(
+    build_front_rescue_connect_ask("rescue-node-1", ["https://r1.example.com"], ["https://off.example.com"]),
+  ) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let rconn_json = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(rconn_bytes))) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(rconn_json) {
+    Ok(front_wire::FrontAsk::Connect(addr, alpn_hex, _)) => {
+      let legacy_rconn = base_codec::json_obj(
+        build_front_rescue_connect_args("rescue-node-1", ["https://r1.example.com"], ["https://off.example.com"]),
+      )
+      df_str_eq(
+        base_codec::json_stringify(addr),
+        base_codec::json_stringify(df_json_field(legacy_rconn, "addr")),
+        "rescue connect addr parity",
+      )
+      df_str_eq(alpn_hex, station_cloud::RESCUE_ALPN_HEX, "rescue connect alpn parity")
+    }
+    _ => panic("expected FrontAsk::Connect for rescue")
+  }
+
+  // 4. ConnClose ("conn.close") vs ShutdownClient ("close") strict isolation
+  let (_, cc_bytes) = match client.build_ask(front_wire::conn_close_int(42L, 0, "idle")) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let cc_line = df_strip_trailing_nl(df_bytes_to_str(cc_bytes))
+  df_assert(cc_line.contains("\"op\":\"conn.close\""), "ConnClose must emit op=conn.close")
+  df_assert(cc_line.contains("\"conn\":42"), "ConnClose must carry conn=42")
+  let cc_json = match base_codec::json_parse(cc_line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(cc_json) {
+    Ok(front_wire::FrontAsk::ConnClose(c, code, why)) => {
+      df_str_eq(base_codec::json_stringify(c), "42", "ConnClose conn")
+      df_str_eq(base_codec::json_stringify(code), "0", "ConnClose code")
+      df_str_eq(base_codec::json_stringify(why), "\"idle\"", "ConnClose reason")
+    }
+    _ => panic("ConnClose must decode as FrontAsk::ConnClose, never ShutdownClient")
+  }
+
+  let (_, sd_bytes) = match client.build_ask(front_wire::shutdown_client()) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let sd_line = df_strip_trailing_nl(df_bytes_to_str(sd_bytes))
+  df_assert(sd_line.contains("\"op\":\"close\""), "ShutdownClient must emit op=close")
+  df_assert(!sd_line.contains("\"conn\""), "ShutdownClient must NEVER carry conn")
+  let sd_json = match base_codec::json_parse(sd_line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+  match front_wire::decode_ask(sd_json) {
+    Ok(front_wire::FrontAsk::ShutdownClient) => ()
+    _ => panic("ShutdownClient must decode as FrontAsk::ShutdownClient")
+  }
+
+  // 5. Other key front ops used across mesh/route/stream lifecycle: accept, openBi, conn.closed, giveUp, route, meshConfigure
+  let other_asks : Array[(front_wire::FrontAsk, String)] = [
+    (front_wire::accept_ask(), "accept"),
+    (front_wire::open_bi_ask(base_codec::json_int64(42L)), "openBi"),
+    (front_wire::conn_closed_ask(base_codec::json_int64(42L)), "conn.closed"),
+    (front_wire::give_up_ask(base_codec::json_int64(5L)), "giveUp"),
+    (
+      front_wire::route_ask(
+        base_codec::json_str("6162"),
+        base_codec::json_arr([base_codec::json_str("/tmp/serve.sock")]),
+        base_codec::json_arr([base_codec::json_str("/v1/*")]),
+      ),
+      "route",
+    ),
+    (front_wire::FrontAsk::MeshConfigure(base_codec::json_obj([("scope", base_codec::json_str("ws-1"))])), "meshConfigure"),
+    (front_wire::FrontAsk::MeshRemove(base_codec::json_obj([("scope", base_codec::json_str("ws-1"))])), "meshRemove"),
+    (front_wire::FrontAsk::MeshAttachLeaf(base_codec::json_obj([("scope", base_codec::json_str("ws-1"))])), "meshAttachLeaf"),
+    (front_wire::FrontAsk::MeshDetachLeaf(base_codec::json_obj([("scope", base_codec::json_str("ws-1"))])), "meshDetachLeaf"),
+  ]
+  for i in 0..<other_asks.length() {
+    let (ask, want_op) = other_asks[i]
+    let (_, b) = match client.build_ask(ask) {
+      Ok(p) => p
+      Err(e) => panic("build_ask failed for " + want_op + ": " + e)
+    }
+    let j = match base_codec::json_parse(df_strip_trailing_nl(df_bytes_to_str(b))) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    match front_wire::decode_ask(j) {
+      Ok(dec) => df_str_eq(front_wire::op_name(dec), want_op, "decoded op mismatch")
+      Err(e) => panic("decode_ask failed for " + want_op + ": " + e)
+    }
+  }
+}
+
+test "daemon_front: TypedFrontClient error propagation, meshScopes cap, disconnect abandonment, and reconnect reset" {
+  let mut client = TypedFrontClient::new()
+  df_assert(!client.is_gone(), "fresh client is not gone")
+
+  let (id_bind, _) = match client.build_ask(front_wire::bind_ask("/tmp/s.sock", "aa", base_codec::json_obj([]))) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let (id_open, _) = match client.build_ask(front_wire::open_bi_ask(base_codec::json_int64(77L))) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  let (id_acc, _) = match client.build_ask(front_wire::accept_ask()) {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  df_assert(client.pending_count() == 3, "3 asks pending")
+
+  // Ok reply retires id_bind only.
+  match client.on_line("{\"id\":" + id_bind.to_string() + ",\"ok\":{\"sockets\":[\"127.0.0.1:4433\"]}}") {
+    mesh_door::FrontReply::Ok(rid, _) => df_assert(rid == id_bind, "ok reply matches id_bind")
+    _ => panic("expected FrontReply::Ok for bind")
+  }
+  df_assert(client.pending_count() == 2, "2 asks remain pending")
+
+  // Error reply propagates exact message and retires id_open.
+  match client.on_line("{\"id\":" + id_open.to_string() + ",\"error\":\"connection closed\"}") {
+    mesh_door::FrontReply::Err(rid, msg) => {
+      df_assert(rid == id_open, "err reply matches id_open")
+      df_str_eq(msg, "connection closed", "error message preserved")
+    }
+    _ => panic("expected FrontReply::Err for openBi")
+  }
+  df_assert(client.pending_count() == 1, "1 ask remains pending")
+
+  // Duplicate / unknown reply id is safely ignored.
+  match client.on_line("{\"id\":" + id_open.to_string() + ",\"ok\":{}}") {
+    mesh_door::FrontReply::Ignored => ()
+    _ => panic("duplicate reply id must be Ignored")
+  }
+  match client.on_line("{\"id\":99999,\"ok\":{}}") {
+    mesh_door::FrontReply::Ignored => ()
+    _ => panic("unknown reply id must be Ignored")
+  }
+
+  // meshScopes event within MAX_MESH_SCOPES (32) is accepted; 33 is ignored.
+  let ok_scopes : Array[base_codec::Json] = []
+  for i in 0..<mesh_door::MAX_MESH_SCOPES {
+    ok_scopes.push(base_codec::json_str("s-" + i.to_string()))
+  }
+  let ok_ev = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("event", base_codec::json_str("meshScopes")),
+      ("scopes", base_codec::json_arr(ok_scopes)),
+    ]),
+  )
+  match client.on_line(ok_ev) {
+    mesh_door::FrontReply::MeshScopesEvent(_) => ()
+    _ => panic("meshScopes with 32 items must be accepted")
+  }
+  let big_scopes : Array[base_codec::Json] = []
+  for i in 0..<(mesh_door::MAX_MESH_SCOPES + 1) {
+    big_scopes.push(base_codec::json_str("s-" + i.to_string()))
+  }
+  let big_ev = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("event", base_codec::json_str("meshScopes")),
+      ("scopes", base_codec::json_arr(big_scopes)),
+    ]),
+  )
+  match client.on_line(big_ev) {
+    mesh_door::FrontReply::Ignored => ()
+    _ => panic("meshScopes exceeding MAX_MESH_SCOPES must be Ignored")
+  }
+
+  // Disconnect abandons remaining pending requests (id_acc) and rejects new asks until reconnect.
+  let abandoned = client.close("front disconnected")
+  df_assert(client.is_gone(), "client is_gone after close")
+  df_assert(client.pending_count() == 0, "pending cleared on close")
+  df_assert(abandoned.length() == 1 && abandoned[0] == id_acc, "abandoned contains id_acc")
+  match client.build_ask(front_wire::accept_ask()) {
+    Err(e) => df_str_eq(e, "front disconnected", "build_ask on closed client returns close reason")
+    Ok(_) => panic("closed client must reject new asks")
+  }
+
+  // Reconnect: fresh TypedFrontClient starts cleanly at id 1 and accepts new bind/accept asks.
+  client = TypedFrontClient::new()
+  df_assert(!client.is_gone() && client.pending_count() == 0, "reconnected client is clean")
+  let (re_id, re_bytes) = match client.build_ask(front_wire::accept_ask()) {
+    Ok(p) => p
+    Err(e) => panic("reconnected build_ask failed: " + e)
+  }
+  df_assert(re_id == 1L, "reconnected client restarts id sequence at 1")
+  df_str_eq(df_bytes_to_str(re_bytes), "{\"id\":1,\"op\":\"accept\"}\n", "reconnected accept wire")
+}

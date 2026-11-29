@@ -1024,9 +1024,13 @@ static void test_proc_pipes_exit_and_env_strip(void) {
 
     // Handle-bound probe while child is alive.
     assert(sts_proc_kill_handle(h, STS_SIG_PROBE, 0) == 0);
+    assert(sts_proc_stdin_queued(0) == -1);
+    assert(sts_proc_stdin_queued(-1) == -1);
+    assert(sts_proc_stdin_queued(h) == 0);
 
     const char *msg = "ping99\n";
     assert(sts_proc_write_stdin(h, (const uint8_t *)msg, (int64_t)strlen(msg)) == 1);
+    assert(sts_proc_stdin_queued(h) >= 0);
     assert(sts_proc_close_stdin(h) == 1);
 
     char out_buf[512] = "";
@@ -1069,6 +1073,7 @@ static void test_proc_pipes_exit_and_env_strip(void) {
     assert(sts_proc_kill_handle(h, STS_SIG_PROBE, 0) == -ESRCH);
 
     assert(sts_proc_close(h) == 1);
+    assert(sts_proc_stdin_queued(h) == -1);
     assert(sts_env_unset("MallocSpaceEfficient") == 1);
     assert(sts_env_unset("STS_TEST_KEEP") == 1);
     drain_queue();

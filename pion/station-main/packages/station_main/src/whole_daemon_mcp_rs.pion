@@ -1321,6 +1321,7 @@ fn start_rescue_upgrade_flow(
     target.rescue_id,
     target.relays,
     target.disabled_relays,
+    target.direct_addrs,
     ping_wire,
     5000L,
     fn(ping_res : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {
@@ -1499,6 +1500,7 @@ fn start_rescue_upgrade_flow(
                 target.rescue_id,
                 target.relays,
                 target.disabled_relays,
+                target.direct_addrs,
                 upg_wire,
                 parsed.timeout_ms,
                 fn(upg_res : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {
@@ -1864,6 +1866,7 @@ pub fn flush_deferred_mcp_starts(
           target.rescue_id,
           target.relays,
           target.disabled_relays,
+          target.direct_addrs,
           wire_req,
           parsed.timeout_ms,
           fn(res : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {
@@ -2005,6 +2008,7 @@ pub fn flush_deferred_mcp_starts(
                     target.rescue_id,
                     target.relays,
                     target.disabled_relays,
+                    target.direct_addrs,
                     ping_wire,
                     station_cloud::RESCUE_PING_TIMEOUT_MS,
                     fn(rres : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit {

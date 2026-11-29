@@ -1,0 +1,942 @@
+// Transport abstraction (`SessionsWorkerTransport`), `stillfail-pion` binary resolution
+// & `--version` probe (Invariant 3), `ProcessWorkerTransport` (production & G3 with
+// `SaidParser` + `STDIN_BEHIND`/`STDIN_MOST` backpressure + `pump_outbox` + exact-once
+// teardown-then-exit(70) fail-stop), and `InProcessMemTransport` (unit tests & G2 golden
+// corpus over real `reader_sessions::SessionsApp` and `sessions_core::MemHostTransport`
+// with virtual clock and zero OS pipes).
+
+import "base_codec"
+import "builders_core"
+import "effect"
+import "host_shim"
+import "js_json"
+import "nodepath"
+import "reader_sessions"
+import "sessions_actors"
+import "sessions_core"
+import "station_sys"
+
+/// Standard fail-stop exit code (`EX_SOFTWARE`) on unexpected `--sessions` worker exit or stdin stall (Invariant 4).
+pub let WORKER_FAIL_STOP_EXIT_CODE : Int = 70
+
+/// Cooldown before retrying a failed or timed-out `--version` probe (`mb-reader.ts:170`).
+pub let PION_PROBE_RETRY_COOLDOWN_MS : Int64 = 30000.to_int64()
+
+// ---------------------------------------------------------------------------
+// 1. Binary Resolution & `--version` Capability Probe (Invariant 3)
+// ---------------------------------------------------------------------------
+
+pub struct BinaryResolveEnv {
+  pub env_get : (String) -> Option[String]
+  pub cwd : () -> String
+  pub is_executable : (String) -> Bool
+  pub stat_stamp : (String) -> Option[String]
+  pub self_exe_dir : () -> String
+  pub dev_repo_root : () -> Option[String]
+  pub os_name : () -> String
+  pub arch_name : () -> String
+  pub now_ms : () -> Int64
+  pub run_version_probe : (String) -> Option[String]
+}
+
+fn trim_ascii(s : String) -> String {
+  let b = s.to_bytes()
+  let n = b.length()
+  let mut lo = 0
+  while lo < n {
+    let c = b[lo].to_int() & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      lo = lo + 1
+    } else {
+      break
+    }
+  }
+  let mut hi = n
+  while hi > lo {
+    let c = b[hi - 1].to_int() & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      hi = hi - 1
+    } else {
+      break
+    }
+  }
+  if lo == 0 && hi == n {
+    return s
+  }
+  if hi <= lo {
+    return ""
+  }
+  let out = Bytes::new(hi - lo)
+  for i in lo..<hi {
+    out[i - lo] = b[i]
+  }
+  out.to_string()
+}
+
+fn ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      out[i] = (c + 32) as Byte
+    } else {
+      out[i] = b[i]
+    }
+  }
+  out.to_string()
+}
+
+fn exe_suffix(os : String) -> String {
+  if os == "win32" { ".exe" } else { "" }
+}
+
+fn path_sep_for_os(os : String) -> String {
+  if os == "win32" { "\\" } else { "/" }
+}
+
+/// Resolve `stillfail-pion` following the exact 3-step precedence (Invariant 3):
+/// 1. Explicit `STILLFAIL_PION_READER` env override (normalized to an absolute path against `cwd`;
+///    if set and non-empty, ONLY that path is accepted — never falls through)
+/// 2. Sibling binary beside the running station executable (`<dir(self)>/stillfail-pion[.exe]`)
+/// 3. Dev checkout fallback (`<repo_root>/pion/station/_build/stillfail-pion-<os>-<arch>[.exe]`)
+pub fn resolve_pion_binary(env : BinaryResolveEnv) -> Option[String] {
+  let os = (env.os_name)()
+  let sep = path_sep_for_os(os)
+  match (env.env_get)("STILLFAIL_PION_READER") {
+    Some(raw) => {
+      let trimmed = trim_ascii(raw)
+      if trimmed.length() > 0 {
+        let resolved = if nodepath::is_absolute(sep, trimmed) {
+          trimmed
+        } else {
+          let base = (env.cwd)()
+          if base.length() > 0 {
+            nodepath::join(sep, [base, trimmed])
+          } else {
+            trimmed
+          }
+        }
+        if (env.is_executable)(resolved) {
+          return Some(resolved)
+        }
+        return None
+      }
+    }
+    None => ()
+  }
+  let ext = exe_suffix(os)
+  let self_dir = (env.self_exe_dir)()
+  if self_dir.length() > 0 {
+    let sibling = nodepath::join(sep, [self_dir, "stillfail-pion" + ext])
+    if (env.is_executable)(sibling) {
+      return Some(sibling)
+    }
+  }
+  match (env.dev_repo_root)() {
+    Some(root) => {
+      if root.length() > 0 {
+        let arch = (env.arch_name)()
+        let build_name = "stillfail-pion-" + os + "-" + arch + ext
+        let dev_path = nodepath::join(sep, [root, "pion", "station", "_build", build_name])
+        if (env.is_executable)(dev_path) {
+          return Some(dev_path)
+        }
+      }
+    }
+    None => ()
+  }
+  None
+}
+
+/// Parse `modes:a,b,c` from `stillfail-pion --version` stdout (matches `mb-reader.ts:198-208`).
+/// Includes the 3 baseline modes (`footprint`, `packed`, `memory`) for backward compatibility.
+pub fn parse_pion_version_modes(stdout : String) -> Array[String] {
+  let modes : Array[String] = ["footprint", "packed", "memory"]
+  let lower = ascii_lower(stdout)
+  let b = lower.to_bytes()
+  let n = b.length()
+  let mut i = 0
+  while i < n {
+    while i < n {
+      let c = b[i].to_int() & 0xFF
+      if c == 32 || c == 9 || c == 10 || c == 13 {
+        i = i + 1
+      } else {
+        break
+      }
+    }
+    let start = i
+    while i < n {
+      let c = b[i].to_int() & 0xFF
+      if c == 32 || c == 9 || c == 10 || c == 13 {
+        break
+      }
+      i = i + 1
+    }
+    if i > start {
+      let tok_bytes = Bytes::new(i - start)
+      for j in start..<i {
+        tok_bytes[j - start] = b[j]
+      }
+      let tok = tok_bytes.to_string()
+      if tok.length() > 6 && tok.index_of("modes:") == 0 {
+        let mb = tok.to_bytes()
+        let mut p = 6
+        while p < mb.length() {
+          let mut q = p
+          while q < mb.length() && (mb[q].to_int() & 0xFF) != 44 {
+            q = q + 1
+          }
+          if q > p {
+            let seg = Bytes::new(q - p)
+            for k in p..<q {
+              seg[k - p] = mb[k]
+            }
+            let m = trim_ascii(seg.to_string())
+            if m.length() > 0 && !str_list_contains(modes, m) {
+              modes.push(m)
+            }
+          }
+          p = q + 1
+        }
+      }
+    }
+  }
+  modes
+}
+
+/// Return true iff `stillfail-pion --version` stdout advertises `"sessions"` in `modes:`.
+pub fn version_supports_sessions(stdout : String) -> Bool {
+  let modes = parse_pion_version_modes(stdout)
+  str_list_contains(modes, "sessions")
+}
+
+/// Cache of `--version` capability probes:
+/// - Successful capability answers (`Some(stdout)`) are cached by `(binary_path + "|" + stat_stamp)`.
+/// - Failed/timed-out probes (`None`) are NEVER permanently cached by stamp; they use a 30s retry
+///   cooldown (`PION_PROBE_RETRY_COOLDOWN_MS`) so transient load never locks out Pion forever.
+pub struct ProbeCache {
+  entries : Map[String, Bool]
+  failed_until : Map[String, Int64]
+  pub mut probe_invocations : Int
+}
+
+pub fn ProbeCache::new() -> ProbeCache {
+  ProbeCache::{
+    entries: Map::new(),
+    failed_until: Map::new(),
+    probe_invocations: 0,
+  }
+}
+
+/// Probe `binary` via `--version`, caching verified results by `(path, stamp)` and
+/// retrying failed/timed-out probes after `PION_PROBE_RETRY_COOLDOWN_MS` (30 s).
+pub fn ProbeCache::verify_sessions_mode(
+  self : ProbeCache,
+  env : BinaryResolveEnv,
+  binary : String,
+) -> Bool {
+  let stamp = match (env.stat_stamp)(binary) {
+    Some(s) => s
+    None => ""
+  }
+  let cache_key = binary + "|" + stamp
+  match self.entries.get(cache_key) {
+    Some(ok) => return ok
+    None => ()
+  }
+  let now = (env.now_ms)()
+  match self.failed_until.get(cache_key) {
+    Some(until_ms) => {
+      if now < until_ms {
+        return false
+      }
+      let _ = self.failed_until.remove(cache_key)
+    }
+    None => ()
+  }
+  self.probe_invocations = self.probe_invocations + 1
+  match (env.run_version_probe)(binary) {
+    Some(out) => {
+      let ok = version_supports_sessions(out)
+      if stamp.length() > 0 {
+        self.entries.set(cache_key, ok)
+      }
+      ok
+    }
+    None => {
+      // Transient failure / timeout: apply 30s retry cooldown, NEVER permanently cache!
+      self.failed_until.set(cache_key, now + PION_PROBE_RETRY_COOLDOWN_MS)
+      false
+    }
+  }
+}
+
+/// Build the exact CLI argv for `stillfail-pion --sessions 1 --data <dir> --sep <sep>`.
+/// macOS NEVER wraps in `taskpolicy -b` (Invariant 7).
+/// Note on `--shell-dir` (Invariant 5): `stillfail-pion --sessions 1` currently uses `<data>/shell`
+/// (disjoint from `daemon_core.pion`'s `<data>/run/shell`).
+pub fn sessions_spawn_args(data_dir : String, os : String) -> Array[String] {
+  let sep = path_sep_for_os(os)
+  ["--sessions", "1", "--data", data_dir, "--sep", sep]
+}
+
+/// Whether `detach` must include `"leave": true` (Windows named pipes lack half-close EOF).
+pub fn runner_says_leave(os : String) -> Bool {
+  os == "win32"
+}
+
+// ---------------------------------------------------------------------------
+// 2. Transport Abstraction (`SessionsWorkerTransport` trait + `WorkerTransport`)
+// ---------------------------------------------------------------------------
+
+pub trait SessionsWorkerTransport {
+  fn post_line(self : Self, line : String) -> Bool
+  fn set_on_frame(self : Self, cb : (SaidFrame) -> Unit) -> Unit
+  fn set_on_exit(self : Self, cb : (Int) -> Unit) -> Unit
+  fn is_closed(self : Self) -> Bool
+  fn is_stalled(self : Self) -> Bool
+  fn close(self : Self) -> Unit
+  fn kill(self : Self) -> Unit
+}
+
+/// Type-erased handle over any `SessionsWorkerTransport` implementation.
+pub struct WorkerTransport {
+  pub post_line : (String) -> Bool
+  pub set_on_frame : ((SaidFrame) -> Unit) -> Unit
+  pub set_on_exit : ((Int) -> Unit) -> Unit
+  pub is_closed : () -> Bool
+  pub is_stalled : () -> Bool
+  pub close : () -> Unit
+  pub kill : () -> Unit
+}
+
+// ---------------------------------------------------------------------------
+// 3. `ProcessWorkerTransport` (Production & G3)
+// ---------------------------------------------------------------------------
+
+/// Low-level child-process I/O capability (production uses `station_sys`; unit tests inject fakes).
+pub struct ProcIoPort {
+  pub spawn_proc : (String, Array[String]) -> Result[Int64, String]
+  /// Non-blocking write to child stdin. Returns `true` if accepted into C/OS queue, `false` if full.
+  pub write_stdin : (Int64, Bytes) -> Bool
+  /// Optional exact query of C-side unread stdin queue bytes (returns `None` when not exposed by OS shim).
+  pub stdin_queued_bytes : (Int64) -> Option[Int]
+  pub close_stdin : (Int64) -> Bool
+  pub kill_tree : (Int64) -> Int
+  pub close_handle : (Int64) -> Bool
+  pub now_ms : () -> Int64
+}
+
+pub fn ProcIoPort::live(event_id : Int64, cwd : String = "") -> ProcIoPort {
+  ProcIoPort::{
+    spawn_proc: fn(program : String, args : Array[String]) -> Result[Int64, String] {
+      let opts = station_sys::SpawnOptions::{
+        program: program,
+        args: args,
+        env: None,
+        cwd: cwd,
+        // `new_pgid: true` uses process group on POSIX and `CREATE_SUSPENDED` + Job Object on Windows
+        // so `TerminateJobObject` kills the tree cleanly on `STDIN_MOST` stall or shutdown.
+        // Never uses `/usr/sbin/taskpolicy -b` on macOS.
+        new_pgid: true,
+        strip_malloc_space_efficient: true,
+        pipe_stdin: true,
+        pipe_stdout: true,
+        pipe_stderr: true,
+      }
+      match station_sys::proc_spawn(event_id, opts) {
+        Ok(child) => Ok(child.handle)
+        Err(e) => Err(e)
+      }
+    },
+    write_stdin: fn(handle : Int64, data : Bytes) -> Bool {
+      let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
+      child.write_stdin(data)
+    },
+    stdin_queued_bytes: fn(handle : Int64) -> Option[Int] {
+      let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
+      let q = child.stdin_queued_bytes()
+      if q < 0.to_int64() { None } else { Some(q.to_int()) }
+    },
+    close_stdin: fn(handle : Int64) -> Bool {
+      let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
+      child.close_stdin()
+    },
+    kill_tree: fn(handle : Int64) -> Int {
+      let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
+      child.kill(station_sys::SIG_KILL, true)
+    },
+    close_handle: fn(handle : Int64) -> Bool {
+      let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
+      child.close()
+    },
+    now_ms: host_shim::wall_ms,
+  }
+}
+
+pub struct ProcessWorkerTransport {
+  pub binary : String
+  pub args : Array[String]
+  pub os : String
+  io : ProcIoPort
+  pub mut handle : Option[Int64]
+  pub parser : SaidParser
+  pub backpressure : StdinBackpressure
+  outbox : Array[Bytes]
+  mut outbox_head : Int
+  pub mut outbox_bytes : Int
+  /// Bytes handed to C's `sts_proc_write_stdin` queue but not yet confirmed consumed by the worker.
+  /// Prevents false zeroing of `unread_bytes` when `sts_proc_write_stdin` buffers up to 64 MiB in C.
+  pub mut in_pipe_bytes : Int
+  pub mut closing : Bool
+  pub mut closed : Bool
+  pub mut exited : Bool
+  pub mut ready : Bool
+  mut fail_stop_fired : Bool
+  mut on_frame : Option[(SaidFrame) -> Unit]
+  mut on_exit : Option[(Int) -> Unit]
+  pub mut on_warn_behind : Option[(Int) -> Unit]
+  pub mut on_stall : Option[(Int, Int64, Int64) -> Unit]
+  pub mut on_fail_stop : Option[(Int) -> Unit]
+}
+
+pub fn ProcessWorkerTransport::new(
+  binary : String,
+  data_dir : String,
+  os : String,
+  io : ProcIoPort,
+  behind_watermark : Int = STDIN_BEHIND,
+  reset_watermark : Int = STDIN_BEHIND_RESET,
+  max_unread : Int = STDIN_MOST,
+) -> ProcessWorkerTransport {
+  ProcessWorkerTransport::{
+    binary: binary,
+    args: sessions_spawn_args(data_dir, os),
+    os: os,
+    io: io,
+    handle: None,
+    parser: SaidParser::new(),
+    backpressure: StdinBackpressure::new(behind_watermark, reset_watermark, max_unread),
+    outbox: [],
+    outbox_head: 0,
+    outbox_bytes: 0,
+    in_pipe_bytes: 0,
+    closing: false,
+    closed: false,
+    exited: false,
+    ready: false,
+    fail_stop_fired: false,
+    on_frame: None,
+    on_exit: None,
+    on_warn_behind: None,
+    on_stall: None,
+    on_fail_stop: None,
+  }
+}
+
+pub fn ProcessWorkerTransport::start(self : ProcessWorkerTransport) -> Result[Int64, String] {
+  match (self.io.spawn_proc)(self.binary, self.args) {
+    Ok(h) => {
+      self.handle = Some(h)
+      let _ = self.pump_outbox((self.io.now_ms)())
+      Ok(h)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+pub fn ProcessWorkerTransport::outbox_len(self : ProcessWorkerTransport) -> Int {
+  self.outbox.length() - self.outbox_head
+}
+
+/// Synchronize `backpressure.unread_bytes` with `outbox_bytes + c_queued` (1:1 with Node `writableLength`).
+/// When `io.stdin_queued_bytes` returns `None` (no C-side queue depth available), `in_pipe_bytes` is `0`
+/// so only `outbox_bytes` is counted — NEVER monotonically accumulating already-accepted writes that would
+/// falsely kill a healthy worker after 64 MiB of cumulative traffic.
+fn ProcessWorkerTransport::sync_unread_from_io(self : ProcessWorkerTransport) -> Unit {
+  let c_queued = match self.handle {
+    Some(h) => {
+      match (self.io.stdin_queued_bytes)(h) {
+        Some(q) => if q < 0 { 0 } else { q }
+        None => 0
+      }
+    }
+    None => 0
+  }
+  self.in_pipe_bytes = c_queued
+  let total = self.outbox_bytes + self.in_pipe_bytes
+  if total < self.backpressure.unread_bytes {
+    self.backpressure.on_flushed(self.backpressure.unread_bytes - total)
+  } else {
+    self.backpressure.unread_bytes = total
+  }
+  if total == 0 {
+    self.backpressure.on_drain()
+  }
+}
+
+/// Credit `consumed_bytes` confirmed read by the worker (e.g. when `seen` advances or worker responds),
+/// lowering `in_pipe_bytes` and resetting `STDIN_BEHIND` once total unread drops `<= STDIN_BEHIND_RESET`.
+pub fn ProcessWorkerTransport::credit_worker_read(self : ProcessWorkerTransport, consumed_bytes : Int) -> Unit {
+  if consumed_bytes <= 0 {
+    return
+  }
+  let credited = if consumed_bytes >= self.in_pipe_bytes {
+    self.in_pipe_bytes
+  } else {
+    consumed_bytes
+  }
+  self.in_pipe_bytes = self.in_pipe_bytes - credited
+  self.backpressure.on_flushed(credited)
+  if self.outbox_bytes == 0 && self.in_pipe_bytes == 0 {
+    self.backpressure.on_drain()
+  }
+}
+
+/// Drive non-blocking outbox draining from the host event loop tick / timer / stdout wakeup.
+/// Ensures `outbox` never stalls permanently when `station_sys` has no stdin-drain event.
+/// Syncs `unread_bytes` to `outbox_bytes + stdin_queued_bytes` (or `outbox_bytes` alone when `None`).
+pub fn ProcessWorkerTransport::pump_outbox(self : ProcessWorkerTransport, _now_ms : Int64) -> Int {
+  if self.closed || self.exited || self.backpressure.stalled {
+    return 0
+  }
+  let h = match self.handle {
+    Some(handle) => handle
+    None => return 0
+  }
+  self.sync_unread_from_io()
+  let mut pushed = 0
+  while self.outbox_head < self.outbox.length() {
+    let chunk = self.outbox[self.outbox_head]
+    if (self.io.write_stdin)(h, chunk) {
+      let n = chunk.length()
+      self.outbox_head = self.outbox_head + 1
+      self.outbox_bytes = self.outbox_bytes - n
+      pushed = pushed + n
+    } else {
+      break
+    }
+  }
+  if self.outbox_head == self.outbox.length() && self.outbox.length() > 0 {
+    self.outbox.clear()
+    self.outbox_head = 0
+    self.outbox_bytes = 0
+  }
+  self.sync_unread_from_io()
+  pushed
+}
+
+/// Backward-compatible alias for `pump_outbox`.
+pub fn ProcessWorkerTransport::flush_outbox(self : ProcessWorkerTransport) -> Int {
+  self.pump_outbox((self.io.now_ms)())
+}
+
+/// Emit `on_fail_stop(70)` at most once, strictly AFTER teardown (`on_exit`) has run (Invariant 4).
+fn ProcessWorkerTransport::fire_fail_stop_once(self : ProcessWorkerTransport) -> Unit {
+  if self.fail_stop_fired {
+    return
+  }
+  self.fail_stop_fired = true
+  match self.on_fail_stop {
+    Some(cb) => cb(WORKER_FAIL_STOP_EXIT_CODE)
+    None => ()
+  }
+}
+
+/// Feed raw stdout bytes from `SysEvent::ProcStdout` into `SaidParser`.
+/// Worker stdout activity also drives `pump_outbox` so queued writes resume immediately when pipe clears.
+pub fn ProcessWorkerTransport::on_stdout_bytes(self : ProcessWorkerTransport, data : Bytes) -> Unit {
+  if self.closed {
+    return
+  }
+  let _ = self.pump_outbox((self.io.now_ms)())
+  self.parser.push(data, fn(frame : SaidFrame) -> Unit {
+    match base_codec::json_get(frame.head, "ready") {
+      Some(base_codec::Json::Bool(true)) => {
+        self.ready = true
+      }
+      _ => ()
+    }
+    match self.on_frame {
+      Some(cb) => cb(frame)
+      None => ()
+    }
+  })
+}
+
+/// Handle child process exit (`SysEvent::ProcExit`).
+/// Strict Invariant 4 order: close handle -> run `on_exit` (teardown: reject calls, 503 MCP, close DB)
+/// -> trigger `on_fail_stop(70)` ONCE and LAST (never before teardown, never twice).
+pub fn ProcessWorkerTransport::on_proc_exit(self : ProcessWorkerTransport, code : Int) -> Unit {
+  if self.exited {
+    return
+  }
+  self.exited = true
+  self.closed = true
+  match self.handle {
+    Some(h) => {
+      let _ = (self.io.close_handle)(h)
+      self.handle = None
+    }
+    None => ()
+  }
+  match self.on_exit {
+    Some(cb) => cb(code)
+    None => ()
+  }
+  if !self.closing {
+    self.fire_fail_stop_once()
+  }
+}
+
+pub fn ProcessWorkerTransport::post_line_impl(self : ProcessWorkerTransport, line : String) -> Bool {
+  if self.closed || self.exited || self.backpressure.stalled {
+    if self.backpressure.stalled {
+      let _ = self.backpressure.on_enqueue(0, (self.io.now_ms)())
+    }
+    return false
+  }
+  let now = (self.io.now_ms)()
+  // Refresh exact C-side queue depth if available before accounting new write.
+  self.sync_unread_from_io()
+  let payload = (line + "\n").to_bytes()
+  match self.backpressure.on_enqueue(payload.length(), now) {
+    BackpressureEvent::Dropped => return false
+    BackpressureEvent::WarnBehind(unread) => {
+      match self.on_warn_behind {
+        Some(cb) => cb(unread)
+        None => ()
+      }
+    }
+    BackpressureEvent::Stalled(unread, behind_ms, read_bytes) => {
+      match self.on_stall {
+        Some(cb) => cb(unread, behind_ms, read_bytes)
+        None => ()
+      }
+      // Strict Invariant 4 & 7 order:
+      // 1. Kill worker tree and close handle
+      // 2. Mark exited/closed so subsequent `on_proc_exit` is a no-op (prevents double fail-stop)
+      // 3. Run `on_exit` teardown (reject in-flight calls, fail pending /mcp with 503, close DB)
+      // 4. Fire `on_fail_stop(70)` ONCE and LAST!
+      self.exited = true
+      self.closed = true
+      match self.handle {
+        Some(h) => {
+          let _ = (self.io.kill_tree)(h)
+          let _ = (self.io.close_handle)(h)
+          self.handle = None
+        }
+        None => ()
+      }
+      match self.on_exit {
+        Some(cb) => cb(1)
+        None => ()
+      }
+      self.fire_fail_stop_once()
+      return false
+    }
+    BackpressureEvent::Ok => ()
+  }
+  self.outbox.push(payload)
+  self.outbox_bytes = self.outbox_bytes + payload.length()
+  let _ = self.pump_outbox(now)
+  true
+}
+
+impl SessionsWorkerTransport for ProcessWorkerTransport {
+  fn post_line(self : ProcessWorkerTransport, line : String) -> Bool {
+    self.post_line_impl(line)
+  }
+
+  fn set_on_frame(self : ProcessWorkerTransport, cb : (SaidFrame) -> Unit) -> Unit {
+    self.on_frame = Some(cb)
+  }
+
+  fn set_on_exit(self : ProcessWorkerTransport, cb : (Int) -> Unit) -> Unit {
+    self.on_exit = Some(cb)
+  }
+
+  fn is_closed(self : ProcessWorkerTransport) -> Bool {
+    self.closed
+  }
+
+  fn is_stalled(self : ProcessWorkerTransport) -> Bool {
+    self.backpressure.stalled
+  }
+
+  fn close(self : ProcessWorkerTransport) -> Unit {
+    if self.closed {
+      return
+    }
+    self.closing = true
+    self.closed = true
+    match self.handle {
+      Some(h) => {
+        let _ = (self.io.close_stdin)(h)
+        let _ = (self.io.close_handle)(h)
+        self.handle = None
+      }
+      None => ()
+    }
+  }
+
+  fn kill(self : ProcessWorkerTransport) -> Unit {
+    self.closing = true
+    self.closed = true
+    match self.handle {
+      Some(h) => {
+        let _ = (self.io.kill_tree)(h)
+        let _ = (self.io.close_handle)(h)
+        self.handle = None
+      }
+      None => ()
+    }
+  }
+}
+
+pub fn ProcessWorkerTransport::as_transport(self : ProcessWorkerTransport) -> WorkerTransport {
+  WorkerTransport::{
+    post_line: fn(line : String) -> Bool { self.post_line(line) },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { self.set_on_frame(cb) },
+    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { self.set_on_exit(cb) },
+    is_closed: fn() -> Bool { self.is_closed() },
+    is_stalled: fn() -> Bool { self.is_stalled() },
+    close: fn() -> Unit { self.close() },
+    kill: fn() -> Unit { self.kill() },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. `InProcessMemTransport` (Unit Tests & G2 Golden Corpus, Zero OS Pipes)
+// ---------------------------------------------------------------------------
+
+fn default_test_store_provider(_gen : sessions_core::HubGen) -> Option[sessions_actors::StoreDb] {
+  None
+}
+
+fn default_fmt_num(n : Double) -> String {
+  let i = n.to_int64()
+  if i.to_double() == n {
+    i.to_string()
+  } else {
+    n.to_string()
+  }
+}
+
+/// Unified in-memory byte stream bridging `sessions_core::HostTransport` stdout writes
+/// (both `write_stdout_line` and `write_stdout_bytes`) in exact chronological wire order
+/// directly into `SaidParser`.
+struct MemWireSink {
+  chunks : Array[Bytes]
+  mut head : Int
+}
+
+fn MemWireSink::new() -> MemWireSink {
+  MemWireSink::{ chunks: [], head: 0 }
+}
+
+fn MemWireSink::push_line(self : MemWireSink, line : String) -> Unit {
+  self.chunks.push((builders_core::escape_line_separators(line) + "\n").to_bytes())
+}
+
+fn MemWireSink::push_bytes(self : MemWireSink, b : Bytes) -> Unit {
+  if b.length() > 0 {
+    self.chunks.push(b)
+  }
+}
+
+/// In-process transport driving the real `reader_sessions::SessionsApp` over
+/// `sessions_core::MemHostTransport` with virtual clock (`now`/`wall`) and zero OS pipes.
+pub struct InProcessMemTransport {
+  pub mem : sessions_core::MemHostTransport
+  pub host : sessions_core::SessionHost
+  pub app : reader_sessions::SessionsApp
+  sink : MemWireSink
+  pub parser : SaidParser
+  pub mut started : Bool
+  pub mut closed : Bool
+  mut on_frame : Option[(SaidFrame) -> Unit]
+  mut on_exit : Option[(Int) -> Unit]
+}
+
+pub fn InProcessMemTransport::new(sep : String = "/") -> InProcessMemTransport {
+  let mem = sessions_core::MemHostTransport::new()
+  let sink = MemWireSink::new()
+  let base = mem.transport()
+  let tr = sessions_core::HostTransport::{
+    now_ms: base.now_ms,
+    wall_ms: base.wall_ms,
+    wait: base.wait,
+    shell_call: base.shell_call,
+    shell_sync: base.shell_sync,
+    write_stdout_line: fn(line : String) -> Bool {
+      let ok = (base.write_stdout_line)(line)
+      sink.push_line(line)
+      ok
+    },
+    write_stdout_bytes: fn(bytes : Bytes) -> Bool {
+      let ok = (base.write_stdout_bytes)(bytes)
+      sink.push_bytes(bytes)
+      ok
+    },
+    write_stderr_line: base.write_stderr_line,
+    exit_process: base.exit_process,
+    attach_db: base.attach_db,
+    close_db: base.close_db,
+    stop_on_empty_wait: base.stop_on_empty_wait,
+  }
+  let rt = effect::Runtime::new_at(None, 0.to_int64())
+  rt.outside_clock(fn() -> Int64 { mem.now })
+  let host = sessions_core::SessionHost::new(rt, tr)
+  let app = reader_sessions::SessionsApp::new_with(
+    host,
+    sep,
+    default_test_store_provider,
+    default_fmt_num,
+  )
+  InProcessMemTransport::{
+    mem: mem,
+    host: host,
+    app: app,
+    sink: sink,
+    parser: SaidParser::new(),
+    started: false,
+    closed: false,
+    on_frame: None,
+    on_exit: None,
+  }
+}
+
+pub fn InProcessMemTransport::now_ms(self : InProcessMemTransport) -> Int64 {
+  self.mem.now
+}
+
+pub fn InProcessMemTransport::wall_ms(self : InProcessMemTransport) -> Int64 {
+  self.mem.wall
+}
+
+pub fn InProcessMemTransport::advance_now(self : InProcessMemTransport, delta_ms : Int64) -> Unit {
+  self.mem.advance_now(delta_ms)
+  self.host.tick()
+  self.drain_stdout()
+}
+
+/// Emit `{"ready":true}` (mirroring `serve_sessions_k`) and drain any initial stdout frames.
+pub fn InProcessMemTransport::start(self : InProcessMemTransport) -> Unit {
+  if self.started || self.closed {
+    return
+  }
+  self.started = true
+  self.host.say("{\"ready\":true}")
+  self.drain_stdout()
+}
+
+/// Pump `effect::Runtime::tick()` and feed all newly written stdout bytes through `SaidParser`.
+/// Loops until no new stdout chunks are produced (handling synchronous host RPC re-entrancy).
+pub fn InProcessMemTransport::drain_stdout(self : InProcessMemTransport) -> Unit {
+  let mut rounds = 0
+  while rounds < 256 {
+    self.host.tick()
+    if self.sink.head >= self.sink.chunks.length() {
+      break
+    }
+    while self.sink.head < self.sink.chunks.length() {
+      let chunk = self.sink.chunks[self.sink.head]
+      self.sink.head = self.sink.head + 1
+      self.parser.push(chunk, fn(frame : SaidFrame) -> Unit {
+        match self.on_frame {
+          Some(cb) => cb(frame)
+          None => ()
+        }
+      })
+    }
+    rounds = rounds + 1
+  }
+  if self.sink.head == self.sink.chunks.length() && self.sink.chunks.length() > 0 {
+    self.sink.chunks.clear()
+    self.sink.head = 0
+  }
+}
+
+/// Inject a raw binary stdout frame (e.g. `{"lines":...,"bytes":N}\n<body>`) directly into the
+/// wire sink for end-to-end mixed-binary framing verification.
+pub fn InProcessMemTransport::inject_raw_stdout(self : InProcessMemTransport, bytes : Bytes) -> Unit {
+  self.sink.push_bytes(bytes)
+  self.drain_stdout()
+}
+
+pub fn InProcessMemTransport::post_line_impl(self : InProcessMemTransport, line : String) -> Bool {
+  if self.closed {
+    return false
+  }
+  if !self.started {
+    self.start()
+  }
+  if sessions_core::actors_line(line) {
+    self.app.heard(line)
+    self.app.actors.quiet()
+  } else {
+    self.app.agents.told(line)
+  }
+  self.drain_stdout()
+  true
+}
+
+impl SessionsWorkerTransport for InProcessMemTransport {
+  fn post_line(self : InProcessMemTransport, line : String) -> Bool {
+    self.post_line_impl(line)
+  }
+
+  fn set_on_frame(self : InProcessMemTransport, cb : (SaidFrame) -> Unit) -> Unit {
+    self.on_frame = Some(cb)
+  }
+
+  fn set_on_exit(self : InProcessMemTransport, cb : (Int) -> Unit) -> Unit {
+    self.on_exit = Some(cb)
+  }
+
+  fn is_closed(self : InProcessMemTransport) -> Bool {
+    self.closed
+  }
+
+  fn is_stalled(self : InProcessMemTransport) -> Bool {
+    false
+  }
+
+  fn close(self : InProcessMemTransport) -> Unit {
+    if self.closed {
+      return
+    }
+    self.closed = true
+    self.app.close()
+    self.host.tick()
+    self.drain_stdout()
+  }
+
+  fn kill(self : InProcessMemTransport) -> Unit {
+    if self.closed {
+      return
+    }
+    self.closed = true
+    self.app.close()
+    self.host.tick()
+    match self.on_exit {
+      Some(cb) => cb(1)
+      None => ()
+    }
+  }
+}
+
+pub fn InProcessMemTransport::as_transport(self : InProcessMemTransport) -> WorkerTransport {
+  WorkerTransport::{
+    post_line: fn(line : String) -> Bool { self.post_line(line) },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { self.set_on_frame(cb) },
+    set_on_exit: fn(cb : (Int) -> Unit) -> Unit { self.set_on_exit(cb) },
+    is_closed: fn() -> Bool { self.is_closed() },
+    is_stalled: fn() -> Bool { self.is_stalled() },
+    close: fn() -> Unit { self.close() },
+    kill: fn() -> Unit { self.kill() },
+  }
+}

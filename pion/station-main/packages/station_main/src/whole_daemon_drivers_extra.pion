@@ -945,6 +945,91 @@ pub fn handle_bridge_opening_resume_fallback_with(
   }
 }
 
+/// Atomic same-turn failover for Codex `model_unsupported` (`W1-A2` / P1-1):
+/// Checks that a retryable prompt exists (`pending_prompt_raw`, `mgr.active_turn_prompt`, or `pending_prompt`)
+/// BEFORE invoking `try_failover_fn` or touching DB/runner state. Only when BOTH a prompt and an eligible
+/// fallback profile exist does it clear `runtime_session_id`, reclaim the old runner, preserve pending steers
+/// onto `actor.queue`, and enqueue the original prompt onto `actor.started_entries` for same-turn retry.
+/// Returns `false` without mutating DB or reclaiming the runner if no prompt or no fallback profile is available.
+pub fn handle_codex_model_unsupported_failover_with(
+  mgr : LiveRunnerManager,
+  sess : LiveRunnerSession,
+  actor : station_sessions::SessionActor,
+  try_failover_fn : () -> Option[String],
+  clear_db_fn : () -> Unit,
+  reclaim_fn : () -> Unit,
+) -> Bool {
+  let prompt_opt = match sess.pending_prompt_raw {
+    Some(raw) if raw.length() > 0 => Some(raw)
+    _ => match mgr.active_turn_prompt.get(sess.session_key) {
+      Some(raw) if raw.length() > 0 => Some(raw)
+      _ => match sess.pending_prompt {
+        Some(raw) if raw.length() > 0 => Some(raw)
+        _ => None
+      }
+    }
+  }
+  let raw_text = match prompt_opt {
+    Some(t) => t
+    None => return false
+  }
+  match try_failover_fn() {
+    None => return false
+    Some(_) => ()
+  }
+  let unsent_meta_opt = sess.pending_prompt_meta
+  sess.pending_prompt = None
+  sess.pending_prompt_raw = None
+  sess.pending_prompt_meta = None
+  let _ = mgr.active_turn_prompt.remove(sess.session_key)
+  while sess.pending_steers.length() > 0 {
+    let s_raw = if sess.pending_steer_raws.length() > 0 { sess.pending_steer_raws[0] } else { sess.pending_steers[0] }
+    let s_meta = if sess.pending_steer_metas.length() > 0 {
+      sess.pending_steer_metas[0].to_delivery_meta()
+    } else {
+      station_sessions::WorkDeliveryMeta::empty()
+    }
+    let r_s : Array[String] = []
+    for si in 1..<sess.pending_steers.length() { r_s.push(sess.pending_steers[si]) }
+    sess.pending_steers.clear()
+    for si in 0..<r_s.length() { sess.pending_steers.push(r_s[si]) }
+    if sess.pending_steer_raws.length() > 0 {
+      let r_r : Array[String] = []
+      for si in 1..<sess.pending_steer_raws.length() { r_r.push(sess.pending_steer_raws[si]) }
+      sess.pending_steer_raws.clear()
+      for si in 0..<r_r.length() { sess.pending_steer_raws.push(r_r[si]) }
+    }
+    if sess.pending_steer_metas.length() > 0 {
+      let r_m : Array[WriteCommitMeta] = []
+      for si in 1..<sess.pending_steer_metas.length() { r_m.push(sess.pending_steer_metas[si]) }
+      sess.pending_steer_metas.clear()
+      for si in 0..<r_m.length() { sess.pending_steer_metas.push(r_m[si]) }
+    }
+    actor.push_queue_with_meta(station_sessions::ActorWork::Steer(s_raw), s_meta)
+  }
+  clear_db_fn()
+  sess.open_resumed_id = None
+  sess.runtime_session_id = None
+  match sess.current_turn_id {
+    Some(tid) => mgr.resume_fallback_turn_ids.set(sess.session_key, tid)
+    None => ()
+  }
+  sess.current_turn_id = None
+  reclaim_fn()
+  actor.has_process = false
+  let wmeta = match unsent_meta_opt {
+    Some(cm) => cm.to_delivery_meta()
+    None => station_sessions::WorkDeliveryMeta::empty()
+  }
+  actor.started_entries.push(station_sessions::StartedPromptEntry::{
+    text: raw_text,
+    is_internal: false,
+    kind: "prompt",
+    meta: wmeta,
+  })
+  true
+}
+
 /// Sends the initial open/handshake frame (`open` for cursor/copilot/dsh, `get_state` for pi)
 /// and transitions `sess.phase` to `LiveRunnerPhase::BridgeOpening` with a 120s deadline.
 fn live_runner_start_bridge_open(

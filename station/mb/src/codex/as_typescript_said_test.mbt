@@ -1,5 +1,5 @@
 // What the TypeScript station made of a Codex thread's notifications and errors (station/test/codex-reference.ts,
-// written by station/test/codex-cases.ts with node v24.22.2): each notification's events with the thread's
+// written by station/test/codex-cases.ts with node v24.22.1): each notification's events with the thread's
 // live steps after it, and each error's reason. Do not edit: run `node test/codex-cases.ts` in station/.
 
 ///|
@@ -902,7 +902,7 @@ let errors_said : Array[(String, String, String)] = [
       #|"model not supported"
     ),
     (
-      #|model
+      #|model_unsupported
     ),
   ),
   (
@@ -1354,6 +1354,160 @@ let errors_said : Array[(String, String, String)] = [
     ),
     (
       #|auth
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|{"badRequest":null}
+    ),
+    (
+      #|"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|{"other":{"httpStatusCode":400}}
+    ),
+    (
+      #|"The model `gpt-6.2-astra` does not exist or you do not have access to it."
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|{"other":{"httpStatusCode":404}}
+    ),
+    (
+      #|"error code: model_not_found"
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|{"other":{"httpStatusCode":400}}
+    ),
+    (
+      #|"Unsupported model: gpt-6.2-astra"
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|{"other":{"httpStatusCode":403}}
+    ),
+    (
+      #|"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"The requested model is not available on your plan"
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"The model 'gpt-6.2-astra' was not found"
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"The model tried to call tool x: not found"
+    ),
+    (
+      #|model
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"Parameter 'temperature' is not supported by this model"
+    ),
+    (
+      #|model
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"{\"detail\":\"Unsupported parameter\"}"
+    ),
+    (
+      #|model
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"This model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."
+    ),
+    (
+      #|model
+    ),
+  ),
+  (
+    (
+      #|{"rateLimitExceeded":{"httpStatusCode":429}}
+    ),
+    (
+      #|"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."
+    ),
+    (
+      #|rate_limit
+    ),
+  ),
+  (
+    (
+      #|{"responseStreamDisconnected":{"httpStatusCode":null}}
+    ),
+    (
+      #|"stream disconnected before completion: model not supported"
+    ),
+    (
+      #|network
     ),
   ),
 ]

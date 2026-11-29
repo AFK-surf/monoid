@@ -1729,6 +1729,16 @@ int32_t sts_proc_write_stdin(int64_t handle, const uint8_t *data, int64_t len) {
     return 1;
 }
 
+int64_t sts_proc_stdin_queued(int64_t handle) {
+    win_proc_t *p = win_proc_get(handle);
+    if (p == NULL) return -1;
+    AcquireSRWLockExclusive(&p->stdin_lock);
+    int64_t q = (p->h_stdin == NULL || p->stdin_aborted) ? -1 : (int64_t)p->stdin_queued;
+    ReleaseSRWLockExclusive(&p->stdin_lock);
+    win_proc_unref(p);
+    return q;
+}
+
 int32_t sts_proc_close_stdin(int64_t handle) {
     win_proc_t *p = win_proc_get(handle);
     if (p == NULL) return 0;
@@ -7023,6 +7033,16 @@ int32_t sts_proc_write_stdin(int64_t handle, const uint8_t *data, int64_t len) {
     wake_pipe_signal(p->stdin_wake[1]);
     posix_proc_unref(p);
     return 1;
+}
+
+int64_t sts_proc_stdin_queued(int64_t handle) {
+    posix_proc_t *p = posix_proc_get(handle);
+    if (p == NULL) return -1;
+    pthread_mutex_lock(&p->stdin_lock);
+    int64_t q = (p->stdin_fd < 0 || p->stdin_aborted) ? -1 : (int64_t)p->stdin_queued;
+    pthread_mutex_unlock(&p->stdin_lock);
+    posix_proc_unref(p);
+    return q;
 }
 
 int32_t sts_proc_close_stdin(int64_t handle) {

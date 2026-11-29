@@ -123,6 +123,7 @@ int64_t sts_proc_spawn(
     char *err_buf,
     int64_t err_cap);
 int32_t sts_proc_write_stdin(int64_t handle, const uint8_t *data, int64_t len);
+int64_t sts_proc_stdin_queued(int64_t handle);
 int32_t sts_proc_close_stdin(int64_t handle);
 int32_t sts_proc_kill_handle(int64_t handle, int32_t sig, int32_t group);
 int32_t sts_proc_close(int64_t handle);

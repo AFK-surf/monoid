@@ -3,8 +3,10 @@
 // Strictly isolated from `peer_out_pool` and `outbound_queue`:
 // - NEVER reuses or poisons regular station RPC connections or pools.
 // - Always dials `RESCUE_ALPN` (`stillfail/rescue/1`) to the peer's verified `rescueId`.
-// - Supports both direct iroh (`iroh.connect` + `mux.cancel` on timeout/cancel) and shared front
-//   (`front.connect` + `front.giveUp` on timeout/cancel).
+// - Uses a single concurrent `connect` (100% of `connect_ms` budget) racing workspace relays
+//   and cryptographically verified (`binding v2`), SSRF-filtered rescue direct UDP candidates.
+// - Supports both direct iroh (`iroh.connect` + `conn.remoteId` verification + `mux.cancel` on timeout/cancel)
+//   and shared front (`front.connect` + `remote` verification + `front.giveUp` on timeout/cancel).
 // - Always closes the one-shot QUIC connection immediately on response, error, cancel, timeout, or shutdown.
 // 1:1 parity with Node `station/src/rescue/client.ts`.
 
@@ -15,11 +17,96 @@ pub let RESCUE_MAX_ACTIVE_DIALS : Int = 16
 pub let RESCUE_MAX_RESPONSE_BYTES : Int = 8388620 // 4 + 4 MiB header + 4 MiB body
 pub let RESCUE_CANCELLED_STREAM_TTL_MS : Int64 = 60000L
 pub let RESCUE_CONNECT_MAX_MS : Int64 = 10000L
+pub let RESCUE_MAX_DIRECT_CANDIDATES : Int = station_cloud::RESCUE_MAX_DIRECT_CANDIDATES
+pub let RESCUE_MIN_DIRECT_PORT : Int = station_cloud::RESCUE_MIN_DIRECT_PORT
 
 pub struct RescueTimeoutBudgets {
   pub connect_ms : Int64
   pub exec_ms : Int64
   pub max_total_ms : Int64
+}
+
+fn rd_ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    out[i] = (if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte()
+  }
+  out.to_string()
+}
+
+/// Validates direct-dial candidate addresses via the shared `station_cloud` fail-closed validator
+/// (filter -> dedupe -> truncate to 4).
+pub fn validate_direct_dial_candidates(
+  raw : Array[String],
+  policy : station_cloud::DirectDialPolicy,
+) -> station_cloud::DirectCandidateValidation {
+  station_cloud::validate_direct_dial_candidates(raw, policy)
+}
+
+/// Defense-in-depth post-connect peer EndpointId verification against MITM / wrong responder key.
+pub fn verify_rescue_peer_id(expected_rescue_id : String, remote_id : String) -> Result[Unit, String] {
+  let exp = rd_ascii_lower(expected_rescue_id)
+  let got = rd_ascii_lower(remote_id)
+  if !station_cloud::is_valid_rescue_node_id(exp) || !station_cloud::is_valid_rescue_node_id(got) {
+    return Err("invalid rescue EndpointId")
+  }
+  if exp != got {
+    return Err("rescue peer EndpointId mismatch")
+  }
+  Ok(())
+}
+
+/// Verifies the `"remote"` EndpointId returned by `front` `connect` before opening a stream.
+/// Fails closed if `"remote"` is missing, malformed, or does not match `expected_rescue_id`.
+pub fn verify_front_rescue_connect_reply(
+  expected_rescue_id : String,
+  ok_val : base_codec::Json,
+) -> Result[Unit, String] {
+  let remote = match base_codec::json_get(ok_val, "remote") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return Err("rescue front connect reply missing remote EndpointId")
+  }
+  verify_rescue_peer_id(expected_rescue_id, remote)
+}
+
+/// Extracts the remote EndpointId string returned by direct `conn.remoteId` shell op.
+pub fn extract_direct_remote_id(v : base_codec::Json) -> String {
+  match v {
+    base_codec::Json::Str(s) => s
+    _ => {
+      match base_codec::json_get(v, "id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => {
+          match base_codec::json_get(v, "remote") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Synchronous pre-`open_bi` peer EndpointId verification for native direct `iroh.connect` rescue dials.
+/// `conn.remoteId` is registered exclusively on `client/shell`'s synchronous dispatch (`run_iroh_sync`),
+/// so callers MUST invoke `shell_sync_json("conn.remoteId", ...)` before opening any stream.
+pub fn verify_direct_rescue_before_open_bi(
+  expected_rescue_id : String,
+  dial_cid : Int64,
+  sync_remote_id : (Int64) -> Result[base_codec::Json, String],
+  on_open_bi : (Int64) -> Unit,
+  on_reject_close : (Int64, Int, String, String) -> Unit,
+) -> Unit {
+  let got_remote = match sync_remote_id(dial_cid) {
+    Ok(v) => extract_direct_remote_id(v)
+    Err(_) => ""
+  }
+  match verify_rescue_peer_id(expected_rescue_id, got_remote) {
+    Ok(()) => on_open_bi(dial_cid)
+    Err(msg) => on_reject_close(dial_cid, 403, "rescue-id-mismatch", msg)
+  }
 }
 
 /// Splits a rescue call timeout into independent connect and post-connect execution/read budgets,
@@ -46,6 +133,7 @@ pub struct ResolvedRescueTarget {
   pub rescue_id : String
   pub relays : Array[String]
   pub disabled_relays : Array[String]
+  pub direct_addrs : Array[String]
 }
 
 pub struct ActiveRescueDial {
@@ -358,21 +446,29 @@ pub fn RescueDialManager::drain_all(
 }
 
 /// Build `front` `connect` arguments for a dedicated one-shot `stillfail/rescue/1` dial.
-/// Passes `ips: []` intentionally because `stillfail-rescue` binds its own ephemeral UDP port
-/// separate from the main station's cached UDP sockets.
+/// Filters any supplied `direct_addrs` fail-closed before populating `ips` (never reuses main station ports).
 pub fn build_front_rescue_connect_args(
   rescue_node_id : String,
   relays : Array[String],
   disabled_relays : Array[String],
+  direct_addrs : Array[String] = [],
 ) -> Array[(String, base_codec::Json)] {
   let relays_j : Array[base_codec::Json] = []
   for i in 0..<relays.length() {
     relays_j.push(base_codec::json_str(relays[i]))
   }
+  let validated = validate_direct_dial_candidates(
+    direct_addrs,
+    station_cloud::DirectDialPolicy::{ allow_loopback: false },
+  )
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<validated.accepted.length() {
+    ips_j.push(base_codec::json_str(validated.accepted[i]))
+  }
   let addr_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(rescue_node_id)),
     ("relays", base_codec::json_arr(relays_j)),
-    ("ips", base_codec::json_arr([])),
+    ("ips", base_codec::json_arr(ips_j)),
   ]
   if disabled_relays.length() > 0 {
     let dis_j : Array[base_codec::Json] = []
@@ -388,13 +484,15 @@ pub fn build_front_rescue_connect_args(
   ]
 }
 
-/// Resolve a cached rescue target for `peer_id`, re-verifying the Ed25519 binding signature
-/// and merging live workspace relays with cached peer relays.
+/// Resolve a cached rescue target for `peer_id`, re-verifying both the v1 Ed25519 binding signature
+/// and (when present) the v2 direct-address binding signature + expiry, and merging live workspace
+/// relays with cached peer relays.
 pub fn resolve_verified_rescue_target(
   cache : station_cloud::RescuePeerCache,
   peer_id : String,
   live_relays : Array[String],
   live_off : Array[String],
+  now_ms : Int64 = 0L,
 ) -> Result[ResolvedRescueTarget, String] {
   let entry = match cache.get(peer_id) {
     Some(e) => e
@@ -409,6 +507,21 @@ pub fn resolve_verified_rescue_target(
   if !station_cloud::verify_rescue_binding(peer_id, entry.rescue_id, entry.rescue_bind_sig) {
     return Err("cached rescue identity binding signature is invalid for station " + peer_id)
   }
+  let direct_addrs = if entry.direct_addrs.length() > 0 && entry.direct_expiry_ms > 0L && entry.rescue_bind_v2_sig.length() > 0 {
+    match station_cloud::verify_rescue_binding_v2(
+      peer_id,
+      entry.rescue_id,
+      entry.direct_addrs,
+      entry.direct_expiry_ms,
+      entry.rescue_bind_v2_sig,
+      now_ms=now_ms,
+    ) {
+      Some(valid) => valid
+      None => []
+    }
+  } else {
+    []
+  }
   let (relays, disabled_relays) = station_cloud::merge_rescue_relays(
     live_relays,
     live_off,
@@ -419,5 +532,6 @@ pub fn resolve_verified_rescue_target(
     rescue_id: entry.rescue_id,
     relays: relays,
     disabled_relays: disabled_relays,
+    direct_addrs: direct_addrs,
   })
 }
