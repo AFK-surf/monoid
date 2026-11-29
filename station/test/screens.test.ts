@@ -2262,7 +2262,7 @@ test("the desktop: unsupported, or without its helper, says so; a grant missing 
   // Its window up, in the station's words; the grants it asks for those it has.
   assert.equal(fake.shown.length, 1);
   assert.equal(fake.shown[0].title, "Let still.fail see and control this Mac");
-  assert.equal(fake.shown[0].panel["permission_flow.panel.title"], "Drag the app below into the list above to allow **%2$@**.");
+  assert.equal(fake.shown[0].panel["permission_flow.panel.title"], "Drag the app below into System Settings' list to allow **%2$@**.");
   assert.equal(fake.shown[0].panel["permission_flow.pane.screen_recording"], "Screen Recording");
   assert.deepEqual(desktop.access(), { capture: false, control: false, app: "still.fail Helper", path: join(dir, HELPER_APP), asking: true });
   assert.equal(desktop.size().width, 3024);

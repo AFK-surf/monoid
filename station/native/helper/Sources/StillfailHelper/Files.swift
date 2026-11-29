@@ -589,6 +589,7 @@ enum Files {
       let current = accessState(for: grant, liveState: state, freshFiles: Status.fresh()?["files"] as? [String: String])
       if current == "denied" {
         DispatchQueue.main.async {
+          NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.systempreferences")
           if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") { NSWorkspace.shared.open(url) }
         }
         return
