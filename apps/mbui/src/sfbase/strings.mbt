@@ -84,7 +84,7 @@ pub fn tr(key : String, args? : Array[(String, String)] = []) -> String {
       // (the settings' own words: the desktop's settings pages say them too, in the current language first)
       match @settings.said(key, args) {
         Some(s) => s
-        None => zh.get(key).unwrap_or(key)
+        None => lookup_in(zh, key, args).unwrap_or(key)
       }
   }
   // (another product's cloud: its name for still.fail's)

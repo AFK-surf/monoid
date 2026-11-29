@@ -298,8 +298,9 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
         call: fn(name, params, done) {
           if name == "copies.setSettings" {
             calls.push((name, params))
-            // First station generates an encryption key + id for the new S3 target when s3 is sent
-            if calls.length() == 1 && field(Some(params), "s3") is Some(Array(_)) {
+            // First station generates an encryption key + id for the newly added R2 Extra target
+            if calls.length() == 1 &&
+              items(Some(params), "s3").iter().any(fn(x) { text(Some(x), "name") == "R2 Extra" }) {
               done(
                 Ok(
                   @settings.obj([
@@ -322,11 +323,14 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("统一设置") is Some(_), msg="unified heading: \{at}")
     assert_true(t.find("各 Station") is Some(_), msg="stations heading: \{at}")
-    assert_true(t.find("应用统一设置") is Some(_), msg="apply button: \{at}")
+    assert_true(t.find("应用到全部在线 Station") is None, msg="no global apply button: \{at}")
+    assert_true(t.find("应用统一设置") is None, msg="no global apply button (new): \{at}")
     assert_true(
-      t.find("将上方的备份方式和上传限速应用到全部 2 台在线 Station，不改动各台现有的 R2 / S3。") is Some(_),
-      msg="apply scope note before S3 edit: \{at}",
+      t.find("修改任一项后立即应用到全部 2 台在线 Station，不影响其他未改动的配置。") is Some(_),
+      msg="unified immediate note: \{at}",
     )
+    assert_true(t.find("各台不同") is Some(_), msg="mixed mode shown when stations differ: \{at}")
+    assert_true(t.find("仅 1/2 台在线 Station 已配置") is Some(_), msg="partial S3 coverage shown: \{at}")
     assert_true(t.find("Willow") is Some(_), msg="station Willow: \{at}")
     assert_true(t.find("Maple") is Some(_), msg="station Maple: \{at}")
     assert_true(t.find("手动互备：Cedar · Cloudflare R2 · 接收互备") is Some(_), msg="Willow settingsSummary: \{at}")
@@ -339,18 +343,82 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     assert_eq(t.squeeze_faults(), [], msg="squeeze backup tab 1.3x \{at}: \{Repr(t.squeeze_faults())}")
     t.set_font_scale(1.0)
     t.run_for(@ui.move_most_ms)
-    // Bug A: clicking 应用统一设置 without touching S3 must NOT send `s3` field
-    t.click(Button, label="应用统一设置")
+    // Changing 备份方式 immediately applies ONLY `mode` to all online stations (no `uploadMbps`, no `s3`)
+    t.click(Button, label="备份方式: 各台不同")
+    t.run_for(@ui.move_most_ms)
+    t.tap_text("自动（2 台）")
     t.run_for(@ui.move_most_ms)
     assert_eq(calls.length(), 2, msg="two online stations updated (mode only): \{at}")
     assert_eq(text(Some(calls[0].1), "station"), "ws1/st1", msg="first station: \{at}")
     assert_eq(text(Some(calls[1].1), "station"), "ws1/st2", msg="second station: \{at}")
-    assert_true(field(Some(calls[0].1), "s3") is None, msg="no s3 sent when untouched (st1): \{at}")
-    assert_true(field(Some(calls[1].1), "s3") is None, msg="no s3 sent when untouched (st2): \{at}")
-    // Bug B: adding a new R2 target marks s3 dirty, updates scope note, and propagates BOTH generated id and encryptionKey from first succeeding station to rest
+    assert_eq(text(Some(calls[0].1), "mode"), "auto", msg="mode auto (st1): \{at}")
+    assert_true(field(Some(calls[0].1), "uploadMbps") is None, msg="no uploadMbps sent on mode change (st1): \{at}")
+    assert_true(field(Some(calls[0].1), "s3") is None, msg="no s3 sent on mode change (st1): \{at}")
+    assert_true(field(Some(calls[1].1), "s3") is None, msg="no s3 sent on mode change (st2): \{at}")
+    // Switching 备份方式 to 手动选择 opens workspace peer switches without firing RPC; toggling a switch applies ONLY mode+stations
     calls.clear()
-    t.tap_text("添加")
+    t.click(Button, label="备份方式: 各台不同")
     t.run_for(@ui.move_most_ms)
+    t.tap_text("手动选择")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(calls.length(), 0, msg="expanding manual mode does not wipe stations: \{at}")
+    t.click(Switch, label="Willow")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(calls.length(), 2, msg="toggling manual peer updates both online stations: \{at}")
+    assert_eq(text(Some(calls[0].1), "mode"), "manual", msg="manual mode (st1): \{at}")
+    assert_true(field(Some(calls[0].1), "uploadMbps") is None, msg="no uploadMbps sent on manual peer toggle: \{at}")
+    assert_true(field(Some(calls[0].1), "s3") is None, msg="no s3 sent on manual peer toggle: \{at}")
+    // Self-id excluded on each station: st1 gets st2 (not st1), st2 gets st1 (not st2)
+    assert_true(
+      items(Some(calls[0].1), "stations").iter().any(fn(x) { x == Json::string("st2") }) &&
+      !items(Some(calls[0].1), "stations").iter().any(fn(x) { x == Json::string("st1") }),
+      msg="st1 gets st2 and excludes self: \{at}",
+    )
+    assert_true(
+      items(Some(calls[1].1), "stations").iter().any(fn(x) { x == Json::string("st1") }) &&
+      !items(Some(calls[1].1), "stations").iter().any(fn(x) { x == Json::string("st2") }),
+      msg="st2 gets st1 and excludes self: \{at}",
+    )
+    // Changing 上传限速 immediately applies ONLY `uploadMbps` to all online stations (no `mode`, no `s3`)
+    calls.clear()
+    t.click(Button, label="上传限速: 8 Mbps（默认）")
+    t.run_for(@ui.move_most_ms)
+    t.tap_text("20 Mbps")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(calls.length(), 2, msg="two online stations updated (uploadMbps only): \{at}")
+    assert_eq(number(Some(calls[0].1), "uploadMbps"), 20.0, msg="uploadMbps 20 (st1): \{at}")
+    assert_eq(number(Some(calls[1].1), "uploadMbps"), 20.0, msg="uploadMbps 20 (st2): \{at}")
+    assert_true(field(Some(calls[0].1), "mode") is None, msg="no mode sent on upload change (st1): \{at}")
+    assert_true(field(Some(calls[0].1), "s3") is None, msg="no s3 sent on upload change (st1): \{at}")
+    // Deleting a partial R2 target sends ONLY `s3` to the station that actually has it (not to st2)
+    calls.clear()
+    t.click(Button, label="删除")
+    presented_in(t)
+    let del_btns = t.words().filter(fn(x) { x.0 == "删除" })
+    assert_true(del_btns.length() >= 1, msg="confirm delete visible: \{at}")
+    let last_del = del_btns[del_btns.length() - 1]
+    t.tap(last_del.1 + last_del.3 / 2.0, last_del.2 + last_del.4 / 2.0)
+    presented_in(t)
+    assert_eq(calls.length(), 1, msg="only station holding r2-1 updated on delete: \{at}")
+    assert_eq(text(Some(calls[0].1), "station"), "ws1/st1", msg="deleted on st1: \{at}")
+    assert_eq(items(Some(calls[0].1), "s3").length(), 0, msg="st1 s3 cleared: \{at}")
+    assert_true(field(Some(calls[0].1), "mode") is None, msg="no mode sent on s3 delete: \{at}")
+    assert_true(field(Some(calls[0].1), "uploadMbps") is None, msg="no uploadMbps sent on s3 delete: \{at}")
+    // Editing a partial R2 target without re-entering credentials updates ONLY stations that already have it
+    calls.clear()
+    t.click(Button, label="编辑")
+    presented_in(t)
+    t.click(Button, label="保存")
+    presented_in(t)
+    assert_eq(calls.length(), 1, msg="edit without creds updates only holder st1: \{at}")
+    assert_eq(text(Some(calls[0].1), "station"), "ws1/st1", msg="edited on st1: \{at}")
+    assert_true(field(Some(calls[0].1), "mode") is None, msg="no mode sent on s3 edit: \{at}")
+    assert_true(field(Some(calls[0].1), "uploadMbps") is None, msg="no uploadMbps sent on s3 edit: \{at}")
+    // Adding a new R2 target immediately applies ONLY `s3` to all online stations (preserving per-station existing S3)
+    // and propagates BOTH generated id and encryptionKey from the first succeeding station to the rest
+    calls.clear()
+    t.click(Button, label="添加")
+    presented_in(t)
     t.click(TextField, label="名称")
     t.type_text("R2 Extra")
     t.click(TextField, label="Bucket")
@@ -363,20 +431,13 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.type_text("SKEXTRA")
     t.run_for(@ui.move_most_ms)
     t.click(Button, label="保存")
-    t.run_for(@ui.move_most_ms)
-    assert_true(
-      t.find("将上方的备份方式、上传限速和 R2 / S3 对象存储应用到全部 2 台在线 Station。") is Some(_),
-      msg="apply scope note after S3 edit: \{at}",
-    )
-    t.click(Button, label="应用统一设置")
-    t.run_for(@ui.move_most_ms)
-    assert_true(
-      t.find("将上方的备份方式和上传限速应用到全部 2 台在线 Station，不改动各台现有的 R2 / S3。") is Some(_),
-      msg="apply scope note resets after S3 apply: \{at}",
-    )
-    assert_eq(calls.length(), 2, msg="two online stations updated (with new s3): \{at}")
+    presented_in(t)
+    assert_eq(calls.length(), 2, msg="two online stations updated (s3 only): \{at}")
+    assert_true(field(Some(calls[0].1), "mode") is None, msg="no mode sent on s3 add (st1): \{at}")
+    assert_true(field(Some(calls[0].1), "uploadMbps") is None, msg="no uploadMbps sent on s3 add (st1): \{at}")
+    assert_eq(items(Some(calls[0].1), "s3").length(), 2, msg="first station keeps existing R2 + adds new: \{at}")
     let second_s3 = items(Some(calls[1].1), "s3")
-    assert_eq(second_s3.length(), 2, msg="second station s3 count: \{at}")
+    assert_eq(second_s3.length(), 1, msg="second station gets new R2 only (did not copy st1 secretless R2): \{at}")
     let propagated = second_s3.iter().find_first(fn(x) { text(Some(x), "name") == "R2 Extra" })
     assert_true(propagated is Some(_), msg="new target present on second station: \{at}")
     assert_eq(text(propagated, "id"), "r2abc123", msg="generated id propagated to second station: \{at}")
@@ -397,6 +458,19 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.run_for(@ui.move_most_ms)
     assert_true(app.nav.top() == Setting(StationBackup("ws1/st1")), msg="navigated to StationBackup: \{at}")
   }
+  // 2b. Single online station shows singular unified note; zero online stations shows noOnline note
+  let one_st = setting_tester(Backup, 390.0, platform=2, mode="settings-backup-station", h=2200.0)
+  one_st.run_for(@ui.move_most_ms)
+  assert_true(
+    one_st.find("修改任一项后立即应用到这台在线 Station，不影响其他未改动的配置。") is Some(_),
+    msg="singular unified note when 1 online station",
+  )
+  assert_true(one_st.find("仅 1/1 台在线 Station 已配置") is None, msg="no partial coverage note when all 1/1 stations have S3")
+  assert_eq(one_st.audit(), [], msg="1-station backup audit")
+  let zero_st = setting_tester(Backup, 390.0, platform=2, mode="settings-station-away", h=2200.0)
+  zero_st.run_for(@ui.move_most_ms)
+  assert_true(zero_st.find("当前没有支持备份配置的在线 Station") is Some(_), msg="noOnline note when 0 online stations")
+  assert_eq(zero_st.audit(), [], msg="0-station backup audit")
   // 3. Per-station StationBackup page: flat config, acceptOthers, S3 form, 1.3x scale, English + 320px narrow
   for (w, platform) in [(390.0, 2), (1280.0, 0)] {
     let at = "\{w} platform \{platform}"
@@ -489,7 +563,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
   // 4. 320px narrow Backup & StationBackup clean (zh + en + 1.3x font scale)
   let b320 = setting_tester(Backup, 320.0, platform=2, mode="settings-backup", h=2600.0)
   b320.run_for(@ui.move_most_ms)
-  assert_true(b320.find("应用统一设置") is Some(_), msg="320px backup apply button")
+  assert_true(b320.find("各台不同") is Some(_), msg="320px backup mixed mode")
   assert_eq(b320.audit(), [], msg="320px backup audit: \{Repr(b320.audit())}")
   assert_eq(b320.squeeze_faults(), [], msg="320px backup squeeze: \{Repr(b320.squeeze_faults())}")
   let b320_en = setting_tester(
@@ -504,10 +578,13 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     },
   )
   b320_en.run_for(@ui.move_most_ms)
-  assert_true(b320_en.find("Apply these settings") is Some(_), msg="320px en backup apply button")
-  assert_eq(b320_en.audit(), [], msg="320px en 1.3x backup audit: \{Repr(b320_en.audit())}")
-  assert_eq(b320_en.squeeze_faults(), [], msg="320px en 1.3x backup squeeze: \{Repr(b320_en.squeeze_faults())}")
+  let b320_en_mixed = b320_en.find("Varies by station") is Some(_)
+  let b320_en_audit = b320_en.audit()
+  let b320_en_squeeze = b320_en.squeeze_faults()
   @sf.set_language(None)
+  assert_true(b320_en_mixed, msg="320px en backup mixed mode")
+  assert_eq(b320_en_audit, [], msg="320px en 1.3x backup audit: \{Repr(b320_en_audit)}")
+  assert_eq(b320_en_squeeze, [], msg="320px en 1.3x backup squeeze: \{Repr(b320_en_squeeze)}")
   let n320 = setting_tester(StationBackup("ws1/st1"), 320.0, platform=2, mode="settings-backup-station", h=2600.0)
   n320.run_for(@ui.move_most_ms)
   assert_true(n320.find("备份记录") is Some(_), msg="320px history heading")
