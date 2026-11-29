@@ -456,8 +456,9 @@ jobs:
         run: |
           left=$((JOB_END - $(date +%s)))
           d="$HOME/.cache/stillfail-reader-mbc"
-          if [ "$left" -ge 15 ] && [ -d "$d" ]; then
+          if [ "$left" -ge 35 ] && [ -d "$d" ]; then
             find "$d" -name '*.lock' -delete 2>/dev/null || true
+            find "$d" -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
             if [ "$BUILD_OUTCOME" = success ]; then
               find "$d" -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
               find "$d" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
@@ -514,9 +515,7 @@ jobs:
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: |
-            native-zig-cache-v1-${{ env.TARGET }}-reader-
-            native-zig-cache-v1-${{ env.TARGET }}-
+          restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
       - id: native-reader-mbc
         uses: actions/cache/restore@v4
         with:
@@ -557,8 +556,9 @@ jobs:
         run: |
           left=$((JOB_END - $(date +%s)))
           d="$HOME/.cache/stillfail-reader-mbc"
-          if [ "$left" -ge 15 ] && [ -d "$d" ]; then
+          if [ "$left" -ge 35 ] && [ -d "$d" ]; then
             find "$d" -name '*.lock' -delete 2>/dev/null || true
+            find "$d" -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
             if [ "$BUILD_OUTCOME" = success ]; then
               find "$d" -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
               find "$d" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
@@ -731,7 +731,8 @@ jobs:
       - if: always() && runner.environment != 'self-hosted'
         run: |
           find ~/.cache/stillfail-reader-mbc -name '*.lock' -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +4320 -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
           find ~/.cache/stillfail-reader-mbc -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
       - if: always() && runner.environment != 'self-hosted' && steps.reader-store.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -830,7 +831,8 @@ jobs:
       - if: always() && runner.environment != 'self-hosted'
         run: |
           find ~/.cache/stillfail-reader-mbc -name '*.lock' -delete 2>/dev/null || true
-          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +4320 -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -maxdepth 1 \( -name '*.tmp.*' -o -name '*.stale.*' \) -exec rm -rf {} + 2>/dev/null || true
+          find ~/.cache/stillfail-reader-mbc -mindepth 2 -maxdepth 2 -type d -mmin +720 -exec rm -rf {} + 2>/dev/null || true
           find ~/.cache/stillfail-reader-mbc -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
       - if: always() && runner.environment != 'self-hosted' && steps.reader-store.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

@@ -10,10 +10,8 @@ on:
     branches: [main]
     paths:
       - 'client/Cargo.lock'
-      - 'client/Cargo.toml'
-      - 'client/shell/Cargo.toml'
       - 'station/native/mesh/Cargo.lock'
-      - 'station/native/mesh/Cargo.toml'
+      - 'scripts/native.ts'
       - '.github/actions/setup-native-linux/**'
       - '.github/workflows/native-cargo-cache.yml'
   schedule:
@@ -23,7 +21,7 @@ on:
 
 concurrency:
   group: native-cargo-cache-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   warm:

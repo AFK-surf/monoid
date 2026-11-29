@@ -689,8 +689,9 @@ jobs:
           path: ~/.cache/pion-station-zig/0.16.0
           key: pion-station-zig-linux-x64-0.16.0
 
-      - name: Cache Zig sysroot (linux-x64)
-        uses: actions/cache@v4
+      - name: Restore Zig sysroot cache (linux-x64)
+        id: zig-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
           key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
@@ -856,7 +857,7 @@ jobs:
           BIN_PION="$STAGE/stillfail-pion-linux-x64"
           BIN_MB="$STAGE/stillfail-reader-linux-x64"
 
-          bash pion/station/scripts/build.sh linux-x64 "$BIN_PION"
+          ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station/scripts/build.sh linux-x64 "$BIN_PION"
           ls -lh "$BIN_PION"
           ldd "$BIN_PION"
 
@@ -911,6 +912,26 @@ jobs:
           name: pion-station-linux-pion
           path: ${{ runner.temp }}/pion-station-bins/stillfail-pion-linux-x64
           retention-days: 1
+
+      - id: zig-save-budget
+        if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$((JOB_END - $(date +%s)))
+          kb=$(du -sk "$HOME/.cache/zig" 2>/dev/null | awk '{print $1}' || echo 0)
+          if [ "$left" -ge 15 ] && [ "${kb:-0}" -ge 1024 ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Zig sysroot cache (linux-x64)
+        if: always() && !cancelled() && steps.zig-save-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ~/.cache/zig
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1103,9 +1124,7 @@ jobs:
         with:
           path: ~/.cache/zig
           key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: |
-            native-zig-cache-v1-linux-x64-reader-
-            native-zig-cache-v1-linux-x64-
+          restore-keys: native-zig-cache-v1-linux-x64-reader-
 
       - if: steps.reader.outputs.missing == 'true'
         uses: actions/cache/restore@v4
