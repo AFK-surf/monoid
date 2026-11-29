@@ -930,3 +930,12 @@ test("W3-A1 default OFF: STILLFAIL_PION_SESSIONS_HOST=0 keeps existing path with
   assert.equal(await s.waitExit(), 0, s.stderr());
   console.log(`[W3-A1 default OFF] passed in ${Date.now() - t0} ms`);
 });
+
+test("W3-A1 R8 SQLite: node.notice selects active thread with latest delivery over newer-joined and left threads", { timeout: 15_000 }, async () => {
+  const stationBin = resolveStationPionBinary();
+  const r = spawnSync(stationBin, ["--smoke-sessions-host-sqlite"], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(r.status, 0, `smoke-sessions-host-sqlite failed: stdout=${r.stdout} stderr=${r.stderr}`);
+  const parsed = JSON.parse(r.stdout.trim());
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.sessions_host_notice_sqlite, true);
+});

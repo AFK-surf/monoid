@@ -578,30 +578,44 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     _ => panic("expected None external post when connect_id is empty")
   }
 
-  // 2. Crash recovery of dead-PID `handover.claimed-<deadpid>.json`:
+  // 2. Crash recovery of dead-PID `handover.claimed-<pid>[-<start_ms>].json`:
   //    (a) Dead PID claim alone -> recovered and adopted!
-  match discover_unclaimed_or_dead_claimed_handover(["handover.claimed-99999.json"], fn(_p : Int) -> Bool { false }) {
-    Ok(Some(name)) => sh_t_assert(name == "handover.claimed-99999.json", "must recover dead-PID claimed snapshot")
+  match discover_unclaimed_or_dead_claimed_handover(
+    ["handover.claimed-99999-1795990000123.json"],
+    fn(_p : Int, _st : Option[Int64]) -> Bool { false },
+  ) {
+    Ok(Some(name)) => sh_t_assert(
+      name == "handover.claimed-99999-1795990000123.json",
+      "must recover dead-PID claimed snapshot",
+    )
     _ => panic("expected recovery of dead-PID claimed snapshot")
   }
-  //    (b) Both `handover.json` AND dead-PID claim -> Err preserving both (never silently drops or overwrites!).
+  //    (b) PID reuse guard: PID 12345 is alive, but its current start_ms (2000) != claimed start_ms (1000) -> treated as dead & recovered!
+  match discover_unclaimed_or_dead_claimed_handover(
+    ["handover.claimed-12345-1000.json"],
+    fn(p : Int, st : Option[Int64]) -> Bool { p == 12345 && st == Some(2000L) },
+  ) {
+    Ok(Some(name)) => sh_t_assert(name == "handover.claimed-12345-1000.json", "reused PID with mismatched start_ms must recover")
+    _ => panic("expected recovery when PID was reused with different start_ms")
+  }
+  //    (c) Both `handover.json` AND dead-PID claim -> Err preserving both (never silently drops or overwrites!).
   sh_t_assert(
     discover_unclaimed_or_dead_claimed_handover(
       ["handover.json", "handover.claimed-99999.json"],
-      fn(_p : Int) -> Bool { false },
+      fn(_p : Int, _st : Option[Int64]) -> Bool { false },
     ) is Err(_),
     "coexisting handover.json and dead-PID claim must fail closed",
   )
-  //    (c) Live PID claim ignored (another active process owns it); canonical `handover.json` still found.
+  //    (d) Live PID+start_ms claim ignored (another active process owns it); canonical `handover.json` still found.
   match discover_unclaimed_or_dead_claimed_handover(
-    ["handover.claimed-12345.json", "handover.json"],
-    fn(p : Int) -> Bool { p == 12345 },
+    ["handover.claimed-12345-2000.json", "handover.json"],
+    fn(p : Int, st : Option[Int64]) -> Bool { p == 12345 && st == Some(2000L) },
   ) {
     Ok(Some(name)) => sh_t_assert(name == "handover.json", "live-PID claim ignored while canonical found")
     _ => panic("expected canonical handover.json")
   }
 
-  // 3. `parse_task_files_reply` rejects negative and fractional sizes (prevents length-check bypass!).
+  // 3. `parse_task_files_reply` strictly validates raw ASCII decimal non-negative Int64 strings!
   let neg_reply = base_codec::json_obj([
     ("base", base_codec::json_str("")),
     ("files", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("a.txt"), base_codec::json_int(-1)])])),
@@ -612,4 +626,46 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     ("files", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("a.txt"), base_codec::Json::Num(12.5, "12.5")])])),
   ])
   sh_t_assert(parse_task_files_reply(frac_reply) is Err(_), "fractional task.files size must be rejected")
+  let tiny_frac_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("")),
+    (
+      "files",
+      base_codec::json_arr([
+        base_codec::json_arr([base_codec::json_str("a.txt"), base_codec::Json::Num(1.0, "1.0000000000000001")]),
+      ]),
+    ),
+  ])
+  sh_t_assert(parse_task_files_reply(tiny_frac_reply) is Err(_), "IEEE-754 rounded fractional raw must be rejected")
+  let sci_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("")),
+    ("files", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("a.txt"), base_codec::Json::Num(1000.0, "1e3")])])),
+  ])
+  sh_t_assert(parse_task_files_reply(sci_reply) is Err(_), "scientific notation raw must be rejected")
+  let ovf_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("")),
+    (
+      "files",
+      base_codec::json_arr([
+        base_codec::json_arr([base_codec::json_str("a.txt"), base_codec::Json::Num(9.223372036854776e18, "9223372036854775808")]),
+      ]),
+    ),
+  ])
+  sh_t_assert(parse_task_files_reply(ovf_reply) is Err(_), "Int64 overflow raw must be rejected")
+  let ok_reply = base_codec::json_obj([
+    ("base", base_codec::json_str("sub")),
+    (
+      "files",
+      base_codec::json_arr([
+        base_codec::json_arr([base_codec::json_str("z.txt"), base_codec::Json::Num(0.0, "0")]),
+        base_codec::json_arr([base_codec::json_str("max.txt"), base_codec::Json::Num(9.223372036854776e18, "9223372036854775807")]),
+      ]),
+    ),
+  ])
+  match parse_task_files_reply(ok_reply) {
+    Ok((base, pres, _)) => {
+      sh_t_assert(base == "sub" && pres.length() == 2, "valid decimal sizes parsed")
+      sh_t_assert(pres[0].1 == 0L && pres[1].1 == 9223372036854775807L, "exact Int64 values preserved")
+    }
+    Err(e) => panic("expected valid task.files reply to parse: " + e)
+  }
 }

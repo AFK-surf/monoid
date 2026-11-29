@@ -521,6 +521,95 @@ pub struct NoticeTarget {
   pub connect_id : String
 }
 
+/// Query the active thread target for `node.notice`, 1:1 aligned with `station/src/store/store.ts:3324`
+/// (`latestThread`), restricted to active memberships (`ts.left_at IS NULL`).
+pub fn query_active_notice_target(
+  sdb : station_store::Store,
+  session_key : String,
+) -> Option[NoticeTarget] {
+  match sdb.db.first(
+    "SELECT t.id AS id, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY (SELECT d.rowid FROM deliveries d WHERE d.session = ts.session AND d.thread = ts.thread ORDER BY d.rowid DESC LIMIT 1) DESC, ts.joined_at DESC, ts.rowid DESC LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => {
+      let tid = match r.get("id") {
+        Some(base_codec::Json::Num(v, _)) => v.to_int64()
+        _ => 0L
+      }
+      if tid > 0L {
+        Some(
+          NoticeTarget::{
+            tid: tid,
+            surface: match r.get("surface") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => "stillfail"
+            },
+            channel: match r.get("channel") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            },
+            thread_ts: match r.get("thread_ts") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            },
+            connect_id: match r.get("connect") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            },
+          },
+        )
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+/// Real in-memory SQLite verification for `query_active_notice_target`:
+/// - thread 1 joined earlier (`joined_at=100`) and has a recent delivery
+/// - thread 2 joined later (`joined_at=200`) with no delivery
+/// - thread 3 left (`left_at=300`) even with a newer delivery
+/// Must select thread 1 with its real `connect_id`!
+pub fn smoke_sessions_host_notice_sqlite() -> Result[Unit, String] {
+  let sdb = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("open :memory: failed: " + e.message)
+  }
+  let stmts = [
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES ('s-notice-1', 'conn-slack-1', 'thread', 'claude', 'default', 'ws-1', 'tok-notice-1', 100, 100)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (1, 'slack', 'C1', '1.1', 100)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (2, 'slack', 'C2', '2.2', 200)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (3, 'slack', 'C3', '3.3', 150)",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (1, 's-notice-1', 'conn-slack-1', 100, NULL)",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (2, 's-notice-1', 'conn-slack-2', 200, NULL)",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (3, 's-notice-1', 'conn-slack-3', 150, 300)",
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 1, 'message', '10.1', 'person', 'lin@example.com', 'hi1', 110)",
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (3, 1, 'message', '20.1', 'person', 'lin@example.com', 'hi3', 160)",
+    "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (1, 1, 's-notice-1', 110)",
+    "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (3, 1, 's-notice-1', 160)",
+  ]
+  for i in 0..<stmts.length() {
+    match sdb.db.exec(stmts[i]) {
+      Ok(_) => ()
+      Err(e) => {
+        sdb.close()
+        return Err("seed sql[" + i.to_string() + "] failed: " + e.message)
+      }
+    }
+  }
+  let res = match query_active_notice_target(sdb, "s-notice-1") {
+    Some(t) => if t.tid == 1L && t.channel == "C1" && t.connect_id == "conn-slack-1" {
+      Ok(())
+    } else {
+      Err("expected thread 1 (conn-slack-1), got tid=" + t.tid.to_string() + " connect=" + t.connect_id)
+    }
+    None => Err("expected thread 1, got None")
+  }
+  sdb.close()
+  res
+}
+
 /// Fail-closed `node.notice` planner:
 /// - Rejects workspace lookup failure / `None` / empty workspace (never falls back to `home_ws`!).
 /// - Selects only the active thread target (`left_at IS NULL`).
@@ -564,8 +653,9 @@ pub fn plan_actor_notice_delivery(
   }
 }
 
-/// Parse `<pid>` from `"handover.claimed-<pid>.json"`, returning `None` if not a valid claim name.
-pub fn parse_claimed_handover_pid(name : String) -> Option[Int] {
+/// Parse `(pid, start_time_ms?)` from `"handover.claimed-<pid>-<start_ms>.json"` (or legacy
+/// `"handover.claimed-<pid>.json"`), returning `None` if not a valid claim name.
+pub fn parse_claimed_handover_meta(name : String) -> Option[(Int, Option[Int64])] {
   let prefix = "handover.claimed-"
   let suffix = ".json"
   if !name.starts_with(prefix) || !name.ends_with(suffix) {
@@ -575,19 +665,29 @@ pub fn parse_claimed_handover_pid(name : String) -> Option[Int] {
   if mid_end <= prefix.length() {
     return None
   }
-  let pid_str = station_connects::str_slice(name, prefix.length(), mid_end)
-  match sh_parse_positive_i64(pid_str) {
-    Some(n) => Some(n.to_int())
-    None => None
+  let mid = station_connects::str_slice(name, prefix.length(), mid_end)
+  let dash = mid.index_of("-")
+  if dash >= 0 {
+    let pid_str = station_connects::str_slice(mid, 0, dash)
+    let start_str = station_connects::str_slice(mid, dash + 1, mid.length())
+    match (sh_parse_positive_i64(pid_str), sh_parse_positive_i64(start_str)) {
+      (Some(p), Some(st_ms)) => Some((p.to_int(), Some(st_ms)))
+      _ => None
+    }
+  } else {
+    match sh_parse_positive_i64(mid) {
+      Some(p) => Some((p.to_int(), None))
+      None => None
+    }
   }
 }
 
 /// Scan `<data>/run` directory entries for either `"handover.json"` or a crash-abandoned
-/// `"handover.claimed-<deadpid>.json"`. Never silently drops a dead-PID claim or overwrites
-/// when both canonical and dead-PID claimed files coexist!
+/// `"handover.claimed-<deadpid>[-<start_ms>].json"`. Never silently drops a dead-PID claim
+/// or overwrites when both canonical and dead-PID claimed files coexist!
 pub fn discover_unclaimed_or_dead_claimed_handover(
   run_entries : Array[String],
-  is_pid_alive : (Int) -> Bool,
+  is_claim_alive : (Int, Option[Int64]) -> Bool,
 ) -> Result[Option[String], String] {
   let mut has_canonical = false
   let dead_claims : Array[String] = []
@@ -596,9 +696,9 @@ pub fn discover_unclaimed_or_dead_claimed_handover(
     if name == "handover.json" {
       has_canonical = true
     } else {
-      match parse_claimed_handover_pid(name) {
-        Some(pid) => {
-          if !is_pid_alive(pid) {
+      match parse_claimed_handover_meta(name) {
+        Some((pid, start_ms)) => {
+          if !is_claim_alive(pid, start_ms) {
             dead_claims.push(name)
           }
         }
@@ -702,10 +802,25 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
     if job.cancel.load() != 0 {
       return Some(station_pool::Done::failed(job.id, "cancelled"))
     }
-    let path = sh_trim_ascii(job.args)
-    match station_sys::read_file_strict_capped(path, station_sessions_host::DIRSYNC_PACKED_MAX.to_int64()) {
-      Ok(b) => return Some(station_pool::Done::{ id: job.id, ok: true, body: base64::encode(b) })
-      Err(_) => return Some(station_pool::Done::failed(job.id, "failed to read packed file"))
+    let raw_arg = sh_trim_ascii(job.args)
+    let parsed = match base_codec::json_parse(raw_arg) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, "invalid read args: " + e))
+    }
+    let root = sh_json_str(parsed, "root")
+    let rel = sh_json_str(parsed, "rel")
+    if root.length() == 0 || rel.length() == 0 {
+      return Some(station_pool::Done::failed(job.id, "missing root/rel for packed file read"))
+    }
+    let cap = station_sessions_host::DIRSYNC_PACKED_MAX.to_int64()
+    match station_sys::read_under_nofollow(root, rel, 0L, cap) {
+      Some((b, total_sz)) => {
+        if total_sz < 0L || total_sz > cap || b.length().to_int64() != total_sz {
+          return Some(station_pool::Done::failed(job.id, "packed file exceeds cap or truncated"))
+        }
+        return Some(station_pool::Done::{ id: job.id, ok: true, body: base64::encode(b) })
+      }
+      None => return Some(station_pool::Done::failed(job.id, "failed to read packed file under nofollow"))
     }
   }
   if job.op == SESSIONS_POOL_OP_TREE_BYTES {
@@ -884,7 +999,7 @@ pub fn tidy_landing_dir_os(landing_root : String, own_pid : Int, sep : String) -
                 }
                 let _ = station_sys::unlink_under_nofollow(run_dir, nodepath::join(sep, [landing_base, name, cn]))
               }
-              let _ = station_sys::rmdir(full)
+              let _ = station_sys::rmdir_under_nofollow(run_dir, rel_entry)
             }
             None => ()
           }
@@ -2072,43 +2187,7 @@ fn build_actor_dispatch_ports(
             }
           }
           let ws_res = station_whole::session_effective_ws(sdb, actor_key, st.core.config.home_workspace)
-          let target_opt : Option[NoticeTarget] = match sdb.db.first(
-            "SELECT t.id AS id, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY ts.joined_at DESC LIMIT 1",
-            [base_codec::json_str(actor_key)],
-          ) {
-            Ok(Some(r)) => {
-              let tid = match r.get("id") {
-                Some(base_codec::Json::Num(v, _)) => v.to_int64()
-                _ => 0L
-              }
-              if tid > 0L {
-                Some(
-                  NoticeTarget::{
-                    tid: tid,
-                    surface: match r.get("surface") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => "stillfail"
-                    },
-                    channel: match r.get("channel") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => ""
-                    },
-                    thread_ts: match r.get("thread_ts") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => ""
-                    },
-                    connect_id: match r.get("connect") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => ""
-                    },
-                  },
-                )
-              } else {
-                None
-              }
-            }
-            _ => None
-          }
+          let target_opt = query_active_notice_target(sdb, actor_key)
           let now_w = host_shim::wall_ms()
           match plan_actor_notice_delivery(ws_res, target_opt, text, "") {
             Err(e) => {
@@ -3585,8 +3664,23 @@ fn build_remote_host_ports(
       reply(Err(station_sessions_host::RpcError::simple("unsupported remote node op: " + op)))
     },
     sync_packing: fn(reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
+      let run_dir = nodepath::dirname(bridge.sep, bridge.landing_root)
+      let landing_base = nodepath::basename(bridge.sep, bridge.landing_root)
+      let pid_rel = nodepath::join(bridge.sep, [landing_base, bridge.self_pid.to_string()])
+      match station_sys::ensure_dir_mode_under_nofollow(run_dir, pid_rel, 448) {
+        Ok(_) => ()
+        Err(rc) => {
+          reply(
+            Err(
+              station_sessions_host::RpcError::simple(
+                "ensure_dir_mode_under_nofollow failed for sync.packing (" + rc.to_string() + ")",
+              ),
+            ),
+          )
+          return
+        }
+      }
       let pack_dir = nodepath::join(bridge.sep, [bridge.landing_root, bridge.self_pid.to_string()])
-      let _ = station_sys::mkdir_mode(pack_dir, 448)
       let uid = match station_whole::os_uuid_v4() {
         Ok(u) => u
         Err(e) => {
@@ -3606,11 +3700,21 @@ fn build_remote_host_ports(
     ) -> Unit {
       let ws = sh_json_str(req, "workspace", st.core.config.home_workspace)
       if send_bytes && file_path.length() > 0 {
-        // Offload reading packed `.zst` (up to 17 MiB) onto `station_pool` bulk worker — zero main-loop read!
+        let run_dir = nodepath::dirname(bridge.sep, bridge.landing_root)
+        let run_prefix = run_dir + bridge.sep
+        if !file_path.starts_with(run_prefix) || file_path.length() <= run_prefix.length() {
+          reply(Err(station_sessions_host::RpcError::simple("packed sync.put file outside run_dir")))
+          return
+        }
+        let rel = station_connects::str_slice(file_path, run_prefix.length(), file_path.length())
+        // Offload reading packed `.zst` (up to 17 MiB) onto `station_pool` bulk worker via dirfd `O_NOFOLLOW`!
         match bridge.bulk_submit_fn {
           Some(submit) => {
             let deadline = host_shim::now_ms() + SESSIONS_LAND_BULK_DEADLINE_MS
-            match submit(SESSIONS_POOL_OP_READ_FILE_B64, file_path, deadline, fn(d : station_pool::Done) -> Unit {
+            let args_json = base_codec::json_stringify(
+              base_codec::json_obj([("root", base_codec::json_str(run_dir)), ("rel", base_codec::json_str(rel))]),
+            )
+            match submit(SESSIONS_POOL_OP_READ_FILE_B64, args_json, deadline, fn(d : station_pool::Done) -> Unit {
               if !d.ok {
                 reply(Err(station_sessions_host::RpcError::simple("failed to read packed sync.put file")))
                 return
@@ -4309,20 +4413,44 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
     None => return
   }
   // Invariant 2: unified `<data>/run/handover.json` exclusive claim & takeover + crash recovery of dead-PID
-  // `handover.claimed-<oldpid>.json` + legacy `whole-handover.json` migration.
+  // `handover.claimed-<oldpid>-<start_ms>.json` + legacy `whole-handover.json` migration.
   let hfs = station_sessions_host::HandoverFs::live(self.sep)
   let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
-  let claimed_name = "handover.claimed-" + self.self_pid.to_string() + ".json"
+  let self_start_ms = station_sys::proc_start_time_ms(self.self_pid).unwrap_or(0L)
+  let claimed_name = if self_start_ms > 0L {
+    "handover.claimed-" + self.self_pid.to_string() + "-" + self_start_ms.to_string() + ".json"
+  } else {
+    "handover.claimed-" + self.self_pid.to_string() + ".json"
+  }
   let claimed_path = nodepath::join(self.sep, [run_dir, claimed_name])
   let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
   let run_entries = match station_sys::read_dir(run_dir) {
     Some(xs) => xs
-    None => []
+    None => match station_sys::lstat_raw_err(run_dir) {
+      Err(-2) => []
+      _ => {
+        self.phase = SessionsHostPhase::Stopped
+        ctx.fail_and_stop("failed to read handover run directory: " + run_dir)
+        return
+      }
+    }
   }
   let source_rel_opt = match discover_unclaimed_or_dead_claimed_handover(
     run_entries,
-    fn(pid : Int) -> Bool {
-      pid > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false))
+    fn(pid : Int, expected_start_ms : Option[Int64]) -> Bool {
+      if pid <= 0 {
+        return false
+      }
+      if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false)) {
+        return false
+      }
+      match expected_start_ms {
+        Some(exp_ms) => match station_sys::proc_start_time_ms(pid) {
+          Some(cur_ms) => cur_ms == exp_ms
+          None => true
+        }
+        None => true
+      }
     },
   ) {
     Err(e) => {
@@ -4604,18 +4732,13 @@ fn WholeSessionsHostBridge::check_adopt_complete(
   let hfs = station_sessions_host::HandoverFs::live(self.sep)
   let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
   if self.adopt_err > 0 {
-    // Restore claimed handover file back to canonical name ONLY if target does not exist (never overwrite a newer generation!).
-    let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
+    // Atomically restore claimed handover file back to canonical name WITHOUT overwriting (`linkat`+`unlinkat` / `MoveFileExW(0)`).
     match self.adopt_claimed_rel {
       Some(rel) => {
-        match station_sys::lstat_raw_err(hp_path) {
-          Err(-2) => {
-            match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json") {
-              Ok(_) => self.adopt_claimed_rel = None
-              Err(rc) => ctx.log("[sessions-host] failed to restore claimed handover (" + rc.to_string() + ")")
-            }
-          }
-          _ => ctx.log("[sessions-host] handover.json already exists; preserving both " + rel + " and handover.json")
+        match station_sys::publish_noreplace_under_nofollow(run_dir, rel, "handover.json") {
+          Ok(_) => self.adopt_claimed_rel = None
+          Err(-7) => ctx.log("[sessions-host] handover.json already exists (EEXIST); preserving both " + rel + " and handover.json")
+          Err(rc) => ctx.log("[sessions-host] failed to restore claimed handover (" + rc.to_string() + ")")
         }
       }
       None => ()
@@ -5252,15 +5375,9 @@ pub fn WholeSessionsHostBridge::on_tick(
         match self.adopt_claimed_rel {
           Some(rel) => {
             let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
-            let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
-            match station_sys::lstat_raw_err(hp_path) {
-              Err(-2) => {
-                match station_sys::publish_replace_under_nofollow(run_dir, rel, "handover.json") {
-                  Ok(_) => self.adopt_claimed_rel = None
-                  Err(_) => ()
-                }
-              }
-              _ => ()
+            match station_sys::publish_noreplace_under_nofollow(run_dir, rel, "handover.json") {
+              Ok(_) => self.adopt_claimed_rel = None
+              Err(_) => ()
             }
           }
           None => ()

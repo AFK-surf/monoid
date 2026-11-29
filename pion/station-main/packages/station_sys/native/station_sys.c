@@ -3747,6 +3747,35 @@ int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
     return rc;
 }
 
+int32_t sts_rmdir_under_nofollow(const char *root, const char *rel) {
+    if (root == NULL || rel == NULL) return -1;
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, 0, parents, 128, &n_parents);
+    if (full == NULL) return -5;
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    int32_t rc = -1;
+    if (w != NULL) {
+        DWORD attrs = GetFileAttributesW(w);
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            DWORD gle = GetLastError();
+            if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+        } else if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            rc = -5;
+        } else if (RemoveDirectoryW(w)) {
+            rc = 0;
+        } else {
+            DWORD gle = GetLastError();
+            if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) rc = -2;
+            else if (gle == ERROR_DIR_NOT_EMPTY) rc = -7;
+        }
+        free(w);
+    }
+    sts_win_close_handles(parents, n_parents);
+    return rc;
+}
+
 int32_t sts_ensure_dir_mode_under_nofollow(const char *root, const char *rel, int32_t mode) {
     (void)mode;
     if (root == NULL || rel == NULL || root[0] == '\0' || rel[0] == '\0') return -6;
@@ -8828,6 +8857,23 @@ int32_t sts_unlink_under_nofollow(const char *root, const char *rel) {
     close(dirfd);
     if (rc != 0) {
         if (saved_err == ENOENT) return -2;
+        return -1;
+    }
+    return 0;
+}
+
+int32_t sts_rmdir_under_nofollow(const char *root, const char *rel) {
+    if (root == NULL || rel == NULL) return -1;
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, 0, leaf, sizeof(leaf));
+    if (dirfd < 0) return -5;
+    int rc = unlinkat(dirfd, leaf, AT_REMOVEDIR);
+    int saved_err = errno;
+    close(dirfd);
+    if (rc != 0) {
+        if (saved_err == ENOENT) return -2;
+        if (saved_err == ENOTEMPTY || saved_err == EEXIST) return -7;
+        if (saved_err == ENOTDIR || saved_err == ELOOP) return -5;
         return -1;
     }
     return 0;
