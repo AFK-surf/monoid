@@ -1,0 +1,1148 @@
+// Comprehensive unit, whitelist-parity, real `reader_sessions` E2E, and Opus R1 regression
+// test suite for `station_sessions_host` (runs in < 5s in `pion-main-unit`).
+
+import "base_codec"
+import "station_sys"
+
+fn expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("FAIL: " + msg)
+  }
+}
+
+fn json_str_array_eq(actual : Array[String], expected : Array[String], label : String) -> Unit {
+  expect(
+    actual.length() == expected.length(),
+    label + ": length mismatch actual=" + actual.length().to_string() + " expected=" + expected.length().to_string(),
+  )
+  for i in 0..<expected.length() {
+    expect(
+      str_list_contains(actual, expected[i]),
+      label + ": missing op `" + expected[i] + "` in host whitelist",
+    )
+  }
+  for i in 0..<actual.length() {
+    expect(
+      str_list_contains(expected, actual[i]),
+      label + ": unexpected extra op `" + actual[i] + "` not in sessions-host-ops.json",
+    )
+  }
+}
+
+fn extract_str_arr(j : base_codec::Json, path : Array[String]) -> Array[String] {
+  let mut cur = j
+  for i in 0..<path.length() {
+    cur = match base_codec::json_get(cur, path[i]) {
+      Some(v) => v
+      None => panic("missing json path key: " + path[i])
+    }
+  }
+  let out : Array[String] = []
+  match cur {
+    base_codec::Json::Arr(items) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => panic("expected string element in whitelist array")
+        }
+      }
+    }
+    _ => panic("expected array at whitelist path")
+  }
+  out
+}
+
+extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
+extern "C" fn fread(buf : Ptr, size : Int64, count : Int64, stream : Ptr) -> Int64
+extern "C" fn fclose(stream : Ptr) -> Int
+
+fn read_text_file_libc(path : String) -> Option[String] {
+  let mode = "rb"
+  let fp = fopen(path.as_cstr(), mode.as_cstr())
+  let _ = path.length()
+  let _ = mode.length()
+  if ptr_is_null(fp) {
+    return None
+  }
+  let cap = 262144
+  let buf = Bytes::new(cap)
+  let n = fread(bytes_data_ptr(buf), 1L, cap.to_int64(), fp).to_int()
+  let _ = fclose(fp)
+  if n <= 0 {
+    return None
+  }
+  let out = Bytes::new(n)
+  for i in 0..<n {
+    out[i] = buf[i]
+  }
+  Some(out.to_string())
+}
+
+fn read_ops_whitelist_json() -> String {
+  let candidates = [
+    "station/test/sessions-host-ops.json",
+    "../../station/test/sessions-host-ops.json",
+    "../../../station/test/sessions-host-ops.json",
+    "../../../../station/test/sessions-host-ops.json",
+  ]
+  for i in 0..<candidates.length() {
+    match read_text_file_libc(candidates[i]) {
+      Some(raw) => return raw
+      None => ()
+    }
+  }
+  panic("unable to locate station/test/sessions-host-ops.json from test cwd")
+}
+
+// ---------------------------------------------------------------------------
+// 1. Machine Whitelist Parity Test against `station/test/sessions-host-ops.json`
+// ---------------------------------------------------------------------------
+
+test "whitelist parity: every frozen Actors, Agents, and #live op matches sessions-host-ops.json 1:1" {
+  let raw = read_ops_whitelist_json()
+  let root = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("parse sessions-host-ops.json failed: " + e)
+  }
+
+  json_str_array_eq(outbound_actor_envelopes(), extract_str_arr(root, ["outbound", "envelopes", "actors"]), "outbound.envelopes.actors")
+  json_str_array_eq(outbound_agent_frames(), extract_str_arr(root, ["outbound", "envelopes", "agents"]), "outbound.envelopes.agents")
+  json_str_array_eq(actor_store_rpcs(), extract_str_arr(root, ["outbound", "actor", "store"]), "outbound.actor.store")
+  json_str_array_eq(actor_store_local_sqlite_rpcs(), extract_str_arr(root, ["outbound", "actor", "storeLocalSqlite"]), "outbound.actor.storeLocalSqlite")
+  json_str_array_eq(actor_deps_rpcs(), extract_str_arr(root, ["outbound", "actor", "deps"]), "outbound.actor.deps")
+  json_str_array_eq(actor_agent_rpcs(), extract_str_arr(root, ["outbound", "actor", "agent"]), "outbound.actor.agent")
+  json_str_array_eq(actor_node_rpcs(), extract_str_arr(root, ["outbound", "actor", "node"]), "outbound.actor.node")
+  json_str_array_eq(actor_words_keys(), extract_str_arr(root, ["outbound", "actor", "words"]), "outbound.actor.words")
+  json_str_array_eq(actor_tells(), extract_str_arr(root, ["outbound", "actor", "tell"]), "outbound.actor.tell")
+  json_str_array_eq(live_node_rpcs(), extract_str_arr(root, ["outbound", "live", "node"]), "outbound.live.node")
+  json_str_array_eq(live_tells(), extract_str_arr(root, ["outbound", "live", "tell"]), "outbound.live.tell")
+  json_str_array_eq(inbound_actors_posts(), extract_str_arr(root, ["inbound", "posts", "actors"]), "inbound.posts.actors")
+  json_str_array_eq(inbound_agents_posts(), extract_str_arr(root, ["inbound", "posts", "agents"]), "inbound.posts.agents")
+  json_str_array_eq(inbound_actor_calls(), extract_str_arr(root, ["inbound", "calls", "actor"]), "inbound.calls.actor")
+  json_str_array_eq(inbound_live_calls(), extract_str_arr(root, ["inbound", "calls", "live"]), "inbound.calls.live")
+
+  expect(outbound_actor_envelopes().length() == 9, "9 actor envelopes")
+  expect(outbound_agent_frames().length() == 8, "8 agent frames")
+  expect(actor_store_rpcs().length() == 27, "27 store rpcs")
+  expect(actor_store_local_sqlite_rpcs().length() == 26, "26 local sqlite store rpcs")
+  expect(actor_deps_rpcs().length() == 20, "20 deps rpcs")
+  expect(actor_agent_rpcs().length() == 13, "13 agent rpcs")
+  expect(actor_node_rpcs().length() == 24, "24 node+t rpcs")
+  expect(actor_words_keys().length() == 27, "27 node.words keys")
+  expect(actor_tells().length() == 7, "7 actor tells")
+  expect(live_node_rpcs().length() == 4, "4 live bare rpcs")
+  expect(live_tells().length() == 11, "11 live tells")
+  expect(inbound_actors_posts().length() == 10, "10 actors posts")
+  expect(inbound_agents_posts().length() == 24, "24 agents posts")
+  expect(inbound_actor_calls().length() == 38, "38 actor calls")
+  expect(inbound_live_calls().length() == 13, "13 live calls")
+}
+
+// ---------------------------------------------------------------------------
+// 2. `Said` Mixed Binary Frame Parser Tests
+// ---------------------------------------------------------------------------
+
+test "SaidParser: mixed binary frames with arbitrary chunking, multi-byte UTF-8, embedded CRLF/LF, and bytes=0" {
+  let f1 = "{\"ready\":true,\"note\":\"line\\u2028sep\\u2029ok\"}\n".to_bytes()
+  let utf8_part = "你好世界\nsecond\r\n🚀end".to_bytes()
+  let bin_body = Bytes::new(utf8_part.length() + 3)
+  for i in 0..<utf8_part.length() {
+    bin_body[i] = utf8_part[i]
+  }
+  bin_body[utf8_part.length()] = 0 as Byte
+  bin_body[utf8_part.length() + 1] = 10 as Byte
+  bin_body[utf8_part.length() + 2] = 255 as Byte
+  let f2 = encode_mixed_frame(
+    base_codec::json_obj([
+      ("lines", base_codec::json_int(7)),
+      ("to", base_codec::json_int(42)),
+    ]),
+    bin_body,
+  )
+  let f3 = encode_mixed_frame(
+    base_codec::json_obj([("lines", base_codec::json_int(8))]),
+    Bytes::new(0),
+  )
+  let f4 = "\n\nnot-json-garbage\n{\"quiet\":true,\"active\":0,\"seen\":5}\n".to_bytes()
+
+  let total = f1.length() + f2.length() + f3.length() + f4.length()
+  let stream = Bytes::new(total)
+  let mut off = 0
+  let parts = [f1, f2, f3, f4]
+  for p in 0..<parts.length() {
+    let b = parts[p]
+    for i in 0..<b.length() {
+      stream[off] = b[i]
+      off = off + 1
+    }
+  }
+
+  let chunk_sizes = [1, 2, 3, 7, 13, 64, total]
+  for cs_idx in 0..<chunk_sizes.length() {
+    let cs = chunk_sizes[cs_idx]
+    let parser = SaidParser::new()
+    let frames : Array[SaidFrame] = []
+    let mut pos = 0
+    while pos < total {
+      let rem = total - pos
+      let take = if rem < cs { rem } else { cs }
+      let chunk = Bytes::new(take)
+      for i in 0..<take {
+        chunk[i] = stream[pos + i]
+      }
+      parser.push(chunk, fn(fr : SaidFrame) -> Unit {
+        frames.push(fr)
+      })
+      pos = pos + take
+    }
+    expect(!parser.in_binary_mode(), "chunk=" + cs.to_string() + ": parser returned to line mode")
+    expect(parser.pending_bytes() == 0, "chunk=" + cs.to_string() + ": zero leftover bytes")
+    expect(parser.malformed_count == 1, "chunk=" + cs.to_string() + ": 1 malformed line skipped")
+    expect(frames.length() == 4, "chunk=" + cs.to_string() + ": expected 4 frames")
+    match frames[1].body {
+      Some(b) => {
+        expect(b.length() == bin_body.length(), "frame 1 exact byte length")
+        for i in 0..<bin_body.length() {
+          expect(b[i] == bin_body[i], "frame 1 byte mismatch")
+        }
+      }
+      None => panic("frame 1 missing binary body")
+    }
+    match frames[2].body {
+      Some(b) => expect(b.length() == 0, "frame 2 empty body")
+      None => panic("frame 2 missing empty body")
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. P1-1 & P1-4: `ProcessWorkerTransport` Backpressure, Outbox Recovery,
+//    Binary Resolver / ProbeCache 30s TTL, and Exact-Once Teardown Order
+// ---------------------------------------------------------------------------
+
+test "P1-1: ProcessWorkerTransport tracks real C stdin queue, never mis-kills healthy 70 MiB worker, warns at 8 MiB, resets <= 4 MiB, stalls at 64 MiB, and pumps outbox" {
+  // Part A: Slow consumer whose C-side `stdin_queued_bytes` (`sts_proc_stdin_queued`) grows on each write ->
+  // MUST warn at behind watermark, reset at <= reset watermark when worker drains C queue, and stall at ceiling!
+  let warned : Array[Int] = []
+  let stalled : Array[Int] = []
+  let killed : Array[Int64] = []
+  let fail_stops : Array[Int] = []
+  let mut now_ms : Int64 = 1000L
+  let mut c_queued : Int = 0
+  let io_c_buf = ProcIoPort::{
+    spawn_proc: fn(_prog : String, _args : Array[String]) -> Result[Int64, String] { Ok(77L) },
+    write_stdin: fn(_h : Int64, d : Bytes) -> Bool {
+      c_queued = c_queued + d.length()
+      true
+    },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { Some(c_queued) },
+    close_stdin: fn(_h : Int64) -> Bool { true },
+    kill_tree: fn(h : Int64) -> Int {
+      killed.push(h)
+      0
+    },
+    close_handle: fn(_h : Int64) -> Bool { true },
+    now_ms: fn() -> Int64 { now_ms },
+  }
+  let pwt = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io_c_buf, 1000, 500, 4000)
+  pwt.on_warn_behind = Some(fn(u : Int) -> Unit { warned.push(u) })
+  pwt.on_stall = Some(fn(u : Int, _bm : Int64, _rb : Int64) -> Unit { stalled.push(u) })
+  pwt.on_fail_stop = Some(fn(c : Int) -> Unit { fail_stops.push(c) })
+  let _ = pwt.start()
+
+  let chunk_600 = Bytes::new(599)
+  for i in 0..<599 {
+    chunk_600[i] = 97 as Byte
+  }
+  let line_600 = chunk_600.to_string() // + "\n" = 600 bytes
+
+  expect(pwt.post_line(line_600), "write 1 (600B)")
+  expect(warned.length() == 0 && pwt.backpressure.unread_bytes == 600, "600B tracked from C stdin_queued")
+  expect(pwt.post_line(line_600), "write 2 (1200B > 1000B)")
+  expect(warned.length() == 1, "warned once crossing behind watermark")
+
+  // Worker drains 800B from C stdin queue -> unread drops to 400B (<= 500B reset watermark)
+  c_queued = c_queued - 800
+  let _ = pwt.pump_outbox(1100L)
+  expect(pwt.backpressure.unread_bytes == 400, "unread dropped to 400B after C queue drained")
+  expect(pwt.post_line(line_600), "write 3 (1000B)")
+  expect(pwt.post_line(line_600), "write 4 (1600B > 1000B -> re-warns!)")
+  expect(warned.length() == 2, "re-warned after <= reset watermark")
+
+  // Push past 4000B ceiling -> stalls, kills, fires fail_stop(70)
+  now_ms = 2500L
+  let _ = pwt.post_line(line_600)
+  let _ = pwt.post_line(line_600)
+  let _ = pwt.post_line(line_600)
+  let _ = pwt.post_line(line_600)
+  let _ = pwt.post_line(line_600)
+  expect(pwt.is_stalled(), "stalled past ceiling")
+  expect(stalled.length() == 1, "on_stall fired once")
+  expect(killed.length() == 1 && killed[0] == 77L, "worker killed on stall")
+  expect(fail_stops.length() == 1 && fail_stops[0] == 70, "fail_stop(70) fired once")
+
+  // Part B: Pipe temporarily full (`write_stdin` returns false) leaves `outbox_len == 1`;
+  // once pipe recovers, `pump_outbox` drains `outbox` to 0 (no permanent head-of-line wedge!).
+  let mut pipe_open = false
+  let written_chunks : Array[Int] = []
+  let io_recover = ProcIoPort::{
+    spawn_proc: fn(_prog : String, _args : Array[String]) -> Result[Int64, String] { Ok(88L) },
+    write_stdin: fn(_h : Int64, d : Bytes) -> Bool {
+      if !pipe_open {
+        return false
+      }
+      written_chunks.push(d.length())
+      true
+    },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { Some(0) },
+    close_stdin: fn(_h : Int64) -> Bool { true },
+    kill_tree: fn(_h : Int64) -> Int { 0 },
+    close_handle: fn(_h : Int64) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+  }
+  let pwt2 = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io_recover, 1000, 500, 4000)
+  let _ = pwt2.start()
+  expect(pwt2.post_line("{\"db\":null}"), "queued while pipe full")
+  expect(pwt2.outbox_len() == 1, "1 item buffered in outbox")
+  pipe_open = true
+  let drained = pwt2.pump_outbox(1100L)
+  expect(drained > 0 && pwt2.outbox_len() == 0, "pump_outbox drained outbox to 0 on recovery")
+  expect(written_chunks.length() == 1, "chunk actually written to pipe")
+
+  // Part C (R2 P0 Probe 1): Healthy consumer receiving 70 MiB continuously (exceeding 64 MiB STDIN_MOST)
+  // MUST NOT warn, stall, kill, or fail-stop — both with `stdin_queued_bytes = Some(0)` AND with `None`!
+  let one_mib_buf = Bytes::new(1024 * 1024 - 1)
+  for i in 0..<one_mib_buf.length() {
+    one_mib_buf[i] = 120 as Byte
+  }
+  let one_mib_line = one_mib_buf.to_string() // + "\n" = 1 MiB exact
+
+  // C1: `stdin_queued_bytes` returns `Some(0)` (healthy worker draining native C queue)
+  let mut h1_warned = 0
+  let mut h1_stalls = 0
+  let mut h1_kills = 0
+  let mut h1_fail_stops = 0
+  let io_healthy_some = ProcIoPort::{
+    spawn_proc: fn(_prog : String, _args : Array[String]) -> Result[Int64, String] { Ok(91L) },
+    write_stdin: fn(_h : Int64, _d : Bytes) -> Bool { true },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { Some(0) },
+    close_stdin: fn(_h : Int64) -> Bool { true },
+    kill_tree: fn(_h : Int64) -> Int {
+      h1_kills = h1_kills + 1
+      0
+    },
+    close_handle: fn(_h : Int64) -> Bool { true },
+    now_ms: fn() -> Int64 { 2000L },
+  }
+  let pwt_h1 = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io_healthy_some)
+  pwt_h1.on_warn_behind = Some(fn(_u : Int) -> Unit { h1_warned = h1_warned + 1 })
+  pwt_h1.on_stall = Some(fn(_u : Int, _bm : Int64, _rb : Int64) -> Unit { h1_stalls = h1_stalls + 1 })
+  pwt_h1.on_fail_stop = Some(fn(_c : Int) -> Unit { h1_fail_stops = h1_fail_stops + 1 })
+  let _ = pwt_h1.start()
+  for _ in 0..<70 {
+    expect(pwt_h1.post_line(one_mib_line), "healthy Some(0) write succeeds across 70 MiB")
+  }
+  expect(h1_warned == 0, "healthy Some(0) 70 MiB: warned == 0")
+  expect(h1_stalls == 0, "healthy Some(0) 70 MiB: stalls == 0")
+  expect(h1_kills == 0, "healthy Some(0) 70 MiB: kills == 0")
+  expect(h1_fail_stops == 0, "healthy Some(0) 70 MiB: fail_stop == 0")
+  expect(pwt_h1.backpressure.unread_bytes == 0, "healthy Some(0) 70 MiB: unread == 0")
+
+  // C2: `stdin_queued_bytes` returns `None` (must count ONLY `outbox_bytes`, never accumulate written bytes)
+  let mut h2_warned = 0
+  let mut h2_stalls = 0
+  let mut h2_kills = 0
+  let mut h2_fail_stops = 0
+  let io_healthy_none = ProcIoPort::{
+    spawn_proc: fn(_prog : String, _args : Array[String]) -> Result[Int64, String] { Ok(92L) },
+    write_stdin: fn(_h : Int64, _d : Bytes) -> Bool { true },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { None },
+    close_stdin: fn(_h : Int64) -> Bool { true },
+    kill_tree: fn(_h : Int64) -> Int {
+      h2_kills = h2_kills + 1
+      0
+    },
+    close_handle: fn(_h : Int64) -> Bool { true },
+    now_ms: fn() -> Int64 { 2000L },
+  }
+  let pwt_h2 = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io_healthy_none)
+  pwt_h2.on_warn_behind = Some(fn(_u : Int) -> Unit { h2_warned = h2_warned + 1 })
+  pwt_h2.on_stall = Some(fn(_u : Int, _bm : Int64, _rb : Int64) -> Unit { h2_stalls = h2_stalls + 1 })
+  pwt_h2.on_fail_stop = Some(fn(_c : Int) -> Unit { h2_fail_stops = h2_fail_stops + 1 })
+  let _ = pwt_h2.start()
+  for _ in 0..<70 {
+    expect(pwt_h2.post_line(one_mib_line), "healthy None write succeeds across 70 MiB")
+  }
+  expect(h2_warned == 0, "healthy None 70 MiB: warned == 0")
+  expect(h2_stalls == 0, "healthy None 70 MiB: stalls == 0")
+  expect(h2_kills == 0, "healthy None 70 MiB: kills == 0")
+  expect(h2_fail_stops == 0, "healthy None 70 MiB: fail_stop == 0")
+  expect(pwt_h2.backpressure.unread_bytes == 0, "healthy None 70 MiB: unread == 0")
+}
+
+test "P1-4: stall and unexpected exit execute strict teardown order and fire fail_stop(70) ONCE and LAST" {
+  let events : Array[String] = []
+  let mut now_ms : Int64 = 1000L
+  let io = ProcIoPort::{
+    spawn_proc: fn(_p : String, _a : Array[String]) -> Result[Int64, String] { Ok(55L) },
+    write_stdin: fn(_h : Int64, _d : Bytes) -> Bool { false },
+    stdin_queued_bytes: fn(_h : Int64) -> Option[Int] { None },
+    close_stdin: fn(_h : Int64) -> Bool { true },
+    kill_tree: fn(_h : Int64) -> Int {
+      events.push("kill_tree")
+      0
+    },
+    close_handle: fn(_h : Int64) -> Bool { true },
+    now_ms: fn() -> Int64 { now_ms },
+  }
+  let pwt = ProcessWorkerTransport::new("/bin/stillfail-pion", "/tmp/d", "linux", io, 200, 100, 400)
+  pwt.on_fail_stop = Some(fn(code : Int) -> Unit { events.push("fail_stop:" + code.to_string()) })
+  let _ = pwt.start()
+
+  let actors = ActorsHost::new(pwt.as_transport(), fn() -> Int64 { now_ms })
+  actors.attach_transport()
+  actors.on_close_db = Some(fn() -> Unit { events.push("close_db") })
+  let a = actors.create_actor("s-order", "claude", ActorDispatchPorts::noop())
+  let _ = actors.actor_state_for_turn(
+    a,
+    "turn-order",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+    fn(status : Int) -> Unit { events.push("mcp:" + status.to_string()) },
+    fn(r : Result[base_codec::Json, String]) -> Unit {
+      match r {
+        Err(e) => events.push("call_err:" + e)
+        Ok(_) => ()
+      }
+    },
+  )
+
+  // Trigger stall by exceeding 400B ceiling
+  now_ms = 2000L
+  let big = Bytes::new(420)
+  for i in 0..<420 {
+    big[i] = 120 as Byte
+  }
+  let _ = pwt.post_line(big.to_string())
+  // Subsequent ProcExit arriving from OS must be a no-op (never fires fail_stop twice!)
+  pwt.on_proc_exit(137)
+
+  // Verify exact order: kill_tree -> call_err -> mcp:503 -> close_db -> fail_stop:70 (ONCE!)
+  expect(events.length() == 5, "expected 5 ordered teardown events, got " + events.length().to_string())
+  expect(events[0] == "kill_tree", "1st: kill_tree")
+  expect(events[1] == "call_err:sessions worker exited", "2nd: in-flight call rejected")
+  expect(events[2] == "mcp:503", "3rd: pending /mcp 503")
+  expect(events[3] == "close_db", "4th: close_db")
+  expect(events[4] == "fail_stop:70", "5th (LAST & ONCE): fail_stop:70")
+}
+
+test "P2: ProbeCache retries failed probes after 30s TTL and STILLFAIL_PION_READER normalizes relative paths" {
+  let mut now_ms : Int64 = 1000L
+  let mut probe_succeeds = false
+  let env = BinaryResolveEnv::{
+    env_get: fn(k : String) -> Option[String] {
+      if k == "STILLFAIL_PION_READER" { Some("bin/stillfail-pion") } else { None }
+    },
+    cwd: fn() -> String { "/opt/station" },
+    is_executable: fn(p : String) -> Bool { p == "/opt/station/bin/stillfail-pion" },
+    stat_stamp: fn(_p : String) -> Option[String] { Some("100|200|300") },
+    self_exe_dir: fn() -> String { "/other" },
+    dev_repo_root: fn() -> Option[String] { None },
+    os_name: fn() -> String { "linux" },
+    arch_name: fn() -> String { "x64" },
+    now_ms: fn() -> Int64 { now_ms },
+    run_version_probe: fn(_p : String) -> Option[String] {
+      if probe_succeeds {
+        Some("stillfail-pion 0.1.0 modes:footprint,packed,memory,sessions")
+      } else {
+        None
+      }
+    },
+  }
+
+  expect(resolve_pion_binary(env) == Some("/opt/station/bin/stillfail-pion"), "relative STILLFAIL_PION_READER normalized to absolute")
+
+  let cache = ProbeCache::new()
+  // Initial transient failure -> false, enters 30s cooldown (NOT permanently cached!)
+  expect(!cache.verify_sessions_mode(env, "/opt/station/bin/stillfail-pion"), "failed probe returns false")
+  expect(cache.probe_invocations == 1, "1 probe invocation")
+
+  // During 30s cooldown -> returns false without re-probing
+  now_ms = 15000L
+  probe_succeeds = true
+  expect(!cache.verify_sessions_mode(env, "/opt/station/bin/stillfail-pion"), "within 30s cooldown")
+  expect(cache.probe_invocations == 1, "still 1 invocation during cooldown")
+
+  // After 30s cooldown -> re-probes and succeeds, then caches permanently by stamp!
+  now_ms = 32000L
+  expect(cache.verify_sessions_mode(env, "/opt/station/bin/stillfail-pion"), "succeeded after 30s cooldown")
+  expect(cache.probe_invocations == 2, "re-probed after cooldown")
+  expect(cache.verify_sessions_mode(env, "/opt/station/bin/stillfail-pion"), "cached success")
+  expect(cache.probe_invocations == 2, "cached success did not re-probe")
+}
+
+// ---------------------------------------------------------------------------
+// 4. P0, P1-2, P1-3, P2: Async Callback Ports, Async StateWriteBusy & Deadline,
+//    ActorShell.sent Parity on real `reader_sessions`, and Structured Error Registry
+// ---------------------------------------------------------------------------
+
+test "P0: async callback ports keep answering > 0 across async I/O and enforce once-only reply idempotency" {
+  let posted : Array[String] = []
+  let tr = WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      posted.push(line)
+      true
+    },
+    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(tr, fn() -> Int64 { 1000L })
+  let saved_replies : Array[(Result[base_codec::Json, RpcError]) -> Unit] = []
+  let ports = ActorDispatchPorts::{
+    ..ActorDispatchPorts::noop(),
+    node_call: fn(
+      _op : String,
+      _args : Array[base_codec::Json],
+      reply : (Result[base_codec::Json, RpcError]) -> Unit,
+    ) -> Unit {
+      // Suspend asynchronously instead of replying synchronously!
+      saved_replies.push(reply)
+    },
+  }
+  let _a = actors.create_actor("s-async", "claude", ports)
+  let posted_before = posted.length()
+
+  actors.on_transport_frame(SaidFrame::{
+    head: base_codec::json_obj([
+      ("rpc", base_codec::json_int(42)),
+      ("actor", base_codec::json_str("s-async")),
+      ("fn", base_codec::json_str("node.open")),
+      ("args", base_codec::json_arr([])),
+      ("active", base_codec::json_int(0)),
+      ("seen", base_codec::json_int(1)),
+    ]),
+    body: None,
+  })
+  // While suspended: answering MUST be 1, host is busy, and no answer sent yet!
+  expect(actors.answering == 1, "answering stays 1 while async RPC is in flight")
+  expect(actors.is_busy(), "host is busy while async RPC is in flight")
+  expect(posted.length() == posted_before, "no answer posted before async reply")
+  expect(saved_replies.length() == 1, "captured async reply callback")
+
+  // Invoke reply twice: 1st posts answer & drops answering to 0; 2nd is a strict no-op!
+  (saved_replies[0])(Ok(base_codec::json_obj([("handle", base_codec::json_int(1))])))
+  (saved_replies[0])(Ok(base_codec::json_obj([("handle", base_codec::json_int(2))])))
+  expect(actors.answering == 0, "answering returned to 0 after reply")
+  expect(posted.length() == posted_before + 1, "exactly one answer posted despite duplicate reply")
+}
+
+test "P1-2 & P2: async StateWriteBusy timed retry, immediate 503 on 30s deadline/disconnect, zero closure leak, and cause.id error recovery" {
+  let mut now_ms : Int64 = 1000L
+  let posted : Array[String] = []
+  let tr = WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      posted.push(line)
+      true
+    },
+    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(tr, fn() -> Int64 { now_ms })
+  let a = actors.create_actor("s-mcp-async", "codex", ActorDispatchPorts::noop())
+
+  // Case A: StateWriteBusy schedules async retry (1 attempt on initial RPC, NOT a busy loop!)
+  let mut attempts = 0
+  let http_statuses_a : Array[Int] = []
+  let (_cid1, tok1) = actors.actor_state_for_turn(
+    a,
+    "turn-async-1",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] {
+      attempts = attempts + 1
+      if attempts <= 2 {
+        return Err(RpcError::state_write_busy("SQLITE_BUSY"))
+      }
+      Ok(())
+    },
+    fn(code : Int) -> Unit { http_statuses_a.push(code) },
+    fn(_r) -> Unit { () },
+  )
+  actors.on_transport_frame(SaidFrame::{
+    head: base_codec::json_obj([
+      ("rpc", base_codec::json_int(10)),
+      ("actor", base_codec::json_str("s-mcp-async")),
+      ("fn", base_codec::json_str("node.stateWrite")),
+      ("args", base_codec::json_arr([
+        base_codec::json_str("turn-async-1"),
+        base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+        base_codec::json_int(tok1),
+      ])),
+      ("active", base_codec::json_int(0)),
+      ("seen", base_codec::json_int(1)),
+    ]),
+    body: None,
+  })
+  expect(attempts == 1, "ONLY 1 attempt in initial tick (no sync busy-loop!)")
+  expect(actors.answering == 1, "answering stays 1 across async StateWriteBusy retry")
+  expect(actors.next_timer_deadline_ms() == Some(1010L), "next_timer_deadline_ms == now + 10ms")
+
+  // Advance +10ms -> 2nd attempt (still busy, schedules +20ms = 1030L)
+  now_ms = 1010L
+  expect(actors.pump_state_write_retries(now_ms) == 1, "2nd retry ran at +10ms")
+  expect(attempts == 2, "attempts == 2")
+  expect(actors.next_timer_deadline_ms() == Some(1030L), "next retry at +20ms")
+
+  // Advance +20ms -> 3rd attempt commits -> 200 OK, answering == 0, record DELETED (zero closure leak!)
+  now_ms = 1030L
+  expect(actors.pump_state_write_retries(now_ms) == 1, "3rd retry ran at +20ms")
+  expect(attempts == 3, "committed on 3rd attempt")
+  expect(http_statuses_a.length() == 1 && http_statuses_a[0] == 200, "HTTP 200 callback invoked")
+  expect(actors.answering == 0, "answering == 0 after commit")
+  expect(actors.state_write_records.keys().length() == 0, "state_write_records empty (zero closure leak)")
+  // Post-commit disconnect MUST stay 200!
+  expect(actors.on_mcp_disconnect(tok1) == 200, "post-commit disconnect stays 200")
+
+  // Case B: Pre-commit 30s deadline IMMEDIATELY invokes on_http_status(503) and deletes record!
+  let http_statuses_b : Array[Int] = []
+  let (_cid2, tok2) = actors.actor_state_for_turn(
+    a,
+    "turn-async-2",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+    fn(code : Int) -> Unit { http_statuses_b.push(code) },
+    fn(_r) -> Unit { () },
+  )
+  now_ms = now_ms + MCP_STATE_WRITE_DEADLINE_MS
+  let expired = actors.check_state_write_deadlines(now_ms)
+  expect(expired.length() == 1 && expired[0] == tok2, "tok2 expired")
+  expect(http_statuses_b.length() == 1 && http_statuses_b[0] == 503, "on_http_status(503) fired IMMEDIATELY on deadline")
+  expect(actors.state_write_records.keys().length() == 0, "expired record deleted (zero closure leak)")
+
+  // Case C: Structured error registry (`cause.id`) recovers `StateWriteBusy` losslessly
+  let busy_err = RpcError::state_write_busy("lock contention")
+  let eid = actors.record_error(busy_err)
+  let cid_err = actors.call_raw("s-mcp-async", "kick", [], None, fn(_r) -> Unit { () })
+  actors.on_transport_frame(SaidFrame::{
+    head: base_codec::json_obj([
+      ("returned", base_codec::json_int(cid_err)),
+      ("error", base_codec::json_str("lock contention")),
+      ("cause", base_codec::json_obj([("id", base_codec::json_int(eid))])),
+      ("active", base_codec::json_int(0)),
+      ("seen", base_codec::json_int(2)),
+    ]),
+    body: None,
+  })
+  match actors.last_recovered_error {
+    Some(e) => expect(e.busy && e.kind == "StateWriteBusy", "recovered StateWriteBusy via cause.id")
+    None => panic("expected recovered error via cause.id")
+  }
+}
+
+test "P1-3 & E2E: real reader_sessions ready, db epoch, quiet, and ActorShell.sent == mirror.seen + settled() after post_event/routed/codexUpdated" {
+  let mem_tr = InProcessMemTransport::new("/")
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.now_ms() })
+  let agents = AgentsHost::new(mem_tr.as_transport(), "linux")
+  actors.attach_transport()
+  agents.attach_to_actors_host(actors)
+
+  mem_tr.start()
+  expect(actors.ready, "actors received ready")
+  expect(actors.post_db(None), "post db:null")
+  expect(actors.is_quiet(), "actors host is quiet")
+
+  let actor = actors.create_actor("s-sent-parity", "claude", ActorDispatchPorts::noop())
+  let _ = actors.post_event("s-sent-parity", base_codec::json_obj([("type", base_codec::json_str("noop"))]), 1)
+  let _ = actors.post_routed("s-sent-parity", 1, 99, 1)
+  let _ = actors.post_codex_updated("s-sent-parity", 7)
+
+  // Verify `ActorShell.sent == mirror.seen` and `settled() == true` against REAL `reader_sessions`!
+  expect(actor.sent == 4, "runtime + event + routed + codexUpdated = 4 sent")
+  expect(actor.mirror.seen == 4, "real reader_sessions mirror.seen == 4, got " + actor.mirror.seen.to_string())
+  expect(actor.settled(), "actor.settled() == true")
+
+  // Real snapshot call
+  let snap_ok : Array[Bool] = []
+  let _ = actors.actor_snapshot(actor, fn(r : Result[base_codec::Json, String]) -> Unit {
+    match r {
+      Ok(v) => {
+        match base_codec::json_get(v, "runtime") {
+          Some(base_codec::Json::Str(rt)) => snap_ok.push(rt == "claude")
+          _ => snap_ok.push(false)
+        }
+      }
+      Err(_) => snap_ok.push(false)
+    }
+  })
+  expect(snap_ok.length() == 1 && snap_ok[0], "real reader_sessions answered snapshot")
+  expect(actor.sent == actor.mirror.seen && actor.settled(), "still settled after snapshot")
+
+  actors.close()
+}
+
+// ---------------------------------------------------------------------------
+// 5. P0 & P2: AgentsHost `in_turn` FIFO Serialization, `freeze([])`, Codex `routed`, Exit Settlement
+// ---------------------------------------------------------------------------
+
+test "P0 & P2: AgentsHost in_turn serializes async heard + detach, freeze([]) no-op, codex never process-routed, exit settles pending" {
+  let mem_tr = InProcessMemTransport::new("/")
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.now_ms() })
+  let agents = AgentsHost::new(mem_tr.as_transport(), "win32")
+  actors.attach_transport()
+  agents.attach_to_actors_host(actors)
+  mem_tr.start()
+  let _ = actors.post_db(None)
+
+  // P2: `freeze([])` returns `{}` immediately WITHOUT posting a `freeze` wire frame!
+  let empty_frozen : Array[Bool] = []
+  let _ = agents.freeze([], fn(_st : base_codec::Json) -> Unit { empty_frozen.push(true) })
+  expect(empty_frozen.length() == 1, "freeze([]) resolved immediately")
+  expect(
+    match agents.posted_counts.get("freeze") {
+      None => true
+      Some(_) => false
+    },
+    "freeze([]) posted 0 wire frames",
+  )
+
+  // P2: Codex process MUST NOT be marked process-level `routed: true`
+  let codex_router = make_actors_batch_router(actors, "s-codex", 1)
+  let codex_proc = agents.new_process("/tmp/codex.sock", "codex", HostedProcessCallbacks::noop(), Some(codex_router))
+  expect(
+    match codex_proc.router {
+      None => true
+      Some(_) => false
+    },
+    "codex process router stripped",
+  )
+
+  // P0: Per-session async `in_turn` serializes `lines` #1 -> `lines` #2 -> `detach` strictly in FIFO order!
+  let order : Array[String] = []
+  let pending_done : Array[(Bool, Option[base_codec::Json]) -> Unit] = []
+  let router = make_actors_batch_router(actors, "s-agent-fifo", 1)
+  let proc = agents.new_process(
+    "/tmp/runner.sock",
+    "claude",
+    HostedProcessCallbacks::{
+      ..HostedProcessCallbacks::noop(),
+      on_heard: fn(b : HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
+        order.push("heard:" + b.to.to_string())
+        pending_done.push(done)
+      },
+    },
+    Some(router),
+  )
+  let _ = agents.attach(proc)
+
+  // Inject lines #1 (to=10, batch=1) and lines #2 (to=20, batch=2), then call detach_process
+  let mk_lines = fn(to_val : Int, batch_val : Int) -> Bytes {
+    encode_mixed_frame(
+      base_codec::json_obj([
+        ("lines", base_codec::json_int(proc.n)),
+        ("events", base_codec::json_arr([])),
+        ("turn", base_codec::json_null()),
+        ("to", base_codec::json_int(to_val)),
+        ("batch", base_codec::json_int(batch_val)),
+      ]),
+      Bytes::new(0),
+    )
+  }
+  mem_tr.inject_raw_stdout(mk_lines(10, 1))
+  mem_tr.inject_raw_stdout(mk_lines(20, 2))
+  agents.detach_process(proc)
+
+  // Only lines #1 has started; lines #2 and detach are queued behind #1!
+  expect(order.length() == 1 && order[0] == "heard:10", "only 1st heard started while suspended")
+  expect(
+    match agents.posted_counts.get("detach") {
+      None => true
+      Some(_) => false
+    },
+    "detach held until in_turn queue drains",
+  )
+
+  // Complete #1 with an outcome -> routes batch 1, then #2 sees `frozen == true` and skips, then `detach` posts!
+  let outcome_j = base_codec::json_obj([("kind", base_codec::json_str("completed"))])
+  (pending_done[0])(false, Some(outcome_j))
+  expect(
+    match actors.posted_counts.get("routed") {
+      Some(c) => c == 1
+      None => false
+    },
+    "routed batch 1 posted with outcome",
+  )
+  expect(
+    match agents.posted_counts.get("detach") {
+      Some(c) => c == 1
+      None => false
+    },
+    "detach posted strictly AFTER in_turn #1 completed",
+  )
+
+  // P2: Worker exit settles genuinely pending `ownReplay` / `freeze` / `codexReplayed`
+  let silent_tr = WorkerTransport::{
+    post_line: fn(_line : String) -> Bool { true },
+    set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let agents_exit = AgentsHost::new(silent_tr, "linux")
+  let replay_errs : Array[String] = []
+  let freeze_settled : Array[Bool] = []
+  let _ = agents_exit.freeze([1], fn(_st : base_codec::Json) -> Unit { freeze_settled.push(true) })
+  let _ = agents_exit.own_replay("acp", "/tmp/t.jsonl", 0L, [], fn(r : Result[base_codec::Json, String]) -> Unit {
+    match r {
+      Err(e) => replay_errs.push(e)
+      Ok(_) => ()
+    }
+  })
+  agents_exit.on_worker_exited(1)
+  expect(freeze_settled.length() == 1, "pending freeze settled on worker exit")
+  expect(replay_errs.length() == 1, "pending ownReplay settled with Err on worker exit")
+
+  actors.close()
+}
+
+// ---------------------------------------------------------------------------
+// 6. P1-5 & P2: `LiveHost` + `LiveFsWatchHub` Event Routing & Shell Clock
+// ---------------------------------------------------------------------------
+
+test "P1-5 & P2: LiveFsWatchHub routes FsChange Rename -> re-arm + .zst fallback + soon, and #live uses shell clock" {
+  let mem_tr = InProcessMemTransport::new("/")
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.now_ms() })
+  actors.attach_transport()
+  mem_tr.start()
+  let _ = actors.post_db(None)
+
+  let existing_files : Map[String, Bool] = Map::new()
+  existing_files.set("/data/t1.jsonl.zst", true)
+  let opened_ev_ids : Array[Int64] = []
+  let opened_paths : Array[String] = []
+  let closed_handles : Array[Int64] = []
+  let mut next_handle : Int64 = 500L
+
+  let hub = LiveFsWatchHub::new_with(
+    1000L,
+    fn(p : String) -> Bool {
+      match existing_files.get(p) {
+        Some(b) => b
+        None => false
+      }
+    },
+    fn(ev_id : Int64, path : String) -> Option[Int64] {
+      next_handle = next_handle + 1L
+      opened_ev_ids.push(ev_id)
+      opened_paths.push(path)
+      Some(next_handle)
+    },
+    fn(h : Int64) -> Bool {
+      closed_handles.push(h)
+      true
+    },
+  )
+
+  let mut live_clock_ms : Int64 = 90000L
+  let live = LiveHost::new(
+    actors,
+    LiveHostPorts::noop(),
+    hub.as_port(),
+    Some(fn() -> Int64 { live_clock_ms }),
+  )
+  let _ = live.register()
+
+  // P2: `after` with `on: "#live"` uses `#live`'s own `clock_now` (90000L), not ActorsHost's clock (0L)!
+  actors.on_transport_frame(SaidFrame::{
+    head: base_codec::json_obj([
+      ("after", base_codec::json_int(77)),
+      ("ms", base_codec::json_int(500)),
+      ("on", base_codec::json_str("#live")),
+      ("active", base_codec::json_int(0)),
+      ("seen", base_codec::json_int(1)),
+    ]),
+    body: None,
+  })
+  expect(actors.next_timer_deadline_ms() == Some(90500L), "shell-scoped after used #live clock (90000 + 500)")
+  live_clock_ms = 90500L
+
+  // P1-5: `arm` registers in `LiveFsWatchHub` with `.zst` fallback
+  live.handle_tell("arm", [base_codec::json_str("s-live-hub"), base_codec::json_str("/data/t1.jsonl")])
+  expect(opened_paths.length() == 1 && opened_paths[0] == "/data/t1.jsonl.zst", "armed on .zst")
+  expect(hub.active_count() == 1, "1 active watch in LiveFsWatchHub")
+
+  // Simulate OS `SysEvent::FsChange(Rename)` arriving on `opened_ev_ids[0]` after raw file is restored!
+  existing_files.set("/data/t1.jsonl", true)
+  let calls_before = match actors.posted_counts.get("call") {
+    Some(c) => c
+    None => 0
+  }
+  expect(hub.dispatch_fs_event(opened_ev_ids[0], station_sys::FsChangeKind::Rename), "dispatched Rename event")
+  expect(opened_paths.length() == 2 && opened_paths[1] == "/data/t1.jsonl", "re-armed onto restored .jsonl")
+  expect(closed_handles.length() == 1, "previous watch handle closed")
+  expect(hub.active_count() == 1, "still 1 active watch in hub after re-arm")
+  let calls_after = match actors.posted_counts.get("call") {
+    Some(c) => c
+    None => 0
+  }
+  expect(calls_after > calls_before, "soon(key) posted to #live on FsChange")
+
+  live.close()
+  expect(hub.active_count() == 0, "all watches cleaned up on LiveHost::close")
+  actors.close()
+}
+
+// ---------------------------------------------------------------------------
+// 7. Handover & Legacy Migration (incl. P2 ENOENT vs Real I/O Error)
+// ---------------------------------------------------------------------------
+
+test "Handover: unified <data>/run/handover.json roundtrip, legacy migration, and ENOENT vs real I/O error" {
+  let files : Map[String, String] = Map::new()
+  let mut inject_io_err = false
+  let fs = HandoverFs::{
+    sep: "/",
+    read_file: fn(p : String) -> Result[Option[String], String] {
+      if inject_io_err {
+        return Err("read_file_strict error -3: " + p)
+      }
+      Ok(files.get(p))
+    },
+    write_atomic: fn(p : String, c : String) -> Result[Unit, String] {
+      files.set(p, c)
+      Ok(())
+    },
+    unlink: fn(p : String) -> Bool {
+      let _ = files.remove(p)
+      true
+    },
+    exists: fn(p : String) -> Bool {
+      match files.get(p) {
+        Some(_) => true
+        None => false
+      }
+    },
+    mkdir_p: fn(_p : String) -> Bool { true },
+  }
+
+  // Missing file (ENOENT) -> Ok(None)
+  expect(
+    match read_handover_file(fs, "/data") {
+      Ok(None) => true
+      _ => false
+    },
+    "ENOENT returns Ok(None)",
+  )
+
+  // Real I/O error (EACCES -3) -> Err(...) (NEVER silently treated as missing!)
+  inject_io_err = true
+  expect(
+    match read_handover_file(fs, "/data") {
+      Err(_) => true
+      _ => false
+    },
+    "EACCES returns Err, not Ok(None)",
+  )
+  inject_io_err = false
+
+  // Unified `<data>/run/handover.json` round-trip
+  let snap1 = base_codec::json_obj([
+    ("key", base_codec::json_str("s-1")),
+    ("runtime", base_codec::json_str("claude")),
+    ("agent", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("runnerId", base_codec::json_str("r-1"))])),
+  ])
+  let written_path = match write_handover_file(fs, "/data", HandoverFile::{ sessions: [snap1] }) {
+    Ok(p) => p
+    Err(e) => panic("write_handover_file failed: " + e)
+  }
+  expect(written_path == "/data/run/handover.json", "canonical handover.json path")
+  match read_handover_file(fs, "/data") {
+    Ok(Some(hf)) => expect(hf.sessions.length() == 1, "1 session snapshot roundtripped")
+    _ => panic("read_handover_file failed")
+  }
+
+  // Legacy `whole-handover.json` + `adopted-runners.db` safe migration
+  files.set(
+    "/data/run/whole-handover.json",
+    "{\"version\":1,\"sessions\":[{\"key\":\"s-active\",\"runtime\":\"claude\",\"hasAgent\":true,\"hasTurn\":true,\"notices\":[]},{\"key\":\"s-idle\",\"runtime\":\"codex\",\"hasAgent\":false,\"hasTurn\":false,\"notices\":[\"hi\"]}]}",
+  )
+  files.set("/data/run/adopted-runners.db", "sqlite-bytes")
+  files.set("/data/run/adopted-runners.db-wal", "wal-bytes")
+  files.set("/data/run/adopted-runners.db-shm", "shm-bytes")
+
+  let plan = match plan_legacy_migration(fs, "/data", 2) {
+    Ok(p) => p
+    Err(e) => panic("plan_legacy_migration failed: " + e)
+  }
+  expect(plan.cut_off_keys.length() == 1 && plan.cut_off_keys[0] == "s-active", "active legacy turn routed to cutOffByRestart")
+  expect(plan.retain_adopted_runners_db, "adopted-runners.db retained while legacy runners alive")
+  expect(!cleanup_adopted_runners_db_if_drained(fs, "/data", 2), "refused cleanup with alive legacy runners")
+  expect(cleanup_adopted_runners_db_if_drained(fs, "/data", 0), "cleaned up once 0 legacy runners alive")
+  expect(!(fs.exists)("/data/run/adopted-runners.db"), "adopted-runners.db unlinked")
+  expect(unlink_legacy_whole_handover(fs, "/data"), "whole-handover.json unlinked")
+}
+
+// ---------------------------------------------------------------------------
+// 8. Opus R2 Regressions: Probe 3c (no spurious 503), P2-1 outcomes cap,
+//    P2-2 iterative HostedProcess::pump_turn_queue
+// ---------------------------------------------------------------------------
+
+test "R2 P1 & P2: stateForTurn direct return cleans up without 503, outcomes cap at 256, iterative in_turn handles 500 sync tasks" {
+  let mut now_ms : Int64 = 10000L
+  let mut frame_cb : Option[(SaidFrame) -> Unit] = None
+  let transport = WorkerTransport::{
+    post_line: fn(_l : String) -> Bool { true },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(transport, fn() -> Int64 { now_ms })
+  actors.attach_transport()
+  let a = actors.create_actor("s-r2-3c", "claude", ActorDispatchPorts::noop())
+
+  // Probe 3c-1: worker returns `false` directly from `stateForTurn` without ever calling `node.stateWrite`
+  let http_statuses : Array[Int] = []
+  let mut got_false = false
+  let (cid1, _tok1) = actors.actor_state_for_turn(
+    a,
+    "turn-direct-false",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+    fn(status : Int) -> Unit { http_statuses.push(status) },
+    fn(r : Result[base_codec::Json, String]) -> Unit {
+      match r {
+        Ok(base_codec::Json::Bool(false)) => got_false = true
+        _ => ()
+      }
+    },
+  )
+  expect(actors.state_write_records.length() == 1, "1 pending state_write_record before return")
+  match frame_cb {
+    Some(cb) => {
+      cb(
+        SaidFrame::{
+          head: base_codec::json_obj([
+            ("active", base_codec::json_int(0)),
+            ("returned", base_codec::json_int(cid1)),
+            ("value", base_codec::json_bool(false)),
+          ]),
+          body: None,
+        },
+      )
+    }
+    None => panic("missing frame_cb")
+  }
+  expect(got_false, "stateForTurn caller received false")
+  expect(actors.state_write_records.length() == 0, "state_write_records cleaned immediately on direct return")
+
+  // Probe 3c-2: worker returns an error from `stateForTurn` without ever calling `node.stateWrite`
+  let mut got_err = false
+  let (cid2, _tok2) = actors.actor_state_for_turn(
+    a,
+    "turn-direct-err",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+    fn(status : Int) -> Unit { http_statuses.push(status) },
+    fn(r : Result[base_codec::Json, String]) -> Unit {
+      match r {
+        Err(_) => got_err = true
+        _ => ()
+      }
+    },
+  )
+  match frame_cb {
+    Some(cb) => {
+      cb(
+        SaidFrame::{
+          head: base_codec::json_obj([
+            ("active", base_codec::json_int(0)),
+            ("returned", base_codec::json_int(cid2)),
+            ("error", base_codec::json_str("not in turn")),
+          ]),
+          body: None,
+        },
+      )
+    }
+    None => panic("missing frame_cb")
+  }
+  expect(got_err, "stateForTurn caller received error")
+  expect(actors.state_write_records.length() == 0, "state_write_records cleaned immediately on error return")
+
+  // Advance clock +35s past 30s deadline -> MUST emit ZERO spurious 503s!
+  now_ms = now_ms + 35000L
+  let expired = actors.check_state_write_deadlines(now_ms)
+  expect(expired.length() == 0, "no expired records after direct returns")
+  expect(http_statuses.length() == 0, "zero spurious 503s after 35s")
+  expect(actors.state_write_records.length() == 0, "state_write_records still empty")
+
+  // P2-1: `state_write_outcomes` FIFO eviction capped at `MAX_STATE_WRITE_OUTCOMES` (256)
+  let mut first_tok = 0
+  let mut last_tok = 0
+  for i in 0..<300 {
+    let (_c, tok) = actors.actor_state_for_turn(
+      a,
+      "turn-cap-" + i.to_string(),
+      base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+      fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+      fn(_status : Int) -> Unit { () },
+      fn(_r : Result[base_codec::Json, String]) -> Unit { () },
+    )
+    if i == 0 {
+      first_tok = tok
+    }
+    last_tok = tok
+    let _ = actors.on_mcp_disconnect(tok)
+  }
+  expect(actors.state_write_outcomes.length() == MAX_STATE_WRITE_OUTCOMES, "state_write_outcomes capped at 256")
+  expect(!actors.state_write_outcomes.contains(first_tok), "oldest outcome evicted")
+  expect(actors.state_write_outcomes.contains(last_tok), "newest outcome retained")
+
+  // P2-2: `HostedProcess::pump_turn_queue` executes 500 synchronous tasks iteratively (O(1) stack, FIFO order)
+  let agents = AgentsHost::new(transport, "linux")
+  let proc = agents.new_process(
+    "/tmp/s.sock",
+    "claude",
+    HostedProcessCallbacks::from_sync(
+      fn(_b : HeardBatch) -> Bool { true },
+      fn(_c : Option[Int], _s : Option[String], _e : String) -> Unit { () },
+      fn(_e : String) -> Unit { () },
+      fn() -> Unit { () },
+      fn() -> Unit { () },
+    ),
+  )
+  let order : Array[Int] = []
+  let mut gate_done : Option[() -> Unit] = None
+  // Hold the queue with 1 async task, enqueue 499 synchronous tasks behind it, then release!
+  proc.in_turn(fn(done : () -> Unit) -> Unit {
+    order.push(0)
+    gate_done = Some(done)
+  })
+  for i in 1..<500 {
+    let idx = i
+    proc.in_turn(fn(done : () -> Unit) -> Unit {
+      order.push(idx)
+      done()
+    })
+  }
+  expect(order.length() == 1 && proc.turn_busy, "only task 0 ran while async gate open")
+  match gate_done {
+    Some(done) => done()
+    None => panic("missing gate_done")
+  }
+  expect(order.length() == 500, "all 500 tasks drained iteratively")
+  expect(!proc.turn_busy, "turn_busy false after drain")
+  for i in 0..<500 {
+    expect(order[i] == i, "strict FIFO order preserved across 500 tasks")
+  }
+  actors.close()
+}
