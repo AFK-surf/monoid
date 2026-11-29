@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.64 | 141.32 |
 | [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
 | [e6e3504e8](https://github.com/AFK-surf/monoid/commit/e6e3504e876fa1dcab12dd68af944215e982efe4) refactor(station): extract generic secret-run laye | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
 | [6ef00a71b](https://github.com/AFK-surf/monoid/commit/6ef00a71b63a0221bab1d9b77220477597aca57e) fix(mbui,ui): redesign Backup settings page around | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [36443aea5](https://github.com/AFK-surf/monoid/commit/36443aea5a054174b5101543947749970ea2b9ff) docs(releases): 0.1.12076 stable notes (#9368) | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [c1339b840](https://github.com/AFK-surf/monoid/commit/c1339b8406a69b0e197edeb2f7837c64d96a874a) fix(ci): publish stable's Mac station natives to t | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.89 | 141.09 |
-| [56de42e01](https://github.com/AFK-surf/monoid/commit/56de42e01b98498c36328e742669a359999bde82) ci(mbui): speed up cold release/* realsize and app | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.89 | 141.09 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.98 |
 | [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
 | [e6e3504e8](https://github.com/AFK-surf/monoid/commit/e6e3504e876fa1dcab12dd68af944215e982efe4) refactor(station): extract generic secret-run laye | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
 | [6ef00a71b](https://github.com/AFK-surf/monoid/commit/6ef00a71b63a0221bab1d9b77220477597aca57e) fix(mbui,ui): redesign Backup settings page around | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.05 |
 | [36443aea5](https://github.com/AFK-surf/monoid/commit/36443aea5a054174b5101543947749970ea2b9ff) docs(releases): 0.1.12076 stable notes (#9368) | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.8 |
 | [c1339b840](https://github.com/AFK-surf/monoid/commit/c1339b8406a69b0e197edeb2f7837c64d96a874a) fix(ci): publish stable's Mac station natives to t | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
-| [56de42e01](https://github.com/AFK-surf/monoid/commit/56de42e01b98498c36328e742669a359999bde82) ci(mbui): speed up cold release/* realsize and app | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
