@@ -365,6 +365,10 @@ let vault_ask_none : VaultAsk = {
   cross_workspace: "",
   cross_workspace_name: "",
   cross_vault_name: "",
+  once_kind: "",
+  once_fetch_command: "",
+  once_fetch_error: "",
+  once_host: "",
   status: "",
   scope: "",
   station: "",
@@ -406,6 +410,10 @@ fn vault_asked_of(ask : VaultAsk) -> @settings.Asked {
     cross_workspace: ask.cross_workspace,
     cross_workspace_name: ask.cross_workspace_name,
     cross_vault_name: ask.cross_vault_name,
+    once_kind: ask.once_kind,
+    once_fetch_command: ask.once_fetch_command,
+    once_fetch_error: ask.once_fetch_error,
+    once_host: ask.once_host,
   }
 }
 

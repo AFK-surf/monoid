@@ -56,7 +56,7 @@ export const CORE = ["chat_post", "chat_state", "chat_history", "chat_read", "jo
 /// station_tool round-trip), collaboration, and session/device tools.
 export const PRIORITY = [
   "search", "chat_list", "chat_create", "session_send", "chat_configure", "chat_archive", "session_history",
-  "station_list", "device_list", "device_use", "browser", "screen", "secret_list", "secret_use", "secret_run",
+  "station_list", "device_list", "device_use", "browser", "screen", "secret_list", "secret_use", "secret_once", "secret_run",
 ];
 
 /// Superseded tools kept callable for sessions begun before they were retired, but omitted from tools/list and

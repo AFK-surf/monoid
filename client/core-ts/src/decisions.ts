@@ -94,11 +94,13 @@ function liveAsk(s: J): string | null {
 /// A vault request as its card says it (station/src/vault/secrets.ts): which item, why, the command, how (or, one to
 /// keep a secret, what it is); and once decided, how. Null for a card from before it said so (its post's words say it).
 function vaultAsk(v: J): J | null {
+  const onceRaw = get(v, "once");
+  const isOnce = isObject(onceRaw) && trimmed(get(onceRaw, "kind")) !== null;
   const name = trimmed(get(v, "name"));
   const mode = trimmed(get(v, "mode"));
-  if (name === null || mode === null) return null;
+  if ((!isOnce && name === null) || mode === null) return null;
   const hosts = arr(get(v, "hosts")).filter((h): h is string => typeof h === "string");
-  const out: J = { name, reason: str(get(v, "reason")) ?? "", mode, hosts };
+  const out: J = { name: name ?? "", reason: str(get(v, "reason")) ?? "", mode, hosts };
   const timeoutKind = get(get(v, "timeout"), "kind");
   const timeoutSeconds = get(get(v, "timeout"), "seconds");
   if ((timeoutKind === "idle" || timeoutKind === "fixed") && typeof timeoutSeconds === "number") {
@@ -131,7 +133,7 @@ function vaultAsk(v: J): J | null {
     // A request to rename the item or change its about (secret_describe): as they would be, and its about as it was.
     const d = get(v, "describe");
     out.describe = { name: d.name, about: str(d.about) ?? "", wasAbout: str(d.wasAbout) ?? "" };
-    out.howText = describeText(name, out.describe);
+    out.howText = describeText(name ?? "", out.describe);
   } else if (isObject(get(v, "remove"))) {
     // A request to delete the item (secret_delete): its name and why say it all.
     out.remove = true;
@@ -143,6 +145,18 @@ function vaultAsk(v: J): J | null {
     if (typeof get(b, "workspaces") === "number") browse.workspaces = get(b, "workspaces");
     if (typeof get(b, "items") === "number") browse.items = get(b, "items");
     out.browse = browse;
+  } else if (isOnce) {
+    const oKind = trimmed(get(onceRaw, "kind"))!;
+    const fetchCommand = trimmed(get(onceRaw, "fetchCommand"));
+    const fetchError = trimmed(get(onceRaw, "fetchError"));
+    const env = trimmed(get(onceRaw, "env"));
+    out.once = {
+      kind: oKind,
+      ...(fetchCommand !== null ? { fetchCommand } : {}),
+      ...(fetchError !== null ? { fetchError } : {}),
+      ...(env !== null ? { env } : {}),
+    };
+    out.howText = howText(mode, hosts);
   } else {
     out.howText = howText(mode, hosts);
   }

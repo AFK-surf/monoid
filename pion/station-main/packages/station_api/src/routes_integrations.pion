@@ -113,7 +113,7 @@ pub fn dispatch_integration_route(
         return Some(call_with_json(host, "vault." + sub + ".get", r, []))
       }
       if m == "POST" &&
-      (sub == "grants" || sub == "denials" || sub == "saves" || sub == "described" || sub == "removed" || sub == "browses") {
+      (sub == "grants" || sub == "denials" || sub == "saves" || sub == "described" || sub == "removed" || sub == "browses" || sub == "once") {
         return Some(call_with_json(host, "vault." + sub + ".post", r, []))
       }
     }

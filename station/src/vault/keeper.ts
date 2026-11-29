@@ -8,7 +8,7 @@
 // device in the lock), that it answers the request as asked, and that it stays within what the item allows.
 import type { LockState } from "../../../shared/lock.ts";
 import { wall } from "../ops/fibers.ts";
-import { type CrossListing, type Grant, type Item, type Mode, type Request, type Scope, type Vault, TAG, allows, grantContext, newBoxPair, openSeal, signedOk, signerOf } from "./crypto.ts";
+import { type CrossListing, type Grant, type Item, type Mode, type OnceGrant, type Request, type Scope, type Vault, TAG, allows, grantContext, newBoxPair, onceContext, openSeal, signedOk, signerOf } from "./crypto.ts";
 
 /// The longest a grant may last, by its scope (seconds), with a minute's slack for the clocks of phone and station. A
 /// chat's ends when the chat is archived; 30 days at most, should it never be.
@@ -317,6 +317,91 @@ export class Keeper {
     const grant = { v: 1, ws: request.ws, request: request.id, vault: request.vault, item: request.item, mode: request.mode, hosts: d.hosts, scope: d.scope, exp: now + (d.timeout?.seconds ?? LASTS[d.scope]), ...(d.timeout ? { timeout: d.timeout } : {}), secret: "", at: now } as unknown as Grant;
     this.#hold({ request: { ...request, status: "granted" }, grant, secret, uses: 0 });
     return null;
+  }
+
+  /// Verify a signed `OnceGrant` (`POST /vault/once`) before running `fetchCommand` or opening the typed seal.
+  verifyOnce(lock: LockState, request: Request, onceGrant: OnceGrant, expectedSub: string): string | null {
+    const g = onceGrant as any;
+    if (g === null || typeof g !== "object" || g.v !== 1) return "a one-time approval is {v: 1, …}";
+    if (request.status !== "pending") return `the request is ${request.status}`;
+    if (request.once === undefined) return "not a one-time secret request";
+    if (g.ws !== request.ws || g.request !== request.id || g.mode !== request.mode) return "the approval is not for this request as asked";
+    if (g.action !== "fetch" && g.action !== "typed") return "action must be fetch or typed";
+    const reqHosts = request.hosts ?? [];
+    if (!Array.isArray(g.hosts) || g.hosts.length !== reqHosts.length || !g.hosts.every((h: unknown, i: number) => h === reqHosts[i])) {
+      return "the approval's hosts do not match the request";
+    }
+    if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
+    if (!Number.isSafeInteger(g.at)) return "invalid approval timestamp";
+    const by = typeof g.sig?.key === "string" ? signerOf(lock, g.sig.key) : null;
+    if (by === null || by.sub !== expectedSub) return "a one-time approval is signed by its approver's device in the lock";
+    if (!signedOk(g, TAG.once)) return "the approval's signature is invalid";
+    if (g.action === "fetch" && (!request.once.fetchCommand || request.once.fetchCommand.trim() === "")) {
+      return "this request has no fetch command: enter the secret manually";
+    }
+    if (g.action === "typed" && (typeof g.secret !== "string" || g.secret === "")) {
+      return "typed approval requires a sealed secret";
+    }
+    return null;
+  }
+
+  /// Open a typed `OnceGrant` seal (in memory only) or take a station-fetched `Secret` and return a commit callback
+  /// that holds a single-use in-memory grant (never persisted to SQLite).
+  prepareAcceptOnce(request: Request, onceGrant: OnceGrant, fetchedSecret?: Secret): string | (() => string | null) {
+    let secret: Secret;
+    let box: Uint8Array | undefined;
+    if (onceGrant.action === "typed") {
+      box = this.#boxes.get(request.id);
+      if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
+      try {
+        const parsed = JSON.parse(Buffer.from(openSeal(box, onceGrant.secret!, onceContext(request.ws, request.id))).toString("utf8")) as Record<string, unknown>;
+        const kind = request.once?.kind ?? "token";
+        if (typeof parsed.fields === "object" && parsed.fields !== null) {
+          secret = parsed as unknown as Secret;
+        } else {
+          const val = typeof parsed.value === "string" ? parsed.value : "";
+          const user = typeof parsed.username === "string" ? parsed.username : "";
+          const fields: Record<string, string> =
+            kind === "ssh_key"
+              ? { private_key: val }
+              : kind === "login"
+                ? { password: val, ...(user ? { username: user } : {}) }
+                : kind === "file"
+                  ? { content: val, ...(request.once?.filename ? { filename: request.once.filename } : {}) }
+                  : { value: val };
+          secret = { kind, name: "", fields };
+        }
+      } catch {
+        return "the approval's secret does not open";
+      }
+    } else {
+      if (fetchedSecret === undefined) return "missing fetched secret";
+      secret = fetchedSecret;
+    }
+    if (secret === null || typeof secret !== "object" || valueOf(secret) === null) return "the secret has no value to use";
+    const now = this.#now();
+    const grant = {
+      v: 1,
+      ws: request.ws,
+      request: request.id,
+      vault: "",
+      item: "",
+      mode: onceGrant.mode,
+      hosts: [...onceGrant.hosts],
+      scope: "once" as Scope,
+      exp: now + LASTS.once,
+      secret: "",
+      at: onceGrant.at,
+      sig: onceGrant.sig,
+    } as Grant;
+    return () => {
+      if (onceGrant.action === "typed" && this.#boxes.get(request.id) !== box) {
+        return "this station no longer holds the request's box (it restarted): ask again";
+      }
+      this.#boxes.delete(request.id);
+      this.#hold({ request: { ...request, status: "granted" }, grant, secret, uses: 0 });
+      return null;
+    };
   }
 
   /// A grant kept from before a restart, given back.

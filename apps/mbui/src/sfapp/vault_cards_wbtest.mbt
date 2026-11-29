@@ -420,7 +420,7 @@ test "the vault's page's request where it is not this device's to answer, or dec
 /// phone's window, drawn.
 fn vault_ask(src : Source) -> @ui.Tester {
   let w : Workspace = { id: "ws1", name: "", emoji: "", icon: "", email: "" }
-  let asked : @settings.Asked = { name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "" }
+  let asked : @settings.Asked = { name: "GitHub token", reason: "", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "proxy", command: "", how_text: "", save_kind: "", save_vault_name: "", save_shared: false, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", once_kind: "", once_fetch_command: "", once_fetch_error: "", once_host: "" }
   let t = @ui.Tester::new(fn(_c) {  }, w=390.0, h=844.0, platform=2)
   let core = settings_core(src, w)
   @ui.set_view_app(fn(root) {
@@ -784,7 +784,7 @@ test "a save request card defaults to personal vault and only shows shared notic
   }
   let w : Workspace = { id: "ws1", name: "", emoji: "", icon: "", email: "" }
   // Even if an older station sent save_shared=true, default stays personal vault with no shared warning.
-  let asked : @settings.Asked = { name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "" }
+  let asked : @settings.Asked = { name: "Sentry DSN", reason: "存入错误上报配置", timeout_kind: "", timeout_seconds: 0, approved_timeout_kind: "", approved_timeout_seconds: 0, mode: "env", command: "", how_text: "环境变量 · SENTRY_DSN", save_kind: "token", save_vault_name: "Workspace 密钥库", save_shared: true, save_targets: [], username: "", filename: "", typed: false, oauth: "", station: "", describe: false, new_name: "", new_about: "", was_about: "", remove: false, browse: false, browse_hint: "", browse_workspaces: 0, browse_items: 0, cross_workspace: "", cross_workspace_name: "", cross_vault_name: "", once_kind: "", once_fetch_command: "", once_fetch_error: "", once_host: "" }
 
   // 1. Default save goes to personal vault (v1) with no shared notice.
   new_run()
@@ -1126,4 +1126,40 @@ test "topic_answer maps explicit canSign=false to NoKey across save/browse/cross
   let t_setup = vault_ask(make_src(true, false, { "id": Json::string("r1"), "vault": Json::string(""), "save": Json::object({ "kind": Json::string("token") }) }))
   assert_true(t_setup.find("开启密钥库") is Some(_))
   assert_true(t_setup.find("未获") is None)
+}
+
+test "secret_once card: fetch_command, error retry, manual fallback, and Android autofill" {
+  let calls : Array[Made] = []
+  // 1. Fetch command card: shows 取一次密钥, 取值命令, full wrapped command, 允许 / 这次手动填入 / 拒绝
+  let t = cards_core(calls, mode="chat-vault-once")
+  assert_true(t.find("取一次密钥") is Some(_), msg="once title")
+  assert_true(t.find("取值命令") is Some(_), msg="fetch label")
+  assert_true(t.find("bw get password staging-api") is Some(_), msg="fetch command")
+  assert_true(t.find("执行命令") is Some(_), msg="exec command label")
+  assert_true(t.find("api.staging.example.com/v1/health") is Some(_), msg="full wrapped command")
+  assert_true(t.find("这次手动填入") is Some(_), msg="manual fallback button")
+  // Tap 这次手动填入 -> opens manual masked input and switches primary button to 允许（不保存）
+  tap_now(t, "这次手动填入")
+  assert_true(t.find("允许（不保存）") is Some(_), msg="manual primary button")
+  // Disabled while empty -> tapping 允许（不保存） must not send vault.approve
+  tap_now(t, "允许（不保存）")
+  assert_eq(named(calls, "vault.approve").length(), 0)
+
+  // 2. Error state card: shows warn error and 重试
+  let calls_err : Array[Made] = []
+  let te = cards_core(calls_err, mode="chat-vault-once-error")
+  assert_true(te.find("取值失败：Bitwarden vault is locked") is Some(_), msg="fetch error text")
+  assert_true(te.find("重试") is Some(_), msg="retry label after fetchError")
+
+  // 3. Manual-only card with Android autofill: 从密码管理器填入 asks host autofill and fills secret
+  let calls_af : Array[Made] = []
+  let ta = cards_core(calls_af, mode="chat-vault-once-manual", autofill=true)
+  assert_true(ta.find("手动填入（仅本次使用，不保存）") is Some(_), msg="manual note")
+  assert_true(ta.find("从密码管理器填入") is Some(_), msg="android autofill button")
+  tap_now(ta, "从密码管理器填入")
+  assert_eq(@ui.fake_autofill_asks, ["api.staging.example.com"])
+  @ui.fake_autofill_picks("api.staging.example.com", "lin@example.com", "af_secret_123")
+  ta.frame()
+  tap_now(ta, "允许（不保存）")
+  assert_eq(named(calls_af, "vault.approve").length(), 1)
 }

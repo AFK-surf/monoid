@@ -31,8 +31,11 @@ export const SECRET_LIST_DESCRIPTION =
 export const SECRET_USE_DESCRIPTION =
   "Request approval via card to use a secret from secret_list. Non-blocking: you are notified once approved in the app (gives a grant id for secret_run; chat replies never grant). Skill stillfail-vault.";
 
+export const SECRET_ONCE_DESCRIPTION =
+  "Request a generic one-time secret via card without saving it to the vault. Give either fetch_command (run by the station after biometric approval — e.g. `bw get password <id>`, `op read op://…`, `pass show …`; stdout never enters chat/context) or omit fetch_command so the person enters it manually (Android supports system password-manager autofill). Specify the exact command you will run and delivery mode (proxy/ssh/env/file). Non-blocking: once approved, run the exact command with secret_run. Skill stillfail-vault.";
+
 export const SECRET_RUN_DESCRIPTION =
-  "Run a shell command (sh -c, in your workspace) with a secret_use grant. Proxy swaps placeholder (item env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; file writes a temp file path to env/STILLFAIL_SECRET; logins set STILLFAIL_USERNAME. Output redacts values (never try to extract them). Single-use grants expire after one run.";
+  "Run a shell command (sh -c, in your workspace) with a secret_use or secret_once grant. Proxy swaps placeholder (item env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; file writes a temp file path to env/STILLFAIL_SECRET; logins set STILLFAIL_USERNAME. Output redacts values (never try to extract them). Single-use grants expire after one run.";
 
 export const SECRET_SAVE_DESCRIPTION =
   "Request approval via card to save a credential or website sign-in (kind browser) to the vault; once approved this chat gets an immediate grant (request id). Prefer command over value; omit value/command/path so the person enters it on the card (or oauth to sign in). Non-blocking. Skill stillfail-vault.";
@@ -147,6 +150,42 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
           ...(args.timeout && typeof args.timeout === "object" ? { timeout: args.timeout as { kind: "idle" | "fixed"; seconds: number } } : {}),
           ...personOf(args),
         }),
+    },
+    {
+      name: "secret_once",
+      description: SECRET_ONCE_DESCRIPTION,
+      inputSchema: {
+        type: "object",
+        properties: {
+          reason: { type: "string", description: "Why you need this secret, for the person deciding, in the language they use." },
+          command: { type: "string", description: "The exact shell command you will run with secret_run (shown in full on the card and enforced at run time)." },
+          fetch_command: { type: "string", description: "Optional shell command the station runs itself after biometric approval to print the secret on stdout (e.g. `bw get password <id>`, `op read 'op://Vault/Item/password'`). Omit to ask the person to enter/paste the secret manually on the card." },
+          mode: { type: "string", enum: ["proxy", "ssh", "env", "file"], description: "How the secret is delivered to command (prefer proxy with hosts; ssh for SSH keys; env or file deliver plaintext to the command)." },
+          hosts: { type: "array", items: { type: "string" }, description: "By proxy: allowed HTTPS hosts (required when mode is proxy)." },
+          env: { type: "string", description: "Optional variable name for the command (e.g. NPM_TOKEN, GH_TOKEN, KUBECONFIG; STILLFAIL_SECRET is always set too)." },
+          kind: { type: "string", enum: ["token", "login", "ssh_key", "file"], description: "Secret kind (default token). Affects manual entry fields (masked value, username+password, multiline SSH key)." },
+          filename: { type: "string", description: "For mode file: temp filename written inside an isolated 0700 directory (default secret)." },
+          person: PERSON,
+        },
+        required: ["reason", "command"],
+        additionalProperties: false,
+      },
+      run: (key, args) => {
+        const home = workspace(key);
+        if (home === null) throw new Error("unknown session");
+        return secrets.askOnce(key, {
+          reason: text(args, "reason"),
+          command: text(args, "command"),
+          cwd: home,
+          ...(text(args, "fetch_command").trim() ? { fetchCommand: text(args, "fetch_command").trim() } : {}),
+          ...(text(args, "mode") ? { mode: text(args, "mode") } : {}),
+          ...(Array.isArray(args.hosts) ? { hosts: args.hosts.filter((h): h is string => typeof h === "string").map((h) => h.trim().toLowerCase()) } : {}),
+          ...(text(args, "env").trim() ? { env: text(args, "env").trim() } : {}),
+          ...(text(args, "kind") ? { kind: text(args, "kind") } : {}),
+          ...(text(args, "filename").trim() ? { filename: text(args, "filename").trim() } : {}),
+          ...personOf(args),
+        });
+      },
     },
     {
       name: "secret_save",

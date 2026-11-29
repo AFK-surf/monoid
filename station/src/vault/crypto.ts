@@ -132,6 +132,26 @@ export type Request = {
   browse?: { workspace?: string; workspaces?: number; items?: number };
   /// An agent asking to use a personal secret from another workspace (`vault` and `item` are from `cross.workspace`).
   cross?: { workspace: string; workspaceName: string; vaultName: string };
+  /// A generic one-time secret request (`secret_once`): fetched by a station command or typed once on the card, never saved.
+  once?: Once;
+};
+export type Once = {
+  kind: "token" | "login" | "ssh_key" | "file";
+  fetchCommand?: string;
+  env?: string;
+  filename?: string;
+  fetchError?: string;
+};
+export type OnceGrant = {
+  v: 1;
+  ws: string;
+  request: string;
+  action: "fetch" | "typed";
+  mode: "proxy" | "ssh" | "env" | "file";
+  hosts: string[];
+  secret?: string;
+  at: number;
+  sig: Sig;
 };
 export type Describe = { name: string; about: string; was: { name: string; about: string } };
 /// What an agent asks to keep: the item's listing, and the fields of it that are not secret (a login's account name, an
@@ -158,6 +178,7 @@ export const TAG = {
   grant: "stillfail-vault-grant/1",
   deny: "stillfail-vault-deny/1",
   browse: "stillfail-vault-browse/1",
+  once: "stillfail-secret-once/1",
 } as const;
 
 /// The seal's context for a vault key, wrapped to a device or to the recovery key.
@@ -168,6 +189,8 @@ export const itemContext = (ws: string, vault: string, id: string, version: numb
 export const grantContext = (ws: string, request: string) => `stillfail-vault-grant/1\0${ws}\0${request}`;
 /// The seal's context for a secret an agent asks to keep, sealed to one of its owner's devices.
 export const saveContext = (ws: string, request: string) => `stillfail-vault-save/1\0${ws}\0${request}`;
+/// The seal's context for a generic one-time secret typed on the card and sealed to the request's ephemeral box.
+export const onceContext = (ws: string, request: string) => `stillfail-secret-once/1\0${ws}\0${request}`;
 
 const sha256 = (b: Uint8Array | string) => createHash("sha256").update(b).digest();
 

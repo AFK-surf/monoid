@@ -2285,6 +2285,7 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
   let file_alone = f.mode == "chat-file-alone"
   let vault = f.mode == "chat-vault" || f.mode == "chat-vault-off" || f.mode == "chat-vault-typed" || f.mode == "chat-vault-oauth" || f.mode == "chat-vault-file" || f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key" || f.mode == "chat-vault-describe" || f.mode == "chat-vault-remove"
   let vault_browse = f.mode == "chat-vault-browse"
+  let vault_once = f.mode == "chat-vault-once" || f.mode == "chat-vault-once-error" || f.mode == "chat-vault-once-manual"
   let linked = f.mode.has_prefix("chat-phone-linked-")
   let signin = f.mode.has_prefix("chat-signin")
   // (chat-rig: an agent's request for the viewer's rig, waiting; -other: someone else's rig; -web: on a web page;
@@ -2319,7 +2320,7 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
       None => rest
     }
   }
-  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig) {
+  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !vault_once && !phone && !signin && !ask_end && !ask_text && !notice_many && !file_alone && !rig) {
     return v
   }
   match v {
@@ -2378,6 +2379,62 @@ pub fn with_cards(f : Fixture, v : Json, session : String) -> Json {
         all.push(vault_post(f.mode == "chat-vault-typed", file=f.mode == "chat-vault-file", use_secret=f.mode == "chat-vault-use" || f.mode == "chat-vault-timeout" || f.mode == "chat-vault-before" || f.mode == "chat-vault-no-key", timed=f.mode == "chat-vault-timeout", describe=f.mode == "chat-vault-describe", remove=f.mode == "chat-vault-remove", oauth=f.mode == "chat-vault-oauth", off=f.mode == "chat-vault-off", no_key=f.mode == "chat-vault-no-key" || f.mode == "chat-vault-save-no-key"))
       }
       // chat-vault-browse: settled browse outcome + cross-workspace secret_use card + pending browse card
+      if vault_once {
+        let once_obj : Map[String, Json] = { "kind": Json::string("token") }
+        let is_manual = f.mode == "chat-vault-once-manual"
+        let is_error = f.mode == "chat-vault-once-error"
+        if !is_manual {
+          once_obj["fetchCommand"] = Json::string("bw get password staging-api")
+        } else {
+          once_obj["env"] = Json::string("DEPLOY_TOKEN")
+        }
+        if is_error {
+          once_obj["fetchError"] = Json::string("Bitwarden vault is locked. Run `bw unlock` first.")
+        }
+        let ask_obj : Map[String, Json] = {
+          "name": Json::string(""),
+          "reason": Json::string(
+            if is_manual {
+              "一次性触发预发环境部署，用完即销毁"
+            } else {
+              "检查预发环境健康状态，仅本次使用"
+            },
+          ),
+          "mode": Json::string(if is_manual { "env" } else { "proxy" }),
+          "hosts": Json::array([Json::string("api.staging.example.com")]),
+          "howText": Json::string(
+            if is_manual {
+              "环境变量 · DEPLOY_TOKEN"
+            } else {
+              "代理 · 限 api.staging.example.com"
+            },
+          ),
+          "command": Json::string(
+            if is_manual {
+              "curl -sS -X POST -H \"Authorization: Bearer $DEPLOY_TOKEN\" https://api.staging.example.com/v1/deploy"
+            } else {
+              "curl -sS -H \"Authorization: Bearer $API_TOKEN\" https://api.staging.example.com/v1/health"
+            },
+          ),
+          "once": Json::object(once_obj),
+          "answer": Json::string("approve"),
+          "lasts": Json::string("once"),
+        }
+        if fix_vault.val != "" {
+          ask_obj["status"] = Json::string(fix_vault.val)
+          ask_obj["scope"] = Json::string("once")
+        }
+        all.push(
+          msg(60, "agent", by_agent("Anthropic", "claude", "s-c1"), "申请一次性使用密钥", "刚刚", {
+            "card": {
+              "type": "options",
+              "vault": "r-once-1",
+              "vaultAsk": Json::object(ask_obj),
+            },
+            "createdAt": Json::number(1.0e9),
+          }),
+        )
+      }
       if vault_browse {
         all.push(
           msg(58, "agent", by_agent("Anthropic", "claude", "s-c1"), "已查看其它工作区的个人密钥列表", "2 分钟前", {

@@ -254,6 +254,11 @@ pub(all) struct VaultAsk {
   cross_workspace : String
   cross_workspace_name : String
   cross_vault_name : String
+  /// generic one-time secret request (`secret_once`)
+  once_kind : String
+  once_fetch_command : String
+  once_fetch_error : String
+  once_host : String
   status : String
   scope : String
   /// another station of the workspace its commands run on, by name (empty: the chat's)
@@ -630,6 +635,13 @@ pub fn message_of(m : Json) -> Message {
                 cross_workspace: text(field(a, "cross"), "workspace"),
                 cross_workspace_name: text(field(a, "cross"), "workspaceName"),
                 cross_vault_name: text(field(a, "cross"), "vaultName"),
+                once_kind: text(field(a, "once"), "kind"),
+                once_fetch_command: text(field(a, "once"), "fetchCommand"),
+                once_fetch_error: text(field(a, "once"), "fetchError"),
+                once_host: match items(a, "hosts").get(0) {
+                  Some(String(h)) => h
+                  _ => ""
+                },
                 status: text(a, "status"),
                 scope: text(a, "scope"),
                 station: text(a, "station"),

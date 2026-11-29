@@ -31,7 +31,7 @@ pub fn classify_tool_domain(name : String) -> ToolDomain {
   } else if name == "station_list" || name == "station_task" || name == "station_file" ||
   name == "station_rescue" || name == "station_use" || name == "peer_forward" || name == "workspace_limit" {
     ToolDomain::Remote
-  } else if name == "secret_list" || name == "secret_use" || name == "secret_run" ||
+  } else if name == "secret_list" || name == "secret_use" || name == "secret_once" || name == "secret_run" ||
   name == "secret_save" || name == "secret_describe" || name == "secret_delete" ||
   name == "secret_cancel" || name == "secret_reask" || name == "sign_in" {
     ToolDomain::Secret

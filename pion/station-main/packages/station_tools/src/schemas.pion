@@ -1009,6 +1009,26 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   )
   out.push(
     make_tool_decl(
+      "secret_once",
+      "Request a generic one-time secret via card without saving it to the vault. Give either fetch_command (run by the station after biometric approval — e.g. `bw get password <id>`, `op read op://…`, `pass show …`; stdout never enters chat/context) or omit fetch_command so the person enters it manually (Android supports system password-manager autofill). Specify the exact command you will run and delivery mode (proxy/ssh/env/file). Non-blocking: once approved, run the exact command with secret_run. Skill stillfail-vault.",
+      s_obj(
+        [
+          ("reason", s_str("Why you need this secret, for the person deciding, in the language they use.")),
+          ("command", s_str("The exact shell command you will run with secret_run (shown in full on the card and enforced at run time).")),
+          ("fetch_command", s_str("Optional shell command the station runs itself after biometric approval to print the secret on stdout (e.g. `bw get password <id>`, `op read 'op://Vault/Item/password'`). Omit to ask the person to enter/paste the secret manually on the card.")),
+          ("mode", s_str_enum(["proxy", "ssh", "env", "file"], "How the secret is delivered to command (prefer proxy with hosts; ssh for SSH keys; env or file deliver plaintext to the command).")),
+          ("hosts", s_str_arr("By proxy: allowed HTTPS hosts (required when mode is proxy).")),
+          ("env", s_str("Optional variable name for the command (e.g. NPM_TOKEN, GH_TOKEN, KUBECONFIG; STILLFAIL_SECRET is always set too).")),
+          ("kind", s_str_enum(["token", "login", "ssh_key", "file"], "Secret kind (default token). Affects manual entry fields (masked value, username+password, multiline SSH key).")),
+          ("filename", s_str("For mode file: temp filename written inside an isolated 0700 directory (default secret).")),
+          ("person", person_prop()),
+        ],
+        ["reason", "command"],
+      ),
+    ),
+  )
+  out.push(
+    make_tool_decl(
       "secret_save",
       "Request approval via card to save a credential or website sign-in (kind browser) to the vault; once approved this chat gets an immediate grant (request id). Prefer command over value; omit value/command/path so the person enters it on the card (or oauth to sign in). Non-blocking. Skill stillfail-vault.",
       s_obj(

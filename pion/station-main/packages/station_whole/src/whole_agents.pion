@@ -262,6 +262,7 @@ pub fn wired_mcp_tool_names() -> Array[String] {
     // Wave 17E-1: DomainHandlers.vault (8)
     "secret_list",
     "secret_use",
+    "secret_once",
     "secret_save",
     "secret_describe",
     "secret_delete",
@@ -7029,6 +7030,7 @@ fn WholeAgents::build_domain_handlers(
     }
     if tool == "secret_list"
     || tool == "secret_use"
+    || tool == "secret_once"
     || tool == "secret_save"
     || tool == "secret_describe"
     || tool == "secret_delete"

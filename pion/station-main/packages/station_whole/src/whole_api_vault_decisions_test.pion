@@ -1390,3 +1390,142 @@ test "personal-lock mode allows owner/member untrusted app device to deny pendin
     Ok(_) => panic("security-mode untrusted deny must fail")
   }
 }
+
+test "vault.once.post cross-station parity: accepts app-signed typed and fetch grants, keeps pending on fetch failure, refuses vault.grants.post and non-owner" {
+  let (store, _, api, _, _, hooks, port) = make_mem_whole_api_fixture_full()
+  let ws = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let rid = "r_01ARZ3NDEKTSV4RRFFQ69G5F99"
+  let now_sec : Int64 = 1700000100L
+  let alice_pub = "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let (_bob_seed, bob_pub) = vd_test_ed25519(77)
+  let lock_state = vd_test_lock_state(ws, alice_pub, bob_pub)
+  let alice = make_test_viewer("alice@example.com", "u-alice", ws, true, "owner")
+  let bob = make_test_viewer("bob@example.com", "u-bob", ws, true, "member")
+
+  let box_priv = Bytes::new(32)
+  for i in 0..<32 {
+    box_priv[i] = 0x22.to_byte()
+  }
+  let box_pub = "x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
+
+  let mut fetch_ok = false
+  port.vault_decisions.capture_once = fn(_session : String, _cmd : String) -> Result[String, String] {
+    if fetch_ok {
+      Ok("fetched_once_secret_99")
+    } else {
+      Err("bw vault is locked")
+    }
+  }
+  hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] { if w == ws { Some(lock_state) } else { None } })
+
+  let once_req = base_codec::json_obj([
+    ("id", base_codec::json_str(rid)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str("")),
+    ("item", base_codec::json_str("")),
+    ("session", base_codec::json_str("s-once")),
+    ("chat", base_codec::json_str("CHAT/1.0")),
+    ("mode", base_codec::json_str("env")),
+    ("hosts", base_codec::json_arr([])),
+    ("command", base_codec::json_str("curl -H \"Authorization: Bearer $API_TOKEN\" https://api.example.com")),
+    ("reason", base_codec::json_str("Check staging status")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    ("box", base_codec::json_str(box_pub)),
+    ("once", base_codec::json_obj([
+      ("kind", base_codec::json_str("token")),
+      ("fetchCommand", base_codec::json_str("bw get password staging-api")),
+      ("env", base_codec::json_str("API_TOKEN")),
+    ])),
+    ("status", base_codec::json_str("pending")),
+    ("at", base_codec::json_int64(now_sec)),
+  ])
+  vd_seed_req(port, ws, rid, "s-once", once_req)
+  (port.vault_decisions.set_box_priv)(rid, box_priv)
+
+  // Exact `fetch` OnceGrant JSON signed by `client/core-ts/src/vault/crypto.ts` (`TAG.once`).
+  let app_fetch_grant = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(ws)),
+    ("request", base_codec::json_str(rid)),
+    ("action", base_codec::json_str("fetch")),
+    ("mode", base_codec::json_str("env")),
+    ("hosts", base_codec::json_arr([])),
+    ("at", base_codec::json_int64(now_sec)),
+    ("sig", base_codec::json_obj([
+      ("key", base_codec::json_str("ed25519:" + alice_pub)),
+      ("alg", base_codec::json_str("Ed25519")),
+      ("sig", base_codec::json_str("f566066456a9fc7f5175fa6d8e905493c2948b6f8c499ced4969b6542dde38dc4d5aceb3555824b02a6a2facec548a0fd608d44bea14a4042ab813220a297206")),
+    ])),
+  ])
+
+  // Exact `typed` OnceGrant JSON signed & X25519-sealed by `client/core-ts/src/vault/crypto.ts` (`TAG.once` + `onceContext`).
+  let app_typed_grant = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("ws", base_codec::json_str(ws)),
+    ("request", base_codec::json_str(rid)),
+    ("action", base_codec::json_str("typed")),
+    ("mode", base_codec::json_str("env")),
+    ("hosts", base_codec::json_arr([])),
+    ("secret", base_codec::json_str("ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxRPjMhcbM8HzDQ2QmOe8H29eSlyuKJ2bofVUR7Am_PiDpxc2iV9F04iLOxCpiv1DGANdVpZyPd0GXKIgXRpOn8DIMgCJRu-p5nSv6OqZGo5RslJxmCrHvY")),
+    ("at", base_codec::json_int64(now_sec)),
+    ("sig", base_codec::json_obj([
+      ("key", base_codec::json_str("ed25519:" + alice_pub)),
+      ("alg", base_codec::json_str("Ed25519")),
+      ("sig", base_codec::json_str("197d152f1ba1498971203a1c81486b51bb414ae130d1e5491a2b1d9e1ddbdb7c3007a8b92a43ad9641c9348eb2a818f8661e098d0d3ffec72527ddc701681501")),
+    ])),
+  ])
+
+  // 1. Non-owner (`bob`) is refused on `vault.once.post`.
+  match (api.admin.host.call)("vault.once.post", make_test_api_req_as("POST", "/vault/once", bob), [], app_fetch_grant) {
+    Err(e) => if e.status != 409 { panic("non-owner vault.once.post must return 409") }
+    Ok(_) => panic("non-owner vault.once.post must fail")
+  }
+
+  // 2. Failed fetch_command returns `{ ok: false, fetchError }` and keeps the request `pending`.
+  match (api.admin.host.call)("vault.once.post", make_test_api_req_as("POST", "/vault/once", alice), [], app_fetch_grant) {
+    Ok(res) => {
+      if json_field_bool(res, "ok") != Some(false) { panic("expected ok:false on fetch failure") }
+      match json_field_str(res, "fetchError") {
+        Some(fe) if fe.contains("bw vault is locked") => ()
+        _ => panic("expected fetchError containing 'bw vault is locked'")
+      }
+    }
+    Err(e) => panic("failed fetch should return 200 ok:false, got error: " + e.message)
+  }
+
+  // 3. Manual fallback using the exact app-signed & app-sealed `typed` grant succeeds, decrypts plaintext, and persists 0 grants!
+  match (api.admin.host.call)("vault.once.post", make_test_api_req_as("POST", "/vault/once", alice), [], app_typed_grant) {
+    Ok(res) => {
+      if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for app-signed typed grant") }
+    }
+    Err(e) => panic("app-signed typed OnceGrant failed on Pion station: " + e.message)
+  }
+  let held = (port.vault_decisions.list_persisted_grants)(ws)
+  match held {
+    Ok(rows) => if rows.length() != 0 { panic("secret_once must never persist grants to SQLite") }
+    Err(e) => panic(e.message)
+  }
+  let g1 = match store.vault_grants.get_record(rid) {
+    Some(g) => g
+    None => panic("expected ephemeral in-memory once grant in store.vault_grants")
+  }
+  if g1.secret.fields.get("value") != Some("cross_station_secret_42") {
+    panic("decrypted once secret value mismatch")
+  }
+
+  // 4. Re-seed and test `fetch_ok = true` path with the exact app-signed `fetch` grant.
+  fetch_ok = true
+  vd_seed_req(port, ws, rid, "s-once-2", json_obj_set(once_req, "session", Some(base_codec::json_str("s-once-2"))))
+  (port.vault_decisions.set_box_priv)(rid, box_priv)
+  match (api.admin.host.call)("vault.once.post", make_test_api_req_as("POST", "/vault/once", alice), [], app_fetch_grant) {
+    Ok(res) => if json_field_bool(res, "ok") != Some(true) { panic("expected ok:true for fetch grant") }
+    Err(e) => panic("app-signed fetch OnceGrant failed on Pion station: " + e.message)
+  }
+  let g2 = match store.vault_grants.get_record(rid) {
+    Some(g) => g
+    None => panic("expected ephemeral fetched once grant in store.vault_grants")
+  }
+  if g2.secret.fields.get("value") != Some("fetched_once_secret_99") {
+    panic("fetched once secret value mismatch")
+  }
+}

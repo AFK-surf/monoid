@@ -1133,7 +1133,7 @@ export type ViewsEnv = {
 };
 
 /// An agent's request about a vault item a card names (`card.vault`), and whether it is one to keep a secret.
-export type VaultAskOf = { request: string; save: boolean; browse?: boolean; crossWs?: string };
+export type VaultAskOf = { request: string; save: boolean; browse?: boolean; crossWs?: string; once?: boolean };
 
 /// The request card `card` names and says what it asks (`vaultAsk`); null for any other.
 function vaultAskOf(card: J): VaultAskOf | null {
@@ -1147,6 +1147,7 @@ function vaultAskOf(card: J): VaultAskOf | null {
     save: get(ask, "save") !== undefined || get(ask, "describe") !== undefined || get(ask, "remove") !== undefined,
     ...(get(ask, "browse") !== undefined ? { browse: true } : {}),
     ...(crossWs !== null && crossWs !== "" ? { crossWs } : {}),
+    ...(get(ask, "once") !== undefined ? { once: true } : {}),
   };
 }
 

@@ -563,6 +563,13 @@ fn vault_request_asked(rv : Json?) -> Asked {
     cross_workspace: text(field(rv, "cross"), "workspace"),
     cross_workspace_name: text(field(rv, "cross"), "workspaceName"),
     cross_vault_name: text(field(rv, "cross"), "vaultName"),
+    once_kind: text(field(rv, "once"), "kind"),
+    once_fetch_command: text(field(rv, "once"), "fetchCommand"),
+    once_fetch_error: text(field(rv, "once"), "fetchError"),
+    once_host: match items(rv, "hosts").get(0) {
+      Some(String(h)) => h
+      _ => ""
+    },
   }
 }
 

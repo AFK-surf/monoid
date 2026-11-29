@@ -28,8 +28,8 @@ import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
-import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, listingOk, saveContext, seal, signedOk, signerOf } from "./crypto.ts";
-import { type Carried, type Held, Keeper, accountOf, hostAllowed, valueOf } from "./keeper.ts";
+import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Once, type OnceGrant, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, listingOk, saveContext, seal, signedOk, signerOf } from "./crypto.ts";
+import { type Carried, type Held, Keeper, type Secret, accountOf, hostAllowed, valueOf } from "./keeper.ts";
 import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, plainOk } from "./plain.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { CAPTURE_MS, Incoming, RUN_MS, baseEnv } from "./incoming.ts";
@@ -986,15 +986,15 @@ export class Secrets {
   /// Whether `viewer` decides request `r`: the plain library's item's owner, a member of the vault, or the owner for
   /// save / browse / cross-workspace requests.
   #decides(r: Request, viewer: { sub: string; email: string }, lock: LockState | null): boolean {
-    if (r.vault === PLAIN || r.save || r.browse !== undefined || r.cross !== undefined) return r.owner === viewer.email.toLowerCase();
+    if (r.vault === PLAIN || r.save || r.browse !== undefined || r.cross !== undefined || r.once !== undefined) return r.owner === viewer.email.toLowerCase();
     return lock !== null && this.#d.vaults.vault(lock.ws, r.vault)?.members.includes(viewer.sub) === true;
   }
 
   /// Whom request `r`'s changes are told to (the event streams, api/events.ts `To`): in its workspace, its owner for the
-  /// plain library, save, browse, or cross-workspace requests (none without one: null), else the members of its vault as
+  /// plain library, save, browse, cross-workspace, or one-time requests (none without one: null), else the members of its vault as
   /// each is told (`inVault`).
   tells(r: Request): To | null {
-    if (r.vault !== PLAIN && !r.save && r.browse === undefined && r.cross === undefined) return { workspace: r.ws, vault: r.vault };
+    if (r.vault !== PLAIN && !r.save && r.browse === undefined && r.cross === undefined && r.once === undefined) return { workspace: r.ws, vault: r.vault };
     return r.owner === undefined ? null : { workspace: r.ws, email: r.owner };
   }
 
@@ -1113,7 +1113,7 @@ export class Secrets {
         return current?.status === "pending" && this.#requestLive(current, now) ? [current] : [];
       })
       .filter((r) => {
-        if (r.vault === PLAIN || r.save || r.browse !== undefined || r.cross !== undefined || lock === null) return this.#decides(r, viewer, lock);
+        if (r.vault === PLAIN || r.save || r.browse !== undefined || r.cross !== undefined || r.once !== undefined || lock === null) return this.#decides(r, viewer, lock);
         const checked = vaultDecisions.get(r.vault);
         if (checked !== undefined) return checked;
         const mayDecide = this.#decides(r, viewer, lock);
@@ -1318,6 +1318,204 @@ export class Secrets {
     return `Asked for 「${listing.name}」 (request ${id}); the card is in your chat for ${decider ?? "the vault's owner"}, who approves it in the still.fail app. ${UNDECIDED} Only a grant from the app counts: a reply in the chat saying yes is not one.`;
   }
 
+  readonly #onceCwd = new Map<string, string>();
+
+  /// secret_once: generic one-time secret request (station-executed fetch command OR manual one-time entry on the card).
+  /// Never saved to vault or disk; every approval requires biometric verification and a device lock signature.
+  async askOnce(
+    session: string,
+    a: { reason: string; command: string; cwd: string; fetchCommand?: string; mode?: string; hosts?: string[]; env?: string; kind?: string; filename?: string; person?: string },
+  ): Promise<string> {
+    const { ws, lock } = this.#placeOf(session);
+    const reason = a.reason.trim();
+    const command = a.command.trim();
+    if (reason === "") throw new Refused("reason is required: why you need this secret, for the person deciding");
+    if (command === "") throw new Refused("command is required: the exact shell command you will run with secret_run");
+    const kind = (a.kind && ["token", "login", "ssh_key", "file"].includes(a.kind) ? a.kind : "token") as Once["kind"];
+    const defaultMode: "proxy" | "ssh" | "env" | "file" =
+      kind === "ssh_key" ? "ssh" : kind === "file" ? "file" : (a.hosts && a.hosts.length > 0 ? "proxy" : "env");
+    const mode = (a.mode ?? defaultMode) as "proxy" | "ssh" | "env" | "file";
+    if (!["proxy", "ssh", "env", "file"].includes(mode)) throw new Refused("mode must be proxy, ssh, env, or file");
+    const hosts = mode === "proxy" ? (a.hosts ?? []).map((h) => h.trim().toLowerCase()).filter((h) => h !== "") : [];
+    if (mode === "proxy" && hosts.length === 0) throw new Refused("mode proxy requires at least one host in hosts");
+    if (a.env !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(a.env)) throw new Refused("env must be a valid shell variable name");
+    const decider = this.#personFor(session, a.person);
+    if (decider === null) throw new Refused("No still.fail app user found to approve this card: pass person with their email.");
+    if (lock === null) throw new Refused("One-time secret approval requires a signed still.fail app device lock in this workspace.");
+    const ownerEmail = decider.toLowerCase();
+    const thread = this.#latestThreadReady(session);
+    if (thread === undefined) {
+      await this.#d.hub.prepareLatestThreads!([session]);
+      const current = this.#d.hub.store.getSession(session);
+      if (current === null || current.archivedAt != null) throw new Refused("This chat is archived or gone.");
+      return this.askOnce(session, a);
+    }
+    const now = this.#d.now();
+    const id = `r_${ulid(now)}`;
+    const once: Once = {
+      kind,
+      ...(a.fetchCommand ? { fetchCommand: a.fetchCommand } : {}),
+      ...(a.env ? { env: a.env } : {}),
+      ...(a.filename ? { filename: a.filename } : {}),
+    };
+    const request: Request = {
+      id,
+      ws,
+      vault: "",
+      item: "",
+      session,
+      chat: "",
+      mode,
+      reason,
+      command,
+      ...(hosts.length ? { hosts } : {}),
+      box: this.keeper.open(id),
+      at: Math.floor(now / 1000),
+      status: "pending",
+      owner: ownerEmail,
+      once,
+    };
+    this.#onceCwd.set(id, a.cwd);
+    const kept: Kept = { request, thread: null, cardTs: null };
+    if (thread !== null) {
+      request.chat = threadAddress(thread.thread.channel, thread.thread.threadTs);
+      const posted = await this.#postOnce(session, thread, request, ownerEmail);
+      kept.thread = posted.thread;
+      kept.cardTs = posted.ts;
+    }
+    this.#save(kept);
+    this.#audit(request, "request", ["once", mode, command, hosts.join(" ")].filter((s) => s !== "").join(" · "));
+    this.#told(request);
+    return `Asked for a one-time secret (request ${id}); the card is in your chat for ${ownerEmail}, who approves it with biometrics in the still.fail app. ${UNDECIDED} Only an app approval counts: a chat reply never grants it.`;
+  }
+
+  /// Card for a generic one-time secret request (`secret_once`).
+  async #postOnce(session: string, thread: SessionThread, r: Request, owner: string | undefined, requireEmpty = false, signal?: AbortSignal): Promise<PostedCard> {
+    const how = howWords(r.mode, r.hosts ?? []);
+    const src = r.once?.fetchCommand ? `取值命令：\`${r.once.fetchCommand.replace(/`/g, "'")}\`` : "来源：本次手动填入（不保存）";
+    const text = [
+      `申请一次性密钥：${r.reason}`,
+      src,
+      ...(r.command ? [`命令：\`${r.command.replace(/`/g, "'")}\``] : []),
+      `方式：${how}`,
+    ].join("\n\n");
+    const card = {
+      type: "options",
+      options: [
+        ...(r.once?.fetchCommand ? [{ label: "允许", detail: "运行取值命令并仅本次使用", recommended: true }] : []),
+        { label: "这次手动填入", detail: "手动填入凭据（仅本次使用，不保存）" },
+        { label: "拒绝", detail: "通知 agent 已拒绝" },
+      ],
+      ...(owner ? { assignee: owner.toLowerCase() } : {}),
+      vault: {
+        request: r.id,
+        name: "",
+        reason: r.reason,
+        ...(r.command ? { command: r.command } : {}),
+        mode: r.mode,
+        hosts: r.mode === "proxy" ? (r.hosts ?? []) : [],
+        once: {
+          kind: r.once?.kind ?? "token",
+          ...(r.once?.fetchCommand ? { fetchCommand: r.once.fetchCommand } : {}),
+          ...(r.once?.fetchError ? { fetchError: r.once.fetchError } : {}),
+        },
+      },
+    };
+    return this.#postCard(session, thread, text, "请在 still.fail 客户端的此对话中通过生物识别批准。", card, owner, requireEmpty, r, signal);
+  }
+
+  /// What the agent is told once a `secret_once` request is decided.
+  #saidOnce(r: Request): string {
+    if (r.status !== "granted") return `The one-time secret request (${r.id}) was ${r.status === "denied" ? "refused" : "let go"}.`;
+    const held = this.keeper.usable(r.session, r.id);
+    if (typeof held === "string") return `The one-time secret request (${r.id}) was granted, but: ${held}`;
+    const envVar = r.once?.env ?? "the variable you name in env";
+    const how =
+      held.grant.mode === "proxy"
+        ? `The command gets HTTPS_PROXY set to the station's proxy and ${envVar} (and ${SECRET_VAR}) set to the placeholder ${placeholder(r.id)}: the proxy swaps in the value on HTTPS to ${held.grant.hosts.join(", ")} only.`
+        : held.grant.mode === "ssh"
+          ? "The command gets SSH_AUTH_SOCK for an agent holding the key."
+          : held.grant.mode === "file"
+            ? `The file is written out for this command alone (removed when it ends) and its path is in ${envVar} and ${SECRET_VAR}; output hides the file's content.`
+            : `The command gets the value in ${envVar} and ${SECRET_VAR}; output hides the value.`;
+    return `Granted one-time secret (grant ${r.id}) for one run of the approved command. Call secret_run {grant: "${r.id}", command: ${JSON.stringify(r.command ?? "")}${r.once?.env ? "" : ', env: "NAME"'}}. ${how}${accountSaid(held)} The value is never saved and expires after this single run.`;
+  }
+
+  /// POST /vault/once: verify biometric-signed approval; either run `fetchCommand` on the station (keeping request
+  /// pending with `fetchError` on failure so the user can retry or switch to manual entry) or open the X25519-sealed
+  /// manually typed value, then hold a single-use in-memory grant.
+  async approveOnce(lock: LockState, sub: string, email: string, o: OnceGrant): Promise<{ ok: true } | { ok: false; fetchError: string } | string> {
+    const k = typeof o?.request === "string" ? this.#kept(lock.ws, o.request) : null;
+    if (k === null) return "no such request";
+    if (k.request.once === undefined) return "not a one-time secret request";
+    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    const callerEmail = (lock.members.get(sub)?.email ?? email).toLowerCase();
+    if (!k.request.owner || callerEmail !== k.request.owner.toLowerCase()) {
+      return "only the named approver decides this one-time secret request";
+    }
+    const expired = this.#expireIfEnded(k.request);
+    if (expired !== null) return expired;
+    const bad = this.keeper.verifyOnce(lock, k.request, o, sub);
+    if (bad !== null) return bad;
+
+    let fetchedSecret: Secret | undefined;
+    if (o.action === "fetch") {
+      const cmd = k.request.once.fetchCommand!;
+      const cwd = this.#onceCwd.get(k.request.id) ?? process.cwd();
+      const cap = await capture(cmd, cwd, baseEnv(), Math.min(CAPTURE_MS, 30_000));
+      const kind = k.request.once.kind;
+      const empty = kind === "file" ? !cap.raw : cap.out === "";
+      if (cap.timedOut || cap.tooLong || cap.code !== 0 || empty) {
+        const why = cap.timedOut
+          ? "取值命令超时（30s），请检查后重试或改用手动填入。"
+          : cap.tooLong
+            ? "取值命令输出超过 64 KB 上限，请改用手动填入。"
+            : cap.code !== 0
+              ? `取值命令失败（exit ${cap.code ?? "signal"}）${cap.err.trim() ? `：${cap.err.trim().slice(0, 200)}` : ""}`
+              : "取值命令未输出任何值，请检查后重试或改用手动填入。";
+        // Record fetchError on the pending request & card in place (never stall!)
+        k.request.once = { ...k.request.once, fetchError: why };
+        this.#write(k);
+        if (k.thread !== null && k.cardTs !== null) {
+          this.#d.hub.store.restateCard(k.request.session, k.thread, k.cardTs, (card) => ({
+            ...card,
+            vault: { ...card?.vault, once: { ...(card?.vault?.once ?? {}), fetchError: why } },
+          }));
+        }
+        this.#told(k.request);
+        return { ok: false, fetchError: why };
+      }
+      const fields: Record<string, string> =
+        kind === "file"
+          ? { content: cap.raw ?? "", ...(k.request.once.filename ? { filename: k.request.once.filename } : {}) }
+          : kind === "ssh_key"
+            ? { private_key: cap.out }
+            : kind === "login"
+              ? { password: cap.out }
+              : { value: cap.out };
+      fetchedSecret = { kind, name: "", fields };
+    }
+
+    const prepared = this.keeper.prepareAcceptOnce(k.request, o, fetchedSecret);
+    if (typeof prepared === "string") return prepared;
+    try {
+      const settled = this.#settle(k.request, "granted", "once", undefined, (current) => {
+        if (current.once?.fetchError) {
+          const { fetchError: _, ...rest } = current.once;
+          current.once = rest;
+        }
+        const why = prepared();
+        if (why !== null) throw new Refused(why);
+      });
+      if (!settled) return this.#decisionChanged(k.request);
+      this.#onceCwd.delete(k.request.id);
+    } catch (error) {
+      if (error instanceof Refused) return error.message;
+      throw error;
+    }
+    return { ok: true };
+  }
+
   /// What an agent is told of a decided request.
   #said(r: Request, l: Listing): string {
     if (r.status !== "granted") return `The request for 「${l.name}」 (${r.id}) was ${r.status === "denied" ? "refused" : "let go"}.`;
@@ -1452,13 +1650,15 @@ export class Secrets {
     if (place === null) throw new Refused("This request has no card in the chat to ask again.");
     if (place.state === "same") return `The card for request ${id} is already pending in the chat.`;
     if (place.state === "other") throw new Refused(CARD_OCCUPIED);
-    const listing = r.save || r.browse !== undefined ? null : this.#listingOf(r);
-    if (!r.save && r.browse === undefined && !listing) throw new Refused("The secret is no longer available to request.");
+    const listing = r.save || r.browse !== undefined || r.once !== undefined ? null : this.#listingOf(r);
+    if (!r.save && r.browse === undefined && r.once === undefined && !listing) throw new Refused("The secret is no longer available to request.");
     const posted = r.save
       ? await this.#postSave(session, place.thread, r, true, signal)
       : r.browse !== undefined
         ? await this.#postBrowse(session, place.thread, r, true, signal)
-        : r.describe
+        : r.once !== undefined
+          ? await this.#postOnce(session, place.thread, r, r.owner, true, signal)
+          : r.describe
           ? await this.#postDescribe(session, place.thread, r, this.#deciderOf(r), true, signal)
           : r.remove
             ? await this.#postRemove(session, place.thread, r, this.#deciderOf(r), true, signal)
@@ -2381,7 +2581,7 @@ export class Secrets {
     // The agent is told in its session: no tool call waits for it.
     // (one the agent withdrew itself: it knows, from secret_cancel's answer)
     if (status !== "expired" && status !== "withdrawn") {
-      const l = k.request.browse !== undefined ? undefined : this.#listingOf(r);
+      const l = k.request.browse !== undefined || k.request.once !== undefined ? undefined : this.#listingOf(r);
       try {
         this.#d.hub.notify(
           r.session,
@@ -2389,7 +2589,9 @@ export class Secrets {
             ? this.#saidSave(k.request)
             : k.request.browse !== undefined
               ? this.#saidBrowse(k.request, browseItems)
-              : k.request.describe
+              : k.request.once !== undefined
+                ? this.#saidOnce(k.request)
+                : k.request.describe
                 ? this.#saidDescribe(k.request)
                 : k.request.remove
                   ? this.#saidRemove(k.request)
@@ -2539,6 +2741,7 @@ export class Secrets {
     if (k === null) return "no such request";
     if (k.request.save) return "a secret to keep is approved by POST vault/saves";
     if (k.request.browse !== undefined) return "a browse request is approved by POST vault/browses";
+    if (k.request.once !== undefined) return "a one-time secret request is approved by POST vault/once";
     if (k.request.describe) return "a request to rename an item grants nothing: it is approved by POST vault/described";
     if (k.request.remove) return "a request to delete an item grants nothing: it is approved by POST vault/removed";
     if (k.request.status !== "pending") return `the request is ${k.request.status}`;
@@ -2632,7 +2835,7 @@ export class Secrets {
     if (k === null) return "no such request";
     if (d.v !== 1 || d.ws !== lock.ws) return "a refusal is {v: 1, ws, request, at, sig} of this workspace";
     const by = typeof d.sig?.key === "string" ? signerOf(lock, d.sig.key) : null;
-    const ownerOnly = Boolean(k.request.save) || k.request.browse !== undefined || k.request.cross !== undefined;
+    const ownerOnly = Boolean(k.request.save) || k.request.browse !== undefined || k.request.cross !== undefined || k.request.once !== undefined;
     const reqOwner = typeof k.request.owner === "string" ? k.request.owner.toLowerCase() : "";
     const callerEmail = (email ?? lock.members.get(sub)?.email)?.toLowerCase() ?? "";
     if (ownerOnly && lock.genesis === "") {
@@ -2679,9 +2882,12 @@ export class Secrets {
         throw new Refused(on ? `This grant is for commands on ${on.name}: run them there (station "${on.name}", or none), or ask again.` : `This grant is for commands on this station: to run them on ${asked!.name}, ask again with secret_use {station: "${asked!.name}"}.`);
       }
     }
-    const listing = this.#listingOf(held.request);
+    if (held.request.once !== undefined && held.request.command && a.command !== held.request.command) {
+      throw new Refused("command does not match the exact command approved on the one-time secret card");
+    }
+    const listing = held.request.once !== undefined ? undefined : this.#listingOf(held.request);
     if (!this.keeper.spend(held.request.id)) throw new Refused("this grant was already used or changed: ask again");
-    const env = a.env ?? listing?.env;
+    const env = a.env ?? held.request.once?.env ?? listing?.env;
     const timeoutMs = Math.min(a.timeoutMs ?? RUN_MS, 3600_000);
     if (on !== null) {
       const ran = await this.#runOn(on, session, held, { command: a.command, under: a.under ?? "", timeoutMs, ...(env ? { env } : {}) });
@@ -2693,7 +2899,10 @@ export class Secrets {
     const ran = await runWith(held, { command: a.command, cwd: a.cwd, ...(env ? { env } : {}), timeoutMs }, this.proxy, baseEnv(), (detail) => {
       this.keeper.renew(session, held.request.id);
       this.#audit(held.request, "use", detail);
-    }, () => this.keeper.active(session, held.request.id)).finally(letGo);
+    }, () => this.keeper.active(session, held.request.id)).finally(() => {
+      if (held.request.once !== undefined) this.keeper.drop(held.request.id);
+      letGo();
+    });
     this.#audit(held.request, "run", a.command.slice(0, 500));
     return said(ran);
   }

@@ -20,6 +20,7 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["remove", opt("bool"), { doc: "A request to delete the item (secret_delete) rather than use it: approved, it is deleted (granted); answered as\none to keep (`answer` approve or setUp)." }],
     ["browse", opt("VaultBrowse"), { doc: "A request to list the person's personal secrets from other workspaces for this chat (`secret_list` other_workspaces)." }],
     ["cross", opt("VaultCross"), { doc: "A request to use a personal secret from another workspace." }],
+    ["once", opt("VaultOnce"), { doc: "A generic one-time secret request (`secret_once`), fetched by the station or entered once on the card." }],
     ["browseWorkspaces", opt("u32"), { doc: "With `browse` pending: how many other workspaces have eligible personal secrets on this device." }],
     ["browseItems", opt("u32"), { doc: "With `browse` pending: how many eligible personal secrets exist across other workspaces on this device." }],
     ["station", opt("String"), { doc: "Another station of the workspace its commands run on (a secret to keep: the one its command read it on), by name." }],
@@ -37,6 +38,12 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["workspaceName", "String", { said: true, doc: "Source workspace display name." }],
     ["vaultName", "String", { said: true, doc: "Source personal vault display name." }],
   ], { doc: "Source workspace and personal vault metadata for a cross-workspace secret request." }),
+  VaultOnce: struct([
+    ["kind", "String", { doc: "token | login | ssh_key | file" }],
+    ["fetchCommand", opt("String"), { said: true, doc: "Optional command the station runs after approval to fetch the one-time secret." }],
+    ["fetchError", opt("String"), { said: true, doc: "Error from the last fetchCommand attempt, shown while the request stays pending." }],
+    ["env", opt("String"), { said: true, doc: "Target environment variable name when mode is env." }],
+  ], { doc: "Generic one-time secret request metadata (`secret_once`)." }),
   VaultTarget: struct([
     ["id", "String"],
     ["name", "String", { said: true }],
@@ -141,6 +148,7 @@ export const VAULT_SHAPES: Record<string, Shape> = {
     ["browseWorkspaces", opt("u32"), { doc: "With `browse` pending: how many other workspaces have eligible personal secrets on this device." }],
     ["browseItems", opt("u32"), { doc: "With `browse` pending: how many eligible personal secrets exist across other workspaces on this device." }],
     ["cross", opt("VaultCross"), { doc: "Source workspace metadata for a cross-workspace personal secret request." }],
+    ["once", opt("VaultOnce"), { doc: "Generic one-time secret request metadata (`secret_once`)." }],
     ["notHere", opt("bool"), { doc: "A secret to keep its station sealed to the person's devices set up then, this device not among them: approved on one of those, or here once the station has this device's certificate (the core brings it as the station is read) and seals it again." }],
     ["noKey", opt("bool"), { doc: "This device does not hold a key to this encrypted vault yet: cannot approve, save, rename or delete here until authorized on another device or via recovery words." }],
     ["howText", "String", { said: true, default: true, doc: "How it would be given, in a line (代理 · 限 api.github.com)." }],

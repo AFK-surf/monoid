@@ -74,6 +74,10 @@ pub fn vault_grant_context(ws : String, request_id : String) -> String {
   "stillfail-vault-grant/1\x00" + ws + "\x00" + request_id
 }
 
+pub fn vault_once_context(ws : String, request_id : String) -> String {
+  "stillfail-secret-once/1\x00" + ws + "\x00" + request_id
+}
+
 pub fn vault_box_public(priv : Bytes) -> Result[String, String] {
   match crypto::x25519_public_key(priv) {
     Ok(pub_raw) => Ok("x25519:" + crypto::bytes_to_hex(pub_raw))
@@ -239,6 +243,7 @@ pub struct VaultDecisionsPort {
   pub list_persisted_grants : (String) -> Result[Array[base_codec::Json], station_api::ApiError]
   pub list_audit : (String) -> Result[Array[base_codec::Json], station_api::ApiError]
   pub list_card_outcomes : () -> Array[(Int64, String, String)]
+  pub mut capture_once : (String, String) -> Result[String, String]
 }
 
 fn vd_k2(a : String, b : String) -> String {
@@ -478,6 +483,9 @@ pub fn VaultDecisionsPort::in_memory(vault_plain : VaultPlainStorePort) -> Vault
         out.push(card_outcomes[i])
       }
       out
+    },
+    capture_once: fn(_session : String, _cmd : String) -> Result[String, String] {
+      Err("fetch command execution is not wired in in-memory test port")
     },
   }
 }
@@ -1013,7 +1021,105 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
       }
     },
     list_card_outcomes: fn() -> Array[(Int64, String, String)] { [] },
+    capture_once: fn(_session : String, cmd : String) -> Result[String, String] {
+      vd_capture_once_cmd(cmd)
+    },
   }
+}
+
+/// Run a one-time secret `fetch_command` via `station_sys::proc_spawn` (30s timeout, 64 KiB cap).
+/// Stdout is returned in memory only and never logged; stderr is scrubbed of stdout if non-empty.
+fn vd_capture_once_cmd(cmd : String) -> Result[String, String] {
+  let ev_id : Int64 = 51539607550L
+  let shell = if station_sys::os_name() == "win32" { "sh" } else { "/bin/sh" }
+  let opts = station_sys::SpawnOptions::{
+    program: shell,
+    args: ["-c", cmd],
+    env: None,
+    cwd: "",
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  let child = match station_sys::proc_spawn(ev_id, opts) {
+    Ok(c) => c
+    Err(e) => return Err("无法启动取值命令：" + e)
+  }
+  let mut out_bytes = Bytes::new(0)
+  let mut err_bytes = Bytes::new(0)
+  let mut too_long = false
+  let mut timed_out = false
+  let mut exit_code : Int = -1
+  let mut done = false
+  let deadline = host_shim::wall_ms() + 30000L
+  while !done {
+    let rem = deadline - host_shim::wall_ms()
+    if rem <= 0L {
+      timed_out = true
+      let _ = child.kill(9, true)
+      break
+    }
+    let wait_ms = if rem > 250L { 250L } else { rem }
+    match host_shim::wait(wait_ms) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == ev_id => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcStdout(data)) => {
+            if out_bytes.length() + data.length() > 65536 {
+              too_long = true
+            } else {
+              out_bytes = vd_bytes_concat(out_bytes, data)
+            }
+          }
+          Some(station_sys::SysEvent::ProcStderr(data)) => {
+            if err_bytes.length() < 4096 {
+              err_bytes = vd_bytes_concat(err_bytes, data)
+            }
+          }
+          Some(station_sys::SysEvent::ProcExit(st)) => {
+            exit_code = st.code
+            done = true
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  let _ = child.close()
+  if timed_out {
+    return Err("取值命令超时（30s），请检查后重试或改用手动填入。")
+  }
+  if too_long {
+    return Err("取值命令输出超过 64 KB 上限，请改用手动填入。")
+  }
+  let mut out_s = out_bytes.to_string()
+  if out_s.ends_with("\n") {
+    out_s = out_s.slice(0, out_s.length() - 1)
+  }
+  if out_s.ends_with("\r") {
+    out_s = out_s.slice(0, out_s.length() - 1)
+  }
+  if exit_code != 0 {
+    let err_s = err_bytes.to_string().trim()
+    let safe_err = if out_s.length() > 0 { station_vault::scrub(err_s, [out_s]) } else { err_s }
+    let detail = if safe_err.length() > 0 { "：" + safe_err.slice(0, if safe_err.length() > 200 { 200 } else { safe_err.length() }) } else { "" }
+    return Err("取值命令失败（exit " + exit_code.to_string() + "）" + detail)
+  }
+  if out_s.length() == 0 {
+    return Err("取值命令未输出任何值，请检查后重试或改用手动填入。")
+  }
+  Ok(out_s)
+}
+
+fn vd_bytes_concat(a : Bytes, b : Bytes) -> Bytes {
+  if a.length() == 0 { return b }
+  if b.length() == 0 { return a }
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  for i in 0..<b.length() { out[a.length() + i] = b[i] }
+  out
 }
 
 // ---------------------------------------------------------------------------
@@ -1876,6 +1982,7 @@ pub fn dispatch_vault_decisions_op(
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
   let is_enc = op == "vault.grants.post" ||
   op == "vault.denials.post" ||
+  op == "vault.once.post" ||
   op == "vault.saves.post" ||
   op == "vault.described.post" ||
   op == "vault.removed.post" ||
@@ -1940,6 +2047,9 @@ pub fn dispatch_vault_decisions_op(
       }
       if json_is_non_null(row.body, "browse") {
         return Some(Err(vault_err_json(409, "vault_refused", "a browse request is approved by POST vault/browses")))
+      }
+      if json_is_non_null(row.body, "once") {
+        return Some(Err(vault_err_json(409, "vault_refused", "a one-time secret request is approved by POST vault/once")))
       }
       if json_is_non_null(row.body, "describe") {
         return Some(Err(vault_err_json(409, "vault_refused", "a request to rename an item grants nothing: it is approved by POST vault/described")))
@@ -2138,7 +2248,8 @@ pub fn dispatch_vault_decisions_op(
       let signer_opt = vault::signer_of(lv, sig_key)
       let owner_only = json_is_truthy(row.body, "save") ||
       json_is_non_null(row.body, "browse") ||
-      json_is_non_null(row.body, "cross")
+      json_is_non_null(row.body, "cross") ||
+      json_is_non_null(row.body, "once")
       if owner_only {
         // Owner-only deny branch (1:1 Node `secrets.ts`): in personal-lock mode (`genesis == ""`),
         // allow the owner's authenticated session to refuse a save/browse/cross request from any
@@ -2209,6 +2320,206 @@ pub fn dispatch_vault_decisions_op(
           let _ = whole_store.vault_grants.revoke(req_id)
           vd_emit_request_event(events, next_body, now_ms)
           vd_notify_session(hooks, row.session, vd_format_decision_notice(next_body, "denied"))
+          return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+        }
+        Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))
+        Err(e) => return Some(Err(e))
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2b. `vault.once.post` (POST /vault/once)
+    // -----------------------------------------------------------------------
+    if op == "vault.once.post" {
+      let req_id = match json_field_str(body, "request") {
+        Some(s) if s.length() > 0 => s
+        _ => return Some(Err(vault_err_json(409, "vault_refused", "no such request")))
+      }
+      let row = match (vd.get_request)(ws, req_id) {
+        Ok(Some(r)) => r
+        Ok(None) => return Some(Err(vault_err_json(409, "vault_refused", "no such request")))
+        Err(e) => return Some(Err(e))
+      }
+      let once_obj = match base_codec::json_get(row.body, "once") {
+        Some(o) => match o {
+          base_codec::Json::Obj(_) => o
+          _ => return Some(Err(vault_err_json(409, "vault_refused", "not a one-time secret request")))
+        }
+        None => return Some(Err(vault_err_json(409, "vault_refused", "not a one-time secret request")))
+      }
+      if row.status != "pending" {
+        return Some(Err(vault_err_json(409, "vault_refused", "the request is " + row.status)))
+      }
+      let r_owner = match json_field_str(row.body, "owner") { Some(o) => admin_ascii_lower(o), None => "" }
+      let caller_email = match vd_lock_member_email(l, req.viewer.sub) { Some(e) => e, None => owner }
+      if r_owner.length() == 0 || caller_email != r_owner {
+        return Some(Err(vault_err_json(409, "vault_refused", "only the named approver decides this one-time secret request")))
+      }
+      match vd_expire_if_ended(row, vd, events, now_ms, now_sec) {
+        Some(err) => return Some(Err(err))
+        None => ()
+      }
+      if vd_safe_int64(body, "v") != Some(1L) || json_field_str(body, "ws") != Some(l.ws) {
+        return Some(Err(vault_err_json(409, "vault_refused", "a one-time approval is {v: 1, …}")))
+      }
+      let r_mode = match json_field_str(row.body, "mode") { Some(s) => s, None => "" }
+      if json_field_str(body, "mode") != Some(r_mode) {
+        return Some(Err(vault_err_json(409, "vault_refused", "the approval is not for this request as asked")))
+      }
+      let action = match json_field_str(body, "action") { Some(s) => s, None => "" }
+      if action != "fetch" && action != "typed" {
+        return Some(Err(vault_err_json(409, "vault_refused", "action must be fetch or typed")))
+      }
+      let r_hosts = match vd_str_arr(row.body, "hosts") { Some(hs) => hs, None => [] }
+      let g_hosts = match vd_str_arr(body, "hosts") {
+        Some(hs) => hs
+        None => return Some(Err(vault_err_json(409, "vault_refused", "the approval's hosts do not match the request")))
+      }
+      if g_hosts.length() != r_hosts.length() {
+        return Some(Err(vault_err_json(409, "vault_refused", "the approval's hosts do not match the request")))
+      }
+      for i in 0..<r_hosts.length() {
+        if g_hosts[i] != r_hosts[i] {
+          return Some(Err(vault_err_json(409, "vault_refused", "the approval's hosts do not match the request")))
+        }
+      }
+      if r_mode == "proxy" && g_hosts.length() == 0 {
+        return Some(Err(vault_err_json(409, "vault_refused", "a grant through the proxy names its hosts")))
+      }
+      if vd_safe_int64(body, "at").is_none() {
+        return Some(Err(vault_err_json(409, "vault_refused", "invalid approval timestamp")))
+      }
+      let o_form = station_rules_bridge::base_to_form(body)
+      let sig_key = vd_sig_key_of(o_form)
+      match vault::signer_of(lv, sig_key) {
+        Some((by_sub, _)) if by_sub == req.viewer.sub => ()
+        _ => return Some(Err(vault_err_json(409, "vault_refused", "a one-time approval is signed by its approver's device in the lock")))
+      }
+      if !station_vault::record_signed_ok(o_form, station_vault::TAG_ONCE, verify_fn=verify_fn) {
+        return Some(Err(vault_err_json(409, "vault_refused", "the approval's signature is invalid")))
+      }
+      let kind = match json_field_str(once_obj, "kind") { Some(s) => s, None => "token" }
+      let secret : station_vault::VaultSecret = if action == "typed" {
+        let box_priv = match (vd.get_box_priv)(req_id) {
+          Some(b) => b
+          None => return Some(Err(vault_err_json(409, "vault_refused", "this station no longer holds the request's box (it restarted): ask again")))
+        }
+        let sealed_s = match json_field_str(body, "secret") {
+          Some(s) if s.length() > 0 => s
+          _ => return Some(Err(vault_err_json(409, "vault_refused", "typed approval requires a sealed secret")))
+        }
+        let plain_bytes = match vault_open_seal(box_priv, sealed_s, vault_once_context(ws, req_id)) {
+          Ok(b) => b
+          Err(msg) => return Some(Err(vault_err_json(409, "vault_refused", msg)))
+        }
+        let secret_json = match base_codec::json_parse(plain_bytes.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => j
+          _ => return Some(Err(vault_err_json(409, "vault_refused", "the approval's secret does not open")))
+        }
+        match vd_parse_vault_secret(secret_json) {
+          Some(s) => s
+          None => {
+            let sec_val = match json_field_str(secret_json, "value") { Some(s) => s, None => "" }
+            if sec_val.length() == 0 {
+              return Some(Err(vault_err_json(409, "vault_refused", "the secret has no value to use")))
+            }
+            let fs : Map[String, String] = Map::new()
+            if kind == "ssh_key" {
+              fs.set("private_key", sec_val)
+            } else if kind == "login" {
+              fs.set("password", sec_val)
+              match json_field_str(secret_json, "username") {
+                Some(u) if u.length() > 0 => fs.set("username", u)
+                _ => ()
+              }
+            } else if kind == "file" {
+              fs.set("content", sec_val)
+              match json_field_str(once_obj, "filename") {
+                Some(fnm) if fnm.length() > 0 => fs.set("filename", fnm)
+                _ => ()
+              }
+            } else {
+              fs.set("value", sec_val)
+            }
+            station_vault::VaultSecret::{ kind: kind, name: "", fields: fs }
+          }
+        }
+      } else {
+        let fetch_cmd = match json_field_str(once_obj, "fetchCommand") {
+          Some(s) if s.trim().length() > 0 => s.trim()
+          _ => return Some(Err(vault_err_json(409, "vault_refused", "this request has no fetch command: enter the secret manually")))
+        }
+        match (vd.capture_once)(row.session, fetch_cmd) {
+          Err(why) => {
+            return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(false)), ("fetchError", base_codec::json_str(why))])))
+          }
+          Ok(sec_val) => {
+            let fs : Map[String, String] = Map::new()
+            if kind == "ssh_key" {
+              fs.set("private_key", sec_val)
+            } else if kind == "login" {
+              fs.set("password", sec_val)
+            } else if kind == "file" {
+              fs.set("content", sec_val)
+              match json_field_str(once_obj, "filename") {
+                Some(fnm) if fnm.length() > 0 => fs.set("filename", fnm)
+                _ => ()
+              }
+            } else {
+              fs.set("value", sec_val)
+            }
+            station_vault::VaultSecret::{ kind: kind, name: "", fields: fs }
+          }
+        }
+      }
+      let dmode = match station_vault::DeliveryMode::parse(r_mode) {
+        Some(m) => m
+        None => return Some(Err(vault_err_json(409, "vault_refused", "unsupported delivery mode")))
+      }
+      let rec = station_vault::GrantRecord::{
+        id: req_id,
+        session: row.session,
+        mode: dmode,
+        grant_scope: station_vault::GrantScope::Once,
+        hosts: g_hosts,
+        env_var: json_field_str(once_obj, "env"),
+        secret: secret,
+        expires_sec: now_sec + 3600L,
+        idle_sec: 0L,
+        uses: 0,
+        revoked: false,
+      }
+      match station_vault::GrantStore::validate_grant(rec, now_sec) {
+        Ok(_) => ()
+        Err(msg) => return Some(Err(vault_err_json(409, "vault_refused", msg)))
+      }
+      let next_body = json_obj_set(row.body, "status", Some(base_codec::json_str("granted")))
+      let out_j = base_codec::json_obj([("status", base_codec::json_str("granted")), ("scope", base_codec::json_str("once"))])
+      match (vd.settle_request_tx)(
+        ws,
+        req_id,
+        row.raw_body,
+        "granted",
+        next_body,
+        out_j,
+        row.thread,
+        row.card_ts,
+        "granted",
+        "",
+        now_sec,
+        VaultSettleEffect::NoEffect,
+      ) {
+        Ok(true) => {
+          (vd.drop_box_priv)(req_id)
+          let _ = whole_store.register_vault_grant(rec, now_sec)
+          whole_store.vault_held_meta.set(req_id, (next_body, body, None))
+          vd_emit_request_event(events, next_body, now_ms)
+          let cmd_s = match json_field_str(next_body, "command") { Some(c) => c, None => "" }
+          vd_notify_session(
+            hooks,
+            row.session,
+            "Granted one-time secret (grant " + req_id + ") for one run of the approved command. Call secret_run {grant: \"" + req_id + "\", command: " + base_codec::json_stringify(base_codec::json_str(cmd_s)) + "}. The value is never saved and expires after this single run.",
+          )
           return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
         }
         Ok(false) => return Some(Err(vd_decision_changed_err(vd, ws, req_id)))

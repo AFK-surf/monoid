@@ -33,6 +33,17 @@ Say it in a line (我把 UX7 的密码存进你的密钥库，以后用它在卡
 Not for what the station keeps itself: CLI logins (`login`, skill stillfail-login), the agents' model accounts (the
 station's profiles), or anything the person said not to keep.
 
+## One-time secrets from external CLIs (`secret_once`)
+
+When a credential lives in an external password manager CLI on this machine (`bw`, `op`, `pass`, `security`, etc.) or is needed only once without saving it to the still.fail vault:
+
+- Manage the CLI yourself in your shell (check status, list item ids). If the CLI needs login or unlock, use the existing `login` card.
+- When you are ready to run a command with the secret, call `secret_once {reason, command, fetch_command?, mode, hosts?, env?, kind?, filename?, person?}`:
+  - Give `fetch_command` (e.g. `bw get password <id>`, `op read 'op://Work/NPM/credential'`, `pass show prod/npm`) so the station runs it itself after the person approves with Face ID / Touch ID — its output never enters your context or chat history.
+  - Or omit `fetch_command` so the person enters or pastes the value once on the card (on Android, they can fill from their system password manager).
+  - Specify `command` (the exact command you will run with `secret_run`) and delivery `mode` (`proxy` with `hosts` preferred; `ssh`, `env`, or `file`).
+- Once approved, run the exact approved command with `secret_run {grant, command, env?}`. The value is used once, never saved by the station or app, and scrubbed from command output. If `fetch_command` fails, the card shows why and lets the person enter the value manually.
+
 ## Keeping one
 
 - `secret_list` first: what is kept already (by name), and whether their vault is on. Do not keep a second copy.

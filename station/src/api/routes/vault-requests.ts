@@ -22,7 +22,7 @@
 // library here. It grants nothing either.
 import { admit, type LockState } from "../../../../shared/lock.ts";
 import { wall } from "../../ops/fibers.ts";
-import type { BrowseAnswer, Deny, Grant } from "../../vault/crypto.ts";
+import type { BrowseAnswer, Deny, Grant, OnceGrant } from "../../vault/crypto.ts";
 import { type PlainItem, type PlainStore, plainOk, shown } from "../../vault/plain.ts";
 import type { Secrets } from "../../vault/secrets.ts";
 import type { Viewer } from "../../mesh/credential.ts";
@@ -112,6 +112,19 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       handle: async (r) => {
         const l = locked(r);
         return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.deny(l, r.viewer.sub, o as Deny, r.viewer.email));
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/vault\/once$/,
+      handle: async (r) => {
+        const l = locked(r);
+        if (l === null) return NEEDS_LOCK();
+        const o = body(r);
+        if (o === null || typeof o !== "object") return refuse(400, "vault_invalid", "a decision, as JSON");
+        const res = await secrets.approveOnce(l, r.viewer.sub, r.viewer.email, o as OnceGrant);
+        if (typeof res === "string") return refuse(409, "vault_refused", res);
+        return json(200, JSON.stringify(res));
       },
     },
     {

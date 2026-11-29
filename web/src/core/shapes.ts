@@ -2528,6 +2528,18 @@ export interface VaultCross {
 	vaultName: string;
 }
 
+/** Generic one-time secret request metadata (`secret_once`). */
+export interface VaultOnce {
+	/** token | login | ssh_key | file */
+	kind: string;
+	/** Optional command the station runs after approval to fetch the one-time secret. */
+	fetchCommand?: string;
+	/** Error from the last fetchCommand attempt, shown while the request stays pending. */
+	fetchError?: string;
+	/** Target environment variable name when mode is env. */
+	env?: string;
+}
+
 /** A keyed vault a secret_save card may save into. */
 export interface VaultTarget {
 	id: string;
@@ -2577,6 +2589,8 @@ export interface VaultAsk {
 	browse?: VaultBrowse;
 	/** A request to use a personal secret from another workspace. */
 	cross?: VaultCross;
+	/** A generic one-time secret request (`secret_once`), fetched by the station or entered once on the card. */
+	once?: VaultOnce;
 	/** With `browse` pending: how many other workspaces have eligible personal secrets on this device. */
 	browseWorkspaces?: number;
 	/** With `browse` pending: how many eligible personal secrets exist across other workspaces on this device. */

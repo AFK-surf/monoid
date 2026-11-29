@@ -274,7 +274,11 @@ export type Request = {
   browse?: { workspace?: string; workspaces?: number; items?: number };
   /// An agent asking to use a personal secret from another workspace.
   cross?: { workspace: string; workspaceName: string; vaultName: string };
+  /// A generic one-time secret request (`secret_once`): either fetched by the station via `fetchCommand` or typed in once on the card.
+  once?: Once;
 };
+export type Once = { kind: Kind; fetchCommand?: string; env?: string; fetchError?: string };
+export type OnceGrant = { v: 1; ws: string; request: string; action: "fetch" | "typed"; mode: Mode; hosts: string[]; secret?: string; at: number; sig: Sig };
 /// `typed`: its secret is what the person types in on its card (nothing sealed: the app writes what was typed); with
 /// `oauth`, the token they sign in to that service for on the card (vault/oauth.ts) instead.
 export type Save = { kind: Kind; name: string; modes: Mode[]; hosts: string[]; env?: string; username?: string; public_key?: string; filename?: string; typed?: true; oauth?: string; about?: string; vaultName?: string; shared?: true };
@@ -290,6 +294,7 @@ export const TAG = {
   vault: "stillfail-vault/1",
   item: "stillfail-vault-item/1",
   grant: "stillfail-vault-grant/1",
+  once: "stillfail-secret-once/1",
   deny: "stillfail-vault-deny/1",
   browse: "stillfail-vault-browse/1",
 } as const;
@@ -297,6 +302,7 @@ export const TAG = {
 export const keyContext = (ws: string, vault: string, epoch: number) => `stillfail-vault-key/1\0${ws}\0${vault}\0${epoch}`;
 export const itemContext = (ws: string, vault: string, id: string, version: number, epoch: number) => `stillfail-vault-item/1\0${ws}\0${vault}\0${id}\0${version}\0${epoch}`;
 export const grantContext = (ws: string, request: string) => `stillfail-vault-grant/1\0${ws}\0${request}`;
+export const onceContext = (ws: string, request: string) => `stillfail-secret-once/1\0${ws}\0${request}`;
 /// The seal's context for a secret an agent asks to keep, sealed to one of its owner's devices.
 export const saveContext = (ws: string, request: string) => `stillfail-vault-save/1\0${ws}\0${request}`;
 

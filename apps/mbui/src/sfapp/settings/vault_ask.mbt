@@ -53,6 +53,11 @@ pub(all) struct Asked {
   cross_workspace : String
   cross_workspace_name : String
   cross_vault_name : String
+  /// generic one-time secret request (`secret_once`)
+  once_kind : String
+  once_fetch_command : String
+  once_fetch_error : String
+  once_host : String
 }
 
 ///|
@@ -216,6 +221,18 @@ let vault_browse_seq : Ref[Int] = Ref(0)
 let vault_target_picked : @sf.LiveMap[String, (String, String, Bool)] = @sf.LiveMap::new()
 
 ///|
+/// Whether the person toggled manual one-time secret entry on a `secret_once` card that has a `fetch_command`; put back by `reset`.
+let vault_once_manual : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
+
+///|
+/// Immediate `fetchError` returned by `vault.approve` for a `secret_once` request before the card syncs; put back by `reset`.
+let vault_once_errors : @sf.LiveMap[String, String] = @sf.LiveMap::new()
+
+///|
+/// Which `secret_once` request currently asked the system's autofill service; put back by `reset`.
+let vault_once_autofill : @sf.LiveMap[String, Bool] = @sf.LiveMap::new()
+
+///|
 /// Keyed vaults this device can save a secret into, personal vaults first and workspace vaults after
 /// (empty when plain mode is on, since plain mode has no vaults).
 fn vault_save_targets(core : Core, ws : String) -> Array[(String, String, Bool)] {
@@ -248,6 +265,9 @@ fn vault_ask_reset() -> Unit {
   vault_browse_seq.val = 0
   vault_pending.clear()
   vault_typed.clear()
+  vault_once_manual.clear()
+  vault_once_errors.clear()
+  vault_once_autofill.clear()
   vault_files.clear()
 }
 
@@ -435,6 +455,8 @@ pub fn vault_outcome_words(ask : Asked, status : String, scope : String) -> Arra
   let said = fn(key, args) { fill_named(key, args, ended_name, fn(w) { @ui.span(w) }) }
   match status {
     "withdrawn" => [@ui.span(tr("android-settings.vault.ask.withdrawn"))]
+    "granted" if ask.once_kind != "" => [@ui.span(tr("android-settings.vault.ask.once.granted"))]
+    "denied" if ask.once_kind != "" => [@ui.span(tr("android-settings.vault.ask.once.denied"))]
     "granted" if ask.browse =>
       if ask.browse_items == 1 {
         [@ui.span(tr("android-settings.vault.ask.browseGrantedOne"))]

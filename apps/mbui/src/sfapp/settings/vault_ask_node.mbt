@@ -61,17 +61,36 @@ pub fn vault_foot_node(
   remove? : () -> Bool = fn() { false },
   browse? : () -> Bool = fn() { false },
   targets? : () -> Array[(String, String, Bool)] = fn() { [] },
+  once_kind? : () -> String = fn() { "" },
+  once_fetch_command? : () -> String = fn() { "" },
+  once_fetch_error? : () -> String = fn() { "" },
+  once_host? : () -> String = fn() { "" },
   extra? : (@view.View) -> Unit,
 ) -> Unit {
+  let is_once = fn() { once_kind() != "" }
+  let manual_open = fn() {
+    is_once() && (once_fetch_command() == "" || vault_once_manual.get(request()).unwrap_or(false))
+  }
+  let effective_typed = fn() -> Typed? {
+    if manual_open() {
+      Some({ kind: once_kind(), username: "", oauth: "" })
+    } else {
+      typed()
+    }
+  }
+  let once_err = fn() {
+    let local_err = vault_once_errors.get(request()).unwrap_or("")
+    if local_err != "" { local_err } else { once_fetch_error() }
+  }
   let lasts = fn() {
     match answer() {
       Some(Approve(l)) => l
       _ => ""
     }
   }
-  let timed = fn() { !save() && !browse() && timeout().1 > 0 }
+  let timed = fn() { !save() && !browse() && !is_once() && timeout().1 > 0 }
   let scopes = fn() {
-    if save() || browse() {
+    if save() || browse() || is_once() {
       ["once"]
     } else if timed() {
       if lasts() == "once" {
@@ -128,13 +147,13 @@ pub fn vault_foot_node(
   }
   // (one the person signs in to a service for in place of typing it: that service, "" none)
   let signs_in = fn() {
-    match typed() {
+    match effective_typed() {
       Some(ty) => ty.oauth
       None => ""
     }
   }
   let typing = fn() {
-    match (answer(), typed()) {
+    match (answer(), effective_typed()) {
       (Some(Approve(_)), Some(ty)) if ty.oauth == "" => Some(ty)
       _ => None
     }
@@ -149,7 +168,7 @@ pub fn vault_foot_node(
   let picks_file = fn() { typing().map(fn(ty) { ty.kind == "file" }).unwrap_or(false) }
   let file = fn() { vault_files.get(request()) }
   let empty = fn() {
-    typed() is Some(_) &&
+    effective_typed() is Some(_) &&
     signs_in() == "" &&
     (if picks_file() {
       file() is None
@@ -165,7 +184,7 @@ pub fn vault_foot_node(
     let r = @signals.untracked(request)
     vault_pending[r] = yes
     // (what was typed in is answered: its field goes as the card says how it went, the keyboard with it)
-    if @signals.untracked(typed) is Some(_) {
+    if @signals.untracked(effective_typed) is Some(_) {
       for part in ["/secret", "/username"] {
         match fields.get(r + part) {
           Some(f) => f.let_go()
@@ -179,13 +198,21 @@ pub fn vault_foot_node(
           vault_pending.remove(r)
           (core.say)(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
         }
-        Ok(_) => {
+        Ok(v) => {
           vault_pending.remove(r)
-          vault_typed.remove(r + "/secret")
-          vault_typed.remove(r + "/username")
-          vault_files.remove(r)
-          vault_target_picked.remove(r)
-          vault_browse_picked.remove(r)
+          let fe = text(Some(v), "fetchError")
+          if fe != "" {
+            vault_once_errors[r] = fe
+          } else {
+            vault_once_errors.remove(r)
+            vault_once_manual.remove(r)
+            vault_once_autofill.remove(r)
+            vault_typed.remove(r + "/secret")
+            vault_typed.remove(r + "/username")
+            vault_files.remove(r)
+            vault_target_picked.remove(r)
+            vault_browse_picked.remove(r)
+          }
         }
       }
     })
@@ -269,7 +296,7 @@ pub fn vault_foot_node(
       if t && sc != "once" {
         params.push(("timeout", obj([("kind", str(sc)), ("seconds", Json::number((m * 60).to_double()))])))
       }
-      if typed() is Some(_) {
+      if effective_typed() is Some(_) {
         let given : Array[(String, Json)] = match (picks_file(), file()) {
           (true, Some((content, name))) => [("secret", str(content)), ("filename", str(name))]
           _ => {
@@ -294,6 +321,38 @@ pub fn vault_foot_node(
   v.show(fn() { vault_line_words(answer()) != "" }, fn(s) {
     @sf.words_node(s, fn() { vault_line_words(answer()) }, fn() { @sf.ask_note }) |> ignore
   })
+  // Receive credential filled by Android system autofill for a `secret_once` manual entry card.
+  v.reacts(
+    fn() {
+      if vault_once_autofill.get(request()).unwrap_or(false) {
+        @hostapi.autofill_take()
+      } else {
+        None
+      }
+    },
+    fn(got) {
+      match got {
+        Some((site, user, pw)) => {
+          let host = @signals.untracked(once_host)
+          if host != "" && site == host {
+            @signals.untracked(fn() {
+              if asks_user() && user != "" {
+                let uf = field_of("/username")
+                uf.set(user)
+                keep("/username")
+              }
+              let sf = field_of("/secret")
+              sf.set(pw)
+              keep("/secret")
+              vault_once_autofill.remove(request())
+            })
+            @hostapi.autofill_end()
+          }
+        }
+        None => ()
+      }
+    },
+  )
   // a secret the person types in: its fields over the buttons (a login's account first, where the agent named none),
   // its ends where theirs are on a card (out in its foot corners)
   v.show(fn() { typing() is Some(_) }, fn(s) {
@@ -303,6 +362,22 @@ pub fn vault_foot_node(
       let (_, kind, user) = at
       p.box(fn(b) {
         @sf.style_node(b, fn() { if foot { ask_typed.then(@sf.over_foot_reach(@sf.button_height())) } else { ask_typed } })
+        b.show(fn() { manual_open() && @hostapi.autofill() && once_host() != "" }, fn(af) {
+          af.row(Is(true)).width_share(Is(1.0)) |> ignore
+          @sf.button_node(
+            af,
+            fn() { tr("android-settings.vault.ask.once.autofill") },
+            fn() {
+              @signals.untracked(fn() {
+                vault_once_autofill[request()] = true
+                @hostapi.autofill_ask(once_host()) |> ignore
+              })
+            },
+            disabled=under,
+            card_words=foot,
+          )
+          |> ignore
+        })
         if user {
           @sf.input_node(
             b,
@@ -460,6 +535,14 @@ pub fn vault_foot_node(
         fn() {
           if signs_in() != "" {
             tr("web-pages.vault.oauth.signIn." + signs_in())
+          } else if is_once() {
+            if manual_open() {
+              tr("android-settings.vault.ask.once.allowNoSave")
+            } else if once_err() != "" {
+              tr("android-settings.vault.ask.once.retry")
+            } else {
+              tr("android-settings.vault.act.allow")
+            }
           } else {
             tr(if browse() { "android-settings.vault.act.allowBrowse" } else if remove() { "android-settings.vault.act.remove" } else if describe() { "android-settings.vault.act.change" } else if save() { "android-settings.vault.act.save" } else { "android-settings.vault.act.allow" })
           }
@@ -473,6 +556,19 @@ pub fn vault_foot_node(
       )
       |> ignore
     }
+  }
+  let manual_fallback = fn(p : @view.View) {
+    p.show(fn() { is_once() && !manual_open() && answer() is Some(Approve(_)) }, fn(s) {
+      @sf.button_node(
+        s,
+        fn() { tr("android-settings.vault.ask.once.manualButton") },
+        fn() { vault_once_manual[@signals.untracked(request)] = true },
+        tone=Ghost,
+        disabled=under,
+        card_words=foot,
+      )
+      |> ignore
+    })
   }
   let deny = fn(p : @view.View) {
     @sf.button_node(
@@ -507,11 +603,13 @@ pub fn vault_foot_node(
           primary(p, kind)
         }
         if grouped {
+          manual_fallback(p)
           deny(p)
         }
       },
     )
     if !grouped {
+      manual_fallback(at)
       deny(at)
     }
   }
@@ -627,7 +725,9 @@ fn vault_title_runs(ask : Asked) -> Array[@ui.Run] {
   let save = ask.save_kind != ""
   let named = fn(n) { @ui.span(n, weight=600, color=t.p.text) }
   let words = fn(w) { @ui.span(w, weight=400, color=t.p.text) }
-  let runs = if ask.browse {
+  let runs = if ask.once_kind != "" {
+    [words(tr("android-settings.vault.ask.once.title"))]
+  } else if ask.browse {
     if ask.browse_hint != "" {
       fill_named("android-settings.vault.ask.browseHint", [("workspace", ask.browse_hint)], named, words)
     } else {
@@ -725,8 +825,38 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
     })
     // (what signing in lets agents do, and that it stays theirs: the card's how it is given, in the person's words)
     w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_gives_node(s, ask) })
-    w.show(fn() { ask().command != "" }, fn(s) {
+    // Generic one-time secret source: fetch command (full wrapped mono) or manual entry note.
+    w.show(fn() { ask().once_kind != "" && ask().once_fetch_command != "" }, fn(p) {
+      @sf.style_node(p, fn() { ask_describe_part })
+      @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.fetchLabel") }, fn() { @sf.ask_note }) |> ignore
+      vault_runs_node(p, fn() { [@ui.span(ask().once_fetch_command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
+    })
+    w.show(fn() { ask().once_kind != "" && ask().once_fetch_command == "" }, fn(s) {
+      @sf.words_node(s, fn() { tr("android-settings.vault.ask.once.manualNote") }, fn() { @sf.ask_note }) |> ignore
+    })
+    // For `secret_once`, always show the full wrapped command (never ellipsised) so the person sees the exact command.
+    w.show(fn() { ask().once_kind != "" && ask().command != "" }, fn(p) {
+      @sf.style_node(p, fn() { ask_describe_part })
+      @sf.words_node(p, fn() { tr("android-settings.vault.ask.once.commandLabel") }, fn() { @sf.ask_note }) |> ignore
+      vault_runs_node(p, fn() { [@ui.span(ask().command, mono=true, color=@sf.theme().p.text)] }, @sf.ask_note) |> ignore
+    })
+    w.show(fn() { ask().once_kind == "" && ask().command != "" }, fn(s) {
       vault_runs_node(s, fn() { [@ui.span(ask().command, mono=true)] }, if full_command { @sf.ask_note } else { ask_command })
+      |> ignore
+    })
+    // Show last fetch_command failure in warn_ink while the request remains pending.
+    let once_err_text = fn() {
+      let local_err = vault_once_errors.get(request()).unwrap_or("")
+      if local_err != "" { local_err } else { ask().once_fetch_error }
+    }
+    w.show(fn() { ask().once_kind != "" && once_err_text() != "" }, fn(s) {
+      vault_runs_node(
+        s,
+        fn() {
+          [@ui.span(fill("android-settings.vault.ask.once.fetchFailed", [("error", once_err_text())]), color=@sf.theme().p.warn_ink)]
+        },
+        @sf.ask_note,
+      )
       |> ignore
     })
     // (one to rename: what changes, a part each, in place of how it is given)
@@ -876,6 +1006,10 @@ pub fn vault_card_node(
           remove=fn() { ask().remove },
           browse=fn() { ask().browse },
           targets=fn() { ask().save_targets },
+          once_kind=fn() { ask().once_kind },
+          once_fetch_command=fn() { ask().once_fetch_command },
+          once_fetch_error=fn() { ask().once_fetch_error },
+          once_host=fn() { ask().once_host },
         )
       },
     )
@@ -945,6 +1079,10 @@ pub fn vault_request_node(
       remove=fn() { ask().remove },
       browse=fn() { ask().browse },
       targets=fn() { vault_save_targets(core, ws()) },
+      once_kind=fn() { ask().once_kind },
+      once_fetch_command=fn() { ask().once_fetch_command },
+      once_fetch_error=fn() { ask().once_fetch_error },
+      once_host=fn() { ask().once_host },
       extra?,
     )
   })

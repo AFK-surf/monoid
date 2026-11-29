@@ -3024,6 +3024,7 @@ let fixture_experimental_features : Array[(String, Bool)] = [
   ("board", false),
   ("selectionIntent", false),
   ("cmdQuote", false),
+  ("secretOnce", true),
 ]
 
 ///|

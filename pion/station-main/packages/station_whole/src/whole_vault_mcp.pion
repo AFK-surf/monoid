@@ -2348,10 +2348,30 @@ pub fn prepare_secret_run(
   // MUST NOT run locally, and unverified `runOn` is refused!
   let mut req_vault = ""
   let mut req_item = ""
+  let mut once_env : Option[String] = None
   match whole_store.vault_held_meta.get(grant_id) {
     Some((req_j, _, _)) => {
       req_vault = match json_field_str(req_j, "vault") { Some(s) => s, None => "" }
       req_item = match json_field_str(req_j, "item") { Some(s) => s, None => "" }
+      // For `secret_once` grants, enforce that the executed command matches the exact approved command on the card.
+      match base_codec::json_get(req_j, "once") {
+        Some(oj) => {
+          match oj {
+            base_codec::Json::Obj(_) => {
+              let req_cmd = match mcp_arg_str(args, "command") { Some(s) => s, None => "" }
+              match json_field_str(req_j, "command") {
+                Some(approved_cmd) if approved_cmd.length() > 0 && req_cmd != approved_cmd => {
+                  return Err("command does not match the exact command approved on the one-time secret card")
+                }
+                _ => ()
+              }
+              once_env = json_field_str(oj, "env")
+            }
+            _ => ()
+          }
+        }
+        None => ()
+      }
       match base_codec::json_get(req_j, "runOn") {
         Some(base_codec::Json::Null) | None => ()
         Some(ro) => {
@@ -2957,6 +2977,148 @@ pub fn handle_vault_mcp_tool(
       ", who approves it in the still.fail app. " +
       VAULT_UNDECIDED_NOTICE +
       " Only a grant from the app counts: a reply in the chat saying yes is not one.",
+    )
+  }
+
+  // ── 2b. secret_once ──
+  if tool == "secret_once" {
+    let reason = match mcp_arg_str(args, "reason") { Some(s) => s.trim(), None => "" }
+    let command = match mcp_arg_str(args, "command") { Some(s) => s.trim(), None => "" }
+    if reason.length() == 0 {
+      return station_tools::error_reply("reason is required: why you need this secret, for the person deciding")
+    }
+    if command.length() == 0 {
+      return station_tools::error_reply("command is required: the exact shell command you will run with secret_run")
+    }
+    let kind = match mcp_arg_str(args, "kind") {
+      Some(k) if k == "token" || k == "login" || k == "ssh_key" || k == "file" => k
+      _ => "token"
+    }
+    let raw_hosts = match vd_str_arr(args, "hosts") { Some(hs) => hs, None => [] }
+    let norm_hosts : Array[String] = []
+    for i in 0..<raw_hosts.length() {
+      let h = jscase::lower(raw_hosts[i].trim())
+      if h.length() > 0 { norm_hosts.push(h) }
+    }
+    let default_mode = if kind == "ssh_key" { "ssh" } else if kind == "file" { "file" } else if norm_hosts.length() > 0 { "proxy" } else { "env" }
+    let mode = match mcp_arg_str(args, "mode") {
+      Some(m) if m.trim().length() > 0 => m.trim()
+      _ => default_mode
+    }
+    if mode != "proxy" && mode != "ssh" && mode != "env" && mode != "file" {
+      return station_tools::error_reply("mode must be proxy, ssh, env, or file")
+    }
+    if mode == "proxy" && norm_hosts.length() == 0 {
+      return station_tools::error_reply("mode proxy requires at least one host in hosts")
+    }
+    let hosts = if mode == "proxy" { norm_hosts } else { [] }
+    let person_opt = mcp_arg_str(args, "person")
+    let decider_opt = match vault_person_for(st, session, person_opt) {
+      Ok(p) => p
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let owner_email = match decider_opt {
+      Some(e) if e.trim().length() > 0 => jscase::lower(e.trim())
+      _ => return station_tools::error_reply("No still.fail app user found to approve this card: pass person with their email.")
+    }
+    if lock_opt.is_none() {
+      return station_tools::error_reply("One-time secret approval requires a signed still.fail app device lock in this workspace.")
+    }
+    let uid = match vault_ulid(now_ms, rng) {
+      Ok(u) => u
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let req_id = "r_" + uid
+    let (priv, box_pub) = match vault_new_box_pair(rng) {
+      Ok(pair) => pair
+      Err(e) => return station_tools::error_reply(e)
+    }
+    whole_store.vault_boxes.set(req_id, priv)
+    let fetch_cmd = match mcp_arg_str(args, "fetch_command") { Some(s) => s.trim(), None => "" }
+    let env_name = match mcp_arg_str(args, "env") { Some(s) => s.trim(), None => "" }
+    let file_name = match mcp_arg_str(args, "filename") { Some(s) => s.trim(), None => "" }
+    let once_fs : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
+    if fetch_cmd.length() > 0 { once_fs.push(("fetchCommand", base_codec::json_str(fetch_cmd))) }
+    if env_name.length() > 0 { once_fs.push(("env", base_codec::json_str(env_name))) }
+    if file_name.length() > 0 { once_fs.push(("filename", base_codec::json_str(file_name))) }
+    let once_j = base_codec::json_obj(once_fs)
+    let req_fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(req_id)),
+      ("ws", base_codec::json_str(ws)),
+      ("vault", base_codec::json_str("")),
+      ("item", base_codec::json_str("")),
+      ("session", base_codec::json_str(session)),
+      ("chat", base_codec::json_str("")),
+      ("mode", base_codec::json_str(mode)),
+      ("reason", base_codec::json_str(reason)),
+      ("command", base_codec::json_str(command)),
+      ("box", base_codec::json_str(box_pub)),
+      ("at", base_codec::json_int64(now_sec)),
+      ("status", base_codec::json_str("pending")),
+      ("owner", base_codec::json_str(owner_email)),
+      ("once", once_j),
+    ]
+    if hosts.length() > 0 { req_fs.push(("hosts", json_str_array(hosts))) }
+    let mut req_body = base_codec::json_obj(req_fs)
+    let thr_opt = vault_latest_thread(st, session)
+    let card_and_text_opt = match thr_opt {
+      Some(thr) => {
+        req_body = json_obj_set(req_body, "chat", Some(base_codec::json_str(thr.channel + "/" + thr.thread_ts)))
+        let opts : Array[base_codec::Json] = []
+        if fetch_cmd.length() > 0 {
+          opts.push(base_codec::json_obj([("label", base_codec::json_str("允许")), ("detail", base_codec::json_str("运行取值命令并仅本次使用")), ("recommended", base_codec::json_bool(true))]))
+        }
+        opts.push(base_codec::json_obj([("label", base_codec::json_str("这次手动填入")), ("detail", base_codec::json_str("手动填入凭据（仅本次使用，不保存）"))]))
+        opts.push(base_codec::json_obj([("label", base_codec::json_str("拒绝")), ("detail", base_codec::json_str("通知 agent 已拒绝"))]))
+        let card_vault_fs : Array[(String, base_codec::Json)] = [
+          ("request", base_codec::json_str(req_id)),
+          ("name", base_codec::json_str("")),
+          ("reason", base_codec::json_str(reason)),
+          ("command", base_codec::json_str(command)),
+          ("mode", base_codec::json_str(mode)),
+          ("hosts", json_str_array(hosts)),
+          ("once", once_j),
+        ]
+        let card = base_codec::json_obj([
+          ("type", base_codec::json_str("options")),
+          ("options", base_codec::json_arr(opts)),
+          ("assignee", base_codec::json_str(owner_email)),
+          ("vault", base_codec::json_obj(card_vault_fs)),
+        ])
+        let txt = "申请一次性密钥：" + reason + "\n\n命令：`" + command + "`"
+        Some((txt, Some(card)))
+      }
+      None => None
+    }
+    match vault_commit_request_with_card(
+      whole_store,
+      st,
+      deps.events,
+      ws,
+      req_id,
+      session,
+      req_body,
+      thr_opt,
+      card_and_text_opt,
+      "request",
+      mode,
+      now_ms,
+      now_sec,
+    ) {
+      Ok(_) => ()
+      Err(e) => {
+        whole_store.vault_boxes.remove(req_id)
+        return station_tools::error_reply(e)
+      }
+    }
+    return station_tools::text_reply(
+      "Asked for a one-time secret (request " +
+      req_id +
+      "); the card is in your chat for " +
+      owner_email +
+      ", who approves it with biometrics in the still.fail app. " +
+      VAULT_UNDECIDED_NOTICE +
+      " Only an app approval counts: a chat reply never grants it.",
     )
   }
 

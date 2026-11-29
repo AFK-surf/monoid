@@ -83,6 +83,8 @@ import {
   truncateUtf8,
   verifyPreRegClient,
 } from "../tofu.ts";
+import * as brand from "../brand.ts";
+import { featureEnabled } from "../features.ts";
 import * as prefs from "../prefs.ts";
 import { workspaceIds } from "./marks.ts";
 import { AuthCapability, type AuthScopeCapability, VaultCapability, WorkspaceCapability } from "../auth-gen.ts";
@@ -92,8 +94,8 @@ import { Priority } from "../sync/scheduler.ts";
 import type { SpanContext } from "../trace.ts";
 import { get, hex, isObject, utf8 } from "../util.ts";
 import {
-  type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type DiscoverableVault, type Grant, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Listing, type Plain, type Request, type Save, type Scope, type Vault,
-  SCOPES, TAG, allows, askOk, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, openSeal, recoveryPair, saveContext, rulesCrypto, sealWith, sign, signedOk, toWords, trySealWith, usableBoxKey,
+  type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type DiscoverableVault, type Grant, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Listing, type OnceGrant, type Plain, type Request, type Save, type Scope, type Vault,
+  SCOPES, TAG, allows, askOk, boxPublic, decrypt, encryptWith, fromWords, grantContext, itemContext, joinAskOk, joinDismissOk, keyContext, onceContext, openSeal, recoveryPair, saveContext, rulesCrypto, sealWith, sign, signedOk, toWords, trySealWith, usableBoxKey,
 } from "../vault/crypto.ts";
 // @ts-ignore: the MoonBit build's JS, untyped
 import * as rules from "../../../../rules/js/rules.js";
@@ -2596,7 +2598,7 @@ function vaultNoKey(
   return isSetUp() && personalVaults.length > 0 && !personalVaults.some(keyed);
 }
 
-export function askAnswers(inner: Inner, ws: string, asks: { request: string; save: boolean; browse?: boolean; crossWs?: string }[]): AskAnswer[] {
+export function askAnswers(inner: Inner, ws: string, asks: { request: string; save: boolean; browse?: boolean; crossWs?: string; once?: boolean }[]): AskAnswer[] {
   const lock = lockOf(inner, ws);
   const plain = plainMode(inner, ws);
   if (!able(inner) && !plain) return asks.map(() => ({ answer: "elsewhere" }));
@@ -2650,8 +2652,13 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
   let browseCache: BrowseCandidates | undefined;
   const candidatesOf = (): BrowseCandidates => (browseCache ??= browseCandidates(inner, ws));
   const untrusted = lock instanceof CoreError || (self === null && !personalNone(inner, ws));
-  return asks.map(({ request, save, browse, crossWs }): AskAnswer => {
+  return asks.map(({ request, save, browse, crossWs, once }): AskAnswer => {
     const r = h.requests[request];
+    if (once || r?.once !== undefined) {
+      if (!able(inner) || !featureEnabled("secretOnce", inner.data.get({ topic: "prefs" }), brand.isTestChannel())) return { answer: "elsewhere" };
+      if (!unread && untrusted) return { answer: "noKey", lasts: "once" };
+      return { answer: "approve", lasts: "once" };
+    }
     if (browse || r?.browse !== undefined) {
       if (!able(inner)) return { answer: "elsewhere" };
       if (!unread && untrusted) return { answer: "noKey", browseWorkspaces: 0, browseItems: 0 };
@@ -3486,6 +3493,7 @@ export function vaultsView(inner: Inner, ws: string): J {
     ...(r.remove ? { remove: true } : {}),
     ...(r.browse !== undefined ? { browse: r.browse } : {}),
     ...(r.cross !== undefined ? { cross: r.cross } : {}),
+    ...(r.once !== undefined ? { once: r.once } : {}),
   });
   const personal = t("core-misc.vault.personal");
   // Security mode on and its lock not checking out here: no plain library and nothing signed (a lock that does not
@@ -3706,6 +3714,11 @@ export function vaultsView(inner: Inner, ws: string): J {
         return {
           ...requestRow(r, listingA?.name ?? null, r.cross.vaultName, listingA?.lasts ?? vA?.lasts ?? "chat"),
           ...(crossNoKey ? { noKey: true } : {}),
+        };
+      }
+      if (r.once !== undefined) {
+        return {
+          ...requestRow(r, null, "", "once"),
         };
       }
       const listing = items(inner, ws, r.vault)[r.item]?.listing;
@@ -7442,6 +7455,7 @@ export class Vaults {
       const asked = yield* self.#request(id);
       yield* wsCap.assertValid();
       if (asked.r.browse !== undefined) return yield* self.#approveBrowse(asked.r, asked.station, selectedItems, startCap);
+      if (asked.r.once !== undefined) return yield* self.#approveOnce(asked.r, asked.station, typed, startCap);
       if (!["once", "hour", "chat"].includes(scope)) return yield* Effect.fail(CoreError.invalid("scope: once, hour or chat"));
       const timeout = timeoutValue as { kind?: unknown; seconds?: unknown } | undefined;
       if (timeout !== undefined && (timeout === null || typeof timeout !== "object" || (timeout.kind !== "idle" && timeout.kind !== "fixed") || !Number.isSafeInteger(timeout.seconds) || (timeout.seconds as number) < 1 || (timeout.seconds as number) > 30 * 86400 || scope === "once" || (timeout.seconds as number) > GRANT_SECS[scope])) return yield* Effect.fail(CoreError.invalid("invalid timeout"));
@@ -7536,6 +7550,113 @@ export class Vaults {
       }
       cap.commit(() => self.#settled(r.id, { status: "granted", scope, ...(timeout ? { timeout: timeout as { kind: "idle" | "fixed"; seconds: number } } : {}) }));
       return { request: r.id, scope, exp: grant.exp };
+    });
+  }
+
+  /// Approve a generic one-time secret request (`secret_once`): prompts biometrics on every approval (never cached),
+  /// signs `OnceGrant` under `TAG.once` (`action: "fetch"` or `action: "typed"` with X25519-sealed plaintext under
+  /// `onceContext`), and posts to `/vault/once`. On `fetchCommand` failure, leaves the request pending and surfaces
+  /// `fetchError` so the person can retry or fall back to manual entry.
+  #approveOnce(
+    r: Request,
+    station: string,
+    typed: unknown,
+    startCap: AuthCapability,
+  ): Effect.Effect<unknown, CoreError> {
+    const self = this;
+    return Effect.gen(function* () {
+      const inner = self.#inner;
+      if (!featureEnabled("secretOnce", inner.data.get({ topic: "prefs" }), brand.isTestChannel())) {
+        return yield* fail("vault_refused", t("core-misc.vault.elsewhere"));
+      }
+      const wsCap = startCap.workspace(self.ws, { trackVaultGlobal: true });
+      const once = r.once!;
+      const mode = r.mode === "browse" ? "proxy" : r.mode;
+      const hosts = r.hosts ?? [];
+      const hasTyped = isObject(typed) && typeof typed.secret === "string" && (once.kind === "file" ? typed.secret !== "" : typed.secret.trim() !== "");
+      let plainBytes: Uint8Array | null = null;
+      if (hasTyped) {
+        const given = typedFields({ kind: once.kind, name: "", modes: [mode], hosts }, typed);
+        if (given === undefined) return yield* fail("vault_typed_empty", t("core-misc.vault.typedEmpty"));
+        if (given instanceof CoreError) return yield* Effect.fail(given);
+        plainBytes = utf8(JSON.stringify({ kind: once.kind, name: "", fields: given }));
+      } else if (!once.fetchCommand) {
+        return yield* fail("vault_typed_empty", t("core-misc.vault.typedEmpty"));
+      }
+      const { signer } = yield* self.#ready();
+      yield* wsCap.assertValid();
+      // Every one-time approval requires a fresh biometric / device-credential check (never cached).
+      const reason = t("core-misc.vault.reason.approveOnce");
+      if (inner.host.secureAsk) {
+        yield* Effect.mapError(inner.host.secureAsk(reason), (e) => CoreError.refused(e, "vault_refused"));
+      } else if (inner.host.secureGet) {
+        yield* Effect.mapError(inner.host.secureGet(BOX_KEY, { user: true, reason }), (e) => CoreError.refused(e, "vault_refused"));
+      } else {
+        return yield* fail("vault_refused", t("core-misc.vault.elsewhere"));
+      }
+      yield* wsCap.assertValid();
+      const buildGrant = (box: string): OnceGrant => {
+        const now = nowS(inner);
+        if (plainBytes !== null) {
+          const eph = new Uint8Array(32);
+          inner.host.randomBytes(eph);
+          return sign(
+            {
+              v: 1 as const,
+              ws: self.ws,
+              request: r.id,
+              action: "typed" as const,
+              mode,
+              hosts,
+              secret: sealWith(box, plainBytes, onceContext(self.ws, r.id), eph),
+              at: now,
+            },
+            TAG.once,
+            signer,
+          );
+        }
+        return sign(
+          {
+            v: 1 as const,
+            ws: self.ws,
+            request: r.id,
+            action: "fetch" as const,
+            mode,
+            hosts,
+            at: now,
+          },
+          TAG.once,
+          signer,
+        );
+      };
+      let grant = buildGrant(r.box);
+      let res: unknown;
+      const sent = yield* Effect.result(self.#stationGuarded(wsCap, station, "POST", "/vault/once", grant));
+      if (sent._tag === "Failure") {
+        if (sent.failure.code !== "vault_refused") return yield* Effect.fail(sent.failure);
+        if (requestGone(sent.failure)) wsCap.commit(() => self.#dropRequest(r.id));
+        yield* Effect.ignore(readStation(inner, `${self.ws}/${station}`, { force: true }), { log: "Unhandled", message: "vault station read" });
+        yield* wsCap.assertValid();
+        const again = held(inner, self.ws).requests[r.id];
+        if (again?.status !== "pending" || !again.box || again.box === r.box) return yield* Effect.fail(sent.failure);
+        grant = buildGrant(again.box);
+        res = yield* self.#postDecisionGuarded(wsCap, station, "/vault/once", grant, r.id);
+      } else {
+        res = sent.success;
+      }
+      if (isObject(res) && res.ok === false && typeof res.fetchError === "string") {
+        const errText = res.fetchError;
+        wsCap.commit(() =>
+          change(inner, self.ws, (h) => {
+            const cur = h.requests[r.id];
+            if (cur?.once) h.requests[r.id] = { ...cur, once: { ...cur.once, fetchError: errText } };
+          }),
+        );
+        yield* Effect.ignore(readStation(inner, `${self.ws}/${station}`, { force: true }), { log: "Unhandled", message: "vault once fetchError refresh" });
+        return { request: r.id, ok: false, fetchError: errText };
+      }
+      wsCap.commit(() => self.#settled(r.id, { status: "granted", scope: "once" }));
+      return { request: r.id, scope: "once" };
     });
   }
 
