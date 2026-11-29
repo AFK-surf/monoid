@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d9ecc53e7](https://github.com/AFK-surf/monoid/commit/d9ecc53e7b8553d3c7c1e986d23bb17dedac730f) ci(station): weight 4-worker lock/rules tests by c | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
 | [75a477a22](https://github.com/AFK-surf/monoid/commit/75a477a220da648769bcf98d60c3ec334e54fb58) fix(ui): let wide Markdown tables scroll to align  | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
 | [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.48 | 132.89 |
 | [40ac9e84d](https://github.com/AFK-surf/monoid/commit/40ac9e84da6d981aa80e892ba0d9918b887c3aa0) feat(station-pion): complete Comma protocol, cross | 2.99 | 4.09 | 17.39 | 39.67 | 61.96 | 34.86 | 71.36 | 113.66 | 137.25 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3d9f97c76](https://github.com/AFK-surf/monoid/commit/3d9f97c76a1b29f22b97020af94f8d591a122fac) fix(pion-station): wire whole-daemon peer sync rou | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [8c957b8c0](https://github.com/AFK-surf/monoid/commit/8c957b8c01437bd0ff6ca459a8334c29951d1a5e) fix(station): serve cached thumbnails, posters and | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
-| [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d9ecc53e7](https://github.com/AFK-surf/monoid/commit/d9ecc53e7b8553d3c7c1e986d23bb17dedac730f) ci(station): weight 4-worker lock/rules tests by c | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.98 |
 | [75a477a22](https://github.com/AFK-surf/monoid/commit/75a477a220da648769bcf98d60c3ec334e54fb58) fix(ui): let wide Markdown tables scroll to align  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.08 |
 | [ec301a157](https://github.com/AFK-surf/monoid/commit/ec301a1572f0d5ae63186e6513acffa82803ab2b) fix(ui): release dropped MBFrame outside present_m | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
 | [40ac9e84d](https://github.com/AFK-surf/monoid/commit/40ac9e84da6d981aa80e892ba0d9918b887c3aa0) feat(station-pion): complete Comma protocol, cross | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.75 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3d9f97c76](https://github.com/AFK-surf/monoid/commit/3d9f97c76a1b29f22b97020af94f8d591a122fac) fix(pion-station): wire whole-daemon peer sync rou | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.85 |
 | [8c957b8c0](https://github.com/AFK-surf/monoid/commit/8c957b8c01437bd0ff6ca459a8334c29951d1a5e) fix(station): serve cached thumbnails, posters and | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.82 |
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.7 |
-| [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.95 |
