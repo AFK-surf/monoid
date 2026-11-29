@@ -280,3 +280,64 @@ test "a card's head whose how long ago is longer than its line: cut short inside
   assert_eq(agos.length(), 3)
   assert_eq(peek_faults(t), [])
 }
+
+///|
+test "peek_excerpt_node and peek_message_node follow the configured text face while card headers keep the UI face" {
+  let build = fn() {
+    peek_rig(fn(card) {
+      card.box(fn(b) {
+        @sf.style_node(b, fn() { peek_card_part })
+        peek_rich_node(b, fn(rich) {
+          peek_chat_head_node(rich, fn() { "移动端 native 移植" }, ago=fn() { "34 分钟前" })
+          peek_excerpt_node(rich, fn() { "收到 1.. 并在移出时自动合回" })
+          rich.box(fn(q) {
+            peek_message_node(q, fn() { "林小满 · 5 分钟前" }, fn() { "列表 Day 1 按天分组做好了" })
+          })
+          |> ignore
+          peek_note_node(rich, fn() { "这个对话已经不在了" })
+        })
+      })
+      |> ignore
+    })
+  }
+  let base = build()
+  let word_w = fn(tr : @ui.Tester, s : String) -> Double {
+    match tr.words().iter().find_first(fn(w) { w.0 == s && w.5 > 0.0 }) {
+      Some(w) => w.3
+      None => @halt.saying("\{s} not drawn: \{Repr(tr.words())}")
+    }
+  }
+  let run_w = fn(tr : @ui.Tester, s : String) -> Double {
+    let rs = tr.run_rects(s)
+    guard rs.length() == 1 else { @halt.saying("\{s} rects: \{Repr(rs)}") }
+    rs[0].2
+  }
+  let base_title = word_w(base, "移动端 native 移植")
+  let base_ago = word_w(base, "34 分钟前")
+  let base_head = word_w(base, "林小满 · 5 分钟前")
+  let base_note = word_w(base, "这个对话已经不在了")
+  let base_excerpt = run_w(base, "收到 1.. 并在移出时自动合回")
+  let base_msg = run_w(base, "列表 Day 1 按天分组做好了")
+
+  let t = build()
+  t.face_wider(@hostapi.face_text, 0.25)
+  t.face_wider(@hostapi.face_text_cjk, 0.25)
+  assert_true(@ui.face_add(@hostapi.face_text, "/fonts/text-latin.ttf"))
+  assert_true(@ui.face_add(@hostapi.face_text_cjk, "/fonts/text-cjk.ttf"))
+  @ui.face_set_cjk(@hostapi.face_text, @hostapi.face_text_cjk, scale=1.0, weight_off=0)
+  t.draw()
+
+  // UI chrome (title, ago, author/time head, gone note) stays in face_ui
+  assert_eq(word_w(t, "移动端 native 移植"), base_title)
+  assert_eq(word_w(t, "34 分钟前"), base_ago)
+  assert_eq(word_w(t, "林小满 · 5 分钟前"), base_head)
+  assert_eq(word_w(t, "这个对话已经不在了"), base_note)
+  // Message prose (chat excerpt and linked message body) shapes in face_text / face_text_cjk
+  assert_true(run_w(t, "收到 1.. 并在移出时自动合回") > base_excerpt + 10.0)
+  assert_true(run_w(t, "列表 Day 1 按天分组做好了") > base_msg + 10.0)
+  assert_eq(peek_faults(t), [])
+
+  t.set_font_scale(1.3)
+  t.draw()
+  assert_eq(peek_faults(t), [])
+}

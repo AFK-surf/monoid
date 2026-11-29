@@ -621,6 +621,7 @@ pub fn panel_said_row_node(
       .basis(Is(Some(0.0)))
       .min_width(Is(Some(0.0)))
       .words_runs(By(words))
+      .runs_look(Is(panel_said_runs_look))
       .words_look(By(fn() {
         { size: t().t.ui, weight: if chosen() { 500 } else { 400 }, line: panel_row_line, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 }
       }))
@@ -776,3 +777,7 @@ pub fn panel_head_node(
     }
   })
 }
+
+///|
+// kept across runs: a value (no field of it changes)
+let panel_said_runs_look : @view.RunsLook = { ..@view.runs_plain, words: true }
