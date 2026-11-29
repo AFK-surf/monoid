@@ -86,6 +86,7 @@ pub enum Invocation<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StationPionCaps {
+    version: String,
     roles: Vec<String>,
     commands: Vec<String>,
 }
@@ -125,6 +126,17 @@ impl ProbeStamp {
             #[cfg(unix)]
             mode: meta.mode(),
         })
+    }
+
+    fn key(&self) -> String {
+        #[cfg(unix)]
+        {
+            format!("{}:{}.{}:{}", self.size, self.mtime_sec, self.mtime_nsec, self.ino)
+        }
+        #[cfg(not(unix))]
+        {
+            format!("{}:{}.{}", self.size, self.mtime_sec, self.mtime_nsec)
+        }
     }
 }
 
@@ -174,7 +186,7 @@ fn parse_station_pion_version(text: &str) -> Option<StationPionCaps> {
     let cmds_csv = parts[3].strip_prefix("commands:")?;
     let roles = roles_csv.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
     let commands = cmds_csv.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
-    Some(StationPionCaps { roles, commands })
+    Some(StationPionCaps { version: parts[1].to_string(), roles, commands })
 }
 
 #[cfg(unix)]
@@ -290,10 +302,11 @@ fn probe_station_pion_uncached(program: &Path, within: Duration) -> Result<Stati
         .ok_or_else(|| ProbeError::Deterministic(format!("--version invalid handshake ({})", text.trim())))
 }
 
-fn probe_station_pion_caps_at(program: &Path, within: Duration, timeout_cooldown: Duration, now: Instant) -> Result<StationPionCaps, String> {
+fn probe_station_pion_caps_at(program: &Path, within: Duration, timeout_cooldown: Duration, now: Instant) -> Result<(StationPionCaps, String), String> {
     let Some(stamp) = ProbeStamp::of(program) else {
         return Err("binary does not exist or is not a regular file".to_string());
     };
+    let stamp_key = stamp.key();
     {
         let guard = STATION_PION_PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cache) = guard.as_ref()
@@ -301,7 +314,7 @@ fn probe_station_pion_caps_at(program: &Path, within: Duration, timeout_cooldown
             && *cached_stamp == stamp
         {
             match cached_entry {
-                CachedProbe::Ok(caps) => return Ok(caps.clone()),
+                CachedProbe::Ok(caps) => return Ok((caps.clone(), stamp_key)),
                 CachedProbe::Deterministic(err) => return Err(err.clone()),
                 CachedProbe::TimedOut { message, retry_after } if now < *retry_after => return Err(message.clone()),
                 CachedProbe::TimedOut { .. } => {}
@@ -312,7 +325,7 @@ fn probe_station_pion_caps_at(program: &Path, within: Duration, timeout_cooldown
         Ok(caps) => {
             let mut guard = STATION_PION_PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             guard.get_or_insert_with(HashMap::new).insert(program.to_path_buf(), (stamp, CachedProbe::Ok(caps.clone())));
-            Ok(caps)
+            Ok((caps, stamp_key))
         }
         Err(ProbeError::Deterministic(msg)) => {
             let mut guard = STATION_PION_PROBE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -404,6 +417,61 @@ pub fn station_of(app: &Path, data: &Path, invocation: Invocation<'_>) -> Result
     )
 }
 
+/// Returns the three-state status of `stillfail-station-pion` (`Pion(id)` / `ConfiguredNonPion` / `Unavailable`)
+/// for G6 circuit breaker reconciliation. Transient config read errors or probe failures return `Unavailable`
+/// so an already-tripped breaker is never cleared accidentally.
+pub fn pion_status(app: &Path, data: &Path) -> data::PionStatus {
+    let env_engine = std::env::var_os(STATION_ENGINE_VAR);
+    let env_pion = std::env::var_os(STATION_PION_VAR);
+    pion_status_with_now(
+        app,
+        data,
+        env_engine.as_deref(),
+        env_pion.as_deref(),
+        PROBE_VERSION_WITHIN,
+        PROBE_TIMEOUT_COOLDOWN,
+        Instant::now(),
+    )
+}
+
+fn pion_status_with_now(
+    app: &Path,
+    data: &Path,
+    env_engine: Option<&OsStr>,
+    env_pion: Option<&OsStr>,
+    probe_within: Duration,
+    timeout_cooldown: Duration,
+    now: Instant,
+) -> data::PionStatus {
+    let env_choice = env_engine
+        .and_then(OsStr::to_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let requested = if let Some(engine) = env_choice {
+        engine
+    } else {
+        match data::read_engine(data) {
+            Ok(Some(engine)) => engine,
+            Ok(None) => return data::PionStatus::ConfiguredNonPion,
+            Err(_) => return data::PionStatus::Unavailable,
+        }
+    };
+    if requested != "pion" {
+        return data::PionStatus::ConfiguredNonPion;
+    }
+    let pion_path = env_pion
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app.join(PION_STATION_IN_APP));
+    match probe_station_pion_caps_at(&pion_path, probe_within, timeout_cooldown, now) {
+        Ok((caps, stamp_key)) => data::PionStatus::Pion(data::PionIdentity {
+            version: caps.version,
+            stamp: Some(stamp_key),
+        }),
+        Err(_) => data::PionStatus::Unavailable,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn station_of_with_now(
     app: &Path,
@@ -421,21 +489,32 @@ fn station_of_with_now(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
 
-    let requested = if let Some(engine) = env_choice {
-        engine
+    let (requested, explicit_non_pion) = if let Some(engine) = env_choice {
+        let is_non_pion = engine != "pion";
+        (engine, is_non_pion)
     } else {
         match data::read_engine(data) {
-            Ok(Some(engine)) => engine,
-            Ok(None) => "node".to_string(),
+            Ok(Some(engine)) => {
+                let is_non_pion = engine != "pion";
+                (engine, is_non_pion)
+            }
+            Ok(None) => ("node".to_string(), true),
             Err(err) => {
                 if strict {
                     return Err(format!("could not read engine from config.json: {err}"));
                 }
                 log::warn(&format!("could not read engine from config.json ({err}); falling back to Node"));
-                "node".to_string()
+                ("node".to_string(), false)
             }
         }
     };
+
+    if matches!(invocation, Invocation::Run) && explicit_non_pion {
+        let run = data.join("run");
+        if run.join(data::ENGINE_BREAKER_FILE).exists() && data::clear_engine_circuit_breaker(&run) {
+            log::info(&format!("station engine configured as '{requested}'; cleared persisted pion circuit breaker"));
+        }
+    }
 
     let script = main_js(app);
     match requested.as_str() {
@@ -456,8 +535,8 @@ fn station_of_with_now(
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| app.join(PION_STATION_IN_APP));
-            let caps = match probe_station_pion_caps_at(&pion_path, probe_within, timeout_cooldown, now) {
-                Ok(caps) => caps,
+            let (caps, stamp_key) = match probe_station_pion_caps_at(&pion_path, probe_within, timeout_cooldown, now) {
+                Ok(probed) => probed,
                 Err(err) => {
                     let reason = format!("stillfail-station-pion ({}) is not usable: {err}", pion_path.display());
                     if strict {
@@ -471,6 +550,25 @@ fn station_of_with_now(
                 Invocation::Run => {
                     let role = if data::is_rig(data) { "rig" } else { "whole" };
                     if caps.roles.iter().any(|r| r == role) {
+                        let run = data.join("run");
+                        if let Some(record) = data::read_engine_circuit_breaker(&run) {
+                            let current = data::PionIdentity {
+                                version: caps.version.clone(),
+                                stamp: Some(stamp_key),
+                            };
+                            if record.matches_pion(&current) {
+                                log::warn(&format!(
+                                    "G6 pion circuit breaker is open for stillfail-station-pion {} (trippedAtMs={}: {}); staying on Node until upgraded or reset",
+                                    caps.version, record.tripped_at_ms, record.reason
+                                ));
+                                return Ok(station(app));
+                            }
+                            log::info(&format!(
+                                "stillfail-station-pion upgraded ({} -> {}); auto-resetting engine circuit breaker",
+                                record.pion_version, caps.version
+                            ));
+                            data::clear_engine_circuit_breaker(&run);
+                        }
                         Ok(Station { program: pion_path, script: None, engine: StationEngine::Pion })
                     } else {
                         let reason = format!(
@@ -987,6 +1085,79 @@ pub(crate) mod tests {
         let _ = station_of_with(&dir, &data, Invocation::Run, Some(OsStr::new("pion")), None, true, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
         let probes = std::fs::read_to_string(&count_file).unwrap().lines().count();
         assert_eq!(probes, 1, "unchanged binary stamp must only invoke --version once");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persisted_circuit_breaker_holds_node_until_pion_upgrades_or_engine_reconfigured() {
+        let dir = temp_dir("breaker-persist");
+        let data = dir.join("data");
+        let run = data.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(dir.join("station/main.js"), "").unwrap();
+        std::fs::write(data.join("config.json"), r#"{"engine":"pion"}"#).unwrap();
+
+        let pion = dir.join(PION_STATION_IN_APP);
+        write_fake_pion(&pion, "stillfail-station-pion 0.1.0 roles:whole commands:status");
+        let id = match pion_status_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()) {
+            data::PionStatus::Pion(id) => id,
+            other => panic!("expected PionStatus::Pion, got {other:?}"),
+        };
+        assert_eq!(id.version, "0.1.0");
+        assert!(id.stamp.is_some());
+
+        // Write a tripped breaker record matching the current binary.
+        let record = data::EngineCircuitBreakerRecord {
+            tripped_at_ms: 1_795_977_600_000,
+            reason: "stillfail-station-pion crashed 3 times within 300s (last: exited with 70)".into(),
+            crashes: vec![
+                data::BreakerCrash { at_ms: 1_795_977_500_000, how: "exited with 1".into(), pid: 101 },
+                data::BreakerCrash { at_ms: 1_795_977_540_000, how: "exited with 70".into(), pid: 102 },
+                data::BreakerCrash { at_ms: 1_795_977_600_000, how: "exited with 70".into(), pid: 103 },
+            ],
+            fallback_engine: "node".into(),
+            pion_version: id.version.clone(),
+            pion_stamp: id.stamp.clone(),
+        };
+        data::write_engine_circuit_breaker(&run, &record).unwrap();
+
+        // Corrupt config.json returns Unavailable and MUST NOT clear the persisted breaker.
+        std::fs::write(data.join("config.json"), "{broken json").unwrap();
+        assert_eq!(
+            pion_status_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()),
+            data::PionStatus::Unavailable
+        );
+        let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Node");
+        assert!(data::read_engine_circuit_breaker(&run).is_some(), "corrupt config.json must not clear persisted breaker");
+        std::fs::write(data.join("config.json"), r#"{"engine":"pion"}"#).unwrap();
+
+        // While tripped on same version+stamp, Invocation::Run stays on Node.
+        let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Node");
+        assert!(data::read_engine_circuit_breaker(&run).is_some(), "breaker file stays persisted during hysteresis");
+
+        // Upgrading stillfail-station-pion (new version) auto-resets the breaker and selects Pion.
+        write_fake_pion(&pion, "stillfail-station-pion 0.2.0 roles:whole commands:status");
+        let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Pion");
+        assert_eq!(data::read_engine_circuit_breaker(&run), None, "upgrade must clear persisted breaker");
+
+        // Re-trip on 0.2.0, then reconfigure config.json back to "node" -> clears persisted breaker.
+        let id2 = match pion_status_with_now(&dir, &data, None, None, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN, Instant::now()) {
+            data::PionStatus::Pion(id) => id,
+            other => panic!("expected PionStatus::Pion, got {other:?}"),
+        };
+        let mut record2 = record;
+        record2.pion_version = id2.version;
+        record2.pion_stamp = id2.stamp;
+        data::write_engine_circuit_breaker(&run, &record2).unwrap();
+        std::fs::write(data.join("config.json"), r#"{"engine":"node"}"#).unwrap();
+        let st = station_of_with(&dir, &data, Invocation::Run, None, None, false, PROBE_VERSION_WITHIN, PROBE_TIMEOUT_COOLDOWN).unwrap();
+        assert_eq!(st.engine_label(), "Node");
+        assert_eq!(data::read_engine_circuit_breaker(&run), None, "reconfiguring away from pion clears persisted breaker");
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
