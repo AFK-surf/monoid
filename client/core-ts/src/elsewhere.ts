@@ -8,6 +8,7 @@ import { parsePrompt } from "./history.ts";
 import { sentHead } from "./sent-from.ts";
 import * as format from "./format.ts";
 import { isOwnChannel } from "./titles.ts";
+import { hex, sha256, utf8 } from "./util.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -84,9 +85,54 @@ export type Said = {
 /// to), as the station lists it to the agent.
 export type Heard = { name: string; path: string; size: number };
 
-/// A Slack message as given to an agent, its words and the files the station listed after them ("Attached files:",
-/// station/src/agents/instructions.ts `messageForAgent`): those the chat draws as its files, not as words.
-export function heardFiles(text: string): { text: string; files: Heard[] } {
+/// Deterministic, path-safe filename inside `<workspace>/uploads` for a deferred platform file `(id, name)`,
+/// matching `station/src/store/schema.ts` `safeUploadName`.
+function safeUploadName(id: string, name: string): string {
+  const clean = (s: string) => Array.from(s).map((c) => (c === "\\" || c === "/" || c.codePointAt(0)! < 0x20 ? "_" : c)).join("");
+  const stem = clean(id) || "file";
+  const safeName = clean(name) || "attachment";
+  const full = `${stem}-${safeName}`;
+  if (utf8(full).length <= 200) return full;
+  const dot = safeName.lastIndexOf(".");
+  const ext = dot > 0 && utf8(safeName.slice(dot)).length <= 24 ? safeName.slice(dot) : "";
+  const hashTag = hex(sha256(utf8(full))).slice(0, 12);
+  const prefix = `${stem.slice(0, 48)}-${hashTag}`;
+  const room = Math.max(0, 196 - utf8(prefix + ext).length);
+  let cut = "";
+  for (const ch of safeName.slice(0, dot > 0 ? dot : safeName.length)) {
+    if (utf8(cut + ch).length > room) break;
+    cut += ch;
+  }
+  return cut ? `${prefix}-${cut}${ext}` : `${prefix}${ext}`;
+}
+
+const UNFETCHED_HEAD = /^Unfetched files(?: \(call chat_history with to="[^"]+" and fetch=\["<id>"\] to download what you need\))?:$/;
+const UNFETCHED_LINE = /^- id=(\S+) \((.+?)(?:, (\d+) bytes)?(?:, over 50 MB limit)?\)$/;
+
+/// Strips a trailing `Unfetched files...:\n- id=...` block added by `station/src/agents/instructions.ts` `messageForAgent`.
+function stripUnfetched(text: string): { text: string; files: Heard[] } {
+  const at = text.lastIndexOf("Unfetched files");
+  if (at < 0 || (at > 0 && !text.startsWith("\n\n", at - 2))) return { text, files: [] };
+  const nl = text.indexOf("\n", at);
+  if (nl < 0) return { text, files: [] };
+  const head = text.slice(at, nl);
+  if (!UNFETCHED_HEAD.test(head)) return { text, files: [] };
+  const body = text.slice(nl + 1);
+  if (body === "") return { text, files: [] };
+  const files: Heard[] = [];
+  for (const line of body.split("\n")) {
+    const m = UNFETCHED_LINE.exec(line);
+    if (!m) return { text, files: [] };
+    const id = m[1]!;
+    const name = m[2]!;
+    const size = m[3] !== undefined ? Number(m[3]) : 0;
+    files.push({ path: safeUploadName(id, name), name, size });
+  }
+  return { text: text.slice(0, Math.max(0, at - 2)), files };
+}
+
+/// Strips a trailing `Attached files:\n- /path (name, size bytes)` block added by `messageForAgent`.
+function stripAttached(text: string): { text: string; files: Heard[] } {
   const at = text.lastIndexOf("Attached files:\n");
   if (at < 0 || (at > 0 && !text.startsWith("\n\n", at - 2))) return { text, files: [] };
   const files: Heard[] = [];
@@ -96,6 +142,15 @@ export function heardFiles(text: string): { text: string; files: Heard[] } {
     files.push({ path: m[1]!, name: m[2]!, size: Number(m[3]) });
   }
   return { text: text.slice(0, Math.max(0, at - 2)), files };
+}
+
+/// A Slack message as given to an agent, its words and the files the station listed after them ("Attached files:" and/or
+/// "Unfetched files...", station/src/agents/instructions.ts `messageForAgent`): those the chat draws as its files, not
+/// as words.
+export function heardFiles(text: string): { text: string; files: Heard[] } {
+  const unfetched = stripUnfetched(text);
+  const attached = stripAttached(unfetched.text);
+  return { text: attached.text, files: [...attached.files, ...unfetched.files] };
 }
 
 /// What a transcript item says of Slack: what the agent sends there or was given from there (`said`), or the result of
@@ -118,7 +173,12 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
       // When it was said in Slack (its ts), else when the agent was given it.
       const ts = Number(m.ts);
       const to = m.thread ?? "";
-      return [{ i, k, out: false, call: null, user: m.user || null, who: m.name, at: Number.isFinite(ts) && ts > 0 ? Math.trunc(ts * 1000) : at, to, text: markdownOf(m.text), failed: false, refused: false }];
+      // Preserve raw station file trailers (`Attached files:` / `Unfetched files...`) verbatim so Slack mrkdwn
+      // transforms (e.g. `*` / `~` in filenames) never mangle attachment metadata.
+      const split = heardFiles(m.text);
+      const trailer = split.files.length > 0 ? m.text.slice(split.text.length) : "";
+      const rendered = split.files.length > 0 ? `${markdownOf(split.text)}${trailer}` : markdownOf(m.text);
+      return [{ i, k, out: false, call: null, user: m.user || null, who: m.name, at: Number.isFinite(ts) && ts > 0 ? Math.trunc(ts * 1000) : at, to, text: rendered, failed: false, refused: false }];
     });
     return said.length > 0 ? { said } : null;
   }

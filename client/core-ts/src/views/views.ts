@@ -5438,6 +5438,7 @@ export class Views implements Owner {
     // (pengxiao, 2026-11-16). The station's sessions read only once a file is not the hearer's.
     let others: J[] | null = null;
     const keeper = (path: string, hearer: J, key: string): string => {
+      if (!path.includes("/") && !path.includes("\\")) return key;
       const within = (ws: string | null) => ws !== null && ws !== "" && path.startsWith(`${ws}/`);
       if (within(str(get(hearer, "workspace")))) return key;
       others ??= arr(this.ok({ topic: "sessions", station }));

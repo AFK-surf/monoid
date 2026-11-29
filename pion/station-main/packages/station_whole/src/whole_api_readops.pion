@@ -2432,6 +2432,7 @@ pub fn handle_session_binary_get(
   thumb_port : Option[station_screens::ThumbPort],
   build_ver : String,
   port : WholeApiRuntimePort,
+  on_deferred_file : Option[(String, String, Bool, Bool) -> Result[Option[(String, String)], String]] = None,
 ) -> Option[station_http::HttpResponse] {
   if http_req.method != "GET" {
     return None
@@ -2543,9 +2544,34 @@ pub fn handle_session_binary_get(
   }
   let mime = ro_mime_of(file_path)
   let base_name = nodepath::basename(fs.sep, file_path)
-  let on_disk = match (fs.stat)(file_path) {
+  let mut on_disk = match (fs.stat)(file_path) {
     Some(st) => st.is_file()
     None => false
+  }
+
+  let serve_cached_thumb = fn(img_path : String, img_mime : String) -> Option[station_http::HttpResponse] {
+    match thumb_port {
+      Some(tp) => {
+        let thumbs_dir = nodepath::join(fs.sep, [data_dir, "thumbs"])
+        match (tp.thumbnail)(img_path, thumbs_dir, true) {
+          Some(th) => match (fs.stat)(th.path) {
+            Some(tst) => if tst.is_file() && tst.size <= SESSION_FILE_STREAMED_MAX {
+              return Some(binary_http_bounded_file(fs, th.path, tst.size, th.mime, build_ver, []))
+            }
+            None => ()
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    match (fs.stat)(img_path) {
+      Some(ist) => if ist.is_file() && ist.size <= SESSION_FILE_STREAMED_MAX {
+        return Some(binary_http_bounded_file(fs, img_path, ist.size, img_mime, build_ver, []))
+      }
+      None => ()
+    }
+    None
   }
 
   if act == "poster" {
@@ -2562,9 +2588,46 @@ pub fn handle_session_binary_get(
         if pst.is_file() && pst.size <= SESSION_FILE_STREAMED_MAX {
           return Some(binary_http_bounded_file(fs, poster_path, pst.size, "image/jpeg", build_ver, []))
         }
-        return Some(station_api::json_error(404, "no poster"))
       }
-      None => return Some(station_api::json_error(404, "no poster"))
+      None => ()
+    }
+    // Unfetched deferred platform video: fetch only the platform cover (`thumb_url`) when available; never download the video.
+    if !on_disk {
+      match on_deferred_file {
+        Some(cb) => match cb(key, base_name, true, true) {
+          Ok(Some((cpath, cmime))) => match serve_cached_thumb(cpath, cmime) {
+            Some(resp) => return Some(resp)
+            None => ()
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    return Some(station_api::json_error(404, "no poster"))
+  }
+
+  if !on_disk {
+    // Deferred platform attachment: `thumb=1` fetches only the platform thumbnail when available;
+    // opening/previewing/downloading fetches the original on demand into `<workspace>/uploads/<base>`.
+    match on_deferred_file {
+      Some(cb) => {
+        let want_thumb = act == "files" && http_req.query_get("thumb") == Some("1")
+        match cb(key, base_name, want_thumb, false) {
+          Ok(Some((tpath, tmime))) => match serve_cached_thumb(tpath, tmime) {
+            Some(resp) => return Some(resp)
+            None => ()
+          }
+          Ok(None) => {
+            on_disk = match (fs.stat)(file_path) {
+              Some(st) => st.is_file()
+              None => false
+            }
+          }
+          Err(e) => return Some(station_api::json_error(502, e))
+        }
+      }
+      None => ()
     }
   }
 

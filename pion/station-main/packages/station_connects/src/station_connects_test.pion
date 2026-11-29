@@ -1407,6 +1407,9 @@ test "Slack, Feishu, and Group file upload & download parity" {
     name: "shot.png",
     size: i64(7),
     url: Some("https://files.slack.com/files-pri/T1-F1/shot.png"),
+    thumb_url: None,
+    width: None,
+    height: None,
   }
   match sl.download_file(strp, sfile) {
     Ok(b) => debug_assert(b.to_string() == "PNGDATA", "slack redirect download succeeded")
@@ -1478,6 +1481,9 @@ test "Slack, Feishu, and Group file upload & download parity" {
     name: "a.png",
     size: i64(10),
     url: Some("feishu:image:om_src:img_v3_1"),
+    thumb_url: None,
+    width: None,
+    height: None,
   }
   match fs.download_file(ftr, f_in) {
     Ok(b) => debug_assert(b.to_string() == "FEISHU_IMG", "feishu download retried after token expiry")
@@ -1506,11 +1512,14 @@ test "Slack, Feishu, and Group file upload & download parity" {
     name: "doc.txt",
     size: i64(10),
     url: Some("s_space1/deadbeef"),
+    thumb_url: None,
+    width: None,
+    height: None,
   }
   match grp.download_file(gtr, g_in) {
     Ok(b) => debug_assert(b.to_string() == "GROUP_FILE", "group download succeeded")
     Err(e) => debug_assert(false, "group download failed: " + e)
   }
   debug_assert(str_contains(gm.http_reqs[0].url, "/spaces/s_space1/files/deadbeef"), "group download hit anchor file URL")
-  debug_assert(grp.download_file(gtr, InboundFile::{ id: "x", name: "x", size: i64(1), url: Some("badurl") }) is Err(_), "group rejects malformed url")
+  debug_assert(grp.download_file(gtr, InboundFile::{ id: "x", name: "x", size: i64(1), url: Some("badurl"), thumb_url: None, width: None, height: None }) is Err(_), "group rejects malformed url")
 }

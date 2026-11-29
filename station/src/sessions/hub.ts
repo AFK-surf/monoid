@@ -41,7 +41,8 @@ import { iso, sessionPlaces } from "../read/transcript.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, deferredFileId, MANUAL, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees } from "../store/rows.ts";
 import { isNotice, markNotice } from "./chat.ts";
@@ -146,24 +147,18 @@ export interface ColdStorage {
 /// The most of a shared file the station fetches, as much as an agent may attach.
 export const MAX_INBOUND_FILE = 50 * 1024 * 1024;
 
-/// Deterministic, path-safe filename inside `<workspace>/uploads` for a platform file `(id, name)`.
-function safeUploadName(id: string, name: string): string {
-  const clean = (s: string) => Array.from(s).map((c) => (c === "\\" || c === "/" || c.codePointAt(0)! < 0x20 ? "_" : c)).join("");
-  const stem = clean(id) || "file";
-  const safeName = clean(name) || "attachment";
-  const full = `${stem}-${safeName}`;
-  if (Buffer.byteLength(full, "utf8") <= 200) return full;
-  const dot = safeName.lastIndexOf(".");
-  const ext = dot > 0 && Buffer.byteLength(safeName.slice(dot), "utf8") <= 24 ? safeName.slice(dot) : "";
-  const hashTag = createHash("sha256").update(full).digest("hex").slice(0, 12);
-  const prefix = `${stem.slice(0, 48)}-${hashTag}`;
-  const room = Math.max(0, 196 - Buffer.byteLength(prefix + ext, "utf8"));
-  let cut = "";
-  for (const ch of safeName.slice(0, dot > 0 ? dot : safeName.length)) {
-    if (Buffer.byteLength(cut + ch, "utf8") > room) break;
-    cut += ch;
+/// Detects image format from magic bytes for cached platform thumbnails/video covers.
+function sniffImageFormat(bytes: Uint8Array): { ext: string; type: string } {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { ext: "png", type: "image/png" };
   }
-  return cut ? `${prefix}-${cut}${ext}` : `${prefix}${ext}`;
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+    return { ext: "webp", type: "image/webp" };
+  }
+  if (bytes.length >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return { ext: "gif", type: "image/gif" };
+  }
+  return { ext: "jpg", type: "image/jpeg" };
 }
 
 /// Ephemeral end-to-end secrets (`group/surface.ts` `secret:<id>`) live only in RAM for a single immediate read and
@@ -1456,6 +1451,8 @@ export class Hub {
 
   /// In-flight platform downloads keyed by `${scope}\0${file.id}`, coalescing concurrent fetches on this station.
   private readonly downloading = new Map<string, Promise<{ name: string; size: number; path: string }>>();
+  /// In-flight platform thumbnail/poster downloads keyed by `${scope}\0${fileId}\0${thumbUrl}`.
+  private readonly downloadingThumbs = new Map<string, Promise<{ path: string; type: string }>>();
 
   /// A message that quotes one the conversation does not have (Feishu's 回复, `InboundMessage.quoted`) brings it in:
   /// its words as a blockquote before the message's, its files deferred before the message's own.
@@ -1597,6 +1594,59 @@ export class Hub {
       this.store.resolveDeferredFile(thread.id, id, attachment);
     }
     return attachment;
+  }
+
+  /// Session-scoped lookup of a deferred platform file by its deterministic upload basename (`safeUploadName`).
+  deferredFileForSession(key: string, uploadName: string): { thread: ThreadRow; connect: string; file: DeferredFileRow } | null {
+    return this.store.deferredFileForSession(key, uploadName);
+  }
+
+  /// Fetches only a platform-hosted thumbnail or video cover (`file.thumbUrl`) into `<data>/thumbs` without
+  /// downloading the original file or resolving `deferred_files`. Deduplicated on disk and single-flight in memory.
+  async downloadDeferredThumb(key: string, thread: ThreadRow, connect: string, file: DeferredFileRow): Promise<{ path: string; type: string } | null> {
+    const thumbUrl = typeof file.thumbUrl === "string" ? file.thumbUrl : "";
+    if (thumbUrl === "") return null;
+    const fileId = deferredFileId(file);
+    const scope = this.downloadScope(key, thread.surface);
+    const thumbs = thumbsDir(this.config().dataDir);
+    const hash = createHash("sha256").update(`${scope}\0${fileId}\0${thumbUrl}`).digest("hex").slice(0, 32);
+    const base = join(thumbs, `deferred-${hash}`);
+    for (const [ext, type] of [
+      ["jpg", "image/jpeg"],
+      ["png", "image/png"],
+      ["webp", "image/webp"],
+      ["gif", "image/gif"],
+    ] as const) {
+      const p = `${base}.${ext}`;
+      if ((await stat(p).catch(() => null))?.isFile()) return { path: p, type };
+    }
+    const flightKey = `${scope}\0${fileId}\0${thumbUrl}`;
+    const existing = this.downloadingThumbs.get(flightKey);
+    if (existing !== undefined) return existing;
+    const chat = this.chat(connect);
+    const work = (async () => {
+      if (!chat.download) throw new Error("this platform does not give files");
+      const bytes = await chat.download({ id: `${fileId}:thumb`, name: file.name, size: 0, url: thumbUrl });
+      if (bytes.length === 0 || bytes.length > MAX_INBOUND_FILE) throw new Error("invalid thumbnail size");
+      const fmt = sniffImageFormat(bytes);
+      const destPath = `${base}.${fmt.ext}`;
+      await mkdir(thumbs, { recursive: true });
+      const part = `${destPath}.part-${randomBytes(4).toString("hex")}`;
+      try {
+        await writeFile(part, bytes);
+        await rename(part, destPath);
+      } catch (error) {
+        await rm(part, { force: true }).catch(() => {});
+        throw error;
+      }
+      return { path: destPath, type: fmt.type };
+    })();
+    this.downloadingThumbs.set(flightKey, work);
+    try {
+      return await work;
+    } finally {
+      if (this.downloadingThumbs.get(flightKey) === work) this.downloadingThumbs.delete(flightKey);
+    }
   }
 
   /// Fetches explicit files (e.g. `slack_api save_files`) into the session's uploads with station-level deduplication.

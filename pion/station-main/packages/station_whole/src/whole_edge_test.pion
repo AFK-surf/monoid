@@ -2009,6 +2009,9 @@ test "ConnectsOsRuntime Comma outbound task.post + task.posted_file & inbound mu
     name: "image.png",
     size: (dl_chunk_1.length() + dl_chunk_2.length()).to_int64(),
     url: Some(loc_url),
+    thumb_url: None,
+    width: None,
+    height: None,
   }
   match rt.download_file("cm-live", in_file) {
     Ok(b) => edge_assert(b.to_string() == "CHUNK-ONE-CHUNK-TWO")
@@ -2021,6 +2024,9 @@ test "ConnectsOsRuntime Comma outbound task.post + task.posted_file & inbound mu
     name: "huge.bin",
     size: (CONNECTS_MAX_ATTACHMENT_BYTES + 1).to_int64(),
     url: Some(loc_url),
+    thumb_url: None,
+    width: None,
+    height: None,
   }
   edge_assert(rt.download_file("cm-live", huge) is Err(_))
 

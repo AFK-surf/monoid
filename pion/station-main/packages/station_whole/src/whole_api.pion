@@ -2349,7 +2349,28 @@ pub fn WholeApi::new(
     waiting_tracker_factory: waiting_tracker_factory,
     transfers: shared_transfers,
     session_binary_fn: Some(fn(hreq : station_http::HttpRequest, v : station_api::Viewer) -> Option[station_http::HttpResponse] {
-      handle_session_binary_get(hreq, v, seen_store, agents, thumb_port, auth_policy.station_build, runtime_port)
+      let on_def = Some(fn(skey : String, bname : String, want_thumb : Bool, poster_only : Bool) -> Result[Option[(String, String)], String] {
+        match agents.deferred_file_for_session(whole_store, skey, bname) {
+          None => Ok(None)
+          Some(def) => {
+            if poster_only {
+              return if def.thumb_url.is_some() {
+                agents.download_deferred_thumb(whole_store, skey, def)
+              } else {
+                Ok(None)
+              }
+            }
+            if want_thumb && def.thumb_url.is_some() {
+              return agents.download_deferred_thumb(whole_store, skey, def)
+            }
+            match agents.fetch_deferred_file_for_session(whole_store, skey, def, request_now_cell[0]) {
+              Ok(_) => Ok(None)
+              Err(e) => Err(e)
+            }
+          }
+        }
+      })
+      handle_session_binary_get(hreq, v, seen_store, agents, thumb_port, auth_policy.station_build, runtime_port, on_deferred_file=on_def)
     }),
     session_plan_fn: Some(fn(hreq : station_http::HttpRequest, v : station_api::Viewer, sid : Int64) -> SessionFilePlan {
       plan_daemon_session_file(hreq, v, seen_store, agents, runtime_port, sid)
