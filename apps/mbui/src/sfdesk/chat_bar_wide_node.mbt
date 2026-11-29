@@ -1094,6 +1094,68 @@ fn wide_bar_keys(
           me.val = Some(button)
         },
       )
+      // Collaborative bookmarks side-panel toggle (when experimental `bookmarks` switch is ON)
+      k.show(
+        at_once=true,
+        fn() { @sfbase.bookmarks_feature.get() && view().bind(fn(v) { v.thread }) is Some(_) },
+        fn(bm_slot) {
+          let count = fn() -> (Int, Int) {
+            match view().bind(fn(v) { v.thread }) {
+              Some(th) => {
+                let list = @sfbase.chat_bookmarks_of(src, r, th)
+                let mut unreads = 0
+                for b in list {
+                  if b.unread && !b.resolved {
+                    unreads += 1
+                  }
+                }
+                (list.length(), unreads)
+              }
+              None => (0, 0)
+            }
+          }
+          @sf.action_box_node(
+            bm_slot,
+            fn() { @sf.t("web-main.bookmarks.title") },
+            fn(_) { side_toggle(src, r, "bookmarks") },
+            fn(btn) {
+              btn
+              .row(Is(true))
+              .min_width(Is(Some(32.0)))
+              .height(Is(Some(32.0)))
+              .padding(Is((8.0, 0.0, 8.0, 0.0)))
+              .gap(Is(4.0))
+              .radius(Is(1.0e6))
+              .lines_up(Is(Some(Middle)))
+              .lies_along(Is(Middle))
+              .ground(By(fn() {
+                if btn.pointed_in() {
+                  @sf.theme().p.hover
+                } else if count().1 > 0 {
+                  @sfpages.bm_tint_ground()
+                } else {
+                  0L
+                }
+              }))
+              |> ignore
+              @sfpages.bm_icon_node(
+                btn,
+                15.0,
+                tint=fn() { if count().1 > 0 { @sfpages.bm_terracotta() } else { @sf.theme().p.text } },
+              )
+              btn.show(at_once=true, fn() { count().0 > 0 }, fn(cw) {
+                @sf.words_node(
+                  cw,
+                  fn() { count().0.to_string() },
+                  fn() { if count().1 > 0 { bmd_topbar_count_accent } else { bmd_topbar_count_muted } },
+                )
+                |> ignore
+              })
+            },
+          )
+          |> ignore
+        },
+      )
       // what it is (its info's popover beside it: chat_pops_node's), what is done with it ("…": the menu a row of the sidebar has)
       k.box(fn(b) {
         let button = @sf.icon_button_node(b, "info", fn() { @sf.t("web-pages.chat.info") }, fn() {

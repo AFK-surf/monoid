@@ -23,6 +23,8 @@ export type Effect =
   | { kind: "memory" }
   /// The workspace's presets on the station (the `presets` topic): read again.
   | { kind: "presets" }
+  /// A chat's collaborative bookmarks (`chatBookmarks` & `workspaceBookmarks` topics): read again.
+  | { kind: "bookmarks"; thread: number }
   /// What moves to another station (the `stationMove` topic): read again where shown.
   | { kind: "move" }
   | { kind: "identity" }
@@ -112,6 +114,11 @@ export const PARAMS: Record<string, string> = {
   "chat.rename": "session?:string title?:string thread?:number",
   "chat.regenerateTitle": "thread:number",
   "chat.selectionIntent": "thread:number selection:string messageTs?:string author?:string",
+  "bookmark.create": "thread:number anchorSeq:number anchorTs?:string quote?:string title?:string comment?:string mentions?:strings",
+  "bookmark.comment": "thread:number bookmarkId:string text:string mentions?:strings",
+  "bookmark.resolve": "thread:number bookmarkId:string resolved:boolean",
+  "bookmark.read": "thread:number bookmarkId:string",
+  "bookmark.delete": "thread:number bookmarkId:string",
   "chat.pin": "pinned?:boolean session:string",
   "chat.relayPlaces": "thread:number",
   "chat.relay": "thread:number connect?:string channel?:string link?:string note?:string join?:boolean",
@@ -524,6 +531,35 @@ function stationOp(name: string, params: unknown): Request | null {
     case "chat.selectionIntent": {
       const thread = p.u64("thread");
       return op("POST", () => `/threads/${thread}/selection-intent`, p.pick(["selection", "messageTs", "author"]), NONE);
+    }
+    case "bookmark.create": {
+      const thread = p.u64("thread");
+      return op(
+        "POST",
+        () => `/threads/${thread}/bookmarks`,
+        { anchorSeq: p.u64("anchorSeq"), ...p.pick(["anchorTs", "quote", "title", "comment", "mentions"]) },
+        { kind: "bookmarks", thread },
+      );
+    }
+    case "bookmark.comment": {
+      const thread = p.u64("thread");
+      const bid = p.at("bookmarkId");
+      return op("POST", () => `/threads/${thread}/bookmarks/${bid}/comments`, p.pick(["text", "mentions"]), { kind: "bookmarks", thread });
+    }
+    case "bookmark.resolve": {
+      const thread = p.u64("thread");
+      const bid = p.at("bookmarkId");
+      return op("POST", () => `/threads/${thread}/bookmarks/${bid}/resolve`, { resolved: p.bool("resolved") }, { kind: "bookmarks", thread });
+    }
+    case "bookmark.read": {
+      const thread = p.u64("thread");
+      const bid = p.at("bookmarkId");
+      return op("POST", () => `/threads/${thread}/bookmarks/${bid}/read`, {}, { kind: "bookmarks", thread });
+    }
+    case "bookmark.delete": {
+      const thread = p.u64("thread");
+      const bid = p.at("bookmarkId");
+      return op("DELETE", () => `/threads/${thread}/bookmarks/${bid}`, null, { kind: "bookmarks", thread });
     }
     case "chat.pin":
       return op(p.bool("pinned") ? "PUT" : "DELETE", () => `/sessions/${p.at("session")}/pin`, null, session("session"));

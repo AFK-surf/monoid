@@ -28,7 +28,7 @@ priv struct MessageFilesAt {
 /// hold as to a right click. No line where nothing is before them; none of them where it offers nothing.
 fn message_items_after(items : Array[@sf.MenuItem?], share : () -> MessageShare?) -> Unit {
   guard @signals.untracked(share) is Some(s) else { return }
-  let more = @sfbase.message_items(@signals.untracked(s.link), "", s.go)
+  let more = @sfbase.message_items(@signals.untracked(s.link), "", s.go, bookmark=s.bookmark)
   guard !more.is_empty() else { return }
   if !items.is_empty() {
     items.push(None)

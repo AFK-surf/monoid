@@ -3920,6 +3920,9 @@ export class StationsSync {
         case "presets":
           reads.push([this.#presetsQueueKey(address), this.#presets(address)]);
           break;
+        case "bookmarks":
+          this.#core.bookmarks?.onLocalEffect(address, effect.thread);
+          break;
         // A move or a move back asked: what it stands at read again where shown (its station tells the rest as it goes).
         case "move":
           this.#movesShown(address);

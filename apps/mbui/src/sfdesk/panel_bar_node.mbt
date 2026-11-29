@@ -68,6 +68,8 @@ fn side_mark_of(src : Source, r : ChatRef, v : ChatView?, tab : String) -> SideM
       "photo"
     } else if tab == "subchats" {
       "spawned"
+    } else if tab == "bookmarks" {
+      "pin"
     } else {
       "chats"
     },
@@ -595,6 +597,9 @@ fn side_mode_menu_open(
       if v.bind(fn(cv) { cv.thread }) is Some(_) {
         add_tab(@sf.t("web-main.things.title"), "photo", "things")
         add_tab(@sf.t("web-main.letters.title"), "chats", "letters")
+        if @sfbase.bookmarks_feature.get() {
+          add_tab(@sf.t("web-main.bookmarks.title"), "pin", "bookmarks")
+        }
       }
       match v {
         Some(cv) if !cv.opened.is_empty() => add_tab(@sf.t("web-pages.chat.subchats"), "spawned", "subchats")

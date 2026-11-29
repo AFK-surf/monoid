@@ -527,7 +527,10 @@ fn rail_place_node(
   |> ignore
   let on = fn() {
     match ws() {
-      Some(w) => rail_lit(src, w, place) || (place == "attention" && wide.attention_open.get())
+      Some(w) =>
+        rail_lit(src, w, place) ||
+        (place == "attention" && wide.attention_open.get()) ||
+        (place == "bookmarks" && @sfbase.bookmark_inbox_open.get())
       None => false
     }
   }
@@ -550,13 +553,13 @@ fn rail_place_node(
     guard ws() is Some(w) else { return }
     // the lit place pressed again (not 待处理, a panel; not 看板, its board brought over) where its list is away from
     // its top: that list back to its top, as a platform's tab pressed again (back_to_top.mbt); at its top, as follows
-    if rail_lit(src, w, place) && place != "attention" && place != "board" && rail_back_to_top(lit_place()) {
+    if rail_lit(src, w, place) && place != "attention" && place != "bookmarks" && place != "board" && rail_back_to_top(lit_place()) {
       return
     }
     // the lit place pressed again (not 待处理, a panel): its sidebar folded or opened, not gone to; folded so with the
     // pointer on the rail, it is shown a while; on the tape, the page brought over
     // (看板 pressed again: its board brought over on the tape, board_go's)
-    if rail_lit(src, w, place) && place != "attention" && place != "board" && !place_bare_now(lit_place()) {
+    if rail_lit(src, w, place) && place != "attention" && place != "bookmarks" && place != "board" && !place_bare_now(lit_place()) {
       if wide.crowded {
         wide.peeking.set(!wide.peeking.get())
       } else {
@@ -567,7 +570,7 @@ fn rail_place_node(
       rail_go_told(src, w, place, fn(_, g) { g() })
       // (pressed into a place whose sidebar is folded: shown a while from the start, as an explicit press on the rail
       // should not wait for hover dwell)
-      wide.peek_next.set(!place_bare_now(place) && place != "attention" && place != "board")
+      wide.peek_next.set(!place_bare_now(place) && place != "attention" && place != "bookmarks" && place != "board")
     }
   }
   // what wants the person in a list, as its rows' marks: while the sidebar is folded (open, the rows show it;
@@ -595,6 +598,15 @@ fn rail_place_node(
       None => false
     }
   }
+  let bm_unread = fn() -> Int {
+    if place != "bookmarks" || !@sfbase.bookmarks_feature.get() {
+      return 0
+    }
+    match ws() {
+      Some(w) => @sfbase.workspace_bookmarks_of(src, w.id).1
+      None => 0
+    }
+  }
   let key = rail_key_node(item, tips, at, on, label, press, fn(k) {
     if place == "stations" {
       // the stations at a glance (20)
@@ -611,6 +623,12 @@ fn rail_place_node(
         fn() { t().p.red },
       )
       |> ignore
+    } else if place == "bookmarks" {
+      @sfpages.bm_icon_node(
+        k.sq,
+        rail_icon_size,
+        tint=fn() { if bm_unread() > 0 { @sfpages.bm_terracotta() } else { (k.ink)() } },
+      )
     } else {
       @sf.icon_node(k.sq, rail_icon(place), rail_icon_size, By(k.ink)) |> ignore
     }
@@ -622,6 +640,39 @@ fn rail_place_node(
     k.sq.show(dot, fn(m) {
       m.over(Is(true)) |> ignore
       rail_hung_node(m, at, fn() { 1.0 }, rail_dot_node, under?, glass?)
+    })
+    k.sq.show(fn() { bm_unread() > 0 }, fn(m) {
+      m.over(Is(true)) |> ignore
+      rail_hung_node(
+        m,
+        at,
+        fn() { 1.0 },
+        fn(ring) {
+          ring.box(fn(pill) {
+            pill
+            .min_width(Is(Some(16.0)))
+            .height(Is(Some(16.0)))
+            .padding(Is((4.0, 0.0, 4.0, 0.0)))
+            .radius(Is(1.0e6))
+            .ground(By(@sfpages.bm_terracotta))
+            .lines_up(Is(Some(Middle)))
+            .lies_along(Is(Middle))
+            |> ignore
+            @sf.words_node(
+              pill,
+              fn() {
+                let n = bm_unread()
+                if n > 9 { "9+" } else { n.to_string() }
+              },
+              fn() { bmd_badge_count_words },
+            )
+            |> ignore
+          })
+          |> ignore
+        },
+        under?,
+        glass?,
+      )
     })
   })
   // right clicked, the rail's menu beside it (its key's: the node a press there finds)

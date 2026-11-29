@@ -328,7 +328,25 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE TABLE IF NOT EXISTS handover_in (" +
   "  id TEXT PRIMARY KEY, ctx TEXT NOT NULL" +
-  ");"
+  ");" +
+  "CREATE TABLE IF NOT EXISTS thread_bookmarks (" +
+  "  id TEXT PRIMARY KEY, thread INTEGER NOT NULL, anchor_seq INTEGER NOT NULL, anchor_ts TEXT NOT NULL DEFAULT ''," +
+  "  quote TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL," +
+  "  created_by_name TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, mentions TEXT NOT NULL DEFAULT '[]'," +
+  "  resolved_at INTEGER, resolved_by TEXT, updated_at INTEGER NOT NULL" +
+  ");" +
+  "CREATE INDEX IF NOT EXISTS thread_bookmarks_by_thread ON thread_bookmarks (thread, updated_at DESC);" +
+  "CREATE INDEX IF NOT EXISTS thread_bookmarks_updated ON thread_bookmarks (updated_at DESC);" +
+  "CREATE TABLE IF NOT EXISTS thread_bookmark_comments (" +
+  "  id TEXT PRIMARY KEY, bookmark_id TEXT NOT NULL, thread INTEGER NOT NULL, author TEXT NOT NULL," +
+  "  author_name TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, mentions TEXT NOT NULL DEFAULT '[]'," +
+  "  created_at INTEGER NOT NULL" +
+  ");" +
+  "CREATE INDEX IF NOT EXISTS thread_bookmark_comments_bm ON thread_bookmark_comments (bookmark_id, created_at ASC);" +
+  "CREATE TABLE IF NOT EXISTS thread_bookmark_reads (" +
+  "  bookmark_id TEXT NOT NULL, viewer TEXT NOT NULL, read_at INTEGER NOT NULL, PRIMARY KEY (bookmark_id, viewer)" +
+  ");" +
+  "CREATE INDEX IF NOT EXISTS thread_bookmark_reads_viewer ON thread_bookmark_reads (viewer, bookmark_id);"
 }
 
 pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"

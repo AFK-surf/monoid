@@ -255,12 +255,15 @@ fn lists_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
       }
     },
     before: fn(filter, view) {
-      let parts : Array[@sfpages.NodePart] = @sfpages.restart_interrupted_parts(src, view, fn() {
+      let parts : Array[@sfpages.NodePart] = sidebar_bookmarks_parts(src, workspace)
+      for p in @sfpages.restart_interrupted_parts(src, view, fn() {
         match workspace() {
           Some(w) => @sfbase.chats_of(src, w.id, filter).0
           None => None
         }
-      })
+      }) {
+        parts.push(p)
+      }
       if @sfpages.stale_build_card_shown() {
         parts.push({ key: "stale-build-card", make: fn(p) { @sfpages.stale_build_card_node(p, src) } })
       }

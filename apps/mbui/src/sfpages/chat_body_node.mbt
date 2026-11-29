@@ -1776,7 +1776,10 @@ fn chat_body_node(
       foot=fn(f) {
         match to {
           // (对话目录's rail at the list's right, in its middle, where the page leaves it room)
-          Some(r) => chat_rail_node(f, src, r, jump, here.view, width, top, o, here.tips, here.stint, scroll~, room=foot, bar=cover)
+          Some(r) => {
+            chat_rail_node(f, src, r, jump, here.view, width, top, o, here.tips, here.stint, scroll~, room=foot, bar=cover)
+            chat_bookmark_rail_flags_node(f, src, r, here.view, width, cover, o)
+          }
           None => ()
         }
         f.box(fn(g) { g.height(By(fn() { Some(foot()) })) |> ignore }) |> ignore
@@ -1953,6 +1956,10 @@ fn chat_body_node(
       chat_quote_node(v, src, r, here, list)
       // (experimental: pinned selection-intent replies floating at the top-right of the chat)
       pinned_intents_node(v, src, r.station + ":" + r.session)
+      // (experimental: collaborative bookmarks — top @you jump pill, create popover, floating human-only mini-IM)
+      chat_bookmark_top_pill_node(v, src, r, here.view, cover)
+      chat_bookmark_create_overlay_node(v, src, r, cover)
+      chat_bookmark_pop_overlay_node(v, src, r, cover)
       // (a picture's 复制图片 chosen in its menu: read whole and put on the clipboard)
       menus_image_node(v)
       // something sent from here into the chat (words, an answer picked on a card: sfbase's sent_here_told), read up
@@ -2338,6 +2345,9 @@ fn chat_body_row(
       KLine => frame(fn(b) { unread_line_node(b) |> ignore })
       KNewer => frame(fn(b) { pages_coming_node(b, fn() { false }) |> ignore })
       KMine => {
+        if slice() == 0 {
+          message_bookmark_beacon_node(p, src, to, here, side, fn() { m().seq })
+        }
         // (on its way, or the core's message that took it over: one row, its words' node kept as it is taken over)
         let out = fn() -> Outgoing? {
           match entry() {
@@ -2391,9 +2401,16 @@ fn chat_body_row(
         |> ignore
         notice_said_node(p, src, here, key, side, top, m, keeps.opened, keeps.copied) |> ignore
       }
-      KPerson =>
+      KPerson => {
+        if slice() == 0 {
+          message_bookmark_beacon_node(p, src, to, here, side, fn() { m().seq })
+        }
         person_said_node(p, src, here, key, side, top, m, found~, found_at~, lit~, share=message_share_of(src, here, m), stick_top?) |> ignore
-      KAgent =>
+      }
+      KAgent => {
+        if slice() == 0 {
+          message_bookmark_beacon_node(p, src, to, here, side, fn() { m().seq })
+        }
         agent_said_node(p, src, here, whole_key, side, top, m, found~, found_at~, lit~, share=message_share_of(src, here, m), core~, ask_sought=fn() { jump.asked_card.get() == whole_key() }, out_of=out_plan(), piece=piece_now, stick_top?, across_of=fn(b) {
           // (by the message it is of now, followed: a block taken for another's row scrolls that one's table across)
           // (a long table's alone, cut a few rows a piece: one in a block scrolls across on its own, the list's)
@@ -2412,6 +2429,7 @@ fn chat_body_row(
             None
           }
         }) |> ignore
+      }
       KSent => {
         let s0 = match @signals.untracked(entry) {
           Sent(s) => s

@@ -158,6 +158,38 @@ fn chat_intent_take(
 }
 
 ///|
+/// Open the collaborative bookmark creator anchored at message `m` with picked passage `p` and clear selection.
+fn chat_bookmark_of(
+  src : Source,
+  r : ChatRef,
+  thread : Double,
+  p : @ui.WordsPicked,
+  m : Message,
+  whole? : Bool = false,
+) -> Unit {
+  let quote = chat_picked_words(p, m, whole).trim(chars=" \n\t").to_owned()
+  let author = if m.mine { @sf.t("web-main.chat.you") } else { m.by.name }
+  let people = @sfbase.bookmark_people_of(src, r)
+  @sfbase.open_bookmark_create(r, thread, m.seq, m.ts, quote, author, people)
+  @ui.picked_let_go()
+}
+
+///|
+/// Open collaborative bookmark creator for the current selection in `rows`.
+fn chat_bookmark_take(
+  v : @view.View,
+  src : Source,
+  r : ChatRef,
+  here : MessageNodeHere,
+  rows : ChatBodyList,
+) -> Unit {
+  guard @signals.untracked(fn() { (chat_picked_message(v, rows), (here.view)().thread) }) is (Some((p, m)), Some(thread)) else {
+    return
+  }
+  chat_bookmark_of(src, r, thread, p, m)
+}
+
+///|
 /// What is picked of message `m` as `p` says it, or all of its words where all of it was picked (`whole`: 全选 over a
 /// finger's pick): those as the message has them, not what its rows drawn round what shows hold of them (a long
 /// message's pieces past them made of none, its words picked of them cut short).
@@ -255,6 +287,18 @@ fn chat_quote_node(
           press: fn() { chat_quote_of(src, draft, p, m, whole~) },
         },
       ]
+      if @sfbase.bookmarks_feature.get() {
+        match @signals.untracked(fn() { (here.view)().thread }) {
+          Some(thread) =>
+            items.push({
+              label: @sf.t("web-main.bookmarks.createAction"),
+              icon: "pin",
+              mark: false,
+              press: fn() { chat_bookmark_of(src, r, thread, p, m, whole~) },
+            })
+          None => ()
+        }
+      }
       if @sfbase.selection_intent_feature.get() {
         match @signals.untracked(fn() { (here.view)().thread }) {
           Some(thread) =>
@@ -318,7 +362,7 @@ fn chat_quote_node(
                   @sfbase.message_more.set("")
                 }
               }
-              let menu_items = @sfbase.message_items(link, words, s.go).map(fn(it) {
+              let menu_items = @sfbase.message_items(link, words, s.go, bookmark=s.bookmark).map(fn(it) {
                 it.map(fn(mi) {
                   @sf.MenuItem::{
                     ..mi,
@@ -364,11 +408,12 @@ fn chat_quote_node(
           return None
         }
         chat_quotable(v, rows).map(fn(q) {
-          (q.0.made, q.0.ends_in, @sfbase.selection_intent_feature.get() && (here.view)().thread is Some(_))
+          let has_th = (here.view)().thread is Some(_)
+          (q.0.made, q.0.ends_in, @sfbase.selection_intent_feature.get() && has_th, @sfbase.bookmarks_feature.get() && has_th)
         })
       },
       fn(holds, made) {
-        guard made is Some((_, _, with_intent)) && @signals.untracked(fn() { chat_quotable(v, rows) }) is Some((p, _)) else {
+        guard made is Some((_, _, with_intent, with_bookmark)) && @signals.untracked(fn() { chat_quotable(v, rows) }) is Some((p, _)) else {
           return
         }
         guard @ui.view_tree().bind(fn(tree) { tree.view_of(p.ends_in) }) is Some(end) && !end.shown_nowhere() else {
@@ -381,6 +426,15 @@ fn chat_quote_node(
             fn(_) { chat_quote_take(v, src, draft, rows) },
           ),
         ]
+        if with_bookmark {
+          actions.push(
+            @sf.pick_bar_action(
+              fn() { @sf.t("web-main.bookmarks.createAction") },
+              icon="pin",
+              fn(_) { chat_bookmark_take(v, src, r, here, rows) },
+            ),
+          )
+        }
         if p.text.trim(chars=" \n\t\r") != "" {
           actions.push(
             @sf.pick_bar_action(

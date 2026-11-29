@@ -42,7 +42,7 @@ function sameSaid(a: Value | undefined, b: Value | undefined): boolean {
 
 /// The topics a chat's page holds, named by its station and its thread (a chat's also by its session): where the chat
 /// went to another station (views/moved.ts), each is its copy's there (`#movedTo`), the page's own topic all along.
-const OF_A_CHAT = new Set(["chat", "thread", "letters", "chatLetters", "chatThings", "chatOutline", "chatJobs", "chatSubchats", "imageNear"]);
+const OF_A_CHAT = new Set(["chat", "thread", "letters", "chatLetters", "chatThings", "chatOutline", "chatBookmarks", "chatJobs", "chatSubchats", "imageNear"]);
 
 /// The prefix of the keys of chats asked for here and not made yet (views/local.ts PENDING_PREFIX): none moved.
 const PENDING = "new:";

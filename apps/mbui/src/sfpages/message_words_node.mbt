@@ -948,6 +948,13 @@ fn message_share_of(src : Source, here : MessageNodeHere, m : () -> Message) -> 
         link: fn() { @sfbase.message_link(here.station, here.session, m().seq) },
         words: fn() { m().text },
         go: fn() { open_publish(src, message_node_ref(here), thread, picked=Some(@signals.untracked(m).seq)) },
+        bookmark: Some(fn() {
+          let cur = @signals.untracked(m)
+          let r = message_node_ref(here)
+          let author = if cur.mine { @sf.t("web-main.chat.you") } else { cur.by.name }
+          let people = @sfbase.bookmark_people_of(src, r)
+          @sfbase.open_bookmark_create(r, thread, cur.seq, cur.ts, cur.text, author, people)
+        }),
       })
     None => None
   }

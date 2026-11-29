@@ -351,6 +351,10 @@ pub fn open_fixture_mode(mode : String) -> Unit {
     open_chat(rich)
     // the cards' states (chat_fixture.mbt): chat-cards, chat-answering
     open_cards_fixture(mode)
+  } else if mode == "bookmarks-outside" || mode == "bookmarks-inbox" {
+    open_chat({ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow" })
+  } else if mode.has_prefix("bookmarks-") {
+    open_chat(rich)
   }
   // what comes and goes, every kind of it (downloads_fixture.mbt fix_transfers): over Home its card on a small screen,
   // its chip in the sidebar's foot on a wide one, their list open (transfers.mbt); 本机缓存 with what is being brought
@@ -581,6 +585,36 @@ pub fn open_fixture_src(mode : String, src : Source) -> Unit {
     @sfbase.remote_tab_open(src, "ws1", Screen({ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })) |> ignore
     @sfbase.remote_tab_open(src, "ws1", Screen({ station: "ws1/st1", screen: "browser:T1", title: "发布清单 - localhost:5173", until_gone: false })) |> ignore
     @sfbase.remote_tab_open(src, "ws1", Terminal({ station: "ws1/st1", terminal: "term-2", watch: false, cwd: "~/still.fail" })) |> ignore
+  }
+  if mode.has_prefix("bookmarks-") && mode != "bookmarks-off" && mode != "bookmarks-settings" {
+    let rich : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    @sfbase.bookmarks_feature.set(true)
+    match mode {
+      "bookmarks-inbox" => {
+        @sfbase.bookmark_dismiss_toast("bm-1")
+        @sfbase.bookmark_dismiss_toast("bm-2")
+        @sfbase.bookmark_inbox_open.set(true)
+      }
+      "bookmarks-create" =>
+        @sfbase.open_bookmark_create(
+          rich,
+          7.0,
+          11.0,
+          "ts11",
+          "做完了：列表、跳到最新的按钮、加载更早的消息都好了，截图也换了。",
+          "Claude",
+          @sffixture.fixture_bookmark_people(),
+        )
+      "bookmarks-inchat" => @sfbase.open_bookmark_pop(rich, 7.0, "bm-1")
+      "bookmarks-sidepanel" =>
+        @sfbase.writing_quote(src, @sfbase.writing(src, "ws1/st1:s-c1"), {
+          "author": "书签结论 · 上线前复核：虚拟列表与截图口径",
+          "text": "徐梓勋：刚在真机压测过 2000 条消息，估高 90px + 实测高度缓存后零抖动，我可以把结论带回主对话让 AI 补进发布说明。",
+          "ts": "ts11",
+          "role": "person",
+        })
+      _ => ()
+    }
   }
 }
 

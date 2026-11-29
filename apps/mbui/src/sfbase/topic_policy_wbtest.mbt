@@ -1,5 +1,5 @@
 ///|
-test "topic_policy_gen covers all 127 protocol topics and rejects unknown names" {
+test "topic_policy_gen covers all 129 protocol topics and rejects unknown names" {
   let all_topics : Array[String] = [
     "accounts", "workspaces", "workspace", "link", "overview", "sessions", "session", "live", "host", "memory",
     "presets", "profilePace", "stationMove", "net", "way", "threads", "thread", "letters", "chatRows", "slackApp",
@@ -9,7 +9,7 @@ test "topic_policy_gen covers all 127 protocol topics and rejects unknown names"
     "chat", "history", "agentCard", "stationNet", "stationDiag", "status", "notices", "connection", "draft",
     "composer", "notify", "chatSearch", "archivedRows", "archive", "search", "stationSearch", "linkPreview",
     "filePeek", "messagePeek", "chatPeek", "newChat", "preset", "otherPresets", "boardDrafts", "shareIn", "pick", "chatJobs",
-    "chatLetters", "chatFeedback", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs",
+    "chatLetters", "chatFeedback", "chatThings", "chatOutline", "chatBookmarks", "workspaceBookmarks", "chatSubchats", "imageNear", "longJobs",
     "stationUsage", "stationRates", "stationWorkload", "usage", "agentRates", "usageWorkload", "fleet", "stationUpdates", "settings",
     "stationResources", "resources", "job", "drive", "drivePlace", "prefs", "doing", "adbShare", "adbCard", "rigs",
     "devices", "previewLoad", "slackTokens", "connectFlow", "decisionForm", "policyForm", "agentEnvForm",
@@ -17,7 +17,7 @@ test "topic_policy_gen covers all 127 protocol topics and rejects unknown names"
     "memberships", "screens", "terminals", "screenCard", "terminalCard", "lockDraft", "lockPrompts", "vaults",
     "vaultItems", "driveTransfers", "driveBrowse", "filesTabs", "downloads", "vaultUses",
   ]
-  assert_eq(all_topics.length(), 127)
+  assert_eq(all_topics.length(), 129)
   let empty = Json::object({})
   for name in all_topics {
     assert_true(topic_policy_known(name, empty))

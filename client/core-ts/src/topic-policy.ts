@@ -193,6 +193,8 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   chatFeedback: { retention: "delta", keep: 8, topicPolicy: true },
   chatThings: LIVE,
   chatOutline: viewKept(8),
+  chatBookmarks: LIVE,
+  workspaceBookmarks: LIVE,
   chatSubchats: { retention: "live", askedByWords: true },
   imageNear: LIVE,
   longJobs: HOME_LASTING,
