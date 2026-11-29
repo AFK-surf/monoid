@@ -20,6 +20,7 @@ test "schema DDL includes mesh tables, core tables, and no raw transaction SQL" 
   expect(str_contains(ddl, "CREATE TABLE IF NOT EXISTS entries"), "entries")
   expect(str_contains(ddl, "CREATE TABLE IF NOT EXISTS deferred_files"), "deferred_files")
   expect(str_contains(ddl, "CREATE INDEX IF NOT EXISTS deferred_files_unresolved"), "deferred_files_unresolved")
+  expect(!str_contains(ddl, "deferred_files_by_upload_name"), "deferred_files_by_upload_name must be created after upload_name column migration")
   expect(str_contains(ddl, "CREATE TABLE IF NOT EXISTS downloaded_files"), "downloaded_files")
   expect(str_contains(ddl, "CREATE INDEX IF NOT EXISTS downloaded_files_at"), "downloaded_files_at")
   expect(str_contains(ddl, "CREATE TABLE IF NOT EXISTS jobs"), "jobs")
