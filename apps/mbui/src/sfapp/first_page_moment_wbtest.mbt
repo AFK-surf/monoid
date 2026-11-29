@@ -616,7 +616,7 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   @sfbase.cached_list_query.val = "ws1|invalid|project"
   assert_true(@sfbase.cached_list_query_for("ws1") is None)
 
-  // 2) Frame-0 parallel pre-subscription without overwriting cache while prefs is None
+  // 2) Frame-0 parallel pre-subscription matches `chats_params_query(ws, active_list_query)` and prefs=None never overwrites cache
   new_run()
   @sfbase.cached_workspace.val = "ws1"
   @sfbase.cached_list_query.val = "ws1|mine|project"
@@ -635,10 +635,13 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
       base.topic(name, params).get().snapshot()
     },
   }
+  let expected_params = Json::object(
+    @sfbase.chats_params_query("ws1", { filter: "mine", group_by: "project", project: All, tag: None }),
+  ).stringify()
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   assert_true(
-    reads.iter().any(fn(s) { s.has_prefix("chats:") && s.contains("\"mine\":true") && s.contains("\"groupBy\":\"project\"") }),
-    msg="frame-0 pre-sub must subscribe cached active list query in parallel: \{Repr(reads)}",
+    reads.contains("chats:" + expected_params),
+    msg="frame-0 pre-sub params must match chats_params_query exactly: want \{expected_params}, got \{Repr(reads)}",
   )
   assert_false(
     reads.iter().any(fn(s) { s.has_prefix("longJobs:") }),
@@ -650,15 +653,43 @@ test "D1: cached_list_query pre-subscribes active filter/group on frame 0 and pr
   prefs_ready.set(true)
   t.frame()
   assert_eq(saved_lq, [""], msg="default prefs clears persisted list query")
+
+  // 3) When projects_cap != On, listGroupBy="project" is NOT persisted; sign-out clears cache
+  new_run()
+  let saved_cap : Array[String] = []
+  @sfbase.on_list_query_pref.val = Some(fn(q) { saved_cap.push(q) })
+  let signed_out = @signals.signal(false)
+  let base2 = fixture("home")
+  let src2 : Source = {
+    ..base2,
+    topic_read: fn(name, params) {
+      if name == "accounts" && signed_out.get() {
+        return { value: Some(Json::array([])), error: None, version: 2 }
+      }
+      if name == "prefs" {
+        return { value: Some({ "listFilter": { "ws1": "mine" }, "listGroupBy": { "ws1": "project" } }), error: None, version: 1 }
+      }
+      base2.topic(name, params).get().snapshot()
+    },
+  }
+  let t2 = @ui.Tester::new(fn(c) { view(c, src2) }, tree=app_tree(src2), w=390.0, h=844.0, platform=2)
+  t2.frame()
+  assert_true(@sfbase.projects_cap(src2, "ws1") == Off, msg="home fixture has projects_cap Off")
+  assert_eq(@sfbase.cached_list_query.val, "ws1|mine|", msg="projects_cap != On must not persist group_by=project")
+  assert_eq(saved_cap, ["ws1|mine|"], msg="host persisted mine without project grouping")
+  signed_out.set(true)
+  t2.frame()
+  assert_eq(@sfbase.cached_list_query.val, "", msg="sign-out clears cached_list_query")
+  assert_eq(saved_cap, ["ws1|mine|", ""], msg="host notified to clear cached_list_query on sign-out")
 }
 
 ///|
-test "D2: home_opens releases first page immediately even when longJobs never answers while still declaring longJobs" {
+test "D2: home_cold_opens releases without longJobs while workspace-switch home_opens still waits for longJobs" {
   fresh_app()
   let base = fixture("home")
-  let asked : Array[String] = []
-  let ok = home_opens(base, "ws1", fn(name, params) {
-    asked.push(name)
+  let asked_cold : Array[String] = []
+  let ok_cold = home_cold_opens(base, "ws1", fn(name, params) {
+    asked_cold.push(name)
     if name == "longJobs" {
       { value: None, error: None, version: 0, waiting: false }
     } else {
@@ -666,8 +697,19 @@ test "D2: home_opens releases first page immediately even when longJobs never an
       { value: s.value, error: s.error, version: s.version, waiting: false }
     }
   })
-  assert_true(ok, msg="home_opens must not block on longJobs")
-  assert_true(asked.contains("longJobs"), msg="home_opens must still declare longJobs: \{Repr(asked)}")
+  assert_true(ok_cold, msg="home_cold_opens must not block on longJobs")
+  assert_true(asked_cold.contains("longJobs"), msg="home_cold_opens must still declare longJobs: \{Repr(asked_cold)}")
+
+  // Workspace switch uses `home_opens`, which MUST wait for longJobs so the previous workspace holds until ready.
+  let ok_switch = home_opens(base, "ws1", fn(name, params) {
+    if name == "longJobs" {
+      { value: None, error: None, version: 0, waiting: false }
+    } else {
+      let s = base.topic(name, params).get().snapshot()
+      { value: s.value, error: s.error, version: s.version, waiting: false }
+    }
+  })
+  assert_false(ok_switch, msg="home_opens for workspace switch must still gate on longJobs")
 }
 
 ///|

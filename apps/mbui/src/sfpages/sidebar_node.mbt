@@ -917,7 +917,7 @@ fn chats_pane_node(
       None => "agents"
     }
   }
-  // Pure-alpha 150ms fade-in when real chat days replace a visible `"wait"` skeleton (zero displacement, no RowsMotion bounce).
+  // Pure-alpha presence fade-in when real chat days replace a visible `"wait"` skeleton (zero displacement, no RowsMotion bounce).
   let list_is_waiting = fn() {
     match read().0 {
       None => true
@@ -942,9 +942,11 @@ fn chats_pane_node(
       let (waiting, has_days, first_waits) = st
       if waiting && !first_waits {
         saw_wait.val = true
-      } else if saw_wait.val && !waiting && has_days {
+      } else if saw_wait.val && !waiting && has_days && !first_waits {
         saw_wait.val = false
-        list_fade.go_from(v, 0.05, 1.0, @motion.tween(150.0, ease=Out))
+        if !@ui.reduced_motion() {
+          list_fade.go_from(v, 0.05, 1.0, @motion.tween(@motion.presence_in_ms, ease=Out))
+        }
       }
     },
     at_start=false,

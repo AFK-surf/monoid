@@ -4,6 +4,30 @@
 // own not looked at yet), not the list's: the chats come first on Home.
 
 ///|
+/// Shared pure-alpha fade-in helper for Home and the bottom bar: returns 0.0 while `first_page_waits`, fades from
+/// 0.05 to 1.0 over `first_reveal_fade_ms` (`@motion.presence_in_ms`) once after a real waiting frame (`first_was_hidden`),
+/// and stays at 1.0 with zero animation on synchronous first frames.
+fn first_reveal_alpha_node(v : @view.View) -> () -> Double {
+  let fade = @motion.NodeWay::new(if @signals.untracked(fn() { @sfbase.first_page_waits.get() }) { 0.0 } else { 1.0 })
+  let faded = Ref(false)
+  v.reacts(
+    fn() { @sfbase.first_page_waits.get() },
+    fn(waits) {
+      if waits {
+        fade.put(0.0)
+      } else if first_was_hidden.untracked() && !faded.val {
+        faded.val = true
+        fade.go_from(v, 0.05, 1.0, @motion.tween(first_reveal_fade_ms, ease=Out))
+      } else {
+        fade.put(1.0)
+      }
+    },
+    at_start=false,
+  )
+  fn() { if @sfbase.first_page_waits.get() { 0.0 } else { fade.shown(v) } }
+}
+
+///|
 /// Home in node `v` for `src` (as the narrow frame makes it once: narrow_made_as's Home): the lists under the top bar's
 /// room, over the bottom bar's; the top bar over them. Tips in `tips`, pictures asked for on `stint`.
 fn home_node(
@@ -18,6 +42,12 @@ fn home_node(
   let view = fn() {
     match workspace() {
       Some(w) => chats_of(src, w.id, filter_of(src, w.id)).0
+      None => None
+    }
+  }
+  let chats_err = fn() {
+    match workspace() {
+      Some(w) => chats_of(src, w.id, filter_of(src, w.id)).1
       None => None
     }
   }
@@ -81,27 +111,12 @@ fn home_node(
   // (a search the app starts with open: sfpages' search.mbt)
   @sfpages.search_start_now()
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are;
-  // once revealed after waiting at least one frame, softly fades alpha from 0.05 to 1.0 over 150ms with zero displacement)
-  let first_fade = @motion.NodeWay::new(if @signals.untracked(fn() { @sfbase.first_page_waits.get() }) { 0.0 } else { 1.0 })
-  let first_faded = Ref(false)
-  v.reacts(
-    fn() { @sfbase.first_page_waits.get() },
-    fn(waits) {
-      if waits {
-        first_fade.put(0.0)
-      } else if first_was_hidden.untracked() && !first_faded.val {
-        first_faded.val = true
-        first_fade.go_from(v, 0.05, 1.0, @motion.tween(first_reveal_fade_ms, ease=Out))
-      } else {
-        first_fade.put(1.0)
-      }
-    },
-    at_start=false,
-  )
+  // once revealed after waiting at least one frame, softly fades alpha from 0.05 to 1.0 over presence_in_ms with zero displacement)
+  let home_alpha = first_reveal_alpha_node(v)
   v
   .grow(Is(1.0))
   .min_height(Is(Some(0.0)))
-  .alpha(By(fn() { if @sfbase.first_page_waits.get() { 0.0 } else { first_fade.shown(v) } }))
+  .alpha(By(home_alpha))
   .takes_unseen(Is(true))
   |> ignore
   // under a finger's search the bar faded with the lists going away, the search over them (its old
@@ -145,7 +160,7 @@ fn home_node(
     .lies_along(Is(Start))
     .alpha(By(fn() { if serial != 0 && app.nav.is_swapping_out(serial) { 0.0 } else { 1.0 - away() } }))
     |> ignore
-    home_top_bar_node(bar, src, tips, workspace, view, shown~)
+    home_top_bar_node(bar, src, tips, workspace, view, chats_err~, shown~)
   })
   |> ignore
   v.show(@sfpages.search_on_lists, fn(s) {
@@ -163,17 +178,33 @@ fn home_node(
 /// (narrow_shell: sfbase's workspace_switch_node). Not the core's marks its bar's 待处理 dot shows: the app's first
 /// page would wait for every workspace's marks, made after the list (40 ms after it in Hermes on a Mac Studio at a
 /// workspace of real size, 2026-11-11), for a dot.
-fn home_opens(src : Source, ws : String, ask : (String, Map[String, Json]) -> @sfbase.TopicState) -> Bool {
+fn home_opens_with(
+  src : Source,
+  ws : String,
+  ask : (String, Map[String, Json]) -> @sfbase.TopicState,
+  wait_long~ : Bool,
+) -> Bool {
   let list = @sfbase.list_opens(src, ws, ask)
   let news = @sfbase.opens_answered(ask("changelog", @sfpages.news_params()))
-  // (declared ahead with Home so its bell dot reads the shared subscription, without gating first-screen reveal)
-  ask("longJobs", @sfbase.long_jobs_asked(ws)) |> ignore
+  let long = @sfbase.opens_answered(ask("longJobs", @sfbase.long_jobs_asked(ws)))
   // (and what the narrow shell round it reads as it is first built, asked with it and not waited for: Home shows,
   // and the splash goes, as it did before they were asked here: sfbase's shell_opens)
   @sfbase.shell_opens(src, ws, ask) |> ignore
   // (the board where the workspace shows it: its chats, all of them, and its stations)
   let board = @sfbase.board_opens(src, ws, ask)
-  list && news && board
+  list && news && (!wait_long || long) && board
+}
+
+///|
+/// Full Home gate used by workspace switches (`workspace_switch_node`) so the previous workspace holds until `longJobs` answers too.
+fn home_opens(src : Source, ws : String, ask : (String, Map[String, Json]) -> @sfbase.TopicState) -> Bool {
+  home_opens_with(src, ws, ask, wait_long=true)
+}
+
+///|
+/// Cold-start Home gate: still declares `longJobs` ahead for the bell dot, without blocking first-screen reveal on it.
+fn home_cold_opens(src : Source, ws : String, ask : (String, Map[String, Json]) -> @sfbase.TopicState) -> Bool {
+  home_opens_with(src, ws, ask, wait_long=false)
 }
 
 ///|
@@ -187,6 +218,7 @@ fn home_top_bar_node(
   tips : @sf.TipLayer,
   workspace : () -> Workspace?,
   view : () -> ChatsView?,
+  chats_err? : () -> String? = fn() { None },
   bell? : Bool = true,
   shown? : () -> Bool = fn() { true },
 ) -> Unit {
@@ -221,7 +253,9 @@ fn home_top_bar_node(
         @sfbase.board_on_now(src) ||
         (match view() {
           Some(v) => v.stations > 0
-          None => workspace().map(fn(w) { @sfbase.workspace_stations_hint(w.id) > 0 }).unwrap_or(false)
+          None =>
+            chats_err() is None &&
+            workspace().map(fn(w) { @sfbase.workspace_stations_hint(w.id) > 0 }).unwrap_or(false)
         })
       }
       let stations_said = fn() {
@@ -345,12 +379,21 @@ fn home_top_bar_node(
           34.0,
           20.0,
           fn() {
+            if !first_shown.get() {
+              return None
+            }
             match view() {
               Some({ syncing: Some(y), .. }) => Some(y)
               _ => None
             }
           },
-          delay_ms=cold_sync_grace_ms,
+          grace_until=fn() {
+            if first_was_hidden.untracked() && first_shown_at.val >= 0.0 {
+              first_shown_at.val + cold_sync_grace_ms
+            } else {
+              0.0
+            }
+          },
         )
         // transfers beside it (sfdesk's transfers_key_node: there only while something comes or goes)
         pill.box(fn(k) {
@@ -386,7 +429,7 @@ fn home_top_bar_node(
             .row(Is(true))
             .height(Is(Some(34.0)))
             .radius(Is(17.0))
-            .padding(Is((6.0, 0.0, 12.0, 0.0)))
+            .padding(Is((6.0, 0.0, 16.0, 0.0)))
             .gap(Is(4.0))
             .lines_up(Is(Some(Middle)))
             .shrink(Is(1.0))
@@ -417,8 +460,8 @@ fn home_top_bar_node(
             |> ignore
           })
           |> ignore
-          // (what the others have waiting, overlaid at the top-right corner of the workspace pill so it never pushes
-          // the workspace title horizontally when marks arrive after cold start)
+          // (what the others have waiting, overlaid vertically centered inside the right semicircle of the outer r=20
+          // glass pill (inner action box r=17) so it never touches the curved rim or shifts the workspace title)
           let marks = fn() {
             match workspace() {
               Some(w) => field(field(src.topic("workspaceMarks", @sfbase.marks_asked()).get().value, "workspaces"), w.id)
@@ -430,11 +473,11 @@ fn home_top_bar_node(
             .over(Is(true))
             .row(Is(true))
             .lies_along(Is(End))
-            .lines_up(Is(Some(Start)))
+            .lines_up(Is(Some(Middle)))
             .says(By(fn() { Some(@view.said(Image, label=text(marks(), "othersLabel"))) }))
             |> ignore
             m.box(fn(at) {
-              at.offset(Is((-home_ws_dot_x, home_ws_dot_y))) |> ignore
+              at.offset(Is((-home_ws_dot_x, 0.0))) |> ignore
               @sfpages.chat_mark_node(at, fn() { text(marks(), "others") })
             })
             |> ignore
@@ -474,17 +517,14 @@ fn home_top_bar_node(
 let home_bell_dot_at : Double = 5.0
 
 ///|
-/// Top-right corner inset for the workspace switcher's overlaid `others` badge dot (stays inside the r=20 pill rim and clear of title text).
+/// Right inset for the workspace switcher's overlaid `others` badge dot (vertically centered inside the outer r=20 pill semicircle).
 let home_ws_dot_x : Double = 6.0
 
 ///|
-let home_ws_dot_y : Double = 5.0
-
-///|
 /// Pure-alpha fade-in duration (ms) when Home and the bottom bar reveal after waiting on the splash.
-pub let first_reveal_fade_ms : Double = 150.0
+pub let first_reveal_fade_ms : Double = @motion.presence_in_ms
 
 ///|
-/// Grace period (ms) before Home's top bar shows the syncing indicator so routine cold-start catch-up never widens the left pill.
+/// Cold-start grace period (ms) after first reveal before Home's top bar shows routine catch-up syncing.
 pub let cold_sync_grace_ms : Double = 1800.0
 

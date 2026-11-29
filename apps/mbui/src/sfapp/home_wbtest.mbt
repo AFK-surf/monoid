@@ -250,7 +250,7 @@ test "small screen home: a long workspace name gives way to syncing and transfer
     },
   }
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=320.0, h=740.0, platform=2)
-  t.run_for(cold_sync_grace_ms + @motion.presence_in_ms)
+  t.run_for(@sf.later_ms + @motion.presence_in_ms)
   let (fx, _, fw, _) = t.query(Button, label="筛选会话：全部").unwrap().rect
   let (sync_x, _, sync_w, _) = t.query(Status, label="正在同步 · 还剩 12 个对话").unwrap().rect
   let (tx, _, tw, _) = t.query(Button, label="1 个传输 · 2% · 50 B").unwrap().rect
@@ -1727,8 +1727,9 @@ test "home grouped by project: group headers line up with their chat rows" {
 }
 
 ///|
-test "D3a: filter key stays stable during skeleton wait for workspaces with stations and hidden for 0-station workspaces" {
-  for stations in [2, 0] {
+test "D3a: filter key stays stable during skeleton wait for workspaces with stations and hidden for 0-station or error" {
+  for cfg in [(2, false), (0, false), (2, true)] {
+    let (stations, err) = cfg
     new_run()
     let base = fixture("home")
     let src : Source = {
@@ -1746,17 +1747,21 @@ test "D3a: filter key stays stable during skeleton wait for workspaces with stat
             version: 1,
           }
         } else if name == "chats" {
-          { value: None, error: None, version: 0 }
+          if err {
+            { value: None, error: Some({ "message": "offline" }), version: 1 }
+          } else {
+            { value: None, error: None, version: 0 }
+          }
         } else {
           base.topic(name, params).get().snapshot()
         }
       },
     }
     let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
-    t.run_for(first_page_ms + 200.0)
-    assert_true(first_shown.get(), msg="Home shown in skeleton state after first_page_ms")
+    t.run_for(first_page_ms + @motion.presence_in_ms)
+    assert_true(first_shown.get(), msg="Home shown after first_page_ms")
     let has_filter = t.query(Button, label="筛选会话：全部") is Some(_)
-    assert_eq(has_filter, stations > 0, msg="filter visibility during skeleton wait for stations=\{stations}")
+    assert_eq(has_filter, stations > 0 && !err, msg="filter visibility for stations=\{stations} err=\{err}")
   }
 }
 
@@ -1813,14 +1818,51 @@ test "D3b: others badge overlays workspace pill with zero horizontal shift to pi
 }
 
 ///|
-test "D3c: cold-start sync grace hides brief syncing before 1.8s and shows syncing once past 1.8s" {
+test "D3c: cold-start sync grace suppresses initial catch-up for 1.8s without slowing later reconnects" {
   new_run()
-  let src = fixture("home-syncing")
+  let slow = @signals.signal(true)
+  let syncing_on = @signals.signal(true)
+  let base = fixture("home")
+  let base_sync = fixture("home-syncing")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "chats" {
+        if slow.get() {
+          { value: None, error: None, version: 0 }
+        } else if syncing_on.get() {
+          let s = base_sync.topic(name, params).get().snapshot()
+          { ..s, version: 2 }
+        } else {
+          let s = base.topic(name, params).get().snapshot()
+          { ..s, version: 3 }
+        }
+      } else {
+        base.topic(name, params).get().snapshot()
+      }
+    },
+  }
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
-  t.run_for(@sf.later_ms + @motion.presence_in_ms)
-  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync hidden at later_ms + presence_in_ms")
+  // Real cold-start wait behind splash so `first_was_hidden` becomes true.
+  t.run_for(first_slow_ms)
+  assert_true(first_was_hidden.get(), msg="cold start waited behind splash")
+  slow.set(false)
+  t.frame()
+  assert_true(first_shown.get(), msg="Home revealed once chats answered")
+  // 1) Within 1.8s of first reveal, routine catch-up syncing stays hidden.
   t.run_for(cold_sync_grace_ms / 2.0)
-  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync still hidden mid-grace")
-  t.run_for(cold_sync_grace_ms + @motion.presence_in_ms)
-  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is Some(_), msg="sync shown once past cold-start grace")
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync hidden at 900ms after reveal")
+  // 2) Past 1.8s while still syncing, indicator appears.
+  t.run_for(cold_sync_grace_ms / 2.0 + @motion.presence_in_ms)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is Some(_), msg="sync shown once past 1.8s cold grace")
+  // 3) Sync finishes, then 3s later a normal reconnect sync starts: appears within default later_ms (400ms).
+  syncing_on.set(false)
+  t.run_for(cold_sync_grace_ms + cold_sync_grace_ms)
+  assert_true(t.query(Status, label="正在同步 · 还剩 12 个对话") is None, msg="sync cleared after completion")
+  syncing_on.set(true)
+  t.run_for(@sf.later_ms + @motion.presence_in_ms)
+  assert_true(
+    t.query(Status, label="正在同步 · 还剩 12 个对话") is Some(_),
+    msg="subsequent reconnect sync must appear within default later_ms",
+  )
 }

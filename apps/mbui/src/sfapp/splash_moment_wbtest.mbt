@@ -210,18 +210,43 @@ test "cold-start auth handshake leaves app_tree reactive so accounts transitions
 }
 
 ///|
-test "D4: Android splash shows centered 56pt brand mark before splash_label_ms with progress/label hidden and frame_bare true" {
-  // Android (platform=2): brand mark drawn immediately before splash_label_ms, progress/label hidden, frame_bare true
+test "D4: Android splash mark stays pinned at exact 56x56 center across <1s, >1s, and Failed states" {
+  let mark_box = fn() {
+    @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) { d.w == 56.0 && d.h == 56.0 })
+  }
+  let (win_w, win_h) = (390.0, 844.0)
+  let (cx, cy) = ((win_w - 56.0) / 2.0, (win_h - 56.0) / 2.0)
+
+  // 1) Android (platform=2): <1s -> mark centered at (cx, cy), progress/label hidden, frame_bare true
   new_run()
-  let src_and = splash_src(@signals.signal(false, same=fn(a, b) { a == b }))
-  let t_and = @ui.Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=390.0, h=844.0, platform=2)
+  let accounts = @signals.signal(true, same=fn(a, b) { a == b })
+  let src_and = splash_src(accounts)
+  let t_and = @ui.Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=win_w, h=win_h, platform=2)
   t_and.run_for(splash_side)
-  assert_true(frame_bare.val, msg="Android Starting frame_bare stays true before splash_label_ms")
+  assert_true(frame_bare.val, msg="Android frame_bare stays true before splash_label_ms")
   assert_false(splash_waited.get())
   assert_false(reads_workspaces(t_and), msg="progress/label hidden before splash_label_ms")
-  assert_true(t_and.drawn_shapes().length() > 0, msg="Android splash must draw centered brand mark immediately")
+  let m_early = mark_box().unwrap()
+  assert_eq((m_early.x, m_early.y, m_early.w, m_early.h), (cx, cy, 56.0, 56.0), msg="early mark must be centered 56x56")
 
-  // Desktop (platform=0): unchanged — ground alone before splash_label_ms
+  // 2) Past 1s (splash_waited=true): progress bar & label appear below mark with 0.0 shift to mark y
+  t_and.run_for(splash_label_ms)
+  assert_true(splash_waited.get())
+  assert_true(reads_workspaces(t_and), msg="label shown after splash_label_ms")
+  let m_late = mark_box().unwrap()
+  assert_eq((m_late.x, m_late.y, m_late.w, m_late.h), (cx, cy, 56.0, 56.0), msg="mark must not shift vertically when progress/label appear")
+
+  // 3) Failed frame 0: error text appears below mark with 0.0 shift to mark y
+  new_run()
+  let base = fixture("home")
+  let src_fail : Source = { ..base, fatal: fn() { Some("still.fail's core stopped") } }
+  let t_fail = @ui.Tester::new(fn(c) { view(c, src_fail) }, tree=app_tree(src_fail), w=win_w, h=win_h, platform=2)
+  t_fail.frame()
+  assert_true(t_fail.find("still.fail's core stopped") is Some(_))
+  let m_fail = mark_box().unwrap()
+  assert_eq((m_fail.x, m_fail.y, m_fail.w, m_fail.h), (cx, cy, 56.0, 56.0), msg="mark must stay centered 56x56 on Failed frame 0")
+
+  // 4) Desktop (platform=0): unchanged — ground alone before splash_label_ms
   new_run()
   let src_desk = splash_src(@signals.signal(false, same=fn(a, b) { a == b }))
   let t_desk = @ui.Tester::new(fn(c) { view(c, src_desk) }, tree=app_tree(src_desk), w=1280.0, h=800.0, platform=0)

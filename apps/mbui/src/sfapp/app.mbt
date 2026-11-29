@@ -96,6 +96,7 @@ pub fn reset() -> Unit {
   splash_from.val = -1.0
   splash_owner.val = None
   first_shown.set(false)
+  first_shown_at.val = -1.0
   first_waiting.val = false
   first_was_hidden.set(false)
   @sfbase.first_page_waits.set(false)
@@ -528,7 +529,6 @@ fn view_in(c : @ui.Ctx, src : Source) -> Unit {
   // the first page built, waiting for what it shows (signed_in): not shown yet, the splash over the window's ground
   // (what the host clears to, the ground's colour) in its place, its words as while the workspaces are read
   if first_waiting.val {
-    first_was_hidden.set(true)
     // (the splash itself the window's tree's nodes over the shell: first_splash_node; the ground alone till the app's
     // first splash has waited its second, or while the first page is about to settle within the grace window, the
     // window held not shown for it)
@@ -850,15 +850,25 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
         None => ()
       }
     })
-    // Persist the active list filter/grouping only after `prefs` has answered so cold start never overwrites the
-    // cached preference with the default "all" filter before prefs arrive.
+    // Persist the active list filter/grouping only after `prefs` has answered, matching `active_list_query`
+    // capability rules so cold start never overwrites the cache before prefs arrive or persists an unsupported grouping.
     root.reacts(
       fn() {
         if src.topic("prefs", {}).get().value is None {
           return None
         }
         match workspace_in_view(src).0 {
-          Some(w) => Some((w.id, filter_of(src, w.id), @sfbase.list_group_by(src, w.id)))
+          Some(w) => {
+            let filter = filter_of(src, w.id)
+            let raw_group = @sfbase.list_group_by(src, w.id)
+            let cap = @sfbase.projects_cap(src, w.id)
+            if raw_group != "" && cap is Unknown {
+              None
+            } else {
+              let group_by = if cap == On { raw_group } else { "" }
+              Some((w.id, filter, group_by))
+            }
+          }
           None => None
         }
       },
@@ -869,6 +879,13 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
         }
       },
     )
+    // Clear cached workspace and list query whenever the account enters Landing (signed in with 0 workspaces).
+    root.reacts(fn() { landing_now(src) }, fn(on) {
+      if on {
+        @sfbase.note_workspace_pref("")
+        @sfbase.note_list_query_pref("", "", "")
+      }
+    })
     // the library's confirms in the middle of the window, each at its place in the window's stack of layers among what
     // else is presented (src/sf presented_node.mbt)
     @sf.presented_nodes(root)
@@ -959,6 +976,8 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
         SignedOut => {
           // (a first page come after signing in waited for the person too: not told, first_page_timing)
           first_page_timing.val = None
+          first_was_hidden.set(false)
+          first_shown_at.val = -1.0
           @sfbase.note_workspace_pref("")
           @sfbase.note_list_query_pref("", "", "")
           @sfbase.kept_left_invalidate_global()
@@ -1046,11 +1065,7 @@ fn app_state_tree(root : @view.View, src : Source) -> Unit {
             Stacked => narrow_shell(s, src)
             Taped => taped_shell(s, src)
             Paned => paned_shell(s, src)
-            Landing => {
-              @sfbase.note_workspace_pref("")
-              @sfbase.note_list_query_pref("", "", "")
-              landing_tree(s, src)
-            }
+            Landing => landing_tree(s, src)
             Reading => reading_tree(s, src)
             Lone => lone_tree(s, src)
             // (no width yet: nothing laid out, the window's first frame giving one before anything is (Tree::frame:
@@ -1428,15 +1443,11 @@ fn splash_tree(v : @view.View, src : Source, state : AppIs) -> Unit {
 }
 
 ///|
-/// The app starting, or waiting for what every page needs: the ground alone, as the system's own splash before the
-/// app's first frame is (Android's theme, iOS's launch screen), so an opening quicker than a second is one picture and
-/// then the page; once it takes a while (a second), still.fail's mark and what it waits for under it, from then on; at
-/// once when `now` (a failure). (The mark at once, on Android after the launcher's icon on the system's splash, then
-/// the page: three pictures in a second, 2026-10-26 「打开的时候感觉乱闪」.)
-/// The splash as the window's tree's nodes in `v`: saying `label` as it changes, the ground alone till the
-/// app's first splash has waited its second unless `now` says to show it at once (splash_begin, at this moment if none
-/// has begun); then still.fail's mark and what it says under it, its lines each in the middle, all in the middle of the
-/// window. Where the window's buttons are in the app's top row (as that changes), its top drags it, under all of it.
+/// The splash as the window's tree's nodes in `v`: on Android (`platform == 2`), the centered 56pt brand mark shows
+/// immediately on the app's paper to match the system splash screen seamlessly while progress and status text stay
+/// hidden until `splash_label_ms` (or `now()` on error); on other platforms, the ground alone shows until
+/// `splash_label_ms` or `now()`. The mark sits in its own centered overlay layer so revealing the progress bar or
+/// multi-line status/error text below it never shifts the mark vertically.
 fn splash_of_tree(
   v : @view.View,
   label : () -> String?,
@@ -1461,26 +1472,38 @@ fn splash_of_tree(
   let show_detail = fn() { (splash_waited.get() || now()) && show_details() }
   let show_mark = fn() { android || show_detail() }
   let mark = fn() { if @sf.theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
+  // Layer 1: brand mark pinned to the exact geometric center of the window, immune to progress/label appearance.
   v.box(fn(s) {
     s.over(Is(true)).pad(Is(24.0)).lines_up(Is(Some(Middle))) |> ignore
-    // (in the middle of the window's height: as much room above as below)
-    s.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
-    s.show(show_mark, fn(m) {
-      m.gap(Is(16.0)).lines_up(Is(Some(Middle))) |> ignore
-      // (the mark, its curves cut for the pixels the window is drawn at)
-      m.box(fn(k) {
-        k
-        .width(Is(Some(56.0)))
-        .height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) }))
-        .picture(By(fn() { @sf.drawable_vector(mark()) }))
-        |> ignore
-      })
+    s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
+    s.show(show_mark, fn(k) {
+      k
+      .width(Is(Some(56.0)))
+      .height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) }))
+      .picture(By(fn() { @sf.drawable_vector(mark()) }))
       |> ignore
-      m.show(fn() { show_detail() && !now() }, fn(b) {
+    })
+    s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
+  })
+  |> ignore
+  // Layer 2: progress bar and status/error copy anchored 16pt below the centered 56pt mark slot.
+  v.box(fn(s) {
+    s.over(Is(true)).pad(Is(24.0)).lines_up(Is(Some(Middle))) |> ignore
+    s.box(fn(g) { g.grow(Is(1.0)).basis(Is(Some(0.0))) |> ignore }) |> ignore
+    s.box(fn(anchor) { anchor.height(By(fn() { Some(@sf.drawable_height(mark(), 56.0)) })) |> ignore }) |> ignore
+    s.box(fn(foot) {
+      foot
+      .grow(Is(1.0))
+      .basis(Is(Some(0.0)))
+      .padding(Is((0.0, 16.0, 0.0, 0.0)))
+      .gap(Is(16.0))
+      .lines_up(Is(Some(Middle)))
+      |> ignore
+      foot.show(fn() { show_detail() && !now() }, fn(b) {
         b.width(Is(Some(splash_bar_w))) |> ignore
         @sf.progress_node(b, fn() { None }, fn() { @ui.tree_theme().line }, fn() { @sf.theme().p.accent }) |> ignore
       })
-      m.show(fn() { show_detail() && label() is Some(_) }, fn(w) {
+      foot.show(fn() { show_detail() && label() is Some(_) }, fn(w) {
         w
         .words(By(fn() { label().unwrap_or("") }))
         .words_look(By(fn() { { size: @sf.theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 } }))
@@ -1489,7 +1512,7 @@ fn splash_of_tree(
         |> ignore
       })
     })
-    s.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
+    |> ignore
   })
   |> ignore
 }
@@ -1565,6 +1588,7 @@ fn page_opens_by(
   w : Workspace,
   p : Page,
   ask : (String, Map[String, Json]) -> @sfbase.TopicState,
+  cold? : Bool = false,
 ) -> Bool {
   let whole = (src.gates_opens)()
   match p {
@@ -1573,7 +1597,7 @@ fn page_opens_by(
       let t = ask("history", history_params(r, key))
       @sfbase.chat_opens(r, ask) && (t.value is Some(_) || t.error is Some(_))
     }
-    Home => home_opens(src, w.id, ask)
+    Home => if cold { home_cold_opens(src, w.id, ask) } else { home_opens(src, w.id, ask) }
     // (every other page, where what opens waits for what it shows: all it reads as it is first drawn, sfbase's
     // page_reads, the table a press opening it asks by too)
     _ => !whole || @sfbase.reads_told(@sfbase.page_reads(src, w.id, p, false), ask)
@@ -1636,7 +1660,7 @@ fn first_page_ready_by(
       Some((p, _)) => p
       None => app.nav.top()
     }
-    page_opens_by(src, w, page, ask)
+    page_opens_by(src, w, page, ask, cold=true)
   }
 }
 
@@ -1732,6 +1756,9 @@ fn first_page_node(v : @view.View, src : Source) -> Unit {
   })
   v.reacts(fn() { first_shown.get() }, fn(shown) {
     if shown {
+      if first_shown_at.val < 0.0 {
+        first_shown_at.val = v.cause_at()
+      }
       (expiry.val)()
       // (how long it took from the splash, when the workspace came into view, whether the splash's second had gone
       // by, and whether first_page_ms expired: told once a process, to the host's, src/stillfail's reports; not again
@@ -1917,17 +1944,25 @@ pub let first_page_timing : Ref[((Double, Double, Bool, Bool) -> Unit)?] = Ref(N
 let first_shown : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
+/// Moment (ms) when `first_shown` became true (-1 before reveal), used to bound Home's cold-start sync grace window.
+// kept across runs: reset in reset()
+let first_shown_at : Ref[Double] = Ref(-1.0)
+
+///|
 /// Whether this frame's first page is built and not shown yet (signed_in, view_in).
 let first_waiting : Ref[Bool] = Ref(false)
 
 ///|
 /// Whether at least one drawn frame actually hid the first page behind the splash (distinguishes real cold-start
-/// waiting from a synchronous first frame that toggles `first_page_waits` within frame 0).
+/// waiting from a synchronous first frame).
 let first_was_hidden : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
 /// The chats' lists made once drawn at none while `on` (sfbase's first_page_waits), told only as it changes.
 fn first_hide(on : Bool) -> Unit {
+  if on && !@signals.untracked(fn() { first_was_hidden.get() }) {
+    first_was_hidden.set(true)
+  }
   if @signals.untracked(fn() { @sfbase.first_page_waits.get() }) != on {
     @sfbase.first_page_waits.set(on)
   }

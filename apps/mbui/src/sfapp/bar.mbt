@@ -2298,25 +2298,10 @@ fn bar_glass_node(v : @view.View, src : Source, ws : () -> Workspace?) -> Unit {
     },
   )
   v.box(fn(b) {
-    let bar_first_fade = @motion.NodeWay::new(if @signals.untracked(fn() { @sfbase.first_page_waits.get() }) { 0.0 } else { 1.0 })
-    let bar_first_faded = Ref(false)
-    b.reacts(
-      fn() { @sfbase.first_page_waits.get() },
-      fn(waits) {
-        if waits {
-          bar_first_fade.put(0.0)
-        } else if first_was_hidden.untracked() && !bar_first_faded.val {
-          bar_first_faded.val = true
-          bar_first_fade.go_from(b, 0.05, 1.0, @motion.tween(first_reveal_fade_ms, ease=Out))
-        } else {
-          bar_first_fade.put(1.0)
-        }
-      },
-      at_start=false,
-    )
+    let bar_alpha = first_reveal_alpha_node(b)
     b
     .over(Is(true))
-    .alpha(By(fn() { if @sfbase.first_page_waits.get() { 0.0 } else { bar_first_fade.shown(b) } }))
+    .alpha(By(bar_alpha))
     .hides(By(fn() { @sfbase.first_page_waits.get() }))
     .padding(By(fn() { (bar_inset_edge, 0.0, bar_inset_edge, bar_inset_edge + nav_foot()) }))
     .presses(By(fn() {
