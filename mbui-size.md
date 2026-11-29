@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3bef8f002](https://github.com/AFK-surf/monoid/commit/3bef8f002fc41db825444045d563391d21870885) perf(ui/web): optimize H.shape O(L) shaping, per-f | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [36443aea5](https://github.com/AFK-surf/monoid/commit/36443aea5a054174b5101543947749970ea2b9ff) docs(releases): 0.1.12076 stable notes (#9368) | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [c1339b840](https://github.com/AFK-surf/monoid/commit/c1339b8406a69b0e197edeb2f7837c64d96a874a) fix(ci): publish stable's Mac station natives to t | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.89 | 141.09 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d9775ec75](https://github.com/AFK-surf/monoid/commit/d9775ec75e4aedb2d3c1964c5572563a6df7453d) feat(pion-station): wire health.json, presence/clo | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 105.83 | 132.92 |
 | [f093e1991](https://github.com/AFK-surf/monoid/commit/f093e1991848c8a4caa7f96267df580a657a317c) feat(mbui,core): remove chats and usage hover card | 2.77 | 3.76 | 15.59 | 38.87 | 60.12 | 34.04 | 69.53 | 106.01 | 134.62 |
-| [4c61afc6f](https://github.com/AFK-surf/monoid/commit/4c61afc6feb6c33872a1f51f22d3a934698398d2) fix(mbui): use CFEqual for Apple primary-font fast | 2.77 | 3.76 | 15.6 | 38.89 | 60.18 | 34.06 | 69.58 | 105.96 | 133.22 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3bef8f002](https://github.com/AFK-surf/monoid/commit/3bef8f002fc41db825444045d563391d21870885) perf(ui/web): optimize H.shape O(L) shaping, per-f | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.13 |
 | [c658f5a99](https://github.com/AFK-surf/monoid/commit/c658f5a99e53b6abf256acf870d54904942ca935) docs(station): freeze --sessions host contract and | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.05 |
 | [36443aea5](https://github.com/AFK-surf/monoid/commit/36443aea5a054174b5101543947749970ea2b9ff) docs(releases): 0.1.12076 stable notes (#9368) | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.8 |
 | [c1339b840](https://github.com/AFK-surf/monoid/commit/c1339b8406a69b0e197edeb2f7837c64d96a874a) fix(ci): publish stable's Mac station natives to t | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d9775ec75](https://github.com/AFK-surf/monoid/commit/d9775ec75e4aedb2d3c1964c5572563a6df7453d) feat(pion-station): wire health.json, presence/clo | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.67 |
 | [c343932c9](https://github.com/AFK-surf/monoid/commit/c343932c9a95314b31aa3a6197e304ebbf4e1502) fix(ui): restore iOS 27 45pt lifted lens overhang  | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.87 |
 | [f093e1991](https://github.com/AFK-surf/monoid/commit/f093e1991848c8a4caa7f96267df580a657a317c) feat(mbui,core): remove chats and usage hover card | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 59.02 |
-| [4c61afc6f](https://github.com/AFK-surf/monoid/commit/4c61afc6feb6c33872a1f51f22d3a934698398d2) fix(mbui): use CFEqual for Apple primary-font fast | 0.6 | 0.78 | 3.06 | 4.08 | 7.6 | 2.25 | 6.36 | 58.69 |
