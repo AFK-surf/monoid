@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8c957b8c0](https://github.com/AFK-surf/monoid/commit/8c957b8c01437bd0ff6ca459a8334c29951d1a5e) fix(station): serve cached thumbnails, posters and | 2.77 | 3.75 | 15.56 | 38.74 | 60.03 | 33.92 | 69.46 | 105.1 | 130.58 |
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
 | [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
 | [f4415f49d](https://github.com/AFK-surf/monoid/commit/f4415f49dba0b003e8679d12d456a94d68a6edde) fix(ci): prevent preview windows 5m timeout on bra | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 104.86 | 137.14 |
 | [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
-| [ad6a38b31](https://github.com/AFK-surf/monoid/commit/ad6a38b3190718d67b32a3650d9451dbe7e43f03) fix(mbui): cancel sent-unseen probe and clear pend | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8c957b8c0](https://github.com/AFK-surf/monoid/commit/8c957b8c01437bd0ff6ca459a8334c29951d1a5e) fix(station): serve cached thumbnails, posters and | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.82 |
 | [d4a50f17e](https://github.com/AFK-surf/monoid/commit/d4a50f17ea0163a1d84dff4e0a9dd6aea6580851) fix(pion-station): support outbound and inbound at | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.7 |
 | [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.95 |
 | [f4415f49d](https://github.com/AFK-surf/monoid/commit/f4415f49dba0b003e8679d12d456a94d68a6edde) fix(ci): prevent preview windows 5m timeout on bra | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [85079502c](https://github.com/AFK-surf/monoid/commit/85079502c52d67543affa50ab1593cbaab799a89) feat(station): default every target to Pion on bet | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.7 |
 | [e144b0647](https://github.com/AFK-surf/monoid/commit/e144b0647c85456c411336f65692397e87e4426a) fix(pion-station): adopt Node mirror manifests and | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.07 |
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.75 |
-| [ad6a38b31](https://github.com/AFK-surf/monoid/commit/ad6a38b3190718d67b32a3650d9451dbe7e43f03) fix(mbui): cancel sent-unseen probe and clear pend | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.13 |
