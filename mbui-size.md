@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3e484d1d4](https://github.com/AFK-surf/monoid/commit/3e484d1d45ee09e9ec68d014dd9a51c4ef60742a) feat(rescue): independent OS services, slow rescue | 2.76 | 3.74 | 15.53 | 38.66 | 59.94 | 33.9 | 69.39 | 104.96 | 136.79 |
 | [e268da1be](https://github.com/AFK-surf/monoid/commit/e268da1bef087ab7553197a270fa67d8fbb28643) fix(mbui): allow shell-tapped screen.view frames t | 2.76 | 3.74 | 15.53 | 38.66 | 59.94 | 33.9 | 69.39 | 105.51 | 129.69 |
 | [9c9da56e2](https://github.com/AFK-surf/monoid/commit/9c9da56e29dbdff213c7a3c8f038c166f5ee7bee) feat(station): add station_rescue MCP tool and res | 2.76 | 3.74 | 15.53 | 38.66 | 59.94 | 33.89 | 69.39 | 104.91 | 128.45 |
 | [be480edcf](https://github.com/AFK-surf/monoid/commit/be480edcf7c8415db7c5d992b27ab3ba4eba2ac8) fix(mbui): move live output rates card to the bott | 2.76 | 3.74 | 15.53 | 38.66 | 59.93 | 33.89 | 69.38 | 105.07 | 118.3 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [acada4f9e](https://github.com/AFK-surf/monoid/commit/acada4f9ede633c81d437acf733dc7ba12e43f1c) fix(pion-station): normalize failed turn details a | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.74 | 130.96 |
 | [beb4014d4](https://github.com/AFK-surf/monoid/commit/beb4014d4fc4f11b437c6bae74842cc5a52f1250) fix(mesh): skip old-lane peers in browser leaf con | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.74 | 130.96 |
 | [287b99ed1](https://github.com/AFK-surf/monoid/commit/287b99ed1daf4fbbf0ec33358624d3c1947995bd) fix(station): scope non-safe-mode personalVaultLoc | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.73 | 136.04 |
-| [450401119](https://github.com/AFK-surf/monoid/commit/450401119148ae34a6dbb31db860ceda696607eb) refactor(mbui): use injective string key for share | 2.74 | 3.72 | 15.44 | 38.53 | 59.57 | 33.77 | 69.08 | 103.73 | 136.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3e484d1d4](https://github.com/AFK-surf/monoid/commit/3e484d1d45ee09e9ec68d014dd9a51c4ef60742a) feat(rescue): independent OS services, slow rescue | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.8 |
 | [e268da1be](https://github.com/AFK-surf/monoid/commit/e268da1bef087ab7553197a270fa67d8fbb28643) fix(mbui): allow shell-tapped screen.view frames t | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.98 |
 | [9c9da56e2](https://github.com/AFK-surf/monoid/commit/9c9da56e29dbdff213c7a3c8f038c166f5ee7bee) feat(station): add station_rescue MCP tool and res | 0.6 | 0.78 | 3.05 | 4.08 | 7.58 | 2.24 | 6.34 | 58.89 |
 | [be480edcf](https://github.com/AFK-surf/monoid/commit/be480edcf7c8415db7c5d992b27ab3ba4eba2ac8) fix(mbui): move live output rates card to the bott | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.11 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [acada4f9e](https://github.com/AFK-surf/monoid/commit/acada4f9ede633c81d437acf733dc7ba12e43f1c) fix(pion-station): normalize failed turn details a | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.69 |
 | [beb4014d4](https://github.com/AFK-surf/monoid/commit/beb4014d4fc4f11b437c6bae74842cc5a52f1250) fix(mesh): skip old-lane peers in browser leaf con | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.75 |
 | [287b99ed1](https://github.com/AFK-surf/monoid/commit/287b99ed1daf4fbbf0ec33358624d3c1947995bd) fix(station): scope non-safe-mode personalVaultLoc | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.89 |
-| [450401119](https://github.com/AFK-surf/monoid/commit/450401119148ae34a6dbb31db860ceda696607eb) refactor(mbui): use injective string key for share | 0.59 | 0.78 | 3.04 | 4.06 | 7.55 | 2.23 | 6.33 | 57.61 |
