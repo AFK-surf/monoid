@@ -228,10 +228,12 @@ fn test_half_migrated_v13_upgrade(db_path : String) -> Result[Unit, String] {
     "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
     "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT);" +
     "CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL);" +
+    "CREATE TABLE deferred_files (thread INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, url TEXT, ord INTEGER NOT NULL, resolved_at INTEGER, PRIMARY KEY (thread, n, file_id));" +
     "INSERT INTO sessions VALUES ('s-old', 'ember', 'all', 'Old Chat', 'bob@example.com', 'claude', 'p1', 0, 'm1', NULL, NULL, '/ws/old', 'tok-old', 0, 100, 200, 300);" +
     "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES (1, 'ember', 'CHAT', '100.1', 'Legacy Thread', 'bob@example.com', 100);" +
     "INSERT INTO thread_sessions VALUES (1, 's-old', 'ember', 100);" +
-    "INSERT INTO entries VALUES (1, 1, 'message', NULL, '100.1', 'agent', 'other-agent', '来自 [Parent Chat](https://still.fail/c/1)：\nhello', NULL, NULL, NULL, 150);",
+    "INSERT INTO entries VALUES (1, 1, 'message', NULL, '100.1', 'agent', 'other-agent', '来自 [Parent Chat](https://still.fail/c/1)：\nhello', NULL, NULL, NULL, 150);" +
+    "INSERT INTO deferred_files VALUES (1, 1, 'F_OLD', 'photo.png', 1024, 'https://example.test/photo.png', 0, NULL);",
   ) {
     Ok(_) => ()
     Err(e) => { raw.close(); return Err("legacy seed failed: " + e.message) }
@@ -276,18 +278,29 @@ fn test_half_migrated_v13_upgrade(db_path : String) -> Result[Unit, String] {
     }
     _ => { store.close(); return Err("legacy entry missing") }
   }
-  // Verify previously missing columns now exist on jobs, turns, threads, sessions.
+  // Verify previously missing columns now exist on jobs, turns, threads, sessions, and deferred_files.
   let checks : Array[(String, String)] = [
     ("sessions", "conv"),
     ("threads", "project"),
     ("jobs", "small"),
     ("turns", "wait_watch"),
+    ("deferred_files", "thumb_url"),
+    ("deferred_files", "width"),
+    ("deferred_files", "height"),
+    ("deferred_files", "upload_name"),
   ]
   for i in 0..<checks.length() {
     let (tbl, col) = checks[i]
     match has_column(store.db, tbl, col) {
       Ok(true) => ()
       _ => { store.close(); return Err("missing upgraded column " + tbl + "." + col) }
+    }
+  }
+  let idx_checks = ["deferred_files_by_upload_name", "deferred_files_by_file_id"]
+  for i in 0..<idx_checks.length() {
+    match store.db.has_schema("index", idx_checks[i]) {
+      Ok(true) => ()
+      _ => { store.close(); return Err("missing upgraded index " + idx_checks[i]) }
     }
   }
   store.close()

@@ -1162,6 +1162,40 @@ test("a database made before clients gains the column and a message keeps its ap
   open(path);
 });
 
+test("a database made before deferred_files metadata gains its columns, indexes, and upload_name backfill", () => {
+  const path = join(tempdir(), "ember.db");
+  const db = new DatabaseSync(path);
+  const old = SCHEMA.replace(
+    "  thumb_url TEXT,\n  width INTEGER,\n  height INTEGER,\n  upload_name TEXT,\n",
+    "",
+  );
+  assert.notEqual(old, SCHEMA);
+  db.exec(old);
+  assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('deferred_files') WHERE name = 'upload_name'").get(), undefined);
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  db.exec(`INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at)
+             VALUES ('a', 'chat', 'all', 'claude', 'cc', '/w/a', 'tok-a', 1, 1);
+           INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (1, 'slack', 'C1', '1.1', 1);
+           INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (1, 'a', 'slack', 1);
+           INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord, resolved_at)
+             VALUES (1, 1, 'F123', 'photo.png', 2048, 'https://files.example/photo.png', 0, NULL);`);
+  db.close();
+  const store = open(path);
+  const found = store.deferredFileForSession("a", "F123-photo.png");
+  assert.ok(found !== null, "backfilled deferred_files row should be found via deferred_files_by_upload_name");
+  assert.equal(found.file.id, "F123");
+  assert.equal(found.file.name, "photo.png");
+  assert.equal(found.file.uploadName, "F123-photo.png");
+  const idx = store.db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('deferred_files_by_upload_name', 'deferred_files_by_file_id') ORDER BY name")
+    .all()
+    .map((r) => String(r.name));
+  assert.deepEqual(idx, ["deferred_files_by_file_id", "deferred_files_by_upload_name"]);
+  store.close();
+  // Reopening an already-migrated DB stays idempotent.
+  open(path).close();
+});
+
 test("a widget's state is kept by session and path, its model told once until it changes", () => {
   const store = memory();
   session(store, "a");
