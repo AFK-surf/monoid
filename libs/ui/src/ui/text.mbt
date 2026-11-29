@@ -2137,6 +2137,7 @@ fn glyphs_laid_flush() -> Unit {
   if laid.is_empty() {
     return
   }
+  let track = paint_ahead_able()
   let keys = FixedArray::make(laid.length(), 0)
   let mut n = 0
   for k in laid {
@@ -2144,7 +2145,9 @@ fn glyphs_laid_flush() -> Unit {
     if !glyphs_ahead_laid_keys.contains(k) && !text_cache.glyphs.contains(k) {
       glyphs_ahead_laid_keys[k] = true
       glyphs_ahead_laid_bases[base] = true
-      paint_ahead_note(k)
+      if track {
+        paint_ahead_note(k)
+      }
       keys[n] = k
       n = n + 1
     }
@@ -2175,6 +2178,7 @@ fn glyphs_ahead() -> Unit {
     }
     return
   }
+  let track = paint_ahead_able()
   let keys = FixedArray::make(fresh.length() + laid.length(), 0)
   let mut n = 0
   // (each key once; a glyph laid out at a phase not asked again at phase 0 for having been shaped)
@@ -2184,7 +2188,9 @@ fn glyphs_ahead() -> Unit {
     if !glyphs_ahead_laid_keys.contains(k) && !asked.contains(k) && !text_cache.glyphs.contains(k) {
       asked[k] = true
       asked[base | (1 << 30)] = true
-      paint_ahead_note(k)
+      if track {
+        paint_ahead_note(k)
+      }
       keys[n] = k
       n = n + 1
     }
@@ -2192,7 +2198,9 @@ fn glyphs_ahead() -> Unit {
   for k in fresh {
     if !asked.contains(k | (1 << 30)) && !glyphs_ahead_laid_bases.contains(k) && !glyph_drawn_any_sub(k) {
       asked[k | (1 << 30)] = true
-      paint_ahead_note(k)
+      if track {
+        paint_ahead_note(k)
+      }
       keys[n] = k
       n = n + 1
     }

@@ -1280,9 +1280,10 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
     assert_false(paint_ahead_able(), msg="platform \{plat}: expected paint_ahead_able == false")
     fake_ahead.val = None
   }
-  // Verify macOS view_rephase does NOT emit mid-paint h_glyphs_ahead.
+  // Verify macOS does not emit mid-paint h_glyphs_ahead AND leaves paint_ahead_asked completely untouched.
   let shift_x = @signals.signal(16.0)
   let t_mac = Tester::new(fn(_c) {  }, w=400.0, h=120.0, scale=2.0, platform=0)
+  paint_ahead_clear()
   set_view_app(fn(root) {
     root.box(fn(p) {
       p.width(Is(Some(400.0))).padding(By(fn() { (shift_x.get(), 0.0, 0.0, 0.0) })) |> ignore
@@ -1291,15 +1292,18 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
     |> ignore
   })
   t_mac.draw()
+  assert_true(paint_ahead_asked.is_empty(), msg="expected zero paint_ahead_asked writes on macOS")
   let mac_asked : Array[Int] = []
   fake_ahead.val = Some(mac_asked)
   shift_x.set(16.0 + 0.25 / 2.0)
   t_mac.draw()
   fake_ahead.val = None
   assert_eq(mac_asked.length(), 0, msg="expected zero mid-paint dispatches on macOS")
+  assert_true(paint_ahead_asked.is_empty(), msg="expected zero paint_ahead_asked writes on macOS rephase")
 
-  // 2. Windows: paint_ahead_able == true, glyphs_forget clears paint_ahead_asked, rec_whole suppresses prewarm,
-  //    and glyphs_carried != 0 produces exact painted phases.
+  // 2. Windows: paint_ahead_able == true, glyphs_forget clears paint_ahead_asked, rec_whole suppresses prewarm
+  //    (with positive control rec_whole == false), glyphs_carried[0] != 0 matches exact painted phase, and zoomed shot
+  //    prewarms the exact zoomed painted keys.
   let asked : Array[Int] = []
   fake_ahead.val = Some(asked)
   let t_win = Tester::new(fn(_c) {  }, w=360.0, h=120.0, scale=2.0, platform=3)
@@ -1309,21 +1313,32 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   glyphs_forget()
   assert_false(paint_ahead_asked.contains(777))
 
-  // rec_whole == true suppresses emit_text mid-paint prewarm.
+  // rec_whole == true suppresses emit_text mid-paint prewarm; positive control rec_whole == false dispatches >= 4.
   let tl = layout_text("整行录制跳过预扫测试文字", 15.3, 400, 320.0, false)
   glyphs_ahead()
   paint_ahead_clear()
   asked.clear()
   let prev_phase = paint_phase.val
   let prev_rec = rec_whole.val
+  let prev_carried = glyphs_carried[0]
   paint_phase.val = 1
   rec_whole.val = true
   g().emit_text(tl, 0.25 / 2.0, 0.0, 0xFF000000L, 1.0)
-  rec_whole.val = prev_rec
-  paint_phase.val = prev_phase
   assert_eq(asked.length(), 0, msg="expected rec_whole == true to skip mid-paint prewarm")
 
-  // glyphs_carried[0] != 0.0 + take_picture (words_zoom != 1.0) on Windows prewarms exact painted phases.
+  // Positive control with rec_whole == false and non-zero glyphs_carried[0] (+0.5px carried shift -> new phases).
+  rec_whole.val = false
+  glyphs_carried[0] = 0.5 / 2.0
+  g().emit_text(tl, 0.25 / 2.0, 0.0, 0xFF000000L, 1.0)
+  glyphs_carried[0] = prev_carried
+  rec_whole.val = prev_rec
+  paint_phase.val = prev_phase
+  assert_true(asked.length() >= 8, msg="expected rec_whole == false positive control to dispatch >= 8, got \{asked.length()}")
+  let (placed_c, hit_c, _) = ahead_hits(asked)
+  assert_true(placed_c >= asked.length() && hit_c == asked.length(), msg="expected carried emit_text prewarmed keys to match placed phases (\{hit_c}/\{asked.length()})")
+
+  // take_picture (words_zoom != 1.0: shot scale=3.0 on window scale=2.0) prewarms exact painted zoomed keys.
+  glyphs_forget()
   let shot_asked : Array[Int] = []
   fake_ahead.val = Some(shot_asked)
   let got_shot : Ref[Bool] = Ref(false)
@@ -1340,9 +1355,13 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   t_win.draw()
   fake_ahead.val = None
   assert_true(got_shot.val)
+  assert_true(shot_asked.length() >= 8, msg="expected non-empty shot_asked for zoomed Windows shot, got \{shot_asked.length()}")
   let seen_shot : Map[Int, Bool] = Map([])
   for k in shot_asked {
     assert_true(!seen_shot.contains(k), msg="duplicate key in zoomed Windows shot: \{k}")
     seen_shot[k] = true
   }
+  let (placed_s, hit_s, _) = ahead_hits(shot_asked)
+  assert_true(placed_s >= 8, msg="expected >= 8 placed zoomed glyphs, got \{placed_s}")
+  assert_eq(hit_s, placed_s, msg="expected every zoomed shot painted glyph to hit prewarmed keys (\{hit_s}/\{placed_s})")
 }
