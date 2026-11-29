@@ -150,3 +150,54 @@ test "Wave B3b R3: download_flights always released on Comma error & task_models
     panic("unexpected filtered/ordered task_models")
   }
 }
+
+test "Wave B3b R5: Comma index ask timeout cleans comma_index_asks, resets inflight, marks dirty, and allows retry" {
+  let mem = station_ops::MemFs::new()
+  let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
+  let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.register_comma("cm-1", "https://comma.example.com", "tok_12345678", "box", "inst-1")
+  // Simulate an open WS handle on the Comma connector so `comma_send_index_page` transmits and records `comma_index_asks`.
+  match rt.connectors.get("cm-1") {
+    Some(ConnectorEntry::Comma(c)) => c.ws_handle = Some(42L)
+    _ => panic("expected comma connector")
+  }
+  let sync_st = station_connects::CommaIndexSyncState::new("task.index", "ep.gc1", 1L)
+  sync_st.dirty = false
+  let err_seen : Array[String] = []
+  rt.set_on_comma_index_reply(fn(_cid, method, res) {
+    if method == "task.index" {
+      match res {
+        Err(e) => {
+          err_seen.push(e)
+          let _ = sync_st.on_error(e, 50000L)
+        }
+        Ok(_) => ()
+      }
+    }
+  })
+  let pg = station_connects::comma_probe_page("ep.gc1", 0L)
+  match rt.comma_send_index_page("cm-1", "task.index", pg) {
+    Ok(_) => sync_st.inflight = true
+    Err(e) => panic("comma_send_index_page failed: " + e)
+  }
+  if rt.comma_index_asks_count() != 1 || !sync_st.inflight {
+    panic("expected 1 tracked comma_index_ask and inflight=true")
+  }
+  // Advance clock past COMMA_ASK_DEFAULT_TIMEOUT_MS so `poll_expired_asks` expires the page ask.
+  let _ = rt.tick(1000L + station_connects::COMMA_ASK_DEFAULT_TIMEOUT_MS + 1000L)
+  if rt.comma_index_asks_count() != 0 {
+    panic("expired comma_index_asks entry leaked")
+  }
+  if err_seen.length() != 1 || sync_st.inflight || !sync_st.dirty {
+    panic("timeout must invoke on_comma_index_reply(Err), clear inflight, and mark dirty")
+  }
+  // Retry page send succeeds cleanly after timeout recovery.
+  match rt.comma_send_index_page("cm-1", "task.index", pg) {
+    Ok(_) => sync_st.inflight = true
+    Err(e) => panic("retry comma_send_index_page failed: " + e)
+  }
+  if rt.comma_index_asks_count() != 1 || !sync_st.inflight {
+    panic("expected retry page tracked")
+  }
+}

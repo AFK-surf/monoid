@@ -3236,6 +3236,10 @@ pub fn ConnectsOsRuntime::is_download_in_flight(
   self.download_flights.contains(connect_id + "\u{0000}" + file_id)
 }
 
+pub fn ConnectsOsRuntime::comma_index_asks_count(self : ConnectsOsRuntime) -> Int {
+  self.comma_index_asks.length()
+}
+
 fn ConnectsOsRuntime::download_file_inner(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -3457,6 +3461,16 @@ pub fn ConnectsOsRuntime::tick(self : ConnectsOsRuntime, now_ms : Int64) -> Arra
           if self.comma_inflight_asks.contains(k) {
             self.comma_inflight_asks.remove(k)
             self.comma_ask_results.set(k, Err(emsg))
+          }
+          match self.comma_index_asks.get(k) {
+            Some(method) => {
+              self.comma_index_asks.remove(k)
+              match self.on_comma_index_reply {
+                Some(cb) => cb(cid, method, Err(emsg))
+                None => ()
+              }
+            }
+            None => ()
           }
         }
         match c.machine.tick(now_ms) {

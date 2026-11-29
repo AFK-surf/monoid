@@ -2895,6 +2895,7 @@ pub fn CommaIndexSyncState::clear_rate_limit(self : CommaIndexSyncState) -> Unit
 
 pub fn CommaIndexSyncState::on_error(self : CommaIndexSyncState, err : String, now_ms : Int64) -> CommaIndexSyncAction {
   self.inflight = false
+  self.dirty = true
   if err == "rate_limited" {
     self.rate_limit_until_ms = now_ms + 1000L
     return CommaIndexSyncAction::RateLimited(1000L)
