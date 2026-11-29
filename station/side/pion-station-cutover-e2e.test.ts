@@ -2584,7 +2584,7 @@ test("W17C-1: Live stillfail-runner spawning & full agent turn loop (Web/Hub MCP
   const mesh = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const pionBin = resolvePionBinary();
-  const readerBin = resolveNativeTool("STILLFAIL_READER", "reader", "stillfail-reader");
+  const readerBin = resolveNativeTool("STILLFAIL_MB_READER", "reader", "stillfail-reader");
   const runnerBin = resolveNativeTool("STILLFAIL_RUNNER", "runner", "stillfail-runner");
 
   // Helper: create a real executable mock `claude` CLI on PATH that speaks Claude `stream-json`,
