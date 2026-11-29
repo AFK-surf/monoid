@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 2.77 | 3.75 | 15.56 | 38.73 | 60.03 | 33.92 | 69.46 | 105.12 | 113.51 |
 | [f4415f49d](https://github.com/AFK-surf/monoid/commit/f4415f49dba0b003e8679d12d456a94d68a6edde) fix(ci): prevent preview windows 5m timeout on bra | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
 | [8d67574bd](https://github.com/AFK-surf/monoid/commit/8d67574bd497ba67ef679c1cef1e1646fa03c463) fix(pion-station): persist queued remote tasks and | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
 | [cf17e3a4e](https://github.com/AFK-surf/monoid/commit/cf17e3a4eeba49d0e80284a2335946c308482065) fix(mesh): remove Incoming stream head-of-line blo | 2.77 | 3.75 | 15.56 | 38.73 | 60.02 | 33.91 | 69.46 | 104.91 | 130.89 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 | [ad6a38b31](https://github.com/AFK-surf/monoid/commit/ad6a38b3190718d67b32a3650d9451dbe7e43f03) fix(mbui): cancel sent-unseen probe and clear pend | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.89 | 69.38 | 105.14 | 125.17 |
 | [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 2.76 | 3.74 | 15.53 | 38.65 | 59.93 | 33.88 | 69.36 | 105.37 | 131.89 |
-| [fe3eb8bd3](https://github.com/AFK-surf/monoid/commit/fe3eb8bd393f0c5b1b63dfc5889419585157fe9c) feat(mbui,core): add personal and workspace scope  | 2.76 | 3.74 | 15.52 | 38.64 | 59.9 | 33.88 | 69.36 | 105.37 | 124.14 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3246b61eb](https://github.com/AFK-surf/monoid/commit/3246b61eb9bd5821da35fa38a11e1f4e99f128cd) perf(ui): eliminate GIF moving_key decode storm, b | 0.6 | 0.78 | 3.06 | 4.08 | 7.59 | 2.25 | 6.36 | 58.95 |
 | [f4415f49d](https://github.com/AFK-surf/monoid/commit/f4415f49dba0b003e8679d12d456a94d68a6edde) fix(ci): prevent preview windows 5m timeout on bra | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 59.05 |
 | [8d67574bd](https://github.com/AFK-surf/monoid/commit/8d67574bd497ba67ef679c1cef1e1646fa03c463) fix(pion-station): persist queued remote tasks and | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.93 |
 | [cf17e3a4e](https://github.com/AFK-surf/monoid/commit/cf17e3a4eeba49d0e80284a2335946c308482065) fix(mesh): remove Incoming stream head-of-line blo | 0.6 | 0.78 | 3.05 | 4.07 | 7.59 | 2.25 | 6.36 | 58.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5e4c0c8cf](https://github.com/AFK-surf/monoid/commit/5e4c0c8cfb37328155d85b6f9e5d67637ec759ac) fix(ui): render viewer_bar_node back button as an  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.75 |
 | [ad6a38b31](https://github.com/AFK-surf/monoid/commit/ad6a38b3190718d67b32a3650d9451dbe7e43f03) fix(mbui): cancel sent-unseen probe and clear pend | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 59.13 |
 | [71f89c31b](https://github.com/AFK-surf/monoid/commit/71f89c31bb4767b7aef7643efe29ad25f277cce9) feat(mbui,core): reveal downloaded files in folder | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.67 |
-| [fe3eb8bd3](https://github.com/AFK-surf/monoid/commit/fe3eb8bd393f0c5b1b63dfc5889419585157fe9c) feat(mbui,core): add personal and workspace scope  | 0.6 | 0.78 | 3.04 | 4.07 | 7.57 | 2.24 | 6.34 | 58.84 |
