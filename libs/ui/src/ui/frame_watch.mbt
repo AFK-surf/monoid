@@ -950,6 +950,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     // again and the next never)
     looks_apply(c)
   }
+  probe_msgs_ms.val = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
   c.t_paint = work_now() - t0
@@ -978,6 +979,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   wake_at_loc.val = if looks_base.wake >= 0.0 { looks_base.wake_by } else { "" }
   dues_wake(c)
   paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
+  probe_msgs_ms.val = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
   c.t_paint = work_now() - t0
