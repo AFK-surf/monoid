@@ -120,8 +120,10 @@ function saysModelUnsupported(message: string): boolean {
       folded.includes("does not exist") ||
       folded.includes("do not have access") ||
       folded.includes("is not available") ||
-      folded.includes("not found") ||
-      folded.includes("not supported")
+      folded.includes("is not supported") ||
+      folded.includes("was not found") ||
+      folded.includes("not available on") ||
+      folded.includes("not available for")
     );
   }
   return false;

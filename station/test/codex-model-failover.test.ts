@@ -22,8 +22,10 @@ function makeProfile(id: string, name: string, models: string[], extra: Partial<
     name,
     runtimes: ["codex"],
     home: `/tmp/${id}`,
-    model: models[0] ?? null,
+    model: models[0],
     models,
+    named: models,
+    backgroundOnMessage: false,
     enabled: true,
     ...extra,
   };
@@ -70,7 +72,7 @@ function makeHarness(profiles: Profile[], initialProfile: string, model: string 
     },
     setSessionContextBefore: () => {},
   };
-  const config: HubConfig = { profiles, disabledRuntimes: [] };
+  const config = { profiles, disabledRuntimes: [] } as unknown as HubConfig;
   const accounts = new Accounts({
     config: () => config,
     store,
@@ -117,6 +119,7 @@ test("classifyCodexError classifies Codex model-unsupported messages without mis
   assert.equal(classifyCodexError("unauthorized", "model not supported"), "auth");
   assert.equal(classifyCodexError({ other: { httpStatusCode: 403 } }, "region is not supported"), "refused");
   assert.equal(classifyCodexError(null, "Parameter 'temperature' is not supported by this model"), "model");
+  assert.equal(classifyCodexError(null, "The model tried to call tool x: not found"), "model");
   assert.equal(classifyCodexError(null, '{"detail":"Unsupported parameter"}'), "model");
   assert.equal(
     classifyCodexError(null, "This model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."),
@@ -139,10 +142,43 @@ test("modelUnsupported fails over in-turn to another profile supporting the mode
   assert.equal(accounts.isModelUnsupported("prof-free", "gpt-6.2-astra"), true);
   assert.equal(accounts.isModelUnsupported("prof-free", "gpt-5.4"), false);
 
-  // Once a newer profile check lands, the temporary unsupported mark clears automatically
+  // P1-2: if a newer profile check completes 2s later and STILL lists gpt-6.2-astra (stale upstream list),
+  // the negative cache MUST remain active for the 10m window so new sessions do not re-hit the failing account.
+  clk.advance(2_000);
+  healthMap.set("prof-free", {
+    check: { state: "ok", checkedAt: clk.now(), models: ["gpt-6.2-astra", "gpt-5.4"] },
+    quota: { state: "ok", windows: [{ usedPercent: 10 }] },
+  });
+  assert.equal(accounts.isModelUnsupported("prof-free", "gpt-6.2-astra"), true);
+
+  // Once a newer profile check stops listing gpt-6.2-astra (cache converged), the temporary mark clears automatically.
   clk.advance(5_000);
-  healthMap.set("prof-free", { check: { state: "ok", checkedAt: clk.now() }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } });
+  healthMap.set("prof-free", {
+    check: { state: "ok", checkedAt: clk.now(), models: ["gpt-5.4"] },
+    quota: { state: "ok", windows: [{ usedPercent: 10 }] },
+  });
   assert.equal(accounts.isModelUnsupported("prof-free", "gpt-6.2-astra"), false);
+});
+
+test("modelUnsupported keys negative cache by accountKey (P2-1) and handles unlisted custom models (P2-2)", () => {
+  // P2-1: two profiles sharing the same underlying account share the negative cache
+  const a1 = makeProfile("p-a1", "Account A (1)", ["gpt-6.2-astra"]);
+  const a2 = makeProfile("p-a2", "Account A (2)", ["gpt-6.2-astra"]);
+  const b1 = makeProfile("p-b1", "Account B", ["gpt-6.2-astra"]);
+  const h = makeHarness([a1, a2, b1], "p-a1", "gpt-6.2-astra");
+  h.healthMap.set("p-a1", { account: "acct-shared-a", check: { state: "ok", checkedAt: h.clk.now() - 1000 }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } });
+  h.healthMap.set("p-a2", { account: "acct-shared-a", check: { state: "ok", checkedAt: h.clk.now() - 1000 }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } });
+  h.healthMap.set("p-b1", { account: "acct-b", check: { state: "ok", checkedAt: h.clk.now() - 1000 }, quota: { state: "ok", windows: [{ usedPercent: 10 }] } });
+
+  const moved = h.accounts.modelUnsupported(h.row.key, "p-a1", []);
+  assert.deepEqual(moved, ["Account A (1)", "Account B"], "skips p-a2 sharing the same account and fails over directly to Account B");
+  assert.equal(h.accounts.isModelUnsupported("p-a2", "gpt-6.2-astra"), true);
+
+  // P2-2: custom model not listed on any profile still fails over to another eligible profile (strict = all.some(serves) = false)
+  const c1 = makeProfile("c1", "Custom 1", ["gpt-5.4"]);
+  const c2 = makeProfile("c2", "Custom 2", ["gpt-5.4"]);
+  const hCustom = makeHarness([c1, c2], "c1", "gpt-custom-preview");
+  assert.deepEqual(hCustom.accounts.modelUnsupported(hCustom.row.key, "c1", []), ["Custom 1", "Custom 2"]);
 });
 
 test("modelUnsupported never loops back to already-tried profiles and fails fast when exhausted or capped", () => {

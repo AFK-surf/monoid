@@ -1438,6 +1438,28 @@ let errors_said : Array[(String, String, String)] = [
       #|null
     ),
     (
+      #|"The model 'gpt-6.2-astra' was not found"
+    ),
+    (
+      #|model_unsupported
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
+      #|"The model tried to call tool x: not found"
+    ),
+    (
+      #|model
+    ),
+  ),
+  (
+    (
+      #|null
+    ),
+    (
       #|"Parameter 'temperature' is not supported by this model"
     ),
     (

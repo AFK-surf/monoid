@@ -149,9 +149,9 @@ export class Accounts {
   /// the model as the runtime named it, as the session ran it (null: its profile's default) and when. That model alone
   /// is passed over there, for SPENT_FOR_MS (the runtime says no refill time); the account's others run on (#4643).
   private modelSpent = new Map<string, { named: string; ran: string | null; at: number }[]>();
-  /// Models rejected with `model_unsupported` on a profile, by profile id, while its background model-list refresh
-  /// converges: passed over for that model alone until a newer check completes (`check.checkedAt > at`), a turn on it
-  /// succeeds, or MODEL_UNSUPPORTED_FOR_MS passes (fail-open).
+  /// Models rejected with `model_unsupported` on an account, by `accountKey`, while its background model-list refresh
+  /// converges: passed over for that model alone until a newer check stops listing the model (W1-A1 `serves` takes
+  /// over), a turn on it succeeds, or MODEL_UNSUPPORTED_FOR_MS passes (fail-open).
   private unsupportedModels = new Map<string, { model: string | null; at: number }[]>();
   /// Model groups of an account whose windows are split by them (Antigravity's Gemini vs Claude / GPT) that a turn ran
   /// into the allowance of, by `${account}\0${group}`, and when: its runtime's words name no model ("Individual quota
@@ -270,7 +270,7 @@ export class Accounts {
     this.creditStrikes.delete(key);
     this.creditSpent.delete(key);
     this.modelSpent.delete(key);
-    this.unsupportedModels.delete(id);
+    this.unsupportedModels.delete(key);
     for (const scope of ["gemini", "3p"]) this.scopeSpent.delete(`${key}\0${scope}`);
   }
 
@@ -291,24 +291,35 @@ export class Accounts {
   }
 
   private clearUnsupportedModel(id: string, model: string | null | undefined): void {
-    const list = this.unsupportedModels.get(id);
+    const key = this.accountKey(id);
+    const list = this.unsupportedModels.get(key);
     if (!list) return;
     const ran = model ?? this.deps.config().profiles.find((p) => p.id === id)?.model ?? null;
     const kept = list.filter((e) => !(ran === null ? e.model === null : e.model !== null && sameModel(ran, e.model)));
-    if (kept.length > 0) this.unsupportedModels.set(id, kept);
-    else this.unsupportedModels.delete(id);
+    if (kept.length > 0) this.unsupportedModels.set(key, kept);
+    else this.unsupportedModels.delete(key);
   }
 
-  /// Whether `model` (null: profile `id`'s default) was recently rejected with `model_unsupported` on profile `id`
-  /// and no newer profile check has completed since.
+  /// Whether `model` (null: profile `id`'s default) was recently rejected with `model_unsupported` on `id`'s account.
+  /// Entries expire after `MODEL_UNSUPPORTED_FOR_MS`, or earlier once a newer profile check stops listing that model
+  /// (so W1-A1's `serves` excludes it directly). A newer check that *still* lists the rejected model does NOT clear
+  /// the negative cache, preventing new sessions from re-hitting a stale upstream model list 2 seconds later.
   isModelUnsupported(id: string, model: string | null | undefined, health = this.healthOf(id)): boolean {
-    const list = this.unsupportedModels.get(id);
+    const key = this.accountKey(id, health);
+    const list = this.unsupportedModels.get(key);
     if (!list || list.length === 0) return false;
     const now = this.deps.clock.currentTimeMillisUnsafe();
     const checkedAt = health.check?.checkedAt;
-    const kept = list.filter((e) => now - e.at <= MODEL_UNSUPPORTED_FOR_MS && !(typeof checkedAt === "number" && checkedAt > e.at));
-    if (kept.length > 0) this.unsupportedModels.set(id, kept);
-    else this.unsupportedModels.delete(id);
+    const listedModels = Array.isArray(health.check?.models) && health.check.models.length > 0 ? (health.check.models as string[]) : null;
+    const converged = (e: { model: string | null; at: number }) =>
+      typeof checkedAt === "number" &&
+      checkedAt > e.at &&
+      e.model !== null &&
+      listedModels !== null &&
+      !listedModels.some((m) => sameModel(m, e.model!));
+    const kept = list.filter((e) => now - e.at <= MODEL_UNSUPPORTED_FOR_MS && !converged(e));
+    if (kept.length > 0) this.unsupportedModels.set(key, kept);
+    else this.unsupportedModels.delete(key);
     const ran = model ?? this.deps.config().profiles.find((p) => p.id === id)?.model ?? null;
     return kept.some((e) => (ran === null ? e.model === null : e.model !== null && sameModel(ran, e.model)));
   }
@@ -862,11 +873,12 @@ export class Accounts {
     const leftProfile = config.profiles.find((p) => p.id === left);
     const ran = row.model ?? leftProfile?.model ?? null;
     if (left !== "") {
-      const existing = (this.unsupportedModels.get(left) ?? []).filter(
+      const acctKey = this.accountKey(left);
+      const existing = (this.unsupportedModels.get(acctKey) ?? []).filter(
         (e) => now - e.at <= MODEL_UNSUPPORTED_FOR_MS && !(ran === null ? e.model === null : e.model !== null && sameModel(ran, e.model)),
       );
       existing.push({ model: ran, at: now });
-      this.unsupportedModels.set(left, existing);
+      this.unsupportedModels.set(acctKey, existing);
       try {
         void Promise.resolve(this.refreshModelsFn(left)).catch(() => {});
       } catch {}
@@ -883,7 +895,8 @@ export class Accounts {
     if (!runtime) return null;
     const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(key, p));
     const [all, keptProfiles] = this.poolFor(row, workspaceAll);
-    const supportsModel = (p: Profile) => row.model === null || serves(p, row.model);
+    const strict = all.some((p) => serves(p, row.model));
+    const supportsModel = (p: Profile) => !strict || serves(p, row.model);
     const candidates = all.filter(
       (p) =>
         !excluded.has(p.id) &&

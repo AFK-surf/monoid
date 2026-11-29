@@ -128,6 +128,8 @@ export const ERRORS: [Json, string][] = [
   [{ other: { httpStatusCode: 400 } }, "Unsupported model: gpt-6.2-astra"],
   [{ other: { httpStatusCode: 403 } }, "The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account."],
   [null, "The requested model is not available on your plan"],
+  [null, "The model 'gpt-6.2-astra' was not found"],
+  [null, "The model tried to call tool x: not found"],
   [null, "Parameter 'temperature' is not supported by this model"],
   [null, '{"detail":"Unsupported parameter"}'],
   [null, "This model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again."],

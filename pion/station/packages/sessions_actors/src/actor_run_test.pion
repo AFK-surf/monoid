@@ -3982,3 +3982,148 @@ test "apart: true letter steered after waiting clears stale declaration on reque
   assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
   assert_run_rt_clean(s.actors.host.rt)
 }
+
+test "w1-a2: model_unsupported retries in-turn with original prompt, steers pending, respects AUTH_TRIED_MOST, and resets running on exhaustion" {
+  let s = r2_new()
+  let mut pending_batch = 0
+  let mut pending_left = true
+  let mut open_calls = 0
+  let mut spend_calls = 0
+  let mut steer_calls = 0
+  let mut last_running = true
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "deps.coldAfresh" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(is_some(get_actor(s.actors, "s1").turn))))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "store.setRunning" {
+      if args.length() >= 2 {
+        match args[1] {
+          base_codec::Json::Bool(b) => last_running = b
+          _ => ()
+        }
+      }
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "node.pendingAndFormat" {
+      pending_batch = pending_batch + 1
+      let text = if pending_batch == 1 { "ORIG_USER_PROMPT" } else { "FOLLOWUP_PENDING" }
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m" + pending_batch.to_string())),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("thread", sessions_core::jstr("th1")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr(text)),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "agent.steer" {
+      steer_calls = steer_calls + 1
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "node.open" {
+      open_calls = open_calls + 1
+      let prof = if open_calls == 1 { "prof-free" } else { "prof-pro" }
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(open_calls)),
+            ("generation", sessions_core::jint(open_calls)),
+            ("runtime", sessions_core::jstr("codex")),
+            ("profile", sessions_core::jstr(prof)),
+            ("identity", base_codec::json_obj([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", args[0]), ("told", base_codec::json_null())])))
+    }
+    if f == "node.prompt" || f == "node.timed" {
+      return Some(Ok(args[0]))
+    }
+    if f == "node.words" {
+      return Some(Ok(sessions_core::jstr("GO_ON_AFTER_FAILED_WORDS")))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-" + open_calls.to_string())))
+    }
+    if f == "deps.spend" {
+      spend_calls = spend_calls + 1
+      assert_run(args.length() >= 6, "model_unsupported spend passes reason and tried")
+      if spend_calls == 1 {
+        return Some(Ok(base_codec::json_arr([sessions_core::jstr("Free"), sessions_core::jstr("Pro")])))
+      }
+      return Some(Ok(base_codec::json_null()))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  // Start initial turn on prof-free with ORIG_USER_PROMPT
+  s.actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"codex\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  assert_run(open_calls == 1, "initial open on prof-free")
+  assert_run(d103_prompted(s, ["ORIG_USER_PROMPT"]), "initial prompt sent")
+
+  // Simulate a new pending message arriving right as prof-free fails with model_unsupported (P2-3)
+  pending_left = true
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"model_unsupported\",\"message\":\"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account.\"}},\"generation\":1,\"actor\":\"s1\",\"read\":null,\"now\":1010}",
+    s.disp,
+  )
+  s.drive(responder)
+
+  let a = get_actor(s.actors, "s1")
+  assert_run(spend_calls == 1, "first model_unsupported calls deps.spend")
+  assert_run(open_calls == 2, "failover reopens on prof-pro")
+  assert_run(a.model_unsupported_tried.length() == 1 && a.model_unsupported_tried[0] == "prof-free", "prof-free kept in model_unsupported_tried")
+  assert_run(steer_calls >= 1, "pending message steered into model_retry turn rather than swallowing ORIG_USER_PROMPT")
+
+  // Second failure on prof-pro: spend returns null -> fast fail, tried cleared, running reset to false
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"model_unsupported\",\"message\":\"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account.\"}},\"generation\":2,\"actor\":\"s1\",\"read\":null,\"now\":1020}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(spend_calls == 2, "second model_unsupported calls deps.spend")
+  assert_run(a.model_unsupported_tried.length() == 0, "model_unsupported_tried cleared on exhaustion")
+  assert_run(!is_some(a.turn), "turn ended on exhaustion")
+  assert_run(!last_running, "running reset to false on exhaustion")
+
+  // Hard cap AUTH_TRIED_MOST: when already at cap, deps.spend is NOT called again
+  pending_left = true
+  s.actors.heard("{\"call\":2,\"actor\":\"s1\",\"runtime\":\"codex\",\"method\":\"kick\",\"args\":[],\"now\":1030}", s.disp)
+  s.drive(responder)
+  for i in 0..<AUTH_TRIED_MOST {
+    a.model_unsupported_tried.push("cap-" + i.to_string())
+  }
+  s.actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"model_unsupported\",\"message\":\"model not supported\"}},\"generation\":2,\"actor\":\"s1\",\"read\":null,\"now\":1040}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(spend_calls == 2, "must not call deps.spend once AUTH_TRIED_MOST cap is reached")
+  assert_run(!is_some(a.turn), "turn fails fast at cap")
+  assert_run(s.actors.current.gen.counters.active == 0, "active == 0")
+  assert_run_rt_clean(s.actors.host.rt)
+}

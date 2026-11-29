@@ -3404,19 +3404,23 @@ async fn Actors::on_turn_ended(self : Actors, a : Actor, generation : Int, outco
       a.refill = None
       let retry_text = if a.turn_text != "" { a.turn_text } else { self.words(a, "GO_ON_AFTER_FAILED") }
       if self.max_concurrent_turns > 0 && self.active_turn_slots() > self.max_concurrent_turns {
-        if !self.has_pending(a) {
-          a.queued_retry = Some({ kind: "model_retry", text: retry_text, by: t.by, codex_retried: t.codex_retried, passive: false, fresh: false })
-        }
+        a.queued_retry = Some({ kind: "model_retry", text: retry_text, by: t.by, codex_retried: t.codex_retried, passive: false, fresh: false })
         self.enqueue_turn_wait(a)
         return
       }
-      if self.has_pending(a) {
-        return self.pump(a)
+      self.start_turn(a, "model_retry", retry_text, by=t.by)
+      if a.turn is Some(nt) {
+        if t.codex_retried {
+          nt.codex_retried = true
+        }
+        if self.has_pending(a) {
+          self.pump(a)
+        }
+        if a.notices.length() > 0 {
+          self.give_notices(a)
+        }
       }
-      if a.notices.length() > 0 {
-        return self.give_notices(a)
-      }
-      return self.start_turn(a, "model_retry", retry_text, by=t.by)
+      return
     }
     if moved is Object(o) && str_of(o.get("paused")) == Some("session_cap") {
       let agent = a.agent

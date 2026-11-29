@@ -130,6 +130,8 @@ fn errors_said_chunk_1(out : Array[(String, String, String)]) -> Unit {
   out.push(("{\"other\":{\"httpStatusCode\":400}}", "\"Unsupported model: gpt-6.2-astra\"", "model_unsupported"))
   out.push(("{\"other\":{\"httpStatusCode\":403}}", "\"The 'gpt-6.2-astra' model is not supported when using Codex with a ChatGPT account.\"", "model_unsupported"))
   out.push(("null", "\"The requested model is not available on your plan\"", "model_unsupported"))
+  out.push(("null", "\"The model 'gpt-6.2-astra' was not found\"", "model_unsupported"))
+  out.push(("null", "\"The model tried to call tool x: not found\"", "model"))
   out.push(("null", "\"Parameter 'temperature' is not supported by this model\"", "model"))
   out.push(("null", "\"{\\\"detail\\\":\\\"Unsupported parameter\\\"}\"", "model"))
   out.push(("null", "\"This model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again.\"", "model"))

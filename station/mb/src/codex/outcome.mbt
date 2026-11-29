@@ -72,8 +72,10 @@ fn says_model_unsupported(s : String) -> Bool {
     return folded.contains("does not exist") ||
       folded.contains("do not have access") ||
       folded.contains("is not available") ||
-      folded.contains("not found") ||
-      folded.contains("not supported")
+      folded.contains("is not supported") ||
+      folded.contains("was not found") ||
+      folded.contains("not available on") ||
+      folded.contains("not available for")
   }
   false
 }
