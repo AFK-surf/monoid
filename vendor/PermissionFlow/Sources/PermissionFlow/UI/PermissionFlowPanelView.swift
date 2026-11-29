@@ -112,7 +112,8 @@ struct PermissionFlowPanelView: View {
     private var headerTitle: AttributedString {
         let localizedTemplate = PermissionFlowLocalizer.string(
             "permission_flow.panel.title",
-            defaultValue: "Drag the app above to allow **%2$@**.",
+            // stillfail: direction-neutral fallback since the panel may sit beside or above System Settings.
+            defaultValue: "Drag the app below into System Settings' list to allow **%2$@**.",
             localeIdentifier: controller.localeIdentifier
         )
 
