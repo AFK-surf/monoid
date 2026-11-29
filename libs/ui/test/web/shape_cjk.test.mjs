@@ -240,7 +240,7 @@ test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases
   const win = {
     ...element(), document, navigator: { platform: 'MacIntel' }, location: { search: '' }, URLSearchParams,
     Intl, queueMicrotask, devicePixelRatio: 2, performance: { now: () => 0 }, requestAnimationFrame() {},
-    FontFace: class { load() { return Promise.resolve(this); } },
+    FontFace: class { constructor(family) { this.family = family; } load() { return Promise.resolve(this); } },
   };
   win.window = win;
   vm.runInNewContext(source, win, { filename: 'host.js' });
@@ -280,4 +280,100 @@ test('monochrome glyphs skip getImageData, cache bounds across 4 subpixel phases
   const beforeAfterFace = measureCalls;
   H.glyph(baseKey, out);
   assert.equal(measureCalls, beforeAfterFace + 1, 'face change invalidates cached glyph bounds');
+
+  // Custom face >= 7 (FACE_TRY): COLR/color font detected on ASCII probe, and faceClear(7) invalidates bounds
+  H.faceAddBytes(7, new Uint8Array(4), 400);
+  await new Promise((r) => setTimeout(r, 0));
+  const k7 = H.textKey('A', 16, 400, 7 << 8);
+  const gBefore7 = getImageDataCalls;
+  H.glyph(k7, out);
+  assert.equal(getImageDataCalls, gBefore7 + 1, 'first ASCII glyph on custom face probes color');
+  assert.equal(out[6], 1, 'COLR custom face preserves color=1 on ASCII');
+  // Subsequent glyph on same color custom face keeps scanning
+  const k7b = H.textKey('B', 16, 400, 7 << 8);
+  H.glyph(k7b, out);
+  assert.equal(getImageDataCalls, gBefore7 + 2, 'detected COLR custom face continues scanning');
+  assert.equal(out[6], 1);
+  // faceClear(7) triggers textChangedFor(7) which must invalidate cached bounds on k7
+  H.faceClear(7);
+  const mBeforeClear7 = measureCalls;
+  H.glyph(k7, out);
+  assert.equal(measureCalls, mBeforeClear7 + 1, 'faceClear(>=7) invalidates cached glyph bounds');
+
+  // Monochrome custom face (slot 8): first alphanumeric probes once, then subsequent ASCII letters & punctuation skip getImageData
+  let emitColor = false;
+  const origGetImg = ctx2d.getImageData;
+  ctx2d.getImageData = (x, y, w, h) => {
+    if (emitColor) return origGetImg(x, y, w, h);
+    getImageDataCalls++;
+    const data = new Uint8ClampedArray(w * h * 4);
+    data[3] = 255; // pure black opaque pixel (monochrome)
+    return { data, width: w, height: h };
+  };
+  H.faceAddBytes(8, new Uint8Array(4), 400);
+  await new Promise((r) => setTimeout(r, 0));
+  const k8a = H.textKey('A', 16, 400, 8 << 8);
+  const k8b = H.textKey('B', 16, 400, 8 << 8);
+  const k8p = H.textKey('-', 16, 400, 8 << 8);
+  const gBefore8 = getImageDataCalls;
+  H.glyph(k8a, out);
+  assert.equal(getImageDataCalls, gBefore8 + 1, 'first alphanumeric on monochrome custom face probes once');
+  assert.equal(out[6], 0);
+  H.glyph(k8b, out);
+  H.glyph(k8p, out);
+  assert.equal(getImageDataCalls, gBefore8 + 1, 'subsequent ASCII letters and punctuation skip getImageData');
+  assert.equal(out[6], 0);
+});
+
+test('unsafe combining BMP code points, CRLF, cap truncation, ideographic space key, \\r key parity, noLig O(L), and single-font eviction', () => {
+  const b = browser();
+  // U+302A..U+302F, U+FF9E/FF9F, \r\n must fall through to Intl.Segmenter (1 cluster, not 2)
+  for (const [str, wantLen] of [['a\u302A', 1], ['a\u302F', 1], ['ｶ\uFF9E', 1], ['ｶ\uFF9F', 1], ['\r\n', 1]]) {
+    const out = new Float64Array(16);
+    const n = b.H.shape(str, 16, 400, 0, out);
+    assert.equal(n, wantLen, `${JSON.stringify(str)} must segment as ${wantLen} cluster`);
+  }
+  // cap truncation must never return > cap or write past out
+  const smallOut = new Float64Array(4 * 3);
+  const cn = b.H.shape('HelloWorld', 16, 400, 0, smallOut);
+  assert.equal(cn, 3, 'cap truncation caps returned cluster count');
+  assert.deepEqual([smallOut[2], smallOut[6], smallOut[10]], prefixAdvances('HelloWorld').slice(0, 3));
+  // '\u3000' gets a glyph key (>=0), while ' ', '\t', '\n' get -1
+  const wsOut = new Float64Array(4 * 4);
+  assert.equal(b.H.shape(' \t\n\u3000', 16, 400, 0, wsOut), 4);
+  assert.equal(wsOut[3], -1);
+  assert.equal(wsOut[7], -1);
+  assert.equal(wsOut[11], -1);
+  assert.ok(wsOut[15] >= 0, 'ideographic space U+3000 must receive a glyph key');
+  // Standalone '\r' in Segmenter path must match H.textKey('\r')
+  const crOut = new Float64Array(8);
+  assert.equal(b.H.shape('\r', 16, 400, 0, crOut), 1);
+  assert.equal(crOut[3], b.H.textKey('\r', 16, 400, 0), 'standalone \\r key matches H.textKey');
+
+  // noLig (style & 8) on long word with kerning pairs (AVTo) must use ZWNJ pairwise without O(L^2) fallback
+  const bNoLig = browser();
+  const longNoLig = 'AVTo'.repeat(25); // 100 chars
+  const nlAdvs = shaped(bNoLig.H, longNoLig, 8);
+  assert.deepEqual(nlAdvs, [...longNoLig].map((c) => own(c)));
+  assert.ok(bNoLig.measured.chars < 3 * longNoLig.length, `noLig pairwise must stay O(L), measured ${bNoLig.measured.chars} chars`);
+
+  // Single-font eviction: flooding >16384 unique words in ONE font must evict wordAdv and re-measure evicted word
+  const bEvict = browser();
+  const evOut = new Float64Array(4 * 32);
+  bEvict.H.shape('alpha0', 16, 400, 0, evOut);
+  const afterAlpha0 = bEvict.measured.calls;
+  bEvict.H.shape('alpha0', 16, 400, 0, evOut);
+  assert.equal(bEvict.measured.calls, afterAlpha0, 'alpha0 cached before flood');
+  for (let i = 1; i <= 16500; i++) bEvict.H.shape('w' + i, 16, 400, 0, evOut);
+  const beforeRe = bEvict.measured.calls;
+  bEvict.H.shape('alpha0', 16, 400, 0, evOut);
+  assert.ok(bEvict.measured.calls > beforeRe, 'advReserve must evict old wordAdv past ADV_MOST in single font');
+
+  // LRU multi-font eviction must decrement advTotal cleanly: 600 fonts (FONT_STATES_MOST=512) evicts oldest font
+  const bLru = browser();
+  bLru.H.shape('a', 10, 400, 0, evOut);
+  for (let i = 1; i <= 600; i++) bLru.H.shape('a', 10 + i / 1024, 400, 0, evOut);
+  const beforeLruRe = bLru.measured.calls;
+  bLru.H.shape('a', 10, 400, 0, evOut);
+  assert.ok(bLru.measured.calls > beforeLruRe, 'oldest font evicted past FONT_STATES_MOST');
 });

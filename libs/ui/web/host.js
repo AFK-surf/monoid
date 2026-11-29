@@ -6377,6 +6377,7 @@
   const FONT_STATES_MOST = 512;
   const WORD_CACHE_MAX = 64;
   const fontStates = new Map();
+  const faceColorState = new Map();
   let advTotal = 0;
   let boundsGen = 0;
   const styleKeys = new Map();
@@ -6486,6 +6487,7 @@
   const textChanged = () => {
     mctxFont = rctxFont = '';
     fontStates.clear();
+    faceColorState.clear();
     advTotal = 0;
     boundsGen++;
     held = null;
@@ -6497,6 +6499,7 @@
     if (face >= FACE_TRY && face < 32) {
       mctxFont = rctxFont = '';
       fontStates.clear();
+      faceColorState.delete(face);
       advTotal = 0;
       boundsGen++;
       held = null;
@@ -6962,6 +6965,8 @@
   };
   // O(L) pairwise + whole-word-verified shaping for pure printable ASCII words (0x21..0x7E), falling back to exact
   // prefix measurement when a 3+-char ligature or contextual alternate makes wholeW diverge from pairwise sum.
+  // Exact whenever no opposite-sign 3+-char contextual width deltas cancel to within tol inside a single ASCII token
+  // (holds for standard kerning, Latin ligatures like fi/fl/ffi/ffl, and monospace programming ligatures).
   const shapeAsciiWord = (fs, wordStr, L, noLig, store) => {
     ensureScratch(L);
     for (let j = 0; j < L; j++) {
@@ -7132,7 +7137,11 @@
         let key = -1;
         if (c !== '\n') {
           adv = charWidth(fs, c);
-          if (c !== ' ' && c !== '\t') key = textKeyOther(sk, c, size, weight, style);
+          if (c !== ' ' && c !== '\t') {
+            key = (c.length === 1 && c.charCodeAt(0) < 128)
+              ? textKeyAscii(sk, c.charCodeAt(0), size, weight, style)
+              : textKeyOther(sk, c, size, weight, style);
+          }
         }
         const o = k * 4;
         out[o] = s.index;
@@ -7288,7 +7297,19 @@
     rctx.fillText(e.c, -x0 + shiftPx, pad + a);
     let img = null;
     let color = 0;
-    if (mayBeColour(e.c)) {
+    let needScan = mayBeColour(e.c);
+    let colorFace = 0, colorBit = 0;
+    if (!needScan) {
+      colorFace = faceOf(e.style);
+      if (colorFace > 0) {
+        const st = faceColorState.get(colorFace) || 0;
+        const cu = e.c.charCodeAt(0);
+        const isAlnum = (cu >= 48 && cu <= 57) || (cu >= 65 && cu <= 90) || (cu >= 97 && cu <= 122);
+        colorBit = isAlnum ? 1 : (cu >= 0x21 && cu <= 0x7E ? 0 : 2);
+        if ((st & 4) !== 0 || (st & (colorBit || 1)) === 0) needScan = true;
+      }
+    }
+    if (needScan) {
       img = rctx.getImageData(0, 0, pw, ph);
       // drawn in black: a cluster with colours of its own (grey ones too: any pixel of some opacity not black) is an
       // emoji's
@@ -7298,6 +7319,10 @@
           color = 1;
           break;
         }
+      }
+      if (colorFace > 0) {
+        const prev = faceColorState.get(colorFace) || 0;
+        faceColorState.set(colorFace, prev | colorBit | (color ? 4 : 0));
       }
     }
     held = { key: fullKey, img, pw, ph };
@@ -7320,21 +7345,25 @@
   // (the atlas is the run's, one for every window: put in each open window's texture of it, and how far it is filled
   // kept, for a window opened later to copy that much of the page's: slotAtlas)
   let atlasUsedW = 0, atlasUsedH = 0;
-  const putGlyph = (g, tex, x, y) => {
+  const putGlyph = (g, tex, x, y, src) => {
     g.bindTexture(g.TEXTURE_2D, tex);
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    g.texSubImage2D(g.TEXTURE_2D, 0, x, y, held.pw, held.ph, g.RGBA, g.UNSIGNED_BYTE, held.img || rc);
+    g.texSubImage2D(g.TEXTURE_2D, 0, x, y, held.pw, held.ph, g.RGBA, g.UNSIGNED_BYTE, src);
     // (back as every other upload takes it: left on, it premultiplies the shapes' pieces too, segsUpload's floats
     // each times its four's last, and every icon after the first glyph drawn came out torn)
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   };
   H.glyphPut = (key, x, y) => {
     if (!held || held.key !== key) return;
-    putGlyph(gl, atlasTex, x, y);
+    putGlyph(gl, atlasTex, x, y, held.img || rc);
     if (winsOpen) {
+      let popSrc = held.img;
       for (let i = 0; i < MB_WINS; i++) {
         const s = wins[i];
-        if (i !== winActive && s && !s.closed && s.gl) putGlyph(s.gl, s.atlasTex, x, y);
+        if (i !== winActive && s && !s.closed && s.gl) {
+          if (!popSrc) popSrc = rctx.getImageData(0, 0, held.pw, held.ph);
+          putGlyph(s.gl, s.atlasTex, x, y, popSrc);
+        }
       }
     }
     atlasUsedW = Math.min(ATLAS, Math.max(atlasUsedW, x + held.pw));
