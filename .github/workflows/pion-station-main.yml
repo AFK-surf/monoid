@@ -381,6 +381,7 @@ jobs:
         with:
           path: ~/.cache/zig
           key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
+          restore-keys: pion-station-zig-sysroot-v1-linux-x64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -465,7 +466,8 @@ jobs:
             exit 1
           fi
 
-      - name: Build and verify stillfail-station-pion (linux-x64)
+      - id: build
+        name: Build and verify stillfail-station-pion (linux-x64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -527,7 +529,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0${{ steps.build.outcome == 'success' && '' || format('-{0}-{1}', github.run_id, github.run_attempt) }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -571,6 +573,7 @@ jobs:
         with:
           path: ~/.cache/zig
           key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0
+          restore-keys: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -655,7 +658,8 @@ jobs:
             exit 1
           fi
 
-      - name: Cross-build and verify ELF header (linux-arm64)
+      - id: build
+        name: Cross-build and verify ELF header (linux-arm64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -684,7 +688,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0
+          key: pion-station-main-zig-sysroot-v1-linux-arm64-0.16.0${{ steps.build.outcome == 'success' && '' || format('-{0}-{1}', github.run_id, github.run_attempt) }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -728,6 +732,7 @@ jobs:
         with:
           path: ~/.cache/zig
           key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0
+          restore-keys: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -812,7 +817,8 @@ jobs:
             exit 1
           fi
 
-      - name: Cross-build and verify PE header (win32-x64)
+      - id: build
+        name: Cross-build and verify PE header (win32-x64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -841,7 +847,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0
+          key: pion-station-main-zig-sysroot-v1-win32-x64-0.16.0${{ steps.build.outcome == 'success' && '' || format('-{0}-{1}', github.run_id, github.run_attempt) }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

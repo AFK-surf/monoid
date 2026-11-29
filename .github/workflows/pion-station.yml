@@ -695,6 +695,7 @@ jobs:
         with:
           path: ~/.cache/zig
           key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
+          restore-keys: pion-station-zig-sysroot-v1-linux-x64-0.16.0-
 
       - name: Configure git credentials for private AFK-surf/pion-packages
         env:
@@ -847,7 +848,8 @@ jobs:
           echo "has_reader=$has_reader" >> "$GITHUB_OUTPUT"
           echo "shell_missing=false has_reader=$has_reader"
 
-      - name: Build linux-x64 Pion binary, run smoke suite, and stage artifact
+      - id: build
+        name: Build linux-x64 Pion binary, run smoke suite, and stage artifact
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -931,7 +933,7 @@ jobs:
         timeout-minutes: 1
         with:
           path: ~/.cache/zig
-          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0
+          key: pion-station-zig-sysroot-v1-linux-x64-0.16.0${{ steps.build.outcome == 'success' && '' || format('-{0}-{1}', github.run_id, github.run_attempt) }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
