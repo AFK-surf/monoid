@@ -1,5 +1,5 @@
 ///|
-test "a connection's streams come in the order its other end opened them" {
+test "a connection's streams gate only stream 0 without head-of-line blocking later indices" {
   let i = Incoming::new()
   let rt = @effect.Runtime::new()
   let taken : Array[Int64?] = []
@@ -17,22 +17,27 @@ test "a connection's streams come in the order its other end opened them" {
     ignore(rt.fork(() => taken.push(i.take().map(c => c.id))))
     ignore(rt.run_ready())
   }
+  // Streams 2 and 1 arriving before 0 wait, then drain in ascending index order once 0 is skipped.
+  i.give(mk(2L), index=Some(2L))
   i.give(mk(1L), index=Some(1L))
   take()
+  assert_eq(taken, [])
   i.skip(0L)
   ignore(rt.run_ready())
-  i.give(mk(3L), index=Some(3L))
+  take()
+  // Missing index 3 must NOT block index 4; duplicate index 0 is destroyed immediately.
+  i.give(mk(4L), index=Some(4L))
+  i.give(mk(99L), index=Some(0L))
   i.give(mk(9L), index=None)
-  i.skip(2L)
   ignore(rt.run_ready())
   take()
   take()
   i.end()
   ignore(rt.run_ready())
-  i.give(mk(4L), index=Some(4L))
+  i.give(mk(5L), index=Some(5L))
   take()
-  assert_eq(taken, [Some(1L), Some(9L), Some(3L), None])
-  assert_eq(destroyed, [4L])
+  assert_eq(taken, [Some(1L), Some(2L), Some(4L), Some(9L), None])
+  assert_eq(destroyed, [99L, 5L])
 }
 
 ///|

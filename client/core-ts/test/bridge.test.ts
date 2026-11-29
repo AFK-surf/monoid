@@ -110,6 +110,51 @@ test("interrupting_an_in_flight_iroh_bind_closes_its_handle_when_it_completes_la
   }
 });
 
+test("interrupting_an_in_flight_stream_open_or_accept_resets_it_when_it_completes_later", async () => {
+  const { dir, native, bridge } = shell();
+  const sent: { id: number; op: string; json: J }[] = [];
+  native.call = (id, op, json) => {
+    sent.push({ id, op, json: JSON.parse(json) });
+  };
+  try {
+    const bi = Effect.runFork(bridge.call("conn.openBi", { id: 1 }));
+    const uni = Effect.runFork(bridge.call("conn.openUni", { id: 1 }));
+    const acc = Effect.runFork(bridge.call("conn.acceptBi", { id: 1 }));
+    const accEnd = Effect.runFork(bridge.call("conn.acceptBi", { id: 1 }));
+    const biErr = Effect.runFork(bridge.call("conn.openBi", { id: 1 }));
+    const normal = Effect.runFork(bridge.call("conn.openBi", { id: 1 }));
+    assert.equal(sent.length, 6);
+    const [cBi, cUni, cAcc, cAccEnd, cBiErr, cNormal] = sent;
+
+    await run(Fiber.interrupt(bi));
+    await run(Fiber.interrupt(uni));
+    await run(Fiber.interrupt(acc));
+    await run(Fiber.interrupt(accEnd));
+    await run(Fiber.interrupt(biErr));
+
+    // Late success with a stream handle resets immediately so the peer does not see a silent zombie stream.
+    bridge.complete(cBi!.id, JSON.stringify({ id: 101 }), null, null);
+    bridge.complete(cUni!.id, JSON.stringify({ id: 102 }), null, null);
+    bridge.complete(cAcc!.id, JSON.stringify({ id: 103 }), null, null);
+    // Late { end: true } or error has no stream handle to reset.
+    bridge.complete(cAccEnd!.id, JSON.stringify({ end: true }), null, null);
+    bridge.complete(cBiErr!.id, null, "connection closed", null);
+    // Normal completion must not trigger an automatic reset.
+    bridge.complete(cNormal!.id, JSON.stringify({ id: 104 }), null, null);
+
+    assert.deepEqual((await run(Fiber.join(normal))).json, { id: 104 });
+    const resets = sent.filter((c) => c.op === "istream.reset");
+    assert.deepEqual(resets.map((c) => c.json), [
+      { id: 101, code: 0 },
+      { id: 102, code: 0 },
+      { id: 103, code: 0 },
+    ]);
+  } finally {
+    native.host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("secureGetMany_unpacks_sizes_and_bytes_and_falls_back_on_unsupported", async () => {
   const { dir, native, bridge, host } = shell();
   const a = new Uint8Array(32).fill(0x11);

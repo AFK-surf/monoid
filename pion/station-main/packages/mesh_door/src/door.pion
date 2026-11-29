@@ -488,14 +488,15 @@ pub struct IncomingStreamItem {
   pub carry : Bytes
 }
 
-/// Reorders incoming streams handed off on independent Unix sockets by their QUIC open index
-/// so stream 0 (control/hello) is always delivered before later request streams.
+/// Reorders incoming streams handed off on independent Unix sockets so stream 0 (control/hello)
+/// is always delivered before later request streams, without head-of-line blocking streams > 0
+/// behind a missing or stalled intermediate index.
 /// Returns any rejected/abandoned items so callers can explicitly close their sockets (no FD leaks).
 pub struct IncomingOrder {
   mut ready : Array[IncomingStreamItem]
   mut ready_head : Int
-  mut early : Map[Int64, Option[IncomingStreamItem]]
-  mut next_index : Int64
+  mut early : Map[Int64, IncomingStreamItem]
+  mut first_done : Bool
   mut ended : Bool
 }
 
@@ -504,7 +505,7 @@ pub fn IncomingOrder::new() -> IncomingOrder {
     ready: [],
     ready_head: 0,
     early: Map::new(),
-    next_index: 0.to_int64(),
+    first_done: false,
     ended: false,
   }
 }
@@ -513,25 +514,35 @@ pub fn IncomingOrder::is_ended(self : IncomingOrder) -> Bool {
   self.ended
 }
 
-fn IncomingOrder::advance(self : IncomingOrder) -> Unit {
-  while true {
-    match self.early.get(self.next_index) {
-      Some(opt_item) => {
-        self.early.remove(self.next_index)
-        self.next_index = self.next_index + 1.to_int64()
-        match opt_item {
-          Some(item) => self.ready.push(item)
-          None => ()
-        }
+fn IncomingOrder::drain_early(self : IncomingOrder) -> Unit {
+  let keys = self.early.keys()
+  if keys.length() == 0 {
+    return
+  }
+  for i in 1..<keys.length() {
+    let key = keys[i]
+    let mut j = i
+    while j > 0 && keys[j - 1] > key {
+      keys[j] = keys[j - 1]
+      j = j - 1
+    }
+    keys[j] = key
+  }
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.early.get(k) {
+      Some(item) => {
+        self.early.remove(k)
+        self.ready.push(item)
       }
-      None => break
+      None => ()
     }
   }
 }
 
-/// Deliver an incoming stream (ordered by `index` if `Some`, or immediately if `None`).
+/// Deliver an incoming stream (gating only `index > 0` behind stream 0 if `Some`, or immediately if `None`).
 /// Returns `None` when accepted, or `Some(rejected_item)` if the stream was dropped (ended,
-/// stale `idx < next_index`, or duplicate `early` slot) so the caller closes its FD immediately.
+/// negative index, duplicate stream 0, or duplicate `early` slot) so the caller closes its FD immediately.
 pub fn IncomingOrder::give(
   self : IncomingOrder,
   item : IncomingStreamItem,
@@ -546,36 +557,39 @@ pub fn IncomingOrder::give(
       None
     }
     Some(idx) => {
-      if idx == self.next_index {
-        self.ready.push(item)
-        self.next_index = self.next_index + 1.to_int64()
-        self.advance()
-        None
-      } else if idx > self.next_index {
-        if self.early.contains(idx) {
+      if idx < 0.to_int64() {
+        return Some(item)
+      }
+      if self.first_done {
+        if idx == 0.to_int64() {
           Some(item)
         } else {
-          self.early.set(idx, Some(item))
+          self.ready.push(item)
           None
         }
-      } else {
+      } else if idx == 0.to_int64() {
+        self.first_done = true
+        self.ready.push(item)
+        self.drain_early()
+        None
+      } else if self.early.contains(idx) {
         Some(item)
+      } else {
+        self.early.set(idx, item)
+        None
       }
     }
   }
 }
 
-/// Mark stream `index` as handled elsewhere (routed by front) so later indices do not stall.
+/// Mark stream 0 as handled elsewhere (routed by front) so queued streams do not stall.
+/// Later skips (`index > 0`) are no-ops because streams after 0 do not block one another.
 pub fn IncomingOrder::skip(self : IncomingOrder, index : Int64) -> Unit {
-  if self.ended {
+  if self.ended || self.first_done || index != 0.to_int64() {
     return
   }
-  if index == self.next_index {
-    self.next_index = self.next_index + 1.to_int64()
-    self.advance()
-  } else if index > self.next_index && !self.early.contains(index) {
-    self.early.set(index, None)
-  }
+  self.first_done = true
+  self.drain_early()
 }
 
 pub fn IncomingOrder::pop_ready(self : IncomingOrder) -> Option[IncomingStreamItem] {
@@ -602,8 +616,8 @@ pub fn IncomingOrder::end(self : IncomingOrder) -> Array[IncomingStreamItem] {
   let keys = self.early.keys()
   for i in 0..<keys.length() {
     match self.early.get(keys[i]) {
-      Some(Some(item)) => dropped.push(item)
-      _ => ()
+      Some(item) => dropped.push(item)
+      None => ()
     }
   }
   self.ready = []

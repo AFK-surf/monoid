@@ -73,11 +73,37 @@ export function wrapIroh(bind: (o: BindOptions) => Promise<BoundEndpoint>, bytes
     reset: (code) => void Promise.resolve(s.reset?.(code)).catch(() => {}),
     ...(s.receiveMediaDatagrams && { receiveMediaDatagrams: (token: number) => call(() => s.receiveMediaDatagrams!(token)) }),
   });
+  const openStream = <A extends BoundStream | null>(f: () => Promise<A>): Effect.Effect<A, HostError> =>
+    Effect.callback<A, HostError>((resume) => {
+      let interrupted = false;
+      let promise: Promise<A>;
+      try {
+        promise = f();
+      } catch (e) {
+        resume(Effect.fail(host(e)));
+        return;
+      }
+      promise.then(
+        (s) => {
+          if (interrupted) {
+            if (s !== null) void Promise.resolve(s.reset?.(0)).catch(() => {});
+            return;
+          }
+          resume(Effect.succeed(s));
+        },
+        (e) => {
+          if (!interrupted) resume(Effect.fail(host(e)));
+        },
+      );
+      return Effect.sync(() => {
+        interrupted = true;
+      });
+    });
   const connection = (c: BoundConnection, resolveAll: (relays: (string | null)[]) => (string | null)[]): IrohConnection => ({
     remoteId: () => c.remoteId(),
-    openBi: () => Effect.map(call(() => c.openBi()), stream),
-    acceptBi: () => Effect.orElseSucceed(Effect.map(call(() => c.acceptBi()), (s) => (s === null ? null : stream(s))), () => null),
-    openUni: () => Effect.map(call(() => c.openUni()), stream),
+    openBi: () => Effect.map(openStream(() => c.openBi()), stream),
+    acceptBi: () => Effect.orElseSucceed(Effect.map(openStream(() => c.acceptBi()), (s) => (s === null ? null : stream(s))), () => null),
+    openUni: () => Effect.map(openStream(() => c.openUni()), stream),
     close: (code, reason) => c.close(code, reason),
     closeReason: () => c.closeReason() ?? null,
     closed: () => Effect.promise(() => c.closedInfo()),

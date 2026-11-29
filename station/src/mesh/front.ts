@@ -153,6 +153,7 @@ export class Front {
 
   /// A connection gone: the streams it had and nobody took with it, plus half-open sockets still on its side.
   forget(conn: number) {
+    if (this.#gone) return;
     this.#forgotten.add(conn);
     if (this.#forgotten.size > 1024) this.#forgotten.delete(this.#forgotten.values().next().value!);
     this.#incoming.get(conn)?.end();
@@ -190,6 +191,7 @@ export class Front {
     this.#open.add(socket);
     socket.once("close", () => this.#open.delete(socket));
     let head = Buffer.alloc(0);
+    const earlyEnd = () => socket.destroy();
     const first = (data: Buffer) => {
       head = Buffer.concat([head, data]);
       // The connection's id and the stream's, then 1 (one this process opened), 0 (the other end's, from a front
@@ -197,6 +199,7 @@ export class Front {
       // one the front answers itself (client/shell `conn.hand`'s `routes`), told so it is not waited for.
       if (head.length < 17 || ((head[16] === 2 || head[16] === 3) && head.length < 25)) return;
       socket.off("data", first);
+      socket.off("end", earlyEnd);
       socket.pause();
       const conn = Number(head.readBigUInt64BE(0));
       const id = Number(head.readBigUInt64BE(8));
@@ -226,6 +229,7 @@ export class Front {
       } else this.#sockets.set(id, { conn, socket: came.socket, carry: came.carry });
     };
     socket.on("data", first);
+    socket.once("end", earlyEnd);
     socket.on("error", () => {});
   }
 
@@ -256,40 +260,52 @@ export class Front {
 
 type Came = { socket: Socket; carry: Buffer; id: number };
 
-/// What a connection's other end opened, taken in turn in the order it opened them; none once the connection is gone.
-/// The front hands each stream on a socket of its own, so they come here in any order: one with its index (`index`)
-/// waits for those before it (a device opens its credential stream first and its requests at once after it, which
-/// taken first were refused as a credential, 2026-11-13). One from a front before the index goes as it came.
+/// What a connection's other end opened, delivered so stream 0 (credential/control) always comes first; none once
+/// the connection is gone. The front hands each stream on a socket of its own, so they come here in any order:
+/// streams with `index > 0` wait only until stream 0 is given or skipped (a device opens its credential stream first
+/// and its requests at once after it, which taken first were refused as a credential, 2026-11-13). Once stream 0 is
+/// done, later streams are delivered immediately without head-of-line blocking behind a missing or stalled index.
+/// One from a front before the index goes as it came.
 export class Incoming {
   readonly #came: Came[] = [];
-  /// Those that came before one opened ahead of them, by index; the index the next to be taken has.
-  readonly #early = new Map<number, Came | null>();
-  #nextIndex = 0;
+  /// Streams (`index > 0`) that arrived before stream 0, by index.
+  readonly #early = new Map<number, Came>();
+  #firstDone = false;
   #taker: ((s: Came | null) => void) | null = null;
   #ended = false;
 
   give(s: Came & { index?: number }) {
     if (this.#ended) return void s.socket.destroy();
     if (s.index === undefined) return this.#put(s);
-    if (s.index !== this.#nextIndex) return void this.#early.set(s.index, s);
-    this.#put(s);
-    this.#onFrom(this.#nextIndex + 1);
-  }
-
-  /// The stream of index `index` is not coming here (the front answers it): those after it are not held for it.
-  skip(index: number) {
-    if (this.#ended) return;
-    if (index !== this.#nextIndex) return void this.#early.set(index, null);
-    this.#onFrom(index + 1);
-  }
-
-  /// Those that came early given in turn from index `from`, till one has not come yet.
-  #onFrom(from: number) {
-    this.#nextIndex = from;
-    for (let next = this.#early.get(from); next !== undefined; next = this.#early.get(++this.#nextIndex)) {
-      this.#early.delete(this.#nextIndex);
-      if (next !== null) this.#put(next);
+    if (s.index < 0) return void s.socket.destroy();
+    if (this.#firstDone) {
+      if (s.index === 0) return void s.socket.destroy();
+      return this.#put(s);
     }
+    if (s.index === 0) {
+      this.#firstDone = true;
+      this.#put(s);
+      this.#drainEarly();
+      return;
+    }
+    if (this.#early.has(s.index)) return void s.socket.destroy();
+    this.#early.set(s.index, s);
+  }
+
+  /// Stream 0 is not coming here (the front answers it): release any streams waiting behind it.
+  /// Later skips (`index > 0`) are no-ops because streams after 0 do not block one another.
+  skip(index: number) {
+    if (this.#ended || this.#firstDone || index !== 0) return;
+    this.#firstDone = true;
+    this.#drainEarly();
+  }
+
+  /// Deliver streams that arrived before stream 0 in ascending index order (ignoring gaps).
+  #drainEarly() {
+    if (this.#early.size === 0) return;
+    const ordered = [...this.#early.entries()].sort((a, b) => a[0] - b[0]);
+    this.#early.clear();
+    for (const [, s] of ordered) this.#put(s);
   }
 
   #put(s: Came) {
@@ -310,7 +326,7 @@ export class Incoming {
   end() {
     this.#ended = true;
     for (const s of this.#came.splice(0)) s.socket.destroy();
-    for (const s of this.#early.values()) s?.socket.destroy();
+    for (const s of this.#early.values()) s.socket.destroy();
     this.#early.clear();
     const taker = this.#taker;
     this.#taker = null;
@@ -341,17 +357,20 @@ class FrontStream implements Stream {
     this.#socket = came.socket;
     this.#both = both;
     const carry = came.carry;
+    const onEnded = () => {
+      // A send-only stream has no read side, so its normal EOF must not close its write side.
+      if (this.#both && !this.#over && !this.#socket.writableEnded && !this.#socket.destroyed) this.#socket.end();
+      this.#came(new Error("the stream's way to the front ended"));
+    };
     this.#socket.on("data", (d) => {
       this.#parse(d);
     });
-    this.#socket.on("end", () => {
-      // A send-only stream has no read side, so its normal EOF must not close its write side.
-      if (this.#both && !this.#over && !this.#socket.writableEnded) this.#socket.end();
-      this.#came(new Error("the stream's way to the front ended"));
-    });
+    this.#socket.on("end", onEnded);
     this.#socket.on("close", () => this.#came(new Error("the stream's way to the front ended")));
     this.#parse(carry);
     this.#socket.resume();
+    // EOF may have fired while the socket sat paused after header parsing in `Front.#took`.
+    if (this.#socket.readableEnded || this.#socket.destroyed) onEnded();
   }
 
   #parse(d: Buffer) {
@@ -495,6 +514,7 @@ class FrontConnection implements Connection {
       },
       (e: Error) => {
         this.#closed ??= { kind: "other", reason: e.message };
+        front.forget(this.#id);
         return e.message;
       },
     );
