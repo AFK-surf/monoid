@@ -277,3 +277,132 @@ test "split_rescue_budgets and RescueDialManager split connect vs post-connect e
   rd_assert(d_max.deadline_mono_ms == 121000L, "max-timeout dial must cap at started + RESCUE_MAX_TIMEOUT_MS")
   let _ = mgr.take_and_cleanup(d_max.id, 6001L)
 }
+
+test "rescue validate_direct_dial_candidates enforces SSRF, metadata, loopback, port, and anti-amplification caps" {
+  let prod = DirectDialPolicy::{ allow_loopback: false }
+  let ok = validate_direct_dial_candidates(
+    ["192.168.1.25:4433", "10.0.0.8:55123", "198.51.100.10:4433", "[2001:db8::10]:4433"],
+    prod,
+  )
+  rd_assert(ok.accepted.length() == RESCUE_MAX_DIRECT_CANDIDATES, "4 valid candidates must pass")
+  rd_assert(ok.rejected.length() == 0, "no rejections expected for valid candidates")
+
+  let dedup = validate_direct_dial_candidates(["10.0.0.8:4433", "10.0.0.8:4433"], prod)
+  rd_assert(dedup.accepted.length() == 1, "duplicates must be collapsed")
+
+  // Oversized list (> 4) fails closed with zero accepted candidates.
+  let flood = validate_direct_dial_candidates(
+    [
+      "198.51.100.1:4433",
+      "198.51.100.2:4433",
+      "198.51.100.3:4433",
+      "198.51.100.4:4433",
+      "198.51.100.5:4433",
+    ],
+    prod,
+  )
+  rd_assert(flood.accepted.length() == 0, "oversized candidate list must fail closed")
+  rd_assert(flood.rejected.length() == 1 && flood.rejected[0].reason == "too many direct candidates", "expected cap error")
+
+  let malicious = [
+    "169.254.169.254:4433",
+    "169.254.0.1:4433",
+    "100.100.100.200:4433",
+    "0.0.0.0:4433",
+    "0.1.2.3:4433",
+    "127.0.0.1:4433",
+    "[::]:4433",
+    "[::1]:4433",
+    "[fe80::1]:4433",
+    "[fd00:ec2::254]:4433",
+    "[ff02::1]:4433",
+    "[::ffff:169.254.169.254]:4433",
+    "[::ffff:127.0.0.1]:4433",
+    "[::ffff:a9fe:a9fe]:4433",
+    "224.0.0.1:4433",
+    "255.255.255.255:4433",
+    "240.0.0.1:4433",
+    "198.51.100.10:0",
+    "198.51.100.10:53",
+    "198.51.100.10:80",
+    "198.51.100.10:1023",
+    "0177.0.0.1:4433",
+    "0x7f000001:4433",
+    "metadata.google.internal:4433",
+    "http://198.51.100.10:4433",
+    "[fe80::1%eth0]:4433",
+    " 198.51.100.10:4433",
+  ]
+  for i in 0..<malicious.length() {
+    let bad = malicious[i]
+    let res = validate_direct_dial_candidates([bad], prod)
+    rd_assert(res.accepted.length() == 0 && res.rejected.length() == 1, "expected rejected: " + bad)
+  }
+
+  let lo_pol = DirectDialPolicy::{ allow_loopback: true }
+  let lo = validate_direct_dial_candidates(["127.0.0.1:4433", "[::1]:4433"], lo_pol)
+  rd_assert(lo.accepted.length() == 2 && lo.rejected.length() == 0, "loopback allowed under test policy")
+}
+
+test "rescue direct fallback connect plan, single-attempt transition, front args, and EndpointId verification" {
+  let p_legacy = plan_rescue_connect_budgets(10000L, false)
+  rd_assert(p_legacy.relay_connect_ms == 10000L && p_legacy.direct_connect_ms == 0L, "legacy full relay budget")
+  let p_fb = plan_rescue_connect_budgets(10000L, true)
+  rd_assert(p_fb.relay_connect_ms == 6000L && p_fb.direct_connect_ms == 4000L, "60/40 connect split")
+
+  let rid = rd_hex64("a")
+  let wrong_rid = rd_hex64("b")
+  rd_assert(verify_rescue_peer_id(rid, rid) is Ok(_), "matching EndpointId must pass")
+  rd_assert(verify_rescue_peer_id(rid, wrong_rid) is Err(_), "MITM mismatched EndpointId must fail")
+  rd_assert(verify_rescue_peer_id(rid, "not-hex") is Err(_), "invalid EndpointId must fail")
+
+  let prod = DirectDialPolicy::{ allow_loopback: false }
+  match build_front_rescue_direct_connect_args(rid, ["198.51.100.10:4433", "169.254.169.254:4433"], prod) {
+    Ok(fields) => {
+      let s = base_codec::json_stringify(base_codec::json_obj(fields))
+      rd_assert(s.contains(rid), "missing verified rescueId")
+      rd_assert(s.contains("\"relays\":[]"), "direct fallback must clear relays")
+      rd_assert(s.contains("198.51.100.10:4433"), "missing accepted direct ip")
+      rd_assert(!s.contains("169.254.169.254"), "metadata ip must be stripped")
+      rd_assert(s.contains(station_cloud::RESCUE_ALPN_HEX), "missing RESCUE_ALPN_HEX")
+    }
+    Err(e) => panic("expected valid direct front connect args, got: " + e)
+  }
+  rd_assert(
+    build_front_rescue_direct_connect_args(rid, ["169.254.169.254:4433", "0.0.0.0:4433"], prod) is Err(_),
+    "all-malicious direct candidates must fail closed",
+  )
+
+  let mgr = RescueDialManager::new()
+  let noop = fn(_r : Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit { () }
+  let d = match mgr.start_with_direct_fallback(
+    rid,
+    Bytes::new(0),
+    true,
+    1000L,
+    30000L,
+    ["198.51.100.10:4433", "169.254.169.254:4433"],
+    prod,
+    noop,
+  ) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  // Phase 1 relay deadline is 1000 + 6000 = 7000; total connect deadline is 1000 + 10000 = 11000.
+  rd_assert(d.deadline_mono_ms == 7000L, "relay phase deadline should be 7000")
+  rd_assert(d.connect_deadline_mono_ms == 11000L, "total connect deadline should be 11000")
+  rd_assert(d.direct_candidates.length() == 1, "only validated direct candidate kept")
+
+  // Transition once into Phase 2 direct fallback at t=7000 -> remaining 4000ms.
+  match d.try_enter_direct_fallback(7000L) {
+    Ok((cands, rem)) => {
+      rd_assert(cands.length() == 1 && cands[0] == "198.51.100.10:4433", "fallback candidate mismatch")
+      rd_assert(rem == 4000L, "remaining direct budget should be 4000ms")
+      rd_assert(d.deadline_mono_ms == 11000L, "direct deadline should match connect_deadline_mono_ms")
+    }
+    Err(e) => panic("expected fallback transition to succeed: " + e)
+  }
+  // Second fallback attempt must be refused (zero retry storm).
+  rd_assert(d.try_enter_direct_fallback(7500L) is Err(_), "second fallback attempt must be refused")
+  let _ = mgr.take_and_cleanup(d.id, 7600L)
+}

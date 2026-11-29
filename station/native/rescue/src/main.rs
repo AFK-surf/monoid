@@ -10,6 +10,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod audit;
+mod direct;
 mod identity;
 mod lifecycle;
 mod mesh;
@@ -151,6 +152,7 @@ fn main() {
                     ts_ms: 0,
                     remote_id: "self",
                     workspace: None,
+                    path: None,
                     admitted: true,
                     op: "lifecycle.auto_rollback",
                     summary: Some(&summary),

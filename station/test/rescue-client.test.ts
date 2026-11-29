@@ -12,6 +12,7 @@ import { wall } from "../src/ops/fibers.ts";
 import {
   RESCUE_ALPN,
   RESCUE_CONNECT_MAX_MS,
+  RESCUE_MAX_DIRECT_CANDIDATES,
   RESCUE_MAX_TIMEOUT_MS,
   decodeRescueResponse,
   dialRescueOnce,
@@ -21,9 +22,11 @@ import {
   isRescueMutatingAction,
   mergeRescueRelays,
   parseRescueToolArgs,
+  planRescueConnectBudgets,
   rescuePlatformKey,
   resolveRescueTarget,
   splitRescueBudgets,
+  validateDirectDialCandidates,
 } from "../src/rescue/client.ts";
 import { RescuePeerCache, signRescueBinding } from "../src/rescue/trust.ts";
 
@@ -508,4 +511,214 @@ test("executeRescueUpgrade pings platform, verifies signed rescue.json + sha256,
     if (prevKeys === undefined) delete process.env.STILLFAIL_RELEASE_KEYS;
     else process.env.STILLFAIL_RELEASE_KEYS = prevKeys;
   }
+});
+
+test("validateDirectDialCandidates enforces SSRF, metadata, loopback, port, and anti-amplification caps", () => {
+  const ok = validateDirectDialCandidates([
+    "192.168.1.25:4433",
+    "10.0.0.8:55123",
+    "198.51.100.10:4433",
+    "[2001:db8::10]:4433",
+  ]);
+  assert.equal(ok.accepted.length, RESCUE_MAX_DIRECT_CANDIDATES);
+  assert.equal(ok.rejected.length, 0);
+
+  // Deduplicates canonical entries.
+  const dedup = validateDirectDialCandidates(["10.0.0.8:4433", "10.0.0.8:4433"]);
+  assert.deepEqual(dedup.accepted, ["10.0.0.8:4433"]);
+
+  // Oversized candidate list (> 4) fails closed with zero accepted entries.
+  const flood = validateDirectDialCandidates([
+    "198.51.100.1:4433",
+    "198.51.100.2:4433",
+    "198.51.100.3:4433",
+    "198.51.100.4:4433",
+    "198.51.100.5:4433",
+  ]);
+  assert.deepEqual(flood.accepted, []);
+  assert.equal(flood.rejected[0]?.reason, "too many direct candidates");
+
+  const malicious = [
+    "169.254.169.254:4433",
+    "169.254.0.1:4433",
+    "100.100.100.200:4433",
+    "0.0.0.0:4433",
+    "0.1.2.3:4433",
+    "127.0.0.1:4433",
+    "[::]:4433",
+    "[::1]:4433",
+    "[fe80::1]:4433",
+    "[fd00:ec2::254]:4433",
+    "[ff02::1]:4433",
+    "[::ffff:169.254.169.254]:4433",
+    "[::ffff:127.0.0.1]:4433",
+    "[::ffff:a9fe:a9fe]:4433",
+    "224.0.0.1:4433",
+    "255.255.255.255:4433",
+    "240.0.0.1:4433",
+    "198.51.100.10:0",
+    "198.51.100.10:53",
+    "198.51.100.10:80",
+    "198.51.100.10:1023",
+    "0177.0.0.1:4433",
+    "0x7f000001:4433",
+    "metadata.google.internal:4433",
+    "http://198.51.100.10:4433",
+    "[fe80::1%eth0]:4433",
+    " 198.51.100.10:4433",
+  ];
+  for (const bad of malicious) {
+    const res = validateDirectDialCandidates([bad]);
+    assert.equal(res.accepted.length, 0, `expected ${bad} to be rejected`);
+    assert.equal(res.rejected.length, 1, `expected rejection reason for ${bad}`);
+  }
+
+  // Loopback permitted ONLY under explicit test policy.
+  const lo = validateDirectDialCandidates(["127.0.0.1:4433", "[::1]:4433"], { allowLoopback: true });
+  assert.equal(lo.accepted.length, 2);
+  assert.equal(lo.rejected.length, 0);
+
+  assert.deepEqual(planRescueConnectBudgets(10_000, false), { relayConnectMs: 10_000, directConnectMs: 0 });
+  assert.deepEqual(planRescueConnectBudgets(10_000, true), { relayConnectMs: 6_000, directConnectMs: 4_000 });
+  assert.deepEqual(planRescueConnectBudgets(2_000, true), { relayConnectMs: 1_200, directConnectMs: 800 });
+});
+
+test("dialRescueOnce direct fallback: succeeds on relay outage, blocks MITM EndpointId, blocks SSRF with zero connects, and preserves legacy relay path", async () => {
+  const targetId = "aa".repeat(32);
+  const wrongId = "bb".repeat(32);
+  const respHead = Buffer.from(JSON.stringify({ ok: true, result: { pong: true } }), "utf8");
+  const respFrame = Buffer.concat([Buffer.alloc(4), respHead]);
+  respFrame.writeUInt32BE(respHead.length, 0);
+
+  const makeConn = (remoteId: string, via: "relay" | "direct", onClose?: (code: number, reason: string) => void): Connection => {
+    let closed = false;
+    let readDone = false;
+    const stream: Stream = {
+      async read() {
+        if (readDone) return null;
+        readDone = true;
+        return respFrame;
+      },
+      async write() {},
+      async finish() {},
+      async stopped() { return null; },
+      async reset() {},
+    };
+    return {
+      remoteId: () => remoteId,
+      alpn: () => RESCUE_ALPN,
+      via: () => via,
+      acceptBi: async () => null,
+      openBi: async () => stream,
+      close: (code: number, reason: string) => {
+        closed = true;
+        onClose?.(code, reason);
+      },
+      isClosed: () => closed,
+      closed: async () => "done",
+    };
+  };
+
+  // 1. Relay fails -> falls back ONCE to validated direct candidate and reports dialPath="direct".
+  const seenAddrs: Addr[] = [];
+  let pathEvent: { path: string; fallback: boolean } | null = null;
+  const fallbackEp = {
+    connect: async (addr: Addr) => {
+      seenAddrs.push(addr);
+      if (seenAddrs.length === 1) {
+        assert.deepEqual(addr.ips, []);
+        throw new Error("relay unreachable");
+      }
+      assert.deepEqual(addr.relays, []);
+      assert.deepEqual(addr.ips, ["198.51.100.10:4433"]);
+      return makeConn(targetId, "direct");
+    },
+  } as unknown as Endpoint;
+
+  const okRes = await dialRescueOnce(
+    fallbackEp,
+    { id: targetId, relays: ["https://r1.example"], ips: ["198.51.100.10:4433", "169.254.169.254:4433"] },
+    { op: "ping", args: {} },
+    2_000,
+    { onPath: (info) => { pathEvent = info; } },
+  );
+  assert.equal(okRes.head.ok, true);
+  assert.equal(okRes.dialPath, "direct");
+  assert.equal(seenAddrs.length, 2);
+  assert.equal(pathEvent?.path, "direct");
+  assert.equal(pathEvent?.fallback, true);
+
+  // 2. MITM / wrong EndpointId: post-connect mismatch closes with 403 and rejects before openBi.
+  let closedCode = -1;
+  let openedStream = false;
+  const mitmConn: Connection = {
+    ...makeConn(wrongId, "direct", (code) => { closedCode = code; }),
+    openBi: async () => {
+      openedStream = true;
+      throw new Error("should not openBi");
+    },
+  };
+  const mitmEp = {
+    connect: async () => mitmConn,
+  } as unknown as Endpoint;
+  await assert.rejects(
+    () => dialRescueOnce(mitmEp, { id: targetId, relays: [], ips: ["198.51.100.10:4433"] }, { op: "ping", args: {} }, 2_000),
+    /EndpointId mismatch/,
+  );
+  assert.equal(closedCode, 403);
+  assert.equal(openedStream, false);
+
+  // 3. SSRF / malicious / oversized candidates with no relays -> ZERO endpoint.connect calls!
+  let connectCalls = 0;
+  const zeroEp = {
+    connect: async () => {
+      connectCalls++;
+      return makeConn(targetId, "direct");
+    },
+  } as unknown as Endpoint;
+  await assert.rejects(
+    () =>
+      dialRescueOnce(
+        zeroEp,
+        { id: targetId, relays: [], ips: ["169.254.169.254:4433", "0.0.0.0:4433", "198.51.100.10:80"] },
+        { op: "ping", args: {} },
+        2_000,
+      ),
+    /all direct dial candidates rejected/,
+  );
+  await assert.rejects(
+    () =>
+      dialRescueOnce(
+        zeroEp,
+        {
+          id: targetId,
+          relays: [],
+          ips: ["198.51.100.1:4433", "198.51.100.2:4433", "198.51.100.3:4433", "198.51.100.4:4433", "198.51.100.5:4433"],
+        },
+        { op: "ping", args: {} },
+        2_000,
+      ),
+    /too many direct candidates/,
+  );
+  assert.equal(connectCalls, 0, "rejected direct candidates must emit zero outbound connect calls");
+
+  // 4. Legacy backward compat: no ips -> single relay connect only, reports dialPath="relay".
+  let legacyCalls = 0;
+  const legacyEp = {
+    connect: async (addr: Addr) => {
+      legacyCalls++;
+      assert.deepEqual(addr.ips, []);
+      assert.deepEqual(addr.relays, ["https://r1.example"]);
+      return makeConn(targetId, "relay");
+    },
+  } as unknown as Endpoint;
+  const legacyRes = await dialRescueOnce(
+    legacyEp,
+    { id: targetId, relays: ["https://r1.example"] },
+    { op: "ping", args: {} },
+    2_000,
+  );
+  assert.equal(legacyCalls, 1);
+  assert.equal(legacyRes.head.ok, true);
+  assert.equal(legacyRes.dialPath, "relay");
 });

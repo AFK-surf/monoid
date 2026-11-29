@@ -15,11 +15,442 @@ pub let RESCUE_MAX_ACTIVE_DIALS : Int = 16
 pub let RESCUE_MAX_RESPONSE_BYTES : Int = 8388620 // 4 + 4 MiB header + 4 MiB body
 pub let RESCUE_CANCELLED_STREAM_TTL_MS : Int64 = 60000L
 pub let RESCUE_CONNECT_MAX_MS : Int64 = 10000L
+pub let RESCUE_MAX_DIRECT_CANDIDATES : Int = 4
+pub let RESCUE_MIN_DIRECT_PORT : Int = 1024
+pub let RESCUE_MIN_PHASE_CONNECT_MS : Int64 = 250L
+
+pub enum RescueDialPath {
+  Relay
+  Direct
+}
+
+pub struct DirectDialPolicy {
+  pub allow_loopback : Bool
+}
+
+pub struct RejectedDirectCandidate {
+  pub raw : String
+  pub reason : String
+}
+
+pub struct DirectCandidateValidation {
+  pub accepted : Array[String]
+  pub rejected : Array[RejectedDirectCandidate]
+}
+
+pub struct RescueConnectPlan {
+  pub relay_connect_ms : Int64
+  pub direct_connect_ms : Int64
+}
 
 pub struct RescueTimeoutBudgets {
   pub connect_ms : Int64
   pub exec_ms : Int64
   pub max_total_ms : Int64
+}
+
+/// Splits the connect budget between Phase 1 (relay) and Phase 2 (direct fallback).
+/// When no validated direct candidates exist, relay receives 100% of `connect_ms`
+/// (exact `W1-C1` backward-compatible behavior).
+pub fn plan_rescue_connect_budgets(connect_ms : Int64, has_direct_candidates : Bool) -> RescueConnectPlan {
+  if !has_direct_candidates || connect_ms <= 0L {
+    return RescueConnectPlan::{ relay_connect_ms: connect_ms, direct_connect_ms: 0L }
+  }
+  let sixty = (connect_ms * 6L) / 10L
+  let min_phase = if sixty < RESCUE_MIN_PHASE_CONNECT_MS { RESCUE_MIN_PHASE_CONNECT_MS } else { sixty }
+  let relay_ms = if min_phase > connect_ms { connect_ms } else { min_phase }
+  let direct_ms = if connect_ms > relay_ms { connect_ms - relay_ms } else { 0L }
+  RescueConnectPlan::{ relay_connect_ms: relay_ms, direct_connect_ms: direct_ms }
+}
+
+fn rd_str_slice(s : String, start : Int, end : Int) -> String {
+  let b = s.to_bytes()
+  let len = if end > start { end - start } else { 0 }
+  let out = Bytes::new(len)
+  for i in 0..<len {
+    out[i] = b[start + i]
+  }
+  out.to_string()
+}
+
+fn rd_ascii_lower(s : String) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    out[i] = (if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte()
+  }
+  out.to_string()
+}
+
+fn rd_has_bad_chars(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c <= 32 || c == 127 || c == 47 || c == 37 {
+      return true
+    }
+  }
+  s.contains("://")
+}
+
+fn rd_parse_strict_port(port_str : String) -> Result[Int, String] {
+  let b = port_str.to_bytes()
+  if b.length() == 0 || b.length() > 5 {
+    return Err("invalid port")
+  }
+  if b.length() > 1 && (b[0].to_int() & 0xFF) == 48 {
+    return Err("non-canonical port rejected")
+  }
+  let mut port_val = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return Err("invalid port")
+    }
+    port_val = port_val * 10 + (c - 48)
+  }
+  if port_val > 65535 {
+    return Err("invalid port")
+  }
+  if port_val == 0 {
+    return Err("port 0 rejected")
+  }
+  if port_val < RESCUE_MIN_DIRECT_PORT {
+    return Err("privileged port rejected")
+  }
+  Ok(port_val)
+}
+
+fn rd_parse_strict_ipv4(host : String) -> Result[Array[Int], String] {
+  let b = host.to_bytes()
+  let octets : Array[Int] = []
+  let mut seg_start = 0
+  for i in 0..<(b.length() + 1) {
+    let at_end = i == b.length()
+    let is_dot = !at_end && (b[i].to_int() & 0xFF) == 46
+    if at_end || is_dot {
+      let seg_len = i - seg_start
+      if seg_len == 0 || seg_len > 3 {
+        return Err("invalid literal ip:port")
+      }
+      if seg_len > 1 && (b[seg_start].to_int() & 0xFF) == 48 {
+        return Err("non-canonical ipv4 encoding rejected")
+      }
+      let mut v = 0
+      for j in seg_start..<i {
+        let c = b[j].to_int() & 0xFF
+        if c < 48 || c > 57 {
+          return Err("invalid literal ip:port")
+        }
+        v = v * 10 + (c - 48)
+      }
+      if v > 255 {
+        return Err("invalid literal ip:port")
+      }
+      octets.push(v)
+      seg_start = i + 1
+    }
+  }
+  if octets.length() != 4 {
+    return Err("invalid literal ip:port")
+  }
+  Ok(octets)
+}
+
+fn rd_parse_hex_group(s : String) -> Option[Int] {
+  let b = s.to_bytes()
+  if b.length() == 0 || b.length() > 4 {
+    return None
+  }
+  let mut v = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let d = if c >= 48 && c <= 57 {
+      c - 48
+    } else if c >= 65 && c <= 70 {
+      c - 55
+    } else if c >= 97 && c <= 102 {
+      c - 87
+    } else {
+      return None
+    }
+    v = v * 16 + d
+  }
+  Some(v)
+}
+
+fn rd_parse_ipv6_side(side : String) -> Option[Array[Int]] {
+  let out : Array[Int] = []
+  if side.length() == 0 {
+    return Some(out)
+  }
+  let b = side.to_bytes()
+  let mut start = 0
+  for i in 0..<(b.length() + 1) {
+    let at_end = i == b.length()
+    let is_colon = !at_end && (b[i].to_int() & 0xFF) == 58
+    if at_end || is_colon {
+      match rd_parse_hex_group(rd_str_slice(side, start, i)) {
+        Some(v) => out.push(v)
+        None => return None
+      }
+      start = i + 1
+    }
+  }
+  Some(out)
+}
+
+fn rd_parse_strict_ipv6(host : String) -> Result[Array[Int], String] {
+  if host.length() == 0 {
+    return Err("invalid literal ip:port")
+  }
+  if host.contains(".") {
+    return Err("ipv4-mapped/compatible ipv6 address rejected")
+  }
+  let b = host.to_bytes()
+  let mut dbl = -1
+  let mut i = 0
+  while i + 1 < b.length() {
+    if (b[i].to_int() & 0xFF) == 58 && (b[i + 1].to_int() & 0xFF) == 58 {
+      if dbl >= 0 {
+        return Err("invalid literal ip:port")
+      }
+      dbl = i
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+  }
+  if dbl < 0 {
+    match rd_parse_ipv6_side(host) {
+      Some(g) => {
+        if g.length() != 8 {
+          return Err("invalid literal ip:port")
+        }
+        return Ok(g)
+      }
+      None => return Err("invalid literal ip:port")
+    }
+  }
+  let left_s = rd_str_slice(host, 0, dbl)
+  let right_s = rd_str_slice(host, dbl + 2, b.length())
+  let left = match rd_parse_ipv6_side(left_s) {
+    Some(v) => v
+    None => return Err("invalid literal ip:port")
+  }
+  let right = match rd_parse_ipv6_side(right_s) {
+    Some(v) => v
+    None => return Err("invalid literal ip:port")
+  }
+  let missing = 8 - (left.length() + right.length())
+  if missing < 1 {
+    return Err("invalid literal ip:port")
+  }
+  let out : Array[Int] = []
+  for j in 0..<left.length() {
+    out.push(left[j])
+  }
+  for _ in 0..<missing {
+    out.push(0)
+  }
+  for j in 0..<right.length() {
+    out.push(right[j])
+  }
+  Ok(out)
+}
+
+fn rd_canon_ipv6_key(groups : Array[Int], port : Int) -> String {
+  let mut s = "["
+  for i in 0..<groups.length() {
+    if i > 0 {
+      s = s + ":"
+    }
+    s = s + groups[i].to_string()
+  }
+  s + "]:" + port.to_string()
+}
+
+/// Validates direct-dial candidate addresses fail-closed against SSRF, bogon, cloud metadata,
+/// loopback (unless explicitly enabled for local tests), IPv4-mapped IPv6, privileged ports,
+/// and candidate-count amplification rules.
+/// 1:1 parity with Rust `station/native/rescue/src/direct.rs` and Node `station/src/rescue/client.ts`.
+pub fn validate_direct_dial_candidates(
+  raw : Array[String],
+  policy : DirectDialPolicy,
+) -> DirectCandidateValidation {
+  if raw.length() == 0 {
+    return DirectCandidateValidation::{ accepted: [], rejected: [] }
+  }
+  if raw.length() > RESCUE_MAX_DIRECT_CANDIDATES {
+    return DirectCandidateValidation::{
+      accepted: [],
+      rejected: [
+        RejectedDirectCandidate::{
+          raw: "(" + raw.length().to_string() + " candidates)",
+          reason: "too many direct candidates",
+        },
+      ],
+    }
+  }
+  let accepted : Array[String] = []
+  let rejected : Array[RejectedDirectCandidate] = []
+  let seen : Map[String, Bool] = Map::new()
+
+  for idx in 0..<raw.length() {
+    let item = raw[idx]
+    if item.length() == 0 || item.length() > 64 || rd_has_bad_chars(item) {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "malformed candidate syntax" })
+      continue
+    }
+    let b = item.to_bytes()
+    if (b[0].to_int() & 0xFF) == 91 {
+      // Bracketed IPv6: [addr]:port
+      let mut close_idx = -1
+      for j in 1..<(b.length() - 1) {
+        if (b[j].to_int() & 0xFF) == 93 && (b[j + 1].to_int() & 0xFF) == 58 {
+          close_idx = j
+          break
+        }
+      }
+      if close_idx < 1 {
+        rejected.push(RejectedDirectCandidate::{ raw: item, reason: "invalid literal ip:port" })
+        continue
+      }
+      let host = rd_str_slice(item, 1, close_idx)
+      let port_str = rd_str_slice(item, close_idx + 2, b.length())
+      let port = match rd_parse_strict_port(port_str) {
+        Ok(p) => p
+        Err(reason) => {
+          rejected.push(RejectedDirectCandidate::{ raw: item, reason: reason })
+          continue
+        }
+      }
+      let g = match rd_parse_strict_ipv6(host) {
+        Ok(v) => v
+        Err(reason) => {
+          rejected.push(RejectedDirectCandidate::{ raw: item, reason: reason })
+          continue
+        }
+      }
+      let is_unspec = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 0
+      if is_unspec {
+        rejected.push(RejectedDirectCandidate::{ raw: item, reason: "unspecified address rejected" })
+        continue
+      }
+      let is_lo = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 1
+      if is_lo {
+        if !policy.allow_loopback {
+          rejected.push(RejectedDirectCandidate::{ raw: item, reason: "loopback address rejected" })
+          continue
+        }
+      } else {
+        let is_v4_mapped = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0xFFFF
+        let is_v4_compat = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0
+        if is_v4_mapped || is_v4_compat {
+          rejected.push(RejectedDirectCandidate::{ raw: item, reason: "ipv4-mapped/compatible ipv6 address rejected" })
+          continue
+        }
+        if (g[0] & 0xFFC0) == 0xFE80 {
+          rejected.push(RejectedDirectCandidate::{ raw: item, reason: "link-local/metadata address rejected" })
+          continue
+        }
+        if g[0] == 0xFD00 && g[1] == 0x0EC2 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 0x0254 {
+          rejected.push(RejectedDirectCandidate::{ raw: item, reason: "cloud metadata address rejected" })
+          continue
+        }
+        if (g[0] & 0xFF00) == 0xFF00 {
+          rejected.push(RejectedDirectCandidate::{ raw: item, reason: "multicast address rejected" })
+          continue
+        }
+      }
+      let key = rd_canon_ipv6_key(g, port)
+      if !seen.contains(key) {
+        seen.set(key, true)
+        accepted.push(item)
+      }
+      continue
+    }
+
+    // Literal IPv4: a.b.c.d:port
+    let mut colon = -1
+    let mut colon_count = 0
+    for j in 0..<b.length() {
+      if (b[j].to_int() & 0xFF) == 58 {
+        colon = j
+        colon_count = colon_count + 1
+      }
+    }
+    if colon_count == 0 || colon <= 0 {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "invalid literal ip:port" })
+      continue
+    }
+    if colon_count > 1 {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "unbracketed ipv6 rejected" })
+      continue
+    }
+    let host = rd_str_slice(item, 0, colon)
+    let port_str = rd_str_slice(item, colon + 1, b.length())
+    let port = match rd_parse_strict_port(port_str) {
+      Ok(p) => p
+      Err(reason) => {
+        rejected.push(RejectedDirectCandidate::{ raw: item, reason: reason })
+        continue
+      }
+    }
+    let oct = match rd_parse_strict_ipv4(host) {
+      Ok(v) => v
+      Err(reason) => {
+        rejected.push(RejectedDirectCandidate::{ raw: item, reason: reason })
+        continue
+      }
+    }
+    let a = oct[0]
+    let b0 = oct[1]
+    let c0 = oct[2]
+    let d0 = oct[3]
+    if a == 0 {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "unspecified address rejected" })
+      continue
+    }
+    if a == 127 {
+      if !policy.allow_loopback {
+        rejected.push(RejectedDirectCandidate::{ raw: item, reason: "loopback address rejected" })
+        continue
+      }
+    } else if a == 169 && b0 == 254 {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "link-local/metadata address rejected" })
+      continue
+    } else if a == 100 && b0 == 100 && c0 == 100 && d0 == 200 {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "cloud metadata address rejected" })
+      continue
+    } else if a >= 224 && a <= 239 {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "multicast address rejected" })
+      continue
+    } else if a >= 240 {
+      rejected.push(RejectedDirectCandidate::{ raw: item, reason: "reserved/broadcast address rejected" })
+      continue
+    }
+    let canon = a.to_string() + "." + b0.to_string() + "." + c0.to_string() + "." + d0.to_string() + ":" + port.to_string()
+    if !seen.contains(canon) {
+      seen.set(canon, true)
+      accepted.push(canon)
+    }
+  }
+  DirectCandidateValidation::{ accepted: accepted, rejected: rejected }
+}
+
+/// Defense-in-depth post-connect peer EndpointId verification against MITM / wrong responder key.
+pub fn verify_rescue_peer_id(expected_rescue_id : String, remote_id : String) -> Result[Unit, String] {
+  let exp = rd_ascii_lower(expected_rescue_id)
+  let got = rd_ascii_lower(remote_id)
+  if !station_cloud::is_valid_rescue_node_id(exp) || !station_cloud::is_valid_rescue_node_id(got) {
+    return Err("invalid rescue EndpointId")
+  }
+  if exp != got {
+    return Err("rescue peer EndpointId mismatch")
+  }
+  Ok(())
 }
 
 /// Splits a rescue call timeout into independent connect and post-connect execution/read budgets,
@@ -56,9 +487,13 @@ pub struct ActiveRescueDial {
   pub started_mono_ms : Int64
   pub connect_budget_ms : Int64
   pub exec_budget_ms : Int64
+  pub connect_deadline_mono_ms : Int64
   pub max_total_mono_ms : Int64
   pub mut deadline_mono_ms : Int64
   pub mut connected_mono_ms : Option[Int64]
+  pub mut dial_path : RescueDialPath
+  pub direct_candidates : Array[String]
+  pub mut fallback_attempted : Bool
   pub mut direct_connect_call_id : Int64
   pub mut front_connect_req_id : Int64
   pub mut conn_id : Option[Int64]
@@ -68,6 +503,32 @@ pub struct ActiveRescueDial {
   pub mut reply_len : Int
   pub mut expected_total : Option[Int]
   pub on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit
+}
+
+/// Attempts a single controlled transition from Phase 1 (relay) to Phase 2 (direct fallback)
+/// within the remaining connect budget. Refuses if already connected, already attempted,
+/// no validated direct candidates exist, or connect budget is exhausted.
+pub fn ActiveRescueDial::try_enter_direct_fallback(
+  self : ActiveRescueDial,
+  now_mono_ms : Int64,
+) -> Result[(Array[String], Int64), String] {
+  if self.connected_mono_ms is Some(_) {
+    return Err("cannot fall back to direct after connection succeeded")
+  }
+  if self.fallback_attempted {
+    return Err("direct fallback already attempted for this rescue dial")
+  }
+  if self.direct_candidates.length() == 0 {
+    return Err("no validated direct dial candidates available")
+  }
+  let rem = self.connect_deadline_mono_ms - now_mono_ms
+  if rem <= 0L {
+    return Err("connect budget exhausted before direct fallback")
+  }
+  self.fallback_attempted = true
+  self.dial_path = RescueDialPath::Direct
+  self.deadline_mono_ms = self.connect_deadline_mono_ms
+  Ok((self.direct_candidates, rem))
 }
 
 /// Transitions an `ActiveRescueDial` from its connect budget to its post-connect execution/read budget,
@@ -141,13 +602,15 @@ pub fn RescueDialManager::count(self : RescueDialManager) -> Int {
   self.active.length()
 }
 
-pub fn RescueDialManager::start(
+pub fn RescueDialManager::start_with_direct_fallback(
   self : RescueDialManager,
   rescue_node_id : String,
   wire_req : Bytes,
   is_front : Bool,
   now_mono_ms : Int64,
   timeout_ms : Int64,
+  raw_direct_candidates : Array[String],
+  policy : DirectDialPolicy,
   on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
 ) -> Result[ActiveRescueDial, String] {
   if !station_cloud::is_valid_rescue_node_id(rescue_node_id) {
@@ -156,7 +619,10 @@ pub fn RescueDialManager::start(
   if self.active.length() >= RESCUE_MAX_ACTIVE_DIALS {
     return Err("too many concurrent rescue dials in flight")
   }
+  let validated = validate_direct_dial_candidates(raw_direct_candidates, policy)
+  let has_direct = validated.accepted.length() > 0
   let budgets = split_rescue_budgets(timeout_ms)
+  let plan = plan_rescue_connect_budgets(budgets.connect_ms, has_direct)
   let id = self.next_id
   self.next_id = id + 1L
   let dial = ActiveRescueDial::{
@@ -167,9 +633,13 @@ pub fn RescueDialManager::start(
     started_mono_ms: now_mono_ms,
     connect_budget_ms: budgets.connect_ms,
     exec_budget_ms: budgets.exec_ms,
+    connect_deadline_mono_ms: now_mono_ms + budgets.connect_ms,
     max_total_mono_ms: now_mono_ms + budgets.max_total_ms,
-    deadline_mono_ms: now_mono_ms + budgets.connect_ms,
+    deadline_mono_ms: now_mono_ms + plan.relay_connect_ms,
     connected_mono_ms: None,
+    dial_path: RescueDialPath::Relay,
+    direct_candidates: validated.accepted,
+    fallback_attempted: false,
     direct_connect_call_id: 0L,
     front_connect_req_id: 0L,
     conn_id: None,
@@ -182,6 +652,27 @@ pub fn RescueDialManager::start(
   }
   self.active.set(id, dial)
   Ok(dial)
+}
+
+pub fn RescueDialManager::start(
+  self : RescueDialManager,
+  rescue_node_id : String,
+  wire_req : Bytes,
+  is_front : Bool,
+  now_mono_ms : Int64,
+  timeout_ms : Int64,
+  on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
+) -> Result[ActiveRescueDial, String] {
+  self.start_with_direct_fallback(
+    rescue_node_id,
+    wire_req,
+    is_front,
+    now_mono_ms,
+    timeout_ms,
+    [],
+    DirectDialPolicy::{ allow_loopback: false },
+    on_done,
+  )
 }
 
 pub fn RescueDialManager::get(self : RescueDialManager, id : Int64) -> Option[ActiveRescueDial] {
@@ -386,6 +877,37 @@ pub fn build_front_rescue_connect_args(
     ("alpn", base_codec::json_str(station_cloud::RESCUE_ALPN_HEX)),
     ("additional", base_codec::json_arr([])),
   ]
+}
+
+/// Build `front` `connect` arguments for Phase 2 direct-dial fallback.
+/// Fails closed if `rescue_node_id` is invalid or zero validated direct candidates remain.
+/// Always passes `relays: []` and binds `id` to the verified `rescue_node_id` over `RESCUE_ALPN_HEX`.
+pub fn build_front_rescue_direct_connect_args(
+  rescue_node_id : String,
+  raw_direct_ips : Array[String],
+  policy : DirectDialPolicy,
+) -> Result[Array[(String, base_codec::Json)], String] {
+  if !station_cloud::is_valid_rescue_node_id(rescue_node_id) {
+    return Err("invalid rescue node id")
+  }
+  let validated = validate_direct_dial_candidates(raw_direct_ips, policy)
+  if validated.accepted.length() == 0 {
+    return Err("all direct dial candidates rejected")
+  }
+  let ips_j : Array[base_codec::Json] = []
+  for i in 0..<validated.accepted.length() {
+    ips_j.push(base_codec::json_str(validated.accepted[i]))
+  }
+  let addr_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(rescue_node_id)),
+    ("relays", base_codec::json_arr([])),
+    ("ips", base_codec::json_arr(ips_j)),
+  ]
+  Ok([
+    ("addr", base_codec::json_obj(addr_fields)),
+    ("alpn", base_codec::json_str(station_cloud::RESCUE_ALPN_HEX)),
+    ("additional", base_codec::json_arr([])),
+  ])
 }
 
 /// Resolve a cached rescue target for `peer_id`, re-verifying the Ed25519 binding signature

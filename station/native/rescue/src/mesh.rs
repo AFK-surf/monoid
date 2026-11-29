@@ -345,10 +345,28 @@ pub async fn serve(
     mode
 }
 
+/// Classifies the active transport path of an iroh connection (`"direct"`, `"relay"`, or `"unknown"`),
+/// matching `station/native/mesh/src/lib.rs`'s `via()` selection priority.
+pub fn connection_path_kind(conn: &iroh::endpoint::Connection) -> &'static str {
+    let paths = conn.paths();
+    let ways: Vec<_> = paths.iter().collect();
+    let chosen = ways
+        .iter()
+        .position(|p| p.is_selected())
+        .or_else(|| ways.iter().position(|p| p.stats().udp_tx.datagrams > 0))
+        .or_else(|| if ways.is_empty() { None } else { Some(0) });
+    match chosen {
+        Some(i) if ways[i].is_relay() => "relay",
+        Some(_) => "direct",
+        None => "unknown",
+    }
+}
+
 fn record_rejected_audit(
     audit: &AuditLog,
     limiter: &RejectAuditLimiter,
     remote_id: &str,
+    path: Option<&str>,
     op: &str,
     reason: &str,
 ) {
@@ -362,6 +380,7 @@ fn record_rejected_audit(
             ts_ms: 0,
             remote_id,
             workspace: None,
+            path,
             admitted: false,
             op,
             summary: summary.as_deref(),
@@ -391,11 +410,12 @@ async fn handle_incoming(
         }
     };
     let remote_id = hex::encode(conn.remote_id().as_bytes());
+    let conn_path = connection_path_kind(&conn);
     let workspace = match trust.admit(&remote_id) {
         Admission::Allowed { workspace } => workspace,
         Admission::Denied(reason) => {
             drop(hs_permit);
-            record_rejected_audit(&audit, &reject_limiter, &remote_id, "connect", reason);
+            record_rejected_audit(&audit, &reject_limiter, &remote_id, Some(conn_path), "connect", reason);
             conn.close(403u32.into(), reason.as_bytes());
             return;
         }
@@ -411,6 +431,7 @@ async fn handle_incoming(
         ts_ms: 0,
         remote_id: &remote_id,
         workspace: Some(&workspace),
+        path: Some(conn_path),
         admitted: true,
         op: "connect",
         summary: None,
@@ -427,11 +448,12 @@ async fn handle_incoming(
             Ok(pair) => pair,
             Err(_) => break,
         };
+        let stream_path = connection_path_kind(&conn);
         // Re-check admission on every stream so mid-connection revocation or rig downgrade takes effect immediately.
         let workspace = match trust.admit(&remote_id) {
             Admission::Allowed { workspace } => workspace,
             Admission::Denied(reason) => {
-                record_rejected_audit(&audit, &reject_limiter, &remote_id, "stream", reason);
+                record_rejected_audit(&audit, &reject_limiter, &remote_id, Some(stream_path), "stream", reason);
                 let _ = write_response(&mut send, &crate::proto::ResponseHead::err(reason), &[]).await;
                 let _ = send.finish();
                 conn.close(403u32.into(), reason.as_bytes());
@@ -464,6 +486,7 @@ async fn handle_incoming(
                         ts_ms: 0,
                         remote_id: &remote_id,
                         workspace: Some(&workspace),
+                        path: Some(stream_path),
                         admitted: true,
                         op: &op_name,
                         summary: outcome.summary.as_deref(),
@@ -482,6 +505,7 @@ async fn handle_incoming(
                         ts_ms: 0,
                         remote_id: &remote_id,
                         workspace: Some(&workspace),
+                        path: Some(stream_path),
                         admitted: true,
                         op: "decode",
                         summary: None,
