@@ -4336,6 +4336,7 @@ done
     return r && r.about_n != null ? r : null;
   }, 10_000);
   assert.equal(failedTurn.outcome, "failed", JSON.stringify(failedTurn));
+  assert.ok(String(failedTurn.detail ?? "").includes("synthetic transient 502"), JSON.stringify(failedTurn));
   const pendingAfterFail = db3.prepare(`SELECT COUNT(*) AS c FROM deliveries WHERE session = ? AND delivered_at IS NULL`).get(flowKey) as any;
   assert.equal(pendingAfterFail.c, 0, "R5 P1-2: deliveries up to turn watermark MUST be marked delivered once prompt is written to runner");
 

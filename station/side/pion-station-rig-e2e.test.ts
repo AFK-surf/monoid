@@ -409,25 +409,30 @@ function startInboundTellCollector(
       const conn = accepted.conn ?? accepted;
       (async () => {
         try {
-          const stream = await conn.acceptBi();
-          if (!stream) return;
-          const chunks: Buffer[] = [];
-          for (;;) {
-            const c = await stream.read();
-            if (c === null) break;
-            chunks.push(c);
+          for (let stream = await conn.acceptBi(); stream; stream = await conn.acceptBi()) {
+            const s = stream;
+            (async () => {
+              try {
+                const chunks: Buffer[] = [];
+                for (;;) {
+                  const c = await s.read();
+                  if (c === null) break;
+                  chunks.push(c);
+                }
+                const line = Buffer.concat(chunks).toString("utf8").trim();
+                let replyObj: Record<string, unknown> = { result: { ok: true } };
+                if (line) {
+                  try {
+                    const parsed = JSON.parse(line);
+                    received.push(parsed);
+                    if (replyFor) replyObj = replyFor(parsed);
+                  } catch {}
+                }
+                await s.write(Buffer.from(JSON.stringify(replyObj) + "\n"));
+                await s.finish();
+              } catch {}
+            })();
           }
-          const line = Buffer.concat(chunks).toString("utf8").trim();
-          let replyObj: Record<string, unknown> = { result: { ok: true } };
-          if (line) {
-            try {
-              const parsed = JSON.parse(line);
-              received.push(parsed);
-              if (replyFor) replyObj = replyFor(parsed);
-            } catch {}
-          }
-          await stream.write(Buffer.from(JSON.stringify(replyObj) + "\n"));
-          await stream.finish();
         } catch {}
       })();
     }
