@@ -6313,9 +6313,25 @@ int main(void) {
     CHECK(rec_px[(488 * aw + 300) * 4 + 2] >= 220);
     free(rec_px);
 
-    // Background lifecycle: drawableSize stays 800x600 (preserving App Switcher snapshot), offscreen caches are freed,
-    // background presents are blocked (present_drawn unchanged), and foreground resume redraws whole without scrolling.
-    mb_render_background();
+    // Background lifecycle: dropping a queued pending MBFrame (sole strong ref holding a pool_take buffer) must never
+    // trigger recursive os_unfair_lock abort on present_mu in -[MBFrame dealloc] -> pool_give; drawableSize stays
+    // 800x600 (preserving App Switcher snapshot), offscreen caches are freed, background presents are blocked, and
+    // foreground resume redraws whole without scrolling.
+    @autoreleasepool {
+      int saved_pc = partial_check;
+      partial_check = 0;
+      rw->queued = 1;
+      sc[4 * MB_INST + 8] = 0.22;
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      CHECK(rw->pending != nil);
+      sc[4 * MB_INST + 8] = 0.24;
+      mb_render_present(sc, 5, bg[0], bg[1], bg[2]);
+      CHECK(rw->pending != nil);
+      rw->queued = 0;
+      mb_render_background();
+      partial_check = saved_pc;
+    }
+    CHECK(rw->pending == nil);
     CHECK(CGSizeEqualToSize(mlayer.drawableSize, CGSizeMake(800, 600)));
     CHECK(lv[0] == nil && ltmp == nil && canvas == nil && canvas_ok == 0 && shown_ok == 0);
     for (int i = 0; i < MB_GLASS_SLOTS; i++) CHECK(slot_bt[i] == nil && slots[i].valid == 0);

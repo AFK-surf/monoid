@@ -2370,8 +2370,7 @@ static GLuint prog_cache_load(const char *path) {
   free(buf);
   GLint ok = 0;
   glGetProgramiv(p, GL_LINK_STATUS, &ok);
-  while (glGetError() != GL_NO_ERROR) {
-  }
+  for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
   if (ok != GL_TRUE) {
     glDeleteProgram(p);
     unlink(path);
@@ -3444,7 +3443,12 @@ static int blur_into(const Grab *m, level *out) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     return 0;
   }
-  while (glGetError() != GL_NO_ERROR) {}
+  GLenum pre_err = GL_NO_ERROR;
+  for (int i = 0; i < 16 && (pre_err = glGetError()) != GL_NO_ERROR; i++) {}
+  if (pre_err != GL_NO_ERROR) {
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    return 0;
+  }
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, raw_copy ? out->fb : lv[0].fb);
 #ifdef GL_ES_VERSION_3_0
   {
