@@ -3,7 +3,7 @@
 // chain of 32 entries, had not moved, held back by what says nothing). Counted as the rules are called by the core's own
 // code (test/rules-counted.ts: each call into rules/js/rules.js by name, the hashes and signatures they ask) and the
 // signatures checked in fact (vault/verified.ts `verifies`); the milliseconds in Node are printed, never held. Three
-// workspaces of that size on the station's own code (as test/lock-handover.test.ts's): (a) not moved, this device the
+// workspaces of that size on the station's own code (as test/lock-handover-world.ts's): (a) not moved, this device the
 // owner's that would move it, held back (its own build under MOVED_FROM_BUILD, `heldBack`); (b) not moved, a member's
 // device; (c) moved. What is held: the topic (and what reads the same, `safeMode`, the vaults' topic) made again with
 // the same things held calls the rules zero times; a log or an entry changed costs what it changes.

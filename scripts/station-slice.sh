@@ -29,7 +29,16 @@
 # at its end is dealt in its place; dealt by these, the six slices hold within a few seconds of each other.
 # Run in station/.
 s=${1:-0/1}
+case "$s" in
+  *[!/0-9]*|*/*/*|/*|*/) echo "station-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
+  */*) ;;
+  *) echo "station-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
+esac
 i=${s%/*} n=${s#*/}
+if [ "$n" -lt 1 ] || [ "$i" -ge "$n" ]; then
+  echo "station-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2
+  exit 2
+fi
 # Measured again on CI's own runners (2026-11-25, two runs of all seven slices of 45696584284 and 45698095993, each file
 # timed from its start to its end four at a time in its slice's order, as run-files.mjs runs them): every file of 5 s
 # or more at the mean of its two seconds, the rest at 2 (those averaged 1.8). Timed so on the runners, each file's

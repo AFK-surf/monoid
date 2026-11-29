@@ -28,7 +28,7 @@
 - Post-move, a person's existing device adds missing chain-named devices to their log. Unbound members bind via `bind` piggybacking on their next personal-lock action in one prompt (`bindsFor`), initializing a log if needed (`personal-lock.ts` `seedFor`).
 - Once all named stations advertise `rootout` (`rootOutServed`), the `root` person is an ordinary member (`rules/AGENTS.md` `~root`). Their new app starts its lock anew and re-pushes pinned chains only when the reason changed (`#bringPinned`).
 - Known non-goals: pre-8799 stations of another workspace keep a stale log copy after a statement. Partial build 9040-9054 handover statements contradicted by the chain stay silently ignored. Moved workspaces growing past `LOGS_BEFORE` logs with an old station misread on old cores.
-- Tests: `client/core-ts/test/lock-moved-state.test.ts`, `lock-statements-made.test.ts`, `lock-handover.test.ts`, `lock-handover-model.test.ts`, `lock-left-out.test.ts`, `lock-pair-modes-faults.test.ts`, `lock-state-invariants.test.ts`.
+- Tests: `client/core-ts/test/lock-moved-state.test.ts`, `lock-statements-made.test.ts`, `lock-handover.test.ts`, `lock-handover-crowd.test.ts`, `lock-handover-crowd-reads.test.ts`, `lock-handover-model.test.ts`, `lock-left-out.test.ts`, `lock-pair-modes-faults.test.ts`, `lock-state-invariants.test.ts`.
 
 ## The vault
 
