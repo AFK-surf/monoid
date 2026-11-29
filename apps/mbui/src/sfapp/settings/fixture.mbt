@@ -61,6 +61,8 @@ priv struct SettingsFixture {
   /// the vault not set up on this device (settings-vault-off: on nowhere, no vault of theirs; settings-vault-elsewhere:
   /// on another device of theirs, their vault there with no key here yet)
   mut vault_off : Bool
+  /// third-party password manager fixture mode (`settings-passwords-*`): "", "disconnected", "connect", "unlocked", "locked", "pin", "lockout"
+  mut passwords_mode : String
   /// lin's vault on on another device of theirs, this one not set up yet (settings-vault-elsewhere): its row not keyed here
   mut vault_elsewhere : Bool
   /// secrets of lin's still in plain text from before security mode (settings-vault-plain), until encrypted
@@ -246,6 +248,7 @@ let fx : SettingsFixture = {
   new_key: false,
   trouble: "",
   vault_off: false,
+  passwords_mode: "",
   vault_elsewhere: false,
   plain_left: 0,
   vault_waits: false,
@@ -684,6 +687,7 @@ fn fixture_reset() -> Unit {
   fx.new_key = false
   fx.trouble = ""
   fx.vault_off = false
+  fx.passwords_mode = ""
   fx.vault_elsewhere = false
   fx.plain_left = 0
   fx.vault_waits = false
@@ -1331,6 +1335,12 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect-menu" => ()
     "settings-connect-mode" => fixture_open.desk = "connect-mode"
     "settings-vault-off" => fx.vault_off = true
+    "settings-passwords-disconnected" => fx.passwords_mode = "disconnected"
+    "settings-passwords-connect" => fx.passwords_mode = "connect"
+    "settings-passwords-unlocked" => fx.passwords_mode = "unlocked"
+    "settings-passwords-locked" => fx.passwords_mode = "locked"
+    "settings-passwords-pin" => fx.passwords_mode = "pin"
+    "settings-passwords-lockout" => fx.passwords_mode = "lockout"
     "settings-vault-elsewhere" => {
       fx.vault_off = true
       fx.vault_elsewhere = true
@@ -1453,6 +1463,7 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-vault-discover-pending" => {
       fx.vault_off = false
+  fx.passwords_mode = ""
       fx.vault_discover = "requested"
     }
     "settings-vault-workspace-editor" => {
@@ -1549,6 +1560,12 @@ pub fn fixture_page(mode : String) -> String {
     | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
     "settings-vault-item" | "settings-vault-item-cross" => "vault-item:v1#it1"
+    "settings-passwords-disconnected"
+    | "settings-passwords-connect"
+    | "settings-passwords-unlocked"
+    | "settings-passwords-locked"
+    | "settings-passwords-pin"
+    | "settings-passwords-lockout" => "passwords"
     "settings-decisions" => "decisions-settings"
     "settings-completion" => "completion"
     "settings-policy" | "settings-policy-text" | "settings-policy-option" => "policy:ws1/st1"
@@ -4900,6 +4917,75 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
         fx_upgrade_fields() +
         fx_lock_case_fields()),
       )
+    "passwords" => {
+      let pm = fx.passwords_mode
+      let connected = pm == "unlocked" || pm == "locked" || pm == "pin" || pm == "lockout"
+      let unlocked = pm == "unlocked"
+      let unlock_method = if pm == "pin" || pm == "lockout" { "pin" } else { "biometric" }
+      let pin_locked_out = pm == "lockout"
+      let show_form = pm == "connect"
+      let history : Array[Json] = if connected {
+        [
+          obj([
+            ("id", str("p_01J00000000000000000000001")),
+            ("ws", str("ws1")),
+            ("session", str("s1")),
+            ("chat", str("发布 v1.4.0")),
+            ("query", str("GitHub Deploy Token")),
+            ("mode", str("proxy")),
+            ("hosts", Json::array([str("api.github.com")])),
+            ("status", str("granted")),
+            ("at", Json::number(1795950000.0)),
+            ("decidedAt", Json::number(1795950015.0)),
+            ("provider", str("bitwarden")),
+            ("matchedName", str("GitHub Deploy Token")),
+            (
+              "uses",
+              Json::array([
+                obj([
+                  ("at", Json::number(1795950020.0)),
+                  ("command", str("gh release create v1.4.0 --notes-file NOTES.md")),
+                  ("host", str("api.github.com")),
+                ]),
+              ]),
+            ),
+          ]),
+          obj([
+            ("id", str("p_01J00000000000000000000002")),
+            ("ws", str("ws1")),
+            ("session", str("s2")),
+            ("chat", str("账单核对")),
+            ("query", str("Stripe Prod Key")),
+            ("mode", str("proxy")),
+            ("hosts", Json::array([str("api.stripe.com")])),
+            ("status", str("denied")),
+            ("at", Json::number(1795948000.0)),
+            ("decidedAt", Json::number(1795948010.0)),
+            ("uses", Json::array([])),
+          ]),
+        ]
+      } else {
+        []
+      }
+      Some(
+        obj([
+          ("available", Json::boolean(true)),
+          ("connected", Json::boolean(connected)),
+          ("unlocked", Json::boolean(unlocked)),
+          ("pinLockedOut", Json::boolean(pin_locked_out)),
+          ("showConnectForm", Json::boolean(show_form)),
+          ("provider", str(if connected { "bitwarden" } else { "" })),
+          ("serverUrl", str("https://vault.bitwarden.com")),
+          ("email", str(if connected { "bot-vault@example.com" } else { "" })),
+          ("authMode", str("password")),
+          ("unlockMethod", str(unlock_method)),
+          ("timeoutMinutes", Json::number(15.0)),
+          ("itemCount", Json::number(if unlocked { 14.0 } else { 0.0 })),
+          ("requests", Json::array([])),
+          ("history", Json::array(history)),
+        ]),
+      )
+    }
     "vaults" =>
       Some(
         obj([
@@ -5422,6 +5508,7 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx.vault_own = "on"
       fx.vault_tofu = "done"
       fx.vault_off = false
+  fx.passwords_mode = ""
       fx.plain_left = 0
       fx_changed()
       Some(Ok(obj([("accepted", Json::boolean(true))])))
@@ -5440,6 +5527,7 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
         fx.vault_tofu = "done"
       }
       fx.vault_off = false
+  fx.passwords_mode = ""
       fx.plain_left = 0
       fx_changed()
       Some(Ok(obj([("words", str(fx_words().join(" "))), ("device", str("d1")), ("stations", ["st1"]), ("made", str("v1")), ("lockCode", str("7J3K-M9PQ-2WXR-4TV8"))])))
@@ -5527,6 +5615,7 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     "vault.requestJoin" => {
       fx.vault_off = false
+  fx.passwords_mode = ""
       fx.vault_discover = "requested"
       fx_changed()
       Some(Ok(obj([("asked", Json::number(1.0)), ("alreadyMember", Json::boolean(false))])))

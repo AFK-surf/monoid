@@ -20,6 +20,7 @@ import { handlers } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
+import { t } from "../i18n.ts";
 import { Signer } from "../lock.ts";
 import { askPerson } from "./lock.ts";
 import type { Topic } from "../protocol.ts";
@@ -55,6 +56,7 @@ import {
   PASSWORD_TAG,
   type PasswordDeny,
   type PasswordGrant,
+  type PasswordHistoryEntry,
   type PasswordKind,
   type PasswordRequest,
   type PasswordSecret,
@@ -107,6 +109,7 @@ type MemState = {
   config: BitwardenConfig | null;
   loaded: boolean;
   unlocked: boolean;
+  pinLockedOut: boolean;
   userKey: SymmetricKey | null;
   accessToken: string | null;
   tokenExpiresAt: number;
@@ -115,8 +118,10 @@ type MemState = {
   unlockUntil: number;
   /// Pending requests per workspace: `ws -> { id -> { request, station } }`.
   requests: Map<string, Map<string, { request: PasswordRequest; station: string }>>;
+  /// Recent use history per workspace: `ws -> { id -> PasswordHistoryEntry }`.
+  history: Map<string, Map<string, PasswordHistoryEntry>>;
   /// Settled request ids in this run (prevents stale station reads from resurrecting them).
-  settled: Map<string, { status: string; provider?: string; itemName?: string }>;
+  settled: Map<string, { status: string; provider?: string; matchedName?: string }>;
   /// Subscribers' reactive invalidation marks.
   seen: Marks;
 };
@@ -130,6 +135,7 @@ function mem(inner: Inner): MemState {
       config: null,
       loaded: false,
       unlocked: false,
+      pinLockedOut: false,
       userKey: null,
       accessToken: null,
       tokenExpiresAt: 0,
@@ -137,6 +143,7 @@ function mem(inner: Inner): MemState {
       lastSyncAt: 0,
       unlockUntil: 0,
       requests: new Map(),
+      history: new Map(),
       settled: new Map(),
       seen: new Marks(),
     };
@@ -233,7 +240,7 @@ function saveConfig(inner: Inner, config: BitwardenConfig): Effect.Effect<void, 
 }
 
 function saveCredentials(inner: Inner, creds: StoredCredentials): Effect.Effect<void, CoreError> {
-  if (!inner.host.secureSet) return fail("password_unavailable", "Password manager requires the native app.");
+  if (!inner.host.secureSet) return fail("password_unavailable", t("core-views.passwords.unavailable"));
   return Effect.mapError(
     inner.host.secureSet(CREDS_KEY, utf8(JSON.stringify(creds)), { user: false }),
     asCoreError,
@@ -241,7 +248,7 @@ function saveCredentials(inner: Inner, creds: StoredCredentials): Effect.Effect<
 }
 
 function loadCredentials(inner: Inner): Effect.Effect<StoredCredentials | null, CoreError> {
-  if (!inner.host.secureGet) return fail("password_unavailable", "Password manager requires the native app.");
+  if (!inner.host.secureGet) return fail("password_unavailable", t("core-views.passwords.unavailable"));
   return Effect.gen(function* () {
     const raw = yield* Effect.mapError(inner.host.secureGet!(CREDS_KEY, { user: false }), asCoreError);
     if (!raw) return null;
@@ -255,7 +262,7 @@ function loadCredentials(inner: Inner): Effect.Effect<StoredCredentials | null, 
 }
 
 function savePinBlob(inner: Inner, blob: StoredPinBlob): Effect.Effect<void, CoreError> {
-  if (!inner.host.secureSet) return fail("password_unavailable", "Password manager requires the native app.");
+  if (!inner.host.secureSet) return fail("password_unavailable", t("core-views.passwords.unavailable"));
   return Effect.mapError(
     inner.host.secureSet(PIN_USER_KEY, utf8(JSON.stringify(blob)), { user: false }),
     asCoreError,
@@ -263,7 +270,7 @@ function savePinBlob(inner: Inner, blob: StoredPinBlob): Effect.Effect<void, Cor
 }
 
 function loadPinBlob(inner: Inner): Effect.Effect<StoredPinBlob | null, CoreError> {
-  if (!inner.host.secureGet) return fail("password_unavailable", "Password manager requires the native app.");
+  if (!inner.host.secureGet) return fail("password_unavailable", t("core-views.passwords.unavailable"));
   return Effect.gen(function* () {
     const raw = yield* Effect.mapError(inner.host.secureGet!(PIN_USER_KEY, { user: false }), asCoreError);
     if (!raw) return null;
@@ -298,7 +305,7 @@ function ensureAccessToken(inner: Inner, config: BitwardenConfig, urls: Bitwarde
     }
     const creds = yield* loadCredentials(inner);
     if (!creds) {
-      return yield* fail("password_auth_expired", "Bitwarden credentials are missing. Reconnect in Settings > Password manager.");
+      return yield* fail("password_auth_expired", t("core-views.passwords.authMissing"));
     }
     if (creds.refreshToken) {
       const refreshed = yield* refreshAccessToken(inner.host, urls, creds.refreshToken);
@@ -317,13 +324,13 @@ function ensureAccessToken(inner: Inner, config: BitwardenConfig, urls: Bitwarde
         deviceName: "still.fail",
       });
       if (tokenOut.kind !== "ok") {
-        return yield* fail("password_auth_expired", "Bitwarden API key sign-in failed. Reconnect in Settings > Password manager.");
+        return yield* fail("password_auth_expired", t("core-views.passwords.apiKeyFailed"));
       }
       m.accessToken = tokenOut.accessToken;
       m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
       return tokenOut.accessToken;
     }
-    return yield* fail("password_auth_expired", "Bitwarden session expired. Sign in again in Settings > Password manager.");
+    return yield* fail("password_auth_expired", t("core-views.passwords.sessionExpired"));
   });
 }
 
@@ -350,14 +357,14 @@ function storeUserKeyForMethod(
 ): Effect.Effect<void, CoreError> {
   return Effect.gen(function* () {
     if (!inner.host.secureSet || !inner.host.secureDelete) {
-      return yield* fail("password_unavailable", "Password manager requires the native app.");
+      return yield* fail("password_unavailable", t("core-views.passwords.unavailable"));
     }
     if (method === "biometric") {
       yield* Effect.mapError(inner.host.secureSet(BIO_USER_KEY, joinSymmetricKey(userKey), { user: true }), asCoreError);
       yield* Effect.ignore(inner.host.secureDelete(PIN_USER_KEY));
     } else if (method === "pin") {
       if (!pin || pin.length < 4) {
-        return yield* fail("password_pin_invalid", "Choose a PIN with at least 4 characters.");
+        return yield* fail("password_pin_invalid", t("core-views.passwords.pinTooShort"));
       }
       const salt = new Uint8Array(16);
       const iv = new Uint8Array(16);
@@ -401,6 +408,17 @@ function readStation(inner: Inner, address: string): Effect.Effect<void> {
       if (m.settled.has(r.id)) continue;
       map.set(r.id, { request: r as PasswordRequest, station });
     }
+    if (Array.isArray(res.history)) {
+      let hmap = m.history.get(ws);
+      if (!hmap) {
+        hmap = new Map();
+        m.history.set(ws, hmap);
+      }
+      for (const h of res.history) {
+        if (!isObject(h) || typeof h.id !== "string") continue;
+        hmap.set(h.id, h as PasswordHistoryEntry);
+      }
+    }
     notifyChanged(inner, ws);
   });
 }
@@ -415,6 +433,9 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
     map = new Map();
     m.requests.set(ws, map);
   }
+  const matched = isObject(data.matched) ? data.matched : null;
+  const matchedProvider = typeof matched?.provider === "string" ? matched.provider : typeof data.provider === "string" ? data.provider : undefined;
+  const matchedName = typeof matched?.name === "string" ? matched.name : typeof data.matchedName === "string" ? data.matchedName : undefined;
   if (data.status === "pending") {
     if (!m.settled.has(data.id)) {
       map.set(data.id, { request: data as PasswordRequest, station });
@@ -423,19 +444,49 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
     map.delete(data.id);
     m.settled.set(data.id, {
       status: String(data.status ?? "ended"),
-      ...(typeof data.provider === "string" ? { provider: data.provider } : {}),
-      ...(typeof data.itemName === "string" ? { itemName: data.itemName } : {}),
+      ...(matchedProvider ? { provider: matchedProvider } : {}),
+      ...(matchedName ? { matchedName } : {}),
     });
   }
+  let hmap = m.history.get(ws);
+  if (!hmap) {
+    hmap = new Map();
+    m.history.set(ws, hmap);
+  }
+  hmap.set(data.id, {
+    id: data.id,
+    ws,
+    session: typeof data.session === "string" ? data.session : "",
+    chat: typeof data.chat === "string" ? data.chat : "",
+    query: typeof data.query === "string" ? data.query : "",
+    ...(typeof data.uri === "string" ? { uri: data.uri } : {}),
+    ...(data.kind === "token" || data.kind === "login" || data.kind === "ssh_key" ? { kind: data.kind } : {}),
+    mode: (data.mode === "proxy" || data.mode === "ssh" || data.mode === "file" ? data.mode : "env"),
+    hosts: Array.isArray(data.hosts) ? data.hosts.filter((h): h is string => typeof h === "string") : [],
+    status: (data.status as PasswordRequest["status"]) ?? "pending",
+    at: typeof data.at === "number" ? data.at : 0,
+    ...(typeof data.decidedAt === "number" ? { decidedAt: data.decidedAt } : {}),
+    ...(matchedProvider ? { provider: matchedProvider } : {}),
+    ...(matchedName ? { matchedName } : {}),
+    uses: Array.isArray(data.uses)
+      ? data.uses.flatMap((u) =>
+          isObject(u) && typeof u.at === "number" && typeof u.command === "string"
+            ? [{ at: u.at, command: u.command, ...(typeof u.host === "string" ? { host: u.host } : {}) }]
+            : [],
+        )
+      : [],
+  });
   notifyChanged(inner, ws);
 }
 
-function extractSecret(item: BitwardenItem, requestedKind?: PasswordKind): PasswordSecret | null {
+function extractSecret(item: BitwardenItem, provider: string, requestedKind?: PasswordKind): PasswordSecret | null {
   const kind: PasswordKind = requestedKind ?? item.kind;
   if (kind === "ssh_key") {
     if (!item.sshPrivateKey) return null;
     return {
       kind: "ssh_key",
+      name: item.name,
+      provider,
       fields: {
         private_key: item.sshPrivateKey,
         ...(item.sshPublicKey ? { public_key: item.sshPublicKey } : {}),
@@ -443,16 +494,23 @@ function extractSecret(item: BitwardenItem, requestedKind?: PasswordKind): Passw
     };
   }
   if (kind === "login") {
-    if (!item.username || !item.password) return null;
+    if (!item.password) return null;
     return {
       kind: "login",
-      fields: { username: item.username, password: item.password },
+      name: item.name,
+      provider,
+      fields: {
+        ...(item.username ? { username: item.username } : {}),
+        password: item.password,
+      },
     };
   }
   // token
   if (!item.password) return null;
   return {
     kind: "token",
+    name: item.name,
+    provider,
     fields: { value: item.password },
   };
 }
@@ -461,14 +519,14 @@ function extractSecret(item: BitwardenItem, requestedKind?: PasswordKind): Passw
 export function passwordCardAnswer(
   inner: Inner,
   ws: string,
-  ask: { request: string; name?: string; uri?: string; kind?: PasswordKind },
+  ask: { request: string; query?: string; uri?: string; kind?: PasswordKind },
 ): {
   answer: "approve" | "disconnected" | "locked" | "notFound" | "elsewhere" | "decided";
   provider?: string;
   matchedItem?: { id: string; name: string; kind: PasswordKind };
   matches?: { id: string; name: string; kind: PasswordKind }[];
   status?: string;
-  itemName?: string;
+  matchedName?: string;
 } {
   const m = mem(inner);
   const settled = m.settled.get(ask.request);
@@ -477,7 +535,7 @@ export function passwordCardAnswer(
       answer: "decided",
       status: settled.status,
       ...(settled.provider ? { provider: settled.provider } : {}),
-      ...(settled.itemName ? { itemName: settled.itemName } : {}),
+      ...(settled.matchedName ? { matchedName: settled.matchedName } : {}),
     };
   }
   if (!nativeAvailable(inner)) {
@@ -490,7 +548,7 @@ export function passwordCardAnswer(
     return { answer: "locked", provider: m.config.provider };
   }
   const matches = matchBitwardenItems(m.items, {
-    ...(ask.name ? { name: ask.name } : {}),
+    ...(ask.query ? { name: ask.query } : {}),
     ...(ask.uri ? { uri: ask.uri } : {}),
     ...(ask.kind ? { kind: ask.kind } : {}),
   });
@@ -515,7 +573,7 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     ? [...reqMap.values()].map(({ request, station }) => {
         const ans = passwordCardAnswer(inner, ws, {
           request: request.id,
-          ...(request.name ? { name: request.name } : {}),
+          ...(request.query ? { query: request.query } : {}),
           ...(request.uri ? { uri: request.uri } : {}),
           ...(request.kind ? { kind: request.kind } : {}),
         });
@@ -523,11 +581,11 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
           id: request.id,
           station,
           chat: request.chat,
-          name: request.name ?? "",
+          query: request.query,
           uri: request.uri ?? "",
           kind: request.kind ?? "",
           reason: request.reason,
-          command: request.command,
+          command: request.command ?? "",
           mode: request.mode,
           hosts: request.hosts,
           at: request.at,
@@ -537,10 +595,15 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
         };
       })
     : [];
+  const hmap = m.history.get(ws);
+  const history = hmap
+    ? [...hmap.values()].sort((a, b) => b.at - a.at).slice(0, 50)
+    : [];
   return {
     available,
     connected: m.config !== null,
     unlocked: m.unlocked,
+    pinLockedOut: m.pinLockedOut,
     provider: m.config?.provider ?? "",
     serverUrl: m.config?.serverUrl ?? "https://vault.bitwarden.com",
     email: m.config?.email ?? "",
@@ -549,6 +612,7 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     timeoutMinutes: m.config?.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES,
     itemCount: m.unlocked ? m.items.length : 0,
     requests,
+    history,
   };
 }
 
@@ -563,7 +627,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
     }
 
     if (!nativeAvailable(inner)) {
-      return yield* fail("password_unavailable", "Third-party password managers are only supported in the native app. Open still.fail on desktop or mobile to continue.");
+      return yield* fail("password_unavailable", t("core-views.passwords.unavailable"));
     }
 
     switch (call.name) {
@@ -579,8 +643,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           ? Math.max(1, Math.min(1440, Math.round(p.timeoutMinutes)))
           : DEFAULT_TIMEOUT_MINUTES;
 
-        if (email === "") return yield* fail("password_invalid", "Enter your Bitwarden email address.");
-        if (masterPassword === "") return yield* fail("password_invalid", "Enter your Bitwarden master password.");
+        if (email === "") return yield* fail("password_invalid", t("core-views.passwords.emailRequired"));
+        if (masterPassword === "") return yield* fail("password_invalid", t("core-views.passwords.masterRequired"));
 
         const deviceId = mem(inner).config?.deviceId ?? randomHex(inner, 16);
         const argon2 = inner.host.argon2id?.bind(inner.host);
@@ -593,7 +657,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           const clientId = typeof p.clientId === "string" ? p.clientId.trim() : "";
           const clientSecret = typeof p.clientSecret === "string" ? p.clientSecret.trim() : "";
           if (clientId === "" || clientSecret === "") {
-            return yield* fail("password_invalid", "Enter both Bitwarden API client_id and client_secret.");
+            return yield* fail("password_invalid", t("core-views.passwords.apiKeyRequired"));
           }
           kdf = yield* prelogin(inner.host, urls, email);
           tokenOut = yield* loginApiKey(inner.host, urls, { clientId, clientSecret, deviceId, deviceName: "still.fail" });
@@ -641,7 +705,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
               ],
               body: null,
             }),
-            (e) => new CoreError("password_network", `Could not fetch Bitwarden profile: ${e.message}.`),
+            (e) => new CoreError("password_network", t("core-views.passwords.profileFetchFailed", { error: e.message })),
           );
           try {
             const parsed = JSON.parse(fromUtf8(preSyncRes.body)) as unknown;
@@ -653,12 +717,12 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           }
         }
         if (protectedKey === "") {
-          return yield* fail("password_decrypt", "Bitwarden did not return an encrypted user key. Check your account settings.");
+          return yield* fail("password_decrypt", t("core-views.passwords.missingProtectedKey"));
         }
 
         const userKey = yield* Effect.try({
           try: () => decryptUserKey(protectedKey, masterKey),
-          catch: () => new CoreError("password_decrypt", "Incorrect master password. Re-enter your Bitwarden master password and try again."),
+          catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
         });
 
         // Store credentials and protected user key according to chosen unlock method.
@@ -684,6 +748,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
         m.userKey = userKey;
         m.unlocked = true;
+        m.pinLockedOut = false;
         yield* syncUnlockedItems(inner, config, userKey);
         armLockTimer(inner);
         notifyChanged(inner, null);
@@ -693,7 +758,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
       case "unlock": {
         const config = mem(inner).config;
         if (!config) {
-          return yield* fail("password_disconnected", "No password manager is connected. Connect Bitwarden in Settings > Password manager.");
+          return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
         }
         const masterPassword = typeof p.masterPassword === "string" && p.masterPassword !== "" ? p.masterPassword : null;
         const pin = typeof p.pin === "string" && p.pin !== "" ? p.pin : null;
@@ -704,57 +769,64 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           const masterKey = deriveMasterKey(masterPassword, config.email, config.kdf, argon2);
           userKey = yield* Effect.try({
             try: () => decryptUserKey(config.protectedKey, masterKey),
-            catch: () => new CoreError("password_decrypt", "Incorrect master password. Try again."),
+            catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
           });
         } else if (config.unlockMethod === "biometric") {
           const raw = yield* Effect.mapError(
-            inner.host.secureGet!(BIO_USER_KEY, { user: true, reason: "Unlock Bitwarden password manager" }),
+            inner.host.secureGet!(BIO_USER_KEY, { user: true, reason: t("core-views.passwords.biometricReason") }),
             asCoreError,
           );
           if (!raw) {
-            return yield* fail("password_unlock_password", "Biometric key is unavailable on this device. Enter your Bitwarden master password to unlock.");
+            return yield* fail("password_unlock_password", t("core-views.passwords.biometricUnavailable"));
           }
           userKey = yield* Effect.try({
             try: () => splitSymmetricKey(raw),
-            catch: () => new CoreError("password_unlock_password", "Stored key is invalid. Enter your Bitwarden master password to unlock."),
+            catch: () => new CoreError("password_unlock_password", t("core-views.passwords.storedKeyInvalid")),
           });
         } else if (config.unlockMethod === "pin") {
           if (pin === null) {
-            return yield* fail("password_pin_required", "Enter your PIN to unlock Bitwarden.");
+            return yield* fail("password_pin_required", t("core-views.passwords.pinRequired"));
           }
           const blob = yield* loadPinBlob(inner);
           if (!blob) {
-            return yield* fail("password_unlock_password", "PIN unlock is locked out or not set. Enter your Bitwarden master password to unlock.");
+            mem(inner).pinLockedOut = true;
+            notifyChanged(inner, null);
+            return yield* fail("password_unlock_password", t("core-views.passwords.pinUnavailable"));
           }
           const salt = fromBase64(blob.salt);
           if (!salt) {
             yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
-            return yield* fail("password_unlock_password", "PIN storage was reset. Enter your Bitwarden master password to unlock.");
+            mem(inner).pinLockedOut = true;
+            notifyChanged(inner, null);
+            return yield* fail("password_unlock_password", t("core-views.passwords.pinReset"));
           }
           const unwrapped = yield* Effect.result(Effect.try({
             try: () => unwrapUserKeyWithPin(blob.wrapped, pin, salt),
-            catch: () => new CoreError("password_pin_wrong", "Incorrect PIN."),
+            catch: () => new CoreError("password_pin_wrong", t("core-views.passwords.pinWrong", { n: 0 })),
           }));
           if (unwrapped._tag === "Failure") {
             const failures = blob.failures + 1;
             if (failures >= MAX_PIN_FAILURES) {
               yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
-              return yield* fail("password_pin_lockout", "Too many incorrect PIN attempts. Enter your Bitwarden master password to unlock.");
+              mem(inner).pinLockedOut = true;
+              notifyChanged(inner, null);
+              return yield* fail("password_pin_lockout", t("core-views.passwords.pinLockout"));
             }
             yield* savePinBlob(inner, { ...blob, failures });
-            return yield* fail("password_pin_wrong", `Incorrect PIN (${MAX_PIN_FAILURES - failures} attempts remaining).`);
+            return yield* fail("password_pin_wrong", t("core-views.passwords.pinWrong", { n: MAX_PIN_FAILURES - failures }));
           }
           if (blob.failures > 0) {
             yield* savePinBlob(inner, { ...blob, failures: 0 });
           }
           userKey = unwrapped.success;
         } else {
-          return yield* fail("password_unlock_password", "Enter your Bitwarden master password to unlock.");
+          return yield* fail("password_unlock_password", t("core-views.passwords.enterMasterPassword"));
         }
 
         const m = mem(inner);
         m.userKey = userKey;
         m.unlocked = true;
+        m.pinLockedOut = false;
         yield* syncUnlockedItems(inner, config, userKey);
         armLockTimer(inner);
         notifyChanged(inner, null);
@@ -770,7 +842,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
       case "setSettings": {
         const config = mem(inner).config;
         if (!config) {
-          return yield* fail("password_disconnected", "No password manager is connected.");
+          return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
         }
         const nextTimeout = typeof p.timeoutMinutes === "number" && Number.isFinite(p.timeoutMinutes)
           ? Math.max(1, Math.min(1440, Math.round(p.timeoutMinutes)))
@@ -781,9 +853,10 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (nextMethod !== config.unlockMethod) {
           const userKey = mem(inner).userKey;
           if (!userKey) {
-            return yield* fail("password_locked", "Unlock Bitwarden before changing the unlock method.");
+            return yield* fail("password_locked", t("core-views.passwords.unlockBeforeChange"));
           }
           yield* storeUserKeyForMethod(inner, userKey, nextMethod, typeof p.pin === "string" ? p.pin : undefined);
+          mem(inner).pinLockedOut = false;
         }
         yield* saveConfig(inner, { ...config, timeoutMinutes: nextTimeout, unlockMethod: nextMethod });
         if (mem(inner).unlocked) armLockTimer(inner);
@@ -799,6 +872,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         yield* Effect.ignore(inner.host.secureDelete!(PIN_USER_KEY));
         const m = mem(inner);
         m.config = null;
+        m.pinLockedOut = false;
         m.loaded = true;
         notifyChanged(inner, null);
         return { connected: false };
@@ -806,44 +880,44 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
       case "approve": {
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
-        if (requestId === "") return yield* fail("password_invalid", "Missing request id.");
+        if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const m = mem(inner);
         const config = m.config;
         if (!config) {
-          return yield* fail("password_disconnected", "Connect Bitwarden in Settings > Password manager before approving.");
+          return yield* fail("password_disconnected", t("core-views.passwords.connectBeforeApprove"));
         }
         if (!m.unlocked || !m.userKey) {
-          return yield* fail("password_locked", "Unlock Bitwarden before approving this request.");
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
         }
         const entry = m.requests.get(ws)?.get(requestId);
         if (!entry) {
-          return yield* fail("password_not_found", "This password request is no longer pending on the station.");
+          return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
         }
         const { request: r, station } = entry;
         const itemId = typeof p.itemId === "string" && p.itemId.trim() !== "" ? p.itemId.trim() : null;
         let item = itemId ? m.items.find((it) => it.id === itemId) : undefined;
         if (!item) {
           const matches = matchBitwardenItems(m.items, {
-            ...(r.name ? { name: r.name } : {}),
+            ...(r.query ? { name: r.query } : {}),
             ...(r.uri ? { uri: r.uri } : {}),
             ...(r.kind ? { kind: r.kind } : {}),
           });
           item = matches[0];
         }
         if (!item) {
-          return yield* fail("password_no_match", "No matching personal item was found in Bitwarden. Check that the item exists in your personal vault (organization items are not supported).");
+          return yield* fail("password_no_match", t("core-views.passwords.noMatch"));
         }
-        const secret = extractSecret(item, r.kind);
+        const secret = extractSecret(item, config.provider, r.kind);
         if (!secret) {
-          return yield* fail("password_kind_mismatch", `Matched item "${item.name}" does not contain the required ${r.kind ?? "credential"} fields.`);
+          return yield* fail("password_kind_mismatch", t("core-views.passwords.kindMismatch", { name: item.name, kind: r.kind ?? item.kind }));
         }
 
         // Every approval asks for user presence (biometrics), even when Bitwarden is already unlocked.
-        yield* askPerson(inner, `Approve "${item.name}" from Bitwarden`, "password_refused");
+        yield* askPerson(inner, t("core-views.passwords.approveReason", { name: item.name }), "password_refused");
 
         const signer = yield* Effect.mapError(Signer.load(inner.host), asCoreError);
         if (!signer) {
-          return yield* fail("password_no_signer", "This device has no workspace signing key. Authorize this device in Settings > Security mode.");
+          return yield* fail("password_no_signer", t("core-views.passwords.noSigner"));
         }
 
         const eph = new Uint8Array(32);
@@ -855,7 +929,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             ws,
             request: r.id,
             provider: config.provider,
-            itemName: item.name,
+            matchedName: item.name,
             mode: r.mode,
             hosts: r.hosts,
             scope: "once" as const,
@@ -869,24 +943,24 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
         yield* askStation(inner, `${ws}/${station}`, "POST", "/passwords/grants", grant, ctx);
         m.requests.get(ws)?.delete(r.id);
-        m.settled.set(r.id, { status: "granted", provider: config.provider, itemName: item.name });
+        m.settled.set(r.id, { status: "granted", provider: config.provider, matchedName: item.name });
         armLockTimer(inner);
         notifyChanged(inner, ws);
-        return { request: r.id, itemName: item.name, exp: grant.exp };
+        return { request: r.id, matchedName: item.name, exp: grant.exp };
       }
 
       case "deny": {
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
-        if (requestId === "") return yield* fail("password_invalid", "Missing request id.");
+        if (requestId === "") return yield* fail("password_invalid", t("core-views.passwords.missingRequest"));
         const m = mem(inner);
         const entry = m.requests.get(ws)?.get(requestId);
         if (!entry) {
-          return yield* fail("password_not_found", "This password request is no longer pending on the station.");
+          return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
         }
         const { request: r, station } = entry;
         const signer = yield* Effect.mapError(Signer.load(inner.host), asCoreError);
         if (!signer) {
-          return yield* fail("password_no_signer", "This device has no workspace signing key.");
+          return yield* fail("password_no_signer", t("core-views.passwords.noSigner"));
         }
         const deny: PasswordDeny = signPasswordObject(
           {
@@ -906,7 +980,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
       }
 
       default:
-        return yield* fail("password_invalid", `Unknown password call: ${call.name}`);
+        return yield* fail("password_invalid", t("core-views.passwords.unknownCall", { name: String(call.name) }));
     }
   });
 }

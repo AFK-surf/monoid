@@ -581,7 +581,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   ], { doc: "What an agent's message asks people to answer it with (core decisions.ts): `type` options (`options`, as shown: the\nrecommended one last; a tap answers, `decision.answer`) or text (a field to write in;\n`decision.reply`). A type a UI does not know: answered by writing in the chat." }),
   PasswordAsk: struct([
     ["request", "String", { doc: "Its id (`password.approve`, `password.deny`)." }],
-    ["name", opt("String"), { said: true, doc: "Requested item name, if any." }],
+    ["query", opt("String"), { said: true, doc: "Requested item query (name or URI), if any." }],
     ["uri", opt("String"), { said: true, doc: "Requested URI or host, if any." }],
     ["kind", opt("String"), { doc: "Requested credential kind: token | login | ssh_key." }],
     ["reason", "String", { said: true }],
@@ -591,7 +591,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["command", opt("String"), { said: true }],
     ["status", opt("String"), { doc: "Decided: granted | denied | expired | withdrawn. Absent while waiting." }],
     ["provider", opt("String"), { doc: "Password manager provider name (e.g. bitwarden)." }],
-    ["itemName", opt("String"), { said: true, doc: "Matched item name once granted." }],
+    ["matchedName", opt("String"), { said: true, doc: "Matched item name once granted." }],
     ["answer", opt("String"), { doc: "How it is answered on this device: approve | disconnected | locked | notFound | elsewhere | decided." }],
     ["matchedItem", opt("PasswordMatch"), { doc: "Best matched item on this device while unlocked." }],
   ], { doc: "An agent's request to use an item from a third-party password manager." }),

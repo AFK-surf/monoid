@@ -341,7 +341,7 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
       masterPassword,
     });
     assert.equal(res.error?.code, "password_unavailable");
-    assert.match(res.error?.message ?? "", /native app/i);
+    assert.match(res.error?.message ?? "", /原生应用|native app/i);
     core.close();
   }
 
@@ -462,14 +462,14 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
   assert.ok(storedCfg);
   assert.equal(fromUtf8(storedCfg).includes(masterPassword), false);
 
-  // Push a pending password-request from the station
+  // Push a pending password-request from the station (matching actual station `ask()` output)
   push("password-request", {
     id: "pw-req-1",
     ws: "ws",
     chat: "CHAT/1",
     session: "s1",
     owner: "u1",
-    name: "GitHub Token",
+    query: "GitHub Token",
     reason: "Push release",
     command: "gh release create",
     mode: "proxy",
@@ -489,13 +489,14 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
     workspace: "ws",
     request: "pw-req-1",
   });
-  assert.equal(approved.ok?.itemName, "GitHub Token");
+  assert.equal(approved.ok?.matchedName, "GitHub Token");
   assert.equal(biometricAsks, beforeAsks + 1);
   assert.equal(postedGrants.length, 1);
   const grant = postedGrants[0]!;
-  assert.equal(grant.by, signer.id);
+  assert.equal((grant.sig as { key: string; alg: string; sig: string }).key, signer.id);
+  assert.equal((grant.sig as { key: string; alg: string; sig: string }).alg, "Ed25519");
   assert.equal(grant.provider, "bitwarden");
-  assert.equal(grant.itemName, "GitHub Token");
+  assert.equal(grant.matchedName, "GitHub Token");
 
   // Verify station can open the sealed secret under stillfail-password-seal/1
   const rawSeal = unb64url(grant.secret as string);
@@ -507,7 +508,7 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
   salt.set(stationPub, 32);
   const sealKey = hkdf(sha256, shared, salt, utf8(PASSWORD_SEAL_INFO), 32);
   const opened = JSON.parse(fromUtf8(chacha20poly1305(sealKey, new Uint8Array(12), utf8(passwordGrantContext("ws", "pw-req-1"))).decrypt(body)));
-  assert.deepEqual(opened, { kind: "login", fields: { username: "alice", password: "ghp_live_token_42" } });
+  assert.deepEqual(opened, { kind: "login", name: "GitHub Token", provider: "bitwarden", fields: { username: "alice", password: "ghp_live_token_42" } });
 
   // Push a second request and deny it
   push("password-request", {
@@ -516,7 +517,7 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
     chat: "CHAT/1",
     session: "s1",
     owner: "u1",
-    name: "GitHub Token",
+    query: "GitHub Token",
     reason: "Test deny",
     command: "echo hi",
     mode: "env",
@@ -529,6 +530,8 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
   const denied = await askCall(host, core, ui, 5, "password.deny", { workspace: "ws", request: "pw-req-2" });
   assert.equal(denied.ok?.status, "denied");
   assert.equal(postedDenials.length, 1);
+  assert.equal((postedDenials[0]!.sig as { key: string; alg: string }).key, signer.id);
+  assert.equal((postedDenials[0]!.sig as { key: string; alg: string }).alg, "Ed25519");
 
   // Advance TestClock past 5-minute unlock timeout -> auto-locks!
   await host.time.pass(5 * 60_000 + 100);
@@ -558,4 +561,70 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
   assert.equal(secureStore.has("pw-bw-user-key-pin"), false);
   assert.equal(secureStore.has(Signer.KEY), true);
   core.close();
+});
+
+test("Cross-layer fixed vector matches Node PasswordKeeper and Pion station_passwords byte-for-byte", async () => {
+  // Exact same fixed-key / fixed-eph vector verified by Node `station/test/passwords.test.ts`
+  // and Pion `pion/station-main/packages/station_passwords/src/passwords_test.pion`.
+  const { signPasswordObject } = await import("../src/passwords/crypto.ts");
+  const edSeed = new Uint8Array(32).fill(0x11);
+  const boxPub = "x25519:0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20";
+  const ephPriv = new Uint8Array(32).fill(0x33);
+  const ws = "ws_vec";
+  const request = "p_01J00000000000000000000001";
+  const at = 1700000000;
+  const exp = 1700000600;
+
+  // Load a real Signer backed by our fixed 32x0x11 seed
+  const fakeHost = {
+    appKeys: true,
+    storageGet: () => Effect.succeed(edSeed),
+    storageSet: () => Effect.void,
+    storageDelete: () => Effect.void,
+  } as unknown as Parameters<typeof Signer.load>[0];
+  const signer = await Effect.runPromise(Signer.load(fakeHost));
+  assert.ok(signer);
+  assert.equal(signer.id, "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737");
+
+  const secretObj = {
+    kind: "token" as const,
+    name: "GitHub Deploy",
+    provider: "bitwarden",
+    fields: { value: "ghp_vector_secret_123" },
+  };
+  const sealed = sealPasswordSecret(boxPub, utf8(JSON.stringify(secretObj)), passwordGrantContext(ws, request), ephPriv);
+  assert.equal(
+    sealed,
+    "ew1H2TQn-DERYHgcfHM_2J-IlwrvSQ2KoO4ZpMuKGxSv-6-5IUdEqOB7uoURe-Wb2EubcCG0L4vsSBLU0SLBwiCB1nsW27CRtdVTozXGAwOn0Mg9M0Cf2rR79RehaJRUtJ0KDstWIHtN_GwnH38GZfgAYcmwlnOBRxpdG5Zk2yGr0b366iiUDQNr_NJMniTbM0JppsByy0xG",
+  );
+
+  const grant = signPasswordObject(
+    {
+      v: 1 as const,
+      ws,
+      request,
+      provider: "bitwarden",
+      matchedName: "GitHub Deploy",
+      mode: "proxy" as const,
+      hosts: ["api.github.com"],
+      scope: "once" as const,
+      exp,
+      secret: sealed,
+      at,
+    },
+    PASSWORD_TAG.grant,
+    signer,
+  );
+  assert.deepEqual(grant.sig, {
+    key: "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+    alg: "Ed25519",
+    sig: "064f8b2de2436be7b2572787b311784fe4b956ad19c019549c0d62611aff1eb9a70487b384f1b00c7d2dd47a973073e2b534aa5023509afc8b0425755da25c0d",
+  });
+
+  const deny = signPasswordObject({ v: 1 as const, ws, request, at }, PASSWORD_TAG.deny, signer);
+  assert.deepEqual(deny.sig, {
+    key: "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737",
+    alg: "Ed25519",
+    sig: "e7d4038f880ab594f6be4d972cb603b1d9331bf97a1a2c8ef10c9ea9d2edc72def15a8db6ee432e16af94adadda3cf886dcf6267b655ff9d435a647ae768d80f",
+  });
 });

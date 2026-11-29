@@ -7,6 +7,10 @@ let pw_page_col : @ui.Style = @ui.css("w=Full gap=S3")
 
 ///|
 // kept across runs: immutable style
+let pw_hist_item : @ui.Style = @ui.css("w=Full gap=S0_5")
+
+///|
+// kept across runs: immutable style
 let pw_page_row : @ui.Style = @ui.css("row w=Full gap=S2 align=ACenter")
 
 ///|
@@ -41,6 +45,7 @@ pub fn passwords_node(
   let unlock_pin_field = @ui.Field::new()
 
   let same_s = fn(a : String, b : String) { a == b }
+  let show_form = @signals.signal(false)
   let auth_mode = @signals.signal("password", same=same_s)
   let unlock_method = @signals.signal("biometric", same=same_s)
   let challenge_kind = @signals.signal("", same=same_s)
@@ -81,143 +86,168 @@ pub fn passwords_node(
               @sf.ask_card_node(p, fn(c) {
                 c.box(fn(col) {
                   @sf.style_node(col, fn() { pw_page_col })
+                  @sf.words_node(col, fn() { "Bitwarden · " + @sf.t("web-pages.passwords.statusDisconnected") }, fn() { pw_page_title })
+                  |> ignore
                   // Explicit recommendation to use a dedicated Bitwarden account
                   @sf.words_node(col, fn() { @sf.t("web-pages.passwords.recommendSeparate") }, fn() { pw_page_note })
                   |> ignore
-                  @sf.field_node(col, fn() { @sf.t("web-pages.passwords.serverUrl") }, fn(f) {
-                    @sf.input_node(f, server_field, label=@sf.t("web-pages.passwords.serverUrl"), solid=true) |> ignore
-                  })
-                  @sf.field_node(col, fn() { @sf.t("web-pages.passwords.authMode") }, fn(f) {
-                    @sf.select_node(
-                      f,
-                      fn() { auth_mode.get() },
-                      fn() {
-                        [
-                          ("password", @sf.t("web-pages.passwords.authPassword")),
-                          ("apiKey", @sf.t("web-pages.passwords.authApiKey")),
-                        ]
-                      },
-                      fn(x) { auth_mode.set(x) },
-                      label=fn() { @sf.t("web-pages.passwords.authMode") },
-                    )
-                  })
-                  @sf.field_node(col, fn() { @sf.t("web-pages.passwords.email") }, fn(f) {
-                    @sf.input_node(f, email_field, label=@sf.t("web-pages.passwords.email"), solid=true) |> ignore
-                  })
-                  col.show(fn() { auth_mode.get() == "apiKey" }, fn(s) {
-                    @sf.field_node(s, fn() { @sf.t("web-pages.passwords.clientId") }, fn(f) {
-                      @sf.input_node(f, client_id_field, label=@sf.t("web-pages.passwords.clientId"), solid=true)
-                      |> ignore
-                    })
-                    @sf.field_node(s, fn() { @sf.t("web-pages.passwords.clientSecret") }, fn(f) {
-                      @sf.input_node(
-                        f,
-                        client_secret_field,
-                        label=@sf.t("web-pages.passwords.clientSecret"),
-                        solid=true,
-                        secret=true,
-                      )
-                      |> ignore
-                    })
-                  })
-                  @sf.field_node(col, fn() { @sf.t("web-pages.passwords.masterPassword") }, fn(f) {
-                    @sf.input_node(
-                      f,
-                      password_field,
-                      label=@sf.t("web-pages.passwords.masterPassword"),
-                      solid=true,
-                      secret=true,
+                  col.show(fn() { !show_form.get() && !flag(state(), "showConnectForm") }, fn(s) {
+                    @sf.button_node(
+                      s,
+                      fn() { @sf.t("web-pages.passwords.connect") },
+                      fn() { show_form.set(true) },
+                      tone=Primary,
                     )
                     |> ignore
                   })
-                  col.show(fn() { challenge_kind.get() != "" }, fn(s) {
-                    @sf.words_node(s, fn() { challenge_msg.get() }, fn() { pw_page_note }) |> ignore
-                    @sf.field_node(s, fn() { @sf.t("web-pages.passwords.twoFactorCode") }, fn(f) {
-                      @sf.input_node(f, otp_field, label=@sf.t("web-pages.passwords.twoFactorCode"), solid=true)
-                      |> ignore
-                    })
-                  })
-                  @sf.field_node(col, fn() { @sf.t("web-pages.passwords.unlockMethod") }, fn(f) {
-                    @sf.select_node(
-                      f,
-                      fn() { unlock_method.get() },
-                      fn() {
-                        [
-                          ("biometric", @sf.t("web-pages.passwords.unlockBiometric")),
-                          ("pin", @sf.t("web-pages.passwords.unlockPin")),
-                          ("password", @sf.t("web-pages.passwords.unlockPassword")),
-                        ]
-                      },
-                      fn(x) { unlock_method.set(x) },
-                      label=fn() { @sf.t("web-pages.passwords.unlockMethod") },
-                    )
-                  })
-                  col.show(fn() { unlock_method.get() == "pin" }, fn(s) {
-                    @sf.field_node(s, fn() { @sf.t("web-pages.passwords.pin") }, fn(f) {
-                      @sf.input_node(f, pin_field, label=@sf.t("web-pages.passwords.pin"), solid=true, secret=true)
-                      |> ignore
-                    })
-                  })
-                  @sf.button_node(
-                    col,
-                    fn() { @sf.t("web-pages.passwords.connect") },
-                    fn() {
-                      if busy.untracked() {
-                        return
-                      }
-                      busy.set(true)
-                      let params : Array[(String, Json)] = [
-                        ("workspace", Json::string(@signals.untracked(ws))),
-                        ("serverUrl", Json::string(server_field.text())),
-                        ("authMode", Json::string(auth_mode.untracked())),
-                        ("email", Json::string(email_field.text())),
-                        ("masterPassword", Json::string(password_field.text())),
-                        ("unlockMethod", Json::string(unlock_method.untracked())),
-                      ]
-                      if auth_mode.untracked() == "apiKey" {
-                        params.push(("clientId", Json::string(client_id_field.text())))
-                        params.push(("clientSecret", Json::string(client_secret_field.text())))
-                      }
-                      if unlock_method.untracked() == "pin" {
-                        params.push(("pin", Json::string(pin_field.text())))
-                      }
-                      let code = otp_field.text().trim(chars=" \t\n\r").to_owned()
-                      if code != "" {
-                        if challenge_kind.untracked() == "newDevice" {
-                          params.push(("newDeviceOtp", Json::string(code)))
-                        } else {
-                          params.push(("twoFactorToken", Json::string(code)))
-                        }
-                      }
-                      (core.call)("password.connect", Json::object(Map::from_array(params)), fn(res) {
-                        busy.set(false)
-                        match res {
-                          Ok(v) => {
-                            let st = text(Some(v), "status")
-                            if st == "twoFactor" || st == "newDevice" {
-                              challenge_kind.set(st)
-                              challenge_msg.set(text(Some(v), "message"))
-                            } else {
-                              password_field.set("")
-                              otp_field.set("")
-                              pin_field.set("")
-                              challenge_kind.set("")
-                              challenge_msg.set("")
-                            }
-                          }
-                          Err(e) => (core.say)(@settings.error_text(e))
-                        }
+                  col.show(fn() { show_form.get() || flag(state(), "showConnectForm") }, fn(fcol) {
+                      @sf.style_node(fcol, fn() { pw_page_col })
+                      @sf.field_node(fcol, fn() { @sf.t("web-pages.passwords.serverUrl") }, fn(f) {
+                        @sf.input_node(f, server_field, label=@sf.t("web-pages.passwords.serverUrl"), solid=true) |> ignore
                       })
-                    },
-                    tone=Primary,
-                    disabled=fn() { busy.get() },
-                  )
-                  |> ignore
+                      @sf.field_node(fcol, fn() { @sf.t("web-pages.passwords.authMode") }, fn(f) {
+                        @sf.select_node(
+                          f,
+                          fn() { auth_mode.get() },
+                          fn() {
+                            [
+                              ("password", @sf.t("web-pages.passwords.authPassword")),
+                              ("apiKey", @sf.t("web-pages.passwords.authApiKey")),
+                            ]
+                          },
+                          fn(x) { auth_mode.set(x) },
+                          label=fn() { @sf.t("web-pages.passwords.authMode") },
+                        )
+                      })
+                      @sf.field_node(fcol, fn() { @sf.t("web-pages.passwords.email") }, fn(f) {
+                        @sf.input_node(f, email_field, label=@sf.t("web-pages.passwords.email"), solid=true) |> ignore
+                      })
+                      fcol.show(fn() { auth_mode.get() == "apiKey" }, fn(s) {
+                        @sf.field_node(s, fn() { @sf.t("web-pages.passwords.clientId") }, fn(f) {
+                          @sf.input_node(f, client_id_field, label=@sf.t("web-pages.passwords.clientId"), solid=true)
+                          |> ignore
+                        })
+                        @sf.field_node(s, fn() { @sf.t("web-pages.passwords.clientSecret") }, fn(f) {
+                          @sf.input_node(
+                            f,
+                            client_secret_field,
+                            label=@sf.t("web-pages.passwords.clientSecret"),
+                            solid=true,
+                            secret=true,
+                          )
+                          |> ignore
+                        })
+                      })
+                      @sf.field_node(fcol, fn() { @sf.t("web-pages.passwords.masterPassword") }, fn(f) {
+                        @sf.input_node(
+                          f,
+                          password_field,
+                          label=@sf.t("web-pages.passwords.masterPassword"),
+                          solid=true,
+                          secret=true,
+                        )
+                        |> ignore
+                      })
+                      fcol.show(fn() { challenge_kind.get() != "" }, fn(s) {
+                        @sf.words_node(s, fn() { challenge_msg.get() }, fn() { pw_page_note }) |> ignore
+                        @sf.field_node(s, fn() { @sf.t("web-pages.passwords.twoFactorCode") }, fn(f) {
+                          @sf.input_node(f, otp_field, label=@sf.t("web-pages.passwords.twoFactorCode"), solid=true)
+                          |> ignore
+                        })
+                      })
+                      @sf.field_node(fcol, fn() { @sf.t("web-pages.passwords.unlockMethod") }, fn(f) {
+                        @sf.select_node(
+                          f,
+                          fn() { unlock_method.get() },
+                          fn() {
+                            [
+                              ("biometric", @sf.t("web-pages.passwords.unlockBiometric")),
+                              ("pin", @sf.t("web-pages.passwords.unlockPin")),
+                              ("password", @sf.t("web-pages.passwords.unlockPassword")),
+                            ]
+                          },
+                          fn(x) { unlock_method.set(x) },
+                          label=fn() { @sf.t("web-pages.passwords.unlockMethod") },
+                        )
+                      })
+                      fcol.show(fn() { unlock_method.get() == "pin" }, fn(s) {
+                        @sf.field_node(s, fn() { @sf.t("web-pages.passwords.pin") }, fn(f) {
+                          @sf.input_node(f, pin_field, label=@sf.t("web-pages.passwords.pin"), solid=true, secret=true)
+                          |> ignore
+                        })
+                      })
+                      fcol.box(fn(row) {
+                        @sf.style_node(row, fn() { pw_page_row }, in_row=true)
+                        @sf.button_node(
+                          row,
+                          fn() { @sf.t("web-pages.passwords.connect") },
+                          fn() {
+                            if busy.untracked() {
+                              return
+                            }
+                            busy.set(true)
+                            let params : Array[(String, Json)] = [
+                              ("workspace", Json::string(@signals.untracked(ws))),
+                              ("serverUrl", Json::string(server_field.text())),
+                              ("authMode", Json::string(auth_mode.untracked())),
+                              ("email", Json::string(email_field.text())),
+                              ("masterPassword", Json::string(password_field.text())),
+                              ("unlockMethod", Json::string(unlock_method.untracked())),
+                            ]
+                            if auth_mode.untracked() == "apiKey" {
+                              params.push(("clientId", Json::string(client_id_field.text())))
+                              params.push(("clientSecret", Json::string(client_secret_field.text())))
+                            }
+                            if unlock_method.untracked() == "pin" {
+                              params.push(("pin", Json::string(pin_field.text())))
+                            }
+                            let code = otp_field.text().trim(chars=" \t\n\r").to_owned()
+                            if code != "" {
+                              if challenge_kind.untracked() == "newDevice" {
+                                params.push(("newDeviceOtp", Json::string(code)))
+                              } else {
+                                params.push(("twoFactorToken", Json::string(code)))
+                              }
+                            }
+                            (core.call)("password.connect", Json::object(Map::from_array(params)), fn(res) {
+                              busy.set(false)
+                              match res {
+                                Ok(v) => {
+                                  let st = text(Some(v), "status")
+                                  if st == "twoFactor" || st == "newDevice" {
+                                    challenge_kind.set(st)
+                                    challenge_msg.set(text(Some(v), "message"))
+                                  } else {
+                                    password_field.set("")
+                                    otp_field.set("")
+                                    pin_field.set("")
+                                    challenge_kind.set("")
+                                    challenge_msg.set("")
+                                    show_form.set(false)
+                                  }
+                                }
+                                Err(e) => (core.say)(@settings.error_text(e))
+                              }
+                            })
+                          },
+                          tone=Primary,
+                          disabled=fn() { busy.get() },
+                        )
+                        |> ignore
+                        @sf.button_node(
+                          row,
+                          fn() { @sf.t("web-pages.passwords.cancelConnect") },
+                          fn() { show_form.set(false) },
+                        )
+                        |> ignore
+                      })
+                      |> ignore
+                  })
                 })
                 |> ignore
               })
               |> ignore
-            "connected" =>
+            "connected" => {
               @sf.ask_card_node(p, fn(c) {
                 c.box(fn(col) {
                   @sf.style_node(col, fn() { pw_page_col })
@@ -284,7 +314,11 @@ pub fn passwords_node(
                   })
                   // Unlock controls when locked
                   col.show(fn() { !flag(state(), "unlocked") }, fn(s) {
-                    s.show(fn() { text(state(), "unlockMethod") == "pin" }, fn(u) {
+                    s.show(fn() { flag(state(), "pinLockedOut") }, fn(u) {
+                      @sf.words_node(u, fn() { @sf.t("web-pages.passwords.pinLockedOut") }, fn() { pw_page_note })
+                      |> ignore
+                    })
+                    s.show(fn() { text(state(), "unlockMethod") == "pin" && !flag(state(), "pinLockedOut") }, fn(u) {
                       @sf.field_node(u, fn() { @sf.t("web-pages.passwords.pin") }, fn(f) {
                         @sf.input_node(
                           f,
@@ -296,7 +330,7 @@ pub fn passwords_node(
                         |> ignore
                       })
                     })
-                    s.show(fn() { text(state(), "unlockMethod") == "password" }, fn(u) {
+                    s.show(fn() { text(state(), "unlockMethod") == "password" || flag(state(), "pinLockedOut") }, fn(u) {
                       @sf.field_node(u, fn() { @sf.t("web-pages.passwords.masterPassword") }, fn(f) {
                         @sf.input_node(
                           f,
@@ -381,6 +415,69 @@ pub fn passwords_node(
                 |> ignore
               })
               |> ignore
+              // Use history card (requested / granted / uses / denied / withdrawn / expired)
+              @sf.ask_card_node(p, fn(hc) {
+                hc.box(fn(hcol) {
+                  @sf.style_node(hcol, fn() { pw_page_col })
+                  @sf.words_node(hcol, fn() { @sf.t("web-pages.passwords.historyTitle") }, fn() { pw_page_title })
+                  |> ignore
+                  hcol.show(fn() { items(state(), "history").is_empty() }, fn(s) {
+                    @sf.words_node(s, fn() { @sf.t("web-pages.passwords.historyEmpty") }, fn() { pw_page_note })
+                    |> ignore
+                  })
+                  hcol.each(
+                    fn() { items(state(), "history") },
+                    fn(row) { text(Some(row), "id") },
+                    fn(r, row) {
+                      r.box(fn(item_box) {
+                        @sf.style_node(item_box, fn() { pw_hist_item })
+                        @sf.words_node(
+                          item_box,
+                          fn() {
+                            let cur = row.get()
+                            let label = {
+                              let mn = text(Some(cur), "matchedName")
+                              if mn != "" { mn } else { text(Some(cur), "query") }
+                            }
+                            let st = match text(Some(cur), "status") {
+                              "granted" => @sf.t("web-pages.passwords.historyStatusGranted")
+                              "denied" => @sf.t("web-pages.passwords.historyStatusDenied")
+                              "withdrawn" => @sf.t("web-pages.passwords.historyStatusWithdrawn")
+                              "expired" => @sf.t("web-pages.passwords.historyStatusExpired")
+                              _ => @sf.t("web-pages.passwords.historyStatusPending")
+                            }
+                            label + " · " + st
+                          },
+                          fn() { pw_page_title },
+                        )
+                        |> ignore
+                        @sf.words_node(
+                          item_box,
+                          fn() {
+                            let cur = row.get()
+                            let uses = items(Some(cur), "uses")
+                            if uses.is_empty() {
+                              text(Some(cur), "chat")
+                            } else {
+                              let last = uses[uses.length() - 1]
+                              let cmd = text(Some(last), "command")
+                              let host = text(Some(last), "host")
+                              let suffix = if host != "" { " (" + host + ")" } else { "" }
+                              @sf.t("web-pages.passwords.historyUses", args=[("n", uses.length().to_string())]) + " · " + cmd + suffix
+                            }
+                          },
+                          fn() { pw_page_note },
+                        )
+                        |> ignore
+                      })
+                      |> ignore
+                    },
+                  )
+                })
+                |> ignore
+              })
+              |> ignore
+            }
             _ => ()
           }
         },

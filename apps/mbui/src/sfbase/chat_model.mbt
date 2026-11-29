@@ -155,7 +155,7 @@ pub(all) struct Card {
 #derive(Eq)
 pub(all) struct PasswordAsk {
   request : String
-  name : String
+  query : String
   uri : String
   kind : String
   reason : String
@@ -165,10 +165,10 @@ pub(all) struct PasswordAsk {
   command : String
   status : String
   provider : String
-  item_name : String
+  matched_name : String
   answer : String
   matched_id : String
-  matched_name : String
+  matched_item_name : String
   matched_kind : String
 }
 
@@ -664,7 +664,7 @@ pub fn message_of(m : Json) -> Message {
             Some(Object(_)) as a =>
               Some({
                 request: text(a, "request"),
-                name: text(a, "name"),
+                query: text(a, "query"),
                 uri: text(a, "uri"),
                 kind: text(a, "kind"),
                 reason: text(a, "reason"),
@@ -679,10 +679,10 @@ pub fn message_of(m : Json) -> Message {
                 command: text(a, "command"),
                 status: text(a, "status"),
                 provider: text(a, "provider"),
-                item_name: text(a, "itemName"),
+                matched_name: text(a, "matchedName"),
                 answer: text(a, "answer"),
                 matched_id: text(field(a, "matchedItem"), "id"),
-                matched_name: text(field(a, "matchedItem"), "name"),
+                matched_item_name: text(field(a, "matchedItem"), "name"),
                 matched_kind: text(field(a, "matchedItem"), "kind"),
               })
             _ => None

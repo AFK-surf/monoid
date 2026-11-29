@@ -11,7 +11,7 @@
 #derive(Eq)
 pub(all) struct PasswordAsked {
   request : String
-  name : String
+  query : String
   uri : String
   kind : String
   reason : String
@@ -21,10 +21,10 @@ pub(all) struct PasswordAsked {
   command : String
   status : String
   provider : String
-  item_name : String
+  matched_name : String
   answer : String
   matched_id : String
-  matched_name : String
+  matched_item_name : String
   matched_kind : String
 }
 
@@ -64,24 +64,24 @@ pub fn password_ask_details_node(v : @view.View, ask : () -> PasswordAsked) -> U
       @sf.words_node(s, fn() { ask().reason }, fn() { @sf.ask_note }) |> ignore
     })
     // Matched Bitwarden item (when unlocked & found)
-    b.show(fn() { ask().matched_name != "" }, fn(s) {
+    b.show(fn() { ask().matched_item_name != "" }, fn(s) {
       @sf.words_node(
         s,
-        fn() { fill("web-pages.passwords.card.matched", [("name", ask().matched_name)]) },
+        fn() { fill("web-pages.passwords.card.matched", [("name", ask().matched_item_name)]) },
         fn() { pw_detail_strong },
       )
       |> ignore
     })
     // Requested item query when not matched yet
-    b.show(fn() { ask().matched_name == "" && (ask().name != "" || ask().uri != "") }, fn(s) {
+    b.show(fn() { ask().matched_item_name == "" && (ask().query != "" || ask().uri != "") }, fn(s) {
       @sf.words_node(
         s,
         fn() {
           let a = ask()
-          if a.name != "" && a.uri != "" {
-            a.name + " · " + a.uri
-          } else if a.name != "" {
-            a.name
+          if a.query != "" && a.uri != "" && a.query != a.uri {
+            a.query + " · " + a.uri
+          } else if a.query != "" {
+            a.query
           } else {
             a.uri
           }
@@ -250,7 +250,15 @@ pub fn password_outcome_node(
       let a = ask()
       match a.status {
         "granted" => {
-          let label = if a.item_name != "" { a.item_name } else if a.name != "" { a.name } else { a.uri }
+          let label = if a.matched_name != "" {
+            a.matched_name
+          } else if a.matched_item_name != "" {
+            a.matched_item_name
+          } else if a.query != "" {
+            a.query
+          } else {
+            a.uri
+          }
           fill("web-pages.passwords.card.granted", [("name", label)])
         }
         "denied" => tr("web-pages.passwords.card.denied")

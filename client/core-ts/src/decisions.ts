@@ -108,8 +108,8 @@ function passwordAsk(v: J): J | null {
     hosts,
     howText: howText(mode, hosts),
   };
-  const name = trimmed(get(v, "name"));
-  if (name !== null) out.name = name;
+  const query = trimmed(get(v, "query")) ?? trimmed(get(v, "name"));
+  if (query !== null) out.query = query;
   const uri = trimmed(get(v, "uri"));
   if (uri !== null) out.uri = uri;
   const kind = trimmed(get(v, "kind"));
@@ -119,10 +119,11 @@ function passwordAsk(v: J): J | null {
   const outcome = get(v, "outcome");
   const status = trimmed(get(outcome, "status"));
   if (status !== null) out.status = status;
-  const provider = trimmed(get(outcome, "provider"));
+  const matched = get(outcome, "matched");
+  const provider = trimmed(get(matched, "provider")) ?? trimmed(get(outcome, "provider"));
   if (provider !== null) out.provider = provider;
-  const itemName = trimmed(get(outcome, "itemName"));
-  if (itemName !== null) out.itemName = itemName;
+  const matchedName = trimmed(get(matched, "name")) ?? trimmed(get(outcome, "matchedName"));
+  if (matchedName !== null) out.matchedName = matchedName;
   return out;
 }
 

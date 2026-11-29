@@ -486,7 +486,7 @@ fn vault_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core?
 // kept across runs: immutable empty sentinel
 let password_ask_none : @sfbase.PasswordAsk = {
   request: "",
-  name: "",
+  query: "",
   uri: "",
   kind: "",
   reason: "",
@@ -496,10 +496,10 @@ let password_ask_none : @sfbase.PasswordAsk = {
   command: "",
   status: "",
   provider: "",
-  item_name: "",
+  matched_name: "",
   answer: "",
   matched_id: "",
-  matched_name: "",
+  matched_item_name: "",
   matched_kind: "",
 }
 
@@ -507,7 +507,7 @@ let password_ask_none : @sfbase.PasswordAsk = {
 fn password_asked_of(a : @sfbase.PasswordAsk) -> @settings.PasswordAsked {
   {
     request: a.request,
-    name: a.name,
+    query: a.query,
     uri: a.uri,
     kind: a.kind,
     reason: a.reason,
@@ -517,10 +517,10 @@ fn password_asked_of(a : @sfbase.PasswordAsk) -> @settings.PasswordAsked {
     command: a.command,
     status: a.status,
     provider: a.provider,
-    item_name: a.item_name,
+    matched_name: a.matched_name,
     answer: a.answer,
     matched_id: a.matched_id,
-    matched_name: a.matched_name,
+    matched_item_name: a.matched_item_name,
     matched_kind: a.matched_kind,
   }
 }

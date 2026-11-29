@@ -2603,8 +2603,8 @@ export interface PasswordMatch {
 export interface PasswordAsk {
 	/** Its id (`password.approve`, `password.deny`). */
 	request: string;
-	/** Requested item name, if any. */
-	name?: string;
+	/** Requested item query (name or URI), if any. */
+	query?: string;
 	/** Requested URI or host, if any. */
 	uri?: string;
 	/** Requested credential kind: token | login | ssh_key. */
@@ -2620,7 +2620,7 @@ export interface PasswordAsk {
 	/** Password manager provider name (e.g. bitwarden). */
 	provider?: string;
 	/** Matched item name once granted. */
-	itemName?: string;
+	matchedName?: string;
 	/** How it is answered on this device: approve | disconnected | locked | notFound | elsewhere | decided. */
 	answer?: string;
 	/** Best matched item on this device while unlocked. */

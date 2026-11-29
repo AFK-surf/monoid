@@ -1,12 +1,13 @@
 // Wire formats and cryptographic primitives for third-party password manager grants and denials.
+// Canonical wire spec: see `station/src/passwords/crypto.ts`.
 // Mirrors `station/src/passwords/crypto.ts` and `pion/station-main/packages/station_passwords/src/crypto.pion`.
 // Separate from the built-in vault (`stillfail-password-grant/1`, `stillfail-password-deny/1`, `stillfail-password-seal/1`).
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { type Signer, canonical } from "../lock.ts";
-import { base64url, hex, utf8 } from "../util.ts";
+import { type Sig, type Signer, canonical } from "../lock.ts";
+import { base64url, utf8 } from "../util.ts";
 
 export const PASSWORD_TAG = {
   grant: "stillfail-password-grant/1",
@@ -20,6 +21,8 @@ export type PasswordKind = "token" | "login" | "ssh_key";
 
 export type PasswordSecret = {
   kind: PasswordKind;
+  name: string;
+  provider: string;
   fields: Record<string, string>;
 };
 
@@ -28,24 +31,29 @@ export type PasswordGrant = {
   ws: string;
   request: string;
   provider: string;
-  itemName: string;
+  matchedName: string;
   mode: PasswordMode;
   hosts: string[];
   scope: "once";
   exp: number;
   secret: string;
   at: number;
-  by: string;
-  sig: string;
+  sig: Sig;
 };
 
 export type PasswordDeny = {
   v: 1;
   ws: string;
   request: string;
+  reason?: string;
   at: number;
-  by: string;
-  sig: string;
+  sig: Sig;
+};
+
+export type PasswordUseEntry = {
+  at: number;
+  command: string;
+  host?: string;
 };
 
 export type PasswordRequest = {
@@ -54,18 +62,37 @@ export type PasswordRequest = {
   chat: string;
   session: string;
   owner: string;
-  name?: string;
+  query: string;
   uri?: string;
   kind?: PasswordKind;
   reason: string;
-  command: string;
+  command?: string;
   mode: PasswordMode;
   hosts: string[];
   box: string;
   at: number;
   status: "pending" | "granted" | "denied" | "expired" | "withdrawn";
+  decidedAt?: number;
+  matched?: { provider: string; name: string; kind: PasswordKind };
+  uses?: PasswordUseEntry[];
+};
+
+export type PasswordHistoryEntry = {
+  id: string;
+  ws: string;
+  session: string;
+  chat: string;
+  query: string;
+  uri?: string;
+  kind?: PasswordKind;
+  mode: PasswordMode;
+  hosts: string[];
+  status: PasswordRequest["status"];
+  at: number;
+  decidedAt?: number;
   provider?: string;
-  itemName?: string;
+  matchedName?: string;
+  uses: PasswordUseEntry[];
 };
 
 export function passwordGrantContext(ws: string, request: string): string {
@@ -97,13 +124,28 @@ export function sealPasswordSecret(to: string, plain: Uint8Array, context: strin
   return base64url(out);
 }
 
-/// Sign a password grant or denial body with the device's lock `Signer` under its domain tag.
+/// Bytes signed for a password grant or denial (identical to vault `signedBytes`):
+/// `utf8("<tag>\0") || sha256(utf8(canonical(withoutSig(obj))))`.
+export function signedPasswordBytes(o: Record<string, unknown>, tag: (typeof PASSWORD_TAG)[keyof typeof PASSWORD_TAG]): Uint8Array {
+  const { sig: _, ...rest } = o;
+  const prefix = utf8(`${tag}\0`);
+  const digest = sha256(utf8(canonical(rest)));
+  const out = new Uint8Array(prefix.length + digest.length);
+  out.set(prefix, 0);
+  out.set(digest, prefix.length);
+  return out;
+}
+
+/// Sign a password grant or denial body with the device's lock `Signer` using the vault `Sig` convention.
 export function signPasswordObject<T extends Record<string, unknown>>(
   body: T,
   tag: (typeof PASSWORD_TAG)[keyof typeof PASSWORD_TAG],
   signer: Signer,
-): T & { by: string; sig: string } {
-  const payload = { ...body, by: signer.id };
-  const sig = signer.signBytes(utf8(`${tag}\0${canonical(payload)}`));
-  return { ...payload, sig };
+): T & { sig: Sig } {
+  const sig: Sig = {
+    key: signer.id,
+    alg: "Ed25519",
+    sig: signer.signBytes(signedPasswordBytes(body, tag)),
+  };
+  return { ...body, sig };
 }
