@@ -9,7 +9,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
-import { PerformanceObserver, monitorEventLoopDelay } from "node:perf_hooks";
+import { PerformanceObserver, monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { join } from "node:path";
 import { Effect, Fiber, Layer, SubscriptionRef } from "effect";
 import { enroll, id, isRig, joinWorkspace, lockCommand, staysIn, status } from "./cli.ts";
@@ -62,7 +62,18 @@ import { MovesLive } from "./move/live.ts";
 import { takeBackSoon } from "./replica/restore.ts";
 import { PROVIDERS, type Provider } from "./cloud/provider.ts";
 import { wall } from "./ops/fibers.ts";
-import { writeHealth } from "./ops/health.ts";
+import {
+  LOOP_LAG_RESOLUTION_MS,
+  PEER_PROBE_HEARTBEAT_MS,
+  PEER_PROBE_MIN_INTERVAL_MS,
+  PEER_PROBE_TIMEOUT_MS,
+  computeMeshReachable,
+  loopLagFromHistogram,
+  pickProbeTargets,
+  writeHealth,
+  type LoopLag,
+  type PeerProbe,
+} from "./ops/health.ts";
 import { answerHeapRequests, heapCommand } from "./ops/heap.ts";
 import { timeFiles, timeProcesses } from "./ops/file-waits.ts";
 import { longestWaits } from "./ops/waits.ts";
@@ -303,29 +314,111 @@ function run() {
     // How this process is (ops/health.ts), said now (before it is ready: a handover's new process says it before the
     // one before stops saying it), with each sample of its thread, and as the cloud is heard or not.
     const mesh = yield* MeshNative;
+    const peers = yield* Peers;
     let heldMs = 0;
+    let lastLoopLag: LoopLag | null = null;
+    let lastPeerProbe: PeerProbe | null = null;
+    let probeInFlight = false;
+    let lastProbeAt = 0;
+    let probeCursor = 0;
     let lastOpenFds: number | null = null;
     let online = plane.state.reached;
+    let lastFront = mesh.frontLink?.() ?? ("direct" as const);
+    let lastFrontAttached = peers.isAttached() && lastFront !== "reconnecting";
     let healthWritten: Promise<void> = Promise.resolve();
     const sayHealth = () => {
       if (!healthSaid) return;
+      const front = mesh.frontLink?.() ?? ("direct" as const);
+      const frontAttached = peers.isAttached() && front !== "reconnecting";
+      const relayConflict = mesh.relayConflict?.() === true;
+      const meshReachable = computeMeshReachable({ front, frontAttached, relayConflict, peerProbe: lastPeerProbe });
       const health = {
         pid: process.pid,
         updatedAt: wall.now(),
         heldMaxMs: Math.round(heldMs),
-        front: mesh.frontLink?.() ?? "direct" as const,
+        front,
         presenceOnline: plane.state.reached,
-        relayConflict: mesh.relayConflict?.() === true,
+        frontAttached,
+        meshReachable,
+        ...(lastLoopLag !== null ? { loopLag: lastLoopLag } : {}),
+        ...(lastPeerProbe !== null ? { peerProbe: lastPeerProbe } : {}),
+        relayConflict,
         rssBytes: process.memoryUsage.rss(),
         ...(lastOpenFds !== null ? { openFds: lastOpenFds } : {}),
       };
       healthWritten = healthWritten.then(() => writeHealth(data, health)).catch((e: Error) => log.warn("station", "health.json not written", { error: e.message }));
     };
+    const runPeerProbe = async (reason: "attach" | "front" | "online" | "heartbeat") => {
+      if (!healthSaid || probeInFlight || !peers.isAttached()) return;
+      const front = mesh.frontLink?.() ?? ("direct" as const);
+      if (front === "reconnecting") return;
+      const now = wall.now();
+      if (reason !== "attach" && reason !== "front" && lastProbeAt > 0 && now - lastProbeAt < PEER_PROBE_MIN_INTERVAL_MS) return;
+      const candidates: { id: string; workspace: string }[] = [];
+      for (const m of plane.state.memberships()) {
+        for (const p of m.peers ?? []) {
+          if (typeof p?.id === "string" && p.id.length > 0) candidates.push({ id: p.id, workspace: m.workspace });
+        }
+      }
+      const targets = pickProbeTargets(candidates, stationKey, probeCursor, 2);
+      if (targets.length === 0) {
+        lastProbeAt = now;
+        return;
+      }
+      probeInFlight = true;
+      lastProbeAt = now;
+      probeCursor = (probeCursor + 1) % Math.max(1, candidates.length);
+      try {
+        let lastErr = "";
+        let lastTarget = targets[0]!;
+        for (const target of targets) {
+          lastTarget = target;
+          const t0 = performance.now();
+          try {
+            await wall.within(
+              PEER_PROBE_TIMEOUT_MS,
+              peers.ask(target.id, { method: "describe", workspace: target.workspace }),
+              "peer describe timed out",
+            );
+            lastPeerProbe = {
+              ok: true,
+              checkedAt: wall.now(),
+              peer: target.id,
+              rttMs: Math.max(0, Math.round(performance.now() - t0)),
+            };
+            sayHealth();
+            return;
+          } catch (e) {
+            lastErr = (e as Error)?.message ?? String(e);
+          }
+        }
+        lastPeerProbe = {
+          ok: false,
+          checkedAt: wall.now(),
+          peer: lastTarget.id,
+          error: lastErr.slice(0, 160),
+        };
+        sayHealth();
+      } finally {
+        probeInFlight = false;
+      }
+    };
     sayHealth();
-    plane.state.listen(() => {
-      if (plane.state.reached === online) return;
-      online = plane.state.reached;
+    peers.whenAttached(() => {
+      lastFront = mesh.frontLink?.() ?? ("direct" as const);
+      lastFrontAttached = peers.isAttached() && lastFront !== "reconnecting";
       sayHealth();
+      void runPeerProbe("attach");
+    });
+    plane.state.listen(() => {
+      const becameOnline = plane.state.reached && !online;
+      if (plane.state.reached !== online) {
+        online = plane.state.reached;
+        sayHealth();
+      }
+      if (plane.state.reached && (becameOnline || lastPeerProbe === null || !lastPeerProbe.ok)) {
+        void runPeerProbe("online");
+      }
     });
     control.ready(version());
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
@@ -360,7 +453,7 @@ function run() {
     }, () => {});
     const files = timeFiles();
     const processes = timeProcesses();
-    const held = monitorEventLoopDelay({ resolution: 50 });
+    const held = monitorEventLoopDelay({ resolution: LOOP_LAG_RESOLUTION_MS });
     held.enable();
     const gc = { ms: 0, longest: 0 };
     new PerformanceObserver((list) => {
@@ -378,11 +471,23 @@ function run() {
     timers.push(wall.every(HELD_EVERY_MS, () => { // timer: a sample of this thread
       // Its loop runs: said to the launcher, which ends a process that says nothing for long (lifecycle.rs heartbeat).
       control.heartbeat();
-      const ms = held.max / 1e6;
-      heldMs = ms;
-      sayHealth();
-      forewarned();
       const now = wall.now();
+      const ms = held.max > 0 ? held.max / 1e6 : 0;
+      heldMs = ms;
+      lastLoopLag = loopLagFromHistogram(held, now - sampled);
+      const curFront = mesh.frontLink?.() ?? ("direct" as const);
+      const curFrontAttached = peers.isAttached() && curFront !== "reconnecting";
+      const frontChanged = curFront !== lastFront || curFrontAttached !== lastFrontAttached;
+      lastFront = curFront;
+      lastFrontAttached = curFrontAttached;
+      sayHealth();
+      if (frontChanged && curFrontAttached) {
+        void runPeerProbe("front");
+      } else if (curFrontAttached && (lastProbeAt === 0 || now - lastProbeAt >= PEER_PROBE_HEARTBEAT_MS)) {
+        // timer: low-frequency mesh peer describe heartbeat (5m)
+        void runPeerProbe("heartbeat");
+      }
+      forewarned();
       const used = process.cpuUsage(cpu);
       const own = process.threadCpuUsage(ownCpu);
       const nowUsage = process.resourceUsage();

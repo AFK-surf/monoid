@@ -507,3 +507,15 @@ test "whole_daemon: ensure_darwin_no_keychain_stub_with skips matching 0755, rep
   assert_str_eq(renamed_to, sec_path)
   assert_true(ops.length() == 4 && ops[0] == "mkdir:" + priv_dir && ops[3] == "rename", "must perform mkdir -> write tmp -> chmod -> rename strictly inside private dir")
 }
+
+test "daemon_core: compute_front_attached and compute_iter_loop_lag" {
+  assert_true(!compute_front_attached(false, false, false), "direct unbound is not attached")
+  assert_true(compute_front_attached(false, false, true), "direct bound is attached")
+  assert_true(!compute_front_attached(true, false, true), "front without ctrl socket is detached")
+  assert_true(!compute_front_attached(true, true, false), "front unbound is detached")
+  assert_true(compute_front_attached(true, true, true), "front bound with ctrl socket is attached")
+
+  assert_true(compute_iter_loop_lag(0L, 0L, 0L) == 0L, "idle tick has 0 lag")
+  assert_true(compute_iter_loop_lag(-5L, -2L, -1L) == 0L, "negative deltas clamped to 0")
+  assert_true(compute_iter_loop_lag(3L, 17L, 4L) == 24L, "combines work1 + wakeup overrun + work2")
+}

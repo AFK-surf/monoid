@@ -1023,6 +1023,45 @@ pub fn compute_front_link(uses_front : Bool, front_connected : Bool) -> station_
   }
 }
 
+/// Compute whether this process is currently attached to its mesh/front endpoint.
+pub fn compute_front_attached(uses_front : Bool, front_connected : Bool, mesh_bound : Bool) -> Bool {
+  if !mesh_bound {
+    false
+  } else if uses_front {
+    front_connected
+  } else {
+    true
+  }
+}
+
+/// Combine monotonic pre-wait work, wait wakeup overrun, and post-wait work into one loop-lag sample (ms).
+pub fn compute_iter_loop_lag(work1_ms : Int64, wakeup_overrun_ms : Int64, work2_ms : Int64) -> Int64 {
+  let w1 = if work1_ms > 0L { work1_ms } else { 0L }
+  let ov = if wakeup_overrun_ms > 0L { wakeup_overrun_ms } else { 0L }
+  let w2 = if work2_ms > 0L { work2_ms } else { 0L }
+  w1 + ov + w2
+}
+
+/// Extract `(peer_id, workspace)` candidates for authenticated peer `describe` probes from `CloudStore`.
+pub fn extract_probe_targets(cloud : station_cloud::CloudStore, now_secs : Double) -> Array[station_ops::ProbeTarget] {
+  let out : Array[station_ops::ProbeTarget] = []
+  let ms = cloud.memberships(now_secs)
+  for i in 0..<ms.length() {
+    let ws = ms[i].workspace
+    for pi in 0..<ms[i].peers.length() {
+      let p = ms[i].peers[pi]
+      let pid = match base_codec::json_get(p, "id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if pid.length() > 0 {
+        out.push(station_ops::ProbeTarget::{ id: pid, workspace: ws })
+      }
+    }
+  }
+  out
+}
+
 /// Extract an HTTP status code from a `client/shell` `ws.open` refusal message.
 /// Strictly matches only the `"websocket refused (<3-digit-code>)"` prefix emitted by
 /// `client/shell/src/net.rs::ws_error` so arbitrary body text (e.g. `"upstream answered 404"`)
@@ -3652,20 +3691,33 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let presence = station_cloud::PresenceClient::new(cloud, station_key)
   let net_relay = station_jobs::NetRelay::new()
   let mut held_max_ms : Int64 = 0L
+  let loop_lag_hist = station_ops::LoopLagHistogram::new()
+  let mut last_loop_lag : Option[station_ops::LoopLag] = None
+  let mut last_peer_probe : Option[station_ops::PeerProbe] = None
   let current_front_link = fn() -> station_ops::FrontLink {
     compute_front_link(front_sock_opt is Some(_), front_ctrl_id is Some(_) && mesh_bound)
+  }
+  let current_front_attached = fn() -> Bool {
+    compute_front_attached(front_sock_opt is Some(_), front_ctrl_id is Some(_), mesh_bound)
   }
   let current_health_snapshot = fn() -> station_ops::Health {
     let fds_raw = host_shim::open_fd_count()
     let open_fds = if fds_raw >= 0 { Some(fds_raw) } else { None }
     let rss_raw = host_shim::rss_bytes()
     let rss_bytes = if rss_raw >= 0L { Some(rss_raw) } else { None }
+    let front = current_front_link()
+    let front_attached = current_front_attached()
+    let mesh_reachable = station_ops::compute_mesh_reachable(front, front_attached, false, last_peer_probe)
     station_ops::Health::{
       pid: self_pid,
       updated_at: host_shim::wall_ms(),
       held_max_ms: held_max_ms,
-      front: current_front_link(),
+      front: front,
       presence_online: cloud.reached,
+      front_attached: Some(front_attached),
+      mesh_reachable: Some(mesh_reachable),
+      loop_lag: last_loop_lag,
+      peer_probe: last_peer_probe,
       relay_conflict: false,
       open_fds: open_fds,
       rss_bytes: rss_bytes,
@@ -4127,6 +4179,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let mut lapse_due_ms : Int64 = 0L
   let mut lapse_rosters_before : Int = 0
   let mut last_health_front = current_front_link()
+  let mut last_health_front_attached = current_front_attached()
   let mut last_health_online = cloud.reached
   let mut last_written_presence_json = ""
 
@@ -4136,8 +4189,106 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     }
     let h = current_health_snapshot()
     last_health_front = h.front
+    last_health_front_attached = match h.front_attached {
+      Some(v) => v
+      None => false
+    }
     last_health_online = h.presence_online
     let _ = station_ops::write_health(ops_fs, data, h, sep=sep)
+  }
+
+  // Event-driven + low-frequency (5m) authenticated peer `describe` reachability probe.
+  let mut peer_probe_inflight = false
+  let mut last_peer_probe_ms : Int64 = 0L
+  let mut peer_probe_cursor : Int = 0
+  let peer_probe_step : Array[(Array[station_ops::ProbeTarget], Int, String) -> Unit] = []
+  peer_probe_step.push(fn(targets : Array[station_ops::ProbeTarget], idx : Int, last_err : String) -> Unit {
+    if stopping || !should_write_health(handover_done, stopping) {
+      peer_probe_inflight = false
+      return
+    }
+    if idx >= targets.length() {
+      peer_probe_inflight = false
+      if targets.length() > 0 {
+        let last_t = targets[targets.length() - 1]
+        let err_s = if last_err.length() > 160 { last_err.slice(0, 160) } else { last_err }
+        last_peer_probe = Some(station_ops::PeerProbe::{
+          ok: false,
+          checked_at: host_shim::wall_ms(),
+          peer: Some(last_t.id),
+          rtt_ms: None,
+          error: Some(if err_s.length() > 0 { err_s } else { "peer describe failed" }),
+        })
+        write_health_if_allowed()
+      }
+      return
+    }
+    let target = targets[idx]
+    let t0 = host_shim::now_ms()
+    let req = base_codec::json_obj([
+      ("method", base_codec::json_str("describe")),
+      ("workspace", base_codec::json_str(target.workspace)),
+    ])
+    let _ = ask_peer_rpc(
+      target.id,
+      target.workspace,
+      req,
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        if stopping {
+          peer_probe_inflight = false
+          return
+        }
+        match res {
+          Ok(_) => {
+            let rtt = host_shim::now_ms() - t0
+            peer_probe_inflight = false
+            last_peer_probe = Some(station_ops::PeerProbe::{
+              ok: true,
+              checked_at: host_shim::wall_ms(),
+              peer: Some(target.id),
+              rtt_ms: Some(if rtt > 0L { rtt } else { 0L }),
+              error: None,
+            })
+            write_health_if_allowed()
+          }
+          Err(msg) => {
+            if peer_probe_step.length() > 0 {
+              (peer_probe_step[0])(targets, idx + 1, msg)
+            } else {
+              peer_probe_inflight = false
+            }
+          }
+        }
+      },
+      station_ops::PEER_PROBE_TIMEOUT_MS,
+    )
+  })
+  let trigger_peer_probe = fn(now_ms : Int64, wall_ms : Int64, force : Bool) -> Unit {
+    if stopping || peer_probe_inflight || !should_write_health(handover_done, stopping) || !current_front_attached() {
+      return
+    }
+    if !force && last_peer_probe_ms > 0L && now_ms - last_peer_probe_ms < station_ops::PEER_PROBE_MIN_INTERVAL_MS {
+      return
+    }
+    let self_id = match cloud.state {
+      Some(s) => s.station
+      None => ""
+    }
+    let candidates = extract_probe_targets(cloud, (wall_ms / 1000L).to_double())
+    let targets = station_ops::pick_probe_targets(candidates, self_id, peer_probe_cursor, 2)
+    if targets.length() == 0 {
+      last_peer_probe_ms = now_ms
+      return
+    }
+    peer_probe_inflight = true
+    last_peer_probe_ms = now_ms
+    let cand_len = candidates.length()
+    peer_probe_cursor = if cand_len > 0 { (peer_probe_cursor + 1) % cand_len } else { 0 }
+    if peer_probe_step.length() > 0 {
+      (peer_probe_step[0])(targets, 0, "")
+    } else {
+      peer_probe_inflight = false
+    }
   }
 
   let write_presence_status_if_changed = fn() -> Unit {
@@ -4244,6 +4395,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
 
   // Periodic timer deadlines (every timer explicitly annotated with `// timer:`).
   let now0 = host_shim::now_ms()
+  let mut loop_lag_window_start_ms = now0
   // timer: launcher heartbeat and health.json interval (10s)
   let mut next_heartbeat_ms = now0 + 10000L
   // timer: core/role periodic tick (100ms)
@@ -4741,19 +4893,42 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
         if parsed.launcher.heartbeats {
           let _ = control.heartbeat()
         }
+        last_loop_lag = Some(loop_lag_hist.snapshot(now - loop_lag_window_start_ms))
         write_health_if_allowed()
         held_max_ms = 0L
+        loop_lag_hist.reset()
+        loop_lag_window_start_ms = now
+        if current_front_attached()
+        && (last_peer_probe_ms == 0L || now - last_peer_probe_ms >= station_ops::PEER_PROBE_HEARTBEAT_MS)
+        {
+          // timer: low-frequency mesh peer describe heartbeat (5m)
+          trigger_peer_probe(now, wall, false)
+        }
         // timer: launcher heartbeat and health.json interval (10s)
         next_heartbeat_ms = now + 10000L
       }
 
-      // Immediately refresh `health.json` when `front` link or `presence_online` changes.
+      // Immediately refresh `health.json` when `front` link, attachment, or `presence_online` changes.
       if should_write_health(handover_done, stopping) {
         let cur_front = current_front_link()
-        if cloud.reached != last_health_online
-        || station_ops::front_link_str(cur_front) != station_ops::front_link_str(last_health_front)
-        {
+        let cur_front_attached = current_front_attached()
+        let front_changed = station_ops::front_link_str(cur_front) != station_ops::front_link_str(last_health_front)
+        || cur_front_attached != last_health_front_attached
+        let online_changed = cloud.reached != last_health_online
+        if online_changed || front_changed {
+          let became_online = cloud.reached && !last_health_online
           write_health_if_allowed()
+          if front_changed && cur_front_attached {
+            trigger_peer_probe(now, wall, true)
+          } else if became_online {
+            let need_probe = match last_peer_probe {
+              None => true
+              Some(p) => !p.ok
+            }
+            if need_probe {
+              trigger_peer_probe(now, wall, false)
+            }
+          }
         }
       }
 
@@ -5149,9 +5324,15 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       let iter_work1_ms = host_shim::now_ms() - now
       let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
       let mut next_ev = (hub_transport.wait)(0L)
+      let mut wakeup_overrun_ms : Int64 = 0L
       if next_ev is None && edge_hub.deferred_sys_count() == 0 {
+        let wait_start = host_shim::now_ms()
         // timer: unified EdgeMuxHub event loop wait slice (50ms)
         let _ = edge_hub.pump_one(50L)
+        let wait_elapsed = host_shim::now_ms() - wait_start
+        if wait_elapsed > 50L {
+          wakeup_overrun_ms = wait_elapsed - 50L
+        }
         let _ = edge_hub.drain_deferred_sys(dispatch_sys_event)
         next_ev = (hub_transport.wait)(0L)
       }
@@ -7915,7 +8096,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       if iter_held > held_max_ms {
         held_max_ms = iter_held
       }
+      loop_lag_hist.record(compute_iter_loop_lag(iter_work1_ms, wakeup_overrun_ms, iter_work2_ms))
     }
+    // Break closure cycle on shutdown for deterministic RC reclamation.
+    peer_probe_step.clear()
     // The loop has ended: stop the role's threads (cancel their work, close their queues) so the scope joins them.
     (hooks.stop_threads)()
   })
