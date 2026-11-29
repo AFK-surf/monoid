@@ -253,7 +253,7 @@ describe("a Claude subscription on a setup token", { concurrency: true }, () => 
       const home = temp("token-quota");
       await saveClaudeToken(home, TOKEN, Date.now(), "zh");
       const q = await claudeWithRefresh({}, home, { ...URLS, anthropic: p.base, claudeToken: p.base }, "zh");
-      assert.deepEqual([q.state, q.detail, q.signedOut], ["unsupported", "还没拿到这个账号的额度，对话后会显示；改用浏览器登录可查看完整额度", undefined]);
+      assert.deepEqual([q.state, q.detail, q.signedOut], ["unsupported", "还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录", undefined]);
       assert.equal(p.asked.length, 0, "not asked");
       const asked = await claudeUsage(p.base, TOKEN, "zh");
       assert.deepEqual([asked.state, asked.signedOut], ["unsupported", undefined]);
@@ -453,7 +453,7 @@ console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { token:
       await r.accounts.check("cc");
       await upon((wake) => r.accounts.onChange(wake), () => r.accounts.health("cc").quota != null, "its allowance asked after its check");
       assert.equal(probe.asked(), 1);
-      assert.deepEqual([r.accounts.health("cc").quota?.state, r.accounts.health("cc").quota?.detail], ["unsupported", "还没拿到这个账号的额度，对话后会显示；改用浏览器登录可查看完整额度"]);
+      assert.deepEqual([r.accounts.health("cc").quota?.state, r.accounts.health("cc").quota?.detail], ["unsupported", "还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录"]);
       // Not probed again before the hour, though nothing was told; by hand a minute after, it is: timed out, not told.
       await time.adjust(5 * 60_000);
       await r.accounts.refreshQuota("cc");

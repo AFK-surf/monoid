@@ -1747,7 +1747,7 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
       obj([
         ("state", str("unsupported")),
         ("windows", []),
-        ("detail", str("还没拿到这个账号的额度，对话后会显示；改用浏览器登录可查看完整额度")),
+        ("detail", str("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录")),
         ("checkedAt", Json::number(0.0)),
       ])
     } else {

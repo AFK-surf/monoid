@@ -276,7 +276,7 @@ test "claude probe: one that tells nothing leaves what stands, else says it is n
   match claude_token_not_told(None, now, zh) {
     Some(nt) => {
       assert_true(json_field_str(nt, "state") == Some("unsupported"), "unsupported")
-      assert_true(json_field_str(nt, "detail") == Some("还没拿到这个账号的额度，对话后会显示；改用浏览器登录可查看完整额度"), "its detail")
+      assert_true(json_field_str(nt, "detail") == Some("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录"), "its detail")
     }
     None => panic("not told")
   }

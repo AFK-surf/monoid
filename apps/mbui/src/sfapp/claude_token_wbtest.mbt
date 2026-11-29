@@ -71,7 +71,7 @@ test "a subscription's sign-in card offers a pasted token beside the manual comm
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("claude setup-token") is Some(_))
   assert_true(t.find(token_placeholder) is Some(_))
-  assert_true(t.find("令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号可以查看 5 小时和每周额度，但不能重置额度，也看不到按模型分开的额度；改用浏览器登录可使用这些功能。") is Some(_))
+  assert_true(t.find("令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号可以查看 5 小时和每周额度，但不能重置额度，也看不到按模型分开的额度。需要这些功能时，在账号页右上角 ⋯ 里点「重新登录」，改用浏览器登录。") is Some(_))
   assert_true(t.find("如果同一个 Claude 账号也用浏览器登录添加过，两者共用这个账号的订阅额度，只是并发上限各算各的。") is Some(_))
   assert_eq(t.audit().filter(fn(f) { !before.map(aw_plain).contains(aw_plain(f)) }), [])
   t.tap_text(token_placeholder)
@@ -200,7 +200,7 @@ test "the token's steps on a wide screen: no fault the page did not have, nothin
 test "an allowance its turns told (a token's, which cannot ask its provider) says when it was last seen under its dials, on every screen; one read now (a probe's) says nothing new; one not told yet says so" {
   for w in [1280.0, 390.0] {
     let (unread, _) = token_page(["settings-claude-token-unread"], "profile:ws1/st1#cc", platform=0, w~)
-    assert_true(unread.find("还没拿到这个账号的额度，对话后会显示；改用浏览器登录可查看完整额度") is Some(_), msg="not told yet at \{w}")
+    assert_true(unread.find("还没读到这个账号的额度，对话后会显示。要看完整额度，在右上角 ⋯ 里点「重新登录」，改用浏览器登录") is Some(_), msg="not told yet at \{w}")
     assert_true(unread.find("8 分钟前对话时看到") is None, msg="not told yet at \{w}")
     assert_eq(unread.squeeze_faults() + unread.words_over_now() + unread.fixed_outgrown(), [], msg="not told yet at \{w}")
     let (read, _) = token_page(["settings-claude-token"], "profile:ws1/st1#cc", platform=0, w~)
