@@ -382,7 +382,7 @@ test('H.glyphPut routes rc only to window 0 and ImageData to popups when winActi
   const uploads = [];
   let getImageDataCalls = 0;
   let lastText = '';
-  const canvases = [];
+  let rc = null;
   const ctx2d = {
     font: '', textBaseline: '', fillStyle: '',
     measureText: () => ({ width: 10, actualBoundingBoxLeft: 0, actualBoundingBoxRight: 10, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 3 }),
@@ -405,7 +405,7 @@ test('H.glyphPut routes rc only to window 0 and ImageData to popups when winActi
     },
   });
   const style = () => ({ borderTopLeftRadius: '0', borderTopRightRadius: '0', borderBottomRightRadius: '0', borderBottomLeftRadius: '0' });
-  const makeDoc = (gl, trackCanvases) => {
+  const makeDoc = (gl, trackRc) => {
     const makeEl = (tag) => {
       const el = {
         tag, style: {}, children: [], listeners: new Map(), width: 0, height: 0,
@@ -414,11 +414,16 @@ test('H.glyphPut routes rc only to window 0 and ImageData to popups when winActi
         appendChild(c) { this.children.push(c); return c; },
         insertBefore(c) { this.children.push(c); return c; },
         remove() {},
-        getContext: (kind) => (kind === '2d' ? ctx2d : gl),
+        getContext(kind, opts) {
+          if (kind === '2d') {
+            if (trackRc && opts && opts.willReadFrequently) rc = el;
+            return ctx2d;
+          }
+          return gl;
+        },
         getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300, right: 400, bottom: 300 }),
         setPointerCapture() {},
       };
-      if (trackCanvases && tag === 'canvas') canvases.push(el);
       return el;
     };
     const doc = {
@@ -469,8 +474,7 @@ test('H.glyphPut routes rc only to window 0 and ImageData to popups when winActi
     if (fn) fn();
   }, () => {}, () => {}, () => {}, () => {});
   await new Promise((r) => setImmediate(r));
-  // canvases[0] is mainCanvas; canvases[1] is the measurement canvas `mc`; canvases[2] is the raster canvas `rc`.
-  const rc = canvases[2];
+  assert.ok(rc && rc !== mainCanvas, 'identified raster canvas rc via willReadFrequently 2d context');
   const out = new Float64Array(8);
 
   // 1) Single window (winActive === 0, winsOpen === 0): direct rc upload, 0 getImageData
