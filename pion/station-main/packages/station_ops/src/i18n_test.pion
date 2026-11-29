@@ -10,15 +10,24 @@ fn assert_true(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "i18n catalog counts match and lang_of resolves zh/en" {
+test "i18n catalog counts match and lang_of resolves 5 locales" {
   assert_true(CATALOG_ZH_COUNT > 100, "zh catalog populated")
+  assert_true(CATALOG_ZH_COUNT == CATALOG_ZH_TW_COUNT, "zh and zh-TW catalog key counts match")
   assert_true(CATALOG_ZH_COUNT == CATALOG_EN_COUNT, "zh and en catalog key counts match")
+  assert_true(CATALOG_ZH_COUNT == CATALOG_JA_COUNT, "zh and ja catalog key counts match")
+  assert_true(CATALOG_ZH_COUNT == CATALOG_KO_COUNT, "zh and ko catalog key counts match")
   assert_true(lang_eq(lang_of(None), Lang::Zh), "None -> Zh")
   assert_true(lang_eq(lang_of(Some("")), Lang::Zh), "empty -> Zh")
   assert_true(lang_eq(lang_of(Some("zh-CN")), Lang::Zh), "zh-CN -> Zh")
-  assert_true(lang_eq(lang_of(Some("  ZH_TW ")), Lang::Zh), "ZH_TW -> Zh")
+  assert_true(lang_eq(lang_of(Some("  ZH_TW ")), Lang::ZhTw), "ZH_TW -> ZhTw")
+  assert_true(lang_eq(lang_of(Some("zh-Hant-HK")), Lang::ZhTw), "zh-Hant-HK -> ZhTw")
   assert_true(lang_eq(lang_of(Some("en-US")), Lang::En), "en-US -> En")
-  assert_true(lang_eq(lang_of(Some("ja")), Lang::En), "ja -> En")
+  assert_true(lang_eq(lang_of(Some("ja")), Lang::Ja), "ja -> Ja")
+  assert_true(lang_eq(lang_of(Some("ko-KR")), Lang::Ko), "ko-KR -> Ko")
+  assert_true(lang_eq(lang_of(Some("fr-FR")), Lang::En), "fr-FR -> En")
+  assert_eq_str(installer_lang_code(Lang::ZhTw), "zh", "ZhTw installer -> zh")
+  assert_eq_str(installer_lang_code(Lang::Ja), "en", "Ja installer -> en")
+  assert_eq_str(installer_lang_code(Lang::Ko), "en", "Ko installer -> en")
 }
 
 test "i18n tr renders templates, plurals, missing keys, and branding" {

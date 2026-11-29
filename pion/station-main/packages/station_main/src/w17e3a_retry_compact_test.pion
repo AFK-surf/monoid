@@ -395,7 +395,7 @@ test "w17e3a-r3: Codex turn/started compaction correlation, PendingCompaction li
   let en_empty = station_ops::tr(station_ops::station_lang(), "station.context.empty")
   let _ = station_ops::set_station_lang(Some("zh"))
   let zh_empty = station_ops::tr(station_ops::station_lang(), "station.context.empty")
-  let _ = station_ops::set_station_lang(match prev_lang { station_ops::Lang::En => Some("en"); station_ops::Lang::Zh => Some("zh") })
+  let _ = station_ops::set_station_lang(Some(station_ops::lang_code(prev_lang)))
   if en_empty == zh_empty || en_empty.length() == 0 || zh_empty.length() == 0 {
     panic("station_ops::station_lang must switch between distinct en/zh strings")
   }

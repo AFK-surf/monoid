@@ -21,18 +21,34 @@ fn init {
 }
 
 ///|
-/// "zh" or "en" for a locale (BCP 47: zh-CN, en-US, …; "" none).
+/// "zh", "zh-TW", "en", "ja", or "ko" for a locale (BCP 47: zh-CN, zh-TW, en-US, ja-JP, ko-KR, …; "" none).
 fn language_of(locale : String) -> String {
-  let l = locale.trim(chars=" ").to_lower()
-  if l == "" || l.has_prefix("zh") {
+  let l = locale.trim(chars=" ").to_lower().replace_all(old="_", new="-")
+  if l == "" {
     "zh"
+  } else if l.has_prefix("zh-hans") {
+    "zh"
+  } else if l.has_prefix("zh-hant") ||
+    l == "zh-tw" ||
+    l == "zh-hk" ||
+    l == "zh-mo" ||
+    l.has_prefix("zh-tw-") ||
+    l.has_prefix("zh-hk-") ||
+    l.has_prefix("zh-mo-") {
+    "zh-TW"
+  } else if l.has_prefix("zh") {
+    "zh"
+  } else if l == "ja" || l.has_prefix("ja-") {
+    "ja"
+  } else if l == "ko" || l.has_prefix("ko-") {
+    "ko"
   } else {
     "en"
   }
 }
 
 ///|
-/// The language now: "zh" or "en".
+/// The language now: "zh", "zh-TW", "en", "ja", or "ko".
 pub fn language() -> String {
   let said = lang_said.get()
   if said != "" {
@@ -48,7 +64,10 @@ pub fn set_language(said : String?) -> Unit {
   lang_said.set(
     match said {
       Some("zh") => "zh"
+      Some("zh-TW") => "zh-TW"
       Some("en") => "en"
+      Some("ja") => "ja"
+      Some("ko") => "ko"
       _ => ""
     },
   )

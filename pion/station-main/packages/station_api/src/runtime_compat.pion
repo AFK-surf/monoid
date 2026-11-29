@@ -717,7 +717,10 @@ pub fn runtime_compatible(
   if is_session_detail && !session_runtime_supported(parsed, supported) {
     let msg = match req.lang {
       Lang::Zh => "请更新应用以查看此运行时创建的会话"
+      Lang::ZhTw => "請更新應用程式以檢視此執行環境建立的階段"
       Lang::En => "Update the app to view sessions created with this runtime"
+      Lang::Ja => "このランタイムで作成されたセッションを表示するにはアプリを更新してください"
+      Lang::Ko => "이 런타임으로 만든 세션을 보려면 앱을 업데이트하세요"
     }
     return json_error(426, msg)
   }
@@ -726,7 +729,10 @@ pub fn runtime_compatible(
       None => {
         let msg = match req.lang {
           Lang::Zh => "请更新应用以查看此运行时创建的会话"
+          Lang::ZhTw => "請更新應用程式以檢視此執行環境建立的階段"
           Lang::En => "Update the app to view sessions created with this runtime"
+          Lang::Ja => "このランタイムで作成されたセッションを表示するにはアプリを更新してください"
+          Lang::Ko => "이 런타임으로 만든 세션을 보려면 앱을 업데이트하세요"
         }
         return json_error(426, msg)
       }

@@ -79,7 +79,10 @@ pub fn check_core_version(
   }
   let msg = match lang {
     Lang::Zh => "请更新应用后再连接此站点"
+    Lang::ZhTw => "請更新應用程式後再連接此站點"
     Lang::En => "Update the app to connect to this station"
+    Lang::Ja => "このステーションに接続するにはアプリを更新してください"
+    Lang::Ko => "이 스테이션에 연결하려면 앱을 업데이트하세요"
   }
   let payload = base_codec::json_obj([
     ("error", base_codec::json_str(msg)),

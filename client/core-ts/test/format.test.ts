@@ -281,7 +281,13 @@ test("devin_is_named_after_cursor_its_models_at_their_own_thinking_levels_on_no_
 
 test("fills_and_counts", () => {
   assert.equal(tr("zh", "no.such.key", { a: 1 }), "no.such.key");
-  assert.equal(fromLocale("zh-Hant-TW"), "zh");
+  assert.equal(fromLocale("zh-Hant-TW"), "zh-TW");
+  assert.equal(fromLocale("zh-TW"), "zh-TW");
+  assert.equal(fromLocale("zh-HK"), "zh-TW");
+  assert.equal(fromLocale("zh-Hans-TW"), "zh");
+  assert.equal(fromLocale("zh-CN"), "zh");
+  assert.equal(fromLocale("ja-JP"), "ja");
+  assert.equal(fromLocale("ko-KR"), "ko");
   assert.equal(fromLocale("en-GB"), "en");
   assert.equal(fromLocale(""), "zh");
   assert.equal(tr("en", "no.such.key"), "no.such.key");

@@ -36,8 +36,13 @@ pub fn appearance_node(
   appearance_instances.val += 1
   let me = appearance_instances.val
   let page_active = Ref(false)
+  let lang_presented = Ref(0)
   let zoom_presented = Ref(0)
   let close_popups = fn() {
+    if lang_presented.val != 0 && @sf.presented_open_of(lang_presented.val) {
+      @sf.close_presented_of(lang_presented.val)
+    }
+    lang_presented.val = 0
     if zoom_presented.val != 0 && @sf.presented_open_of(zoom_presented.val) {
       @sf.close_presented_of(zoom_presented.val)
     }
@@ -65,11 +70,11 @@ pub fn appearance_node(
       if key == "settings" {
         @sf.group_node(b, fn(g) {
           g.each(keys, fn(k) { k }, fn(r, k) {
-            appearance_setting(r, core, k.untracked(), me, page_active, zoom_presented)
+            appearance_setting(r, core, k.untracked(), me, page_active, lang_presented, zoom_presented)
           })
         })
       } else {
-        appearance_setting(b, core, key, me, page_active, zoom_presented)
+        appearance_setting(b, core, key, me, page_active, lang_presented, zoom_presented)
       }
     },
   )
@@ -84,6 +89,7 @@ fn appearance_setting(
   key : String,
   me : Int,
   page_active : Ref[Bool],
+  lang_presented : Ref[Int],
   zoom_presented : Ref[Int],
 ) -> Unit {
   let prefs = fn() { (core.topic)("prefs", Map([])).get().value }
@@ -205,13 +211,40 @@ fn appearance_setting(
         fn(on) { @settings.set_pref(core, "haptics", if on { "" } else { "off" }) },
         note=fn() { @sf.t("web-pages.appearance.haptics.description") },
       )
-    "language" =>
-      choice(
-        "common.language",
-        "",
-        [("", "common.language.system"), ("zh", "common.language.zh"), ("en", "common.language.en")],
-        fn() { @settings.pref(core, "language") },
-      )
+    "language" => {
+      let lang_options = [
+        ("", "common.language.system"),
+        ("zh", "common.language.zh"),
+        ("zh-TW", "common.language.zh-TW"),
+        ("en", "common.language.en"),
+        ("ja", "common.language.ja"),
+        ("ko", "common.language.ko"),
+      ]
+      let current_lang = fn() { @settings.pref(core, "language") }
+      let current_label = fn() {
+        let cur = current_lang()
+        let key = match lang_options.search_by(fn(o) { o.0 == cur }) {
+          Some(i) => lang_options[i].1
+          None => "common.language.system"
+        }
+        @sf.t(key)
+      }
+      @sf.setting_node(v, fn() { @sf.t("common.language") }, fn(r) {
+        let button : Ref[@view.View?] = Ref(None)
+        button.val = Some(
+          @sf.button_node(r, current_label, fn() {
+            guard button.val is Some(b) else { return }
+            let choices = lang_options.map(fn(o) { @sf.choice(o.0, @sf.t(o.1)) })
+            @sf.pick(@sf.t("common.language"), choices, @signals.untracked(current_lang), fn(value) {
+              if page_active.val {
+                @settings.set_pref(core, "language", value)
+              }
+            }, from=Node(b), search=false)
+            lang_presented.val = @sf.last_presented()
+          }),
+        )
+      })
+    }
     // the window's zoom, picked beside its button
     "zoom" => {
       let zoom = fn() { @settings.pref(core, "windowZoom") }

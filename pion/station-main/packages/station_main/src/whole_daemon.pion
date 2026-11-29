@@ -6349,10 +6349,11 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
       station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
         let mut req_lang = station_api::Lang::En
         for hi in 0..<head.headers.length() {
-          if station_http::ascii_eq_ci(head.headers[hi].name, "accept-language") {
+          if station_http::ascii_eq_ci(head.headers[hi].name, "stillfail-lang") ||
+          station_http::ascii_eq_ci(head.headers[hi].name, "accept-language") {
             let lv = head.headers[hi].value.trim()
-            if lv.starts_with("zh") || lv.starts_with("ZH") || lv.starts_with("Zh") {
-              req_lang = station_api::Lang::Zh
+            if lv != "" && lv != "*" {
+              req_lang = station_api::lang_of(lv)
             }
           }
         }

@@ -273,7 +273,7 @@ PLIST=$APPDIR/Contents/Info.plist
 # for that match; both newly downloaded and existing bundles display the new name in every supported localization.
 if [ "$VARIANT" = mbui ]; then
   DISPLAY="still.fail mbui"
-  for locale in en zh-Hans zh_CN; do
+  for locale in en zh-Hans zh_CN zh-Hant zh_TW ja ko; do
     mkdir -p "$APPDIR/Contents/Resources/$locale.lproj"
     printf '"CFBundleName" = "%s";\n"CFBundleDisplayName" = "%s";\n' "$NAME" "$NAME" \
       > "$APPDIR/Contents/Resources/$locale.lproj/InfoPlist.strings"

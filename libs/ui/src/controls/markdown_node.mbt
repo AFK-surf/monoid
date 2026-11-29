@@ -454,7 +454,13 @@ fn md_node_blocks(text : String, tree : Json?) -> Array[MdBlock] {
     }
   }
   if blocks.is_empty() && tree is None && markdown_read.val is Some(_) && !core_parsed.contains(text) {
-    [Paragraph([Text(if language() == "en" { "Formatting" } else { "正在排版" })])]
+    let label = match language() {
+      "zh" | "zh-TW" => "正在排版"
+      "ja" => "整形中"
+      "ko" => "서식 지정 중"
+      _ => "Formatting"
+    }
+    [Paragraph([Text(label)])]
   } else {
     blocks
   }
@@ -1747,24 +1753,34 @@ let code_keys_gap : Double = 4.0
 ///|
 /// The wrap key's words: what pressing it does (wrapped, back on its lines as written).
 fn md_wrap_words(wrapped : Bool) -> String {
-  if language() == "en" {
-    if wrapped { "No wrap" } else { "Wrap" }
-  } else if wrapped {
-    "不换行"
-  } else {
-    "换行"
+  match (language(), wrapped) {
+    ("zh", true) => "不换行"
+    ("zh", false) => "换行"
+    ("zh-TW", true) => "不換行"
+    ("zh-TW", false) => "換行"
+    ("ja", true) => "折り返さない"
+    ("ja", false) => "折り返す"
+    ("ko", true) => "줄바꿈 안 함"
+    ("ko", false) => "줄바꿈"
+    (_, true) => "No wrap"
+    (_, false) => "Wrap"
   }
 }
 
 ///|
 /// The copy key's words (common.copied).
 fn md_copy_words(copied : Bool) -> String {
-  if language() == "en" {
-    if copied { "Copied" } else { "Copy" }
-  } else if copied {
-    "已复制"
-  } else {
-    "复制"
+  match (language(), copied) {
+    ("zh", true) => "已复制"
+    ("zh", false) => "复制"
+    ("zh-TW", true) => "已複製"
+    ("zh-TW", false) => "複製"
+    ("ja", true) => "コピー済み"
+    ("ja", false) => "コピー"
+    ("ko", true) => "복사됨"
+    ("ko", false) => "복사"
+    (_, true) => "Copied"
+    (_, false) => "Copy"
   }
 }
 

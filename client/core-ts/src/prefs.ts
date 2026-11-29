@@ -7,7 +7,7 @@ import { experimentalItemsOf, experimentalOf, featuresOf, isExperimentalFeature 
 import { railView } from "./rail.ts";
 import type { Data } from "./data.ts";
 import { CoreError } from "./error.ts";
-import { current, fromLocale, follows, setCurrent, t, tr, type Lang } from "./i18n.ts";
+import { LANGS, current, fromLocale, follows, isLang, setCurrent, t, tr, type Lang } from "./i18n.ts";
 import * as keymap from "./keymap.ts";
 import { SCREEN_BITRATES, SCREEN_FPS, type ScreenBitrate, type ScreenFps } from "./station/wire.ts";
 import { ofAddress } from "./workspace.ts";
@@ -465,7 +465,7 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
   if ("badgeKinds" in prefs && prefs.badgeKinds !== null && !isObject(prefs.badgeKinds)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "badgeKinds" }));
   if ("fillOff" in prefs && typeof prefs.fillOff !== "boolean") throw CoreError.invalid(t("core-misc.params.invalid", { error: "fillOff" }));
   if ("fillMax" in prefs && (typeof prefs.fillMax !== "number" || !Number.isSafeInteger(prefs.fillMax) || prefs.fillMax < 0)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "fillMax" }));
-  if ("language" in prefs && !(prefs.language === "zh" || prefs.language === "en")) throw CoreError.invalid(t("core-misc.params.language"));
+  if ("language" in prefs && !isLang(prefs.language)) throw CoreError.invalid(t("core-misc.params.language"));
   withLang(prefs);
   // The view's reader and typography are whole; the stored choices may omit fields that still follow the default.
   const shaped = conform("PrefsView", { ...prefs, ...(isObject(prefs.reader) ? { reader: readerOf(prefs.reader) } : {}), typography: typographyOf(prefs.typography, prefs.fonts) });
@@ -575,7 +575,7 @@ function appWords(lang: Lang, app: (typeof APPS)[number]): string {
 export function deviceParts(label: string): { group: string | null; app: string | null; machine: string } {
   // (its brand is what comes before the first of the apps' words in it: a web page's machine may end in Android)
   let found: { at: number; words: string; app: (typeof APPS)[number] } | null = null;
-  for (const lang of ["zh", "en"] as const) {
+  for (const lang of LANGS) {
     for (const app of APPS) {
       const words = appWords(lang, app);
       const before = label.indexOf(`${words} · `);

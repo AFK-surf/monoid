@@ -15,7 +15,7 @@ import { EVENTS_PROTOCOLS, ROLES, sockets, type AddedMail, type Role } from "./d
 import { PROVISION_KEY_PREFIX } from "./directory/stations";
 import { cleanEmoji, cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
-import { requestLang, tr, type Lang } from "./i18n.ts";
+import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, FeedbackStatus } from "./types";
 import { grantKeys, signCredential, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
@@ -486,7 +486,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   if (kind === "members" && !target && method === "POST") {
     return directory(async () => {
       const { mail, ...made } = await dir.addMembers(sub, ws, role(), input.emails, true);
-      return { ...made, unmailed: await mailAdded(env, input.lang === "zh" || input.lang === "en" ? input.lang : requestLang(request), ws, mail) };
+      return { ...made, unmailed: await mailAdded(env, isLang(input.lang) ? input.lang : requestLang(request), ws, mail) };
     });
   }
   if (kind === "added" && target && method === "DELETE") return directory(() => dir.removeAdded(sub, ws, target));
@@ -813,7 +813,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     const emails = Array.isArray(input.emails) ? input.emails.map(String).join(", ") : "";
     return audited(env, by, "workspace.owners", `workspace:${owners[1]!}`, emails, () => directory(async () => {
       const { mail, ...made } = await dir.adminAddOwners(actor.sub, owners[1]!, input.emails);
-      return { ...made, unmailed: await mailAdded(env, input.lang === "zh" || input.lang === "en" ? input.lang : requestLang(request), owners[1]!, mail) };
+      return { ...made, unmailed: await mailAdded(env, isLang(input.lang) ? input.lang : requestLang(request), owners[1]!, mail) };
     }));
   }
   // An email added that has not signed in yet, taken back: { email }.

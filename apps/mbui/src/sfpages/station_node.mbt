@@ -2704,7 +2704,10 @@ fn software_auto_when(v : Json?) -> Array[String] {
 fn software_override_auto_note(v : Json?) -> String {
   let when = software_auto_when(v)
   if when.length() > 0 {
-    let sep = if @sf.language() == "en" { ", " } else { "、" }
+    let sep = match @sf.language() {
+      "zh" | "zh-TW" | "ja" => "、"
+      _ => ", "
+    }
     @sf.t("web-main.versions.autoWhen", args=[("conditions", when.join(sep))])
   } else if flag(v, "autoHeld") {
     @sf.t("web-main.versions.overrideHeld")

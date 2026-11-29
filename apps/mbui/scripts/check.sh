@@ -31,10 +31,10 @@ node "$D/gen-topic-policy.mjs" --check || exit 1
 # each package's strings_{zh,en}.mbt as scripts/strings writes them from the catalog: words change in the catalog,
 # never in those files (a word changed only there showed in the app but not on the web or in a station's words)
 said=$(mktemp -d)
-for p in sfbase sfapp/settings; do mkdir -p "$said/$p" && cp "$A/src/$p"/strings_zh.mbt "$A/src/$p"/strings_en.mbt "$said/$p/"; done
+for p in sfbase sfapp/settings; do mkdir -p "$said/$p" && cp "$A/src/$p"/strings_zh.mbt "$A/src/$p"/strings_zh_tw.mbt "$A/src/$p"/strings_en.mbt "$A/src/$p"/strings_ja.mbt "$A/src/$p"/strings_ko.mbt "$said/$p/"; done
 "$D/strings" "$A/../.." || exit 1
 for p in sfbase sfapp/settings; do
-  for l in zh en; do
+  for l in zh zh_tw en ja ko; do
     if ! cmp -s "$said/$p/strings_$l.mbt" "$A/src/$p/strings_$l.mbt"; then
       echo "apps/mbui: src/$p/strings_$l.mbt is not what client/i18n/catalog says (change the catalog, then scripts/strings; written again now):" >&2
       diff "$said/$p/strings_$l.mbt" "$A/src/$p/strings_$l.mbt" >&2

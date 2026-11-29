@@ -1017,14 +1017,13 @@ pub fn quota_compact_node(
 /// Localize compact window short marks (`W` -> `周`, `M` -> `月` in Chinese; keep `W`/`M` in English,
 /// and keep `5h`, `7d`, model names, etc. unchanged).
 fn quota_compact_mark_text(mark : String) -> String {
-  if @sf.language() == "zh" {
-    match mark {
-      "W" => "周"
-      "M" => "月"
-      _ => mark
-    }
-  } else {
-    mark
+  match (@sf.language(), mark) {
+    ("zh", "W") => "周"
+    ("zh-TW" | "ja", "W") => "週"
+    ("ko", "W") => "주"
+    ("zh" | "zh-TW" | "ja", "M") => "月"
+    ("ko", "M") => "월"
+    _ => mark
   }
 }
 

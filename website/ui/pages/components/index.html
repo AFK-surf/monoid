@@ -77,32 +77,32 @@
           </div>
           <div class="win-body">
             <div class="win-side">
-              <div class="hl-meta-head">STATE MACHINE</div>
+              <div class="hl-meta-head" data-en="STATE MACHINE" data-zh="状态机">STATE MACHINE</div>
               <div class="hl-meta-row"><span>role</span><code>menu</code></div>
               <div class="hl-meta-row"><span>rove</span><code>vertical</code></div>
               <div class="hl-meta-row"><span>focus</span><code class="hl-accent" data-hl-focus>#2</code></div>
               <div class="hl-meta-row"><span>disabled</span><code>skip</code></div>
               <div class="hl-meta-foot">
-                <span class="tag" data-hl-state style="--c: #2f9e5b">ready</span>
+                <span class="tag" data-hl-state style="--c: #2f9e5b" data-en="ready" data-zh="就绪">ready</span>
               </div>
             </div>
             <div class="win-main">
               <div class="hl-keys" role="toolbar" aria-label="Roving focus controls">
                 <button type="button" class="hl-key-btn" data-hl-key="tab">
                   <kbd class="kbd">Tab</kbd>
-                  <span class="hl-key-lbl">enter</span>
+                  <span class="hl-key-lbl" data-en="enter" data-zh="进入">enter</span>
                 </button>
                 <button type="button" class="hl-key-btn" data-hl-key="up">
                   <kbd class="kbd">↑</kbd>
-                  <span class="hl-key-lbl">prev</span>
+                  <span class="hl-key-lbl" data-en="prev" data-zh="上一项">prev</span>
                 </button>
                 <button type="button" class="hl-key-btn" data-hl-key="down">
                   <kbd class="kbd">↓</kbd>
-                  <span class="hl-key-lbl">next</span>
+                  <span class="hl-key-lbl" data-en="next" data-zh="下一项">next</span>
                 </button>
                 <button type="button" class="hl-key-btn is-primary" data-hl-key="enter">
                   <kbd class="kbd">↵</kbd>
-                  <span class="hl-key-lbl">activate</span>
+                  <span class="hl-key-lbl" data-en="activate" data-zh="触发">activate</span>
                 </button>
               </div>
 
@@ -287,7 +287,9 @@
       if (action === "activate") {
         if (traceEl) traceEl.textContent = `Tree::takes_keys -> Activate("${name}")`;
         if (stateEl) {
-          stateEl.textContent = "activated";
+          stateEl.dataset.en = "activated";
+          stateEl.dataset.zh = "已触发";
+          stateEl.textContent = document.documentElement.dataset.lang === "zh" ? "已触发" : "activated";
           stateEl.style.setProperty("--c", "#2f9e5b");
         }
         item?.classList.remove("is-activated");
@@ -298,7 +300,9 @@
       } else {
         if (traceEl) traceEl.textContent = `Tree::takes_keys -> Focus("${name}")`;
         if (stateEl) {
-          stateEl.textContent = "roving";
+          stateEl.dataset.en = "roving";
+          stateEl.dataset.zh = "漫游中";
+          stateEl.textContent = document.documentElement.dataset.lang === "zh" ? "漫游中" : "roving";
           stateEl.style.setProperty("--c", "#ef6334");
         }
       }

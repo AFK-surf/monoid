@@ -621,7 +621,7 @@ fn settings_children_of(
         ("glass", @sf.t("web-pages.appearance.glass.title"), Appearance, "界面材质 液态玻璃 磨砂玻璃 实色 玻璃 磨砂 毛玻璃 透明 清晰度 surfaces material liquid glass frosted solid"),
         ("motion", @sf.t("web-pages.appearance.motion.title"), Appearance, "动效 动画 减弱动态效果 过渡 animation motion reduce"),
         ("haptics", @sf.t("web-pages.appearance.haptics.title"), Appearance, "触感 震动 振动 反馈 haptic vibration"),
-        ("language", @sf.t("common.language"), Appearance, "中文 英文 English 多语言 界面语言 language locale zh en"),
+        ("language", @sf.t("common.language"), Appearance, "中文 简体 繁体 繁體中文 英文 日语 日本語 韩语 한국어 English 多语言 界面语言 language locale zh zh-tw en ja ko"),
       ]
       if @ui.window_zoom_supported() {
         a.push(("zoom", @sf.t("desktop.menu.zoom"), Appearance, "界面缩放 窗口缩放 放大 缩小 比例 zoom scale"))

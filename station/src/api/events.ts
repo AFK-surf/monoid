@@ -45,7 +45,7 @@ import { type FSWatcher, watch } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type Viewer, managesStation, readOnly } from "../mesh/credential.ts";
-import type { Lang } from "../ops/i18n.ts";
+import { type Lang, isLang } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import type { Readers } from "../read/pool.ts";
 import { type EntryRow, type InWorkspace, type StoreChange, sees } from "../store/rows.ts";
@@ -771,7 +771,7 @@ export class Events {
             const legacyUnscoped = typeof e?.text === "string" && e.text.includes("\nevent: screens\n") && e.to?.workspace === undefined && e.to?.sees === undefined;
             if (!legacyKey && !legacyUnscoped) return true;
             const lang = e.to?.lang ?? (typeof e.of === "string" ? (e.of.slice("screens\0".length) as Lang) : undefined);
-            if (lang === "zh" || lang === "en") droppedScreenLangs.add(lang);
+            if (isLang(lang)) droppedScreenLangs.add(lang);
             return false;
           });
           const taken = EventLog.from({ ...handed.log, events: filteredEvents }, now);
@@ -785,7 +785,7 @@ export class Events {
           this.clearOverviewCountsLater();
           this.last = handed.last;
           if (handed.last?.lang) this.langs.add(handed.last.lang);
-          if (Array.isArray(handed.langs)) for (const l of handed.langs) if (l === "zh" || l === "en") this.langs.add(l);
+          if (Array.isArray(handed.langs)) for (const l of handed.langs) if (isLang(l)) this.langs.add(l);
           for (const lang of droppedScreenLangs) this.langs.add(lang);
           if (handed.shared && (handed.shared.until === undefined || handed.shared.until === null || now <= handed.shared.until)) {
             this.sharedTold = new Map(handed.shared.rows);

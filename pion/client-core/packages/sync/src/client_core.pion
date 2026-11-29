@@ -8362,9 +8362,9 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
           sql::SqlResult::Err(_) => base_codec::json_obj([])
         }
         let eff_lang = match proto_str(cur_prefs, "language") {
-          Some(l) => if l == "en" { "en" } else { "zh" }
+          Some(l) => store::from_locale_lang(l)
           None => if locale.length() > 0 {
-            if locale.starts_with("zh") || locale.starts_with("ZH") || locale.starts_with("Zh") { "zh" } else { "en" }
+            store::from_locale_lang(locale)
           } else {
             self.lang
           }
@@ -8380,9 +8380,30 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
           brand + " iOS" + more_str(extra)
         } else if app == "desktop" {
           let extra = if machine.length() > 0 { machine } else { os_s }
-          brand + (if eff_lang == "en" { " Desktop" } else { " 桌面版" }) + more_str(extra)
+          let desk_word = if eff_lang == "en" {
+            " Desktop"
+          } else if eff_lang == "ja" {
+            " デスクトップ"
+          } else if eff_lang == "ko" {
+            " 데스크톱"
+          } else {
+            " 桌面版"
+          }
+          brand + desk_word + more_str(extra)
         } else {
-          let br = if browser_s.length() > 0 { browser_s } else if eff_lang == "en" { "Browser" } else { "浏览器" }
+          let br = if browser_s.length() > 0 {
+            browser_s
+          } else if eff_lang == "en" {
+            "Browser"
+          } else if eff_lang == "zh-TW" {
+            "瀏覽器"
+          } else if eff_lang == "ja" {
+            "ブラウザ"
+          } else if eff_lang == "ko" {
+            "브라우저"
+          } else {
+            "浏览器"
+          }
           brand + " Web · " + br + more_str(os_s)
         }
         let told_fields : Array[(String, base_codec::Json)] = [

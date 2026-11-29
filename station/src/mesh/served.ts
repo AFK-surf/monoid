@@ -7,7 +7,7 @@
 // (`fallback`: a read refused for what the pool prepares, a core that does not take every runtime), answered here.
 import { sep, join } from "node:path";
 import { mkdirSync, rmSync } from "node:fs";
-import { tr } from "../ops/i18n.ts";
+import { LANGS, type Lang, langOf, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { MbProcess, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf } from "../read/mb-reader.ts";
@@ -97,7 +97,7 @@ export class Served {
   /// A person's message the program writes: claimed before (the key's first answer, the timestamp), told once written
   /// (admin.ts `claimSay`, `saidElsewhere`).
   says: {
-    claim(viewer: any, path: string, key: string | null, lang: "zh" | "en"): Promise<{ kept: Handled } | { refused: Handled } | { ts: string; settle: (answer: Handled | null) => void }>;
+    claim(viewer: any, path: string, key: string | null, lang: Lang): Promise<{ kept: Handled } | { refused: Handled } | { ts: string; settle: (answer: Handled | null) => void }>;
     said(thread: number, n: number, text: string, row: Record<string, unknown>): void;
   } | undefined;
   /// What settles each claim's key once its answer is here, by its program and the claim's number (each program numbers
@@ -241,7 +241,7 @@ export class Served {
 
   /// A program that listens told all it is to know.
   #settle(server: Server) {
-    const words = Object.fromEntries((["zh", "en"] as const).map((lang) => [lang, {
+    const words = Object.fromEntries(LANGS.map((lang) => [lang, {
       // (a device's reads say no words: the client says them, read/pool.ts `WORDED`; what it is refused writing is said)
       updateApp: tr(lang, "station.admin.updateApp"), badN: tr(lang, "station.admin.badN"),
       postOnlyStillfail: tr(lang, "station.admin.postOnlyStillfail"), emptyMessage: tr(lang, "station.admin.emptyMessage"),
@@ -380,7 +380,7 @@ export class Served {
     const text = (h: Handled) => ({ status: h.status, headers: h.headers, text: h.body.toString() });
     if (viewer === null || this.says === undefined) return give({ refused: { status: 503, headers: { "content-type": "application/json" }, text: '{"error":"station starting"}' } });
     try {
-      const got = await this.says.claim(viewer, said.path, said.key ?? null, said.lang === "en" ? "en" : "zh");
+      const got = await this.says.claim(viewer, said.path, said.key ?? null, langOf(said.lang));
       if ("kept" in got) return give({ kept: text(got.kept) });
       if ("refused" in got) return give({ refused: text(got.refused) });
       // (its program ended meanwhile: nobody is to say it written)

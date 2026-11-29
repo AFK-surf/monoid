@@ -10,7 +10,7 @@ import { availableParallelism, homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { catalog } from "../accounts/catalog.ts";
-import { tr } from "../ops/i18n.ts";
+import { installerLang, langOf, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import type { InWorkspace } from "../store/rows.ts";
 import { MinuteReader } from "../usage/minute-reader.ts";
@@ -934,15 +934,16 @@ export class Readers {
     // reads it from disk (read/transcripts.ts).
     const session = (op === "timeline" || op === "transcriptState") && typeof (args as { key?: unknown })?.key === "string" ? (args as { key: string }).key : null;
     const home = session !== null ? this.homes.get(session) : undefined;
+    const argLang = (args as { lang?: unknown })?.lang;
     const given = history ? args
       : line !== this.moved ? args
-      : MACHINE.has(op) ? { ...(args as object), roots: machineRoots() }
+      : MACHINE.has(op) ? { ...(args as object), ...(typeof argLang === "string" ? { lang: installerLang(langOf(argLang)) } : {}), roots: machineRoots() }
       : op === "sessionPlace" ? placeOf(args)
       // (what of a list changed: the list read as its own read is, given its words; test/reference/digest.ts `changedOf`)
       : op === "changed" && WORDED.has((args as { op?: string }).op ?? "") ? changedOf(args, lang)
       : WORDED.has(op) ? { ...(args as object), words: wordsIn(op, lang), now: wall.now() }
       : args;
-    const ask: Ask = { id: this.next++, op, args: given, lang, names: [], processes: [], clientKeys: [] };
+    const ask: Ask = { id: this.next++, op, args: given, lang: this.mbReader !== null ? installerLang(lang) : lang, names: [], processes: [], clientKeys: [] };
     return new Promise((resolve, reject) => {
       let finished = false;
       const done = () => { finished = true; signal?.removeEventListener("abort", abort); };

@@ -337,7 +337,7 @@ export class RetireAsks {
   }
 }
 
-const listed = (xs: { name: string }[]) => xs.map((x) => x.name).join(stationLang() === "en" ? ", " : "、");
+const listed = (xs: { name: string }[]) => xs.map((x) => x.name).join(stationLang() === "en" || stationLang() === "ko" ? ", " : "、");
 
 /// Card one's words (the station's, in its language): what would move and what would not, from the preview.
 function startCard(name: string, toName: string, r: Json): string {
@@ -356,7 +356,7 @@ function startCard(name: string, toName: string, r: Json): string {
     }),
     w("start.stays", { outside: p.outside ? w("start.outside", { n: p.outside }) : "", accountsStay: stay.length > 0 ? w("start.accountsStay", { names: listed(stay) }) : "" }),
     ...(typeof to.free === "number" ? [w(to.git === false ? "start.roomNoGit" : "start.room", { free: gbOf(to.free) })] : []),
-    `${w("start.next")}${lang === "en" ? " " : ""}${w("owners")}`,
+    `${w("start.next")}${lang === "en" || lang === "ko" ? " " : ""}${w("owners")}`,
   ].join("\n\n");
 }
 
