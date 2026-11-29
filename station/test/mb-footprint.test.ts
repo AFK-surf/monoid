@@ -86,6 +86,24 @@ function workspace(): string {
   writeFileSync(join(root, "rs-info/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.");
   write(join(root, "notrs-tag/debug/deps/x"), 600);
   writeFileSync(join(root, "notrs-tag/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# made by something else\n");
+  // Python virtual environments of any name (PEP 405 pyvenv.cfg + bin/Scripts + lib/Lib), and what only looks like one.
+  write(join(root, "py-venv/bin/python"), 2_000);
+  write(join(root, "py-venv/lib/python3.12/site-packages/pkg.py"), 4_000);
+  writeFileSync(join(root, "py-venv/pyvenv.cfg"), "home = /usr/bin\ninclude-system-site-packages = false\nversion = 3.12.3\n");
+  write(join(root, ".venv/bin/activate"), 500);
+  write(join(root, ".venv/lib/site-packages/mod.py"), 3_000);
+  writeFileSync(join(root, ".venv/pyvenv.cfg"), "include-system-site-packages = false\r\nhome = /opt/py/bin\r\n");
+  write(join(root, "win-venv/Scripts/python.exe"), 1_000);
+  write(join(root, "win-venv/Lib/site-packages/mod.py"), 1_500);
+  writeFileSync(join(root, "win-venv/pyvenv.cfg"), "home = C:\\Python312\r\n");
+  write(join(root, "notpy-no-home/bin/x"), 500);
+  write(join(root, "notpy-no-home/lib/y"), 500);
+  writeFileSync(join(root, "notpy-no-home/pyvenv.cfg"), "version = 3.12\n");
+  write(join(root, "notpy-empty-home/bin/x"), 500);
+  write(join(root, "notpy-empty-home/lib/y"), 500);
+  writeFileSync(join(root, "notpy-empty-home/pyvenv.cfg"), "home =   \n");
+  write(join(root, "notpy-no-lib/bin/x"), 500);
+  writeFileSync(join(root, "notpy-no-lib/pyvenv.cfg"), "home = /usr/bin\n");
   // Never found in a repository's metadata or the attachments, but counted.
   write(join(root, ".git/objects/pack/p"), 40_000);
   write(join(root, ".git/node_modules/meta"), 1_000);
@@ -109,8 +127,8 @@ test("a room's size and what is made again in it are the walk's, each kind of it
   const { program, reference } = await roomOfBoth(root);
   assert.deepEqual(program, reference);
   assert.deepEqual(program.rebuild.map(([p]) => p.slice(root.length + 1)).sort(),
-    ["android/.gradle", "app/node_modules", "ex/_build", "ex/deps", "ios-dd", "kt/build", "mb-new/.mooncakes", "mb-new/_build", "mb-new/src/lib/_build", "mb/.mooncakes", "mb/_build", "mb/src/lib/_build", "py/__pycache__",
-      "rs-info", "rs-out", "rs/target", "web/.next", "web/.turbo"]);
+    [".venv", "android/.gradle", "app/node_modules", "ex/_build", "ex/deps", "ios-dd", "kt/build", "mb-new/.mooncakes", "mb-new/_build", "mb-new/src/lib/_build", "mb/.mooncakes", "mb/_build", "mb/src/lib/_build", "py-venv", "py/__pycache__",
+      "rs-info", "rs-out", "rs/target", "web/.next", "web/.turbo", "win-venv"]);
   assert.equal(await measured(root), await measuredReference(root));
   assert.deepEqual(await measuredUpTo(root, Number.MAX_SAFE_INTEGER), await measuredUpToReference(root, Number.MAX_SAFE_INTEGER));
   // (the file of three names counted once: a measure of where it is alone is as much)

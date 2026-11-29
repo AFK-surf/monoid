@@ -398,3 +398,56 @@ pub fn carried_on(parent : String, id : String, current : Option[String], file :
 /// 1:1 with `cold.ts` `LEFT_UNPACK_CHECKED_PER_CALL`: packed left subagent transcripts restored aside to be checked
 /// against where they went on, at most, per runtime session looked at.
 pub let LEFT_UNPACK_CHECKED_PER_CALL : Int = 4
+
+/// 1:1 with `footprint.ts` `pyvenvSaid` and `pion/station/packages/footprint` `pyvenv_said`: whether the head of a
+/// `pyvenv.cfg` carries PEP 405's `home = <path>` entry (split at `\r?\n`, ASCII spaces/tabs trimmed around `=`).
+pub fn pyvenv_said(text : String) -> Bool {
+  let b = text.to_bytes()
+  let n = b.length()
+  let mut start = 0
+  for i in 0..<(n + 1) {
+    let at_end = i == n
+    if at_end || b[i].to_int() == 10 {
+      let mut end = i
+      if !at_end && end > start && b[end - 1].to_int() == 13 {
+        end = end - 1
+      }
+      let mut eq = -1
+      for j in start..<end {
+        if b[j].to_int() == 61 {
+          eq = j
+          break
+        }
+      }
+      if eq >= 0 {
+        let mut ks = start
+        let mut ke = eq
+        while ks < ke && (b[ks].to_int() == 32 || b[ks].to_int() == 9) {
+          ks = ks + 1
+        }
+        while ke > ks && (b[ke - 1].to_int() == 32 || b[ke - 1].to_int() == 9) {
+          ke = ke - 1
+        }
+        if ke - ks == 4 &&
+        b[ks].to_int() == 104 &&
+        b[ks + 1].to_int() == 111 &&
+        b[ks + 2].to_int() == 109 &&
+        b[ks + 3].to_int() == 101 {
+          let mut vs = eq + 1
+          let mut ve = end
+          while vs < ve && (b[vs].to_int() == 32 || b[vs].to_int() == 9) {
+            vs = vs + 1
+          }
+          while ve > vs && (b[ve - 1].to_int() == 32 || b[ve - 1].to_int() == 9) {
+            ve = ve - 1
+          }
+          if ve > vs {
+            return true
+          }
+        }
+      }
+      start = i + 1
+    }
+  }
+  false
+}

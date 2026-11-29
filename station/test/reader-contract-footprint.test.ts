@@ -442,6 +442,41 @@ test("a CACHEDIR.TAG that is a FIFO (or a link to one) is refused at once; a reg
   assert.deepEqual(await candidateMeasureRoom(fifoDir), await measureRoomReference(fifoDir));
 });
 
+test("a pyvenv.cfg that is a FIFO (or a link to one) is refused at once; a regular one (or a link to one) marks a Python venv", async (t) => {
+  if (process.platform === "win32") return t.skip("mkfifo: no FIFOs on Windows");
+  const root = freshDir();
+  const venvDir = (name: string) => {
+    writeSized(join(root, name, "bin/python"), 2048);
+    writeSized(join(root, name, "lib/python3.12/site-packages/pkg.py"), 4096);
+    return join(root, name);
+  };
+  const fifoDir = venvDir("fifo-venv");
+  const made = spawnSync("mkfifo", [join(fifoDir, "pyvenv.cfg")]);
+  assert.equal(made.status, 0, `mkfifo failed: ${made.stderr}`);
+  const fifoLinkDir = venvDir("fifo-link-venv");
+  symlinkSync(join(fifoDir, "pyvenv.cfg"), join(fifoLinkDir, "pyvenv.cfg"));
+  const regularDir = venvDir("regular-venv");
+  writeFileSync(join(regularDir, "pyvenv.cfg"), "home = /usr/bin\ninclude-system-site-packages = false\n");
+  const regularLinkDir = venvDir("regular-link-venv");
+  symlinkSync(join(regularDir, "pyvenv.cfg"), join(regularLinkDir, "pyvenv.cfg"));
+
+  for (const dir of [fifoDir, fifoLinkDir]) {
+    assert.equal(await rebuildableSoon(dir), null, `${dir}: a FIFO pyvenv.cfg is not a Python venv`);
+    assert.equal(rebuildableKind(dir), null, `${dir}: a FIFO pyvenv.cfg is not a Python venv (reference)`);
+  }
+  for (const dir of [regularDir, regularLinkDir]) {
+    assert.equal(await rebuildableSoon(dir), "found");
+    assert.equal(rebuildableKind(dir), "found");
+  }
+
+  const [gotRoom, refRoom] = [await candidateMeasureRoom(root), await measureRoomReference(root)];
+  assert.deepEqual(gotRoom, refRoom);
+  assert.equal(gotRoom.complete, true);
+  assert.deepEqual(gotRoom.rebuild.map(([p]) => p).sort(), [regularDir, regularLinkDir].sort());
+  assert.equal(await candidateMeasured(root), await measuredReference(root));
+  assert.deepEqual(await candidateMeasureRoom(fifoDir), await measureRoomReference(fifoDir));
+});
+
 test("cancellation and termination: pre-aborted AbortSignal, stdin EOF, and idle SIGTERM exit cleanly with zero zombies", async () => {
   // 1) Pre-aborted AbortSignal on production `measured()` rejects immediately without spawning a child process.
   const dir = freshDir();

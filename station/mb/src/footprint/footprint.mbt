@@ -251,9 +251,57 @@ fn cargo_said(text : String) -> Bool {
 }
 
 ///|
+/// Whether the head of a `pyvenv.cfg` carries PEP 405's `home = <path>` entry (footprint.ts `pyvenvSaid`).
+fn pyvenv_said(text : String) -> Bool {
+  let pieces : Array[String] = text.split("\n").map(l => l.to_string()).collect()
+  let n = pieces.length()
+  for k in 0..<n {
+    let t = pieces[k]
+    let line = if k < n - 1 && t.has_suffix("\r") {
+      t.view(end_offset=t.length() - 1).to_string()
+    } else {
+      t
+    }
+    let mut eq = -1
+    for i in 0..<line.length() {
+      if line.unsafe_charcode_at(i) == '=' {
+        eq = i
+        break
+      }
+    }
+    if eq < 0 {
+      continue
+    }
+    let mut ks = 0
+    let mut ke = eq
+    while ks < ke && (line.unsafe_charcode_at(ks) == ' ' || line.unsafe_charcode_at(ks) == '\t') {
+      ks += 1
+    }
+    while ke > ks && (line.unsafe_charcode_at(ke - 1) == ' ' || line.unsafe_charcode_at(ke - 1) == '\t') {
+      ke -= 1
+    }
+    if line.view(start_offset=ks, end_offset=ke).to_string() != "home" {
+      continue
+    }
+    let mut vs = eq + 1
+    let mut ve = line.length()
+    while vs < ve && (line.unsafe_charcode_at(vs) == ' ' || line.unsafe_charcode_at(vs) == '\t') {
+      vs += 1
+    }
+    while ve > vs && (line.unsafe_charcode_at(ve - 1) == ' ' || line.unsafe_charcode_at(ve - 1) == '\t') {
+      ve -= 1
+    }
+    if ve > vs {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// test/footprint-reference.ts `rebuildableKind` (footprint.ts `decide`, look for look): a directory a build or an install makes again, by its
 /// name and what is beside it, by what is near it (Elixir's, MoonBit's), or of any name by what is in it (Xcode's
-/// derived data, a Cargo target). `parent` is where it is (its entries joined onto it), `path` it.
+/// derived data, a Cargo target, a Python virtual environment). `parent` is where it is (its entries joined onto it), `path` it.
 fn Measure::rebuildable(
   self : Measure,
   parent : String,
@@ -294,18 +342,25 @@ fn Measure::rebuildable(
   }
   let err = FixedArray::make(1, 0)
   let head = head_ffi(c_path(self.join(path, "CACHEDIR.TAG")), head_bytes, err)
-  if err[0] != 0 || !cargo_said(@utf8.decode_lossy(head[:])) {
-    return false
-  }
-  if exists_ffi(c_path(self.join(path, ".rustc_info.json"))) != 0 {
-    return true
-  }
-  for profile in ["debug", "release"] {
-    for own in ["deps", ".fingerprint"] {
-      if dir(self.join(self.join(path, profile), own)) {
-        return true
+  if err[0] == 0 && cargo_said(@utf8.decode_lossy(head[:])) {
+    if exists_ffi(c_path(self.join(path, ".rustc_info.json"))) != 0 {
+      return true
+    }
+    for profile in ["debug", "release"] {
+      for own in ["deps", ".fingerprint"] {
+        if dir(self.join(self.join(path, profile), own)) {
+          return true
+        }
       }
     }
+  }
+  let py_err = FixedArray::make(1, 0)
+  let py_head = head_ffi(c_path(self.join(path, "pyvenv.cfg")), head_bytes, py_err)
+  if py_err[0] == 0 &&
+    pyvenv_said(@utf8.decode_lossy(py_head[:])) &&
+    (dir(self.join(path, "bin")) || dir(self.join(path, "Scripts"))) &&
+    (dir(self.join(path, "lib")) || dir(self.join(path, "Lib"))) {
+    return true
   }
   false
 }
