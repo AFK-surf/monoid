@@ -473,9 +473,9 @@ pub struct Lifecycle<O: Os> {
     /// Set when the G6 breaker trips while a previous Pion process is still exiting (`retiring`/`next`/abandoned);
     /// cold-starts Node as soon as all Pion processes are gone so SQLite is never opened by two engines at once.
     pending_cold_fallback: bool,
-    /// Pion PIDs abandoned after `kill_grace` without yet receiving `ended(pid)`.
-    /// Cold-start Node fallback waits until every abandoned Pion PID has exited so SQLite is never dual-written.
-    abandoned_pion_pids: Vec<u32>,
+    /// Pion PIDs abandoned after `kill_grace` without yet receiving `ended(pid)`, paired with their fail-open deadline.
+    /// Cold-start Node fallback waits until every abandoned Pion PID exits OR its bounded deadline expires.
+    abandoned_pion_pids: Vec<(u32, Instant)>,
 }
 
 impl<O: Os> Lifecycle<O> {
@@ -599,20 +599,53 @@ impl<O: Os> Lifecycle<O> {
         }
     }
 
-    /// If a G6 cold fallback to Node was waiting for previous Pion process(es) to finish exiting, start Node now.
-    fn maybe_run_pending_cold_fallback(&mut self) -> bool {
-        if self.pending_cold_fallback
-            && self.current.is_none()
-            && self.next.is_none()
-            && self.retiring.is_none()
-            && self.abandoned_pion_pids.is_empty()
-            && self.stopping.is_none()
-        {
-            self.pending_cold_fallback = false;
-            self.start();
-            return true;
+    fn track_abandoned_pion(&mut self, pid: u32) {
+        let deadline = self.os.now() + self.times.kill_grace;
+        if !self.abandoned_pion_pids.iter().any(|(p, _)| *p == pid) {
+            self.abandoned_pion_pids.push((pid, deadline));
         }
-        false
+    }
+
+    /// Drops abandoned Pion PIDs whose bounded wait deadline has expired (fail-open liveness):
+    /// logs an error and records `engine_fallback_abandoned_pion_still_alive` before allowing Node cold-start.
+    fn expire_abandoned_pions(&mut self, report_fallback: bool) {
+        let now = self.os.now();
+        let mut expired = vec![];
+        self.abandoned_pion_pids.retain(|&(pid, by)| {
+            if now >= by {
+                expired.push(pid);
+                false
+            } else {
+                true
+            }
+        });
+        if report_fallback && !expired.is_empty() {
+            log::error(&format!(
+                "G6 cold-start Node fallback fail-open: abandoned Pion pid(s) {expired:?} still alive past {} s wait limit; starting Node",
+                self.times.kill_grace.as_secs_f32()
+            ));
+            self.record("engine_fallback_abandoned_pion_still_alive", serde_json::json!({ "pids": expired }), true);
+        }
+    }
+
+    /// If a G6 cold fallback to Node was waiting for previous Pion process(es) to finish exiting, start Node now
+    /// once all slots are empty and every abandoned Pion PID has either exited or passed its fail-open deadline.
+    fn maybe_run_pending_cold_fallback(&mut self) -> bool {
+        if !self.pending_cold_fallback
+            || self.current.is_some()
+            || self.next.is_some()
+            || self.retiring.is_some()
+            || self.stopping.is_some()
+        {
+            return false;
+        }
+        self.expire_abandoned_pions(true);
+        if !self.abandoned_pion_pids.is_empty() {
+            return false;
+        }
+        self.pending_cold_fallback = false;
+        self.start();
+        true
     }
 
     /// The Node serving has taken over once it serves every entrance and the one before it is gone: station.json says
@@ -1333,7 +1366,7 @@ impl<O: Os> Lifecycle<O> {
                 self.check_taken();
             }
             None => {
-                if let Some(pos) = self.abandoned_pion_pids.iter().position(|&p| p == pid) {
+                if let Some(pos) = self.abandoned_pion_pids.iter().position(|(p, _)| *p == pid) {
                     self.abandoned_pion_pids.swap_remove(pos);
                     log::info(&format!("abandoned Pion {pid} finally {how}"));
                     self.maybe_run_pending_cold_fallback();
@@ -1400,20 +1433,13 @@ impl<O: Os> Lifecycle<O> {
                 *by = self.os.now() + self.times.kill_grace;
                 self.os.kill(&mut next_node.process);
             }
-            if self.current.is_none()
-                && self.next.is_none()
-                && self.retiring.is_none()
-                && self.abandoned_pion_pids.is_empty()
-            {
-                self.start();
-            } else {
-                if !self.abandoned_pion_pids.is_empty() {
-                    log::warn(&format!(
-                        "G6 cold-start Node fallback waiting for abandoned Pion pid(s) {:?} to exit before starting Node",
-                        self.abandoned_pion_pids
-                    ));
-                }
-                self.pending_cold_fallback = true;
+            self.pending_cold_fallback = true;
+            if !self.maybe_run_pending_cold_fallback() && !self.abandoned_pion_pids.is_empty() {
+                let pids: Vec<u32> = self.abandoned_pion_pids.iter().map(|(p, _)| *p).collect();
+                log::warn(&format!(
+                    "G6 cold-start Node fallback waiting up to {} s for abandoned Pion pid(s) {pids:?} to exit before starting Node",
+                    self.times.kill_grace.as_secs_f32()
+                ));
             }
             return;
         }
@@ -1454,9 +1480,7 @@ impl<O: Os> Lifecycle<O> {
                 let pid = node.process.pid();
                 log::error(&format!("Node {pid} (starting beside) is still alive {} s after SIGKILL; abandoning handover slot", grace.as_secs_f32()));
                 if node.is_pion && self.stopping.is_none() {
-                    if !self.abandoned_pion_pids.contains(&pid) {
-                        self.abandoned_pion_pids.push(pid);
-                    }
+                    self.track_abandoned_pion(pid);
                     let from_next_with_live_current = self.current.is_some();
                     let _ = self.record_pion_crash(pid, "did not exit after SIGKILL", &node.version, from_next_with_live_current);
                 }
@@ -1496,8 +1520,8 @@ impl<O: Os> Lifecycle<O> {
             // Killed (hung, or not taking over), and its end not seen: let go, and one started in its place.
             let node = self.current.take().unwrap();
             let pid = node.process.pid();
-            if node.is_pion && !self.abandoned_pion_pids.contains(&pid) {
-                self.abandoned_pion_pids.push(pid);
+            if node.is_pion {
+                self.track_abandoned_pion(pid);
             }
             self.reroute(&node.served);
             log::error(&format!("Node {pid} is still alive {} s after SIGKILL; abandoning it and starting another", grace.as_secs_f32()));
@@ -1533,8 +1557,8 @@ impl<O: Os> Lifecycle<O> {
                     obj.extend(diag);
                 }
                 self.record("retiring_abandoned", fields, false);
-                if node.is_pion && !self.abandoned_pion_pids.contains(&pid) {
-                    self.abandoned_pion_pids.push(pid);
+                if node.is_pion {
+                    self.track_abandoned_pion(pid);
                 }
                 drop(node);
                 if self.maybe_run_pending_cold_fallback() {
@@ -1581,6 +1605,7 @@ impl<O: Os> Lifecycle<O> {
         if self.restart_at.is_some_and(|at| now >= at) && self.stopping.is_none() {
             self.start();
         }
+        self.maybe_run_pending_cold_fallback();
         if self.front_gone
             && self.stopping.is_none()
             && self.next.is_none()
@@ -1707,6 +1732,7 @@ impl<O: Os> Lifecycle<O> {
             self.current.as_ref().and_then(|n| n.kill_by).filter(|_| self.stopping.is_none()),
             self.stopping.filter(|_| self.running()).map(|(by, _)| by),
             self.restart_at,
+            self.abandoned_pion_pids.iter().map(|(_, by)| *by).min().filter(|_| self.pending_cold_fallback && self.stopping.is_none()),
             self.drained_at.map(|at| at + self.times.drained),
             self.parent_at,
             self.heartbeat_by(),
@@ -3824,22 +3850,112 @@ mod tests {
         let spawns_before = st.os.spawned_engines.len();
 
         // kill_grace expires without ended(p3): breaker trips, p3 recorded in abandoned_pion_pids,
-        // and Node MUST NOT cold-start while p3 has not exited!
+        // and Node MUST NOT cold-start while p3 has not exited within its bounded wait!
         st.pass(s(10));
         assert!(st.os.breaker_tripped);
-        assert_eq!(st.abandoned_pion_pids, [p3]);
+        assert_eq!(st.abandoned_pion_pids.len(), 1);
+        assert_eq!(st.abandoned_pion_pids[0].0, p3);
         assert!(st.current.is_none());
-        assert_eq!(st.os.spawned_engines.len(), spawns_before, "Node must wait until abandoned Pion pid exits");
+        assert_eq!(st.os.spawned_engines.len(), spawns_before, "Node must wait while abandoned Pion pid is within wait limit");
 
-        // Advancing more time still must not start Node while p3 is alive.
-        st.pass(s(60));
+        // Advancing less than the bounded wait limit (kill_grace = 10s) still waits for p3.
+        st.pass(s(5));
         assert_eq!(st.os.spawned_engines.len(), spawns_before);
 
-        // Once p3 finally exits, Node cold-starts immediately!
+        // Once p3 exits before the fail-open deadline, Node cold-starts immediately with no fail-open event!
         st.ended(p3, KILLED);
         assert!(st.abandoned_pion_pids.is_empty());
         assert_eq!(st.os.spawned_engines.len(), spawns_before + 1);
         assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        assert!(!st.events().iter().any(|e| e["kind"] == "engine_fallback_abandoned_pion_still_alive"));
+    }
+
+    #[test]
+    fn g6_abandoned_pion_fail_open_after_deadline_starts_node_and_records_event() {
+        let mut st = pion_station("g6-abandoned-fail-open", "0.1.0", true);
+        let p1 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p1, EXITED_1);
+        st.pass(s(1));
+        let p2 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p2, EXITED_70);
+        st.pass(s(2));
+
+        // Counterexample A: 3rd Pion hangs on heartbeat, is SIGKILLed, and stays in D-state forever.
+        let p3 = st.last();
+        st.said(Slot::Current, heartbeat());
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(90));
+        assert_eq!(st.os.killed, [p3]);
+        let spawns_before = st.os.spawned_engines.len();
+
+        // After kill_grace (10s), p3 is abandoned and breaker trips; wait up to kill_grace (10s) before fail-open.
+        st.pass(s(10));
+        assert!(st.os.breaker_tripped);
+        assert!(st.current.is_none());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before);
+        assert_eq!(st.next_due(), Some(st.os.now + s(10)), "scheduler must wake at abandoned fail-open deadline");
+
+        // 1ms before deadline: still waiting.
+        st.pass(s(10) - MS);
+        assert!(st.current.is_none());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before);
+
+        // At exact deadline: fail-open drops p3, records event, and cold-starts Node!
+        st.pass(MS);
+        assert!(st.abandoned_pion_pids.is_empty());
+        assert_eq!(st.os.spawned_engines.len(), spawns_before + 1);
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        let ev = st
+            .events()
+            .into_iter()
+            .find(|e| e["kind"] == "engine_fallback_abandoned_pion_still_alive")
+            .expect("fail-open event must be recorded");
+        assert_eq!(ev["pids"], json!([p3]));
+
+        // Late ended(p3) after fail-open is a harmless no-op.
+        let node_pid = st.serving();
+        st.ended(p3, KILLED);
+        assert_eq!(st.serving(), node_pid);
+    }
+
+    #[test]
+    fn g6_stale_abandoned_pion_from_earlier_crash_does_not_block_later_fallback() {
+        let mut st = pion_station("g6-stale-abandoned", "0.1.0", true);
+        // Counterexample B: crash #1 (p1) enters D-state and never exits.
+        let p1 = st.last();
+        st.said(Slot::Current, heartbeat());
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(90));
+        assert_eq!(st.os.killed, [p1]);
+        st.pass(s(10)); // p1 abandoned at t=100s with fail-open deadline t=110s
+        assert_eq!(st.abandoned_pion_pids.len(), 1);
+        assert_eq!(st.abandoned_pion_pids[0].0, p1);
+        assert!(!st.os.breaker_tripped);
+
+        // Restart p2, run 20s (past p1's deadline), then crash #2 (exit 1).
+        st.pass(s(1));
+        let p2 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.pass(s(20)); // t=121s > p1's deadline 110s
+        st.ended(p2, EXITED_1);
+        assert!(!st.os.breaker_tripped);
+
+        // Restart p3, then crash #3 (exit 1) -> trips breaker; stale p1 must NOT block Node cold-start!
+        st.pass(s(2));
+        let p3 = st.last();
+        st.up(Slot::Current, "0.1.0", 5000);
+        st.ended(p3, EXITED_1);
+        assert!(st.os.breaker_tripped);
+        assert!(st.abandoned_pion_pids.is_empty(), "stale p1 expired and cleared on fail-open");
+        assert_eq!(st.os.spawned_engines.last().map(|(_, e)| *e), Some("Node"));
+        let ev = st
+            .events()
+            .into_iter()
+            .find(|e| e["kind"] == "engine_fallback_abandoned_pion_still_alive")
+            .expect("stale abandoned p1 must be reported in fail-open event");
+        assert_eq!(ev["pids"], json!([p1]));
     }
 
     #[test]
