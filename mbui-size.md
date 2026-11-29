@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [407e258c4](https://github.com/AFK-surf/monoid/commit/407e258c40f0da78ddba20421a29d455d508a99e) fix(ci): pass pion-reader and run pion-station sid | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.44 | 134.92 |
 | [1031627ba](https://github.com/AFK-surf/monoid/commit/1031627baadedd2f3a443b172b076679de1672ee) fix(helper): keep macOS permissions popup from cov | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.44 | 134.92 |
 | [26202440f](https://github.com/AFK-surf/monoid/commit/26202440f19824b9b71cd99669c46d8487295d78) feat(ui): trim CJK line-edge punctuation, space in | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.51 | 142.39 |
 | [6adb141f2](https://github.com/AFK-surf/monoid/commit/6adb141f2365c6096f458ffb1da79aec93ec686f) fix(ui): align bracket selection and reuse text la | 2.99 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.49 | 133.3 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [477821142](https://github.com/AFK-surf/monoid/commit/477821142770ab3f1e62ebbf6bd21a7de4501365) fix(launcher): abandon unkillable nodes after SIGK | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.76 | 139.59 |
 | [d442c351b](https://github.com/AFK-surf/monoid/commit/d442c351bc5be39c4914898edd7ac2f58d63df3a) feat(website): refresh still.fail and youdid.wtf U | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.76 | 139.59 |
 | [0617e5c35](https://github.com/AFK-surf/monoid/commit/0617e5c3517452ada225160a43ee2e7ed7beca26) feat(station): post chat notice when an account st | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.76 | 139.59 |
-| [d536ee5d0](https://github.com/AFK-surf/monoid/commit/d536ee5d02ecf50c56bc60c39e79b8e6f219ca10) feat(mbui,ui): redesign Medium/Large viewer top ba | 2.99 | 4.09 | 17.41 | 39.69 | 62.02 | 34.87 | 71.39 | 113.26 | 129.29 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [407e258c4](https://github.com/AFK-surf/monoid/commit/407e258c40f0da78ddba20421a29d455d508a99e) fix(ci): pass pion-reader and run pion-station sid | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.38 |
 | [1031627ba](https://github.com/AFK-surf/monoid/commit/1031627baadedd2f3a443b172b076679de1672ee) fix(helper): keep macOS permissions popup from cov | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.95 |
 | [26202440f](https://github.com/AFK-surf/monoid/commit/26202440f19824b9b71cd99669c46d8487295d78) feat(ui): trim CJK line-edge punctuation, space in | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.03 |
 | [6adb141f2](https://github.com/AFK-surf/monoid/commit/6adb141f2365c6096f458ffb1da79aec93ec686f) fix(ui): align bracket selection and reuse text la | 0.6 | 0.79 | 3.07 | 4.1 | 7.63 | 2.26 | 6.39 | 58.85 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [477821142](https://github.com/AFK-surf/monoid/commit/477821142770ab3f1e62ebbf6bd21a7de4501365) fix(launcher): abandon unkillable nodes after SIGK | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 68.95 |
 | [d442c351b](https://github.com/AFK-surf/monoid/commit/d442c351bc5be39c4914898edd7ac2f58d63df3a) feat(website): refresh still.fail and youdid.wtf U | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [0617e5c35](https://github.com/AFK-surf/monoid/commit/0617e5c3517452ada225160a43ee2e7ed7beca26) feat(station): post chat notice when an account st | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.43 |
-| [d536ee5d0](https://github.com/AFK-surf/monoid/commit/d536ee5d02ecf50c56bc60c39e79b8e6f219ca10) feat(mbui,ui): redesign Medium/Large viewer top ba | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
