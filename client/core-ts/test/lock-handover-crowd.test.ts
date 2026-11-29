@@ -9,23 +9,8 @@ import { test } from "node:test";
 import { LOGS_ANY_FROM_BUILD, LOGS_BEFORE } from "../../../shared/moved-from.ts";
 import { d4Diff } from "../../../station/test/lock-roster4-model.ts";
 import { ownBuild, setOwnBuild } from "../src/station/oldest.ts";
-import { handOverState, held, inForceOf, lockView, read } from "../src/views/lock.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
-import { asTheChain, d4Core, d4Station, movedAt, setUp, silent } from "./lock-handover-world.ts";
-
-/// The chain moved as an owner's device moves it (`moved` signed by this device's signer), taken by every station.
-const movedByStations = async (w: Awaited<ReturnType<typeof setUp>>) => {
-  w.after(w.signer, "moved", { root: w.gMe });
-  for (const c of Object.values(w.stations)) await c.takeLock([...w.chain], null, true);
-  await w.run(read(w.inner, "ws"));
-  assert.equal(held(w.inner, "ws")?.entries.at(-1)?.kind, "moved", "the chain held moved");
-};
-
-/// The devices station `c`'s state names that the state here does not (by id), and those here it does not.
-const devicesApart = async (w: Awaited<ReturnType<typeof setUp>>, c: MbLockStation) => {
-  const here = inForceOf(w.inner, "ws").f.devices, there = (await c.locked(null))!.state!.devices;
-  return { missing: [...there.keys()].filter((id) => !here.has(id)).length, extra: [...here.keys()].filter((id) => !there.has(id)).length };
-};
+import { handOverState, lockView, read } from "../src/views/lock.ts";
+import { asTheChain, d4Core, d4Station, devicesApart, movedAt, movedByStations, setUp, silent } from "./lock-handover-world.ts";
 
 /// This device's build (`0.1.<n>`) while `f` runs.
 const onBuild = async <X>(n: number, f: () => Promise<X>): Promise<X> => {

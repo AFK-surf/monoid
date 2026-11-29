@@ -1,4 +1,5 @@
-// The world of lock-handover.test.ts and lock-state-invariants.test.ts: a workspace's chain this device's genesis (s1
+// The world of lock-handover.test.ts, lock-handover-crowd.test.ts, lock-handover-crowd-reads.test.ts, and
+// lock-state-invariants.test.ts: a workspace's chain this device's genesis (s1
 // the owner, this device its app; r2 bob an admin, r3 xena a member, each with an app device; stations A and B, the
 // station's own code) and each member's `person` binding to their own log; w2, another workspace of s1's, lists
 // station D, which takes nothing of `ws`. `setUp`'s options say what differs.
@@ -362,4 +363,16 @@ export const asTheChain = async (w: Awaited<ReturnType<typeof setUp>>, before: R
     assert.equal(res.ok, true, `${sub}'s device ${d.base.hex.slice(0, 6)} let in by A: ${res.ok ? "" : res.message}`);
     if (res.ok) assert.equal(res.viewer.role, role, `${sub}'s device ${d.base.hex.slice(0, 6)} let in by A`);
   }
+};
+/// The chain moved as an owner's device moves it (`moved` signed by this device's signer), taken by every station.
+export const movedByStations = async (w: Awaited<ReturnType<typeof setUp>>) => {
+  w.after(w.signer, "moved", { root: w.gMe });
+  for (const c of Object.values(w.stations)) await c.takeLock([...w.chain], null, true);
+  await w.run(read(w.inner, "ws"));
+  assert.equal(held(w.inner, "ws")?.entries.at(-1)?.kind, "moved", "the chain held moved");
+};
+/// The devices station `c`'s state names that the state here does not (by id), and those here it does not.
+export const devicesApart = async (w: Awaited<ReturnType<typeof setUp>>, c: MbLockStation) => {
+  const here = inForceOf(w.inner, "ws").f.devices, there = (await c.locked(null))!.state!.devices;
+  return { missing: [...there.keys()].filter((id) => !here.has(id)).length, extra: [...here.keys()].filter((id) => !there.has(id)).length };
 };

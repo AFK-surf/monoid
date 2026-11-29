@@ -3,13 +3,23 @@
 # costs a runner's cores: the long files at their seconds below, the longest first, then every other file at two, each
 # onto the slice with the least so far (the lowest among equals). Run in client/core-ts/.
 # Measured across all 277 files on Linux x64 (pvg-office-2, 2026-11-29, each file alone in its own process, four side by
-# side as CI's runners have; split lock-handover files timed individually on pvg-office-1: 57, 34, 14 s): every file
-# of 5 s or more at its rounded seconds, the rest at 2 (total 855 s across 279 files). Naive alphabetical NR % 3 with
-# node --test's alphabetical sort put lock-handover (105 s), topic-bytes (45 s), real-size-app (29 s) and
-# lock-topic-work (24 s) onto check-core (0) (p90 251 s vs 162 / 156 s on (1)/(2)); splitting lock-handover into three
-# files and dealing longest-first through test/run-files.mjs balances all three slices (~64-75 s each on 4 workers).
+# side; split lock-handover files timed individually on pvg-office-1: 57, 34, 14 s): every file of 5 s or more at its
+# rounded seconds, the rest at 2 (total 855 s across 279 files). Naive alphabetical NR % 3 with node --test's
+# alphabetical sort put lock-handover (105 s), topic-bytes (45 s), real-size-app (29 s) and lock-topic-work (24 s) onto
+# check-core (0) (job p90 251 s vs 162 / 156 s on (1)/(2)); splitting lock-handover into three files and dealing
+# longest-first through test/run-files.mjs balances all three slices (~111-126 s test step on CI's 3 default workers,
+# 146-165 s job; ~64-75 s on 4 workers).
 s=${1:-0/1}
+case "$s" in
+  *[!/0-9]*|*/*/*|/*|*/) echo "core-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
+  */*) ;;
+  *) echo "core-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
+esac
 i=${s%/*} n=${s#*/}
+if [ "$n" -lt 1 ] || [ "$i" -ge "$n" ]; then
+  echo "core-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2
+  exit 2
+fi
 long="test/lock-handover-crowd.test.ts:57 test/topic-bytes.test.ts:45 test/topic-work.test.ts:35"
 long="$long test/lock-handover.test.ts:34 test/real-size-app.test.ts:29 test/mesh.test.ts:28 test/vault.test.ts:26"
 long="$long test/lock-topic-work.test.ts:24 test/list-rows.test.ts:17 test/view-work.test.ts:15"

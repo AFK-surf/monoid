@@ -8,22 +8,7 @@ import { type Entry as StationEntry, entryHash as stationHash } from "../../../s
 import { dev } from "../../../station/test/lock-moved-world.ts";
 import { crypto } from "../src/personal-lock.ts";
 import { held, inForceOf, read } from "../src/views/lock.ts";
-import { MbLockStation } from "./mb-lock-station.ts";
-import { onLog, setUp, takeChain } from "./lock-handover-world.ts";
-
-/// The chain moved as an owner's device moves it (`moved` signed by this device's signer), taken by every station.
-const movedByStations = async (w: Awaited<ReturnType<typeof setUp>>) => {
-  w.after(w.signer, "moved", { root: w.gMe });
-  for (const c of Object.values(w.stations)) await c.takeLock([...w.chain], null, true);
-  await w.run(read(w.inner, "ws"));
-  assert.equal(held(w.inner, "ws")?.entries.at(-1)?.kind, "moved", "the chain held moved");
-};
-
-/// The devices station `c`'s state names that the state here does not (by id), and those here it does not.
-const devicesApart = async (w: Awaited<ReturnType<typeof setUp>>, c: MbLockStation) => {
-  const here = inForceOf(w.inner, "ws").f.devices, there = (await c.locked(null))!.state!.devices;
-  return { missing: [...there.keys()].filter((id) => !here.has(id)).length, extra: [...here.keys()].filter((id) => !there.has(id)).length };
-};
+import { devicesApart, movedByStations, onLog, setUp, takeChain } from "./lock-handover-world.ts";
 
 /// The lock's reads of the logs and bodies asked since `from`, a line each: `<station> <method> <path> <body sent>`.
 const readsOf = (w: Awaited<ReturnType<typeof setUp>>, from: number) =>

@@ -29,7 +29,16 @@
 # at its end is dealt in its place; dealt by these, the six slices hold within a few seconds of each other.
 # Run in station/.
 s=${1:-0/1}
+case "$s" in
+  *[!/0-9]*|*/*/*|/*|*/) echo "station-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
+  */*) ;;
+  *) echo "station-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
+esac
 i=${s%/*} n=${s#*/}
+if [ "$n" -lt 1 ] || [ "$i" -ge "$n" ]; then
+  echo "station-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2
+  exit 2
+fi
 # Measured again on CI's own runners (2026-11-25, two runs of all seven slices of 45696584284 and 45698095993, each file
 # timed from its start to its end four at a time in its slice's order, as run-files.mjs runs them): every file of 5 s
 # or more at the mean of its two seconds, the rest at 2 (those averaged 1.8). Timed so on the runners, each file's
@@ -45,22 +54,22 @@ long="test/mb-fault-replica-retire-faults.test.ts:117 test/memory-sync-random.te
 long="$long test/mb-fault-replica-retire-move.test.ts:42 test/mb-fault-replica-retire.test.ts:9"
 long="$long test/mb-fault-adb-device-connects.test.ts:84 test/mb-fault-move-and-connects.test.ts:74"
 long="$long test/replica-heap-bounded.test.ts:72 test/replica-retire.test.ts:71 test/chat-handover-back.test.ts:65"
-long="$long test/mb-fault-agents-and-pack.test.ts:64 test/hub-tools.test.ts:62 test/hub.test.ts:72"
+long="$long test/mb-fault-agents-and-pack.test.ts:64 test/hub-tools.test.ts:62 test/hub.test.ts:62"
 long="$long test/move-accounts.test.ts:62 test/mb-fault-runtimes-and-lend.test.ts:59"
-long="$long test/mb-reader-usage-page.test.ts:57 test/mb-reader-timeline.test.ts:53 test/lock-roster4.test.ts:75"
-long="$long test/mb-live-jobs-ops-parity.test.ts:48 test/rules-fork-person-c.test.ts:42 test/chat-handover.test.ts:46"
-long="$long test/projects-jsonl-and-sync.test.ts:45 test/mb-live-p5-1.test.ts:43 test/rules-fork.test.ts:82"
+long="$long test/mb-reader-usage-page.test.ts:57 test/mb-reader-timeline.test.ts:53 test/lock-roster4.test.ts:49"
+long="$long test/mb-live-jobs-ops-parity.test.ts:48 test/rules-fork-person-c.test.ts:48 test/chat-handover.test.ts:46"
+long="$long test/projects-jsonl-and-sync.test.ts:45 test/mb-live-p5-1.test.ts:43 test/rules-fork.test.ts:42"
 long="$long test/chat-handover-steps.test.ts:39 test/mb-cross-engine-handover.test.ts:39"
 long="$long test/chat-handover-moves.test.ts:38 test/store.test.ts:36 test/mb-live-comma-replica-parity.test.ts:33"
-long="$long test/comma-surface-scope.test.ts:31 test/mb-legacy.test.ts:34"
-long="$long test/mb-live-adb-rig-drivers-parity.test.ts:31 test/rules-fork-person-b.test.ts:39 test/agy.test.ts:27"
-long="$long test/mb-live-p5-3.test.ts:25 test/mb-replica.test.ts:25 test/rules-fork-person-a.test.ts:36"
+long="$long test/comma-surface-scope.test.ts:31 test/mb-legacy.test.ts:31"
+long="$long test/mb-live-adb-rig-drivers-parity.test.ts:31 test/rules-fork-person-b.test.ts:28 test/agy.test.ts:27"
+long="$long test/mb-live-p5-3.test.ts:25 test/mb-replica.test.ts:25 test/rules-fork-person-a.test.ts:25"
 long="$long test/lock-world-3.test.ts:23 test/move-plan-bounded.test.ts:23"
 long="$long test/mb-upkeep-state-and-foreign-worktrees.test.ts:22 test/override-replace.test.ts:22"
 long="$long test/mb-live-p5-2.test.ts:21 test/lock-moved-model.test.ts:20 test/mb-live-mesh-remote-parity.test.ts:20"
 long="$long test/replica-transcript.test.ts:20 test/mb-dirsync.test.ts:19 test/mb-fault-storage-and-peer.test.ts:19"
 long="$long test/usage-15m.test.ts:19 test/accounts-routes.test.ts:18 test/mb-usage-counter.test.ts:18"
-long="$long test/chat-handover-told.test.ts:17 test/workspace-connects.test.ts:22 test/dirsync.test.ts:16"
+long="$long test/chat-handover-told.test.ts:17 test/workspace-connects.test.ts:17 test/dirsync.test.ts:16"
 long="$long test/mb-fault-lifecycle.test.ts:16 test/json-startup.test.ts:15 test/lock-world-2.test.ts:15"
 long="$long test/mb-live-share-group-ops-parity.test.ts:15 test/remote.test.ts:15 test/rules-lock.test.ts:15"
 long="$long test/subagent-hook.test.ts:15 test/comma-router-once.test.ts:14 test/legacy-said-write-bounded.test.ts:14"
@@ -80,10 +89,10 @@ long="$long test/latest-thread-index.test.ts:9 test/legacy-edits-widget-gate.tes
 long="$long test/move-sizes.test.ts:9 test/pending-delivery-reader.test.ts:9 test/state-question-reader.test.ts:9"
 long="$long test/updates.test.ts:9 test/autoarchive-unread-bounded.test.ts:8 test/cold-hub.test.ts:8"
 long="$long test/comma-stats.test.ts:8 test/context.test.ts:8 test/jobs.test.ts:8"
-long="$long test/mb-live-accounts-handover.test.ts:8 test/replica-handoff.test.ts:14 test/sending-pack.test.ts:8"
+long="$long test/mb-live-accounts-handover.test.ts:8 test/replica-handoff.test.ts:8 test/sending-pack.test.ts:8"
 long="$long test/cc-thread-index.test.ts:7 test/chat-list-index-entry-rowid.test.ts:7 test/chat-list-index.test.ts:7"
 long="$long test/hermes.test.ts:7 test/hub-e2e.test.ts:7 test/jobs-logs.test.ts:7"
-long="$long test/legacy-decision-session-dropped.test.ts:12 test/legacy-said-store.test.ts:7 test/lock-roster.test.ts:7"
+long="$long test/legacy-decision-session-dropped.test.ts:7 test/legacy-said-store.test.ts:7 test/lock-roster.test.ts:7"
 long="$long test/mb-live-drive-screens-browser-parity.test.ts:7 test/replica-manifest.test.ts:7"
 long="$long test/cc-index-builder.test.ts:6 test/chat-configure.test.ts:6 test/chat-list-home-index.test.ts:6"
 long="$long test/chat-list-index-reader.test.ts:6 test/cold-compat.test.ts:6 test/comma-adaptive-page.test.ts:6"
@@ -104,15 +113,15 @@ long="$long test/mb-live-devices-rigs-cards.test.ts:5 test/mb-outflow-chats.test
 long="$long test/mb-reader-shared-chats.test.ts:5 test/old-turn-count-startup.test.ts:5"
 long="$long test/runtime-io-main-thread.test.ts:5 test/warm-evict.test.ts:5"
 # The Pion reader's files, run since its program is in every slice's natives (scripts/check.sh station_natives), where
-# before they skipped at 2: refreshed 2026-11-29 after Pion reader speedups (builders-replica-pion-switch measured 33.6 s
-# on GitHub Actions ubuntu-24.04, builders-stateful/legacy/search/replica-chat 4.5-8.1 s on Linux x64).
-long="$long test/builders-replica-pion-switch.test.ts:36 test/builders-core-pion-switch.test.ts:22"
-long="$long test/builders-stateful-pion-switch.test.ts:10 test/builders-usage-pion-switch.test.ts:20"
+# before they skipped at 2: timed so as above but on pvg-office-2 (Linux x64, 2026-11-26, each file alone, four side by
+# side), every one of 5 s or more at its seconds. Measured on CI's runners, they are set again.
+long="$long test/builders-replica-pion-switch.test.ts:89 test/builders-core-pion-switch.test.ts:22"
+long="$long test/builders-stateful-pion-switch.test.ts:22 test/builders-usage-pion-switch.test.ts:20"
 long="$long test/builders-recent-pion-switch.test.ts:16 test/builders-index-pion-switch.test.ts:16"
 long="$long test/reader-data-pion-switch.test.ts:13 test/builders-requested-pion-switch.test.ts:12"
-long="$long test/builders-legacy-pion-switch.test.ts:6 test/builders-search-pion-switch.test.ts:6"
+long="$long test/builders-legacy-pion-switch.test.ts:11 test/builders-search-pion-switch.test.ts:10"
 long="$long test/read-tail.test.ts:9 test/reader-config-select.test.ts:9 test/footprint-pion-switch.test.ts:8"
-long="$long test/replica-chat-pion-switch.test.ts:5 test/packed-pion-switch.test.ts:6"
+long="$long test/replica-chat-pion-switch.test.ts:8 test/packed-pion-switch.test.ts:6"
 long="$long test/builders-vault-pion-switch.test.ts:6 test/w6-selection-coldstart.test.ts:6"
 long="$long test/sessions-foundation.test.ts:5 test/reader-sessions-pion-switch.test.ts:5"
 # Unlisted tests of 5 s or more (measured four side by side on pvg-office-1 Linux x64, 2026-11-28, after setting
@@ -125,18 +134,6 @@ long="$long test/reclaim-storage.test.ts:6 test/mb-live-vault-devices-parity.tes
 long="$long test/projects-classification.test.ts:6 test/worktree-cow.test.ts:6 test/legacy-decision-time-store.test.ts:6"
 long="$long test/chat-handover-flush.test.ts:5 test/logins.test.ts:5 test/comma-stats-build-bounded.test.ts:5"
 long="$long test/legacy-agent-build.test.ts:5"
-# Additional unlisted tests >= 4.5 s (measured across all 745 unlisted files on pvg-office-1 Linux x64, 2026-11-29),
-# plus core-second weights for 4-worker lock/rules model suites above (rules-fork, lock-roster4, rules-fork-person-*)
-# so two heavy 4-worker models do not pack onto the same 4-vCPU check-station slice (previously slice 5 hit p90 280 s / max 289 s).
-long="$long test/lock-root-gone-ways.test.ts:7 test/vault-member-duplicate.test.ts:6 test/vault-encrypted-find.test.ts:6"
-long="$long test/reclaim-rebuildable-orphans.test.ts:6 test/hub-max-concurrent-turns.test.ts:6 test/vault-pending-duplicate.test.ts:6"
-long="$long test/feishu.test.ts:6 test/dirsync-cross-engine.test.ts:6 test/legacy-letter-recovery.test.ts:6"
-long="$long test/lock.test.ts:6 test/restate-card-concurrent-write.test.ts:6 test/mb-live-p5-5.test.ts:6"
-long="$long test/legacy-login-build.test.ts:6 test/chat-share-index.test.ts:6 test/mb-live-connects-admin-parity.test.ts:5"
-long="$long test/vault-uses-index.test.ts:5 test/mb-idle-programs.test.ts:5 test/vault-listing-find.test.ts:5"
-long="$long test/mb-legacy-ids.test.ts:5 test/screens.test.ts:5 test/main-thread-waits.test.ts:5"
-long="$long test/mb-lookups.test.ts:5 test/mb-session-up-jobs.test.ts:5 test/vault-json-path-guard.test.ts:5"
-long="$long test/vault-owner-lookup.test.ts:5 test/cold-archive-batches.test.ts:5 test/vault-version-race.test.ts:5"
 ls test/*.test.ts | awk -v i="$i" -v n="$n" -v long="$long" '
   function put(f, c,   g, b) { b = 0; for (g = 1; g < n; g++) if (load[g] < load[b]) b = g; load[b] += c; if (b == i) print f }
   BEGIN { k = split(long, l, " ") }
