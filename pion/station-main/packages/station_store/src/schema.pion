@@ -133,8 +133,8 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE INDEX IF NOT EXISTS deferred_files_by_id ON deferred_files (thread, file_id, n, ord);" +
   "CREATE INDEX IF NOT EXISTS deferred_files_unresolved ON deferred_files (thread, n, ord) WHERE resolved_at IS NULL;" +
-  "CREATE INDEX IF NOT EXISTS deferred_files_by_upload_name ON deferred_files (upload_name);" +
-  "CREATE INDEX IF NOT EXISTS deferred_files_by_file_id ON deferred_files (file_id);" +
+  // deferred_files_by_upload_name and deferred_files_by_file_id are created in
+  // add_remaining_columns_and_indexes after adding upload_name, so opening a pre-#9313 DB succeeds.
   "CREATE TABLE IF NOT EXISTS downloaded_files (" +
   "  scope TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL," +
   "  path TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (scope, file_id)" +

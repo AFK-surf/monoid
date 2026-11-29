@@ -204,8 +204,8 @@ CREATE TABLE IF NOT EXISTS deferred_files (
 );
 CREATE INDEX IF NOT EXISTS deferred_files_by_id ON deferred_files (thread, file_id, n, ord);
 CREATE INDEX IF NOT EXISTS deferred_files_unresolved ON deferred_files (thread, n, ord) WHERE resolved_at IS NULL;
-CREATE INDEX IF NOT EXISTS deferred_files_by_upload_name ON deferred_files (upload_name);
-CREATE INDEX IF NOT EXISTS deferred_files_by_file_id ON deferred_files (file_id);
+-- deferred_files_by_upload_name and deferred_files_by_file_id are created by addDeferredFileColumns(db) after adding
+-- upload_name, so opening a pre-#9313 database with an existing deferred_files table does not fail on CREATE INDEX.
 -- Station-wide index of platform files already downloaded into a session's uploads, keyed by workspace+surface and file_id.
 CREATE TABLE IF NOT EXISTS downloaded_files (
   scope TEXT NOT NULL,
