@@ -355,6 +355,7 @@ export const AgentsLive = (control: Control) =>
               borrowed: (p) => borrowed(p),
               token: (p, rejected) => (borrowed(p) ? sharing!.lendClaude(p, rejected) : accounts.claudeToken(p, rejected)),
             },
+            rateLimit: (p, info) => void accounts.claudeRateLimit(p.id, info).catch(() => {}),
           }),
           codex,
           new DshDriver({ data }),

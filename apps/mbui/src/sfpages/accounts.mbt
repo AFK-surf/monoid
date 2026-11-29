@@ -1467,21 +1467,23 @@ fn profile_quota_node(
               @sf.block_node(x, fn(bl) {
                 @sf.dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2)
                 // (`read_under`: when it was read, 12 under its dials, being read said so; quota_section's, where no head
-                // says it, as on an account on several stations' page)
-                if read_under {
-                  let read = fn() { @settings.stamp(quota(), "checkedAt", "ago") }
-                  bl.show(fn() { refreshing() || read() != "" }, fn(r) {
-                    @sf.style_node(r, fn() { pq_read_room })
-                    @sf.words_node(r, fn() {
-                      if refreshing() {
-                        @sf.t("android-settings.quota.checking")
-                      } else {
-                        @sf.t("android-settings.quota.checkedAt", args=[("ago", read())])
-                      }
-                    }, fn() { pq_read_words })
-                    |> ignore
-                  })
-                }
+                // says it, as on an account on several stations' page. Dials its turns told (`seenAt`: a login that
+                // cannot ask its provider) say when they were last seen, on every page: they are not read)
+                let read = fn() { @settings.stamp(quota(), "checkedAt", "ago") }
+                let seen = fn() { @settings.stamp(quota(), "seenAt", "ago") }
+                bl.show(fn() { seen() != "" || (read_under && (refreshing() || read() != "")) }, fn(r) {
+                  @sf.style_node(r, fn() { pq_read_room })
+                  @sf.words_node(r, fn() {
+                    if seen() != "" {
+                      @sf.t("android-settings.quota.seenAt", args=[("ago", seen())])
+                    } else if refreshing() {
+                      @sf.t("android-settings.quota.checking")
+                    } else {
+                      @sf.t("android-settings.quota.checkedAt", args=[("ago", read())])
+                    }
+                  }, fn() { pq_read_words })
+                  |> ignore
+                })
               })
             }
           })

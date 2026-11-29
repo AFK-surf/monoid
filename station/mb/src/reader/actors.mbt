@@ -624,8 +624,8 @@ fn Actors::routed(self : Actors, a : Actor, n : Int, k : Int, generation : Int, 
           None => continue
         }
       // (what the session's owner alone takes: a token asked for, an ACP runtime's transcript lines, a prompt's answer,
-      // its usage: own-process.ts `took`)
-      Object(_) if str_of(event.value("type")) is Some("renew" | "kept" | "answered" | "usage") => continue
+      // its usage, what Claude Code told of its account's allowance: own-process.ts `took`)
+      Object(_) if str_of(event.value("type")) is Some("renew" | "kept" | "answered" | "usage" | "rateLimit") => continue
       _ => event
     }
     self.spawn(() => self.on_event(a, generation, event, read) catch {

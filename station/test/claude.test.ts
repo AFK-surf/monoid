@@ -65,8 +65,9 @@ after(async () => {
 function driver(
   machineToken?: (env?: unknown, rejected?: string) => Promise<{ token: string; expiresAt: number }>,
   subscriptionToken?: ClaudeDriverOptions["subscriptionToken"],
+  rateLimit?: ClaudeDriverOptions["rateLimit"],
 ) {
-  const d = new ClaudeDriver({ data, machineToken, subscriptionToken });
+  const d = new ClaudeDriver({ data, machineToken, subscriptionToken, rateLimit });
   drivers.push(d);
   return d;
 }
@@ -717,6 +718,27 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await l.until(ended(2));
     assert.deepEqual(outcome(l.events, 1), { kind: "completed" });
     assert.equal(said(l.events), `token:${pasted}`);
+    await session.dispose();
+  });
+
+  test("what Claude Code tells of its account's allowance as a turn runs (`rate_limit_event`) goes to what keeps it, with the profile it runs on, and to no one else", async () => {
+    const told: [string, unknown][] = [];
+    const d = driver(undefined, undefined, (p, info) => told.push([p.id, info]));
+    const o = options();
+    const l = listen();
+    const session = await d.open(o, l.push);
+    await session.prompt("limits:8:17 say:hi");
+    await l.until(ended(1));
+    assert.deepEqual(outcome(l.events), { kind: "completed" });
+    assert.equal(said(l.events), "hi");
+    assert.equal(told.length, 1);
+    const [id, info] = told[0] as [string, any];
+    assert.equal(id, o.profile.id);
+    assert.deepEqual([info.status, info.rateLimitType, info.unifiedWindows.five_hour.utilization, info.unifiedWindows.seven_day], ["allowed", "five_hour", 0.08, { utilization: 0.17, resetsAt: 1796313600, status: "allowed" }]);
+    assert.equal(l.events.some((e: any) => e.type === "rateLimit"), false, "the session's events carry none of it");
+    await session.prompt("limits:100:17:rejected say:out");
+    await l.until(ended(2));
+    assert.equal((told[1]![1] as any).status, "rejected");
     await session.dispose();
   });
 

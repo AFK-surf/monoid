@@ -287,6 +287,9 @@ export type ClaudeDriverOptions = {
   /// Another station's subscription, borrowed (share/index.ts): a token lent by the station signed in on it, handed
   /// to the process as the machine's is.
   lent?: { borrowed(profile: Profile): boolean; token(profile: Profile, rejected?: string): Promise<MachineToken> };
+  /// What a process on `profile` told of its account's allowance as a turn ran (its `rate_limit_event`'s
+  /// `rate_limit_info`): the accounts module's to keep.
+  rateLimit?: (profile: Profile, info: Json) => void;
 };
 
 const interruptRequest = () => JSON.stringify({ type: "control_request", request_id: `interrupt-${uuid()}`, request: { subtype: "interrupt" } });
@@ -297,6 +300,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
   private readonly machineToken: (env: Env, rejected?: string) => Promise<MachineToken>;
   private readonly subscriptionToken: ClaudeDriverOptions["subscriptionToken"];
   private readonly lent: ClaudeDriverOptions["lent"];
+  private readonly rateLimit: ClaudeDriverOptions["rateLimit"];
 
   constructor(options: ClaudeDriverOptions) {
     super(options.data, options.agents);
@@ -305,6 +309,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     this.machineToken = options.machineToken ?? machineClaudeToken;
     this.subscriptionToken = options.subscriptionToken;
     this.lent = options.lent;
+    this.rateLimit = options.rateLimit;
   }
 
   runtime(): "claude" {
@@ -426,6 +431,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     const session = new ClaudeSession(this, sessionId, { busy: false, aborting: false, authFailure: null, closed: false, renews: (!tui && machine !== undefined && renews) || file !== undefined }, tui ? machine?.expiresAt ?? null : null, null, events, options.effort, renews ? renew : null, machine?.token ?? null, tui);
     session.toolsUrl = options.mcpUrl;
     session.fast = fast;
+    session.rated = this.raterOf(options.profile);
     if (tui) {
       // First-run appearance selection is for a person at a terminal. The TUI still requires a trusted workspace for hooks.
       env.IS_DEMO = "1";
@@ -449,8 +455,15 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     return null;
   }
 
+  /// Where what its process tells of the account's allowance goes (none: nothing keeps it).
+  private raterOf(profile: Profile): ((info: Json) => void) | null {
+    const rateLimit = this.rateLimit;
+    return rateLimit ? (info) => rateLimit(profile, info) : null;
+  }
+
   protected handedOver(options: OpenOptions, handed: ClaudeSnapshot, info: RunnerInfo, events: Events) {
     const session = new ClaudeSession(this, handed.id, { ...handed.turn, closed: false }, handed.machineExpires, handed.live, events, flagOf(info.args, "--effort"), this.renewer(options.profile), null, tuiRunner(info));
+    session.rated = this.raterOf(options.profile);
     // The address it was told is in its arguments: the station's may have moved since (hub.ts `toolsAt`).
     session.toolsUrl = mcpUrlOf(info.args);
     session.fast = fastOf(info.args);
@@ -467,6 +480,7 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
     // again with a current one (a machine login's or a lent one).
     const renew = this.renewer(options.profile);
     const session = new ClaudeSession(this, sessionId, turn, renew ? wall.now() : null, replayed.live ?? null, events, flagOf(info.args, "--effort"), renew, null, tuiRunner(info));
+    session.rated = this.raterOf(options.profile);
     session.toolsUrl = mcpUrlOf(info.args);
     session.fast = fastOf(info.args);
     return session;
@@ -487,6 +501,8 @@ export class ClaudeSession extends OwnProcessSession<Turn> {
   /// Where it gets a new token when it asks (RENEWED), and the one it was given last (null when not known here).
   private renew: Renew | null;
   private token: string | null;
+  /// Where what it tells of its account's allowance goes (ClaudeDriver `raterOf`).
+  rated: ((info: Json) => void) | null = null;
 
   constructor(driver: ClaudeDriver, sessionId: string, turn: Turn, machineExpires: number | null, live: ClaudeLiveState | null, events: Events, effort: string | undefined, renew: Renew | null, token: string | null, tui = false) {
     super(driver, sessionId, turn, events, live);
@@ -497,8 +513,13 @@ export class ClaudeSession extends OwnProcessSession<Turn> {
     this.machineExpires = machineExpires;
   }
 
-  /// A new token asked for (RENEWED): the program says it to the session's owner alone.
+  /// What the program says to the session's owner alone: a new token asked for (RENEWED), what it told of its account's
+  /// allowance (`rateLimit`, the `rate_limit_info` of its `rate_limit_event`).
   protected took(e: Json) {
+    if (e?.type === "rateLimit") {
+      this.rated?.(e.info);
+      return true;
+    }
     if (e?.type !== "renew") return false;
     void this.renewToken(String(e.requestId ?? ""));
     return true;

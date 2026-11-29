@@ -179,12 +179,11 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
     return [refusedSaying("Anthropic ", response.status, text, lang), false];
   }
   const body: Json = await response.json();
-  const labels: Record<string, string> = { five_hour: "5 小时", seven_day: "每周", seven_day_opus: "每周 · Opus", seven_day_sonnet: "每周 · Sonnet" };
   const windows: QuotaWindow[] =
     body !== null && typeof body === "object" && !Array.isArray(body)
       ? Object.keys(body)
-          .filter((k) => body[k] !== null && typeof body[k] === "object" && !Array.isArray(body[k]) && labels[k] !== undefined)
-          .map((k) => ({ label: labels[k]!, usedPercent: percent(body[k].utilization), resetsAt: at(body[k].resets_at), minutes: k === "five_hour" ? 300 : WEEK_MINUTES }))
+          .filter((k) => body[k] !== null && typeof body[k] === "object" && !Array.isArray(body[k]) && CLAUDE_WINDOWS.has(k))
+          .map((k) => ({ label: CLAUDE_WINDOWS.get(k)!.label, usedPercent: percent(body[k].utilization), resetsAt: at(body[k].resets_at), minutes: CLAUDE_WINDOWS.get(k)!.minutes }))
       : [];
   const q = quota("ok", windows, null);
   const scoped = claudeScoped(body?.limits).filter((s) => !windows.some((w) => w.label === s.label));
@@ -193,6 +192,56 @@ async function claudeUsageResponse(base: string, token: string, lang: Lang, vers
   const resets = version !== null ? claudeResets(body, scoped.length === 1 ? (scoped[0]!.scope ?? null) : null) : [];
   if (resets.length > 0) withResets(q, resets);
   return [q, false];
+}
+
+/// The windows `/api/oauth/usage` and `claude -p`'s `rate_limit_event` name, as the pages show them.
+const CLAUDE_WINDOWS = new Map<string, { label: string; minutes: number }>([
+  ["five_hour", { label: "5 小时", minutes: 300 }],
+  ["seven_day", { label: "每周", minutes: WEEK_MINUTES }],
+  ["seven_day_opus", { label: "每周 · Opus", minutes: WEEK_MINUTES }],
+  ["seven_day_sonnet", { label: "每周 · Sonnet", minutes: WEEK_MINUTES }],
+]);
+
+/// The allowance `claude -p` told as a turn ran, or as a probe of it did (claude-probe.ts: its `rate_limit_event`'s
+/// `rate_limit_info`), over `before` (what was told last of the same `claude setup-token` login; never what was read of
+/// /api/oauth/usage): the windows it names replaced, the others kept. Its `utilization` is a fraction (0.08: 8%, where
+/// /api/oauth/usage says 8) and its `resetsAt` epoch seconds. A window it says `rejected` is used up. Null where it
+/// names no window it can be read for.
+export function claudeRateLimitQuota(info: Json, before: ProfileQuota | null): ProfileQuota | null {
+  if (!isObject(info)) return null;
+  const told = new Map<string, QuotaWindow>();
+  const windowOf = (kind: string, w: Json): void => {
+    const known = CLAUDE_WINDOWS.get(kind);
+    if (known === undefined || !isObject(w)) return;
+    const rejected = w.status === "rejected";
+    const fraction = typeof w.utilization === "number" && Number.isFinite(w.utilization) ? w.utilization : null;
+    if (fraction === null && !rejected) return;
+    const resetsAt = typeof w.resetsAt === "number" && Number.isFinite(w.resetsAt) ? at(w.resetsAt) : null;
+    told.set(known.label, { label: known.label, usedPercent: rejected ? 100 : percent((fraction ?? 0) * 100), resetsAt, minutes: known.minutes });
+  };
+  if (isObject(info.unifiedWindows)) for (const [kind, w] of Object.entries(info.unifiedWindows)) windowOf(kind, w);
+  // (a Claude Code from before `unifiedWindows` says one window, the one it names)
+  const named = typeof info.rateLimitType === "string" ? CLAUDE_WINDOWS.get(info.rateLimitType) : undefined;
+  if (named !== undefined && !told.has(named.label)) windowOf(info.rateLimitType, info);
+  // The window it names refused: used up, though its fraction said less.
+  if (info.status === "rejected" && named !== undefined) {
+    const w = told.get(named.label);
+    if (w !== undefined) told.set(named.label, { ...w, usedPercent: 100 });
+  }
+  if (told.size === 0) return null;
+  const seen = before?.state === "ok" ? before : null;
+  const kept = seen !== null ? seen.windows.filter((w) => !told.has(w.label)) : [];
+  const order = [...CLAUDE_WINDOWS.values()].map((w) => w.label);
+  const windows = [...kept, ...told.values()].sort((a, b) => order.indexOf(a.label) - order.indexOf(b.label));
+  const q = quota("ok", windows, null);
+  // Extra usage only where it says: on (in use, or allowed), off (a reason it is not), else as before.
+  const overage = info.isUsingOverage === true || info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+    ? true
+    : typeof info.overageDisabledReason === "string" && info.overageDisabledReason !== ""
+      ? false
+      : seen?.extraUsage;
+  if (overage !== undefined) q.extraUsage = overage;
+  return q;
 }
 
 /// The resets of each kind, and their count and expiries all together as a core from before kinds reads them.

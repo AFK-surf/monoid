@@ -2980,7 +2980,7 @@ let zh : Map[String, String] = {
   "web-pages.profiles.tokenIntro": "也可以不走浏览器：在任意一台已登录这个 Claude 账号的电脑上运行 claude setup-token，把得到的令牌粘贴到这里。",
   "web-pages.profiles.tokenStep": "粘贴得到的令牌：",
   "web-pages.profiles.tokenPlaceholder": "sk-ant-oat01-xxxx",
-  "web-pages.profiles.tokenNote": "令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号无法显示额度，也不能重置额度；改用浏览器登录可查看额度。",
+  "web-pages.profiles.tokenNote": "令牌约一年有效，到期后再运行一次命令，粘贴新的令牌。用令牌登录的账号可以查看 5 小时和每周额度，但不能重置额度，也看不到按模型分开的额度；改用浏览器登录可使用这些功能。",
   "web-pages.profiles.tokenTwice": "如果同一个 Claude 账号也用浏览器登录添加过，两者共用这个账号的订阅额度，只是并发上限各算各的。",
   "web-pages.profiles.tokenSaved": "已用令牌登录",
   "web-pages.profiles.quota": "额度",

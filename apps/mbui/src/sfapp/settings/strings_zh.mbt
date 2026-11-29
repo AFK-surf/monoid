@@ -632,6 +632,7 @@ let zh : Map[String, String] = {
   "android-settings.quota.resetTitle": "重置额度？",
   "android-settings.quota.resetUse": "使用一次重置",
   "android-settings.quota.resetWhat": "重置额度",
+  "android-settings.quota.seenAt": "{ago}对话时看到",
   "android-settings.quota.title": "额度",
   "android-settings.quota.unavailable": "无法获取额度",
   "android-settings.quota.updated": "已更新额度",

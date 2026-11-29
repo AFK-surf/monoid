@@ -2,7 +2,8 @@
 // rather than by `claude auth login`, 1:1 with Node `station/src/accounts/claude-token.ts` and `oauth.ts`
 // (`saveClaudeToken`, `claudeTokenLogin`): kept as the profile's login in Claude Code's own form with no refresh token,
 // so everything a signed-in login goes through takes it as it is. What it may not do (read the account: its allowance,
-// its profile) is said where that is asked (quota: `station.quota.claudeTokenUnsupported`).
+// its profile) is said where that is asked (quota: `station.quota.claudeTokenUnsupported`, till Claude Code tells it:
+// its turns' `rate_limit_event`, or a probe's, `whole_claude_probe.pion`).
 
 import "base_codec"
 import "nodepath"
@@ -304,4 +305,273 @@ pub fn give_claude_token(
     }
   }
   Ok(())
+}
+
+/// The windows `/api/oauth/usage` and `claude -p`'s `rate_limit_event` name, as the pages show them, in their order:
+/// `(name, label, minutes)`.
+fn claude_rate_windows() -> Array[(String, String, Int)] {
+  [
+    ("five_hour", "5 小时", 300),
+    ("seven_day", "每周", ACCOUNTS_WEEK_MINUTES),
+    ("seven_day_opus", "每周 · Opus", ACCOUNTS_WEEK_MINUTES),
+    ("seven_day_sonnet", "每周 · Sonnet", ACCOUNTS_WEEK_MINUTES),
+  ]
+}
+
+fn claude_rate_window(kind : String) -> Option[(String, Int)] {
+  let ws = claude_rate_windows()
+  for i in 0..<ws.length() {
+    let (k, label, minutes) = ws[i]
+    if k == kind {
+      return Some((label, minutes))
+    }
+  }
+  None
+}
+
+/// Where a window's label stands in the table (-1: not one of it).
+fn claude_rate_rank(label : String) -> Int {
+  let ws = claude_rate_windows()
+  for i in 0..<ws.length() {
+    let (_, l, _) = ws[i]
+    if l == label {
+      return i
+    }
+  }
+  -1
+}
+
+fn claude_rate_finite(v : Option[base_codec::Json]) -> Option[Double] {
+  match v {
+    Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 => Some(d)
+    _ => None
+  }
+}
+
+fn claude_rate_str_is(v : Option[base_codec::Json], s : String) -> Bool {
+  match v {
+    Some(base_codec::Json::Str(x)) => x == s
+    _ => false
+  }
+}
+
+/// Window `w` used up (100%), as it was otherwise.
+fn claude_window_used_up(w : base_codec::Json) -> base_codec::Json {
+  match w {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        out.push(if fs[i].0 == "usedPercent" { ("usedPercent", base_codec::json_int(100)) } else { fs[i] })
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => w
+  }
+}
+
+fn claude_window_label(w : base_codec::Json) -> String {
+  match json_field_str(w, "label") {
+    Some(l) => l
+    None => ""
+  }
+}
+
+/// The allowance `claude -p` told as a turn ran, or as a probe of it did (its `rate_limit_event`'s `rate_limit_info`),
+/// read at `now_ms`, over `before` (what was told last of the same `claude setup-token` login, any `ok` one; never what
+/// was read of /api/oauth/usage, which the caller does not give): the windows it names replaced, the others kept. Its
+/// `utilization` is a fraction (0.08: 8%) and its `resetsAt` epoch seconds. A window it says `rejected` is used up.
+/// `None` where it names no window it can be read for (Node `claudeRateLimitQuota`). Not said to be seen in a chat
+/// (`seenAt`: `claude_rate_limit_kept`).
+pub fn claude_rate_limit_quota(
+  info : base_codec::Json,
+  before : Option[base_codec::Json],
+  now_ms : Int64,
+) -> Option[base_codec::Json] {
+  match info {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let told : Array[(String, base_codec::Json)] = []
+  let put = fn(label : String, w : base_codec::Json) -> Unit {
+    for i in 0..<told.length() {
+      if told[i].0 == label {
+        told[i] = (label, w)
+        return
+      }
+    }
+    told.push((label, w))
+  }
+  let window_of = fn(kind : String, w : base_codec::Json) -> Unit {
+    let (label, minutes) = match claude_rate_window(kind) {
+      Some(k) => k
+      None => return
+    }
+    match w {
+      base_codec::Json::Obj(_) => ()
+      _ => return
+    }
+    let rejected = claude_rate_str_is(base_codec::json_get(w, "status"), "rejected")
+    let fraction = claude_rate_finite(base_codec::json_get(w, "utilization"))
+    if fraction.is_none() && !rejected {
+      return
+    }
+    let resets = match claude_rate_finite(base_codec::json_get(w, "resetsAt")) {
+      Some(d) => accounts_parse_time_at(base_codec::json_num(d))
+      None => None
+    }
+    let used = if rejected {
+      100
+    } else {
+      accounts_clamp_percent(base_codec::json_num(match fraction { Some(f) => f, None => 0.0 } * 100.0))
+    }
+    put(label, make_quota_window_json(label, used, resets, Some(minutes), None))
+  }
+  match base_codec::json_get(info, "unifiedWindows") {
+    Some(base_codec::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        window_of(fields[i].0, fields[i].1)
+      }
+    }
+    _ => ()
+  }
+  // (a Claude Code from before `unifiedWindows` says one window, the one it names)
+  let named : Option[(String, String)] = match base_codec::json_get(info, "rateLimitType") {
+    Some(base_codec::Json::Str(t)) => match claude_rate_window(t) {
+      Some((label, _)) => Some((t, label))
+      None => None
+    }
+    _ => None
+  }
+  let told_has = fn(label : String) -> Bool {
+    for i in 0..<told.length() {
+      if told[i].0 == label {
+        return true
+      }
+    }
+    false
+  }
+  match named {
+    Some((t, label)) if !told_has(label) => window_of(t, info)
+    _ => ()
+  }
+  // The window it names refused: used up, though its fraction said less.
+  match named {
+    Some((_, label)) if claude_rate_str_is(base_codec::json_get(info, "status"), "rejected") => {
+      for i in 0..<told.length() {
+        if told[i].0 == label {
+          told[i] = (label, claude_window_used_up(told[i].1))
+        }
+      }
+    }
+    _ => ()
+  }
+  if told.length() == 0 {
+    return None
+  }
+  let before_ok = match before {
+    Some(b) if json_field_str(b, "state") == Some("ok") => Some(b)
+    _ => None
+  }
+  let windows : Array[base_codec::Json] = []
+  match before_ok {
+    Some(b) => match base_codec::json_get(b, "windows") {
+      Some(base_codec::Json::Arr(ws)) => {
+        for i in 0..<ws.length() {
+          if !told_has(claude_window_label(ws[i])) {
+            windows.push(ws[i])
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  for i in 0..<told.length() {
+    windows.push(told[i].1)
+  }
+  // (in the table's order, as a stable sort: windows not of it first, as they came)
+  let sorted : Array[base_codec::Json] = []
+  for rank in -1..<claude_rate_windows().length() {
+    for i in 0..<windows.length() {
+      let r = claude_rate_rank(claude_window_label(windows[i]))
+      if r == rank {
+        sorted.push(windows[i])
+      }
+    }
+  }
+  let q = make_quota_json("ok", sorted, None, now_ms)
+  // Extra usage only where it says: on (in use, or allowed), off (a reason it is not), else as before.
+  let using = match base_codec::json_get(info, "isUsingOverage") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let allowed = claude_rate_str_is(base_codec::json_get(info, "overageStatus"), "allowed")
+  let warned = claude_rate_str_is(base_codec::json_get(info, "overageStatus"), "allowed_warning")
+  let overage : Option[Bool] = if using || allowed || warned {
+    Some(true)
+  } else {
+    match base_codec::json_get(info, "overageDisabledReason") {
+      Some(base_codec::Json::Str(r)) if r != "" => Some(false)
+      _ => match before_ok {
+        Some(b) => json_field_bool(b, "extraUsage")
+        None => None
+      }
+    }
+  }
+  match (q, overage) {
+    (base_codec::Json::Obj(fs), Some(o)) => {
+      fs.push(("extraUsage", base_codec::json_bool(o)))
+      Some(q)
+    }
+    _ => Some(q)
+  }
+}
+
+/// Whether profile `entry`'s turns tell its allowance: a local, enabled, non-machine, non-borrowed Claude subscription
+/// whose `.credentials.json` text (`creds`, read only then) is a token login. Any other login's is asked as ever
+/// (/api/oauth/usage says more), and a borrowed one's is its host's.
+pub fn claude_rate_limit_told_here(entry : base_codec::Json, creds : () -> Option[String]) -> Bool {
+  if json_field_bool(entry, "enabled") == Some(false) || json_field_str(entry, "runtime") != Some("claude") {
+    return false
+  }
+  let kind = match base_codec::json_get(entry, "access") {
+    Some(acc) => json_field_str(acc, "kind")
+    None => None
+  }
+  if kind != Some("subscription") || json_field_bool(entry, "machine") == Some(true) || is_profile_borrowed(entry) {
+    return false
+  }
+  match creds() {
+    Some(t) => claude_token_login_text(t)
+    None => false
+  }
+}
+
+/// What a told allowance leaves as the quota of a profile whose turns tell it, over `stored` (`same_login`: no sign-in
+/// since it was last told, so the windows of an `ok` `stored` not named now are kept), seen in a chat now (`seenAt`).
+/// `None`: nothing is changed (no window read, or an account the provider restricted, which stays so until signed in
+/// anew or checked by hand).
+pub fn claude_rate_limit_kept(
+  info : base_codec::Json,
+  stored : Option[base_codec::Json],
+  same_login : Bool,
+  now_ms : Int64,
+) -> Option[base_codec::Json] {
+  match stored {
+    Some(s) if json_field_bool(s, "restricted") == Some(true) => return None
+    _ => ()
+  }
+  match claude_rate_limit_quota(info, if same_login { stored } else { None }, now_ms) {
+    Some(base_codec::Json::Obj(fs)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        out.push(fs[i])
+        if fs[i].0 == "checkedAt" {
+          out.push(("seenAt", base_codec::json_int64(now_ms)))
+        }
+      }
+      Some(base_codec::Json::Obj(out))
+    }
+    other => other
+  }
 }

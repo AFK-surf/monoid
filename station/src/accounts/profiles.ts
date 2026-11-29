@@ -78,6 +78,9 @@ export type ProfileQuota = {
   extraUsage?: boolean;
   detail: string | null;
   checkedAt: number;
+  /// Its windows are what Claude Code told as a turn ran (`rate_limit_event`: a `claude setup-token` login's, which
+  /// cannot ask /api/oauth/usage), not read from the provider: when they were last seen. Never on what was read.
+  seenAt?: number;
   /// Asked with a login that turned out to be over: its profile's check is updated. Not kept in the allowance.
   signedOut?: boolean;
   /// Asked and not answered: the provider was not reached, gave no answer in time, or was itself in trouble (429, a

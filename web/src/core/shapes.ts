@@ -818,6 +818,11 @@ export interface Quota {
 	windows: QuotaWindow[];
 	detail?: string;
 	checkedAt: number;
+	/**
+	 * Its windows are what Claude Code told as a turn ran (a `claude setup-token` login's, which cannot ask its
+	 * provider), not read from the provider: when they were last seen (`time.seenAt`). None: read from the provider.
+	 */
+	seenAt?: number;
 	/** Its times in words, by field (`createdAt`, `lastActiveAt`, …). */
 	time?: Record<string, Stamp>;
 }

@@ -1,0 +1,602 @@
+// What a Claude subscription signed in with a `claude setup-token` token is told of its allowance before any chat runs on
+// it, 1:1 with Node `station/src/accounts/claude-probe.ts` and `accounts/index.ts` (`#tokenQuota`, `#probeDue`,
+// `#reading`, `#notTold`): such a token cannot read /api/oauth/usage, but Claude Code itself says the account's windows
+// in a `rate_limit_event` as a turn runs. So a turn as short as one can be (Haiku, no tools, no settings, nothing of any
+// workspace) is run with the token by Claude Code's own `claude -p`, and that event is what it tells.
+//
+// - `ClaudeTokenQuotas`: when a probe is due and what its outcome leaves (pure; the daemon keeps the quota itself).
+// - `ClaudeProbeRunner`: the probe as a non-blocking child process (`station_sys::proc_spawn`, events on the main loop
+//   in the disjoint `event_id` range `[23 << 32, 24 << 32)`), behind `ClaudeProbeBackend` so tests give its outcomes.
+
+import "base_codec"
+import "nodepath"
+import "station_jobs"
+import "station_ops"
+import "station_sys"
+
+/// Disjoint `station_sys` `event_id` range `[23 << 32, 24 << 32)` for allowance probes.
+pub let CLAUDE_PROBE_EVENT_BASE : Int64 = 23L << 32
+pub let CLAUDE_PROBE_EVENT_END : Int64 = 24L << 32
+
+/// The model it asks: the cheapest one every Claude subscription runs.
+pub let CLAUDE_PROBE_MODEL : String = "claude-haiku-4-5-20251001"
+
+/// How long a probe may run before it is killed (`timeout`).
+pub let CLAUDE_PROBE_TIMEOUT_MS : Int64 = 60000L
+
+/// How old the allowance of a `claude setup-token` login may grow before a probe asks it again: each probe is a turn of
+/// its own on the account, so routine reads do not ask it oftener.
+pub let CLAUDE_PROBE_EVERY_MS : Int64 = 3600000L
+
+/// How soon a person asking the same allowance again by hand has it probed again.
+pub let CLAUDE_PROBE_AGAIN_MS : Int64 = 60000L
+
+/// The longest stdout line kept while looking for the frame (longer ones are passed over).
+let CLAUDE_PROBE_MAX_LINE_BYTES : Int = 4194304
+
+pub fn is_claude_probe_event_id(ev_id : Int64) -> Bool {
+  ev_id >= CLAUDE_PROBE_EVENT_BASE && ev_id < CLAUDE_PROBE_EVENT_END
+}
+
+/// Its arguments: one turn, its own short system prompt, no tools, MCP servers, settings, slash commands or session kept.
+pub fn claude_probe_args() -> Array[String] {
+  [
+    "-p", "ok", "--model", CLAUDE_PROBE_MODEL, "--effort", "low", "--system-prompt", "Reply only with ok.", "--output-format",
+    "stream-json", "--verbose", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--tools", "", "--setting-sources",
+    "", "--no-session-persistence", "--disable-slash-commands", "--no-chrome", "--max-turns", "1",
+  ]
+}
+
+/// Inherited variables that would let it authenticate as something other than the token it is given, and ones that
+/// would make it ask more than the probe.
+fn claude_probe_dropped(k : String) -> Bool {
+  k == "ANTHROPIC_API_KEY" ||
+  k == "ANTHROPIC_AUTH_TOKEN" ||
+  k == "ANTHROPIC_BASE_URL" ||
+  k == "CLAUDE_CONFIG_DIR" ||
+  k == "CLAUDE_CODE_OAUTH_TOKEN" ||
+  k == "CLAUDECODE" ||
+  k == "CLAUDE_CODE_ENTRYPOINT"
+}
+
+/// Its environment: the station's (`env_all`, `K=V` entries) less what would sign it in otherwise, with the login's
+/// config directory `home` and its `token` (never in its arguments).
+pub fn claude_probe_env(env_all : Array[String], home : String, token : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<env_all.length() {
+    let entry = env_all[i]
+    let eq = entry.index_of("=")
+    if eq <= 0 {
+      continue
+    }
+    let k = entry.slice(0, eq)
+    if claude_probe_dropped(k) || k == "MAX_THINKING_TOKENS" || k == "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" {
+      continue
+    }
+    out.push(entry)
+  }
+  out.push("CLAUDE_CONFIG_DIR=" + home)
+  out.push("CLAUDE_CODE_OAUTH_TOKEN=" + token)
+  out.push("MAX_THINKING_TOKENS=0")
+  out.push("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+  out
+}
+
+/// The `rate_limit_info` of a stream-json line that is a `rate_limit_event` frame; none otherwise.
+fn claude_probe_line_told(line : String) -> Option[base_codec::Json] {
+  if !line.contains("rate_limit_event") {
+    return None
+  }
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(frame) => {
+      match base_codec::json_get(frame, "type") {
+        Some(base_codec::Json::Str(t)) if t == "rate_limit_event" => ()
+        _ => return None
+      }
+      match base_codec::json_get(frame, "rate_limit_info") {
+        Some(info) => match info {
+          base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => Some(info)
+          _ => None
+        }
+        None => None
+      }
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+/// The first `rate_limit_event`'s `rate_limit_info` of a run's stream-json lines; none where none says one.
+pub fn claude_probe_told(stdout : String) -> Option[base_codec::Json] {
+  let lines = stdout.split("\n")
+  for i in 0..<lines.length() {
+    match claude_probe_line_told(lines[i]) {
+      Some(info) => return Some(info)
+      None => ()
+    }
+  }
+  None
+}
+
+/// What one probe came to: the frame's `rate_limit_info`; Claude Code ran and said none (`Silent`); it did not end in
+/// time (`Timeout`); or it failed (`Failed`: not started, or ended in an error, which may be its login refused).
+pub enum ClaudeProbe {
+  Told(base_codec::Json)
+  Silent
+  Timeout
+  Failed
+}
+
+// ---------------------------------------------------------------------------
+// 1. When a probe is due, and what it leaves
+// ---------------------------------------------------------------------------
+
+/// What is known of each `claude setup-token` login's allowance besides the quota kept of it: the login generation it
+/// was told of, how many times it was told (a probe that started before its turns told it is not kept over that), the
+/// probe on its way (of which generation, at which count), and when it was last probed (of which generation).
+pub struct ClaudeTokenQuotas {
+  told_by : Map[String, Int64]
+  told_count : Map[String, Int64]
+  probing : Map[String, (Int64, Int64)]
+  probed_at : Map[String, (Int64, Int64)]
+}
+
+pub fn ClaudeTokenQuotas::new() -> ClaudeTokenQuotas {
+  ClaudeTokenQuotas::{ told_by: Map::new(), told_count: Map::new(), probing: Map::new(), probed_at: Map::new() }
+}
+
+fn ClaudeTokenQuotas::count_of(self : ClaudeTokenQuotas, id : String) -> Int64 {
+  match self.told_count.get(id) {
+    Some(n) => n
+    None => 0L
+  }
+}
+
+/// Whether a probe of profile `id` is on its way.
+pub fn ClaudeTokenQuotas::probing(self : ClaudeTokenQuotas, id : String) -> Bool {
+  self.probing.get(id).is_some()
+}
+
+/// The allowance kept of profile `id`'s login now (`generation`), as a probe or its turns told it (`stored`, `ok`);
+/// none where none was told of this login (one kept from the last run is of the first, generation 0).
+pub fn ClaudeTokenQuotas::reading(
+  self : ClaudeTokenQuotas,
+  id : String,
+  generation : Int64,
+  stored : Option[base_codec::Json],
+) -> Option[base_codec::Json] {
+  let by = match self.told_by.get(id) {
+    Some(g) => g
+    None => 0L
+  }
+  match stored {
+    Some(q) if json_field_str(q, "state") == Some("ok") && by == generation => Some(q)
+    _ => None
+  }
+}
+
+fn claude_quota_restricted(stored : Option[base_codec::Json]) -> Bool {
+  match stored {
+    Some(q) => json_field_bool(q, "restricted") == Some(true)
+    None => false
+  }
+}
+
+fn claude_quota_number(q : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(q, key) {
+    Some(base_codec::Json::Num(d, _)) if d == d && d - d == 0.0 => Some(d.to_int64())
+    _ => None
+  }
+}
+
+/// Whether a window of `q` says it is used up until a time still to come.
+fn claude_quota_full_until_later(q : base_codec::Json, now_ms : Int64) -> Bool {
+  match base_codec::json_get(q, "windows") {
+    Some(base_codec::Json::Arr(ws)) => {
+      for i in 0..<ws.length() {
+        let used = match base_codec::json_get(ws[i], "usedPercent") {
+          Some(base_codec::Json::Num(d, _)) => d
+          _ => 0.0
+        }
+        match claude_quota_number(ws[i], "resetsAt") {
+          Some(at) if used >= 100.0 && at > now_ms => return true
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+/// Whether profile `id`'s allowance is probed now (Node `#probeDue`): never one probed already, signed out or failing
+/// its check (`check_state`), or restricted; at once where none was told of this login, unless probed lately
+/// (`CLAUDE_PROBE_EVERY_MS`); by hand (`manual`), `CLAUDE_PROBE_AGAIN_MS` after the last; otherwise once what stands is
+/// `CLAUDE_PROBE_EVERY_MS` old, and not while a turn of its own runs (`active`, which tells it) or a window it says is
+/// used up has not reset.
+pub fn ClaudeTokenQuotas::probe_due(
+  self : ClaudeTokenQuotas,
+  id : String,
+  generation : Int64,
+  manual : Bool,
+  now_ms : Int64,
+  stored : Option[base_codec::Json],
+  check_state : Option[String],
+  active : Bool,
+) -> Bool {
+  if self.probing(id) {
+    return false
+  }
+  match check_state {
+    Some(s) if s == "login" || s == "failed" => return false
+    _ => ()
+  }
+  if claude_quota_restricted(stored) {
+    return false
+  }
+  let probed_at : Option[Int64] = match self.probed_at.get(id) {
+    Some((g, at)) if g == generation => Some(at)
+    _ => None
+  }
+  if manual {
+    return match probed_at {
+      Some(at) => now_ms - at >= CLAUDE_PROBE_AGAIN_MS
+      None => true
+    }
+  }
+  match self.reading(id, generation, stored) {
+    None => match probed_at {
+      Some(at) => now_ms - at >= CLAUDE_PROBE_EVERY_MS
+      None => true
+    }
+    Some(reading) => {
+      let checked = match claude_quota_number(reading, "checkedAt") {
+        Some(c) => c
+        None => 0L
+      }
+      let last = match probed_at {
+        Some(at) if at > checked => at
+        _ => checked
+      }
+      if now_ms - last < CLAUDE_PROBE_EVERY_MS {
+        return false
+      }
+      if active {
+        return false
+      }
+      // (a window used up says when it is back; one that does not is asked again as ever)
+      !claude_quota_full_until_later(reading, now_ms)
+    }
+  }
+}
+
+/// A probe of profile `id`'s login (`generation`) starts now.
+pub fn ClaudeTokenQuotas::begin_probe(self : ClaudeTokenQuotas, id : String, generation : Int64, now_ms : Int64) -> Unit {
+  self.probing.set(id, (generation, self.count_of(id)))
+  self.probed_at.set(id, (generation, now_ms))
+}
+
+/// Profile `id`'s allowance was told now (by a probe or its turns) of its login `generation`, and kept.
+pub fn ClaudeTokenQuotas::told(self : ClaudeTokenQuotas, id : String, generation : Int64) -> Unit {
+  self.told_by.set(id, generation)
+  self.told_count.set(id, self.count_of(id) + 1L)
+}
+
+/// The login generation profile `id`'s allowance was last told of (0 where none is known, as after a restart).
+pub fn ClaudeTokenQuotas::told_by(self : ClaudeTokenQuotas, id : String) -> Int64 {
+  match self.told_by.get(id) {
+    Some(g) => g
+    None => 0L
+  }
+}
+
+/// What a probe that ended leaves.
+pub enum ClaudeProbeSettled {
+  /// Something newer than the probe (signed in anew, told by its turns since, gone): what stands answers.
+  Stands
+  /// The allowance it told, over what was told of this login before: kept as read now (no `seenAt`), then `told`.
+  Told(base_codec::Json)
+  /// Nothing told: the reading of this login stands, else it is not told (`claude_token_not_told`). `true`: it failed,
+  /// so its login is checked (a token revoked says so there).
+  NotTold(Bool)
+}
+
+/// The probe of profile `id` ended with `probe` (`generation`: its login now; `exists`: the profile still is), over
+/// what is kept of it (`stored`).
+pub fn ClaudeTokenQuotas::settle_probe(
+  self : ClaudeTokenQuotas,
+  id : String,
+  generation : Int64,
+  exists : Bool,
+  probe : ClaudeProbe,
+  stored : Option[base_codec::Json],
+  now_ms : Int64,
+) -> ClaudeProbeSettled {
+  let (probed_of, count) = match self.probing.get(id) {
+    Some(p) => p
+    None => return ClaudeProbeSettled::Stands
+  }
+  self.probing.remove(id)
+  // (signed in anew meanwhile, or told since by its turns, newer than the probe)
+  if !exists || probed_of != generation || self.count_of(id) != count {
+    return ClaudeProbeSettled::Stands
+  }
+  match probe {
+    ClaudeProbe::Told(info) => match claude_rate_limit_quota(info, self.reading(id, generation, stored), now_ms) {
+      Some(q) => return ClaudeProbeSettled::Told(q)
+      None => ()
+    }
+    _ => ()
+  }
+  ClaudeProbeSettled::NotTold(
+    match probe {
+      ClaudeProbe::Failed => true
+      _ => false
+    },
+  )
+}
+
+/// What a `claude setup-token` login's allowance is where none was told of it: not told (`unsupported`), to be kept
+/// (`Some`) unless what stands (`stored`) says so already or is a restriction, which stands (`None`).
+pub fn claude_token_not_told(
+  stored : Option[base_codec::Json],
+  now_ms : Int64,
+  lang : station_ops::Lang,
+) -> Option[base_codec::Json] {
+  match stored {
+    Some(q) if json_field_str(q, "state") == Some("unsupported") || json_field_bool(q, "restricted") == Some(true) => None
+    _ => Some(make_quota_json("unsupported", [], Some(station_ops::tr(lang, "station.quota.claudeTokenUnsupported")), now_ms))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. The probe as a non-blocking child process
+// ---------------------------------------------------------------------------
+
+/// How a probe runs (real `station_sys` in production, fake in tests).
+pub struct ClaudeProbeBackend {
+  pub spawn_proc : (Int64, station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String]
+  pub close_stdin : (station_sys::ChildProcess) -> Bool
+  pub kill : (station_sys::ChildProcess, Int, Bool) -> Int
+  pub close : (station_sys::ChildProcess) -> Bool
+  pub env_all : () -> Array[String]
+  /// A fresh empty directory of its own (none: none could be made).
+  pub make_dir : () -> Option[String]
+  pub remove_dir : (String) -> Unit
+}
+
+pub fn ClaudeProbeBackend::production() -> ClaudeProbeBackend {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  ClaudeProbeBackend::{
+    spawn_proc: fn(ev_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      station_sys::proc_spawn(ev_id, opts)
+    },
+    close_stdin: fn(ch : station_sys::ChildProcess) -> Bool { ch.close_stdin() },
+    kill: fn(ch : station_sys::ChildProcess, sig : Int, group : Bool) -> Int { ch.kill(sig, group) },
+    close: fn(ch : station_sys::ChildProcess) -> Bool { ch.close() },
+    env_all: fn() -> Array[String] { station_sys::env_all() },
+    make_dir: fn() -> Option[String] {
+      let id = os_next_uuid()
+      if id.length() == 0 {
+        return None
+      }
+      let dir = nodepath::join(sep, [station_sys::tmpdir(), "stillfail-claude-probe-" + id])
+      match station_sys::mkdir_mode(dir, mode=448) {
+        station_sys::MkdirModeResult::Ok => Some(dir)
+        _ => None
+      }
+    },
+    remove_dir: fn(dir : String) -> Unit {
+      let _ = station_jobs::remove_tree_bounded(station_jobs::sys_fs(sep=sep), dir, max_entries=10000)
+    },
+  }
+}
+
+struct RunningClaudeProbe {
+  profile : String
+  event_id : Int64
+  child : station_sys::ChildProcess
+  dir : String
+  deadline_ms : Int64
+  line : Array[Byte]
+  mut skipping : Bool
+  mut told : Option[base_codec::Json]
+  mut exit : Option[station_sys::ExitStatus]
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+}
+
+/// Probes on their way, by `event_id` in `[CLAUDE_PROBE_EVENT_BASE, CLAUDE_PROBE_EVENT_END)`; each ends once (its
+/// outcome taken by `take_completed`).
+pub struct ClaudeProbeRunner {
+  pub backend : ClaudeProbeBackend
+  pub timeout_ms : Int64
+  mut next_event_id : Int64
+  running : Map[Int64, RunningClaudeProbe]
+  completed : Array[(String, ClaudeProbe)]
+}
+
+pub fn ClaudeProbeRunner::new(backend : ClaudeProbeBackend, timeout_ms : Int64 = CLAUDE_PROBE_TIMEOUT_MS) -> ClaudeProbeRunner {
+  ClaudeProbeRunner::{
+    backend: backend,
+    timeout_ms: timeout_ms,
+    next_event_id: CLAUDE_PROBE_EVENT_BASE,
+    running: Map::new(),
+    completed: [],
+  }
+}
+
+pub fn ClaudeProbeRunner::production() -> ClaudeProbeRunner {
+  ClaudeProbeRunner::new(ClaudeProbeBackend::production())
+}
+
+pub fn ClaudeProbeRunner::running_count(self : ClaudeProbeRunner) -> Int {
+  self.running.keys().length()
+}
+
+/// Run the probe of profile `profile` (its login's config directory `home`, its `token`) at `now_mono_ms`: false where
+/// it could not be started (no directory, or not spawned), which is a probe `Failed`.
+pub fn ClaudeProbeRunner::start(
+  self : ClaudeProbeRunner,
+  profile : String,
+  home : String,
+  token : String,
+  now_mono_ms : Int64,
+) -> Bool {
+  let dir = match (self.backend.make_dir)() {
+    Some(d) => d
+    None => return false
+  }
+  let ev_id = self.next_event_id
+  let next = ev_id + 1L
+  self.next_event_id = if next >= CLAUDE_PROBE_EVENT_END { CLAUDE_PROBE_EVENT_BASE } else { next }
+  let opts = station_sys::SpawnOptions::{
+    program: "claude",
+    args: claude_probe_args(),
+    env: Some(claude_probe_env((self.backend.env_all)(), home, token)),
+    cwd: dir,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  match (self.backend.spawn_proc)(ev_id, opts) {
+    Err(_) => {
+      (self.backend.remove_dir)(dir)
+      false
+    }
+    Ok(child) => {
+      // (it reads a prompt from its stdin too while that is open)
+      let _ = (self.backend.close_stdin)(child)
+      self.running.set(ev_id, RunningClaudeProbe::{
+        profile: profile,
+        event_id: ev_id,
+        child: child,
+        dir: dir,
+        deadline_ms: now_mono_ms + self.timeout_ms,
+        line: [],
+        skipping: false,
+        told: None,
+        exit: None,
+        stdout_eof: false,
+        stderr_eof: false,
+      })
+      true
+    }
+  }
+}
+
+fn RunningClaudeProbe::take_line(self : RunningClaudeProbe) -> Unit {
+  if !self.skipping && self.told.is_none() {
+    let b = Bytes::new(self.line.length())
+    for i in 0..<self.line.length() {
+      b[i] = self.line[i]
+    }
+    self.told = claude_probe_line_told(b.to_string())
+  }
+  self.line.clear()
+  self.skipping = false
+}
+
+fn RunningClaudeProbe::stdout(self : RunningClaudeProbe, data : Bytes) -> Unit {
+  for i in 0..<data.length() {
+    if data[i].to_int() == 10 {
+      self.take_line()
+    } else if !self.skipping {
+      if self.line.length() >= CLAUDE_PROBE_MAX_LINE_BYTES {
+        self.line.clear()
+        self.skipping = true
+      } else {
+        self.line.push(data[i])
+      }
+    }
+  }
+}
+
+fn ClaudeProbeRunner::finish(self : ClaudeProbeRunner, run : RunningClaudeProbe, outcome : ClaudeProbe) -> Unit {
+  self.running.remove(run.event_id)
+  let _ = (self.backend.kill)(run.child, station_sys::SIG_KILL, true)
+  let _ = (self.backend.close)(run.child)
+  (self.backend.remove_dir)(run.dir)
+  self.completed.push((run.profile, outcome))
+}
+
+/// Handle one `station_sys::SysEvent` of a probe: true where `ev_id` is in its range.
+pub fn ClaudeProbeRunner::handle_sys_event(self : ClaudeProbeRunner, ev_id : Int64, sev : station_sys::SysEvent) -> Bool {
+  if !is_claude_probe_event_id(ev_id) {
+    return false
+  }
+  let run = match self.running.get(ev_id) {
+    Some(r) => r
+    None => return true
+  }
+  match sev {
+    station_sys::SysEvent::ProcStdout(data) => run.stdout(data)
+    station_sys::SysEvent::ProcStdoutEof => {
+      if run.line.length() > 0 {
+        run.take_line()
+      }
+      run.stdout_eof = true
+    }
+    station_sys::SysEvent::ProcStderrEof => run.stderr_eof = true
+    station_sys::SysEvent::ProcExit(st) => run.exit = Some(st)
+    _ => ()
+  }
+  match run.exit {
+    Some(st) if run.stdout_eof && run.stderr_eof => {
+      let outcome = match run.told {
+        Some(info) => ClaudeProbe::Told(info)
+        None => if st.code == 0 && st.signal == 0 { ClaudeProbe::Silent } else { ClaudeProbe::Failed }
+      }
+      self.finish(run, outcome)
+    }
+    _ => ()
+  }
+  true
+}
+
+/// Kill probes past their deadline (`Timeout`, unless one told already): true where any ended.
+pub fn ClaudeProbeRunner::tick(self : ClaudeProbeRunner, now_mono_ms : Int64) -> Bool {
+  let ks = self.running.keys()
+  let mut ended = false
+  for i in 0..<ks.length() {
+    match self.running.get(ks[i]) {
+      Some(run) if now_mono_ms >= run.deadline_ms => {
+        let outcome = match run.told {
+          Some(info) => ClaudeProbe::Told(info)
+          None => ClaudeProbe::Timeout
+        }
+        self.finish(run, outcome)
+        ended = true
+      }
+      _ => ()
+    }
+  }
+  ended
+}
+
+/// The probes that ended since last asked: `(profile, outcome)`, in the order they ended.
+pub fn ClaudeProbeRunner::take_completed(self : ClaudeProbeRunner) -> Array[(String, ClaudeProbe)] {
+  let out : Array[(String, ClaudeProbe)] = []
+  for i in 0..<self.completed.length() {
+    out.push(self.completed[i])
+  }
+  self.completed.clear()
+  out
+}
+
+/// Kill every probe on its way (shutdown): none of them ends with an outcome.
+pub fn ClaudeProbeRunner::stop_all(self : ClaudeProbeRunner) -> Unit {
+  let ks = self.running.keys()
+  for i in 0..<ks.length() {
+    match self.running.get(ks[i]) {
+      Some(run) => {
+        self.running.remove(run.event_id)
+        let _ = (self.backend.kill)(run.child, station_sys::SIG_KILL, true)
+        let _ = (self.backend.close)(run.child)
+        (self.backend.remove_dir)(run.dir)
+      }
+      None => ()
+    }
+  }
+}

@@ -1297,6 +1297,28 @@ test "W17C-1 live runner protocol: ready parse, runtime prompt/steer/cancel fram
   }
 }
 
+test "claude rate_limit_event: its rate_limit_info goes to the profile's allowance, from Claude Code alone" {
+  let told = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08}}}}"
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Claude, told) {
+    ParsedAgentEvent::ClaudeRateLimit(info) => assert_str_eq(base_codec::json_stringify(info), "{\"status\":\"allowed\",\"unifiedWindows\":{\"five_hour\":{\"utilization\":0.08}}}")
+    _ => panic("expected ClaudeRateLimit")
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Claude, "{\"type\":\"rate_limit_event\",\"rate_limit_info\":[1]}") {
+    ParsedAgentEvent::ClaudeRateLimit(_) => panic("no object, nothing told")
+    _ => ()
+  }
+  match parse_agent_stdout_line(station_drivers::RuntimeKind::Pi, told) {
+    ParsedAgentEvent::ClaudeRateLimit(_) => panic("another runtime tells nothing")
+    _ => ()
+  }
+  let mgr = LiveRunnerManager::new()
+  let got : Array[String] = []
+  mgr.rate_limit_told("p0", base_codec::json_obj([]))
+  mgr.set_rate_limit(Some(fn(pid : String, info : base_codec::Json) -> Unit { got.push(pid + " " + base_codec::json_stringify(info)) }))
+  mgr.rate_limit_told("p1", base_codec::json_obj([]))
+  assert_true(got.length() == 1 && got[0] == "p1 {}", "told to the accounts once wired")
+}
+
 test "W17C-1 R2: workspace profile/CWD isolation, message envelope, Codex/ACP wire, Stop/LoginCode & stop key" {
   let parse = fn(s : String) -> base_codec::Json {
     match base_codec::json_parse(s) {

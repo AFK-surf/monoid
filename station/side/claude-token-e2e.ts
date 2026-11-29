@@ -1,9 +1,13 @@
 // A Claude subscription signed in by a token `claude setup-token` made, end to end, on a dev cloud (cloud/test/dev.ts), two
 // real stations, the owner's real core, a fake Anthropic API (what STILLFAIL_ANTHROPIC_API points the stations at) and the
 // fake claude (station/test/fake/claude.mjs): a bad token is refused and makes nothing; a good one makes a subscription
-// profile whose login is the token alone; its check is ok and its quota unsupported (not signed out); a turn on it runs on
-// CLAUDE_CODE_OAUTH_TOKEN, renewed in place; shared to B, the borrowed copy runs on the lent token and is not signed out;
-// a second token pasted over the login is handed to a turn Claude Code found expired, and with none newer that turn fails.
+// profile whose login is the token alone; its check is ok and, before any chat, its allowance is what a probe of a turn
+// of its own tells (accounts/claude-probe.ts, the fake's FAKE_PROBE: not signed out, not unsupported, the token in its
+// environment alone); a turn on it runs on CLAUDE_CODE_OAUTH_TOKEN, renewed in place, and what that turn tells of the
+// allowance (`rate_limit_event`) is its quota, seen in a chat; shared to B, the borrowed copy runs on the lent token, is
+// not signed out and shows its host's quota, told at once where a window runs out; a second token pasted over the login
+// is handed to a turn Claude Code found expired, and with none newer that turn fails; the allowance told of the first
+// token is not the second's, which is probed at once.
 //
 //   node station/side/claude-token-e2e.ts    (from a worktree with `pnpm run build:node` done in station/, an iroh relay
 //                                             (`node scripts/native.ts run iroh-relay -- iroh-relay --dev`, on :3340);
@@ -113,6 +117,8 @@ const env = (dump: string) => ({
   STILLFAIL_MB_READER: native("reader"),
   STILLFAIL_ANTHROPIC_API: `http://127.0.0.1:${ANTHROPIC_PORT}`,
   FAKE_DUMP: dump,
+  // (what the fake tells a probe of a token login's allowance: 5 hours 3%, the week 12%)
+  FAKE_PROBE: "3:12",
 });
 function makeStation(name: string, enroll: string[]): Station {
   const dir = join(WORK, name);
@@ -136,6 +142,9 @@ function run(s: Station) {
 /// (the turns', not a probe's such as `claude --version`.)
 const starts = (s: Station): { argv: string[]; env: Record<string, string>; pid: number }[] =>
   (existsSync(s.dump) ? readFileSync(s.dump, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((r) => r.argv?.includes("--input-format"));
+/// The probes of token logins' allowances the station ran (accounts/claude-probe.ts: `-p ok`, no session kept).
+const probes = (s: Station): { argv: string[]; env: Record<string, string>; pid: number }[] =>
+  (existsSync(s.dump) ? readFileSync(s.dump, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((r) => r.argv?.includes("--no-session-persistence"));
 /// Whether what a station keeps of its chats (its database) holds `text`.
 const said = (s: Station, text: string): boolean => {
   try {
@@ -281,25 +290,41 @@ rl.on("close", () => child.stdin.end());
     creds.accessToken === GOOD && !creds.refreshToken && Math.abs(creds.expiresAt - (Date.now() + day)) < 5 * 60000 && (statSync(credFile).mode & 0o777) === 0o600);
   check("the profile's config has its own home", `home ${pa.home ?? "(not in the overview)"}; on disk: ${existsSync(join(A.data, "homes", id))}`, existsSync(join(A.data, "homes", id)));
 
-  say("2. its check is ok and its quota unsupported");
+  say("2. its check is ok and, before any chat, a probe tells its allowance");
+  const used = (q: any) => (q?.windows ?? []).map((w: any) => `${w.label}=${w.usedPercent}`).join(",");
   await owner.call("profile.check", { station: addr(A), id });
   await owner.call("profile.quota", { station: addr(A), id });
   const settled = await until(async () => {
     const p = profileOn(overviewA, id);
-    return p?.check && p?.quota ? p : null;
-  }, "A's check and quota of it", 100);
-  check("A's check of it is ok", `check: ${JSON.stringify(settled.check)}`, settled.check?.state === "ok" || settled.check?.ok === true);
-  check("its quota is unsupported (not signed out, not unavailable)", `quota: ${JSON.stringify(settled.quota).slice(0, 240)}`, settled.quota?.state === "unsupported");
+    return p?.check && p?.quota?.state === "ok" ? p : null;
+  }, "A's check and probed quota of it", 100).catch(() => profileOn(overviewA, id));
+  check("A's check of it is ok", `check: ${JSON.stringify(settled?.check)}`, settled?.check?.state === "ok" || settled?.check?.ok === true);
+  check("before any chat its quota is what the probe told: ok, 5 hours 3%, weekly 12%, read now (not seen in a chat)", `quota: ${JSON.stringify(settled?.quota).slice(0, 240)}`,
+    settled?.quota?.state === "ok" && used(settled.quota) === "5 小时=3,每周=12" && settled.quota.seenAt === undefined && typeof settled.quota.checkedAt === "number");
+  const probed = probes(A);
+  const probeArgs = probed[0]?.argv ?? [];
+  check("one probe ran: Claude Code's -p, Haiku, one turn, no tools, the token in its environment and never in its arguments", `probes ${probed.length}; argv ${JSON.stringify(probeArgs).slice(0, 200)}; token in env: ${probed[0]?.env?.CLAUDE_CODE_OAUTH_TOKEN === GOOD}`,
+    probed.length === 1 && probeArgs.includes("claude-haiku-4-5-20251001") && probeArgs.includes("--max-turns") && probed[0]!.env.CLAUDE_CODE_OAUTH_TOKEN === GOOD && !JSON.stringify(probeArgs).includes(GOOD));
 
   say("3. a turn on A runs on it with the fake claude");
   const chat = await until(async () => owner.call("chat.create", { station: addr(A), runtime: "claude", model: "claude-opus-4-1", profile: id }).catch(() => null), "chat.create on A", 50);
-  await owner.call("chat.send", { station: addr(A), session: String(chat.key), text: "say:reply-one post:reply-one" });
+  await owner.call("chat.send", { station: addr(A), session: String(chat.key), text: "limits:8:17 post:reply-one" });
   await until(async () => starts(A).length > 0, "the fake claude started on A", 150);
   const envA = starts(A).at(-1)!.env;
   check("the process got CLAUDE_CODE_OAUTH_TOKEN = the token and CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH=1", `token ok: ${envA.CLAUDE_CODE_OAUTH_TOKEN === GOOD}; refresh flag: ${envA.CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH}; entrypoint ${envA.CLAUDE_CODE_ENTRYPOINT}`, envA.CLAUDE_CODE_OAUTH_TOKEN === GOOD && envA.CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH === "1");
   // The fake's post ends its turn all_done, through the station's tools (its card says "answered the question that was asked").
   await until(async () => said(A, "answered the question that was asked"), "the turn ended all_done on A", 100).catch(() => null);
   check("the turn ran to its end, all_done through the station's tools", `its card in A's store: ${said(A, "answered the question that was asked")}`, said(A, "answered the question that was asked"));
+  const toldA = await until(async () => (used(profileOn(overviewA, id)?.quota) === "5 小时=8,每周=17" ? profileOn(overviewA, id).quota : null), "A's quota told by the turn", 100).catch(() => null);
+  // (extra usage is not in the overview the core sends: read where A keeps it)
+  const keptA = JSON.parse(execFileSync("sqlite3", ["-readonly", join(A.data, "stillfail.db"), `SELECT quota_json FROM profile_status WHERE profile = '${id}'`], { encoding: "utf8" }).trim() || "null");
+  check("what the turn told (rate_limit_event) is its quota on A: ok, 5 hours 8%, weekly 17%, resets in ms, extra usage off", `overview: ${JSON.stringify(toldA).slice(0, 240)}; kept: ${JSON.stringify(keptA).slice(0, 240)}`,
+    toldA?.state === "ok" && used(toldA) === "5 小时=8,每周=17" && toldA.windows[0].resetsAt === 1795960200000 && toldA.windows[1].resetsAt === 1796313600000 && keptA?.extraUsage === false);
+  check("it says when it was last seen, apart from a reading of the provider (seenAt, in words for the app)", `seenAt ${toldA?.seenAt}; kept ${keptA?.seenAt}; in words ${JSON.stringify(toldA?.time?.seenAt ?? null).slice(0, 120)}`,
+    typeof keptA?.seenAt === "number" && toldA?.seenAt === keptA.seenAt && typeof toldA?.time?.seenAt?.ago === "string");
+  await owner.call("profile.quota", { station: addr(A), id });
+  await sleep(800);
+  check("asked again by a person within a minute of its probe, it stands, not probed again", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; probes ${probes(A).length}`, used(profileOn(overviewA, id)?.quota) === "5 小时=8,每周=17" && probes(A).length === 1);
 
   say("4. shared from A to B: the borrowed copy runs on the lent token and is not signed out");
   await owner.call("profile.share", { station: addr(A), id, on: true });
@@ -320,6 +345,13 @@ rl.on("close", () => child.stdin.end());
     const pb = profileOn(overviewB, borrowed.id);
     const signedOut = JSON.stringify([pb?.check, pb?.quota, pb?.signedOut, pb?.state]).toLowerCase().includes("signed");
     check("B's view of it, rechecked, is not signed out (quota ok or unsupported)", `check ${JSON.stringify(pb?.check)}; quota ${JSON.stringify(pb?.quota).slice(0, 200)}`, !signedOut && (pb?.check?.state === "ok" || pb?.check?.ok === true) && ["ok", "unsupported"].includes(pb?.quota?.state));
+    check("B's copy shows its host's quota as its turns told it", `quota ${JSON.stringify(pb?.quota).slice(0, 200)}`, pb?.quota?.state === "ok" && used(pb?.quota) === "5 小时=8,每周=17");
+    // A turn on A finds the 5 hours used up: the copy on B is told without being asked.
+    const full = await owner.call("chat.create", { station: addr(A), runtime: "claude", model: "claude-opus-4-1", profile: id });
+    await owner.call("chat.send", { station: addr(A), session: String(full.key), text: "limits:100:17:rejected post:full" });
+    await until(async () => used(profileOn(overviewA, id)?.quota) === "5 小时=100,每周=17", "A's 5 hours used up", 150).catch(() => null);
+    const fullB = await until(async () => (used(profileOn(overviewB, borrowed.id)?.quota) === "5 小时=100,每周=17" ? profileOn(overviewB, borrowed.id).quota : null), "B told of it", 150).catch(() => null);
+    check("refused for its 5 hours on A: used up on A, and B's copy told so without asking", `A: ${used(profileOn(overviewA, id)?.quota)}; B: ${used(profileOn(overviewB, borrowed.id)?.quota)}`, used(profileOn(overviewA, id)?.quota) === "5 小时=100,每周=17" && fullB !== null);
   }
 
   say("5. a second token pasted over the login: a turn found expired is handed it; with no newer one it fails");
@@ -346,6 +378,13 @@ rl.on("close", () => child.stdin.end());
   await owner.call("profile.loginToken", { station: addr(A), id, token: NEXT });
   const creds2 = JSON.parse(readFileSync(credFile, "utf8")).claudeAiOauth;
   check("profile.loginToken replaces the login", `accessToken is the second: ${creds2.accessToken === NEXT}; refreshToken ${JSON.stringify(creds2.refreshToken)}; expiresAt-now ${((creds2.expiresAt - Date.now()) / 86400000).toFixed(2)}d`, creds2.accessToken === NEXT && !creds2.refreshToken);
+  const anew = await until(async () => {
+    const q = profileOn(overviewA, id)?.quota;
+    return probes(A).length > 1 && q?.state === "ok" && q.seenAt === undefined ? q : null;
+  }, "A's quota after the new token", 100).catch(() => null);
+  const newProbe = probes(A).at(-1);
+  check("signed in anew, nothing the first token told stands: probed at once on the new token, 5 hours 3%, weekly 12%, not seen in a chat", `quota: ${JSON.stringify(profileOn(overviewA, id)?.quota).slice(0, 200)}; probes ${probes(A).length}; on the new token: ${newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT}`,
+    anew !== null && used(anew) === "5 小时=3,每周=12" && newProbe?.env?.CLAUDE_CODE_OAUTH_TOKEN === NEXT);
   const mark = told(A).length;
   await owner.call("chat.send", { station: addr(A), session: String(warm.key), text: "expired" });
   await until(async () => told(A).slice(mark).includes(NEXT), "the station handed the new token", 150).catch(() => null);

@@ -1294,7 +1294,7 @@ pub fn ActorsGen::routed(
             Some(ev) => Some(base_codec::json_obj([("type", sessions_core::jstr("live")), ("event", ev)]))
             None => None
           }
-        } else if ev_type == "renew" || ev_type == "kept" || ev_type == "answered" || ev_type == "usage" {
+        } else if ev_type == "renew" || ev_type == "kept" || ev_type == "answered" || ev_type == "usage" || ev_type == "rateLimit" {
           None
         } else {
           Some(event)

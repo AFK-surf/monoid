@@ -269,7 +269,8 @@ export class Accounts {
     if (at !== undefined) {
       // Read again since: what it says now counts, except when its windows remain full (an overage-credit account that
       // actually hit a provider rate limit stays spent until a window refills, an explicit reset clears it, or SPENT_FOR_MS).
-      const checked = health.quota?.checkedAt;
+      // Only a reading of the allowance says so: one that cannot tell it (`unsupported`, say) is not one.
+      const checked = health.quota?.state === "ok" ? health.quota.checkedAt : undefined;
       if ((typeof checked === "number" && checked > at && (!overageCredits(health.quota) || withinWindows(health.quota, now))) || now - at > SPENT_FOR_MS) this.spent.delete(key);
       else health.spent = true;
     }
@@ -376,6 +377,11 @@ export class Accounts {
     const named = (s: { named: string; ran: string | null }) =>
       runs === null ? s.ran === null : (s.ran !== null && sameModel(runs, s.ran)) || modelWords(s.named).every((w) => modelWords(modelKey(runs)).includes(w));
     return kept.filter(named).at(-1)?.at;
+  }
+
+  /// Whether a turn runs on profile `id` here now (`active`, else every session with a process).
+  profileActive(id: string): boolean {
+    return (this.deps.active ? this.deps.active() : this.deps.running()).includes(id);
   }
 
   /// Effective configured concurrency cap across all profiles sharing the same underlying account as `id`:

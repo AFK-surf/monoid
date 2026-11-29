@@ -54,6 +54,12 @@ priv struct SettingsFixture {
   mut new_login : Bool
   /// The station takes a Claude token pasted for a sign-in (overview `claudeTokenSignIn`; settings-claude-token).
   mut claude_token : Bool
+  /// …and its subscription's allowance is what its turns told, when they were last seen (quota `seenAt`;
+  /// settings-claude-token-seen)
+  mut claude_token_seen : Bool
+  /// …and its subscription, signed in with a token, has its allowance told by nothing yet, no probe nor turn (quota
+  /// `unsupported` and its words; settings-claude-token-unread)
+  mut claude_token_unread : Bool
   /// a new profile's draft at a key's form with a region and a protocol to choose (settings-new-profile-key)
   mut new_key : Bool
   /// Claude 主账号's trouble: "" none, "quota" its allowance unreadable (settings-profile-quota-failed), "verify" its
@@ -246,6 +252,8 @@ let fx : SettingsFixture = {
   login_station: false,
   new_login: false,
   claude_token: false,
+  claude_token_seen: false,
+  claude_token_unread: false,
   new_key: false,
   trouble: "",
   vault_off: false,
@@ -685,6 +693,8 @@ fn fixture_reset() -> Unit {
   fx.login_station = false
   fx.new_login = false
   fx.claude_token = false
+  fx.claude_token_seen = false
+  fx.claude_token_unread = false
   fx.new_key = false
   fx.trouble = ""
   fx.vault_off = false
@@ -1285,6 +1295,14 @@ pub fn fixture_page(mode : String) -> String {
     // the station takes a Claude token pasted for a sign-in: a subscription's page, signed in, or its sign-in failed; a new
     // subscription's
     "settings-claude-token" => fx.claude_token = true
+    "settings-claude-token-seen" => {
+      fx.claude_token = true
+      fx.claude_token_seen = true
+    }
+    "settings-claude-token-unread" => {
+      fx.claude_token = true
+      fx.claude_token_unread = true
+    }
     "settings-claude-token-login" => {
       fx.claude_token = true
       fx.login = "failed"
@@ -1549,7 +1567,7 @@ pub fn fixture_page(mode : String) -> String {
       "adb:"
     // the second station a phone is lent to, its first paired already
     "settings-adb-second" => "adb:ws1/st2"
-    "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-login" =>
+    "settings-profile-menu" | "settings-profile-lower" | "settings-profile-share" | "settings-profile-login" | "settings-profile-login-failed" | "settings-profile-login-station" | "settings-claude-token" | "settings-claude-token-seen" | "settings-claude-token-unread" | "settings-claude-token-login" =>
       "profile:ws1/st1#cc"
     "settings-new-profile" | "settings-new-profile-hermes" | "settings-new-profile-colab" | "settings-new-profile-google-colab-ways" | "settings-new-profile-google-vertex-ways" | "settings-new-profile-google-vertex-key" | "settings-new-profile-colab-login" | "settings-new-profile-stations" | "settings-new-profile-login" | "settings-new-profile-login-token" | "settings-new-profile-anthropic-ways" | "settings-new-profile-anthropic-ways-token" | "settings-new-profile-login-station" | "settings-new-profile-key" | "settings-new-profile-google" | "settings-new-profile-google-ways"
     | "settings-new-profile-google-code" | "settings-new-profile-google-plan" | "settings-new-profile-google-project" => "new-profile:ws1/st1"
@@ -1724,16 +1742,30 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
     "available": ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"],
     "usesText": "Claude Code",
     "check": obj([("state", str("ok")), ("detail", str("可用，订阅有效")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))]),
-    "quota": obj([
-      ("state", str("ok")),
-      (
-        "windows",
-        Json::array(fx_quota_windows()),
-      ),
-      ..(if id == "cc" { fx_cc_resets() } else { [] }),
-      ("checkedAt", Json::number(0.0)),
-      ("time", obj([("checkedAt", stamp_of("3 分钟前"))])),
-    ]),
+    // (as the station says it: station.quota.claudeTokenUnsupported)
+    "quota": if id == "cc" && fx.claude_token_unread {
+      obj([
+        ("state", str("unsupported")),
+        ("windows", []),
+        ("detail", str("还没拿到这个账号的额度，对话后会显示；改用浏览器登录可查看完整额度")),
+        ("checkedAt", Json::number(0.0)),
+      ])
+    } else {
+      obj([
+        ("state", str("ok")),
+        (
+          "windows",
+          Json::array(fx_quota_windows()),
+        ),
+        ..(if id == "cc" && !fx.claude_token_seen { fx_cc_resets() } else { [] }),
+        ("checkedAt", Json::number(0.0)),
+        ..(if id == "cc" && fx.claude_token_seen { [("seenAt", Json::number(0.0))] } else { [] }),
+        (
+          "time",
+          obj([("checkedAt", stamp_of("3 分钟前")), ..(if id == "cc" && fx.claude_token_seen { [("seenAt", stamp_of("8 分钟前"))] } else { [] })]),
+        ),
+      ])
+    },
   }
   for kv in more {
     p[kv.0] = kv.1

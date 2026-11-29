@@ -547,7 +547,7 @@ test("Agents stdout protocol: mb-agents.ts #said() handles all 8 frame types and
 // ── MB reader source SHA-256 drift manifest (alerts when MoonBit reader changes without Pion sync) ──
 
 const MB_READER_SHA256_MANIFEST: Record<string, string> = {
-  "actors.mbt": "c49eaf21d4ec43a2bb9ebbd6913a4747e4ea388e6ae7eea0f4277b36b7aed234",
+  "actors.mbt": "da07023e31b234f4f825e9e9e359322dc3172010b784d05e3674920be7bb2a09",
   "actor_base.mbt": "185a1015d8625ff90beea0c68d7f1f352b1f132085efa561799872e029393344",
   "actor_store.mbt": "ff1a2ed085f37d4db234e76c29aea86f563aaa219bd5b148871064cd602313cd",
   "actor_run.mbt": "d19f7f9d5b14a2c2e948c9a32f6701cc14bd13184ae62440d550f42fa750de12",
@@ -559,7 +559,7 @@ const MB_READER_SHA256_MANIFEST: Record<string, string> = {
   "remote_target.mbt": "93e88867ed80e83381784ad7b31ce5087791a91b5f72217774ca043f617f8741",
   "dirsync.mbt": "204b1f22ad9c7dea337572cfc0d4299fc4aed4e61d2c3624f1339b4ba3a32ddd",
   "dirsync_source.mbt": "6ed43f5b6c8103122e204d905a861414c839008153310603fae09f7ceb32c920",
-  "agents.mbt": "be1e2d950cc9d2b6355b7616a3c1339ad03406b4a80091bb2b1cf023727365c9",
+  "agents.mbt": "6955b2442708c79bd177502b81114c871c37b19ccca88935656676909d9c495c",
   "agents_codex.mbt": "6373ec1a5bab52bf12abe59206c081204fd3384d5a48fd457d0ad88e69f6a269",
   "agents_own.mbt": "af611cab4213a0f4a134d65a33435c344115c19f4777c1349016a38497d5e6ae",
 };

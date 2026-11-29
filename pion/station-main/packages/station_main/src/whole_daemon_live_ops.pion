@@ -64,6 +64,9 @@ pub enum AsyncAdminOpKind {
   ClaudeTokenNew(String)
   /// `POST /profiles/:id/login-token`: `(profile_id, token)` checked, then the profile's login is replaced.
   ClaudeTokenGive(String, String)
+  /// `POST /profiles/:id/quota` of a `claude setup-token` login waiting on its probe: `(profile_id)`, answered when it
+  /// ends (`live_claude_probes_ended`), with no HTTP of its own.
+  ClaudeTokenProbe(String)
   WorkspaceJoin(Int64)
   ProjectRenameMerge(Int64)
 }
@@ -84,7 +87,7 @@ pub struct AsyncAdminHttpState {
   pub body_chunks : Array[Bytes]
   pub mut total_bytes : Int
   pub max_bytes : Int
-  pub deadline_ms : Int64
+  pub mut deadline_ms : Int64
   pub mut idem_claim : Option[(String, String)]
 }
 
@@ -587,12 +590,9 @@ pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState,
     lock_base: None,
     lock_proof: None,
   }
+  // A token `claude setup-token` made cannot ask its provider: Claude Code tells it, where a probe is due.
   if rt == "claude" && live_claude_token_login_of(ctx, entry, profile_id) {
-    let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(station_ops::Lang::En, "station.quota.claudeTokenUnsupported")), host_shim::wall_ms())
-    match live_save_quota_or_err(st, profile_id, q, host_shim::wall_ms(), req_seq) {
-      Ok(_) => ()
-      Err(_) => ()
-    }
+    let _ = live_claude_token_quota(ctx, st, entry, profile_id, false, station_ops::station_lang())
     return
   }
   if rt == "claude" {
@@ -1394,22 +1394,238 @@ fn live_claude_token_login_of(ctx : DaemonCtx, entry : base_codec::Json, id : St
 }
 
 /// `afterSignIn` of a profile whose login just changed: stale quota reads are outdated, what was read of the login
-/// before is cleared, and the allowance is asked anew (a token login says it is not told).
-pub fn live_after_sign_in(ctx : DaemonCtx, st : WholeRuntimeState, pid : String) -> Unit {
+/// before is cleared (`not_told`: a token pasted over a login, said not told at once, so nothing of the login before
+/// survives a restart), and the allowance is asked anew (a token login's probed at once).
+pub fn live_after_sign_in(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  pid : String,
+  not_told~ : Option[station_ops::Lang] = None,
+) -> Unit {
   let prev_g = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
   st.quota_generations.set(pid, prev_g + 1L)
-  match st.core.store.require_open() {
-    Ok(sst) => {
-      let _ = sst.db.run(
-        "UPDATE profile_status SET quota_json = NULL, quota_at = NULL WHERE profile = ?1",
-        [base_codec::json_str(pid)],
-      )
+  match not_told {
+    Some(lang) => {
+      let now_w = host_shim::wall_ms()
+      let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(lang, "station.quota.claudeTokenUnsupported")), now_w)
+      let _ = live_save_quota_or_err(st, pid, q, now_w, live_next_quota_seq(st, pid))
     }
-    Err(_) => ()
+    None => match st.core.store.require_open() {
+      Ok(sst) => {
+        let _ = sst.db.run(
+          "UPDATE profile_status SET quota_json = NULL, quota_at = NULL WHERE profile = ?1",
+          [base_codec::json_str(pid)],
+        )
+      }
+      Err(_) => ()
+    }
   }
   st.core.api.hooks.pace_cache.mark_quotas_dirty()
   st.core.api.events.overview_changed("profiles")
   trigger_post_login_profile_quota(ctx, st, pid)
+}
+
+/// What stands of a `claude setup-token` login's allowance where no probe asks it now (Node `#reading ?? #notTold`):
+/// the reading of its login now, else not told (`unsupported`, kept so once; a restriction stands).
+fn live_claude_token_standing(
+  st : WholeRuntimeState,
+  pid : String,
+  generation : Int64,
+  stored : Option[base_codec::Json],
+  lang : station_ops::Lang,
+) -> Result[Option[base_codec::Json], station_http::HttpResponse] {
+  match st.claude_tokens.reading(pid, generation, stored) {
+    Some(r) => return Ok(Some(r))
+    None => ()
+  }
+  let now_w = host_shim::wall_ms()
+  match station_whole::claude_token_not_told(stored, now_w, lang) {
+    Some(q) => match live_save_quota_or_err(st, pid, q, now_w, live_next_quota_seq(st, pid)) {
+      Ok(_) => Ok(Some(q))
+      Err(resp) => Err(resp)
+    }
+    None => Ok(stored)
+  }
+}
+
+/// The allowance of a local `claude setup-token` login, which cannot ask /api/oauth/usage (Node `#tokenQuota`): what was
+/// told of this login stands, and Claude Code is asked to tell it again by a probe (`station_whole::ClaudeProbeRunner`)
+/// only where one is due (`ClaudeTokenQuotas::probe_due`; `manual`: a person asks). `Ok(Some(q))`: answered now;
+/// `Ok(None)`: a probe is on its way (`live_claude_probes_ended` answers). Never a question unanswered.
+fn live_claude_token_quota(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  entry : base_codec::Json,
+  pid : String,
+  manual : Bool,
+  lang : station_ops::Lang,
+) -> Result[Option[base_codec::Json], station_http::HttpResponse] {
+  let generation = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
+  let stored = station_whole::load_profile_quota_sql(st.core.store, pid)
+  // (a person asking while a probe is on its way is answered by that one)
+  if manual && st.claude_tokens.probing(pid) {
+    return Ok(None)
+  }
+  let now_w = host_shim::wall_ms()
+  // (no check state is kept here: a login signed out has no credentials to probe with)
+  let due = st.claude_tokens.probe_due(pid, generation, manual, now_w, stored, None, st.live_runners.profile_active(pid))
+  if !due {
+    return live_claude_token_standing(st, pid, generation, stored, lang)
+  }
+  let token = match live_read_claude_creds(ctx, entry, pid) {
+    Some((t, _, _, _)) => t
+    None => return live_claude_token_standing(st, pid, generation, stored, lang)
+  }
+  st.claude_tokens.begin_probe(pid, generation, now_w)
+  if st.claude_probes.start(pid, live_profile_home_path(ctx, entry, pid), token, host_shim::now_ms()) {
+    return Ok(None)
+  }
+  match live_claude_probe_settle(ctx, st, pid, station_whole::ClaudeProbe::Failed) {
+    Some(q) => Ok(Some(q))
+    None => live_claude_token_standing(st, pid, generation, stored, lang)
+  }
+}
+
+/// What the probe of profile `pid` that ended with `probe` leaves of its allowance (kept), and answers.
+fn live_claude_probe_settle(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  pid : String,
+  probe : station_whole::ClaudeProbe,
+) -> Option[base_codec::Json] {
+  let generation = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
+  let exists = live_find_profile_by_id(ctx.config_file.raw(), pid).is_some()
+  let stored = station_whole::load_profile_quota_sql(st.core.store, pid)
+  let now_w = host_shim::wall_ms()
+  match st.claude_tokens.settle_probe(pid, generation, exists, probe, stored, now_w) {
+    station_whole::ClaudeProbeSettled::Stands => stored
+    station_whole::ClaudeProbeSettled::Told(q) => match live_save_quota_or_err(st, pid, q, now_w, live_next_quota_seq(st, pid)) {
+      Ok(_) => {
+        st.claude_tokens.told(pid, generation)
+        Some(q)
+      }
+      Err(_) => stored
+    }
+    station_whole::ClaudeProbeSettled::NotTold(failed) => {
+      if failed {
+        // (Node has the login checked here; this station keeps no login check to run)
+        ctx.log("[accounts] claude allowance probe failed for profile " + pid)
+      }
+      match live_claude_token_standing(st, pid, generation, stored, station_ops::station_lang()) {
+        Ok(q) => q
+        Err(_) => stored
+      }
+    }
+  }
+}
+
+/// Probes that ended: what each leaves is kept, and the requests waiting on it answered with it.
+pub fn live_claude_probes_ended(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Unit {
+  let ended = st.claude_probes.take_completed()
+  for i in 0..<ended.length() {
+    let (pid, probe) = ended[i]
+    let answer = live_claude_probe_settle(ctx, st, pid, probe)
+    let sids = match st.claude_probe_waiters.get(pid) {
+      Some(xs) => xs
+      None => []
+    }
+    st.claude_probe_waiters.remove(pid)
+    for k in 0..<sids.length() {
+      let sid = sids[k]
+      match st.admin_streams.get(sid) {
+        Some(astream) => match astream.mode {
+          AdminStreamMode::WaitingAsyncOp(async_st) => match async_st.op {
+            AsyncAdminOpKind::ClaudeTokenProbe(waits_on) if waits_on == pid => {
+              astream.mode = AdminStreamMode::Done
+              let body = match answer {
+                Some(q) => q
+                None => station_whole::make_quota_json("unavailable", [], None, host_shim::wall_ms())
+              }
+              let resp = finish_idem_claim(st, async_st, station_api::json_ok(body))
+              if sid < 0L {
+                st.admin_streams.remove(sid)
+              } else {
+                send_resp(ctx, sid, resp)
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+/// Request `state` waits on the probe of profile `pid` (one on its way): answered when it ends, or timed out.
+fn live_wait_claude_probe(st : WholeRuntimeState, state : AsyncAdminHttpState, pid : String) -> Unit {
+  state.op = AsyncAdminOpKind::ClaudeTokenProbe(pid)
+  state.inflight_call_id = 0L
+  state.deadline_ms = host_shim::now_ms() + station_whole::CLAUDE_PROBE_TIMEOUT_MS + 15000L
+  let sids = match st.claude_probe_waiters.get(pid) {
+    Some(xs) => xs
+    None => {
+      let xs : Array[Int64] = []
+      st.claude_probe_waiters.set(pid, xs)
+      xs
+    }
+  }
+  sids.push(state.sid)
+}
+
+/// A request waiting on a probe is gone (disconnected, timed out): the probe goes on.
+fn live_unwait_claude_probe(st : WholeRuntimeState, pid : String, sid : Int64) -> Unit {
+  match st.claude_probe_waiters.get(pid) {
+    Some(xs) => {
+      let kept : Array[Int64] = []
+      for i in 0..<xs.length() {
+        if xs[i] != sid {
+          kept.push(xs[i])
+        }
+      }
+      if kept.length() == 0 {
+        st.claude_probe_waiters.remove(pid)
+      } else {
+        st.claude_probe_waiters.set(pid, kept)
+      }
+    }
+    None => ()
+  }
+}
+
+/// What `claude -p` told of its account's allowance as a turn on profile `pid` ran (its `rate_limit_event`'s
+/// `rate_limit_info`): the allowance of a local login that cannot ask it (`claude setup-token`'s), kept as read now
+/// (Node `claudeRateLimit`). Any other login's is asked as ever, and a borrowed one's is its host's.
+pub fn live_claude_rate_limit(ctx : DaemonCtx, st : WholeRuntimeState, pid : String, info : base_codec::Json) -> Unit {
+  let entry = match live_find_profile_by_id(ctx.config_file.raw(), pid) {
+    Some(e) => e
+    None => return
+  }
+  let creds = fn() -> Option[String] {
+    live_read_cred_file_capped(nodepath::join(ctx.sep, [live_profile_home_path(ctx, entry, pid), ".credentials.json"]))
+  }
+  if !station_whole::claude_rate_limit_told_here(entry, creds) {
+    return
+  }
+  let generation = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
+  let told_by = st.claude_tokens.told_by(pid)
+  let now_w = host_shim::wall_ms()
+  let told = match station_whole::claude_rate_limit_kept(info, station_whole::load_profile_quota_sql(st.core.store, pid), told_by == generation, now_w) {
+    Some(q) => q
+    None => return
+  }
+  // (a newer sequence: a read of it still on its way answers with this one, live_can_apply_quota_seq; a probe on its
+  // way is not kept over it, `ClaudeTokenQuotas::told`)
+  let req_seq = live_next_quota_seq(st, pid)
+  match live_save_quota_or_err(st, pid, told, now_w, req_seq) {
+    Ok(_) => st.claude_tokens.told(pid, generation)
+    Err(_) => ()
+  }
 }
 
 /// Start the non-blocking token check of `POST /profiles/claude-token` (`give_to == None`) or
@@ -1604,12 +1820,35 @@ pub fn try_intercept_async_accounts_op(
           }
         }
       }
-      // A token `claude setup-token` made may not read the account's allowance: not asked.
+      // A token `claude setup-token` made may not read the account's allowance (its quota read answers `unsupported`
+      // with no question asked): Claude Code tells it, where a probe is due.
       if live_claude_token_login_of(ctx, entry, id) {
-        let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.claudeTokenUnsupported")), now_w)
-        match live_save_quota_or_err(st, id, q, now_w, req_seq) {
-          Ok(_) => return Some(Err(station_api::json_ok(q)))
+        match live_claude_token_quota(ctx, st, entry, id, true, ops_lang) {
+          Ok(Some(q)) => return Some(Err(station_api::json_ok(q)))
           Err(db_resp) => return Some(Err(db_resp))
+          Ok(None) => {
+            let waiting = AsyncAdminHttpState::{
+              sid: sid,
+              conn_id: conn_id,
+              method_name: method_name,
+              norm_path: norm_path,
+              op: AsyncAdminOpKind::ClaudeTokenProbe(id),
+              viewer: viewer,
+              lang: lang,
+              tok_open: ACCOUNTS_TOK_HTTP_OPEN,
+              tok_read: ACCOUNTS_TOK_HTTP_READ,
+              inflight_call_id: 0L,
+              stream_id: None,
+              status: 0,
+              body_chunks: [],
+              total_bytes: 0,
+              max_bytes: 0,
+              deadline_ms: 0L,
+              idem_claim: idem_claim,
+            }
+            live_wait_claude_probe(st, waiting, id)
+            return Some(Ok(waiting))
+          }
         }
       }
       let ver = live_claude_version(ctx, st)
@@ -1756,6 +1995,9 @@ pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : As
     AsyncAdminOpKind::WorkspaceJoin(join_id) => {
       detach_durable_join_waiter(st, join_id)
       return
+    }
+    AsyncAdminOpKind::ClaudeTokenProbe(pid) => {
+      live_unwait_claude_probe(st, pid, state.sid)
     }
     AsyncAdminOpKind::ProjectRenameMerge(op_num) => {
       detach_durable_project_op_waiter(st, op_num)
@@ -2415,7 +2657,7 @@ fn live_complete_claude_token_give(
     Ok(_) => ()
     Err(e) => return station_api::json_error(e.status, e.message)
   }
-  live_after_sign_in(ctx, st, id)
+  live_after_sign_in(ctx, st, id, not_told=Some(ops_lang))
   live_claude_token_overview(st, state, id)
 }
 
@@ -2876,11 +3118,23 @@ fn complete_async_admin_op(
               // A token with no leave to read the account (`claude setup-token`'s, asked of before it was known for one):
               // not refused, its allowance is only not told.
               if provider_kind == "claude" && station_whole::claude_usage_scope_insufficient(status, text) {
-                let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.claudeTokenUnsupported")), now_w)
-                return Some(finish_idem_claim(st, state, match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
-                  Ok(_) => station_api::json_ok(q)
-                  Err(db_resp) => db_resp
-                }))
+                match live_find_profile_by_id(ctx.config_file.raw(), profile_id) {
+                  Some(entry) => match live_claude_token_quota(ctx, st, entry, profile_id, state.sid >= 0L, ops_lang) {
+                    Ok(Some(q)) => return Some(finish_idem_claim(st, state, station_api::json_ok(q)))
+                    Err(db_resp) => return Some(finish_idem_claim(st, state, db_resp))
+                    Ok(None) => {
+                      live_wait_claude_probe(st, state, profile_id)
+                      return None
+                    }
+                  }
+                  None => {
+                    let q = station_whole::make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.claudeTokenUnsupported")), now_w)
+                    return Some(finish_idem_claim(st, state, match live_save_quota_or_err(st, profile_id, q, now_w, req_seq) {
+                      Ok(_) => station_api::json_ok(q)
+                      Err(db_resp) => db_resp
+                    }))
+                  }
+                }
               }
               // Claude 401 or non-blocked 403 -> attach/start detached background OAuth refresh!
               if provider_kind == "claude" && !retried_refresh && (status == 401 || (status == 403 && !station_whole::accounts_is_blocked_text(text))) {
@@ -3357,7 +3611,7 @@ fn complete_async_admin_op(
       }
     }
 
-    AsyncAdminOpKind::WorkspaceJoin(_) | AsyncAdminOpKind::ProjectRenameMerge(_) => {
+    AsyncAdminOpKind::WorkspaceJoin(_) | AsyncAdminOpKind::ProjectRenameMerge(_) | AsyncAdminOpKind::ClaudeTokenProbe(_) => {
       station_api::json_error(500, "unexpected durable op completion on generic HTTP stream")
     }
   }
