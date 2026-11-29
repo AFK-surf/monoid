@@ -152,15 +152,16 @@ for t in $targets; do
         ;;
     esac
   fi
-  # A test's functions (its *_test.mbt's, *_wbtest.mbt's) in units of their own (mbc's test.<unit>), plus app-layer
-  # units (MBC_TEST_OPT_UNITS: sfbase/sfpages/sfdesk/sfapp/sfreplay), compile at -O1 in every program at its own level
-  # (mbc's MBC_TEST_OPT), on branches as on main so merged branches' units hit main's store: touching sfbase (e.g.
-  # words.txt/strings_*.mbt) rebuilds ~300-435 app-layer units, which took 106-122 s at -O2 on fast runners and pushed
-  # app build past its 227 s cut on slower runners (fork-pr-9354, 46287107115, 2026-11-29). The hot rendering/layout
-  # framework (ui_ and stillfail_sfgraphic_) stays at -O2 so test runtimes keep full speed, and unchanged app units
-  # still hit existing -O2 store entries via alt_argv.
+  # A test's functions (its *_test.mbt's, *_wbtest.mbt's) in units of their own (mbc's test.<unit>) compile at -O1 in
+  # every program at its own level (mbc's MBC_TEST_OPT). App-layer units (MBC_LIGHT_UNITS: sfbase/sfpages/sfdesk/sfapp/
+  # sfreplay) compile at -O0 on branches as on main so merged branches' units hit main's store: touching sfbase (e.g.
+  # words.txt/strings_*.mbt) rebuilds ~330-594 app-layer units, which took 106-122 s at -O2 on fast runners and still
+  # took 153 s at -O1 on a slower 4-core runner, pushing app build past its 229 s cut (fork-pr-9354, 46292638945,
+  # 2026-11-29). Keeping the hot rendering/layout framework (ui_ and stillfail_sfgraphic_) at -O2 cuts app-layer C
+  # compile time by ~57% vs -O1 (-75% vs -O2) and shrinks sfapp.whitebox_test.exe by ~100 MB with no net runtime
+  # regression across heavy whitebox suites, while unchanged app units still hit existing -O2 store entries via alt_argv.
   export MBC_TEST_OPT=${MBC_TEST_OPT:--O1}
-  export MBC_TEST_OPT_UNITS=${MBC_TEST_OPT_UNITS:-"stillfail_sfbase stillfail_sfpages stillfail_sfdesk stillfail_sfapp stillfail_sfreplay"}
+  export MBC_LIGHT_UNITS=${MBC_LIGHT_UNITS:-"stillfail_sfbase stillfail_sfpages stillfail_sfdesk stillfail_sfapp stillfail_sfreplay"}
   out=$(mktemp)
   # Built first on its own (TIMES=1, as CI's: each said with how long it took; its errors shown by the run), then run.
   s=$(date +%s)

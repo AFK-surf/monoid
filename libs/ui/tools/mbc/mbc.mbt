@@ -867,15 +867,16 @@ fn is_init(unit : Bytes) -> Bool {
 }
 
 ///|
-/// Whether a unit filename matches an entry in MBC_TEST_OPT_UNITS: either as an explicit trailing-underscore prefix
-/// (e.g. `foo_` matches `foo_*.c`) or as a package unit label (e.g. `foo` matches single-chunk `foo.c` and multi-chunk
-/// `foo_*.c`, without matching `foobar.c`). Unlike MBC_LIGHT_UNITS (which compiles at init_flags / -O0), matched units
-/// compile at MBC_TEST_OPT and still try the program's own level (flags) from MBC_STORE first via alt_argv.
+/// Whether a unit filename matches an entry in MBC_LIGHT_UNITS or MBC_TEST_OPT_UNITS: an exact `.c` unit name
+/// (e.g. `foo.c`), an explicit trailing-underscore prefix (e.g. `foo_` matches `foo_*.c`), or a package unit label
+/// (e.g. `foo` matches single-chunk `foo.c` and multi-chunk `foo_*.c`, without matching `foobar.c`).
 fn matches_unit_label(unit : Bytes, entry : Bytes) -> Bool {
   if entry.length() == 0 {
     return false
   }
-  if entry[entry.length() - 1] == b'_' {
+  if ends(entry, b".c") {
+    unit == entry
+  } else if entry[entry.length() - 1] == b'_' {
     starts(unit, entry)
   } else {
     unit == cat([entry, b".c"]) || starts(unit, cat([entry, b"_"]))
@@ -919,11 +920,13 @@ fn is_data(unit : Bytes) -> Bool {
 }
 
 ///|
-/// MBC_LIGHT_UNITS lists unit name prefixes that use the init optimization level.
+/// MBC_LIGHT_UNITS lists exact `.c` unit names, trailing-underscore prefixes, or package labels (matched via
+/// matches_unit_label) that use the init optimization level (-O0 / /Od) while still preferring the program's own level
+/// from MBC_STORE via alt_argv.
 fn is_light_unit(unit : Bytes) -> Bool {
   match getenv("MBC_LIGHT_UNITS") {
     Some(list) =>
-      split_words(list).iter().any(fn(prefix) { prefix.length() > 0 && starts(unit, prefix) })
+      split_words(list).iter().any(fn(entry) { matches_unit_label(unit, entry) })
     None => false
   }
 }
