@@ -1018,3 +1018,87 @@ test "frosted material suppresses pressed droplet blobs on segmented control and
   @ui.set_glass_material(Liquid)
   set_dark(None)
 }
+
+///|
+test "liquid_segmented_node(glass_track=false): held lens matches iOS 27 45pt height (+13pt) and +20pt width overhang" {
+  for dark in [false, true] {
+    let seg_idx = @signals.signal(0)
+    let t = glass_case(dark, false, fn(page) {
+      liquid_segmented_node(
+        page,
+        fn() { ["Day", "Week", "Month"] },
+        fn() { seg_idx.get() },
+        fn(i) { seg_idx.set(i) },
+        width=330.0,
+        height=32.0,
+        glass_track=false,
+      )
+      |> ignore
+    })
+    t.run_for(glass_springs_out)
+    // 1. Resting state: 0 glass instances.
+    assert_eq(t.drawn_glass().length(), 0, msg="dark=\{dark}: rest must draw 0 glass instances")
+    assert_eq(t.audit(), [], msg="dark=\{dark}: rest audit must be empty")
+
+    // 2. Hold "Day" to full lift (p = 1.0): verify 45pt height (+13pt), +20pt width, 7pt left / 6.5pt top overhang, laid == 0.
+    let r0 = t.get(Tab, label="Day").rect
+    let track_left = r0.0 - ctrl_seg_pad
+    let track_top = r0.1 - ctrl_seg_pad
+    let cx = r0.0 + r0.2 / 2.0
+    let cy = r0.1 + r0.3 / 2.0
+    t.press_at(cx, cy)
+    t.run_for(glass_ctrl_hold_ms)
+    t.tree_frames_from_now()
+    t.run_for(glass_springs_out)
+    for f in t.tree_frames() {
+      assert_eq(f.laid, 0, msg="dark=\{dark}: holding liquid_segmented_node must not relayout: \{Repr(f)}")
+    }
+    let insts = t.drawn_instances()
+    let mut last_glyph_idx = -1
+    let mut lens_idx = -1
+    let mut lens_x = 0.0
+    let mut lens_y = 0.0
+    let mut lens_w = 0.0
+    let mut lens_h = 0.0
+    for idx, inst in insts {
+      if inst[5] == 1.0 {
+        last_glyph_idx = idx
+      } else if inst[5] == 6.0 && inst[14] == 0.0 {
+        lens_idx = idx
+        lens_x = inst[0]
+        lens_y = inst[1]
+        lens_w = inst[2]
+        lens_h = inst[3]
+      }
+    }
+    assert_true(last_glyph_idx >= 0, msg="dark=\{dark}: must draw label glyphs")
+    assert_true(
+      lens_idx > last_glyph_idx,
+      msg="dark=\{dark}: clear lens (idx=\{lens_idx}) must draw AFTER text glyphs (last=\{last_glyph_idx})",
+    )
+    assert_true(
+      (lens_h - 45.0).abs() < 0.5,
+      msg="dark=\{dark}: held lens height \{lens_h} must match iOS 27 45.0pt (32 + 13)",
+    )
+    assert_true(
+      (lens_w - (r0.2 + 20.0)).abs() < 0.5,
+      msg="dark=\{dark}: held lens width \{lens_w} must match thumb \{r0.2} + 20.0pt",
+    )
+    assert_true(
+      ((track_left - lens_x) - 7.0).abs() < 0.5,
+      msg="dark=\{dark}: lens left overhang past track \{track_left - lens_x} must be ~7.0pt",
+    )
+    assert_true(
+      ((track_top - lens_y) - 6.5).abs() < 0.5,
+      msg="dark=\{dark}: lens top overhang past track \{track_top - lens_y} must be ~6.5pt",
+    )
+    assert_eq(t.audit(), [], msg="dark=\{dark}: held audit must be empty")
+
+    // 3. Release and settle back to 0 glass instances.
+    t.release(cx, cy)
+    t.run_for(glass_springs_out)
+    assert_eq(t.drawn_glass().length(), 0, msg="dark=\{dark}: settled must return to 0 glass instances")
+    assert_eq(t.audit(), [], msg="dark=\{dark}: settled audit must be empty")
+  }
+  set_dark(None)
+}
