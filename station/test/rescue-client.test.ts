@@ -10,6 +10,8 @@ import { Cloud } from "../src/cloud/state.ts";
 import type { Addr, Connection, Endpoint, Stream } from "../src/mesh/endpoint.ts";
 import {
   RESCUE_ALPN,
+  RESCUE_CONNECT_MAX_MS,
+  RESCUE_MAX_TIMEOUT_MS,
   decodeRescueResponse,
   dialRescueOnce,
   encodeRescueRequest,
@@ -20,6 +22,7 @@ import {
   parseRescueToolArgs,
   rescuePlatformKey,
   resolveRescueTarget,
+  splitRescueBudgets,
 } from "../src/rescue/client.ts";
 import { RescuePeerCache, signRescueBinding } from "../src/rescue/trust.ts";
 
@@ -151,6 +154,100 @@ test("dialRescueOnce uses RESCUE_ALPN, fires givenUp on timeout, and always clos
     /timed out/,
   );
   assert.equal(gaveUp, true);
+});
+
+test("splitRescueBudgets separates connect and exec budgets with RESCUE_CONNECT_MAX_MS and RESCUE_MAX_TIMEOUT_MS caps", () => {
+  assert.deepEqual(splitRescueBudgets(100), { connectMs: 500, execMs: 500, maxTotalMs: 1_000 });
+  assert.deepEqual(splitRescueBudgets(2_000), { connectMs: 2_000, execMs: 2_000, maxTotalMs: 4_000 });
+  assert.deepEqual(splitRescueBudgets(15_000), { connectMs: RESCUE_CONNECT_MAX_MS, execMs: 15_000, maxTotalMs: 25_000 });
+  assert.deepEqual(splitRescueBudgets(30_000), { connectMs: RESCUE_CONNECT_MAX_MS, execMs: 30_000, maxTotalMs: 40_000 });
+  assert.deepEqual(splitRescueBudgets(RESCUE_MAX_TIMEOUT_MS), {
+    connectMs: RESCUE_CONNECT_MAX_MS,
+    execMs: RESCUE_MAX_TIMEOUT_MS,
+    maxTotalMs: RESCUE_MAX_TIMEOUT_MS,
+  });
+  assert.deepEqual(splitRescueBudgets(999_999), {
+    connectMs: RESCUE_CONNECT_MAX_MS,
+    execMs: RESCUE_MAX_TIMEOUT_MS,
+    maxTotalMs: RESCUE_MAX_TIMEOUT_MS,
+  });
+  assert.deepEqual(splitRescueBudgets(Number.NaN), {
+    connectMs: RESCUE_CONNECT_MAX_MS,
+    execMs: 30_000,
+    maxTotalMs: 40_000,
+  });
+});
+
+test("dialRescueOnce preserves post-connect execution/read budget after a slow cold connect", async () => {
+  const respHead = Buffer.from(JSON.stringify({ ok: true, result: { pong: true } }), "utf8");
+  const respFrame = Buffer.concat([Buffer.alloc(4), respHead]);
+  respFrame.writeUInt32BE(respHead.length, 0);
+
+  let closed = false;
+  let readDone = false;
+  const slowReadStream: Stream = {
+    async read() {
+      if (readDone) return null;
+      readDone = true;
+      await new Promise((r) => setTimeout(r, 200));
+      return respFrame;
+    },
+    async write() {},
+    async finish() {},
+    async stopped() { return null; },
+    async reset() {},
+  };
+  const slowConn: Connection = {
+    remoteId: () => "aa".repeat(32),
+    alpn: () => RESCUE_ALPN,
+    via: () => "relay",
+    acceptBi: async () => null,
+    openBi: async () => slowReadStream,
+    close: () => { closed = true; },
+    isClosed: () => closed,
+    closed: async () => "done",
+  };
+  const slowConnectEndpoint = {
+    connect: async () => {
+      // Uses ~380 ms of a 500 ms connect budget; read takes another 200 ms (580 ms > 500 ms),
+      // which would have failed with "rescue stream read timed out" before budget splitting.
+      await new Promise((r) => setTimeout(r, 380));
+      return slowConn;
+    },
+  } as unknown as Endpoint;
+
+  const res = await dialRescueOnce(slowConnectEndpoint, { id: "aa".repeat(32) }, { op: "ping", args: {} }, 500);
+  assert.equal(res.head.ok, true);
+  assert.deepEqual(res.head.result, { pong: true });
+  assert.equal(closed, true);
+
+  // If the stream read itself hangs beyond execMs after connecting, it rejects with stream read timeout and closes conn.
+  let hungClosed = false;
+  const hungReadStream: Stream = {
+    async read() { return new Promise<Buffer | null>(() => {}); },
+    async write() {},
+    async finish() {},
+    async stopped() { return null; },
+    async reset() {},
+  };
+  const hungReadConn: Connection = {
+    remoteId: () => "aa".repeat(32),
+    alpn: () => RESCUE_ALPN,
+    via: () => "relay",
+    acceptBi: async () => null,
+    openBi: async () => hungReadStream,
+    close: () => { hungClosed = true; },
+    isClosed: () => hungClosed,
+    closed: async () => "done",
+  };
+  const fastConnectHungRead = {
+    connect: async () => hungReadConn,
+  } as unknown as Endpoint;
+  await assert.rejects(
+    () => dialRescueOnce(fastConnectHungRead, { id: "aa".repeat(32) }, { op: "ping", args: {} }, 500),
+    /stream read timed out/,
+  );
+  assert.equal(hungClosed, true);
 });
 
 test("resolveRescueTarget enforces workspace boundary, refuses self/rig, and verifies cached Ed25519 binding", async () => {
