@@ -56,7 +56,8 @@ fn files_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
         |> ignore
       })
       |> ignore
-      band.show(update_shown, at_once=true, fn(u) {
+      let band_update = fn() { @sf.native_on() && update_shown() }
+      band.show(band_update, at_once=true, fn(u) {
         @sf.update_key_node(
           u,
           tips,
@@ -75,9 +76,9 @@ fn files_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
           offered=fn() { update_now() is Offered(_, waiting=_) },
         )
       })
-      // (no update offered: its room kept, as 新建对话's band keeps its filter's, so its row ends where it does, clear of
-      // the panel's corner the key at its end is concentric with)
-      band.show(fn() { !update_shown() }, at_once=true, fn(k) {
+      // (no update in the band: its room kept, as 新建对话's band keeps its filter's, so its row ends where it does,
+      // clear of the panel's corner)
+      band.show(fn() { !band_update() }, at_once=true, fn(k) {
         k.width(Is(Some(update_key_side))).height(Is(Some(update_key_side))).shrink(Is(0.0)) |> ignore
       })
     })

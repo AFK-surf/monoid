@@ -1331,7 +1331,7 @@ test "新建对话 pressed on a touch device: the cursor in the new chat's compo
 
 
 ///|
-test "on the tape 重启更新 is in the sidebar's first row before the filter, as large as it: the sidebar where it is without one" {
+test "on the tape 重启更新 sits in the rail above the ＋ key and leaves the sidebar's first row where it is without one" {
   let t = tape_chat(2, 750.0, 830.0, width="medium", height="medium")
   t.post(@hostapi.system_channel, "{\"bars\":{\"top\":36,\"bottom\":24,\"left\":0,\"right\":0}}")
   t.run_for(@ui.move_most_ms)
@@ -1342,10 +1342,9 @@ test "on the tape 重启更新 is in the sidebar's first row before the filter, 
   let (_, ny2, _, _) = t.rect_of("新建对话").unwrap()
   assert_eq(ny2, ny)
   let (ux, uy, uw, uh) = said_at(t, "重启更新").unwrap()
-  let (fx, fy, _, fh) = said_at(t, "筛选会话：全部").unwrap()
-  assert_eq(uh, fh)
-  assert_eq(uy, fy)
-  assert_true(ux + uw <= fx, msg="重启更新 to \{ux + uw}, the filter from \{fx}")
+  let (px, py, pw, _) = said_at(t, "新建 workspace、添加账号").unwrap()
+  assert_true((ux + uw / 2.0 - (px + pw / 2.0)).abs() < 0.5, msg="重启更新 mid \{ux + uw / 2.0}, ＋ mid \{px + pw / 2.0}")
+  assert_true(uy + uh <= py && py - (uy + uh) <= 20.0, msg="重启更新 bottom \{uy + uh}, ＋ top \{py}")
   update.available.set(None)
 }
 

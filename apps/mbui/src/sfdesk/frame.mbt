@@ -1009,12 +1009,6 @@ pub let bar_in : Double = 12.0
 let bar_closed_inset : Double = 28.0
 
 ///|
-pub let bar_update_in : Double = 72.0
-
-///|
-pub let bar_update_inset : Double = 84.0
-
-///|
 /// The sidebar's edge's strip: 12 wide, its middle on the edge (6 each side); folded, from 46 (its bar between the
 /// closed bar at 48 and the page at 56: Rail.css.ts edge, closed).
 pub let edge_half : Double = 6.0

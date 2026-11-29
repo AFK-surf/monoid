@@ -1,9 +1,10 @@
-// The desktop app's newer build ready, offered over the sidebar's top (brand.tsx UpdateButton, brand.css.ts
-// sidebarUpdate): how an update stands is both frames' (sfbase updates.mbt).
+// The desktop app's and stations' newer releases, offered at the rail's foot over the ＋ (beside transfers,
+// rail_node.mbt rail_update_node; and in the sidebar's band beside the system's bars where there is no rail): how an
+// update stands is both frames' (sfbase updates.mbt).
 
 ///|
-/// Whether the sidebar offers the update key: from a newer build known (有新版本, its first stage, 2026-11-03 the user:
-/// 「所有能看到更新的地方，一定要有三个阶段：提示更新、下载更新中、点击更新」) while it comes, failed, or wants the person,
+/// Whether the app's own update key is offered: from a newer build known (有新版本, its first stage, 2026-11-03 the
+/// user: 「所有能看到更新的地方，一定要有三个阶段：提示更新、下载更新中、点击更新」) while it comes, failed, or wants the person,
 /// and while a check they asked for is under way.
 fn update_shown() -> Bool {
   if @sfbase.stale_build_now() {
@@ -16,11 +17,102 @@ fn update_shown() -> Bool {
 }
 
 ///|
-/// The desktop app's newer build, the library's update key (one look on every screen) in node `parent`, the size of the
-/// filter beside it (32, its mark 16), in its three stages: 有新版本 (a download mark), progress while it comes, then
-/// 重启更新; its tip in `tips`. Pressing the progress opens its details; pressing one offered, ready or failed does what
-/// it says (update_pressed). In the sidebar's first row before the filter (side_node's); with the sidebar closed, where
-/// the bar's start leaves room for it (pane_update_node).
+/// Whether the over-7-day upgrade card is currently visible over the open (or peeking) chats list, where showing the
+/// same app-update button beside it in the rail would duplicate the action.
+fn stale_card_visible_now() -> Bool {
+  @sfpages.stale_build_card_shown() &&
+  side_place() is ("chats" | "mine" | "watching" | "hidden") &&
+  (!wide.closed.get() || wide.peeking.get())
+}
+
+///|
+/// Whether the app's own update is offered on the rail now (suppressed only while the over-7-day card is visible right
+/// beside it in the open or peeking chats sidebar).
+fn rail_app_update_shown() -> Bool {
+  update_shown() && !stale_card_visible_now()
+}
+
+///|
+/// What the stations' newer releases waiting for this person say for the workspace in view ("" while none).
+fn rail_station_updates_said(src : Source) -> String {
+  match @sfbase.workspace_in_view(src).0 {
+    Some(w) if (src.asks_station_updates)() => @sfpages.station_updates_said(settings_core(src, w), w.id)
+    _ => ""
+  }
+}
+
+///|
+/// Whether the rail's update key shows (either the app's own update or stations waiting to update).
+fn rail_update_shown(src : Source) -> Bool {
+  rail_app_update_shown() || rail_station_updates_said(src) != ""
+}
+
+///|
+/// Whether the rail's update key is currently busy (checking or installing), without formatting tooltip strings.
+fn rail_update_busy() -> Bool {
+  rail_app_update_shown() && update_now() is (Checking | Installing(_))
+}
+
+///|
+/// Label and tooltip for the rail's update key (app update takes precedence when both are offered, opening the
+/// combined dialog on press).
+fn rail_update_said(src : Source) -> (String, String) {
+  if rail_app_update_shown() {
+    let (label, tip, _) = update_said()
+    (label, tip)
+  } else {
+    let s = rail_station_updates_said(src)
+    (s, s)
+  }
+}
+
+///|
+/// Whether the rail's update key is in its offered stage (download icon) rather than ready (update arrow-in-ring).
+fn rail_update_offered() -> Bool {
+  if rail_app_update_shown() {
+    update_now() is Offered(_, waiting=_) || (@sfbase.stale_build_now() && !(update_now() is (Coming(_, _) | Installing(_))))
+  } else {
+    true
+  }
+}
+
+///|
+/// Download progress for the rail's update key (`Some(Some(p))` known fraction, `Some(None)` unknown length, `None` not
+/// downloading).
+fn rail_update_coming() -> Double?? {
+  if rail_app_update_shown() {
+    match update_now() {
+      Coming(_, part) => Some(part)
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
+///|
+/// Whether the rail's update key represents a failed app update (draws the rail alert dot on its corner).
+fn rail_update_failed() -> Bool {
+  rail_app_update_shown() && update_now() is Failed(_, _)
+}
+
+///|
+/// Pressing the rail's update key: runs the app update action (or combined app+stations dialog) when an app update is
+/// active, otherwise opens the stations updates dialog.
+fn rail_update_pressed(src : Source) -> Unit {
+  if rail_app_update_shown() {
+    update_pressed(src)
+  } else {
+    match @signals.untracked(fn() { @sfbase.workspace_in_view(src).0 }) {
+      Some(w) => @sfpages.station_updates_dialog(src, settings_core(src, w), w.id)
+      None => ()
+    }
+  }
+}
+
+///|
+/// The desktop app's newer build, the library's update key (one look on every screen) in node `parent`, used in a
+/// sidebar's band only when the system's bars hide the rail (`native_on`).
 fn update_key_of(parent : @view.View, src : Source, tips : @sf.TipLayer) -> Unit {
   @sf.update_key_node(
     parent,
@@ -44,10 +136,10 @@ fn update_key_of(parent : @view.View, src : Source, tips : @sf.TipLayer) -> Unit
 }
 
 ///|
-/// A sidebar's action band with the update at its end: on the tape or in the floating pane, the same line and corner
-/// as the chats' filter. With no update, the other sidebars keep their ordinary band.
+/// A sidebar's action band with the update at its end (used only alongside the system's bars where there is no rail):
+/// with no update, the other sidebars keep their ordinary band.
 fn update_band(at? : BandAt = band_at_old()) -> @ui.Style {
-  if !update_shown() {
+  if !(@sf.native_on() && update_shown()) {
     @sf.nav_new()
   } else if at.tape {
     band_new_tape(at~)
@@ -57,26 +149,8 @@ fn update_band(at? : BandAt = band_at_old()) -> @ui.Style {
 }
 
 ///|
-/// The settings' old back row has the list's 4 above it and at least row_least in height; the action band has 6 above
-/// it and band_row_h in height. Make up the difference below so the groups do not jump when the update appears.
-fn update_back_band(at? : BandAt = band_at_old()) -> @ui.Style {
-  let band = update_band(at~).then(settings_back_band)
-  if at.tape {
-    band
-  } else {
-    let open_pb = update_back_room + @sf.row_least() - @sf.band_row_h()
-    let bar_pb = @ui.Space::S2_5.px()
-    let bottom = @sf.room_of(band_between(open_pb, bar_pb, at~))
-    band.then(@ui.style(pb=bottom))
-  }
-}
-
-///|
-/// The back band's 10 below, plus the old list's 4 above, less the action band's 6 above.
-let update_back_room : Double = 8.0
-
-///|
-/// The key's side and its mark's: the filter's beside it (filter_box: 32; side_icon: 16).
+/// Sidebar band trailing key width and icon size (filter_box: 32; side_icon: 16), also used for trailing corner
+/// clearance on tape sidebars and for the native_on update band.
 let update_key_side : Double = 32.0
 
 ///|
@@ -126,17 +200,6 @@ fn update_said() -> (String, String, Bool) {
     _ => (@sf.t("desktop.update.restart"), "", false)
   }
 }
-
-///|
-/// Where 更新 is (brand.css.ts sidebarUpdate): 11 down in the desktop app; closed, 68 from the window's edge (80 with
-/// the window's buttons in the app's top row); the page bars' start clear of it then (frame.mbt bar_update_in).
-pub let update_top : Double = 11.0
-
-///|
-pub let update_closed_in : Double = 68.0
-
-///|
-let update_closed_inset : Double = 80.0
 
 ///|
 /// The update key pressed: where the stations' newer releases wait too (sfpages station_updates.mbt), the dialog of

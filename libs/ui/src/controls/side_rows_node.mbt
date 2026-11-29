@@ -110,8 +110,6 @@ pub fn update_key_node(
     let key : Ref[@view.View?] = Ref(None)
     @headless.button(o, label, fn(_) { press() }, disabled=busy, fn(k, b) {
       key.val = Some(k)
-      let progress = @motion.NodeWay::new(if @signals.untracked(coming) is Some(_) { 1.0 } else { 0.0 })
-      k.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(k, if on { 1.0 } else { 0.0 }, dur_ms) })
       k
       .width(Is(Some(side)))
       .height(Is(Some(side)))
@@ -142,26 +140,14 @@ pub fn update_key_node(
       )
       |> ignore
       k.box(fn(m) {
-        m.width(Is(Some(mark))).height(Is(Some(mark))) |> ignore
-        // (offered: a download mark; ready: its arrow in a ring; busy, that arrow going up)
-        m.box(fn(ready) {
-          ready.over(Is(true)).alpha(By(fn() { 1.0 - progress.shown(ready) })) |> ignore
-          ready.pick(busy, fn(r, b) {
-            if b {
-              updating_node(r, mark, fn() { theme().p.text })
-            } else {
-              r.pick(offered, fn(o, on) {
-                icon_node(o, if on { "download" } else { "update" }, mark, By(fn() { theme().p.text })) |> ignore
-              })
-            }
-          })
-        })
-        |> ignore
-        // (coming: how far, in the mark's place, faded in as it starts)
-        m.show(fn() { coming() is Some(_) || progress.shown(m) > 0.0 }, fn(c) {
-          c.over(Is(true)).alpha(By(fn() { progress.shown(c) })) |> ignore
-          coming_node(c, fn() { coming().unwrap_or(Some(1.0)) }, mark, fn() { theme().p.text })
-        })
+        update_mark_node(
+          m,
+          mark,
+          fn() { theme().p.text },
+          busy,
+          coming,
+          offered~,
+        )
       })
       |> ignore
     })
@@ -176,6 +162,49 @@ pub fn update_key_node(
     )
   })
   |> ignore
+}
+
+///|
+/// An update's three-stage mark as a node in `parent`, `size` across in `color()`: offered (`offered()`), a download
+/// mark; ready, the update's arrow up in a ring; being put in place (`busy()`), that arrow going up (`updating_node`);
+/// while it comes (`coming()`: Some of a known part or of None for an unknown one), its progress (`coming_node`) faded
+/// in and out over a control's ease (`dur_ms`) without moving the mark.
+#callsite(autofill(loc))
+pub fn update_mark_node(
+  parent : @view.View,
+  size : Double,
+  color : () -> Int64,
+  busy : () -> Bool,
+  coming : () -> Double??,
+  offered? : () -> Bool = fn() { false },
+  loc~ : SourceLoc,
+) -> Unit {
+  let progress = @motion.NodeWay::new(if @signals.untracked(coming) is Some(_) { 1.0 } else { 0.0 })
+  parent.reacts(fn() { coming() is Some(_) }, fn(on) { progress.go_ms(parent, if on { 1.0 } else { 0.0 }, dur_ms) })
+  parent.width(Is(Some(size))).height(Is(Some(size))) |> ignore
+  // (0: offered download mark, 1: ready arrow-in-ring, 2: busy rising arrow)
+  let stage = fn() {
+    if busy() {
+      2
+    } else if offered() {
+      0
+    } else {
+      1
+    }
+  }
+  parent.pick(stage, fn(r, st) {
+    r.over(Is(true)).alpha(By(fn() { 1.0 - progress.shown(r) })) |> ignore
+    match st {
+      2 => updating_node(r, size, color, loc~)
+      0 => icon_node(r, "download", size, By(color), loc~) |> ignore
+      _ => icon_node(r, "update", size, By(color), loc~) |> ignore
+    }
+  }, loc~)
+  // (coming: how far, in the mark's place, faded in as it starts)
+  parent.show(fn() { coming() is Some(_) || progress.shown(parent) > 0.0 }, fn(c) {
+    c.over(Is(true)).alpha(By(fn() { progress.shown(c) })) |> ignore
+    coming_node(c, fn() { coming().unwrap_or(Some(1.0)) }, size, color, loc~)
+  }, loc~)
 }
 
 ///|

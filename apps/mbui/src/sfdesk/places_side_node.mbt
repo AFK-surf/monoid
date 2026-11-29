@@ -952,21 +952,20 @@ fn place_side_node(
     }
     side_top_node(q, fn() { at().brand })
     let show_add = fn() { band_add && action() is Some(_) }
-    // the band (NavAction): 添加 where `band_add` is on and the viewer may add one, the update at its end where one is
-    // offered; on the floating tape (`list_at is Tape`), keep the band's top clearance so the first row stays clear of
-    // the 42pt top-right corner
-    q.show(fn() { show_add() || update_shown() || list_at is Tape }, fn(band) {
-      // (on the tape, as the settings' band: in the panel's top corner, its row kept off that corner by the update's
-      // room, which the update's round key, where one is offered, is concentric with)
+    let band_update = fn() { @sf.native_on() && update_shown() }
+    // the band (NavAction): 添加 where `band_add` is on and the viewer may add one (updates live in the rail, and in
+    // the band only when `native_on` hides the rail); on the floating tape (`list_at is Tape`), keep the band's top
+    // clearance so the first row stays clear of the 42pt top-right corner
+    q.show(fn() { show_add() || band_update() || list_at is Tape }, fn(band) {
       let tape = list_at is Tape
       @sf.style_node(band, fn() { if tape { band_new_tape(at=band_at()) } else { update_band(at=band_at()) } })
       band.box(fn(main) {
         @sf.style_node(main, fn() { side_full }, in_row=true)
         if tape {
           // Keep the band's inner height equal to band_row_h() when no add row is shown (e.g. Profiles), so the
-          // concentric 32pt update key stays aligned with the 42pt tape corner on touch (38pt row) and mouse (32pt row).
+          // top corner clearance stays aligned with the 42pt tape corner on touch (38pt row) and mouse (32pt row).
           main.min_height(By(fn() { if !show_add() { Some(band_row_h()) } else { None } })) |> ignore
-          main.margin(By(fn() { (0.0, 0.0, if update_shown() { 0.0 } else { update_key_side }, 0.0) })) |> ignore
+          main.margin(By(fn() { (0.0, 0.0, if band_update() { 0.0 } else { update_key_side }, 0.0) })) |> ignore
         }
         main.show(show_add, fn(o) {
           // (what it puts up beside the row pressed: the row's box)
@@ -983,7 +982,7 @@ fn place_side_node(
         })
       })
       |> ignore
-      band.show(update_shown, fn(u) {
+      band.show(band_update, fn(u) {
         @sf.update_key_node(
           u,
           tips,
