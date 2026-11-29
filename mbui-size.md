@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4af623a89](https://github.com/AFK-surf/monoid/commit/4af623a89c552da3e575262137fb032d87916c92) fix(codex): classify model_unsupported and fail ov | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [5435b2118](https://github.com/AFK-surf/monoid/commit/5435b21181e0a1b28b63b3b82d356f4fb3c44a1c) refactor(station): switch daemon_core to typed fro | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [5da6d0b5d](https://github.com/AFK-surf/monoid/commit/5da6d0b5dfc923e24a03435fcbe6c8aa432268f4) ci(mbui): compile app-layer test units at -O1 via  | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [f8f10e07c](https://github.com/AFK-surf/monoid/commit/f8f10e07c8e407d0728c413124a381aa99d94b66) perf(station-pion): offload replica 20k upload pla | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d42211e9a](https://github.com/AFK-surf/monoid/commit/d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c) fix(mbui,ui): remove sidebar-switch animations exc | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
 | [7c47fb337](https://github.com/AFK-surf/monoid/commit/7c47fb337e4f63b8650b1d33dff72ee6c9763abc) feat(station-pion): implement cursor, copilot, dsh | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.43 | 140.27 |
 | [fd4392340](https://github.com/AFK-surf/monoid/commit/fd4392340faed6588dddbad73b737eb352b840b9) feat(pion/station): cross-station & for=me session | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.61 | 133.9 |
-| [03066ed43](https://github.com/AFK-surf/monoid/commit/03066ed43b2a727d69da279d3e3073f7ba72a71c) feat(pion-station): add active cross-station memor | 2.99 | 4.09 | 17.39 | 39.66 | 61.87 | 34.84 | 71.28 | 113.61 | 133.9 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4af623a89](https://github.com/AFK-surf/monoid/commit/4af623a89c552da3e575262137fb032d87916c92) fix(codex): classify model_unsupported and fail ov | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.15 |
 | [5435b2118](https://github.com/AFK-surf/monoid/commit/5435b21181e0a1b28b63b3b82d356f4fb3c44a1c) refactor(station): switch daemon_core to typed fro | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.87 |
 | [5da6d0b5d](https://github.com/AFK-surf/monoid/commit/5da6d0b5dfc923e24a03435fcbe6c8aa432268f4) ci(mbui): compile app-layer test units at -O1 via  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.03 |
 | [f8f10e07c](https://github.com/AFK-surf/monoid/commit/f8f10e07c8e407d0728c413124a381aa99d94b66) perf(station-pion): offload replica 20k upload pla | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.11 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d42211e9a](https://github.com/AFK-surf/monoid/commit/d42211e9a85ff0148dde83f7b02ba1d9e8e2cf3c) fix(mbui,ui): remove sidebar-switch animations exc | 0.6 | 0.79 | 3.06 | 4.09 | 7.61 | 2.25 | 6.37 | 58.8 |
 | [7c47fb337](https://github.com/AFK-surf/monoid/commit/7c47fb337e4f63b8650b1d33dff72ee6c9763abc) feat(station-pion): implement cursor, copilot, dsh | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.8 |
 | [fd4392340](https://github.com/AFK-surf/monoid/commit/fd4392340faed6588dddbad73b737eb352b840b9) feat(pion/station): cross-station & for=me session | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.8 |
-| [03066ed43](https://github.com/AFK-surf/monoid/commit/03066ed43b2a727d69da279d3e3073f7ba72a71c) feat(pion-station): add active cross-station memor | 0.6 | 0.79 | 3.06 | 4.08 | 7.61 | 2.25 | 6.37 | 58.92 |
