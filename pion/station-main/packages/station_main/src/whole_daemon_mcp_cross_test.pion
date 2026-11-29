@@ -96,3 +96,38 @@ test "b2a_daemon: McpPendingTable tracks multiple fan-out ask_ids for disconnect
   }
   b2ad_assert(tbl.count() == 0, "pending slot released")
 }
+
+test "b2a_daemon: P0-1 no-retry-after-send covers all write session RPCs and excludes read-only RPCs" {
+  let no_retry = [
+    "connect.call",
+    "login.call",
+    "session.message",
+    "session.put",
+    "session.create",
+    "session.create.speed",
+    "session.create.preset",
+    "session.create.preset.speed",
+    "session.create.preset.tui",
+    "session.configure",
+    "session.archive",
+    "thread.classify",
+  ]
+  for i in 0..<no_retry.length() {
+    b2ad_assert(is_no_retry_after_send_method(no_retry[i]), "must not retry after send: " + no_retry[i])
+  }
+  b2ad_assert(!is_no_retry_after_send_method("session.read"), "session.read is idempotent")
+  b2ad_assert(!is_no_retry_after_send_method("session.list"), "session.list is idempotent")
+  b2ad_assert(!is_no_retry_after_send_method("search.query"), "search.query is idempotent")
+  b2ad_assert(!is_no_retry_after_send_method("skill.read"), "skill.read is idempotent")
+}
+
+test "b2a_daemon: P1-10 real-byte download quota enforces 64 MiB auto and 200 MiB explicit caps regardless of declared size=0" {
+  // Auto-fetch: 16 MiB per file up to 64 MiB total
+  b2ad_assert(csm_download_cap_for_file(false, 0L, 0L) == Some(16777216L), "first auto file capped at 16 MiB")
+  b2ad_assert(csm_download_cap_for_file(false, 58720256L, 0L) == Some(8388608L), "remaining 8 MiB caps next auto file")
+  b2ad_assert(csm_download_cap_for_file(false, 67108864L, 0L).is_none(), "64 MiB auto budget exhausted")
+  // Explicit fetch: 50 MiB per file up to 200 MiB total
+  b2ad_assert(csm_download_cap_for_file(true, 67108864L, 0L) == Some(52428800L), "explicit fetch has own 200 MiB budget")
+  b2ad_assert(csm_download_cap_for_file(true, 0L, 199229440L) == Some(10485760L), "remaining 10 MiB caps explicit fetch")
+  b2ad_assert(csm_download_cap_for_file(true, 0L, 209715200L).is_none(), "200 MiB explicit fetch budget exhausted")
+}

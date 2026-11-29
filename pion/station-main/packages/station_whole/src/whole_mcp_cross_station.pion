@@ -86,6 +86,36 @@ fn cs_has_ctl_or_nul(s : String) -> Bool {
   false
 }
 
+/// Strip `?query` / `#fragment` from a chat link (`/o/...`, `/w/...`, `/chats/...`) so
+/// `chat_archive` and `chat_configure` never accidentally target a `?history=<other>` session.
+pub fn cs_strip_query_if_link(raw : String) -> String {
+  let trimmed = raw.trim()
+  if !trimmed.contains("/o/") && !trimmed.contains("/chats/") && !trimmed.contains("/w/") {
+    return trimmed
+  }
+  let q_idx = cs_find_sub(trimmed, "?")
+  let h_idx = cs_find_sub(trimmed, "#")
+  let mut end = trimmed.length()
+  if q_idx >= 0 && q_idx < end {
+    end = q_idx
+  }
+  if h_idx >= 0 && h_idx < end {
+    end = h_idx
+  }
+  trimmed.slice(0, end)
+}
+
+/// Distinguish uncertain post-send / timeout transport failures from explicit peer refusals.
+pub fn cs_is_uncertain_transport_error(err : String) -> Bool {
+  let lo = jscase::lower(err)
+  lo.contains("timed out") ||
+  lo.contains("after send") ||
+  lo.contains("failed after retries") ||
+  lo.contains("disconnected") ||
+  lo.contains("connection closed") ||
+  lo.contains("closed before reply")
+}
+
 /// Parse a chat link in any supported form (1:1 with TS `others.ts` `linkedSession`/`linkedStation`/`linkedWorkspace`):
 /// - `.../o/<ws>/<station>/<key>` (with optional `?history=<key>&entry=<n>`)
 /// - `.../w/<ws>/s/<station>/chats/<key>` (with optional `?history=<key>&entry=<n>`)
@@ -616,57 +646,224 @@ pub fn cs_format_leader_notice(
   "The chat you opened, " + chat + ", " + ended + ". Read it with chat_read; write to its agent with session_send to its link."
 }
 
-/// Notify a same-station leader when a led child session settles (`all_done`, `need_human`, `failed`, `stopped`).
-/// Returns `true` if a same-station leader was notified.
-pub fn cs_notify_local_opener_settled(
-  agents : WholeAgents,
+/// Adopt or update a led `opened_chats` row without clobbering existing `key`, `created_at`,
+/// `state`, `title`, `link`, or `opener_title` (1:1 with TS `opened.ts` `adoptChat`).
+/// Returns `Ok((changed, prev_leader))` where `prev_leader` is `Some((parent_station, parent))`
+/// when leadership transferred away from a different active leader.
+pub fn cs_adopt_opened_chat(
   st : station_store::Store,
-  child_session : String,
-  state : String,
-  words : Option[String],
-) -> Bool {
-  if state != "all_done" && state != "need_human" && state != "failed" && state != "stopped" {
-    return false
-  }
-  let opener = match st.db.first(
-    "SELECT parent_station, parent, title, link, led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
-    [base_codec::json_str(child_session)],
+  child_station : String,
+  child : String,
+  parent_station : String,
+  parent : String,
+  title_opt : Option[String],
+  link_opt : Option[String],
+  opener_title_opt : Option[String],
+  now_ms : Int64,
+) -> Result[(Bool, Option[(String, String)]), String] {
+  let existing = match st.db.first(
+    "SELECT parent_station, parent, led FROM opened_chats WHERE child_station = ?1 AND child = ?2 LIMIT 1",
+    [base_codec::json_str(child_station), base_codec::json_str(child)],
   ) {
-    Ok(Some(r)) => r
-    _ => return false
+    Ok(r) => r
+    Err(e) => return Err(e.message)
   }
-  let led_val = match ps_row_opt_i64(opener, "led") {
-    Some(v) => v != 0L
-    None => true
-  }
-  if !led_val {
-    return false
-  }
-  let pstation = ps_row_str(opener, "parent_station")
-  let parent = ps_row_str(opener, "parent")
-  if pstation.length() > 0 || parent.length() == 0 {
-    return false
-  }
-  let _ = st.db.run(
-    "UPDATE opened_chats SET state = ?1 WHERE child_station = '' AND child = ?2",
-    [base_codec::json_str(state), base_codec::json_str(child_session)],
-  )
-  let title = match ps_row_opt_str(opener, "title") {
-    Some(t) => t
-    None => match st.get_session(child_session) {
-      Ok(Some(sr)) => match sr.title { Some(t) if t.length() > 0 => t, _ => child_session }
-      _ => child_session
+  match existing {
+    Some(r) => {
+      let prev_ps = ps_row_str(r, "parent_station")
+      let prev_p = ps_row_str(r, "parent")
+      let prev_led = match ps_row_opt_i64(r, "led") {
+        Some(v) => v != 0L
+        None => true
+      }
+      if prev_ps == parent_station && prev_p == parent && prev_led {
+        return Ok((false, None))
+      }
+      match st.db.run(
+        "UPDATE opened_chats SET parent_station = ?1, parent = ?2," +
+        " title = COALESCE(?3, title), link = COALESCE(?4, link), opener_title = COALESCE(?5, opener_title), led = 1" +
+        " WHERE child_station = ?6 AND child = ?7",
+        [
+          base_codec::json_str(parent_station),
+          base_codec::json_str(parent),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          match opener_title_opt { Some(o) => base_codec::json_str(o), None => base_codec::json_null() },
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+        ],
+      ) {
+        Ok(_) => {
+          let prev = if prev_led && prev_p.length() > 0 && (prev_ps != parent_station || prev_p != parent) {
+            Some((prev_ps, prev_p))
+          } else {
+            None
+          }
+          Ok((true, prev))
+        }
+        Err(e) => Err(e.message)
+      }
+    }
+    None => {
+      match st.db.run(
+        "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
+        [
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+          base_codec::json_str(parent_station),
+          base_codec::json_str(parent),
+          base_codec::json_str("adopt:" + child),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          sql_db::int64_to_json(now_ms),
+          match opener_title_opt { Some(o) => base_codec::json_str(o), None => base_codec::json_null() },
+        ],
+      ) {
+        Ok(_) => Ok((true, None))
+        Err(e) => Err(e.message)
+      }
     }
   }
-  let link = ps_row_opt_str(opener, "link")
-  let notice_text = cs_format_leader_notice(title, link, state, words, true)
-  let parent_rt = match st.get_session(parent) {
-    Ok(Some(pr)) => pr.runtime
-    _ => "claude"
+}
+
+/// Hand a led chat back to people (`led = 0`) without deleting its `opened_chats` metadata.
+pub fn cs_set_opened_led_false(
+  st : station_store::Store,
+  child_station : String,
+  child : String,
+) -> Result[(Bool, Option[(String, String)]), String] {
+  let existing = match st.db.first(
+    "SELECT parent_station, parent, led FROM opened_chats WHERE child_station = ?1 AND child = ?2 LIMIT 1",
+    [base_codec::json_str(child_station), base_codec::json_str(child)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
   }
-  let actor = agents.hub.ensure_actor(parent, parent_rt)
-  actor.enqueue_internal_notice(notice_text)
-  true
+  match existing {
+    Some(r) => {
+      let prev_led = match ps_row_opt_i64(r, "led") {
+        Some(v) => v != 0L
+        None => true
+      }
+      if !prev_led {
+        return Ok((false, None))
+      }
+      let prev_ps = ps_row_str(r, "parent_station")
+      let prev_p = ps_row_str(r, "parent")
+      match st.db.run(
+        "UPDATE opened_chats SET led = 0 WHERE child_station = ?1 AND child = ?2",
+        [base_codec::json_str(child_station), base_codec::json_str(child)],
+      ) {
+        Ok(_) => Ok((true, if prev_p.length() > 0 { Some((prev_ps, prev_p)) } else { None }))
+        Err(e) => Err(e.message)
+      }
+    }
+    None => Ok((false, None))
+  }
+}
+
+/// Insert a visible station notice entry into a chat thread and push live SSE via `on_thread_entry`.
+pub fn cs_insert_lead_notice(
+  agents : WholeAgents,
+  st : station_store::Store,
+  ws : String,
+  tid : Int64,
+  text : String,
+  now_ms : Int64,
+) -> Unit {
+  let msg = station_store::NewMessage::{
+    thread: tid,
+    ts: None,
+    author_kind: "station",
+    author: "station",
+    agent_identity: None,
+    text: Some(text),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now_ms,
+  }
+  match st.insert_message(msg, deliver_to=[]) {
+    Ok((n, _)) => {
+      let posted_ts = station_store::format_message_ts(now_ms, n)
+      match agents.on_thread_entry {
+        Some(cb) => {
+          let fallback_entry = build_thread_entry_json(tid, n, posted_ts, "station", "station", Some(text), now_ms)
+          let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, tid, n, None, fallback_entry)
+          cb(ws, tid, entry_j, now_ms)
+        }
+        None => ()
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+/// Upsert a remote `opened_chats` row for `chat_create` without clobbering `state` or `created_at`
+/// if a row for `(child_station, child)` already exists.
+pub fn cs_record_remote_opened_chat(
+  st : station_store::Store,
+  child_station : String,
+  child : String,
+  parent : String,
+  key : String,
+  title_opt : Option[String],
+  link_opt : Option[String],
+  led : Bool,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  let existing = match st.db.first(
+    "SELECT 1 FROM opened_chats WHERE child_station = ?1 AND child = ?2 LIMIT 1",
+    [base_codec::json_str(child_station), base_codec::json_str(child)],
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  match existing {
+    Some(_) => {
+      match st.db.run(
+        "UPDATE opened_chats SET parent_station = '', parent = ?1, key = COALESCE(NULLIF(key, ''), ?2)," +
+        " title = COALESCE(?3, title), link = COALESCE(?4, link), led = ?5" +
+        " WHERE child_station = ?6 AND child = ?7",
+        [
+          base_codec::json_str(parent),
+          base_codec::json_str(key),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          base_codec::json_int(if led { 1 } else { 0 }),
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+        ],
+      ) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    }
+    None => {
+      match st.db.run(
+        "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+        " VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+        [
+          base_codec::json_str(child_station),
+          base_codec::json_str(child),
+          base_codec::json_str(parent),
+          base_codec::json_str(key),
+          match title_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() },
+          match link_opt { Some(l) => base_codec::json_str(l), None => base_codec::json_null() },
+          sql_db::int64_to_json(now_ms),
+          base_codec::json_int(if led { 1 } else { 0 }),
+        ],
+      ) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    }
+  }
 }
 
 /// Validate local files to be sent along with `chat_create` or `session_send` (max 10, <= 50 MiB, regular files).
@@ -982,6 +1179,10 @@ pub fn mcp_handle_chat_create(
     }
     None => ()
   }
+  match cs_trim_nonempty(args, "preset") {
+    Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
+    None => ()
+  }
   let fast_opt = cs_bool(args, "fast")
   let context_opt = ps_i64(args, "context")
   let file_paths = cs_str_array(args, "files")
@@ -1091,7 +1292,7 @@ pub fn mcp_handle_chat_create(
     None => ()
   }
 
-  // Local path: check `opened_chats` idempotency first
+  // Local path: check `opened_chats` idempotency first (including half-built retry if first message never landed)
   match st.db.first(
     "SELECT child, link, led FROM opened_chats WHERE parent_station = '' AND parent = ?1 AND key = ?2 AND child_station = '' LIMIT 1",
     [base_codec::json_str(session), base_codec::json_str(req_key)],
@@ -1109,9 +1310,78 @@ pub fn mcp_handle_chat_create(
           }
           let ex_link = ps_row_opt_str(existing, "link")
           let ex_led = match ps_row_opt_i64(existing, "led") { Some(v) => v != 0L, None => true }
-          let _ = ex_tid
+          let already_said = match st.db.first(
+            "SELECT 1 FROM entries WHERE thread = ?1 AND kind = 'message' AND author = ?2 LIMIT 1",
+            [sql_db::int64_to_json(ex_tid), base_codec::json_str(session)],
+          ) {
+            Ok(Some(_)) => true
+            _ => false
+          }
+          if already_said {
+            return station_tools::text_reply(
+              cs_format_opened_reply(child_key, ex_link, ex_ch + "/" + ex_tts, None, true, ex_led),
+            )
+          }
+          // Half-built retry: session + opened_chats exist but first message never landed; send it once now.
+          let ex_row = match st.get_session(child_key) {
+            Ok(Some(sr)) => sr
+            _ => return station_tools::error_reply("unknown session " + child_key)
+          }
+          let retry_header = cs_format_message_header(from_title, from_link, true, Some(ex_led))
+          let retry_full_text = retry_header + "\n\n" + text
+          let retry_attached = if file_paths.length() > 0 && caller_row.workspace.length() > 0 && ex_row.workspace.length() > 0 {
+            match attach_agent_files(agents.jobs.fs, agents.random_bytes_fn, caller_row.workspace, ex_row.workspace, file_paths, now_ms) {
+              Ok(items) => items
+              Err(e) => return station_tools::error_reply(e)
+            }
+          } else {
+            []
+          }
+          let retry_att_json = attachments_to_json(retry_attached)
+          let retry_att_opt = attachments_to_opt_json_str(retry_attached)
+          let retry_msg = station_store::NewMessage::{
+            thread: ex_tid,
+            ts: None,
+            author_kind: "agent",
+            author: session,
+            agent_identity: None,
+            text: Some(retry_full_text),
+            attachments: retry_att_opt,
+            quotes: None,
+            declared: None,
+            client: None,
+            card: None,
+            options: None,
+            proposal: None,
+            at: now_ms,
+          }
+          match st.insert_message(retry_msg, deliver_to=[child_key]) {
+            Ok((n, _)) => {
+              let posted_ts = station_store::format_message_ts(now_ms, n)
+              match agents.on_thread_entry {
+                Some(cb) => {
+                  let fallback_entry = build_thread_entry_json(
+                    ex_tid,
+                    n,
+                    posted_ts,
+                    "agent",
+                    session,
+                    Some(retry_full_text),
+                    now_ms,
+                    attachments=retry_att_json,
+                  )
+                  let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, ex_tid, n, None, fallback_entry)
+                  cb(caller_ws, ex_tid, entry_j, now_ms)
+                }
+                None => ()
+              }
+              let actor = agents.hub.ensure_actor(child_key, ex_row.runtime)
+              let _ = actor.submit_input(retry_full_text, handed=[(ex_tid, n, false)])
+            }
+            Err(e) => return station_tools::error_reply("chat_create first message failed: " + e.message)
+          }
           return station_tools::text_reply(
-            cs_format_opened_reply(child_key, ex_link, ex_ch + "/" + ex_tts, None, true, ex_led),
+            cs_format_opened_reply(child_key, ex_link, ex_ch + "/" + ex_tts, None, false, ex_led),
           )
         }
         _ => ()
@@ -1173,11 +1443,15 @@ pub fn mcp_handle_chat_create(
   let attached = if file_paths.length() > 0 && caller_row.workspace.length() > 0 && child_ws_dir.length() > 0 {
     match attach_agent_files(agents.jobs.fs, agents.random_bytes_fn, caller_row.workspace, child_ws_dir, file_paths, now_ms) {
       Ok(items) => items
-      Err(e) => return station_tools::error_reply(e)
+      Err(e) => {
+        let _ = agents.archive_session(whole_store, child_key, "manual", now_ms)
+        return station_tools::error_reply(e)
+      }
     }
   } else {
     []
   }
+  let att_json_arr = attachments_to_json(attached)
   let att_opt = attachments_to_opt_json_str(attached)
   match st.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     match effort_opt {
@@ -1199,7 +1473,7 @@ pub fn mcp_handle_chat_create(
       None => ()
     }
     match t.run(
-      "INSERT OR REPLACE INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
+      "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
       " VALUES ('', ?1, '', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
       [
         base_codec::json_str(child_key),
@@ -1217,7 +1491,10 @@ pub fn mcp_handle_chat_create(
     }
   }) {
     Ok(()) => ()
-    Err(e) => return station_tools::error_reply("chat_create metadata failed: " + e.message)
+    Err(e) => {
+      let _ = agents.archive_session(whole_store, child_key, "manual", now_ms)
+      return station_tools::error_reply("chat_create metadata failed: " + e.message)
+    }
   }
   let msg = station_store::NewMessage::{
     thread: tid,
@@ -1237,6 +1514,24 @@ pub fn mcp_handle_chat_create(
   }
   match st.insert_message(msg, deliver_to=[child_key]) {
     Ok((n, _)) => {
+      let posted_ts = station_store::format_message_ts(now_ms, n)
+      match agents.on_thread_entry {
+        Some(cb) => {
+          let fallback_entry = build_thread_entry_json(
+            tid,
+            n,
+            posted_ts,
+            "agent",
+            session,
+            Some(full_text),
+            now_ms,
+            attachments=att_json_arr,
+          )
+          let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, tid, n, None, fallback_entry)
+          cb(caller_ws, tid, entry_j, now_ms)
+        }
+        None => ()
+      }
       let actor = agents.hub.ensure_actor(child_key, eff_runtime)
       let _ = actor.submit_input(full_text, handed=[(tid, n, false)])
     }
@@ -1258,7 +1553,7 @@ pub fn mcp_handle_chat_configure(
   args : base_codec::Json,
   now_ms : Int64,
 ) -> station_tools::ToolReply {
-  let chat_raw = match ps_str(args, "chat") { Some(s) => s.trim(), None => "" }
+  let chat_raw = match ps_str(args, "chat") { Some(s) => cs_strip_query_if_link(s), None => "" }
   let is_self = chat_raw.length() == 0 || jscase::lower(chat_raw) == "self"
   let has_proj = base_codec::json_get(args, "project").is_some()
   let has_tags = base_codec::json_get(args, "tags").is_some()
@@ -1283,6 +1578,15 @@ pub fn mcp_handle_chat_configure(
       Some(r) => return r
       None => ()
     }
+  }
+  match cs_trim_nonempty(args, "preset") {
+    Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
+    None => ()
+  }
+  let repick_flag : Bool = match base_codec::json_get(args, "repick") {
+    None | Some(base_codec::Json::Null) => false
+    Some(base_codec::Json::Bool(b)) => b
+    _ => return station_tools::error_reply("repick must be a boolean")
   }
   let for_mode : Option[String] = match base_codec::json_get(args, "for") {
     None | Some(base_codec::Json::Null) => None
@@ -1490,103 +1794,223 @@ pub fn mcp_handle_chat_configure(
   }
 
   // Local `chat_configure`
-  let target_chat_opt : Option[String] = if is_self { None } else { Some(target_chat) }
-  let tid = match resolve_scoped_thread_id(st, session, target_chat_opt, caller_ws, home_ws) {
-    Ok(id) => id
-    Err(e) => return station_tools::error_reply(e)
-  }
   if has_class {
+    let target_chat_opt : Option[String] = if is_self { None } else { Some(target_chat) }
+    let tid = match resolve_scoped_thread_id(st, session, target_chat_opt, caller_ws, home_ws) {
+      Ok(id) => id
+      Err(e) => return station_tools::error_reply(e)
+    }
     let cur_thread = match st.get_thread(tid) {
       Ok(Some(t)) => t
       _ => return station_tools::error_reply("unknown thread")
     }
-    let proj_opt : Option[String] = match ps_str(args, "project") {
-      Some(raw_p) => match station_api::normalize_project_name(raw_p) {
-        Ok(clean) => Some(clean)
+    let req_proj_opt : Option[String] = match base_codec::json_get(args, "project") {
+      None | Some(base_codec::Json::Null) => None
+      Some(base_codec::Json::Str(raw_p)) => match station_api::normalize_project_name(raw_p) {
+        Ok(clean) => {
+          if clean.length() > 0 {
+            // Enforce `assertKnownProject` against existing projects in `caller_ws` (threads + projects-info.json).
+            let mut is_known = false
+            match st.db.first(
+              "SELECT 1 FROM threads t LEFT JOIN sessions h ON h.key = t.home" +
+              " WHERE t.project = ?1 AND CASE" +
+              "  WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?3" +
+              "  WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?3" +
+              "  ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?3) END" +
+              " LIMIT 1",
+              [base_codec::json_str(clean), base_codec::json_str(home_ws), base_codec::json_str(caller_ws)],
+            ) {
+              Ok(Some(_)) => is_known = true
+              _ => ()
+            }
+            if !is_known {
+              match read_projects_info_map(agents.jobs.fs, agents.config.data_dir) {
+                Ok(entries) => {
+                  let ek = caller_ws + ":" + clean
+                  for ei in 0..<entries.length() {
+                    if entries[ei].0 == ek { is_known = true; break }
+                  }
+                }
+                Err(_) => ()
+              }
+            }
+            if !is_known {
+              return station_tools::error_reply("unknown project \"" + clean + "\": classify into an existing project or propose a new one with project_manage")
+            }
+          }
+          Some(clean)
+        }
         Err(e) => return station_tools::error_reply(e)
       }
-      None => None
+      _ => return station_tools::error_reply("project must be a string")
     }
-    let tags_opt : Option[Array[String]] = match base_codec::json_get(args, "tags") {
-      Some(base_codec::Json::Arr(_)) => {
-        if has_tags_add || has_tags_rem {
-          return station_tools::error_reply("cannot combine tags with tags_add or tags_remove")
+    if has_tags && (has_tags_add || has_tags_rem) {
+      return station_tools::error_reply("cannot combine tags with tags_add or tags_remove")
+    }
+    let parse_strict_str_array = fn(field : String) -> Result[Option[Array[String]], String] {
+      match base_codec::json_get(args, field) {
+        None | Some(base_codec::Json::Null) => Ok(None)
+        Some(base_codec::Json::Arr(xs)) => {
+          let out : Array[String] = []
+          for i in 0..<xs.length() {
+            match xs[i] {
+              base_codec::Json::Str(s) => out.push(s)
+              _ => return Err(field + " must be an array of strings")
+            }
+          }
+          Ok(Some(out))
         }
-        Some(cs_str_array(args, "tags"))
+        _ => Err(field + " must be an array of strings")
       }
-      _ => if has_tags_add || has_tags_rem {
+    }
+    let raw_tags_opt = match parse_strict_str_array("tags") {
+      Ok(v) => v
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let raw_add_opt = match parse_strict_str_array("tags_add") {
+      Ok(v) => v
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let raw_rem_opt = match parse_strict_str_array("tags_remove") {
+      Ok(v) => v
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let tags_opt : Option[Array[String]] = match raw_tags_opt {
+      Some(xs) => match station_store::normalize_tags(xs, strict=true) {
+        Ok(norm) => Some(norm)
+        Err(e) => return station_tools::error_reply(e)
+      }
+      None => if raw_add_opt.is_some() || raw_rem_opt.is_some() {
         let remove_set : Map[String, Bool] = Map::new()
-        let rems = cs_str_array(args, "tags_remove")
-        for i in 0..<rems.length() { remove_set.set(rems[i].trim(), true) }
+        match raw_rem_opt {
+          Some(rems) => {
+            for i in 0..<rems.length() { remove_set.set(rems[i].trim(), true) }
+          }
+          None => ()
+        }
         let next : Array[String] = []
         for i in 0..<cur_thread.tags.length() {
           if !remove_set.contains(cur_thread.tags[i]) { next.push(cur_thread.tags[i]) }
         }
-        let adds = cs_str_array(args, "tags_add")
-        for i in 0..<adds.length() {
-          let a = adds[i].trim()
-          if a.length() == 0 { continue }
-          let mut exists = false
-          for j in 0..<next.length() { if next[j] == a { exists = true; break } }
-          if !exists {
-            if next.length() >= 3 {
-              return station_tools::error_reply("at most 3 tags are allowed")
-            }
-            next.push(a)
+        match raw_add_opt {
+          Some(adds) => {
+            for i in 0..<adds.length() { next.push(adds[i]) }
           }
+          None => ()
         }
-        Some(next)
+        match station_store::normalize_tags(next, strict=true) {
+          Ok(norm) => Some(norm)
+          Err(e) => return station_tools::error_reply(e)
+        }
       } else {
         None
       }
     }
-    match st.update_thread_metadata(tid, None, proj_opt, None, tags_opt) {
-      Ok(changed) => {
-        let after_t = match st.get_thread(tid) { Ok(Some(t)) => t, _ => cur_thread }
-        let tgs_j : Array[base_codec::Json] = []
-        for i in 0..<after_t.tags.length() { tgs_j.push(base_codec::json_str(after_t.tags[i])) }
-        return station_tools::text_reply(
-          base_codec::json_stringify(
-            base_codec::json_obj([
-              ("updated", base_codec::json_bool(changed)),
-              ("thread", base_codec::json_int64(tid)),
-              ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
-              ("tags", base_codec::json_arr(tgs_j)),
-            ]),
-          ),
-        )
-      }
-      Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
+    // Respect `project_locked`: never overwrite a locked project via agent `chat_configure`.
+    let eff_proj_opt : Option[String] = if cur_thread.project_locked && req_proj_opt.is_some() {
+      None
+    } else {
+      req_proj_opt
     }
+    let mut changed = false
+    if eff_proj_opt.is_some() || tags_opt.is_some() {
+      match st.update_thread_metadata(tid, None, eff_proj_opt, None, tags_opt) {
+        Ok(ch) => changed = ch
+        Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
+      }
+    }
+    let after_t = match st.get_thread(tid) { Ok(Some(t)) => t, _ => cur_thread }
+    let tgs_j : Array[base_codec::Json] = []
+    for i in 0..<after_t.tags.length() { tgs_j.push(base_codec::json_str(after_t.tags[i])) }
+    return station_tools::text_reply(
+      base_codec::json_stringify(
+        base_codec::json_obj([
+          ("updated", base_codec::json_bool(changed)),
+          ("thread", base_codec::json_int64(tid)),
+          ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
+          ("projectLocked", base_codec::json_bool(after_t.project_locked)),
+          ("tags", base_codec::json_arr(tgs_j)),
+        ]),
+      ),
+    )
   }
 
-  // Resolve target session from `tid`
-  let target_sess = if is_self {
-    session
+  // Resolve target session & thread (P1-1: honor explicit session key directly without folding to thread home;
+  // if a thread address has >1 active agents in `caller_ws` and no `home`, refuse unambiguously).
+  let (target_sess, tid) : (String, Int64) = if is_self {
+    let t = match resolve_scoped_thread_id(st, session, None, caller_ws, home_ws) {
+      Ok(id) => id
+      Err(e) => return station_tools::error_reply(e)
+    }
+    (session, t)
   } else {
-    let mut found : Option[String] = None
-    match st.get_thread(tid) {
-      Ok(Some(tr)) => match tr.home {
-        Some(h) if h.length() > 0 => match session_effective_ws(st, h, home_ws) {
-          Ok(Some(hws)) if hws == caller_ws => found = Some(h)
-          _ => ()
+    let explicit_key_cand = match parse_chat_link_parts(target_chat) {
+      Some(lnk) => lnk.session_key
+      None => target_chat
+    }
+    let mut direct_sess : Option[String] = None
+    match st.get_session(explicit_key_cand) {
+      Ok(Some(_)) => {
+        match session_effective_ws(st, explicit_key_cand, home_ws) {
+          Ok(Some(sws)) => {
+            if sws != caller_ws {
+              return station_tools::error_reply("access denied: target session belongs to another workspace")
+            }
+            direct_sess = Some(explicit_key_cand)
+          }
+          Ok(None) => ()
+          Err(e) => return station_tools::error_reply(e)
         }
-        _ => ()
       }
       _ => ()
     }
-    if found.is_none() {
-      let members = thread_sessions_list(st, tid)
-      for i in 0..<members.length() {
-        match session_effective_ws(st, members[i], home_ws) {
-          Ok(Some(mws)) if mws == caller_ws => { found = Some(members[i]); break }
+    match direct_sess {
+      Some(sk) => {
+        let t = match resolve_scoped_thread_id(st, sk, None, caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
+        (sk, t)
+      }
+      None => {
+        let t = match resolve_scoped_thread_id(st, session, Some(target_chat), caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
+        let mut found : Option[String] = None
+        match st.get_thread(t) {
+          Ok(Some(tr)) => match tr.home {
+            Some(h) if h.length() > 0 => match session_effective_ws(st, h, home_ws) {
+              Ok(Some(hws)) if hws == caller_ws => found = Some(h)
+              _ => ()
+            }
+            _ => ()
+          }
           _ => ()
         }
+        if found.is_none() {
+          let members = thread_sessions_list(st, t)
+          let ws_members : Array[String] = []
+          for i in 0..<members.length() {
+            match session_effective_ws(st, members[i], home_ws) {
+              Ok(Some(mws)) if mws == caller_ws => ws_members.push(members[i])
+              _ => ()
+            }
+          }
+          if ws_members.length() > 1 {
+            return station_tools::error_reply(
+              target_chat + " has several agents; pass one session key as chat: " + ws_members.join(", "),
+            )
+          }
+          if ws_members.length() == 1 {
+            found = Some(ws_members[0])
+          }
+        }
+        match found {
+          Some(sk) => (sk, t)
+          None => return station_tools::error_reply("no session in workspace " + caller_ws + " bound to thread " + t.to_string())
+        }
       }
-    }
-    match found {
-      Some(sk) => sk
-      None => return station_tools::error_reply("no session in workspace " + caller_ws + " bound to thread " + tid.to_string())
     }
   }
   let before_row = match st.get_session(target_sess) {
@@ -1692,29 +2116,9 @@ pub fn mcp_handle_chat_configure(
       }
       _ => ()
     }
-    match for_mode {
-      Some(fm) => {
-        if fm == "person" {
-          match t.run("UPDATE opened_chats SET led = 0 WHERE child_station = '' AND child = ?1 AND COALESCE(led, 1) != 0", [base_codec::json_str(target_sess)]) {
-            Ok(n) => if n > 0 { cnt = cnt + 1 }
-            Err(e) => return Err(e)
-          }
-        } else {
-          let tlink = match agents.chat_link_fn {
-            Some(lf) => { let l = lf(caller_ws, target_sess); if l.length() > 0 { base_codec::json_str(l) } else { base_codec::json_null() } }
-            None => base_codec::json_null()
-          }
-          match t.run(
-            "INSERT OR REPLACE INTO opened_chats (child_station, child, parent_station, parent, key, title, link, created_at, opener_title, led)" +
-            " VALUES ('', ?1, '', ?2, '', NULL, ?3, ?4, NULL, 1)",
-            [base_codec::json_str(target_sess), base_codec::json_str(session), tlink, sql_db::int64_to_json(now_ms)],
-          ) {
-            Ok(_) => cnt = cnt + 1
-            Err(e) => return Err(e)
-          }
-        }
-      }
-      None => ()
+    if repick_flag {
+      let _ = t.run("UPDATE sessions SET profile_pinned = 0 WHERE key = ?1", [base_codec::json_str(target_sess)])
+      cnt = cnt + 1
     }
     Ok(cnt)
   }) {
@@ -1729,6 +2133,34 @@ pub fn mcp_handle_chat_configure(
       }
     }
     Err(e) => return station_tools::error_reply("chat_configure failed: " + e.message)
+  }
+  // Apply `for: "me" | "person"` preserving `opened_chats` columns + inserting visible lead notice (P1-3).
+  match for_mode {
+    Some(fm) => {
+      if fm == "person" {
+        match cs_set_opened_led_false(st, "", target_sess) {
+          Ok((chg, _)) => if chg {
+            updated = true
+            cs_insert_lead_notice(agents, st, caller_ws, tid, "Handed back to people.", now_ms)
+          }
+          Err(e) => return station_tools::error_reply("chat_configure lead update failed: " + e)
+        }
+      } else {
+        let (from_title, _) = cs_sender_info(agents, st, caller_ws, session)
+        let tlink : Option[String] = match agents.chat_link_fn {
+          Some(lf) => { let l = lf(caller_ws, target_sess); if l.length() > 0 { Some(l) } else { None } }
+          None => None
+        }
+        match cs_adopt_opened_chat(st, "", target_sess, "", session, None, tlink, Some(from_title), now_ms) {
+          Ok((chg, _)) => if chg {
+            updated = true
+            cs_insert_lead_notice(agents, st, caller_ws, tid, "Now led by " + from_title + ".", now_ms)
+          }
+          Err(e) => return station_tools::error_reply("chat_configure lead update failed: " + e)
+        }
+      }
+    }
+    None => ()
   }
   let after_row = match st.get_session(target_sess) { Ok(Some(sr)) => sr, _ => before_row }
   let after_j = describe_session_row_json(st, after_row, tid)
@@ -2029,7 +2461,7 @@ pub fn mcp_handle_chat_archive_cross(
     None => ()
   }
   let chat_raw = match cs_trim_nonempty(args, "chat") {
-    Some(c) => c
+    Some(c) => cs_strip_query_if_link(c)
     None => return Some(station_tools::error_reply("chat is required"))
   }
   let lnk = match parse_chat_link_parts(chat_raw) {
@@ -2269,102 +2701,5 @@ pub fn mcp_handle_search_cross(
   match cs_capture_deferred_intent(agents, caller_ws, session, "cross_search", "", "all", "all", payload) {
     Ok(r) => Some(r)
     Err(e) => Some(station_tools::error_reply(e))
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 4. Inbound Single-Thread `thread.classify` Peer RPC Handler
-// ---------------------------------------------------------------------------
-
-/// Inbound peer RPC handler for single-thread `thread.classify` (`{ chat, project?, tags?, tags_add?, tags_remove? }`),
-/// 1:1 aligned with TS `station/src/sessions/projects.ts:606-620`.
-pub fn handle_peer_thread_classify_single(
-  core : WholeCore,
-  ws : String,
-  req : base_codec::Json,
-) -> PeerSessionRpcOutcome {
-  if core.api.read_only_handover {
-    return PeerSessionRpcOutcome::Err("station is in read-only handover mode")
-  }
-  let st = match core.store.require_open() {
-    Ok(s) => s
-    Err(e) => return PeerSessionRpcOutcome::Err(e)
-  }
-  let chat = match ps_trim_nonempty(req, "chat") {
-    Some(c) => c
-    None => return PeerSessionRpcOutcome::Err("chat is required")
-  }
-  let home_ws = core.config.home_workspace
-  let named = match resolve_peer_named(st, chat, ws, home_ws) {
-    Ok(n) => n
-    Err(e) => return PeerSessionRpcOutcome::Err(e)
-  }
-  let tid = match named {
-    NamedTarget::Thread(id) => id
-    NamedTarget::Session(k, _) => match session_home_or_latest_thread(st, k) {
-      Ok((id, _, _, _, _)) => id
-      Err(e) => return PeerSessionRpcOutcome::Err(e)
-    }
-  }
-  let cur_thread = match st.get_thread(tid) {
-    Ok(Some(t)) => t
-    _ => return PeerSessionRpcOutcome::Err("unknown thread")
-  }
-  let proj_opt : Option[String] = match ps_str(req, "project") {
-    Some(raw_p) => match station_api::normalize_project_name(raw_p) {
-      Ok(clean) => Some(clean)
-      Err(e) => return PeerSessionRpcOutcome::Err(e)
-    }
-    None => None
-  }
-  let has_tags = base_codec::json_get(req, "tags").is_some()
-  let has_add = base_codec::json_get(req, "tags_add").is_some()
-  let has_rem = base_codec::json_get(req, "tags_remove").is_some()
-  if has_tags && (has_add || has_rem) {
-    return PeerSessionRpcOutcome::Err("cannot combine tags with tags_add or tags_remove")
-  }
-  let tags_opt : Option[Array[String]] = if has_tags {
-    Some(ps_str_array(req, "tags"))
-  } else if has_add || has_rem {
-    let rem_set : Map[String, Bool] = Map::new()
-    let rems = ps_str_array(req, "tags_remove")
-    for i in 0..<rems.length() { rem_set.set(rems[i].trim(), true) }
-    let next : Array[String] = []
-    for i in 0..<cur_thread.tags.length() {
-      if !rem_set.contains(cur_thread.tags[i]) { next.push(cur_thread.tags[i]) }
-    }
-    let adds = ps_str_array(req, "tags_add")
-    for i in 0..<adds.length() {
-      let a = adds[i].trim()
-      if a.length() == 0 { continue }
-      let mut exists = false
-      for j in 0..<next.length() { if next[j] == a { exists = true; break } }
-      if !exists {
-        if next.length() >= 3 {
-          return PeerSessionRpcOutcome::Err("at most 3 tags are allowed")
-        }
-        next.push(a)
-      }
-    }
-    Some(next)
-  } else {
-    None
-  }
-  match st.update_thread_metadata(tid, None, proj_opt, None, tags_opt) {
-    Ok(changed) => {
-      let after_t = match st.get_thread(tid) { Ok(Some(t)) => t, _ => cur_thread }
-      let tgs_j : Array[base_codec::Json] = []
-      for i in 0..<after_t.tags.length() { tgs_j.push(base_codec::json_str(after_t.tags[i])) }
-      PeerSessionRpcOutcome::Ok(
-        base_codec::json_obj([
-          ("updated", base_codec::json_bool(changed)),
-          ("thread", base_codec::json_int64(tid)),
-          ("project", match after_t.project { Some(p) => base_codec::json_str(p), None => base_codec::json_null() }),
-          ("tags", base_codec::json_arr(tgs_j)),
-        ]),
-        None,
-      )
-    }
-    Err(e) => PeerSessionRpcOutcome::Err("thread.classify failed: " + e.message)
   }
 }

@@ -65,6 +65,12 @@ fn b2a_setup_core(peers : Array[McpStationPeer]) -> (WholeCore, DeferredMcpCaptu
 }
 
 test "b2a: parse_chat_link_parts and attachment path traversal guards" {
+  b2a_assert(cs_strip_query_if_link("https://app.still.fail/o/ws-a/st-peer/chat%3Ac-1?history=chat%3Ac-other&entry=42") == "https://app.still.fail/o/ws-a/st-peer/chat%3Ac-1", "strip ?history from /o/ link")
+  b2a_assert(cs_strip_query_if_link("https://app.still.fail/w/ws-a/s/st-peer/chats/chat:c-2?history=chat:c-9") == "https://app.still.fail/w/ws-a/s/st-peer/chats/chat:c-2", "strip ?history from /w/ link")
+  b2a_assert(cs_strip_query_if_link("CHAT/1700.001") == "CHAT/1700.001", "non-link untouched")
+  b2a_assert(cs_is_uncertain_transport_error("peer rpc timed out after 30s"), "timeout is uncertain")
+  b2a_assert(cs_is_uncertain_transport_error("peer stream closed after send"), "after send is uncertain")
+  b2a_assert(!cs_is_uncertain_transport_error("unknown session chat:c-9"), "explicit refusal is not uncertain")
   match parse_chat_link_parts("https://app.still.fail/o/ws-a/st-peer/chat%3Ac-1?history=chat%3Ac-1&entry=42") {
     Some(l) => {
       b2a_assert(l.workspace == Some("ws-a"), "ws-a parsed")

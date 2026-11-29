@@ -5204,8 +5204,174 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     "session_history",
     base_codec::json_obj([("chat", base_codec::json_str("https://app.still.fail/o/ws-main/st-remote-99/chat:s-main"))]),
   )
-  if !sh_xst.is_error || !wa3_reply_str(sh_xst).contains("cross-station") {
+  if !sh_xst.is_error || (!wa3_reply_str(sh_xst).contains("other stations cannot be reached") && !wa3_reply_str(sh_xst).contains("cross-station")) {
     return Err("wa3 session_history cross-station must fail explicitly: " + wa3_reply_str(sh_xst))
+  }
+
+  // 15a-b2a. Wave B2a real-SQLite E2E: `chat_create(for="me")` idempotency, `chat_configure`
+  // (`?history=` stripping, `for="me"`/`for="person"` preserving `opened_chats.key`, cycle guard,
+  // `preset` refusal, `project_locked` guard), and `chat_archive` (self-archive refusal + idempotency).
+  let b2a_preset_err = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-preset")),
+      ("text", base_codec::json_str("hello")),
+      ("preset", base_codec::json_str("architect")),
+    ]),
+  )
+  if !b2a_preset_err.is_error || !wa3_reply_str(b2a_preset_err).contains("preset") {
+    return Err("b2a chat_create preset must fail explicitly: " + wa3_reply_str(b2a_preset_err))
+  }
+  let b2a_c1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-k1")),
+      ("title", base_codec::json_str("B2a Worker")),
+      ("text", base_codec::json_str("do work")),
+    ]),
+  )
+  if b2a_c1.is_error || !wa3_reply_str(b2a_c1).contains("You lead it") {
+    return Err("b2a chat_create failed: " + wa3_reply_str(b2a_c1))
+  }
+  let b2a_c1_again = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("me")),
+      ("key", base_codec::json_str("b2a-k1")),
+      ("text", base_codec::json_str("do work")),
+    ]),
+  )
+  if b2a_c1_again.is_error || !wa3_reply_str(b2a_c1_again).contains("This key already opened") {
+    return Err("b2a chat_create idempotent hit failed: " + wa3_reply_str(b2a_c1_again))
+  }
+  let b2a_child = match st.db.first(
+    "SELECT child FROM opened_chats WHERE parent_station = '' AND parent = 's-main' AND key = 'b2a-k1' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => match r.get("child") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  if b2a_child.length() == 0 {
+    return Err("b2a chat_create did not persist opened_chats row")
+  }
+  // Non-chat surface refusal (`s-main` is on Slack surface):
+  let b2a_nonchat = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str("s-main")),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if !b2a_nonchat.is_error || !wa3_reply_str(b2a_nonchat).contains("only still.fail chats") {
+    return Err("b2a non-chat lead refusal failed: " + wa3_reply_str(b2a_nonchat))
+  }
+  // Open a second still.fail chat (`for="person"`), have it adopt `b2a_child`, then verify `b2a_child` cannot lead it back (cycle detection).
+  let b2a_c2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_create",
+    base_codec::json_obj([
+      ("for", base_codec::json_str("person")),
+      ("key", base_codec::json_str("b2a-k2")),
+      ("title", base_codec::json_str("B2a Leader 2")),
+      ("text", base_codec::json_str("peer chat")),
+    ]),
+  )
+  if b2a_c2.is_error {
+    return Err("b2a chat_create k2 failed: " + wa3_reply_str(b2a_c2))
+  }
+  let b2a_leader2 = match st.db.first(
+    "SELECT child FROM opened_chats WHERE parent_station = '' AND parent = 's-main' AND key = 'b2a-k2' LIMIT 1",
+    [],
+  ) {
+    Ok(Some(r)) => match r.get("child") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  let b2a_adopt2 = (wa3_handlers.chat)(
+    b2a_leader2,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if b2a_adopt2.is_error {
+    return Err("b2a adopt2 failed: " + wa3_reply_str(b2a_adopt2))
+  }
+  let b2a_cyc = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_leader2)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if !b2a_cyc.is_error || !wa3_reply_str(b2a_cyc).contains("already leads") {
+    return Err("b2a cycle detection failed: " + wa3_reply_str(b2a_cyc))
+  }
+  // `for="person"` then `for="me"` via local `/o/` link with `?history=s-main` MUST target `b2a_child` and preserve `key = 'b2a-k1'`.
+  let b2a_child_link_q = "https://app.still.fail/o/ws-main/st-smoke-local/" + b2a_child + "?history=s-main&entry=1"
+  let b2a_to_person = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child_link_q)),
+      ("for", base_codec::json_str("person")),
+    ]),
+  )
+  if b2a_to_person.is_error || !wa3_reply_str(b2a_to_person).contains(b2a_child) {
+    return Err("b2a chat_configure for=person with ?history= failed: " + wa3_reply_str(b2a_to_person))
+  }
+  let b2a_to_me = (wa3_handlers.chat)(
+    "s-main",
+    "chat_configure",
+    base_codec::json_obj([
+      ("chat", base_codec::json_str(b2a_child_link_q)),
+      ("for", base_codec::json_str("me")),
+    ]),
+  )
+  if b2a_to_me.is_error {
+    return Err("b2a chat_configure for=me re-adopt failed: " + wa3_reply_str(b2a_to_me))
+  }
+  let b2a_preserved_key = match st.db.first(
+    "SELECT key, led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+    [base_codec::json_str(b2a_child)],
+  ) {
+    Ok(Some(r)) => match r.get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    _ => ""
+  }
+  if b2a_preserved_key != "b2a-k1" {
+    return Err("b2a chat_configure clobbered opened_chats.key: " + b2a_preserved_key)
+  }
+  // `chat_archive` self-archive refusal + `?history=` stripping + idempotent second archive.
+  let b2a_arch_self = (wa3_handlers.chat)(
+    b2a_child,
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child))]),
+  )
+  if !b2a_arch_self.is_error || !wa3_reply_str(b2a_arch_self).contains("not your own") {
+    return Err("b2a chat_archive must refuse own chat: " + wa3_reply_str(b2a_arch_self))
+  }
+  let b2a_arch_1 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child_link_q))]),
+  )
+  if b2a_arch_1.is_error {
+    return Err("b2a chat_archive failed: " + wa3_reply_str(b2a_arch_1))
+  }
+  let b2a_arch_2 = (wa3_handlers.chat)(
+    "s-main",
+    "chat_archive",
+    base_codec::json_obj([("chat", base_codec::json_str(b2a_child))]),
+  )
+  if b2a_arch_2.is_error || !wa3_reply_str(b2a_arch_2).contains("Already archived") {
+    return Err("b2a chat_archive idempotent check failed: " + wa3_reply_str(b2a_arch_2))
   }
 
   // 15b. Dual-workspace `slack_api` / `feishu_api` isolation, `save_files` refusal, `thread_of_message` write guard & ledger.

@@ -3680,8 +3680,11 @@ fn resolve_scoped_thread_id(
           }
         }
         if found.is_none() {
-          // Support resolving a local session key (raw key, `chat:<key>`, or `.../chats/<key>`).
-          let mut sess_cand = trimmed
+          // Support resolving a local session key (raw key, `chat:<key>`, `.../chats/<key>`, or `/o/<ws>/<st>/<key>`).
+          let mut sess_cand = match parse_chat_link_parts(cs_strip_query_if_link(trimmed)) {
+            Some(lnk) => lnk.session_key
+            None => trimmed
+          }
           let chats_idx = sess_cand.index_of("/chats/")
           if chats_idx >= 0 {
             sess_cand = sess_cand.slice(chats_idx + 7, sess_cand.length())
@@ -4959,21 +4962,78 @@ fn WholeAgents::build_domain_handlers(
         Some(c) => c.trim()
         None => return station_tools::error_reply("chat is required")
       }
-      let target = match parse_chat_link_parts(raw_target) {
-        Some(lnk) => lnk.session_key
-        None => raw_target
-      }
-      match session_effective_ws(st, target, home_ws) {
-        Ok(Some(tws)) => {
-          if tws != caller_ws {
-            return station_tools::error_reply("access denied: target session belongs to another workspace")
+      let stripped = cs_strip_query_if_link(raw_target)
+      let mut target_opt : Option[String] = None
+      match parse_chat_link_parts(stripped) {
+        Some(lnk) => target_opt = Some(lnk.session_key)
+        None => {
+          match st.get_session(stripped) {
+            Ok(Some(_)) => target_opt = Some(stripped)
+            _ => ()
           }
         }
-        Ok(None) => return station_tools::error_reply("unknown session " + target)
-        Err(e) => return station_tools::error_reply(e)
+      }
+      let (target, tid) : (String, Int64) = match target_opt {
+        Some(sk) => {
+          match session_effective_ws(st, sk, home_ws) {
+            Ok(Some(tws)) => {
+              if tws != caller_ws {
+                return station_tools::error_reply("access denied: target session belongs to another workspace")
+              }
+            }
+            Ok(None) => return station_tools::error_reply("unknown session " + sk)
+            Err(e) => return station_tools::error_reply(e)
+          }
+          let t = match resolve_scoped_thread_id(st, sk, None, caller_ws, home_ws) {
+            Ok(id) => id
+            Err(e) => return station_tools::error_reply(e)
+          }
+          (sk, t)
+        }
+        None => {
+          let t = match resolve_scoped_thread_id(st, session, Some(stripped), caller_ws, home_ws) {
+            Ok(id) => id
+            Err(e) => return station_tools::error_reply(e)
+          }
+          let tr = match st.get_thread(t) {
+            Ok(Some(row)) => row
+            _ => return station_tools::error_reply("unknown thread")
+          }
+          let sk = match tr.home {
+            Some(h) if h.length() > 0 => h
+            _ => {
+              let ms = thread_sessions_list(st, t)
+              if ms.length() > 0 { ms[0] } else { return station_tools::error_reply("no session bound to " + raw_target) }
+            }
+          }
+          (sk, t)
+        }
+      }
+      match st.get_thread(tid) {
+        Ok(Some(tr)) => {
+          if tr.surface != "chat" {
+            return station_tools::error_reply("only still.fail chats can be archived with chat_archive")
+          }
+          match resolve_scoped_thread_id(st, session, None, caller_ws, home_ws) {
+            Ok(caller_tid) => {
+              if caller_tid == tid || target == session {
+                return station_tools::error_reply("chat_archive is for another chat, not your own")
+              }
+            }
+            Err(_) => {
+              if target == session {
+                return station_tools::error_reply("chat_archive is for another chat, not your own")
+              }
+            }
+          }
+          if tr.hidden_at.is_some() && tr.hidden_by == Some("manual") {
+            return station_tools::text_reply("Already archived: " + raw_target + ".")
+          }
+        }
+        _ => return station_tools::error_reply("unknown thread")
       }
       match self.archive_session(whole_store, target, "manual", now_ms) {
-        Ok(_) => return station_tools::text_reply("archived " + target)
+        Ok(_) => return station_tools::text_reply("Archived " + raw_target + ".")
         Err(e) => return station_tools::error_reply(e)
       }
     }
