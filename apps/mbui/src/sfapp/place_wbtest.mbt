@@ -3,7 +3,7 @@
 // stack's root, nothing over it; pressed again, nothing changes.
 
 ///|
-test "a place gone to at each width on either screen: 文件 the stack's root from a chat open, again nothing" {
+test "a place gone to at each width on either screen: Profile the stack's root from a chat open, again nothing" {
   for case in [(390.0, 2, false), (720.0, 2, false), (1280.0, 2, true), (390.0, 0, false), (720.0, 0, false), (1280.0, 0, false)] {
     let (w, platform, regular) = case
     let at = "\{w} platform \{platform}"
@@ -23,16 +23,16 @@ test "a place gone to at each width on either screen: 文件 the stack's root fr
       t.back()
       t.run_for(@ui.move_most_ms)
       assert_eq(@sfdesk.wide.tape_at.get(), @sfdesk.TapePane::Side, msg=at)
-    } else if t.query(Tab, label="文件") is None && t.query(Button, label="文件") is None {
+    } else if t.query(Tab, label="Profile") is None && t.query(Button, label="Profile") is None {
       t.back()
       t.run_for(@ui.move_most_ms)
       assert_eq(app.nav.depth(), 1, msg=at)
     }
     let place = fn() {
       // (the bottom bar's places are its tabs, the rail's its buttons)
-      let n = match t.query(Tab, label="文件") {
+      let n = match t.query(Tab, label="Profile") {
         Some(n) => n
-        None => t.query(Button, label="文件").unwrap()
+        None => t.query(Button, label="Profile").unwrap()
       }
       let (x, y, bw, bh) = n.rect
       t.tap(x + bw / 2.0, y + bh / 2.0)
@@ -41,9 +41,9 @@ test "a place gone to at each width on either screen: 文件 the stack's root fr
     }
     place()
     assert_eq(app.nav.depth(), 1, msg=at)
-    assert_true(app.nav.top() == Files, msg=at)
+    assert_true(app.nav.top() == Place("profiles"), msg=at)
     place()
     assert_eq(app.nav.depth(), 1, msg=at)
-    assert_true(app.nav.top() == Files, msg=at)
+    assert_true(app.nav.top() == Place("profiles"), msg=at)
   }
 }

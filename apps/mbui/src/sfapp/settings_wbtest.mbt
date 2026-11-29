@@ -712,7 +712,7 @@ test "下方栏: touch hold-and-drag lifts a menu row and reorders it across sec
   t.press_at(fx + fw / 2.0, fy + fh / 2.0)
   t.run_for(@ui.long_press_ms + 20.0)
   t.move_to(fx + fw / 2.0, py + ph * 0.25)
-  t.run_for(50.0)
+  t.run_for(@ui.move_most_ms)
   t.release(fx + fw / 2.0, py + ph * 0.25)
   t.run_for(@ui.move_most_ms)
   match bars_picked.get() {
