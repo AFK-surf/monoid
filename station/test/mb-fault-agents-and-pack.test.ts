@@ -471,7 +471,8 @@ test("idle processes beyond the warm limit end once idle past warmMs, oldest fir
     await within("c let go", 15_000, () => gone(held["chat:c-c"]!) && runnerOf(s.data, "chat:c-c") === null, detail);
     assert.ok(alive(back.pid) && alive(back.pgid, true), `the one used last kept: ${detail()}`);
     assert.equal(store.getSession("chat:c-a")!.runtimeSessionId, sid);
-    assert.equal((a.err().match(/evicting idle session process/g) ?? []).length, 3, detail());
+    // (`self.log` travels over the child's stderr pipe asynchronously relative to runner exit / file unlink)
+    await within("all three evictions logged", 5_000, () => (a.err().match(/evicting idle session process/g) ?? []).length === 3, detail);
   } finally {
     store.close();
   }
