@@ -1984,3 +1984,27 @@ test "R2-P2-4 and R2-P2-5 hand_over D72a inline, conflict false, and same-to tar
     _ => assert(false)
   }
 }
+
+test "ShareSyncLanes isolates unresponsive peer lanes from reachable peer and host lanes" {
+  let lanes = ShareSyncLanes::new(5000L, 60000L)
+  // Peer D starts and hangs; kicking Peer B starts immediately while kicking D again coalesces into `again`.
+  assert(lanes.kick_outbound("peer-d"))
+  assert(!lanes.kick_outbound("peer-d"))
+  assert(lanes.kick_outbound("peer-b"))
+  // Inbound host A starts independently of hung outbound peer D.
+  assert(lanes.kick_inbound("host-a"))
+  assert(!lanes.finish_inbound("host-a", false))
+  assert(!lanes.finish_outbound("peer-b", false))
+  // Peer D finishes first pass with transient failure -> `again` returns true for queued retry, backoff advances without being reset by B/A!
+  assert(lanes.finish_outbound("peer-d", true))
+  assert(lanes.next_retry_delay() == Some(5000L))
+  assert(lanes.retry_ms == 10000L)
+  // B succeeding while D is still pending does NOT reset D's retry backoff.
+  assert(lanes.kick_outbound("peer-b"))
+  assert(!lanes.finish_outbound("peer-b", false))
+  assert(lanes.retry_ms == 10000L)
+  // Once D recovers, `pending_peers` empties and `retry_ms` resets to base.
+  assert(!lanes.finish_outbound("peer-d", false))
+  assert(lanes.retry_ms == 5000L)
+  assert(lanes.next_retry_delay().is_none())
+}

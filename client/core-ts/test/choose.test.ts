@@ -715,3 +715,29 @@ test("auto station allowlist: empty or all-offline allowlist never silently fall
   assert.equal(typeof v.problem, "string");
   assert.throws(() => choose.assertCreateStation("ws1/office"));
 });
+
+test("spentUntil treats 100% subscription windows with usable overage credits as available", async () => {
+  const { spentUntil } = await import("../src/views/models.ts");
+  const fullWindow = [{ label: "每周", usedPercent: 100, resetsAt: 1_800_000_000_000 }];
+  assert.equal(
+    spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: true, unlimited: false, balance: "60822.8163200000" } }),
+    null,
+  );
+  assert.equal(
+    spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: true, unlimited: true, balance: null } }),
+    null,
+  );
+  assert.equal(
+    spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: false, unlimited: false, balance: "60822.82" } }),
+    1_800_000_000_000,
+  );
+  assert.equal(
+    spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: true, unlimited: false, balance: "0" } }),
+    1_800_000_000_000,
+  );
+  // Copilot's `remaining / entitlement` counter is the included window itself, not overage credits.
+  assert.equal(
+    spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: true, unlimited: false, balance: "5 / 300" } }),
+    1_800_000_000_000,
+  );
+});

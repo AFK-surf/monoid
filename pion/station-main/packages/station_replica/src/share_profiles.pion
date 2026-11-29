@@ -471,3 +471,110 @@ pub fn SlotBorrowerState::release_held(self : SlotBorrowerState, session : Strin
   self.held_slots.remove(session)
   had
 }
+
+// ── 3. Per-station share sync lanes (`station/src/share/index.ts` `peerLanes` / `hostLanes` / `pendingPeers`) ──
+
+pub struct ShareSyncLanes {
+  outbound_busy : Map[String, Bool]
+  outbound_again : Map[String, Bool]
+  inbound_busy : Map[String, Bool]
+  inbound_again : Map[String, Bool]
+  pending_peers : Map[String, Bool]
+  pub mut retry_ms : Int64
+  base_retry_ms : Int64
+  max_retry_ms : Int64
+}
+
+pub fn ShareSyncLanes::new(base_retry_ms : Int64, max_retry_ms : Int64) -> ShareSyncLanes {
+  ShareSyncLanes::{
+    outbound_busy: Map::new(),
+    outbound_again: Map::new(),
+    inbound_busy: Map::new(),
+    inbound_again: Map::new(),
+    pending_peers: Map::new(),
+    retry_ms: base_retry_ms,
+    base_retry_ms: base_retry_ms,
+    max_retry_ms: max_retry_ms,
+  }
+}
+
+/// Starts an outbound peer lane immediately if idle; marks `again` if already running so an offline peer never blocks other peers.
+pub fn ShareSyncLanes::kick_outbound(self : ShareSyncLanes, peer : String) -> Bool {
+  match self.outbound_busy.get(peer) {
+    Some(true) => {
+      self.outbound_again.set(peer, true)
+      false
+    }
+    _ => {
+      self.outbound_busy.set(peer, true)
+      self.outbound_again.remove(peer)
+      true
+    }
+  }
+}
+
+/// Finishes one outbound peer pass; returns `true` when another pass was requested while running.
+pub fn ShareSyncLanes::finish_outbound(self : ShareSyncLanes, peer : String, pending : Bool) -> Bool {
+  self.note_pending("out:" + peer, pending)
+  match self.outbound_again.get(peer) {
+    Some(true) => {
+      self.outbound_again.remove(peer)
+      true
+    }
+    _ => {
+      self.outbound_busy.remove(peer)
+      false
+    }
+  }
+}
+
+/// Starts an inbound host lane immediately if idle; marks `again` if already running so a dead host never stalls reachable hosts.
+pub fn ShareSyncLanes::kick_inbound(self : ShareSyncLanes, host : String) -> Bool {
+  match self.inbound_busy.get(host) {
+    Some(true) => {
+      self.inbound_again.set(host, true)
+      false
+    }
+    _ => {
+      self.inbound_busy.set(host, true)
+      self.inbound_again.remove(host)
+      true
+    }
+  }
+}
+
+/// Finishes one inbound host pass; returns `true` when another pass was requested while running.
+pub fn ShareSyncLanes::finish_inbound(self : ShareSyncLanes, host : String, pending : Bool) -> Bool {
+  self.note_pending("in:" + host, pending)
+  match self.inbound_again.get(host) {
+    Some(true) => {
+      self.inbound_again.remove(host)
+      true
+    }
+    _ => {
+      self.inbound_busy.remove(host)
+      false
+    }
+  }
+}
+
+pub fn ShareSyncLanes::note_pending(self : ShareSyncLanes, key : String, pending : Bool) -> Unit {
+  if pending {
+    self.pending_peers.set(key, true)
+  } else {
+    self.pending_peers.remove(key)
+    if self.pending_peers.keys().length() == 0 {
+      self.retry_ms = self.base_retry_ms
+    }
+  }
+}
+
+pub fn ShareSyncLanes::next_retry_delay(self : ShareSyncLanes) -> Option[Int64] {
+  if self.pending_peers.keys().length() == 0 {
+    return None
+  }
+  let wait = self.retry_ms
+  let doubled = wait * 2L
+  self.retry_ms = if doubled > self.max_retry_ms { self.max_retry_ms } else { doubled }
+  Some(wait)
+}

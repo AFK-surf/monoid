@@ -102,8 +102,16 @@ test "wave17e4c: quota parsers (opencode, claude + scoped + resets, codex, kimi,
   }
   let cx_q = parse_codex_quota(cx_raw, now_ms, station_ops::Lang::En)
   let cx_s = base_codec::json_stringify(cx_q)
-  if !cx_s.contains("\"plan\":\"pro\"") || !cx_s.contains("\"resetCount\":1") || !cx_s.contains("\"balance\":\"12.50\"") {
+  if !cx_s.contains("\"plan\":\"pro\"") || !cx_s.contains("\"resetCount\":1") || !cx_s.contains("\"balance\":\"12.50\"") || !cx_s.contains("\"hasCredits\":true") {
     panic("unexpected codex quota JSON: " + cx_s)
+  }
+  let cx_blocked = match base_codec::json_parse("{\"plan_type\":\"pro\",\"rate_limit\":{\"primary_window\":{\"used_percent\":100,\"limit_window_seconds\":604800,\"reset_at\":1796558113}},\"credits\":{\"has_credits\":true,\"unlimited\":false,\"overage_limit_reached\":true,\"balance\":\"60822.82\"}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("codex blocked parse failed")
+  }
+  let cx_blocked_s = base_codec::json_stringify(parse_codex_quota(cx_blocked, now_ms, station_ops::Lang::En))
+  if !cx_blocked_s.contains("\"hasCredits\":false") || !cx_blocked_s.contains("\"balance\":\"60822.82\"") {
+    panic("overage_limit_reached must mark hasCredits false while keeping balance: " + cx_blocked_s)
   }
 
   // 4. Kimi usage
