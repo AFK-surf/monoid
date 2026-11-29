@@ -119,8 +119,11 @@ fn main() {
             let lock_file = match lock_res {
                 Ok(Some(f)) => f,
                 Ok(None) => {
-                    eprintln!("stillfail-rescue: another instance holds {}", identity::lock_path(&data).display());
-                    std::process::exit(3);
+                    // Exit 0 when another instance already holds rescue.lock: this is expected after
+                    // a Windows detached upgrade handover when Task Scheduler checks the task again,
+                    // and exiting non-zero would trigger RestartCount retries every minute.
+                    eprintln!("stillfail-rescue: another instance already holds {}; exiting 0", identity::lock_path(&data).display());
+                    std::process::exit(0);
                 }
                 Err(e) => {
                     eprintln!("stillfail-rescue: lock failed: {e}");
@@ -184,11 +187,17 @@ fn main() {
                     VERSION,
                     Some(tx.clone()),
                 ));
+                let test_no_relays = std::env::var("STILLFAIL_RESCUE_TEST_NO_RELAYS").as_deref() == Ok("1");
+                let bind_addr = if test_no_relays {
+                    Some("127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap())
+                } else {
+                    None
+                };
                 let (endpoint, relay_state) = match mesh::bind_endpoint(
                     mesh::MeshConfig {
                         secret_key,
-                        bind_addr: None,
-                        disable_relays: false,
+                        bind_addr,
+                        disable_relays: test_no_relays,
                     },
                     &trust,
                 )
@@ -200,6 +209,25 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                if let Ok(addr_file) = std::env::var("STILLFAIL_RESCUE_TEST_ADDR_FILE") {
+                    if !addr_file.is_empty() {
+                        let addrs: Vec<String> = endpoint
+                            .addr()
+                            .ip_addrs()
+                            .map(|a| a.to_string())
+                            .collect();
+                        let payload = serde_json::json!({
+                            "id": rescue_id,
+                            "pid": std::process::id(),
+                            "installedVersion": installed_version,
+                            "addrs": addrs,
+                        });
+                        let tmp = format!("{addr_file}.tmp.{}", std::process::id());
+                        if std::fs::write(&tmp, payload.to_string()).is_ok() {
+                            let _ = std::fs::rename(&tmp, &addr_file);
+                        }
+                    }
+                }
                 eprintln!("stillfail-rescue {installed_version} listening on mesh id={rescue_id}");
                 tokio::spawn(async move {
                     let _ = wait_shutdown().await;

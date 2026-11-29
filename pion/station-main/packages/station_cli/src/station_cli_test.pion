@@ -672,6 +672,55 @@ test "update: Ed25519 verification, tamper & downgrade rejection, rollback plan_
     Ok(_) => panic("unexpected test failure")
     Err(msg) => assert_true(msg.contains("does not take"))
   }
+
+  // Slow-channel rescue.json signature verification (valid + tampered + wrong key)
+  let r_words = base_codec::json_obj([
+    ("kind", base_codec::json_str("stillfail-rescue-release")),
+    ("version", base_codec::json_str("0.1.12400")),
+    ("build", base_codec::json_int(12400)),
+    ("commit", base_codec::json_str("abcdef012345")),
+    (
+      "builds",
+      base_codec::json_obj([
+        (
+          "linux-x64",
+          base_codec::json_obj([
+            ("file", base_codec::json_str("rescue/stillfail-rescue-0.1.12400-linux-x64")),
+            ("sha256", base_codec::json_str(sha10)),
+            ("size", base_codec::json_int(4096)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  let r_raw = base_codec::json_stringify(r_words).to_bytes()
+  let r_sig = match crypto::ed25519_sign(seed, r_raw) {
+    Ok(s) => s
+    Err(_) => panic("sign failed")
+  }
+  let r_kid = match release_key_id(key_b64) {
+    Some(id) => id
+    None => panic("key id failed")
+  }
+  let r_feed = base_codec::json_obj([
+    ("version", base_codec::json_str("0.1.12400")),
+    ("release", base_codec::json_str(base64::encode(r_raw))),
+    ("signature", base_codec::json_str(base64::encode(r_sig))),
+    ("key", base_codec::json_str(r_kid)),
+  ])
+  match verify_rescue_feed(r_feed, trusted) {
+    Ok(v) => assert_eq(cli_json_str(base_codec::json_get(v, "version"), ""), "0.1.12400")
+    Err(_) => panic("valid rescue feed should verify")
+  }
+  let r_bad_ver = cli_set_json_field(r_feed, "version", base_codec::json_str("0.1.99999"))
+  match verify_rescue_feed(r_bad_ver, trusted) {
+    Ok(_) => panic("mismatched rescue feed version must fail")
+    Err(msg) => assert_true(msg.contains("version"))
+  }
+  match verify_rescue_feed(r_feed, empty_trusted) {
+    Ok(_) => panic("unknown key rescue feed must fail")
+    Err(msg) => assert_true(msg.contains("does not take"))
+  }
 }
 
 test "update --apply-delta: SFDELTA1 roundtrip and --replace-wait / --replace-status" {
