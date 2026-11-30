@@ -522,6 +522,13 @@ export const AgentsLive = (control: Control) =>
         forwards.closeSession(session);
         parts.endSession(session);
       });
+      // (a chat moved to another workspace of this station: its tasks on the stations of the one it left, its screen
+      // and its forwards end as archiving ends them)
+      parts.workspaceLeft((session) => {
+        remote.closeSession(session);
+        computer.closeSession(session);
+        forwards.closeSession(session);
+      });
       // How busy this station is, told to the others' station_list (`describe`): the host page's measurements, the
       // GPUs (looked at once now, so the first to ask need not wait), what runs here and the relay.
       const gpus = host.gpus;

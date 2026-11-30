@@ -110,6 +110,11 @@ export const BrowserLive = Layer.effectDiscard(
       void browser.closeOf(session);
       void farview.closeOf(session);
     });
+    // (its chat moved to another workspace: its context, profile and sign-ins were the first workspace's, granted there)
+    parts.workspaceLeft((session) => {
+      void browser.closeOf(session);
+      void farview.closeOf(session);
+    });
     parts.tools(browserTools(browser, () => parts.doorUrl(), farview));
   }),
 );

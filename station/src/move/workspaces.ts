@@ -1,9 +1,10 @@
 // One chat moved to another workspace of this same station (move/AGENTS.md, station_move with `workspace`): a station
 // in several workspaces (cloud.json `joined`) keeps each one's chats apart (`sessions.ws`), and a person in both may
-// want a chat of one in the other. Nothing leaves the station: its rows, files, jobs and threads stay where they are;
-// only which workspace sees it changes. The chat is held (its turn waited for, its process ended, so the next starts
-// with the new workspace's memory, skills and projects), switched (store `setChatWs`), told once as its next turn
-// starts (`moved_notes`), let go. Moving it back is the same the other way.
+// want a chat of one in the other. Nothing leaves the station: its rows, files and threads stay where they are; only
+// which workspace sees it changes. The chat is held (its turn waited for, its process ended, so the next starts with
+// the new workspace's memory, skills and projects), its jobs stopped, switched (store `setChatWs`), what it held of
+// the first workspace ended (`left`: grants, browser, tasks elsewhere, forwards), told once as its next turn starts
+// (`moved_notes`), let go. It goes back the same way, asked from a chat of the workspace it is in then.
 import { Refused } from "../mesh/bus.ts";
 import { managesStation } from "../mesh/credential.ts";
 import { type Profile, allowedIn } from "../sessions/config.ts";
@@ -36,11 +37,18 @@ export type WorkspaceMovesDeps = {
   /// The role person `sub` had in workspace `ws` as their last credential here said it (mesh/seen-devices.ts `roles`),
   /// null where none came or they were taken out of it since.
   roleIn: (ws: string, sub: string) => string | null;
+  /// The jobs sessions `keys` have running here, and stopping one: what a chat started in one workspace does not go on in
+  /// the other (they may hold secrets or sign-ins of the first).
+  jobs: { up(keys: readonly string[]): { id: string; name: string }[]; stop(id: string): Promise<void> };
+  /// What session `key` holds of the workspace it left ends, once it is the other's: its vault grants and requests, its
+  /// browser's context and sign-ins, its tasks on that workspace's other stations, its forwards (as archiving ends them,
+  /// its rows and files kept).
+  left: (key: string, from: string) => void;
 };
 
 /// What a move to another workspace did: the sessions switched, the projects it left behind (no project of that name
-/// there).
-export type WorkspaceMoved = { keys: string[]; from: Place; to: Place; projectsCleared: string[] };
+/// there), the jobs it stopped (by name).
+export type WorkspaceMoved = { keys: string[]; from: Place; to: Place; projectsCleared: string[]; jobsStopped: string[] };
 
 export class WorkspaceMoves {
   readonly #d: WorkspaceMovesDeps;
@@ -102,16 +110,15 @@ export class WorkspaceMoves {
     return null;
   }
 
-  /// Why person `viewer` (pressing a card in a chat of workspace `viewer.workspace`) may not confirm chat moves
-  /// between workspaces `a` and `b` (null: they may), as a catalog key and its values: an owner or admin of both,
-  /// the one by the credential they press with, the other by the last one they came to this station with.
-  mayConfirm(viewer: { role: string; workspace: string | null; sub: string }, a: string, b: string): { key: string; vars?: Record<string, string> } | null {
-    const here = viewer.workspace ?? this.#d.home();
-    if (here !== a && here !== b) return { key: "station.move.askGone" };
+  /// Why person `viewer`, pressing a card in a chat of workspace `viewer.workspace`, may not confirm a chat's move
+  /// from workspace `from` to `to` (null: they may), as a catalog key and its values. Leaving `from` is confirmed by a
+  /// credential of `from` itself (the one they press with, owner or admin); the role their last credential in `to` said
+  /// here only decides whether `to` may take it.
+  mayConfirm(viewer: { role: string; workspace: string | null; sub: string }, from: string, to: string): { key: string; vars?: Record<string, string> } | null {
+    if ((viewer.workspace ?? this.#d.home()) !== from) return { key: "station.move.askGone" };
     if (!managesStation(viewer)) return { key: "station.move.ws.ownersOnly" };
-    const other = here === a ? b : a;
-    const role = viewer.sub === "" ? null : this.#d.roleIn(other, viewer.sub);
-    if (role !== "owner" && role !== "admin") return { key: "station.move.ws.adminThere", vars: { ws: this.#placeOf(other).name } };
+    const role = viewer.sub === "" ? null : this.#d.roleIn(to, viewer.sub);
+    if (role !== "owner" && role !== "admin") return { key: "station.move.ws.adminThere", vars: { ws: this.#placeOf(to).name } };
     return null;
   }
 
@@ -136,12 +143,17 @@ export class WorkspaceMoves {
       try {
         const again = this.check(key, from, to, true);
         if (again !== null) throw new Refused(again);
+        // (nothing started in the first goes on in the other: its jobs stop before it is the other's)
+        const jobs = this.#d.jobs.up(keys);
+        for (const j of jobs) await this.#d.jobs.stop(j.id);
         for (const c of cleared) this.#d.store.setThreadClassification(c.id, { project: null, force: true });
         const home = this.#d.home();
         const moved = this.#d.store.setChatWs(keys, to === home ? null : to);
-        const note = movedNote(was, now, by, cleared.map((c) => c.project));
+        for (const k of moved) this.#d.left(k, from);
+        const stopped = [...new Set(jobs.map((j) => j.name))];
+        const note = movedNote(was, now, by, cleared.map((c) => c.project), stopped);
         for (const k of moved) this.#d.store.setMovedNote(k, note);
-        return { keys: moved, from: was, to: now, projectsCleared: [...new Set(cleared.map((c) => c.project))] };
+        return { keys: moved, from: was, to: now, projectsCleared: [...new Set(cleared.map((c) => c.project))], jobsStopped: stopped };
       } finally {
         for (const k of keys) this.#d.hub.releaseChat(k);
       }
@@ -152,10 +164,11 @@ export class WorkspaceMoves {
 }
 
 /// What a chat moved to another workspace is told once, as its next turn starts.
-export function movedNote(from: Place, to: Place, by: string, projects: string[]): string {
+export function movedNote(from: Place, to: Place, by: string, projects: string[], jobs: string[] = []): string {
+  const stopped = jobs.length > 0 ? ` Its jobs (${jobs.join(", ")}) were stopped as it left ${from.name}: start again those still needed (job_start).` : "";
   const left = projects.length > 0 ? ` Its project (${[...new Set(projects)].join(", ")}) is none of ${to.name}'s, so the chat has none now: pick one of ${to.name}'s with chat_configure if one fits.` : "";
   return `[still.fail: ${by || "a person"} moved this chat from workspace ${from.name} to workspace ${to.name}, on this same station.] ` +
-    `Its files, jobs and history are where they were; the people who see it now are ${to.name}'s, not ${from.name}'s. ` +
+    `Its files and history are where they were; the people who see it now are ${to.name}'s, not ${from.name}'s. ` +
     `From now on its memory (MEMORY.md), team skills, projects, the chats chat_list shows and the stations station_list shows are ${to.name}'s. ` +
-    `Secrets granted to it before were granted in ${from.name}: ask for them again (secret_use) where needed.${left}`;
+    `Secrets granted to it in ${from.name} ended, and its browser was closed with its sign-ins: ask for them again (secret_use, sign_in) where needed. Its tasks on ${from.name}'s other stations were stopped.${stopped}${left}`;
 }

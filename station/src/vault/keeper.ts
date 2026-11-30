@@ -26,7 +26,9 @@ export type Carried = { boxes: [string, string][]; held: Held[] };
 
 /// What a keeper is told of: whether a session's chat is over (archived or gone), and where its grants are kept
 /// across restarts (`save` each grant taken or used, `forget` each one gone).
-export type KeeperDeps = { ended?(session: string): boolean; kept?: {
+/// `wsOf`: the workspace a session's chat is in now (its home one's by id; undefined: no such session): a grant is for the
+/// workspace it was asked in, so one its chat left (move/workspaces.ts) is no longer its.
+export type KeeperDeps = { ended?(session: string): boolean; wsOf?(session: string): string | null | undefined; kept?: {
   save(h: Held): void; forget(h: Held): void; spendOnce?(h: Held): boolean | null;
   spendAgain?(h: Held): boolean | null; renew?(h: Held, until: number): number | false | null;
   current?(h: Held): { uses: number; until?: number } | false | null;
@@ -351,6 +353,10 @@ export class Keeper {
     const h = this.#held.get(id);
     if (h === undefined) return "no such grant here: secret_list shows the grants you hold (a restart of the station forgets them; ask again)";
     if (h.request.session !== session) return "this grant is another session's";
+    if (this.#elsewhere(h)) {
+      this.#forget(id);
+      return "this grant was given while the chat was in another workspace, which it left: ask again";
+    }
     if (!this.#refresh(h)) return "this grant was ended or changed: ask again";
     if ((h.until ?? h.grant.exp) <= this.#now()) {
       if (this.#expire(h)) return "this grant ran out: ask again";
@@ -367,10 +373,17 @@ export class Keeper {
   active(session: string, id: string): boolean {
     const h = this.#held.get(id);
     if (h === undefined || h.request.session !== session) return false;
+    if (this.#elsewhere(h)) { this.#forget(id); return false; }
     if (!this.#refresh(h)) return false;
     if ((h.until ?? h.grant.exp) <= this.#now() && this.#expire(h)) return false;
     if (this.#d.ended?.(session)) { this.#forget(id); return false; }
     return true;
+  }
+
+  /// Whether grant `h` was asked in a workspace its chat is no longer in.
+  #elsewhere(h: Held): boolean {
+    const ws = this.#d.wsOf?.(h.request.session);
+    return typeof ws === "string" && ws !== h.request.ws;
   }
 
   /// One use of grant `id` begins (a command run with it).
@@ -418,6 +431,11 @@ export class Keeper {
   /// Whether a particular grant has already been accepted or restored.
   hasGrant(id: string): boolean {
     return this.#held.has(id);
+  }
+
+  /// The ids of the grants `session` holds, used up or not.
+  heldIds(session: string): string[] {
+    return [...(this.#heldBySession.get(session) ?? [])];
   }
 
   /// `session`'s chat archived or gone: its grants end.

@@ -336,6 +336,10 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      wsOf: (session) => {
+        const row = d.hub.store.getSession(session);
+        return row === null || row === undefined ? undefined : (row.ws ?? d.home());
+      },
       kept: {
         // The plain library's only: a vault's secret is never written down, and its grant is gone with the process.
         save: (h) => {
@@ -412,6 +416,20 @@ export class Secrets {
         this.#expireSession(c.key);
       }
     });
+  }
+
+  /// `session`'s chat moved from workspace `from` to another of this station (move/workspaces.ts): what it was granted
+  /// or asked in `from` ends (its grants here, its commands run on `from`'s other stations, its requests still waiting,
+  /// the cross-workspace listings given it there). Asked again, they are asked in the workspace it is in now.
+  leftWorkspace(session: string, from: string): void {
+    for (const id of this.keeper.heldIds(session)) this.keeper.usable(session, id);
+    for (const [id, away] of this.#away) if (away.session === session && away.workspace === from) void this.#d.ask?.(away.station, { method: "vault.revoke", workspace: away.workspace, id }).catch(() => {});
+    this.#d.db.prepare("DELETE FROM vault_cross_listings WHERE ws = ? AND session = ?").run(from, session);
+    const rows = this.#d.db.prepare(PENDING_SESSION).all(session) as { body: string }[];
+    for (const row of rows) {
+      const r = JSON.parse(row.body) as Request;
+      if (r.status === "pending" && r.ws === from) this.#settle(r, "expired");
+    }
   }
 
   #expireSession(session: string): void {

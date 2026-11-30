@@ -46,6 +46,7 @@ export class StationParts {
   readonly #tools: { tool: Tool; offered?: () => boolean }[] = [];
   readonly #door: DoorRoute[] = [];
   readonly #ended: ((session: string) => void)[] = [];
+  readonly #left: ((session: string, from: string) => void)[] = [];
   readonly #streams = new Map<string, (ask: MemberAsk) => Promise<void>>();
   readonly #connected: (() => void)[] = [];
   readonly #carries = new Map<string, { give: () => unknown; take: (what: any) => void }>();
@@ -111,6 +112,12 @@ export class StationParts {
     this.#ended.push(ended);
   }
 
+  /// What a part does when a session's chat moved from workspace `from` to another of this station (move/workspaces.ts):
+  /// what the chat held of `from` ends, as archiving would end it, its rows and files kept.
+  workspaceLeft(left: (session: string, from: string) => void): void {
+    this.#left.push(left);
+  }
+
   /// What a part does when a member's device connects (an app starting, say).
   memberConnected(connected: () => void): void {
     this.#connected.push(connected);
@@ -173,6 +180,14 @@ export class StationParts {
   }
   doorOpen(url: string): void {
     this.#doorUrl = url;
+  }
+
+  /// A session's chat left workspace `from` for another of this station.
+  leftWorkspace(session: string, from: string): void {
+    for (const left of this.#left) {
+      try { left(session, from); }
+      catch (error) { log.warn("station", "a part did not end what a chat held of the workspace it left", { session, error: (error as Error).message }); }
+    }
   }
 
   /// A session was archived or deleted.

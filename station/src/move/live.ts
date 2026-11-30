@@ -159,6 +159,11 @@ export const MovesLive = Layer.effectDiscard(
         if (m === null || m.revocations.some((r) => r.kind === "sub" && r.id === sub)) return null;
         return seenDevicesOf(cloud).roles(ws).get(sub) ?? null;
       },
+      jobs: {
+        up: (keys) => store.jobsUpOf(keys).map((j) => ({ id: j.id, name: j.name })),
+        stop: async (id) => void (await agents.jobs.stop(id)),
+      },
+      left: (k, from) => parts.leftWorkspace(k, from),
     });
     const asks = new MoveAsks({
       workspaces: workspaceMoves,

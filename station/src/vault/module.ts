@@ -123,6 +123,8 @@ export const VaultLive = Layer.effectDiscard(
     });
     yield* Effect.addFinalizer(() => Effect.promise(() => signIns.close()));
     secrets.listen((r) => signIns.heard(r));
+    // (its chat moved to another workspace of this station: what it was granted there ends)
+    parts.workspaceLeft((session, from) => secrets.leftWorkspace(session, from));
     secrets.onPlainWritten((i) => events.tell("vault-plain", shown(i), `vault-plain\0${i.id}`, { workspace: i.ws, email: i.owner }));
     // The grants, the boxes of requests waiting and the secrets to keep, only in memory: over to the next process at a
     // handover (an update), so no agent asks again.

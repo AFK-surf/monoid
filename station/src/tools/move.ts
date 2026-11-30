@@ -28,7 +28,7 @@ export const MOVE_TOOL = {
     "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. " +
     "plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app. " +
     "back {module, item, to}: back here. status: where each stands. stop: the move under way stops. " +
-    "workspace (no to): move a chat of this station to another workspace it is in, back: from that one into this chat's; confirmed on a card.",
+    "move {module: chats, item, workspace} (no to): a chat of this chat's workspace to another workspace this station is in, confirmed on a card; back: move again from a chat there.",
   inputSchema: {
     type: "object",
     properties: {
@@ -254,19 +254,20 @@ export class MoveAsks {
     return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of the workspace confirms it (${confirm}) in the still.fail app; nothing moves until then. You are told what came of it. The plan: ${planWords(plan, to.name, false)}` };
   }
 
-  /// station_move move or back with `workspace`: chat `args.item` of this station from this chat's workspace `ws` to
-  /// that one (move), or from that one into `ws` (back), asked on a card an owner or admin of both confirms.
+  /// station_move move with `workspace`: chat `args.item` of this station from this chat's workspace `ws` to that one,
+  /// asked on a card in this chat. A chat leaves a workspace only from a chat in it (no `back`): leaving is confirmed by
+  /// a credential of that workspace pressing the card, the target taking it by the role last seen there.
   async #askWorkspace(session: string | null, ws: string, args: Json): Promise<Json> {
     const moves = this.#d.workspaces;
     if (moves === undefined) throw new Refused("this station moves no chat between workspaces");
+    if (args.action === "back") throw new Refused("back does not take workspace: a chat leaves a workspace only from a chat in that workspace. To bring it back, run move {module: \"chats\", item, workspace: \"<the workspace to bring it to>\"} from a chat in the workspace it is in now");
     if (session === null) throw new Refused("moving a chat to another workspace is confirmed on a card in a chat on the station it is on: ask from a chat there");
     if (args.to !== undefined || args.all === true) throw new Refused("workspace moves one chat on this station to another workspace it is in: give module \"chats\" and item, without to or all");
     if (args.module !== undefined && args.module !== "chats") throw new Refused("only a chat moves to another workspace: module \"chats\"");
     const item = typeof args.item === "string" ? args.item.trim() : "";
     if (item === "") throw new Refused("item: the session key of the chat to move (chat_list lists them; this chat's own is yours)");
-    const other = moves.place(args.workspace);
-    const here = moves.place(ws);
-    const [from, to] = args.action === "move" ? [here, other] : [other, here];
+    const to = moves.place(args.workspace);
+    const from = moves.place(ws);
     const why = moves.check(item, from.id, to.id);
     if (why !== null) throw new Refused(why);
     const lang = stationLang();
@@ -323,7 +324,7 @@ export class MoveAsks {
       if (moves === undefined) return;
       const what = `${viewer.email} confirmed moving chat ${a.item} from workspace ${a.fromName} to ${a.toName}`;
       this.#running = moves.move(a.item ?? "", a.from ?? "", a.to, viewer.email).then(
-        (out) => this.#d.notify(a.session, `${what}: moved (${out.keys.join(", ")}). Its people are ${a.toName}'s now${out.projectsCleared.length > 0 ? `; its project ${out.projectsCleared.join(", ")} is none of ${a.toName}'s, so it has none now` : ""}. Moving it back is station_move back {module: "chats", item, workspace: "${a.toName}"} from a chat of ${a.fromName}.`),
+        (out) => this.#d.notify(a.session, `${what}: moved (${out.keys.join(", ")}). Its people are ${a.toName}'s now${out.projectsCleared.length > 0 ? `; its project ${out.projectsCleared.join(", ")} is none of ${a.toName}'s, so it has none now` : ""}. ${out.jobsStopped.length > 0 ? ` Its jobs ${out.jobsStopped.join(", ")} were stopped: start them again there if still needed.` : ""} Moving it back is station_move move {module: "chats", item, workspace: "${a.fromName}"} from a chat of ${a.toName}, confirmed there.`),
         (e) => this.#d.notify(a.session, `${what}, but it did not move: ${(e as Error).message}`),
       );
       return;
