@@ -295,6 +295,26 @@ export function questionOf(card: Json | null | undefined, prompt: string): Json 
   };
 }
 
+/// A login card as Comma's native login block (SalixIM): the page URL, domain, optional device code, and whether
+/// the page hands back a verification code to submit out-of-band via `task.login_code`.
+export function loginOf(card: Json | null | undefined): Json | null {
+  if (card?.type !== "login" || typeof card.login !== "string" || card.login.trim() === "") return null;
+  const page = card.page;
+  if (page === null || typeof page !== "object") return null;
+  const url = typeof page.url === "string" && page.url.trim() !== "" ? page.url.trim() : null;
+  const domain = typeof page.domain === "string" && page.domain.trim() !== "" ? page.domain.trim() : null;
+  if (url === null || domain === null) return null;
+  const code = typeof page.code === "string" && page.code.trim() !== "" ? page.code.trim() : null;
+  return {
+    type: "login",
+    id: card.login.trim(),
+    url,
+    domain,
+    ...(code !== null ? { code } : {}),
+    paste: page.paste === true,
+  };
+}
+
 /// A part of `path` from `offset`, at most FILE_PART bytes (base64); `missing` when it is no longer there. Read off the
 /// main thread: a Router reads a file a part at a time, and a disk kept busy would hold every request meanwhile.
 async function readPart(file: Attachment, offset: number): Promise<Json> {
@@ -356,6 +376,8 @@ export type CommaSurfaceOptions = {
   onOwnerActiveChange?: (changed: () => void) => () => void;
   /// This station's id (cloud.state?.station ?? null), used to scope connect-level task.index fields.
   stationId?: () => string | null;
+  /// Builds the public still.fail session page URL for a Comma Task session on this station.
+  sessionUrl?: (session: string) => string | null;
 };
 
 export type CommaIndexes = Pick<CommaStats, "stats" | "tasks" | "start">;
@@ -370,6 +392,7 @@ export type CommaChats = {
 
 export class CommaSurface extends ConnectedSurface {
   protected readonly kind = "comma";
+  readonly loginCards = true;
   private readonly id: string;
   private readonly server: string;
   private readonly token: string;
@@ -389,6 +412,7 @@ export class CommaSurface extends ConnectedSurface {
   private readonly ownerActiveAt: (() => number | null) | null;
   private readonly onOwnerActiveChange: ((changed: () => void) => () => void) | null;
   private readonly stationId: (() => string | null) | null;
+  private readonly sessionUrl: ((session: string) => string | null) | null;
   /// Stays the same across the sockets of one process (Comma tells a process replaced from a socket dialed again).
   private readonly instance = randomUUID();
   /// The socket now, once Comma said it is connected; and the requests to Comma waiting for their answer.
@@ -429,6 +453,7 @@ export class CommaSurface extends ConnectedSurface {
     this.ownerActiveAt = options.ownerActiveAt ?? null;
     this.onOwnerActiveChange = options.onOwnerActiveChange ?? null;
     this.stationId = options.stationId ?? null;
+    this.sessionUrl = options.sessionUrl ?? null;
   }
 
   // ── the connection ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -658,6 +683,7 @@ export class CommaSurface extends ConnectedSurface {
       runtime_probe: false,
       tasks: TASKS_VERSION,
       comma_memory: 1,
+      task_login_cards: 1,
       task_models: models,
       ...(this.stats === null ? {} : { stats_index: 1, task_index: 1 }),
       ...(this.chats === null ? {} : { task_say_cas: 1, ...(this.chats.readFile ? { task_read_file: 1 } : {}) }),
@@ -669,7 +695,10 @@ export class CommaSurface extends ConnectedSurface {
 
   /// Tells Comma it is here, and how far it has each Task it takes part in: Comma gives what it missed.
   private hello() {
-    const tasks = this.tasks.taking(this.id).map((t) => ({ task: t.task, fetched: t.fetched }));
+    const tasks = this.tasks.taking(this.id).map((t) => {
+      const url = this.sessionUrl?.(this.session(t)) ?? null;
+      return { task: t.task, fetched: t.fetched, ...(url !== null && url !== "" ? { url } : {}) };
+    });
     this.ask("task.hello", { tasks }).catch((error) => log.info("comma", "Comma was not told the station is here", { connect: this.id, error: (error as Error).message }));
   }
 
@@ -781,6 +810,8 @@ export class CommaSurface extends ConnectedSurface {
         return this.standing(params);
       case "task.leave":
         return this.leave(params);
+      case "task.login_code":
+        return await this.loginCode(params);
       case "task.posted_file":
         return await this.postedFile(params);
       case "task.read": {
@@ -858,8 +889,10 @@ export class CommaSurface extends ConnectedSurface {
       this.tasks.setLinks(this.id, task, links);
       this.syncThreadLinks(t.threadTs, links);
     }
-    log.info("comma", "a Comma Task for an agent here", { connect: this.id, task, session: this.session(t) });
-    return { session: this.session(t), thread: `${TASK_CHANNEL}/${t.threadTs}` };
+    const session = this.session(t);
+    const url = this.sessionUrl?.(session) ?? null;
+    log.info("comma", "a Comma Task for an agent here", { connect: this.id, task, session });
+    return { session, thread: `${TASK_CHANNEL}/${t.threadTs}`, ...(url !== null && url !== "" ? { url } : {}) };
   }
 
   /// task.put: the Task's Messages, each heard in its thread here in order.
@@ -949,6 +982,33 @@ export class CommaSurface extends ConnectedSurface {
     return {};
   }
 
+  /// task.login_code: a verification code a person typed into a Comma login card, delivered out-of-band directly
+  /// to the pending login without ever being recorded as a message or logged.
+  private async loginCode(params: Json): Promise<Json> {
+    const task = text(params, "task");
+    const t = this.tasks.get(this.id, task);
+    if (t === null || t.left === true) throw new Error("no such Comma Task here");
+    const expected = this.session(t);
+    const session = text(params, "session");
+    if (session !== "" && session !== expected) throw new Error("wrong session for this Comma Task");
+    const seq = params?.seq;
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0) throw new Error("seq must be a positive integer");
+    const code = typeof params?.code === "string" ? params.code.trim() : "";
+    if (code === "" || code.length > 4096) throw new Error("code is required");
+    const rawUser = params?.user;
+    const user =
+      rawUser !== null && typeof rawUser === "object"
+        ? this.learn({
+            kind: "person",
+            id: text(rawUser, "id") || "comma",
+            ...(text(rawUser, "name") !== "" ? { name: text(rawUser, "name") } : {}),
+            ...(text(rawUser, "email") !== "" ? { email: text(rawUser, "email") } : {}),
+          })
+        : "comma";
+    await this.handler!({ type: "loginCode", channel: TASK_CHANNEL, threadTs: t.threadTs, ts: seqTs(seq), user, code });
+    return { ok: true };
+  }
+
   private surface(): string {
     return `comma:${this.id}`;
   }
@@ -975,9 +1035,11 @@ export class CommaSurface extends ConnectedSurface {
     if (files.length > POST_FILES) throw new Error(`a post brings at most ${POST_FILES} files`);
     const key = randomUUID();
     const question = questionOf(card, message);
+    const login = loginOf(card);
     const request = {
       task: t.task, session: this.session(t), text: message, key, declared,
       ...(question !== null ? { question } : {}),
+      ...(login !== null ? { login } : {}),
       ...(files.length > 0 ? { files: files.map((f, index) => ({ index, name: f.name, size: f.size })) } : {}),
     };
     if (files.length > 0) this.posting.set(key, { task: t.task, files });

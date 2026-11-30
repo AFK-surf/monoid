@@ -254,6 +254,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       None => on_done(Err("station state not ready"))
     }
   })
+  connects.set_on_comma_task_login_code(fn(cid : String, req : station_connects::CommaLoginCodeReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_task_login_code(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
   connects.set_on_comma_read_file_async(fn(cid : String, req : station_connects::CommaReadFileReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
     match self.state_opt {
       Some(st) => dispatch_comma_task_read_file(ctx, st, cid, req, on_done)
@@ -319,13 +325,50 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         )
       }
       let tref = station_connects::ThreadRef::new(req.channel, req.thread_ts, reply_to=req.reply_to)
+      let card_for_send = match req.card {
+        Some(c) => {
+          if wdc_str(c, "type") == "login" && wdc_opt_str(c, "station").is_none() {
+            let lid = wdc_str(c, "login")
+            match logins.manager.get(lid) {
+              Some(lv) if lv.ended_at.is_none() => match (lv.url, lv.domain) {
+                (Some(u), Some(d)) if u.length() > 0 && d.length() > 0 => {
+                  let pfields : Array[(String, base_codec::Json)] = [
+                    ("url", base_codec::json_str(u)),
+                    ("domain", base_codec::json_str(d)),
+                    ("paste", base_codec::json_bool(lv.paste)),
+                  ]
+                  match lv.code {
+                    Some(code) if code.length() > 0 => pfields.push(("code", base_codec::json_str(code)))
+                    _ => ()
+                  }
+                  let cfields : Array[(String, base_codec::Json)] = [
+                    ("type", base_codec::json_str("login")),
+                    ("login", base_codec::json_str(lid)),
+                    ("page", base_codec::json_obj(pfields)),
+                  ]
+                  match wdc_opt_str(c, "assignee") {
+                    Some(a) => cfields.push(("assignee", base_codec::json_str(a)))
+                    None => ()
+                  }
+                  Some(base_codec::json_obj(cfields))
+                }
+                _ => Some(c)
+              }
+              _ => Some(c)
+            }
+          } else {
+            Some(c)
+          }
+        }
+        None => None
+      }
       match connects.send_message(
         cid,
         tref,
         req.text,
         files=outbound_files,
         post_key=req.post_key,
-        card=req.card,
+        card=card_for_send,
         await_comma_post=true,
       ) {
         Ok(ts_out) => Ok(if ts_out.length() > 0 { Some(ts_out) } else { None })

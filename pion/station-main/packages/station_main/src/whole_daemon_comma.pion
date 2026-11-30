@@ -8,6 +8,7 @@ import "sql_db"
 import "station_cloud"
 import "station_connects"
 import "station_mesh"
+import "station_sessions"
 import "station_sys"
 import "station_tools"
 import "station_whole"
@@ -401,6 +402,34 @@ pub fn comma_on_connected_sync(
     arch=station_sys::arch_name(),
   )
   let _ = st.connects.comma_set_capabilities(connect_id, caps, push_if_connected=true)
+  let _ = st.connects.comma_set_session_url(connect_id, fn(session_key : String) -> Option[String] {
+    let cs = match ctx.cloud.state {
+      Some(s) => s
+      None => return None
+    }
+    if cs.origin.length() == 0 || cs.station.length() == 0 {
+      return None
+    }
+    let target_ws = if ws.length() > 0 { ws } else { cs.workspace }
+    if target_ws.length() == 0 {
+      return None
+    }
+    let lock_ws : Option[String] = if target_ws == cs.workspace { None } else { Some(target_ws) }
+    let now_secs = host_shim::wall_ms().to_double() / 1000.0
+    let lock_origins : Array[String] = match ctx.cloud.locked(now_secs, ws=lock_ws) {
+      Some(lk) => match lk.state {
+        Some(ls) => ls.origins
+        None => []
+      }
+      None => []
+    }
+    let base = station_sessions::PageBase::{
+      origin: station_sessions::page_origin(cs.origin, lock_origins),
+      workspace: cs.workspace,
+      station: cs.station,
+    }
+    Some(station_sessions::session_page(base, target_ws, session_key))
+  })
   st.connects.comma_on_fresh_event(connect_id)
   if in_scope {
     let t_st = comma_get_or_init_index_state(st, connect_id, "task", ctx.station_key.id)
@@ -522,6 +551,78 @@ pub fn dispatch_comma_task_read(
         })
       }
     }
+  }
+}
+
+pub fn dispatch_comma_task_login_code(
+  _ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  cid : String,
+  req : station_connects::CommaLoginCodeReq,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => {
+      on_done(Err("station store not ready"))
+      return
+    }
+  }
+  let surface = "comma:" + cid
+  let thread_id = match store.db.first(
+    "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3 LIMIT 1",
+    [
+      base_codec::json_str(surface),
+      base_codec::json_str(req.channel),
+      base_codec::json_str(req.thread_ts),
+    ],
+  ) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => {
+        on_done(Err("this message is no login card"))
+        return
+      }
+    }
+    Ok(None) => {
+      on_done(Err("this message is no login card"))
+      return
+    }
+    Err(e) => {
+      on_done(Err("store error: " + e.message))
+      return
+    }
+  }
+  let raw_card = match store.card_at(thread_id, req.ts) {
+    Ok(Some(c)) => c
+    Ok(None) => {
+      on_done(Err("this message is no login card"))
+      return
+    }
+    Err(e) => {
+      on_done(Err("store error: " + e.message))
+      return
+    }
+  }
+  let parsed = match base_codec::json_parse(raw_card) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => {
+      on_done(Err("this message is no login card"))
+      return
+    }
+  }
+  if wdc_str(parsed, "type") != "login" || wdc_opt_str(parsed, "station").is_some() {
+    on_done(Err("this message is no login card"))
+    return
+  }
+  let login_id = wdc_str(parsed, "login")
+  if login_id.length() == 0 {
+    on_done(Err("this message is no login card"))
+    return
+  }
+  match st.logins.send_input(login_id, Some(req.code), None) {
+    Ok(_) => on_done(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    Err(e) => on_done(Err(e))
   }
 }
 

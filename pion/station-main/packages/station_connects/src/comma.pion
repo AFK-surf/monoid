@@ -211,6 +211,39 @@ pub fn comma_question_of(
   )
 }
 
+/// Converts a still.fail login card (with live `page` metadata) into Comma's native
+/// login block, matching `station/src/comma/surface.ts` `loginOf`.
+pub fn comma_login_of(card : base_codec::Json) -> Option[base_codec::Json] {
+  if json_str_field(card, "type") != "login" {
+    return None
+  }
+  let login_id = str_trim(json_str_field(card, "login"))
+  if login_id == "" {
+    return None
+  }
+  let page = match base_codec::json_get(card, "page") {
+    Some(p) => p
+    None => return None
+  }
+  let url = str_trim(json_str_field(page, "url"))
+  let domain = str_trim(json_str_field(page, "domain"))
+  if url == "" || domain == "" {
+    return None
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("login")),
+    ("id", base_codec::json_str(login_id)),
+    ("url", base_codec::json_str(url)),
+    ("domain", base_codec::json_str(domain)),
+  ]
+  let code = str_trim(json_str_field(page, "code"))
+  if code != "" {
+    fields.push(("code", base_codec::json_str(code)))
+  }
+  fields.push(("paste", base_codec::json_bool(json_bool_field(page, "paste"))))
+  Some(base_codec::json_obj(fields))
+}
+
 pub struct CommaTaskState {
   pub task : String
   pub thread_ts : String
@@ -466,6 +499,7 @@ pub fn comma_build_capabilities(cfg : CommaCapabilitiesConfig) -> base_codec::Js
     ("runtime_probe", base_codec::json_bool(false)),
     ("tasks", base_codec::json_int(COMMA_TASKS_VERSION)),
     ("comma_memory", base_codec::json_int(1)),
+    ("task_login_cards", base_codec::json_int(1)),
     ("task_models", base_codec::json_obj(model_fields)),
   ]
   if cfg.stats_index {
@@ -645,6 +679,7 @@ pub struct CommaConnector {
   pub mut supports_task_say : Bool
   pub mut caps_config : CommaCapabilitiesConfig
   pub mut peer_info : CommaPeerInfo
+  pub mut session_url : Option[(String) -> Option[String]]
   mut last_metadata_json : Option[String]
   mut tasks : Map[String, CommaTaskState]
   mut task_order : Array[String]
@@ -683,6 +718,7 @@ pub fn CommaConnector::new(
     supports_task_say: true,
     caps_config: CommaCapabilitiesConfig::default(),
     peer_info: CommaPeerInfo::empty(),
+    session_url: None,
     last_metadata_json: None,
     tasks: Map::new(),
     task_order: [],
@@ -700,6 +736,13 @@ pub fn CommaConnector::set_capabilities_config(
 ) -> Unit {
   self.caps_config = cfg
   self.supports_read_file = cfg.task_read_file
+}
+
+pub fn CommaConnector::set_session_url(
+  self : CommaConnector,
+  f : (String) -> Option[String],
+) -> Unit {
+  self.session_url = Some(f)
 }
 
 /// Sends a `metadata` frame over the active Comma socket (deduplicated unless `force=true`).
@@ -884,12 +927,21 @@ fn comma_build_hello(self : CommaConnector) -> base_codec::Json {
     match self.tasks.get(self.task_order[i]) {
       Some(t) => {
         if !t.left {
-          list.push(
-            base_codec::json_obj([
-              ("task", base_codec::json_str(t.task)),
-              ("fetched", base_codec::json_int64(t.fetched)),
-            ]),
-          )
+          let fields : Array[(String, base_codec::Json)] = [
+            ("task", base_codec::json_str(t.task)),
+            ("fetched", base_codec::json_int64(t.fetched)),
+          ]
+          match self.session_url {
+            Some(f) => {
+              let sess = self.connect_id + ":" + COMMA_TASK_CHANNEL + "/" + t.thread_ts
+              match f(sess) {
+                Some(u) => if u.length() > 0 { fields.push(("url", base_codec::json_str(u))) }
+                None => ()
+              }
+            }
+            None => ()
+          }
+          list.push(base_codec::json_obj(fields))
         }
       }
       None => {}
@@ -912,6 +964,18 @@ fn comma_build_hello(self : CommaConnector) -> base_codec::Json {
   ])
 }
 
+pub struct CommaLoginCodeReq {
+  pub req_id : String
+  pub task : String
+  pub session : String
+  pub channel : String
+  pub thread_ts : String
+  pub seq : Int64
+  pub ts : String
+  pub user : String
+  pub code : String
+}
+
 pub enum CommaStep {
   NoOp
   Connected(String)
@@ -925,6 +989,8 @@ pub enum CommaStep {
   TaskSay(CommaSayReq)
   /// Caller reads bounded chunk of recorded chat upload and replies via `respond_read_file`.
   TaskReadFile(CommaReadFileReq)
+  /// Caller delivers a verification code out-of-band to a pending login card and replies via `respond_result`.
+  TaskLoginCode(CommaLoginCodeReq)
   TaskLeft(String)
   Response(String, base_codec::Json)
   ErrorResponse(String, String)
@@ -1121,10 +1187,18 @@ pub fn CommaConnector::handle_frame(
           }
         }
         let session = self.connect_id + ":" + COMMA_TASK_CHANNEL + "/" + tts
-        let result = base_codec::json_obj([
+        let res_fields : Array[(String, base_codec::Json)] = [
           ("session", base_codec::json_str(session)),
           ("thread", base_codec::json_str(COMMA_TASK_CHANNEL + "/" + tts)),
-        ])
+        ]
+        match self.session_url {
+          Some(f) => match f(session) {
+            Some(u) => if u.length() > 0 { res_fields.push(("url", base_codec::json_str(u))) }
+            None => ()
+          }
+          None => ()
+        }
+        let result = base_codec::json_obj(res_fields)
         comma_send_json(
           self,
           transport,
@@ -1610,6 +1684,103 @@ pub fn CommaConnector::handle_frame(
         )
       }
 
+      if method == "task.login_code" {
+        let task = str_trim(json_str_field(params, "task"))
+        let t = match self.tasks.get(task) {
+          Some(st) => st
+          None => {
+            comma_send_json(
+              self,
+              transport,
+              base_codec::json_obj([
+                ("id", base_codec::json_str(id)),
+                ("type", base_codec::json_str("error")),
+                ("error", base_codec::json_str("no such Comma Task here")),
+              ]),
+            )
+            return CommaStep::NoOp
+          }
+        }
+        if t.left {
+          comma_send_json(
+            self,
+            transport,
+            base_codec::json_obj([
+              ("id", base_codec::json_str(id)),
+              ("type", base_codec::json_str("error")),
+              ("error", base_codec::json_str("no such Comma Task here")),
+            ]),
+          )
+          return CommaStep::NoOp
+        }
+        let expected = self.connect_id + ":" + COMMA_TASK_CHANNEL + "/" + t.thread_ts
+        let sess = str_trim(json_str_field(params, "session"))
+        if sess != "" && sess != expected {
+          comma_send_json(
+            self,
+            transport,
+            base_codec::json_obj([
+              ("id", base_codec::json_str(id)),
+              ("type", base_codec::json_str("error")),
+              ("error", base_codec::json_str("wrong session for this Comma Task")),
+            ]),
+          )
+          return CommaStep::NoOp
+        }
+        let seq = match base_codec::json_get(params, "seq") {
+          Some(raw_seq) => match json_safe_count(raw_seq) {
+            Some(v) => if v > 0.to_int64() { v } else { 0.to_int64() }
+            None => 0.to_int64()
+          }
+          None => 0.to_int64()
+        }
+        if seq <= 0.to_int64() {
+          comma_send_json(
+            self,
+            transport,
+            base_codec::json_obj([
+              ("id", base_codec::json_str(id)),
+              ("type", base_codec::json_str("error")),
+              ("error", base_codec::json_str("seq must be a positive integer")),
+            ]),
+          )
+          return CommaStep::NoOp
+        }
+        let code = str_trim(json_str_field(params, "code"))
+        if code == "" || code.length() > 4096 {
+          comma_send_json(
+            self,
+            transport,
+            base_codec::json_obj([
+              ("id", base_codec::json_str(id)),
+              ("type", base_codec::json_str("error")),
+              ("error", base_codec::json_str("code is required")),
+            ]),
+          )
+          return CommaStep::NoOp
+        }
+        let user = match base_codec::json_get(params, "user") {
+          Some(u) => {
+            let uid = str_trim(json_str_field(u, "id"))
+            if uid != "" { uid } else { "comma" }
+          }
+          None => "comma"
+        }
+        return CommaStep::TaskLoginCode(
+          CommaLoginCodeReq::{
+            req_id: id,
+            task: task,
+            session: expected,
+            channel: COMMA_TASK_CHANNEL,
+            thread_ts: t.thread_ts,
+            seq: seq,
+            ts: comma_seq_ts(seq),
+            user: user,
+            code: code,
+          },
+        )
+      }
+
       comma_send_json(
         self,
         transport,
@@ -1668,6 +1839,10 @@ pub fn CommaConnector::send_post(
     Some(c) => {
       match comma_question_of(c, markdown) {
         Some(q) => params_fields.push(("question", q))
+        None => {}
+      }
+      match comma_login_of(c) {
+        Some(l) => params_fields.push(("login", l))
         None => {}
       }
     }

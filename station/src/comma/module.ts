@@ -10,6 +10,7 @@ import { connectsPart } from "../connects/part.ts";
 import { member } from "../mesh/peer.ts";
 import { stationLang } from "../ops/i18n.ts";
 import { Agents } from "../sessions/agents.ts";
+import { sessionPage } from "../sessions/page.ts";
 import { ControlPlane, Parts, Paths, Peers, Previous, Readers, StationConfig, Store } from "../services.ts";
 import { makeComma } from "./index.ts";
 import { type CommaChats, OwnerActivity, workspaceMetaOf } from "./surface.ts";
@@ -262,7 +263,13 @@ export const CommaLive = Layer.effectDiscard(
       onWorkspaceMetaChange: (changed) => cloud.listen(() => changed()),
       ownerActiveAt: (_ws, owner) => activity.get(owner),
       onOwnerActiveChange,
-      stationId: () => cloud.state?.station ?? null }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
+      stationId: () => cloud.state?.station ?? null,
+      sessionUrl: (ws, session) => {
+        const targetWs = ws ?? cloud.home();
+        if (targetWs === null) return null;
+        const p = agents.pages(targetWs);
+        return p === null ? null : sessionPage(p, targetWs, session);
+      } }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
     yield* Effect.acquireRelease(
       Effect.sync(() => agents.hub.setTaskMemory((key) => comma.tasks.memoryBySession(key))),
       () => Effect.sync(() => agents.hub.setTaskMemory(null)),
