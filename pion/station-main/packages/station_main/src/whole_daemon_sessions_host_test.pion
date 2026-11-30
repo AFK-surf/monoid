@@ -540,6 +540,7 @@ test "sessions_host R6: abort failure preserves is_busy, old runner proc_n exit 
       child_os_start_ms: Some(1700000000000L),
       pgid_os_start_ms: Some(1700000000000L),
       socket: "/tmp/r2.sock",
+      created_by_self: true,
     },
   )
   sh_t_assert(!remove_runner_if_proc_n_matches(reg, "s1", 1), "stale proc_n=1 exit must NOT remove proc_n=2")
@@ -915,6 +916,7 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
       child_os_start_ms: Some(1000500L),
       pgid_os_start_ms: Some(1000500L),
       socket: "/tmp/r1.sock",
+      created_by_self: true,
     },
   )
   reg.set(
@@ -933,6 +935,7 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
       child_os_start_ms: Some(1000500L),
       pgid_os_start_ms: Some(1000500L),
       socket: "/tmp/r2.sock",
+      created_by_self: true,
     },
   )
   reg.set(
@@ -951,6 +954,7 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
       child_os_start_ms: Some(1000500L),
       pgid_os_start_ms: Some(1000500L),
       socket: "/tmp/r3.sock",
+      created_by_self: true,
     },
   )
   let signals : Array[(Int, Int, Bool)] = []
@@ -1166,6 +1170,7 @@ test "sessions_host W3-A2 R3: eval_node_words 27-key parity and Codex/ACP cold-o
     child_os_start_ms: Some(1700000000000L),
     pgid_os_start_ms: Some(1700000000000L),
     socket: "/tmp/cx.sock",
+    created_by_self: true,
   }
   let cx_frozen = base_codec::json_obj([
     (
@@ -1218,6 +1223,7 @@ test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid,
       child_os_start_ms: Some(100500L),
       pgid_os_start_ms: Some(100500L),
       socket: "/tmp/s1.sock",
+      created_by_self: true,
     },
   )
   // Case 2: runner_pid=602 is alive & same generation, but child pgid=702 was recycled (even within 60s window: 100501L != 100500L)!
@@ -1237,6 +1243,7 @@ test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid,
       child_os_start_ms: Some(100500L),
       pgid_os_start_ms: Some(100500L),
       socket: "/tmp/s2.sock",
+      created_by_self: true,
     },
   )
   // Case 3: runner_pid=603 has unreadable `proc_start_time_ms` (`None`) -> fail-closed, ZERO signals!
@@ -1256,6 +1263,7 @@ test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid,
       child_os_start_ms: Some(100500L),
       pgid_os_start_ms: Some(100500L),
       socket: "/tmp/s3.sock",
+      created_by_self: true,
     },
   )
   let count = shutdown_runners_with(
@@ -1404,6 +1412,7 @@ test "w3-a2-r5: CodexSharedHost multi-cwd sharing, exact OS birth, cancelOpen ID
     runner_os_start_ms: Some(1700000000100L),
     child_os_start_ms: Some(1700000000105L),
     pgid_os_start_ms: Some(1700000000105L),
+    created_by_self: true,
     next_id: 1,
     ready: true,
     draining: false,

@@ -19,6 +19,7 @@ import "base64"
 import "base_codec"
 import "builders_core"
 import "host_shim"
+import "http1"
 import "nodepath"
 import "station_api"
 import "station_http"
@@ -731,6 +732,61 @@ pub fn codex_runner_id_matches(dr_id : String, host_key : String) -> Bool {
   false
 }
 
+/// Whether `part` has the shape `key_part` gives a cleaned id: ends in `-` and ten lowercase hex digits.
+fn key_part_has_hash_suffix(part : String) -> Bool {
+  let b = part.to_bytes()
+  let n = b.length()
+  if n < 11 || (b[n - 11].to_int() & 0xFF) != 45 {
+    return false
+  }
+  for i in (n - 10)..<n {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
+/// Whether a Codex runner found on disk (`codex-<key_part(id)>`, no profile in its record) can only be the policy
+/// profile's, before it is taken up without a snapshot naming it:
+/// 1. no other configured profile has the same `key_part` (its file name would be the same);
+/// 2. `key_part` returns a safe id as it is and a cleaned one as `<clean>-<10 hex>`, so the two codings overlap
+///    exactly on names ending `-<10 hex>`: a policy id whose `key_part` ends so (cleaned, or literally so) names a file
+///    another, unconfigured id may have made. It is taken up only with positive evidence (a snapshot that named this
+///    runner, `wanted_runner_id`, or a `/homes/<id>/` path in the runner's args); otherwise refused (fail-closed: a
+///    new runner is started). Ids not ending `-<10 hex>` (`default`, `work`, `prof-1`) are never refused by (2).
+pub fn codex_profile_disk_identity_unambiguous(
+  profile_ids : Array[String],
+  policy_profile_id : String,
+  dr : station_drivers::RunnerInfo,
+  wanted_runner_id : String,
+) -> Bool {
+  if policy_profile_id.length() == 0 {
+    return false
+  }
+  let own = station_drivers::key_part(policy_profile_id)
+  for i in 0..<profile_ids.length() {
+    let other = profile_ids[i]
+    if other != policy_profile_id && station_drivers::key_part(other) == own {
+      return false
+    }
+  }
+  if !key_part_has_hash_suffix(own) {
+    return true
+  }
+  if wanted_runner_id.length() > 0 && dr.id == wanted_runner_id {
+    return true
+  }
+  let home = "/homes/" + policy_profile_id + "/"
+  for i in 0..<dr.args.length() {
+    if dr.args[i].contains(home) {
+      return true
+    }
+  }
+  false
+}
+
 /// Cross-check a non-Codex disk runner candidate's `args`/`program` against the target profile so a
 /// session whose profile changed never adopts an old profile's runner.
 /// Invariant: a runner record carries no profile field, so the only positive evidence is a profile home path
@@ -765,6 +821,7 @@ fn select_best_codex_host_runner(
   wanted_runner_id : String,
   self_pid : Int,
   claimed_ids : Map[String, Bool],
+  profile_ids : Array[String],
 ) -> Option[station_drivers::RunnerInfo] {
   let self_pgid = station_sys::getpgrp()
   let mut best : Option[station_drivers::RunnerInfo] = None
@@ -778,6 +835,9 @@ fn select_best_codex_host_runner(
       continue
     }
     if wanted_runner_id.length() > 0 && dr.id != wanted_runner_id {
+      continue
+    }
+    if !codex_profile_disk_identity_unambiguous(profile_ids, host_key, dr, wanted_runner_id) {
       continue
     }
     if !runner_pid_verified_for_signal(
@@ -1989,6 +2049,161 @@ pub fn smoke_sessions_host_r7_sqlite(tmp_dir : String) -> Result[Unit, String] {
   Ok(())
 }
 
+/// `--smoke-sessions-host-sqlite` (W3-A2 R8), on real files and a real SQLite table, the takeover's own order: a keyed
+/// message written once, its answer handed over in `kept-sends.json` beside a `handover.json` over the (here 256 byte)
+/// cap; the successor takes the kept sends up first, sets the snapshot aside as `.oversized`, and answers the client's
+/// retry with the very first answer, the message still written once. Without the file, the same retry writes again.
+pub fn smoke_sessions_host_r8_kept_sends(tmp_dir : String) -> Result[Unit, String] {
+  let sdb = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("open :memory: failed: " + e.message)
+  }
+  let res = r8_kept_sends_flow(tmp_dir, sdb)
+  sdb.close()
+  res
+}
+
+fn r8_kept_sends_flow(tmp_dir : String, sdb : station_store::Store) -> Result[Unit, String] {
+  match sdb.db.exec("CREATE TABLE r8_sent (thread INTEGER NOT NULL, text TEXT NOT NULL)") {
+    Ok(_) => ()
+    Err(e) => return Err("create table: " + e.message)
+  }
+  let rows = fn() -> Int {
+    match sdb.db.first("SELECT COUNT(*) AS n FROM r8_sent", []) {
+      Ok(Some(r)) => match r.get("n") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => -1
+      }
+      _ => -1
+    }
+  }
+  let writes = [0]
+  let stub = station_api::ApiHost::stub()
+  let host = station_api::ApiHost::{
+    ..stub,
+    call: fn(op : String, _r : station_api::ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      writes[0] = writes[0] + 1
+      let thread = if params.length() > 0 { params[0] } else { "0" }
+      match sdb.db.run(
+        "INSERT INTO r8_sent (thread, text) VALUES (?1, ?2)",
+        [base_codec::json_str(thread), base_codec::json_str(sh_json_str(body, "text"))],
+      ) {
+        Ok(_) => Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("written", base_codec::json_int(writes[0]))]))
+        Err(e) => Err(station_api::ApiError::new(500, e.message))
+      }
+    },
+  }
+  let viewer = station_api::Viewer::member("lin@example.com", "ws-1")
+  let send = fn(api : station_api::AdminApi, now : Int64) -> Result[station_http::HttpResponse, String] {
+    let (path, qraw, q) = station_http::parse_request_target("/threads/5/messages")
+    let req = station_http::HttpRequest::{
+      conn_id: 1,
+      method: "POST",
+      raw_target: "/threads/5/messages",
+      path: path,
+      query_raw: qraw,
+      query: q,
+      version: http1::Version::Http11,
+      headers: [http1::Header::new("Idempotency-Key", "r8-retry-1")],
+      body: "{\"text\":\"only once\"}".to_bytes(),
+      peer: "127.0.0.1:0",
+      raw_head: Bytes::new(0),
+    }
+    match api.handle_http(req, viewer, now) {
+      station_http::HandlerAction::Respond(r) => Ok(r)
+      _ => Err("no immediate answer")
+    }
+  }
+  // The first station: written once.
+  let api1 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  let first = match send(api1, 1700000000000L) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  if first.status != 200 || rows() != 1 {
+    return Err("first send: status " + first.status.to_string() + ", rows " + rows().to_string())
+  }
+  // Its handover: the kept sends in their own file, a snapshot over the successor's cap.
+  let kept = api1.kept_sends_identity()
+  let kept_json : Array[base_codec::Json] = []
+  for i in 0..<kept.length() {
+    kept_json.push(station_whole::kept_send_to_json(kept[i]))
+  }
+  if kept_json.length() != 1 {
+    return Err("expected 1 kept send, got " + kept_json.length().to_string())
+  }
+  let run_dir = nodepath::join("/", [tmp_dir, "run"])
+  let _ = station_sys::mkdir_p(run_dir)
+  match publish_kept_sends_file(run_dir, kept_json) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let pad = StringBuilder::new()
+  for _i in 0..<512 {
+    pad.write_string("x")
+  }
+  let snapshot = station_sessions_host::encode_handover_json(
+    station_sessions_host::HandoverFile::{
+      sessions: [base_codec::json_obj([("key", base_codec::json_str("chat:r8")), ("pad", base_codec::json_str(pad.to_string()))])],
+      kept_sends: kept_json,
+    },
+  )
+  if !station_sys::write_file_atomic(nodepath::join("/", [run_dir, "handover.json"]), snapshot.to_bytes()) {
+    return Err("write handover.json failed")
+  }
+  // The successor, in takeover order: the kept sends first, then the snapshot (over its cap: set aside).
+  let api2 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  let records = match take_up_kept_sends_file(run_dir, KEPT_SENDS_MAX_BYTES) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  if restore_kept_sends(api2, records) != 1 || station_sys::lstat_raw(nodepath::join("/", [run_dir, KEPT_SENDS_FILE])) is Some(_) {
+    return Err("kept-sends.json not taken up (and removed)")
+  }
+  match read_claimed_handover(run_dir, "handover.json", 256L) {
+    ClaimedHandoverRead::Oversized => ()
+    _ => return Err("handover.json over 256 bytes was not refused as oversized")
+  }
+  match set_oversized_handover_aside(run_dir, "handover.json") {
+    Ok(_) => ()
+    Err(rc) => return Err("set aside failed (" + rc.to_string() + ")")
+  }
+  let again = match send(api2, 1700000005000L) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  if again.status != first.status || again.body.to_string() != first.body.to_string() {
+    return Err("retry not answered with the first answer: " + again.status.to_string() + " " + again.body.to_string())
+  }
+  if writes[0] != 1 || rows() != 1 {
+    return Err("retry wrote again: writes " + writes[0].to_string() + ", rows " + rows().to_string())
+  }
+  // Control: a successor without the kept sends writes the same retry a second time.
+  let api3 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  match send(api3, 1700000006000L) {
+    Ok(r) if r.status == 200 && rows() == 2 => ()
+    _ => return Err("control: a station without the kept sends did not write again")
+  }
+  // A kept-sends file over its cap is refused and removed; nothing to keep removes a stale one.
+  match publish_kept_sends_file(run_dir, kept_json) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match take_up_kept_sends_file(run_dir, 8L) {
+    Err(_) => ()
+    Ok(_) => return Err("kept-sends.json over its cap was loaded")
+  }
+  let _ = publish_kept_sends_file(run_dir, kept_json)
+  match publish_kept_sends_file(run_dir, []) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  if station_sys::lstat_raw(nodepath::join("/", [run_dir, KEPT_SENDS_FILE])) is Some(_) {
+    return Err("a stale kept-sends.json stayed")
+  }
+  Ok(())
+}
+
 /// Real in-memory SQLite verification for `query_active_notice_target`:
 /// - thread 1 joined earlier (`joined_at=100`) and has a recent delivery
 /// - thread 2 joined later (`joined_at=200`) with no delivery
@@ -2852,6 +3067,10 @@ pub struct RegisteredRunnerMeta {
   pub child_os_start_ms : Option[Int64]
   pub pgid_os_start_ms : Option[Int64]
   pub socket : String
+  /// This station spawned the runner (`proc_spawn`) and took `runner_os_start_ms` at that moment. A runner taken up
+  /// from disk or a handover (`false`) has no creation-time identity: `NormalStop` asks it to end its own agent
+  /// through its socket (`signal`), never signals a number.
+  pub created_by_self : Bool
 }
 
 /// Per-session thread mounted on a shared profile-scoped `CodexSharedHost` (1:1 with `codex.ts` `CodexSession`).
@@ -2881,6 +3100,8 @@ pub struct CodexSharedHost {
   pub runner_os_start_ms : Option[Int64]
   pub child_os_start_ms : Option[Int64]
   pub pgid_os_start_ms : Option[Int64]
+  /// As `RegisteredRunnerMeta::created_by_self`: spawned by this station with its birth taken at spawn.
+  pub created_by_self : Bool
   pub mut next_id : Int
   pub mut ready : Bool
   pub mut draining : Bool
@@ -2947,7 +3168,15 @@ pub fn CodexSharedHost::reckon(self : CodexSharedHost, to : Int64) -> Bool {
 /// `turn/started` / `turn/completed` into `threads[i].events` as `parse_codex`'s `turnStarted {turnId}` and
 /// `turnEnded {outcome}`, each with the line's `from`/`to`; they never reach `lines`). A running turn's start is kept
 /// in `turn_from` until it ends, so the snapshot of a thread that finished its turn says `busy: false`, no `turnId`.
-pub fn CodexSharedHost::apply_thread_events(self : CodexSharedHost, threads : Array[base_codec::Json]) -> Unit {
+/// Applied only after routing: a thread in `held` (its batch was refused by its actor) never lets go of its
+/// `turn_from` here, whatever its batch says (a `turnEnded` it did not deliver is not settled); it is pinned at the
+/// earliest of what it held and where this undelivered batch begins (`read_to`), so no other thread's `reckon`
+/// moves the shared `keep` past it. Only `forget_thread`, once the turn is settled on both sides, lets it go.
+pub fn CodexSharedHost::apply_thread_events(
+  self : CodexSharedHost,
+  threads : Array[base_codec::Json],
+  held : Array[String],
+) -> Unit {
   for ti in 0..<threads.length() {
     let th = threads[ti]
     let tid = sh_json_str(th, "thread")
@@ -2957,6 +3186,14 @@ pub fn CodexSharedHost::apply_thread_events(self : CodexSharedHost, threads : Ar
     let entry = match self.threads.get(tid) {
       Some(e) if !e.disposed => e
       _ => continue
+    }
+    if held.contains(tid) {
+      let pin = match self.turn_from.get(tid) {
+        Some(from) if from < self.read_to => from
+        _ => self.read_to
+      }
+      self.turn_from.set(tid, pin)
+      continue
     }
     let events = match base_codec::json_get(th, "events") {
       Some(base_codec::Json::Arr(a)) => a
@@ -3247,6 +3484,11 @@ pub struct WholeSessionsHostBridge {
   /// Ends a session's open turn and clears `running` in one SQLite transaction (a Codex thread whose events its
   /// actor channel refused); wired to the primary store once the worker launches, fail-closed (`Err`) before.
   pub mut end_undelivered_turn : (String) -> Result[Int, String]
+  /// Reads back whether a session's turns are all ended and `running = 0` in SQLite (a quarantine is lifted only
+  /// then); fail-closed (`Err`) before the worker launches.
+  pub mut turn_settled : (String) -> Result[Bool, String]
+  /// The most of a claimed `handover.json` read before it is set aside as `.oversized` (`HANDOVER_MAX_BYTES`).
+  pub mut handover_max_bytes : Int64
   claimed_runner_ids : Map[String, Bool]
   mut next_runner_spawn_local : Int64
   told_callbacks : Map[Int, () -> Unit]
@@ -3337,6 +3579,8 @@ pub fn WholeSessionsHostBridge::new(
     recovery_quarantined: Map::new(),
     recovery_repairing: Map::new(),
     end_undelivered_turn: fn(_k : String) -> Result[Int, String] { Err("store not wired") },
+    turn_settled: fn(_k : String) -> Result[Bool, String] { Err("store not wired") },
+    handover_max_bytes: station_sessions_host::HANDOVER_MAX_BYTES,
     claimed_runner_ids: Map::new(),
     next_runner_spawn_local: 100L,
     told_callbacks: Map::new(),
@@ -3805,6 +4049,7 @@ fn build_actor_dispatch_ports(
                   rsid_reuse,
                   meta.socket,
                   register_meta=Some((meta.profile_id, meta.cwd, meta.pid, meta.runner_pid, meta.pgid, meta.runner_id, meta.started_at_ms)),
+                  spawned_runner_os_start=if meta.created_by_self { meta.runner_os_start_ms } else { None },
                 ) {
                   Ok(opened_j) => {
                     reply(Ok(opened_j))
@@ -4046,9 +4291,12 @@ fn build_actor_dispatch_ports(
           }) {
             return
           }
-          match bridge.acquire_existing_codex_host(host_key, "", fn() -> Array[station_drivers::RunnerInfo] {
-            discover_live_runners(ctx.ops_fs, bridge.data_dir, bridge.sep)
-          }) {
+          match bridge.acquire_existing_codex_host(
+            host_key,
+            "",
+            fn() -> Array[station_drivers::RunnerInfo] { discover_live_runners(ctx.ops_fs, bridge.data_dir, bridge.sep) },
+            bridge.live_profile_ids(ctx, st),
+          ) {
             Ok(Some(host)) => {
               mount_on(host)
               return
@@ -7049,6 +7297,12 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
       Err(e) => Err("store not open: " + e)
     }
   }
+  self.turn_settled = fn(key : String) -> Result[Bool, String] {
+    match st.core.store.require_open() {
+      Ok(sdb) => codex_turn_settled_in_sqlite(sdb, key)
+      Err(e) => Err("store not open: " + e)
+    }
+  }
 
   let io = station_sessions_host::ProcIoPort::live(self.worker_ev_id, self.data_dir)
   let transport = station_sessions_host::ProcessWorkerTransport::new(self.binary_path, self.data_dir, self.os, io)
@@ -7272,6 +7526,19 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       }
     }
   }
+  // The kept idempotent sends first, from their own file: whatever becomes of the snapshot (decoded, set aside as
+  // `.oversized` or corrupt, or none at all), a retried keyed write is answered as before the handover.
+  if run_entries.length() > 0 {
+    match take_up_kept_sends_file(run_dir, KEPT_SENDS_MAX_BYTES) {
+      Ok(records) => {
+        let n = restore_kept_sends(st.core.api.admin, records)
+        if n > 0 {
+          ctx.log("[sessions-host] restored " + n.to_string() + " kept sends from " + KEPT_SENDS_FILE)
+        }
+      }
+      Err(e) => ctx.log("[sessions-host] warn: " + e)
+    }
+  }
   let source_rel_opt = match discover_unclaimed_or_dead_claimed_handover(
     run_entries,
     fn(pid : Int, expected_start_ms : Option[Int64]) -> Bool {
@@ -7323,18 +7590,18 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
           Ok(_) => {
             self.adopt_claimed_rel = Some(claimed_name)
             // Single-open dirfd-anchored O_NOFOLLOW + fstat(S_ISREG, <= HANDOVER_MAX_BYTES) + pread on the SAME fd.
-            match station_sys::read_file_under_nofollow_capped(run_dir, claimed_name, station_sessions_host::HANDOVER_MAX_BYTES) {
-              Ok(raw_bytes) => Some(station_sessions_host::decode_handover_json(raw_bytes.to_string()))
-              Err(-2) => {
+            match read_claimed_handover(run_dir, claimed_name, self.handover_max_bytes) {
+              ClaimedHandoverRead::Decoded(r) => Some(r)
+              ClaimedHandoverRead::Gone => {
                 claimed_is_io_err = true
                 Some(Err("claimed handover snapshot disappeared"))
               }
-              Err(-5) => Some(Err("refused symlink or non-regular claimed handover snapshot"))
-              Err(-6) => {
+              ClaimedHandoverRead::NotRegular => Some(Err("refused symlink or non-regular claimed handover snapshot"))
+              ClaimedHandoverRead::Oversized => {
                 claimed_oversized = true
-                Some(Err("claimed handover snapshot exceeds 256 MiB limit"))
+                Some(Err("claimed handover snapshot exceeds " + self.handover_max_bytes.to_string() + " bytes"))
               }
-              Err(rc) => {
+              ClaimedHandoverRead::IoError(rc) => {
                 claimed_is_io_err = true
                 Some(Err("failed reading claimed handover snapshot (" + rc.to_string() + ")"))
               }
@@ -7406,19 +7673,9 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       return
     }
     Some(Ok(ho_file)) => {
-      // Restore AdminApi `POST /threads/:id/messages` idempotency slots carried across handover.
-      if ho_file.kept_sends.length() > 0 {
-        let restored_sends : Array[station_api::KeptSend] = []
-        for ki in 0..<ho_file.kept_sends.length() {
-          match station_whole::kept_send_from_json(ho_file.kept_sends[ki]) {
-            Ok(ks) => restored_sends.push(ks)
-            Err(_) => ()
-          }
-        }
-        if restored_sends.length() > 0 {
-          st.core.api.admin.keep_sends(restored_sends, None)
-        }
-      }
+      // Restore AdminApi `POST /threads/:id/messages` idempotency slots carried across handover (an older
+      // predecessor wrote them only here; merged with `kept-sends.json`'s).
+      let _ = restore_kept_sends(st.core.api.admin, ho_file.kept_sends)
       let total = ho_file.sessions.length()
       // Validate every entry has a UNIQUE non-empty `key` BEFORE adopting; corrupt entries fail takeover & preserve file!
       let seen_keys : Map[String, Bool] = Map::new()
@@ -7578,6 +7835,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                   policy.profile.id,
                   wanted_runner,
                   fn() -> Array[station_drivers::RunnerInfo] { disk_runners },
+                  self.live_profile_ids(ctx, st),
                   draining=cx_draining,
                   signature=cx_sig,
                   next_id=cx_next_id,
@@ -8192,9 +8450,12 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
                 // one just adopted, never excluded as already claimed), others through their own verified runner.
                 // `(agent_arg, proc to confirm, runner info)`; `None` when there is nothing live to take up.
                 let taken_opt : Option[(base_codec::Json, Option[station_sessions_host::HostedProcess], station_drivers::RunnerInfo)] = if is_codex_runtime(rt_kind) {
-                  match self.acquire_existing_codex_host(policy.profile.id, "", fn() -> Array[station_drivers::RunnerInfo] {
-                    disk_runners
-                  }) {
+                  match self.acquire_existing_codex_host(
+                    policy.profile.id,
+                    "",
+                    fn() -> Array[station_drivers::RunnerInfo] { disk_runners },
+                    self.live_profile_ids(ctx, st),
+                  ) {
                     Ok(Some(host)) => match self.ensure_actor(ctx, st, skey, row.runtime) {
                       Some(_) => match self.mount_codex_thread_on_host(st, host, skey, rsid, init_busy=true, fresh_open=false) {
                         Ok(aj) => Some((aj, b.agents.sessions.get(host.proc_n), codex_host_runner_info(host)))
@@ -8844,6 +9105,20 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   let hfs = station_sessions_host::HandoverFs::live(self.sep)
   let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
   let _ = (hfs.mkdir_p)(run_dir)
+  // The kept sends in their own small file first: a successor that cannot read `handover.json` still has them.
+  let kept_now = st.core.api.admin.kept_sends_identity()
+  let kept_now_json : Array[base_codec::Json] = []
+  for ki in 0..<kept_now.length() {
+    kept_now_json.push(station_whole::kept_send_to_json(kept_now[ki]))
+  }
+  match publish_kept_sends_file(run_dir, kept_now_json) {
+    Err(e) => {
+      self.phase = SessionsHostPhase::Stopped
+      ctx.finish_async_handover(Err("failed to write unified handover.json: " + e))
+      return
+    }
+    Ok(_) => ()
+  }
   let ho_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
   match (hfs.write_atomic)(ho_path, raw_to_write) {
     Err(e) => {
@@ -8886,6 +9161,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   runtime_sid : String,
   socket : String,
   register_meta : Option[(String, String, Int, Int, Int, String, Int64)] = None,
+  spawned_runner_os_start : Option[Int64] = None,
   init_turn : base_codec::Json = base_codec::json_null(),
   init_live : base_codec::Json = base_codec::json_null(),
   fresh_open : Bool = false,
@@ -9365,7 +9641,12 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   let h = b.actors.alloc_handle(actor, sess)
   match register_meta {
     Some((profile_id, cwd, pid, runner_pid, pgid, runner_id, started_at_ms)) => {
-      let runner_os_start = if runner_pid > 1 { station_sys::proc_start_time_ms(runner_pid) } else { None }
+      // Spawned here: its birth as taken at spawn. Taken up: read now, kept only as liveness evidence (a later stop
+      // goes through its socket, never by number).
+      let (runner_os_start, created_by_self) = match spawned_runner_os_start {
+        Some(t) => (Some(t), true)
+        None => (if runner_pid > 1 { station_sys::proc_start_time_ms(runner_pid) } else { None }, false)
+      }
       // (the agent and its group are taken on only if they were born with the runner's record; a number reused
       // before this adoption gets no identity, so a later stop skips it)
       let self_pgid = station_sys::getpgrp()
@@ -9409,6 +9690,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
           child_os_start_ms: child_os_start,
           pgid_os_start_ms: pgid_os_start,
           socket: socket,
+          created_by_self: created_by_self,
         },
       )
       if runner_id.length() > 0 {
@@ -9524,6 +9806,13 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
             // (a Codex opener cancelled while others still waited: the host is made for them, its own thread is not)
             let opener_live = !is_codex_runtime(sp.runtime_kind) ||
             self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
+            // (made here: the runner it reports ready is the very process `proc_spawn` returned, whose birth was taken
+            // then; any other number it reports has no creation-time identity of ours)
+            let spawned_runner_birth = if info.runner_pid > 1 && info.runner_pid == sp.spawned_pid {
+              sp.spawned_os_start_ms
+            } else {
+              None
+            }
             let attach_res = if is_codex_runtime(sp.runtime_kind) {
               match self.adopt_or_create_codex_shared_host(
                 sp.profile_id,
@@ -9535,6 +9824,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 info.pgid,
                 info.started_at,
                 fresh_init=true,
+                spawned_runner_os_start=spawned_runner_birth,
               ) {
                 Ok(host) if !opener_live => {
                   self.settle_codex_spawning(sp.profile_id, Ok(host))
@@ -9569,6 +9859,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 sp.runtime_sid,
                 info.socket,
                 register_meta=Some((sp.profile_id, sp.cwd, info.pid, info.runner_pid, info.pgid, info.id, info.started_at)),
+                spawned_runner_os_start=spawned_runner_birth,
                 fresh_open=true,
                 cwd_for_handshake=sp.cwd,
                 instructions_for_handshake=sp.instructions,
@@ -10631,6 +10922,90 @@ pub fn set_oversized_handover_aside(run_dir : String, claimed_rel : String) -> R
   station_sys::publish_replace_under_nofollow(run_dir, claimed_rel, "handover.json.oversized")
 }
 
+/// The handed-over idempotent sends (`keptSends`) also stand in their own small file, `<data>/run/kept-sends.json`
+/// (`{"keptSends": [...]}`, `hub.ts` `keptSendsFile`), published before `handover.json`, so a successor that sets
+/// an oversized or unreadable snapshot aside still answers a retried keyed write with its first answer.
+pub let KEPT_SENDS_FILE : String = "kept-sends.json"
+
+/// The most of `kept-sends.json` a successor reads (8 MiB): records are short, and one over is ignored, not loaded.
+pub let KEPT_SENDS_MAX_BYTES : Int64 = 8388608L
+
+/// Publish `kept` (`kept_send_to_json` records) as `<run_dir>/kept-sends.json`: written whole to a temporary file in
+/// `run_dir`, synced, and renamed over it (dirfd-anchored, no symlink followed); nothing to keep removes a stale one.
+pub fn publish_kept_sends_file(run_dir : String, kept : Array[base_codec::Json]) -> Result[Unit, String] {
+  if kept.length() == 0 {
+    return match station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE) {
+      Ok(_) | Err(-2) => Ok(())
+      Err(rc) => Err("failed to remove stale " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
+    }
+  }
+  let raw = base_codec::json_stringify(base_codec::json_obj([("keptSends", base_codec::json_arr(kept))]))
+  match station_sys::write_atomic_under_nofollow(run_dir, KEPT_SENDS_FILE, raw.to_bytes()) {
+    Ok(_) => Ok(())
+    Err(rc) => Err("failed to publish " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
+  }
+}
+
+/// Take up `<run_dir>/kept-sends.json` (read at most `cap` bytes through one `O_NOFOLLOW` open, then removed): its
+/// `keptSends` records, `[]` when there is none. A file over `cap` or not JSON is removed and reported (`Err`);
+/// an I/O error leaves it (`Err`). Run first at takeover, before the snapshot is read, decoded or set aside.
+pub fn take_up_kept_sends_file(run_dir : String, cap : Int64) -> Result[Array[base_codec::Json], String] {
+  let raw = match station_sys::read_file_under_nofollow_capped(run_dir, KEPT_SENDS_FILE, cap) {
+    Ok(b) => b.to_string()
+    Err(-2) => return Ok([])
+    Err(-6) => {
+      let _ = station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE)
+      return Err(KEPT_SENDS_FILE + " over " + cap.to_string() + " bytes; ignored")
+    }
+    Err(rc) => return Err("failed reading " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
+  }
+  let _ = station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE)
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "keptSends") {
+      Some(base_codec::Json::Arr(xs)) => Ok(xs)
+      _ => Err(KEPT_SENDS_FILE + " has no keptSends array; ignored")
+    }
+    base_codec::JsonParseResult::Err(e) => Err(KEPT_SENDS_FILE + " does not parse (" + e + "); ignored")
+  }
+}
+
+/// Restore handed-over `keptSends` records into the admin API's idempotency cache (`keep_sends` keeps an answer
+/// already there, so the file's and the snapshot's copies of one record merge). Returns how many were restored.
+pub fn restore_kept_sends(admin : station_api::AdminApi, records : Array[base_codec::Json]) -> Int {
+  let restored : Array[station_api::KeptSend] = []
+  for ki in 0..<records.length() {
+    match station_whole::kept_send_from_json(records[ki]) {
+      Ok(ks) => restored.push(ks)
+      Err(_) => ()
+    }
+  }
+  if restored.length() > 0 {
+    admin.keep_sends(restored, None)
+  }
+  restored.length()
+}
+
+/// What reading a claimed handover snapshot capped at `cap` bytes came to.
+pub enum ClaimedHandoverRead {
+  Decoded(Result[station_sessions_host::HandoverFile, String])
+  Oversized
+  Gone
+  NotRegular
+  IoError(Int)
+}
+
+/// Read the claimed snapshot `claimed_rel` under `run_dir` (one dirfd-anchored `O_NOFOLLOW` open, `fstat` `S_ISREG`
+/// and `<= cap`, `pread` on the same fd) and decode it.
+pub fn read_claimed_handover(run_dir : String, claimed_rel : String, cap : Int64) -> ClaimedHandoverRead {
+  match station_sys::read_file_under_nofollow_capped(run_dir, claimed_rel, cap) {
+    Ok(raw_bytes) => ClaimedHandoverRead::Decoded(station_sessions_host::decode_handover_json(raw_bytes.to_string()))
+    Err(-2) => ClaimedHandoverRead::Gone
+    Err(-5) => ClaimedHandoverRead::NotRegular
+    Err(-6) => ClaimedHandoverRead::Oversized
+    Err(rc) => ClaimedHandoverRead::IoError(rc)
+  }
+}
+
 /// Pure helper for Codex per-thread batch routing (Astra P1-4):
 /// - Returns `Ok(true)` iff at least one thread batch matched AND every matched `post_routed` returned `true`.
 /// - Returns `Ok(false)` when no thread batch matched.
@@ -10726,10 +11101,17 @@ pub fn verified_adopted_os_start_ms(
   kill_probe_fn : (Int) -> Int,
   start_time_fn : (Int) -> Option[Int64],
 ) -> Option[Int64] {
-  if !runner_pid_verified_for_signal(pid, started_at_ms, self_pid, self_pgid, kill_probe_fn, start_time_fn) {
+  if pid <= 1 || pid == self_pid || (self_pgid > 1 && pid == self_pgid) || started_at_ms <= 0L {
     return None
   }
-  start_time_fn(pid)
+  if kill_probe_fn(pid) != 0 {
+    return None
+  }
+  // One read of the birth: what is checked against the window is what is kept.
+  match start_time_fn(pid) {
+    Some(t) if t >= started_at_ms - 5000L && t <= started_at_ms + 60000L => Some(t)
+    _ => None
+  }
 }
 
 /// Signal a single runner instance safely using per-target EXACT OS birth-time verification (Astra P1-2):
@@ -10801,6 +11183,8 @@ pub fn shutdown_runners_with(
   start_time_fn : (Int) -> Option[Int64],
   signal_fn : (Int, Int, Bool) -> Int,
   post_signal_done_fn : (Int) -> Unit,
+  stop_adopted_fn : (RegisteredRunnerMeta) -> Bool = fn(_rm : RegisteredRunnerMeta) -> Bool { false },
+  log_fn : (String) -> Unit = fn(_m : String) -> Unit { () },
 ) -> Int {
   match reason {
     ShutdownReason::NormalStop => ()
@@ -10811,6 +11195,20 @@ pub fn shutdown_runners_with(
   for i in 0..<rkeys.length() {
     match registered.get(rkeys[i]) {
       Some(rm) => {
+        if !rm.created_by_self {
+          // Taken up, not made here: no birth proves which process holds its numbers now. Only the runner itself,
+          // reached on its own socket and proven by the kernel to be `runner_pid` (`stop_adopted_fn`), ends its
+          // agent through the OS handle it holds; no number is ever signalled. Not reachable or not proven:
+          // nothing is signalled.
+          if rm.runner_pid > 1 && rm.runner_pid != self_pid && (self_pgid <= 1 || rm.runner_pid != self_pgid) && stop_adopted_fn(rm) {
+            signaled = signaled + 1
+          } else {
+            log_fn(
+              "[sessions-host] runner " + rm.runner_id + " was taken up, not spawned here, and its socket did not take the stop; not signalled",
+            )
+          }
+          continue
+        }
         if !pid_matches_exact_os_start(
           rm.runner_pid,
           rm.runner_os_start_ms,
@@ -11021,12 +11419,28 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
   }
 }
 
+/// Every profile id the live configuration names (`codex_profile_disk_identity_unambiguous` refuses a disk runner whose
+/// file name another of them shares).
+pub fn WholeSessionsHostBridge::live_profile_ids(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+) -> Array[String] {
+  let profiles = station_whole::parse_profiles_from_config(live_config_raw(st.core, ctx.config_file.raw()), self.data_dir, self.sep)
+  let out : Array[String] = []
+  for i in 0..<profiles.length() {
+    out.push(profiles[i].id)
+  }
+  out
+}
+
 /// `acquire_existing_codex_host_with` over the real OS (exact OS birth time, socket, verified disk runners).
 pub fn WholeSessionsHostBridge::acquire_existing_codex_host(
   self : WholeSessionsHostBridge,
   profile_id : String,
   wanted_runner_id : String,
   disk_runners_fn : () -> Array[station_drivers::RunnerInfo],
+  profile_ids : Array[String],
   draining : Bool = false,
   signature : String = "",
   next_id : Int = 1,
@@ -11045,7 +11459,7 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host(
       wanted : String,
       claimed : Map[String, Bool],
     ) -> Option[station_drivers::RunnerInfo] {
-      select_best_codex_host_runner(disk, key, wanted, self_pid, claimed)
+      select_best_codex_host_runner(disk, key, wanted, self_pid, claimed, profile_ids)
     },
     station_sys::proc_start_time_ms,
     host_shim::wall_ms,
@@ -11239,11 +11653,58 @@ pub fn end_undelivered_codex_turn(
   }
 }
 
+/// The compensating `turnEnded` (failed) for a Codex thread whose events never reached its actor, under the generation
+/// its open returned (`entry.actor_instance_id`), so the actor's `is_current` takes it and lets go of its `a.turn`.
+/// Returns whether the actor channel took it.
+fn post_undelivered_turn_ended(
+  b : station_sessions_host::SessionsHostBundle,
+  key : String,
+  generation : Int,
+) -> Bool {
+  b.actors.post_event(
+    key,
+    base_codec::json_obj([
+      ("type", base_codec::json_str("turnEnded")),
+      (
+        "outcome",
+        base_codec::json_obj([
+          ("kind", base_codec::json_str("failed")),
+          ("reason", base_codec::json_str("other")),
+          ("message", base_codec::json_str("its events could not be delivered")),
+        ]),
+      ),
+      ("live", base_codec::json_null()),
+    ]),
+    generation,
+  )
+}
+
+/// Let go of a Codex thread whose turn is settled on both sides: unmounted (`codex.ts` `forget`, its `turn_from` no
+/// longer holding `keep`) and dropped from the worker's routing (`codexDrop`).
+fn WholeSessionsHostBridge::drop_settled_codex_thread(
+  self : WholeSessionsHostBridge,
+  b : station_sessions_host::SessionsHostBundle,
+  h : CodexSharedHost,
+  tid : String,
+  key : String,
+) -> Unit {
+  let _ = h.forget_thread(tid)
+  match self.codex_actor_host.get(key) {
+    Some((_, _, rid)) if rid == h.runner_id => {
+      let _ = self.codex_actor_host.remove(key)
+    }
+    _ => ()
+  }
+  let _ = b.agents.post_codex_drop(h.proc_n, tid)
+}
+
 /// A thread whose batch its actor channel refused (`post_routed == false`). The session's open turn is ended first,
-/// in SQLite (`end_undelivered_turn`: `ended_at` set, `running = 0`), and its actor told the turn failed (the actor's
-/// own `cutOffByRestart` does nothing while it holds a turn). Only then is the thread unmounted (`codex.ts` `forget`)
-/// and dropped from the worker's routing (`codexDrop`). When the SQLite write fails the route and its batch stay
-/// (nothing acknowledged, `keep` unmoved) and the session is quarantined: nothing new is opened or delivered for it.
+/// in SQLite (`end_undelivered_turn`: `ended_at` set, `running = 0`), and its actor told the turn failed under the
+/// generation its open returned (the actor's own `cutOffByRestart` does nothing while it holds a turn). Only once
+/// both sides took it is the thread unmounted (`codex.ts` `forget`) and dropped from the worker's routing
+/// (`codexDrop`). When the SQLite write fails, or the actor channel refuses the compensating `turnEnded`, the route,
+/// its batch and its `turn_from` stay (nothing acknowledged, `keep` unmoved) and the session is quarantined: nothing
+/// new is opened or delivered for it until `repair_quarantined_session` settles both sides.
 fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
   self : WholeSessionsHostBridge,
   b : station_sessions_host::SessionsHostBundle,
@@ -11262,30 +11723,11 @@ fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
     }
     Ok(_) => ()
   }
-  let _ = b.actors.post_event(
-    key,
-    base_codec::json_obj([
-      ("type", base_codec::json_str("turnEnded")),
-      (
-        "outcome",
-        base_codec::json_obj([
-          ("kind", base_codec::json_str("failed")),
-          ("reason", base_codec::json_str("other")),
-          ("message", base_codec::json_str("its events could not be delivered")),
-        ]),
-      ),
-      ("live", base_codec::json_null()),
-    ]),
-    entry.actor_instance_id,
-  )
-  let _ = h.forget_thread(tid)
-  match self.codex_actor_host.get(key) {
-    Some((_, _, rid)) if rid == h.runner_id => {
-      let _ = self.codex_actor_host.remove(key)
-    }
-    _ => ()
+  if !post_undelivered_turn_ended(b, key, entry.actor_instance_id) {
+    self.quarantine_session(key, "undelivered codex batch: its actor did not take the turn's end")
+    return
   }
-  let _ = b.agents.post_codex_drop(h.proc_n, tid)
+  self.drop_settled_codex_thread(b, h, tid, key)
   (self.log_sink)(
     "[sessions-host] codex thread " + tid + " of " + key +
     " was not delivered; its turn ended in SQLite and its route dropped (batch left unacknowledged)",
@@ -11311,8 +11753,15 @@ pub fn WholeSessionsHostBridge::quarantined_why(self : WholeSessionsHostBridge, 
   }
 }
 
-/// Try again to end a quarantined session's turn with `cut_off` (`cutOffByRestart`); on success it leaves the
-/// quarantine and `on_repaired` runs (its waiting deliveries are kicked). One attempt per session at a time.
+/// Repair a quarantined session, leaving the quarantine only once BOTH sides are settled, never on a bare `Ok`:
+/// 1. SQLite: `end_undelivered_turn` ends its open turns and clears `running` in one transaction, and
+///    `turn_settled` reads back that no turn of it is open and `running = 0`;
+/// 2. its actor: a Codex thread still mounted for it is told the turn failed under its open's generation, and the
+///    actor channel must take it (`post_event == true`);
+/// 3. `cut_off` (`cutOffByRestart`, queued behind that event on the actor's serial queue) answers `Ok`.
+/// Only then is the thread let go of (`forget`, `codexDrop`), the session leaves the quarantine and `on_repaired`
+/// runs (its waiting deliveries are kicked). Any step failing keeps it quarantined, its route and `turn_from` held.
+/// One attempt per session at a time.
 pub fn WholeSessionsHostBridge::repair_quarantined_session(
   self : WholeSessionsHostBridge,
   skey : String,
@@ -11322,18 +11771,84 @@ pub fn WholeSessionsHostBridge::repair_quarantined_session(
   if !self.recovery_quarantined.contains(skey) || self.recovery_repairing.contains(skey) {
     return
   }
+  let still = fn(why : String) -> Unit {
+    (self.log_sink)("[sessions-host] session " + skey + " still quarantined: " + why)
+  }
+  match (self.end_undelivered_turn)(skey) {
+    Err(e) => {
+      still("its turn could not be ended in SQLite: " + e)
+      return
+    }
+    Ok(_) => ()
+  }
+  match (self.turn_settled)(skey) {
+    Ok(true) => ()
+    Ok(false) => {
+      still("SQLite still holds an open turn or running = 1")
+      return
+    }
+    Err(e) => {
+      still("its SQLite state could not be read: " + e)
+      return
+    }
+  }
+  let mounted = self.lookup_codex_host_and_thread(skey)
+  match mounted {
+    Some((_, entry)) => match self.bundle {
+      Some(b) =>
+      if !post_undelivered_turn_ended(b, skey, entry.actor_instance_id) {
+        still("its actor did not take the turn's end")
+        return
+      }
+      None => {
+        still("no sessions worker to tell its actor")
+        return
+      }
+    }
+    None => ()
+  }
   self.recovery_repairing.set(skey, true)
   cut_off(fn(r : Result[base_codec::Json, String]) -> Unit {
     let _ = self.recovery_repairing.remove(skey)
     match r {
       Ok(_) => {
+        match (mounted, self.bundle) {
+          (Some((h, entry)), Some(b)) => self.drop_settled_codex_thread(b, h, entry.thread_id, skey)
+          _ => ()
+        }
         let _ = self.recovery_quarantined.remove(skey)
-        (self.log_sink)("[sessions-host] session " + skey + " repaired; leaving quarantine")
+        (self.log_sink)("[sessions-host] session " + skey + " repaired (SQLite and actor settled); leaving quarantine")
         on_repaired()
       }
-      Err(e) => (self.log_sink)("[sessions-host] repair cutOffByRestart failed for " + skey + " (still quarantined): " + e)
+      Err(e) => still("repair cutOffByRestart failed: " + e)
     }
   })
+}
+
+/// Whether `key`'s turns are all ended and the session is not `running` in SQLite (`end_undelivered_codex_turn`'s
+/// effect read back before a quarantine is lifted).
+pub fn codex_turn_settled_in_sqlite(sdb : station_store::Store, key : String) -> Result[Bool, String] {
+  let open_turns = match sdb.db.first(
+    "SELECT COUNT(*) AS n FROM turns WHERE session_key = ?1 AND ended_at IS NULL",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => match r.get("n") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => return Err("open turn count unreadable")
+    }
+    Ok(None) => return Err("open turn count unreadable")
+    Err(e) => return Err(e.message)
+  }
+  let running = match sdb.db.first("SELECT running FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match r.get("running") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int() != 0
+      Some(base_codec::Json::Null) | None => false
+      _ => return Err("running unreadable")
+    }
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  Ok(open_turns == 0 && !running)
 }
 
 /// Adopt or create a profile-scoped `CodexSharedHost` (attached ONCE to `b.agents`, shared by every
@@ -11354,6 +11869,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host(
   keep : Int64 = 0L,
   draining : Bool = false,
   fresh_init : Bool = false,
+  spawned_runner_os_start : Option[Int64] = None,
 ) -> Result[CodexSharedHost, station_sessions_host::RpcError] {
   self.adopt_or_create_codex_shared_host_with(
     station_sys::proc_start_time_ms,
@@ -11373,6 +11889,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host(
     draining=draining,
     fresh_init=fresh_init,
     self_pgid=station_sys::getpgrp(),
+    spawned_runner_os_start=spawned_runner_os_start,
   )
 }
 
@@ -11397,6 +11914,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
   draining : Bool = false,
   fresh_init : Bool = false,
   self_pgid : Int = 0,
+  spawned_runner_os_start : Option[Int64] = None,
 ) -> Result[CodexSharedHost, station_sessions_host::RpcError] {
   let b = match self.bundle {
     Some(bundle) => bundle
@@ -11413,7 +11931,11 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
       _ => ()
     }
   }
-  let runner_os_start = if runner_pid > 1 { birth_fn(runner_pid) } else { None }
+  let created_by_self = spawned_runner_os_start is Some(_)
+  let runner_os_start = match spawned_runner_os_start {
+    Some(t) => Some(t)
+    None => if runner_pid > 1 { birth_fn(runner_pid) } else { None }
+  }
   // (the app-server and its group: identity only when born with the runner's record, never re-read at adoption)
   let alive = fn(p : Int) -> Int { if birth_fn(p) is Some(_) { 0 } else { -1 } }
   let child_os_start = verified_adopted_os_start_ms(pid, started_at_ms, self.self_pid, self_pgid, alive, birth_fn)
@@ -11595,14 +12117,15 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               }
             }
           }
-          // Each thread's turn from the worker's own thread events (a normal `turn/started` / `turn/completed`
-          // arrives there, never in `lines`).
-          h.apply_thread_events(batch.threads)
-          // Route each thread's batch to its actor; a thread whose actor channel refuses it is let go of and its
-          // session recovered alone, and NOTHING of this batch is acknowledged or let go of by `keep`.
+          // Route each thread's batch to its actor first; a thread whose actor channel refuses it is let go of
+          // (or quarantined) and its session recovered alone, and NOTHING of this batch is acknowledged.
           let routing = h.route_thread_batches(batch.threads, fn(_tid : String, bn : Int, entry : CodexThreadEntry) -> Bool {
             b.actors.post_routed(entry.actor_key, h.proc_n, bn, entry.actor_instance_id, None)
           })
+          // Only then each thread's turn from the worker's own thread events (a normal `turn/started` /
+          // `turn/completed` arrives there, never in `lines`): a refused thread keeps its `turn_from` pinned, so a
+          // `turnEnded` it never delivered cannot let the shared `keep` pass its batch.
+          h.apply_thread_events(batch.threads, routing.failed)
           if routing.failed.length() > 0 {
             for fi in 0..<routing.failed.length() {
               self.fail_undelivered_codex_thread(b, h, routing.failed[fi])
@@ -11691,6 +12214,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
     runner_os_start_ms: runner_os_start,
     child_os_start_ms: child_os_start,
     pgid_os_start_ms: pgid_os_start,
+    created_by_self: created_by_self,
     next_id: init_next_id,
     ready: if fresh_init { false } else { ready },
     draining: draining,
@@ -12102,11 +12626,31 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
   Ok(
     base_codec::json_obj([
       ("handle", base_codec::json_int(h)),
+      // The actor matches every routed batch and event against this generation (`is_current`): the same
+      // `actor.instance_id` the batches and a compensating `turnEnded` carry (`entry.actor_instance_id`).
+      ("generation", base_codec::json_int(entry.actor_instance_id)),
+      ("runtime", base_codec::json_str("codex")),
       ("id", base_codec::json_str(entry.thread_id)),
       ("proc", base_codec::json_int(host.proc_n)),
       ("routed", base_codec::json_bool(true)),
     ]),
   )
+}
+
+/// Stop a runner this station took up (not spawned) the way only that runner can be proven: connect to its socket,
+/// have the kernel confirm the listening peer is `runner_pid` (`SO_PEERCRED` / `LOCAL_PEERPID` /
+/// `GetNamedPipeServerProcessId`), and only then ask it to `TERM` its agent's group through the OS handle it holds and
+/// finish (`attach`, `signal`, `done`: the connection takes over from the worker's). `true` only when it took it.
+pub fn stop_adopted_runner_via_socket(rm : RegisteredRunnerMeta) -> Bool {
+  if rm.socket.length() == 0 || rm.runner_pid <= 1 {
+    return false
+  }
+  let payload = (
+    station_drivers::encode_runner_attach() +
+    station_drivers::encode_runner_signal("TERM", true) +
+    station_drivers::encode_runner_done()
+  ).to_bytes()
+  station_sys::runner_sock_send_verified(rm.socket, rm.runner_pid, payload, 1000) == station_sys::RUNNER_SEND_OK
 }
 
 /// Clean shutdown of `SessionsHostBundle` and `ProcessWorkerTransport`.
@@ -12175,6 +12719,7 @@ pub fn WholeSessionsHostBridge::shutdown(
         child_os_start_ms: ch.child_os_start_ms,
         pgid_os_start_ms: ch.pgid_os_start_ms,
         socket: ch.socket,
+        created_by_self: ch.created_by_self,
       },
     )
   }
@@ -12203,12 +12748,14 @@ pub fn WholeSessionsHostBridge::shutdown(
     fn(proc_n : Int) -> Unit {
       match self.bundle {
         Some(b) => {
-          let _ = b.agents.post_signal(proc_n, "SIGTERM")
+          let _ = b.agents.post_signal(proc_n, "TERM")
           let _ = b.agents.post_done(proc_n)
         }
         None => ()
       }
     },
+    stop_adopted_fn=stop_adopted_runner_via_socket,
+    log_fn=log,
   )
   self.registered_runners.clear()
   match self.probe_child {

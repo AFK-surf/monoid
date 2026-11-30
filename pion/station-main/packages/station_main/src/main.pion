@@ -1342,12 +1342,21 @@ fn main(world : World) -> Unit {
     return
   }
   if argv.length() == 2 && argv[1] == "--smoke-sessions-host-sqlite" {
-    let r7_dir = "/tmp/stillfail-r7-smoke-" + host_shim::pid().to_string()
+    let r7_dir = nodepath::join("/", [smoke_tmp_root(), "stillfail-r7-smoke-" + host_shim::pid().to_string()])
     let _ = station_sys::mkdir_p(r7_dir)
-    let r7 = smoke_sessions_host_r7_sqlite(r7_dir)
-    let _ = station_sys::rmdir(r7_dir)
+    let r7 = match smoke_sessions_host_r7_sqlite(r7_dir) {
+      Ok(_) => smoke_sessions_host_r8_kept_sends(r7_dir)
+      Err(e) => Err(e)
+    }
+    // (whatever a failed step left behind goes too)
+    smoke_remove_tree(r7_dir, 0)
+    let left = station_sys::lstat_raw(r7_dir) is Some(_)
     match r7 {
-      Ok(_) => ()
+      Ok(_) if !left => ()
+      Ok(_) => {
+        let _ = host_shim::write_stderr_line("smoke-sessions-host-sqlite (r7): " + r7_dir + " was not removed")
+        host_shim::exit_process(1)
+      }
       Err(e) => {
         let _ = host_shim::write_stderr_line("smoke-sessions-host-sqlite (r7): " + e)
         host_shim::exit_process(1)
@@ -1487,4 +1496,35 @@ fn main(world : World) -> Unit {
   }
   let _ = host_shim::write_stderr((usage_line() + "\n").to_bytes())
   host_shim::exit_process(2)
+}
+
+/// Where a smoke makes its scratch directory: `$TMPDIR` when set, else `/tmp`.
+fn smoke_tmp_root() -> String {
+  match station_sys::env_get("TMPDIR") {
+    Some(t) if t.length() > 0 => t
+    _ => "/tmp"
+  }
+}
+
+/// Remove a smoke's scratch directory and everything in it, never following a symlink (`unlinkat` takes a link
+/// itself; only what does not unlink as a file is gone into as a directory).
+fn smoke_remove_tree(dir : String, depth : Int) -> Unit {
+  if depth > 16 {
+    return
+  }
+  match station_sys::read_dir(dir) {
+    Some(names) => {
+      for i in 0..<names.length() {
+        if names[i] == "." || names[i] == ".." {
+          continue
+        }
+        match station_sys::unlink_under_nofollow(dir, names[i]) {
+          Ok(_) => ()
+          Err(_) => smoke_remove_tree(nodepath::join("/", [dir, names[i]]), depth + 1)
+        }
+      }
+    }
+    None => ()
+  }
+  let _ = station_sys::rmdir(dir)
 }

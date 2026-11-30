@@ -21,7 +21,7 @@
 // running that nothing took up.
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Clock, Effect, Fiber } from "effect";
@@ -271,6 +271,33 @@ export const handoverFile = (dataDir: string) => join(dataDir, "run", "handover.
 /// The most of a handover file a Pion station reads or writes (`station_sessions_host::HANDOVER_MAX_BYTES`): one over
 /// it is still written and read here, told in the log, the Pion side taking its sessions up cold instead.
 export const HANDOVER_MAX_BYTES = 256 * 1024 * 1024;
+/// The handed-over idempotent sends (`keptSends`) in a small file of their own, published before handover.json, so a
+/// successor that cannot read the snapshot (a Pion station sets one over HANDOVER_MAX_BYTES aside) still answers a
+/// retried keyed write with its first answer (`whole_daemon_sessions_host.pion` `KEPT_SENDS_FILE`).
+export const keptSendsFile = (dataDir: string) => join(dataDir, "run", "kept-sends.json");
+
+/// The file system calls `writeFileAtomic` makes (a test fails one of them).
+export type AtomicWriteIo = { open: typeof open; rename: typeof rename; rm: typeof rm };
+const atomicIo: AtomicWriteIo = { open, rename, rm };
+
+/// Writes `text` to `file` whole or not at all: into a new temporary file beside it (`O_EXCL`), synced, then renamed
+/// over it. Whatever fails, the temporary file is removed and `file` is left as it was (absent or its old content).
+export async function writeFileAtomic(file: string, text: string, io: AtomicWriteIo = atomicIo): Promise<void> {
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    const handle = await io.open(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+    try {
+      await handle.writeFile(text);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await io.rename(tmp, file);
+  } catch (error) {
+    await io.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
 
 /// A message refused, unrecorded, by a station handing its chats of that workspace to another (Hub `quiet`).
 export class Retiring extends Error {
@@ -1032,8 +1059,12 @@ export class Hub {
     this.stopTimers();
     const file = handoverFile(this.config().dataDir);
     await mkdir(join(file, ".."), { recursive: true });
+    // The kept sends first, on their own: the successor answers a retried keyed write whatever becomes of the snapshot.
+    const keptFile = keptSendsFile(this.config().dataDir);
+    if (keptSends.length > 0) await writeFileAtomic(keptFile, JSON.stringify({ keptSends }));
+    else await rm(keptFile, { force: true });
     log.info("hub", "writing the handover file", { bytes });
-    await writeFile(file, text);
+    await writeFileAtomic(file, text);
     log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
     return handed;
   }
@@ -1050,11 +1081,38 @@ export class Hub {
     await within(this.clock, limitMs, runOut(), () => new Error(`sessions did not settle within ${Math.round(limitMs / 1000)} s`));
   }
 
+  /// Gives handed-over kept sends to the admin API (or keeps them for it until it attaches).
+  private keepSendsNow(sends: KeptSend[]) {
+    if (sends.length === 0) return;
+    const restore = this.#restoreKeptSends ?? this.options.keepSends;
+    if (restore) restore(sends);
+    else this.#pendingKeptSends.push(...sends);
+  }
+
+  /// Takes up <data>/run/kept-sends.json, the kept sends a station handing over wrote apart from its snapshot: given
+  /// back at once, then the file removed (one that does not read is told in the log and removed).
+  private async takeUpKeptSends(): Promise<void> {
+    const keptFile = keptSendsFile(this.config().dataDir);
+    const text = await readFile(keptFile, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
+    if (text === null) return;
+    try {
+      if (text instanceof Error) throw text;
+      const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
+      if (Array.isArray(sends)) this.keepSendsNow(sends as KeptSend[]);
+    } catch (error) {
+      log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+    }
+    await rm(keptFile, { force: true }).catch(() => {});
+  }
+
   /// Takes up what the previous station left: the snapshots of its handover, then the runners it left without one (it
   /// crashed). Sessions taken up with their runtime run on; a turn marked running whose runtime is gone is `recover`'s.
   async takeUp() {
     const file = handoverFile(this.config().dataDir);
     let handed: Handover = { sessions: [] };
+    // The kept sends' own file first, given back at once, whatever becomes of the snapshot (a retried keyed write
+    // may come in while the rest is taken up); an older station's in the snapshot are merged in below.
+    await this.takeUpKeptSends();
     const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
     this.nonUpdateRestart = text === null;
     if (text !== null) {
@@ -1064,15 +1122,11 @@ export class Hub {
         log.info("hub", "reading the handover file", { bytes });
         if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
         handed = JSON.parse(text);
+        if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
       } catch (error) {
         log.warn("hub", "the handover file does not read; sessions resume the usual way", { error: (error as Error).message });
       }
       await rm(file, { force: true });
-    }
-    if (Array.isArray(handed.keptSends) && handed.keptSends.length > 0) {
-      const restore = this.#restoreKeptSends ?? this.options.keepSends;
-      if (restore) restore(handed.keptSends);
-      else this.#pendingKeptSends.push(...handed.keptSends);
     }
     // Found before anything is taken up or started: what nobody takes up of these is ended, nothing started meanwhile.
     const before = (this.options.runners ? this.options.runners().map((id) => ({ id }) as RunnerInfo) : await liveRunners(this.config().dataDir, { strict: true })).filter((r) => !isTerminalRunner(r.id));

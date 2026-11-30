@@ -163,6 +163,9 @@ test "w3-a2-r7: adopted children keep only a birth inside the runner record's wi
 test "w3-a2-r7: a session whose recovery and cut-off both failed is quarantined until a repeated cut-off succeeds" {
   let wire = r6_wire()
   let (bridge, _b) = r6_bridge(wire)
+  // (SQLite ends its turn and reads back settled; no Codex thread is mounted: R8's test covers the refusals)
+  bridge.end_undelivered_turn = fn(_k : String) -> Result[Int, String] { Ok(1) }
+  bridge.turn_settled = fn(_k : String) -> Result[Bool, String] { Ok(true) }
   bridge.quarantine_session("chat:bad", "crash recovery cold takeUp failed: x; cutOffByRestart failed: y")
   r7_assert(bridge.quarantined_why("chat:bad") is Some(_), "refused while quarantined")
   r7_assert(bridge.quarantined_why("chat:good") is None, "other sessions unaffected")
