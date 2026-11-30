@@ -3288,3 +3288,140 @@ test "Wave 4: load_from_store hydrates catalog passively without adopting, final
   expect(jm.tick_restarts(5000L).length() == 0, "tick_restarts touches nothing")
   expect(job_state_to_str(live_job.state) == "running" && notices.length() == 0, "live_job remains owned exclusively by #jobs")
 }
+
+test "wave_a3b: job_start rejects duplicate port via jobAtPort" {
+  let mfs = MemFs::new(1000L)
+  let fs = mfs.to_port()
+  let (backend, _killed, _spawned, _alive, _starts) = make_test_backend_with_starts()
+  let jm = JobManager::new(
+    "/data",
+    fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : JobRecord) -> Unit {},
+  )
+  let req1 = JobStartRequest::{
+    session: "s-lin",
+    name: "web-a",
+    command: "echo a",
+    cwd: "/ws/lin",
+    port: Some(4321),
+    watch: false,
+    id: None,
+    queued: false,
+    screen: false,
+    small: false,
+    pipe_stdio: false,
+  }
+  match jm.start(req1, 1000L) {
+    Ok(_) => ()
+    Err(e) => panic("first service on 4321 failed: " + e)
+  }
+  let req2 = JobStartRequest::{
+    session: "s-lin",
+    name: "web-b",
+    command: "echo b",
+    cwd: "/ws/lin",
+    port: Some(4321),
+    watch: false,
+    id: None,
+    queued: false,
+    screen: false,
+    small: false,
+    pipe_stdio: false,
+  }
+  match jm.start(req2, 1100L) {
+    Ok(_) => panic("duplicate web service on port 4321 must be rejected")
+    Err(msg) => expect(msg.contains("4321"), "error names conflicting port")
+  }
+}
+
+test "wave_a3b: job_stop sends SIGTERM with grace and escalates SIGKILL for pgid-tracked running job" {
+  let mfs = MemFs::new(1000L)
+  let fs = mfs.to_port()
+  let (backend, killed, _spawned, alive, starts) = make_test_backend_with_starts()
+  let jm = JobManager::new(
+    "/data",
+    fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : JobRecord) -> Unit {},
+  )
+  alive.set(5501, true)
+  starts.set(5501, 1000L)
+  let running_job = g5_job("job_stop_pgid", JobState::Running, Some(5501))
+  expect(jm.load_from_store(running_job), "loaded pgid-tracked running job")
+
+  match jm.stop("job_stop_pgid", 2000L) {
+    Ok(rec) => {
+      expect(job_state_to_str(rec.state) == "stopping", "job_stop must enter stopping state with grace, got " + job_state_to_str(rec.state))
+      expect(rec.stop_deadline_at is Some(_), "job_stop must arm stop_deadline_at")
+    }
+    Err(e) => panic("stop failed: " + e)
+  }
+  expect(killed.length() == 1, "SIGTERM must be sent to live pgid")
+  let esc = jm.tick_stops(2000L + JOB_STOP_GRACE_MS)
+  expect(esc.length() == 1 && esc[0] == "job_stop_pgid", "tick_stops must escalate SIGKILL after grace")
+  expect(killed.length() == 2, "SIGKILL must be sent after grace timeout")
+}
+
+test "wave_a3b: sample_memory_pressure evaluates Normal, High, and Critical from memory ratio and PSI" {
+  let ok_stats = "{\"totalmem\":10000000000,\"freemem\":5000000000}"
+  let high_stats = "{\"totalmem\":10000000000,\"freemem\":700000000}"
+  let crit_stats = "{\"totalmem\":10000000000,\"freemem\":200000000}"
+  match sample_memory_pressure_from(ok_stats, None) {
+    Some(Pressure::Normal) => ()
+    _ => panic("50% free mem must be Normal")
+  }
+  match sample_memory_pressure_from(high_stats, None) {
+    Some(Pressure::High) => ()
+    _ => panic("7% free mem must be High")
+  }
+  match sample_memory_pressure_from(crit_stats, None) {
+    Some(Pressure::Critical) => ()
+    _ => panic("2% free mem must be Critical")
+  }
+  // PSI memory_full stall upgrades Normal -> Critical.
+  let psi_crit = Some("{\"cpuSome\":0,\"memorySome\":2000000,\"memoryFull\":1500000,\"compactStalls\":0,\"allocStalls\":0}")
+  match sample_memory_pressure_from(ok_stats, psi_crit) {
+    Some(Pressure::Critical) => ()
+    _ => panic("PSI memoryFull stall must escalate to Critical")
+  }
+}
+
+test "wave_a3b: reconcile_job_states reconciles exited/dead jobs and prune_ended_jobs bounds maps" {
+  let mfs = MemFs::new(1000L)
+  let fs = mfs.to_port()
+  let (backend, _killed, _spawned, alive, starts) = make_test_backend_with_starts()
+  let jm = JobManager::new(
+    "/data",
+    fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : JobRecord) -> Unit {},
+  )
+  mfs.put_file("/data/jobs/exit/job_rec_exited", "0")
+  let j_exited = g5_job("job_rec_exited", JobState::Running, Some(6101))
+  let j_dead = g5_job("job_rec_dead", JobState::Running, Some(6102))
+  alive.set(6103, true)
+  starts.set(6103, 1000L)
+  let j_live = g5_job("job_rec_live", JobState::Running, Some(6103))
+  expect(jm.load_from_store(j_exited), "load j_exited")
+  expect(jm.load_from_store(j_dead), "load j_dead")
+  expect(jm.load_from_store(j_live), "load j_live")
+
+  let n = jm.reconcile_job_states(3000L)
+  expect(n == 2, "two stale running jobs reconciled")
+  expect(job_state_to_str(j_exited.state) == "exited" && j_exited.exit_code == Some(0), "j_exited marked exited(0)")
+  expect(job_state_to_str(j_dead.state) == "failed", "j_dead marked failed")
+  expect(job_state_to_str(j_live.state) == "running", "j_live stays running")
+
+  let pruned = jm.prune_ended_jobs(1)
+  expect(pruned == 1, "pruned oldest ended job above cap=1")
+  expect(jm.get("job_rec_exited").is_none(), "oldest ended job evicted from map")
+  expect(jm.get("job_rec_dead").is_some(), "newest ended job kept")
+  expect(jm.get("job_rec_live").is_some(), "running job never pruned")
+}

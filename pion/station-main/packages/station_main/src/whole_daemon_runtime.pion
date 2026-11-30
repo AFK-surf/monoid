@@ -13,6 +13,7 @@ import "station_api"
 import "station_cloud"
 import "station_connects"
 import "station_http"
+import "station_jobs"
 import "station_mesh"
 import "station_pool"
 import "station_ops"
@@ -459,6 +460,12 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         _ => ()
       }
       let now_sys = host_shim::now_ms()
+      if st.usage_counter.handle_sys_event(ev_id, sev, now_sys) {
+        if st.usage_counter.take_overview_dirty() {
+          st.core.api.events.overview_changed("usage")
+        }
+        return
+      }
       if st.managed_mcp.handle_sys_event(ev_id, sev, now_sys) {
         return
       }
@@ -523,6 +530,12 @@ fn WholeDaemonRuntime::on_extra_host_event(self : WholeDaemonRuntime, ctx : Daem
   }
 }
 
+/// Canonical loopback `/jobs/notify` URL for `whole_daemon` (`station/src/sessions/agents.ts:1140`),
+/// so `STILLFAIL_JOB_SCREEN` derives `/jobs/screen` and `STILLFAIL_PEER_HTTP` derives `/peer`.
+pub fn whole_daemon_notify_url(port : Int) -> String {
+  "http://127.0.0.1:" + port.to_string() + "/jobs/notify"
+}
+
 fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, _now : Int64, _wall : Int64) -> Unit {
   match self.state_opt {
     Some(st) => {
@@ -537,7 +550,7 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         if st.mcp_srv.is_listening() && st.sessions_host.is_ready() {
           let mport = st.mcp_srv.port()
           st.core.agents.config.mcp_port = mport
-          st.core.agents.jobs.notify_url = "http://127.0.0.1:" + mport.to_string() + "/job-notify"
+          st.core.agents.jobs.notify_url = whole_daemon_notify_url(mport)
           ctx.mark_role_ready()
           if ctx.announce_mcp_port(mport) {
             st.mcp_announced = true
@@ -564,6 +577,8 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       st.sessions_host.on_tick(ctx, st, now, wall)
       if st.core.store.is_primary_open() {
         let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
+        let uc_homes = extract_profile_homes(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
+        st.usage_counter.on_tick(now, wall, uc_homes)
       }
       let clones_active = if st.upkeep.wants_repo_scan(now) {
         has_active_cloning_dir(st.core.agents.jobs.fs, ctx.data, wall)
@@ -651,10 +666,12 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       w17e4d_tick(ctx, st, now)
       replica_daemon_tick(ctx, st, now, wall)
       st.secret_runs.tick(st.mcp_srv, st.mcp_cb, ctx.mux_role, now, wall)
-      // Whole mode delegates all job lifecycle tracking (`poll_followed`, stops, restarts, and remote task
-      // queue draining) exclusively to `#jobs` + `#remote`; never spawn via legacy `JobManager::start`.
+      // Advance non-blocking `stop_deadline_at` grace -> SIGKILL escalation for any stopping jobs.
+      let _ = st.core.agents.jobs.tick_stops(now)
+      // Whole mode delegates running-job lifecycle tracking (`poll_followed`, restarts) to `#jobs` + `#remote`.
       if st.core.manage_jobs && ctx.is_role_ready() && st.core.agents.config.mcp_port > 0 {
-        let _ = st.core.remote.drain_queue(wall)
+        let host_pressure = station_jobs::sample_host_memory_pressure()
+        let _ = st.core.remote.drain_queue(wall, pressure=host_pressure)
       }
       let _ = st.devices.tick_expiry(now, wall)
       let _ = st.devices.adb_runner.tick(now)
@@ -798,6 +815,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
 
       if now >= st.next_upkeep_ms {
         let _ = st.core.agents.jobs.upkeep(wall)
+        let _ = st.core.agents.jobs.prune_ended_jobs(512)
         let dt_opt = match station_ops::disk_space(ctx.data) {
           Some(ds) => Some(ds.total)
           None => None
@@ -952,6 +970,7 @@ fn WholeDaemonRuntime::on_handover_start(self : WholeDaemonRuntime, ctx : Daemon
         return Ok(())
       }
       st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
+      st.usage_counter.shutdown(host_shim::now_ms())
       st.sessions_host.begin_async_handover(ctx, st)
     }
     None => Ok(())
@@ -998,6 +1017,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       }
       st.accounts_logins.stop_all()
       st.claude_probes.stop_all()
+      st.usage_counter.shutdown(host_shim::now_ms())
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
       st.rig_put_streams.clear()

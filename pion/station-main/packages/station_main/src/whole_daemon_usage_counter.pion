@@ -1,0 +1,612 @@
+// Production `--builder usage-counter` child-process lifecycle manager for `whole_daemon`
+// (`station/src/usage/{counter,counter-mb}.ts` + `station_api::UsageCounterState`).
+//
+// Owns `EventDomain::UsageCounter` (`[27 << 32, 28 << 32)`). Starts on demand after
+// `on_predecessor_gone` opens `stillfail.db`, runs non-overlapping sweeps (initial sweep with
+// `timeFrom = wall - USAGE_TIMED_BACK_MS`, 2s settle debounce on dirty sessions, 10m safety sweep),
+// releases idle child processes after 60s, and shuts down cleanly with bounded grace -> SIGKILL
+// on handover and daemon shutdown so SQLite handles are never leaked.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "station_api"
+import "station_sessions_host"
+import "station_sys"
+
+/// Disjoint `station_sys` event_id interval `[27 << 32, 28 << 32)` for `--builder usage-counter`.
+pub let USAGE_COUNTER_EV_BASE : Int64 = event_domain_base(EventDomain::UsageCounter)
+pub let USAGE_COUNTER_EV_END : Int64 = event_domain_end(EventDomain::UsageCounter)
+
+/// How long an idle `--builder usage-counter` process is kept alive before being let go (60s).
+pub let USAGE_COUNTER_IDLE_MS : Int64 = 60000L
+/// Grace window before escalating an exiting `--builder usage-counter` process to `SIG_KILL` (3s).
+pub let USAGE_COUNTER_STOP_GRACE_MS : Int64 = 3000L
+
+/// Exact CLI argv for `stillfail-pion --builder usage-counter --db <db_path> --sep <sep>`.
+pub fn build_usage_counter_argv(db_path : String, sep : String) -> Array[String] {
+  ["--builder", "usage-counter", "--db", db_path, "--sep", sep]
+}
+
+/// Extract absolute profile home directories from live `config.json` JSON (`counter.ts:222`).
+pub fn extract_profile_homes(cfg : base_codec::Json, data_dir : String, sep : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(cfg, "profiles") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match base_codec::json_get(items[i], "home") {
+          Some(base_codec::Json::Str(h)) => {
+            if h.length() > 0 {
+              let resolved = if nodepath::is_absolute(sep, h) {
+                h
+              } else {
+                nodepath::join(sep, [data_dir, h])
+              }
+              out.push(resolved)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Build the wire JSON request line for `builders_usage::run_usage_counter`.
+pub fn build_usage_read_request(
+  id : Int64,
+  only : Option[Array[String]],
+  started_ms : Int64,
+  last_ms : Int64,
+  data_dir : String,
+  homes : Array[String],
+  hints : base_codec::Json,
+  time_from : Option[Int64],
+) -> base_codec::Json {
+  let only_j = match only {
+    None => base_codec::json_null()
+    Some(arr) => {
+      let items : Array[base_codec::Json] = []
+      for i in 0..<arr.length() {
+        items.push(base_codec::json_str(arr[i]))
+      }
+      base_codec::json_arr(items)
+    }
+  }
+  let homes_j : Array[base_codec::Json] = []
+  for i in 0..<homes.length() {
+    homes_j.push(base_codec::json_str(homes[i]))
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_int64(id)),
+    ("op", base_codec::json_str("read")),
+    ("only", only_j),
+    ("started", base_codec::json_int64(started_ms)),
+    ("last", base_codec::json_int64(last_ms)),
+    ("dataDir", base_codec::json_str(data_dir)),
+    ("homes", base_codec::json_arr(homes_j)),
+    ("hints", hints),
+  ]
+  match time_from {
+    Some(tf) => fields.push(("timeFrom", base_codec::json_int64(tf)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Injectable I/O ports for `UsageCounterProcess` (production `station_sys` or deterministic mock).
+pub struct UsageCounterIo {
+  pub resolve_binary : () -> Option[String]
+  pub spawn_proc : (Int64, station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String]
+  pub write_stdin : (station_sys::ChildProcess, Bytes) -> Bool
+  pub close_stdin : (station_sys::ChildProcess) -> Bool
+  pub kill_handle : (station_sys::ChildProcess, Int, Bool) -> Int
+  pub close_handle : (station_sys::ChildProcess) -> Bool
+}
+
+fn resolve_usage_counter_binary_os() -> Option[String] {
+  let os = station_sys::os_name()
+  let sep = if os == "win32" { "\\" } else { "/" }
+  let is_exec = fn(p : String) -> Bool {
+    match station_sys::stat_raw(p) {
+      Some(raw) => raw.starts_with("file|")
+      None => false
+    }
+  }
+  let env = station_sessions_host::BinaryResolveEnv::{
+    env_get: fn(k : String) -> Option[String] { station_sys::env_get(k) },
+    cwd: fn() -> String {
+      match station_sys::getcwd() {
+        Some(c) => c
+        None => ""
+      }
+    },
+    is_executable: is_exec,
+    stat_stamp: fn(p : String) -> Option[String] { station_sys::stat_raw(p) },
+    self_exe_dir: fn() -> String {
+      let self_argv = host_shim::args()
+      let argv0 = if self_argv.length() > 0 { self_argv[0] } else { "" }
+      let cwd_s = match station_sys::getcwd() {
+        Some(c) => c
+        None => ""
+      }
+      let self_exe = match resolve_self_executable_with(
+        argv0,
+        cwd_s,
+        station_sys::env_get("PATH"),
+        sep,
+        os,
+        station_sys::realpath,
+        station_sys::is_executable,
+      ) {
+        Some(p) => p
+        None => argv0
+      }
+      nodepath::dirname(sep, self_exe)
+    },
+    dev_repo_root: fn() -> Option[String] { None },
+    os_name: fn() -> String { os },
+    arch_name: fn() -> String { station_sys::arch_name() },
+    now_ms: fn() -> Int64 { host_shim::now_ms() },
+    run_version_probe: fn(_p : String) -> Option[String] { None },
+  }
+  station_sessions_host::resolve_pion_binary(env)
+}
+
+pub fn UsageCounterIo::production() -> UsageCounterIo {
+  UsageCounterIo::{
+    resolve_binary: resolve_usage_counter_binary_os,
+    spawn_proc: fn(ev_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      station_sys::proc_spawn(ev_id, opts)
+    },
+    write_stdin: fn(child : station_sys::ChildProcess, data : Bytes) -> Bool {
+      child.write_stdin(data)
+    },
+    close_stdin: fn(child : station_sys::ChildProcess) -> Bool {
+      child.close_stdin()
+    },
+    kill_handle: fn(child : station_sys::ChildProcess, sig : Int, group : Bool) -> Int {
+      child.kill(sig, group)
+    },
+    close_handle: fn(child : station_sys::ChildProcess) -> Bool {
+      child.close()
+    },
+  }
+}
+
+struct StoppingUsageChild {
+  child : station_sys::ChildProcess
+  ev_id : Int64
+  kill_deadline_ms : Int64
+  mut killed : Bool
+}
+
+/// Production coordinator for `--builder usage-counter` wired into `WholeDaemonRuntime`.
+pub struct UsageCounterProcess {
+  pub data_dir : String
+  pub db_path : String
+  pub sep : String
+  io : UsageCounterIo
+  pub counter_state : station_api::UsageCounterState
+  mut started : Bool
+  mut closed : Bool
+  mut binary_path : Option[String]
+  mut child_opt : Option[station_sys::ChildProcess]
+  mut child_ev_id : Int64
+  mut next_ev_local : Int64
+  mut next_req_id : Int64
+  mut inflight_req_id : Int64
+  mut inflight_is_full : Bool
+  mut inflight_started_wall_ms : Int64
+  mut last_sweep_wall_ms : Int64
+  mut need_full_sweep : Bool
+  mut pending_time_from : Option[Int64]
+  mut settle_due_ms : Int64
+  mut next_safety_due_ms : Int64
+  mut idle_deadline_ms : Int64
+  mut stopping : Option[StoppingUsageChild]
+  dirty_sessions : Array[String]
+  mut stdout_buf : String
+  mut hints : base_codec::Json
+  mut overview_dirty : Bool
+  pub mut spawns : Int
+}
+
+pub fn UsageCounterProcess::new(
+  data_dir : String,
+  db_path : String,
+  sep : String,
+  io : UsageCounterIo = UsageCounterIo::production(),
+) -> UsageCounterProcess {
+  let state = station_api::UsageCounterState::new(
+    station_api::UsageBuilderPort::{
+      sweep_transcripts: fn(
+        _only : Option[Array[String]],
+        _now_ms : Int64,
+        _last_ms : Int64,
+      ) -> Result[station_api::UsageSweepResult, String] {
+        Ok(station_api::UsageSweepResult::{ added: 0, sessions: [], earliest_ms: None })
+      },
+      check_minutes_ready: fn(_ws : Option[String]) -> Bool { true },
+    },
+  )
+  UsageCounterProcess::{
+    data_dir: data_dir,
+    db_path: db_path,
+    sep: sep,
+    io: io,
+    counter_state: state,
+    started: false,
+    closed: false,
+    binary_path: None,
+    child_opt: None,
+    child_ev_id: 0L,
+    next_ev_local: 1L,
+    next_req_id: 1L,
+    inflight_req_id: 0L,
+    inflight_is_full: false,
+    inflight_started_wall_ms: 0L,
+    last_sweep_wall_ms: 0L,
+    need_full_sweep: false,
+    pending_time_from: None,
+    settle_due_ms: 0L,
+    next_safety_due_ms: 0L,
+    idle_deadline_ms: 0L,
+    stopping: None,
+    dirty_sessions: [],
+    stdout_buf: "",
+    hints: base_codec::json_obj([]),
+    overview_dirty: false,
+    spawns: 0,
+  }
+}
+
+/// Whether the initial full transcript sweep is still pending or in progress.
+pub fn UsageCounterProcess::reading_all(self : UsageCounterProcess) -> Bool {
+  self.last_sweep_wall_ms == 0L || self.counter_state.reading_all()
+}
+
+/// Whether a `--builder usage-counter` child process is currently alive.
+pub fn UsageCounterProcess::is_running(self : UsageCounterProcess) -> Bool {
+  self.child_opt.is_some()
+}
+
+/// Consume the pending `overview_changed("usage")` notification flag.
+pub fn UsageCounterProcess::take_overview_dirty(self : UsageCounterProcess) -> Bool {
+  let v = self.overview_dirty
+  self.overview_dirty = false
+  v
+}
+
+/// Enable the usage counter after `on_predecessor_gone` opens the primary SQLite store.
+pub fn UsageCounterProcess::start(
+  self : UsageCounterProcess,
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Unit {
+  if self.started || self.closed {
+    return
+  }
+  self.started = true
+  self.need_full_sweep = true
+  let tf = wall_ms - station_api::USAGE_TIMED_BACK_MS
+  self.pending_time_from = Some(if tf > 0L { tf } else { 0L })
+  // timer: periodic usage safety sweep (10m)
+  self.next_safety_due_ms = now_ms + station_api::USAGE_SAFETY_MS
+}
+
+/// Schedule a debounced incremental sweep for `session_key` (e.g. after a turn ends).
+pub fn UsageCounterProcess::mark_dirty(
+  self : UsageCounterProcess,
+  session_key : String,
+  now_ms : Int64,
+) -> Unit {
+  if self.closed || session_key.length() == 0 {
+    return
+  }
+  let mut found = false
+  for i in 0..<self.dirty_sessions.length() {
+    if self.dirty_sessions[i] == session_key {
+      found = true
+      break
+    }
+  }
+  if !found {
+    self.dirty_sessions.push(session_key)
+  }
+  self.counter_state.mark_dirty(session_key)
+  if self.settle_due_ms == 0L {
+    // timer: burst debounce for usage transcript settle (2s)
+    self.settle_due_ms = now_ms + station_api::USAGE_SETTLE_MS
+  }
+}
+
+fn UsageCounterProcess::ensure_child(self : UsageCounterProcess) -> Result[station_sys::ChildProcess, String] {
+  match self.child_opt {
+    Some(ch) => return Ok(ch)
+    None => ()
+  }
+  let bin = match self.binary_path {
+    Some(p) => p
+    None => match (self.io.resolve_binary)() {
+      Some(p) => {
+        self.binary_path = Some(p)
+        p
+      }
+      None => return Err("stillfail-pion binary not found for --builder usage-counter")
+    }
+  }
+  let ev_id = match encode_event_id(EventDomain::UsageCounter, self.next_ev_local) {
+    Ok(id) => id
+    Err(e) => return Err(e)
+  }
+  self.next_ev_local = self.next_ev_local + 1L
+  let opts = station_sys::SpawnOptions::{
+    program: bin,
+    args: build_usage_counter_argv(self.db_path, self.sep),
+    env: None,
+    cwd: self.data_dir,
+    new_pgid: false,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  match (self.io.spawn_proc)(ev_id, opts) {
+    Ok(ch) => {
+      self.child_opt = Some(ch)
+      self.child_ev_id = ev_id
+      self.stdout_buf = ""
+      self.spawns = self.spawns + 1
+      Ok(ch)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+fn UsageCounterProcess::begin_stop_child(self : UsageCounterProcess, now_ms : Int64) -> Unit {
+  match self.child_opt {
+    Some(ch) => {
+      let ev_id = self.child_ev_id
+      self.child_opt = None
+      self.child_ev_id = 0L
+      self.idle_deadline_ms = 0L
+      self.inflight_req_id = 0L
+      self.stdout_buf = ""
+      let _ = (self.io.close_stdin)(ch)
+      let _ = (self.io.kill_handle)(ch, station_sys::SIG_TERM, false)
+      // timer: grace deadline before SIGKILL on exiting usage-counter child (3s)
+      self.stopping = Some(StoppingUsageChild::{
+        child: ch,
+        ev_id: ev_id,
+        kill_deadline_ms: now_ms + USAGE_COUNTER_STOP_GRACE_MS,
+        killed: false,
+      })
+    }
+    None => ()
+  }
+}
+
+fn UsageCounterProcess::dispatch_sweep(
+  self : UsageCounterProcess,
+  only : Option[Array[String]],
+  now_ms : Int64,
+  wall_ms : Int64,
+  homes : Array[String],
+) -> Bool {
+  let ch = match self.ensure_child() {
+    Ok(c) => c
+    Err(_) => return false
+  }
+  let req_id = self.next_req_id
+  self.next_req_id = self.next_req_id + 1L
+  let is_full = match only {
+    None => true
+    Some(_) => false
+  }
+  let time_from = if is_full { self.pending_time_from } else { None }
+  let req_json = build_usage_read_request(
+    req_id,
+    only,
+    wall_ms,
+    self.last_sweep_wall_ms,
+    self.data_dir,
+    homes,
+    self.hints,
+    time_from,
+  )
+  let line = base_codec::json_stringify(req_json) + "\n"
+  if !(self.io.write_stdin)(ch, line.to_bytes()) {
+    self.begin_stop_child(now_ms)
+    return false
+  }
+  self.inflight_req_id = req_id
+  self.inflight_is_full = is_full
+  self.inflight_started_wall_ms = wall_ms
+  self.idle_deadline_ms = 0L
+  if is_full {
+    self.need_full_sweep = false
+    self.pending_time_from = None
+    // timer: periodic usage safety sweep (10m)
+    self.next_safety_due_ms = now_ms + station_api::USAGE_SAFETY_MS
+  }
+  true
+}
+
+/// Drive settle debounce, periodic safety sweeps, idle child release, and stop-grace SIGKILL escalation.
+pub fn UsageCounterProcess::on_tick(
+  self : UsageCounterProcess,
+  now_ms : Int64,
+  wall_ms : Int64,
+  homes : Array[String],
+) -> Unit {
+  match self.stopping {
+    Some(st) => {
+      if !st.killed && now_ms >= st.kill_deadline_ms {
+        let _ = (self.io.kill_handle)(st.child, station_sys::SIG_KILL, false)
+        st.killed = true
+      }
+    }
+    None => ()
+  }
+  if self.closed || !self.started {
+    return
+  }
+  if self.inflight_req_id > 0L {
+    return
+  }
+  if self.need_full_sweep || (self.next_safety_due_ms > 0L && now_ms >= self.next_safety_due_ms) {
+    self.dirty_sessions.clear()
+    self.settle_due_ms = 0L
+    let _ = self.dispatch_sweep(None, now_ms, wall_ms, homes)
+    return
+  }
+  if self.dirty_sessions.length() > 0 && self.settle_due_ms > 0L && now_ms >= self.settle_due_ms {
+    let batch : Array[String] = []
+    for i in 0..<self.dirty_sessions.length() {
+      batch.push(self.dirty_sessions[i])
+    }
+    self.dirty_sessions.clear()
+    self.settle_due_ms = 0L
+    let _ = self.dispatch_sweep(Some(batch), now_ms, wall_ms, homes)
+    return
+  }
+  if self.child_opt.is_some() && self.idle_deadline_ms > 0L && now_ms >= self.idle_deadline_ms {
+    self.begin_stop_child(now_ms)
+  }
+}
+
+fn UsageCounterProcess::handle_answer_line(
+  self : UsageCounterProcess,
+  line : String,
+  now_ms : Int64,
+) -> Unit {
+  let trimmed = line.trim()
+  if trimmed.length() == 0 {
+    return
+  }
+  let parsed = match base_codec::json_parse(trimmed) {
+    Ok(j) => j
+    Err(_) => return
+  }
+  let ans_id = match base_codec::json_get(parsed, "id") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+  if ans_id == 0L || ans_id != self.inflight_req_id {
+    return
+  }
+  self.inflight_req_id = 0L
+  // timer: idle deadline to release usage-counter child (60s)
+  self.idle_deadline_ms = now_ms + USAGE_COUNTER_IDLE_MS
+  if base_codec::json_get(parsed, "error").is_some() {
+    return
+  }
+  match base_codec::json_get(parsed, "hints") {
+    Some(base_codec::Json::Obj(fs)) => {
+      self.hints = base_codec::Json::Obj(fs)
+    }
+    _ => ()
+  }
+  if self.inflight_is_full {
+    self.last_sweep_wall_ms = self.inflight_started_wall_ms
+    let _ = self.counter_state.run_sweep(None, self.inflight_started_wall_ms)
+  }
+  match base_codec::json_get(parsed, "sessions") {
+    Some(base_codec::Json::Arr(items)) => {
+      if items.length() > 0 {
+        self.overview_dirty = true
+      }
+    }
+    _ => ()
+  }
+}
+
+/// Route a `station_sys::SysEvent` in `EventDomain::UsageCounter`. Returns `true` if claimed.
+pub fn UsageCounterProcess::handle_sys_event(
+  self : UsageCounterProcess,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+  now_ms : Int64,
+) -> Bool {
+  if !event_domain_contains(EventDomain::UsageCounter, ev_id) {
+    return false
+  }
+  match self.stopping {
+    Some(st) => {
+      if st.ev_id == ev_id {
+        match sev {
+          station_sys::SysEvent::ProcExit(_) => {
+            let _ = (self.io.close_handle)(st.child)
+            self.stopping = None
+          }
+          _ => ()
+        }
+        return true
+      }
+    }
+    None => ()
+  }
+  if !self.child_opt.is_some() || ev_id != self.child_ev_id {
+    return true
+  }
+  match sev {
+    station_sys::SysEvent::ProcStdout(bytes) => {
+      if bytes.length() > 0 {
+        self.stdout_buf = self.stdout_buf + bytes.to_string()
+        while true {
+          let mut nl = -1
+          for i in 0..<self.stdout_buf.length() {
+            if self.stdout_buf.code_unit_at(i) == 10 {
+              nl = i
+              break
+            }
+          }
+          if nl < 0 {
+            break
+          }
+          let line = self.stdout_buf.slice(0, nl)
+          self.stdout_buf = self.stdout_buf.slice(nl + 1, self.stdout_buf.length())
+          self.handle_answer_line(line, now_ms)
+        }
+      }
+      true
+    }
+    station_sys::SysEvent::ProcExit(_) => {
+      match self.child_opt {
+        Some(ch) => {
+          let _ = (self.io.close_handle)(ch)
+        }
+        None => ()
+      }
+      self.child_opt = None
+      self.child_ev_id = 0L
+      self.inflight_req_id = 0L
+      self.idle_deadline_ms = 0L
+      self.stdout_buf = ""
+      true
+    }
+    _ => true
+  }
+}
+
+/// Cleanly stop the usage-counter child process on handover or daemon shutdown so `stillfail.db` is released.
+pub fn UsageCounterProcess::shutdown(self : UsageCounterProcess, now_ms : Int64) -> Unit {
+  self.closed = true
+  self.dirty_sessions.clear()
+  self.settle_due_ms = 0L
+  self.begin_stop_child(now_ms)
+  match self.stopping {
+    Some(st) => {
+      if !st.killed {
+        let _ = (self.io.kill_handle)(st.child, station_sys::SIG_KILL, false)
+        st.killed = true
+      }
+      let _ = (self.io.close_handle)(st.child)
+      self.stopping = None
+    }
+    None => ()
+  }
+}

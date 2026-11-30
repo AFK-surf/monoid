@@ -707,6 +707,37 @@ fn JobManager::spawn_job_record(
   }
 }
 
+/// Returns the active or restart-pending web service holding `port` (`station/src/store/store.ts` `jobAtPort`).
+pub fn JobManager::job_at_port(self : JobManager, port : Int) -> Option[JobRecord] {
+  let mut i = self.job_ids.length() - 1
+  while i >= 0 {
+    match self.jobs.get(self.job_ids[i]) {
+      Some(j) => {
+        match j.port {
+          Some(p) => {
+            if p == port {
+              let holds_port = match j.state {
+                JobState::Running => true
+                JobState::Queued => true
+                JobState::Stopping => true
+                JobState::Exited => true
+                _ => false
+              }
+              if holds_port {
+                return Some(j)
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+    i = i - 1
+  }
+  None
+}
+
 /// Starts a new background job (or web service when `req.port` is `Some`).
 pub fn JobManager::start(
   self : JobManager,
@@ -718,6 +749,25 @@ pub fn JobManager::start(
       Some(_) => return Err("watch cannot be combined with port")
       None => ()
     }
+  }
+  match req.port {
+    Some(p) => {
+      match self.job_at_port(p) {
+        Some(existing) => {
+          return Err(
+            "port " +
+            p.to_string() +
+            " is already used by job " +
+            existing.id +
+            " (" +
+            existing.name +
+            ")",
+          )
+        }
+        None => ()
+      }
+    }
+    None => ()
   }
   let job_id = match req.id {
     Some(id) => {
@@ -1595,6 +1645,30 @@ pub fn JobManager::stop(
     }
     None => ()
   }
+  // Catalog-hydrated running job (e.g. owned by `#jobs` / loaded from SQLite with a live `pgid`):
+  // verify ownership with `still_ours`, send SIGTERM (or SIGKILL), and arm non-blocking grace escalation.
+  match job.state {
+    JobState::Running => {
+      match job.pgid {
+        Some(pgid) => {
+          if pgid > 0 && self.still_ours(job, pgid) {
+            self.followed_jobs.set(id, pgid)
+            job.state = JobState::Stopping
+            let sig = if force_kill { station_sys::SIG_KILL } else { station_sys::SIG_TERM }
+            let _ = (self.backend.kill_pid)(pgid, sig, true)
+            if force_kill {
+              self.kill_sent_jobs.set(id, true)
+            }
+            job.stop_deadline_at = Some(now_ms + JOB_STOP_GRACE_MS)
+            self.persist_job(job)
+            return Ok(job)
+          }
+        }
+        None => ()
+      }
+    }
+    _ => ()
+  }
   // Not running (Queued backoff or already ended): never signal a stale pgid!
   if job_state_is_up(job.state) {
     job.state = JobState::Stopped
@@ -1604,6 +1678,112 @@ pub fn JobManager::stop(
     self.persist_job(job)
   }
   Ok(job)
+}
+
+/// Reconciles in-memory `Running` jobs whose exit file was written or whose process group is gone.
+/// Returns the number of jobs reconciled to a terminal state.
+pub fn JobManager::reconcile_job_states(self : JobManager, now_ms : Int64) -> Int {
+  let mut reconciled = 0
+  for i in 0..<self.job_ids.length() {
+    let id = self.job_ids[i]
+    match self.jobs.get(id) {
+      Some(job) => {
+        if self.active_by_job.contains(id) {
+          continue
+        }
+        match job.state {
+          JobState::Running => {
+            match self.read_exit_file(id) {
+              Some(code) => {
+                self.followed_jobs.remove(id)
+                job.pgid = None
+                job.exit_code = Some(code)
+                job.state = if code == 0 { JobState::Exited } else { JobState::Failed }
+                job.ended_at = Some(now_ms)
+                job.stop_deadline_at = None
+                self.kill_sent_jobs.remove(id)
+                self.persist_job(job)
+                reconciled = reconciled + 1
+              }
+              None => {
+                match job.pgid {
+                  Some(pgid) => {
+                    if pgid > 0 && !self.still_ours(job, pgid) {
+                      self.followed_jobs.remove(id)
+                      job.pgid = None
+                      job.state = JobState::Failed
+                      job.ended_at = Some(now_ms)
+                      job.stop_deadline_at = None
+                      self.kill_sent_jobs.remove(id)
+                      self.persist_job(job)
+                      reconciled = reconciled + 1
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  reconciled
+}
+
+/// Prunes oldest terminal (non-up) jobs from long-lived in-memory maps (`jobs`, `job_ids`,
+/// `token_to_job`, `kill_sent_jobs`) once terminal entries exceed `max_ended`.
+pub fn JobManager::prune_ended_jobs(self : JobManager, max_ended : Int) -> Int {
+  let cap = if max_ended < 0 { 0 } else { max_ended }
+  let ended_ids : Array[String] = []
+  for i in 0..<self.job_ids.length() {
+    let id = self.job_ids[i]
+    match self.jobs.get(id) {
+      Some(j) => {
+        let is_port_restarting = match (j.state, j.port) {
+          (JobState::Exited, Some(_)) => true
+          _ => false
+        }
+        if !job_state_is_up(j.state) && !is_port_restarting && !self.active_by_job.contains(id) && !self.followed_jobs.contains(id) {
+          ended_ids.push(id)
+        }
+      }
+      None => ()
+    }
+  }
+  if ended_ids.length() <= cap {
+    return 0
+  }
+  let drop_n = ended_ids.length() - cap
+  let drop_set : Map[String, Bool] = Map::new()
+  for i in 0..<drop_n {
+    let id = ended_ids[i]
+    drop_set.set(id, true)
+    match self.jobs.get(id) {
+      Some(j) => {
+        if j.token.length() > 0 {
+          self.token_to_job.remove(j.token)
+        }
+      }
+      None => ()
+    }
+    self.jobs.remove(id)
+    self.kill_sent_jobs.remove(id)
+  }
+  let kept : Array[String] = []
+  for i in 0..<self.job_ids.length() {
+    let id = self.job_ids[i]
+    if !drop_set.contains(id) {
+      kept.push(id)
+    }
+  }
+  self.job_ids.clear()
+  for i in 0..<kept.length() {
+    self.job_ids.push(kept[i])
+  }
+  drop_n
 }
 
 pub fn JobManager::get(self : JobManager, id : String) -> Option[JobRecord] {

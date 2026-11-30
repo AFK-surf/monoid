@@ -1,0 +1,126 @@
+// Unit tests for production `--builder usage-counter` lifecycle (`UsageCounterProcess`).
+
+import "base_codec"
+import "station_api"
+import "station_sys"
+
+fn uc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "wave_a3b: UsageCounterProcess spawns --builder usage-counter, tracks reading_all, debounces dirty sessions, idles out, and cleans up on shutdown" {
+  let spawned_argv : Array[Array[String]] = []
+  let written_lines : Array[String] = []
+  let killed_sigs : Array[Int] = []
+  let mut closed_stdin_n = 0
+  let mut closed_handle_n = 0
+  let mut next_pid = 4100
+
+  let io = UsageCounterIo::{
+    resolve_binary: fn() -> Option[String] { Some("/opt/station/stillfail-pion") },
+    spawn_proc: fn(_ev_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      spawned_argv.push(opts.args)
+      next_pid = next_pid + 1
+      Ok(station_sys::ChildProcess::{ handle: next_pid.to_int64(), pid: next_pid })
+    },
+    write_stdin: fn(_child : station_sys::ChildProcess, data : Bytes) -> Bool {
+      written_lines.push(data.to_string())
+      true
+    },
+    close_stdin: fn(_child : station_sys::ChildProcess) -> Bool {
+      closed_stdin_n = closed_stdin_n + 1
+      true
+    },
+    kill_handle: fn(_child : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
+      killed_sigs.push(sig)
+      0
+    },
+    close_handle: fn(_child : station_sys::ChildProcess) -> Bool {
+      closed_handle_n = closed_handle_n + 1
+      true
+    },
+  }
+
+  let uc = UsageCounterProcess::new("/data", "/data/stillfail.db", "/", io=io)
+  uc_assert(uc.reading_all(), "reading_all starts true before first sweep")
+  uc_assert(!uc.is_running(), "child not started before start()")
+
+  let t0 = 10000L
+  let w0 = 1796000000000L
+  uc.start(t0, w0)
+  uc.on_tick(t0, w0, ["/home/lin-profile"])
+
+  uc_assert(uc.spawns == 1, "first sweep spawns --builder usage-counter")
+  uc_assert(uc.is_running(), "child is running during first sweep")
+  uc_assert(spawned_argv.length() == 1, "recorded spawn argv")
+  uc_assert(
+    spawned_argv[0].length() == 6 &&
+    spawned_argv[0][0] == "--builder" &&
+    spawned_argv[0][1] == "usage-counter" &&
+    spawned_argv[0][2] == "--db" &&
+    spawned_argv[0][3] == "/data/stillfail.db",
+    "exact --builder usage-counter argv",
+  )
+  uc_assert(written_lines.length() == 1, "first sweep request sent")
+  uc_assert(written_lines[0].contains("\"op\":\"read\"") && written_lines[0].contains("\"timeFrom\":"), "initial sweep carries timeFrom")
+
+  // Simulate stdout response for request 1.
+  let ev1 = must_encode_event_id(EventDomain::UsageCounter, 1L)
+  let reply1 = "{\"id\":1,\"added\":3,\"sessions\":[\"s-lin-1\"],\"from\":1796000000000,\"hints\":{\"s-lin-1\":\"/tmp/t.jsonl\"}}\n"
+  uc_assert(
+    uc.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout(reply1.to_bytes()), t0 + 50L),
+    "stdout event claimed",
+  )
+  uc_assert(!uc.reading_all(), "reading_all flips false after first full sweep")
+  uc_assert(uc.take_overview_dirty(), "new sessions mark usage overview dirty")
+  uc_assert(!uc.take_overview_dirty(), "overview_dirty resets after take")
+
+  // Dirty session debounces for 2s then sends incremental `only` sweep reusing the same child.
+  uc.mark_dirty("s-lin-2", t0 + 100L)
+  uc.on_tick(t0 + 1000L, w0 + 1000L, ["/home/lin-profile"])
+  uc_assert(written_lines.length() == 1, "still within 2s settle debounce")
+  uc.on_tick(t0 + 2100L, w0 + 2100L, ["/home/lin-profile"])
+  uc_assert(written_lines.length() == 2, "debounced dirty sweep dispatched")
+  uc_assert(uc.spawns == 1, "reused running child process")
+  uc_assert(written_lines[1].contains("\"only\":[\"s-lin-2\"]"), "incremental sweep targets only dirty session")
+
+  let reply2 = "{\"id\":2,\"added\":0,\"sessions\":[],\"from\":null,\"hints\":{\"s-lin-1\":\"/tmp/t.jsonl\"}}\n"
+  uc_assert(
+    uc.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout(reply2.to_bytes()), t0 + 2150L),
+    "second stdout reply claimed",
+  )
+
+  // After 60s idle, child is gracefully stopped (close_stdin + SIGTERM), and escalates to SIGKILL if stuck.
+  uc.on_tick(t0 + 2150L + USAGE_COUNTER_IDLE_MS, w0 + 62150L, ["/home/lin-profile"])
+  uc_assert(!uc.is_running(), "idle child transitioned to stopping")
+  uc_assert(closed_stdin_n == 1, "stdin closed on idle stop")
+  uc_assert(killed_sigs.length() == 1 && killed_sigs[0] == station_sys::SIG_TERM, "SIGTERM sent on idle stop")
+
+  // Grace timeout escalates to SIGKILL.
+  uc.on_tick(t0 + 2150L + USAGE_COUNTER_IDLE_MS + USAGE_COUNTER_STOP_GRACE_MS, w0 + 65150L, ["/home/lin-profile"])
+  uc_assert(killed_sigs.length() == 2 && killed_sigs[1] == station_sys::SIG_KILL, "SIGKILL sent after grace timeout")
+  uc_assert(
+    uc.handle_sys_event(ev1, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 137, signal: 9, signal_name: "SIGKILL" }), t0 + 66000L),
+    "exit event closes stopping handle",
+  )
+  uc_assert(closed_handle_n == 1, "handle closed after exit")
+
+  // Next safety sweep respawns child; shutdown cleans it up cleanly.
+  uc.on_tick(t0 + station_api::USAGE_SAFETY_MS + 100L, w0 + station_api::USAGE_SAFETY_MS + 100L, ["/home/lin-profile"])
+  uc_assert(uc.spawns == 2 && uc.is_running(), "safety sweep respawned child")
+  uc.shutdown(t0 + station_api::USAGE_SAFETY_MS + 200L)
+  uc_assert(!uc.is_running(), "shutdown stops running child")
+  uc_assert(closed_handle_n == 2, "shutdown closes child handle")
+}
+
+test "wave_a3b: whole_daemon_notify_url uses /jobs/notify so STILLFAIL_JOB_SCREEN and STILLFAIL_PEER_HTTP resolve without 404" {
+  let url = whole_daemon_notify_url(4750)
+  uc_assert(url == "http://127.0.0.1:4750/jobs/notify", "notify_url must be /jobs/notify, got " + url)
+  uc_assert(url.ends_with("/jobs/notify"), "notify_url ends with /jobs/notify for STILLFAIL_PEER_HTTP derivation")
+  let peer_url = url.slice(0, url.length() - 12) + "/peer"
+  let screen_url = url.slice(0, url.length() - 7) + "/screen"
+  uc_assert(peer_url == "http://127.0.0.1:4750/peer", "derived peer_url matches /peer")
+  uc_assert(screen_url == "http://127.0.0.1:4750/jobs/screen", "derived screen_url matches /jobs/screen")
+}

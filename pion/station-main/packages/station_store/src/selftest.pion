@@ -120,29 +120,79 @@ fn test_cold_start_and_idempotent_reopen(db_path : String) -> Result[Unit, Strin
 }
 
 fn test_version_guards(v12_path : String, v0_path : String, fut_empty_path : String) -> Result[Unit, String] {
-  // 1. Non-empty v12 DB MUST be rejected and user_version MUST remain 12.
+  // 1. Non-empty Node v12 DB with real session/thread/entry data MUST upgrade smoothly to v13,
+  //    preserving all data, dropping legacy items/threads_archived, and installing usage_chat_progress + core indexes.
   let raw12 = match sql_db::Db::create(v12_path, wait_ms=1000) {
     Ok(d) => d
     Err(e) => return Err("v12 create failed: " + e.message)
   }
-  match raw12.exec("PRAGMA user_version = 12; CREATE TABLE sessions (key TEXT PRIMARY KEY);") {
+  match raw12.exec(
+    "PRAGMA user_version = 12;" +
+    "CREATE TABLE sessions (key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT, runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, model TEXT, effort TEXT, runtime_session_id TEXT, workspace TEXT NOT NULL, token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER);" +
+    "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, UNIQUE (surface, channel, thread_ts));" +
+    "CREATE INDEX threads_archived ON threads (archived_at);" +
+    "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (thread, session));" +
+    "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+    "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT);" +
+    "CREATE TABLE jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL);" +
+    "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT);" +
+    "INSERT INTO sessions VALUES ('s-v12', 'chat', 'all', 'V12 Chat', 'lin@example.com', 'claude', 'p1', 0, 'claude-opus-5-5', 'high', NULL, '/ws/v12', 'tok-v12', 0, 1000, 2000, NULL);" +
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at, archived_at) VALUES (1, 'chat', 'CHAT', '1000.000001', 'V12 Thread', 'lin@example.com', 1000, NULL);" +
+    "INSERT INTO thread_sessions VALUES (1, 's-v12', 'chat', 1000);" +
+    "INSERT INTO entries VALUES (1, 1, 'message', NULL, '1000.000001', 'person', 'lin@example.com', 'hello from v12', NULL, NULL, NULL, 1000);",
+  ) {
     Ok(_) => ()
     Err(e) => { raw12.close(); return Err("v12 seed failed: " + e.message) }
   }
   raw12.close()
-  match Store::open(v12_path, wait_ms=1000, now_ms=1000.to_int64()) {
-    Ok(s) => { s.close(); return Err("v12 DB must be rejected") }
-    Err(_) => ()
+  let s12 = match Store::open(v12_path, wait_ms=2000, now_ms=5000.to_int64()) {
+    Ok(s) => s
+    Err(e) => return Err("v12 DB smooth upgrade failed: " + e.message)
   }
-  let chk12 = match sql_db::Db::attach(v12_path, wait_ms=1000) {
-    Ok(d) => d
-    Err(e) => return Err("v12 recheck failed: " + e.message)
+  if s12.schema_version != SCHEMA_VERSION {
+    s12.close()
+    return Err("v12 upgrade did not bump schema_version to 13")
   }
-  match user_version(chk12) {
-    Ok(12) => ()
-    _ => { chk12.close(); return Err("v12 user_version was mutated on rejection") }
+  match user_version(s12.db) {
+    Ok(13) => ()
+    _ => { s12.close(); return Err("v12 upgrade did not persist user_version=13") }
   }
-  chk12.close()
+  match s12.get_session("s-v12") {
+    Ok(Some(row)) => {
+      if row.title != Some("V12 Chat") || row.workspace != "/ws/v12" {
+        s12.close()
+        return Err("v12 session data corrupted during upgrade")
+      }
+    }
+    _ => { s12.close(); return Err("v12 session lost during upgrade") }
+  }
+  match s12.db.has_schema("table", "items") {
+    Ok(false) => ()
+    _ => { s12.close(); return Err("v12 upgrade did not drop legacy items table") }
+  }
+  match s12.db.has_schema("index", "threads_archived") {
+    Ok(false) => ()
+    _ => { s12.close(); return Err("v12 upgrade did not drop legacy threads_archived index") }
+  }
+  let req_v13_tables = ["usage_chat_progress", "usage_chat_stats", "usage_chat_totals", "card_outcomes", "devices"]
+  for i in 0..<req_v13_tables.length() {
+    match s12.db.has_schema("table", req_v13_tables[i]) {
+      Ok(true) => ()
+      _ => { s12.close(); return Err("v12 upgrade missing table: " + req_v13_tables[i]) }
+    }
+  }
+  let req_v13_indexes = ["devices_by_ws", "entries_agent_at", "sessions_efforts"]
+  for i in 0..<req_v13_indexes.length() {
+    match s12.db.has_schema("index", req_v13_indexes[i]) {
+      Ok(true) => ()
+      _ => { s12.close(); return Err("v12 upgrade missing index: " + req_v13_indexes[i]) }
+    }
+  }
+  match s12.db.first("SELECT done FROM usage_chat_progress WHERE id = 1", []) {
+    Ok(Some(_)) => ()
+    _ => { s12.close(); return Err("usage_chat_progress row missing after v12 upgrade") }
+  }
+  s12.close()
 
   // 2. Non-empty v0 DB MUST be rejected and user_version MUST remain 0.
   let raw0 = match sql_db::Db::create(v0_path, wait_ms=1000) {
@@ -1102,6 +1152,40 @@ fn test_r2_jobs_and_delete(s : Store, tid : Int64) -> Result[Unit, String] {
   match list_process_jobs(s.db) {
     Ok(_) => return Err("list_process_jobs must error on incompatible process_job_meta.version")
     Err(_) => ()
+  }
+  // Wave A-3b: verify job_at_port, job_by_token, and forget_process on live SQLite.
+  match s.db.exec(
+    "INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, started_at, log, watch) VALUES " +
+    "('j-port-1', 's-r2-solo', 'web-1', 'cmd', '/ws/lin', 8181, 'tok-port-1', 'running', 7101, 600, '/tmp/p1.log', 0)," +
+    "('j-port-stopped', 's-r2-solo', 'web-stop', 'cmd', '/ws/lin', 8182, 'tok-port-2', 'stopped', NULL, 601, '/tmp/p2.log', 0);" +
+    "INSERT INTO processes (pgid, started_at, runtime, label) VALUES (7101, 600, 'sh', 'web-1');",
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("seed job_at_port failed: " + e.message)
+  }
+  match job_at_port(s.db, 8181.to_int64()) {
+    Ok(Some((jid, jname, jport))) => {
+      if jid != "j-port-1" || jname != "web-1" || jport != 8181.to_int64() {
+        return Err("job_at_port(8181) returned unexpected row")
+      }
+    }
+    _ => return Err("job_at_port(8181) did not find running service")
+  }
+  match job_at_port(s.db, 8182.to_int64()) {
+    Ok(None) => ()
+    _ => return Err("job_at_port(8182) must ignore stopped service")
+  }
+  match job_by_token(s.db, "tok-port-1") {
+    Ok(Some(j)) => if j.id != "j-port-1" { return Err("job_by_token mismatch") }
+    _ => return Err("job_by_token did not find j-port-1")
+  }
+  match forget_process(s.db, 7101.to_int64()) {
+    Ok(_) => ()
+    Err(e) => return Err("forget_process failed: " + e.message)
+  }
+  match s.db.first("SELECT 1 FROM processes WHERE pgid = 7101", []) {
+    Ok(None) => ()
+    _ => return Err("forget_process did not remove pgid 7101")
   }
 
   match s.delete_session("s-r2-solo") {

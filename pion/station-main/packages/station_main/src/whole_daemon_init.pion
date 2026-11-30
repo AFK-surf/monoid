@@ -724,6 +724,11 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       station_sys::os_name(),
       ctx.self_pid,
     ),
+    usage_counter: UsageCounterProcess::new(
+      ctx.data,
+      core.store.db_path,
+      ctx.sep,
+    ),
   }
   st_made.core.api.hooks.on_session_retry = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
     st_made.sessions_host.retry_session(ctx, st_made, key, tid, seq)
@@ -1035,6 +1040,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             }
           }
           ctx.sync_rescue_trust_now()
+          st.usage_counter.start(host_shim::now_ms(), host_shim::wall_ms())
           st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)

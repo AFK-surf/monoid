@@ -28,7 +28,7 @@ test "schema DDL includes mesh tables, core tables, and no raw transaction SQL" 
   expect(str_contains(ddl, "CREATE TABLE IF NOT EXISTS handed_over"), "handed_over")
   expect(str_contains(ddl, "CREATE TABLE IF NOT EXISTS handover_in"), "handover_in")
   expect(SCHEMA_VERSION == 13, "SCHEMA_VERSION == 13")
-  expect(MIN_SUPPORTED_VERSION == 13, "MIN_SUPPORTED_VERSION == 13")
+  expect(MIN_SUPPORTED_VERSION == 12, "MIN_SUPPORTED_VERSION == 12")
 }
 
 test "headed_from parses Chinese, English, Markdown, Slack, and plain letter headings" {
@@ -234,4 +234,18 @@ test "w17b2_schema_indexes_and_sql_constants" {
   expect(tracker.witness_of("p1") is None, "initial witness is None")
   let tok = HandedToken::{ thread: 1L, n: 2L, apart: false }
   expect(tok.thread == 1L && tok.n == 2L && !tok.apart, "HandedToken fields")
+}
+
+test "wave_a3b: schema includes devices_by_ws, usage_chat_progress, card_outcomes and v12 upgrade floor" {
+  let ddl = core_schema_ddl()
+  expect(str_contains(ddl, "CREATE TABLE IF NOT EXISTS devices"), "core DDL must include devices table")
+  expect(str_contains(ddl, "CREATE INDEX IF NOT EXISTS devices_by_ws"), "core DDL must include devices_by_ws index")
+  expect(MIN_SUPPORTED_VERSION == 12, "MIN_SUPPORTED_VERSION must allow Node v12 upgrade")
+  let co_ddl = card_outcomes_ddl()
+  expect(str_contains(co_ddl, "CREATE TABLE card_outcomes"), "card_outcomes DDL must define card_outcomes")
+  expect(str_contains(co_ddl, "INDEXED BY entries_people_by_n"), "card_outcomes_answered must use entries_people_by_n")
+  let uc_ddl = usage_chat_stats_ddl()
+  expect(str_contains(uc_ddl, "CREATE TABLE usage_chat_progress"), "usage_chat_stats DDL must define usage_chat_progress")
+  expect(str_contains(uc_ddl, "CREATE TABLE usage_chat_stats"), "usage_chat_stats DDL must define usage_chat_stats")
+  expect(str_contains(uc_ddl, "CREATE TABLE usage_chat_totals"), "usage_chat_stats DDL must define usage_chat_totals")
 }

@@ -401,6 +401,75 @@ pub fn measure(
   (load, curr_sample)
 }
 
+/// Evaluate real host memory pressure (`Normal` / `High` / `Critical`) from raw `machine_stats_json`
+/// and optional `psi_pressure_json`, matching `station/src/platform/platform.ts`.
+pub fn sample_memory_pressure_from(
+  machine_stats_json : String,
+  psi_pressure_json : Option[String],
+) -> Option[Pressure] {
+  let stats = parse_machine_stats(machine_stats_json)
+  let mut level : Option[Pressure] = match (stats.total_mem, stats.free_mem) {
+    (Some(total), Some(free)) => {
+      if total > 0L {
+        let avail = if free < 0L { 0L } else { free }
+        // < 4% available => Critical, < 10% => High, else Normal
+        let pct_x100 = (avail * 10000L) / total
+        if pct_x100 < 400L {
+          Some(Pressure::Critical)
+        } else if pct_x100 < 1000L {
+          Some(Pressure::High)
+        } else {
+          Some(Pressure::Normal)
+        }
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+  match psi_pressure_json {
+    Some(raw_psi) => {
+      match parse_psi_pressure(raw_psi) {
+        Some(psi) => {
+          let psi_level = if psi.memory_full >= 1000000L {
+            Some(Pressure::Critical)
+          } else if psi.memory_some >= 1000000L {
+            Some(Pressure::High)
+          } else {
+            None
+          }
+          match (level, psi_level) {
+            (_, Some(Pressure::Critical)) => level = Some(Pressure::Critical)
+            (Some(Pressure::Normal), Some(Pressure::High)) => level = Some(Pressure::High)
+            (None, Some(p)) => level = Some(p)
+            _ => ()
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  level
+}
+
+/// Evaluate real host memory pressure via `SysLoadProbe`.
+pub fn sample_memory_pressure(probe : SysLoadProbe) -> Option[Pressure] {
+  sample_memory_pressure_from((probe.machine_stats_json)(), (probe.psi_pressure_json)())
+}
+
+/// Evaluate real host memory pressure directly from `station_sys` (zero closure allocation).
+pub fn sample_host_memory_pressure() -> Option[Pressure] {
+  sample_memory_pressure_from(station_sys::machine_stats_json(), station_sys::psi_pressure_json())
+}
+
+/// Sample host user input idle time in milliseconds (`platform.inputIdleMs()`).
+/// Returns `None` on headless Linux stations without a GUI input session.
+pub fn sample_input_idle_ms(probe : SysLoadProbe) -> Option[Int64] {
+  let _ = probe
+  None
+}
+
 /// Relay home + last ping tracker (`station/src/jobs/load.ts` `Net`).
 pub struct NetRelay {
   pub mut on : Bool

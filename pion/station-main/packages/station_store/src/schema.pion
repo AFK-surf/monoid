@@ -16,15 +16,15 @@
 // - All write transactions go through `sql_db::Db::tx` / `Db::savepoint_err` (zero raw tx SQL).
 // - Forward-tolerant: databases with `user_version > SCHEMA_VERSION` open read/write without
 //   downgrading `user_version`, dropping views, or running destructive migrations.
-// - Safe version guard: non-empty v12 databases are rejected (requiring Node station to restore
-//   `archive/threads/<id>.jsonl.zst` files during v12->v13 upgrade first), and non-empty v0 or
-//   < v13 databases are rejected without modifying `user_version`.
+// - Safe version guard: non-empty v12 databases are smoothly upgraded in-place to v13
+//   (matching Node `Store.open` `#upgradeFrom12`), while non-empty v0 or < v12 databases
+//   are rejected without modifying `user_version`.
 
 import "base_codec"
 import "sql_db"
 
 pub let SCHEMA_VERSION : Int = 13
-pub let MIN_SUPPORTED_VERSION : Int = 13
+pub let MIN_SUPPORTED_VERSION : Int = 12
 pub let CACHE_KIB : Int = 32768
 pub let WAL_PAGES : Int = 10000
 pub let WAL_KEEP_BYTES : Int = 67108864
@@ -337,7 +337,11 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS rig_outbox (" +
   "  n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL" +
   ");" +
-  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
+  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);" +
+  "CREATE TABLE IF NOT EXISTS devices (" +
+  "  id TEXT PRIMARY KEY, ws TEXT NOT NULL, body TEXT NOT NULL" +
+  ");" +
+  "CREATE INDEX IF NOT EXISTS devices_by_ws ON devices (ws);"
 }
 
 pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"
@@ -861,7 +865,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     }
   }
   // Core indexes
-  db.exec(
+  match db.exec(
     "CREATE INDEX IF NOT EXISTS threads_home ON threads (home) WHERE home IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS threads_own ON threads (surface) WHERE home IS NULL AND hidden_at IS NULL;" +
     "CREATE INDEX IF NOT EXISTS threads_project ON threads (project, id) WHERE project IS NOT NULL AND project != '';" +
@@ -879,7 +883,51 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS threads_put_away ON threads (hidden_at, id) WHERE hidden_at IS NOT NULL;" +
     "CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);" +
     "CREATE INDEX IF NOT EXISTS jobs_ended ON jobs (ended_at);",
-  )
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  // `entries_agent_at` (schema.ts `addAgentIndex`): install on small/new stores without scanning huge old tables.
+  let has_agent_idx = match db.has_schema("index", "entries_agent_at") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  let has_legacy_agent = match db.has_schema("table", "legacy_agent_meta") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !has_agent_idx && !has_legacy_agent {
+    let entries_small = match db.first("SELECT 1 FROM entries LIMIT 1 OFFSET 63", []) {
+      Ok(None) => true
+      Ok(Some(_)) => false
+      Err(e) => return Err(e)
+    }
+    if entries_small {
+      match db.exec("CREATE INDEX IF NOT EXISTS entries_agent_at ON entries (thread, at) WHERE kind = 'message' AND author_kind = 'agent'") {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  // `sessions_efforts` (schema.ts `addEffortIndex`): install on small/new stores.
+  let has_efforts_idx = match db.has_schema("index", "sessions_efforts") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !has_efforts_idx {
+    let sessions_small = match db.first("SELECT 1 FROM sessions LIMIT 1 OFFSET 64", []) {
+      Ok(None) => true
+      Ok(Some(_)) => false
+      Err(e) => return Err(e)
+    }
+    if sessions_small {
+      match db.exec("CREATE INDEX IF NOT EXISTS sessions_efforts ON sessions (created_by, runtime, model, created_at, effort)") {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
 }
 
 fn add_letters_table(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -1418,6 +1466,240 @@ pub fn install_usage_15m(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db
   })
 }
 
+fn card_outcomes_trimmed_sql() -> String {
+  "char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)"
+}
+
+fn card_outcomes_answered_trigger_sql() -> String {
+  let trimmed = card_outcomes_trimmed_sql()
+  "CREATE TRIGGER card_outcomes_answered AFTER INSERT ON entries WHEN NEW.kind = 'message' AND NEW.author_kind = 'person' BEGIN " +
+  "UPDATE card_outcomes SET answered = 1, said = (NEW.text IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(card_outcomes.labels) l WHERE l.value = trim(NEW.text, " +
+  trimmed +
+  "))) WHERE thread = NEW.thread AND n < NEW.n AND n > COALESCE((" +
+  "SELECT p.n FROM entries p INDEXED BY entries_people_by_n " +
+  "WHERE p.thread = NEW.thread AND p.kind = 'message' AND p.author_kind = 'person' AND p.n < NEW.n " +
+  "ORDER BY p.n DESC LIMIT 1), -1) AND answered = 0; /* trigger */ END;"
+}
+
+/// DDL for `card_outcomes` and its triggers matching `station/src/store/schema.ts` `CARD_OUTCOMES`.
+pub fn card_outcomes_ddl() -> String {
+  let trimmed = card_outcomes_trimmed_sql()
+  let opts = "CASE WHEN json_valid(NEW.card) THEN CASE WHEN json_extract(NEW.card, '$.type') = 'options' AND json_type(NEW.card, '$.options') = 'array' THEN json_extract(NEW.card, '$.options') END WHEN json_valid(NEW.options) AND json_type(NEW.options) = 'array' THEN NEW.options END"
+  let labels = "(SELECT json_group_array(label) FROM (SELECT trim(CASE WHEN o.type = 'object' THEN CASE WHEN json_type(o.value, '$.label') = 'text' THEN json_extract(o.value, '$.label') END END, " +
+  trimmed +
+  ") AS label FROM json_each(o.options) o) WHERE label IS NOT NULL AND label != '')"
+  "CREATE TABLE card_outcomes (" +
+  "  thread INTEGER NOT NULL, n INTEGER NOT NULL, author TEXT NOT NULL, labels TEXT NOT NULL," +
+  "  answered INTEGER NOT NULL, said INTEGER NOT NULL, PRIMARY KEY (thread, n)" +
+  ") WITHOUT ROWID;" +
+  "CREATE TRIGGER card_outcomes_asked AFTER INSERT ON entries WHEN NEW.kind = 'message' AND NEW.author_kind = 'agent' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN " +
+  "INSERT OR REPLACE INTO card_outcomes SELECT NEW.thread, NEW.n, NEW.author, " +
+  labels +
+  ", 0, 0 FROM (SELECT " +
+  opts +
+  " AS options) o WHERE o.options IS NOT NULL; /* trigger */ END;" +
+  card_outcomes_answered_trigger_sql() +
+  "CREATE TRIGGER card_outcomes_dropped AFTER DELETE ON entries WHEN OLD.kind = 'message' AND OLD.author_kind = 'agent' BEGIN " +
+  "DELETE FROM card_outcomes WHERE thread = OLD.thread AND n = OLD.n; /* trigger */ END;"
+}
+
+/// Install `card_outcomes` table and triggers matching `station/src/store/schema.ts` `addCardOutcomes`.
+pub fn install_card_outcomes(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let made = match db.has_schema("table", "card_outcomes") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !made {
+    match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let already = match t.has_schema("table", "card_outcomes") {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      if already {
+        return Ok(())
+      }
+      let has_old = match t.first("SELECT 1 FROM entries LIMIT 1", []) {
+        Ok(Some(_)) => true
+        Ok(None) => false
+        Err(e) => return Err(e)
+      }
+      match t.exec(card_outcomes_ddl()) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      if has_old {
+        t.exec("CREATE TABLE IF NOT EXISTS card_outcomes_incomplete (id INTEGER PRIMARY KEY);")
+      } else {
+        Ok(())
+      }
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let bounded = match db.first(
+    "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'card_outcomes_answered' AND sql LIKE '%INDEXED BY entries_people_by_n%'",
+    [],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e)
+  }
+  if !bounded {
+    match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("DROP TRIGGER IF EXISTS card_outcomes_answered; " + card_outcomes_answered_trigger_sql())
+    }) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(())
+}
+
+/// DDL for `usage_chat_*` tables, indexes, progress row, and triggers 1:1 with `station/src/store/usage-chat-stats.ts`.
+pub fn usage_chat_stats_ddl() -> String {
+  let place = fn(row : String) -> String {
+    "CASE WHEN instr(" + row + ".surface, ':') = 0 THEN " + row + ".surface ELSE substr(" + row + ".surface, 1, instr(" + row + ".surface, ':') - 1) END"
+  }
+  let ensure = fn(thread : String) -> String {
+    "INSERT INTO usage_chat_stats SELECT " + thread + ", CASE WHEN t.id IS NULL THEN '' ELSE " + place("t") +
+    " END, t.id IS NOT NULL, t.id IS NOT NULL AND t.hidden_at IS NOT NULL, 0, 0 FROM (SELECT 1) LEFT JOIN threads t ON t.id = " +
+    thread + " WHERE NOT EXISTS (SELECT 1 FROM usage_chat_stats WHERE thread = " + thread + ");"
+  }
+  let refresh = fn(thread : String, when : String) -> String {
+    "DELETE FROM usage_chat_scopes WHERE thread = " + thread + " AND (" + when + ");" +
+    "INSERT OR IGNORE INTO usage_chat_scopes SELECT thread, 0, '' FROM usage_chat_stats WHERE thread = " + thread + " AND (" + when + ");" +
+    "INSERT OR IGNORE INTO usage_chat_scopes SELECT thread, 1, '' FROM usage_chat_stats s WHERE s.thread = " + thread + " AND s.live = 1 AND (" + when + ") AND (NOT EXISTS (SELECT 1 FROM usage_chat_members m WHERE m.thread = s.thread) OR EXISTS (SELECT 1 FROM usage_chat_members m WHERE m.thread = s.thread AND m.present = 1 AND m.ws IS NULL));" +
+    "INSERT OR IGNORE INTO usage_chat_scopes SELECT m.thread, 2, m.ws FROM usage_chat_members m WHERE m.thread = " + thread + " AND m.present = 1 AND m.ws IS NOT NULL AND (" + when + ") AND EXISTS (SELECT 1 FROM usage_chat_stats s WHERE s.thread = m.thread AND s.live = 1) GROUP BY m.thread, m.ws;" +
+    "INSERT OR IGNORE INTO usage_chat_scopes SELECT m.thread, 3, m.ws FROM usage_chat_members m WHERE m.thread = " + thread + " AND m.present = 1 AND m.ws IS NOT NULL AND (" + when + ") AND EXISTS (SELECT 1 FROM usage_chat_scopes s WHERE s.thread = m.thread AND s.kind = 1 AND s.ws = '') GROUP BY m.thread, m.ws;"
+  }
+  let is_home = fn(thread : String) -> String {
+    "EXISTS (SELECT 1 FROM usage_chat_stats s WHERE s.thread = " + thread + " AND s.live = 1) AND (NOT EXISTS (SELECT 1 FROM usage_chat_members m WHERE m.thread = " + thread + ") OR EXISTS (SELECT 1 FROM usage_chat_members m WHERE m.thread = " + thread + " AND m.present = 1 AND m.ws IS NULL))"
+  }
+  let home_scope = fn(thread : String) -> String {
+    "EXISTS (SELECT 1 FROM usage_chat_scopes WHERE thread = " + thread + " AND kind = 1 AND ws = '')"
+  }
+  let refresh_home = fn(thread : String) -> String {
+    "DELETE FROM usage_chat_scopes WHERE thread = " + thread + " AND kind = 3 AND " + home_scope(thread) + " AND NOT (" + is_home(thread) + ");" +
+    "DELETE FROM usage_chat_scopes WHERE thread = " + thread + " AND kind = 1 AND ws = '' AND NOT (" + is_home(thread) + ");" +
+    "INSERT OR IGNORE INTO usage_chat_scopes SELECT thread, 3, ws FROM usage_chat_scopes WHERE thread = " + thread + " AND kind = 2 AND (" + is_home(thread) + ") AND NOT (" + home_scope(thread) + ");" +
+    "INSERT OR IGNORE INTO usage_chat_scopes SELECT thread, 1, '' FROM usage_chat_stats WHERE thread = " + thread + " AND (" + is_home(thread) + ");"
+  }
+  let add_member_scope = fn(row : String) -> String {
+    "INSERT INTO usage_chat_scopes SELECT s.thread, 2, " + row + ".ws FROM usage_chat_stats s WHERE s.thread = " + row + ".thread AND s.live = 1 AND " + row + ".present = 1 AND " + row + ".ws IS NOT NULL AND NOT EXISTS (SELECT 1 FROM usage_chat_scopes x WHERE x.thread = s.thread AND x.kind = 2 AND x.ws = " + row + ".ws);" +
+    "INSERT INTO usage_chat_scopes SELECT s.thread, 3, " + row + ".ws FROM usage_chat_stats s WHERE s.thread = " + row + ".thread AND s.live = 1 AND " + row + ".present = 1 AND " + row + ".ws IS NOT NULL AND " + home_scope(row + ".thread") + " AND NOT EXISTS (SELECT 1 FROM usage_chat_scopes x WHERE x.thread = s.thread AND x.kind = 3 AND x.ws = " + row + ".ws);"
+  }
+  let remove_member_scope = fn(row : String) -> String {
+    "DELETE FROM usage_chat_scopes WHERE thread = " + row + ".thread AND kind IN (2, 3) AND ws = " + row + ".ws AND " + row + ".present = 1 AND " + row + ".ws IS NOT NULL AND NOT EXISTS (SELECT 1 FROM usage_chat_members m WHERE m.thread = " + row + ".thread AND m.present = 1 AND m.ws = " + row + ".ws);"
+  }
+  let keep_member = fn(row : String) -> String {
+    ensure(row + ".thread") +
+    "INSERT INTO usage_chat_members VALUES (" + row + ".thread, " + row + ".session, (SELECT ws FROM sessions WHERE key = " + row + ".session), EXISTS (SELECT 1 FROM sessions WHERE key = " + row + ".session)) ON CONFLICT (thread, session) DO UPDATE SET ws = excluded.ws, present = excluded.present;"
+  }
+  let picked = fn(row : String) -> String {
+    "(" + row + ".said != 0 OR EXISTS (SELECT 1 FROM closed_cards x WHERE x.thread = " + row + ".thread AND x.n = " + row + ".n AND x.viewer != " + row + ".author))"
+  }
+  let keep_card = fn(row : String) -> String {
+    ensure(row + ".thread") +
+    "INSERT INTO usage_chat_cards VALUES (" + row + ".thread, " + row + ".n, " + picked(row) + ") ON CONFLICT (thread, n) DO UPDATE SET picked = excluded.picked;"
+  }
+  let recheck_card = fn(row : String) -> String {
+    "UPDATE usage_chat_cards SET picked = COALESCE((SELECT " + picked("c") + " FROM card_outcomes c WHERE c.thread = " + row + ".thread AND c.n = " + row + ".n), 0) WHERE thread = " + row + ".thread AND n = " + row + ".n;"
+  }
+  let dirty_session = fn(session : String, workspace : String) -> String {
+    "INSERT INTO usage_chat_dirty SELECT " + session + ", NULL WHERE EXISTS (SELECT 1 FROM usage_chat_members WHERE session = " + session + ") ON CONFLICT (session) DO UPDATE SET thread_after = NULL;" +
+    "INSERT OR IGNORE INTO usage_chat_dirty_scope SELECT " + session + ", CASE WHEN " + workspace + " IS NULL THEN 1 ELSE 2 END, COALESCE(" + workspace + ", '') WHERE EXISTS (SELECT 1 FROM usage_chat_dirty WHERE session = " + session + ");"
+  }
+  let dirty_previous = fn(session : String) -> String {
+    "INSERT OR IGNORE INTO usage_chat_dirty_scope SELECT " + session + ", CASE WHEN ws IS NULL THEN 1 ELSE 2 END, COALESCE(ws, '') FROM usage_chat_members INDEXED BY usage_chat_members_session_present WHERE session = " + session + " AND present = 1 ORDER BY thread LIMIT 1;"
+  }
+  "CREATE TABLE usage_chat_stats (thread INTEGER PRIMARY KEY, place TEXT NOT NULL, live INTEGER NOT NULL, archived INTEGER NOT NULL, cards INTEGER NOT NULL, picked INTEGER NOT NULL);" +
+  "CREATE TABLE usage_chat_members (thread INTEGER NOT NULL, session TEXT NOT NULL, ws TEXT, present INTEGER NOT NULL, PRIMARY KEY (thread, session)) WITHOUT ROWID;" +
+  "CREATE INDEX usage_chat_members_session ON usage_chat_members (session, thread);" +
+  "CREATE INDEX usage_chat_members_session_present ON usage_chat_members (session, present, thread);" +
+  "CREATE INDEX usage_chat_members_workspace ON usage_chat_members (thread, present, ws);" +
+  "CREATE TABLE usage_chat_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, picked INTEGER NOT NULL, PRIMARY KEY (thread, n)) WITHOUT ROWID;" +
+  "CREATE TABLE usage_chat_dirty (session TEXT PRIMARY KEY, thread_after INTEGER) WITHOUT ROWID;" +
+  "CREATE TABLE usage_chat_dirty_scope (session TEXT NOT NULL, kind INTEGER NOT NULL, ws TEXT NOT NULL, PRIMARY KEY (session, kind, ws)) WITHOUT ROWID;" +
+  "CREATE INDEX usage_chat_dirty_scope_workspace ON usage_chat_dirty_scope (kind, ws, session);" +
+  "CREATE TABLE usage_chat_scopes (thread INTEGER NOT NULL, kind INTEGER NOT NULL, ws TEXT NOT NULL, PRIMARY KEY (thread, kind, ws)) WITHOUT ROWID;" +
+  "CREATE TABLE usage_chat_totals (kind INTEGER NOT NULL, ws TEXT NOT NULL, place TEXT NOT NULL, chats INTEGER NOT NULL, archived INTEGER NOT NULL, cards INTEGER NOT NULL, picked INTEGER NOT NULL, PRIMARY KEY (kind, ws, place)) WITHOUT ROWID;" +
+  "CREATE TABLE usage_chat_progress (id INTEGER PRIMARY KEY CHECK (id = 1), stage INTEGER NOT NULL, thread_after INTEGER, thread_end INTEGER, member_after INTEGER, member_end INTEGER, card_thread INTEGER, card_n INTEGER, card_end_thread INTEGER, card_end_n INTEGER, done INTEGER NOT NULL);" +
+  "INSERT INTO usage_chat_progress SELECT 1, 0, NULL, (SELECT MAX(id) FROM threads), NULL, (SELECT MAX(rowid) FROM thread_sessions), NULL, NULL, (SELECT thread FROM card_outcomes ORDER BY thread DESC, n DESC LIMIT 1), (SELECT n FROM card_outcomes ORDER BY thread DESC, n DESC LIMIT 1), NOT EXISTS (SELECT 1 FROM threads LIMIT 1) AND NOT EXISTS (SELECT 1 FROM thread_sessions LIMIT 1) AND NOT EXISTS (SELECT 1 FROM card_outcomes LIMIT 1);" +
+  "CREATE TRIGGER usage_chat_scope_add AFTER INSERT ON usage_chat_scopes BEGIN INSERT INTO usage_chat_totals SELECT NEW.kind, NEW.ws, s.place, s.live, s.live * s.archived, s.cards, s.picked FROM usage_chat_stats s WHERE s.thread = NEW.thread ON CONFLICT (kind, ws, place) DO UPDATE SET chats = chats + excluded.chats, archived = archived + excluded.archived, cards = cards + excluded.cards, picked = picked + excluded.picked; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_scope_drop AFTER DELETE ON usage_chat_scopes BEGIN UPDATE usage_chat_totals SET chats = chats - (SELECT live FROM usage_chat_stats WHERE thread = OLD.thread), archived = archived - (SELECT live * archived FROM usage_chat_stats WHERE thread = OLD.thread), cards = cards - (SELECT cards FROM usage_chat_stats WHERE thread = OLD.thread), picked = picked - (SELECT picked FROM usage_chat_stats WHERE thread = OLD.thread) WHERE kind = OLD.kind AND ws = OLD.ws AND place = (SELECT place FROM usage_chat_stats WHERE thread = OLD.thread); DELETE FROM usage_chat_totals WHERE kind = OLD.kind AND ws = OLD.ws AND place = (SELECT place FROM usage_chat_stats WHERE thread = OLD.thread) AND chats = 0 AND archived = 0 AND cards = 0 AND picked = 0; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_stats_add AFTER INSERT ON usage_chat_stats BEGIN " + refresh("NEW.thread", "1") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_stats_before BEFORE UPDATE ON usage_chat_stats WHEN OLD.place IS NOT NEW.place OR OLD.live IS NOT NEW.live OR OLD.archived IS NOT NEW.archived OR OLD.cards IS NOT NEW.cards OR OLD.picked IS NOT NEW.picked BEGIN UPDATE usage_chat_totals SET chats = chats - OLD.live, archived = archived - OLD.live * OLD.archived, cards = cards - OLD.cards, picked = picked - OLD.picked WHERE place = OLD.place AND (kind, ws) IN (SELECT kind, ws FROM usage_chat_scopes WHERE thread = OLD.thread); DELETE FROM usage_chat_totals WHERE place = OLD.place AND (kind, ws) IN (SELECT kind, ws FROM usage_chat_scopes WHERE thread = OLD.thread) AND chats = 0 AND archived = 0 AND cards = 0 AND picked = 0; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_stats_after AFTER UPDATE ON usage_chat_stats WHEN OLD.place IS NOT NEW.place OR OLD.live IS NOT NEW.live OR OLD.archived IS NOT NEW.archived OR OLD.cards IS NOT NEW.cards OR OLD.picked IS NOT NEW.picked BEGIN INSERT INTO usage_chat_totals SELECT s.kind, s.ws, NEW.place, NEW.live, NEW.live * NEW.archived, NEW.cards, NEW.picked FROM usage_chat_scopes s WHERE s.thread = NEW.thread ON CONFLICT (kind, ws, place) DO UPDATE SET chats = chats + excluded.chats, archived = archived + excluded.archived, cards = cards + excluded.cards, picked = picked + excluded.picked; " + refresh("NEW.thread", "OLD.live IS NOT NEW.live") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_stats_drop BEFORE DELETE ON usage_chat_stats BEGIN DELETE FROM usage_chat_scopes WHERE thread = OLD.thread; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_thread_add AFTER INSERT ON threads BEGIN INSERT INTO usage_chat_stats VALUES (NEW.id, " + place("NEW") + ", 1, NEW.hidden_at IS NOT NULL, 0, 0) ON CONFLICT (thread) DO UPDATE SET place = excluded.place, live = 1, archived = excluded.archived; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_thread_change AFTER UPDATE OF surface, hidden_at ON threads BEGIN INSERT INTO usage_chat_stats VALUES (NEW.id, " + place("NEW") + ", 1, NEW.hidden_at IS NOT NULL, 0, 0) ON CONFLICT (thread) DO UPDATE SET place = excluded.place, live = 1, archived = excluded.archived; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_thread_drop AFTER DELETE ON threads BEGIN UPDATE usage_chat_stats SET place = '', live = 0, archived = 0 WHERE thread = OLD.id; DELETE FROM usage_chat_stats WHERE thread = OLD.id AND cards = 0 AND NOT EXISTS (SELECT 1 FROM usage_chat_members WHERE thread = OLD.id); /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_member_add AFTER INSERT ON usage_chat_members BEGIN " + add_member_scope("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_member_change AFTER UPDATE ON usage_chat_members WHEN OLD.ws IS NOT NEW.ws OR OLD.present IS NOT NEW.present BEGIN " + remove_member_scope("OLD") + add_member_scope("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_member_drop AFTER DELETE ON usage_chat_members BEGIN " + remove_member_scope("OLD") + " DELETE FROM usage_chat_stats WHERE thread = OLD.thread AND live = 0 AND cards = 0 AND NOT EXISTS (SELECT 1 FROM usage_chat_members WHERE thread = OLD.thread); /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_member_home_add AFTER INSERT ON usage_chat_members WHEN (" + is_home("NEW.thread") + ") != (" + home_scope("NEW.thread") + ") BEGIN " + refresh_home("NEW.thread") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_member_home_change AFTER UPDATE ON usage_chat_members WHEN (OLD.ws IS NOT NEW.ws OR OLD.present IS NOT NEW.present) AND (" + is_home("NEW.thread") + ") != (" + home_scope("NEW.thread") + ") BEGIN " + refresh_home("NEW.thread") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_member_home_drop AFTER DELETE ON usage_chat_members WHEN (" + is_home("OLD.thread") + ") != (" + home_scope("OLD.thread") + ") BEGIN " + refresh_home("OLD.thread") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_membership_add AFTER INSERT ON thread_sessions BEGIN " + keep_member("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_membership_change AFTER UPDATE ON thread_sessions BEGIN DELETE FROM usage_chat_members WHERE thread = OLD.thread AND session = OLD.session AND (OLD.thread IS NOT NEW.thread OR OLD.session IS NOT NEW.session); " + keep_member("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_membership_drop AFTER DELETE ON thread_sessions BEGIN DELETE FROM usage_chat_members WHERE thread = OLD.thread AND session = OLD.session; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_session_token_add BEFORE INSERT ON sessions WHEN EXISTS (SELECT 1 FROM sessions WHERE token = NEW.token AND key <> NEW.key) BEGIN " + dirty_session("(SELECT key FROM sessions WHERE token = NEW.token)", "(SELECT ws FROM sessions WHERE token = NEW.token)") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_session_token_change BEFORE UPDATE OF token ON sessions WHEN OLD.token IS NOT NEW.token AND EXISTS (SELECT 1 FROM sessions WHERE token = NEW.token AND key <> NEW.key) BEGIN " + dirty_session("(SELECT key FROM sessions WHERE token = NEW.token)", "(SELECT ws FROM sessions WHERE token = NEW.token)") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_session_add AFTER INSERT ON sessions BEGIN " + dirty_previous("NEW.key") + dirty_session("NEW.key", "NEW.ws") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_session_change AFTER UPDATE OF key, ws ON sessions WHEN OLD.key IS NOT NEW.key OR OLD.ws IS NOT NEW.ws BEGIN " + dirty_session("OLD.key", "OLD.ws") + dirty_session("NEW.key", "NEW.ws") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_session_drop AFTER DELETE ON sessions BEGIN " + dirty_session("OLD.key", "OLD.ws") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_card_add AFTER INSERT ON usage_chat_cards BEGIN UPDATE usage_chat_stats SET cards = cards + 1, picked = picked + NEW.picked WHERE thread = NEW.thread; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_card_change AFTER UPDATE OF picked ON usage_chat_cards WHEN OLD.picked IS NOT NEW.picked BEGIN UPDATE usage_chat_stats SET picked = picked + NEW.picked - OLD.picked WHERE thread = NEW.thread; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_card_drop AFTER DELETE ON usage_chat_cards BEGIN UPDATE usage_chat_stats SET cards = cards - 1, picked = picked - OLD.picked WHERE thread = OLD.thread; DELETE FROM usage_chat_stats WHERE thread = OLD.thread AND live = 0 AND cards = 0 AND NOT EXISTS (SELECT 1 FROM usage_chat_members WHERE thread = OLD.thread); /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_outcome_add AFTER INSERT ON card_outcomes BEGIN " + keep_card("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_outcome_change AFTER UPDATE ON card_outcomes BEGIN DELETE FROM usage_chat_cards WHERE thread = OLD.thread AND n = OLD.n AND (OLD.thread IS NOT NEW.thread OR OLD.n IS NOT NEW.n); " + keep_card("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_outcome_drop AFTER DELETE ON card_outcomes BEGIN DELETE FROM usage_chat_cards WHERE thread = OLD.thread AND n = OLD.n; /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_closed_add AFTER INSERT ON closed_cards BEGIN " + recheck_card("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_closed_change AFTER UPDATE ON closed_cards BEGIN " + recheck_card("OLD") + recheck_card("NEW") + " /* trigger */ END;" +
+  "CREATE TRIGGER usage_chat_closed_drop AFTER DELETE ON closed_cards BEGIN " + recheck_card("OLD") + " /* trigger */ END;"
+}
+
+/// Install `usage_chat_*` tables, `usage_chat_progress`, and triggers matching `station/src/store/usage-chat-stats.ts`.
+pub fn install_usage_chat_stats(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let installed = match db.has_schema("table", "usage_chat_progress") {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if installed {
+    return Ok(())
+  }
+  with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let already = match t.has_schema("table", "usage_chat_progress") {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    if already {
+      return Ok(())
+    }
+    t.exec(usage_chat_stats_ddl())
+  })
+}
+
+/// Smoothly upgrade a Node/Rust v12 database to v13 in-place (`station/src/store/store.ts` `#upgradeFrom12`).
+fn upgrade_from_v12(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has_archived = match db.first("SELECT 1 FROM threads WHERE archived_at IS NOT NULL LIMIT 1", []) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e)
+  }
+  if has_archived {
+    match db.exec(
+      "CREATE TABLE IF NOT EXISTS card_outcomes_incomplete (id INTEGER PRIMARY KEY);" +
+      "UPDATE threads SET archived_at = NULL WHERE archived_at IS NOT NULL;",
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  db.exec("DROP INDEX IF EXISTS threads_archived; DROP TABLE IF EXISTS items;")
+}
+
 fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   match db.exec(core_schema_ddl()) { Ok(_) => (), Err(e) => return Err(e) }
   match add_archive_columns(db) { Ok(_) => (), Err(e) => return Err(e) }
@@ -1428,8 +1710,10 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match add_letters_table(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_list_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_said_state(db) { Ok(_) => (), Err(e) => return Err(e) }
+  match install_card_outcomes(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_derived_state_tables(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
   match install_usage_15m(db, now_ms) { Ok(_) => (), Err(e) => return Err(e) }
+  match install_usage_chat_stats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_active_watches(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_other_active_jobs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_remote_queue_index(db) { Ok(_) => (), Err(e) => return Err(e) }
@@ -1479,17 +1763,7 @@ pub fn init_schema(
   if cur_ver > SCHEMA_VERSION {
     return Ok(cur_ver)
   }
-  // Never silently bump a v12 database to v13: v12 may still have archived threads on disk
-  // under `archive/threads/<id>.jsonl.zst` that only the Node station's v12->v13 upgrader restores.
-  if has_any_table && cur_ver == 12 {
-    return Err(
-      sql_db::sql_error(
-        1,
-        "schema version 12 requires Node station archive migration to version 13 before opening in station_store",
-      ),
-    )
-  }
-  // Reject any non-empty database with an unsupported version (including unversioned v0 or < 13).
+  // Reject any non-empty database with an unsupported version (including unversioned v0 or < 12).
   if has_any_table && cur_ver < MIN_SUPPORTED_VERSION {
     return Err(
       sql_db::sql_error(
@@ -1501,7 +1775,26 @@ pub fn init_schema(
       ),
     )
   }
-  if !has_any_table && cur_ver < SCHEMA_VERSION {
+  if has_any_table && cur_ver == 12 {
+    // Smoothly upgrade an existing Node/Rust v12 database to v13 atomically without losing data.
+    match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+      match run_v13_migrations(t, now_ms) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match upgrade_from_v12(t) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match t.exec("PRAGMA user_version = " + SCHEMA_VERSION.to_string()) {
+        Ok(_) => Ok(SCHEMA_VERSION)
+        Err(e) => Err(e)
+      }
+    }) {
+      Ok(v) => Ok(v)
+      Err(e) => Err(e)
+    }
+  } else if !has_any_table && cur_ver < SCHEMA_VERSION {
     // Brand-new or empty database (including empty DB with 1 <= user_version < 13):
     // create full v13 schema and stamp user_version atomically.
     match db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {

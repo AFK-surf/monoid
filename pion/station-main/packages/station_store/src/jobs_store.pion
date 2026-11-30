@@ -529,6 +529,48 @@ pub fn get_job(db : sql_db::Db, id : String) -> Result[Option[JobRecord], sql_db
   }
 }
 
+/// Look up the active or restart-pending web service holding `port` (`station/src/store/rows.ts` `JOB_AT_PORT`).
+pub fn job_at_port(
+  db : sql_db::Db,
+  port : Int64,
+) -> Result[Option[(String, String, Int64)], sql_db::SqlError] {
+  let sql =
+  "SELECT id, name, port FROM (" +
+  "  SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'running' AND port = ?1" +
+  "  UNION ALL" +
+  "  SELECT id, name, port, started_at FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port = ?1" +
+  ") ORDER BY started_at DESC LIMIT 1"
+  match db.first(sql, [sql_db::int64_to_json(port)]) {
+    Ok(Some(r)) => {
+      let id = row_str(r, "id", "")
+      let name = row_str(r, "name", "")
+      let p = row_i64(r, "port", port)
+      Ok(Some((id, name, p)))
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Look up a persisted job by its bearer token (`store.ts` `jobByToken`).
+pub fn job_by_token(db : sql_db::Db, token : String) -> Result[Option[JobRecord], sql_db::SqlError] {
+  match db.first("SELECT * FROM jobs WHERE token = ?1", [base_codec::json_str(token)]) {
+    Ok(Some(r)) => Ok(Some(decode_job_row(r)))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Remove a recorded process group from `processes` (`store.ts` `forgetProcess`).
+pub fn forget_process(db : sql_db::Db, pgid : Int64) -> Result[Unit, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run("DELETE FROM processes WHERE pgid = ?1", [sql_db::int64_to_json(pgid)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
 /// Look up a persisted job's `(state, exit_code, ended_at)` for remote task handover reconciliation.
 /// Distinguishes `Ok(Some(...))` (row found), `Ok(None)` (absent), and `Err(msg)` (DB error).
 pub fn lookup_job_status(
