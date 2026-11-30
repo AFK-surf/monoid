@@ -189,6 +189,7 @@ pub struct WholeApiRuntimePort {
   pub put_archive_policy : (Option[String], String, String, String, Int64) -> Result[Unit, station_api::ApiError]
   pub mut get_entry_card : (Int64, Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError]
   pub mut close_card_atomic : (Int64, Int64, String, String, Int64) -> Result[(Bool, Option[String]), station_api::ApiError]
+  pub mut enqueue_password_card_outcome : (Int64, String, String, String) -> Result[Unit, station_api::ApiError]
   pub set_read : (String, Int64, Int64, Int64) -> Result[Int64, station_api::ApiError]
   pub set_chat_hidden : (String, Int64, Bool) -> Result[Unit, station_api::ApiError]
   pub set_chat_muted : (String, Int64, Bool) -> Result[Unit, station_api::ApiError]
@@ -343,6 +344,9 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
       }
       closed_cards_mem.set(k, true)
       Ok((true, None))
+    },
+    enqueue_password_card_outcome: fn(_tid : Int64, _ts : String, _agent : String, _outcome : String) -> Result[Unit, station_api::ApiError] {
+      Ok(())
     },
     set_read: fn(viewer : String, tid : Int64, n : Int64, _now : Int64) -> Result[Int64, station_api::ApiError] {
       let k = viewer + "|" + tid.to_string()
@@ -856,6 +860,18 @@ pub fn WholeApiRuntimePort::production(
           Ok(Some((entry_ts, card_opt)))
         }
         Ok(None) => Ok(None)
+        Err(e) => Err(station_api::ApiError::new(500, e.message))
+      }
+    },
+    enqueue_password_card_outcome: fn(tid : Int64, ts : String, agent : String, outcome_json : String) -> Result[Unit, station_api::ApiError] {
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(station_api::ApiError::new(503, e))
+      }
+      match st.db.tx(fn(txdb : sql_db::Db) -> Result[String, sql_db::SqlError] {
+        station_store::enqueue_card_outcome(txdb, tid, ts, agent, "password", true, outcome_json, dedup=true)
+      }) {
+        Ok(_) => Ok(())
         Err(e) => Err(station_api::ApiError::new(500, e.message))
       }
     },
