@@ -22,8 +22,9 @@ import { CHANGED, PACK_ENCODING, PACK_MAX_BYTES, PACK_MAX_FILES, type PackEntry,
 export { PACK_ENCODING, PACK_MAX_BYTES, PACK_MAX_FILES, type PackEntry, lackingIn, packBytes, receivePack } from "./pack.ts";
 
 /// The most serialized JSON bytes one `lacking` batch carries (well below mesh/peer.ts MAX_MESSAGE = 1 MiB, so long
-/// paths never blow the message limit and weak links never stall on a single large head).
-export const LACK_MAX_BYTES = 128 * 1024;
+/// paths never blow the message limit and weak links never stall on a single large head, while a normal 500-file pack
+/// still fits in one batch).
+export const LACK_MAX_BYTES = 256 * 1024;
 
 const lackEntryBytes = (f: { hash: string; path: string; size: number; mtimeMs?: number; room?: string }): number =>
   Buffer.byteLength(JSON.stringify(f), "utf8") + f.hash.length + 16;

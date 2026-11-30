@@ -1028,10 +1028,10 @@ test("handover.lacking splits batches by byte budget so long paths stay well bel
   const b = w.get(B);
   const { key } = await stillfailChat(a);
   const room = a.rig.session(key).workspace;
-  // Create 350 files with long nested paths (~400 B JSON each => >140 KiB in a single batch if uncapped by bytes).
+  // Create 700 files with long nested paths (~400 B JSON each => >280 KiB in a single batch if uncapped by bytes).
   const deep = join(room, "a".repeat(60), "b".repeat(60), "c".repeat(60));
   mkdirSync(deep, { recursive: true });
-  for (let i = 0; i < 350; i++) writeFileSync(join(deep, `file-${String(i).padStart(4, "0")}-${"x".repeat(40)}.txt`), `content-${i}`);
+  for (let i = 0; i < 700; i++) writeFileSync(join(deep, `file-${String(i).padStart(4, "0")}-${"x".repeat(40)}.txt`), `content-${i}`);
   const lackingSizes: number[] = [];
   w.tamper((to, r) => {
     if (to === B && r.method === "handover.lacking" && Array.isArray(r.files) && r.files.length > 1) {
@@ -1045,7 +1045,7 @@ test("handover.lacking splits batches by byte budget so long paths stay well bel
     assert.equal(out.failed, null, JSON.stringify(out));
     assert.ok(lackingSizes.length >= 2, `expected lacking to split into multiple byte-bounded batches, got ${JSON.stringify(lackingSizes)}`);
     for (const sz of lackingSizes) {
-      assert.ok(sz <= 160 * 1024, `lacking batch ${sz} bytes exceeded safe byte cap`);
+      assert.ok(sz <= 300 * 1024, `lacking batch ${sz} bytes exceeded safe byte cap`);
     }
   } finally {
     w.tamper(null);
