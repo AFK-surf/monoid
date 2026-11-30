@@ -543,13 +543,9 @@ final class Host {
         }
     });
 
-    /** Reports an async external URL / Custom Tab launch failure back to MoonBit so the user still sees a toast. */
-    static void notifyUrlOpenFailed(String url) {
-        try {
-            Native.post("system", new org.json.JSONObject().put("url_failed", url != null ? url : "").toString());
-        } catch (org.json.JSONException ignored) {
-            Native.post("system", "{\"url_failed\":\"\"}");
-        }
+    /** Reports an async external URL / Custom Tab launch failure back to MoonBit without putting URLs in system events. */
+    static void notifyUrlOpenFailed() {
+        Native.post("system", "{\"url_failed\":true}");
         requestFrame();
     }
 
@@ -558,7 +554,7 @@ final class Host {
      * false when invalid, no activity is present, or the async launch queue is full.
      */
     static boolean openUrl(String url) {
-        return openUrlAsync(url, () -> notifyUrlOpenFailed(url), null);
+        return openUrlAsync(url, Host::notifyUrlOpenFailed, null);
     }
 
     static boolean openUrlAsync(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {

@@ -2953,6 +2953,8 @@ pub fn mods_held() -> Int {
 
 ///|
 /// `url` handed to the system, outside a frame (an answer that came between frames): as Ctx::open_url.
+/// On Android, package resolution runs off the UI thread and reports unhandled launches asynchronously on
+/// `@hostapi.system_channel` (`{"url_failed":true}`).
 pub fn open_url(url : String) -> Bool {
   h_open_url(url)
 }
@@ -2981,7 +2983,8 @@ pub fn hold_words(channel~ : String, title~ : String, body~ : String) -> Unit {
 
 ///|
 /// A page shown in a browser's tab over the app (Android's Custom Tab: a login's page), outside a frame too; elsewhere
-/// as open_url. False when nothing took it.
+/// as open_url. False when rejected synchronously; on Android, async unhandled launches report `{"url_failed":true}` on
+/// `@hostapi.system_channel`.
 pub fn open_tab(url : String) -> Bool {
   h_open_tab(url)
 }

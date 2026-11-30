@@ -101,7 +101,7 @@ final class BrowserLogin {
      * or in the system's browser where none takes a tab; package resolution runs off the UI thread.
      */
     static boolean openTab(String url) {
-        return openTab(url, () -> Host.notifyUrlOpenFailed(url), null);
+        return openTab(url, Host::notifyUrlOpenFailed, null);
     }
 
     static boolean openTab(String url, Runnable onFailed, java.util.function.BooleanSupplier stillWanted) {
