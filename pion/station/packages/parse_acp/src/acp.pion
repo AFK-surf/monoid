@@ -537,6 +537,25 @@ pub fn agy_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
   }
 }
 
+/// kiro.ts: Kiro CLI names an MCP tool `Running: @<server>/<tool>`.
+pub fn kiro_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
+  if !live_wire::is_str(live_wire::field(update, "sessionUpdate"), "tool_call") {
+    return update
+  }
+  match (update, live_wire::str_u16(live_wire::field(update, "title"))) {
+    (Some(u), Some(title)) => {
+      let prefix = js_json::utf16_units("Running: @stillfail/")
+      if live_wire::u16_has_prefix(title, prefix) {
+        let rest = u16_slice(title, prefix.length(), title.length())
+        let renamed = u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
+        return Some(with_field(u, "title", live_wire::jstr_u16(renamed)))
+      }
+      update
+    }
+    _ => update
+  }
+}
+
 /// hermes.ts `hermesUpdate`: Hermes' title is `<tool>: <its input>`, scoped MCP tool renamed.
 pub fn hermes_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
   if !live_wire::is_str(live_wire::field(update, "sessionUpdate"), "tool_call") {
@@ -1066,6 +1085,8 @@ fn Session::normalized(self : Session, update : Option[js_json::JValue]) -> Opti
     agy_update(update)
   } else if self.flavor == "hermes" {
     hermes_update(update)
+  } else if self.flavor == "kiro" {
+    kiro_update(update)
   } else {
     update
   }

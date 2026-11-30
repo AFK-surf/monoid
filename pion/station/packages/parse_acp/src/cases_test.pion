@@ -418,3 +418,25 @@ test "parse_acp: kept transcript, Replay::finish_with, plan_of, and under_parent
     panic("Replay::finish_with lost lone surrogate: " + rs)
   }
 }
+
+test "parse_acp: kiro_update names the station's tools as the station does" {
+  let cases = [
+    ("Running: @stillfail/chat_post", "mcp__stillfail__chat_post"),
+    ("Running: ls -la", "Running: ls -la"),
+    ("Running: @other/tool", "Running: @other/tool"),
+  ]
+  for i in 0..<cases.length() {
+    let (given, want) = cases[i]
+    let update = js_json::JValue::Obj([
+      (js_json::utf16_units("sessionUpdate"), live_wire::jstr("tool_call")),
+      (js_json::utf16_units("title"), live_wire::jstr(given)),
+    ])
+    match live_wire::str_u16(live_wire::field(kiro_update(Some(update)), "title")) {
+      Some(u) =>
+      if js_json::sanitize_str(u) != want {
+        panic("kiro_update: " + given + " became " + js_json::sanitize_str(u))
+      }
+      None => panic("kiro_update dropped the title of " + given)
+    }
+  }
+}

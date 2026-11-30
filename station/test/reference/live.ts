@@ -781,6 +781,15 @@ export function agyUpdate(update: Json): Json {
   }
   return update;
 }
+/// kiro.ts: Kiro CLI names an MCP tool `Running: @<server>/<tool>`.
+export function kiroUpdate(update: Json): Json {
+  if (update?.sessionUpdate !== "tool_call" || typeof update.title !== "string") return update;
+  for (const server of TOOL_SERVERS) {
+    const prefix = `Running: @${server}/`;
+    if (update.title.startsWith(prefix)) return { ...update, title: `mcp__${server}__${update.title.slice(prefix.length)}` };
+  }
+  return update;
+}
 export function hermesUpdate(update: Json): Json {
   if (update?.sessionUpdate !== "tool_call" || typeof update.title !== "string") return update;
   const name = update.title.split(": ", 1)[0]!;
@@ -849,7 +858,7 @@ export class AcpReference {
   }
 
   private normalized(update: Json) {
-    return this.flavor === "agy" ? agyUpdate(update) : this.flavor === "hermes" ? hermesUpdate(update) : update;
+    return this.flavor === "agy" ? agyUpdate(update) : this.flavor === "hermes" ? hermesUpdate(update) : this.flavor === "kiro" ? kiroUpdate(update) : update;
   }
 
   private endsTurn(id: unknown): id is string {
