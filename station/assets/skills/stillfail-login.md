@@ -54,3 +54,11 @@ Before starting:
 - The agents' own runtimes (Claude Code, Codex) are signed in from the station's accounts page, not with this tool.
 
 After it ends, check it worked (the status command again) and say which account and project or org it is on.
+
+## Per-member GitHub login on shared stations
+
+When multiple workspace members share a station and each needs their own GitHub account and Git commit author:
+
+- Pass `member: true` (for this chat's starter) or `member: "<email>"` with `gh auth login --web -h github.com --insecure-storage`. The station runs `gh` in an isolated `GH_CONFIG_DIR` for that member without touching the station's global `gh` login or `~/.gitconfig`.
+- When the login exits 0, the station automatically syncs the member's `githubLogin`, `gitName`, and `gitEmail` from `gh api user` and refreshes that member's live sessions so `git commit`, `git push`, and `gh` use their own identity automatically.
+- Use `git_identity` (`status` / `set` / `sync` / `clear`) to inspect or override a member's Git author or remove their isolated credentials.

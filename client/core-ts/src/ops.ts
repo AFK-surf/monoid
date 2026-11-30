@@ -243,6 +243,10 @@ export const PARAMS: Record<string, string> = {
   "machineLogin.browser": "id:string",
   "machineLogin.again": "id:string",
   "machineLogin.code": "id:string",
+  "gitIdentity.list": "",
+  "gitIdentity.set": "email?:string gitName?:string gitEmail?:string githubLogin?:string githubHost?:string",
+  "gitIdentity.sync": "email?:string githubHost?:string overwrite?:boolean",
+  "gitIdentity.delete": "email?:string logout?:boolean",
   "workspace.create": "name?:string invite_code?:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
   "workspace.setRelays": "workspace:string relays?:strings",
@@ -896,6 +900,20 @@ function stationOp(name: string, params: unknown): Request | null {
     // Its page opened in the station's own browser, for the person to finish it there: `{screen}`, to open.
     case "machineLogin.browser":
       return op("POST", () => `/machine-logins/${p.at("id")}/browser`, null, NONE);
+    // Per-member Git commit identity and isolated GH_CONFIG_DIR bindings on this station.
+    case "gitIdentity.list":
+      return op("GET", () => "/git-identities", null, NONE);
+    case "gitIdentity.set":
+      return op("PUT", () => "/git-identities", p.pick(["email", "gitName", "gitEmail", "githubLogin", "githubHost"]), NONE);
+    case "gitIdentity.sync":
+      return op("POST", () => "/git-identities/sync", p.pick(["email", "githubHost", "overwrite"]), NONE);
+    case "gitIdentity.delete": {
+      const qs: string[] = [];
+      const email = p.word("email");
+      if (email !== null) qs.push(`email=${encode(email)}`);
+      if (p.has("logout") && p.bool("logout")) qs.push("logout=1");
+      return op("DELETE", () => `/git-identities${qs.length ? `?${qs.join("&")}` : ""}`, null, NONE);
+    }
     default:
       return null;
   }

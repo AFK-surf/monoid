@@ -11,6 +11,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Clock } from "effect";
 import { startEnv } from "../ops/agent-env.ts";
+import { memberGhDir, normalizeMemberEmail } from "../ops/git-identity.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -79,6 +80,8 @@ export type Login = {
   /// A person whose device cannot take its loopback callback (a web page) can switch to the same tool's login whose page
   /// gives a code to paste back, which its agent gave as it started it (`byCode`): `POST …/code` (`toCode`).
   byCode?: boolean;
+  /// When set, runs inside this workspace member's isolated GH_CONFIG_DIR instead of the machine-wide login.
+  member?: string;
 };
 
 /// A login started again by a person from its card: the one it was, the new one, whom it is for, who started it again;
@@ -99,6 +102,7 @@ type Entry = {
   letGo: () => void;
   byCode?: string[];
   pasteOnOpen?: boolean;
+  member?: string;
 };
 
 export type LoginsOptions = {
@@ -241,6 +245,7 @@ export class Logins {
       startedAt: login.startedAt, expiresAt: login.expiresAt, ...(login.endedAt !== undefined ? { endedAt: login.endedAt } : {}),
       ...(login.timedOut ? { timedOut: true } : {}),
       ...(login.again ? { again: login.again } : {}), ...(login.from ? { from: login.from } : {}),
+      ...(login.member ? { member: login.member } : {}),
     };
     this.#history = [kept, ...this.#history.filter((l) => l.id !== login.id)].slice(0, HISTORY_MOST);
     if (this.#loaded) this.#writeHistory();
@@ -273,7 +278,7 @@ export class Logins {
 
   /// A login started: a command (words, or a line split as a shell would). One under way for the same command is given
   /// rather than another. Throws Refused when it cannot be.
-  async start(command: string | string[], starter: Starter, o: { byCode?: string | string[]; pasteOnOpen?: boolean } = {}): Promise<Login> {
+  async start(command: string | string[], starter: Starter, o: { byCode?: string | string[]; pasteOnOpen?: boolean; member?: string } = {}): Promise<Login> {
     const lang = this.#lang();
     const wordsOf = (c: string | string[]) => {
       const words = Array.isArray(c) ? c : commandWords(c);
@@ -282,13 +287,21 @@ export class Logins {
     };
     const words = wordsOf(command);
     const byCode = o.byCode === undefined ? undefined : wordsOf(o.byCode);
-    const running = [...this.#entries.values()].find((e) => e.run.active && e.run.command.join("\0") === words.join("\0"));
+    const member = o.member ? (normalizeMemberEmail(o.member) ?? undefined) : undefined;
+    if (o.member && member === undefined) throw new Refused(400, `invalid member email: ${o.member}`);
+    const sameTarget = (e: Entry) => e.run.active && e.run.command.join("\0") === words.join("\0") && (e.member ?? "") === (member ?? "");
+    const running = [...this.#entries.values()].find(sameTarget);
     if (running) return this.#shown(running);
     const id = `${this.#fibers.now().toString(36)}${(++this.#next).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const dir = join(this.#data, "run", "logins");
-    const [shims] = await Promise.all([this.#shims(), mkdir(dir, { recursive: true })]);
+    const ghDir = member ? memberGhDir(this.#data, member) : null;
+    const [shims] = await Promise.all([
+      this.#shims(),
+      mkdir(dir, { recursive: true }),
+      ...(ghDir ? [mkdir(ghDir, { recursive: true, mode: 0o700 })] : []),
+    ]);
     // (one started meanwhile for the same command is given rather than another)
-    const meanwhile = [...this.#entries.values()].find((e) => e.run.active && e.run.command.join("\0") === words.join("\0"));
+    const meanwhile = [...this.#entries.values()].find(sameTarget);
     if (meanwhile) return this.#shown(meanwhile);
     const entry: Entry = {
       starter,
@@ -297,12 +310,19 @@ export class Logins {
       letGo: holdUpdates(),
       ...(byCode ? { byCode } : {}),
       ...(o.pasteOnOpen ? { pasteOnOpen: true } : {}),
+      ...(member ? { member } : {}),
     };
+    const env = { ...this.#env() };
+    if (ghDir !== null) {
+      env.GH_CONFIG_DIR = ghDir;
+      delete env.GH_TOKEN;
+      delete env.GITHUB_TOKEN;
+    }
     entry.run = new LoginRun({
       id,
       command: words,
-      env: this.#env(),
-      cwd: platform.home(this.#env()) ?? this.#data,
+      env,
+      cwd: platform.home(env) ?? this.#data,
       shims,
       opened: join(dir, `${id}.opened`),
       fibers: this.#fibers,
@@ -397,7 +417,7 @@ export class Logins {
     }
     // (whom it was for as it began: what its record kept of them once it was let go from memory)
     const starter: Starter = entry?.starter ?? { by: was.by, workspace: was.workspace ?? null, chat: was.chat ?? null, chatTitle: was.chatTitle ?? null };
-    const started = await this.start(was.command, starter);
+    const started = await this.start(was.command, starter, was.member ? { member: was.member } : {});
     if (entry) entry.again = started.id;
     this.#history = this.#history.map((h) => (h.id === id ? { ...h, again: started.id } : h));
     if (this.#loaded) this.#writeHistory();
@@ -429,7 +449,7 @@ export class Logins {
     }
     if (!e.run.active) throw new Refused(409, tr(lang, "station.machineLogin.ended"));
     if (!e.byCode || e.run.state === "verifying") throw new Refused(409, "this login has no code-pasting login to switch to");
-    const started = await this.start(e.byCode, e.starter, { pasteOnOpen: true });
+    const started = await this.start(e.byCode, e.starter, { pasteOnOpen: true, ...(e.member ? { member: e.member } : {}) });
     e.again = started.id;
     const next = this.#entries.get(started.id);
     if (next && next.from === undefined) next.from = id;
@@ -594,6 +614,7 @@ export class Logins {
       ...(e.again ? { again: e.again } : {}),
       ...(e.from ? { from: e.from } : {}),
       ...(e.byCode && r.active && r.step === "loopback" && r.state !== "verifying" && !e.again ? { byCode: true } : {}),
+      ...(e.member ? { member: e.member } : {}),
     };
     if (r.url) {
       const domain = domainOf(r.url);

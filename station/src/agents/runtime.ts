@@ -5,6 +5,7 @@
 // (`snapshot`) or, after a crash, from what the runner kept unread.
 import type { Router } from "./mb-agents.ts";
 import { startEnv } from "../ops/agent-env.ts";
+import type { SessionGitIdentity } from "../ops/git-identity.ts";
 
 /// The runtimes a station runs, in the order they are offered.
 export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot";
@@ -99,6 +100,8 @@ export type OpenOptions = {
   /// Called during takeover (`adopt`) after each completed step so the launcher resets its takeover deadline when a
   /// heavily loaded machine slows recovery down without hanging.
   taking?: () => void;
+  /// Per-member Git commit identity and isolated GH_CONFIG_DIR resolved for this chat's starter.
+  gitIdentity?: SessionGitIdentity | null;
 };
 
 export interface AgentSession {

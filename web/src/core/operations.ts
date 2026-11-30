@@ -174,6 +174,10 @@ export interface OperationParams {
   "machineLogin.browser": { id: string };
   "machineLogin.again": { id: string };
   "machineLogin.code": { id: string };
+  "gitIdentity.list": {  };
+  "gitIdentity.set": { email?: string | null | undefined; gitName?: string | null | undefined; gitEmail?: string | null | undefined; githubLogin?: string | null | undefined; githubHost?: string | null | undefined };
+  "gitIdentity.sync": { email?: string | null | undefined; githubHost?: string | null | undefined; overwrite?: boolean | null | undefined };
+  "gitIdentity.delete": { email?: string | null | undefined; logout?: boolean | null | undefined };
   "workspace.create": { name?: string | null | undefined; invite_code?: string | null | undefined };
   "workspace.rename": { workspace: string; name?: string | null | undefined; emoji?: string | null | undefined; icon?: string | null | undefined };
   "workspace.setRelays": { workspace: string; relays?: string[] | null | undefined };
@@ -220,7 +224,7 @@ export interface OperationParams {
   "admin.revokeKey": { id: string };
 }
 
-export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
+export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
 
 type Call = (name: string, params: Record<string, unknown>) => Promise<unknown>;
 
@@ -400,6 +404,10 @@ export function bindStationOperations(call: Call) {
     machineLoginBrowser: <T = unknown>(params: OperationParams["machineLogin.browser"]) => call("machineLogin.browser", params) as Promise<T>,
     machineLoginAgain: <T = unknown>(params: OperationParams["machineLogin.again"]) => call("machineLogin.again", params) as Promise<T>,
     machineLoginCode: <T = unknown>(params: OperationParams["machineLogin.code"]) => call("machineLogin.code", params) as Promise<T>,
+    gitIdentityList: <T = unknown>(params: OperationParams["gitIdentity.list"] = {}) => call("gitIdentity.list", params) as Promise<T>,
+    gitIdentitySet: <T = unknown>(params: OperationParams["gitIdentity.set"] = {}) => call("gitIdentity.set", params) as Promise<T>,
+    gitIdentitySync: <T = unknown>(params: OperationParams["gitIdentity.sync"] = {}) => call("gitIdentity.sync", params) as Promise<T>,
+    gitIdentityDelete: <T = unknown>(params: OperationParams["gitIdentity.delete"] = {}) => call("gitIdentity.delete", params) as Promise<T>,
   };
 }
 

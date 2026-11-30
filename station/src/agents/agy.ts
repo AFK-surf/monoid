@@ -43,6 +43,7 @@ import {
   type Profile,
 } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 
 type Json = any;
 
@@ -496,6 +497,7 @@ export function agyEnv(options: OpenOptions, stateDir?: string): Record<string, 
   env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
   if (options.instructions === "" || options.textOnly) env.STILLFAIL_REPO_RULES = "0";
   if (stateDir !== undefined && stateDir !== "") env.STILLFAIL_AGY_STATE_DIR = stateDir;
+  applyGitIdentityEnv(env, options.gitIdentity);
   return env;
 }
 
