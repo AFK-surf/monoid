@@ -303,13 +303,30 @@ fn person_chain_kept(chains : Array[(String, Array[form::Json])], genesis : Stri
   false
 }
 
-/// Whether the log of `genesis` is one a workspace's state is made of where it was heard, or in `ws` it is brought in.
-fn person_needed_here(cloud : station_cloud::CloudStore, genesis : String, ws : String, now_secs : Double) -> Bool {
+/// Whether the log of `genesis` is one a workspace's state is made of where it was heard, or in `ws` it is brought in, or
+/// the one the lock `ws` keeps binds person `sub` by, moved or not (1:1 with `person-chains.ts` `boundIn`).
+fn person_needed_here(cloud : station_cloud::CloudStore, genesis : String, sub : String, ws : String, now_secs : Double) -> Bool {
   let cache : Map[String, Map[String, Bool]] = Map::new()
   if person_genesis_needed_anywhere_cached(cloud, genesis, now_secs, cache) {
     return true
   }
-  ws.length() > 0 && workspace_needed_person_geneses(cloud, ws, now_secs).contains(genesis)
+  if ws.length() == 0 {
+    return false
+  }
+  if workspace_needed_person_geneses(cloud, ws, now_secs).contains(genesis) {
+    return true
+  }
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  match cloud.locked(now_secs, ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(s) => match s.persons.get(sub) {
+        Some(bound) => bound == genesis
+        None => false
+      }
+      None => false
+    }
+    None => false
+  }
 }
 
 /// How many chains of `sub`'s kept here count against `PERSON_CHAINS_A_PERSON` (those no workspace's state is made of).
@@ -340,9 +357,9 @@ fn store_person_chain_and_save(
   // (a log a workspace's state is made of, heard there or brought in it, not counted), unless room was granted
   // (`lock reset --person`), which it uses as it is kept, from a device or a peer alike.
   let prev_room = cloud.person_chains_room
-  if changed && !uncapped && !person_chain_kept(prev_chains, genesis) && !person_needed_here(cloud, genesis, ws, now_secs) {
+  if changed && !uncapped && !person_chain_kept(prev_chains, genesis) {
     match person_sub_of_entries(kept.entries) {
-      Some(sub) => if person_countable(cloud, sub, now_secs) >= PERSON_CHAINS_A_PERSON {
+      Some(sub) => if !person_needed_here(cloud, genesis, sub, ws, now_secs) && person_countable(cloud, sub, now_secs) >= PERSON_CHAINS_A_PERSON {
         let room = cloud.person_room_of(sub)
         if room == 0 {
           return Err(PERSON_FULL)

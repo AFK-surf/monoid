@@ -653,6 +653,9 @@ switch (command) {
     const [, what] = positionals(args, VALUED);
     const workspace = flag(args, "--workspace");
     const person = flag(args, "--person");
+    // (a flag named with no value is no request for the whole lock reset)
+    const none = (v: string | undefined) => !v || v.startsWith("--");
+    if ((args.includes("--person") && none(person)) || (args.includes("--workspace") && none(workspace))) usage();
     if ((what !== "status" && what !== "reset") || ((workspace !== undefined || person !== undefined) && what !== "reset") || (workspace !== undefined && person !== undefined)) usage();
     console.log(lockCommand(data, what, workspace, person));
     break;

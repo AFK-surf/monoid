@@ -260,6 +260,25 @@ pub fn run_lock_command(
   let what = if pos.length() >= 2 { pos[1] } else { "" }
   let workspace = station_ops::flag(args, "--workspace")
   let person = station_ops::flag(args, "--person")
+  // (a flag named with no value is no request for the whole lock reset, 1:1 with `station/src/main.ts`)
+  let named = fn(f : String) -> Bool {
+    let mut hit = false
+    for i in 0..<args.length() {
+      if args[i] == f {
+        hit = true
+      }
+    }
+    hit
+  }
+  let empty = fn(o : Option[String]) -> Bool {
+    match o {
+      Some(v) => v.length() == 0 || v.starts_with("--")
+      None => true
+    }
+  }
+  if (named("--person") && empty(person)) || (named("--workspace") && empty(workspace)) {
+    return CliResult::err(2, cli_usage() + "\n")
+  }
   let flagged = workspace is Some(_) || person is Some(_)
   if (what != "status" && what != "reset") || (flagged && what != "reset") || (workspace is Some(_) && person is Some(_)) {
     return CliResult::err(2, cli_usage() + "\n")

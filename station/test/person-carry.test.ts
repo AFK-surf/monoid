@@ -301,6 +301,11 @@ test("a peer keeping as many of a person's locks as it keeps: that log alone not
   const toB = async (_peer: string, ws: string | null, request: any) => answerPerson(b, request, ws!) as any;
   await personSyncWith(a, toB, "b", "w1");
   assert.equal(b.kept(carol.genesis), null, "carol's past the cap not taken");
+  // The log a workspace's lock binds its person by, moved or not: taken past the cap all the same.
+  b.boundIn = (ws, genesis, sub) => ws === "w1" && sub === "carol" && genesis === carol.genesis;
+  b.keep(carol.genesis, carol.chain, "w1");
+  assert.equal(b.kept(carol.genesis)?.length, 1, "the bound log taken");
+  b.boundIn = () => false;
   assert.equal(b.kept(dan.genesis)?.length, 1, "dan's brought all the same");
   // Room granted on b: the next sync takes it, using the room as a device's would; none left, a third is refused again.
   const dir = mkdtempSync(join(tmpdir(), "person-room-"));

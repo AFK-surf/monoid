@@ -142,16 +142,19 @@ export class PersonChains {
       }
       const asks = resetsOf(text).filter((a) => !this.#granted.includes(a.id));
       if (asks.length > 0) {
-        const room = new Map(this.#room), granted = this.#granted;
+        const granted = this.#granted;
         for (const a of asks) this.#room.set(a.sub, (this.#room.get(a.sub) ?? 0) + 1);
         this.#granted = [...granted, ...asks.map((a) => a.id)].slice(-GRANTED_KEPT);
         this.#persist();
         try {
           await this.written();
         } catch {
-          // (not written: not granted, the request kept to take again)
-          this.#room.clear();
-          for (const [k, v] of room) this.#room.set(k, v);
+          // (not written: not granted, the request kept to take again; room a chain used meanwhile stays used)
+          for (const a of asks) {
+            const left = (this.#room.get(a.sub) ?? 0) - 1;
+            if (left > 0) this.#room.set(a.sub, left);
+            else this.#room.delete(a.sub);
+          }
           this.#granted = granted;
           return n;
         }
@@ -250,7 +253,7 @@ export class PersonChains {
   take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false): PersonTook {
     const had = this.#kept.get(genesis);
     // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept)
-    const past = had === undefined && !uncapped && !this.#needed(genesis) && !(ws !== null && this.needs(ws).has(genesis)) && this.#countable(sub).length >= CHAINS_A_PERSON;
+    const past = had === undefined && !uncapped && !this.#needed(genesis) && !(ws !== null && (this.needs(ws).has(genesis) || this.boundIn(ws, genesis, sub))) && this.#countable(sub).length >= CHAINS_A_PERSON;
     if (past && this.roomOf(sub) === 0) throw new PersonFull(sub);
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
@@ -291,6 +294,10 @@ export class PersonChains {
   /// The logs a workspace's state is made of where its chain moved (the root's, each a statement in force binds a
   /// member by, each holding an entry of its tag: Cloud's `needs`), which count as heard there.
   needs: (ws: string) => ReadonlySet<string> = () => new Set();
+
+  /// Whether the lock workspace `ws` keeps binds person `sub` by the log of `genesis` (a moved chain or not): that log
+  /// is never counted against `CHAINS_A_PERSON` as it is brought there.
+  boundIn: (ws: string, genesis: string, sub: string) => boolean = () => false;
 
   /// The chains heard in workspace `ws`, or that its state is made of, by their genesis.
   heardIn(ws: string): [string, unknown[]][] {

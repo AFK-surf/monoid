@@ -179,8 +179,11 @@ export function personChainsOf(cloud: Cloud): PersonChains {
   let c = personChains.get(cloud);
   if (c === undefined) {
     personChains.set(cloud, (c = new PersonChains(cloud.data === undefined ? null : join(meshDir(cloud.data), "person-chains.json"))));
-    // (room asked at the machine while the station was not running: granted as it starts)
-    void c.applyResets();
+    // (a Cloud made without its constructor, as tests make one, binds nobody)
+    c.boundIn = (ws, genesis, sub) => typeof cloud.locked === "function" && cloud.locked(ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis;
+    // (room asked at the machine while the station was not running: granted as it starts, by the station alone, which
+    // watches the mesh directory: never a command's Cloud, whose writes the station's would undo)
+    if (cloud.watching?.() === true) void c.applyResets();
     c.watch((genesis) => {
       const kept = c!.kept(genesis);
       const sub = kept ? personSubOf(kept) : null;
@@ -635,6 +638,11 @@ export class Cloud {
     } catch {
       // No mesh directory yet: `enroll` makes it, and the station is started anew after.
     }
+  }
+
+  /// Whether this is the station's own Cloud, watching the mesh directory (a command's at the machine is not).
+  watching(): boolean {
+    return this.watcher !== undefined;
   }
 
   close() {
