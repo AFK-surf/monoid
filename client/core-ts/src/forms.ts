@@ -1070,6 +1070,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
   }
   const kiro = kiroPlan(tile) ? kiroWay(method) : undefined;
   if (kiro !== undefined) {
+    out.title = t("core-views.flow.connect", { name: `${name} · ${kiro[1]}` });
     out.usesLine = t("core-views.flow.uses", { uses: runtimeName(runtime) });
     const install = present.installView(runtime, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;

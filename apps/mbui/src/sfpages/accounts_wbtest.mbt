@@ -3302,3 +3302,64 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
   assert_eq(rules_between(tn, z1, a1), 1, msg="exactly one separator between flipped sibling rows after sort")
   assert_eq(tn.audit(), [], msg="narrow sort audit: " + tn.audit().join("; "))
 }
+
+///|
+test "new profile Kiro sign-in with Google/AWS Builder ID shows Kiro device-code note, not OpenAI" {
+  let connect_view : Json = {
+    "step": "connect",
+    "method": "kiro-google",
+    "title": "连接 Kiro · Google",
+    "groups": [],
+    "choices": [],
+    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google" },
+    "usesLine": "添加后可用于：Kiro",
+    "showKey": false,
+    "showEndpoint": false,
+    "protocols": [],
+    "regions": [],
+    "canSubmit": false,
+    "pending": false,
+    "error": null,
+  }
+  let job_item : Json = {
+    "id": "job-kiro-1",
+    "job": {
+      "state": "needs_approval",
+      "url": "https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Google",
+      "userCode": "ABCD-EFGH",
+    },
+  }
+  let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "profileFlow" {
+          { value: Some(connect_view), version: 1, error: None }
+        } else if name == "stationPart" && text(Some(Json::object(params)), "part") == "logins" {
+          { value: Some(Json::array([job_item])), version: 1, error: None }
+        } else {
+          s.topic(name, params).get().snapshot()
+        }
+      },
+      call: fn(name, params, done) {
+        if name == "login.new" {
+          done(Ok({ "id": "job-kiro-1" }))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.frame()
+  assert_true(t.find("连接 Kiro · Google") is Some(_), msg="connect step title names the chosen Kiro method")
+  assert_true(t.find("ABCD-EFGH") is Some(_), msg="device code is shown")
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.deviceCodeNoteKiro")) is Some(_),
+    msg="Kiro sign-in shows Kiro device-code note even when signIn.provider is Google",
+  )
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
+    msg="Kiro sign-in must not fall back to OpenAI/ChatGPT device-code note",
+  )
+  assert_eq(t.audit(), [])
+}

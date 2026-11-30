@@ -478,6 +478,7 @@ fn new_profile_plan_node(
               }
             },
             copied,
+            runtime=fn() { text(field(d(), "signIn"), "runtime") },
             in_station=(fn() { text(s(), "name") }, fn() { is_doing(core, ["login.browser"], on()) }, fn(what) {
               let id = n.login.untracked()
               if id != "" {
