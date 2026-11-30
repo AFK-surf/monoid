@@ -4460,6 +4460,8 @@ let REPLICA_PROC_POLL_STEP_MS : Int64 = 10L
 
 /// Bounded wait for a spawned child process to exit, escalating to `SIGKILL` after `grace_ms`
 /// when `grace_ms > 0`, before closing its handle so SQLite/export file handles are released.
+/// Shutdown-only bounded wait (monotonic clock + `ctx.edge_hub.pump_one`, matching
+/// `managed_mcp.drain_kills_with_hub`: no busy-spin, bounded re-entrancy into `deferred_sys`).
 pub fn reap_child_proc_with(
   is_alive : () -> Bool,
   kill_hard : () -> Unit,

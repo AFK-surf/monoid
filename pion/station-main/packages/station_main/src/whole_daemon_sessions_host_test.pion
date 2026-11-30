@@ -1809,3 +1809,87 @@ test "Wave 4: reap_child_proc_with waits boundedly for graceful exit and escalat
   sh_t_assert(escalated_b && kills_b == 1, "hung child escalated to SIGKILL once")
   sh_t_assert(!alive_b && post_kill_steps == 2 && closed_b, "confirmed exit after SIGKILL then closed handle")
 }
+
+test "Wave 4 R2: build_jobs_up_rows matches JOBS_UP (exited+port, running, stopping/queued) and clear_pending_job_exit drops stale exits" {
+  let mk = fn(id : String, session : String, state : station_jobs::JobState, port : Option[Int], pgid : Option[Int], queued : Bool) -> station_jobs::JobRecord {
+    station_jobs::JobRecord::{
+      id: id,
+      session: session,
+      name: "n-" + id,
+      command: "echo " + id,
+      cwd: "/tmp",
+      port: port,
+      token: "tok-" + id,
+      state: state,
+      pgid: pgid,
+      start_time_ms: Some(1000L),
+      exit_code: None,
+      started_at: 1000L,
+      ended_at: None,
+      restarts: 0,
+      log_path: "/tmp/" + id + ".log",
+      watch: false,
+      queued: queued,
+      screen: false,
+      small: false,
+      ran_at: Some(1000L),
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+  }
+  let rows = build_jobs_up_rows([
+    mk("j-run", "s1", station_jobs::JobState::Running, None, Some(101), false),
+    mk("j-svc-exited", "s1", station_jobs::JobState::Exited, Some(8080), None, false),
+    mk("j-oneshot-exited", "s1", station_jobs::JobState::Exited, None, None, false),
+    mk("j-stopping", "s1", station_jobs::JobState::Stopping, None, Some(102), false),
+    mk("j-svc-queued", "s1", station_jobs::JobState::Queued, Some(8081), None, false),
+    mk("remote_q1", "remote:ws:peer:s1", station_jobs::JobState::Queued, None, None, false),
+  ])
+  // Must include 5 rows (all except j-oneshot-exited).
+  sh_t_assert(rows.length() == 5, "expected 5 jobsUp rows, got " + rows.length().to_string())
+
+  // 1. j-run: running with full metadata
+  sh_t_assert(sh_json_str(rows[0], "id") == "j-run" && sh_json_str(rows[0], "state") == "running" && sh_json_int(rows[0], "pgid") == 101 && sh_json_str(rows[0], "name") == "n-j-run", "running job row intact")
+  // 2. j-svc-exited: exited + port preserved for #jobs relaunch Pass 2
+  sh_t_assert(sh_json_str(rows[1], "id") == "j-svc-exited" && sh_json_str(rows[1], "state") == "exited" && sh_json_int(rows[1], "port") == 8080 && !sh_json_bool(rows[1], "queued"), "exited+port service exposed with port for Pass 2")
+  // 3. j-stopping: normalized to running so #jobs relaunch Pass 1 adopts/cleans it up instead of stranding
+  sh_t_assert(sh_json_str(rows[2], "id") == "j-stopping" && sh_json_str(rows[2], "state") == "running" && sh_json_int(rows[2], "pgid") == 102, "stopping normalized to running")
+  // 4. j-svc-queued: port service normalized to exited+port for Pass 2
+  sh_t_assert(sh_json_str(rows[3], "id") == "j-svc-queued" && sh_json_str(rows[3], "state") == "exited" && sh_json_int(rows[3], "port") == 8081, "queued port service normalized to exited+port")
+  // 5. remote_q1: queued remote task normalized to running + queued=true
+  sh_t_assert(sh_json_str(rows[4], "id") == "remote_q1" && sh_json_str(rows[4], "state") == "running" && sh_json_bool(rows[4], "queued"), "queued remote task normalized to running+queued")
+
+  // P2-1: end_hosted_job with bundle == None queues pending_job_exits; clear_pending_job_exit drops matching ID only.
+  let bridge = WholeSessionsHostBridge::new("/tmp/w4-r2-sh", "/", "linux", 200)
+  let jp1 = g5_hosted_job(false)
+  let jp2 = HostedJobProc::{
+    job_id: "job_keep",
+    ev_id: 2L,
+    pgid: 9002,
+    started_at_ms: 1000L,
+    log_path: "/tmp/keep.log",
+    child: station_sys::ChildProcess::{ handle: 0L, pid: 9002 },
+    piped: false,
+    stdout_eof: true,
+    stderr_eof: true,
+    exited: None,
+  }
+  bridge.job_procs_by_ev.set(jp1.ev_id, jp1)
+  bridge.job_procs_by_id.set(jp1.job_id, jp1)
+  bridge.job_procs_by_ev.set(jp2.ev_id, jp2)
+  bridge.job_procs_by_id.set(jp2.job_id, jp2)
+  let mut closed_count = 0
+  let close_stub = fn(_c : station_sys::ChildProcess) -> Bool {
+    closed_count = closed_count + 1
+    true
+  }
+  bridge.end_hosted_job_with(jp1, Some(0), 50L, close_stub)
+  bridge.end_hosted_job_with(jp2, Some(2), 75L, close_stub)
+  sh_t_assert(closed_count == 2, "end_hosted_job_with closed both child handles")
+  sh_t_assert(bridge.job_procs_by_id.length() == 0 && bridge.job_procs_by_ev.length() == 0, "end_hosted_job_with removed both procs from maps")
+  sh_t_assert(bridge.pending_job_exits.length() == 2, "end_hosted_job_with with bundle == None queued both exits")
+  sh_t_assert(bridge.clear_pending_job_exit(jp1.job_id) == 1, "clear_pending_job_exit removed stale exit for jp1")
+  sh_t_assert(bridge.pending_job_exits.length() == 1 && bridge.pending_job_exits[0].job_id == "job_keep", "only unrelated pending exit remains")
+  sh_t_assert(bridge.stop_job("job_keep") is Err(_), "stop_job returns Err when bundle == None")
+}

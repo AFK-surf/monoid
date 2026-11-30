@@ -5600,6 +5600,66 @@ fn job_record_to_row_json(j : station_jobs::JobRecord) -> base_codec::Json {
   ])
 }
 
+/// Builds `store.jobsUp` rows aligned 1:1 with Node's `JOBS_UP` (`station/src/store/rows.ts:841`)
+/// and `#jobs` relaunch Pass 1/Pass 2 (`sessions_jobs_live/src/jobs.pion:2607-2860`):
+/// includes `running` jobs (and normalized legacy `stopping`/`queued` rows) plus `exited` services
+/// with `port != null`, emitting full row JSON (`port`, `queued`, `startedAt`, `name`, `pgid`, etc.).
+pub fn build_jobs_up_rows(all : Array[station_jobs::JobRecord]) -> Array[base_codec::Json] {
+  let items : Array[base_codec::Json] = []
+  for i in 0..<all.length() {
+    let j = station_whole::normalize_job_for_sessions_host(all[i])
+    let st_s = job_state_to_str(j.state)
+    let include = st_s == "running" || (st_s == "exited" && j.port is Some(_))
+    if include {
+      let pgid_val = match j.pgid {
+        Some(p) => p
+        None => 0
+      }
+      let pgid_j = match j.pgid {
+        Some(p) => base_codec::json_int(p)
+        None => base_codec::json_null()
+      }
+      let port_j = match j.port {
+        Some(p) => base_codec::json_int(p)
+        None => base_codec::json_null()
+      }
+      let exit_j = match j.exit_code {
+        Some(c) => base_codec::json_int(c)
+        None => base_codec::json_null()
+      }
+      let ended_j = match j.ended_at {
+        Some(t) => base_codec::json_int64(t)
+        None => base_codec::json_null()
+      }
+      items.push(
+        base_codec::json_obj([
+          ("id", base_codec::json_str(j.id)),
+          ("sessionKey", base_codec::json_str(j.session)),
+          ("session", base_codec::json_str(j.session)),
+          ("name", base_codec::json_str(j.name)),
+          ("command", base_codec::json_str(j.command)),
+          ("cwd", base_codec::json_str(j.cwd)),
+          ("port", port_j),
+          ("state", base_codec::json_str(st_s)),
+          ("pid", base_codec::json_int(pgid_val)),
+          ("pgid", pgid_j),
+          ("exitCode", exit_j),
+          ("startedAt", base_codec::json_int64(j.started_at)),
+          ("endedAt", ended_j),
+          ("restarts", base_codec::json_int(j.restarts)),
+          ("log", base_codec::json_str(j.log_path)),
+          ("logPath", base_codec::json_str(j.log_path)),
+          ("watch", base_codec::json_bool(j.watch)),
+          ("queued", base_codec::json_bool(j.queued)),
+          ("screen", base_codec::json_bool(j.screen)),
+          ("small", base_codec::json_bool(j.small)),
+        ]),
+      )
+    }
+  }
+  items
+}
+
 fn build_jobs_host_ports(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -5646,6 +5706,7 @@ fn build_jobs_host_ports(
           None => ()
         }
         let _ = bridge.followed_jobs.remove(jid)
+        let _ = bridge.clear_pending_job_exit(jid)
         reply(Ok(base_codec::json_null()))
         return
       }
@@ -5658,26 +5719,7 @@ fn build_jobs_host_ports(
         return
       }
       if op == "jobsUp" {
-        let items : Array[base_codec::Json] = []
-        let all = st.core.agents.jobs.list(None)
-        for i in 0..<all.length() {
-          let j = all[i]
-          if job_state_to_str(j.state) == "running" {
-            let pgid_val = match j.pgid {
-              Some(p) => p
-              None => 0
-            }
-            items.push(
-              base_codec::json_obj([
-                ("id", base_codec::json_str(j.id)),
-                ("session", base_codec::json_str(j.session)),
-                ("pid", base_codec::json_int(pgid_val)),
-                ("pgid", base_codec::json_int(pgid_val)),
-                ("state", base_codec::json_str("running")),
-              ]),
-            )
-          }
-        }
+        let items = build_jobs_up_rows(st.core.agents.jobs.list(None))
         reply(Ok(base_codec::json_arr(items)))
         return
       }
@@ -5778,9 +5820,10 @@ fn build_jobs_host_ports(
       }
       // `#jobs` counts it running from here: look for its end in `on_tick`, also when it is gone
       // already (that end comes at the first look).
-      // `#jobs` alone follows it: the station's `JobManager` adopted it from SQLite too and would end it
-      // on its own (as `failed` on a non-zero code, with its own notice).
+      // `whole_daemon` passes `adopt_jobs=false` so `JobManager` never adopts or follows jobs;
+      // `unfollow` is kept solely as a defensive no-op.
       let _ = st.core.agents.jobs.unfollow(job_id)
+      let _ = bridge.clear_pending_job_exit(job_id)
       if pgid > 0 && !bridge.job_procs_by_id.contains(job_id) {
         bridge.followed_jobs.set(job_id, FollowedJob::{ pgid: pgid, started_at_ms: started_at, leader_start_ms: leader_start })
       }
@@ -6044,6 +6087,7 @@ fn build_jobs_host_ports(
           bridge.job_procs_by_ev.set(ev_id, jp)
           bridge.job_procs_by_id.set(job_id, jp)
           let _ = bridge.followed_jobs.remove(job_id)
+          let _ = bridge.clear_pending_job_exit(job_id)
           reply(Ok(base_codec::json_int(pgid)))
         }
         Err(e) => reply(Err(station_sessions_host::RpcError::simple("spawn job failed: " + e)))
@@ -7498,6 +7542,8 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
     }
   }
 
+  // Shutdown-only bounded wait (`pump_one` on monotonic clock, matching `managed_mcp.drain_kills_with_hub`:
+  // no busy-spin, bounded re-entrancy into `deferred_sys`).
   let io = station_sessions_host::ProcIoPort::live(
     self.worker_ev_id,
     self.data_dir,
@@ -10825,17 +10871,63 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
   false
 }
 
-/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`), or queues the exit for retry
-/// if `self.bundle` is currently detached (`None`).
-fn WholeSessionsHostBridge::end_hosted_job(
+/// Removes any queued `pending_job_exits` entries for `job_id` (called on `store.jobEnded`,
+/// `node.spawn`, and `node.follow` so a stale exit is never flushed to a newer run of the same ID).
+pub fn WholeSessionsHostBridge::clear_pending_job_exit(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+) -> Int {
+  if self.pending_job_exits.length() == 0 {
+    return 0
+  }
+  let keep : Array[PendingJobExit] = []
+  let mut removed = 0
+  for i in 0..<self.pending_job_exits.length() {
+    let pe = self.pending_job_exits[i]
+    if pe.job_id == job_id {
+      removed = removed + 1
+    } else {
+      keep.push(pe)
+    }
+  }
+  if removed > 0 {
+    self.pending_job_exits.clear()
+    for i in 0..<keep.length() {
+      self.pending_job_exits.push(keep[i])
+    }
+  }
+  removed
+}
+
+/// Forwards an admin API job stop (`hub.job.stop` / `hub.session.jobs.delete`) to `#jobs`.
+pub fn WholeSessionsHostBridge::stop_job(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+) -> Result[Unit, String] {
+  match self.bundle {
+    Some(b) => {
+      if b.jobs.stop(job_id, fn(_r : Result[base_codec::Json, String]) -> Unit { () }) > 0 {
+        Ok(())
+      } else {
+        Err("sessions host jobs channel closed")
+      }
+    }
+    None => Err("sessions host not ready")
+  }
+}
+
+/// Injectable core of `end_hosted_job`: drops maps, invokes `close_child`, and either notifies
+/// `#jobs` (`exited`) or queues into `pending_job_exits` when `bundle` is detached / closed.
+pub fn WholeSessionsHostBridge::end_hosted_job_with(
   self : WholeSessionsHostBridge,
   jp : HostedJobProc,
   code : Option[Int],
   ran_ms : Int64,
+  close_child : (station_sys::ChildProcess) -> Bool,
 ) -> Unit {
   let _ = self.job_procs_by_ev.remove(jp.ev_id)
   let _ = self.job_procs_by_id.remove(jp.job_id)
-  let _ = jp.child.close()
+  let _ = close_child(jp.child)
   if !self.tell_job_exited(jp.job_id, jp.pgid, code, ran_ms) {
     self.pending_job_exits.push(PendingJobExit::{
       job_id: jp.job_id,
@@ -10846,6 +10938,19 @@ fn WholeSessionsHostBridge::end_hosted_job(
   }
 }
 
+/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`), or queues the exit for retry
+/// if `self.bundle` is currently detached (`None`) or the jobs host is closed.
+fn WholeSessionsHostBridge::end_hosted_job(
+  self : WholeSessionsHostBridge,
+  jp : HostedJobProc,
+  code : Option[Int],
+  ran_ms : Int64,
+) -> Unit {
+  self.end_hosted_job_with(jp, code, ran_ms, fn(c : station_sys::ChildProcess) -> Bool { c.close() })
+}
+
+/// Dispatches `jobs.exited` when `self.bundle` is attached and the jobs host accepts the call
+/// (`call_id > 0`). Returns `false` when `bundle == None` or the jobs host / transport is closed.
 fn WholeSessionsHostBridge::tell_job_exited(
   self : WholeSessionsHostBridge,
   job_id : String,
@@ -10864,8 +10969,8 @@ fn WholeSessionsHostBridge::tell_job_exited(
 }
 
 /// Flushes queued hosted-job exits and polls `followed_jobs` ONLY when `has_bundle` is `true`.
-/// Entries are never dropped when `bundle == None` (or when `tell_exited` returns `false`), and
-/// `followed_looked_ms` is only advanced when a poll actually runs.
+/// Entries are retained when `bundle == None` or when `tell_exited` returns `false` (jobs host
+/// closed), and `followed_looked_ms` is only advanced when a poll actually runs.
 pub fn WholeSessionsHostBridge::tick_followed_jobs_with(
   self : WholeSessionsHostBridge,
   has_bundle : Bool,

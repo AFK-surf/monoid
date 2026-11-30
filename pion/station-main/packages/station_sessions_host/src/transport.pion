@@ -701,6 +701,8 @@ impl SessionsWorkerTransport for ProcessWorkerTransport {
         if !self.exited {
           // Bounded graceful wait for `--sessions` worker to see stdin EOF, close `stillfail.db`,
           // and exit before the daemon returns (prevents post-exit `SQLITE_BUSY` races).
+          // Shutdown-only bounded wait (`wait_step` uses monotonic clock + `EdgeMuxHub::pump_one`,
+          // matching `managed_mcp.drain_kills_with_hub`: no busy-spin, bounded re-entrancy).
           // timer: bounded graceful wait for --sessions worker exit on shutdown (<= WORKER_CLOSE_GRACE_MS)
           let grace_deadline = (self.io.now_ms)() + WORKER_CLOSE_GRACE_MS
           while !self.exited && (self.io.is_alive)(h) && (self.io.now_ms)() < grace_deadline {

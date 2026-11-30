@@ -1224,24 +1224,27 @@ pub fn WholeCore::open_after_predecessor_gone(
       Err(e) => return Err(e)
     }
   }
-  // Adopt persisted remote rooms, mirrors, and incoming tasks (Node/MB and Pion formats)
-  // so Node -> Pion hot cutover preserves pre-cutover remote tasks, logs, and mirrors.
+  // Adopt persisted remote rooms and mirrors; only adopt incoming tasks into `RemoteManager`
+  // when `JobManager` owns job lifecycles (`adopt_jobs == true`). In whole mode (`adopt_jobs == false`),
+  // `#remote` + `#jobs` in `station_sessions_host` own incoming remote tasks exclusively.
   let _ = self.remote.adopt_existing(eff_now)
-  let _ = self.remote.adopt_incoming_tasks(
-    eff_now,
-    lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
-      match self.store.require_open() {
-        Ok(st_db) => station_store::lookup_job_status(st_db.db, jid)
-        Err(e) => Err(e)
-      }
-    }),
-    lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
-      match self.store.require_open() {
-        Ok(st_db) => station_store::lookup_job_started_at(st_db.db, jid)
-        Err(_) => None
-      }
-    }),
-  )
+  if adopt_jobs {
+    let _ = self.remote.adopt_incoming_tasks(
+      eff_now,
+      lookup_job=Some(fn(jid : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] {
+        match self.store.require_open() {
+          Ok(st_db) => station_store::lookup_job_status(st_db.db, jid)
+          Err(e) => Err(e)
+        }
+      }),
+      lookup_job_started_at=Some(fn(jid : String) -> Option[Int64] {
+        match self.store.require_open() {
+          Ok(st_db) => station_store::lookup_job_started_at(st_db.db, jid)
+          Err(_) => None
+        }
+      }),
+    )
+  }
   // Load station-level `disabledRuntimes` from `<data_dir>/config.json`.
   let _ = self.reload_config()
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!

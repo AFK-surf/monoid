@@ -731,6 +731,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   st_made.core.api.hooks.on_session_evict = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
     st_made.sessions_host.evict_session(ctx, st_made, key)
   })
+  st_made.core.api.hooks.on_job_stop = Some(fn(job_id : String) -> Result[Unit, String] {
+    st_made.sessions_host.stop_job(job_id)
+  })
   st_made.core.api.hooks.on_session_warm = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
     st_made.sessions_host.warm_session(ctx, st_made, key)
   })
