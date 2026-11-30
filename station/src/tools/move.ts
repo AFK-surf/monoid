@@ -13,6 +13,7 @@ import { stationLang, tr } from "../ops/i18n.ts";
 import type { CardAt } from "../parts.ts";
 import type { Need } from "../move/module.ts";
 import type { Outcome, Plan, Scheduler, Selection } from "../move/scheduler.ts";
+import type { WorkspaceMoves } from "../move/workspaces.ts";
 import type { Tool } from "./mcp.ts";
 
 type Json = any;
@@ -26,12 +27,14 @@ export const MOVE_TOOL = {
   description:
     "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. " +
     "plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app. " +
-    "back {module, item, to}: back here. status: where each stands. stop: the move under way stops.",
+    "back {module, item, to}: back here. status: where each stands. stop: the move under way stops. " +
+    "workspace (no to): move a chat of this station to another workspace it is in, back: from that one into this chat's; confirmed on a card.",
   inputSchema: {
     type: "object",
     properties: {
       action: { type: "string", enum: ["plan", "move", "back", "status", "stop"] },
       to: { type: "string", description: "The other station: name or id (station_list)." },
+      workspace: { type: "string" },
       module: { type: "string" },
       item: { type: "string" },
       withNeeds: { type: "boolean" },
@@ -47,8 +50,9 @@ export const MOVE_TOOL = {
   },
 };
 
-/// An all-moving asked, waiting for its card's choice.
-type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null };
+/// An all-moving asked, or one chat's move to another workspace of this station (`kind` "workspace": chat `item` from
+/// workspace `from` to `to`), waiting for its card's choice.
+type Ask = { id: string; session: string; ws: string; to: string; toName: string; state: "asked" | "confirmed" | "declined"; thread: number | null; ts: string | null; by: string | null; kind?: "workspace"; item?: string; from?: string; fromName?: string };
 
 export type MoveAsksDeps = {
   data: string;
@@ -76,6 +80,8 @@ export type MoveAsksDeps = {
   /// What a chat's station_move waits for its answer: `what`'s value once settled, or null if it is not within
   /// ANSWER_SOON_MS (it goes on, and the chat is told its answer once it ends). None: waited for to its end.
   soon?: <A>(what: Promise<A>) => Promise<{ value: A } | null>;
+  /// A chat moved to another workspace of this station (`workspace`): none, none is offered.
+  workspaces?: WorkspaceMoves;
 };
 
 /// How long a chat's station_move waits on its answer before saying that it is under way and telling the chat its
@@ -102,6 +108,7 @@ export class MoveAsks {
 
   async settle(): Promise<void> {
     await this.#running?.catch(() => {});
+    await this.#saving.catch(() => {});
     await Promise.all([...this.#later]);
   }
 
@@ -169,6 +176,7 @@ export class MoveAsks {
   /// The tool's work for workspace `ws` (`session`: the chat asking here; null: asked by another station).
   async toolIn(ws: string, session: string | null, args: Json): Promise<Json> {
     this.#d.setWait?.(args.wait !== false);
+    if ((args.action === "move" || args.action === "back") && typeof args.workspace === "string" && args.workspace.trim() !== "") return await this.#askWorkspace(session, ws, args);
     const sel: Selection = { module: typeof args.module === "string" ? args.module : undefined, item: typeof args.item === "string" ? args.item : undefined, withNeeds: args.withNeeds === true, all: args.all === true, arriveStopped: args.arriveStopped === true };
     switch (args.action) {
       case "plan":
@@ -246,15 +254,54 @@ export class MoveAsks {
     return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of the workspace confirms it (${confirm}) in the still.fail app; nothing moves until then. You are told what came of it. The plan: ${planWords(plan, to.name, false)}` };
   }
 
+  /// station_move move or back with `workspace`: chat `args.item` of this station from this chat's workspace `ws` to
+  /// that one (move), or from that one into `ws` (back), asked on a card an owner or admin of both confirms.
+  async #askWorkspace(session: string | null, ws: string, args: Json): Promise<Json> {
+    const moves = this.#d.workspaces;
+    if (moves === undefined) throw new Refused("this station moves no chat between workspaces");
+    if (session === null) throw new Refused("moving a chat to another workspace is confirmed on a card in a chat on the station it is on: ask from a chat there");
+    if (args.to !== undefined || args.all === true) throw new Refused("workspace moves one chat on this station to another workspace it is in: give module \"chats\" and item, without to or all");
+    if (args.module !== undefined && args.module !== "chats") throw new Refused("only a chat moves to another workspace: module \"chats\"");
+    const item = typeof args.item === "string" ? args.item.trim() : "";
+    if (item === "") throw new Refused("item: the session key of the chat to move (chat_list lists them; this chat's own is yours)");
+    const other = moves.place(args.workspace);
+    const here = moves.place(ws);
+    const [from, to] = args.action === "move" ? [here, other] : [other, here];
+    const why = moves.check(item, from.id, to.id);
+    if (why !== null) throw new Refused(why);
+    const lang = stationLang();
+    const a: Ask = { id: `m_${randomBytes(6).toString("hex")}`, session, ws, to: to.id, toName: to.name, state: "asked", thread: null, ts: null, by: null, kind: "workspace", item, from: from.id, fromName: from.name };
+    const confirm = tr(lang, "station.move.ws.card.confirm");
+    const card = {
+      type: "options",
+      options: [
+        { label: confirm, detail: tr(lang, "station.move.ws.card.confirmDetail", { to: to.name }), action: "close", recommended: true },
+        { label: tr(lang, "station.move.card.decline"), detail: tr(lang, "station.move.card.declineDetail"), action: "close" },
+      ],
+      move: { ask: a.id, workspace: to.id, toName: to.name },
+    };
+    const posted = await this.#d.cards.post(session, tr(lang, "station.move.ws.card.title", { chat: item.replace(/^chat:/, ""), from: from.name, to: to.name }), card);
+    a.thread = posted?.thread ?? null;
+    a.ts = posted?.ts ?? null;
+    this.#asks = [...this.#asks.filter((x) => !(x.session === session && x.state === "asked" && x.kind === "workspace" && x.item === item)), a].slice(-50);
+    await this.#save();
+    return { ask: a.id, card: "posted", say: `A card is in this chat: an owner or admin of both ${from.name} and ${to.name} confirms it (${confirm}) in the still.fail app; nothing moves until then. You are told what came of it.` };
+  }
+
   #askAt(card: Json, at: CardAt): Ask | null {
     const id = card?.move?.ask;
     const a = this.#asks.find((x) => x.id === id);
     return a === undefined || a.thread !== at.thread || a.ts !== at.ts ? null : a;
   }
 
-  may(viewer: { role: string; workspace: string | null; email: string }, card: Json, at: CardAt): string | null {
+  may(viewer: { role: string; workspace: string | null; email: string; sub?: string }, card: Json, at: CardAt): string | null {
     const a = this.#askAt(card, at);
     if (a === null) return tr(stationLang(), "station.move.askGone");
+    if (a.kind === "workspace") {
+      const moves = this.#d.workspaces;
+      const why = moves === undefined ? { key: "station.move.askGone" } : moves.mayConfirm({ role: viewer.role, workspace: viewer.workspace, sub: viewer.sub ?? "" }, a.from ?? "", a.to);
+      return why === null ? null : tr(stationLang(), why.key, why.vars);
+    }
     if (!managesStation(viewer) || viewer.workspace !== a.ws) return tr(stationLang(), "station.move.ownersOnly");
     return null;
   }
@@ -263,7 +310,7 @@ export class MoveAsks {
     const a = this.#askAt(card, at);
     if (a === null || a.state !== "asked") return;
     a.by = viewer.email;
-    if (option.trim() !== tr(stationLang(), "station.move.card.confirm")) {
+    if (option.trim() !== tr(stationLang(), a.kind === "workspace" ? "station.move.ws.card.confirm" : "station.move.card.confirm")) {
       a.state = "declined";
       void this.#save();
       this.#d.notify(a.session, `${viewer.email} chose ${option.trim()} on the card: nothing was moved.`);
@@ -271,13 +318,32 @@ export class MoveAsks {
     }
     a.state = "confirmed";
     void this.#save();
+    if (a.kind === "workspace") {
+      const moves = this.#d.workspaces;
+      if (moves === undefined) return;
+      const what = `${viewer.email} confirmed moving chat ${a.item} from workspace ${a.fromName} to ${a.toName}`;
+      this.#running = moves.move(a.item ?? "", a.from ?? "", a.to, viewer.email).then(
+        (out) => this.#d.notify(a.session, `${what}: moved (${out.keys.join(", ")}). Its people are ${a.toName}'s now${out.projectsCleared.length > 0 ? `; its project ${out.projectsCleared.join(", ")} is none of ${a.toName}'s, so it has none now` : ""}. Moving it back is station_move back {module: "chats", item, workspace: "${a.toName}"} from a chat of ${a.fromName}.`),
+        (e) => this.#d.notify(a.session, `${what}, but it did not move: ${(e as Error).message}`),
+      );
+      return;
+    }
     this.#running = this.#d.scheduler.move(a.ws, a.to, { all: true, follow: ["jobs"] }, viewer.email).then(
       (out) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}. ${outcomeWords(out, "moved to", a.toName)}`),
       (e) => this.#d.notify(a.session, `${viewer.email} confirmed moving everything to ${a.toName}, but it did not begin: ${(e as Error).message}`),
     );
   }
 
-  async #save(): Promise<void> {
+  /// The asks written one write after another: two renames onto one file at once fail on Windows (EPERM).
+  #saving: Promise<void> = Promise.resolve();
+
+  #save(): Promise<void> {
+    const next = this.#saving.catch(() => {}).then(() => this.#write());
+    this.#saving = next;
+    return next;
+  }
+
+  async #write(): Promise<void> {
     const path = join(this.#d.data, "move", "asks.json");
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${randomBytes(4).toString("hex")}.tmp`;

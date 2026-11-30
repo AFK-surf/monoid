@@ -55,3 +55,19 @@ How to go about it:
    goes on, one already gone completes there. What came of it is said as it ends.
 
 A station moved whole is still in the workspace afterwards: taking it out is the person's own step in the app.
+
+## Another workspace of this same station
+
+A station can be in several workspaces (its home one and those it joined). A chat of this station moves to another of
+them with `workspace` instead of `to`; nothing leaves the station (files, jobs, history stay), only who sees it changes:
+
+- `move {module: "chats", item: "<session key>", workspace: "<name or id>"}`: a chat of this chat's workspace goes to
+  that one. `back {module: "chats", item, workspace: "<where it is now>"}`: one in that workspace comes into this
+  chat's. Each posts a card in this chat that a person who is an owner or admin of both workspaces confirms in the
+  app; you are told what came of it. One chat per card.
+- Refused, saying what to do: a workspace this station is not in, or the one it is in; a Slack, Feishu or Comma chat
+  (its workspace is its connect's); one handed to or coming from another station, or being moved; one shared with
+  other workspaces; one on an account the target workspace may not use.
+- Its turn is waited for, then it pauses for a moment. Its agent is told once, as its next turn starts, that its memory,
+  team skills, projects and chats are the new workspace's, and that secrets granted before are asked for again. A
+  project the new workspace has not is left behind (the chat has none).

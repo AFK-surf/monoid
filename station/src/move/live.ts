@@ -12,6 +12,9 @@ import { Moves } from "./station.ts";
 import { moveRoutes } from "./routes.ts";
 import { plainStore } from "../vault/plain.ts";
 import { vaultStore } from "../vault/store.ts";
+import { seenDevicesOf } from "../cloud/state.ts";
+import { isKnownProject } from "../sessions/projects.ts";
+import { WorkspaceMoves } from "./workspaces.ts";
 
 type Json = any;
 
@@ -141,7 +144,24 @@ export const MovesLive = Layer.effectDiscard(
     // (the logins changed: what is stopped here for one looked at again, one that came by no move among them)
     const offLogins = agents.config.listen(() => moves.loginsChanged());
     yield* Effect.addFinalizer(() => Effect.sync(offLogins));
+    // (a chat of this station moved to another workspace it is in: station_move with `workspace`)
+    const workspaceMoves = new WorkspaceMoves({
+      store,
+      hub,
+      home: () => cloud.home(),
+      workspaces: () => cloud.fullMemberships().map((m) => ({ id: m.workspace, name: m.workspace_name || m.workspace })),
+      together: (k) => moves.handover.together(moves.handover.chatOf(k)),
+      handing: (k) => moves.handover.moving().some((o) => o.sessions.includes(k)),
+      profiles: () => hub.config().profiles,
+      knownProject: (ws, name) => isKnownProject(hub, null, ws === cloud.home() ? null : ws, name),
+      roleIn: (ws, sub) => {
+        const m = cloud.membership(ws);
+        if (m === null || m.revocations.some((r) => r.kind === "sub" && r.id === sub)) return null;
+        return seenDevicesOf(cloud).roles(ws).get(sub) ?? null;
+      },
+    });
     const asks = new MoveAsks({
+      workspaces: workspaceMoves,
       data, scheduler: moves.scheduler,
       here: () => key.id,
       wsOf: (session) => hub.wsOf(session),

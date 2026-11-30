@@ -301,7 +301,7 @@ async function peerHasProject(
   return { exists: found, ...(uncertain !== undefined ? { uncertain } : {}) };
 }
 
-async function isKnownProject(
+export async function isKnownProject(
   hub: Hub,
   key: string | null,
   ws: string | null,

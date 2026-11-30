@@ -1306,6 +1306,29 @@ export class Store {
     });
   }
 
+  /// Says sessions `keys` (one chat, move/workspaces.ts) are workspace `ws`'s (null: the home one's) from now on, on this
+  /// same station: those in sight here alone (not handed, coming or retired). Their usage follows by the triggers on
+  /// `sessions.ws`; their rows and threads are told changed, so the old workspace's devices drop them (events.ts
+  /// `tellShared`: a row moving between workspaces) and the new one's take them. The keys whose workspace changed.
+  setChatWs(keys: readonly string[], ws: string | null): string[] {
+    return this.#with((changes) => {
+      const moved = this.#tx(() => {
+        const out: string[] = [];
+        for (const key of this.liveOf(keys)) {
+          if (this.#run("UPDATE sessions SET ws = ?1 WHERE key = ?2 AND ws IS NOT ?1", ws, key) > 0) out.push(key);
+        }
+        return out;
+      });
+      for (const key of moved) {
+        this.#wsOf.delete(key);
+        changes.push({ type: "session", key });
+        for (const t of this.sessionThreads(key)) changes.push({ type: "thread", id: t.thread.id, entries: [] });
+      }
+      if (moved.length > 0) this.#sessionWorkspaceChanged();
+      return moved;
+    });
+  }
+
   insertSession(s: NewSession): void {
     s = { ...s, connect: ownName(s.connect) };
     const list = s.profiles !== undefined ? (s.profiles && s.profiles.length > 0 ? s.profiles : null) : (s.profilePinned ? [s.profile] : null);
