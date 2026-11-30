@@ -247,8 +247,10 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
               let _ = ctx.ask_peer_rpc(peer, ws, rpc_req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
             },
             outbox=outbox_opt,
-            ask_outbox_fn=Some(fn(peer : String, ws : String, rpc_req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
-              let _ = ctx.ask_peer_rpc(peer, ws, rpc_req, on_done)
+            ask_outbox_fn=Some(fn(peer : String, ws : String, rpc_req : base_codec::Json, on_done : (RigOutboxSendResult) -> Unit) -> Unit {
+              let _ = ctx.ask_peer_rpc_outcome(peer, ws, rpc_req, fn(o : PeerAskOutcome) -> Unit {
+                on_done(peer_outcome_to_rig_outbox_result(o))
+              })
             }),
           )
           if resp.status == 200 {

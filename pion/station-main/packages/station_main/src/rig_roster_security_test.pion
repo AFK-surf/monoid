@@ -649,14 +649,14 @@ test "R2 P1-1: SQLite rig_adds persistence survives restart and 3 production vou
   let persisted_rows : Map[String, String] = Map::new()
   let mut fail_writes = false
   let attach_backing = fn(a : station_rig::RigAdds) -> Unit {
-    a.set_persistence(
-      fn(w : String, r : String) -> Option[form::Json] {
+    let _ = a.set_persistence(
+      fn(w : String, r : String) -> Result[Option[form::Json], String] {
         match persisted_rows.get(w + "\u{0000}" + r) {
           Some(raw) => match form::parse_json(raw) {
-            Ok(j) => Some(j)
-            Err(_) => None
+            Ok(j) => Ok(Some(j))
+            Err(e) => Err(e)
           }
-          None => None
+          None => Ok(None)
         }
       },
       fn(w : String, r : String, signed : form::Json) -> Result[Unit, String] {
@@ -1331,10 +1331,10 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
   // P2-4: Bounded negative cache avoids repeated SQLite reads AND caps memory at <= 256
   let mut db_reads = 0
   let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
-  adds.set_persistence(
-    fn(_w : String, _r : String) -> Option[form::Json] {
+  let _ = adds.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] {
       db_reads = db_reads + 1
-      None
+      Ok(None)
     },
     fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Ok(()) },
   )
@@ -1346,6 +1346,7 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
     let _ = adds.holds(ws, "fake-rig-" + i.to_string(), "u-alex")
   }
   rsec_assert(adds.missing_len() <= 256, "negative cache strictly bounded at <= 256")
+  rsec_assert(adds.missing_order_len() <= 256, "missing_order strictly bounded at <= 256")
 
   // P2-3: Iterative `rig_meet_pump_with` handles 81 synchronous failures cleanly without stack overflow
   let tracker = RigMeetTracker::new()
@@ -1368,6 +1369,11 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
   let outbox_rows : Array[station_store::RigOutboxRow] = []
   let mut next_n : Int64 = 1L
   let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(w : String, r : String, _add_body : String, kind : String, body : String) -> Result[Unit, String] {
+      outbox_rows.push(station_store::RigOutboxRow::{ n: next_n, ws: w, rig: r, kind: kind, body: body })
+      next_n = next_n + 1L
+      Ok(())
+    },
     enqueue: fn(w : String, r : String, kind : String, body : String) -> Result[Unit, String] {
       outbox_rows.push(station_store::RigOutboxRow::{ n: next_n, ws: w, rig: r, kind: kind, body: body })
       next_n = next_n + 1L
@@ -1390,7 +1396,7 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
       for i in 0..<kept.length() { outbox_rows.push(kept[i]) }
       Ok(())
     },
-    list_targets: fn() -> Result[Array[(String, String)], String] {
+    list_targets: fn(_after_ws : String, _after_rig : String, _limit : Int) -> Result[Array[(String, String)], String] {
       let out : Array[(String, String)] = []
       for i in 0..<outbox_rows.length() {
         out.push((outbox_rows[i].ws, outbox_rows[i].rig))
@@ -1418,8 +1424,8 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
     now_s,
     fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { () },
     outbox=Some(ob),
-    ask_outbox_fn=Some(fn(_p : String, _w : String, _r : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
-      cb(Err("rig offline"))
+    ask_outbox_fn=Some(fn(_p : String, _w : String, _r : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      cb(RigOutboxSendResult::TransientError("rig offline"))
     }),
   )
   rsec_assert(resp.status == 200, "POST /rigs/:id/add succeeds while rig offline")
@@ -1434,12 +1440,12 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
     adds,
     ob,
     fn() -> Double { now_s },
-    fn(peer : String, _w : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    fn(peer : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
       if peer == rig_id && sh_json_str(req, "method") == "rig.added" {
         delivered_pin = sh_json_str(req, "pin")
-        cb(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+        cb(RigOutboxSendResult::Ack)
       } else {
-        cb(Err("unexpected"))
+        cb(RigOutboxSendResult::TransientError("unexpected"))
       }
     },
     fn(_m : String) -> Unit { () },
@@ -1487,4 +1493,296 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
     fn(_m : String) -> Unit { () },
   )
   rsec_assert(reprobed_rig, "meet re-probes rig_id after lock change flips holds to false")
+}
+
+test "R4 closing items: atomic tx rollback, 3-state outbox + delete-err stop + cursor rotation, transient SQL err + missing_order bound, xshare hostKey + Gate 1 xshare.list + rig.proof 512KiB" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r4"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let rig_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(230)
+  let lin_base = rsec_make_key(231)
+  let alex_key = rsec_make_key(240)
+  let alex_base = rsec_make_key(241)
+
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r4-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r4",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 7000L
+  let now_s : Double = 7000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok")]),
+    None,
+    now_s,
+  )
+
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  let http_body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("signed", station_rules_bridge::form_to_base(valid_add)),
+      ("pin", base_codec::json_str("pin-bad")),
+    ]),
+  ).to_bytes()
+
+  // Item 1: Atomic `put_add_and_enqueue` failure returns HTTP 500, does NOT mutate RAM, and does NOT broadcast!
+  let mut bcast_count = 0
+  let failing_ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w : String, _r : String, _ab : String, _k : String, _ob : String) -> Result[Unit, String] {
+      Err("rig_outbox write failed")
+    },
+    enqueue: fn(_w : String, _r : String, _k : String, _b : String) -> Result[Unit, String] { Err("unused") },
+    peek: fn(_w : String, _r : String) -> Result[Option[station_store::RigOutboxRow], String] { Ok(None) },
+    remove: fn(_n : Int64) -> Result[Unit, String] { Ok(()) },
+    list_targets: fn(_aw : String, _ar : String, _l : Int) -> Result[Array[(String, String)], String] { Ok([]) },
+  }
+  let resp_fail = handle_rig_add_http_with(
+    cloud,
+    adds,
+    None,
+    self_id,
+    ws,
+    "u-alex",
+    "member",
+    rig_id,
+    http_body,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { bcast_count = bcast_count + 1 },
+    outbox=Some(failing_ob),
+  )
+  rsec_assert(resp_fail.status == 500, "atomic outbox enqueue failure returns HTTP 500")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "RAM not mutated on atomic tx failure")
+  rsec_assert(bcast_count == 0, "no peer broadcast on atomic tx failure")
+
+  // Item 3: Transient SQLite error in `get_persisted` MUST NOT populate `missing`; recovery admits rig!
+  // Also `set_persistence` reports flush errors instead of swallowing them.
+  let mut sql_busy = true
+  let adds_sql = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let _ = adds_sql.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] {
+      if sql_busy { Err("SQLITE_BUSY") } else { Ok(Some(valid_add)) }
+    },
+    fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Ok(()) },
+  )
+  rsec_assert(!adds_sql.holds(ws, rig_id, "u-alex"), "fails closed during SQLITE_BUSY")
+  rsec_assert(adds_sql.missing_len() == 0 && adds_sql.missing_order_len() == 0, "transient SQL err must not populate missing cache")
+  sql_busy = false
+  rsec_assert(adds_sql.holds(ws, rig_id, "u-alex"), "recovers immediately once SQLite succeeds")
+  // Test `set_persistence` flush error reporting when RAM already holds `valid_add`
+  let flush_errs = adds_sql.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] { Ok(None) },
+    fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Err("disk readonly") },
+  )
+  rsec_assert(flush_errs.length() == 1, "set_persistence returns flush errors instead of swallowing")
+  // Test `missing_order` stays synchronized with `missing` when `take` removes a missing key
+  let adds_ord = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let _ = adds_ord.set_persistence(
+    fn(_w : String, _r : String) -> Result[Option[form::Json], String] { Ok(None) },
+    fn(_w : String, _r : String, _v : form::Json) -> Result[Unit, String] { Ok(()) },
+  )
+  rsec_assert(!adds_ord.holds(ws, rig_id, "u-alex"), "confirmed None populates missing")
+  rsec_assert(adds_ord.missing_len() == 1 && adds_ord.missing_order_len() == 1, "missing and missing_order both 1")
+  rsec_assert(adds_ord.take(ws, rig_id, "u-alex", valid_add) is None, "take succeeds")
+  rsec_assert(adds_ord.missing_len() == 0 && adds_ord.missing_order_len() == 0, "take removes key from both missing and missing_order")
+
+  // Item 2: 3-state `rig_outbox` flush:
+  // (a) PermanentReject on row 1 deletes row 1 and advances FIFO to row 2 (corrected pin) -> delivered!
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"bad\"}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"good\"}" },
+  ]
+  let mut fail_delete = false
+  let ob2 = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w : String, _r : String, _ab : String, _k : String, _ob : String) -> Result[Unit, String] { Ok(()) },
+    enqueue: fn(_w : String, _r : String, _k : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      if fail_delete { return Err("sqlite lock") }
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(after_ws : String, after_rig : String, limit : Int) -> Result[Array[(String, String)], String] {
+      let out : Array[(String, String)] = []
+      for i in 0..<rows.length() {
+        let rw = rows[i].ws
+        let rr = rows[i].rig
+        if after_ws.length() == 0 && after_rig.length() == 0 || rw > after_ws || (rw == after_ws && rr > after_rig) {
+          out.push((rw, rr))
+          if out.length() >= limit { break }
+        }
+      }
+      Ok(out)
+    },
+  }
+  let tracker2 = RigMeetTracker::new()
+  let mut good_pin_delivered = false
+  rig_outbox_flush_one_with(
+    tracker2,
+    cloud,
+    adds_ord,
+    ob2,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      let pin = sh_json_str(req, "pin")
+      if pin == "bad" {
+        cb(RigOutboxSendResult::PermanentReject("pin rejected by rig"))
+      } else if pin == "good" {
+        good_pin_delivered = true
+        cb(RigOutboxSendResult::Ack)
+      } else {
+        cb(RigOutboxSendResult::TransientError("unknown"))
+      }
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(good_pin_delivered && rows.length() == 0, "PermanentReject drops bad head row and delivers corrected row 2")
+
+  // (b) Ack + local delete failure MUST stop flush immediately (never resend in a loop)
+  rows.push(station_store::RigOutboxRow::{ n: 3L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"once\"}" })
+  fail_delete = true
+  let mut send_attempts = 0
+  rig_outbox_flush_one_with(
+    tracker2,
+    cloud,
+    adds_ord,
+    ob2,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p : String, _w : String, _req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
+      send_attempts = send_attempts + 1
+      cb(RigOutboxSendResult::Ack)
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(send_attempts == 1 && rows.length() == 1, "local delete error after Ack stops pump immediately without resending")
+
+  // (c) Keyset cursor rotation across > scan_limit pairs (never starves the last pair)
+  let all_pairs : Array[(String, String)] = [
+    ("ws-a", "rig-1"),
+    ("ws-a", "rig-2"),
+    ("ws-a", "rig-3"),
+    ("ws-b", "rig-1"),
+    ("ws-b", "rig-2"),
+  ]
+  let visited : Array[String] = []
+  let ob_cursor = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w : String, _r : String, _ab : String, _k : String, _ob : String) -> Result[Unit, String] { Ok(()) },
+    enqueue: fn(_w : String, _r : String, _k : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      visited.push(w + "/" + r)
+      Ok(None)
+    },
+    remove: fn(_n : Int64) -> Result[Unit, String] { Ok(()) },
+    list_targets: fn(after_ws : String, after_rig : String, limit : Int) -> Result[Array[(String, String)], String] {
+      let out : Array[(String, String)] = []
+      for i in 0..<all_pairs.length() {
+        let (pw, pr) = all_pairs[i]
+        if (after_ws.length() == 0 && after_rig.length() == 0) || pw > after_ws || (pw == after_ws && pr > after_rig) {
+          out.push((pw, pr))
+          if out.length() >= limit { break }
+        }
+      }
+      Ok(out)
+    },
+  }
+  let tracker_cur = RigMeetTracker::new()
+  rig_outbox_flush_all_with(tracker_cur, cloud, adds_ord, ob_cursor, fn() -> Double { now_s }, fn(_p, _w, _r, _cb) { () }, fn(_m) { () }, scan_limit=2)
+  rig_outbox_flush_all_with(tracker_cur, cloud, adds_ord, ob_cursor, fn() -> Double { now_s }, fn(_p, _w, _r, _cb) { () }, fn(_m) { () }, scan_limit=2)
+  rig_outbox_flush_all_with(tracker_cur, cloud, adds_ord, ob_cursor, fn() -> Double { now_s }, fn(_p, _w, _r, _cb) { () }, fn(_m) { () }, scan_limit=2)
+  rsec_assert(visited.length() == 5 && visited[4] == "ws-b/rig-2", "rotating keyset cursor reaches all pairs beyond scan_limit")
+
+  // Item 4: `xshare_host_station_of` uses key ONLY (ignores value.station spoof) + Gate 1 `xshare.list` + `rig.proof` 512 KiB cap
+  let spoof_state = base_codec::json_obj([
+    (
+      "hosts",
+      base_codec::json_obj([
+        (
+          "ws-own/st-real",
+          base_codec::json_obj([
+            ("station", base_codec::json_str("st-spoof")),
+            ("workspace", base_codec::json_str("ws-ext")),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  rsec_assert(xshare_state_reaches(spoof_state, "st-real", "ws-ext"), "hosts key identity admitted")
+  rsec_assert(!xshare_state_reaches(spoof_state, "st-spoof", "ws-ext"), "hosts value.station spoof rejected")
+  let roster_r4 = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds_ord))
+  let out_fn = Some(fn(p : String, w : String) -> Bool { xshare_state_reaches(spoof_state, p, w) })
+  rsec_assert(
+    authorize_daemon_outbound(roster_r4, "st-real", Some("ws-ext"), "xshare.list", false, outside_reaches=out_fn) == Ok("ws-ext"),
+    "Gate 1 authorizes cross-workspace xshare.list for real host",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_r4, "st-spoof", Some("ws-ext"), "xshare.list", false, outside_reaches=out_fn) is Err(_),
+    "Gate 1 rejects cross-workspace xshare.list for spoofed value.station",
+  )
+
+  // `rig.proof` returning > 512 KiB `add` JSON is refused without admitting the rig
+  let adds_cap = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let tracker_cap = RigMeetTracker::new()
+  let huge_pad = rsec_hex_repeat("ff", 262150) // > 524288 bytes
+  let mut logged_too_large = false
+  rig_meet_look_with(
+    tracker_cap,
+    cloud,
+    adds_cap,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      cb(Ok(base_codec::json_obj([("add", base_codec::json_obj([("pad", base_codec::json_str(huge_pad))]))])))
+    },
+    fn() -> Double { now_s },
+    fn(msg : String) -> Unit {
+      if msg.contains("too large") { logged_too_large = true }
+    },
+  )
+  rsec_assert(logged_too_large && !adds_cap.holds(ws, rig_id, "u-alex"), "rig.proof enforces 512 KiB RIG_SIGNED_MAX")
 }

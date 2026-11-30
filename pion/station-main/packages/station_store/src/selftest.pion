@@ -1693,6 +1693,24 @@ fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
     Ok(None) => ()
     _ => { s3.close(); return Err("rig_outbox row not cleared after delete") }
   }
+  // Verify atomic `put_rig_add_and_enqueue_outbox` + keyset cursor `list_rig_outbox_targets`
+  match s3.put_rig_add_and_enqueue_outbox("ws-1", "rig-b", "{\"body\":{\"v\":3}}", "added", "{\"signed\":{\"v\":3}}") {
+    Ok(_) => ()
+    Err(e) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox failed: " + e.message) }
+  }
+  match s3.put_rig_add_and_enqueue_outbox("ws-2", "rig-c", "{\"body\":{\"v\":4}}", "added", "{\"signed\":{\"v\":4}}") {
+    Ok(_) => ()
+    Err(e) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox #2 failed: " + e.message) }
+  }
+  match s3.list_rig_outbox_targets(limit=1) {
+    Ok(page1) if page1.length() == 1 && page1[0].0 == "ws-1" && page1[0].1 == "rig-b" => {
+      match s3.list_rig_outbox_targets(after_ws=page1[0].0, after_rig=page1[0].1, limit=1) {
+        Ok(page2) if page2.length() == 1 && page2[0].0 == "ws-2" && page2[0].1 == "rig-c" => ()
+        _ => { s3.close(); return Err("keyset cursor page2 mismatch") }
+      }
+    }
+    _ => { s3.close(); return Err("keyset cursor page1 mismatch") }
+  }
   s3.close()
   Ok(())
 }

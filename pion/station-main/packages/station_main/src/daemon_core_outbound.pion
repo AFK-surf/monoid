@@ -257,12 +257,26 @@ fn DaemonLoop::evict_revoked_outbound_conns(self : DaemonLoop, now_s : Double) -
   }
 }
 
-fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit], max_retry_ms : Int64, body_bytes : Option[Bytes], use_v2_bytes : Bool) -> Int64 {
+fn DaemonLoop::enqueue_outbound_inner(
+  self : DaemonLoop,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit],
+  max_retry_ms : Int64,
+  body_bytes : Option[Bytes],
+  use_v2_bytes : Bool,
+  on_ask_outcome : Option[(PeerAskOutcome) -> Unit] = None,
+) -> Int64 {
   let station_key = self.station_key
   let outbound_queue = self.outbound_queue
   if peer.length() == 0 || peer == station_key.id {
     match on_ask_done {
       Some(cb) => cb(Err("invalid peer station id"))
+      None => ()
+    }
+    match on_ask_outcome {
+      Some(cb) => cb(PeerAskOutcome::Transport("invalid peer station id"))
       None => ()
     }
     return 0L
@@ -285,6 +299,10 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
         Some(cb) => cb(Err(msg))
         None => ()
       }
+      match on_ask_outcome {
+        Some(cb) => cb(PeerAskOutcome::Transport(msg))
+        None => ()
+      }
       return 0L
     }
   }
@@ -292,7 +310,8 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
   let now_t = host_shim::now_ms()
   let eff_max = if max_retry_ms > 0L { max_retry_ms } else { TELL_RETRY_MAX_MS }
   let eff_ws_opt : Option[String] = if eff_ws.length() > 0 { Some(eff_ws) } else { ws_opt }
-  let ask_id = if on_ask_done is Some(_) {
+  let is_interactive = on_ask_done is Some(_) || on_ask_outcome is Some(_)
+  let ask_id = if is_interactive {
     let aid = self.next_ask_id
     self.next_ask_id = aid + 1L
     aid
@@ -313,6 +332,7 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
       created_at_ms: now_t,
       max_retry_ms: eff_max,
       on_ask_done: on_ask_done,
+      on_ask_outcome: on_ask_outcome,
       use_v2_bytes: use_v2_bytes || has_bytes,
       has_bytes: has_bytes,
     },
@@ -322,6 +342,10 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
       Some(cb) => cb(Err("outbound peer queue full"))
       None => ()
     }
+    match on_ask_outcome {
+      Some(cb) => cb(PeerAskOutcome::Transport("outbound peer queue full"))
+      None => ()
+    }
     return 0L
   }
   ask_id
@@ -329,6 +353,17 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
 
 fn DaemonLoop::enqueue_tell(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json) -> Unit {
   let _ = self.enqueue_outbound_inner(peer, ws, request, None, 0L, None, false)
+}
+
+fn DaemonLoop::ask_peer_rpc_outcome(
+  self : DaemonLoop,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_done : (PeerAskOutcome) -> Unit,
+  timeout_ms : Int64,
+) -> Int64 {
+  self.enqueue_outbound_inner(peer, ws, request, None, timeout_ms, None, false, on_ask_outcome=Some(on_done))
 }
 
 fn DaemonLoop::ask_peer_rpc(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit, timeout_ms : Int64) -> Int64 {
@@ -995,8 +1030,13 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
   // PR #9132 / #9184 / #9344: never auto-retry non-idempotent outbound write RPCs after payload has been written
   // (prevents duplicate posts/messages/creates/logins), while still allowing pre-send failures to retry.
   if is_no_retry_after_send_method(ob.method) && ob.sent {
+    let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after send (no auto-retry)"
     match ob.on_ask_done {
-      Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after send (no auto-retry)"))
+      Some(cb) => cb(Err(msg))
+      None => ()
+    }
+    match ob.on_ask_outcome {
+      Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
     return
@@ -1004,8 +1044,13 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
   let now_t = host_shim::now_ms()
   let eff_max = if ob.max_retry_ms > 0L { ob.max_retry_ms } else { TELL_RETRY_MAX_MS }
   if now_t - ob.created_at_ms >= eff_max {
+    let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after retries"
     match ob.on_ask_done {
-      Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after retries"))
+      Some(cb) => cb(Err(msg))
+      None => ()
+    }
+    match ob.on_ask_outcome {
+      Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
     return
@@ -1025,13 +1070,19 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
       created_at_ms: ob.created_at_ms,
       max_retry_ms: eff_max,
       on_ask_done: ob.on_ask_done,
+      on_ask_outcome: ob.on_ask_outcome,
       use_v2_bytes: ob.use_v2_bytes,
       has_bytes: ob.has_bytes,
     },
   )
   if !enqueued {
+    let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after retries"
     match ob.on_ask_done {
-      Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after retries"))
+      Some(cb) => cb(Err(msg))
+      None => ()
+    }
+    match ob.on_ask_outcome {
+      Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
   }

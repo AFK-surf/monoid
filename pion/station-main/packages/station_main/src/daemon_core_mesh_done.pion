@@ -756,6 +756,10 @@ fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
                     Some(cb) => cb(Err(msg))
                     None => ()
                   }
+                  match ob.on_ask_outcome {
+                    Some(cb) => cb(PeerAskOutcome::Transport(msg))
+                    None => ()
+                  }
                 }
                 Ok(_) => {
                   ob.stream_id = Some(sid)
@@ -933,6 +937,10 @@ fn DaemonLoop::on_mesh_out_read_done(self : DaemonLoop, owner_id : Int, kind : I
           (hooks.on_outbound_reply)(ctx, ob.method, ob.ref_id, until_opt)
           match ob.on_ask_done {
             Some(cb) => if ob.method == "share.copilotLease" { cb(copilot_mesh_reply(reply_str)) } else { cb(self.parse_ask_reply(reply_str)) }
+            None => ()
+          }
+          match ob.on_ask_outcome {
+            Some(cb) => cb(parse_peer_ask_outcome(reply_str))
             None => ()
           }
         }

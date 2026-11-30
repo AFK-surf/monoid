@@ -82,7 +82,9 @@ pub struct RigAddsDeps {
   pub on_changed : () -> Unit
   pub crypto : RigCrypto
   /// Optional persistent backing store (`rig_adds` SQLite table in production).
-  pub get_persisted : Option[(String, String) -> Option[form::Json]]
+  /// `get_persisted` returns `Ok(Some(json))` if present, `Ok(None)` if confirmed absent,
+  /// or `Err(msg)` on transient storage errors (which MUST NOT populate the negative cache).
+  pub get_persisted : Option[(String, String) -> Result[Option[form::Json], String]]
   pub put_persisted : Option[(String, String, form::Json) -> Result[Unit, String]]
 }
 
@@ -94,7 +96,7 @@ pub struct RigAdds {
   checked : Map[String, CachedHold]
   missing : Map[String, Bool]
   missing_order : Array[String]
-  mut get_persisted_override : Option[(String, String) -> Option[form::Json]]
+  mut get_persisted_override : Option[(String, String) -> Result[Option[form::Json], String]]
   mut put_persisted_override : Option[(String, String, form::Json) -> Result[Unit, String]]
 }
 
@@ -112,17 +114,19 @@ pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
 
 /// Attach (or replace) SQLite persistence callbacks after the primary store opens (`on_predecessor_gone`).
 /// Clears verification & negative-lookup caches so persisted rows on disk are evaluated fresh,
-/// and flushes any pre-existing in-memory `stored` entries to the newly attached store.
+/// flushes any pre-existing in-memory `stored` entries to the newly attached store, and returns
+/// any flush error messages (empty array on full success) so callers never silently swallow failures.
 pub fn RigAdds::set_persistence(
   self : RigAdds,
-  get_fn : (String, String) -> Option[form::Json],
+  get_fn : (String, String) -> Result[Option[form::Json], String],
   put_fn : (String, String, form::Json) -> Result[Unit, String],
-) -> Unit {
+) -> Array[String] {
   self.get_persisted_override = Some(get_fn)
   self.put_persisted_override = Some(put_fn)
   self.checked.clear()
   self.missing.clear()
   self.missing_order.clear()
+  let errs : Array[String] = []
   let ks = self.stored.keys()
   for i in 0..<ks.length() {
     let k = ks[i]
@@ -138,16 +142,37 @@ pub fn RigAdds::set_persistence(
       let rig_id = k.slice(nul_idx + 1, k.length())
       match self.stored.get(k) {
         Some(v) => {
-          let _ = put_fn(ws, rig_id, v)
+          match put_fn(ws, rig_id, v) {
+            Ok(_) => ()
+            Err(e) => errs.push("flush rig_add (" + ws + ", " + rig_id + ") failed: " + e)
+          }
         }
         None => ()
       }
     }
   }
+  errs
 }
 
 fn add_key(ws : String, rig_id : String) -> String {
   ws + "\u{0000}" + rig_id
+}
+
+fn RigAdds::remove_missing(self : RigAdds, k : String) -> Unit {
+  if !self.missing.contains(k) {
+    return
+  }
+  self.missing.remove(k)
+  let kept : Array[String] = []
+  for i in 0..<self.missing_order.length() {
+    if self.missing_order[i] != k {
+      kept.push(self.missing_order[i])
+    }
+  }
+  self.missing_order.clear()
+  for i in 0..<kept.length() {
+    self.missing_order.push(kept[i])
+  }
 }
 
 fn RigAdds::record_missing(self : RigAdds, k : String) -> Unit {
@@ -197,13 +222,18 @@ pub fn RigAdds::get(self : RigAdds, ws : String, rig_id : String) -> Option[form
   match loader {
     Some(load_fn) => {
       match load_fn(ws, rig_id) {
-        Some(v) => {
+        Ok(Some(v)) => {
           self.stored.set(k, v)
-          self.missing.remove(k)
+          self.remove_missing(k)
           Some(v)
         }
-        None => {
+        Ok(None) => {
+          // Only confirmed absence populates the bounded negative cache.
           self.record_missing(k)
+          None
+        }
+        Err(_) => {
+          // Transient SQLite/IO error: fail closed for this lookup WITHOUT caching negative state.
           None
         }
       }
@@ -213,13 +243,15 @@ pub fn RigAdds::get(self : RigAdds, ws : String, rig_id : String) -> Option[form
 }
 
 ///| Verify and store a rig add proof for `(ws, rig_id)`. Returns `None` on success or `Some(why)`.
-///| Persists to SQLite (when wired) BEFORE mutating in-memory `stored` so disk failures fail closed.
+///| Persists to SQLite (when wired, or via `persist_override` for an atomic multi-table tx)
+///| BEFORE mutating in-memory `stored` so disk failures fail closed without half-persisted state.
 pub fn RigAdds::take(
   self : RigAdds,
   ws : String,
   rig_id : String,
   rig_owner : String,
   signed_json : form::Json,
+  persist_override : Option[(String, String, form::Json) -> Result[Unit, String]] = None,
 ) -> Option[String] {
   let (lock_state, _) = match (self.deps.lock_for)(ws) {
     Some(pair) => pair
@@ -239,9 +271,12 @@ pub fn RigAdds::take(
     Some(w) => return Some(w)
     None => ()
   }
-  let saver = match self.put_persisted_override {
+  let saver = match persist_override {
     Some(f) => Some(f)
-    None => self.deps.put_persisted
+    None => match self.put_persisted_override {
+      Some(f) => Some(f)
+      None => self.deps.put_persisted
+    }
   }
   match saver {
     Some(save_fn) => {
@@ -254,7 +289,7 @@ pub fn RigAdds::take(
   }
   let k = add_key(ws, rig_id)
   self.stored.set(k, signed_json)
-  self.missing.remove(k)
+  self.remove_missing(k)
   self.checked.remove(k)
   (self.deps.on_changed)()
   None
@@ -351,4 +386,8 @@ pub fn RigAdds::checked_len(self : RigAdds) -> Int {
 
 pub fn RigAdds::missing_len(self : RigAdds) -> Int {
   self.missing.length()
+}
+
+pub fn RigAdds::missing_order_len(self : RigAdds) -> Int {
+  self.missing_order.length()
 }

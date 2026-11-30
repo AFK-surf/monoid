@@ -39,25 +39,20 @@ struct WholeDaemonRuntime {
   mut read_sid : Int64
 }
 
-fn xshare_host_station_of(key : String, h : base_codec::Json) -> String {
-  // 1:1 with Node `station/src/xshare/index.ts` `hostKey(key, h)[1]`:
-  // keys are `<own_ws>/<host_station>` (or legacy `<host_station>`).
-  match live_json_str_f(h, "station") {
-    Some(s) if s.length() > 0 => s
-    _ => {
-      let mut slash_idx = -1
-      for i in 0..<key.length() {
-        if key.code_unit_at(i) == 47 {
-          slash_idx = i
-          break
-        }
-      }
-      if slash_idx >= 0 {
-        key.slice(slash_idx + 1, key.length())
-      } else {
-        key
-      }
+fn xshare_host_station_of(key : String) -> String {
+  // 1:1 with Node `station/src/xshare/index.ts:207-211` `hostKey(key, h)[1]`:
+  // keys are `<own_ws>/<host_station>` (or legacy `<host_station>`); value fields are never trusted for identity.
+  let mut slash_idx = -1
+  for i in 0..<key.length() {
+    if key.code_unit_at(i) == 47 {
+      slash_idx = i
+      break
     }
+  }
+  if slash_idx >= 0 {
+    key.slice(slash_idx + 1, key.length())
+  } else {
+    key
   }
 }
 
@@ -71,7 +66,7 @@ pub fn xshare_state_reaches(state : base_codec::Json, target : String, ws : Stri
     Some(base_codec::Json::Obj(fs)) => {
       for i in 0..<fs.length() {
         let (hk, hv) = fs[i]
-        let h_st = xshare_host_station_of(hk, hv)
+        let h_st = xshare_host_station_of(hk)
         let h_ws = match live_json_str_f(hv, "workspace") { Some(s) => s, None => "" }
         if h_st == target && h_ws == ws {
           return true
@@ -115,8 +110,8 @@ pub fn xshare_state_has_peer(state : base_codec::Json, peer : String) -> Bool {
   match base_codec::json_get(state, "hosts") {
     Some(base_codec::Json::Obj(fs)) => {
       for i in 0..<fs.length() {
-        let (hk, hv) = fs[i]
-        if xshare_host_station_of(hk, hv) == peer {
+        let (hk, _) = fs[i]
+        if xshare_host_station_of(hk) == peer {
           return true
         }
       }

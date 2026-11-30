@@ -621,6 +621,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     },
     enqueue_tell_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json) -> Unit { lp.enqueue_tell(a0, a1, a2) },
     ask_peer_rpc_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (Result[base_codec::Json, String]) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc(a0, a1, a2, a3, a4) },
+    ask_peer_rpc_outcome_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (PeerAskOutcome) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc_outcome(a0, a1, a2, a3, a4) },
     ask_peer_rpc_v2_bytes_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : PeerBytesSource, a4 : (Int, Int64) -> Int64, a5 : Int64, a6 : (Result[base_codec::Json, String]) -> Unit) -> Int64 { lp.ask_peer_rpc_v2_bytes_impl(a0, a1, a2, a3, a4, a5, a6) },
     ask_peer_rpc_v2_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (Result[base_codec::Json, String]) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc_v2(a0, a1, a2, a3, a4) },
     ask_peer_rpc_with_bytes_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : Bytes, a4 : (Result[base_codec::Json, String]) -> Unit, a5 : Int64) -> Int64 { lp.ask_peer_rpc_with_bytes(a0, a1, a2, a3, a4, a5) },

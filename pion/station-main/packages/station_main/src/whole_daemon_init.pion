@@ -1018,7 +1018,10 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
       ) {
         Ok(_) => {
           let _ = read_opened.fetch_add(1)
-          attach_rig_adds_sqlite_persistence(ctx.rig_adds, st.core)
+          let flush_errs = attach_rig_adds_sqlite_persistence(ctx.rig_adds, st.core)
+          for fi in 0..<flush_errs.length() {
+            ctx.log("[rigs] " + flush_errs[fi])
+          }
           rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
           rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {

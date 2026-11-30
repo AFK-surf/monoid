@@ -2302,11 +2302,62 @@ pub fn Store::delete_rig_outbox(
   })
 }
 
-/// List distinct `(ws, rig)` pairs currently having pending rows in `rig_outbox` (bounded).
+/// Atomically upsert `rig_adds` AND enqueue the matching `rig_outbox` row inside a single write transaction.
+/// If either write fails, the whole transaction rolls back so neither table is left half-persisted.
+pub fn Store::put_rig_add_and_enqueue_outbox(
+  self : Store,
+  ws : String,
+  rig : String,
+  add_body : String,
+  outbox_kind : String,
+  outbox_body : String,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_put_rig_add_and_outbox", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run(
+      "INSERT INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(add_body)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    if outbox_kind == "settings" {
+      match t.run(
+        "DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'settings'",
+        [base_codec::json_str(ws), base_codec::json_str(rig)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match t.run(
+      "INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(outbox_kind), base_codec::json_str(outbox_body)],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// List distinct `(ws, rig)` pairs currently having pending rows in `rig_outbox` after `(after_ws, after_rig)` (keyset cursor).
 pub fn Store::list_rig_outbox_targets(
   self : Store,
+  after_ws : String = "",
+  after_rig : String = "",
+  limit : Int = 256,
 ) -> Result[Array[(String, String)], sql_db::SqlError] {
-  match self.db.all("SELECT DISTINCT ws, rig FROM rig_outbox ORDER BY ws, rig LIMIT 256", []) {
+  let eff_limit = if limit > 0 { limit } else { 256 }
+  let sql = if after_ws.length() > 0 || after_rig.length() > 0 {
+    "SELECT DISTINCT ws, rig FROM rig_outbox WHERE (ws > ?1 OR (ws = ?1 AND rig > ?2)) ORDER BY ws, rig LIMIT ?3"
+  } else {
+    "SELECT DISTINCT ws, rig FROM rig_outbox ORDER BY ws, rig LIMIT ?1"
+  }
+  let params = if after_ws.length() > 0 || after_rig.length() > 0 {
+    [base_codec::json_str(after_ws), base_codec::json_str(after_rig), sql_db::int64_to_json(eff_limit.to_int64())]
+  } else {
+    [sql_db::int64_to_json(eff_limit.to_int64())]
+  }
+  match self.db.all(sql, params) {
     Ok(rows) => {
       let out : Array[(String, String)] = []
       for i in 0..<rows.length() {
