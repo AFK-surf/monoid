@@ -1416,6 +1416,7 @@ pub fn carry_place(
   placed : Option[String],
   projects : Bool,
   allowed_rooms : Option[Map[String, String]] = None,
+  allowed_workspaces : Option[Map[String, String]] = None,
   allowed_transcripts : Option[Array[String]] = None,
 ) -> Result[js_json::JValue, String] {
   let text = match files.read(index_path) {
@@ -1512,7 +1513,7 @@ pub fn carry_place(
     made_out: made_out,
     aside: aside,
   }
-  let res = carry_place_body(placing, data, index, from, projects, allowed_rooms, allowed_transcripts)
+  let res = carry_place_body(placing, data, index, from, projects, allowed_rooms, allowed_workspaces, allowed_transcripts)
   match made_out {
     Some(w) => w.close()
     None => ()
@@ -1531,6 +1532,7 @@ fn carry_place_body(
   from : String,
   projects : Bool,
   allowed_rooms : Option[Map[String, String]],
+  allowed_workspaces : Option[Map[String, String]],
   allowed_transcripts : Option[Array[String]],
 ) -> Result[js_json::JValue, String] {
   let files = p.files
@@ -1572,9 +1574,17 @@ fn carry_place_body(
       )
     }
     let room : Option[String] = if projects {
-      match session_room {
-        Some(sr) => Some(files.real_of(files.join([sr, "workspace"])))
-        None => Some(files.real_of(moved(files, text_or(jval_get(s, "workspace"), ""), was, data)))
+      let ws_override : Option[String] = match allowed_workspaces {
+        Some(aw_map) => aw_map.get(s_key)
+        None => None
+      }
+      match ws_override {
+        Some(ws) if ws != "" => Some(files.real_of(files.resolve(ws)))
+        _ =>
+        match session_room {
+          Some(sr) => Some(files.real_of(files.join([sr, "workspace"])))
+          None => Some(files.real_of(moved(files, text_or(jval_get(s, "workspace"), ""), was, data)))
+        }
       }
     } else {
       None

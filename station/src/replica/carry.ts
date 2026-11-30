@@ -302,6 +302,7 @@ export const gatherSoon = (
 
 export type PlaceAuth = {
   allowedRooms?: Record<string, string>;
+  allowedWorkspaces?: Record<string, string>;
   allowedTranscripts?: readonly string[];
 };
 
@@ -327,6 +328,7 @@ export const placeSoon = (
       placed,
       projects,
       ...(auth?.allowedRooms !== undefined ? { allowedRooms: auth.allowedRooms } : {}),
+      ...(auth?.allowedWorkspaces !== undefined ? { allowedWorkspaces: auth.allowedWorkspaces } : {}),
       ...(auth?.allowedTranscripts !== undefined ? { allowedTranscripts: [...auth.allowedTranscripts] } : {}),
     },
     undefined,

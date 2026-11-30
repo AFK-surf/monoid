@@ -581,8 +581,21 @@ fn handle_carry_line(client : builders_core::ShellClient, sep : String, line : S
         }
         _ => None
       }
+      let allowed_workspaces : Option[Map[String, String]] = match jval_get(ask, "allowedWorkspaces") {
+        Some(js_json::JValue::Obj(entries)) => {
+          let m : Map[String, String] = Map::new()
+          for i in 0..<entries.length() {
+            match text_of(Some(entries[i].1)) {
+              Some(v) => m.set(js_json::sanitize_str(entries[i].0), v)
+              None => ()
+            }
+          }
+          Some(m)
+        }
+        _ => None
+      }
       let allowed_transcripts = texts("allowedTranscripts")
-      carry_place(files, data_dir, index, from, text("made"), text("aside"), text("placed"), yes("projects"), allowed_rooms=allowed_rooms, allowed_transcripts=allowed_transcripts)
+      carry_place(files, data_dir, index, from, text("made"), text("aside"), text("placed"), yes("projects"), allowed_rooms=allowed_rooms, allowed_workspaces=allowed_workspaces, allowed_transcripts=allowed_transcripts)
     }
     Some("preview") => {
       let data_dir = match need("dataDir") {

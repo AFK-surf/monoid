@@ -76,7 +76,7 @@ import type { ChatEvent, ChatSurface, InboundFile, InboundMessage, ModelChoice, 
 import { toolStatus } from "./chat.ts";
 import { type Connect, type HubConfig, type Profile, allowedIn, profilesFor, runtimeNamed, runtimeTitle, sameModel } from "./config.ts";
 import { FEW_MOST, USED_WITHIN_MS, candidates as modelsRun, few } from "./model-choice.ts";
-import { CHAT_KEY, INTERNAL_CONNECT, type InternalChat, nextTsAt } from "./internal.ts";
+import { CHAT_KEY, INTERNAL_CONNECT, type InternalChat, nextTsAt, sessionRoomDirOf } from "./internal.ts";
 import { LiveHub } from "./live.ts";
 import type { Jobs } from "./neighbours.ts";
 import { agentHomePaths, workspaceAgentHome, workspaceAgentHomePath } from "./agent-home.ts";
@@ -2655,8 +2655,13 @@ export class Hub {
     const boundFits = boundIds !== null ? fits.filter((p) => boundIds.includes(p.id) && serves(p, model)) : [];
     const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
     const profile = boundFits.length === 1 ? boundFits[0]! : this.accounts.pick(boundFits.length > 0 ? boundFits : fits, model, false);
-    const dir = scope === "thread" && message ? `${message.channel}-${message.threadTs.replace(".", "-")}` : key.slice(connect.id.length + 1);
-    const workspace = join(config.dataDir, "sessions", connect.id, dir, "workspace");
+    const roomDir = sessionRoomDirOf(
+      config.dataDir,
+      key,
+      scope === "thread" && message ? { connect: connect.id, channel: message.channel, threadTs: message.threadTs } : null,
+    );
+    if (roomDir === null) throw new Error(`unsafe session room directory for key ${key}`);
+    const workspace = join(roomDir, "workspace");
     await Promise.all([mkdir(workspace, { recursive: true }), mkdir(join(config.dataDir, "repos"), { recursive: true })]);
     // (made meanwhile by what was waiting on the same key: as it is)
     if (this.store.getSession(key) !== null) return;

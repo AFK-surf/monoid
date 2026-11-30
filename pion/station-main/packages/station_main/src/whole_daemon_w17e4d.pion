@@ -2079,6 +2079,16 @@ fn w17e4d_handle_restore_item_bytes(
         Ok(p) => p
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
+      match w17e4d_batch_sha256_prefix(b) {
+        Some(prefix) => {
+          let actual = crypto::sha256_hex(plain)
+          if !actual.starts_with(prefix) {
+            fail_copies_restore_job(ctx, st, "restored batch sha256 prefix mismatch for " + b, "error")
+            return
+          }
+        }
+        None => ()
+      }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, job.gen, "log", b])
       match station_whole::rep_write_binary_atomic(dst, plain) {
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
@@ -2143,6 +2153,38 @@ fn w17e4d_handle_restore_item_bytes(
   }
 }
 
+/// Extract the 8-char lowercase hex SHA-256 prefix from a replica batch filename
+/// (`<from>-<to>-<8hex>.zst` or `.jsonl`), mirroring `copies.ts`.
+pub fn w17e4d_batch_sha256_prefix(name : String) -> Option[String] {
+  let stem = if name.ends_with(".zst") {
+    name.slice(0, name.length() - 4)
+  } else if name.ends_with(".jsonl") {
+    name.slice(0, name.length() - 6)
+  } else {
+    return None
+  }
+  let parts = stem.split("-")
+  if parts.length() != 3 {
+    return None
+  }
+  let p = parts[2]
+  if p.length() != 8 {
+    return None
+  }
+  let pb = p.to_bytes()
+  if pb.length() != 8 {
+    return None
+  }
+  for i in 0..<8 {
+    let b = pb[i].to_int()
+    let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+    if !ok {
+      return None
+    }
+  }
+  Some(p)
+}
+
 /// Determine whether an S3 restore item is streamed directly to disk via `Sfb1StreamOpener` + `write_at`
 /// (true for batches, chat attachments, and transcripts — zero 64 MiB cap / zero whole-object RAM buffer)
 /// vs. small JSON metadata (`Head`, `ManifestRoot`, `ManifestLeaf`).
@@ -2154,7 +2196,7 @@ fn w17e4d_s3_item_stream_spec(
 ) -> Option[(String, String, Option[String])] {
   match item {
     RestoreFetchItem::Batch(b) =>
-    Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), None))
+    Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), w17e4d_batch_sha256_prefix(b)))
     RestoreFetchItem::ChatFile(h) =>
     Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
     RestoreFetchItem::TranscriptFile(h) =>
@@ -2284,6 +2326,18 @@ fn w17e4d_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : Co
             if job.kept_offset >= total_sz || chunk.length() == 0 {
               let mut hash_mismatch = false
               match (it, job.kept_hasher) {
+                (RestoreFetchItem::Batch(b), Some(h)) => {
+                  match w17e4d_batch_sha256_prefix(b) {
+                    Some(prefix) => {
+                      if !h.finalize_hex().starts_with(prefix) {
+                        let _ = station_sys::unlink(part_p)
+                        fail_copies_restore_job(ctx, st, "restored batch sha256 prefix mismatch for " + b, "error")
+                        return
+                      }
+                    }
+                    None => ()
+                  }
+                }
                 (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
                   if h.finalize_hex() != expected_h {
                     let _ = station_sys::unlink(part_p)
@@ -3731,6 +3785,18 @@ pub fn w17e4d_handle_role_done(
                 }
                 let mut s3_hash_mismatch = false
                 match (it, job.s3_hasher) {
+                  (RestoreFetchItem::Batch(b), Some(h)) => {
+                    match w17e4d_batch_sha256_prefix(b) {
+                      Some(prefix) => {
+                        if !h.finalize_hex().starts_with(prefix) {
+                          let _ = station_sys::unlink(part_p)
+                          fail_copies_restore_job(ctx, st, "restored batch sha256 prefix mismatch for " + b, "error")
+                          return true
+                        }
+                      }
+                      None => ()
+                    }
+                  }
                   (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
                     if h.finalize_hex() != expected_h {
                       let _ = station_sys::unlink(part_p)

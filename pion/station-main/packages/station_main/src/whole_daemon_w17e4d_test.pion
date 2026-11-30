@@ -508,3 +508,30 @@ test "wave17e4d: R4 history.json Node schema, rollback holdAuto guard, Windows a
     panic("matching (channel, base_url) feed must be accepted")
   }
 }
+
+test "R4-P2: w17e4d batch 8-hex sha256 prefix extraction and stream spec wiring" {
+  match w17e4d_batch_sha256_prefix("0000000001-0000000005-a1b2c3d4.zst") {
+    Some(p) => if p != "a1b2c3d4" { panic("wrong prefix: " + p) }
+    None => panic("expected valid 8-hex prefix for .zst batch")
+  }
+  match w17e4d_batch_sha256_prefix("0000000001-0000000005-deadbeef.jsonl") {
+    Some(p) => if p != "deadbeef" { panic("wrong prefix: " + p) }
+    None => panic("expected valid 8-hex prefix for .jsonl batch")
+  }
+  if w17e4d_batch_sha256_prefix("0000000001-0000000005-ZZZZZZZZ.zst").is_some() {
+    panic("uppercase/non-hex prefix must not match")
+  }
+  if w17e4d_batch_sha256_prefix("bad-name.zst").is_some() {
+    panic("malformed batch name must return None")
+  }
+  let payload = "tampered-batch-bytes".to_bytes()
+  let actual = crypto::sha256_hex(payload)
+  let wrong_prefix = if actual.starts_with("00000000") { "ffffffff" } else { "00000000" }
+  if actual.starts_with(wrong_prefix) {
+    panic("expected mismatching prefix")
+  }
+  match w17e4d_s3_item_stream_spec("/", "/tmp/stage", "g1", RestoreFetchItem::Batch("0000000001-0000000002-" + wrong_prefix + ".zst")) {
+    Some((_, _, Some(expected_p))) => if expected_p != wrong_prefix { panic("stream spec must carry batch sha256 prefix") }
+    _ => panic("stream spec must enable sha256 prefix verification for Batch items")
+  }
+}

@@ -819,6 +819,18 @@ async fn replica_carry(host : @host.Host, sep : String) -> Unit {
           }
           _ => None
         }
+        let allowed_workspaces : Map[String, String]? = match ask.get("allowedWorkspaces") {
+          Some(Obj(entries)) => {
+            let m : Map[String, String] = Map([])
+            for e in entries {
+              if e.1 is Str(v) {
+                m[@jsjson.sanitize_str(e.0)] = v
+              }
+            }
+            Some(m)
+          }
+          _ => None
+        }
         let allowed_transcripts = texts("allowedTranscripts")
         Ok(
           @replica.carry_place(
@@ -832,6 +844,7 @@ async fn replica_carry(host : @host.Host, sep : String) -> Unit {
             text("placed"),
             yes("projects"),
             allowed_rooms?,
+            allowed_workspaces?,
             allowed_transcripts?,
           ),
         )

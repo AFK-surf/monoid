@@ -554,25 +554,79 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
   guard self.under_of(resolved_root, resolved_path) is Some(rel) else { return false }
   let parts = self.segments(rel)
   let path_key = self.key(resolved_path)
-  for tok in allowed {
-    if tok == "" {
+  for raw in allowed {
+    if raw == "" || has_nul(raw) {
       continue
     }
-    let tok_key = self.key(tok)
-    if self.within(resolved_path, tok) || path_key.has_prefix(tok_key) {
+    if raw.has_prefix("codex-id:") {
+      let cid = raw.view(start_offset=9).to_string()
+      if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && parts[0] == "transcripts" && parts[1] == "codex" {
+        let base = parts[parts.length() - 1]
+        if base == "\{cid}.jsonl" ||
+          base == "\{cid}.jsonl.zst" ||
+          base.has_suffix("-\{cid}.jsonl") ||
+          base.has_suffix("-\{cid}.jsonl.zst") {
+          return true
+        }
+      }
+      continue
+    }
+    let allowed_abs = if self.absolute(raw) { self.resolve(raw) } else { self.resolve_in(resolved_root, raw) }
+    if self.under_of(resolved_root, allowed_abs) is None {
+      continue
+    }
+    // Exact normalized path match OR strict directory-component containment (never bare string prefix).
+    if self.key(allowed_abs) == path_key || self.within(resolved_path, allowed_abs) {
       return true
     }
-    for seg in parts {
-      if seg == tok ||
-        seg == "\{tok}.jsonl" ||
-        seg == "\{tok}.json" ||
-        seg == "\{tok}.db" ||
-        seg == "\{tok}.db-wal" ||
-        seg == "\{tok}.pbtxt" ||
-        seg.has_prefix("\{tok}.") ||
-        seg.has_prefix("\{tok}-") {
-        return true
+  }
+  false
+}
+
+///|
+/// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
+/// (each root is a thread's authorized session room or external session workspace), with zero symlinks from that
+/// root down to the file and `real_of(path)` staying within `real_of(root)`.
+fn Files::export_attachment_allowed(self : Files, path : String, allowed_roots : Array[String]) -> Bool {
+  if path == "" || has_nul(path) || !self.absolute(path) || allowed_roots.length() == 0 {
+    return false
+  }
+  let resolved_path = self.resolve(path)
+  guard self.lstat(resolved_path) is Some(("file", _, _, _)) else { return false }
+  for raw_root in allowed_roots {
+    if raw_root == "" || has_nul(raw_root) || !self.absolute(raw_root) {
+      continue
+    }
+    let resolved_root = self.resolve(raw_root)
+    guard self.under_of(resolved_root, resolved_path) is Some(rel) && rel != "" else { continue }
+    let parts = self.segments(rel)
+    if parts.length() == 0 {
+      continue
+    }
+    let mut bad = false
+    let mut cur = resolved_root
+    for pi in 0..<parts.length() {
+      let seg = parts[pi]
+      if seg == "" || seg == "." || seg == ".." || has_nul(seg) {
+        bad = true
+        break
       }
+      cur = self.join([cur, seg])
+      if pi + 1 < parts.length() {
+        if !(self.lstat(cur) is Some(("dir", _, _, _))) {
+          bad = true
+          break
+        }
+      } else if !(self.lstat(cur) is Some(("file", _, _, _))) {
+        bad = true
+        break
+      }
+    }
+    if bad {
+      continue
+    }
+    if self.within(self.real_of(resolved_path), self.real_of(resolved_root)) {
+      return true
     }
   }
   false
@@ -1863,6 +1917,7 @@ pub fn carry_place(
   placed : String?,
   projects : Bool,
   allowed_rooms? : Map[String, String],
+  allowed_workspaces? : Map[String, String],
   allowed_transcripts? : Array[String],
 ) -> JValue raise {
   let files : Files = { host, sep }
@@ -1947,9 +2002,17 @@ pub fn carry_place(
     }
     // (a chat handed over: its Claude transcripts under the project of its room here as the runtime sees it)
     let room = if projects {
-      match session_room {
-        Some(sr) => Some(files.real_of(files.join([sr, "workspace"])))
-        None => Some(files.real_of(moved(files, text_of(get(s, "workspace")).unwrap_or(""), was, data)))
+      let ws_override = match allowed_workspaces {
+        Some(aw_map) => aw_map.get(s_key)
+        None => None
+      }
+      match ws_override {
+        Some(ws) if ws != "" => Some(files.real_of(files.resolve(ws)))
+        _ =>
+          match session_room {
+            Some(sr) => Some(files.real_of(files.join([sr, "workspace"])))
+            None => Some(files.real_of(moved(files, text_of(get(s, "workspace")).unwrap_or(""), was, data)))
+          }
       }
     } else {
       None

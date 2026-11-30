@@ -1470,26 +1470,103 @@ pub fn Files::transcript_path_allowed(
   let parts = self.segments(rel)
   let path_key = self.key(resolved_path)
   for i in 0..<allowed.length() {
-    let tok = allowed[i]
-    if tok == "" {
+    let raw = allowed[i]
+    if raw == "" || has_nul(raw) {
       continue
     }
-    let tok_key = self.key(tok)
-    if self.within(resolved_path, tok) || str_has_prefix(path_key, tok_key) {
+    if str_has_prefix(raw, "codex-id:") {
+      let cid = str_slice(raw, 9, raw.to_bytes().length())
+      if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && parts[0] == "transcripts" && parts[1] == "codex" {
+        let base = parts[parts.length() - 1]
+        if base == cid + ".jsonl" ||
+        base == cid + ".jsonl.zst" ||
+        str_has_suffix(base, "-" + cid + ".jsonl") ||
+        str_has_suffix(base, "-" + cid + ".jsonl.zst") {
+          return true
+        }
+      }
+      continue
+    }
+    let allowed_abs = if self.absolute(raw) {
+      self.resolve(raw)
+    } else {
+      self.resolve_in(resolved_root, raw)
+    }
+    if self.under_of(resolved_root, allowed_abs) is None {
+      continue
+    }
+    // Exact normalized path match OR strict directory-component containment (never bare string prefix).
+    if self.key(allowed_abs) == path_key || self.within(resolved_path, allowed_abs) {
       return true
     }
+  }
+  false
+}
+
+/// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
+/// (each root is a thread's authorized session room or external session workspace), with zero symlinks from that
+/// root down to the file and `real_of(path)` staying within `real_of(root)`.
+pub fn Files::export_attachment_allowed(
+  self : Files,
+  path : String,
+  allowed_roots : Array[String],
+) -> Bool {
+  if path == "" || has_nul(path) || !self.absolute(path) || allowed_roots.length() == 0 {
+    return false
+  }
+  let resolved_path = self.resolve(path)
+  match self.lstat(resolved_path) {
+    Some(("file", _, _, _)) => ()
+    _ => return false
+  }
+  for ri in 0..<allowed_roots.length() {
+    let raw_root = allowed_roots[ri]
+    if raw_root == "" || has_nul(raw_root) || !self.absolute(raw_root) {
+      continue
+    }
+    let resolved_root = self.resolve(raw_root)
+    let rel = match self.under_of(resolved_root, resolved_path) {
+      Some(r) => if r != "" { r } else { continue }
+      None => continue
+    }
+    let parts = self.segments(rel)
+    if parts.length() == 0 {
+      continue
+    }
+    let mut bad = false
+    let mut cur = resolved_root
     for pi in 0..<parts.length() {
       let seg = parts[pi]
-      if seg == tok ||
-      seg == tok + ".jsonl" ||
-      seg == tok + ".json" ||
-      seg == tok + ".db" ||
-      seg == tok + ".db-wal" ||
-      seg == tok + ".pbtxt" ||
-      str_has_prefix(seg, tok + ".") ||
-      str_has_prefix(seg, tok + "-") {
-        return true
+      if seg == "" || seg == "." || seg == ".." || has_nul(seg) {
+        bad = true
+        break
       }
+      cur = self.join([cur, seg])
+      if pi + 1 < parts.length() {
+        match self.lstat(cur) {
+          Some(("dir", _, _, _)) => ()
+          _ => {
+            bad = true
+            break
+          }
+        }
+      } else {
+        match self.lstat(cur) {
+          Some(("file", _, _, _)) => ()
+          _ => {
+            bad = true
+            break
+          }
+        }
+      }
+    }
+    if bad {
+      continue
+    }
+    let real_root = self.real_of(resolved_root)
+    let real_file = self.real_of(resolved_path)
+    if self.within(real_file, real_root) {
+      return true
     }
   }
   false

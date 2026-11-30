@@ -169,6 +169,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
   }
   let d = @sql.Db::attach(host, db_path, wait=30000)
   let mut rows : JValue = Obj([])
+  let mut stripped_missing = 0
   let body = async fn() {
     d.exec("CREATE TABLE IF NOT EXISTS replica_restored (origin TEXT NOT NULL, gen TEXT NOT NULL, at INTEGER NOT NULL, rows TEXT NOT NULL, PRIMARY KEY (origin, gen))")
     match d.all("SELECT rows FROM replica_restored WHERE origin = ? AND gen = ?", [s(origin), s(gen)]) {
@@ -359,6 +360,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                 if cpaths.length() == 0 {
                   continue
                 }
+                let row_r = field_num(crow, "r")
                 let tid = field_num(crow, "thread")
                 let s_rows = d.all("SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?", [Json::number(tid)])
                 let allowed_rooms : Array[String] = []
@@ -372,6 +374,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                     }
                   }
                 }
+                let strip_set : Set[String] = Set::new()
                 for cpath in cpaths {
                   if has_nul(cpath) {
                     fail("unsafe restored attachment path containing NUL")
@@ -380,7 +383,8 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                   let shape_res : Result[String, Error] = try Ok(files.valid_restore_attachment_shape(data_dir, cpath)) catch { e => Err(e) }
                   match shape_res {
                     Ok(shaped_path) =>
-                      if allowed_rooms.length() > 0 && !has_external_ws {
+                      // Always enforce internal room boundary even on mixed (internal + external workspace) threads.
+                      if allowed_rooms.length() > 0 {
                         let mut matched_room = false
                         if files.session_room_of_path(data_dir, shaped_path) is Some(ar) {
                           for r in allowed_rooms {
@@ -394,12 +398,25 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                           fail("unsafe restored attachment outside thread session room: \{shaped_path}")
                         }
                       }
-                    Err(e) =>
-                      if !(has_external_ws && files.session_room_of_path(data_dir, cpath) is None) {
-                        if f_hit || files.session_room_of_path(data_dir, cpath) is Some(_) {
-                          raise e
-                        }
+                    Err(e) => {
+                      if files.session_room_of_path(data_dir, cpath) is Some(_) {
+                        raise e
                       }
+                      if f_hit && !has_external_ws {
+                        raise e
+                      }
+                      // Strip untrusted/external local attachment path before commit so subsequent export can never read it.
+                      strip_set.add(cpath)
+                      if f_hit {
+                        ignore(d.run("DELETE FROM replica_restore_files WHERE path = ?", [s(cpath)]))
+                        stripped_missing += 1
+                      }
+                    }
+                  }
+                }
+                if strip_set.length() > 0 {
+                  if strip_untrusted_attachment_paths(field_text(crow, "attachments"), strip_set) is Some(cleaned) {
+                    ignore(d.run("UPDATE \{ctable} SET attachments = ? WHERE rowid = ?", [s(cleaned), Json::number(row_r)]))
                   }
                 }
               }
@@ -425,7 +442,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
     // The files the rows still name, where they say, a page of rows at a time.
     d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID")
     let mut placed = 0
-    let mut missing = 0
+    let mut missing = stripped_missing
     let named_files = match d.all("SELECT COUNT(*) AS n FROM replica_restore_files", []) {
       [r, ..] => field_num(r, "n").to_int()
       _ => 0
@@ -759,4 +776,47 @@ pub async fn take_back(host : @host.Host, sep : String, data : String, db : Stri
     files.remove(restore, recursive=true)
   }
   Some(ready)
+}
+
+///|
+fn strip_untrusted_attachment_paths(raw_json : String, strip_set : Set[String]) -> String? {
+  if raw_json == "" || raw_json == "[]" {
+    return None
+  }
+  let parsed = try Some(@jsjson.parse(raw_json)) catch { _ => None }
+  guard parsed is Some(Arr(items)) else { return None }
+  let mut changed = false
+  let out : Array[JValue] = []
+  for item in items {
+    match item {
+      Obj(entries) => {
+        let mut hit = false
+        for e in entries {
+          if e.0 == "path" && e.1 is Str(p) && strip_set.contains(p) {
+            hit = true
+          }
+        }
+        if hit {
+          changed = true
+          let next_entries : Array[(String, JValue)] = []
+          for e in entries {
+            if e.0 == "path" {
+              next_entries.push(("path", str("")))
+            } else {
+              next_entries.push(e)
+            }
+          }
+          out.push(Obj(next_entries))
+        } else {
+          out.push(item)
+        }
+      }
+      _ => out.push(item)
+    }
+  }
+  if changed {
+    Some(stringify(Arr(out)))
+  } else {
+    None
+  }
 }

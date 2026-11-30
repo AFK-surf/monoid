@@ -1325,10 +1325,56 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(kept)
   }
   let files_said : Array[(String, Array[String])] = []
+  let files_said_roots : Map[String, Array[String]] = Map::new()
+  let thread_roots : Map[String, Array[String]] = Map::new()
+  let roots_of_thread = fn(thread : Double) -> Array[String] {
+    let tkey = js_json::num_text(thread)
+    match thread_roots.get(tkey) {
+      Some(rs) => return rs
+      None => ()
+    }
+    let out_roots : Array[String] = []
+    match self.db.all_ordered(
+      "SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
+      [sql_db::double_to_json(thread)],
+    ) {
+      Ok(rows) => {
+        for ri in 0..<rows.length() {
+          let r = row_of_ordered(rows[ri])
+          let sws = text_or(jval_get(r, "workspace"), "")
+          if sws != "" {
+            match self.files.session_room_of_path(self.data_dir, sws) {
+              Some(room) => arr_push_unique_str(out_roots, room)
+              None => arr_push_unique_str(out_roots, self.files.resolve(sws))
+            }
+          }
+        }
+      }
+      Err(_) => ()
+    }
+    thread_roots.set(tkey, out_roots)
+    out_roots
+  }
   let attached = fn(ws : String, row : js_json::JValue) -> Unit {
     let paths = attached_paths(row)
+    if paths.length() == 0 {
+      return
+    }
+    let troots = roots_of_thread(num_of(jval_get(row, "thread")))
     for pi in 0..<paths.length() {
       let path = paths[pi]
+      let rkey = ws + "\u{0}" + path
+      let existing = match files_said_roots.get(rkey) {
+        Some(xs) => xs
+        None => {
+          let xs : Array[String] = []
+          files_said_roots.set(rkey, xs)
+          xs
+        }
+      }
+      for ri in 0..<troots.length() {
+        arr_push_unique_str(existing, troots[ri])
+      }
       let mut found_idx = -1
       for i in 0..<files_said.length() {
         if files_said[i].0 == ws {
@@ -2123,6 +2169,13 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Err(e) => return Err(e.message)
       }
       if already {
+        continue
+      }
+      let allowed_roots = match files_said_roots.get(ws + "\u{0}" + path) {
+        Some(rs) => rs
+        None => []
+      }
+      if !self.files.export_attachment_allowed(path, allowed_roots) {
         continue
       }
       let hashed_opt = match self.hashed(path) {

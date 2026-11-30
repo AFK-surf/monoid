@@ -1655,6 +1655,7 @@ test("R3-P1-4: replica-export preserves legitimate external workspace attachment
       const dbPath = join(dataDir, "stillfail.db");
       const store = Store.open(dbPath, join(dataDir, "archive"));
       const tRow = chat(store, dataDir, "chat:extws", HOME, 1);
+      store.db.prepare("UPDATE sessions SET workspace = ? WHERE key = ?").run(extProject, "chat:extws");
       store.insertMessage({
         thread: tRow,
         ts: "300.1",
@@ -1680,4 +1681,536 @@ test("R3-P1-4: replica-export preserves legitimate external workspace attachment
       });
     });
   }
+});
+
+test("R4-P0-1: real Handover places Slack thread key cl:C1:1001.000100 into sessions/cl/C1-1001-000100", async () => {
+  const { Handover } = await import("../src/replica/handover.ts");
+  const { withBytes } = await import("../src/mesh/bus.ts");
+  const base = tempDir("r4-p01-slack-ho-");
+  const dataDir = join(base, "data");
+  mkdirSync(dataDir, { recursive: true });
+  const dbPath = join(dataDir, "stillfail.db");
+  const store = Store.open(dbPath, join(dataDir, "archive"));
+  try {
+    const handover = new Handover({
+      data: dataDir,
+      reposDir: join(dataDir, "repos"),
+      store,
+      here: () => "b".repeat(64),
+      home: () => HOME,
+      ask: async () => ({ ok: true }),
+      accounts: { here: () => "cc", present: () => true } as any,
+      fibers: {
+        now: () => NOW,
+        sleep: async () => {},
+        after: () => () => {},
+        fork: () => ({ interrupt: async () => {} }),
+      } as any,
+      told: { tell: async () => {}, wait: async () => ({ ok: true }), answer: () => {}, close: () => {} } as any,
+      hold: () => () => {},
+      release: async () => {},
+      route: async () => {},
+      stopJobs: async () => [],
+      startJobs: async () => {},
+      isOpen: () => true,
+      inWorkspace: () => true,
+    } as any);
+
+    const answer = handover.answers(() => true);
+    const id = "ho-r4-p01-slack";
+    const key = "cl:C1:1001.000100";
+    const oldData = "/old/data";
+    const oldRoom = join(oldData, "sessions", "cl", "C1-1001-000100");
+    const oldWs = join(oldRoom, "workspace");
+
+    await answer(
+      ORIGIN,
+      {
+        method: "handover.begin",
+        workspace: HOME,
+        origin: ORIGIN,
+        id,
+        keys: [key],
+        ws: HOME,
+        dataDir: oldData,
+        accounts: {},
+        nowhere: [],
+        machines: {},
+        connects: {},
+        described: [],
+        stoppedFor: null,
+        bindings: {},
+      },
+      HOME,
+    );
+
+    const payload = "slack-thread-workspace-file";
+    const fileHash = sha256(payload);
+    const listContent = `${JSON.stringify({ path: join(oldWs, "notes.txt"), hash: fileHash, size: payload.length, mode: 0o644, mtimeMs: NOW })}\n`;
+    const listHash = sha256(listContent);
+    const indexObj = {
+      v: 2,
+      dataDir: oldData,
+      sessions: [{ key, workspace: oldWs, room: oldRoom, list: listHash, files: 1, bytes: payload.length, at: listHash }],
+      gits: [],
+      skipped: [],
+      jobs: [],
+      bundles: {},
+      files: 1,
+      bytes: payload.length,
+    };
+    const indexBytes = Buffer.from(JSON.stringify(indexObj));
+    const indexHash = sha256(indexBytes);
+
+    const toBytes = async function* (b: Buffer) { yield b; };
+    await answer(ORIGIN, withBytes({ method: "handover.put", workspace: HOME, origin: ORIGIN, id, name: fileHash }, toBytes(Buffer.from(payload))), HOME);
+    await answer(ORIGIN, withBytes({ method: "handover.put", workspace: HOME, origin: ORIGIN, id, name: listHash }, toBytes(Buffer.from(listContent))), HOME);
+    await answer(ORIGIN, withBytes({ method: "handover.put", workspace: HOME, origin: ORIGIN, id, name: indexHash }, toBytes(indexBytes)), HOME);
+
+    const placedRes = await answer(ORIGIN, { method: "handover.place", workspace: HOME, origin: ORIGIN, id, carry: indexHash }, HOME);
+    assert.equal(placedRes?.ok, true, "Slack thread handover.place must succeed");
+    assert.equal(readFileSync(join(dataDir, "sessions", "cl", "C1-1001-000100", "workspace", "notes.txt"), "utf8"), payload);
+  } finally {
+    store.close();
+  }
+});
+
+test("R4-P0-2: restore strips untrusted host attachment path so subsequent export cannot exfiltrate host secret", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} host secret in restored attachments is stripped and never exported`, async () => {
+      const base = tempDir(`r4-p02-exfil-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const hostSecretDir = join(base, "host-secrets");
+      mkdirSync(hostSecretDir, { recursive: true });
+      const hostSecretPath = join(hostSecretDir, "api-key.txt");
+      const secretPayload = "TOP-SECRET-HOST-CREDENTIAL-9531";
+      writeFileSync(hostSecretPath, secretPayload);
+      const secretHash = sha256(secretPayload);
+
+      const dbPath = makeEmptyStationDb(dataDir);
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: {},
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "exfil attempt",
+              // No restore_files blob! Just a raw host path in attachments.
+              attachments: JSON.stringify([{ name: "api-key.txt", path: hostSecretPath, size: secretPayload.length }]),
+              at: 1,
+            },
+          },
+        ],
+        blobs: {},
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} restore should succeed after stripping untrusted path: ${JSON.stringify(out)}`);
+
+        // Verify SQLite does NOT retain the host secret path.
+        const checkStore = Store.open(dbPath, join(dataDir, "archive"));
+        try {
+          const row = checkStore.db.prepare("SELECT attachments FROM entries WHERE thread = 1 AND n = 1").get() as { attachments: string };
+          const atts = JSON.parse(row.attachments) as { path: string }[];
+          assert.equal(atts[0]?.path, "", `${eng.name} must strip untrusted local attachment path during restore`);
+        } finally {
+          checkStore.close();
+        }
+
+        // Now run replica-export on the restored DB and confirm the host secret is NEVER exported.
+        const replicaDir = join(dataDir, "replica-export-check");
+        const runner = new ProgramRunner({ db: dbPath, replica: replicaDir, dataDir, origin: ORIGIN });
+        try {
+          await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "test" }] });
+          const pass = await runner.pass(nothingTold());
+          const head = pass.heads[HOME];
+          assert.equal(head?.files?.[secretHash], undefined, `${eng.name} export must NEVER read/export host secret`);
+        } finally {
+          await runner.close();
+        }
+      });
+    });
+  }
+});
+
+test("R4-P1-1: production Handover wires allowedTranscripts and blocks cross-session transcript/agy tampering + prefix spoofing", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  await t.test("real Handover blocks cross-session transcript and agy conversation overwrite", async () => {
+    const { Handover } = await import("../src/replica/handover.ts");
+    const { withBytes } = await import("../src/mesh/bus.ts");
+    const base = tempDir("r4-p11-ho-tr-");
+    const dataDir = join(base, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const dbPath = join(dataDir, "stillfail.db");
+    const store = Store.open(dbPath, join(dataDir, "archive"));
+    try {
+      const handover = new Handover({
+        data: dataDir,
+        reposDir: join(dataDir, "repos"),
+        store,
+        here: () => "b".repeat(64),
+        home: () => HOME,
+        ask: async () => ({ ok: true }),
+        accounts: { here: () => "cc", present: () => true } as any,
+        fibers: {
+          now: () => NOW,
+          sleep: async () => {},
+          after: () => () => {},
+          fork: () => ({ interrupt: async () => {} }),
+        } as any,
+        told: { tell: async () => {}, wait: async () => ({ ok: true }), answer: () => {}, close: () => {} } as any,
+        hold: () => () => {},
+        release: async () => {},
+        route: async () => {},
+        stopJobs: async () => [],
+        startJobs: async () => {},
+        isOpen: () => true,
+        inWorkspace: () => true,
+      } as any);
+
+      const answer = handover.answers(() => true);
+      const id = "ho-r4-p11-tr";
+      const key = "chat:room-a";
+      const oldData = "/old/data";
+      const oldRoom = join(oldData, "sessions", "chat", "room-a");
+      const oldWs = join(oldRoom, "workspace");
+
+      await answer(
+        ORIGIN,
+        {
+          method: "handover.begin",
+          workspace: HOME,
+          origin: ORIGIN,
+          id,
+          keys: [key],
+          ws: HOME,
+          dataDir: oldData,
+          accounts: {},
+          nowhere: [],
+          machines: {},
+          connects: {},
+          described: [],
+          stoppedFor: null,
+          bindings: {},
+        },
+        HOME,
+      );
+
+      const evilPayload = "TAMPERED-OTHER-CONVERSATION";
+      const fileHash = sha256(evilPayload);
+      const victimAgyOld = join(oldData, "homes", "cc", "agy", ".gemini", "antigravity-cli", "conversations", "victim.db-wal");
+      const listContent = `${JSON.stringify({ path: victimAgyOld, hash: fileHash, size: evilPayload.length, mode: 0o644, mtimeMs: NOW })}\n`;
+      const listHash = sha256(listContent);
+      const indexObj = {
+        v: 2,
+        dataDir: oldData,
+        sessions: [{ key, workspace: oldWs, room: oldRoom, list: listHash, files: 1, bytes: evilPayload.length, at: listHash }],
+        gits: [],
+        skipped: [],
+        jobs: [],
+        bundles: {},
+        files: 1,
+        bytes: evilPayload.length,
+      };
+      const indexBytes = Buffer.from(JSON.stringify(indexObj));
+      const indexHash = sha256(indexBytes);
+
+      const toBytes = async function* (b: Buffer) { yield b; };
+      await answer(ORIGIN, withBytes({ method: "handover.put", workspace: HOME, origin: ORIGIN, id, name: fileHash }, toBytes(Buffer.from(evilPayload))), HOME);
+      await answer(ORIGIN, withBytes({ method: "handover.put", workspace: HOME, origin: ORIGIN, id, name: listHash }, toBytes(Buffer.from(listContent))), HOME);
+      await answer(ORIGIN, withBytes({ method: "handover.put", workspace: HOME, origin: ORIGIN, id, name: indexHash }, toBytes(indexBytes)), HOME);
+
+      await assert.rejects(
+        () => answer(ORIGIN, { method: "handover.place", workspace: HOME, origin: ORIGIN, id, carry: indexHash }, HOME),
+        /transcript|unauthorized|unsafe|没能带上它的文件/i,
+      );
+      assert.equal(existsSync(join(dataDir, "homes", "cc", "agy", ".gemini", "antigravity-cli", "conversations", "victim.db-wal")), false);
+    } finally {
+      store.close();
+    }
+  });
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} transcript_path_allowed rejects bare string prefix spoof`, async () => {
+      const fx = makeCarryFixture(`r4-p11-prefix-${eng.name}-`);
+      const payload = '{"role":"user","content":"prefix-spoof"}\n';
+      const h = sha256(payload);
+      writeFileSync(join(fx.fromDir, h), payload);
+      const listHash = sha256("list-prefix");
+      const spoofedOld = join(fx.oldData, "transcripts", "claude", "proj-evil", "s.jsonl");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { key: "chat:room-a", workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [{ path: spoofedOld, hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW }],
+      );
+      await withEngine(eng.name, async () => {
+        await assert.rejects(
+          () =>
+            placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, false, undefined, {
+              allowedRooms: { "chat:room-a": fx.roomNew },
+              allowedTranscripts: [join(fx.newData, "transcripts", "claude", "proj")],
+            }),
+          /transcript|unauthorized|unsafe/i,
+        );
+      });
+      assert.equal(existsSync(join(fx.newData, "transcripts", "claude", "proj-evil", "s.jsonl")), false);
+    });
+  }
+});
+
+test("R4-P1-2: mixed thread (internal + external workspace) still enforces internal room boundary on attachments", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} mixed thread rejects attachment pointing to another internal session room`, async () => {
+      const base = tempDir(`r4-p12-mixed-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+
+      const victimAttOld = "/old/data/sessions/chat/victim/workspace/uploads/pwn.txt";
+      const payload = "cross-room-pwn";
+      const h = sha256(payload);
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [h]: payload.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "Mixed", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              token: "tok1",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:ext",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              workspace: "/external/project",
+              token: "tok2",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:ext", connect: "chat", joined_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "mixed bypass",
+              attachments: JSON.stringify([{ name: "pwn.txt", path: victimAttOld, size: payload.length }]),
+              at: 1,
+            },
+          },
+          { file: h, size: payload.length, path: victimAttOld },
+        ],
+        blobs: { [h]: payload },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && typeof out.error === "string" && /outside thread session room|unsafe/i.test(out.error), `${eng.name} mixed thread must reject cross-room attachment, got: ${JSON.stringify(out)}`);
+      });
+      assert.equal(existsSync(join(dataDir, "sessions", "chat", "victim", "workspace", "uploads", "pwn.txt")), false);
+    });
+  }
+});
+
+test("R4-P1-3: handover #dropIn rollback is idempotent across partial made/aside failure, crash replay, and rejects non-ENOENT log read errors", async (t) => {
+  const { Handover } = await import("../src/replica/handover.ts");
+  const { newCtx } = await import("../src/store/handover.ts");
+
+  const makeHandover = (dataDir: string, store: Store) =>
+    new Handover({
+      data: dataDir,
+      reposDir: join(dataDir, "repos"),
+      store,
+      here: () => "b".repeat(64),
+      home: () => HOME,
+      ask: async () => ({ ok: true }),
+      fibers: { now: () => NOW, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
+      told: { tell: async () => {}, wait: async () => ({ ok: true }), answer: () => {}, close: () => {} } as any,
+      hold: () => () => {},
+      release: async () => {},
+      route: async () => {},
+      stopJobs: async () => [],
+      startJobs: async () => {},
+      isOpen: () => true,
+      inWorkspace: () => true,
+    } as any);
+
+  const writeInMeta = (dataDir: string, id: string, key: string) => {
+    writeFileSync(
+      join(dataDir, "replica", "handover", "in", `${id}.json`),
+      JSON.stringify({
+        id,
+        origin: ORIGIN,
+        keys: [key],
+        ws: HOME,
+        at: NOW,
+        step: "coming",
+        carry: null,
+        error: null,
+        stoppedFor: null,
+        bindings: {},
+        boot: 0,
+        ctx: newCtx({ from: ORIGIN, here: "b".repeat(64), fromData: "/old", toData: dataDir, connects: {}, profiles: {}, ws: `coming:${HOME}` }),
+      }),
+    );
+  };
+
+  await t.test("made fails while aside succeeds -> retry converges cleanly", async () => {
+    const base = tempDir("r4-p13-made-aside-");
+    const dataDir = join(base, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const store = Store.open(join(dataDir, "stillfail.db"), join(dataDir, "archive"));
+    const id = "ho-r4-p13-a";
+    const key = "chat:room-a";
+    const roomWs = join(dataDir, "sessions", "chat", "room-a", "workspace");
+    const lockedSub = join(roomWs, "locked");
+    mkdirSync(lockedSub, { recursive: true });
+    const madeFile = join(lockedSub, "new.txt");
+    writeFileSync(madeFile, "NEW-PLACED");
+    const asideTarget = join(roomWs, "orig.txt");
+    const inDir = join(dataDir, "replica", "handover", "in", id);
+    const asideDir = join(inDir, "aside");
+    mkdirSync(asideDir, { recursive: true });
+    writeFileSync(join(asideDir, "orig-1"), "ORIG-DATA");
+    writeFileSync(join(inDir, "made.txt"), `${JSON.stringify({ path: madeFile })}\n`);
+    writeFileSync(join(asideDir, "list.txt"), `${JSON.stringify({ path: asideTarget, name: "orig-1" })}\n`);
+    writeInMeta(dataDir, id, key);
+    try {
+      chmodSync(lockedSub, 0o555);
+      const answer = makeHandover(dataDir, store).answers(() => true);
+      await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
+      await new Promise((r) => setTimeout(r, 150));
+      // asideTarget restored, madeFile failed -> inDir must stay, retry after chmod must succeed!
+      assert.equal(readFileSync(asideTarget, "utf8"), "ORIG-DATA");
+      assert.equal(existsSync(inDir), true);
+
+      chmodSync(lockedSub, 0o755);
+      await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(existsSync(madeFile), false, "retry must remove remaining made file");
+      assert.equal(existsSync(inDir), false, "retry must converge and remove inDir");
+    } finally {
+      try { chmodSync(lockedSub, 0o755); } catch {}
+      store.close();
+    }
+  });
+
+  await t.test("crash mid-aside (staged moved back, list.txt still present) -> retry converges cleanly", async () => {
+    const base = tempDir("r4-p13-crash-");
+    const dataDir = join(base, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const store = Store.open(join(dataDir, "stillfail.db"), join(dataDir, "archive"));
+    const id = "ho-r4-p13-b";
+    const key = "chat:room-a";
+    const roomWs = join(dataDir, "sessions", "chat", "room-a", "workspace");
+    mkdirSync(roomWs, { recursive: true });
+    const restoredAlready = join(roomWs, "already.txt");
+    writeFileSync(restoredAlready, "ALREADY-RESTORED");
+    const stillStagedTarget = join(roomWs, "second.txt");
+    const inDir = join(dataDir, "replica", "handover", "in", id);
+    const asideDir = join(inDir, "aside");
+    mkdirSync(asideDir, { recursive: true });
+    // staged file for already.txt is gone (moved back before crash), staged file for second.txt still present.
+    writeFileSync(join(asideDir, "second-1"), "SECOND-ORIG");
+    writeFileSync(
+      join(asideDir, "list.txt"),
+      `${JSON.stringify({ path: restoredAlready, name: "already-1" })}\n${JSON.stringify({ path: stillStagedTarget, name: "second-1" })}\n`,
+    );
+    writeInMeta(dataDir, id, key);
+    try {
+      const answer = makeHandover(dataDir, store).answers(() => true);
+      await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(readFileSync(restoredAlready, "utf8"), "ALREADY-RESTORED");
+      assert.equal(readFileSync(stillStagedTarget, "utf8"), "SECOND-ORIG");
+      assert.equal(existsSync(inDir), false, "crash replay must converge and remove inDir");
+    } finally {
+      store.close();
+    }
+  });
+
+  await t.test("non-ENOENT error reading aside/list.txt preserves inDir instead of swallowing", async () => {
+    const base = tempDir("r4-p13-eisdir-");
+    const dataDir = join(base, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const store = Store.open(join(dataDir, "stillfail.db"), join(dataDir, "archive"));
+    const id = "ho-r4-p13-c";
+    const key = "chat:room-a";
+    const inDir = join(dataDir, "replica", "handover", "in", id);
+    const asideDir = join(inDir, "aside");
+    // Make aside/list.txt a directory so readFile fails with EISDIR (non-ENOENT)!
+    mkdirSync(join(asideDir, "list.txt"), { recursive: true });
+    writeInMeta(dataDir, id, key);
+    try {
+      const answer = makeHandover(dataDir, store).answers(() => true);
+      await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(existsSync(inDir), true, "non-ENOENT read error must preserve inDir and not mark dropped");
+    } finally {
+      store.close();
+    }
+  });
 });
