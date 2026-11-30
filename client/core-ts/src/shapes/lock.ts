@@ -98,6 +98,7 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["upgrade", opt("LockUpgrade"), { doc: "The upgrade of safe mode (its chain handed over to its people's own logs) not finished, on the owner's device\nthat is to finish it: what it waits for, or its button (views/lock.ts `upgradeOf`). None elsewhere, while it is on its\nway, and once done; none from a core of before." }],
     ["rootText", opt("String"), { said: true, doc: "An upgraded workspace, to an owner who is not the person who turned it on: that only that person turns it\noff or on again, and the way out (shown where turning it off or on would be)." }],
     ["onAgainText", opt("String"), { doc: "An upgraded workspace that is off, to the person who turned it on: the button that turns it on again\n(`lock.open`)." }],
+    ["legacyOrigin", opt("String"), { doc: "An upgraded workspace whose safe mode is on and still pins a legacy still.fail origin (`app.still.fail`,\n`app.youdid.wtf`, `ember.3720.org`), to the person who turned it on (`lock.switchToMonoid`). Absent otherwise." }],
   ], { doc: "The workspace's security mode, its lock (the `lock` topic; client/core-ts/src/views/lock.ts)." }),
   LockUpgrade: struct([
     ["titleText", "String"],
@@ -154,6 +155,8 @@ export const LOCK_SHAPES: Record<string, Shape> = {
     ["showing", "bool", { doc: "It shows a code for this device now (to type here)." }],
     ["kind", "String", { doc: "What it is, for its mark: `phone`, `computer`." }],
     ["nameText", "String", { said: true, doc: "Which machine it is, as people know it (LockDevice `nameText`)." }],
+    ["appText", opt("String"), { said: true, doc: "The app it runs (still.fail 桌面版, monoid 桌面版, …), so the user knows which installed app will show the approval code." }],
+    ["ownerText", opt("String"), { said: true, doc: "When the approver belongs to another workspace member (an owner or admin approving a new member), their name or email." }],
     ["lastSeen", opt("i64"), { client: opt("I54"), doc: "When it last asked the cloud for a credential (s)." }],
   ], { doc: "A trusted device that may approve this one, which this one dials while it waits: those showing a code\nfirst, then the most lately used." }),
   LockPair: struct([

@@ -2333,6 +2333,67 @@ pub fn CloudStore::left_joined(self : CloudStore, ws : String) -> Unit {
   self.plane_lock_seqs.remove(ws)
 }
 
+pub let MONOID_ORIGIN : String = "https://app.monoid.build"
+
+fn trim_trailing_slashes(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 && s.code_unit_at(end - 1) == 47 {
+    end = end - 1
+  }
+  if end == s.length() { s } else { s.slice(0, end) }
+}
+
+pub fn is_legacy_stillfail_origin(origin : String) -> Bool {
+  let norm = trim_trailing_slashes(origin)
+  norm == "https://app.still.fail" ||
+  norm == "https://app.youdid.wtf" ||
+  norm == "https://ember.3720.org"
+}
+
+/// Switch a legacy still.fail station's cloud origin to monoid (`https://app.monoid.build`),
+/// persisting `cloud.json`. Returns `Ok(true)` if updated, `Ok(false)` if already on monoid,
+/// or `Err((status, msg))` on validation / eligibility / IO errors.
+pub fn CloudStore::switch_to_monoid_origin(
+  self : CloudStore,
+  target : String,
+) -> Result[Bool, (Int, String)] {
+  if target != MONOID_ORIGIN {
+    return Err((400, "origin: expected " + MONOID_ORIGIN))
+  }
+  match self.state {
+    None => Err((409, "cannot"))
+    Some(s) => {
+      if self.removed() {
+        return Err((409, "cannot"))
+      }
+      let is_stillfail = match s.provider {
+        None => true
+        Some(Provider::Stillfail) => true
+        Some(_) => false
+      }
+      if !is_stillfail {
+        return Err((409, "cannot"))
+      }
+      let cur = trim_trailing_slashes(s.origin)
+      if cur == MONOID_ORIGIN {
+        return Ok(false)
+      }
+      if !is_legacy_stillfail_origin(cur) {
+        return Err((409, "cannot"))
+      }
+      let prev = s.origin
+      s.origin = MONOID_ORIGIN
+      match self.save_state() {
+        Ok(_) => Ok(true)
+        Err(e) => {
+          s.origin = prev
+          Err((500, e))
+        }
+      }
+    }
+  }
+}
+
 pub fn CloudStore::save_state(self : CloudStore) -> Result[Unit, String] {
   match self.state {
     Some(s) => {

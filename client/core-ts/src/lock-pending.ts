@@ -33,7 +33,7 @@ export const cloudSilent = (): CoreError => new CoreError("cloud_silent", t("cor
 /// (a person's lock bound, their devices kept to it, an entry of this device's signed again): kept and brought, not
 /// shown. `handOver`: the statements of a handover and its `moved` (安全模式的升级); `enable`: a moved workspace turned on
 /// again.
-export type Act = "removeDevice" | "renew" | "approve" | "addMember" | "setRole" | "removeMember" | "protectStation" | "removeStation" | "disable" | "handOver" | "enable";
+export type Act = "removeDevice" | "renew" | "approve" | "addMember" | "setRole" | "removeMember" | "protectStation" | "removeStation" | "disable" | "handOver" | "enable" | "switchToMonoid";
 
 /// One pending entry. `id`: the hash of the entry as first signed, the same while it is signed again (`entry` the one
 /// brought now). `name`: what it is about, as the person knows it then; `role` a role given, in words. `at` when it was

@@ -1531,6 +1531,25 @@ fn ops_screen_drive_software_request(op : String, params : base_codec::Json) -> 
       effect: OpEffect::None,
     })
   }
+  if op == "gitIdentity.list" {
+    return make_station_op(params, "GET", "/git-identities", None, OpEffect::None)
+  }
+  if op == "gitIdentity.set" {
+    return make_station_op(
+      params,
+      "PUT",
+      "/git-identities",
+      Some(p_pick(params, ["email", "gitName", "gitEmail"])),
+      OpEffect::None,
+    )
+  }
+  if op == "gitIdentity.delete" {
+    let path = match p_word(params, "email") {
+      Some(em) => "/git-identities?email=" + encode_uri_component(em)
+      None => "/git-identities"
+    }
+    return make_station_op(params, "DELETE", path, None, OpEffect::None)
+  }
   if op == "screen.openBrowser" {
     let eff = match p_word(params, "id") {
       Some(id_s) => if is_valid_tab_id(id_s) { OpEffect::Tab("browser:" + id_s) } else { OpEffect::None }

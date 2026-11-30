@@ -14,6 +14,7 @@ import { access, appendFile, lstat, open, readdir, readFile, rename, rm, stat, w
 import { join, sep } from "node:path";
 import { Clock, Effect, Exit, FiberSet, Schedule, Scope } from "effect";
 import { startEnv } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv, resolveMemberEmail, resolveSessionGitIdentity } from "../ops/git-identity.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { JOB_LOG_CAP, rotateInPlace } from "../ops/storage.ts";
@@ -252,6 +253,12 @@ type Running = {
 /// where none is given: a rig's, a test's). This is what of them is the machine's, which the program asks for: a
 /// command started in a group of its own and followed to its end, a signal sent, a log read, the memory and a person
 /// at the machine looked at, the store; and what the station asks of them, said to the program.
+export async function applyJobGitIdentity(data: string, store: Pick<Store, "getSession">, sessionKey: string, env: NodeJS.ProcessEnv): Promise<void> {
+  if (sessionKey.startsWith("remote:")) return;
+  const member = resolveMemberEmail(store.getSession(sessionKey)?.createdBy);
+  if (member !== null) applyGitIdentityEnv(env, await resolveSessionGitIdentity(data, member));
+}
+
 export class Jobs {
   readonly store: Store;
   private readonly readJobsEnds: (ids: readonly string[]) => Promise<Record<string, JobEnd>>;
@@ -682,6 +689,7 @@ export class Jobs {
     await rm(this.lostFile(job.id), { force: true });
     // With the variables the station's owners set for what it starts for its agents (ops/agent-env.ts).
     const env: NodeJS.ProcessEnv = { ...platform.prependPath(startEnv(), join(this.dir, "bin")), ...extra };
+    await applyJobGitIdentity(this.data, this.store, job.sessionKey, env);
     env.STILLFAIL_JOB_ID = job.id;
     env.STILLFAIL_JOB_TOKEN = job.token;
     env.STILLFAIL_JOB_NOTIFY = this.notifyUrl;

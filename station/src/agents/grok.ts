@@ -19,6 +19,7 @@ import type { Events } from "./own-process.ts";
 import { expandRoute, profileEnv, profileModel } from "./profiles.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 
 type Json = any;
 
@@ -109,6 +110,7 @@ export function grokEnv(options: OpenOptions): Record<string, string> {
   // with the profile's and the station's, as Claude Code runs with its profile's home here.
   for (const vendor of ["CLAUDE", "CURSOR"]) for (const cell of ["SKILLS", "RULES", "AGENTS", "MCPS", "HOOKS", "SESSIONS"]) env[`GROK_${vendor}_${cell}_ENABLED`] = "false";
   env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
+  applyGitIdentityEnv(env, options.gitIdentity);
   return env;
 }
 

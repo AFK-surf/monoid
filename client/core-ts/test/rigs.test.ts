@@ -63,7 +63,8 @@ const ST1 = "11".repeat(32);
 const ST2 = "22".repeat(32);
 
 /// A device of `pat`'s with their own lock on it, the workspace as the cloud lists it, and two stations that answer.
-function world() {
+/// `own`: the stations of pat's own lock, where they have any (none: the cloud's, as a core from before).
+function world(own?: ConstructorParameters<typeof PersonalLock>[0]["stations"]) {
   const host = new FakeHost();
   host.appKeys = true;
   const sealed = new Map<string, Uint8Array>();
@@ -82,6 +83,7 @@ function world() {
       if (method === "POST") kept.entries = (body as { entries: Entry[] }).entries;
       return { entries: kept.entries };
     }),
+    ...(own !== undefined ? { stations: own } : {}),
   });
   const view: any = {
     stations: [{ id: ST1, name: "willow" }, { id: ST2, name: "nas" }],
@@ -512,6 +514,28 @@ test("rigs.join signs a well-formed JoinBody and forwards it through a station o
     // Rejects malformed join body (empty token or bad lock).
     assert.equal(wellFormed("join", { ...sent!.body.signed, body: { ...sent!.body.signed.body, token: "" } }), false);
     assert.equal(wellFormed("join", { ...sent!.body.signed, body: { ...sent!.body.signed.body, lock: "not-hex" } }), false);
+  } finally {
+    w.runner.shutdown();
+  }
+});
+
+test("a rig added where none of pat's lock is known: begun only where the read of their stations heard none", async () => {
+  // (two stations of theirs, one keeping their lock offline, the other keeping none)
+  const up = { other: false };
+  const w = world({
+    read: () => Effect.succeed([]),
+    answered: () => up.other,
+    bring: () => Effect.succeed(1),
+  } as never);
+  try {
+    const r = await w.runner.run(Effect.result(w.rigs.run(call("rig.add", { workspace: WS, name: "build-box" }))));
+    assert.ok(Result.isFailure(r) && r.failure.code === "personal_unknown" && r.failure.message === t("core-misc.personal.unknown"), JSON.stringify(r));
+    assert.equal(w.personal.root(SUB), null, "no lock begun");
+    assert.equal(w.asks.n, 0, "nobody asked");
+    // Every station answering, none keeping one: begun as the rig is added.
+    up.other = true;
+    await w.run(w.rigs.run(call("rig.add", { workspace: WS, name: "build-box" })));
+    assert.equal(w.personal.standing(SUB), "member");
   } finally {
     w.runner.shutdown();
   }

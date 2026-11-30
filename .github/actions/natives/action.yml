@@ -26,6 +26,10 @@ inputs:
     description: GitHub token used when from-pipeline is 'true'
     required: false
     default: ''
+  pattern:
+    description: Artifact name pattern for actions/download-artifact when from-pipeline is false
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -35,7 +39,7 @@ runs:
       uses: actions/download-artifact@v4
       continue-on-error: true # none when the release had every part already
       with:
-        pattern: natives*-${{ github.sha }}
+        pattern: ${{ inputs.pattern || format('natives*-{0}', github.sha) }}
         merge-multiple: true
         path: ${{ runner.temp }}/natives
     - if: github.ref != 'refs/heads/main' && inputs.from-pipeline == 'true'

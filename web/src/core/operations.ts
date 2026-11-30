@@ -24,6 +24,7 @@ export interface OperationParams {
   "move.back": { from: string; module?: string | null | undefined; item?: string | null | undefined; all?: boolean | null | undefined };
   "move.stop": {  };
   "station.restart": {  };
+  "station.switchToMonoid": {  };
   "station.resumeInterrupted": { keys?: string[] | null | undefined };
   "station.dismissInterrupted": { keys?: string[] | null | undefined };
   "context.setAfresh": { afreshWhenCold?: boolean | null | undefined; afreshAbove?: number | null | undefined };
@@ -174,6 +175,9 @@ export interface OperationParams {
   "machineLogin.browser": { id: string };
   "machineLogin.again": { id: string };
   "machineLogin.code": { id: string };
+  "gitIdentity.list": {  };
+  "gitIdentity.set": { email?: string | null | undefined; gitName?: string | null | undefined; gitEmail?: string | null | undefined };
+  "gitIdentity.delete": { email?: string | null | undefined };
   "workspace.create": { name?: string | null | undefined; invite_code?: string | null | undefined };
   "workspace.rename": { workspace: string; name?: string | null | undefined; emoji?: string | null | undefined; icon?: string | null | undefined };
   "workspace.setRelays": { workspace: string; relays?: string[] | null | undefined };
@@ -220,7 +224,7 @@ export interface OperationParams {
   "admin.revokeKey": { id: string };
 }
 
-export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
+export const UNTRACKED_OPERATIONS = new Set(["admin.me", "chat.relayPeople", "chat.relayPlaces", "chat.skills", "chats.archived", "copies.history", "copies.retirePreview", "drive.folders", "file.peek", "gitIdentity.list", "job.get", "job.log", "link.preview", "login.drop", "machineSessions.list", "machineSessions.read", "memory.get", "profile.fusion", "screen.apps", "screen.chrome", "screen.logs", "screen.settings", "session.transcript", "session.warm", "slack.createAppUrl", "slack.people", "tools.access", "widget.setState", "widget.state"]);
 
 type Call = (name: string, params: Record<string, unknown>) => Promise<unknown>;
 
@@ -250,6 +254,7 @@ export function bindStationOperations(call: Call) {
     moveBack: <T = unknown>(params: OperationParams["move.back"]) => call("move.back", params) as Promise<T>,
     moveStop: <T = unknown>(params: OperationParams["move.stop"] = {}) => call("move.stop", params) as Promise<T>,
     stationRestart: <T = unknown>(params: OperationParams["station.restart"] = {}) => call("station.restart", params) as Promise<T>,
+    stationSwitchToMonoid: <T = unknown>(params: OperationParams["station.switchToMonoid"] = {}) => call("station.switchToMonoid", params) as Promise<T>,
     stationResumeInterrupted: <T = unknown>(params: OperationParams["station.resumeInterrupted"] = {}) => call("station.resumeInterrupted", params) as Promise<T>,
     stationDismissInterrupted: <T = unknown>(params: OperationParams["station.dismissInterrupted"] = {}) => call("station.dismissInterrupted", params) as Promise<T>,
     contextSetAfresh: <T = unknown>(params: OperationParams["context.setAfresh"] = {}) => call("context.setAfresh", params) as Promise<T>,
@@ -400,6 +405,9 @@ export function bindStationOperations(call: Call) {
     machineLoginBrowser: <T = unknown>(params: OperationParams["machineLogin.browser"]) => call("machineLogin.browser", params) as Promise<T>,
     machineLoginAgain: <T = unknown>(params: OperationParams["machineLogin.again"]) => call("machineLogin.again", params) as Promise<T>,
     machineLoginCode: <T = unknown>(params: OperationParams["machineLogin.code"]) => call("machineLogin.code", params) as Promise<T>,
+    gitIdentityList: <T = unknown>(params: OperationParams["gitIdentity.list"] = {}) => call("gitIdentity.list", params) as Promise<T>,
+    gitIdentitySet: <T = unknown>(params: OperationParams["gitIdentity.set"] = {}) => call("gitIdentity.set", params) as Promise<T>,
+    gitIdentityDelete: <T = unknown>(params: OperationParams["gitIdentity.delete"] = {}) => call("gitIdentity.delete", params) as Promise<T>,
   };
 }
 

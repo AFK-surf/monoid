@@ -28,6 +28,7 @@ import { DSH_KEY, dshRoute, expandRoute, profileEnv, profileModel, type DshRoute
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions, type TurnOutcome } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 
 type Json = any;
 type Env = Record<string, string | undefined>;
@@ -244,6 +245,7 @@ export class DshDriver extends OwnProcessDriver<DshSession> {
     env.DSH_TELEMETRY_MODE ??= "DISABLED";
     env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
     env[MCP_TOKEN_VAR] = options.mcpToken;
+    applyGitIdentityEnv(env, options.gitIdentity);
 
     const session = new DshSession(this, "", { busy: false, prompted: false, aborting: false, closed: false }, null, events);
     session.toolsUrl = options.mcpUrl;

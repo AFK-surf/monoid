@@ -1416,7 +1416,8 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Unit {
   st.tl = Some(tl)
   // taller than the field: scrolled so that the caret's line shows; a field of more lines, where it was scrolled
   // to (the wheel, a finger, its bar: Ctx::editor) until the caret or the words change
-  let (cx, cl) = st.place_of(tl, st.caret + st.marked.length())
+  let caret = st.display_caret()
+  let (cx, cl) = st.place_of(tl, caret)
   if fb.wrap {
     st.scroll_x = 0.0
   } else {
@@ -1435,7 +1436,7 @@ fn Ctx::lay_out_field(self : Ctx, st : EditorState, fb : FieldBox) -> Unit {
     Some(s) => s.x
     None => st.scroll
   }
-  let now = (st.caret, st.anchor, st.text.length() + st.marked.length())
+  let now = (caret, st.anchor, st.text.length() + st.marked.length())
   st.scroll = was
   if sw is None || now != st.followed {
     st.followed = now

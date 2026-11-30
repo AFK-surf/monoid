@@ -179,6 +179,7 @@ priv struct SettingsFixture {
   mut retire_home : Bool
   // (settings-station-away: Willow away, what it last said of itself kept)
   mut willow_away : Bool
+  mut station_legacy : Bool
   // (settings-stations-incompatible: Willow up, saying what this core cannot read)
   mut willow_incompatible : Bool
   // (settings-stations-tasks-theirs: Willow added by another member, seen by a plain member: its mode not theirs to change)
@@ -307,6 +308,7 @@ let fx : SettingsFixture = {
   retire_others: 0,
   retire_home: true,
   willow_away: false,
+  station_legacy: false,
   willow_incompatible: false,
   willow_theirs: false,
   monthly: false,
@@ -738,6 +740,7 @@ fn fixture_reset() -> Unit {
   fx.retire_others = 0
   fx.retire_home = true
   fx.willow_away = false
+  fx.station_legacy = false
   fx.willow_incompatible = false
   fx.willow_theirs = false
   fx.monthly = false
@@ -1125,6 +1128,10 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-tasks-doing" => fx_rigs.mode_doing = true
     "settings-station-away" => {
       fx.willow_away = true
+      station_parts["ws1/st1"] = "settings"
+    }
+    "settings-station-legacy" => {
+      fx.station_legacy = true
       station_parts["ws1/st1"] = "settings"
     }
     // its 设置 with 高级网络设置 opened: its congestion control, a section of the page after it
@@ -1527,6 +1534,7 @@ pub fn fixture_page(mode : String) -> String {
     // trusted here by the workspace's lock, its person's own lock begun on another device not naming it: 完成此设备的批准
     // offered on its security page, nothing waiting in front of the app (views/lock.ts `confirmedOffOwn`, FB-45)
     "settings-security-own-outside" => fx.lock_case = "own-outside"
+    "settings-workspace-legacy" => fx.lock_case = "legacy"
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
     // may not, a member, a device, more than six, a station of another workspace, a station updating
     m if m.has_prefix("settings-security-upgrade-") => fx.upgrade = m.unsafe_substring(start=26, end=m.length())
@@ -1557,7 +1565,7 @@ pub fn fixture_page(mode : String) -> String {
     _ if moves => "move:ws1/st1"
     "settings-backup" => "backup"
     "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
-    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
+    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
       "station:ws1/st1"
     "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
       "stations"
@@ -1593,7 +1601,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" => "workspace"
+    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" => "workspace"
     "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" =>
       "stations"
     "settings-connects-motion" => "connects"
@@ -3381,6 +3389,7 @@ fn fx_station(address : String) -> Json {
         ]),
       ),
       ("betaOffered", Json::boolean(true)),
+      ..if fx.station_legacy { [("legacyOrigin", str("https://app.still.fail"))] } else { [] },
     ])
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
@@ -6109,6 +6118,32 @@ fn waiting_lock(mode : String) -> Json {
     "lock-finding" => obj([("state", str("finding")), ("approvers", waiting_approvers(false))])
     "lock-code" | "lock-upgrade" =>
       obj([("state", str("code")), ("left", Json::number(3.0)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true))])
+    "lock-code-brands" =>
+      obj([
+        ("state", str("code")),
+        ("left", Json::number(3.0)),
+        ("untilText", str("14:05 前有效")),
+        (
+          "approvers",
+          [
+            obj([
+              ("id", str("d-phone")),
+              ("showing", Json::boolean(true)),
+              ("kind", str("phone")),
+              ("nameText", str("Pixel 9")),
+              ("appText", str("still.fail Android")),
+            ]),
+            obj([
+              ("id", str("d-laptop")),
+              ("showing", Json::boolean(true)),
+              ("kind", str("computer")),
+              ("nameText", str("Ana 的 MacBook Air")),
+              ("ownerText", str("Ana")),
+              ("appText", str("monoid 桌面版")),
+            ]),
+          ],
+        ),
+      ])
     "lock-wrong" => obj([("state", str("wrong")), ("left", Json::number(2.0)), ("untilText", str("14:05 前有效"))])
     "lock-wrong-gone" =>
       obj([("state", str("wrong")), ("left", Json::number(2.0)), ("error", str("安全码不对，或显示它的设备已断开，还可以试 2 次")), ("untilText", str("14:05 前有效"))])
@@ -7786,6 +7821,7 @@ fn fx_lock_case_fields() -> Array[(String, Json)] {
     "confirm" => [("me", obj([("stateText", str("此设备需完成一次验证后才能成为受信任设备")), ("confirmText", str("验证"))]))]
     "root" | "root-off" => [("rootText", str(root))]
     "again" => [("onAgainText", str("重新开启安全模式"))]
+    "legacy" => [("legacyOrigin", str("https://app.still.fail"))]
     // (confirmed and signing here; its own lock to join, the ask as the page that waits has it, a code typed as the
     // made-up core takes it: fixture_pair_typed)
     "own-outside" => {

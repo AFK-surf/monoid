@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { link } from "../ops/links.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
@@ -270,6 +271,7 @@ export function kiroEnv(options: OpenOptions, steeringHome: string): Record<stri
   env.KIRO_NO_AUTO_UPDATE = "1";
   env.KIRO_DISABLE_TELEMETRY = "1";
   env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
+  applyGitIdentityEnv(env, options.gitIdentity);
   return env;
 }
 

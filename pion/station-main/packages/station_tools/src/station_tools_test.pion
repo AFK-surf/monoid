@@ -193,7 +193,7 @@ test "mcp: auth, HTTP method, parse error, notifications, initialize, ping, tool
 
 test "speaks: every station tool is uniquely classified and Slack write/spoken rules match" {
   let all = station_tools()
-  assert_eq_int(all.length(), 58, "58 total station tools")
+  assert_eq_int(all.length(), 59, "59 total station tools")
   let mut speak_n = 0
   let mut write_n = 0
   let mut asks_n = 0
@@ -211,7 +211,7 @@ test "speaks: every station tool is uniquely classified and Slack write/spoken r
   assert_eq_int(speak_n, 8, "SPEAKS count")
   assert_eq_int(write_n, 1, "SPEAKS_WRITING count")
   assert_eq_int(asks_n, 18, "ASKS count")
-  assert_eq_int(quiet_n, 27 + 4, "QUIET count")
+  assert_eq_int(quiet_n, 27 + 5, "QUIET count")
 
   // Slack writes and spoken methods
   let writes = [
@@ -274,9 +274,9 @@ test "tools-weight: full 58-tool station registry passes all ceilings and schema
   match check_tools_weight(all) {
     Err(e) => panic("check_tools_weight failed: " + e)
     Ok(rep) => {
-      assert_eq_int(rep.total_tools, 58, "total tools")
-      assert_eq_int(rep.visible_tools, 54, "visible tools (4 hidden)")
-      assert_true(rep.total_bytes <= WEIGHT_CEILING_TOTAL, "total bytes <= 66000")
+      assert_eq_int(rep.total_tools, 59, "total tools")
+      assert_eq_int(rep.visible_tools, 55, "visible tools (4 hidden)")
+      assert_true(rep.total_bytes <= WEIGHT_CEILING_TOTAL, "total bytes <= 67000")
       assert_true(rep.core_bytes <= WEIGHT_CEILING_CORE, "core bytes <= 14250")
       assert_true(rep.heaviest_bytes <= WEIGHT_CEILING_HEAVIEST, "heaviest <= 5000")
       assert_true(rep.widest_schema_bytes <= WEIGHT_CEILING_SCHEMA, "schema <= 4600")
