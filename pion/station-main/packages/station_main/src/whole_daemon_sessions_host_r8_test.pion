@@ -2029,3 +2029,22 @@ test "Wave 4 R3 P1-2 & P2: legacy_ws_rows_within_cap fails closed at cap and res
   r8_assert(resolve_effective_model(Some("   "), Some("default-m")) == Some("default-m"), "profile.model fallback when row.model is blank")
   r8_assert(resolve_effective_model(None, None) is None, "None when both absent")
 }
+
+test "Wave 4 R5 P1: handover_freezing rejects late ready spawns only for ACP and open-handshake runtimes (never Claude/Codex)" {
+  // Non-handshake runtimes MUST continue attaching into handover snapshot during freeze
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Claude), "Claude not rejected on handover freeze")
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Codex), "Codex not rejected on handover freeze")
+  // ACP and open-handshake runtimes MUST be rejected so they never start a new handshake during freeze
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Agy), "Agy rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Devin), "Devin rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Hermes), "Hermes rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Kiro), "Kiro rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Grok), "Grok rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Dsh), "Dsh rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Cursor), "Cursor rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Copilot), "Copilot rejected on handover freeze")
+  r8_assert(should_reject_ready_spawn_on_handover_freeze(true, station_drivers::RuntimeKind::Pi), "Pi rejected on handover freeze")
+  // When not freezing, no runtime is rejected
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(false, station_drivers::RuntimeKind::Agy), "Agy allowed when not freezing")
+  r8_assert(!should_reject_ready_spawn_on_handover_freeze(false, station_drivers::RuntimeKind::Pi), "Pi allowed when not freezing")
+}

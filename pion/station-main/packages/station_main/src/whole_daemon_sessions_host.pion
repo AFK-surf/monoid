@@ -9445,6 +9445,16 @@ pub fn WholeSessionsHostBridge::cancel_pending_handshake(
   cancelled
 }
 
+/// Pure predicate: during `handover_freezing`, only runtimes that require a post-ready protocol handshake
+/// (ACP or direct-open handshake runtimes) are rejected in `finish_ready` so they don't start a new handshake
+/// racing the 8s drain window; Claude and Codex continue attaching cleanly into the handover snapshot.
+pub fn should_reject_ready_spawn_on_handover_freeze(
+  handover_freezing : Bool,
+  runtime_kind : station_drivers::RuntimeKind,
+) -> Bool {
+  handover_freezing && (is_acp_runtime(runtime_kind) || is_open_handshake_runtime(runtime_kind))
+}
+
 /// Immediately fails all in-flight protocol handshakes (used on handover freeze so handover never
 /// blocks up to 120s/600s past launcher `times.take`).
 pub fn WholeSessionsHostBridge::fail_all_pending_handshakes(
@@ -11793,18 +11803,16 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
             // (a Codex opener cancelled while others still waited: the host is made for them, its own thread is not)
             let opener_live = !is_codex_runtime(sp.runtime_kind) ||
             self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
-            // R4 (Opus 5.5 R3 note): While `handover_freezing`, never start a new protocol handshake for a
-            // late-ready spawn (which would race the 8s drain window and abort handover). Dispose the freshly
-            // spawned runner, fail `node.open` cleanly so the successor retries, and advance drain.
-            if self.handover_freezing {
-              if info.runner_pid > 1 {
+            // R4/R5 (Opus 5.5): While `handover_freezing`, only reject runtimes that need a post-ready protocol
+            // handshake (ACP / direct-open) so they never start a new handshake racing the 8s drain window;
+            // Claude / Codex continue attaching cleanly into the handover snapshot.
+            if should_reject_ready_spawn_on_handover_freeze(self.handover_freezing, sp.runtime_kind) {
+              if info.pgid > 1 {
+                let _ = station_sys::proc_kill(info.pgid, station_sys::SIG_TERM, true)
+              } else if info.runner_pid > 1 {
                 let _ = station_sys::proc_kill(info.runner_pid, station_sys::SIG_TERM, false)
-              }
-              if info.pid > 1 && info.pid != info.runner_pid {
+              } else if info.pid > 1 {
                 let _ = station_sys::proc_kill(info.pid, station_sys::SIG_TERM, false)
-              }
-              if is_codex_runtime(sp.runtime_kind) {
-                self.settle_codex_spawning(sp.profile_id, Err(station_sessions_host::RpcError::simple("handover freezing")))
               }
               if opener_live {
                 (sp.reply)(Err(station_sessions_host::RpcError::simple("handover freezing")))
