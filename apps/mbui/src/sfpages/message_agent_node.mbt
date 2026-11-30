@@ -333,10 +333,11 @@ fn agent_prose_node(
         open_agent_link(src, here.station, now.by.agent, h)
     }
   }
-  let on_hold = fn(href : String, at : (Double, Double, Double, Double)) {
-    match @sf.path_of_link(href) {
-      Some((path, _)) => message_path_held(src, here.station, @signals.untracked(m).by.agent, path, at)
-      None => message_link_held(href, at)
+  let on_hold = fn(href : String, rect : (Double, Double, Double, Double)) {
+    match (@signals.untracked(fn() { placed(@sf.file_name_of(href)) }), @sf.path_of_link(href)) {
+      (Some(a), _) => message_file_held(src, place.here(), a, @signals.untracked(at), rect)
+      (None, Some((path, _))) => message_path_held(src, here.station, @signals.untracked(m).by.agent, path, rect)
+      (None, None) => message_link_held(href, rect)
     }
   }
   v.show(fn() { m().text != "" }, fn(w) {

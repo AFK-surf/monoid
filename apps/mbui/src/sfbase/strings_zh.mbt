@@ -1425,6 +1425,7 @@ let zh : Map[String, String] = {
   "web-main.preview.openBeside": "在侧边打开",
   "web-main.preview.openFailed": "无法打开 {name}：{error}",
   "web-main.preview.openFolder": "这是文件夹",
+  "web-main.preview.openInBrowser": "在默认浏览器中打开",
   "web-main.preview.path": "路径",
   "web-main.preview.position": "位置",
   "web-main.preview.pr.closed": "已关闭",

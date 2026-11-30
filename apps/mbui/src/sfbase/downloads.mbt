@@ -84,6 +84,7 @@ pub fn downloads_reset() -> Unit {
   downloads.unread = 0
   saved_paths.clear()
   saved_paths_raw.clear()
+  opens_after.clear()
   viewer_saved_reset()
 }
 
@@ -323,6 +324,7 @@ fn save_download(src : Source, id : String, name : String, size : Double, saved_
       None => ()
     }
     downloads.unread += 1
+    opens_after.remove(saved_key)
     done("")
   }
   fn next(at : Double) {
@@ -366,8 +368,15 @@ fn save_download(src : Source, id : String, name : String, size : Double, saved_
                   KeptAt(at) => {
                     saved_paths_put(saved_key, at)
                     done(at)
+                    if opens_after.contains(saved_key) {
+                      opens_after.remove(saved_key)
+                      open_file_here(at, name)
+                    }
                   }
-                  _ => done("")
+                  _ => {
+                    opens_after.remove(saved_key)
+                    done("")
+                  }
                 }
               },
             })
@@ -494,4 +503,56 @@ pub fn reveal_here_ok(at : String, name : String) -> Bool {
 /// Fire-and-forget wrapper around `reveal_here_ok` for menu items that do not track local reveal state.
 pub fn reveal_here(at : String, name : String) -> Unit {
   reveal_here_ok(at, name) |> ignore
+}
+
+///|
+/// The message's files (saved_key_chat's) handed to the system's browser once they are downloaded here
+/// (open_in_browser): one that could not be saved is let go.
+// kept across runs: put back by downloads_reset
+let opens_after : Map[String, Bool] = Map([])
+
+///|
+/// Whether a file on this device can be handed to the system's browser: where the device shows its own files in their
+/// folder (reveals_files) and the host's open_url takes a file's address (Windows' takes a web address only).
+pub fn opens_in_browser() -> Bool {
+  @hostapi.reveals_files() && @ui.platform() != 3
+}
+
+///|
+/// The `file://` address of `path` on this device, each of its parts escaped.
+pub fn file_url(path : String) -> String {
+  "file://" + path.split("/").map(fn(p) { @codec.encode_uri_component(p.to_owned()) }).to_array().join("/")
+}
+
+///|
+fn open_file_here(at : String, name : String) -> Unit {
+  if !@ui.open_url(file_url(at)) {
+    toast_later(@sf.t("web-main.preview.revealGone", args=[("name", name)]))
+  }
+}
+
+///|
+/// A message's file (file_here's `station`, `key`, `name`, `size`, `path`; `title` as people read its name) opened in
+/// the system's default browser: the file itself where it is on this device, else downloaded here first (`from`:
+/// download_start's) and opened once saved. Made in a press's handler.
+pub fn open_in_browser(
+  src : Source,
+  station : String,
+  key : String,
+  name : String,
+  size : Double,
+  path : String,
+  title : String,
+  from? : Json,
+) -> Unit {
+  file_here(src, station, key, name, size, path, fn(at) {
+    if at != "" {
+      open_file_here(at, title)
+    } else {
+      let saved_key = saved_key_chat(station, key, name)
+      guard saved_key != "" else { return }
+      opens_after[saved_key] = true
+      download_start(src, station, key, name, size, from?)
+    }
+  })
 }
