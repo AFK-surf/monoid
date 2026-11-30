@@ -83,21 +83,50 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   const pwHash = deriveMasterPasswordHash(masterKey, "correct horse battery staple");
   assert.equal(fromBase64(pwHash)?.length, 32);
 
+  // Native PBKDF2 hook is preferred when it returns 32 bytes, and falls back to @noble on null
+  let pbkdf2Calls = 0;
+  const masterKeyFromNative = deriveMasterKey(
+    "correct horse battery staple",
+    "Alice@Example.COM ",
+    { kdf: 0, kdfIterations: 5000 },
+    {
+      pbkdf2: (pw, salt, opts) => {
+        pbkdf2Calls++;
+        assert.equal(fromUtf8(pw), "correct horse battery staple");
+        assert.equal(fromUtf8(salt), "alice@example.com");
+        assert.equal(opts.iterations, 5000);
+        assert.equal(opts.length, 32);
+        return masterKey;
+      },
+    },
+  );
+  assert.equal(pbkdf2Calls, 1);
+  assert.deepEqual(masterKeyFromNative, masterKey);
+  const masterKeyFallback = deriveMasterKey(
+    "correct horse battery staple",
+    "alice@example.com",
+    { kdf: 0, kdfIterations: 5000 },
+    { pbkdf2: () => null },
+  );
+  assert.deepEqual(masterKeyFallback, masterKey);
+
   // Argon2id master key derivation (both fallback and native hook)
   let nativeCalled = false;
   const argonKey = deriveMasterKey(
     "master-secret",
     "bob@example.com",
     { kdf: 1, kdfIterations: 2, kdfMemory: 16, kdfParallelism: 1 },
-    (pw, salt, opts) => {
-      nativeCalled = true;
-      assert.equal(fromUtf8(pw), "master-secret");
-      assert.equal(salt.length, 32);
-      assert.equal(opts.memoryKiB, 16384);
-      assert.equal(opts.iterations, 2);
-      assert.equal(opts.parallelism, 1);
-      assert.equal(opts.length, 32);
-      return null; // fall through to @noble/hashes/argon2
+    {
+      argon2: (pw, salt, opts) => {
+        nativeCalled = true;
+        assert.equal(fromUtf8(pw), "master-secret");
+        assert.equal(salt.length, 32);
+        assert.equal(opts.memoryKiB, 16384);
+        assert.equal(opts.iterations, 2);
+        assert.equal(opts.parallelism, 1);
+        assert.equal(opts.length, 32);
+        return null; // fall through to @noble/hashes/argon2
+      },
     },
   );
   assert.equal(nativeCalled, true);
@@ -139,12 +168,24 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   const encSecret = encryptEncString(utf8("ghp_itemKeyToken123"), itemKey, new Uint8Array(16).fill(0x33));
   assert.equal(decryptEncString(encSecret, decItemKey), "ghp_itemKeyToken123");
 
-  // PIN wrap/unwrap round-trip + wrong PIN rejection
+  // PIN wrap/unwrap round-trip + wrong PIN rejection (both JS fallback and native PBKDF2 hook)
   const salt = new Uint8Array(16).fill(0x44);
   const ivPin = new Uint8Array(16).fill(0x55);
   const wrapped = wrapUserKeyWithPin(decryptedUserKey, "2468", salt, ivPin);
   assert.deepEqual(joinSymmetricKey(unwrapUserKeyWithPin(wrapped, "2468", salt)), rawUserKey);
   assert.throws(() => unwrapUserKeyWithPin(wrapped, "9999", salt), /MAC verification failed/);
+  let pinNativeCalls = 0;
+  const fakeNativePin = (pw: Uint8Array, s: Uint8Array, opts: { iterations: number; length: number }) => {
+    pinNativeCalls++;
+    assert.equal(opts.iterations, 100_000);
+    assert.equal(opts.length, 32);
+    const out = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) out[i] = (pw[i % pw.length]! ^ s[i % s.length]!) & 0xff;
+    return out;
+  };
+  const wrappedNative = wrapUserKeyWithPin(decryptedUserKey, "2468", salt, ivPin, fakeNativePin);
+  assert.deepEqual(joinSymmetricKey(unwrapUserKeyWithPin(wrappedNative, "2468", salt, fakeNativePin)), rawUserKey);
+  assert.equal(pinNativeCalls, 2);
 });
 
 test("Bitwarden URL normalization, personal-only sync decryption, and item matching", () => {
@@ -1075,6 +1116,94 @@ test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent
   const stateAfterRace = await askCall(host, core, ui, 12, "password.state", { workspace: "ws" });
   assert.equal(stateAfterRace.ok?.unlocked, false);
   assert.equal(stateAfterRace.ok?.itemCount, 0);
+
+  core.close();
+});
+
+test("Bitwarden loginPassword surfaces top-level error field on 401 and connect invokes native pbkdf2Sha256 once", async () => {
+  const email = "alice@example.com";
+  const masterPassword = "correct-password";
+  const rawUserKey = new Uint8Array(64).fill(0x5b);
+  const fakeNativeKey = new Uint8Array(32).fill(0x9c);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(fakeNativeKey), new Uint8Array(16).fill(0x31));
+  const expectedHash = deriveMasterPasswordHash(fakeNativeKey, masterPassword);
+  const secureStore = new Map<string, Uint8Array>();
+  let nativePbkdf2Calls = 0;
+
+  const { host, core } = await started(
+    { "GET /passwords/requests": { requests: [] } },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+      h.pbkdf2Sha256 = (pw, _salt, opts) => {
+        nativePbkdf2Calls++;
+        assert.equal(opts.iterations, 600_000);
+        assert.equal(opts.length, 32);
+        return fromUtf8(pw) === masterPassword ? fakeNativeKey : new Uint8Array(32).fill(0x11);
+      };
+    },
+  );
+  stationLater(host, (req) => {
+    if (!req.url.startsWith("https://selfhosted.test/")) return undefined;
+    const u = new URL(req.url);
+    if (u.pathname === "/identity/accounts/prelogin") {
+      return Promise.resolve(jsonResponse(200, { kdf: 0, kdfIterations: 600_000 }));
+    }
+    if (u.pathname === "/identity/connect/token") {
+      const form = new URLSearchParams(fromUtf8(req.body ?? new Uint8Array()));
+      if (form.get("password") !== expectedHash) {
+        return Promise.resolve(jsonResponse(401, { error: "Invalid credentials" }));
+      }
+      return Promise.resolve(jsonResponse(200, {
+        access_token: "tok-native",
+        refresh_token: "ref-native",
+        expires_in: 3600,
+        Key: protectedKey,
+        Kdf: 0,
+        KdfIterations: 600_000,
+      }));
+    }
+    if (u.pathname === "/api/sync") {
+      return Promise.resolve(jsonResponse(200, {
+        profile: { email, key: protectedKey },
+        folders: [],
+        ciphers: [],
+      }));
+    }
+    return Promise.resolve(jsonResponse(404, { error: "not found" }));
+  });
+
+  const ui = core.connect();
+  subscribe(core, ui, 100, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+
+  // Wrong password -> 401 {"error":"Invalid credentials"} surfaces "Invalid credentials"
+  const wrongPw = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://selfhosted.test",
+    email,
+    masterPassword: "wrong-password",
+  });
+  assert.equal(wrongPw.error?.code, "password_auth");
+  assert.match(wrongPw.error?.message ?? "", /Invalid credentials/);
+  assert.equal(nativePbkdf2Calls, 1);
+
+  // Valid sign-in -> same KDF returned by token endpoint reuses masterKey (native PBKDF2 invoked once, not twice)
+  nativePbkdf2Calls = 0;
+  const okConn = await askCall(host, core, ui, 3, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://selfhosted.test",
+    email,
+    masterPassword,
+  });
+  assert.equal(okConn.ok?.status, "connected");
+  assert.equal(nativePbkdf2Calls, 1);
 
   core.close();
 });

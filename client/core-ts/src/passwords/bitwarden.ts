@@ -217,9 +217,10 @@ function parseTokenResponse(status: number, body: unknown, endpoint: string): Ef
         message: "Two-step login is required. Enter the verification code from your authenticator app or email.",
       });
     }
-    const desc = typeof body.error_description === "string" ? body.error_description : "";
-    const modelMsg = isObject(body.ErrorModel) && typeof body.ErrorModel.Message === "string" ? body.ErrorModel.Message : "";
-    const msg = modelMsg || desc;
+    const desc = typeof body.error_description === "string" ? body.error_description.trim() : "";
+    const modelMsg = isObject(body.ErrorModel) && typeof body.ErrorModel.Message === "string" ? body.ErrorModel.Message.trim() : "";
+    const errMsg = typeof body.error === "string" ? body.error.trim() : "";
+    const msg = modelMsg || desc || errMsg;
     if (/new device verification/i.test(msg)) {
       return Effect.succeed({
         kind: "newDevice",

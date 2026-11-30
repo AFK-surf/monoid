@@ -145,6 +145,11 @@ export interface HostOf<Message> extends BaseHost {
   /// `argon2` crate, off Hermes' interpreter). None or null falls back to JS (`@noble/hashes/argon2.js`).
   argon2id?(password: Uint8Array, salt: Uint8Array, opts: { iterations: number; memoryKiB: number; parallelism: number; length: number }): Uint8Array | null;
 
+  /// PBKDF2-HMAC-SHA256 key derivation (Bitwarden KDF type 0 and PIN wrapping), where the host runs it natively (a
+  /// native app's shell: Rust `ring::pbkdf2`, off Hermes' interpreter). None or null falls back to JS
+  /// (`@noble/hashes/pbkdf2.js`).
+  pbkdf2Sha256?(password: Uint8Array, salt: Uint8Array, opts: { iterations: number; length: number }): Uint8Array | null;
+
   /// A zstd stream taken apart by the host, open while the scope is, where it has a way of its own (a native app's
   /// shell: libzstd). None: the core's own, fzstd, in JS. Host decompression keeps this work off the core's thread.
   unzstd?(): Effect.Effect<Unzstd, HostError, Scope.Scope>;

@@ -409,6 +409,7 @@ export class FakeHost implements Host {
       this.secureAsked.push({ key: "", reason });
       return this.secureRefused ? Effect.fail(new HostError("user_cancelled")) : Effect.void;
     });
+  pbkdf2Sha256?: Host["pbkdf2Sha256"];
 
   legacyRead(range: DbRange): Effect.Effect<[string, Uint8Array][], HostError> {
     return Effect.sync(() => {

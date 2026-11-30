@@ -32,6 +32,7 @@ import { base64, fromBase64, fromUtf8, get, hex, isObject, utf8 } from "../util.
 import { ofAddress } from "../workspace.ts";
 import {
   type KdfConfig,
+  type NativeKdfRunners,
   type SymmetricKey,
   decryptUserKey,
   deriveMasterKey,
@@ -489,7 +490,8 @@ function storeUserKeyForMethod(
       const iv = new Uint8Array(16);
       inner.host.randomBytes(salt);
       inner.host.randomBytes(iv);
-      const wrapped = wrapUserKeyWithPin(userKey, pin, salt, iv);
+      const pbkdf2 = inner.host.pbkdf2Sha256?.bind(inner.host);
+      const wrapped = wrapUserKeyWithPin(userKey, pin, salt, iv, pbkdf2);
       yield* savePinBlob(inner, { v: 1, salt: base64(salt), wrapped, failures: 0 });
       yield* Effect.ignore(inner.host.secureDelete(BIO_USER_KEY));
     } else {
@@ -497,6 +499,14 @@ function storeUserKeyForMethod(
       yield* Effect.ignore(inner.host.secureDelete(PIN_USER_KEY));
     }
   });
+}
+
+function kdfEqual(a: KdfConfig, b: KdfConfig): boolean {
+  if (a.kdf !== b.kdf || a.kdfIterations !== b.kdfIterations) return false;
+  if (a.kdf === 1 && b.kdf === 1) {
+    return a.kdfMemory === b.kdfMemory && a.kdfParallelism === b.kdfParallelism;
+  }
+  return true;
 }
 
 function askStation(inner: Inner, address: string, method: string, path: string, body: unknown = null, ctx: SpanContext | null = null) {
@@ -795,11 +805,15 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (masterPassword === "") return yield* fail("password_invalid", t("core-views.passwords.masterRequired"));
 
         const deviceId = mem(inner).config?.deviceId ?? randomHex(inner, 16);
-        const argon2 = inner.host.argon2id?.bind(inner.host);
+        const kdfRunners: NativeKdfRunners = {
+          ...(inner.host.argon2id ? { argon2: inner.host.argon2id.bind(inner.host) } : {}),
+          ...(inner.host.pbkdf2Sha256 ? { pbkdf2: inner.host.pbkdf2Sha256.bind(inner.host) } : {}),
+        };
 
         let tokenOut;
         let kdf: KdfConfig;
         let creds: StoredCredentials;
+        let derivedMasterKey: Uint8Array | null = null;
 
         if (authMode === "apiKey") {
           const clientId = typeof p.clientId === "string" ? p.clientId.trim() : "";
@@ -816,7 +830,8 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           creds = { clientId, clientSecret, ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}) };
         } else {
           kdf = yield* prelogin(inner.host, urls, email);
-          const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, argon2);
+          const preloginKdf = kdf;
+          const masterKeyForHash = deriveMasterKey(masterPassword, email, kdf, kdfRunners);
           const masterPasswordHash = deriveMasterPasswordHash(masterKeyForHash, masterPassword);
           tokenOut = yield* loginPassword(inner.host, urls, {
             email,
@@ -833,13 +848,17 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           if (tokenOut.kind === "newDevice") {
             return { status: "newDevice", message: tokenOut.message };
           }
-          if (tokenOut.kdf) kdf = tokenOut.kdf;
+          if (tokenOut.kdf && !kdfEqual(preloginKdf, tokenOut.kdf)) {
+            kdf = tokenOut.kdf;
+          } else {
+            derivedMasterKey = masterKeyForHash;
+          }
           creds = { ...(tokenOut.refreshToken ? { refreshToken: tokenOut.refreshToken } : {}) };
         }
 
         // Derive master key (with final KDF params) and decrypt user symmetric key.
         // Never store `masterPassword` anywhere!
-        const masterKey = deriveMasterKey(masterPassword, email, kdf, argon2);
+        const masterKey = derivedMasterKey ?? deriveMasterKey(masterPassword, email, kdf, kdfRunners);
         let protectedKey = tokenOut.protectedKey ?? "";
         if (protectedKey === "") {
           // API key flow may omit `Key` from token response; fetch `/api/sync` profile.key.
@@ -942,8 +961,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         let userKey: SymmetricKey | null = null;
 
         if (masterPassword !== null) {
-          const argon2 = inner.host.argon2id?.bind(inner.host);
-          const masterKey = deriveMasterKey(masterPassword, config.email, config.kdf, argon2);
+          const kdfRunners: NativeKdfRunners = {
+            ...(inner.host.argon2id ? { argon2: inner.host.argon2id.bind(inner.host) } : {}),
+            ...(inner.host.pbkdf2Sha256 ? { pbkdf2: inner.host.pbkdf2Sha256.bind(inner.host) } : {}),
+          };
+          const masterKey = deriveMasterKey(masterPassword, config.email, config.kdf, kdfRunners);
           userKey = yield* Effect.try({
             try: () => decryptUserKey(config.protectedKey, masterKey),
             catch: () => new CoreError("password_decrypt", t("core-views.passwords.wrongMasterPassword")),
@@ -977,8 +999,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             notifyChanged(inner, null);
             return yield* fail("password_unlock_password", t("core-views.passwords.pinReset"));
           }
+          const pbkdf2 = inner.host.pbkdf2Sha256?.bind(inner.host);
           const unwrapped = yield* Effect.result(Effect.try({
-            try: () => unwrapUserKeyWithPin(blob.wrapped, pin, salt),
+            try: () => unwrapUserKeyWithPin(blob.wrapped, pin, salt, pbkdf2),
             catch: () => new CoreError("password_pin_wrong", t("core-views.passwords.pinWrong", { n: 0 })),
           }));
           if (unwrapped._tag === "Failure") {

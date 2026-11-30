@@ -33,6 +33,17 @@ export type Argon2Runner = (
   opts: { iterations: number; memoryKiB: number; parallelism: number; length: number },
 ) => Uint8Array | null;
 
+export type Pbkdf2Runner = (
+  password: Uint8Array,
+  salt: Uint8Array,
+  opts: { iterations: number; length: number },
+) => Uint8Array | null;
+
+export type NativeKdfRunners = {
+  readonly argon2?: Argon2Runner;
+  readonly pbkdf2?: Pbkdf2Runner;
+};
+
 /// Constant-time equality for equal-length byte arrays.
 export function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
@@ -47,12 +58,12 @@ export function normalizeEmail(email: string): string {
 }
 
 /// Derive the 32-byte Bitwarden master key from password, email, and KDF parameters.
-/// Uses the native shell's Argon2id when available (`argon2`), falling back to `@noble/hashes/argon2.js`.
+/// Uses the native shell's PBKDF2-SHA256 / Argon2id when available (`native`), falling back to `@noble/hashes`.
 export function deriveMasterKey(
   password: string,
   email: string,
   config: KdfConfig,
-  argon2?: Argon2Runner,
+  native?: NativeKdfRunners,
 ): Uint8Array {
   const pwBytes = utf8(password);
   const emailBytes = utf8(normalizeEmail(email));
@@ -60,6 +71,11 @@ export function deriveMasterKey(
     if (!Number.isInteger(config.kdfIterations) || config.kdfIterations < 5000 || config.kdfIterations > 2_000_000) {
       throw new Error("invalid PBKDF2 iterations");
     }
+    const nativeKey = native?.pbkdf2?.(pwBytes, emailBytes, {
+      iterations: config.kdfIterations,
+      length: 32,
+    });
+    if (nativeKey && nativeKey.length === 32) return nativeKey;
     return pbkdf2(sha256, pwBytes, emailBytes, { c: config.kdfIterations, dkLen: 32 });
   }
   if (config.kdf === 1) {
@@ -72,13 +88,13 @@ export function deriveMasterKey(
     }
     const salt = sha256(emailBytes);
     const memoryKiB = config.kdfMemory * 1024;
-    const native = argon2?.(pwBytes, salt, {
+    const nativeKey = native?.argon2?.(pwBytes, salt, {
       iterations: config.kdfIterations,
       memoryKiB,
       parallelism: config.kdfParallelism,
       length: 32,
     });
-    if (native && native.length === 32) return native;
+    if (nativeKey && nativeKey.length === 32) return nativeKey;
     return nobleArgon2id(pwBytes, salt, {
       t: config.kdfIterations,
       m: memoryKiB,
@@ -177,15 +193,36 @@ export function decryptCipherKey(cipherKeyEncString: string, userKey: SymmetricK
 }
 
 /// Wrap a 64-byte user key with a user PIN (PBKDF2-SHA256 100,000 iterations + EncString type 2).
-export function wrapUserKeyWithPin(userKey: SymmetricKey, pin: string, salt: Uint8Array, iv: Uint8Array): string {
-  const pinMaster = pbkdf2(sha256, utf8(pin), salt, { c: 100_000, dkLen: 32 });
+/// Uses the native shell's PBKDF2-SHA256 when available (`pbkdf2Native`), falling back to `@noble/hashes/pbkdf2.js`.
+export function wrapUserKeyWithPin(
+  userKey: SymmetricKey,
+  pin: string,
+  salt: Uint8Array,
+  iv: Uint8Array,
+  pbkdf2Native?: Pbkdf2Runner,
+): string {
+  const pwBytes = utf8(pin);
+  const nativeKey = pbkdf2Native?.(pwBytes, salt, { iterations: 100_000, length: 32 });
+  const pinMaster = nativeKey && nativeKey.length === 32
+    ? nativeKey
+    : pbkdf2(sha256, pwBytes, salt, { c: 100_000, dkLen: 32 });
   const pinKey = stretchMasterKey(pinMaster);
   return encryptEncString(joinSymmetricKey(userKey), pinKey, iv);
 }
 
 /// Unwrap a PIN-protected user key. Throws on wrong PIN or corrupt ciphertext.
-export function unwrapUserKeyWithPin(wrapped: string, pin: string, salt: Uint8Array): SymmetricKey {
-  const pinMaster = pbkdf2(sha256, utf8(pin), salt, { c: 100_000, dkLen: 32 });
+/// Uses the native shell's PBKDF2-SHA256 when available (`pbkdf2Native`), falling back to `@noble/hashes/pbkdf2.js`.
+export function unwrapUserKeyWithPin(
+  wrapped: string,
+  pin: string,
+  salt: Uint8Array,
+  pbkdf2Native?: Pbkdf2Runner,
+): SymmetricKey {
+  const pwBytes = utf8(pin);
+  const nativeKey = pbkdf2Native?.(pwBytes, salt, { iterations: 100_000, length: 32 });
+  const pinMaster = nativeKey && nativeKey.length === 32
+    ? nativeKey
+    : pbkdf2(sha256, pwBytes, salt, { c: 100_000, dkLen: 32 });
   const pinKey = stretchMasterKey(pinMaster);
   const raw = decryptEncStringBytes(wrapped, pinKey);
   return splitSymmetricKey(raw);

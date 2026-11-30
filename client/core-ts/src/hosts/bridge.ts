@@ -271,6 +271,25 @@ export class BridgeHost implements Host {
     return null;
   }
 
+  /// The shell's PBKDF2-HMAC-SHA256 (`crypto.pbkdf2Sha256`), until it says it has none.
+  #pbkdf2 = true;
+  pbkdf2Sha256(password: Uint8Array, salt: Uint8Array, opts: { iterations: number; length: number }): Uint8Array | null {
+    if (!this.#pbkdf2) return null;
+    try {
+      const out = this.#bridge.sync("crypto.pbkdf2Sha256", {
+        password: hex(password),
+        salt: hex(salt),
+        iterations: opts.iterations,
+        length: opts.length,
+      });
+      if (typeof out === "string") return unhex(out);
+    } catch {
+      // A shell from before it.
+    }
+    this.#pbkdf2 = false;
+    return null;
+  }
+
   /// The shell's Ed25519 (`ed25519.sign`), until it says it has none.
   #signs = true;
   ed25519Sign(seed: Uint8Array, message: Uint8Array): { publicKey: Uint8Array; signature: Uint8Array } | null {
