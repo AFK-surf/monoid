@@ -45,6 +45,8 @@ function stations() {
     say,
     env: {
       read: (_sub: string, _at?: string) => Effect.sync(() => say.chains.map((c) => [...c])),
+      // (every one of them answers each read)
+      answered: (_sub: string) => true,
       bring: (_sub: string, chain: Entry[]) =>
         Effect.suspend(() => {
           if (say.follow) say.chains = [chain];

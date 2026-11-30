@@ -210,6 +210,7 @@ test("bound before the one that began said its key: it says it there all the sam
     // Begun here with B on it, and the workspace's lock bound to it before this device's key was said there (as when
     // the entry that binds is taken first, and the one saying the key refused for it): written as the cloud keeps it.
     s.st.answered.value = true;
+    await s.run(s.personal.refresh(SUB));
     assert.equal(await s.run(s.personal.beginQuietly(SUB)), true);
     assert.deepEqual(idsOn(s.personal.entries(SUB)), [ME, B].sort());
     s.put(s.A, "person", { sub: SUB, person: s.personal.root(SUB) });
@@ -407,13 +408,11 @@ test("one taken off the lock is not put back by what a workspace's lock says; on
     const b = device("b", pc, st, fromA);
     const n = device("n", pc, st, fromA);
     try {
-      // B began a lock of its own (P1), nobody asked; the stations and the cloud lost it (one only the stations lost,
-      // the cloud still has it, is no lock begun nowhere: A would be outside it, personal-lock.ts `heardNone`).
+      // B began a lock of its own (P1), nobody asked; the stations lost it.
       await b.runner.run(b.lock.refresh(SUB));
       assert.equal(await b.runner.run(b.lock.beginQuietly(SUB)), true);
       const p1 = b.lock.entries(SUB);
       st.kept.delete(st.root(p1));
-      pc.kept.entries = [];
       // A begins another (P2, the person asked there) and puts B and N on it.
       const bKey = await b.runner.run(b.lock.makeKey());
       const nKey = await n.runner.run(n.lock.makeKey());
@@ -563,6 +562,9 @@ test("the person's stations answered: not while one seen within 31 days has not;
     assert.deepEqual(d.lock.entries(SUB), []);
     assert.equal(d.lock.mayBeginQuietly(SUB), true, "no key made");
     st.answered.value = true;
+    // (begun on a read made once they all answered, as `ownLockFor` reads first: personal-lock.ts `heardNone`)
+    assert.equal(await d.runner.run(d.lock.beginQuietly(SUB)), false);
+    await d.runner.run(d.lock.refresh(SUB));
     assert.equal(await d.runner.run(d.lock.beginQuietly(SUB)), true);
     assert.deepEqual(d.host.secureAsked, []);
   } finally {

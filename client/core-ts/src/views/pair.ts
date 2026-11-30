@@ -917,16 +917,15 @@ export function ownLogFor(inner: Inner, workspaces: readonly string[]): Effect.E
     const read = yield* Effect.result(personal.refresh(sub, undefined, personal.asked()));
     if (personal.standing(sub) === "none") {
       if (read._tag === "Failure") return yield* Effect.fail(read.failure);
-      // (none heard of where none was read: a station keeping none, or one that does not hold, is not no lock)
-      if (!personal.heardNone(sub)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
       // (none begun for one the chain as it moved names with an app of their own and binds to no log: their own device
       // puts this one on the log it begins as it approves it, `carriedUnbound`, never an owner or admin)
       if (moved.every((ws) => carriedUnbound(inner, ws, sub))) return null;
+      // (none known only where every station of theirs that may keep it answered keeping none, `heardNone`: one
+      // offline, or keeping only chains that do not hold, is not no lock, and one begun then would be a second)
+      if (!personal.heardNone(sub)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
       // Begun on the person's act (they asked to be let in): with nobody asked where this device made no key of its own
-      // before (`beginQuietly`'s `acted`: the read just made found none kept, every station it reached saying so; a
-      // station that did not answer holds nobody out of the workspace, as it did not before a move: the lead,
-      // 2026-11-14, after the owner refused a wait said in words), else the person asked once in this device's own
-      // words, never the approver's (the locks' end to end after #6102: a newcomer's first app was asked 「批准你的新设备」).
+      // before (`beginQuietly`'s `acted`), else the person asked once in this device's own words, never the approver's
+      // (the locks' end to end after #6102: a newcomer's first app was asked 「批准你的新设备」).
       if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true)))) yield* personal.begin(sub, t("core-misc.personal.reason.open"));
     }
     if (personal.standing(sub) !== "member") return null;
