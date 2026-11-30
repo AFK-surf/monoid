@@ -2282,7 +2282,6 @@ static void prepare_gpu(void) {
   if (!veilpipe) NSLog(@"veil pipeline: %@", err);
   atlas = atlas_texture(0, MB_ATLAS_SIDE);
   catlas = atlas_texture(1, MB_ATLAS_COLOR_SIDE);
-  inflight = dispatch_semaphore_create(3);
   dispatch_group_async(kinds_made, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     for (int k = 0; k < MB_KINDS; k++)
       if (has_own_pipe(k)) kpipe[k] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", k);
@@ -2292,6 +2291,7 @@ static void prepare_gpu(void) {
 __attribute__((constructor)) static void prepare(void) {
   present_q = dispatch_queue_create("mbui.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                                            QOS_CLASS_USER_INTERACTIVE, 0));
+  inflight = dispatch_semaphore_create(3);
   prepared = dispatch_group_create();
   kinds_made = dispatch_group_create();
   dispatch_group_async(prepared, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{ prepare_gpu(); });
@@ -5107,8 +5107,10 @@ void mb_render_background(void) {
   os_unfair_lock_unlock(&present_mu);
   for (int i = 0; i < MB_WINS; i++) dropped[i] = nil;
   present_drain();
-  for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
-  for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+  if (inflight) {
+    for (int i = 0; i < 3; i++) dispatch_semaphore_wait(inflight, DISPATCH_TIME_FOREVER);
+    for (int i = 0; i < 3; i++) dispatch_semaphore_signal(inflight);
+  }
   glass_free();
   glass_idle_frames = 0;
   read_tex = nil;
