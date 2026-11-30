@@ -226,11 +226,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let shell_client = builders_core::ShellClient::new()
   // Build `CloudFs` on direct `station_sys` C11 primitives (NEVER `ShellClient::write_atomic` /
   // `shell_call_wait`, which would drain & drop in-flight `ShellMux` events on `daemon_core`'s loop!).
+  let verify_fn = Some(station_cloud::shell_verifier_of_client(shell_client))
   let cloud = station_cloud::CloudStore::open(
     data,
     make_daemon_cloud_fs(sep),
     sep=sep,
-    verify_fn=Some(station_cloud::shell_verifier_of_client(shell_client)),
+    verify_fn=verify_fn,
+  )
+  let rig_adds = make_cloud_rig_adds(
+    cloud,
+    fn() -> Int64 { host_shim::wall_ms() / 1000L },
+    station_whole::production_rig_crypto(verify_fn),
   )
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   match (hooks.validate_mode)(data, ops_fs, cloud, now_secs, sep) {
@@ -391,6 +397,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     control: control,
     shell_client: shell_client,
     cloud: cloud,
+    rig_adds: rig_adds,
     station_key: station_key,
     prev_identity: prev_identity,
     prev_proc: prev_proc,
@@ -522,6 +529,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     config_file: config_file,
     cfg_raw: cfg_raw,
     cloud: cloud,
+    rig_adds: rig_adds,
     station_key: station_key,
     ways_store: ways_store,
     control: control,

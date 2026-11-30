@@ -1,0 +1,543 @@
+// Adversarial & deterministic security tests for Wave 4 security-mode rig vouching,
+// `build_cloud_roster`, `CloudStore::unprotected`, `rigsWaiting` owner metadata,
+// self station ID exclusion, and `rig.proof` outbound routing exception.
+// All test personas use strictly fictional example.com identities.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "lock"
+import "station_cloud"
+import "station_mesh"
+import "station_rig"
+
+fn rsec_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("rig_roster_security_test failed: " + msg)
+  }
+}
+
+fn rsec_hex_repeat(byte_hex : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < count {
+    sb.write_string(byte_hex)
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+struct RsecKey {
+  seed : Bytes
+  pub_hex : String
+  id : String
+}
+
+fn rsec_make_key(tag : Int) -> RsecKey {
+  let seed = Bytes::new(32)
+  let mut i = 0
+  while i < 32 {
+    seed[i] = ((tag * 41 + i * 17 + 11) & 0xFF).to_byte()
+    i = i + 1
+  }
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(b) => b
+    Err(_) => panic("ed25519_public_key failed")
+  }
+  let hex = crypto::bytes_to_hex(pk)
+  RsecKey::{ seed: seed, pub_hex: hex, id: "ed25519:" + hex }
+}
+
+fn rsec_sign_bytes_hex(k : RsecKey, msg : Bytes) -> String {
+  match crypto::ed25519_sign(k.seed, msg) {
+    Ok(sig) => crypto::bytes_to_hex(sig)
+    Err(_) => panic("ed25519_sign failed")
+  }
+}
+
+fn rsec_sign_lock_entry(entry_no_sig : form::Json, by : RsecKey, lc : lock::Crypto) -> form::Json {
+  let h = match lock::entry_hash(entry_no_sig, lc) {
+    Ok(x) => x
+    Err(e) => panic("entry_hash failed: " + lock::error_msg(e))
+  }
+  let hbytes = match crypto::hex_to_bytes(h) {
+    Some(b) => b
+    None => panic("bad hex hash")
+  }
+  let prefix = "stillfail-lock/1 sig\u{0000}".to_bytes()
+  let msg = Bytes::new(prefix.length() + hbytes.length())
+  let mut i = 0
+  while i < prefix.length() {
+    msg[i] = prefix[i]
+    i = i + 1
+  }
+  let mut j = 0
+  while j < hbytes.length() {
+    msg[prefix.length() + j] = hbytes[j]
+    j = j + 1
+  }
+  let sig_hex = rsec_sign_bytes_hex(by, msg)
+  let sig_obj = form::Json::Obj([
+    ("key", form::Json::Str(by.id)),
+    ("alg", form::Json::Str("Ed25519")),
+    ("sig", form::Json::Str(sig_hex)),
+  ])
+  match entry_no_sig {
+    form::Json::Obj(entries) => {
+      let out : Array[(String, form::Json)] = []
+      for k in 0..<entries.length() {
+        out.push(entries[k])
+      }
+      out.push(("sig", sig_obj))
+      form::Json::Obj(out)
+    }
+    _ => panic("entry must be object")
+  }
+}
+
+fn rsec_sign_add(ws : String, rig_id : String, sub : String, at : Int64, by : RsecKey) -> form::Json {
+  let body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str(sub)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let msg = match station_rig::signed_bytes(station_rig::Kind::Add, body) {
+    Ok(b) => b
+    Err(e) => panic("signed_bytes failed: " + e)
+  }
+  let sig_hex = rsec_sign_bytes_hex(by, msg)
+  form::Json::Obj([
+    ("body", body),
+    (
+      "sig",
+      form::Json::Obj([
+        ("key", form::Json::Str(by.id)),
+        ("sig", form::Json::Str(sig_hex)),
+      ]),
+    ),
+  ])
+}
+
+fn rsec_make_genesis_entry(
+  ws : String,
+  owner_sub : String,
+  owner_email : String,
+  owner_key : RsecKey,
+  owner_base : RsecKey,
+  member_sub : String,
+  member_email : String,
+  member_key : RsecKey,
+  member_base : RsecKey,
+  stations : Array[(String, String)],
+  lc : lock::Crypto,
+) -> form::Json {
+  let st_arr : Array[form::Json] = []
+  for i in 0..<stations.length() {
+    st_arr.push(
+      form::Json::Obj([
+        ("key", form::Json::Str(stations[i].0)),
+        ("name", form::Json::Str(stations[i].1)),
+      ]),
+    )
+  }
+  let gen_no_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1000.0)),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("owner", form::Json::Str(owner_sub)),
+        ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+        ("rp_id", form::Json::Str("app.still.fail")),
+        ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+        (
+          "members",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("sub", form::Json::Str(owner_sub)),
+              ("email", form::Json::Str(owner_email)),
+              ("role", form::Json::Str("owner")),
+            ]),
+            form::Json::Obj([
+              ("sub", form::Json::Str(member_sub)),
+              ("email", form::Json::Str(member_email)),
+              ("role", form::Json::Str("member")),
+            ]),
+          ]),
+        ),
+        (
+          "devices",
+          form::Json::Arr([
+            form::Json::Obj([
+              ("id", form::Json::Str(owner_base.pub_hex)),
+              ("sub", form::Json::Str(owner_sub)),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("owner-app")),
+              ("sign_key", form::Json::Str(owner_key.id)),
+            ]),
+            form::Json::Obj([
+              ("id", form::Json::Str(member_base.pub_hex)),
+              ("sub", form::Json::Str(member_sub)),
+              ("kind", form::Json::Str("app")),
+              ("label", form::Json::Str("member-app")),
+              ("sign_key", form::Json::Str(member_key.id)),
+            ]),
+          ]),
+        ),
+        ("passkeys", form::Json::Arr([])),
+        ("stations", form::Json::Arr(st_arr)),
+        ("gateways", form::Json::Arr([])),
+      ]),
+    ),
+  ])
+  rsec_sign_lock_entry(gen_no_sig, owner_key, lc)
+}
+
+fn rsec_peer_json(id : String, name : String) -> base_codec::Json {
+  base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))])
+}
+
+fn rsec_make_cloud_state(
+  self_id : String,
+  ws : String,
+  peers : Array[base_codec::Json],
+  rigs : Array[station_cloud::Rig],
+  joined : Array[station_cloud::Joined] = [],
+  self_rig : Option[station_cloud::RigSelf] = None,
+) -> station_cloud::CloudState {
+  station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: self_id,
+    workspace: ws,
+    workspace_name: "Example WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "self-box",
+    relay_url: "https://relay.example.com",
+    relay_urls: ["https://relay.example.com"],
+    stillfail_relays: Some(["https://relay.example.com"]),
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([]))]),
+    peers: peers,
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: joined,
+    rigs: rigs,
+    ways: None,
+    rig: self_rig,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  }
+}
+
+test "security mode rig vouching: unvouched rig fails closed, rig.proof allowed, RigAdds::take admits" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-sec-1"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let peer_unp_id = rsec_hex_repeat("33", 32)
+  let rig_id = rsec_hex_repeat("aa", 32)
+  let lin_key = rsec_make_key(10)
+  let lin_base = rsec_make_key(110)
+  let alex_key = rsec_make_key(20)
+  let alex_base = rsec_make_key(120)
+
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/sec-rig-test"
+  let rig_entry = station_cloud::Rig::{
+    id: rig_id,
+    name: "gpu-rig-1",
+    owner: "u-alex",
+    owner_email: "alex@example.com",
+    owner_name: "Alex",
+    version: Some("0.9.1"),
+  }
+  // Control plane lists self, locked peer, unprotected peer, and both a real rig + self-id spoof in rigs.
+  let self_spoof_rig = station_cloud::Rig::{
+    id: self_id,
+    name: "self-box",
+    owner: "u-lin",
+    owner_email: "lin@example.com",
+    owner_name: "Lin",
+    version: None,
+  }
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok"), rsec_peer_json(peer_unp_id, "peer-unp")],
+    [rig_entry, self_spoof_rig],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 2000L
+  let now_s : Double = 2000.0
+
+  // Pin workspace lock containing ONLY self_id and peer_ok_id (leaving peer_unp_id unprotected).
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  let take_res = cloud.take_lock([gen], Some(now_s))
+  rsec_assert(take_res is Ok(_), "take_lock genesis must succeed")
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([
+      rsec_peer_json(self_id, "self-box"),
+      rsec_peer_json(peer_ok_id, "peer-ok"),
+      rsec_peer_json(peer_unp_id, "peer-unp"),
+    ]),
+    None,
+    now_s,
+  )
+
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+
+  // 1. Even with rig_adds=None, security mode MUST fail closed (never admit unvouched rigs).
+  let roster_no_adds = build_cloud_roster(cloud, now_s, true)
+  match roster_no_adds.membership(ws) {
+    Some(m) => {
+      rsec_assert(m.rigs.length() == 0, "rig_adds=None in security mode must admit 0 rigs")
+      rsec_assert(m.rigs_named.length() == 1 && m.rigs_named[0].id == rig_id, "rigs_named keeps non-self rig only")
+      rsec_assert(m.unprotected.length() == 1 && m.unprotected[0].id == peer_unp_id, "unprotected lists peer_unp_id only")
+    }
+    None => rsec_assert(false, "expected home membership")
+  }
+
+  // 2. With live RigAdds before vouching: unvouched rig stays out of m.rigs, appears in rigsWaiting with owner metadata.
+  let roster_before = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  rsec_assert(roster_before.rig_of(rig_id, None) is None, "unvouched rig must not resolve in rig_of")
+  rsec_assert(roster_before.rig_of(rig_id, Some(ws)) is None, "unvouched rig must not resolve in rig_of(ws)")
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_before, rig_id, Some(ws), "task.start") is Err(_),
+    "unvouched rig refused for task.start",
+  )
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_before, rig_id, Some(ws), "file.put") is Err(_),
+    "unvouched rig refused for file.put",
+  )
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_before, rig_id, Some(ws), "rig.proof") == Ok(ws),
+    "unvouched rig allowed ONLY for rig.proof with explicit ws",
+  )
+  // Inbound RPC from unvouched rig must also be refused (not even rig tells admitted).
+  let rig_tell_env = station_mesh::PeerRequestEnvelope::{
+    workspace: ws,
+    request: base_codec::json_obj([("method", base_codec::json_str("rig.changed"))]),
+    has_bytes: false,
+  }
+  rsec_assert(
+    station_mesh::route_incoming_peer(roster_before, rig_id, rig_tell_env, false, false) is Err(_),
+    "unvouched rig must be refused on inbound rig.changed",
+  )
+  // Local peers JSON puts unvouched rig ONLY in rigsWaiting with owner/owner_email/owner_name.
+  let peers_before = remote_local_peers_json_for_roster(roster_before, ws)
+  rsec_assert(base_codec::json_get(peers_before, "rigs") is None, "peers JSON must omit rigs when none vouched")
+  match base_codec::json_get(peers_before, "rigsWaiting") {
+    Some(base_codec::Json::Arr(arr)) => {
+      rsec_assert(arr.length() == 1, "rigsWaiting has 1 entry")
+      rsec_assert(sh_json_str(arr[0], "id") == rig_id, "rigsWaiting.id")
+      rsec_assert(sh_json_str(arr[0], "owner") == "u-alex", "rigsWaiting.owner")
+      rsec_assert(sh_json_str(arr[0], "owner_email") == "alex@example.com", "rigsWaiting.owner_email")
+      rsec_assert(sh_json_str(arr[0], "owner_name") == "Alex", "rigsWaiting.owner_name")
+      rsec_assert(sh_json_str(arr[0], "version") == "0.9.1", "rigsWaiting.version")
+    }
+    _ => rsec_assert(false, "expected rigsWaiting array")
+  }
+
+  // 3. Adversarial: wrong signer (Lin trying to vouch Alex's rig) is rejected; rig remains unvouched.
+  let forged_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, lin_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", forged_add) is Some(_), "wrong signer add must be rejected")
+  let roster_after_forged = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  rsec_assert(roster_after_forged.rig_of(rig_id, Some(ws)) is None, "rig remains unvouched after forged add")
+
+  // 4. Valid owner-signed AddBody via RigAdds::take admits rig immediately into m.rigs and clears rigsWaiting.
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "valid owner add must be accepted")
+  let roster_after = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  match roster_after.rig_of(rig_id, Some(ws)) {
+    Some(info) => {
+      rsec_assert(info.id == rig_id && info.owner == "u-alex" && info.owner_email == "alex@example.com", "vouched rig metadata")
+    }
+    None => rsec_assert(false, "vouched rig must resolve in rig_of")
+  }
+  rsec_assert(
+    station_mesh::outbound_workspace_for(roster_after, rig_id, Some(ws), "task.start") == Ok(ws),
+    "vouched rig allowed for task.start",
+  )
+  let peers_after = remote_local_peers_json_for_roster(roster_after, ws)
+  rsec_assert(base_codec::json_get(peers_after, "rigsWaiting") is None, "rigsWaiting absent once vouched")
+  match base_codec::json_get(peers_after, "rigs") {
+    Some(base_codec::Json::Arr(arr)) => {
+      rsec_assert(arr.length() == 1 && sh_json_str(arr[0], "id") == rig_id, "vouched rig appears in rigs")
+      rsec_assert(sh_json_str(arr[0], "owner_email") == "alex@example.com", "vouched rig carries owner_email")
+    }
+    _ => rsec_assert(false, "expected rigs array after vouching")
+  }
+}
+
+test "non-security mode, self-id exclusion, is_rig_here exclusion, and joined unprotected calculation" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws_home = "ws-open-home"
+  let ws_joined = "ws-locked-joined"
+  let self_id = rsec_hex_repeat("44", 32)
+  let rig_a = rsec_hex_repeat("bb", 32)
+  let joined_ok = rsec_hex_repeat("55", 32)
+  let joined_unp = rsec_hex_repeat("66", 32)
+  let lin_key = rsec_make_key(30)
+  let lin_base = rsec_make_key(130)
+  let sam_key = rsec_make_key(40)
+  let sam_base = rsec_make_key(140)
+
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/open-and-joined-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws_home,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_a,
+        name: "open-rig",
+        owner: "u-lin",
+        owner_email: "lin@example.com",
+        owner_name: "Lin",
+        version: None,
+      },
+      station_cloud::Rig::{
+        id: self_id,
+        name: "self-box",
+        owner: "u-lin",
+        owner_email: "lin@example.com",
+        owner_name: "Lin",
+        version: None,
+      },
+    ],
+    joined=[
+      station_cloud::Joined::{
+        workspace: ws_joined,
+        workspace_name: "Joined Locked WS",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "self-box",
+        peers: [
+          rsec_peer_json(self_id, "self-box"),
+          rsec_peer_json(joined_ok, "joined-ok"),
+          rsec_peer_json(joined_unp, "joined-unp"),
+        ],
+        revocations: [],
+        locked: true,
+        rigs: Some([
+          station_cloud::Rig::{
+            id: self_id,
+            name: "self-box",
+            owner: "u-sam",
+            owner_email: "sam@example.com",
+            owner_name: "Sam",
+            version: None,
+          },
+        ]),
+        ways: None,
+        rig: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_s : Double = 2000.0
+
+  // 1. Unlocked home workspace: non-self rig admitted without RigAdds, self excluded, unprotected empty.
+  let r_open = build_cloud_roster(cloud, now_s, true)
+  match r_open.membership(ws_home) {
+    Some(m) => {
+      rsec_assert(m.rigs.length() == 1 && m.rigs[0].id == rig_a, "unlocked home admits non-self rig")
+      rsec_assert(m.rigs_named.length() == 1 && m.rigs_named[0].id == rig_a, "unlocked home excludes self from rigs_named")
+      rsec_assert(m.unprotected.length() == 0, "unlocked home has empty unprotected")
+    }
+    None => rsec_assert(false, "expected unlocked home membership")
+  }
+
+  // 2. Pin lock on joined workspace: joined unprotected lists joined_unp only (excludes self and joined_ok).
+  let j_gen = rsec_make_genesis_entry(
+    ws_joined,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-sam",
+    "sam@example.com",
+    sam_key,
+    sam_base,
+    [(self_id, "self-box"), (joined_ok, "joined-ok")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([j_gen], Some(now_s), ws=Some(ws_joined)) is Ok(_), "take_lock on joined ws succeeds")
+  let r_joined = build_cloud_roster(cloud, now_s, true)
+  match r_joined.membership(ws_joined) {
+    Some(jm) => {
+      rsec_assert(jm.unprotected.length() == 1 && jm.unprotected[0].id == joined_unp, "joined unprotected lists joined_unp only")
+      rsec_assert(jm.rigs.length() == 0 && jm.rigs_named.length() == 0, "joined self-id rig excluded")
+    }
+    None => rsec_assert(false, "expected locked joined membership")
+  }
+
+  // 3. Station acting as a rig in home workspace (is_rig_here == true): rigs and rigs_named MUST both be empty.
+  let mem_fs2 = station_cloud::MemCloudFs::new()
+  let fs2 = mem_fs2.as_fs()
+  let data2 = "/data/rig-self-test"
+  let cs2 = rsec_make_cloud_state(
+    self_id,
+    ws_home,
+    [rsec_peer_json(joined_ok, "peer")],
+    [
+      station_cloud::Rig::{
+        id: rig_a,
+        name: "other-rig",
+        owner: "u-lin",
+        owner_email: "lin@example.com",
+        owner_name: "Lin",
+        version: None,
+      },
+    ],
+    self_rig=Some(station_cloud::RigSelf::{
+      owner: "u-lin",
+      owner_email: "lin@example.com",
+      owner_name: "Lin",
+      person: rsec_hex_repeat("77", 32),
+    }),
+  )
+  let _ = station_cloud::write_state(data2, cs2, fs2)
+  let cloud2 = station_cloud::CloudStore::open(data2, fs2)
+  let r_self_rig = build_cloud_roster(cloud2, now_s, true)
+  match r_self_rig.membership(ws_home) {
+    Some(m2) => {
+      rsec_assert(m2.is_rig_here, "is_rig_here is true")
+      rsec_assert(m2.rigs.length() == 0 && m2.rigs_named.length() == 0, "rig station lists no rigs or rigs_named")
+    }
+    None => rsec_assert(false, "expected rig membership")
+  }
+}

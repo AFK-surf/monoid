@@ -15,6 +15,7 @@ import "station_http"
 import "station_jobs"
 import "station_mesh"
 import "station_ops"
+import "station_rig"
 import "station_sys"
 import "station_whole"
 
@@ -33,6 +34,7 @@ struct DaemonLoop {
   control : station_ops::LauncherChannel
   shell_client : builders_core::ShellClient
   cloud : station_cloud::CloudStore
+  rig_adds : station_rig::RigAdds
   station_key : station_cloud::StationKey
   prev_identity : Option[station_ops::PreviousIdentity]
   prev_proc : station_ops::PreviousProcess
@@ -180,7 +182,7 @@ fn DaemonLoop::current_effective_ways(self : DaemonLoop, w_s : Double) -> (stati
     }
   }
   let eff_ways = effective_ways_store(ways_store, fallback, cloud_ways)
-  let roster = build_cloud_roster(cloud, w_s, cloud.peers_current)
+  let roster = build_cloud_roster(cloud, w_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
   (roster, eff_ways, fallback)
 }
 

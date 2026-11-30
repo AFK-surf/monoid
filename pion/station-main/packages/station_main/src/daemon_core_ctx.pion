@@ -9,6 +9,7 @@ import "station_cloud"
 import "station_jobs"
 import "station_mesh"
 import "station_ops"
+import "station_rig"
 import "station_sys"
 import "station_whole"
 
@@ -38,6 +39,7 @@ pub struct DaemonCtx {
   pub config_file : station_ops::ConfigFile
   pub mut cfg_raw : base_codec::Json
   pub cloud : station_cloud::CloudStore
+  pub rig_adds : station_rig::RigAdds
   pub station_key : station_cloud::StationKey
   pub ways_store : station_mesh::WaysStore
   pub control : station_ops::LauncherChannel

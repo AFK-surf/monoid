@@ -1651,6 +1651,118 @@ pub fn CloudStore::set_person_chains(self : CloudStore, chains : Array[(String, 
   self.person_chains = chains
 }
 
+/// Look up a person's own lock chain by its genesis hash (`personChainsOf(cloud).kept(genesis)`).
+pub fn CloudStore::person_chain_by_genesis(
+  self : CloudStore,
+  genesis : String,
+) -> Option[Array[form::Json]] {
+  let mut i = 0
+  while i < self.person_chains.length() {
+    if self.person_chains[i].0 == genesis {
+      return Some(self.person_chains[i].1)
+    }
+    i = i + 1
+  }
+  None
+}
+
+fn sort_str_array(xs : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<xs.length() {
+    out.push(xs[i])
+  }
+  let n = out.length()
+  let mut i = 1
+  while i < n {
+    let key = out[i]
+    let mut j = i - 1
+    while j >= 0 && out[j] > key {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = key
+    i = i + 1
+  }
+  out
+}
+
+/// Effective lock state word for `RigAdds::holds` cache invalidation (1:1 with Node `stateWord` in
+/// `shared/lock.ts` / `station/src/cloud/state.ts:993-998`):
+/// - For non-moved locks: `st.head`.
+/// - For moved locks (`moved {root}`): SHA-256 of canonical effective members/persons/devices/stations
+///   so changes to personal logs or statement bodies invalidate cached `RigAdds::holds` results immediately.
+pub fn lock_state_word(st : lock::LockState) -> String {
+  match st.moved {
+    None => st.head
+    Some(_) => {
+      let m_keys = sort_str_array(st.members.keys())
+      let m_arr : Array[form::Json] = []
+      for i in 0..<m_keys.length() {
+        let k = m_keys[i]
+        match st.members.get(k) {
+          Some(mem) => m_arr.push(form::Json::Arr([form::Json::Str(k), form::Json::Str(mem.role)]))
+          None => ()
+        }
+      }
+      let p_keys = sort_str_array(st.persons.keys())
+      let p_arr : Array[form::Json] = []
+      for i in 0..<p_keys.length() {
+        let k = p_keys[i]
+        match st.persons.get(k) {
+          Some(gen) => p_arr.push(form::Json::Arr([form::Json::Str(k), form::Json::Str(gen)]))
+          None => ()
+        }
+      }
+      let d_keys = sort_str_array(st.devices.keys())
+      let d_arr : Array[form::Json] = []
+      for i in 0..<d_keys.length() {
+        let k = d_keys[i]
+        match st.devices.get(k) {
+          Some(dev) => {
+            let exp_j = match dev.exp {
+              Some(e) => form::Json::Num(e)
+              None => form::Json::Null
+            }
+            d_arr.push(
+              form::Json::Arr([
+                form::Json::Str(k),
+                form::Json::Str(dev.sub),
+                form::Json::Str(dev.kind),
+                form::Json::Bool(dev.own),
+                exp_j,
+              ]),
+            )
+          }
+          None => ()
+        }
+      }
+      let s_keys = sort_str_array(st.stations.keys())
+      let s_arr : Array[form::Json] = []
+      for i in 0..<s_keys.length() {
+        s_arr.push(form::Json::Str(s_keys[i]))
+      }
+      let origins_arr : Array[form::Json] = []
+      for i in 0..<st.origins.length() {
+        origins_arr.push(form::Json::Str(st.origins[i]))
+      }
+      let summary = form::Json::Obj([
+        ("head", form::Json::Str(st.head)),
+        ("origins", form::Json::Arr(origins_arr)),
+        ("rp_id", form::Json::Str(st.rp_id)),
+        ("cloud_keys", st.cloud_keys),
+        ("members", form::Json::Arr(m_arr)),
+        ("persons", form::Json::Arr(p_arr)),
+        ("devices", form::Json::Arr(d_arr)),
+        ("stations", form::Json::Arr(s_arr)),
+      ])
+      match form::canonical(summary) {
+        Ok(canon) => crypto::sha256_hex(canon.to_bytes())
+        Err(_) => st.head
+      }
+    }
+  }
+}
+
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
   write_person_chains_doc(
     self.data,
@@ -2064,6 +2176,63 @@ pub fn CloudStore::filtered(
       }
     }
   }
+}
+
+/// The stations the control plane lists in `ws` (the home one when `ws` is `None`) that the lock
+/// in force there leaves out (1:1 with `Cloud.unprotected` in `station/src/cloud/state.ts:1123-1128`).
+/// Empty without a lock, with a broken lock, and for home until the control plane's first roster.
+pub fn CloudStore::unprotected(
+  self : CloudStore,
+  now_secs : Double,
+  ws : Option[String] = None,
+) -> Array[base_codec::Json] {
+  let st = match self.state {
+    Some(s) => s
+    None => return []
+  }
+  let ls = match self.roster_of(now_secs, ws=ws) {
+    Some(eff) => match eff.state {
+      Some(s) => s
+      None => return []
+    }
+    None => return []
+  }
+  let listed : Array[base_codec::Json] = if self.is_home(ws) {
+    match self.home_plane {
+      Some(hp) => if hp.workspace == st.workspace && hp.workspace.length() > 0 { hp.peers } else { [] }
+      None => []
+    }
+  } else {
+    match ws {
+      Some(w) => {
+        let mut found : Array[base_codec::Json] = []
+        let mut i = 0
+        while i < st.joined.length() {
+          if st.joined[i].workspace == w {
+            found = st.joined[i].peers
+            break
+          }
+          i = i + 1
+        }
+        found
+      }
+      None => []
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  let mut i = 0
+  while i < listed.length() {
+    match base_codec::json_get(listed[i], "id") {
+      Some(base_codec::Json::Str(id)) => {
+        if id.length() > 0 && id != st.station && !ls.stations.contains(id) {
+          out.push(listed[i])
+        }
+      }
+      _ => ()
+    }
+    i = i + 1
+  }
+  out
 }
 
 pub fn CloudStore::rig_in(self : CloudStore, ws : String) -> Option[RigSelf] {

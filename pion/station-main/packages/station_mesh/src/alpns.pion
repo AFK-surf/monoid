@@ -73,6 +73,10 @@ pub struct RigInfo {
   pub id : String
   pub name : String
   pub workspace : String
+  pub owner : String
+  pub owner_email : String
+  pub owner_name : String
+  pub version : Option[String]
 }
 
 pub struct WorkspaceMembership {
@@ -159,10 +163,16 @@ pub fn CloudRoster::is_waiting(self : CloudRoster, ws : Option[String]) -> Bool 
 }
 
 pub fn CloudRoster::rig_of(self : CloudRoster, peer : String, ws : Option[String]) -> Option[RigInfo] {
+  if peer.length() == 0 || peer == self.station_id {
+    return None
+  }
   match ws {
     Some(w) => {
       match self.membership(w) {
         Some(m) => {
+          if m.is_rig_here {
+            return None
+          }
           for i in 0..<m.rigs.length() {
             if m.rigs[i].id == peer {
               return Some(m.rigs[i])
@@ -176,6 +186,9 @@ pub fn CloudRoster::rig_of(self : CloudRoster, peer : String, ws : Option[String
     None => {
       for i in 0..<self.memberships.length() {
         let m = self.memberships[i]
+        if m.is_rig_here {
+          continue
+        }
         for j in 0..<m.rigs.length() {
           if m.rigs[j].id == peer {
             return Some(m.rigs[j])
@@ -184,6 +197,28 @@ pub fn CloudRoster::rig_of(self : CloudRoster, peer : String, ws : Option[String
       }
       None
     }
+  }
+}
+
+/// Whether `peer` is a rig named by the control plane in `ws` (vouched or still waiting in security mode),
+/// excluding this station itself and any workspace where this station is a rig (`Cloud.rigsNamed`).
+pub fn CloudRoster::has_rig_named(self : CloudRoster, ws : String, peer : String) -> Bool {
+  if peer.length() == 0 || peer == self.station_id {
+    return false
+  }
+  match self.membership(ws) {
+    Some(m) => {
+      if m.is_rig_here {
+        return false
+      }
+      for i in 0..<m.rigs_named.length() {
+        if m.rigs_named[i].id == peer {
+          return true
+        }
+      }
+      false
+    }
+    None => false
   }
 }
 

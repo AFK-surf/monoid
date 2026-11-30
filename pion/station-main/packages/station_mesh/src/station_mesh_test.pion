@@ -27,8 +27,8 @@ fn sample_cloud() -> CloudRoster {
           PeerInfo::{ id: "st-peer", name: "beta" },
         ],
         unprotected: [PeerInfo::{ id: "st-unp", name: "gamma" }],
-        rigs: [RigInfo::{ id: "rig-1", name: "mac-rig", workspace: "ws-home" }],
-        rigs_named: [RigInfo::{ id: "rig-1", name: "mac-rig", workspace: "ws-home" }],
+        rigs: [RigInfo::{ id: "rig-1", name: "mac-rig", workspace: "ws-home", owner: "u-lin", owner_email: "lin@example.com", owner_name: "Lin", version: None }],
+        rigs_named: [RigInfo::{ id: "rig-1", name: "mac-rig", workspace: "ws-home", owner: "u-lin", owner_email: "lin@example.com", owner_name: "Lin", version: None }],
       },
       WorkspaceMembership::{
         workspace: "ws-rig",
@@ -1096,4 +1096,83 @@ test "encode_peer_answer_timeout marks transport read timeout separately from bu
   let v1 = encode_peer_answer_timeout("peer request timed out", false).to_string()
   assert(v1.contains("\"error\":\"peer request timed out\""))
   assert(v1.contains("\"timeout\":true"))
+}
+
+test "outbound_workspace_for: unvouched rig refused except rig.proof with explicit ws; unprotected peer refused" {
+  let cloud = CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: "st-self",
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      WorkspaceMembership::{
+        workspace: "ws-home",
+        name: "home-station",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [
+          PeerInfo::{ id: "st-self", name: "alpha" },
+          PeerInfo::{ id: "st-peer", name: "beta" },
+        ],
+        unprotected: [PeerInfo::{ id: "st-unp", name: "gamma" }],
+        rigs: [
+          RigInfo::{
+            id: "rig-vouched",
+            name: "vouched-rig",
+            workspace: "ws-home",
+            owner: "u-lin",
+            owner_email: "lin@example.com",
+            owner_name: "Lin",
+            version: None,
+          },
+        ],
+        rigs_named: [
+          RigInfo::{
+            id: "rig-vouched",
+            name: "vouched-rig",
+            workspace: "ws-home",
+            owner: "u-lin",
+            owner_email: "lin@example.com",
+            owner_name: "Lin",
+            version: None,
+          },
+          RigInfo::{
+            id: "rig-unvouched",
+            name: "unvouched-rig",
+            workspace: "ws-home",
+            owner: "u-alex",
+            owner_email: "alex@example.com",
+            owner_name: "Alex",
+            version: None,
+          },
+        ],
+      },
+    ],
+    moved_offered: Map::new(),
+  }
+
+  // Unvouched rig: refused for task/file/describe RPCs
+  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "task.start") is Err(_))
+  assert(outbound_workspace_for(cloud, "rig-unvouched", None, "task.start") is Err(_))
+  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "file.put") is Err(_))
+  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.describe") is Err(_))
+  // Unvouched rig: rig.proof allowed ONLY with explicit workspace and current roster
+  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof") == Ok("ws-home"))
+  assert(outbound_workspace_for(cloud, "rig-unvouched", None, "rig.proof") is Err(_))
+  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-other"), "rig.proof") is Err(_))
+
+  // Vouched rig: allowed for task RPCs with or without explicit workspace
+  assert(outbound_workspace_for(cloud, "rig-vouched", Some("ws-home"), "task.start") == Ok("ws-home"))
+  assert(outbound_workspace_for(cloud, "rig-vouched", None, "task.start") == Ok("ws-home"))
+
+  // Unprotected peer: refused with UNPROTECTED
+  match outbound_workspace_for(cloud, "st-unp", Some("ws-home"), "task.start") {
+    Err(e) => assert(e == UNPROTECTED)
+    Ok(_) => assert(false)
+  }
+
+  // Self station id: always refused
+  assert(outbound_workspace_for(cloud, "st-self", Some("ws-home"), "rig.proof") is Err(_))
+  assert(outbound_workspace_for(cloud, "st-self", Some("ws-home"), "task.start") is Err(_))
 }

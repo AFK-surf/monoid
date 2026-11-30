@@ -1033,7 +1033,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             return StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)
           }
           let now_ms = host_shim::wall_ms()
-          let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current)
+          let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
           match begin_streaming_file_put(roster, auth.remote_id, auth.env, st.rig, st.remote_mgr, now_ms) {
             Ok(put_ctx) => {
               st.active_put_streams.set(sid, put_ctx)

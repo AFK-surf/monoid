@@ -135,6 +135,43 @@ pub fn workspace_for(
   }
 }
 
+/// Resolve and authorize the workspace for an outbound peer RPC to `target` (1:1 with Node
+/// `station/src/mesh/peer.ts:443-450`):
+/// - `rig.proof` is allowed to any rig in `rigs_named(ws)` when `workspace` is explicit and `peers_current`,
+///   so security-mode vouching can fetch its owner-signed add proof before admitting it;
+/// - `lock.*` is allowed to a workspace in `moved_offered` when `workspace` is explicit and `peers_current`;
+/// - every other method must pass `workspace_for` (admitted `peers`, vouched `rigs`, or authorized outside chat).
+pub fn outbound_workspace_for(
+  cloud : CloudRoster,
+  target : String,
+  workspace : Option[String],
+  method : String,
+  outside_reaches : Option[(String, String) -> Bool] = None,
+) -> Result[String, String] {
+  if method == "rig.proof" && cloud.peers_current {
+    match workspace {
+      Some(ws) => {
+        if cloud.has_rig_named(ws, target) {
+          return Ok(ws)
+        }
+      }
+      None => ()
+    }
+  }
+  if str_starts_with(method, "lock.") && cloud.peers_current && target.length() > 0 && target != cloud.station_id {
+    match workspace {
+      Some(ws) => {
+        match cloud.moved_offered.get(ws) {
+          Some(true) => return Ok(ws)
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  workspace_for(cloud, target, workspace, outside_reaches=outside_reaches)
+}
+
 /// Build the `peers` roster JSON view for `workspace`.
 pub fn roster_json(cloud : CloudRoster, workspace : Option[String]) -> base_codec::Json {
   let of = match workspace {
