@@ -2885,3 +2885,274 @@ test "r6_p1_4_corrupt_scoped_revoked_field_inside_valid_json_object_fails_closed
   assert_true(!g.open(ws), "corrupt scopedRevoked MUST fail closed on open()")
   assert_true(writes[0] == 0, "corrupt scopedRevoked MUST call write_text 0 times")
 }
+
+test "r7_p1_1a_legacy_snapshot_grant_only_rotated_person_lock_never_allowed_after_new_grant" {
+  let rc = default_rig_crypto()
+  let lin1 = make_person("lin", 101, rc.lock_crypto)
+  let lin2 = make_person("lin", 102, rc.lock_crypto)
+  let ws = "ws-r7-p1-1a"
+  let rig_id = hex_repeat("1a", 32)
+  let station = hex_repeat("1b", 32)
+  let now_s = 1796002100L
+  let now_ms = now_s * 1000L
+  let cur_person : Array[String] = [lin1.genesis]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: cur_person[0] }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: cur_person[0] }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  // Build a legacy Node-style snapshot with NO `wsPersons`, NO `settings`, ONLY `chains[lin1]` + 1 grant `sess-old`
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let old_grant_s = sign_rig_stmt(
+    Kind::Grant,
+    make_grant_body("lin", ws, rig_id, station, "sess-old", "req-old", t, now_s, now_s + 600L, None),
+    lin1.first,
+  )
+  let legacy_node_json = form::json_stringify(form::Json::Obj([
+    ("v", form::Json::Num(2.0)),
+    ("chains", form::Json::Obj([(lin1.genesis, form::Json::Arr(lin1.chain))])),
+    ("grants", form::Json::Obj([
+      ("req-old", form::Json::Obj([("signed", old_grant_s), ("usedAt", form::Json::Num(now_ms.to_double()))])),
+    ])),
+  ]))
+
+  // Rotate personal lock to lin2 (same owner "lin"), reload, then issue a new grant for sess-new under lin2
+  cur_person[0] = lin2.genesis
+  let g2 = make_g(Some(legacy_node_json))
+  let new_grant_s = sign_rig_stmt(
+    Kind::Grant,
+    make_grant_body("lin", ws, rig_id, station, "sess-new", "req-new", t, now_s, now_s + 600L, None),
+    lin2.first,
+  )
+  match g2.grant(ws, station, new_grant_s, Some(lin2.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("new grant under lin2 failed: " + r.message)
+  }
+  assert_true(is_none(g2.refusal(ws, station, "sess-new")), "new grant under lin2 must be allowed")
+  assert_true(!is_none(g2.refusal(ws, station, "sess-old")), "old grant from lin1 MUST remain refused and purged after lin2 grant")
+}
+
+test "r7_p1_1b_dual_file_cross_lock_settings_never_mix_old_open_with_new_ws_persons" {
+  let rc = default_rig_crypto()
+  let lin1 = make_person("lin", 103, rc.lock_crypto)
+  let lin2 = make_person("lin", 104, rc.lock_crypto)
+  let ws = "ws-r7-p1-1b"
+  let rig_id = hex_repeat("1c", 32)
+  let now_s = 1796002200L
+  let now_ms = now_s * 1000L
+  let saved : Array[Option[String]] = [None]
+  let cur_person : Array[String] = [lin1.genesis]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        saved[0] = Some(s)
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: cur_person[0] }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: cur_person[0] }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  // File A: lin1 seq=10 open=true
+  let ga = make_g(None)
+  let open_10 = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
+    ("seq", form::Json::Num(10.0)), ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match ga.settings(ws, sign_rig_stmt(Kind::Settings, open_10, lin1.first), Some(lin1.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("ga open_10 failed: " + r.message)
+  }
+  let file_a = match saved[0] { Some(s) => s, None => panic("missing file_a") }
+
+  // File B: lin2 seq=1 open=false
+  cur_person[0] = lin2.genesis
+  let gb = make_g(None)
+  let close_1 = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(false)),
+    ("seq", form::Json::Num(1.0)), ("at", form::Json::Num((now_s + 5L).to_double())),
+  ])
+  match gb.settings(ws, sign_rig_stmt(Kind::Settings, close_1, lin2.first), Some(lin2.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("gb close_1 failed: " + r.message)
+  }
+  let file_b = match saved[0] { Some(s) => s, None => panic("missing file_b") }
+
+  // Merge in BOTH mtime orders: MUST NEVER yield open=true under lin2!
+  let check_order = fn(can_m : Int64, leg_m : Int64) -> Unit {
+    let files : Map[String, Bytes] = Map::new()
+    files.set("/data/rig/grants.json", file_a.to_bytes())
+    files.set("/data/rig-grants.json", file_b.to_bytes())
+    let store = RigGrantsStore::{
+      canonical_path: "/data/rig/grants.json",
+      legacy_path: "/data/rig-grants.json",
+      read_fn: fn(p : String) -> RigGrantsReadOutcome {
+        match files.get(p) {
+          Some(b) => RigGrantsReadOutcome::Loaded(b)
+          None => RigGrantsReadOutcome::Missing
+        }
+      },
+      write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] { files.set(p, b); Ok(()) },
+      remove_fn: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
+      mtime_fn: fn(p : String) -> Option[Int64] {
+        if p == "/data/rig/grants.json" { Some(can_m) } else { Some(leg_m) }
+      },
+    }
+    let merged = match store.load_and_migrate(true, rc.lock_crypto) {
+      Ok(Some(s)) => s
+      _ => panic("cross-lock merge failed")
+    }
+    let reloaded = make_g(Some(merged))
+    assert_true(!reloaded.open(ws), "cross-lock merge MUST NOT mix old lin1 open=true with new lin2 wsPersons")
+  }
+  check_order(1000L, 2000L)
+  check_order(2000L, 1000L)
+}
+
+test "r7_p1_2_release_persists_scoped_released_and_dual_file_merge_never_resurrects_regardless_of_mtime" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 105, rc.lock_crypto)
+  let ws = "ws-r7-p1-2"
+  let rig_id = hex_repeat("1d", 32)
+  let station = hex_repeat("1e", 32)
+  let now_s = 1796002300L
+  let now_ms = now_s * 1000L
+  let saved : Array[Option[String]] = [None]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] { saved[0] = Some(s); Ok(()) },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  let g = make_g(None)
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let grant_s = sign_rig_stmt(
+    Kind::Grant,
+    make_grant_body("lin", ws, rig_id, station, "sess-rel", "req-rel", t, now_s, now_s + 600L, None),
+    lin.first,
+  )
+  match g.grant(ws, station, grant_s, Some(lin.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("grant failed: " + r.message)
+  }
+  let file_with_grant = match saved[0] { Some(s) => s, None => panic("missing file_with_grant") }
+  match g.release(ws, station, "req-rel") {
+    Ok(true) => ()
+    _ => panic("release failed")
+  }
+  let file_released = match saved[0] { Some(s) => s, None => panic("missing file_released") }
+  assert_true(file_released.contains("\"scopedReleased\""), "release() MUST persist scopedReleased tombstone")
+
+  // Dual-file merge when file_with_grant has NEWER mtime (2000 > 1000) AND EQUAL mtime (2000 == 2000):
+  let check_mtime = fn(can_m : Int64, leg_m : Int64) -> Unit {
+    let files : Map[String, Bytes] = Map::new()
+    files.set("/data/rig/grants.json", file_released.to_bytes())
+    files.set("/data/rig-grants.json", file_with_grant.to_bytes())
+    let store = RigGrantsStore::{
+      canonical_path: "/data/rig/grants.json",
+      legacy_path: "/data/rig-grants.json",
+      read_fn: fn(p : String) -> RigGrantsReadOutcome {
+        match files.get(p) {
+          Some(b) => RigGrantsReadOutcome::Loaded(b)
+          None => RigGrantsReadOutcome::Missing
+        }
+      },
+      write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] { files.set(p, b); Ok(()) },
+      remove_fn: fn(p : String) -> Result[Unit, String] { files.remove(p); Ok(()) },
+      mtime_fn: fn(p : String) -> Option[Int64] {
+        if p == "/data/rig/grants.json" { Some(can_m) } else { Some(leg_m) }
+      },
+    }
+    let merged = match store.load_and_migrate(true, rc.lock_crypto) {
+      Ok(Some(s)) => s
+      _ => panic("merge failed")
+    }
+    let reloaded = make_g(Some(merged))
+    assert_true(!is_none(reloaded.refusal(ws, station, "sess-rel")), "released grant MUST NEVER resurrect even when stale file has newer/equal mtime")
+  }
+  check_mtime(1000L, 2000L)
+  check_mtime(2000L, 2000L)
+}
+
+test "r7_p1_4_corrupt_nested_settings_fails_closed_and_blocks_replay_of_older_open" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 106, rc.lock_crypto)
+  let ws = "ws-r7-p1-4"
+  let rig_id = hex_repeat("1f", 32)
+  let now_s = 1796002400L
+  let now_ms = now_s * 1000L
+  let bad_nested_json = form::json_stringify(form::Json::Obj([
+    ("v", form::Json::Num(2.0)),
+    ("chains", form::Json::Obj([(lin.genesis, form::Json::Arr(lin.chain))])),
+    ("settings", form::Json::Obj([(ws, form::Json::Str("corrupt-closed-seq-5"))])),
+  ]))
+  let writes : Array[Int] = [0]
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { Some(bad_nested_json) },
+    write_text: fn(_s : String) -> Result[Unit, String] { writes[0] = writes[0] + 1; Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  assert_true(g.load_failed, "corrupt nested settings entry MUST set load_failed=true")
+  let replay_open_2 = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
+    ("seq", form::Json::Num(2.0)), ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match g.settings(ws, sign_rig_stmt(Kind::Settings, replay_open_2, lin.first), None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "replaying older seq=2 open=true on corrupt settings MUST fail with IoError")
+    Ok(_) => panic("replaying older open=true MUST NOT succeed when nested settings was corrupt")
+  }
+  assert_true(writes[0] == 0, "corrupt nested settings MUST NOT overwrite disk")
+}

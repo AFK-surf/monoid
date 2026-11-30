@@ -181,6 +181,21 @@ fn sync_rig_workspace_memberships(
   let cleared : Array[String] = []
   let cleared_set : Map[String, Bool] = Map::new()
   let failed_prev : Map[String, String] = Map::new()
+  // Always flush any previously unpersisted `pending_clears` first once past the handover `held` barrier!
+  if !rig.grants.held() {
+    match rig.grants.flush_pending_clears() {
+      Ok(flushed) => {
+        for fi in 0..<flushed.length() {
+          let fws = flushed[fi]
+          if !cleared_set.contains(fws) {
+            cleared.push(fws)
+            cleared_set.set(fws, true)
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
   let prev_keys = prev_rig_owners.keys()
   for i in 0..<prev_keys.length() {
     let ws = prev_keys[i]
@@ -192,8 +207,10 @@ fn sync_rig_workspace_memberships(
     if should_clear {
       match rig.grants.clear_workspace(ws) {
         Ok(_) => {
-          cleared.push(ws)
-          cleared_set.set(ws, true)
+          if !cleared_set.contains(ws) {
+            cleared.push(ws)
+            cleared_set.set(ws, true)
+          }
         }
         Err(_) => {
           match old_sig_opt {
@@ -205,23 +222,25 @@ fn sync_rig_workspace_memberships(
     }
   }
   // Once past handover `held` barrier, also sweep any residual workspaces persisted on disk
-  // that are no longer live rig memberships OR whose persisted personal lock differs from live `cur`
-  // (e.g., workspace left rig mode or rotated personal lock while station was offline).
+  // that are no longer live rig memberships OR hold ANY record signed by a stale personal lock
+  // (covering legacy Node snapshots with no `wsPersons` and no `settings`).
   if !rig.grants.held() {
     let active = rig.grants.active_workspaces()
     for i in 0..<active.length() {
       let ws = active[i]
-      let stale_person = match (cur.get(ws), rig.grants.bound_person(ws)) {
-        (Some(cur_sig), Some(bound_p)) => !cur_sig.ends_with("\u{0000}" + bound_p)
-        _ => false
-      }
-      if (!cur.contains(ws) || stale_person) && !cleared_set.contains(ws) {
+      let stale_person = cur.contains(ws) && rig.grants.has_stale_person_records(ws)
+      if (!cur.contains(ws) || stale_person || rig.grants.has_pending_clear(ws)) && !cleared_set.contains(ws) {
         match rig.grants.clear_workspace(ws) {
           Ok(_) => {
             cleared.push(ws)
             cleared_set.set(ws, true)
           }
-          Err(_) => ()
+          Err(_) => {
+            match prev_rig_owners.get(ws) {
+              Some(old_sig) => failed_prev.set(ws, old_sig)
+              None => ()
+            }
+          }
         }
       }
     }
@@ -230,9 +249,11 @@ fn sync_rig_workspace_memberships(
   let cur_keys = cur.keys()
   for i in 0..<cur_keys.length() {
     let ws = cur_keys[i]
-    match cur.get(ws) {
-      Some(sig) => prev_rig_owners.set(ws, sig)
-      None => ()
+    if !rig.grants.has_pending_clear(ws) {
+      match cur.get(ws) {
+        Some(sig) => prev_rig_owners.set(ws, sig)
+        None => ()
+      }
     }
   }
   // Never advance `prev_rig_owners` for any workspace whose `clear_workspace` failed to persist (held or IoError).

@@ -2488,3 +2488,118 @@ test "r5_p2_proxy_http_truncates_content_length_and_aborts_on_premature_eof_or_b
   p4.on_role_done_with_io(io4, builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, 4L), host_shim::ShellDone::{ id: 2L, json: "{}", bytes: Some(Bytes::new(0)), error: "" })
   test_wd_assert(cls4[0] == 1 && fin4[0] == 0, "premature EOF on chunked body MUST call close_peer_http, NOT finish_peer_http")
 }
+
+test "r7_p1_3_sync_rig_workspace_memberships_retries_pending_clears_until_persisted" {
+  let now_ms = 1796002500000L
+  let now_s = 1796002500L
+  let (lin_seed, lin_pub, _) = test_wd_seed(161)
+  let (_, st_pub, _) = test_wd_seed(162)
+  let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
+    station_cloud::Joined::{
+      workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None,
+      name: "MixedR7P13", locked: false, peers: [], revocations: [], rigs: None, ways: None, rig: rig_opt,
+    }
+  }
+  let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR7P13",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None,
+    joined: [make_joined("ws-r7", Some(rig_lin))],
+    rigs: [], ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/r7p13", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/r7p13", fs)
+  let disk_box : Array[Option[String]] = [None]
+  let fail_write : Array[Bool] = [false]
+  let make_rig = fn(init_text : Option[String]) -> station_rig::Rig {
+    let g = station_rig::RigGrants::new(station_rig::GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        if fail_write[0] {
+          return Err("ENOSPC")
+        }
+        disk_box[0] = Some(s)
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(ws : String) -> Option[station_rig::RigWs] {
+        match (cloud.state, cloud.rig_in(ws)) {
+          (Some(st), Some(r)) => Some(station_rig::RigWs::{ id: st.station, workspace: ws, owner: r.owner, person: r.person })
+          _ => None
+        }
+      },
+      workspaces: fn() -> Array[station_rig::RigWs] { [] },
+      busy: fn(_w : String, _s : String, _se : String) -> Bool { false },
+      stop: fn(_w : String, _s : String, _se : String) -> Unit {},
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+      ended: fn(_e : station_rig::Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _s : Option[String], _se : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: station_rig::default_rig_crypto(),
+    })
+    station_rig::Rig::new(
+      g,
+      station_rig::CommandLog::new("/tmp/r7p13.log", station_rig::MemLogFs::new().backend()),
+      station_rig::RigModuleDeps::{
+        boot: st_pub, now_ms: fn() -> Int64 { now_ms },
+        is_rig_workspace: fn(ws : String) -> Bool { cloud.rig_in(ws) is Some(_) },
+        owner_meta: fn(_w : String) -> Option[station_rig::RigOwnerMeta] { None },
+        on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+        on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+        on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[station_rig::JoinResult, String] { Err("disabled") },
+        reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("disabled") },
+        stop_session: fn(_w : String, _s : String, _se : String) -> Unit {},
+        running: fn() -> Array[station_rig::RunningChat] { [] },
+      },
+    )
+  }
+  // 1) Seed open=true for ws-r7 on disk
+  let rig = make_rig(None)
+  let open_r7 = wa1_make_rig_stmt(
+    lin_seed, lin_pub, station_rig::Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-r7")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(1.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  test_wd_assert(rig.grants.settings("ws-r7", open_r7, Some([lin_gen])) is Ok(_), "seed open ws-r7")
+
+  // 2) Simulate offline leave: ws-r7 is no longer in rig_memberships AND prev_owners is empty, while disk write fails
+  match cloud.state {
+    Some(st) => st.joined[0] = make_joined("ws-r7", None)
+    None => ()
+  }
+  let prev_owners = snapshot_rig_owners(cloud, now_s.to_double())
+  fail_write[0] = true
+  let _ = sync_rig_workspace_memberships(cloud, rig, prev_owners, now_s.to_double())
+
+  // 3) Disk recovers -> call production sync_rig_workspace_memberships again (NO manual clear_workspace!)
+  fail_write[0] = false
+  let _ = sync_rig_workspace_memberships(cloud, rig, prev_owners, now_s.to_double())
+
+  // 4) ws-r7 re-enrolls with the SAME owner and station restarts from disk_box -> open MUST be false!
+  match cloud.state {
+    Some(st) => st.joined[0] = make_joined("ws-r7", Some(rig_lin))
+    None => ()
+  }
+  let restarted = make_rig(disk_box[0])
+  test_wd_assert(!restarted.grants.open("ws-r7"), "sync_rig_workspace_memberships MUST retry pending_clears and persist removal to disk")
+}
+
+test "r7_p2_remove_legacy_helper_only_treats_enoent_as_ok" {
+  let p = "/data/rig-grants.json"
+  test_wd_assert(station_whole::classify_legacy_remove_result(true, Err(-1), p) is Ok(_), "unlinked=true is Ok")
+  test_wd_assert(station_whole::classify_legacy_remove_result(false, Err(-2), p) is Ok(_), "ENOENT (-2) is Ok")
+  test_wd_assert(station_whole::classify_legacy_remove_result(false, Err(-3), p) is Err(_), "EACCES (-3) MUST be Err")
+  test_wd_assert(station_whole::classify_legacy_remove_result(false, Err(-1), p) is Err(_), "EIO (-1) MUST be Err")
+  test_wd_assert(station_whole::classify_legacy_remove_result(false, Ok("file|1|0|1000"), p) is Err(_), "still exists MUST be Err")
+}

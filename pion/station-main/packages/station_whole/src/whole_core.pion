@@ -614,6 +614,23 @@ pub enum RigGrantsReadOutcome {
   IoErr(String)
 }
 
+/// Classify the result of removing a migrated legacy grants file:
+/// ONLY `unlinked == true` OR `stat_res == Err(-2)` (`ENOENT`) counts as removed (`Ok(())`).
+/// Any other error (`EACCES` -3, `EISDIR` -4, `EIO` -1) or existing file (`Ok(_)`) fails closed with actionable guidance.
+pub fn classify_legacy_remove_result(
+  unlinked : Bool,
+  stat_res : Result[String, Int],
+  path : String,
+) -> Result[Unit, String] {
+  if unlinked {
+    return Ok(())
+  }
+  match stat_res {
+    Err(code) if code == -2 => Ok(())
+    _ => Err("failed to remove legacy rig grants file: " + path + "; remove it manually and retry")
+  }
+}
+
 /// Single OS-backed `RigGrantsStore` shared by both mixed-mode (`WholeCore`) and pure-rig (`rig_daemon`).
 /// Uses `station_sys::read_file_strict` so `ENOENT` (`Missing`) is never confused with `EACCES`/`EISDIR`/`EIO`.
 pub fn open_os_rig_grants_store(data_dir : String, sep : String = "/") -> station_rig::RigGrantsStore {
@@ -643,12 +660,11 @@ pub fn open_os_rig_grants_store(data_dir : String, sep : String = "/") -> statio
       }
     },
     remove_fn: fn(p : String) -> Result[Unit, String] {
-      if station_sys::unlink(p) {
-        Ok(())
-      } else if station_sys::stat_raw(p) is None {
+      let unlinked = station_sys::unlink(p)
+      if unlinked {
         Ok(())
       } else {
-        Err("failed to remove legacy rig grants file: " + p)
+        classify_legacy_remove_result(false, station_sys::stat_raw_err(p), p)
       }
     },
     mtime_fn: fn(p : String) -> Option[Int64] {
