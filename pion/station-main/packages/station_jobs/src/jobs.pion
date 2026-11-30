@@ -161,7 +161,7 @@ pub struct JobRecord {
   pub mut restarts : Int
   pub log_path : String
   pub watch : Bool
-  pub queued : Bool
+  pub mut queued : Bool
   pub screen : Bool
   pub small : Bool
   pub mut ran_at : Option[Int64]

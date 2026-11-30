@@ -22,9 +22,38 @@ import { readFileSync } from "node:fs";
 
 const STATION_SRC_TS = /^station\/src\/.*\.ts$/;
 const STATION_SRC_EXEMPT: readonly RegExp[] = [
+  // Legacy MoonBit/Pion reader shims, V8-only heap monitoring, and tests.
   /^station\/src\/read\//,
   /^station\/src\/ops\/heap\.ts$/,
   /\.test\.ts$/,
+  // Modules 100% offloaded to the `stillfail-pion --sessions` worker (`pion/station/packages/sessions_*`,
+  // `admit`, `locate`) and `--builder` workers (`packed`, `footprint`, `builders_*`), where `pion/station-main/`
+  // is a thin control-plane host and no longer maintains a duplicate implementation:
+  // - Session actors & `#live` runtime (`sessions_actors`, `sessions_jobs_live`, `locate`):
+  /^station\/src\/sessions\/actor\.ts$/,
+  /^station\/src\/sessions\/mb-actor\.ts$/,
+  /^station\/src\/sessions\/live\.ts$/,
+  /^station\/src\/sessions\/live-locator\.ts$/,
+  /^station\/src\/sessions\/live-location-protocol\.ts$/,
+  // - `--builder` index/archive/footprint wrappers (`packed`, `footprint`, `builders_*`):
+  /^station\/src\/sessions\/packed-mb\.ts$/,
+  /^station\/src\/sessions\/footprint\.ts$/,
+  /^station\/src\/sessions\/conversation-backfill\.ts$/,
+  /^station\/src\/sessions\/post-block-builder\.ts$/,
+  /^station\/src\/sessions\/sandbox-name-builder\.ts$/,
+  /^station\/src\/sessions\/session-count-builder\.ts$/,
+  /^station\/src\/sessions\/session-directory-builder\.ts$/,
+  /^station\/src\/sessions\/workspace-activity-builder\.ts$/,
+  // - `#jobs` & `#remote` / dirsync (`sessions_jobs_live`, `sessions_remote`, `admit`):
+  /^station\/src\/jobs\/jobs\.ts$/,
+  /^station\/src\/jobs\/remote\.ts$/,
+  /^station\/src\/jobs\/dirsync\.ts$/,
+  /^station\/src\/jobs\/admit\.ts$/,
+  /^station\/src\/jobs\/process-jobs-builder\.ts$/,
+  // - Node-side `--sessions` worker transport/process adapters (`sessions_agents`; 11-runtime wire drivers stay enforced):
+  /^station\/src\/agents\/mb-program\.ts$/,
+  /^station\/src\/agents\/mb-agents\.ts$/,
+  /^station\/src\/agents\/own-process\.ts$/,
 ];
 const PION_STATION_SOURCE = /^pion\/station-main\/.*\.(pion|c|h)$/;
 

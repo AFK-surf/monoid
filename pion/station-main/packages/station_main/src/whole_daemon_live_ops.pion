@@ -1468,7 +1468,7 @@ fn live_claude_token_quota(
   }
   let now_w = host_shim::wall_ms()
   // (no check state is kept here: a login signed out has no credentials to probe with)
-  let due = st.claude_tokens.probe_due(pid, generation, manual, now_w, stored, None, st.live_runners.profile_active(pid))
+  let due = st.claude_tokens.probe_due(pid, generation, manual, now_w, stored, None, st.sessions_host.profile_active(pid))
   if !due {
     return live_claude_token_standing(st, pid, generation, stored, lang)
   }

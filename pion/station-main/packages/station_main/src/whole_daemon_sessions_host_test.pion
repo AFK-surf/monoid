@@ -14,15 +14,16 @@ fn sh_t_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
-test "sessions_host: opt-in switch defaults OFF and accepts only 1/true" {
-  sh_t_assert(!is_sessions_host_flag_on(None), "None must be OFF")
-  sh_t_assert(!is_sessions_host_flag_on(Some("")), "empty must be OFF")
-  sh_t_assert(!is_sessions_host_flag_on(Some("0")), "0 must be OFF")
-  sh_t_assert(!is_sessions_host_flag_on(Some("false")), "false must be OFF")
-  sh_t_assert(!is_sessions_host_flag_on(Some("yes")), "yes must be OFF")
-  sh_t_assert(is_sessions_host_flag_on(Some("1")), "1 must be ON")
-  sh_t_assert(is_sessions_host_flag_on(Some("true")), "true must be ON")
-  sh_t_assert(is_sessions_host_flag_on(Some("  TRUE \n")), "trimmed TRUE must be ON")
+test "sessions_host: default ON and fail-fast on STILLFAIL_PION_SESSIONS_HOST=0/false/invalid" {
+  sh_t_assert(validate_sessions_host_env(None) is Ok(_), "None must be allowed (default ON)")
+  sh_t_assert(validate_sessions_host_env(Some("")) is Ok(_), "empty must be allowed (default ON)")
+  sh_t_assert(validate_sessions_host_env(Some("1")) is Ok(_), "1 must be allowed")
+  sh_t_assert(validate_sessions_host_env(Some("true")) is Ok(_), "true must be allowed")
+  sh_t_assert(validate_sessions_host_env(Some("  TRUE \n")) is Ok(_), "trimmed TRUE must be allowed")
+  sh_t_assert(validate_sessions_host_env(Some("0")) is Err(_), "0 must fail fast")
+  sh_t_assert(validate_sessions_host_env(Some("false")) is Err(_), "false must fail fast")
+  sh_t_assert(validate_sessions_host_env(Some("off")) is Err(_), "off must fail fast")
+  sh_t_assert(validate_sessions_host_env(Some("yes")) is Err(_), "unknown value must fail fast")
 }
 
 test "sessions_host: EventDomain slots 23/24/25/26 are disjoint and aligned" {
@@ -203,11 +204,11 @@ test "sessions_host: pgid_protected_by_running_snapshot protects shared process 
   sh_t_assert(pgid_protected_by_running_snapshot(0, "j1", snap), "non-positive pgid must be protected")
 }
 
-test "sessions_host: WholeSessionsHostBridge default OFF status_json" {
-  let br = WholeSessionsHostBridge::new(false, "/tmp/no-such", "/", "linux", 1234)
-  sh_t_assert(!br.is_active(), "default OFF bridge must not be active")
+test "sessions_host: WholeSessionsHostBridge initial default-ON status_json before startup" {
+  let br = WholeSessionsHostBridge::new("/tmp/no-such", "/", "linux", 1234)
+  sh_t_assert(!br.is_active(), "pre-startup bridge must not be active")
   let sj = br.status_json()
-  sh_t_assert(!sh_json_bool(sj, "enabled", true), "status_json enabled must be false")
+  sh_t_assert(sh_json_bool(sj, "enabled", false), "status_json enabled must be true")
   sh_t_assert(!sh_json_bool(sj, "started", true), "status_json started must be false")
 }
 
@@ -300,7 +301,7 @@ test "sessions_host: extract_thread_messages_id, sanitize_peer_landing_error, ws
 
 test "sessions_host R4: Barrier 1 is_active, Barrier 2 line-aligned tail_read, Barrier 3 fail-closed job ws auth, Barrier 4 strict legacy handover" {
   // Barrier 1: `is_active()` MUST be false in `StartingWorker` / `AdoptingHandover`, true ONLY in `Ready`.
-  let b = WholeSessionsHostBridge::new(true, "/tmp/data", "/", "linux", 100)
+  let b = WholeSessionsHostBridge::new("/tmp/data", "/", "linux", 100)
   b.started = true
   b.phase = SessionsHostPhase::StartingWorker
   sh_t_assert(!b.is_active(), "StartingWorker must NOT be active")

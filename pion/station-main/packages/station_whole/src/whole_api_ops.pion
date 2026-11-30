@@ -663,8 +663,8 @@ pub fn WholeApiRuntimePort::production(
         Err(_) => ()
       }
     },
-    read_adopted_output: fn(key : String) -> Array[String] {
-      agents.read_adopted_runner_output(key)
+    read_adopted_output: fn(_key : String) -> Array[String] {
+      []
     },
     get_stars: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
       let st = match whole_store.require_open() {

@@ -175,14 +175,14 @@ test "event_domain: all 27 domains are pairwise strictly disjoint and match live
     "Pool matches POOL_EVENTS_FROM..TO and station_pool::POOL_EVENT_BASE..END",
   )
   df_assert(
-    event_domain_base(EventDomain::DirsyncGit) == DIRSYNC_GIT_EV_BASE &&
-    event_domain_end(EventDomain::DirsyncGit) == DIRSYNC_GIT_EV_END,
-    "DirsyncGit matches DIRSYNC_GIT_EV_BASE..END",
+    event_domain_base(EventDomain::DirsyncGit) == (21L << 32) &&
+    event_domain_end(EventDomain::DirsyncGit) == (22L << 32),
+    "DirsyncGit slot 21 aligned",
   )
   df_assert(
-    event_domain_base(EventDomain::DirsyncFsync) == DIRSYNC_FSYNC_EV_BASE &&
-    event_domain_end(EventDomain::DirsyncFsync) == DIRSYNC_FSYNC_EV_END,
-    "DirsyncFsync matches DIRSYNC_FSYNC_EV_BASE..END",
+    event_domain_base(EventDomain::DirsyncFsync) == (22L << 32) &&
+    event_domain_end(EventDomain::DirsyncFsync) == (23L << 32),
+    "DirsyncFsync slot 22 aligned",
   )
   df_assert(
     event_domain_base(EventDomain::ClaudeProbe) == station_whole::CLAUDE_PROBE_EVENT_BASE &&

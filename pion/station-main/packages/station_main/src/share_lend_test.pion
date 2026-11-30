@@ -311,77 +311,16 @@ test "W17H: borrower cache, 0600 atomic write (codex/agy), offline fallback & LO
   )
 }
 
-test "W17H R2: oauth_token_refresh framing, host-bound cache eviction, moving guard, roster authz, and async pending_lends lifecycle" {
-  // 1. P1-1: parse_agent_stdout_line recognizes control_request oauth_token_refresh & encode_claude_oauth_refresh_response formats control_response
-  match parse_agent_stdout_line(
-    station_drivers::RuntimeKind::Claude,
-    "{\"type\":\"control_request\",\"request_id\":\"req-42\",\"request\":{\"subtype\":\"oauth_token_refresh\"}}",
-  ) {
-    ParsedAgentEvent::ClaudeOAuthRefresh(rid) => assert_str_eq(rid, "req-42")
-    _ => panic("expected ClaudeOAuthRefresh")
-  }
+test "W17H R2: oauth_token_refresh framing, moving guard, and roster authz" {
   let ok_resp = encode_claude_oauth_refresh_response("req-42", Some("sk-ant-new"))
   assert_true(ok_resp.contains("\"type\":\"control_response\"") && ok_resp.contains("\"request_id\":\"req-42\"") && ok_resp.contains("\"accessToken\":\"sk-ant-new\""), "oauth refresh ok response")
   let fail_resp = encode_claude_oauth_refresh_response("req-42", None)
   assert_true(fail_resp.contains("\"accessToken\":null") && fail_resp.contains("\"reason\":\"refresh_failed\""), "oauth refresh fail response")
 
-  // 2. P1-2: timeout constant aligned with Node ANSWER_MS = 30_000
+  // Timeout constant aligned with Node ANSWER_MS = 30_000
   assert_true(SHARE_LEND_TIMEOUT_MS == 30000L, "SHARE_LEND_TIMEOUT_MS must be 30s")
 
-  // 3. P2-4: forget_lent_claude_by_share verifies host == auth.remote_id
-  let mgr = LiveRunnerManager::new()
-  mgr.lent_claude.set("sh-cl", LentClaudeToken::{ token: "tok-1", expires_at_ms: 9999999999999L, share_id: "sh-cl", host: "host-real" })
-  mgr.forget_lent_claude_by_share("evil-peer", "sh-cl")
-  assert_true(mgr.lent_claude.get("sh-cl").is_some(), "unrelated peer MUST NOT evict another host's cached Claude token")
-  mgr.forget_lent_claude_by_share("host-real", "sh-cl")
-  assert_true(mgr.lent_claude.get("sh-cl").is_none(), "owning host share.changed evicts cached Claude token")
-
-  // 4. P2-1 + P1-3 + P2-2: pending_lends concurrency count, stop cancellation, and handover prompt carry
-  let cancelled_ids : Array[Int64] = []
-  let failed_reasons : Array[String] = []
-  let pl1 = PendingShareLend::{
-    ask_id: 101L,
-    session_key: "s-1",
-    runtime_str: "claude",
-    prompt_text: "hello 1",
-    is_internal: false,
-    turn_kind: "prompt",
-    handed: [(1L, 1L, false)],
-    cancelled: false,
-    fail_fn: fn(r : String) -> Unit { failed_reasons.push(r) },
-  }
-  mgr.pending_lends.set("s-1", pl1)
-  assert_true(mgr.effective_active_count() == 1, "pending_lends counted in effective_active_count")
-  assert_true(
-    mgr.cancel_pending_lend_with("s-1", "stopped", true, fn(aid : Int64) -> Bool { cancelled_ids.push(aid); true }),
-    "cancel_pending_lend_with returns true",
-  )
-  assert_true(pl1.cancelled, "pending lend marked cancelled")
-  assert_true(cancelled_ids.length() == 1 && cancelled_ids[0] == 101L, "cancel_peer_rpc invoked with ask_id")
-  assert_true(failed_reasons.length() == 1 && failed_reasons[0] == "stopped", "fail_fn invoked on stop")
-  assert_true(mgr.effective_active_count() == 0, "effective_active_count returns to 0")
-
-  // Handover carries pending_lends into pending_prompts without failing the turn
-  let pl2 = PendingShareLend::{
-    ask_id: 202L,
-    session_key: "s-2",
-    runtime_str: "codex",
-    prompt_text: "carry me",
-    is_internal: false,
-    turn_kind: "prompt",
-    handed: [(2L, 5L, false)],
-    cancelled: false,
-    fail_fn: fn(r : String) -> Unit { failed_reasons.push(r) },
-  }
-  mgr.pending_lends.set("s-2", pl2)
-  let carried = mgr.carry_pending_lends_for_handover_with(fn(aid : Int64) -> Bool { cancelled_ids.push(aid); true }, "n1")
-  assert_true(carried == 1, "handover carried 1 pending lend")
-  assert_true(pl2.cancelled, "carried pending lend marked cancelled")
-  assert_true(mgr.pending_prompts.length() == 1 && mgr.pending_prompts[0].text == "carry me", "prompt preserved in pending_prompts")
-  assert_true(failed_reasons.length() == 1, "handover MUST NOT fail the carried turn")
-  assert_true(cancelled_ids.length() == 2 && cancelled_ids[1] == 202L, "handover cancelled ask_id 202")
-
-  // 5. P2-8: share_lend_host_authorize_with_roster (stale roster vs authorized vs absent peer; state.moved does NOT falsely block)
+  // P2-8: share_lend_host_authorize_with_roster (stale roster vs authorized vs absent peer; state.moved does NOT falsely block)
   let files : Map[String, String] = Map::new()
   files.set(
     "/d/config.json",

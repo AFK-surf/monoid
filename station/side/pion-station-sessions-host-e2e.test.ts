@@ -1,7 +1,7 @@
-// Wave 3 · Track W3-A1 (G3 gate candidate, target <= 15s):
-// Real-process closed-loop E2E for `stillfail-station-pion` with `STILLFAIL_PION_SESSIONS_HOST=1`:
-// 1. Spawns real `stillfail-station-pion` with `STILLFAIL_PION_SESSIONS_HOST=1` and verifies
-//    a real `stillfail-pion --sessions` child process is spawned and reaches `workerReady=true`.
+// Wave 3 · Track W3-A2 (G3 gate, target <= 15s):
+// Real-process closed-loop E2E for `stillfail-station-pion` with DEFAULT startup (no STILLFAIL_PION_SESSIONS_HOST env):
+// 1. Spawns real `stillfail-station-pion` with default env and verifies
+//    a real `stillfail-pion --sessions` child process is spawned automatically and reaches `workerReady=true`.
 // 2. Targeted single-owner routing: creates 2 sessions on separate threads, posts to thread 1,
 //    verifies session 1 is kicked and unrelated session 2 is NOT woken.
 // 3. `/mcp` real wiring: `chat_list`, `chat_state` (ActorsHost Invariant 6), `#jobs` `job_start`
@@ -15,7 +15,7 @@
 //    -> old `--sessions` worker exits BEFORE S1 exits -> S2 takes over, unlinks `handover.json`,
 //    keeps live job PID alive and visible in S2's `job_list`).
 // 6. Invariant 4 fail-stop: `SIGKILL` to `workerPid2` causes S2 to exit cleanly with code `70`.
-// 7. Default-OFF regression: `STILLFAIL_PION_SESSIONS_HOST=0` spawns zero `--sessions` worker.
+// 7. Fail-fast opt-out: `STILLFAIL_PION_SESSIONS_HOST=0` exits non-zero immediately with zero `--sessions` worker.
 //
 // Zero PII: uses strictly fictional identities (`lin@example.com`, `ws-sessions-e2e`).
 // Safe PID hygiene: confirmed-exited PIDs are removed from cleanup sets before `after()`.
@@ -316,20 +316,21 @@ function startStation(
   pionReaderBin: string,
   extraEnv: Record<string, string> = {},
 ): DaemonHandle {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
+    STILLFAIL_NO_DISCOVERY: "1",
+    STILLFAIL_NO_DHT: "1",
+    STILLFAIL_PION_READER: pionReaderBin,
+  };
+  delete env.STILLFAIL_PION_SESSIONS_HOST;
+  Object.assign(env, extraEnv);
   const child = spawn(
     bin,
     ["run", "--whole-daemon", "--data", data, "--port", "0", "--control-fd", "5"],
     {
       stdio: ["ignore", "pipe", "pipe", "ignore", "ignore", "pipe"],
-      env: {
-        ...process.env,
-        STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
-        STILLFAIL_NO_DISCOVERY: "1",
-        STILLFAIL_NO_DHT: "1",
-        STILLFAIL_PION_SESSIONS_HOST: "1",
-        STILLFAIL_PION_READER: pionReaderBin,
-        ...extraEnv,
-      },
+      env,
     },
   );
   liveChildren.add(child);
@@ -517,7 +518,7 @@ function resolveRunnerBinary(): string | null {
   return null;
 }
 
-test("W3-A1 G3: real stillfail-station-pion + stillfail-pion --sessions closed loop, handover, and fail-stop exit 70", { skip: process.platform === "win32" }, async () => {
+test("W3-A2 G3: default stillfail-station-pion (no env flag) auto-spawns stillfail-pion --sessions closed loop, handover, and fail-stop exit 70", { skip: process.platform === "win32" }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
   const pionReaderBin = resolvePionReaderBinary();
@@ -668,23 +669,23 @@ rl.on("line", async (line) => {
     }) + "\n",
   );
 
-  // 1. Start station #1 with STILLFAIL_PION_SESSIONS_HOST=1 (pure async startup, zero nested pump_one!).
+  // 1. Start station #1 with default env (no STILLFAIL_PION_SESSIONS_HOST; pure async startup, zero nested pump_one!).
   const runnerEnv: Record<string, string> = {
     PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
     ...(runnerBin ? { STILLFAIL_RUNNER: runnerBin } : {}),
   };
   const s1 = startStation(stationBin, data, pionReaderBin, runnerEnv);
-  await until("s1 ready", () => s1.messages.some((m) => m.ready === true));
-  const addr1 = await until("s1 mesh addr", () => s1.meshAddr());
-  const mcpPort1 = await until("s1 mcp port", () => s1.mcpPort());
-  assert.ok(s1.child.pid && s1.child.pid > 1);
-
-  const workerPid1 = await until("s1 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s1.child.pid!));
-  liveExtraPids.add(workerPid1);
-  assert.equal(isAlive(workerPid1), true);
-
-  let step = "init";
+  let step = "s1_startup";
+  let s2: DaemonHandle | undefined;
   try {
+    await until("s1 ready", () => s1.messages.some((m) => m.ready === true));
+    const addr1 = await until("s1 mesh addr", () => s1.meshAddr());
+    const mcpPort1 = await until("s1 mcp port", () => s1.mcpPort());
+    assert.ok(s1.child.pid && s1.child.pid > 1);
+
+    const workerPid1 = await until("s1 stillfail-pion --sessions child", () => findSessionsWorkerChildPid(s1.child.pid!));
+    liveExtraPids.add(workerPid1);
+    assert.equal(isAlive(workerPid1), true);
     // 2. Targeted single-owner routing: 2 sessions on separate threads; posting to thread 1 wakes ONLY session 1!
     step = "openAdminConn1";
     const memberJwt = signMemberJwt(ws, memberEp.id());
@@ -827,7 +828,8 @@ rl.on("line", async (line) => {
     assert.equal(falseState.status, 200, falseState.body);
     assert.ok(falseState.body.includes('"isError":true') && falseState.body.includes("worker rejected chat_state: no active turn matched"), `expected worker Ok(Bool(false)) rejection, got: ${falseState.body}`);
 
-    const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: "echo hello-from-sessions-jobs && sleep 30", name: "e2e-survivor" });
+    const survivorRunLog = join(data, "survivor-runs.log");
+    const jobStart1 = await mcpCall(mcpPort1, "job_start", { command: `echo run >> ${JSON.stringify(survivorRunLog)} && echo hello-from-sessions-jobs && sleep 30`, name: "e2e-survivor" });
     assert.equal(jobStart1.status, 200, jobStart1.body);
     assert.ok(!jobStart1.body.includes('"isError":true'), `jobStart1 error: ${jobStart1.body}`);
     const jobStart2 = await mcpCall(mcpPort1, "job_start", { command: "sleep 30", name: "e2e-stop-me" });
@@ -918,7 +920,7 @@ rl.on("line", async (line) => {
 
     // Start S2 on the same data dir; verify S2 adopts snapshots, unlinks handover.json, and sees survivor job!
     step = "s2Takeover";
-    const s2 = startStation(stationBin, data, pionReaderBin);
+    s2 = startStation(stationBin, data, pionReaderBin);
     await until("s2 ready", () => s2.messages.some((m) => m.ready === true));
     const addr2 = await until("s2 mesh addr", () => s2.meshAddr());
     const mcpPort2 = await until("s2 mcp port", () => s2.mcpPort());
@@ -934,11 +936,15 @@ rl.on("line", async (line) => {
     const s2JobsParsed = JSON.parse(JSON.parse(s2JobList.body).result.content[0].text) as Array<{ name: string; state: string; trackedByWorker: boolean }>;
     const survivorView = s2JobsParsed.find((j) => j.name === "e2e-survivor");
     assert.ok(survivorView && survivorView.state === "running" && survivorView.trackedByWorker === true, `S2 job_list missing survivor: ${s2JobList.body}`);
+    // Regression guard (#9427 + W3-A2): S2 MUST adopt the surviving job PGID via `node.recordedGroups`
+    // + `node.follow` with restarts === 0, NEVER re-spawning the user command a second time!
     const dbAfterTakeover = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     const adoptedSurvivor = dbAfterTakeover.prepare("SELECT pgid, restarts FROM jobs WHERE id = ?").get(survivorRow!.id) as { pgid: number; restarts: number } | undefined;
     dbAfterTakeover.close();
     assert.equal(adoptedSurvivor?.pgid, survivorRow!.pgid, "S2 must follow surviving job pgid without double-spawning");
     assert.equal(adoptedSurvivor?.restarts, 0, "S2 must adopt live survivor job with restarts=0");
+    const runLines = readFileSync(survivorRunLog, "utf8").trim().split("\n").filter(Boolean);
+    assert.equal(runLines.length, 1, `survivor job command MUST have run exactly once across handover, got ${runLines.length}`);
 
     const { conn: adminConn2 } = await openAdminConn(memberEp, stationId, addr2, memberJwt);
     const status2 = await adminCall(adminConn2, "GET", "/status");
@@ -965,68 +971,27 @@ rl.on("line", async (line) => {
       turnsDump = JSON.stringify(dbDbg.prepare("SELECT id, session_key, kind, started_at, ended_at, outcome, declared FROM turns").all());
       dbDbg.close();
     } catch {}
-    console.error(`[W3-A1 G3 E2E] failed at step=${step}; turns=${turnsDump}\nmockLog:\n${mockLog}\ns1.stderr:\n${s1.stderr()}`);
+    console.error(`[W3-A2 G3 E2E] failed at step=${step}; turns=${turnsDump}\nmockLog:\n${mockLog}\ns1.stderr:\n${s1.stderr()}\ns2.messages=${JSON.stringify(s2?.messages ?? [])}\ns2.stderr:\n${s2?.stderr() ?? "(no s2)"}`);
     throw err;
   }
 });
 
-test("W3-A1 default OFF: STILLFAIL_PION_SESSIONS_HOST=0 keeps existing path with zero --sessions worker spawned", { skip: process.platform === "win32" }, async () => {
+test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately with zero --sessions worker", { skip: process.platform === "win32" }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
   const pionReaderBin = resolvePionReaderBinary();
-  const addon = resolveMeshAddon();
-  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-
-  const ws = "ws-sessions-off";
-  const data = freshDir("off");
-  const driveRoot = join(data, "drive");
+  const data = freshDir("optout");
   mkdirSync(join(data, "mesh"), { recursive: true });
-  mkdirSync(driveRoot, { recursive: true });
-
-  const stationSeed = randomBytes(32);
-  const memberSeed = randomBytes(32);
-  const tmpEp = await addon.bind({ secretKey: stationSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const stationId = tmpEp.id();
-  await tmpEp.close();
-  const memberEp = await addon.bind({ secretKey: memberSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  endpoints.push(memberEp);
-
-  writeFileSync(join(data, "mesh/secret.key"), stationSeed, { mode: 0o600 });
-  writeFileSync(
-    join(data, "mesh/cloud.json"),
-    JSON.stringify({
-      origin: "",
-      station: stationId,
-      workspace: ws,
-      workspace_name: "Sessions Host OFF",
-      name: "pion-sessions-off",
-      relay_url: "",
-      relay_urls: [],
-      grant_keys: grantKeys,
-      peers: [],
-      revocations: [],
-    }),
-    { mode: 0o600 },
-  );
-  writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "pion", driveRoots: [driveRoot] }) + "\n");
+  writeFileSync(join(data, "config.json"), JSON.stringify({ engine: "pion" }) + "\n");
 
   const s = startStation(stationBin, data, pionReaderBin, { STILLFAIL_PION_SESSIONS_HOST: "0" });
-  await until("s ready", () => s.messages.some((m) => m.ready === true));
-  const addr = await until("s mesh addr", () => s.meshAddr());
-  assert.ok(s.child.pid && s.child.pid > 1);
-  assert.equal(findSessionsWorkerChildPid(s.child.pid!), null, "default OFF must not spawn --sessions worker");
-
-  const { conn } = await openAdminConn(memberEp, stationId, addr, signMemberJwt(ws, memberEp.id()));
-  const st = await adminCall(conn, "GET", "/status");
-  assert.equal(st.status, 200, st.body);
-  const sj = JSON.parse(st.body);
-  assert.equal(sj.edge?.sessionsHost?.enabled, false, st.body);
-  assert.equal(sj.edge?.sessionsHost?.started, false, st.body);
-  await conn.close(0, "done");
-
-  s.sendCtrl({ op: "stop" });
-  assert.equal(await s.waitExit(), 0, s.stderr());
-  console.log(`[W3-A1 default OFF] passed in ${Date.now() - t0} ms`);
+  const exitCode = await s.waitExit(5_000);
+  assert.equal(exitCode, 1, `expected fail-fast exit code 1 for STILLFAIL_PION_SESSIONS_HOST=0, got ${exitCode}; stderr:\n${s.stderr()}`);
+  assert.ok(s.stderr().includes("no longer supported"), `expected clear fail-fast message, got stderr:\n${s.stderr()}`);
+  if (s.child.pid) {
+    assert.equal(findSessionsWorkerChildPid(s.child.pid), null, "fail-fast opt-out must not spawn --sessions worker");
+  }
+  console.log(`[W3-A2 fail-fast] passed in ${Date.now() - t0} ms`);
 });
 
 test("W3-A1 R8 SQLite: node.notice selects active thread with latest delivery over newer-joined and left threads", { timeout: 15_000 }, async () => {

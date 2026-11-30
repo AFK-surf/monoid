@@ -1390,7 +1390,7 @@ pub fn handle_daemon_peer_sessions_rpc(
   }
   let hooks = station_whole::PeerSessionHooks::{
     on_session_archived: Some(fn(skey : String) -> Unit {
-      let _ = st.live_runners.stop_session(ctx, skey, host_shim::now_ms())
+      let _ = st.sessions_host.stop_session(ctx, st, skey)
     }),
     profiles_json: Some(fn() -> Array[base_codec::Json] {
       let cfg = live_config_raw(st.core, ctx.cfg_raw)
