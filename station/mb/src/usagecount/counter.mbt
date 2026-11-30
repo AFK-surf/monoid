@@ -936,7 +936,7 @@ pub async fn Counter::read(self : Counter, ask : Json) -> Json raise {
   // Antigravity, Pi, Copilot: each runtime session's own file.
   for s in sessions {
     let runtime = s.runtime
-    if !["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot"].contains(runtime) {
+    if !["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"].contains(runtime) {
       continue
     }
     for source in self.sources(s) {

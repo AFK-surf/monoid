@@ -207,6 +207,8 @@ export type Platform = {
   /// How the Antigravity CLI is installed where it is not (its own installer: its binary into ~/.local/bin on macOS and
   /// Linux, %LOCALAPPDATA%\\agy\\bin on Windows; it writes no shell profile).
   agyInstall: How;
+  /// How the Kiro CLI is installed where it is not (its own installer on macOS and Linux; null where unsupported).
+  kiroInstall: How | null;
   /// Which of the Antigravity CLI's builds that installer downloads here, as its manifests name it (darwin_arm64,
   /// linux_amd64, windows_amd64…); null for one not measured here (a musl Linux's, Termux's, another architecture's).
   agyBuild: () => Promise<string | null>;

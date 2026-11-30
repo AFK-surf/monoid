@@ -42,6 +42,7 @@ let profile_groups_order_mpv : Array[String] = [
   "opencode",
   "cursor",
   "devin",
+  "kiro",
   "agy",
   "key",
   "service",
@@ -126,6 +127,8 @@ fn group_title_mpv(g : String) -> String {
     "Cursor"
   } else if g == "devin" {
     "Devin"
+  } else if g == "kiro" {
+    "Kiro"
   } else if g == "agy" {
     "Google / Antigravity"
   } else if g == "service" {
@@ -276,6 +279,8 @@ fn profile_group_of_mpv(p : base_codec::Json) -> String {
     "cursor"
   } else if rt == "devin" {
     "devin"
+  } else if rt == "kiro" {
+    "kiro"
   } else if rt == "agy" {
     "agy"
   } else {
@@ -835,6 +840,8 @@ fn pool_title_for_group_mpv(g : String) -> Option[String] {
     Some("Cursor")
   } else if g == "devin" {
     Some("Devin")
+  } else if g == "kiro" {
+    Some("Kiro")
   } else {
     None
   }

@@ -67,13 +67,14 @@ pub fn resolve_live_runner_bin(configured : String, sep : String, os_name : Stri
   }
 }
 
-/// Whether `kind` speaks ACP JSON-RPC over stdio (`agy`, `devin`, `grok`, `hermes`).
+/// Whether `kind` speaks ACP JSON-RPC over stdio (`agy`, `devin`, `grok`, `hermes`, `kiro`).
 pub fn is_acp_runtime(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
     station_drivers::RuntimeKind::Agy
     | station_drivers::RuntimeKind::Devin
     | station_drivers::RuntimeKind::Grok
-    | station_drivers::RuntimeKind::Hermes => true
+    | station_drivers::RuntimeKind::Hermes
+    | station_drivers::RuntimeKind::Kiro => true
     _ => false
   }
 }

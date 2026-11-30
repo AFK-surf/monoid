@@ -61,6 +61,7 @@ import { DEFAULT_SERVICES, defaultServiceShareRefusal, serviceOf, type ServiceRe
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
 import { LEND_BOUND_MS } from "../accounts/oauth.ts";
 import { devinData } from "../agents/devin.ts";
+import { kiroAccountFile, kiroData } from "../agents/kiro.ts";
 import { kimiSignedIn, machineProxy } from "../agents/profiles.ts";
 import type { Cloud } from "../cloud/state.ts";
 import { Refused } from "../mesh/bus.ts";
@@ -282,6 +283,7 @@ export function signInFiles(p: Json, services: ServiceRegistry = DEFAULT_SERVICE
     else if (r === "cursor") out.push(cursorAuthFile(""));
     else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
     else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
+    else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
   }
   // (an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one to Kimi: accounts/console.ts, kimi.ts)
   if (kind === "opencode-go" && p.access.login === true) out.push(CONSOLE_FILE);
@@ -380,6 +382,8 @@ export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   if (p?.access?.kind === "subscription" && p.runtime === "cursor") return "a Cursor account cannot be shared with other stations yet";
   // Nor Devin's.
   if (p?.access?.kind === "subscription" && p.runtime === "devin") return "a Devin account cannot be shared with other stations yet";
+  // Nor Kiro's.
+  if (p?.access?.kind === "subscription" && p.runtime === "kiro") return "a Kiro account cannot be shared with other stations yet";
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
   if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return "a Kimi Code sign-in cannot be shared with other stations yet";
   return null;

@@ -173,6 +173,7 @@ fn maker_of(maker : String, runtime : String) -> String {
       "agy" => "agy"
       "pi" => "pi"
       "copilot" => "github"
+      "kiro" => "kiro"
       _ => "anthropic"
     }
   }
@@ -336,6 +337,7 @@ pub fn provider_logo_node(
       "hermes" => "hermes"
       "agy" => "agy"
       "pi" => "pi"
+      "kiro" => "kiro"
       _ => ""
     }
   }

@@ -323,7 +323,7 @@ export class Updates {
   private nodeVersion: Promise<string> | null = null;
   /// The asks of `stillfail-station channel` answered one after another (two SIGHUPs never interleave).
   private answering: Promise<void> = Promise.resolve();
-  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty() };
+  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty() };
   private checkedAt: number | null = null;
   private checking: Promise<void> | null = null;
   /// The reading asked for while one went on, after it (`check`).
@@ -797,6 +797,11 @@ export class Updates {
     if (kind === "hermes") return { ...empty(), ...removed, installed: found !== null, version, latest: null, how: null, note: { key: "station.updates.hermesExternal" } };
     // The Antigravity CLI says no latest version but to itself (`agy update`, which gets it).
     if (kind === "agy") return { ...empty(), ...removed, installed: found !== null, version, latest: null, how: found ? ((await howToUpdateSoon(kind, found, env)) as How) : ((await howToInstallSoon(kind, this.env)) as How) };
+    // Kiro CLI checks and applies updates via `kiro-cli update`.
+    if (kind === "kiro") {
+      const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
+      return { ...empty(), ...removed, installed: found !== null, version, latest: null, how: how instanceof Unable ? null : how, note: how instanceof Unable ? { key: how.key, args: how.args } : null };
+    }
     try {
       // Devin's builds are its installer's, said in its manifest; the others' npm packages.
       const said = await fetchJson(kind === "devin" ? this.devinManifest : `${this.registry}/${kindPackage(kind)}/latest`);

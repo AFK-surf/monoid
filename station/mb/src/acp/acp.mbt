@@ -305,6 +305,17 @@ pub fn agy_update(update : J?) -> J? {
 }
 
 ///|
+/// kiro.ts: Kiro CLI names an MCP tool `Running: @<server>/<tool>`, named here mcp__<server>__<tool>.
+pub fn kiro_update(update : J?) -> J? {
+  guard is_str(field(update, "sessionUpdate"), "tool_call") && field(update, "title") is Some(Str(title)) else { return update }
+  let prefix = "Running: @stillfail/"
+  if title.has_prefix(prefix) {
+    return Some(with_field(update.unwrap(), "title", Str("mcp__stillfail__" + title.unsafe_substring(start=prefix.length(), end=title.length()))))
+  }
+  update
+}
+
+///|
 /// hermes.ts `hermesUpdate`: Hermes' title is `<tool>: <its input>`, named by the tool alone, an editor's scoped name of
 /// the station's tools (mcp__editor_stillfail_<8 hex>__) as theirs.
 pub fn hermes_update(update : J?) -> J? {
@@ -517,7 +528,7 @@ fn has_turn_usage(answer : J?) -> Bool {
 ///|
 /// A session as the program reads its process (acp.ts `AcpSession`).
 pub(all) struct Session {
-  /// which runtime: "agy", "grok", "devin" or "hermes"
+  /// which runtime: "agy", "grok", "devin", "hermes" or "kiro"
   flavor : String
   /// the station keeps its transcript (acp.ts `KeptTranscript`: Antigravity CLI's, Devin's, Hermes')
   kept : Bool
@@ -693,6 +704,7 @@ fn Session::normalized(self : Session, update : J?) -> J? {
   match self.flavor {
     "agy" => agy_update(update)
     "hermes" => hermes_update(update)
+    "kiro" => kiro_update(update)
     _ => update
   }
 }

@@ -2878,6 +2878,7 @@ let zh : Map[String, String] = {
   "web-pages.profiles.deviceCodeNoteCursor": "在打开的 Cursor 页面登录并确认。完成后此处会自动继续，无需返回操作。",
   "web-pages.profiles.deviceCodeNoteGrok": "在打开的 xAI 页面，用订阅了 SuperGrok 或 X Premium+ 的账号登录，输入代码后批准。完成后此处会自动继续，无需返回操作。",
   "web-pages.profiles.deviceCodeNoteKimi": "在打开的 Kimi 页面登录开通了 Kimi Code 会员的账号，确认页面上的代码与此处一致后授权。完成后此处会自动继续，无需返回操作。",
+  "web-pages.profiles.deviceCodeNoteKiro": "在打开的 Kiro 页面登录你的 Kiro 账号，确认代码一致后批准。完成后此处会自动继续，无需返回操作。",
   "web-pages.profiles.deviceCodeNoteOpencode": "在打开的 OpenCode 页面登录，确认页面上的代码与此处一致，选择订阅了 Go 的 workspace 并授权。完成后此处会自动继续，无需返回操作。",
   "web-pages.profiles.directQuota": "直接调用 Google 接口查额度",
   "web-pages.profiles.directQuotaOff": "开启后将直接调用 Google 接口查询额度，能看到全部额度，但账号有被风控的风险",

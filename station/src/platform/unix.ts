@@ -670,6 +670,8 @@ export const unix: Platform = {
   },
   /// The Antigravity CLI's own installer, as antigravity.google/cli gives it.
   agyInstall: { program: "/bin/sh", args: ["-c", "curl -fsSL https://antigravity.google/cli | bash"] },
+  /// The Kiro CLI's own installer, as cli.kiro.dev/install gives it.
+  kiroInstall: { program: "/bin/sh", args: ["-c", "curl -fsSL https://cli.kiro.dev/install | bash"] },
   agyBuild: async () => {
     const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "amd64" : null;
     if (arch === null) return null;

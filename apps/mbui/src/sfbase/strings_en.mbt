@@ -2907,6 +2907,7 @@ let en : Map[String, String] = {
   "web-pages.profiles.deviceCodeNoteCursor": "On the Cursor page that opens, sign in and confirm. This page continues by itself once you are done.",
   "web-pages.profiles.deviceCodeNoteGrok": "On the xAI page that opens, sign in with the account that has SuperGrok or X Premium+, enter the code, then approve. This page continues by itself once you are done.",
   "web-pages.profiles.deviceCodeNoteKimi": "On the Kimi page that opens, sign in with the account that has Kimi Code, check that the code matches, then authorize. This page continues by itself once you are done.",
+  "web-pages.profiles.deviceCodeNoteKiro": "On the Kiro page that opens, sign in with your Kiro account, check that the code matches, then approve. This page continues by itself once you are done.",
   "web-pages.profiles.deviceCodeNoteOpencode": "On the OpenCode page that opens, sign in, check that its code matches this one, then choose the workspace with Go and authorize. This page continues by itself once you are done.",
   "web-pages.profiles.directQuota": "Read quota from Google's API directly",
   "web-pages.profiles.directQuotaOff": "Turning it on reads quota by calling Google's API directly: every limit shows, but Google may flag the account",

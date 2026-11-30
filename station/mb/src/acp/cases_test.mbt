@@ -143,3 +143,27 @@ test "what a crash reads again as the TypeScript read it" {
     same("replay", at, got, result)
   }
 }
+
+///|
+/// Kiro CLI's name of a station tool (`Running: @stillfail/<tool>`) is the station's; any other title stays.
+test "kiro_update names the station's tools as the station does" {
+  let titled = fn(title : String) -> @jsjson.JValue {
+    @jsjson.JValue::Obj([("sessionUpdate", Str("tool_call")), ("title", Str(title))])
+  }
+  let title_of = fn(v : @jsjson.JValue?) -> String {
+    match v {
+      Some(Obj(entries)) => {
+        for e in entries {
+          if e.0 == "title" && e.1 is Str(t) {
+            return t
+          }
+        }
+        ""
+      }
+      _ => ""
+    }
+  }
+  assert_eq(title_of(@acp.kiro_update(Some(titled("Running: @stillfail/chat_post")))), "mcp__stillfail__chat_post")
+  assert_eq(title_of(@acp.kiro_update(Some(titled("Running: ls -la")))), "Running: ls -la")
+  assert_eq(title_of(@acp.kiro_update(Some(titled("Running: @other/tool")))), "Running: @other/tool")
+}

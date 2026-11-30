@@ -303,6 +303,8 @@ pub fn refresh_runtime_install_paths(
       "dsh"
     } else if rt.id == "cursor" {
       "cursor-agent"
+    } else if rt.id == "kiro" {
+      "kiro-cli"
     } else {
       rt.id
     }

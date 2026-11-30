@@ -1211,6 +1211,7 @@ pub fn login_steps_node(
               match provider() {
                 "OpenCode" => @sf.t("web-pages.profiles.deviceCodeNoteOpencode")
                 "Kimi" => @sf.t("web-pages.profiles.deviceCodeNoteKimi")
+                "Kiro" => @sf.t("web-pages.profiles.deviceCodeNoteKiro")
                 "Grok" => @sf.t("web-pages.profiles.deviceCodeNoteGrok")
                 _ => @sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])
               }

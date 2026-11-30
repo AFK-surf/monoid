@@ -18,6 +18,7 @@ pub fn runtime_label(rt : String) -> String {
     "agy" => "Antigravity CLI"
     "pi" => "Pi"
     "copilot" => "GitHub Copilot"
+    "kiro" => "Kiro"
     _ => rt
   }
 }
@@ -36,6 +37,7 @@ pub fn runtime_short(rt : String) -> String {
     "agy" => "AGY"
     "pi" => "Pi"
     "copilot" => "Copilot"
+    "kiro" => "Kiro"
     _ => rt
   }
 }
