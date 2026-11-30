@@ -1769,6 +1769,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let glass_open : Array[Int] = []
   // (foreground optical lens nodes currently open: (node id, kind==8 header instance index))
   let lens_open : Array[(@view.NodeId, Int)] = []
+  // (an instance taken out from before a lens's header: the header one back with it, as view_ring_take moves what it
+  // heads)
+  let lens_back = fn(k : Int) {
+    for j in 0..<lens_open.length() {
+      let (lid, hdr) = lens_open[j]
+      if hdr > k {
+        lens_open[j] = (lid, hdr - 1)
+      }
+    }
+  }
   let mut nav_scope_gen = 0
   let nav_scope_stack : Array[(@view.NodeId, Int)] = []
   // (what was open and holds not `next` (none: the end) closed, the innermost first: a clip popped, an edge drawn)
@@ -2736,16 +2746,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           stretch_painted.clear()
         }
         stretch_painted[c.id] = ov
-      }
-    }
-    // (an instance taken out from before a lens's header: the header one back with it, as view_ring_take moves what it
-    // heads)
-    let lens_back = fn(k : Int) {
-      for j in 0..<lens_open.length() {
-        let (lid, hdr) = lens_open[j]
-        if hdr > k {
-          lens_open[j] = (lid, hdr - 1)
-        }
       }
     }
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
