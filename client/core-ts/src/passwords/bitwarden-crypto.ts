@@ -57,16 +57,16 @@ export function deriveMasterKey(
   const pwBytes = utf8(password);
   const emailBytes = utf8(normalizeEmail(email));
   if (config.kdf === 0) {
-    if (!Number.isInteger(config.kdfIterations) || config.kdfIterations < 1) {
+    if (!Number.isInteger(config.kdfIterations) || config.kdfIterations < 5000 || config.kdfIterations > 2_000_000) {
       throw new Error("invalid PBKDF2 iterations");
     }
     return pbkdf2(sha256, pwBytes, emailBytes, { c: config.kdfIterations, dkLen: 32 });
   }
   if (config.kdf === 1) {
     if (
-      !Number.isInteger(config.kdfIterations) || config.kdfIterations < 1
-      || !Number.isInteger(config.kdfMemory) || config.kdfMemory < 1
-      || !Number.isInteger(config.kdfParallelism) || config.kdfParallelism < 1
+      !Number.isInteger(config.kdfIterations) || config.kdfIterations < 2 || config.kdfIterations > 64
+      || !Number.isInteger(config.kdfMemory) || config.kdfMemory < 16 || config.kdfMemory > 1024
+      || !Number.isInteger(config.kdfParallelism) || config.kdfParallelism < 1 || config.kdfParallelism > 16
     ) {
       throw new Error("invalid Argon2id parameters");
     }

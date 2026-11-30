@@ -190,7 +190,8 @@ pub fn plugin_detail_node(
 fn bw_connect_card_node(b : @view.View, core : Core, ws : () -> String) -> Unit {
   let bw_server_preset : @signals.Signal[String] = @signals.signal("us")
   let bw_use_apikey : @signals.Signal[Bool] = @signals.signal(false)
-  let bw_needs_2fa : @signals.Signal[Bool] = @signals.signal(false)
+  let bw_verify_kind : @signals.Signal[String] = @signals.signal("")
+  let bw_2fa_provider : @signals.Signal[String] = @signals.signal("0")
   let bw_server_field : @ui.Field = @ui.Field::new()
   let bw_email_field : @ui.Field = @ui.Field::new()
   let bw_master_field : @ui.Field = @ui.Field::new()
@@ -282,7 +283,7 @@ fn bw_connect_card_node(b : @view.View, core : Core, ws : () -> String) -> Unit 
         })
       })
     })
-    k.show(fn() { bw_needs_2fa.get() }, fn(s) {
+    k.show(fn() { bw_verify_kind.get() != "" }, fn(s) {
       @sf.field_node(s, fn() { @sf.t("web-pages.plugins.bitwarden.twoFactorCode") }, fn(f) {
         pill_wrap(f, fn(w) {
           @sf.input_node(w, bw_2fa_field, placeholder="123456", solid=true, card_words=true) |> ignore
@@ -308,8 +309,12 @@ fn bw_connect_card_node(b : @view.View, core : Core, ws : () -> String) -> Unit 
           }
           let code = bw_2fa_field.text().trim(chars=" \n\t").to_owned()
           if code != "" {
-            params.push(("twoFactorProvider", str("0")))
-            params.push(("twoFactorToken", str(code)))
+            if bw_verify_kind.untracked() == "newDevice" {
+              params.push(("newDeviceOtp", str(code)))
+            } else {
+              params.push(("twoFactorProvider", str(bw_2fa_provider.untracked())))
+              params.push(("twoFactorToken", str(code)))
+            }
           }
           bw_act(
             core,
@@ -319,14 +324,22 @@ fn bw_connect_card_node(b : @view.View, core : Core, ws : () -> String) -> Unit 
             @sf.t("web-pages.plugins.bitwarden.connect"),
             then=fn(said) {
               let st = text(Some(said), "status")
-              if st == "twoFactor" || st == "newDevice" {
-                bw_needs_2fa.set(true)
+              if st == "twoFactor" {
+                let provs = strings(Some(said), "providers")
+                bw_2fa_provider.set(if provs.length() > 0 { provs[0] } else { "0" })
+                bw_verify_kind.set("twoFactor")
+                let msg = text(Some(said), "message")
+                if msg != "" {
+                  (core.say)(msg)
+                }
+              } else if st == "newDevice" {
+                bw_verify_kind.set("newDevice")
                 let msg = text(Some(said), "message")
                 if msg != "" {
                   (core.say)(msg)
                 }
               } else {
-                bw_needs_2fa.set(false)
+                bw_verify_kind.set("")
                 bw_master_field.follow("")
                 bw_client_secret_field.follow("")
                 bw_2fa_field.follow("")

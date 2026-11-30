@@ -59,7 +59,7 @@ pub fn vault_node(
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("vaults", { "workspace": str(ws()) }).get() }
   let pw_view = fn() {
-    if @ui.platform() == 4 {
+    if @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
       None
     } else {
       (core.topic)("passwords", { "workspace": str(ws()) }).get().value

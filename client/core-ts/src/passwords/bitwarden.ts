@@ -12,7 +12,7 @@ import { Effect } from "effect";
 import type { HostOf } from "../host-of.ts";
 import { CoreError } from "../error.ts";
 import { encodeComponent } from "../accounts.ts";
-import { fromUtf8, isObject, utf8 } from "../util.ts";
+import { base64, fromUtf8, isObject, utf8 } from "../util.ts";
 import {
   type KdfConfig,
   type SymmetricKey,
@@ -122,16 +122,22 @@ function parseJson(bytes: Uint8Array): unknown {
   }
 }
 
+function base64UrlUtf8(s: string): string {
+  return base64(utf8(s)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
 function parseKdf(v: Record<string, unknown>): KdfConfig | null {
   const kdf = typeof v.kdf === "number" ? v.kdf : typeof v.Kdf === "number" ? v.Kdf : -1;
   const kdfIterations = typeof v.kdfIterations === "number" ? v.kdfIterations : typeof v.KdfIterations === "number" ? v.KdfIterations : 0;
-  if (kdf === 0 && kdfIterations >= 1) {
+  if (kdf === 0 && Number.isInteger(kdfIterations) && kdfIterations >= 5000 && kdfIterations <= 2_000_000) {
     return { kdf: 0, kdfIterations };
   }
-  if (kdf === 1 && kdfIterations >= 1) {
+  if (kdf === 1 && Number.isInteger(kdfIterations) && kdfIterations >= 2 && kdfIterations <= 64) {
     const kdfMemory = typeof v.kdfMemory === "number" ? v.kdfMemory : typeof v.KdfMemory === "number" ? v.KdfMemory : 64;
     const kdfParallelism = typeof v.kdfParallelism === "number" ? v.kdfParallelism : typeof v.KdfParallelism === "number" ? v.KdfParallelism : 4;
-    return { kdf: 1, kdfIterations, kdfMemory, kdfParallelism };
+    if (Number.isInteger(kdfMemory) && kdfMemory >= 16 && kdfMemory <= 1024 && Number.isInteger(kdfParallelism) && kdfParallelism >= 1 && kdfParallelism <= 16) {
+      return { kdf: 1, kdfIterations, kdfMemory, kdfParallelism };
+    }
   }
   return null;
 }
@@ -246,6 +252,7 @@ export function loginPassword<M>(
         headers: [
           ["content-type", "application/x-www-form-urlencoded"],
           ["accept", "application/json"],
+          ["auth-email", base64UrlUtf8(normalizeEmail(opts.email))],
         ],
         body: formBody(fields),
       }),

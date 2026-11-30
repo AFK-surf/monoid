@@ -65,15 +65,18 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   // Known-answer PBKDF2-SHA256 master key & hash (Bitwarden SDK test vector structure)
   const masterKey = deriveMasterKey("correct horse battery staple", "Alice@Example.COM ", {
     kdf: 0,
-    kdfIterations: 1000,
+    kdfIterations: 5000,
   });
   assert.equal(masterKey.length, 32);
   // Email normalization is trim + lowercase
   const masterKeySame = deriveMasterKey("correct horse battery staple", "alice@example.com", {
     kdf: 0,
-    kdfIterations: 1000,
+    kdfIterations: 5000,
   });
   assert.deepEqual(masterKey, masterKeySame);
+  assert.throws(() => deriveMasterKey("pw", "a@b.c", { kdf: 0, kdfIterations: 100 }), /invalid PBKDF2/);
+  assert.throws(() => deriveMasterKey("pw", "a@b.c", { kdf: 1, kdfIterations: 1, kdfMemory: 64, kdfParallelism: 1 }), /invalid Argon2id/);
+  assert.throws(() => deriveMasterKey("pw", "a@b.c", { kdf: 1, kdfIterations: 2, kdfMemory: 1, kdfParallelism: 1 }), /invalid Argon2id/);
 
   const pwHash = deriveMasterPasswordHash(masterKey, "correct horse battery staple");
   assert.equal(fromBase64(pwHash)?.length, 32);
@@ -83,12 +86,12 @@ test("Bitwarden crypto: PBKDF2, Argon2id, HKDF-Expand, EncString type 2, and ite
   const argonKey = deriveMasterKey(
     "master-secret",
     "bob@example.com",
-    { kdf: 1, kdfIterations: 2, kdfMemory: 1, kdfParallelism: 1 },
+    { kdf: 1, kdfIterations: 2, kdfMemory: 16, kdfParallelism: 1 },
     (pw, salt, opts) => {
       nativeCalled = true;
       assert.equal(fromUtf8(pw), "master-secret");
       assert.equal(salt.length, 32);
-      assert.equal(opts.memoryKiB, 1024);
+      assert.equal(opts.memoryKiB, 16384);
       assert.equal(opts.iterations, 2);
       assert.equal(opts.parallelism, 1);
       assert.equal(opts.length, 32);
@@ -292,7 +295,7 @@ async function askCall(host: Awaited<ReturnType<typeof started>>["host"], core: 
 test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lockout, biometric approval, denial, and web refusal", async () => {
   const email = "alice@example.com";
   const masterPassword = "super-secret-master-password";
-  const kdf = { kdf: 0 as const, kdfIterations: 1000 };
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
   const masterKey = deriveMasterKey(masterPassword, email, kdf);
   const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
   const stretched = stretchMasterKey(masterKey);
@@ -370,11 +373,13 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
 
   stationLater(host, (req) => {
     if (req.url.startsWith("https://bw.test.local/identity/accounts/prelogin")) {
-      return Promise.resolve(jsonResponse(200, { kdf: 0, kdfIterations: 1000 }));
+      return Promise.resolve(jsonResponse(200, { kdf: 0, kdfIterations: 5000 }));
     }
     if (req.url.startsWith("https://bw.test.local/identity/connect/token")) {
       const form = fromUtf8(req.body ?? new Uint8Array());
       if (form.includes("grant_type=password")) {
+        const authEmail = req.headers.find(([k]) => k.toLowerCase() === "auth-email")?.[1];
+        assert.ok(authEmail && authEmail.length > 0, "Auth-Email header must be sent on password grant");
         if (!form.includes(encodeURIComponent(expectedHash))) {
           return Promise.resolve(jsonResponse(400, { error_description: "invalid username or password" }));
         }
@@ -387,7 +392,7 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
           expires_in: 3600,
           Key: protectedKey,
           Kdf: 0,
-          KdfIterations: 1000,
+          KdfIterations: 5000,
         }));
       }
       if (form.includes("grant_type=client_credentials")) {
@@ -395,7 +400,7 @@ test("Fake Bitwarden server on TestClock: 2FA connect, timeout auto-lock, PIN lo
           access_token: "bw-access-api",
           expires_in: 3600,
           Kdf: 0,
-          KdfIterations: 1000,
+          KdfIterations: 5000,
         }));
       }
       if (form.includes("grant_type=refresh_token")) {
@@ -746,5 +751,32 @@ test("Bitwarden plugin enable toggle: default off, returns disabled on card, and
   const turnedOff = await askCall(host, core, ui, 3, "password.setEnabled", { workspace: "ws", enabled: false });
   assert.equal((turnedOff.ok as { enabled: boolean }).enabled, false);
   assert.equal((turnedOff.ok as { unlocked: boolean }).unlocked, false);
+
+  // P1-1 regression: failed password.connect must never leak masterPassword/clientSecret/pin into `doing` topic
+  const doingValues = new Map();
+  subscribe(core, ui, 90, { topic: "doing" });
+  await host.settle();
+  const prevFetch = host.fetch;
+  host.fetch = () => Effect.succeed({ status: 500, headers: [], body: utf8("{}") });
+  await askCall(host, core, ui, 91, "password.setEnabled", { workspace: "ws", enabled: true });
+  const failRes = await askCall(host, core, ui, 92, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://vault.example.test",
+    authMode: "password",
+    email: "lin@example.com",
+    masterPassword: "HUNTER2-SECRET-MASTER",
+    pin: "9876",
+    clientSecret: "CLI-SECRET-XYZ",
+  });
+  assert.ok(failRes.error);
+  await host.settle();
+  apply(host, doingValues);
+  const doingSnap = JSON.stringify(v(doingValues, 90) ?? {});
+  assert.ok(doingSnap.includes("password.connect"), "doing topic must still track password.connect");
+  assert.ok(!doingSnap.includes("HUNTER2-SECRET-MASTER"), "doing topic must not leak masterPassword");
+  assert.ok(!doingSnap.includes("CLI-SECRET-XYZ"), "doing topic must not leak clientSecret");
+  assert.ok(!doingSnap.includes("9876"), "doing topic must not leak pin");
+  host.fetch = prevFetch;
+
   core.close();
 });

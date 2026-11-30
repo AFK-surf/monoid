@@ -119,6 +119,7 @@ type MemState = {
   items: BitwardenItem[];
   lastSyncAt: number;
   unlockUntil: number;
+  lockGen: number;
   /// Pending requests per workspace: `ws -> { id -> { request, station } }`.
   requests: Map<string, Map<string, { request: PasswordRequest; station: string }>>;
   /// Recent use history per workspace: `ws -> { id -> PasswordHistoryEntry }`.
@@ -146,6 +147,7 @@ function mem(inner: Inner): MemState {
       items: [],
       lastSyncAt: 0,
       unlockUntil: 0,
+      lockGen: 0,
       requests: new Map(),
       history: new Map(),
       settled: new Map(),
@@ -154,6 +156,72 @@ function mem(inner: Inner): MemState {
     mems.set(inner, m);
   }
   return m;
+}
+
+function bitwardenProvider(m: MemState): CorePasswordProvider {
+  return {
+    id: "bitwarden",
+    isConnected: () => m.config !== null,
+    isUnlocked: () => m.config !== null && m.unlocked && m.userKey !== null,
+    match: (query: ProviderMatchQuery) =>
+      matchBitwardenItems(m.items, query).map((it) => ({ id: it.id, name: it.name, kind: it.kind })),
+    read: (itemId: string | null, query: ProviderMatchQuery) => {
+      let item = itemId ? m.items.find((it) => it.id === itemId) : undefined;
+      if (!item) {
+        item = matchBitwardenItems(m.items, query)[0];
+      }
+      if (!item) return { error: "no_match" };
+      const secret = extractSecret(item, "bitwarden", query.kind);
+      if (!secret) return { error: "kind_mismatch", name: item.name, kind: query.kind ?? item.kind };
+      return { item: { id: item.id, name: item.name, kind: item.kind }, secret };
+    },
+  };
+}
+
+function buildSuppliedSecret(
+  p: Record<string, unknown>,
+  r: PasswordRequest,
+  provider: "typed" | "1password",
+): { matchedName: string; secret: PasswordSecret } | null {
+  const matchedName =
+    (typeof p.matchedName === "string" && p.matchedName.trim() !== "" ? p.matchedName.trim() : "") ||
+    r.query ||
+    r.uri ||
+    "Credential";
+  const value = typeof p.value === "string" ? p.value : "";
+  const username = typeof p.username === "string" ? p.username : "";
+  const password = typeof p.password === "string" ? p.password : "";
+  const privateKey = typeof p.privateKey === "string" ? p.privateKey : "";
+  const kind: PasswordKind =
+    r.kind ?? (r.mode === "ssh" || privateKey !== "" ? "ssh_key" : username !== "" || password !== "" ? "login" : "token");
+
+  if (kind === "ssh_key") {
+    const pk = privateKey || value;
+    if (pk.trim() === "") return null;
+    return {
+      matchedName,
+      secret: { kind: "ssh_key", name: matchedName, provider, fields: { private_key: pk } },
+    };
+  }
+  if (kind === "login") {
+    const pw = password || value;
+    if (pw === "") return null;
+    return {
+      matchedName,
+      secret: {
+        kind: "login",
+        name: matchedName,
+        provider,
+        fields: { ...(username !== "" ? { username } : {}), password: pw },
+      },
+    };
+  }
+  const tok = value || password;
+  if (tok === "") return null;
+  return {
+    matchedName,
+    secret: { kind: "token", name: matchedName, provider, fields: { value: tok } },
+  };
 }
 
 function nativeAvailable(inner: Inner): boolean {
@@ -185,12 +253,13 @@ function armLockTimer(inner: Inner): void {
   const minutes = Math.max(1, Math.min(1440, m.config.timeoutMinutes || DEFAULT_TIMEOUT_MINUTES));
   const ms = minutes * 60_000;
   const until = inner.host.nowMs() + ms;
+  const gen = ++m.lockGen;
   m.unlockUntil = until;
   inner.runner.fork(
     Effect.andThen(
       Effect.sleep(ms), // timer: lock password manager after configured idle timeout
       Effect.sync(() => {
-        if (m.unlocked && m.unlockUntil <= inner.host.nowMs()) {
+        if (m.lockGen === gen && m.unlocked && m.unlockUntil <= inner.host.nowMs()) {
           clearUnlockedMemory(inner);
           notifyChanged(inner, null);
         }
@@ -201,6 +270,7 @@ function armLockTimer(inner: Inner): void {
 
 function clearUnlockedMemory(inner: Inner): void {
   const m = mem(inner);
+  m.lockGen += 1;
   m.unlocked = false;
   m.unlockUntil = 0;
   m.userKey = null;
@@ -772,17 +842,26 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         m.enabled = true;
         m.accessToken = tokenOut.accessToken;
         m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
+        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey));
+        if (syncRes._tag === "Failure") {
+          clearUnlockedMemory(inner);
+          notifyChanged(inner, null);
+          return yield* Effect.fail(syncRes.failure);
+        }
         m.userKey = userKey;
         m.unlocked = true;
         m.pinLockedOut = false;
-        yield* syncUnlockedItems(inner, config, userKey);
         armLockTimer(inner);
         notifyChanged(inner, null);
         return { status: "connected", itemCount: m.items.length };
       }
 
       case "unlock": {
-        const config = mem(inner).config;
+        const m0 = mem(inner);
+        if (!m0.enabled) {
+          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+        }
+        const config = m0.config;
         if (!config) {
           return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
         }
@@ -850,10 +929,15 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
 
         const m = mem(inner);
+        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey));
+        if (syncRes._tag === "Failure") {
+          clearUnlockedMemory(inner);
+          notifyChanged(inner, null);
+          return yield* Effect.fail(syncRes.failure);
+        }
         m.userKey = userKey;
         m.unlocked = true;
         m.pinLockedOut = false;
-        yield* syncUnlockedItems(inner, config, userKey);
         armLockTimer(inner);
         notifyChanged(inner, null);
         return { unlocked: true, itemCount: m.items.length };
@@ -867,6 +951,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
 
       case "sync": {
         const m = mem(inner);
+        if (!m.enabled) {
+          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+        }
         const config = m.config;
         if (!config) {
           return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
@@ -881,7 +968,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
       }
 
       case "setSettings": {
-        const config = mem(inner).config;
+        const m = mem(inner);
+        if (!m.enabled) {
+          return yield* fail("password_disabled", t("core-views.passwords.disabled"));
+        }
+        const config = m.config;
         if (!config) {
           return yield* fail("password_disconnected", t("core-views.passwords.disconnected"));
         }
@@ -918,72 +1009,6 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         notifyChanged(inner, null);
         return { connected: false };
       }
-
-function bitwardenProvider(m: MemState): CorePasswordProvider {
-  return {
-    id: "bitwarden",
-    isConnected: () => m.config !== null,
-    isUnlocked: () => m.config !== null && m.unlocked && m.userKey !== null,
-    match: (query: ProviderMatchQuery) =>
-      matchBitwardenItems(m.items, query).map((it) => ({ id: it.id, name: it.name, kind: it.kind })),
-    read: (itemId: string | null, query: ProviderMatchQuery) => {
-      let item = itemId ? m.items.find((it) => it.id === itemId) : undefined;
-      if (!item) {
-        item = matchBitwardenItems(m.items, query)[0];
-      }
-      if (!item) return { error: "no_match" };
-      const secret = extractSecret(item, "bitwarden", query.kind);
-      if (!secret) return { error: "kind_mismatch", name: item.name, kind: query.kind ?? item.kind };
-      return { item: { id: item.id, name: item.name, kind: item.kind }, secret };
-    },
-  };
-}
-
-function buildSuppliedSecret(
-  p: Record<string, unknown>,
-  r: PasswordRequest,
-  provider: "typed" | "1password",
-): { matchedName: string; secret: PasswordSecret } | null {
-  const matchedName =
-    (typeof p.matchedName === "string" && p.matchedName.trim() !== "" ? p.matchedName.trim() : "") ||
-    r.query ||
-    r.uri ||
-    "Credential";
-  const value = typeof p.value === "string" ? p.value : "";
-  const username = typeof p.username === "string" ? p.username : "";
-  const password = typeof p.password === "string" ? p.password : "";
-  const privateKey = typeof p.privateKey === "string" ? p.privateKey : "";
-  const kind: PasswordKind =
-    r.kind ?? (r.mode === "ssh" || privateKey !== "" ? "ssh_key" : username !== "" || password !== "" ? "login" : "token");
-
-  if (kind === "ssh_key") {
-    const pk = privateKey || value;
-    if (pk.trim() === "") return null;
-    return {
-      matchedName,
-      secret: { kind: "ssh_key", name: matchedName, provider, fields: { private_key: pk } },
-    };
-  }
-  if (kind === "login") {
-    const pw = password || value;
-    if (pw === "") return null;
-    return {
-      matchedName,
-      secret: {
-        kind: "login",
-        name: matchedName,
-        provider,
-        fields: { ...(username !== "" ? { username } : {}), password: pw },
-      },
-    };
-  }
-  const tok = value || password;
-  if (tok === "") return null;
-  return {
-    matchedName,
-    secret: { kind: "token", name: matchedName, provider, fields: { value: tok } },
-  };
-}
 
       case "approve": {
         const requestId = typeof p.request === "string" ? p.request.trim() : "";
@@ -1022,10 +1047,11 @@ function buildSuppliedSecret(
             return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
           }
           const itemId = typeof p.itemId === "string" && p.itemId.trim() !== "" ? p.itemId.trim() : null;
+          const effectiveKind: PasswordKind | undefined = r.kind ?? (r.mode === "ssh" ? "ssh_key" : undefined);
           const got = prov.read(itemId, {
             ...(r.query ? { name: r.query } : {}),
             ...(r.uri ? { uri: r.uri } : {}),
-            ...(r.kind ? { kind: r.kind } : {}),
+            ...(effectiveKind ? { kind: effectiveKind } : {}),
           });
           if ("error" in got) {
             if (got.error === "kind_mismatch") {
