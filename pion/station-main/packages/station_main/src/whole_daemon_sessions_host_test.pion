@@ -880,6 +880,10 @@ test "sessions_host: recorded_groups excludes ended jobs and persists restarted 
       log_path: tmp_root + "/j-stopping.log",
       log_offset: 0L,
       child: station_sys::ChildProcess::{ handle: 0L, pid: 4002 },
+      piped: false,
+      stdout_eof: true,
+      stderr_eof: true,
+      exited: None,
     },
   )
   let groups = recorded_groups_from_jobs_with(bridge_procs, jobs2, fn(pgid : Int) -> Bool {
@@ -1562,4 +1566,70 @@ test "w3-a2-r5: CodexSharedHost multi-cwd sharing, exact OS birth, cancelOpen ID
     Err(e) => sh_t_assert(e == "file truncated during whole read", "early EOF returns exact truncation error")
     Ok(_) => panic("expected truncation error on early EOF")
   }
+}
+
+fn g5_hosted_job(piped : Bool) -> HostedJobProc {
+  HostedJobProc::{
+    job_id: "remote_g5",
+    ev_id: 1L,
+    pgid: 4100,
+    started_at_ms: 1000L,
+    log_path: "/jobs/logs/remote_g5.log",
+    log_offset: 0L,
+    child: station_sys::ChildProcess::{ handle: 0L, pid: 4100 },
+    piped: piped,
+    stdout_eof: !piped,
+    stderr_eof: !piped,
+    exited: None,
+  }
+}
+
+test "sessions_host G5: a piped job ends only after its pipes reach EOF, keeping output that comes after ProcExit" {
+  let written : Array[String] = []
+  let append = fn(path : String, b : Bytes) -> Bool {
+    written.push(path + "=" + b.to_string())
+    true
+  }
+  let jp = g5_hosted_job(true)
+  // The waiter thread's `ProcExit` is taken before the pipe thread's last `ProcStdout` (seen under load).
+  let exit0 = station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" })
+  sh_t_assert(hosted_job_step(jp, exit0, 1007L, append) is None, "ProcExit before EOF must not end a piped job")
+  let out = station_sys::SysEvent::ProcStdout("NOTIFY=http://127.0.0.1:4242/job-notify\n".to_bytes())
+  sh_t_assert(hosted_job_step(jp, out, 1008L, append) is None, "stdout after ProcExit is still taken")
+  sh_t_assert(written.length() == 1, "stdout after ProcExit is appended to the log")
+  sh_t_assert(written[0] == "/jobs/logs/remote_g5.log=NOTIFY=http://127.0.0.1:4242/job-notify\n", "appended to the job's log")
+  sh_t_assert(jp.log_offset == 40L, "log offset counts the late bytes")
+  sh_t_assert(hosted_job_step(jp, station_sys::SysEvent::ProcStderrEof, 1009L, append) is None, "one EOF is not enough")
+  match hosted_job_step(jp, station_sys::SysEvent::ProcStdoutEof, 1010L, append) {
+    Some((code, ran_ms)) => {
+      sh_t_assert(code == 0, "exit code comes from ProcExit")
+      sh_t_assert(ran_ms == 7L, "ran ms is taken at ProcExit")
+    }
+    None => sh_t_assert(false, "both EOFs after ProcExit end the job")
+  }
+  // A second `ProcExit` (never expected) does not change the first.
+  let exit9 = station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 9, signal: 0, signal_name: "" })
+  match hosted_job_step(jp, exit9, 2000L, append) {
+    Some((code, _)) => sh_t_assert(code == 0, "the first exit code stays")
+    None => sh_t_assert(false, "still over")
+  }
+}
+
+test "sessions_host G5: a lasting job (its shell appends to its log) ends on ProcExit" {
+  let append = fn(_path : String, _b : Bytes) -> Bool { true }
+  let jp = g5_hosted_job(false)
+  let exit3 = station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 3, signal: 0, signal_name: "" })
+  match hosted_job_step(jp, exit3, 1500L, append) {
+    Some((code, ran_ms)) => {
+      sh_t_assert(code == 3, "lasting job exit code")
+      sh_t_assert(ran_ms == 500L, "lasting job ran ms")
+    }
+    None => sh_t_assert(false, "a lasting job has no pipes to wait for")
+  }
+  let args = station_jobs::lasting_job_args("echo hi", "/jobs/exit/remote_g5", "/jobs/logs/remote_g5.log")
+  sh_t_assert(args.length() == 6, "sh -c script, $0, command, exit file, log")
+  sh_t_assert(args[0] == "-c", "sh -c")
+  sh_t_assert(args[1] == "exec >>\"$3\" 2>&1; " + station_jobs::JOB_WRAPPER, "the shell appends to $3 itself")
+  sh_t_assert(args[2] == station_jobs::JOB_COMMAND_NAME && args[3] == "echo hi", "$0 and the command")
+  sh_t_assert(args[4] == "/jobs/exit/remote_g5" && args[5] == "/jobs/logs/remote_g5.log", "exit file and log")
 }

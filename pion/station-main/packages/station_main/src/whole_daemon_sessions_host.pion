@@ -3439,6 +3439,47 @@ struct HostedJobProc {
   log_path : String
   mut log_offset : Int64
   child : station_sys::ChildProcess
+  /// Output comes through pipes the station appends to `log_path` (Windows `cmd.exe`) rather than
+  /// the job's own shell appending to it (`station_jobs::lasting_job_args`).
+  piped : Bool
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+  /// `(exit code, ran ms)` once the leader's `ProcExit` came.
+  mut exited : Option[(Int, Int64)]
+}
+
+/// Takes one `station_sys` event of a hosted job and answers its `(exit code, ran ms)` once the job is
+/// over: its leader exited and, when piped, both pipes reached EOF. The pipe reader and the waiter are
+/// separate threads, so `ProcExit` can come before the last `ProcStdout`. To end the job on `ProcExit`
+/// alone closes the handle and drops that output, and the job then reads as `exited` with a log that
+/// misses it.
+fn hosted_job_step(
+  jp : HostedJobProc,
+  sev : station_sys::SysEvent,
+  now_ms : Int64,
+  append : (String, Bytes) -> Bool,
+) -> Option[(Int, Int64)] {
+  match sev {
+    station_sys::SysEvent::ProcStdout(b) | station_sys::SysEvent::ProcStderr(b) => {
+      if b.length() > 0 && jp.log_path.length() > 0 {
+        if append(jp.log_path, b) {
+          jp.log_offset = jp.log_offset + b.length().to_int64()
+        }
+      }
+    }
+    station_sys::SysEvent::ProcStdoutEof => jp.stdout_eof = true
+    station_sys::SysEvent::ProcStderrEof => jp.stderr_eof = true
+    station_sys::SysEvent::ProcExit(es) => {
+      if jp.exited is None {
+        jp.exited = Some((es.code, now_ms - jp.started_at_ms))
+      }
+    }
+    _ => ()
+  }
+  match jp.exited {
+    Some(done) => if !jp.piped || (jp.stdout_eof && jp.stderr_eof) { Some(done) } else { None }
+    None => None
+  }
 }
 
 /// Encapsulates the mounted `station_sessions_host::SessionsHostBundle`, `ProcessWorkerTransport`,
@@ -5814,10 +5855,13 @@ fn build_jobs_host_ports(
       reply(Ok(base_codec::json_null()))
     },
     read_exit: fn(
-      _job_id : String,
+      job_id : String,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      reply(Ok(base_codec::json_null()))
+      match st.core.agents.jobs.read_exit_file(job_id) {
+        Some(code) => reply(Ok(base_codec::json_int(code)))
+        None => reply(Ok(base_codec::json_null()))
+      }
     },
     recorded_groups: fn(reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
       let out = recorded_groups_from_jobs(bridge.job_procs_by_id, st.core.agents.jobs)
@@ -5856,8 +5900,14 @@ fn build_jobs_host_ports(
           return
         }
       }
-      let shell_prog = if bridge.os == "win32" { "cmd.exe" } else { "/bin/sh" }
-      let shell_args = if bridge.os == "win32" { ["/c", rec.command] } else { ["-c", rec.command] }
+      let piped = bridge.os == "win32"
+      let exit_p = st.core.agents.jobs.prepare_job_files(rec)
+      let shell_prog = if piped { "cmd.exe" } else { "/bin/sh" }
+      let shell_args = if piped {
+        ["/c", rec.command]
+      } else {
+        station_jobs::lasting_job_args(rec.command, exit_p, rec.log_path)
+      }
       // Use isolated `station_jobs::JobManager::build_env(rec)` — never inherit raw daemon env!
       let job_env = st.core.agents.jobs.build_env(rec)
       match extra {
@@ -5880,8 +5930,8 @@ fn build_jobs_host_ports(
         new_pgid: true,
         strip_malloc_space_efficient: true,
         pipe_stdin: false,
-        pipe_stdout: true,
-        pipe_stderr: true,
+        pipe_stdout: piped,
+        pipe_stderr: piped,
       }
       match station_sys::proc_spawn(ev_id, opts) {
         Ok(child) => {
@@ -5904,6 +5954,10 @@ fn build_jobs_host_ports(
             log_path: rec.log_path,
             log_offset: init_off,
             child: child,
+            piped: piped,
+            stdout_eof: !piped,
+            stderr_eof: !piped,
+            exited: None,
           }
           bridge.job_procs_by_ev.set(ev_id, jp)
           bridge.job_procs_by_id.set(job_id, jp)
@@ -10672,22 +10726,14 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
   if event_domain_contains(EventDomain::SessionsJobs, ev_id) {
     match self.job_procs_by_ev.get(ev_id) {
       Some(jp) => {
-        match sev {
-          station_sys::SysEvent::ProcStdout(b) | station_sys::SysEvent::ProcStderr(b) => {
-            if b.length() > 0 && jp.log_path.length() > 0 {
-              if append_file_bytes_os(jp.log_path, b) {
-                jp.log_offset = jp.log_offset + b.length().to_int64()
-              }
-            }
-          }
-          station_sys::SysEvent::ProcExit(es) => {
+        match hosted_job_step(jp, sev, host_shim::wall_ms(), append_file_bytes_os) {
+          Some((code, ran_ms)) => {
             let _ = self.job_procs_by_ev.remove(ev_id)
             let _ = self.job_procs_by_id.remove(jp.job_id)
             let _ = jp.child.close()
             match self.bundle {
               Some(b) => {
-                let ran_ms = host_shim::wall_ms() - jp.started_at_ms
-                let _ = b.jobs.exited(jp.job_id, Some(jp.pgid), Some(es.code), ran_ms, fn(
+                let _ = b.jobs.exited(jp.job_id, Some(jp.pgid), Some(code), ran_ms, fn(
                   _r : Result[base_codec::Json, String],
                 ) -> Unit {
                   ()
@@ -10696,7 +10742,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
               None => ()
             }
           }
-          _ => ()
+          None => ()
         }
         return true
       }
