@@ -1141,6 +1141,31 @@ test("agy 1.5.14, no licence to be had for the project: back to how to pay, Pay 
   }
 });
 
+test("agy 1.5.14, stale Subscriptions redraws during billing switch or Pay As You Go project prompt do not consume Pay As You Go's region or fail sign-in", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
+  for (const mode of ["region", "all"] as const) {
+    const id = `p14-stale-${mode}`;
+    const { home, env, keys } = agy14(id, { FAKE_AGY_STALE_REDRAW: mode });
+    const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
+    const wait = async (state: LoginState) => until(() => logins.get(id)?.state === state);
+    try {
+      await logins.start({ id, runtime: "agy", home, enterprise: true }, "en");
+      await wait("needs_code");
+      await logins.submitCode(id, "4/0Ab-paygo14-stale", "en");
+      await wait("needs_project");
+      await logins.submitCode(id, "my-project", "en");
+      await wait("done");
+      assert.deepEqual(keys().slice(3), [
+        ["billing14", false], ["project-sub", false], ["region", false], ["assign", "esc"], ["project-sub", "esc"],
+        ["billing14", true], ["project-pay", false], ["region", false],
+      ]);
+      const file = JSON.parse(readFileSync(agyToken(home), "utf8"));
+      assert.deepEqual([file.project_id, file.region, file.auth_method, file.user_tier], ["my-project", "global", "gcp", undefined]);
+    } finally {
+      await logins.close();
+    }
+  }
+});
+
 test("agy stopped after its code: what it shows is said, not the code blamed; a code it never took still is", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
   const { home, env } = agy14("stuck14", { FAKE_AGY_STUCK: "1" });
   const time = testClock();
