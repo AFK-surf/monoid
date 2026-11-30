@@ -1637,6 +1637,105 @@ fn test_usage_15m_exact_rollup(db_path : String) -> Result[Unit, String] {
   Ok(())
 }
 
+fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
+  let s1 = match Store::open(db_path, wait_ms=2000, now_ms=1000L) {
+    Ok(st) => st
+    Err(e) => return Err("open #1 failed: " + e.message)
+  }
+  match s1.get_rig_add("ws-1", "rig-a") {
+    Ok(None) => ()
+    Ok(Some(_)) => { s1.close(); return Err("expected None before insert") }
+    Err(e) => { s1.close(); return Err("get before insert failed: " + e.message) }
+  }
+  match s1.put_rig_add("ws-1", "rig-a", "{\"body\":{\"v\":1}}") {
+    Ok(_) => ()
+    Err(e) => { s1.close(); return Err("put #1 failed: " + e.message) }
+  }
+  // Upsert overwrites cleanly
+  match s1.put_rig_add("ws-1", "rig-a", "{\"body\":{\"v\":2}}") {
+    Ok(_) => ()
+    Err(e) => { s1.close(); return Err("put #2 failed: " + e.message) }
+  }
+  s1.close()
+
+  // Reopen across simulated restart and verify persisted row survives
+  let s2 = match Store::open(db_path, wait_ms=2000, now_ms=2000L) {
+    Ok(st) => st
+    Err(e) => return Err("open #2 failed: " + e.message)
+  }
+  match s2.get_rig_add("ws-1", "rig-a") {
+    Ok(Some(body)) if body == "{\"body\":{\"v\":2}}" => ()
+    Ok(Some(body)) => { s2.close(); return Err("unexpected body after restart: " + body) }
+    Ok(None) => { s2.close(); return Err("missing rig_adds row after restart") }
+    Err(e) => { s2.close(); return Err("get after restart failed: " + e.message) }
+  }
+  // Verify rig_outbox enqueue -> reopen -> peek -> delete roundtrip
+  match s2.enqueue_rig_outbox("ws-1", "rig-a", "added", "{\"signed\":{\"v\":1}}") {
+    Ok(_) => ()
+    Err(e) => { s2.close(); return Err("enqueue_rig_outbox failed: " + e.message) }
+  }
+  s2.close()
+  let s3 = match Store::open(db_path, wait_ms=2000, now_ms=3000L) {
+    Ok(st) => st
+    Err(e) => return Err("open #3 failed: " + e.message)
+  }
+  match s3.peek_rig_outbox("ws-1", "rig-a") {
+    Ok(Some(row)) if row.kind == "added" && row.body == "{\"signed\":{\"v\":1}}" => {
+      match s3.delete_rig_outbox(row.n) {
+        Ok(_) => ()
+        Err(e) => { s3.close(); return Err("delete_rig_outbox failed: " + e.message) }
+      }
+    }
+    Ok(_) => { s3.close(); return Err("unexpected rig_outbox row after restart") }
+    Err(e) => { s3.close(); return Err("peek_rig_outbox failed: " + e.message) }
+  }
+  match s3.peek_rig_outbox("ws-1", "rig-a") {
+    Ok(None) => ()
+    _ => { s3.close(); return Err("rig_outbox row not cleared after delete") }
+  }
+  // Verify atomic `put_rig_add_and_enqueue_outbox` + keyset cursor `list_rig_outbox_targets`
+  match s3.put_rig_add_and_enqueue_outbox("ws-1", "rig-b", "{\"body\":{\"v\":3}}", "added", "{\"signed\":{\"v\":3}}") {
+    Ok(_) => ()
+    Err(e) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox failed: " + e.message) }
+  }
+  match s3.put_rig_add_and_enqueue_outbox("ws-2", "rig-c", "{\"body\":{\"v\":4}}", "added", "{\"signed\":{\"v\":4}}") {
+    Ok(_) => ()
+    Err(e) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox #2 failed: " + e.message) }
+  }
+  match s3.list_rig_outbox_targets(limit=1) {
+    Ok(page1) if page1.length() == 1 && page1[0].0 == "ws-1" && page1[0].1 == "rig-b" => {
+      match s3.list_rig_outbox_targets(after_ws=page1[0].0, after_rig=page1[0].1, limit=1) {
+        Ok(page2) if page2.length() == 1 && page2[0].0 == "ws-2" && page2[0].1 == "rig-c" => ()
+        _ => { s3.close(); return Err("keyset cursor page2 mismatch") }
+      }
+    }
+    _ => { s3.close(); return Err("keyset cursor page1 mismatch") }
+  }
+  // R5 RED-3: BEFORE INSERT ON rig_outbox trigger forces 2nd INSERT failure -> rig_adds MUST roll back to 0 rows!
+  match s3.db.run(
+    "CREATE TEMP TRIGGER fail_rig_outbox_insert BEFORE INSERT ON rig_outbox BEGIN SELECT RAISE(ABORT, 'injected_outbox_fail'); END",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => { s3.close(); return Err("create trigger failed: " + e.message) }
+  }
+  match s3.put_rig_add_and_enqueue_outbox("ws-rb", "rig-rb", "{\"body\":{\"v\":9}}", "added", "{\"signed\":{\"v\":9}}") {
+    Ok(_) => { s3.close(); return Err("put_rig_add_and_enqueue_outbox unexpectedly succeeded despite trigger") }
+    Err(_) => ()
+  }
+  let _ = s3.db.run("DROP TRIGGER IF EXISTS fail_rig_outbox_insert", [])
+  match s3.get_rig_add("ws-rb", "rig-rb") {
+    Ok(None) => ()
+    _ => { s3.close(); return Err("rig_adds row was NOT rolled back after rig_outbox INSERT failure") }
+  }
+  match s3.peek_rig_outbox("ws-rb", "rig-rb") {
+    Ok(None) => ()
+    _ => { s3.close(); return Err("rig_outbox row left behind after rollback") }
+  }
+  s3.close()
+  Ok(())
+}
+
 /// Entrypoint for live native SQLite verification against a temporary directory.
 pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_cold_start_and_idempotent_reopen(temp_dir + "/cold.db") { Ok(_) => (), Err(e) => return Err("cold_start: " + e) }
@@ -1651,5 +1750,6 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_r3_handover_abort_and_usage_files(temp_dir + "/r3_ho.db") { Ok(_) => (), Err(e) => return Err("r3_handover: " + e) }
   match test_r5_card_outbox_install_compat(temp_dir + "/r5_narrow.db", temp_dir + "/r5_node.db") { Ok(_) => (), Err(e) => return Err("r5_outbox_compat: " + e) }
   match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
+  match test_rig_adds_sqlite_roundtrip(temp_dir + "/rig_adds.db") { Ok(_) => (), Err(e) => return Err("rig_adds_sqlite: " + e) }
   Ok(())
 }

@@ -89,6 +89,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
   let read_client = station_pool::Client::of(read_pool)
   let rt = WholeDaemonRuntime::{
     state_opt: None,
+    data_dir: "",
+    sep: "/",
     shutdown_exit_code: 0,
     read_pool: read_pool,
     read_client: read_client,
@@ -139,6 +141,8 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     on_handover_start: fn(ctx : DaemonCtx) -> Result[Unit, String] { rt.on_handover_start(ctx) },
     on_shutdown: fn(ctx : DaemonCtx) -> Unit { rt.on_shutdown(ctx) },
     heap_objects_count: fn() -> Int64 { rt.heap_objects_count() },
+    outside_reaches: Some(fn(peer : String, ws : String) -> Bool { rt.outside_reaches(peer, ws) }),
+    outside_has_peer: Some(fn(peer : String) -> Bool { rt.outside_has_peer(peer) }),
   }
 
   let rc = run_daemon(argv, hooks, world)

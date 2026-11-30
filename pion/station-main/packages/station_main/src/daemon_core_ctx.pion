@@ -9,6 +9,7 @@ import "station_cloud"
 import "station_jobs"
 import "station_mesh"
 import "station_ops"
+import "station_rig"
 import "station_sys"
 import "station_whole"
 
@@ -38,6 +39,7 @@ pub struct DaemonCtx {
   pub config_file : station_ops::ConfigFile
   pub mut cfg_raw : base_codec::Json
   pub cloud : station_cloud::CloudStore
+  pub rig_adds : station_rig::RigAdds
   pub station_key : station_cloud::StationKey
   pub ways_store : station_mesh::WaysStore
   pub control : station_ops::LauncherChannel
@@ -64,6 +66,7 @@ pub struct DaemonCtx {
   announce_mcp_port_fn : (Int) -> Bool
   enqueue_tell_fn : (String, String, base_codec::Json) -> Unit
   ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
+  ask_peer_rpc_outcome_fn : (String, String, base_codec::Json, (PeerAskOutcome) -> Unit, Int64) -> Int64
   ask_peer_rpc_v2_bytes_fn : (String, String, base_codec::Json, PeerBytesSource, (Int, Int64) -> Int64, Int64, (Result[base_codec::Json, String]) -> Unit) -> Int64
   ask_peer_rpc_v2_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
   ask_peer_rpc_with_bytes_fn : (String, String, base_codec::Json, Bytes, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
@@ -355,6 +358,19 @@ pub fn DaemonCtx::ask_peer_rpc(
   let _ = (self.ask_peer_rpc_fn)(peer, ws, request, on_done, 0L)
 }
 
+/// Send an outbound peer RPC (`ask`) receiving a structured `PeerAskOutcome`
+/// distinguishing `Ok`, application-level `Refused`, and `Transport` failure.
+pub fn DaemonCtx::ask_peer_rpc_outcome(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_done : (PeerAskOutcome) -> Unit,
+  timeout_ms : Int64 = 0L,
+) -> Int64 {
+  (self.ask_peer_rpc_outcome_fn)(peer, ws, request, on_done, timeout_ms)
+}
+
 /// Send a cancellable outbound peer RPC (`ask`) returning a non-zero `ask_id` that can be
 /// cancelled via `cancel_peer_rpc` on client disconnect, timeout, or shutdown.
 /// When `timeout_ms > 0L`, the queued/in-flight RPC expires after `timeout_ms` even if the mesh is down.
@@ -425,22 +441,49 @@ fn find_first_newline_char(s : String) -> Int {
   -1
 }
 
-/// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
-/// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to `"ok"` if present),
-/// return `Err(msg)` whenever `"error"` is a non-empty string, and when `"bytes": true` is present
-/// on the header line (v2 bytes reply such as `outflow.read`), parse the trailing JSON payload after `\n`.
-pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, String] {
+/// Structured outcome of an outbound peer RPC (`ask`) distinguishing:
+/// - `Ok`: peer succeeded and returned a JSON payload;
+/// - `Refused`: peer explicitly answered with an application-level `{"error": ...}` refusal;
+/// - `Transport`: local/network/auth/timeout/malformed-wire failure (peer may not have processed it).
+pub enum PeerAskOutcome {
+  Ok(base_codec::Json)
+  Refused(String)
+  Transport(String)
+}
+
+fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Bool) -> PeerAskOutcome {
   let trimmed_all = reply_str.trim()
   if trimmed_all.length() == 0 {
-    return Err("empty peer RPC reply")
+    return PeerAskOutcome::Transport("empty peer RPC reply")
   }
   let nl = find_first_newline_char(reply_str)
   let head_str = if nl >= 0 { reply_str.slice(0, nl).trim() } else { trimmed_all }
   match base_codec::json_parse(head_str) {
     base_codec::JsonParseResult::Ok(j) => {
+      let is_timeout = match base_codec::json_get(j, "timeout") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
       match base_codec::json_get(j, "error") {
-        Some(base_codec::Json::Str(e)) => if e.length() > 0 { return Err(e) }
-        _ => ()
+        Some(base_codec::Json::Str(e)) => {
+          if is_timeout || e == "peer request timed out" {
+            let msg = if e.length() > 0 { e } else { "peer request timed out" }
+            return PeerAskOutcome::Transport(msg)
+          }
+          let msg = if e.length() > 0 { e } else { "peer refused request" }
+          return PeerAskOutcome::Refused(msg)
+        }
+        Some(base_codec::Json::Null) | None => {
+          if is_timeout {
+            return PeerAskOutcome::Transport("peer request timed out")
+          }
+        }
+        Some(_) => {
+          if is_timeout {
+            return PeerAskOutcome::Transport("peer request timed out")
+          }
+          return PeerAskOutcome::Transport("malformed peer error reply")
+        }
       }
       let has_bytes = match base_codec::json_get(j, "bytes") {
         Some(base_codec::Json::Bool(b)) => b
@@ -449,22 +492,51 @@ pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, Stri
       if has_bytes && nl >= 0 {
         let tail_str = reply_str.slice(nl + 1, reply_str.length()).trim()
         if tail_str.length() == 0 {
-          return Err("empty peer RPC bytes reply payload")
+          return PeerAskOutcome::Transport("empty peer RPC bytes reply payload")
         }
         match base_codec::json_parse(tail_str) {
-          base_codec::JsonParseResult::Ok(body_j) => return Ok(body_j)
-          base_codec::JsonParseResult::Err(e) => return Err("invalid peer RPC bytes reply JSON: " + e)
+          base_codec::JsonParseResult::Ok(body_j) => return PeerAskOutcome::Ok(body_j)
+          base_codec::JsonParseResult::Err(e) => return PeerAskOutcome::Transport("invalid peer RPC bytes reply JSON: " + e)
         }
       }
       match base_codec::json_get(j, "result") {
-        Some(v) => Ok(v)
+        Some(v) => PeerAskOutcome::Ok(v)
         None => match base_codec::json_get(j, "ok") {
-          Some(v) => Ok(v)
-          None => Ok(j)
+          Some(v) => {
+            if allow_legacy_ok_unwrap {
+              PeerAskOutcome::Ok(v)
+            } else {
+              match v {
+                base_codec::Json::Bool(_) => PeerAskOutcome::Ok(j)
+                _ => PeerAskOutcome::Transport("malformed peer ok reply")
+              }
+            }
+          }
+          None => PeerAskOutcome::Ok(j)
         }
       }
     }
-    base_codec::JsonParseResult::Err(e) => Err("invalid peer RPC reply JSON: " + e)
+    base_codec::JsonParseResult::Err(e) => PeerAskOutcome::Transport("invalid peer RPC reply JSON: " + e)
+  }
+}
+
+/// Structured parser for a peer RPC wire reply line (strict path for `rig_outbox` / outbound outcome
+/// classification): rejects non-boolean top-level `"ok"` (e.g. `{"ok": {"ok": true}}`) as
+/// `PeerAskOutcome::Transport("malformed peer ok reply")` rather than unwrapping the inner value.
+pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
+  parse_peer_ask_outcome_inner(reply_str, false)
+}
+
+/// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
+/// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to legacy `"ok"`
+/// unwrap if present), return `Err(msg)` whenever `"error"` is a non-empty string, and when
+/// `"bytes": true` is present on the header line (v2 bytes reply such as `outflow.read`), parse
+/// the trailing JSON payload after `\n`.
+pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, String] {
+  match parse_peer_ask_outcome_inner(reply_str, true) {
+    PeerAskOutcome::Ok(v) => Ok(v)
+    PeerAskOutcome::Refused(e) => Err(e)
+    PeerAskOutcome::Transport(e) => Err(e)
   }
 }
 
@@ -597,6 +669,12 @@ pub struct DaemonRoleHooks {
   pub on_shutdown : (DaemonCtx) -> Unit
   /// Report role-owned live object count for `heap` diagnostics (core adds active conns/streams).
   pub heap_objects_count : () -> Int64
+  /// Optional cross-workspace shared-chat reachability predicate (`peer`, `ws`) -> `Bool`
+  /// used by `DaemonLoop`'s unified outbound peer authorization gate (`peer.ts` `outside`).
+  pub outside_reaches : Option[(String, String) -> Bool]
+  /// Optional cross-workspace shared-chat peer membership predicate (`peer`) -> `Bool`
+  /// used by `evict_revoked_outbound_conns` so legitimate xshare pooled connections are not evicted on cloud updates.
+  pub outside_has_peer : Option[(String) -> Bool]
 }
 
 fn parse_v2_header_has_bytes(line : String) -> Bool {
