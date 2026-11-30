@@ -72,3 +72,45 @@ test "Field::commit_composing commits an Android underlined composition and tell
   assert_eq(t.ime_let_go(), 2)
   assert_eq(t.ime(), (true, "", 0, 0))
 }
+
+///|
+test "the field caret and IME window follow the end of the selected range in marked text" {
+  let f = Field::new()
+  let t = field_in(true, f, 200.0, [])
+  let caret = fn() {
+    let drawn = t.drawn_rects().filter(fn(r) { r.4 == f.st.caret_color })
+    (drawn, t.ime_rect())
+  }
+  // Record the same positions in committed text, including a caret inside the pinyin.
+  f.set("前leisi后", caret=6)
+  t.draw()
+  let end = caret()
+  f.pick(3, 3)
+  t.draw()
+  let middle = caret()
+  assert_true(end.0.length() == 1 && middle.0.length() == 1 && end.1.0 > middle.1.0)
+  f.set("前后", caret=1)
+  for (start, length, expected) in [(0, 5, end), (1, 1, middle), (2, 0, middle)] {
+    on_text(1, "leisi", start, length)
+    t.draw()
+    assert_eq(caret(), expected)
+    assert_eq(f.selection(), (1, 1))
+  }
+  t.type_text("类似")
+  assert_eq((f.text(), f.selection()), ("前类似后", (3, 3)))
+}
+
+///|
+test "a narrow field scrolls to the IME caret when only the marked selection changes" {
+  for lines in [1, 2] {
+    let f = Field::new()
+    let t = field_in(true, f, 30.0, [], max_lines=lines)
+    let marked = "leisi leisi leisi leisi"
+    on_text(1, marked, 0, marked.length())
+    t.draw()
+    assert_true(f.st.scroll_x > 0.0 || f.st.scroll > 0.0)
+    on_text(1, marked, 0, 0)
+    t.draw()
+    assert_eq((f.st.scroll_x, f.st.scroll), (0.0, 0.0))
+  }
+}
