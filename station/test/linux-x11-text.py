@@ -2,6 +2,7 @@
 """Deterministic regression checks for X11 fallback text typing and spare-keycode lifecycle."""
 import ctypes
 import importlib.util
+import io
 from pathlib import Path
 import sys
 import types
@@ -272,19 +273,20 @@ class X11TextTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no spare key for text"):
             view.device.text_press(0x01004f60)
 
-    def test_zero_spares_reports_error_and_unblocks_subsequent_input(self):
+    def test_zero_spares_logs_error_without_ending_stream_and_unblocks_input(self):
         clock = FakeClock()
         view, server = self.make_view([], clock)
+        stderr = io.StringIO()
         with patch.object(x11.GLib, "timeout_add", clock.timeout_add), \
              patch.object(x11.GLib, "source_remove", clock.source_remove), \
-             patch.object(x11.core, "status") as status:
+             patch.object(x11.core, "status") as status, \
+             patch.object(x11.sys, "stderr", stderr):
             view.input({"t": "text", "text": "你"})
             view.input({"t": "key", "keycode": 30, "kind": "down"})
             clock.run_until(lambda: not view.typing and len(server.key_events) == 1)
 
-            status.assert_called_once()
-            self.assertEqual(status.call_args.args, ("error",))
-            self.assertIn("no spare key", status.call_args.kwargs["message"])
+            status.assert_not_called()
+            self.assertIn("no spare key", stderr.getvalue())
             self.assertEqual([(c, d) for _t, c, d in server.key_events], [(38, 1)])
 
     def test_external_keymap_change_is_preserved_on_reuse_and_restore(self):

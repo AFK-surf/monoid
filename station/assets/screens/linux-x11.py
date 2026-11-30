@@ -208,7 +208,7 @@ class X11Input:
                 self.sync(self.display, 0)
                 # Read back the server-normalized row (XKB replicates groups/columns) so later ownership checks match.
                 self.mapped[code] = keysym
-                self.mapped_rows[code] = self._read_row(code)
+                self.mapped_rows[code] = self._read_row(code) or [int(sym) for sym in replacement]
                 self.keysym_to_code[keysym] = code
                 break
         self.key(self.display, code, 1, 0)
@@ -316,7 +316,7 @@ class X11(core.Portal):
         except Exception as error:
             self.device.text_release()
             self.typing = False
-            core.status("error", message=str(error))
+            sys.stderr.write("x11 text input failed: %s\n" % error)
             self.schedule_restore()
             self.drain_input()
             return False
