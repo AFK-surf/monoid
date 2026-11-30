@@ -105,6 +105,29 @@ pub fn plan_archive_chat(
   }
 }
 
+/// How long a reply its chat's starter has not read keeps an idle chat out of the archive (`lifecycle.ts`
+/// `UNREAD_HOLDS_MS`): past it the chat is put away all the same, and comes back when shown.
+pub let UNREAD_HOLDS_MS : Int64 = 604800000L
+
+/// Whether a chat's starter reads it in still.fail (`lifecycle.ts` `readsHere`): a Slack or Feishu starter
+/// (`slack:…`, `<station>:ou_…`) never moves its read position, so what they have not read keeps nothing.
+pub fn reads_here(starter : String) -> Bool {
+  !starter.contains(":")
+}
+
+/// Whether what a chat's starter has not read keeps it out of the archive (`lifecycle.ts` `unread`): only a
+/// still.fail starter's, and only until the chat has been quiet `UNREAD_HOLDS_MS` (`quiet_since_ms`, None while not
+/// known, which holds it). `AutoArchiveInput.unread` is this.
+pub fn unread_holds(starter : String, unread : Bool, quiet_since_ms : Option[Int64], now_ms : Int64) -> Bool {
+  if !unread || !reads_here(starter) {
+    return false
+  }
+  match quiet_since_ms {
+    Some(at) => now_ms - at < UNREAD_HOLDS_MS
+    None => true
+  }
+}
+
 /// Full input for automatic idle archiving (`lifecycle.ts:1185-1245` 1:1).
 pub struct AutoArchiveInput {
   pub is_archived : Bool
