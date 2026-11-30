@@ -1643,10 +1643,242 @@ fn splash_hollow_eye_geom(
 }
 
 ///|
+/// Clip a closed polygon `(x0, y0, ...)` to axis-aligned rectangle `[xmin, xmax] x [ymin, ymax]` via
+/// Sutherland-Hodgman so large offscreen portions of the zooming mascot / twin-eye contours emit zero offscreen
+/// `shape_band_made` bands during Android splash exit.
+fn splash_clip_poly_rect(
+  pts : Array[Double],
+  xmin : Double,
+  ymin : Double,
+  xmax : Double,
+  ymax : Double,
+) -> Array[Double] {
+  let clip_edge = fn(src : Array[Double], side : Int) -> Array[Double] {
+    let n = src.length() / 2
+    if n < 3 {
+      return []
+    }
+    let inside = fn(x : Double, y : Double) -> Bool {
+      match side {
+        0 => x >= xmin
+        1 => x <= xmax
+        2 => y >= ymin
+        _ => y <= ymax
+      }
+    }
+    let intersect = fn(x1 : Double, y1 : Double, x2 : Double, y2 : Double) -> (Double, Double) {
+      match side {
+        0 => {
+          let t = if x2 == x1 { 0.0 } else { (xmin - x1) / (x2 - x1) }
+          (xmin, y1 + t * (y2 - y1))
+        }
+        1 => {
+          let t = if x2 == x1 { 0.0 } else { (xmax - x1) / (x2 - x1) }
+          (xmax, y1 + t * (y2 - y1))
+        }
+        2 => {
+          let t = if y2 == y1 { 0.0 } else { (ymin - y1) / (y2 - y1) }
+          (x1 + t * (x2 - x1), ymin)
+        }
+        _ => {
+          let t = if y2 == y1 { 0.0 } else { (ymax - y1) / (y2 - y1) }
+          (x1 + t * (x2 - x1), ymax)
+        }
+      }
+    }
+    let dst : Array[Double] = []
+    let push_pt = fn(px : Double, py : Double) {
+      let m = dst.length()
+      if m >= 2 && (px - dst[m - 2]).abs() < 1.0e-4 && (py - dst[m - 1]).abs() < 1.0e-4 {
+        return
+      }
+      dst.push(px)
+      dst.push(py)
+    }
+    let mut px = src[2 * (n - 1)]
+    let mut py = src[2 * (n - 1) + 1]
+    let mut pin = inside(px, py)
+    for i in 0..<n {
+      let cx = src[2 * i]
+      let cy = src[2 * i + 1]
+      let cin = inside(cx, cy)
+      if cin {
+        if !pin {
+          let (ix, iy) = intersect(px, py, cx, cy)
+          push_pt(ix, iy)
+        }
+        push_pt(cx, cy)
+      } else if pin {
+        let (ix, iy) = intersect(px, py, cx, cy)
+        push_pt(ix, iy)
+      }
+      px = cx
+      py = cy
+      pin = cin
+    }
+    if dst.length() >= 4 &&
+      (dst[0] - dst[dst.length() - 2]).abs() < 1.0e-4 &&
+      (dst[1] - dst[dst.length() - 1]).abs() < 1.0e-4 {
+      dst.pop() |> ignore
+      dst.pop() |> ignore
+    }
+    dst
+  }
+  let p0 = clip_edge(pts, 0)
+  if p0.length() < 6 {
+    return []
+  }
+  let p1 = clip_edge(p0, 1)
+  if p1.length() < 6 {
+    return []
+  }
+  let p2 = clip_edge(p1, 2)
+  if p2.length() < 6 {
+    return []
+  }
+  clip_edge(p2, 3)
+}
+
+///|
+/// Closed concave corner wedge filling the outside of one rounded corner of the mascot body (`corner`: 0=TL, 1=TR,
+/// 2=BR, 3=BL), inset by `0.5pt` under the opaque mascot body so no AA seam can appear.
+fn splash_corner_wedge(
+  bx : Double,
+  by : Double,
+  side : Double,
+  br : Double,
+  corner : Int,
+  segs? : Int = 10,
+) -> Array[Double] {
+  let r = dmax(0.5, br - 0.5)
+  let x0 = bx + 0.5
+  let y0 = by + 0.5
+  let x1 = bx + side - 0.5
+  let y1 = by + side - 0.5
+  let (vx, vy, cx, cy, a0, a1) = match corner {
+    0 => (x0 - 0.5, y0 - 0.5, x0 + r, y0 + r, splash_pi, 1.5 * splash_pi)
+    1 => (x1 + 0.5, y0 - 0.5, x1 - r, y0 + r, -splash_pi / 2.0, 0.0)
+    2 => (x1 + 0.5, y1 + 0.5, x1 - r, y1 - r, 0.0, splash_pi / 2.0)
+    _ => (x0 - 0.5, y1 + 0.5, x0 + r, y1 - r, splash_pi / 2.0, splash_pi)
+  }
+  let pts : Array[Double] = [vx, vy]
+  for i in 0..<=segs {
+    let a = a0 + (a1 - a0) * (i.to_double() / segs.to_double())
+    pts.push(cx + r * @dmath.cos(a))
+    pts.push(cy + r * @dmath.sin(a))
+  }
+  pts
+}
+
+///|
+/// Pure SDF `@ui.Rect` outer backdrop strips (`kind == 0`, drawn under `v.shapes`) covering the screen area outside
+/// the mascot bounding box during Android splash exit, replacing full-screen `even_odd` path banding for Layer 1.
+fn splash_hollow_eye_bg_rects(
+  vw : Double,
+  vh : Double,
+  start_scale : Double,
+  lp : Double,
+  bg_col : Int64,
+) -> Array[@ui.Rect] {
+  if vw <= 0.0 || vh <= 0.0 {
+    return []
+  }
+  let (side, body_x, body_y, lx, rx, ly, eye_r, _ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
+  let d = (rx - lx) * 0.5
+  let max_dy = dmax((ly + 4.0).abs(), (vh + 4.0 - ly).abs())
+  let corner_dx = (vw * 0.5 + 4.0 - d).abs()
+  let farthest = (dmax(d, corner_dx) * dmax(d, corner_dx) + max_dy * max_dy).sqrt()
+  if farthest < eye_r - 2.0 {
+    return []
+  }
+  let out : Array[@ui.Rect] = []
+  let bx0 = body_x + 0.5
+  let by0 = body_y + 0.5
+  let bx1 = body_x + side - 0.5
+  let by1 = body_y + side - 0.5
+  // Top & bottom full-width strips outside the mascot body
+  if by0 > -4.0 {
+    let h = dmin(vh + 4.0, by0) - -4.0
+    if h > 0.0 {
+      out.push(@ui.rect(-4.0, -4.0, vw + 8.0, h, color=bg_col))
+    }
+  }
+  if by1 < vh + 4.0 {
+    let y = dmax(-4.0, by1)
+    let h = vh + 4.0 - y
+    if h > 0.0 {
+      out.push(@ui.rect(-4.0, y, vw + 8.0, h, color=bg_col))
+    }
+  }
+  // Left & right side strips spanning `[mid_y0, mid_y1]`
+  let mid_y0 = dmax(-4.0, by0 - 0.5)
+  let mid_y1 = dmin(vh + 4.0, by1 + 0.5)
+  let mid_h = mid_y1 - mid_y0
+  if mid_h > 0.0 {
+    if bx0 > -4.0 {
+      let w = dmin(vw + 4.0, bx0) - -4.0
+      if w > 0.0 {
+        out.push(@ui.rect(-4.0, mid_y0, w, mid_h, color=bg_col))
+      }
+    }
+    if bx1 < vw + 4.0 {
+      let x = dmax(-4.0, bx1)
+      let w = vw + 4.0 - x
+      if w > 0.0 {
+        out.push(@ui.rect(x, mid_y0, w, mid_h, color=bg_col))
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Pure SDF `@ui.Rect` peach cheeks (`kind == 0`, drawn on top of the hollow mascot body) riding below the binocular
+/// visor during Android splash exit, avoiding 96 polygon segments & ~40 path bands per frame.
+fn splash_hollow_eye_cheek_rects(
+  vw : Double,
+  vh : Double,
+  start_scale : Double,
+  lp : Double,
+  mark_name : String,
+  dark : Bool,
+) -> Array[@ui.Rect] {
+  if vw <= 0.0 || vh <= 0.0 {
+    return []
+  }
+  let (side, body_x, _body_y, lx, rx, ly, eye_r, ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
+  let d = (rx - lx) * 0.5
+  let max_dy = dmax((ly + 4.0).abs(), (vh + 4.0 - ly).abs())
+  let corner_dx = (vw * 0.5 + 4.0 - d).abs()
+  let farthest = (dmax(d, corner_dx) * dmax(d, corner_dx) + max_dy * max_dy).sqrt()
+  if farthest < eye_r - 2.0 {
+    return []
+  }
+  let (_body_col, _eye_col, cheek_col) = splash_mark_colors(mark_name, dark)
+  let s = side / 32.0
+  let cw = 4.61 * s
+  let ch = 2.49 * s
+  let cr = ch / 2.0
+  let out : Array[@ui.Rect] = []
+  let lcx = body_x + 6.785 * s
+  if lcx + cw / 2.0 >= -4.0 && lcx - cw / 2.0 <= vw + 4.0 && ccy + ch / 2.0 >= -4.0 && ccy - ch / 2.0 <= vh + 4.0 {
+    out.push(@ui.rect(lcx - cw / 2.0, ccy - ch / 2.0, cw, ch, color=cheek_col, corners=(cr, cr, cr, cr)))
+  }
+  let rcx = body_x + 25.215 * s
+  if rcx + cw / 2.0 >= -4.0 && rcx - cw / 2.0 <= vw + 4.0 && ccy + ch / 2.0 >= -4.0 && ccy - ch / 2.0 <= vh + 4.0 {
+    out.push(@ui.rect(rcx - cw / 2.0, ccy - ch / 2.0, cw, ch, color=cheek_col, corners=(cr, cr, cr, cr)))
+  }
+  out
+}
+
+///|
 /// Build opaque, zero-fade, 100%-centered symmetric twin-eye hollow mascot vector shapes for Android splash
 /// zoom-through (`lp: 0 -> 1`): starts at exact live centered `56.0 * start_scale` (0px jump) with both eyes cut out
 /// (`even_odd`) to reveal full-contrast Home inside them; both eyes open symmetrically and smoothly merge into a
 /// centered binocular visor that sweeps past all 4 corners (`alpha = 1.0`, zero fade-out, zero inverse-color flash).
+/// Outer backdrop strips and peach cheeks render via pure SDF `@ui.Rect` (`splash_hollow_eye_bg_rects` /
+/// `splash_hollow_eye_cheek_rects`), and all polygons clip to nested viewport rectangles (`[-8..vw+8]` outer,
+/// `[-4..vw+4]` inner) so zero offscreen `shape_band_made` bands are ever emitted.
 fn splash_hollow_eye_shapes(
   vw : Double,
   vh : Double,
@@ -1659,7 +1891,7 @@ fn splash_hollow_eye_shapes(
   if vw <= 0.0 || vh <= 0.0 {
     return []
   }
-  let (side, body_x, body_y, lx, rx, ly, eye_r, ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
+  let (side, body_x, body_y, lx, rx, ly, eye_r, _ccy) = splash_hollow_eye_geom(vw, vh, start_scale, lp)
   let s = side / 32.0
   let d = (rx - lx) * 0.5
   // Once the twin-eye union strictly encloses all 4 viewport corners and top/bottom centers, splash is 100% gone.
@@ -1669,53 +1901,83 @@ fn splash_hollow_eye_shapes(
   if farthest < eye_r - 2.0 {
     return []
   }
-  let (body_col, _eye_col, cheek_col) = splash_mark_colors(mark_name, dark)
+  let (body_col, _eye_col, _cheek_col) = splash_mark_colors(mark_name, dark)
   let br = 7.2 * s
-  let screen_box = [-4.0, -4.0, vw + 4.0, -4.0, vw + 4.0, vh + 4.0, -4.0, vh + 4.0]
-  let body_covers_screen = body_x + br <= -4.0 &&
-    body_y + br <= -4.0 &&
-    body_x + side - br >= vw + 4.0 &&
-    body_y + side - br >= vh + 4.0
+  let outer_box = [-8.0, -8.0, vw + 8.0, -8.0, vw + 8.0, vh + 8.0, -8.0, vh + 8.0]
+  let body_covers_screen = body_x + br <= -8.0 &&
+    body_y + br <= -8.0 &&
+    body_x + side - br >= vw + 8.0 &&
+    body_y + side - br >= vh + 8.0
   let out : Array[@ui.Shape] = []
-  // Layer 1: opaque splash backdrop outside the mascot body (0.5pt inset under body to prevent any AA seam).
-  if !body_covers_screen {
-    let bg_hole = splash_rounded_rect_outline(
-      body_x + 0.5,
-      body_y + 0.5,
-      dmax(1.0, side - 1.0),
-      dmax(1.0, side - 1.0),
-      dmax(0.0, br - 0.5),
-      segs=16,
-    )
-    out.push(@ui.shape_of([(screen_box, true), (bg_hole, true)], fill=bg_col, even_odd=true))
+  // Layer 1 (corners only; straight outer strips are pure SDF rects in `splash_hollow_eye_bg_rects`):
+  // emit top and bottom corner pairs as separate shapes so `shape_band_made` never iterates empty bands across
+  // the vertical gap `[body_y + br .. body_y + side - br]`.
+  if !body_covers_screen && br > 0.5 {
+    let cx_ranges = [
+      (body_x, body_y, body_x + br, body_y + br),
+      (body_x + side - br, body_y, body_x + side, body_y + br),
+      (body_x + side - br, body_y + side - br, body_x + side, body_y + side),
+      (body_x, body_y + side - br, body_x + br, body_y + side),
+    ]
+    for pair in [(0, 1), (2, 3)] {
+      let contours : Array[(Array[Double], Bool)] = []
+      for ci in [pair.0, pair.1] {
+        let (rx0, ry0, rx1, ry1) = cx_ranges[ci]
+        if rx1 >= -4.0 && rx0 <= vw + 4.0 && ry1 >= -4.0 && ry0 <= vh + 4.0 {
+          let wedge = splash_clip_poly_rect(
+            splash_corner_wedge(body_x, body_y, side, br, ci, segs=10),
+            -4.0,
+            -4.0,
+            vw + 4.0,
+            vh + 4.0,
+          )
+          if wedge.length() >= 6 {
+            contours.push((wedge, true))
+          }
+        }
+      }
+      if contours.length() > 0 {
+        out.push(@ui.shape_of(contours, fill=bg_col))
+      }
+    }
   }
-  // Layer 2: opaque mascot body with symmetric hollow eyes (2 circles while disjoint, exact 2-circle union once met).
+  // Layer 2: opaque mascot body with symmetric hollow eyes (outer clipped to [-8..+8], eyes clipped to [-4..+4]
+  // so boundary edges never coincide while emitting zero offscreen horizontal bands).
   let body_outer = if body_covers_screen {
-    screen_box
+    outer_box
   } else {
-    splash_rounded_rect_outline(body_x, body_y, side, side, br, segs=16)
+    splash_clip_poly_rect(
+      splash_rounded_rect_outline(body_x, body_y, side, side, br, segs=10),
+      -8.0,
+      -8.0,
+      vw + 8.0,
+      vh + 8.0,
+    )
   }
-  let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
-  if eye_r <= d - 0.05 {
-    body_contours.push((splash_circle_outline(lx, ly, eye_r, segs=48), true))
-    body_contours.push((splash_circle_outline(rx, ly, eye_r, segs=48), true))
-  } else {
-    body_contours.push((splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=48), true))
-  }
-  out.push(@ui.shape_of(body_contours, fill=body_col, even_odd=true))
-  // Layer 3: both symmetric opaque peach cheeks riding below the visor until they exit the bottom corners.
-  let cw = 4.61 * s
-  let ch = 2.49 * s
-  let cr = ch / 2.0
-  let lcx = body_x + 6.785 * s
-  if lcx + cw / 2.0 >= -4.0 && lcx - cw / 2.0 <= vw + 4.0 && ccy + ch / 2.0 >= -4.0 && ccy - ch / 2.0 <= vh + 4.0 {
-    let lc = splash_rounded_rect_outline(lcx - cw / 2.0, ccy - ch / 2.0, cw, ch, cr, segs=12)
-    out.push(@ui.shape_of([(lc, true)], fill=cheek_col))
-  }
-  let rcx = body_x + 25.215 * s
-  if rcx + cw / 2.0 >= -4.0 && rcx - cw / 2.0 <= vw + 4.0 && ccy + ch / 2.0 >= -4.0 && ccy - ch / 2.0 <= vh + 4.0 {
-    let rc = splash_rounded_rect_outline(rcx - cw / 2.0, ccy - ch / 2.0, cw, ch, cr, segs=12)
-    out.push(@ui.shape_of([(rc, true)], fill=cheek_col))
+  if body_outer.length() >= 6 {
+    let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
+    if eye_r <= d - 0.05 {
+      let le = splash_clip_poly_rect(splash_circle_outline(lx, ly, eye_r, segs=32), -4.0, -4.0, vw + 4.0, vh + 4.0)
+      if le.length() >= 6 {
+        body_contours.push((le, true))
+      }
+      let re = splash_clip_poly_rect(splash_circle_outline(rx, ly, eye_r, segs=32), -4.0, -4.0, vw + 4.0, vh + 4.0)
+      if re.length() >= 6 {
+        body_contours.push((re, true))
+      }
+    } else {
+      let uni = splash_clip_poly_rect(
+        splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=32),
+        -4.0,
+        -4.0,
+        vw + 4.0,
+        vh + 4.0,
+      )
+      if uni.length() >= 6 {
+        body_contours.push((uni, true))
+      }
+    }
+    out.push(@ui.shape_of(body_contours, fill=body_col, even_odd=true))
   }
   out
 }
@@ -1804,10 +2066,23 @@ fn splash_of_tree(
   let show_mark = fn() { (android || show_detail()) && !is_leaving() }
   let mark = fn() { if @sf.theme().dark { "stillfail_mark_dark" } else { "stillfail_mark" } }
   let mark_h = fn() { @sf.drawable_height(mark(), 56.0) }
-  // Opaque, zero-fade, hollow-eye mascot zoom-through on Android splash exit (0 extra view nodes, zero fade-out,
-  // zero ring/ripple: both eyes are physically cut out (`even_odd`) and the whole solid mascot flies straight past
-  // the camera through the left eye into full-contrast Home).
-  v.shapes(By(fn() {
+  // Opaque, zero-fade, hollow-eye mascot zoom-through on Android splash exit: outer backdrop strips render via pure
+  // SDF `v.rects` underneath `v.shapes` (corner wedges + hollow mascot body), and peach cheeks render via pure SDF
+  // rects on a transient exit-only child overlay so zero offscreen path bands or cheek polygons are ever banded.
+  v
+  .rects(By(fn() {
+    if !android || !is_leaving() {
+      return []
+    }
+    splash_hollow_eye_bg_rects(
+      v.window_w(),
+      v.window_h(),
+      leave_start_scale(),
+      leave_progress(),
+      @sf.theme().p.bg,
+    )
+  }))
+  .shapes(By(fn() {
     if !android || !is_leaving() {
       return []
     }
@@ -1822,8 +2097,25 @@ fn splash_of_tree(
     )
   }))
   |> ignore
-  // Layer 1: centered 56pt brand mark that gathers and scales up continuously from t = 0 on Android; the instant
-  // leave begins it unmounts cleanly (`at_once=true`) and hands off to the opaque borderless brand-silhouette mask.
+  v.show(at_once=true, fn() { android && is_leaving() }, fn(c) {
+    c
+    .over(Is(true))
+    .points(Is(false))
+    .rects(By(fn() {
+      splash_hollow_eye_cheek_rects(
+        c.window_w(),
+        c.window_h(),
+        leave_start_scale(),
+        leave_progress(),
+        mark(),
+        @sf.theme().dark,
+      )
+    }))
+    |> ignore
+  })
+  // Layer 1: centered 56pt brand mark that gathers and scales up continuously from t = 0 on Android via pure
+  // compositor `Place`-only `.scale` over 5 static SDF rects (zero frame-0 path shader compile, zero per-frame `Paint`
+  // dirtying); the instant leave begins it unmounts cleanly (`at_once=true`) and hands off to the hollow-eye exit.
   v.lies_along(Is(Middle)).lines_up(Is(Some(Middle))) |> ignore
   v.show(at_once=true, show_mark, fn(k) {
     k
@@ -1843,13 +2135,10 @@ fn splash_of_tree(
       if !android || !launch_intro_active.get() {
         return []
       }
-      if launch_intro.shown_on(k) <= 0.0 {
-        return []
-      }
       splash_mascot_rects(56.0, mark(), @sf.theme().dark)
     }))
     .picture(By(fn() {
-      if android && launch_intro_active.get() && launch_intro.shown_on(k) > 0.0 {
+      if android && launch_intro_active.get() {
         return None
       }
       @sf.drawable_vector(mark())

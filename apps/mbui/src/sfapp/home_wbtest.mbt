@@ -360,9 +360,12 @@ test "the list while it is read: no rows, the shapes" {
   t.run_for(@sf.local_ms)
   assert_true(!drawn("星火工作室"), msg="the first page's wait is not LOCAL_MS")
   t.run_for(first_page_ms - @sf.local_ms)
-  assert_true(drawn("星火工作室"))
+  assert_true(!@sfbase.first_page_waits.get(), msg="first page wait ends at first_page_ms")
   assert_true(t.find("整理发布清单") is None)
   assert_true(t.find("星火工作室") is Some(_))
+  // On Android, the opaque splash zoom-through clears the top bar once `splash_leave_ms` finishes.
+  t.run_for(splash_leave_ms)
+  assert_true(drawn("星火工作室"))
 }
 
 ///|
