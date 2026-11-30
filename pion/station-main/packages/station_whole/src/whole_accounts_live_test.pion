@@ -309,6 +309,15 @@ test "wave17e4c: LoginJob lifecycle (claude code flow, codex device flow, timeou
         Some("fp-" + cred_counter[0].to_string())
       }
     },
+    spawn_pty: fn(_ev : Int64, _program : String, _args : Array[String], _env : Array[String], _cwd : String) -> Result[station_sys::PtyHandle, String] {
+      Err("no terminal in this test")
+    },
+    pty_write: fn(_p : station_sys::PtyHandle, _data : Bytes) -> Bool { false },
+    pty_kill: fn(_p : station_sys::PtyHandle, _sig : Int) -> Bool { false },
+    pty_close: fn(_p : station_sys::PtyHandle) -> Bool { true },
+    rename: fn(_from : String, _to : String) -> Bool { false },
+    unlink: fn(_path : String) -> Bool { false },
+    exists: fn(_path : String) -> Bool { false },
   }
 
   let mgr = AccountsLoginManager::new(backend, timeout_ms=5000L, verify_wait_ms=1000L)
@@ -460,6 +469,356 @@ test "wave17e4c: LoginJob lifecycle (claude code flow, codex device flow, timeou
   mgr.stop_all()
   if mgr.active_count() != 0 {
     panic("stop_all must terminate all active login jobs")
+  }
+}
+
+test "kiro sign-in: in a terminal, its menu answered with the way asked for, another way's refused, the sign-in there set aside and put back" {
+  // A profile's Kiro data directory, as a map of its files; the stand-in command is told what to say by the test.
+  let files : Map[String, String] = Map::new()
+  let typed : Array[String] = []
+  let ptys : Array[(Int64, String, Array[String])] = []
+  let pty_kills : Array[Int] = []
+  let pty_closed : Array[Int64] = []
+  let piped : Array[Int64] = []
+  let backend = LoginProcBackend::{
+    spawn_proc: fn(ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      piped.push(ev_id)
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 1 })
+    },
+    write_stdin: fn(_ch : station_sys::ChildProcess, _data : Bytes) -> Bool { false },
+    kill: fn(_ch : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+    close: fn(_ch : station_sys::ChildProcess) -> Bool { true },
+    mkdir_p: fn(_dir : String) -> Bool { true },
+    env_get: fn(_k : String) -> Option[String] { None },
+    env_all: fn() -> Array[String] { ["PATH=/usr/bin:/bin"] },
+    write_file_mode: fn(_p : String, _b : Bytes, _m : Int) -> Bool { true },
+    cred_fingerprint: fn(_rt : String, home : String, _sep : String) -> Option[String] {
+      match files.get(home + "/kiro/data/kiro-cli/data.sqlite3") {
+        Some(text) => Some("fp-" + text)
+        None => None
+      }
+    },
+    spawn_pty: fn(ev_id : Int64, program : String, args : Array[String], _env : Array[String], _cwd : String) -> Result[station_sys::PtyHandle, String] {
+      ptys.push((ev_id, program, args))
+      Ok(station_sys::PtyHandle::{ handle: 70L + ptys.length().to_int64(), pid: 700 + ptys.length() })
+    },
+    pty_write: fn(_p : station_sys::PtyHandle, data : Bytes) -> Bool {
+      typed.push(data.to_string())
+      true
+    },
+    pty_kill: fn(_p : station_sys::PtyHandle, sig : Int) -> Bool {
+      pty_kills.push(sig)
+      true
+    },
+    pty_close: fn(p : station_sys::PtyHandle) -> Bool {
+      pty_closed.push(p.handle)
+      true
+    },
+    rename: fn(from : String, to : String) -> Bool {
+      match files.get(from) {
+        Some(text) => {
+          files.remove(from)
+          files.set(to, text)
+          true
+        }
+        None => false
+      }
+    },
+    unlink: fn(path : String) -> Bool {
+      let was = files.get(path).is_some()
+      files.remove(path)
+      was
+    },
+    exists: fn(path : String) -> Bool { files.get(path).is_some() },
+  }
+  let data = "/h/kiro/data/kiro-cli"
+  let db = data + "/data.sqlite3"
+  let has = fn(path : String, text : String) -> Bool { files.get(path) == Some(text) }
+  let said = fn(text : String) -> station_sys::SysEvent { station_sys::SysEvent::PtyData(text.to_bytes()) }
+  let ended = fn(code : Int) -> station_sys::SysEvent { station_sys::SysEvent::PtyExit(station_sys::ExitStatus::{ code: code, signal: 0, signal_name: "" }) }
+  let menu = "? Select login method \u{203a}\r\n\u{276f} Use with Builder ID\r\n  Use with Google\r\n  Use with GitHub\r\n  Use with Your Organization\r\n"
+  let google = "\u{2714} Select login method \u{b7} Use with Google\r\n\r\nTo sign in with Google, visit:\r\n  https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Google\r\n\r\nAnd confirm the code: ABCD-EFGH\r\n\r\nWaiting for authorization...\r\n"
+  let builder = "Confirm the following code in the browser\r\nCode: ABCD-EFGH\r\n\r\nOpen this URL: https://view.awsapps.com/start/#/device?user_code=ABCD-EFGH\r\n"
+  let mgr = AccountsLoginManager::new(backend, timeout_ms=900000L, verify_wait_ms=1000L)
+
+  // 1. Signed in already, signed in again with Google: its sign-in set aside (in place, the command only says it is
+  // signed in), the command in a terminal, the menu answered an arrow down then Enter, a moment apart.
+  files.set(db, "signed in before")
+  files.set(db + "-wal", "its log")
+  let j0 = mgr.start("k", "kiro", "/h", None, "/", 1000L, 1795862100000L, station_ops::Lang::En, kiro=Some("google"))
+  if j0.state != "starting" || ptys.length() != 1 || piped.length() != 0 {
+    panic("a Kiro sign-in must start in a terminal")
+  }
+  if ptys[0].1 != "kiro-cli" || ptys[0].2 != ["login", "--use-device-flow"] {
+    panic("a Kiro sign-in must run kiro-cli login --use-device-flow")
+  }
+  if files.get(db).is_some() || !has(db + ".before-sign-in", "signed in before") || !has(db + "-wal.before-sign-in", "its log") {
+    panic("the sign-in there must be set aside before the command starts")
+  }
+  let ev = ptys[0].0
+  let (_, c_menu) = mgr.handle_sys_event(ev, said(menu), now_mono_ms=2000L)
+  if c_menu || typed != ["\u{1b}[B"] {
+    panic("the menu must be answered with one arrow down first")
+  }
+  let _ = mgr.tick(2049L)
+  if typed.length() != 1 {
+    panic("Enter must wait for the gap between keys")
+  }
+  let _ = mgr.tick(2050L)
+  if typed != ["\u{1b}[B", "\r"] {
+    panic("Enter must follow the arrow after the gap")
+  }
+  // (the menu drawn again is not answered again)
+  let _ = mgr.handle_sys_event(ev, said(menu), now_mono_ms=2100L)
+  let _ = mgr.tick(2200L)
+  if typed.length() != 2 {
+    panic("the menu must be answered once")
+  }
+  let (_, c_link) = mgr.handle_sys_event(ev, said(google), now_mono_ms=2300L)
+  let j_link = match mgr.get("k") { Some(j) => j, None => panic("missing job") }
+  if !c_link || j_link.state != "needs_approval" || j_link.url != Some("https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Google") || j_link.user_code != Some("ABCD-EFGH") {
+    panic("Google's link and code must be relayed")
+  }
+  // Done: the new sign-in in its place, the one set aside gone.
+  files.set(db, "signed in with Google")
+  let (_, c_done) = mgr.handle_sys_event(ev, ended(0), now_mono_ms=3000L)
+  match mgr.get("k") {
+    Some(j) if c_done && j.state == "done" => ()
+    _ => panic("exit 0 with a new sign-in must be done")
+  }
+  if !has(db, "signed in with Google") || files.keys().length() != 1 {
+    panic("once done, only the new sign-in must be left")
+  }
+  if mgr.take_completed_profiles() != ["k"] {
+    panic("a done Kiro sign-in must be told for its check")
+  }
+
+  // 2. Given up: what was there is back, whole, nothing of the sign-in given up left; its command ended.
+  let _ = mgr.start("k", "kiro", "/h", None, "/", 4000L, 1795862104000L, station_ops::Lang::En, kiro=Some("google"))
+  files.set(db, "half made")
+  files.set(db + "-shm", "half made too")
+  if !mgr.cancel("k", now_mono_ms=4100L) {
+    panic("cancel must return true")
+  }
+  if !has(db, "signed in with Google") || files.keys().length() != 1 {
+    panic("a sign-in given up must put back the one set aside")
+  }
+  if pty_kills.length() == 0 || pty_closed.length() != 2 || mgr.draining_count() != 0 {
+    panic("a terminal's command must be ended and closed at once")
+  }
+
+  // 3. One the station ended under (still set aside, a half-made database in its place) is put back before the next.
+  files.set(db + ".before-sign-in", "signed in before the station ended")
+  files.set(db, "")
+  let _ = mgr.start("k", "kiro", "/h", None, "/", 5000L, 1795862105000L, station_ops::Lang::En, kiro=Some("google"))
+  if !has(db + ".before-sign-in", "signed in before the station ended") || files.keys().length() != 1 {
+    panic("a sign-in left set aside must be the one set aside again")
+  }
+
+  // 4. It says it took another way than asked for: failed saying so, before any link, the old sign-in back.
+  let ev4 = ptys[2].0
+  let (_, c_wrong) = mgr.handle_sys_event(ev4, said(menu + "\u{2714} Select login method \u{b7} Use with Builder ID\r\n"), now_mono_ms=5100L)
+  let wrong = station_ops::tr(station_ops::Lang::En, "station.login.kiroWrongMethod", [("asked", "Google"), ("took", "AWS Builder ID")])
+  match mgr.get("k") {
+    Some(j) if c_wrong && j.state == "failed" && j.error == Some(wrong) && j.url == None => ()
+    _ => panic("another way taken than asked for must fail the sign-in")
+  }
+  if !has(db, "signed in before the station ended") || files.keys().length() != 1 {
+    panic("a failed sign-in must put back the one set aside")
+  }
+  files.remove(db)
+
+  // 5. It asks nothing and links to AWS Builder ID (as with no terminal): refused for Google, taken for Builder ID
+  // (the way of a sign-in with none given).
+  let _ = mgr.start("k", "kiro", "/h", None, "/", 6000L, 1795862106000L, station_ops::Lang::En, kiro=Some("google"))
+  let _ = mgr.handle_sys_event(ptys[3].0, said(builder), now_mono_ms=6100L)
+  match mgr.get("k") {
+    Some(j) if j.state == "failed" && j.error == Some(wrong) && j.url == None => ()
+    _ => panic("a link of another way than asked for must never be shown")
+  }
+  let _ = mgr.start("k", "kiro", "/h", None, "/", 7000L, 1795862107000L, station_ops::Lang::En)
+  let typed_before = typed.length()
+  let _ = mgr.handle_sys_event(ptys[4].0, said(menu), now_mono_ms=7100L)
+  if typed.length() != typed_before + 1 || typed[typed_before] != "\r" {
+    panic("Builder ID is the menu's first: Enter alone")
+  }
+  let _ = mgr.handle_sys_event(ptys[4].0, said("\u{2714} Select login method \u{b7} Use with Builder ID\r\n" + builder), now_mono_ms=7200L)
+  match mgr.get("k") {
+    Some(j) if j.state == "needs_approval" && j.url == Some("https://view.awsapps.com/start/#/device?user_code=ABCD-EFGH") => ()
+    _ => panic("Builder ID's link must be relayed for a Builder ID sign-in")
+  }
+  // Exit 0 without a sign-in written is no sign-in.
+  let _ = mgr.handle_sys_event(ptys[4].0, ended(0), now_mono_ms=7300L)
+  match mgr.get("k") {
+    Some(j) if j.state == "failed" => ()
+    _ => panic("exit 0 with no sign-in written must fail")
+  }
+
+  // 6. GitHub is two arrows down; the command saying it is signed in already fails saying what to do.
+  let _ = mgr.start("k", "kiro", "/h", None, "/", 8000L, 1795862108000L, station_ops::Lang::En, kiro=Some("github"))
+  let typed_gh = typed.length()
+  let _ = mgr.handle_sys_event(ptys[5].0, said(menu), now_mono_ms=8100L)
+  let _ = mgr.tick(8150L)
+  let _ = mgr.tick(8200L)
+  if typed.length() != typed_gh + 3 || typed[typed_gh] != "\u{1b}[B" || typed[typed_gh + 1] != "\u{1b}[B" || typed[typed_gh + 2] != "\r" {
+    panic("GitHub must be answered with two arrows down, then Enter")
+  }
+  let _ = mgr.handle_sys_event(ptys[5].0, said("error: Already logged in, please logout with kiro-cli logout first\r\n"), now_mono_ms=8300L)
+  match mgr.get("k") {
+    Some(j) if j.state == "failed" && j.error == Some(station_ops::tr(station_ops::Lang::En, "station.login.kiroAlreadySignedIn")) => ()
+    _ => panic("a command that says it is signed in already must fail saying so")
+  }
+
+  // 7. Its words, read: the way it took (a line whole), its link (read whole), the way noted in the profile's home.
+  if kiro_chose(menu) != None || kiro_chose(menu + "\u{2714} Select login method \u{b7} Use with G") != None {
+    panic("the menu, and a line still coming, say no way taken")
+  }
+  if kiro_chose(google) != Some("google") || kiro_chose("Select login method \u{b7} Use with GitHub\n") != Some("github") || kiro_chose("Select login method \u{b7} Use with Your Organization\n") != Some("other") {
+    panic("the way taken must be read off its line")
+  }
+  if kiro_linked(google) != Some("google") || kiro_linked(builder) != Some("builder-id") || kiro_linked("visit:\n  https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Goo") != None {
+    panic("the way a link is for must be read once the link is whole")
+  }
+  if kiro_linked("https://app.kiro.dev/account/device?user_code=ABCD-EFGH&login_provider=Okta\n") != Some("other") {
+    panic("a link of a way not offered must be another's")
+  }
+  if kiro_noted_method("{\"email\":\"a@b.co\",\"method\":\"google\"}") != "google" || kiro_noted_method("{\"email\":\"a@b.co\"}") != "builder-id" || kiro_noted_method("") != "builder-id" || kiro_noted_method("{\"method\":\"okta\"}") != "builder-id" {
+    panic("the way noted must be read, Builder ID where none is")
+  }
+}
+
+test "kiro restore: puts abandoned set-aside back on startup and session open, skips active sign-ins and clean dirs" {
+  let files : Map[String, String] = Map::new()
+  let mut mut_ops = 0
+  let backend = LoginProcBackend::{
+    spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 1 })
+    },
+    write_stdin: fn(_ch : station_sys::ChildProcess, _data : Bytes) -> Bool { false },
+    kill: fn(_ch : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+    close: fn(_ch : station_sys::ChildProcess) -> Bool { true },
+    mkdir_p: fn(_dir : String) -> Bool { true },
+    env_get: fn(_k : String) -> Option[String] { None },
+    env_all: fn() -> Array[String] { ["PATH=/usr/bin:/bin"] },
+    write_file_mode: fn(_p : String, _b : Bytes, _m : Int) -> Bool { true },
+    cred_fingerprint: fn(_rt : String, home : String, _sep : String) -> Option[String] {
+      match files.get(home + "/kiro/data/kiro-cli/data.sqlite3") {
+        Some(text) => Some("fp-" + text)
+        None => None
+      }
+    },
+    spawn_pty: fn(_ev_id : Int64, _program : String, _args : Array[String], _env : Array[String], _cwd : String) -> Result[station_sys::PtyHandle, String] {
+      Ok(station_sys::PtyHandle::{ handle: 90L, pid: 900 })
+    },
+    pty_write: fn(_p : station_sys::PtyHandle, _data : Bytes) -> Bool { true },
+    pty_kill: fn(_p : station_sys::PtyHandle, _sig : Int) -> Bool { true },
+    pty_close: fn(_p : station_sys::PtyHandle) -> Bool { true },
+    rename: fn(from : String, to : String) -> Bool {
+      mut_ops = mut_ops + 1
+      match files.get(from) {
+        Some(text) => {
+          files.remove(from)
+          files.set(to, text)
+          true
+        }
+        None => false
+      }
+    },
+    unlink: fn(path : String) -> Bool {
+      mut_ops = mut_ops + 1
+      let was = files.get(path).is_some()
+      files.remove(path)
+      was
+    },
+    exists: fn(path : String) -> Bool { files.get(path).is_some() },
+  }
+  let mgr = AccountsLoginManager::new(backend, timeout_ms=900000L, verify_wait_ms=1000L)
+  let db_of = fn(home : String) -> String { home + "/kiro/data/kiro-cli/data.sqlite3" }
+  let leave_abandoned = fn(home : String, with_wal : Bool) -> Unit {
+    let db = db_of(home)
+    files.set(db + ".before-sign-in", "signed in before")
+    if with_wal {
+      files.set(db + "-wal.before-sign-in", "old wal")
+    }
+    files.set(db, "half written")
+    files.set(db + "-wal", "half wal")
+    files.set(db + "-shm", "half shm")
+  }
+
+  // 1. Direct restore puts back the original DB and WAL and drops leftover half-written files and *.before-sign-in.
+  let h1 = "/data/homes/k1"
+  leave_abandoned(h1, true)
+  mgr.restore_kiro(h1, "/")
+  if files.get(db_of(h1)) != Some("signed in before")
+  || files.get(db_of(h1) + "-wal") != Some("old wal")
+  || files.get(db_of(h1) + "-shm").is_some()
+  || files.get(db_of(h1) + ".before-sign-in").is_some()
+  || files.get(db_of(h1) + "-wal.before-sign-in").is_some() {
+    panic("restore_kiro must restore the set-aside DB/WAL and remove leftover and *.before-sign-in files")
+  }
+
+  // 2. Nothing set aside: touches nothing (zero unlink/rename calls, existing files kept).
+  let ops_before = mut_ops
+  mgr.restore_kiro(h1, "/")
+  mgr.restore_kiro("/data/homes/empty", "/")
+  if mut_ops != ops_before || files.get(db_of(h1)) != Some("signed in before") {
+    panic("restore_kiro must touch nothing when no *.before-sign-in file is present")
+  }
+
+  // 3. Startup sweep (`restore_kiro_profiles`) restores local Kiro subscription profiles (enabled or disabled,
+  //    relative or absolute home) and skips borrowed, env, non-Kiro, and actively signing-in profiles.
+  let cfg_str = "{" +
+  "\"profiles\":[" +
+  "{\"id\":\"k1\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/k1\"}," +
+  "{\"id\":\"k2\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"/abs/k2\",\"enabled\":false}," +
+  "{\"id\":\"k-bor\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/k-bor\",\"share\":{\"borrowed\":true,\"host\":\"other\"}}," +
+  "{\"id\":\"k-env\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"env\"},\"home\":\"homes/k-env\"}," +
+  "{\"id\":\"cl\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cl\"}" +
+  "]" +
+  "}"
+  let cfg = match base_codec::json_parse(cfg_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad test cfg: " + e)
+  }
+  let h2 = "/abs/k2"
+  let h_bor = "/data/homes/k-bor"
+  let h_env = "/data/homes/k-env"
+  let h_cl = "/data/homes/cl"
+  leave_abandoned(h2, false)
+  leave_abandoned(h_bor, false)
+  leave_abandoned(h_env, false)
+  leave_abandoned(h_cl, false)
+
+  // Start an active sign-in for k1: its files are set aside and must NOT be put back while it runs.
+  let _ = mgr.start("k1", "kiro", h1, None, "/", 1000L, 1795862100000L, station_ops::Lang::En, kiro=Some("google"))
+  files.set(db_of(h1), "in progress")
+  mgr.restore_kiro(h1, "/")
+  mgr.restore_kiro_profiles(cfg, "/data", "/")
+
+  // k1 is actively signing in -> untouched (set-aside preserved, in-progress DB preserved).
+  if files.get(db_of(h1)) != Some("in progress") || files.get(db_of(h1) + ".before-sign-in") != Some("signed in before") {
+    panic("restore_kiro and restore_kiro_profiles must skip a profile whose sign-in is under way")
+  }
+  // k2 (disabled local Kiro subscription, absolute home) -> restored!
+  if files.get(db_of(h2)) != Some("signed in before")
+  || files.get(db_of(h2) + "-wal").is_some()
+  || files.get(db_of(h2) + "-shm").is_some()
+  || files.get(db_of(h2) + ".before-sign-in").is_some() {
+    panic("restore_kiro_profiles must restore abandoned local Kiro subscription profiles")
+  }
+  // Borrowed, env, and non-Kiro profiles -> untouched!
+  if files.get(db_of(h_bor) + ".before-sign-in") != Some("signed in before")
+  || files.get(db_of(h_env) + ".before-sign-in") != Some("signed in before")
+  || files.get(db_of(h_cl) + ".before-sign-in") != Some("signed in before") {
+    panic("restore_kiro_profiles must leave borrowed, env, and non-Kiro profiles untouched")
+  }
+
+  // Once k1's sign-in is cancelled, k1 is back to its original DB.
+  if !mgr.cancel("k1", now_mono_ms=1100L) {
+    panic("cancel must return true")
+  }
+  if files.get(db_of(h1)) != Some("signed in before") || files.get(db_of(h1) + ".before-sign-in").is_some() {
+    panic("cancelling k1 must put its sign-in back")
   }
 }
 

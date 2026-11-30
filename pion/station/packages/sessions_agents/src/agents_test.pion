@@ -1693,3 +1693,27 @@ test "sessions_agents W3-A2 R12: first runner stderr line after codex attach ACK
     agents.close()
   }
 }
+
+test "sessions_agents: unknown attach kind (e.g. agy instead of acp) explicitly emits closed error without falling back to claude" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let agents = Agents::new_with(host, test_fmt_num)
+
+  agents.told("{\"attach\":99,\"socket\":\"/tmp/bad-kind.sock\",\"kind\":\"agy\"}")
+  host.tick()
+  assert(agents.session_count() == 0)
+  assert(find_shell_call(mem, 0, "unix.open").is_none())
+  assert(mem.stdout_lines.length() == 1)
+  assert(mem.stdout_lines[0].contains("\"closed\":99"))
+  assert(mem.stdout_lines[0].contains("unknown agent kind: agy"))
+
+  // Non-string kind is also rejected explicitly rather than silently treated as claude.
+  agents.told("{\"attach\":100,\"socket\":\"/tmp/bad-kind2.sock\",\"kind\":123}")
+  host.tick()
+  assert(agents.session_count() == 0)
+  assert(mem.stdout_lines.length() == 2)
+  assert(mem.stdout_lines[1].contains("\"closed\":100"))
+  assert(mem.stdout_lines[1].contains("invalid agent kind"))
+  assert_holding_zero(host)
+  agents.close()
+}

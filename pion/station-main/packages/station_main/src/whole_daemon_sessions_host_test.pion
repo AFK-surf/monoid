@@ -2150,10 +2150,36 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
         waiting: false,
         peers: [station_mesh::PeerInfo::{ id: "peer-home-1", name: "pvg-1" }],
         unprotected: [station_mesh::PeerInfo::{ id: "peer-unp-1", name: "old-box" }],
-        rigs: [station_mesh::RigInfo::{ id: "rig-admitted", name: "gpu-rig", workspace: "ws-home" }],
+        rigs: [
+          station_mesh::RigInfo::{
+            id: "rig-admitted",
+            name: "gpu-rig",
+            workspace: "ws-home",
+            owner: "u-lin",
+            owner_email: "lin@example.com",
+            owner_name: "Lin",
+            version: Some("1.2.3"),
+          },
+        ],
         rigs_named: [
-          station_mesh::RigInfo::{ id: "rig-admitted", name: "gpu-rig", workspace: "ws-home" },
-          station_mesh::RigInfo::{ id: "rig-waiting", name: "pending-rig", workspace: "ws-home" },
+          station_mesh::RigInfo::{
+            id: "rig-admitted",
+            name: "gpu-rig",
+            workspace: "ws-home",
+            owner: "u-lin",
+            owner_email: "lin@example.com",
+            owner_name: "Lin",
+            version: Some("1.2.3"),
+          },
+          station_mesh::RigInfo::{
+            id: "rig-waiting",
+            name: "pending-rig",
+            workspace: "ws-home",
+            owner: "u-alex",
+            owner_email: "alex@example.com",
+            owner_name: "Alex",
+            version: None,
+          },
         ],
       },
       station_mesh::WorkspaceMembership::{
@@ -2164,8 +2190,28 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
         waiting: false,
         peers: [station_mesh::PeerInfo::{ id: "peer-joined-1", name: "tokyo-2" }],
         unprotected: [],
-        rigs: [station_mesh::RigInfo::{ id: "rig-joined-1", name: "joined-rig", workspace: "ws-joined" }],
-        rigs_named: [station_mesh::RigInfo::{ id: "rig-joined-1", name: "joined-rig", workspace: "ws-joined" }],
+        rigs: [
+          station_mesh::RigInfo::{
+            id: "rig-joined-1",
+            name: "joined-rig",
+            workspace: "ws-joined",
+            owner: "u-lin",
+            owner_email: "lin@example.com",
+            owner_name: "Lin",
+            version: None,
+          },
+        ],
+        rigs_named: [
+          station_mesh::RigInfo::{
+            id: "rig-joined-1",
+            name: "joined-rig",
+            workspace: "ws-joined",
+            owner: "u-lin",
+            owner_email: "lin@example.com",
+            owner_name: "Lin",
+            version: None,
+          },
+        ],
       },
     ],
     moved_offered: Map::new(),
@@ -2190,12 +2236,19 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
   match base_codec::json_get(home_j, "rigs") {
     Some(base_codec::Json::Arr(a)) => {
       sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-admitted", "home admitted rigs")
+      sh_t_assert(sh_json_str(a[0], "owner") == "u-lin", "home admitted rig owner")
+      sh_t_assert(sh_json_str(a[0], "owner_email") == "lin@example.com", "home admitted rig owner_email")
+      sh_t_assert(sh_json_str(a[0], "owner_name") == "Lin", "home admitted rig owner_name")
+      sh_t_assert(sh_json_str(a[0], "version") == "1.2.3", "home admitted rig version")
     }
     _ => sh_t_assert(false, "home rigs array")
   }
   match base_codec::json_get(home_j, "rigsWaiting") {
     Some(base_codec::Json::Arr(a)) => {
       sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-waiting", "home rigsWaiting excludes admitted rigs")
+      sh_t_assert(sh_json_str(a[0], "owner") == "u-alex", "home rigsWaiting owner")
+      sh_t_assert(sh_json_str(a[0], "owner_email") == "alex@example.com", "home rigsWaiting owner_email")
+      sh_t_assert(sh_json_str(a[0], "owner_name") == "Alex", "home rigsWaiting owner_name")
     }
     _ => sh_t_assert(false, "home rigsWaiting array")
   }
@@ -2231,6 +2284,17 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
   sh_t_assert(resolve_remote_ask_workspace(roster, "peer-joined-1", "", "ws-home") == "ws-joined", "joined peer resolves ws-joined")
   sh_t_assert(resolve_remote_ask_workspace(roster, "rig-joined-1", "", "ws-home") == "ws-joined", "joined rig resolves ws-joined")
   sh_t_assert(resolve_remote_ask_workspace(roster, "peer-missing", "", "ws-home") == "ws-home", "unknown peer falls back to default_ws")
+
+  // Fail-closed outbound authorization via authorize_remote_ask
+  sh_t_assert(authorize_remote_ask(roster, "peer-home-1", "", "task.start") == Ok("ws-home"), "admitted peer allowed")
+  sh_t_assert(authorize_remote_ask(roster, "rig-admitted", "", "task.start") == Ok("ws-home"), "vouched rig allowed")
+  sh_t_assert(authorize_remote_ask(roster, "rig-waiting", "ws-home", "task.start") is Err(_), "unvouched rig refused for task.start")
+  sh_t_assert(authorize_remote_ask(roster, "rig-waiting", "", "rig.proof") is Err(_), "unvouched rig.proof requires explicit ws")
+  sh_t_assert(authorize_remote_ask(roster, "rig-waiting", "ws-home", "rig.proof") == Ok("ws-home"), "unvouched rig.proof with explicit ws allowed")
+  match authorize_remote_ask(roster, "peer-unp-1", "ws-home", "task.start") {
+    Err(e) => sh_t_assert(e == station_mesh::UNPROTECTED, "unprotected peer refused with UNPROTECTED")
+    Ok(_) => sh_t_assert(false, "unprotected peer must be refused")
+  }
 }
 
 test "sessions_host: RemoteHost::tool sends (tool_name, session, args) in exact wire order" {

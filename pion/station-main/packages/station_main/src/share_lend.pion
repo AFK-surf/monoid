@@ -595,7 +595,7 @@ fn share_lend_host_handle(
 ) -> Unit {
   let core = st.core
   let now_w = host_shim::wall_ms()
-  let roster = build_cloud_roster(ctx.cloud, (now_w / 1000L).to_double(), ctx.cloud.peers_current)
+  let roster = build_cloud_roster(ctx.cloud, (now_w / 1000L).to_double(), ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
   if core.shut_down || !core.ready {
     ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(SHARE_NOT_SHARED, v2), None, v2, front)
     return

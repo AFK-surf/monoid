@@ -252,6 +252,7 @@ struct WholeRuntimeState {
   bg_sids : BgSidAllocator
   station_marks : station_mesh::StationMarksStore
   mut marks_write_seq : Int
+  rig_meet_tracker : RigMeetTracker
   sessions_host : WholeSessionsHostBridge
 }
 

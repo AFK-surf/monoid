@@ -196,6 +196,8 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     has_mesh_directory: false,
     accept_peer_http: false,
     accept_admin_alpn: false,
+    outside_reaches: None,
+    outside_has_peer: None,
     validate_mode: fn(
       data : String,
       ops_fs : station_ops::OpsFs,
@@ -974,6 +976,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                       st.vault_grants,
                       st.load_json_fn,
                       st.dispatch_hooks,
+                      rig_adds=Some(ctx.rig_adds),
                     )
                     ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
                   }
@@ -998,6 +1001,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                 st.vault_grants,
                 st.load_json_fn,
                 st.dispatch_hooks,
+                rig_adds=Some(ctx.rig_adds),
               )
               ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
             }
@@ -1033,7 +1037,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             return StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)
           }
           let now_ms = host_shim::wall_ms()
-          let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current)
+          let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
           match begin_streaming_file_put(roster, auth.remote_id, auth.env, st.rig, st.remote_mgr, now_ms) {
             Ok(put_ctx) => {
               st.active_put_streams.set(sid, put_ctx)
@@ -1416,6 +1420,7 @@ fn handle_peer_rpc_line(
   vault_grants : station_vault::GrantStore,
   load_json_fn : () -> base_codec::Json,
   hooks : RigDispatchHooks,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> (Bytes, Option[StreamFilePlan]) {
   let parsed = match base_codec::json_parse(line) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -1428,7 +1433,7 @@ fn handle_peer_rpc_line(
     Err(e) => return (station_mesh::encode_peer_answer_err(e, v2_bytes), None)
   }
   let now_ms = host_shim::wall_ms()
-  let roster = build_cloud_roster(cloud, (now_ms / 1000L).to_double(), peers_current)
+  let roster = build_cloud_roster(cloud, (now_ms / 1000L).to_double(), peers_current, rig_adds=rig_adds)
   match dispatch_rig_peer_rpc_ext(
     roster,
     remote_id,
