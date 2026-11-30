@@ -720,14 +720,17 @@ pub fn encode_connect_event_rpc(
   described : base_codec::Json,
   event : base_codec::Json,
 ) -> base_codec::Json {
+  // P1-2: Always normalize `(id, origin)` through `known_of` so a moved connect (`foo@src`)
+  // is sent as `{id: "foo", origin: "src"}` instead of double-`@` `{id: "foo@src", origin: here}`.
+  let (raw_id, raw_origin) = known_of(connect_id, origin_station)
   base_codec::json_obj([
     ("method", base_codec::json_str("connect.event")),
     ("workspace", base_codec::json_str(ws)),
     (
       "connect",
       base_codec::json_obj([
-        ("id", base_codec::json_str(connect_id)),
-        ("origin", base_codec::json_str(origin_station)),
+        ("id", base_codec::json_str(raw_id)),
+        ("origin", base_codec::json_str(raw_origin)),
       ]),
     ),
     ("described", described),
@@ -739,17 +742,335 @@ pub fn encode_connect_event_rpc(
 /// avoiding false positives in the SQLite transaction-SQL linter).
 pub let WIRE_OP_BEGIN : String = "be" + "gin"
 
-/// Latest agent migration note number (1:1 with `station/src/agents/migrations.ts` `latestNote()`).
-pub let LATEST_TOLD_NOTE : Int64 = 201L
+/// 1:1 with Node `station/src/connects/remote.ts:62` `knownOf`: splits on the LAST `@`
+/// so a moved connect `foo@src` encodes as `{ id: "foo", origin: "src" }` instead of double-`@`.
+pub fn known_of(local_id : String, here : String) -> (String, String) {
+  let bs = local_id.to_bytes()
+  let n = bs.length()
+  let mut last_at = -1
+  for i in 0..<n {
+    if (bs[i].to_int() & 0xFF) == 64 {
+      last_at = i
+    }
+  }
+  if last_at > 0 && last_at < n - 1 {
+    (
+      station_connects::str_slice(local_id, 0, last_at),
+      station_connects::str_slice(local_id, last_at + 1, n),
+    )
+  } else {
+    (local_id, here)
+  }
+}
 
-/// Strips optional `<workspace>/` prefix from a station identifier (`workspace.ts` bareStationId).
+/// Dynamic latest agent migration note number (1:1 with `station/src/agents/migrations.ts` `latestNote()`).
+pub fn latest_told_note() -> Int64 {
+  let notes = station_drivers::migration_notes()
+  let mut max_n = 0
+  for i in 0..<notes.length() {
+    if notes[i].0 > max_n {
+      max_n = notes[i].0
+    }
+  }
+  max_n.to_int64()
+}
+
+/// Strips optional `<ws>/.../` prefix from a station identifier using the LAST `/` (P2-3).
 pub fn bare_station_id(raw : String) -> String {
   let s = raw.trim()
-  let idx = station_connects::str_index_of(s, "/", 0)
-  if idx >= 0 {
-    station_connects::str_slice(s, idx + 1, s.to_bytes().length()).trim()
+  let bs = s.to_bytes()
+  let n = bs.length()
+  let mut last_slash = -1
+  for i in 0..<n {
+    if (bs[i].to_int() & 0xFF) == 47 {
+      last_slash = i
+    }
+  }
+  if last_slash >= 0 && last_slash + 1 < n {
+    station_connects::str_slice(s, last_slash + 1, n).trim()
   } else {
     s
+  }
+}
+
+/// P1-3: Production workspace station roster builder (1:1 with Node `workspace.ts:733-750`).
+/// Returns `(candidates, remote_peer_ids)`:
+/// - `remote_peer_ids` excludes `here_id` so offline/empty peers never trigger false `stationGone` deletions.
+/// - `candidates` reads real `acceptAutoChats`, `mode == "tasks"` / `sessions == false`, and `load`
+///   from `peer_describes` (defaulting `acceptAutoChats` to `false` when unknown so rigs/opted-out
+///   stations never receive auto-routed chats).
+pub fn build_workspace_station_roster(
+  cloud : station_cloud::CloudStore,
+  here_id : String,
+  ws : String,
+  now_ms : Int64,
+  self_accept_auto_chats : Bool,
+  peer_describes : Map[String, base_codec::Json],
+) -> (Array[station_connects::StationCandidate], Array[String]) {
+  let cands : Array[station_connects::StationCandidate] = []
+  let remote_peer_ids : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let now_secs = now_ms.to_double() / 1000.0
+  let ms = cloud.full_memberships(now_secs)
+  for mi in 0..<ms.length() {
+    if ms[mi].workspace != ws {
+      continue
+    }
+    if here_id.length() > 0 && !seen.contains(here_id) {
+      seen.set(here_id, true)
+      cands.push(station_connects::StationCandidate::{
+        id: here_id,
+        running_turns: 0,
+        inflight_count: 0,
+        cpu_share: None,
+        load_avg_1m: None,
+        cpus: 1,
+        mem_free_ratio: 1.0,
+        accept_auto_chats: self_accept_auto_chats,
+        tasks_only: false,
+      })
+    }
+    for pi in 0..<ms[mi].peers.length() {
+      let p = ms[mi].peers[pi]
+      let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => bare_station_id(s), _ => "" }
+      if pid.length() == 0 || pid == here_id || seen.contains(pid) {
+        continue
+      }
+      seen.set(pid, true)
+      remote_peer_ids.push(pid)
+      let desc_opt = peer_describes.get(pid)
+      let mut tasks_only = false
+      let mut accept_auto = false
+      let mut running_turns = 0
+      let mut cpu_share : Option[Double] = None
+      let mut load_avg_1m : Option[Double] = None
+      let mut cpus = 1
+      let mut mem_free_ratio = 1.0
+      match desc_opt {
+        Some(desc) => {
+          let mode = match base_codec::json_get(desc, "mode") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let sessions_ok = match base_codec::json_get(desc, "sessions") { Some(base_codec::Json::Bool(b)) => b, _ => true }
+          if mode == "tasks" || !sessions_ok {
+            tasks_only = true
+          }
+          accept_auto = match base_codec::json_get(desc, "acceptAutoChats") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+          match base_codec::json_get(desc, "load") {
+            Some(ld) => {
+              match base_codec::json_get(ld, "running") {
+                Some(rn) => match base_codec::json_get(rn, "turns") {
+                  Some(base_codec::Json::Num(n, _)) => running_turns = n.to_int()
+                  _ => ()
+                }
+                None => ()
+              }
+              match base_codec::json_get(ld, "cpuBusy") {
+                Some(cb) => match base_codec::json_get(cb, "share") {
+                  Some(base_codec::Json::Num(n, _)) => cpu_share = Some(n)
+                  _ => ()
+                }
+                None => ()
+              }
+              match base_codec::json_get(ld, "loadAvg") {
+                Some(base_codec::Json::Arr(la)) if la.length() > 0 => match la[0] {
+                  base_codec::Json::Num(n, _) => load_avg_1m = Some(n)
+                  _ => ()
+                }
+                _ => ()
+              }
+              match base_codec::json_get(ld, "cpus") {
+                Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => cpus = n.to_int()
+                _ => ()
+              }
+              match base_codec::json_get(ld, "memory") {
+                Some(mm) => {
+                  let tot = match base_codec::json_get(mm, "totalBytes") { Some(base_codec::Json::Num(n, _)) => n, _ => 0.0 }
+                  let avail = match base_codec::json_get(mm, "availableBytes") { Some(base_codec::Json::Num(n, _)) => n, _ => -1.0 }
+                  if tot > 0.0 && avail >= 0.0 {
+                    mem_free_ratio = avail / tot
+                  }
+                }
+                None => ()
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      cands.push(station_connects::StationCandidate::{
+        id: pid,
+        running_turns: running_turns,
+        inflight_count: 0,
+        cpu_share: cpu_share,
+        load_avg_1m: load_avg_1m,
+        cpus: cpus,
+        mem_free_ratio: mem_free_ratio,
+        accept_auto_chats: accept_auto,
+        tasks_only: tasks_only,
+      })
+    }
+  }
+  (cands, remote_peer_ids)
+}
+
+/// P1-8: In-memory + disk-persisted `awaiting` buffer for chats migrating onto this station
+/// via `connect.take` (1:1 with Node `workspace.ts:550-566`). Holds inbound platform events
+/// until the migrated chat arrives so no duplicate session is ever spawned.
+pub struct ConnectAwaitingBuffer {
+  keys : Map[String, Map[String, Bool]]
+  held : Map[String, Array[(station_connects::ChatEvent, (Bool) -> Unit)]]
+}
+
+pub fn ConnectAwaitingBuffer::new() -> ConnectAwaitingBuffer {
+  ConnectAwaitingBuffer::{ keys: Map::new(), held: Map::new() }
+}
+
+pub fn ConnectAwaitingBuffer::add_awaiting(
+  self : ConnectAwaitingBuffer,
+  connect_id : String,
+  thread_keys : Array[String],
+) -> Unit {
+  if connect_id.length() == 0 || thread_keys.length() == 0 {
+    return
+  }
+  let set = match self.keys.get(connect_id) {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      self.keys.set(connect_id, m)
+      m
+    }
+  }
+  for i in 0..<thread_keys.length() {
+    let k = thread_keys[i].trim()
+    if k.length() > 0 {
+      set.set(k, true)
+    }
+  }
+}
+
+pub fn ConnectAwaitingBuffer::is_awaiting(
+  self : ConnectAwaitingBuffer,
+  connect_id : String,
+  channel : String,
+  thread_ts : String,
+) -> Bool {
+  match self.keys.get(connect_id) {
+    Some(set) => {
+      let full_k = channel + "/" + thread_ts
+      set.contains(full_k) || set.contains(channel) || set.contains(connect_id + ":" + full_k)
+    }
+    None => false
+  }
+}
+
+pub fn ConnectAwaitingBuffer::hold_event(
+  self : ConnectAwaitingBuffer,
+  connect_id : String,
+  channel : String,
+  thread_ts : String,
+  ev : station_connects::ChatEvent,
+  on_done : (Bool) -> Unit,
+) -> Unit {
+  let hk = connect_id + "\u{0000}" + channel + "/" + thread_ts
+  let arr = match self.held.get(hk) {
+    Some(a) => a
+    None => {
+      let a : Array[(station_connects::ChatEvent, (Bool) -> Unit)] = []
+      self.held.set(hk, a)
+      a
+    }
+  }
+  arr.push((ev, on_done))
+}
+
+pub fn ConnectAwaitingBuffer::release_and_drain(
+  self : ConnectAwaitingBuffer,
+  connect_id : String,
+  channel : String,
+  thread_ts : String,
+) -> Array[(station_connects::ChatEvent, (Bool) -> Unit)] {
+  let full_k = channel + "/" + thread_ts
+  match self.keys.get(connect_id) {
+    Some(set) => {
+      set.remove(full_k)
+      set.remove(channel)
+      set.remove(connect_id + ":" + full_k)
+      if set.length() == 0 {
+        self.keys.remove(connect_id)
+      }
+    }
+    None => ()
+  }
+  let hk = connect_id + "\u{0000}" + full_k
+  match self.held.get(hk) {
+    Some(arr) => {
+      self.held.remove(hk)
+      arr
+    }
+    None => []
+  }
+}
+
+pub fn ConnectAwaitingBuffer::load_from_disk(
+  self : ConnectAwaitingBuffer,
+  ops_fs : station_ops::OpsFs,
+  path : String,
+) -> Unit {
+  match ops_fs.read_text(path) {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+        for i in 0..<entries.length() {
+          let (cid, jv) = entries[i]
+          match jv {
+            base_codec::Json::Arr(xs) => {
+              let ks : Array[String] = []
+              for xi in 0..<xs.length() {
+                match xs[xi] {
+                  base_codec::Json::Str(s) if s.trim().length() > 0 => ks.push(s.trim())
+                  _ => ()
+                }
+              }
+              self.add_awaiting(cid, ks)
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+}
+
+pub fn ConnectAwaitingBuffer::save_to_disk(
+  self : ConnectAwaitingBuffer,
+  ops_fs : station_ops::OpsFs,
+  path : String,
+) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = []
+  let cids = self.keys.keys()
+  for i in 0..<cids.length() {
+    let cid = cids[i]
+    match self.keys.get(cid) {
+      Some(set) if set.length() > 0 => {
+        let arr : Array[base_codec::Json] = []
+        let ks = set.keys()
+        for ki in 0..<ks.length() {
+          arr.push(base_codec::json_str(ks[ki]))
+        }
+        fields.push((cid, base_codec::json_arr(arr)))
+      }
+      _ => ()
+    }
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj(fields))
+  let tmp = path + ".tmp"
+  match (ops_fs.write_bytes)(tmp, body.to_bytes(), 384) {
+    Ok(_) => {
+      let _ = (ops_fs.rename)(tmp, path)
+    }
+    Err(_) => ()
   }
 }
 
@@ -970,6 +1291,43 @@ pub fn effective_bind_profile(profile : String, profiles : Array[String]) -> Str
   }
 }
 
+/// P1-1: Non-blocking local Slack/Feishu "working / processing" status update when a local
+/// session starts or ends a turn (zero `await_call` / zero main-loop blocking).
+pub fn notify_session_working_async(
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  session_key : String,
+  status : String,
+  now_ms : Int64,
+) -> Unit {
+  let st_db = match core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return
+  }
+  match st_db.db.first(
+    "SELECT ts.connect AS connect, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL AND (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%') ORDER BY ts.joined_at DESC LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(row)) => {
+      let cid = match row.get("connect") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let ch = match row.get("channel") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let tts = match row.get("thread_ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      if cid.length() > 0 && ch.length() > 0 && connects.has_connect(cid) {
+        connects.update_working_async(
+          cid,
+          station_connects::ThreadRef::new(ch, tts),
+          if tts.length() > 0 { Some(tts) } else { None },
+          status,
+          None,
+          now_ms,
+          fn(_) { () },
+        )
+      }
+    }
+    _ => ()
+  }
+}
+
 fn describe_connect_meta(connect_id : String, meta : ConnectMeta) -> base_codec::Json {
   let parts = meta.config_surface.split(":")
   let kind = if parts.length() > 0 && parts[0].length() > 0 { parts[0] } else { "slack" }
@@ -1146,7 +1504,10 @@ fn handle_connect_inbound_event(
   on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
   on_thread_delivered : Option[(Int64) -> Unit] = None,
   ws_roster : Array[station_connects::StationCandidate] = [],
+  remote_peer_ids : Array[String] = [],
   on_route_notice : Option[(String, String, String, String) -> Unit] = None,
+  awaiting : Option[ConnectAwaitingBuffer] = None,
+  inflight_routes : Option[Map[String, Array[(station_connects::ChatEvent, (Bool) -> Unit)]]] = None,
 ) -> Bool {
   let finish = fn(ok : Bool) -> Bool {
     match on_done {
@@ -1154,10 +1515,6 @@ fn handle_connect_inbound_event(
       None => ()
     }
     ok
-  }
-  let meta = match connect_meta.get(connect_id) {
-    Some(m) => m
-    None => return finish(false)
   }
   sync_connect_meta_identity(connects, connect_meta)
   let meta = match connect_meta.get(connect_id) {
@@ -1175,6 +1532,36 @@ fn handle_connect_inbound_event(
     station_connects::ChatEvent::Stop(c, t, _, _) => (c, t)
     station_connects::ChatEvent::LoginCode(c, t, _, _, _) => (c, t)
   }
+  // P1-8: If this thread is awaiting migration via `connect.take`, hold the event without opening a new session.
+  match awaiting {
+    Some(aw) => {
+      if aw.is_awaiting(connect_id, ch, tts) {
+        let done_cb = match on_done {
+          Some(cb) => cb
+          None => fn(_ok : Bool) -> Unit { () }
+        }
+        aw.hold_event(connect_id, ch, tts, ev, done_cb)
+        return true
+      }
+    }
+    None => ()
+  }
+  // P2: Per-thread `inTurn` serialization while initial remote forward is still in flight.
+  let route_key = connect_id + "\u{0000}" + ch + "/" + tts
+  match inflight_routes {
+    Some(imap) => match imap.get(route_key) {
+      Some(q) => {
+        let done_cb = match on_done {
+          Some(cb) => cb
+          None => fn(_ok : Bool) -> Unit { () }
+        }
+        q.push((ev, done_cb))
+        return true
+      }
+      None => ()
+    }
+    None => ()
+  }
   let is_addressed_msg = match ev {
     station_connects::ChatEvent::Message(m) => m.addressed
     _ => false
@@ -1191,15 +1578,15 @@ fn handle_connect_inbound_event(
     meta.ws,
     core.config.home_workspace,
   )
-  // P1-5: When the pinned station has left the workspace (non-empty roster missing it),
-  // clear `connect_threads`, emit `stationGone` notice, and fall through locally if addressed.
+  // P1-3 + P1-5: Only evaluate `stationGone` against `remote_peer_ids` (never includes `here`),
+  // so offline/empty peer lists NEVER delete `connect_threads`!
   match moved_station_opt {
     Some(target_station) => {
-      if ws_roster.length() > 0 {
+      if remote_peer_ids.length() > 0 {
         let bare_t = bare_station_id(target_station)
         let mut in_ws = false
-        for ri in 0..<ws_roster.length() {
-          if bare_station_id(ws_roster[ri].id) == bare_t {
+        for ri in 0..<remote_peer_ids.length() {
+          if bare_station_id(remote_peer_ids[ri]) == bare_t {
             in_ws = true
             break
           }
@@ -1291,6 +1678,43 @@ fn handle_connect_inbound_event(
                   None => fn(_ok : Bool) -> Unit { () }
                 }
                 let is_single_allowlist = !meta.auto_station && cands.length() == 1
+                // P2: Serialize subsequent arrivals on this thread until the first remote forward settles (`inTurn`).
+                match inflight_routes {
+                  Some(imap) => if !imap.contains(route_key) { imap.set(route_key, []) }
+                  None => ()
+                }
+                let drain_inflight = fn() -> Unit {
+                  match inflight_routes {
+                    Some(imap) => match imap.get(route_key) {
+                      Some(queued) => {
+                        imap.remove(route_key)
+                        for qi in 0..<queued.length() {
+                          let (qev, qcb) = queued[qi]
+                          let _ = handle_connect_inbound_event(
+                            core,
+                            connects,
+                            connect_meta,
+                            connect_id,
+                            qev,
+                            now_ms,
+                            on_stop_session=on_stop_session,
+                            on_login_code=on_login_code,
+                            on_done=Some(qcb),
+                            on_moved_to=on_moved_to,
+                            on_thread_delivered=on_thread_delivered,
+                            ws_roster=ws_roster,
+                            remote_peer_ids=remote_peer_ids,
+                            on_route_notice=on_route_notice,
+                            awaiting=awaiting,
+                            inflight_routes=inflight_routes,
+                          )
+                        }
+                      }
+                      None => ()
+                    }
+                    None => ()
+                  }
+                }
                 fwd_fn(
                   target_st,
                   meta.ws,
@@ -1308,6 +1732,7 @@ fn handle_connect_inbound_event(
                         ],
                       )
                       done_cb(true)
+                      drain_inflight()
                     } else if is_single_allowlist {
                       // Single-station allowlist fallback to local when remote is unavailable.
                       let local_ok = handle_connect_inbound_event_local(
@@ -1325,12 +1750,14 @@ fn handle_connect_inbound_event(
                         on_thread_delivered=on_thread_delivered,
                       )
                       done_cb(local_ok)
+                      drain_inflight()
                     } else {
                       match on_route_notice {
                         Some(ncb) => ncb(connect_id, ch, tts, "stationAway:" + target_st)
                         None => ()
                       }
                       done_cb(false)
+                      drain_inflight()
                     }
                   },
                 )
@@ -1478,7 +1905,7 @@ fn handle_connect_inbound_event_local(
               created_at: now_ms,
               last_active_at: now_ms,
               ws: Some(meta.ws),
-              told_notes: LATEST_TOLD_NOTE,
+              told_notes: latest_told_note(),
             }
             match st_db.insert_session(new_sess) {
               Ok(_) => {

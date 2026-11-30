@@ -82,6 +82,11 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let connect_meta : Map[String, ConnectMeta] = Map::new()
   let remote_connects : Map[String, RemoteConnectRecord] = Map::new()
   let remote_connects_path = nodepath::join(ctx.sep, [ctx.data, "remote-connects.json"])
+  let awaiting_connects = ConnectAwaitingBuffer::new()
+  awaiting_connects.load_from_disk(ctx.ops_fs, nodepath::join(ctx.sep, [ctx.data, "replica", "awaiting.json"]))
+  let inflight_routes : Map[String, Array[(station_connects::ChatEvent, (Bool) -> Unit)]] = Map::new()
+  let peer_describes : Map[String, base_codec::Json] = Map::new()
+  let away_noticed : Map[String, Bool] = Map::new()
   let device_keys = station_vault::PreRegDeviceKeys::new()
   let device_keys_path = nodepath::join(ctx.sep, [station_cloud::mesh_dir(ctx.data, sep=ctx.sep), "device-keys.json"])
   let connect_bridge = station_whole::ConnectMuxBridge::with_hub(ctx.edge_hub, ctx.ops_fs)
@@ -121,47 +126,13 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       }
       match connects_cell[0] {
         Some(crt) => {
-          let ws_roster : Array[station_connects::StationCandidate] = []
-          match connect_meta.get(connect_id) {
-            Some(cm) => {
-              let ms = ctx.cloud.full_memberships(now_w.to_double() / 1000.0)
-              for mi in 0..<ms.length() {
-                if ms[mi].workspace != cm.ws {
-                  continue
-                }
-                ws_roster.push(station_connects::StationCandidate::{
-                  id: ctx.station_key.id,
-                  running_turns: 0,
-                  inflight_count: 0,
-                  cpu_share: None,
-                  load_avg_1m: None,
-                  cpus: 1,
-                  mem_free_ratio: 1.0,
-                  accept_auto_chats: true,
-                  tasks_only: false,
-                })
-                for pi in 0..<ms[mi].peers.length() {
-                  let p = ms[mi].peers[pi]
-                  let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                  let tasks_only = match base_codec::json_get(p, "tasksOnly") { Some(base_codec::Json::Bool(b)) => b, _ => false }
-                  let accept_auto = match base_codec::json_get(p, "acceptAutoChats") { Some(base_codec::Json::Bool(b)) => b, _ => true }
-                  if pid.length() > 0 && pid != ctx.station_key.id {
-                    ws_roster.push(station_connects::StationCandidate::{
-                      id: pid,
-                      running_turns: 0,
-                      inflight_count: 0,
-                      cpu_share: None,
-                      load_avg_1m: None,
-                      cpus: 1,
-                      mem_free_ratio: 1.0,
-                      accept_auto_chats: accept_auto,
-                      tasks_only: tasks_only,
-                    })
-                  }
-                }
-              }
-            }
-            None => ()
+          let self_accept_auto = match base_codec::json_get(live_config_raw(core, ctx.cfg_raw), "acceptAutoChats") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => false
+          }
+          let (ws_roster, remote_peer_ids) = match connect_meta.get(connect_id) {
+            Some(cm) => build_workspace_station_roster(ctx.cloud, ctx.station_key.id, cm.ws, now_w, self_accept_auto, peer_describes)
+            None => ([], [])
           }
           let _ = handle_connect_inbound_event(
             core,
@@ -190,9 +161,24 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
               }
             }),
             ws_roster=ws_roster,
+            remote_peer_ids=remote_peer_ids,
             on_route_notice=Some(fn(cid_n : String, ch_n : String, tts_n : String, reason : String) -> Unit {
               ctx.log("[connects] route notice (" + cid_n + " " + ch_n + "/" + tts_n + "): " + reason)
+              let notice_key = cid_n + "\u{0000}" + ch_n + "/" + tts_n + "\u{0000}" + reason
+              if !away_noticed.contains(notice_key) {
+                away_noticed.set(notice_key, true)
+                let msg_text = if reason.starts_with("stationGone:") {
+                  "The station previously handling this conversation left the workspace; mention the bot to continue here." + station_connects::NOTICE_MARK
+                } else if reason.starts_with("stationAway:") {
+                  "The station handling this conversation is currently unreachable. Please retry in a moment." + station_connects::NOTICE_MARK
+                } else {
+                  "No station is currently available to start this conversation. Please check station availability and retry." + station_connects::NOTICE_MARK
+                }
+                crt.send_message_async(cid_n, station_connects::ThreadRef::new(ch_n, tts_n), msg_text, fn(_) { () })
+              }
             }),
+            awaiting=Some(awaiting_connects),
+            inflight_routes=Some(inflight_routes),
           )
         }
         None => on_done(false)
@@ -770,6 +756,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     connect_meta: connect_meta,
     remote_connects: remote_connects,
     remote_connects_path: remote_connects_path,
+    awaiting_connects: awaiting_connects,
+    inflight_routes: inflight_routes,
+    peer_describes: peer_describes,
     device_keys: device_keys,
     device_keys_path: device_keys_path,
     comma_notifier: comma_notifier,
@@ -851,24 +840,73 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   st_made.core.api.hooks.on_sessions_dismiss_interrupted = Some(fn(_viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
     st_made.sessions_host.dismiss_interrupted_sessions(ctx, st_made, keys)
   })
-  // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
-  // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
-  // order, cancelling remaining uploads on failure, and returning immediate JSON on sync errors.
+  // P0-B + P1-2 + P1-5: True async deferred `chat_post` for BOTH local Slack/Feishu connects
+  // (via `send_message_async`, zero main-loop `await_call`) AND cross-station connects over
+  // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`) using `known_of`.
   core.agents.on_external_post_async = Some(fn(
     req : station_whole::ExternalPostRequest,
     finalize_cb : (Result[Option[String], String]) -> station_tools::ToolReply,
   ) -> Bool {
     let cid = req.connect_id
-    if cid.length() == 0 || connects.has_connect(cid) {
+    if cid.length() == 0 {
       return false
+    }
+    if connects.has_connect(cid) {
+      let conn_id = mcp_defer_capture.cur_conn_id
+      let is_async_surf = req.surface.starts_with("slack:") || req.surface.starts_with("feishu:")
+      if conn_id < 0 || !is_async_surf || req.files.length() > 0 {
+        return false
+      }
+      let rpc_id = match mcp_defer_capture.cur_rpc_id {
+        Some(id) => id
+        None => base_codec::json_null()
+      }
+      let in_handler : Array[Bool] = [true]
+      mcp_defer_capture.mark_custom_deferred()
+      let tref = station_connects::ThreadRef::new(req.channel, req.thread_ts, reply_to=req.reply_to)
+      connects.send_message_async(
+        cid,
+        tref,
+        req.text,
+        fn(res : Result[String, String]) -> Unit {
+          let mapped = match res {
+            Ok(ts_out) => Ok(if ts_out.length() > 0 { Some(ts_out) } else { None })
+            Err(e) => Err(e)
+          }
+          let reply = finalize_cb(mapped)
+          let mut txt = ""
+          if reply.content.length() > 0 {
+            match reply.content[0] {
+              station_tools::ContentItem::Text(s) => txt = s
+              _ => ()
+            }
+          }
+          let ended_meta : Option[base_codec::Json] = if reply.ends_turn {
+            Some(base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))]))
+          } else {
+            None
+          }
+          let body = encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error, ended_meta=ended_meta)
+          if in_handler[0] {
+            mcp_defer_capture.set_custom_immediate_body(body)
+          } else if mcp_srv.has_live_conn(conn_id) {
+            let _ = mcp_srv.respond_with_callbacks(
+              conn_id,
+              station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)),
+              mcp_cb,
+            )
+          }
+        },
+        card=req.card,
+      )
+      in_handler[0] = false
+      return true
     }
     let rec = match remote_connects.get(cid) {
       Some(r) => r
       None => return false
     }
-    let at_idx = station_connects::str_index_of(cid, "@", 0)
-    let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-    let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+    let (raw_id, raw_origin) = known_of(cid, rec.station)
     let ws_for = match connect_meta.get(cid) {
       Some(m) => m.ws
       None => core.config.home_workspace

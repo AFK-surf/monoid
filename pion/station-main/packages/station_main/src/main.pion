@@ -297,11 +297,11 @@ fn run_smoke_sys() -> Int {
                           r10_ok = false
                           r10_step = "handle_feishu_card_answer did not invoke on_thread_delivered"
                         }
-                        // P1-5: `connect_threads` pointing to a station missing from ws_roster -> DELETE + stationGone + local delivery
+                        // P1-3+P1-5: Empty `remote_peer_ids` (offline) MUST NOT delete `connect_threads`;
+                        // non-empty `remote_peer_ids` missing `st-departed` MUST DELETE + stationGone + deliver locally.
                         if r10_ok {
                           let _ = wst.db.run("INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) VALUES('fs-card', 'oc_gone', 'om_gone', 'st-departed')", [])
                           let notices : Array[String] = []
-                          let roster_now = [station_connects::StationCandidate::{ id: "st-wa2", running_turns: 0, inflight_count: 0, cpu_share: None, load_avg_1m: None, cpus: 2, mem_free_ratio: 0.9, accept_auto_chats: true, tasks_only: false }]
                           let ev_gone = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
                             channel: "oc_gone",
                             thread_ts: "om_gone",
@@ -312,21 +312,99 @@ fn run_smoke_sys() -> Int {
                             files: [],
                             quoted: None,
                           })
+                          // First with empty remote_peer_ids: must NOT delete connect_threads!
                           let _ = handle_connect_inbound_event(
                             wa2_core,
                             c_rt,
                             c_meta,
                             "fs-card",
                             ev_gone,
-                            3100L,
-                            ws_roster=roster_now,
+                            3050L,
+                            remote_peer_ids=[],
                             on_route_notice=Some(fn(_c, _ch, _t, r) { notices.push(r) }),
+                          )
+                          let still_pinned_offline = query_thread_moved_to(wst, "feishu:fs-card", "fs-card", "oc_gone", "om_gone", "ws-home", "ws-home")
+                          if still_pinned_offline != Some("st-departed") || notices.length() != 0 {
+                            r10_ok = false
+                            r10_step = "P1-3 empty remote_peer_ids falsely deleted connect_threads"
+                          }
+                          if r10_ok {
+                            let _ = handle_connect_inbound_event(
+                              wa2_core,
+                              c_rt,
+                              c_meta,
+                              "fs-card",
+                              ev_gone,
+                              3100L,
+                              remote_peer_ids=["st-other-alive"],
+                              on_route_notice=Some(fn(_c, _ch, _t, r) { notices.push(r) }),
+                              on_thread_delivered=Some(fn(tid) { woke.push(tid) }),
+                            )
+                            let still_pinned = query_thread_moved_to(wst, "feishu:fs-card", "fs-card", "oc_gone", "om_gone", "ws-home", "ws-home")
+                            if still_pinned is Some(_) || notices.length() != 1 || !notices[0].starts_with("stationGone:") || woke.length() != 2 {
+                              r10_ok = false
+                              r10_step = "P1-5 stationGone did not clear connect_threads / deliver locally"
+                            }
+                          }
+                        }
+                        // P1-8: `awaiting` holds inbound event without creating a new session
+                        if r10_ok {
+                          let aw = ConnectAwaitingBuffer::new()
+                          aw.add_awaiting("fs-card", ["oc_aw/om_aw"])
+                          let ev_aw = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+                            channel: "oc_aw",
+                            thread_ts: "om_aw",
+                            ts: "om_aw_1",
+                            user: "ou_lin",
+                            text: "arrived during move",
+                            addressed: true,
+                            files: [],
+                            quoted: None,
+                          })
+                          let woke_before = woke.length()
+                          let _ = handle_connect_inbound_event(
+                            wa2_core,
+                            c_rt,
+                            c_meta,
+                            "fs-card",
+                            ev_aw,
+                            3200L,
+                            awaiting=Some(aw),
                             on_thread_delivered=Some(fn(tid) { woke.push(tid) }),
                           )
-                          let still_pinned = query_thread_moved_to(wst, "feishu:fs-card", "fs-card", "oc_gone", "om_gone", "ws-home", "ws-home")
-                          if still_pinned is Some(_) || notices.length() != 1 || !notices[0].starts_with("stationGone:") || woke.length() != 2 {
+                          let drained_aw = aw.release_and_drain("fs-card", "oc_aw", "om_aw")
+                          if woke.length() != woke_before || drained_aw.length() != 1 {
                             r10_ok = false
-                            r10_step = "P1-5 stationGone did not clear connect_threads / deliver locally"
+                            r10_step = "P1-8 awaiting did not buffer inbound event without opening session"
+                          }
+                        }
+                        // P0-1+P1-9: `is_single_allowlist` forward refusal falls back locally + `inflight_routes` serializes
+                        if r10_ok {
+                          c_meta.set("fs-allow", ConnectMeta::{ ..ConnectMeta::basic("ws-home", "feishu:fs-allow", false, true, "claude", "default"), station: Some("st-remote-down") })
+                          let ev_al = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+                            channel: "oc_al",
+                            thread_ts: "om_al",
+                            ts: "om_al_1",
+                            user: "ou_lin",
+                            text: "single allowlist fallback",
+                            addressed: true,
+                            files: [],
+                            quoted: None,
+                          })
+                          let woke_b2 = woke.length()
+                          let _ = handle_connect_inbound_event(
+                            wa2_core,
+                            c_rt,
+                            c_meta,
+                            "fs-allow",
+                            ev_al,
+                            3300L,
+                            on_moved_to=Some(fn(_st, _ws, _d, _e, cb) { cb(false) }),
+                            on_thread_delivered=Some(fn(tid) { woke.push(tid) }),
+                          )
+                          if woke.length() != woke_b2 + 1 {
+                            r10_ok = false
+                            r10_step = "P1-3 single-station allowlist refusal did not fall back locally"
                           }
                         }
                         c_rt.stop()

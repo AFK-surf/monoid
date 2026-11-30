@@ -1117,13 +1117,24 @@ fn handle_connect_peer_rpc(
               }
               _ => ()
             }
-            // Persist `req.awaiting` (if non-empty) to `<data>/replica/awaiting.json`.
+            // Persist `req.awaiting` (if non-empty) into both in-memory `awaiting_connects`
+            // and `<data>/replica/awaiting.json` so inbound events for migrating chats are buffered (P1-8).
             match base_codec::json_get(req, "awaiting") {
               Some(base_codec::Json::Arr(aarr)) if aarr.length() > 0 => {
-                let aw_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])
-                let _ = station_sys::mkdir_p(aw_dir)
-                let aw_path = nodepath::join(ctx.sep, [aw_dir, "awaiting.json"])
-                let _ = station_sys::write_file_atomic(aw_path, base_codec::json_stringify(base_codec::json_arr(aarr)).to_bytes())
+                let aw_keys : Array[String] = []
+                for ai in 0..<aarr.length() {
+                  match aarr[ai] {
+                    base_codec::Json::Str(s) if s.trim().length() > 0 => aw_keys.push(s.trim())
+                    _ => ()
+                  }
+                }
+                if aw_keys.length() > 0 {
+                  st.awaiting_connects.add_awaiting(local_id, aw_keys)
+                  let aw_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])
+                  let _ = station_sys::mkdir_p(aw_dir)
+                  let aw_path = nodepath::join(ctx.sep, [aw_dir, "awaiting.json"])
+                  st.awaiting_connects.save_to_disk(ctx.ops_fs, aw_path)
+                }
               }
               _ => ()
             }

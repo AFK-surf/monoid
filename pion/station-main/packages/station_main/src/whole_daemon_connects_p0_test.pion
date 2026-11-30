@@ -4,6 +4,7 @@ import "base_codec"
 import "builders_core"
 import "host_shim"
 import "station_api"
+import "station_cloud"
 import "station_connects"
 import "station_ops"
 import "station_whole"
@@ -370,9 +371,91 @@ test "Wave A-2 R2 P1-3+P2-3+P2-9: bare_station_id, build_station_candidates_for_
   let auto_meta = ConnectMeta::{ ..ConnectMeta::basic("ws-1", "slack:T1", false, true, "claude", "default"), auto_station: true }
   let cands = build_station_candidates_for_connect(auto_meta, roster)
   assert_true(cands.length() == 1 && cands[0].id == "st-ok", "auto_station must filter out tasks_only and !accept_auto_chats")
-  assert_true(LATEST_TOLD_NOTE == 201L, "LATEST_TOLD_NOTE must match Node migrations.ts (201)")
+  assert_true(latest_told_note() >= 201L, "latest_told_note() must dynamically read station_drivers::migration_notes()")
   assert_str_eq(effective_bind_profile("explicit-prof", ["list-0", "list-1"]), "explicit-prof")
   assert_str_eq(effective_bind_profile("", ["list-0", "list-1"]), "list-0")
+}
+
+test "Wave A-2 R3 P1-2+P2-3: encode_connect_event_rpc uses known_of (no double @) and bare_station_id uses last /" {
+  let (k_id, k_orig) = known_of("foo@st-src", "st-here")
+  assert_str_eq(k_id, "foo")
+  assert_str_eq(k_orig, "st-src")
+  let (k2_id, k2_orig) = known_of("local-only", "st-here")
+  assert_str_eq(k2_id, "local-only")
+  assert_str_eq(k2_orig, "st-here")
+  let rpc = encode_connect_event_rpc(
+    "foo@st-src",
+    "st-here",
+    "ws-1",
+    base_codec::json_obj([]),
+    base_codec::json_obj([]),
+  )
+  let conn_j = match base_codec::json_get(rpc, "connect") {
+    Some(c) => c
+    None => panic("missing connect object")
+  }
+  let cid = match base_codec::json_get(conn_j, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+  let orig = match base_codec::json_get(conn_j, "origin") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+  if cid != "foo" || orig != "st-src" {
+    panic("P1-2 FAIL: encode_connect_event_rpc produced double-@ connect={id:" + cid + ",origin:" + orig + "}")
+  }
+  let bare = bare_station_id("org/ws-1/st-final")
+  if bare != "st-final" {
+    panic("P2-3 FAIL: bare_station_id used first / instead of last /: got " + bare)
+  }
+}
+
+test "Wave A-2 R3 P1-3: production build_workspace_station_roster filters rigs/opt-out and excludes here from remote_peer_ids" {
+  let mem = station_cloud::MemCloudFs::new()
+  let cloud_json = "{\"origin\":\"https://cloud.test\",\"provider\":\"comma\",\"station\":\"st-here\",\"workspace\":\"ws-1\",\"workspace_name\":\"W1\",\"name\":\"here\",\"email\":\"lin@example.com\",\"token\":\"tok\",\"relay_url\":\"https://r1.test\",\"relay_urls\":[\"https://r1.test\"],\"grant_keys\":{},\"revocations\":[],\"peers\":[{\"id\":\"st-rig\",\"name\":\"rig\"},{\"id\":\"st-optout\",\"name\":\"optout\"},{\"id\":\"st-good\",\"name\":\"good\"}],\"gateway_keys\":[]}"
+  let _ = (mem.as_fs().write_private_text)("/data/mesh/cloud.json", cloud_json)
+  let cloud = station_cloud::CloudStore::open("/data", mem.as_fs())
+  let describes : Map[String, base_codec::Json] = Map::new()
+  describes.set("st-rig", base_codec::json_obj([("mode", base_codec::json_str("tasks")), ("acceptAutoChats", base_codec::json_bool(true))]))
+  describes.set("st-optout", base_codec::json_obj([("mode", base_codec::json_str("whole")), ("acceptAutoChats", base_codec::json_bool(false))]))
+  describes.set(
+    "st-good",
+    base_codec::json_obj([
+      ("mode", base_codec::json_str("whole")),
+      ("acceptAutoChats", base_codec::json_bool(true)),
+      ("load", base_codec::json_obj([("running", base_codec::json_obj([("turns", base_codec::json_int(2))])), ("cpus", base_codec::json_int(8))])),
+    ]),
+  )
+  let (roster, remote_peers) = build_workspace_station_roster(cloud, "st-here", "ws-1", 1700000000000L, false, describes)
+  // remote_peers must NOT contain st-here
+  assert_true(remote_peers.length() == 3, "expected 3 remote peers")
+  for i in 0..<remote_peers.length() {
+    assert_true(remote_peers[i] != "st-here", "remote_peers must not include here")
+  }
+  let auto_meta = ConnectMeta::{ ..ConnectMeta::basic("ws-1", "slack:T1", false, true, "claude", "default"), auto_station: true }
+  let cands = build_station_candidates_for_connect(auto_meta, roster)
+  assert_true(cands.length() == 1 && cands[0].id == "st-good" && cands[0].running_turns == 2 && cands[0].cpus == 8, "auto_station must pick only st-good with real load")
+}
+
+test "Wave A-2 R3 P1-8: ConnectAwaitingBuffer persists awaiting keys, holds events, and drains in order" {
+  let mem = station_ops::MemFs::new()
+  let _ = (mem.ops().mkdir_p)("/data/replica")
+  let aw1 = ConnectAwaitingBuffer::new()
+  aw1.add_awaiting("sl-mv", ["C1/1700.1"])
+  aw1.save_to_disk(mem.ops(), "/data/replica/awaiting.json")
+  let aw2 = ConnectAwaitingBuffer::new()
+  aw2.load_from_disk(mem.ops(), "/data/replica/awaiting.json")
+  assert_true(aw2.is_awaiting("sl-mv", "C1", "1700.1"), "awaiting key restored from disk")
+  assert_true(!aw2.is_awaiting("sl-mv", "C1", "1700.9"), "non-awaiting thread must not match")
+  let ev1 = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+    channel: "C1",
+    thread_ts: "1700.1",
+    ts: "1700.2",
+    user: "U1",
+    text: "buffered msg",
+    addressed: true,
+    files: [],
+    quoted: None,
+  })
+  aw2.hold_event("sl-mv", "C1", "1700.1", ev1, fn(_) { () })
+  let drained = aw2.release_and_drain("sl-mv", "C1", "1700.1")
+  assert_true(drained.length() == 1, "drained 1 held event")
+  assert_true(!aw2.is_awaiting("sl-mv", "C1", "1700.1"), "cleared after release_and_drain")
 }
 
 test "Wave A-2 R2 P2-2: build_overview_with_counts returns non-empty overview.connects with live connection.state" {

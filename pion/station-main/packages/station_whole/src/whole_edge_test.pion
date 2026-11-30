@@ -2452,3 +2452,180 @@ test "Wave A-2 R2 P0-1: async connect.call ops and update_working_async complete
   edge_assert(done_count[0] == 8)
   rt.stop()
 }
+
+test "Wave A-2 R3 P1-4: stale start_connect_async callback after stop+restart is ignored and closes leaked ws" {
+  let ws_open_ids : Array[Int64] = []
+  let closed_ws : Array[Int] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "ws.open" {
+        ws_open_ids.push(id)
+      } else if op == "ws.close" {
+        match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => closed_ws.push(n.to_int())
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.register_comma("cm-race", "https://comma.test", "tok", "box", "inst-1")
+  // Attempt 1 starts
+  edge_assert(rt.start_connect_async("cm-race") is Ok(_))
+  edge_assert(ws_open_ids.length() == 1)
+  let gen1_cid = ws_open_ids[0]
+  // Timeout/stop + Attempt 2 starts
+  rt.stop_connect("cm-race")
+  edge_assert(rt.start_connect_async("cm-race") is Ok(_))
+  edge_assert(ws_open_ids.length() == 2)
+  let gen2_cid = ws_open_ids[1]
+  // Attempt 2 connects with handle 202
+  hub.deliver_host_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: gen2_cid, json: "{\"id\":202}", error: "", bytes: None }))
+  // Late Attempt 1 completion arrives with handle 101 -> MUST be ignored AND close 101!
+  hub.deliver_host_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: gen1_cid, json: "{\"id\":101}", error: "", bytes: None }))
+  match rt.connectors.get("cm-race") {
+    Some(ConnectorEntry::Comma(c)) => {
+      if c.ws_handle != Some(202L) {
+        panic("P1-4 FAIL: stale attempt 1 overwrote active ws_handle=202!")
+      }
+    }
+    _ => panic("missing cm-race")
+  }
+  if closed_ws.length() == 0 || closed_ws[0] != 101 {
+    panic("P1-4 FAIL: stale ws handle 101 was leaked instead of closed!")
+  }
+  rt.stop()
+}
+
+test "Wave A-2 R3 P1-1+P1-6: Feishu update_working_async and download_file_async work with cold token cache and zero wait" {
+  let mut wait_calls = 0
+  let queue : Array[host_shim::HostEvent] = []
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut nsid = 300
+  let seen_urls : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        seen_urls.push(args)
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("tenant_access_token") {
+          "{\"code\":0,\"tenant_access_token\":\"t-cold-1\",\"expire\":7200}"
+        } else if args.contains("/open-apis/cardkit/v1/cards") {
+          "{\"code\":0,\"data\":{\"card_id\":\"card_1\"}}"
+        } else if args.contains("/resources/") {
+          "FEISHU-FILE-BYTES"
+        } else {
+          "{\"code\":0,\"data\":{\"message_id\":\"om_card_1\"}}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 5000L },
+    wall_ms: fn() -> Int64 { 5000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] {
+      wait_calls = wait_calls + 1
+      None
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  edge_assert(rt.register_feishu("fs-r3", "cli_r3", "sec_r3", base_url=Some("https://feishu.test")) is Ok(_))
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  // P1-6: download_file_async with cold token cache MUST auto-fetch token and succeed!
+  let dl_res : Array[String] = []
+  let f_in = station_connects::InboundFile::{
+    id: "f1",
+    name: "a.txt",
+    size: 17L,
+    url: Some("feishu:file:om_1:fk_1"),
+    thumb_url: None,
+    width: None,
+    height: None,
+  }
+  rt.download_file_async("fs-r3", f_in, fn(r) {
+    match r {
+      Ok(b) => dl_res.push(b.to_string())
+      Err(e) => dl_res.push("ERR:" + e)
+    }
+  })
+  drain()
+  if dl_res.length() != 1 || dl_res[0] != "FEISHU-FILE-BYTES" {
+    panic("P1-6 FAIL: Feishu download_file_async failed on cold token cache: " + (if dl_res.length() > 0 { dl_res[0] } else { "none" }))
+  }
+  // P1-1: Feishu update_working_async MUST send real async HTTP (not no-op!)
+  let urls_before = seen_urls.length()
+  let wk_done : Array[Bool] = [false]
+  rt.update_working_async("fs-r3", station_connects::ThreadRef::new("oc_1", "om_1"), Some("om_1"), "Running tests...", Some("https://app.still.fail/c/1"), 5000L, fn(r) {
+    match r {
+      Ok(()) => wk_done[0] = true
+      Err(e) => panic("Feishu update_working_async error: " + e)
+    }
+  })
+  drain()
+  edge_assert(wk_done[0])
+  if seen_urls.length() <= urls_before {
+    panic("P1-1 FAIL: Feishu update_working_async was a no-op (0 HTTP calls)")
+  }
+  edge_assert(wait_calls == 0)
+  rt.stop()
+}
+
+test "Wave A-2 R3 P2: conn_slack_msg_is_own_notice rejects arbitrary bot_id when own identity is unknown" {
+  let s = match station_connects::SlackConnector::new("xapp-1-t", "xoxb-t", base_url="https://slack.test/api") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  // s.bot_user_id == "" && s.bot_id == "" -> MUST NOT match foreign bot_id!
+  let foreign_msg = base_codec::json_obj([
+    ("ts", base_codec::json_str("1700.1")),
+    ("bot_id", base_codec::json_str("B_OTHER_BOT")),
+    ("text", base_codec::json_str("[still.fail] marker-x\u{2063}")),
+  ])
+  match conn_slack_msg_is_own_notice(s, foreign_msg, "marker-x") {
+    Some(ts) => panic("P2 FAIL: matched foreign bot_id when own bot identity is unknown: " + ts)
+    None => ()
+  }
+}

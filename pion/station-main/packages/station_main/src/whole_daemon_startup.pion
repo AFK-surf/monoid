@@ -209,6 +209,9 @@ struct WholeRuntimeState {
   connect_meta : Map[String, ConnectMeta]
   remote_connects : Map[String, RemoteConnectRecord]
   remote_connects_path : String
+  awaiting_connects : ConnectAwaitingBuffer
+  inflight_routes : Map[String, Array[(station_connects::ChatEvent, (Bool) -> Unit)]]
+  peer_describes : Map[String, base_codec::Json]
   device_keys : station_vault::PreRegDeviceKeys
   device_keys_path : String
   comma_notifier : station_connects::PeerChangeNotifier

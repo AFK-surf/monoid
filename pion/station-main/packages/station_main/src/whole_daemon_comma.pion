@@ -1526,6 +1526,115 @@ pub fn handle_connect_call_async(
     return
   }
 
+  if op == "post" {
+    let has_files = if args.length() >= 3 {
+      match args[2] {
+        base_codec::Json::Arr(a) => a.length() > 0
+        _ => false
+      }
+    } else {
+      false
+    }
+    if !has_files {
+      if args.length() < 2 {
+        on_reply(Err("connect.call post requires thread and text"))
+        return
+      }
+      let ch = wdc_str(args[0], "channel")
+      let tts = wdc_str(args[0], "threadTs")
+      let reply_to_opt = wdc_opt_str(args[0], "replyTo")
+      if ch.length() == 0 {
+        on_reply(Err("channel is required"))
+        return
+      }
+      let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+      let card_opt : Option[base_codec::Json] = if args.length() >= 4 {
+        match args[3] { base_codec::Json::Null => None, c => Some(c) }
+      } else {
+        None
+      }
+      let tref = station_connects::ThreadRef::new(ch, tts, reply_to=reply_to_opt)
+      st.connects.send_message_async(local_id, tref, text, fn(res) {
+        match res {
+          Err(e) => on_reply(Err("connect " + local_id + " failed to send message: " + e))
+          Ok(real_ts) => {
+            if real_ts.length() == 0 {
+              on_reply(Err("connect " + local_id + " returned empty platform ts"))
+            } else {
+              on_reply(
+                Ok(
+                  (
+                    base_codec::json_obj([
+                      ("result", base_codec::json_str(real_ts)),
+                      (
+                        "thread",
+                        base_codec::json_obj([
+                          ("channel", base_codec::json_str(ch)),
+                          ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
+                        ]),
+                      ),
+                    ]),
+                    None,
+                  ),
+                ),
+              )
+            }
+          }
+        }
+      }, card=card_opt)
+      return
+    }
+  }
+
+  if op == "edit" {
+    if args.length() < 3 {
+      on_reply(Err("connect.call edit requires thread, ts, and message"))
+      return
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let ts = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let msg = match args[2] { base_codec::Json::Str(s) => s, _ => "" }
+    if ch.length() == 0 || ts.length() == 0 {
+      on_reply(Err("channel and ts are required"))
+      return
+    }
+    st.connects.edit_message_async(local_id, station_connects::ThreadRef::new(ch, tts), ts, msg, fn(res) {
+      match res {
+        Ok(ok_b) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_bool(ok_b))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
+  if op == "person" {
+    let uid = if args.length() >= 1 { match args[0] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+    st.connects.lookup_person_async(local_id, uid, fn(res) {
+      match res {
+        Ok(Some((name, email))) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_obj([("name", base_codec::json_str(name)), ("email", base_codec::json_str(email))]))]), None)))
+        Ok(None) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None)))
+        Err(e) => if wdc_lookup_is_fatal(e) { on_reply(Err(e)) } else { on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None))) }
+      }
+    })
+    return
+  }
+
+  if op == "api" {
+    if args.length() < 2 {
+      on_reply(Err("connect.call api requires method and params"))
+      return
+    }
+    let m_str = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    st.connects.call_api_async(local_id, m_str, args[1], fn(res) {
+      match res {
+        Ok(ans) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_obj([("answer", ans)]))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
   if op == "download" {
     if args.length() < 1 {
       on_reply(Err("connect.call download requires file"))
@@ -1985,8 +2094,6 @@ pub fn handle_tools_alpn_request(
             state_str = "need_human"
           } else if said == "waiting" {
             state_str = "waiting"
-          } else if said == "failed" || said == "error" || said == "aborted" {
-            state_str = "failed"
           }
           summary_str = if detail.length() > 0 { detail } else { need_txt }
         }
