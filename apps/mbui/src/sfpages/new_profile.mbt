@@ -385,6 +385,17 @@ fn signs_in(way : String) -> Bool {
 }
 
 ///|
+/// Which Kiro sign-in method a connect step is signing in with, shown above the device code.
+fn kiro_sign_in_lead(access : String) -> String {
+  match access {
+    "kiro-google" => @sf.t("web-pages.profiles.kiroSignIn.google")
+    "kiro-github" => @sf.t("web-pages.profiles.kiroSignIn.github")
+    "kiro-builder-id" => @sf.t("web-pages.profiles.kiroSignIn.builderId")
+    _ => ""
+  }
+}
+
+///|
 /// The ways to connect a vendor that has more than one (methods: a plan, Google's company plan too, a key) in node `b`,
 /// as the core says them (`d`'s choices): each its title and what it is (ways_node), a plan's by the subscription's
 /// mark, a key's by the provider's.
@@ -398,6 +409,15 @@ fn new_profile_methods_node(b : @view.View, d : () -> Json?, choose : (String) -
       @sfbase.provider_mark_node(m, fn() {
         if id == "colab" {
           return ("", "service", "colab")
+        }
+        if id == "kiro-google" {
+          return ("", "api-provider", "google")
+        }
+        if id == "kiro-github" {
+          return ("", "api-provider", "github")
+        }
+        if id == "kiro-builder-id" {
+          return ("kiro", "subscription", "kiro")
         }
         let t = tile()
         let kind = if id != "colab" && signs_in(id) && text(t, "kind") != "opencode-go" && text(t, "id") != "moonshotai" {
@@ -479,6 +499,7 @@ fn new_profile_plan_node(
             },
             copied,
             runtime=fn() { text(field(d(), "signIn"), "runtime") },
+            lead=fn() { kiro_sign_in_lead(text(field(d(), "signIn"), "access")) },
             in_station=(fn() { text(s(), "name") }, fn() { is_doing(core, ["login.browser"], on()) }, fn(what) {
               let id = n.login.untracked()
               if id != "" {

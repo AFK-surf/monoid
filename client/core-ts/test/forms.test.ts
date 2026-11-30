@@ -486,7 +486,7 @@ test("kiro_asks_which_way_its_account_is_signed_in_to_and_signs_in_that_way", ()
     flows.change(topic, 1, "edit", { method });
     view = flows.value(topic);
     assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
-    assert.deepEqual([view.step, view.method, view.title, view.signIn, view.install, view.usesLine], ["connect", method, `连接 Kiro · ${provider}`, { runtime: "kiro", access: method, provider }, undefined, "添加后可用于：Kiro"]);
+    assert.deepEqual([view.step, view.method, view.title, view.signIn, view.install, view.usesLine], ["connect", method, "连接 Kiro", { runtime: "kiro", access: method, provider }, undefined, "添加后可用于：Kiro"]);
     assert.throws(() => flows.begin(topic, 1));
     // Back from it is back to its ways, then to the picker.
     flows.change(topic, 1, "edit", { back: true });

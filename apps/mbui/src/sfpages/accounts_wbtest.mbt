@@ -3304,11 +3304,11 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
 }
 
 ///|
-test "new profile Kiro sign-in with Google/AWS Builder ID shows Kiro device-code note, not OpenAI" {
+test "new profile Kiro sign-in keeps fixed title, shows method line above code, and shows Kiro device-code note" {
   let connect_view : Json = {
     "step": "connect",
     "method": "kiro-google",
-    "title": "连接 Kiro · Google",
+    "title": "连接 Kiro",
     "groups": [],
     "choices": [],
     "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google" },
@@ -3351,8 +3351,12 @@ test "new profile Kiro sign-in with Google/AWS Builder ID shows Kiro device-code
     }
   })
   t.frame()
-  assert_true(t.find("连接 Kiro · Google") is Some(_), msg="connect step title names the chosen Kiro method")
-  assert_true(t.find("ABCD-EFGH") is Some(_), msg="device code is shown")
+  assert_true(t.find("连接 Kiro") is Some(_), msg="connect step keeps fixed title")
+  let lead_pos = t.find(@sf.t("web-pages.profiles.kiroSignIn.google"))
+  let code_pos = t.find("ABCD-EFGH")
+  assert_true(lead_pos is Some(_), msg="method line is shown in connect step")
+  assert_true(code_pos is Some(_), msg="device code is shown")
+  assert_true(lead_pos.unwrap().1 < code_pos.unwrap().1, msg="method line sits above device code")
   assert_true(
     t.find(@sf.t("web-pages.profiles.deviceCodeNoteKiro")) is Some(_),
     msg="Kiro sign-in shows Kiro device-code note even when signIn.provider is Google",
@@ -3361,5 +3365,47 @@ test "new profile Kiro sign-in with Google/AWS Builder ID shows Kiro device-code
     t.find(@sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])) is None,
     msg="Kiro sign-in must not fall back to OpenAI/ChatGPT device-code note",
   )
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "new profile Kiro method step renders Google, GitHub, and AWS Builder ID with own marks" {
+  let method_view : Json = {
+    "step": "method",
+    "title": "连接 Kiro",
+    "tile": { "id": "kiro", "label": "Kiro", "kind": "subscription", "runtime": "kiro", "mark": "kiro" },
+    "groups": [],
+    "choices": [
+      { "id": "kiro-google", "title": "Google 账号", "hint": "用 Google 账号登录的 Kiro 账号" },
+      { "id": "kiro-github", "title": "GitHub 账号", "hint": "用 GitHub 账号登录的 Kiro 账号" },
+      { "id": "kiro-builder-id", "title": "AWS Builder ID", "hint": "用 AWS Builder ID 登录的 Kiro 账号" },
+    ],
+    "showKey": false,
+    "showEndpoint": false,
+    "protocols": [],
+    "regions": [],
+    "canSubmit": false,
+    "pending": false,
+    "error": null,
+  }
+  let t = setting_tester(NewProfile("ws1/st1"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        if name == "profileFlow" {
+          { value: Some(method_view), version: 1, error: None }
+        } else {
+          s.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  t.frame()
+  assert_true(@sf.has_drawable("maker_google"), msg="maker_google drawable is registered")
+  assert_true(@sf.has_drawable("maker_github"), msg="maker_github drawable is registered")
+  assert_true(@sf.has_drawable("maker_kiro"), msg="maker_kiro drawable is registered")
+  assert_true(t.find("Google 账号") is Some(_), msg="Google method card shown")
+  assert_true(t.find("GitHub 账号") is Some(_), msg="GitHub method card shown")
+  assert_true(t.find("AWS Builder ID") is Some(_), msg="AWS Builder ID method card shown")
   assert_eq(t.audit(), [])
 }

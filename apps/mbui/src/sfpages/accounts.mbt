@@ -1039,6 +1039,7 @@ pub fn login_steps_node(
   send : (String, () -> Unit, (String) -> Unit) -> Unit,
   copied : @signals.Signal[Bool],
   runtime? : () -> String = fn() { "" },
+  lead? : () -> String = fn() { "" },
   in_station? : (() -> String, () -> Bool, (String) -> Unit),
 ) -> Unit {
   let state = fn() { text(job(), "state") }
@@ -1162,6 +1163,9 @@ pub fn login_steps_node(
         let filled = fn() { provider() == "OpenCode" || provider() == "Kimi" || code() == "" }
         q.box(fn(d) {
           @sf.style_node(d, fn() { pf_device })
+          d.show(at_once=true, fn() { lead() != "" }, fn(l) {
+            @sf.words_node(l, lead, fn() { pf_words }) |> ignore
+          })
           d.show(at_once=true, fn() { code() != "" }, fn(c) {
             @sf.style_node(c, fn() { pf_device_code })
             c.box(fn(w) {
