@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d92177725](https://github.com/AFK-surf/monoid/commit/d92177725ae7b9b18386a1d74a85827c4ab25e02) perf(ui): add verified mono-ASCII fast paths and p | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [79e32ac52](https://github.com/AFK-surf/monoid/commit/79e32ac52f517f7eec0328b75acb991693392f5e) fix(station-pion): enforce single #jobs ownership  | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [b47b57dae](https://github.com/AFK-surf/monoid/commit/b47b57daecd23b8779f398e07366ef55fcf774d1) docs(releases): 0.1.12189 stable notes (#9504) | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
 | [a38630df0](https://github.com/AFK-surf/monoid/commit/a38630df00e03c62ae529002d85176367091ae4a) fix(station): let a Kiro session's effort be chose | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.57 | 131.87 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9a5186c35](https://github.com/AFK-surf/monoid/commit/9a5186c3582f8b9baeb44a602fda257b1d5212fb) fix(ui,mbui): fix Windows WebView2 leaks and backg | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 134.52 |
 | [c698989bb](https://github.com/AFK-surf/monoid/commit/c698989bb484d9a5a18bade4f652214246d8e2d9) feat(cloud,core,web): split full station and rig c | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.77 | 144.26 |
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
-| [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d92177725](https://github.com/AFK-surf/monoid/commit/d92177725ae7b9b18386a1d74a85827c4ab25e02) perf(ui): add verified mono-ASCII fast paths and p | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.74 |
 | [79e32ac52](https://github.com/AFK-surf/monoid/commit/79e32ac52f517f7eec0328b75acb991693392f5e) fix(station-pion): enforce single #jobs ownership  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59 |
 | [b47b57dae](https://github.com/AFK-surf/monoid/commit/b47b57daecd23b8779f398e07366ef55fcf774d1) docs(releases): 0.1.12189 stable notes (#9504) | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59 |
 | [a38630df0](https://github.com/AFK-surf/monoid/commit/a38630df00e03c62ae529002d85176367091ae4a) fix(station): let a Kiro session's effort be chose | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9a5186c35](https://github.com/AFK-surf/monoid/commit/9a5186c3582f8b9baeb44a602fda257b1d5212fb) fix(ui,mbui): fix Windows WebView2 leaks and backg | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.46 |
 | [c698989bb](https://github.com/AFK-surf/monoid/commit/c698989bb484d9a5a18bade4f652214246d8e2d9) feat(cloud,core,web): split full station and rig c | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.85 |
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
-| [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.95 |
