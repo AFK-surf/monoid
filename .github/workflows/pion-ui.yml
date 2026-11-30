@@ -77,10 +77,13 @@ jobs:
           SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs --warn-upstream-drift
           ! grep -rn "Glass::liquid" pion/app/packages/
           ! grep -rn "pion_mbc_test_" pion/app/packages/core/
+          grep -q '"src/platform_native.pion" = \["native"\]' pion/app/packages/sfreplay/pion.toml
+          ! grep -rn 'extern "C"' pion/app/packages/sfreplay/src/platform_wasm.pion
           printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
           printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
           cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
           cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
+          cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
 
       - name: Verify access to AFK-surf/pion, pion-packages, and invar (fail loudly)
         env:
@@ -142,9 +145,8 @@ jobs:
           wait "$PID_FMT"
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"
           "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
-          "$PIONC" build --target wasm32 pion/app/packages/sfreplay -o "$RUNNER_TEMP/pion_sfreplay.wasm"
-          node -e 'const fs=require("fs");for(const [f,prefs] of [[process.argv[1],["pion_mbc_"]],[process.argv[2],["pion_mbc_","pion_sfr_"]]]){const m=new WebAssembly.Module(fs.readFileSync(f));const bad=WebAssembly.Module.imports(m).filter(i=>prefs.some(p=>i.name.startsWith(p)));if(bad.length){console.error("Unexpected native imports in wasm32:",f,bad);process.exit(1);}console.log("OK:",f,"has 0 native",prefs.join("/")+"* imports");}' "$RUNNER_TEMP/pion_core.wasm" "$RUNNER_TEMP/pion_sfreplay.wasm"
-          ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm" "$RUNNER_TEMP/pion_sfreplay.wasm"
+          node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
+          ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
       - name: Warn if job exceeded 60s budget
         if: always()

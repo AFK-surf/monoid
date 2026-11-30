@@ -77,6 +77,8 @@ static char *pion_sfr_under(const char *dir, const char *name, int64_t *ok_out) 
 static char *pion_sfr_last_sep(char *s) {
   char *a = strrchr(s, '/');
   char *b = strrchr(s, '\\');
+  if (!a) return b;
+  if (!b) return a;
   return b > a ? b : a;
 }
 

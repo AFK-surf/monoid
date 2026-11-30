@@ -29,6 +29,9 @@ while [ $# -gt 0 ]; do
         echo "regen_app.sh: --ack-manual requires a repo-relative path" >&2
         exit 64
       fi
+      case "$2" in
+        -*) echo "regen_app.sh: --ack-manual expects a repo-relative path, got option '$2'" >&2; exit 64 ;;
+      esac
       if [ -n "$ACK_MANUAL" ]; then
         ACK_MANUAL="$ACK_MANUAL,$2"
       else
@@ -1080,6 +1083,10 @@ if not check_mode and os.path.isfile(stamp_path):
         for ln in expected_stamp.splitlines()
         if ln.startswith("in_manual ")
     }
+    unknown_ack = sorted(p for p in ack_manual_set if p not in exp_man and p not in rec_man)
+    if unknown_ack:
+        sys.stderr.write(f"FAIL: unknown --ack-manual path(s) not tracked as in_manual: {unknown_ack}\n")
+        sys.exit(64)
     unacked = sorted(
         p for p in (set(rec_man) | set(exp_man))
         if rec_man.get(p) != exp_man.get(p) and p not in ack_manual_set
