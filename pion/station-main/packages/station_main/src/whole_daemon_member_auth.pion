@@ -910,6 +910,10 @@ fn lock_out_of_word(
   sb.write_string(ws)
   sb.write_string("|")
   sb.write_string(kl.entries.length().to_string())
+  if kl.entries.length() > 0 {
+    sb.write_string("@")
+    sb.write_string(form::json_stringify(kl.entries[kl.entries.length() - 1]))
+  }
   sb.write_string("|")
   sb.write_string(bodies_ver.to_string())
   sb.write_string("|")
@@ -918,7 +922,12 @@ fn lock_out_of_word(
     sb.write_string("|")
     sb.write_string(person_chains[ci].0)
     sb.write_string(":")
-    sb.write_string(person_chains[ci].1.length().to_string())
+    let pc = person_chains[ci].1
+    sb.write_string(pc.length().to_string())
+    if pc.length() > 0 {
+      sb.write_string("@")
+      sb.write_string(form::json_stringify(pc[pc.length() - 1]))
+    }
   }
   sb.to_string()
 }

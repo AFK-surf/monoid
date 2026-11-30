@@ -179,6 +179,7 @@ fn sync_rig_workspace_memberships(
 ) -> Array[String] {
   let cur = snapshot_rig_owners(cloud, now_s)
   let cleared : Array[String] = []
+  let cleared_set : Map[String, Bool] = Map::new()
   let prev_keys = prev_rig_owners.keys()
   for i in 0..<prev_keys.length() {
     let ws = prev_keys[i]
@@ -190,6 +191,20 @@ fn sync_rig_workspace_memberships(
     if should_clear {
       rig.grants.clear_workspace(ws)
       cleared.push(ws)
+      cleared_set.set(ws, true)
+    }
+  }
+  // Once past handover `held` barrier, also sweep any residual workspaces persisted on disk
+  // that are no longer live rig memberships (e.g., workspace left rig mode while station was offline).
+  if !rig.grants.held() {
+    let active = rig.grants.active_workspaces()
+    for i in 0..<active.length() {
+      let ws = active[i]
+      if !cur.contains(ws) && !cleared_set.contains(ws) {
+        rig.grants.clear_workspace(ws)
+        cleared.push(ws)
+        cleared_set.set(ws, true)
+      }
     }
   }
   prev_rig_owners.clear()

@@ -67,6 +67,7 @@ struct RigRuntimeState {
   active_put_streams : Map[Int64, StreamPutCtx]
   peer_http : RigPeerHttpProxy
   rig_recheck_dirty : Array[Bool]
+  rig_load_failed : Array[Bool]
   prev_rig_owners : Map[String, String]
   prev_peers_by_ws : Map[String, Array[String]]
   prev_workspaces : Array[String]
@@ -357,11 +358,23 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       }
 
       let rig_recheck_dirty : Array[Bool] = [false]
+      let rig_load_failed : Array[Bool] = [false]
       let rig_grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
         read_text: fn() -> Option[String] {
           match ops_fs.read_text(grants_path) {
-            Ok(t) => Some(t)
-            Err(_) => None
+            Ok(t) => {
+              rig_load_failed[0] = false
+              Some(t)
+            }
+            Err(station_ops::FsErr::NotFound) => {
+              rig_load_failed[0] = false
+              None
+            }
+            Err(e) => {
+              rig_load_failed[0] = true
+              ctx.log("failed to read grants.json (fail-closed): " + station_ops::fs_err_msg(e))
+              None
+            }
           }
         },
         write_text: fn(text : String) -> Result[Unit, String] {
@@ -484,6 +497,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         held: ctx.has_predecessor(),
         crypto: station_rig::default_rig_crypto(),
       })
+      rig_grants.load_failed = rig_load_failed[0]
 
       let cmd_log_path = nodepath::join(sep, [data, "rig", "commands.log"])
       let cmd_log = station_rig::CommandLog::new(cmd_log_path, sys_command_log_backend(jobs_fs))
@@ -906,6 +920,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         active_put_streams: Map::new(),
         peer_http: RigPeerHttpProxy::new(),
         rig_recheck_dirty: rig_recheck_dirty,
+        rig_load_failed: rig_load_failed,
         prev_rig_owners: snapshot_rig_owners(cloud, (host_shim::wall_ms() / 1000L).to_double()),
         prev_peers_by_ws: prev_peers_by_ws,
         prev_workspaces: prev_workspaces,
@@ -1242,6 +1257,8 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                   }),
                 )
                 st.rig.grants.reload()
+                st.rig.grants.load_failed = st.rig_load_failed[0]
+                let _ = sync_rig_workspace_memberships(ctx.cloud, st.rig, st.prev_rig_owners, (w_now / 1000L).to_double())
               }
               ctx.mark_role_ready()
               if ctx.announce_mcp_port(dport) {

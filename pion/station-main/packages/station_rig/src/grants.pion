@@ -812,6 +812,9 @@ fn RigGrants::secs(self : RigGrants) -> Int64 {
 }
 
 fn RigGrants::save(self : RigGrants) -> Result[Unit, Refusal] {
+  if self.load_failed {
+    return Err(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+  }
   if self.held_flag {
     return Ok(())
   }
@@ -1348,10 +1351,17 @@ pub fn RigGrants::devices(self : RigGrants, workspace : String) -> Array[Device]
 }
 
 fn RigGrants::device_open(self : RigGrants, workspace : String, id : String) -> Bool {
+  if self.load_failed {
+    return false
+  }
+  let self_ws = match (self.deps.self_for)(workspace) {
+    Some(s) => s
+    None => return false
+  }
   match self.kept.device_settings.get(workspace) {
     Some(ws_ds) => {
       match ws_ds.get(id) {
-        Some((s, _)) => s.body.open
+        Some((s, _)) => s.body.open && s.body.rig == self_ws.id && s.body.ws == self_ws.workspace && s.body.sub == self_ws.owner
         None => false
       }
     }
@@ -1366,6 +1376,10 @@ fn RigGrants::device_grant_of(
   session : String,
   id : String,
 ) -> Option[LiveGrant] {
+  let self_ws = match (self.deps.self_for)(workspace) {
+    Some(s) => s
+    None => return None
+  }
   match self.kept.grants.get(workspace) {
     Some(ws_grants) => {
       let vals = ws_grants.values()
@@ -1373,7 +1387,7 @@ fn RigGrants::device_grant_of(
       while i < vals.length() {
         let live = vals[i]
         let b = live.signed.body
-        if b.ws == workspace && b.station == station && b.session == session {
+        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && b.station == station && b.session == session {
           match b.device {
             Some(d) => {
               if d == id {
@@ -1663,6 +1677,29 @@ pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Unit {
   }
 }
 
+///| Return deduplicated workspace IDs that currently hold any settings, grants, adds, devices, or device settings.
+pub fn RigGrants::active_workspaces(self : RigGrants) -> Array[String] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  let add_keys = fn(ks : Array[String]) -> Unit {
+    let mut i = 0
+    while i < ks.length() {
+      let ws = ks[i]
+      if !seen.contains(ws) {
+        seen.set(ws, true)
+        out.push(ws)
+      }
+      i = i + 1
+    }
+  }
+  add_keys(self.kept.settings.keys())
+  add_keys(self.kept.grants.keys())
+  add_keys(self.kept.adds.keys())
+  add_keys(self.kept.devices.keys())
+  add_keys(self.kept.device_settings.keys())
+  out
+}
+
 pub fn RigGrants::proof(self : RigGrants, workspace : String) -> Option[Signed[AddBody]] {
   match self.kept.adds.get(workspace) {
     Some((s, _)) => Some(s)
@@ -1697,6 +1734,10 @@ fn RigGrants::grant_of(
   station : String,
   session : String,
 ) -> Option[LiveGrant] {
+  let self_ws = match (self.deps.self_for)(workspace) {
+    Some(s) => s
+    None => return None
+  }
   match self.kept.grants.get(workspace) {
     Some(ws_grants) => {
       let vals = ws_grants.values()
@@ -1708,7 +1749,7 @@ fn RigGrants::grant_of(
           None => true
           Some(_) => false
         }
-        if b.ws == workspace && b.station == station && b.session == session && is_rig_grant {
+        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && b.station == station && b.session == session && is_rig_grant {
           return Some(live)
         }
         i = i + 1
@@ -1781,9 +1822,9 @@ pub fn RigGrants::station_refusal_detail(
   if self.load_failed {
     return Some(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
   }
-  match (self.deps.self_for)(workspace) {
+  let self_ws = match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
-    Some(_) => ()
+    Some(s) => s
   }
   if self.open(workspace) {
     return None
@@ -1803,7 +1844,7 @@ pub fn RigGrants::station_refusal_detail(
           None => true
           Some(_) => false
         }
-        if b.ws == workspace && b.station == station && is_rig {
+        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && b.station == station && is_rig {
           lives.push(g)
         }
         i = i + 1

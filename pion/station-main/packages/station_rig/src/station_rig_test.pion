@@ -2286,3 +2286,200 @@ test "r3_p1_4_release_write_failure_returns_io_error_and_retries_without_resurre
   let reloaded = make_g(saved_box[0])
   assert_true(!is_none(reloaded.refusal(ws, station, "sess-rel")), "reloaded rig MUST keep grant released")
 }
+
+test "r4_p1_a_owner_and_rig_id_enforced_in_all_grant_lookups" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 91, rc.lock_crypto)
+  let ws = "ws-r4-p1a"
+  let rig_id_1 = hex_repeat("a1", 32)
+  let rig_id_2 = hex_repeat("a2", 32)
+  let station = hex_repeat("b1", 32)
+  let now_s = 1796000100L
+  let now_ms = now_s * 1000L
+  let cur_owner : Array[String] = ["lin"]
+  let cur_rig_id : Array[String] = [rig_id_1]
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_t : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws {
+        Some(RigWs::{ id: cur_rig_id[0], workspace: w, owner: cur_owner[0], person: lin.genesis })
+      } else {
+        None
+      }
+    },
+    workspaces: fn() -> Array[RigWs] {
+      [RigWs::{ id: cur_rig_id[0], workspace: ws, owner: cur_owner[0], person: lin.genesis }]
+    },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+
+  // Register dev-1, set device_open=true, issue rig grant + device grant under (lin, rig_id_1)
+  let dev = Device::{
+    id: "0123456789abcdef",
+    name: "Phone 1",
+    kind: DeviceKind::Tcp,
+    target: "127.0.0.1:5555",
+    baud: None,
+    model: None,
+    protocols: None,
+    paired: None,
+  }
+  let dev_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id_1)),
+    ("sub", form::Json::Str("lin")),
+    ("device", device_to_json(dev)),
+    ("removed", form::Json::Bool(false)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match g.device(ws, sign_rig_stmt(Kind::Device, dev_body, lin.first), Some(lin.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("device failed: " + r.message)
+  }
+  let dev_open_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id_1)),
+    ("sub", form::Json::Str("lin")),
+    ("device", form::Json::Str("0123456789abcdef")),
+    ("open", form::Json::Bool(true)),
+    ("seq", form::Json::Num(1.0)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match g.settings(ws, sign_rig_stmt(Kind::Settings, dev_open_body, lin.first), None) {
+    Ok(_) => ()
+    Err(r) => panic("device settings failed: " + r.message)
+  }
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let rig_grant_s = sign_rig_stmt(
+    Kind::Grant,
+    make_grant_body("lin", ws, rig_id_1, station, "sess-rig", "req-rig", t, now_s, now_s + 600L, None),
+    lin.first,
+  )
+  match g.grant(ws, station, rig_grant_s, None) {
+    Ok(_) => ()
+    Err(r) => panic("rig grant failed: " + r.message)
+  }
+  let dev_grant_s = sign_rig_stmt(
+    Kind::Grant,
+    make_grant_body("lin", ws, rig_id_1, station, "sess-dev", "req-dev", t, now_s, now_s + 600L, Some("0123456789abcdef")),
+    lin.first,
+  )
+  match g.grant(ws, station, dev_grant_s, None) {
+    Ok(_) => ()
+    Err(r) => panic("dev grant failed: " + r.message)
+  }
+
+  // Under matching (lin, rig_id_1), all 4 lookups allow
+  assert_true(is_none(g.refusal(ws, station, "sess-rig")), "matching owner/rig: refusal ok")
+  assert_true(is_none(g.station_refusal(ws, station)), "matching owner/rig: station_refusal ok")
+  assert_true(is_none(g.device_refusal(ws, station, "sess-any", "0123456789abcdef", false)), "matching owner/rig: device_open ok")
+  assert_true(is_none(g.device_refusal(ws, station, "sess-dev", "0123456789abcdef", false)), "matching owner/rig: device_grant ok")
+
+  // Owner changes to "mei" without clear_workspace -> ALL 4 lookups MUST refuse!
+  cur_owner[0] = "mei"
+  assert_true(!is_none(g.refusal(ws, station, "sess-rig")), "owner changed: grant_of MUST refuse")
+  assert_true(!is_none(g.station_refusal(ws, station)), "owner changed: station_refusal_detail MUST refuse")
+  assert_true(!is_none(g.device_refusal(ws, station, "sess-any", "0123456789abcdef", false)), "owner changed: device_open MUST refuse")
+  assert_true(!is_none(g.device_refusal(ws, station, "sess-dev", "0123456789abcdef", false)), "owner changed: device_grant_of MUST refuse")
+
+  // Rig ID changes to rig_id_2 (same owner "lin") -> ALL 4 lookups MUST refuse!
+  cur_owner[0] = "lin"
+  cur_rig_id[0] = rig_id_2
+  assert_true(!is_none(g.refusal(ws, station, "sess-rig")), "rig id changed: grant_of MUST refuse")
+  assert_true(!is_none(g.station_refusal(ws, station)), "rig id changed: station_refusal_detail MUST refuse")
+  assert_true(!is_none(g.device_refusal(ws, station, "sess-any", "0123456789abcdef", false)), "rig id changed: device_open MUST refuse")
+  assert_true(!is_none(g.device_refusal(ws, station, "sess-dev", "0123456789abcdef", false)), "rig id changed: device_grant_of MUST refuse")
+}
+
+test "r4_p1_b_load_failed_blocks_save_and_never_clobbers_disk" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 92, rc.lock_crypto)
+  let ws = "ws-r4-p1b"
+  let rig_id = hex_repeat("c1", 32)
+  let station = hex_repeat("d1", 32)
+  let now_s = 1796000200L
+  let now_ms = now_s * 1000L
+  let writes : Array[Int] = [0]
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_t : String) -> Result[Unit, String] {
+      writes[0] = writes[0] + 1
+      Ok(())
+    },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  // Seed owner chain before simulating failed reload, then reset write counter
+  match g.take_chain(ws, Some(lin.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("seed take_chain failed: " + r.message)
+  }
+  writes[0] = 0
+  g.load_failed = true
+
+  // settings MUST fail with IoError and NOT call write_text
+  let open_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")),
+    ("open", form::Json::Bool(true)),
+    ("seq", form::Json::Num(1.0)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match g.settings(ws, sign_rig_stmt(Kind::Settings, open_body, lin.first), None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "settings on load_failed MUST return IoError")
+    Ok(_) => panic("settings on load_failed MUST NOT succeed")
+  }
+  assert_true(writes[0] == 0, "settings on load_failed MUST call write_text 0 times")
+
+  // grant MUST fail with IoError and NOT call write_text
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let grant_s = sign_rig_stmt(
+    Kind::Grant,
+    make_grant_body("lin", ws, rig_id, station, "sess-1", "req-1", t, now_s, now_s + 600L, None),
+    lin.first,
+  )
+  match g.grant(ws, station, grant_s, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "grant on load_failed MUST return IoError")
+    Ok(_) => panic("grant on load_failed MUST NOT succeed")
+  }
+  assert_true(writes[0] == 0, "grant on load_failed MUST call write_text 0 times")
+
+  // revoke MUST fail with IoError and NOT call write_text
+  let rev_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")),
+    ("request", form::Json::Str("req-1")),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match g.revoke(ws, sign_rig_stmt(Kind::Revoke, rev_body, lin.first), None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "revoke on load_failed MUST return IoError")
+    Ok(_) => panic("revoke on load_failed MUST NOT succeed")
+  }
+  assert_true(writes[0] == 0, "revoke on load_failed MUST call write_text 0 times")
+}

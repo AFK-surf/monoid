@@ -1031,6 +1031,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             }
           }
           ctx.sync_rescue_trust_now()
+          let _ = sync_rig_workspace_memberships(ctx.cloud, st.core.rig, st.prev_rig_owners, (host_shim::wall_ms() / 1000L).to_double())
           st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)

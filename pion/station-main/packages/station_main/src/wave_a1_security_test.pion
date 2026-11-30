@@ -2063,3 +2063,89 @@ test "r3_p1_5_workspace_leave_and_rejoin_clears_old_open_and_grants_without_touc
   test_wd_assert(core.rig.grants.refusal("ws-a", peer_st, "sess-a") is Some(_), "ws-a old grant MUST NOT resurrect after re-enroll")
   test_wd_assert(core.rig.grants.refusal("ws-b", peer_st, "sess-b") is None, "ws-b grant MUST still be intact")
 }
+
+test "r4_p1_a_offline_rig_leave_clears_residual_disk_grants_on_reconcile" {
+  let now_ms = 1796000400000L
+  let now_s = 1796000400L
+  let (lin_seed, lin_pub, _) = test_wd_seed(141)
+  let (_, st_pub, _) = test_wd_seed(142)
+  let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
+    station_cloud::Joined::{
+      workspace: ws, workspace_name: ws, workspace_emoji: None, workspace_icon: None,
+      name: "MixedR4", locked: false, peers: [], revocations: [], rigs: None, ways: None, rig: rig_opt,
+    }
+  }
+  let rig_a_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
+  let cs = station_cloud::CloudState::{
+    provider: None, origin: "https://app.still.fail", station: st_pub, workspace: "ws-home",
+    workspace_name: "Home", workspace_emoji: None, workspace_icon: None, name: "MixedR4",
+    relay_url: "https://r.example", relay_urls: ["https://r.example"], stillfail_relays: None,
+    relay_entries: [], relay_entry_targets: Map::new(), mesh_relays: None,
+    grant_keys: base_codec::json_obj([]), peers: [], revocations: [], gateway_keys: None,
+    removed_at: None, removed_code: None,
+    joined: [make_joined("ws-offline", Some(rig_a_lin))],
+    rigs: [], ways: None, rig: None, rig_pending: Map::new(), full_pending: Map::new(), rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/r4p1a", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/r4p1a", fs)
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: st_pub, station_build: "0.1.0", data_dir: "/r4p1a", drive_roots: [], drive_protected: [],
+    assets_dir: "/r4p1a/assets", runner_bin: "", mcp_port: 0, home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"], rig_workspaces: ["ws-offline"],
+    rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
+  }
+  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+    cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
+  )
+  wire_whole_rig_persistence(core, cloud, station_ops::MemFs::new().ops(), "/r4p1a", "/", 99)
+
+  // Seed open setting for ws-offline while it was a rig
+  let open_off = wa1_make_rig_stmt(
+    lin_seed, lin_pub, station_rig::Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("ws-offline")), ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(1.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+  )
+  test_wd_assert(core.rig.grants.settings("ws-offline", open_off, Some([lin_gen])) is Ok(_), "open ws-offline")
+
+  // Simulate station restart after ws-offline left rig mode while station was offline:
+  // `cloud.state.joined` no longer has rig for ws-offline, AND `prev_rig_owners` is freshly snapshotted (empty)!
+  match cloud.state {
+    Some(st) => st.joined[0] = make_joined("ws-offline", None)
+    None => ()
+  }
+  let fresh_prev_owners = snapshot_rig_owners(cloud, now_s.to_double())
+  test_wd_assert(!fresh_prev_owners.contains("ws-offline"), "fresh prev_rig_owners must not have ws-offline")
+
+  // Reconcile when not held -> MUST sweep residual ws-offline grants!
+  let cleared = sync_rig_workspace_memberships(cloud, core.rig, fresh_prev_owners, now_s.to_double())
+  test_wd_assert(cleared.length() == 1 && cleared[0] == "ws-offline", "residual ws-offline MUST be cleared")
+
+  // If ws-offline later re-enrolls with same owner, old open setting MUST NOT resurrect!
+  match cloud.state {
+    Some(st) => st.joined[0] = make_joined("ws-offline", Some(rig_a_lin))
+    None => ()
+  }
+  let _ = sync_rig_workspace_memberships(cloud, core.rig, fresh_prev_owners, now_s.to_double())
+  test_wd_assert(!core.rig.grants.open("ws-offline"), "ws-offline old open MUST NOT resurrect after offline leave + re-enroll")
+}
+
+test "r4_p2_lock_out_of_word_distinguishes_equal_length_chains" {
+  let e1 = form::Json::Obj([("sig", form::Json::Str("sig-aaa")), ("prev", form::Json::Str("h0"))])
+  let e2 = form::Json::Obj([("sig", form::Json::Str("sig-bbb")), ("prev", form::Json::Str("h0"))])
+  let kl1 = station_cloud::KeptLock::{ entries: [e1], aside: [], state: None }
+  let kl2 = station_cloud::KeptLock::{ entries: [e2], aside: [], state: None }
+  let p1 = form::Json::Obj([("sig", form::Json::Str("psig-1"))])
+  let p2 = form::Json::Obj([("sig", form::Json::Str("psig-2"))])
+  let w1 = lock_out_of_word("ws-same", kl1, 1L, [("person-a", [p1])])
+  let w2 = lock_out_of_word("ws-same", kl2, 1L, [("person-a", [p1])])
+  let w3 = lock_out_of_word("ws-same", kl1, 1L, [("person-a", [p2])])
+  test_wd_assert(w1 != w2, "equal-length workspace lock chains with different tail MUST have different cache keys")
+  test_wd_assert(w1 != w3, "equal-length person chains with different tail MUST have different cache keys")
+}
