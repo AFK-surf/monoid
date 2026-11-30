@@ -344,6 +344,7 @@ struct WinMediaCache {
     for (auto &pa : pending_async) {
       pa.op->cb_read = 0;
       pa.op->hr = MF_E_OPERATION_CANCELLED;
+      pa.result->SetStatus(pa.op->hr);
       to_invoke.push_back(pa.result);
     }
     pending_async.clear();
@@ -361,6 +362,7 @@ struct WinMediaCache {
       if (it->owner == owner) {
         it->op->cb_read = 0;
         it->op->hr = MF_E_OPERATION_CANCELLED;
+        it->result->SetStatus(it->op->hr);
         to_invoke.push_back(it->result);
         it = pending_async.erase(it);
       } else {
@@ -592,7 +594,10 @@ class WinByteStream : public IMFByteStream, public IMFAttributes {
     }
     LeaveCriticalSection(&cache->mu);
     if (notify) cache->schedule_notify();
-    if (complete_now) MFInvokeCallback(result.Get());
+    if (complete_now) {
+      result->SetStatus(op->hr);
+      MFInvokeCallback(result.Get());
+    }
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE EndRead(IMFAsyncResult *pResult, ULONG *pcbRead) override {
@@ -669,6 +674,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
     if (closed) {
       it->op->cb_read = 0;
       it->op->hr = MF_E_OPERATION_CANCELLED;
+      it->result->SetStatus(it->op->hr);
       ready_results.push_back(it->result);
       it = pending_async.erase(it);
       continue;
@@ -676,6 +682,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
     if (failed) {
       it->op->cb_read = 0;
       it->op->hr = E_FAIL;
+      it->result->SetStatus(it->op->hr);
       ready_results.push_back(it->result);
       it = pending_async.erase(it);
       continue;
@@ -683,6 +690,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
     if (total >= 0 && (int64_t)it->off >= total) {
       it->op->cb_read = 0;
       it->op->hr = S_OK;
+      it->result->SetStatus(S_OK);
       ready_results.push_back(it->result);
       it = pending_async.erase(it);
       continue;
@@ -694,6 +702,7 @@ inline void WinMediaCache::collect_ready_async_locked(std::vector<ComPtr<IMFAsyn
       if (it->owner && it->owner->pos == it->off) it->owner->pos = it->off + got;
       it->op->cb_read = (ULONG)got;
       it->op->hr = S_OK;
+      it->result->SetStatus(S_OK);
       ready_results.push_back(it->result);
       it = pending_async.erase(it);
       continue;
@@ -1555,9 +1564,10 @@ static void win_player_start_engine(View *v, bool force_muted = false) {
   std::wstring url = win_player_url_for_mime(v->mime);
   p->stream.Attach(new WinByteStream(p->cache, v->mime, url));
   BSTR bstr = SysAllocString(url.c_str());
+  // SetSourceFromByteStream starts loading the byte stream directly; calling Load() afterwards
+  // discards the byte stream and attempts to reload `bstr` via IMFSourceResolver::CreateObjectFromURL.
   hr = p->engine_ex->SetSourceFromByteStream(p->stream.Get(), bstr);
   SysFreeString(bstr);
-  if (SUCCEEDED(hr)) hr = p->engine->Load();
   if (FAILED(hr)) {
     fail(v, "Media Foundation could not load media stream", hr);
     return;
