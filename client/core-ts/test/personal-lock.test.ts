@@ -1107,20 +1107,36 @@ test("a read of all the stations begun and not answered yet: the one before it, 
   }
 });
 
-test("a read of one station alone that it does not answer asks the cloud nothing", async () => {
-  const c = cloud();
-  const a = device(c, "a");
-  const st = heldReads(null);
-  const p = device(c, "p", st.at);
+test("a read of one station alone never says the person has no lock, whether it answers none or the cloud does in its place", async () => {
+  for (const scoped of [null, [] as Entry[][]]) {
+    const c = cloud();
+    const p = device(c, "p", heldReads(scoped).at);
+    try {
+      assert.equal(await p.runner.run(p.lock.refresh(SUB, STATION)), null);
+      assert.deepEqual([p.lock.heardNone(SUB), p.lock.heardNone(SUB, true)], [false, false], JSON.stringify(scoped));
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+});
+
+test("a read begun in the background while turning it on reads all the stations: the act goes by its own read, and begins", async () => {
+  const st = heldReads();
+  const p = device(cloud(), "p", st.at);
   try {
-    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-    const asked = c.say.asked;
-    await p.runner.run(p.lock.refresh(SUB, STATION));
-    assert.equal(c.say.asked, asked, "the cloud not asked");
-    assert.equal(p.lock.standing(SUB), "none");
-    assert.equal(p.lock.heardNone(SUB), false);
+    const out: { done?: unknown } = {};
+    p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void (out.done = r._tag)));
+    await p.host.time.pass(10);
+    // (a station's event meanwhile: another read of them all, its answer not in yet)
+    p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    assert.equal(st.asked.length, 2);
+    st.answer(0, []);
+    await p.host.time.pass(10);
+    assert.equal(out.done, "Success");
+    assert.equal(p.lock.standing(SUB), "member");
+    st.answer(1, [p.lock.entries(SUB)]);
   } finally {
-    a.runner.shutdown();
     p.runner.shutdown();
   }
 });
