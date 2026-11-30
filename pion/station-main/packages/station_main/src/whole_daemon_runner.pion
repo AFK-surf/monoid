@@ -1763,6 +1763,31 @@ pub struct HandoverControlOutcome {
   pub carry_failed_msg : Option[String]
 }
 
+/// How an asynchronous handover ended:
+/// - `Written`: `handover.json` is written; this station stops and the next takes over from it;
+/// - `AbortedKeepServing`: refused while this station could still serve (the entrances still come here): it thaws
+///   and serves on, nothing written, nothing stopped;
+/// - `FailedRetire`: the launcher already sent the entrances to the next station: nothing written, this station
+///   stops with every runner alive (`TakeoverFailed` signals none) so the next one recovers them cold.
+pub enum HandoverResult {
+  Written
+  AbortedKeepServing(String)
+  FailedRetire(String)
+}
+
+pub fn resolve_handover_result_outcome(r : HandoverResult) -> HandoverControlOutcome {
+  match r {
+    HandoverResult::Written => resolve_handover_start_outcome(Ok(()))
+    HandoverResult::FailedRetire(msg) => resolve_handover_start_outcome(Err(msg))
+    HandoverResult::AbortedKeepServing(_) => HandoverControlOutcome::{
+      should_stop: false,
+      handover_stopping: false,
+      handover_failed: false,
+      carry_failed_msg: None,
+    }
+  }
+}
+
 pub fn resolve_handover_start_outcome(res : Result[Unit, String]) -> HandoverControlOutcome {
   match res {
     Ok(_) => HandoverControlOutcome::{

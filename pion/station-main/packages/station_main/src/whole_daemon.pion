@@ -13073,7 +13073,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
           st.drive_rpc_puts.clear()
           st.rig_put_streams.clear()
           st.mcp_srv.close_with_callbacks(st.mcp_cb)
-          st.sessions_host.shutdown(ctx.shutdown_reason())
+          st.sessions_host.shutdown(ctx.shutdown_reason(), log=fn(m : String) -> Unit { ctx.log(m) })
 
           // Cleanly stop all Wave 16C/17E edge OS adapters with zero orphan processes / leaked FDs.
           st.managed_mcp.shutdown(host_shim::now_ms())

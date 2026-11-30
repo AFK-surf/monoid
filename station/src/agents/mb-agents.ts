@@ -159,6 +159,9 @@ export class AgentsHost {
   }
 
   #said(said: Json) {
+    // (said only to a host that asked `confirmAttach`, as the Pion station does to hold `Ready` until the socket is
+    // read; this host never asks it, so one that comes is nothing to it)
+    if (typeof said?.attached === "number") return;
     if (typeof said?.ownReplayed === "number") {
       const r = this.#ownReplays.get(said.ownReplayed);
       this.#ownReplays.delete(said.ownReplayed);

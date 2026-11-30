@@ -17,7 +17,7 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 | Direction | Category | Exact Count | Notes |
 |---|---|---:|---|
 | Worker → Host | Actor-side envelope frames | **9** | `ready` (no `active`/`seen`), `quiet`, `changes`, `after`, `cancel`, `mirror`, `returned`, `rpc`, `tell` |
-| Worker → Host | Agents stdout frames | **8** | `lines` (supports `{"bytes":N}` binary body), `exit`, `closed`, `left`, `ended`, `frozen`, `replayed`, `ownReplayed` |
+| Worker → Host | Agents stdout frames | **9** | `lines` (supports `{"bytes":N}` binary body), `exit`, `closed`, `left`, `ended`, `frozen`, `replayed`, `ownReplayed`, `attached` (sent once a runner socket the host asked to attach with `confirm` has connected, so hot and cold recovery wait on both the socket and the actor before `Ready`) |
 | Worker → Host | Actor `store.*` RPCs | **27** | 26 handled locally on SQLite (`actor_store.pion`) when `db != null`; `latestThread` always RPC; all 27 may cross RPC when `db == null` |
 | Worker → Host | Actor `deps.*` RPCs | **20** | Reflection channel over `SessionDeps` |
 | Worker → Host | Actor `agent.*` RPCs | **13** | 6 explicit host cases + 7 `AgentSession` methods |

@@ -268,6 +268,9 @@ export type HubOptions = {
 
 /// The handover file, in the data directory.
 export const handoverFile = (dataDir: string) => join(dataDir, "run", "handover.json");
+/// The most of a handover file a Pion station reads or writes (`station_sessions_host::HANDOVER_MAX_BYTES`): one over
+/// it is still written and read here, told in the log, the Pion side taking its sessions up cold instead.
+export const HANDOVER_MAX_BYTES = 256 * 1024 * 1024;
 
 /// A message refused, unrecorded, by a station handing its chats of that workspace to another (Hub `quiet`).
 export class Retiring extends Error {
@@ -1001,16 +1004,29 @@ export class Hub {
       else actor.close();
     }
     const sessions: Snapshot[] = await Promise.all(taking);
+    // Written out before the actors' program is let go: a snapshot that cannot be written (it does not serialize)
+    // fails the handover while its processes are still read here, thawed again, instead of after they are gone.
+    const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+    const handed: Handover = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
+    let text: string;
+    try {
+      text = JSON.stringify(handed);
+    } catch (error) {
+      for (const d of frozen) d.thaw?.();
+      this.release("drain");
+      throw error;
+    }
+    const bytes = Buffer.byteLength(text);
+    if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station reads; it takes the sessions up cold", { bytes, most: HANDOVER_MAX_BYTES });
     await this.actorsProgram?.close();
     for (const driver of this.drivers.values()) driver.detach();
     // The next station attaches to their runners once this file is there: every ack is in by then.
     await allLeft();
     this.stopTimers();
-    const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
-    const handed: Handover = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
     const file = handoverFile(this.config().dataDir);
     await mkdir(join(file, ".."), { recursive: true });
-    await writeFile(file, JSON.stringify(handed));
+    log.info("hub", "writing the handover file", { bytes });
+    await writeFile(file, text);
     log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
     return handed;
   }
@@ -1037,6 +1053,9 @@ export class Hub {
     if (text !== null) {
       try {
         if (text instanceof Error) throw text;
+        const bytes = Buffer.byteLength(text);
+        log.info("hub", "reading the handover file", { bytes });
+        if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
         handed = JSON.parse(text);
       } catch (error) {
         log.warn("hub", "the handover file does not read; sessions resume the usual way", { error: (error as Error).message });

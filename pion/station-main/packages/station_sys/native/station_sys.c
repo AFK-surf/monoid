@@ -3534,7 +3534,7 @@ int32_t sts_write_at_put_under_nofollow(
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         sts_win_close_handles(parents, n_parents);
-        return sts_win_map_error(err);
+        return sts_win_map_err(err);
     }
     BY_HANDLE_FILE_INFORMATION info;
     int valid = GetFileInformationByHandle(h, &info)

@@ -130,7 +130,7 @@ test "whitelist parity: every frozen Actors, Agents, #live, #jobs, and #remote o
   json_str_array_eq(inbound_remote_calls(), extract_str_arr(root, ["inbound", "calls", "remote"]), "inbound.calls.remote")
 
   expect(outbound_actor_envelopes().length() == 9, "9 actor envelopes")
-  expect(outbound_agent_frames().length() == 8, "8 agent frames")
+  expect(outbound_agent_frames().length() == 9, "9 agent frames")
   expect(actor_store_rpcs().length() == 27, "27 store rpcs")
   expect(actor_store_local_sqlite_rpcs().length() == 26, "26 local sqlite store rpcs")
   expect(actor_deps_rpcs().length() == 20, "20 deps rpcs")

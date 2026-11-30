@@ -5,14 +5,15 @@ import "base_codec"
 import "nodepath"
 import "station_sys"
 
-/// Symmetric maximum size for `<data>/run/handover.json` shared by both writer pre-check and reader cap (16 MiB).
-pub let HANDOVER_MAX_BYTES : Int64 = 16777216L
+/// Symmetric maximum size for `<data>/run/handover.json` shared by both writer pre-check and reader cap (256 MiB:
+/// far above any legitimate snapshot Node writes, still a bound on what a successor reads into memory).
+pub let HANDOVER_MAX_BYTES : Int64 = 268435456L
 
 /// Validate encoded `handover.json` payload size against `HANDOVER_MAX_BYTES` BEFORE stopping the predecessor worker.
 pub fn validate_handover_file_size(raw : String) -> Result[Unit, String] {
   let n = raw.to_bytes().length().to_int64()
   if n > HANDOVER_MAX_BYTES {
-    return Err("handover.json exceeds 16 MiB limit (" + n.to_string() + " bytes)")
+    return Err("handover.json exceeds 256 MiB limit (" + n.to_string() + " bytes)")
   }
   Ok(())
 }
@@ -43,7 +44,7 @@ pub fn HandoverFs::live(sep : String = "/") -> HandoverFs {
         Err(-2) => Ok(None)
         Err(-3) => Err("permission denied: " + path)
         Err(-5) => Err("refused symlink or non-regular file: " + path)
-        Err(-6) => Err("file too large (> 16 MiB): " + path)
+        Err(-6) => Err("file too large (> 256 MiB): " + path)
         Err(rc) => Err("io error reading " + path + " (" + rc.to_string() + ")")
       }
     },

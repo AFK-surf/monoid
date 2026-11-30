@@ -111,6 +111,28 @@ pub struct HostedProcess {
   mut turn_pumping : Bool
 }
 
+/// Run `cb` once the worker confirmed (`attached`) or refused (`closed` / `exit` before it) this process's runner
+/// socket; at once when that already happened. Every waiter is kept: several sessions recovering on one shared host
+/// all wait on its one connection.
+pub fn HostedProcess::when_attached(self : HostedProcess, cb : (Result[Unit, String]) -> Unit) -> Unit {
+  if self.attach_confirmed {
+    cb(Ok(()))
+    return
+  }
+  if self.gone {
+    cb(Err("runner gone before attach"))
+    return
+  }
+  let prev = self.on_attached
+  self.on_attached = Some(fn(res : Result[Unit, String]) -> Unit {
+    match prev {
+      Some(p) => p(res)
+      None => ()
+    }
+    cb(res)
+  })
+}
+
 /// Enqueue an async task on this process's strict FIFO `in_turn` queue.
 /// Runs immediately if idle; otherwise waits until all preceding tasks invoke their `finish` callback.
 pub fn HostedProcess::in_turn(self : HostedProcess, task : (() -> Unit) -> Unit) -> Unit {

@@ -1408,6 +1408,8 @@ test "w3-a2-r5: CodexSharedHost multi-cwd sharing, exact OS birth, cancelOpen ID
     ready: true,
     draining: false,
     keep: 4096L,
+    read_to: 4096L,
+    turn_from: Map::new(),
     init_rpc_id: "1",
     init_state: HandshakeState::Ready,
     init_waiters: [],
