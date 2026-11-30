@@ -346,3 +346,61 @@ test("this station's statistics read for its Comma connect, in the background, l
     assert.ok(settled.every((s) => s.status === "fulfilled"));
   }
 });
+
+test("concurrent openJobs reads for the same workspace coalesce into one reader call, isolate aborts, and reset on writes", { timeout: 30_000 }, async () => {
+  const { readers, state, args, started, open } = gated(2);
+  const wsA = { workspace: "ws-a", home: true };
+  const wsB = { workspace: "ws-b", home: true };
+  const abortOne = new AbortController();
+  const asked: Promise<string>[] = [
+    readers.read("openJobs", { ...args(true), viewer: wsA, chats: false }, "en", { signal: abortOne.signal }),
+    readers.read("openJobs", { ...args(true), viewer: wsA, chats: false }, "en"),
+    readers.read("openJobs", { ...args(true), viewer: wsA, chats: false }, "zh"),
+  ];
+  let settled: PromiseSettledResult<string>[];
+  try {
+    await started(1);
+    // Aborting one waiter must reject only that waiter and keep the shared read alive for the others.
+    abortOne.abort();
+    await assert.rejects(asked[0]!, /read cancelled/);
+    // A different workspace runs independently rather than joining ws-a's in-flight read.
+    asked.push(readers.read("openJobs", { ...args(false), viewer: wsB, chats: false }, "en"));
+    await started(2);
+    assert.equal(await asked[3], "{}");
+    // A store write (`checkpointSoon`) invalidates the in-flight key so a new caller reads a fresh snapshot.
+    readers.checkpointSoon();
+    asked.push(readers.read("openJobs", { ...args(false), viewer: wsA, chats: false }, "en"));
+    await started(3);
+    assert.equal(await asked[4], "{}");
+    assert.equal(Atomics.load(state, 0), 3, "three ws-a callers shared one read, plus ws-b and post-write read");
+  } finally {
+    settled = await open(asked);
+  }
+  assert.deepEqual(settled.map((s) => s.status), ["rejected", "fulfilled", "fulfilled", "fulfilled", "fulfilled"]);
+});
+
+test("aborting every waiter of a coalesced openJobs read cancels the underlying read", { timeout: 30_000 }, async () => {
+  const { readers, state, args, started, open } = gated(1);
+  const viewer = { workspace: "ws-a", home: true };
+  const c1 = new AbortController();
+  const c2 = new AbortController();
+  const asked = [
+    readers.read("openJobs", { ...args(true), viewer, chats: false }, "en", { signal: c1.signal }),
+    readers.read("openJobs", { ...args(true), viewer, chats: false }, "en", { signal: c2.signal }),
+  ];
+  let settled: PromiseSettledResult<string>[];
+  try {
+    await started(1);
+    c1.abort();
+    c2.abort();
+    await assert.rejects(asked[0]!, /read cancelled/);
+    await assert.rejects(asked[1]!, /read cancelled/);
+    asked.push(readers.read("thread", args(false), "en"));
+    await started(2);
+    assert.equal(await asked[2], "{}");
+  } finally {
+    settled = await open(asked);
+  }
+  assert.deepEqual(settled.map((s) => s.status), ["rejected", "rejected", "fulfilled"]);
+  assert.equal(Atomics.load(state, 0), 2, "only one coalesced openJobs started and was cancelled when all waiters aborted");
+});

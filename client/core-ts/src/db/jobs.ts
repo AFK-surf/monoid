@@ -72,22 +72,29 @@ export class JobsStore {
     this.#env.tell({ topic: "job", station, id });
   }
 
-  /// A job as an event has it: as it is now, among the open ones while it is open (with the chat the list said).
-  /// Answers whether it is open and the list does not have it (which chat it is in is the station's to say).
+  /// A job as an event has it: as it is now, among the open ones while it is open (with any chat a station from
+  /// before said; otherwise views name it from the sidebar). Newly open jobs are placed directly once the station's
+  /// open list has been loaded, avoiding a full `/jobs?chats=0` re-read across every connected client.
   putJob(station: string, job: J, open: boolean): boolean {
     const id = idText(get(job, "id"));
     if (id === null) return false;
-    let unknown = false;
     this.#env.write(() => {
       const r = this.#env.sql.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [station, id])[0];
       const json = JSON.stringify(job);
       const wasOpen = r?.[3] === 1;
-      const nowOpen = open && wasOpen ? 1 : 0;
-      if (open && !wasOpen) unknown = this.#env.listed(station, "jobs");
+      const nowOpen = open && (wasOpen || this.#env.listed(station, "jobs")) ? 1 : 0;
       if (r && r[1] === json && (r[3] as number) === nowOpen) return;
-      this.#putJobRow(station, id, json, (r?.[2] as string | null | undefined) ?? null, nowOpen, (r?.[0] as number | undefined) ?? 0, str(get(job, "session")));
+      let ord: number;
+      if (nowOpen === 1 && !wasOpen) {
+        const minRow = this.#env.sql.all("SELECT MIN(ord) FROM job WHERE station = ? AND open = 1", [station])[0];
+        const minOrd = typeof minRow?.[0] === "number" ? minRow[0] : null;
+        ord = minOrd === null ? 0 : minOrd - 1;
+      } else {
+        ord = (r?.[0] as number | undefined) ?? 0;
+      }
+      this.#putJobRow(station, id, json, (r?.[2] as string | null | undefined) ?? null, nowOpen, ord, str(get(job, "session")));
     });
-    return unknown;
+    return false;
   }
 
   /// A job gone from its station (`job-removed`): its row let go of, off the open ones at once. Answers whether it was
