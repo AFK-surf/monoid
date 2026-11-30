@@ -71,14 +71,15 @@ export async function pinMoved(cloud: Cloud, call: PeerCall, ws: string, peers: 
 function keep(cloud: Cloud, w: string | null, ws: string, entries: Entry[], logs: unknown[][], bodies: unknown[]): void {
   cloud.takeLock(entries, w);
   const chains = personChainsOf(cloud);
-  // (each log as any is, past CHAINS_A_PERSON refused; then, the bodies taken, those the state is made of (`needs`)
-  // taken past it, and the bodies they commit to: only the state's logs, never all a peer lists)
+  // (each log as any is, past CHAINS_A_PERSON refused, no room spent yet; then, the bodies taken, those the state is
+  // made of (`needs`) taken past it, the others as any is, room spent where granted, and the bodies they commit to:
+  // only the state's logs past the cap, never all that is listed, and no room spent on one that never counts)
   const refused: unknown[][] = [];
   for (const log of logs) {
     const sub = subOf(log);
     if (sub === null) continue;
     try {
-      chains.take(hashOf(log[0] as Entry), sub, log as Entry[], ws, true);
+      chains.take(hashOf(log[0] as Entry), sub, log as Entry[], ws, true, false, false);
     } catch (e) {
       if (!(e instanceof PersonFull)) throw e;
       refused.push(log);
@@ -87,9 +88,14 @@ function keep(cloud: Cloud, w: string | null, ws: string, entries: Entry[], logs
   cloud.takeBodies(w, bodies);
   if (refused.length === 0) return;
   const needed = cloud.needs(w);
-  const theirs = refused.filter((log) => needed.has(hashOf(log[0] as Entry)));
-  for (const log of theirs) chains.take(hashOf(log[0] as Entry), subOf(log)!, log as Entry[], ws, true, true);
-  if (theirs.length > 0) cloud.takeBodies(w, bodies);
+  for (const log of refused) {
+    try {
+      chains.take(hashOf(log[0] as Entry), subOf(log)!, log as Entry[], ws, true, needed.has(hashOf(log[0] as Entry)));
+    } catch (e) {
+      if (!(e instanceof PersonFull)) throw e;
+    }
+  }
+  cloud.takeBodies(w, bodies);
 }
 
 /// A moved chain an owner's device brings a station that pins no lock of workspace `ws` (POST /lock, mesh/serve.ts

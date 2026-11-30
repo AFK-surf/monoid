@@ -250,7 +250,9 @@ export class PersonChains {
   /// off it may be connected still). Throws why where the rules find no chain (its genesis not among them).
   /// `uncapped`: a log a state checked whole is made of (a moved chain pinned with its logs and bodies, moved-pin.ts),
   /// taken past `CHAINS_A_PERSON` too.
-  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false): PersonTook {
+  /// `spendRoom` false: past the cap refused whatever room is granted (a log taken before what decides whether it counts
+  /// is known, moved-pin.ts `keep`).
+  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false, spendRoom = true): PersonTook {
     const had = this.#kept.get(genesis);
     // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept; judged once the rules
     // took it, so what does not hold is told so)
@@ -262,7 +264,7 @@ export class PersonChains {
     const t = keep(was, entries, personRules(genesis, `person:${sub}`));
     if (stop !== null) t.off.push(stop);
     if (t.kept.entries.length === 0) return { chain: had ?? [], taken: 0, off: t.off, on: false };
-    if (past && this.roomOf(sub) === 0) throw new PersonFull(sub);
+    if (past && (!spendRoom || this.roomOf(sub) === 0)) throw new PersonFull(sub);
     if (past) {
       const left = this.roomOf(sub) - 1;
       if (left > 0) this.#room.set(sub, left);

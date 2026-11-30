@@ -2420,6 +2420,12 @@ function heardTail(inner: Inner, ws: string, raw: unknown): void {
 /// A station's refusal of `sub`'s own lock as it is brought, said: one keeping as many locks of theirs as it keeps
 /// (`person_full`, station/src/mesh/person-chains.ts `CHAINS_A_PERSON`) names the station and the step its owner takes
 /// there; any other is a lock at odds, `lock_refused`, as the station said it.
+/// The refusal said of what stations answered: one keeping as many of the person's locks as it keeps first (its step
+/// is the one the person can take), else the first lock at odds.
+function refusalOf<A>(answers: Result.Result<A, CoreError>[]): Result.Result<A, CoreError> | undefined {
+  return answers.find((r) => r._tag === "Failure" && r.failure.code === "person_full") ?? answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+}
+
 function personRefusal(e: CoreError): CoreError {
   return e.code === "person_full" ? e : new CoreError("lock_refused", e.message, 409);
 }
@@ -2511,7 +2517,7 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
       for (const e of chain) shown.add(hashOf(e));
       return Effect.succeed(took);
     }
-    const refused = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+    const refused = refusalOf(answers);
     return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(refused.failure)) : Effect.succeed(0);
   };
   if (within === undefined) return Effect.flatMap(answering, decide);
@@ -2668,7 +2674,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           personShownOf(inner).shown.set(sub, shown);
           for (const e of chain) shown.add(hashOf(e));
         }
-        const refusedRes = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+        const refusedRes = refusalOf(answers);
         const refused = refusedRes !== undefined && refusedRes._tag === "Failure" ? personRefusal(refusedRes.failure) : null;
         return Effect.succeed({ took, asked: asked.length, refused });
       };
@@ -2690,7 +2696,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
         // Refused where it was heard (another device's entry got there first): said so, as the cloud's refusal was.
         // Else none took it (0), or none could be asked (null: they are none, a person's lock no station keeps).
-        const refused = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+        const refused = refusalOf(answers);
         return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(refused.failure)) : Effect.succeed(asked.length === 0 ? null : 0);
       };
       if (within === undefined) return Effect.flatMap(answering, decide);

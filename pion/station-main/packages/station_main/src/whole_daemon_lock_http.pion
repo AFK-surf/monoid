@@ -375,6 +375,7 @@ fn lock_http_take_person_chain(
   now_secs : Double,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool],
   uncapped : Bool = false,
+  spend_room : Bool = true,
 ) -> Result[(String, Array[form::Json], Bool, Array[station_cloud::OffChain], Bool), (Int, String)] {
   if incoming.length() == 0 {
     return Err((409, "chain: expected non-empty entry array"))
@@ -444,7 +445,7 @@ fn lock_http_take_person_chain(
   }
   let on_chosen = entries_all_on_chain(chosen, valid_entries)
   let mut cleared_dk = false
-  match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs, uncapped=uncapped) {
+  match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs, uncapped=uncapped, spend_room=spend_room) {
     Ok(_) => {
       // P1-1: Copy-on-write candidate snapshot -> persist FIRST -> swap ONLY on commit success.
       let dk_cand = device_keys.clone()
@@ -692,12 +693,17 @@ pub fn handle_whole_lock_root(
         Ok(_) => ()
         Err(e) => return (station_api::json_error(403, e), false)
       }
+      // (1:1 with moved-pin.ts `keep`: each log as any is, past PERSON_CHAINS_A_PERSON refused, no room spent yet; then,
+      // the bodies taken, those the state is made of taken past it, the others as any is, and the bodies again)
+      let refused : Array[(String, Array[form::Json])] = []
       for li in 0..<logs_arr.length() {
         let log_entries = logs_arr[li]
         match person_sub_of_entries(log_entries) {
           Some(psub) => {
-            // (the state checked whole: its logs taken past PERSON_CHAINS_A_PERSON too, 1:1 with moved-pin.ts `keep`)
-            let _ = lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared, uncapped=true)
+            match lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared, spend_room=false) {
+              Err((_, msg)) => if msg == PERSON_FULL { refused.push((psub, log_entries)) }
+              Ok(_) => ()
+            }
           }
           None => ()
         }
@@ -705,6 +711,18 @@ pub fn handle_whole_lock_root(
       match lock_http_bodies_taken(cloud, ws_opt, bodies_arr, now_secs) {
         Ok(_) => ()
         Err(e) => return (station_api::json_error(500, "not kept on this station, try again: " + e), true)
+      }
+      if refused.length() > 0 {
+        let needed = workspace_needed_person_geneses(cloud, eff_ws, now_secs)
+        for ri in 0..<refused.length() {
+          let (psub, log_entries) = refused[ri]
+          let g = station_cloud::hash_of_entry(log_entries[0])
+          let _ = lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared, uncapped=needed.contains(g))
+        }
+        match lock_http_bodies_taken(cloud, ws_opt, bodies_arr, now_secs) {
+          Ok(_) => ()
+          Err(e) => return (station_api::json_error(500, "not kept on this station, try again: " + e), true)
+        }
       }
       let resp = form::Json::Obj([
         ("taken", form::Json::Num(entries.length().to_double())),
