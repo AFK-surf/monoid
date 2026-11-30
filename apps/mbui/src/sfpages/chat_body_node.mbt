@@ -2417,12 +2417,21 @@ fn chat_body_row(
           Sent(s) => s
           _ => @sfbase.elsewhere_of({})
         }
-        sent_elsewhere_node(p, src, here, @signals.untracked(key), side, top, fn() {
-          match entry() {
-            Sent(s) => s
-            _ => s0
-          }
-        })
+        sent_elsewhere_node(
+          p,
+          src,
+          here,
+          @signals.untracked(key),
+          side,
+          top,
+          fn() {
+            match entry() {
+              Sent(s) => s
+              _ => s0
+            }
+          },
+          core~,
+        )
         |> ignore
       }
       KState => {

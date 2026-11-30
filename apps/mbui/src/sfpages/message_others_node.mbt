@@ -225,8 +225,9 @@ fn sent_elsewhere_node(
   side : () -> Double,
   top : () -> Double,
   s : () -> Elsewhere,
+  core? : @settings.Core? = None,
 ) -> MessageRowNode {
-  message_row_frame_node(v, fn() { key }, side, top, fn(m) { sent_elsewhere_body(m, src, here, key, s) })
+  message_row_frame_node(v, fn() { key }, side, top, fn(m) { sent_elsewhere_body(m, src, here, key, s, core~) })
 }
 
 ///|
@@ -234,7 +235,14 @@ fn sent_elsewhere_node(
 /// Entry::id). Its words, where it has any, are what is read in it and picked of it (of its key, as an agent's are);
 /// a link in them held (or right clicked) its menu. No link's card nor a chat's title for a bare link: what was said
 /// elsewhere comes with neither (Elsewhere has no `links`), as the old row had none.
-fn sent_elsewhere_body(v : @view.View, src : Source, here : MessageNodeHere, key : String, s : () -> Elsewhere) -> Unit {
+fn sent_elsewhere_body(
+  v : @view.View,
+  src : Source,
+  here : MessageNodeHere,
+  key : String,
+  s : () -> Elsewhere,
+  core? : @settings.Core? = None,
+) -> Unit {
   let surface = fn() {
     match s().place {
       Some(p) => p.surface
@@ -304,8 +312,59 @@ fn sent_elsewhere_body(v : @view.View, src : Source, here : MessageNodeHere, key
           fn() { "" },
         )
       }
+      match core {
+        Some(core) =>
+          b.show(
+            fn() {
+              match s().card {
+                Some({ kind: "login", login, .. }) => login != ""
+                _ => false
+              }
+            },
+            fn(p) { elsewhere_login_node(p, here, core, s) },
+          )
+        None => ()
+      }
     },
   )
+  |> ignore
+}
+
+///|
+/// A login card posted with an external-thread message (e.g. a Comma Task or Slack thread), rendered with the same
+/// live login card node as an in-chat post so the person can complete it right in the app.
+fn elsewhere_login_node(
+  v : @view.View,
+  here : MessageNodeHere,
+  core : @settings.Core,
+  s : () -> Elsewhere,
+) -> Unit {
+  let login = fn() {
+    let card = s().card
+    let id = card.map(fn(c) { c.login }).unwrap_or("")
+    let other = card.map(fn(c) { c.station }).unwrap_or("")
+    (@sfbase.card_login_station(here.station, other), id)
+  }
+  v.box(fn(b) {
+    @sf.style_node(b, fn() { decision_box })
+    let ended = fn() {
+      let l = login_followed(core, login().0, login().1)
+      l is Some(_) && !login_carded(l)
+    }
+    b.show(fn() { !ended() && s().card.bind(fn(c) { c.assignee_text }) is Some(_) }, fn(w) {
+      @sf.words_node(w, fn() { s().card.bind(fn(c) { c.assignee_text }).unwrap_or("") }, fn() { settled_line }) |> ignore
+    })
+    b.show(fn() { login_of(core, login().0, login().1) is Some(_) || login_unknown_said(core, login().0, login().1) is Some(_) }, fn(r) {
+      r.width_share(Is(1.0)) |> ignore
+      r.pick(login, fn(c, at) {
+        c
+        .width_share(Is(1.0))
+        .lines_up(By(fn() { if login_carded(login_followed(core, at.0, at.1)) { None } else { Some(Start) } }))
+        |> ignore
+        login_card_node(c, core, at.0, at.1)
+      })
+    })
+  })
   |> ignore
 }
 

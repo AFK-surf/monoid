@@ -657,7 +657,25 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     }
   }
   let item_threads = threads.filter(t => field(t.thread, "surface") == Json::string("chat") && listed(t) && in_chat(t).length() > 0)
-  let carded = if archived { [] } else { threads_with_cards(db, item_threads.map(t => field(t.thread, "id"))) }
+  let card_thread_ids : Array[Json] = []
+  let seen_card_tids : Set[String] = Set::new()
+  for t in item_threads {
+    let tid = field(t.thread, "id")
+    let k = tid.stringify()
+    if !seen_card_tids.contains(k) {
+      seen_card_tids.add(k)
+      card_thread_ids.push(tid)
+    }
+  }
+  for _, ot in origins {
+    let tid = field(ot.thread, "id")
+    let k = tid.stringify()
+    if !seen_card_tids.contains(k) {
+      seen_card_tids.add(k)
+      card_thread_ids.push(tid)
+    }
+  }
+  let carded = if archived { [] } else { threads_with_cards(db, card_thread_ids) }
   let carded_set : Set[String] = Set::new()
   for c in carded {
     carded_set.add(c.stringify())
@@ -1013,12 +1031,13 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
         None => if starter is Null { [] } else { [starter] }
       }
     }
+    let agents_arr = ms.map(agent)
     let row : Map[String, Json] = {
       "id": Json::string(anchor),
       "session": Json::string(anchor),
       "thread": Json::null(),
       "title": "",
-      "agents": Json::array(ms.map(agent)),
+      "agents": Json::array(agents_arr),
       "last": Json::null(),
       "unread": false,
       "mine": false,
@@ -1048,6 +1067,33 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     }
     row["named"] = named
     row["mineOf"] = Json::array(mine_of.filter(p => !(p is Null)))
+    if !archived {
+      match from {
+        Some(f) => {
+          let fid = field(f.thread, "id")
+          let names = known.author_names_preloaded(db, field(f.thread, "surface"), f.sessions, all)
+          let card = if carded_set.contains(fid.stringify()) { card_view(db, fid, names) } else { Json::null() }
+          if card is Object(_) {
+            let c = card.value("card").unwrap_or(Json::null())
+            if c.value("type") == Some(Json::string("options")) {
+              row["decision"] = {
+                "seq": card.value("seq").unwrap(),
+                "before": card.value("before").unwrap(),
+                "message": card.value("message").unwrap(),
+                "options": c.value("options").unwrap_or(Json::null()),
+              }
+            }
+            row["card"] = card
+          } else {
+            let need = need_view(db, fid, agents_arr, names)
+            if !(need is Null) {
+              row["need"] = need
+            }
+          }
+        }
+        None => ()
+      }
+    }
     if archived {
       row["archived"] = archived_of(ax)
     }

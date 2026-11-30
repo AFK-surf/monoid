@@ -703,7 +703,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
   // The cards answered lately, by chat, with who answered.
   const answered = new Map<number, Json[]>();
   const itemThreads = threads.filter((t) => t.thread.surface === STILLFAIL_SURFACE && listed(t) && inChat(t).length > 0);
-  const carded = !archived && !titlesOnly ? store.threadsWithCards(s, itemThreads.map((t) => t.thread.id)) : [];
+  const cardThreadIds = [...new Set([...itemThreads.map((t) => t.thread.id), ...[...origins.values()].map((t) => t.thread.id)])];
+  const carded = !archived && !titlesOnly ? store.threadsWithCards(s, cardThreadIds) : [];
   const cardedSet = new Set(carded);
   // Each card view below can need its old posts. Ask once for the list, rather than retrying it once per chat.
   store.requireCardPosts(s, carded);
@@ -900,10 +901,11 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       }
     }
     const peopleArr = ms.length === 1 ? (starter === null ? [] : [starter]) : from !== null && from.summary !== null && from.summary.people.length > 0 ? people(from.summary.people) : starter === null ? [] : [starter];
+    const agentsArr = ms.map(agent);
     const row: Json = {
       id: anchor, session: anchor, thread: null,
       title: "",
-      agents: ms.map(agent),
+      agents: agentsArr,
       last: null,
       unread: false,
       mine: false,
@@ -918,6 +920,21 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (from?.thread.tags !== undefined && from.thread.tags.length > 0) row.tags = from.thread.tags;
     row.named = named;
     row.mineOf = mineOf.filter((p) => p !== null);
+    if (!archived && !titlesOnly && from !== null) {
+      const names = authorNames(api, from.thread.id);
+      const card = cardedSet.has(from.thread.id) ? cardView(api, from.thread.id, dismissed, names) : null;
+      if (card !== null) {
+        if (field(card.card, "type") === "options") {
+          const decision: Json = { seq: card.seq, before: card.before, message: card.message };
+          decision.options = field(card.card, "options");
+          row.decision = decision;
+        }
+        row.card = card;
+      } else {
+        const need = needView(api, from.thread.id, agentsArr, dismissed, names);
+        if (need !== null) row.need = need;
+      }
+    }
     if (archived) row.archived = archivedOf(x);
     rows.push(row);
   }

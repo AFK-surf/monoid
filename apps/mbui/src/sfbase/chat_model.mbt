@@ -346,6 +346,8 @@ pub(all) struct Elsewhere {
   received : Bool
   /// the files a person's message there came with
   attachments : Array[Attachment]
+  /// a card the agent posted with this message elsewhere (e.g. a login card in a Comma Task or Slack thread)
+  card : Card?
   by : By
   time : Stamp?
 }
@@ -371,6 +373,7 @@ pub fn elsewhere_of(e : Json) -> Elsewhere {
     failed: flag(s, "failed"),
     received: flag(s, "received"),
     attachments: items(s, "attachments").map(attachment_of),
+    card: card_of(s),
     by: by_of(s),
     time: stamp_of(s, "createdAt"),
   }
@@ -575,6 +578,148 @@ let messages_read_last : Array[(Json, Message)] = []
 let messages_read_most : Int = 16
 
 ///|
+fn card_of(s : Json?) -> Card? {
+  match field(s, "card") {
+    Some(Object(_)) as c =>
+      Some({
+        kind: text(c, "type"),
+        assignee_text: opt_text(c, "assigneeText"),
+        assignee: text(c, "assignee"),
+        options: choices_of(c, "options"),
+        placeholder: text(c, "placeholder"),
+        login: text(c, "login"),
+        station: text(c, "station"),
+        vault: text(c, "vault"),
+        ask: match field(c, "vaultAsk") {
+          Some(Object(_)) as a =>
+            Some({
+              name: text(a, "name"),
+              reason: text(a, "reason"),
+              timeout_kind: text(a, "timeoutKind"),
+              timeout_seconds: count(a, "timeoutSeconds"),
+              approved_timeout_kind: text(a, "approvedTimeoutKind"),
+              approved_timeout_seconds: count(a, "approvedTimeoutSeconds"),
+              mode: text(a, "mode"),
+              command: text(a, "command"),
+              how_text: text(a, "howText"),
+              save_kind: text(field(a, "save"), "kind"),
+              save_vault_name: text(field(a, "save"), "vaultName"),
+              save_shared: flag(field(a, "save"), "shared"),
+              save_targets: items(a, "saveTargets").map(fn(t) {
+                (text(Some(t), "id"), text(Some(t), "name"), flag(Some(t), "workspace"))
+              }),
+              username: text(field(a, "save"), "username"),
+              filename: text(field(a, "save"), "filename"),
+              typed: flag(field(a, "save"), "typed"),
+              oauth: text(field(a, "save"), "oauth"),
+              describe: field(a, "describe") is Some(_),
+              new_name: text(field(a, "describe"), "name"),
+              new_about: text(field(a, "describe"), "about"),
+              was_about: text(field(a, "describe"), "wasAbout"),
+              remove: flag(a, "remove"),
+              browse: field(a, "browse") is Some(_),
+              browse_hint: text(field(a, "browse"), "workspace"),
+              browse_workspaces: {
+                let decided = count(field(a, "browse"), "workspaces")
+                if decided > 0 { decided } else { count(a, "browseWorkspaces") }
+              },
+              browse_items: {
+                let decided = count(field(a, "browse"), "items")
+                if decided > 0 { decided } else { count(a, "browseItems") }
+              },
+              cross_workspace: text(field(a, "cross"), "workspace"),
+              cross_workspace_name: text(field(a, "cross"), "workspaceName"),
+              cross_vault_name: text(field(a, "cross"), "vaultName"),
+              status: text(a, "status"),
+              scope: text(a, "scope"),
+              station: text(a, "station"),
+              answer: text(a, "answer"),
+              lasts: text(a, "lasts"),
+            })
+          _ => None
+        },
+        signin: match field(c, "signinAsk") {
+          Some(Object(_)) as a =>
+            Some({
+              id: text(a, "id"),
+              site: text(a, "site"),
+              reason: text(a, "reason"),
+              screen: text(a, "screen"),
+              status: text(a, "status"),
+              why: text(a, "why"),
+              said: text(a, "said"),
+              keep: match field(a, "keep") {
+                Some(False) => false
+                _ => true
+              },
+              save: text(a, "save"),
+              kept: text(a, "kept"),
+            })
+          _ => None
+        },
+        phone: match field(c, "phoneAsk") {
+          Some(Object(_)) as a =>
+            Some({
+              request: text(a, "request"),
+              reason: text(a, "reason"),
+              status: text(a, "status"),
+              scope: text(a, "scope"),
+              why: text(a, "why"),
+              link: text(a, "link"),
+              lasts: text(a, "lasts"),
+            })
+          _ => None
+        },
+        rig: match field(c, "rigAsk") {
+          Some(Object(_)) as a =>
+            Some({
+              request: text(a, "request"),
+              rig: text(a, "rig"),
+              name: text(a, "name"),
+              reason: text(a, "reason"),
+              timeout_kind: text(a, "timeoutKind"),
+              timeout_seconds: count(a, "timeoutSeconds"),
+              session: text(a, "session"),
+              chat: text(a, "chat"),
+              title: text(a, "title"),
+              by: text(a, "by"),
+              status: text(a, "status"),
+              why: text(a, "why"),
+              delivered: flag(a, "delivered"),
+              granted_kind: text(a, "grantedKind"),
+              granted_seconds: count(a, "grantedSeconds"),
+              device: text(a, "device"),
+              device_name: text(a, "deviceName"),
+            })
+          _ => None
+        },
+        password: match field(c, "passwordAsk") {
+          Some(Object(_)) as a =>
+            Some({
+              request: text(a, "request"),
+              query: text(a, "query"),
+              uri: text(a, "uri"),
+              kind: text(a, "kind"),
+              reason: text(a, "reason"),
+              mode: text(a, "mode"),
+              hosts: items(a, "hosts").filter_map(fn(x) { match x { String(s) => Some(s); _ => None } }),
+              how_text: text(a, "howText"),
+              command: text(a, "command"),
+              status: text(a, "status"),
+              provider: text(a, "provider"),
+              matched_name: text(a, "matchedName"),
+              answer: text(a, "answer"),
+              matched_item_id: text(field(a, "matchedItem"), "id"),
+              matched_item_name: text(field(a, "matchedItem"), "name"),
+            })
+          _ => None
+        },
+      })
+    _ => None
+  }
+}
+
+///|
 pub fn message_of(m : Json) -> Message {
   messages_decoded.val += 1
   let s = Some(m)
@@ -601,144 +746,7 @@ pub fn message_of(m : Json) -> Message {
     joined: flag(s, "joined"),
     time: stamp_of(s, "createdAt"),
     options: choices_of(s, "options"),
-    card: match field(s, "card") {
-      Some(Object(_)) as c =>
-        Some({
-          kind: text(c, "type"),
-          assignee_text: opt_text(c, "assigneeText"),
-          assignee: text(c, "assignee"),
-          options: choices_of(c, "options"),
-          placeholder: text(c, "placeholder"),
-          login: text(c, "login"),
-          station: text(c, "station"),
-          vault: text(c, "vault"),
-          ask: match field(c, "vaultAsk") {
-            Some(Object(_)) as a =>
-              Some({
-                name: text(a, "name"),
-                reason: text(a, "reason"),
-                timeout_kind: text(a, "timeoutKind"),
-                timeout_seconds: count(a, "timeoutSeconds"),
-                approved_timeout_kind: text(a, "approvedTimeoutKind"),
-                approved_timeout_seconds: count(a, "approvedTimeoutSeconds"),
-                mode: text(a, "mode"),
-                command: text(a, "command"),
-                how_text: text(a, "howText"),
-                save_kind: text(field(a, "save"), "kind"),
-                save_vault_name: text(field(a, "save"), "vaultName"),
-                save_shared: flag(field(a, "save"), "shared"),
-                save_targets: items(a, "saveTargets").map(fn(t) {
-                  (text(Some(t), "id"), text(Some(t), "name"), flag(Some(t), "workspace"))
-                }),
-                username: text(field(a, "save"), "username"),
-                filename: text(field(a, "save"), "filename"),
-                typed: flag(field(a, "save"), "typed"),
-                oauth: text(field(a, "save"), "oauth"),
-                describe: field(a, "describe") is Some(_),
-                new_name: text(field(a, "describe"), "name"),
-                new_about: text(field(a, "describe"), "about"),
-                was_about: text(field(a, "describe"), "wasAbout"),
-                remove: flag(a, "remove"),
-                browse: field(a, "browse") is Some(_),
-                browse_hint: text(field(a, "browse"), "workspace"),
-                browse_workspaces: {
-                  let decided = count(field(a, "browse"), "workspaces")
-                  if decided > 0 { decided } else { count(a, "browseWorkspaces") }
-                },
-                browse_items: {
-                  let decided = count(field(a, "browse"), "items")
-                  if decided > 0 { decided } else { count(a, "browseItems") }
-                },
-                cross_workspace: text(field(a, "cross"), "workspace"),
-                cross_workspace_name: text(field(a, "cross"), "workspaceName"),
-                cross_vault_name: text(field(a, "cross"), "vaultName"),
-                status: text(a, "status"),
-                scope: text(a, "scope"),
-                station: text(a, "station"),
-                answer: text(a, "answer"),
-                lasts: text(a, "lasts"),
-              })
-            _ => None
-          },
-          signin: match field(c, "signinAsk") {
-            Some(Object(_)) as a =>
-              Some({
-                id: text(a, "id"),
-                site: text(a, "site"),
-                reason: text(a, "reason"),
-                screen: text(a, "screen"),
-                status: text(a, "status"),
-                why: text(a, "why"),
-                said: text(a, "said"),
-                keep: match field(a, "keep") {
-                  Some(False) => false
-                  _ => true
-                },
-                save: text(a, "save"),
-                kept: text(a, "kept"),
-              })
-            _ => None
-          },
-          phone: match field(c, "phoneAsk") {
-            Some(Object(_)) as a =>
-              Some({
-                request: text(a, "request"),
-                reason: text(a, "reason"),
-                status: text(a, "status"),
-                scope: text(a, "scope"),
-                why: text(a, "why"),
-                link: text(a, "link"),
-                lasts: text(a, "lasts"),
-              })
-            _ => None
-          },
-          rig: match field(c, "rigAsk") {
-            Some(Object(_)) as a =>
-              Some({
-                request: text(a, "request"),
-                rig: text(a, "rig"),
-                name: text(a, "name"),
-                reason: text(a, "reason"),
-                timeout_kind: text(a, "timeoutKind"),
-                timeout_seconds: count(a, "timeoutSeconds"),
-                session: text(a, "session"),
-                chat: text(a, "chat"),
-                title: text(a, "title"),
-                by: text(a, "by"),
-                status: text(a, "status"),
-                why: text(a, "why"),
-                delivered: flag(a, "delivered"),
-                granted_kind: text(a, "grantedKind"),
-                granted_seconds: count(a, "grantedSeconds"),
-                device: text(a, "device"),
-                device_name: text(a, "deviceName"),
-              })
-            _ => None
-          },
-          password: match field(c, "passwordAsk") {
-            Some(Object(_)) as a =>
-              Some({
-                request: text(a, "request"),
-                query: text(a, "query"),
-                uri: text(a, "uri"),
-                kind: text(a, "kind"),
-                reason: text(a, "reason"),
-                mode: text(a, "mode"),
-                hosts: items(a, "hosts").filter_map(fn(x) { match x { String(s) => Some(s); _ => None } }),
-                how_text: text(a, "howText"),
-                command: text(a, "command"),
-                status: text(a, "status"),
-                provider: text(a, "provider"),
-                matched_name: text(a, "matchedName"),
-                answer: text(a, "answer"),
-                matched_item_id: text(field(a, "matchedItem"), "id"),
-                matched_item_name: text(field(a, "matchedItem"), "name"),
-              })
-            _ => None
-          },
-        })
-      _ => None
-    },
+    card: card_of(s),
     decision: match field(s, "decision") {
       Some(Object(_)) as d =>
         Some({

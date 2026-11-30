@@ -2769,6 +2769,8 @@ export interface ChatSentElsewhere {
 	 * agent's session). Empty for what the agent sent there.
 	 */
 	attachments?: Attachment[];
+	/** A card the agent posted with this message elsewhere (e.g. a login card in a Comma Task or Slack thread). Absent when none. */
+	card?: MessageCard;
 	by: MessageBy;
 	/** Its times in words, by field (`createdAt`). */
 	time?: Record<string, SaidAt>;

@@ -32,8 +32,8 @@ export function markdownOf(mrkdwn: string): string {
     .join("");
 }
 
-/// What a tool call sends to Slack, if anything: where to and its words.
-export function sending(tool: string, call: string): { to: string; text: string } | null {
+/// What a tool call sends to Slack, if anything: where to, its words, and any card it carries.
+export function sending(tool: string, call: string): { to: string; text: string; card?: J } | null {
   const a = args(call);
   if (a === null) return null;
   const name = toolName(tool);
@@ -43,7 +43,9 @@ export function sending(tool: string, call: string): { to: string; text: string 
     const split = to !== null ? format.splitThread(to) : null;
     if (to === null || text === null || text.trim() === "" || split === null) return null;
     if (isOwnChannel(split[0])) return null;
-    return { to, text };
+    const rawCard = a.card;
+    const card = rawCard !== null && typeof rawCard === "object" && !Array.isArray(rawCard) && typeof rawCard.type === "string" ? rawCard : undefined;
+    return card !== undefined ? { to, text, card } : { to, text };
   }
   if (name === "slack_api" && (a.method === "chat.postMessage" || a.method === "chat.scheduleMessage")) {
     const p = a.params;
@@ -78,7 +80,7 @@ export function outcome(entry: J): { failed: boolean; refused: boolean; ts: stri
 /// the tool refused it (`outcome`).
 export type Said = {
   i: number; k: number; out: boolean; call: string | null; user: string | null; who: string | null; at: number; to: string;
-  text: string; failed: boolean; refused: boolean;
+  text: string; failed: boolean; refused: boolean; card?: J;
 };
 
 /// A file a person's Slack message came with, where the station keeps it (in the workspace of the session it was given
@@ -161,7 +163,12 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
   if (e?.kind === "tool_call") {
     const s = sending(typeof e.tool === "string" ? e.tool : "", typeof e.text === "string" ? e.text : "");
     if (s === null) return null;
-    return { said: [{ i, k: 0, out: true, call: typeof e.callId === "string" ? e.callId : null, user: null, who: null, at, to: s.to, text: markdownOf(s.text), failed: false, refused: false }] };
+    return {
+      said: [{
+        i, k: 0, out: true, call: typeof e.callId === "string" ? e.callId : null, user: null, who: null, at, to: s.to,
+        text: markdownOf(s.text), failed: false, refused: false, ...(s.card !== undefined ? { card: s.card } : {}),
+      }],
+    };
   }
   if (e?.kind === "tool_result") return { result: { call: typeof e.callId === "string" ? e.callId : null, ...outcome(e) } };
   if (e?.kind === "user" && typeof e.text === "string") {

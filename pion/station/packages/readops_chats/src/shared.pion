@@ -1318,19 +1318,41 @@ pub fn shared_rows(
   }
   let item_threads : Array[Listed] = []
   let item_thread_ids : Array[base_codec::Json] = []
+  let card_thread_ids : Array[base_codec::Json] = []
+  let seen_card_tids : Map[String, Bool] = Map::new()
   for i in 0..<threads.length() {
     let t = threads[i]
     if base_codec::json_eq(readops_core::field(t.thread, "surface"), base_codec::json_str("chat")) &&
     listed_pred(t) &&
     in_chat(t).length() > 0 {
       item_threads.push(t)
-      item_thread_ids.push(readops_core::field(t.thread, "id"))
+      let tid = readops_core::field(t.thread, "id")
+      item_thread_ids.push(tid)
+      let k = readops_core::js_text(tid)
+      if !seen_card_tids.contains(k) {
+        seen_card_tids.set(k, true)
+        card_thread_ids.push(tid)
+      }
+    }
+  }
+  let origin_keys = origins.keys()
+  for i in 0..<origin_keys.length() {
+    match origins.get(origin_keys[i]) {
+      Some(ot) => {
+        let tid = readops_core::field(ot.thread, "id")
+        let k = readops_core::js_text(tid)
+        if !seen_card_tids.contains(k) {
+          seen_card_tids.set(k, true)
+          card_thread_ids.push(tid)
+        }
+      }
+      None => ()
     }
   }
   let carded : Array[base_codec::Json] = if archived {
     []
   } else {
-    match threads_with_cards(db, item_thread_ids) {
+    match threads_with_cards(db, card_thread_ids) {
       Ok(cs) => cs
       Err(e) => return Err(e)
     }
@@ -2106,6 +2128,53 @@ pub fn shared_rows(
     }
     row.push(("named", named))
     row.push(("mineOf", base_codec::json_arr(mine_of)))
+    if !archived {
+      match from_opt {
+        Some(f) => {
+          let fid = readops_core::field(f.thread, "id")
+          let fid_str = sql_db::stringify_json(fid)
+          let names = known.author_names_preloaded(db, readops_core::field(f.thread, "surface"), f.sessions, all)
+          let card = if carded_set.contains(fid_str) {
+            match card_view(db, fid, names) {
+              Ok(c) => c
+              Err(e) => return Err(e)
+            }
+          } else {
+            base_codec::json_null()
+          }
+          match card {
+            base_codec::Json::Obj(_) => {
+              let c = readops_core::json_val_or_null(card, "card")
+              if base_codec::json_eq(readops_core::json_val_or_null(c, "type"), base_codec::json_str("options")) {
+                row.push(
+                  (
+                    "decision",
+                    base_codec::json_obj([
+                      ("seq", readops_core::json_val_or_null(card, "seq")),
+                      ("before", readops_core::json_val_or_null(card, "before")),
+                      ("message", readops_core::json_val_or_null(card, "message")),
+                      ("options", readops_core::json_val_or_null(c, "options")),
+                    ]),
+                  ),
+                )
+              }
+              row.push(("card", card))
+            }
+            _ => {
+              let need = match need_view(db, fid, ms_agents, names) {
+                Ok(n) => n
+                Err(e) => return Err(e)
+              }
+              match need {
+                base_codec::Json::Null => ()
+                _ => row.push(("need", need))
+              }
+            }
+          }
+        }
+        None => ()
+      }
+    }
     if archived {
       row.push(("archived", archived_of(ax)))
     }

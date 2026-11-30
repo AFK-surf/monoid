@@ -275,3 +275,58 @@ test("personal Comma tasks belong to the connect owner's mine list, while CFT ta
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("shared_rows surfaces pending cards on external-only origin threads (thread: null)", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "stillfail-mb-ext-card-"));
+  const connect = "comma-ext";
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      connects: [{ id: connect, kind: "comma", enabled: true, createdBy: { id: "alice@example.com", name: "Alice" }, comma: { product: "personal" } }],
+    }),
+  );
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const now = wall.now();
+  const sess = `${connect}:TASK:100.000000`;
+  store.insertSession({
+    key: sess,
+    connect,
+    runtime: "claude",
+    profile: "cc",
+    workspace: "/w",
+    token: sess,
+    ws: "w",
+    createdBy: `slack:${connect}:agent:router`,
+    createdAt: 1,
+    lastActiveAt: 1000,
+  } as Parameters<Store["insertSession"]>[0]);
+  const extThread = store.openThread(`comma:${connect}`, "TASK", "100.000000", null, `slack:${connect}:agent:router`);
+  store.joinThread(extThread.id, sess, connect);
+  store.insertMessage({ ...newMessage(extThread.id, "1.000000", "agent", "agent:router", "Please sign in to gcloud"), at: now - 20_000 });
+  store.insertMessage({
+    ...newMessage(extThread.id, "2.000000", "agent", sess, "Click to finish gcloud sign-in"),
+    at: now - 10_000,
+    declared: "need_help",
+    card: { type: "login", login: "login-ext-1", assignee: "alice@example.com" },
+  } as ReturnType<typeof newMessage>);
+
+  const program = readersOf(data, binary);
+  const worker = readersOf(data, null);
+  try {
+    const prog = JSON.parse(await program.read("sharedOf", { sessions: null, threads: null }, "en"));
+    const work = JSON.parse(await worker.read("sharedOf", { sessions: null, threads: null }, "en"));
+    assert.deepEqual(prog, work);
+    const row = prog.rows.find((r: any) => r.id === sess);
+    assert.ok(row, "external-only session row exists");
+    assert.equal(row.thread, null);
+    assert.equal(row.card?.card?.type, "login");
+    assert.equal(row.card?.card?.login, "login-ext-1");
+    assert.equal(row.card?.card?.assignee, "alice@example.com");
+    assert.equal(row.card?.message?.thread, extThread.id);
+  } finally {
+    worker.close();
+    program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
