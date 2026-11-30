@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { join } from "node:path";
 import { claudeCodeOf, deviceCode, kiroChose, kiroLinked, type LoginJob, LoginManager, type LoginState, parse, stripAnsi, VERIFY_WAIT_MS } from "../src/accounts/login.ts";
 import { Accounts } from "../src/accounts/index.ts";
-import { kiroAccountFile, kiroData, kiroMethodNoted, kiroMethodOf, kiroNotedIn, kiroWhoami, noteKiroAccount } from "../src/agents/kiro.ts";
+import { kiroAccountFile, kiroData, KiroDriver, kiroMethodNoted, kiroMethodOf, kiroNotedIn, kiroWhoami, noteKiroAccount } from "../src/agents/kiro.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
 import { MachineLogins } from "../src/accounts/machine.ts";
@@ -527,6 +527,229 @@ test("a Kiro account through the accounts: `login.new`'s access says the way, th
     const old = await accounts.newLogin({ runtime: "kiro" }, viewer, "en");
     assert.equal((await wait(() => (accounts.logins.get(old.id)?.state === "needs_approval" ? accounts.logins.get(old.id)! : undefined), "Builder ID's link")).url, KIRO_BUILDER);
     await accounts.dropLogin(old.id);
+  } finally {
+    await accounts.close();
+    store.close();
+  }
+});
+
+test("a Kiro sign-in left set aside by an ended station is put back before checks, on start, and before opening a session", async () => {
+  const dir = temp("kiro-recover");
+  // Stand-in `kiro-cli`: reports signed in only when `data.sqlite3` holds the original sign-in and no leftover
+  // `-shm` or `*.before-sign-in` file remains.
+  const kiroCli = `#!/bin/sh
+if [ "$1" = "whoami" ]; then
+  db="$KIRO_DATA_DIR/data.sqlite3"
+  if [ -f "$db" ] && [ "$(cat "$db")" = "signed in before" ] && [ ! -e "$KIRO_DATA_DIR/data.sqlite3-shm" ] && [ ! -e "$KIRO_DATA_DIR/data.sqlite3.before-sign-in" ]; then
+    echo '{"accountType":"SocialGoogle","email":"a@b.co"}'
+  else
+    echo '{"account":null}'
+  fi
+  exit 0
+fi
+if [ "$1" = "chat" ]; then
+  echo '{"models":[{"model_id":"claude-sonnet-4"}]}'
+  exit 0
+fi
+exit 1
+`;
+  const m = machine({ "kiro-cli": kiroCli });
+  writeFileSync(
+    join(dir, "config.json"),
+    JSON.stringify({
+      profiles: [
+        { id: "k1", name: "Kiro 1", runtime: "kiro", access: { kind: "subscription" }, home: "homes/k1", env: {} },
+        { id: "k2", name: "Kiro 2", runtime: "kiro", access: { kind: "subscription" }, home: "homes/k2", env: {}, enabled: false },
+        { id: "k-clean", name: "Kiro Clean", runtime: "kiro", access: { kind: "subscription" }, home: "homes/k-clean", env: {} },
+        { id: "k-bor", name: "Kiro Borrowed", runtime: "kiro", access: { kind: "subscription" }, home: "homes/k-bor", env: {}, share: { borrowed: true, host: "other" } },
+        { id: "k-env", name: "Kiro Env", runtime: "kiro", access: { kind: "env" }, home: "homes/k-env", env: {} },
+      ],
+    }),
+  );
+  const leaveAbandoned = (home: string, withWal = true) => {
+    const f = kiroFiles(home);
+    mkdirSync(f.dir, { recursive: true });
+    writeFileSync(join(f.dir, "data.sqlite3.before-sign-in"), "signed in before");
+    if (withWal) writeFileSync(join(f.dir, "data.sqlite3-wal.before-sign-in"), "old wal");
+    writeFileSync(join(f.dir, "data.sqlite3"), "half written");
+    writeFileSync(join(f.dir, "data.sqlite3-wal"), "half wal");
+    writeFileSync(join(f.dir, "data.sqlite3-shm"), "half shm");
+    return f;
+  };
+
+  const k1Home = join(dir, "homes", "k1");
+  const k2Home = join(dir, "homes", "k2");
+  const cleanHome = join(dir, "homes", "k-clean");
+  const borHome = join(dir, "homes", "k-bor");
+  const envHome = join(dir, "homes", "k-env");
+  const k1 = leaveAbandoned(k1Home);
+  const k2 = leaveAbandoned(k2Home, false);
+  const bor = leaveAbandoned(borHome, false);
+  const envP = leaveAbandoned(envHome, false);
+  const clean = kiroFiles(cleanHome);
+  mkdirSync(clean.dir, { recursive: true });
+  writeFileSync(join(clean.dir, "data.sqlite3"), "signed in before");
+
+  const store = Store.open(":memory:", null);
+  const config = new ConfigFile(dir);
+  const accounts = new Accounts({
+    data: dir,
+    store,
+    config,
+    env: m.env,
+    machine: null,
+    checkOnStart: false,
+    quota: async () => ({ state: "unsupported", windows: [], detail: null, checkedAt: 0 }),
+  });
+  accounts.start();
+  try {
+    // 1. Account check puts back the set-aside sign-in (and drops leftovers) before running `kiro-cli whoami`.
+    const checked = await accounts.check("k1", "en");
+    assert.equal(checked.state, "ok", checked.detail);
+    assert.deepEqual(checked.models, ["claude-sonnet-4"]);
+    assert.deepEqual(k1.names(), ["data.sqlite3", "data.sqlite3-wal"]);
+    assert.equal(k1.db(), "signed in before");
+    assert.equal(readFileSync(join(k1.dir, "data.sqlite3-wal"), "utf8"), "old wal");
+
+    // 2. Nothing set aside: recovery and check touch nothing (existing DB stays, missing home is not created).
+    await accounts.logins.restoreKiro(cleanHome);
+    assert.deepEqual([clean.names(), clean.db()], [["data.sqlite3"], "signed in before"]);
+    assert.equal((await accounts.check("k-clean", "en")).state, "ok");
+    assert.deepEqual([clean.names(), clean.db()], [["data.sqlite3"], "signed in before"]);
+    const emptyHome = join(dir, "homes", "never-created");
+    await accounts.logins.restoreKiro(emptyHome);
+    assert.equal(existsSync(emptyHome), false);
+
+    // 3. Start-up sweep (`restoreKiroSignIns`) restores local Kiro subscription profiles (even disabled ones),
+    //    and leaves borrowed and env profiles untouched.
+    await accounts.restoreKiroSignIns();
+    assert.deepEqual([k2.names(), k2.db()], [["data.sqlite3"], "signed in before"]);
+    assert.equal(existsSync(join(bor.dir, "data.sqlite3.before-sign-in")), true);
+    assert.equal(existsSync(join(envP.dir, "data.sqlite3.before-sign-in")), true);
+
+    // 4. Opening a Kiro session restores an abandoned sign-in before launching `kiro-cli`, and skips env profiles.
+    leaveAbandoned(k1Home);
+    const ac = new AbortController();
+    const driver = new KiroDriver({
+      data: dir,
+      restoreSignIn: async (home) => {
+        await accounts.logins.restoreKiro(home);
+        ac.abort();
+      },
+    });
+    await assert.rejects(
+      driver.open(
+        {
+          key: "s-kiro-recover",
+          profile: { id: "k1", runtime: "kiro", home: k1Home, access: { kind: "subscription" } },
+          cwd: dir,
+          instructions: "",
+          mcpToken: "tok",
+          mcpUrl: "http://127.0.0.1:1/mcp",
+          route: "test",
+          signal: ac.signal,
+        },
+        () => {},
+      ),
+      /open aborted/,
+    );
+    assert.deepEqual(k1.names(), ["data.sqlite3", "data.sqlite3-wal"]);
+    assert.equal(k1.db(), "signed in before");
+    assert.equal(readFileSync(join(k1.dir, "data.sqlite3-wal"), "utf8"), "old wal");
+
+    // 5. Start-up check (`checkOnStart: true` on TestClock) also puts back an abandoned set-aside sign-in.
+    leaveAbandoned(k1Home, false);
+    const clock = testClock();
+    const store2 = Store.open(":memory:", null);
+    const accounts2 = new Accounts({
+      data: dir,
+      store: store2,
+      config,
+      env: m.env,
+      machine: null,
+      checkOnStart: true,
+      clock: clock.clock,
+      quota: async () => ({ state: "unsupported", windows: [], detail: null, checkedAt: 0 }),
+    });
+    accounts2.start();
+    try {
+      const done = upon((wake) => accounts2.onChange(wake), () => {
+        const c = accounts2.health("k1").check;
+        return c?.state === "ok" ? c : undefined;
+      }, "k1 startup check");
+      await clock.adjust(3_000);
+      assert.equal((await done).state, "ok");
+      assert.deepEqual([k1.names(), k1.db()], [["data.sqlite3"], "signed in before"]);
+    } finally {
+      await accounts2.close();
+      store2.close();
+    }
+  } finally {
+    await accounts.close();
+    store.close();
+  }
+});
+
+test("a Kiro sign-in under way is never put back by recovery, account check, or start sweep", { skip: NO_TERMINAL }, async () => {
+  const dir = temp("kiro-active-recover");
+  const approved = approval(dir);
+  script(join(dir, "kiro-cli"), fakeKiro(approved.path));
+  writeFileSync(
+    join(dir, "config.json"),
+    JSON.stringify({
+      profiles: [{ id: "k", name: "Kiro", runtime: "kiro", access: { kind: "subscription" }, home: "homes/k", env: {} }],
+    }),
+  );
+  const home = join(dir, "homes", "k");
+  const files = kiroFiles(home);
+  mkdirSync(files.dir, { recursive: true });
+  writeFileSync(join(files.dir, "data.sqlite3"), "signed in before");
+  writeFileSync(join(files.dir, "data.sqlite3-wal"), "old wal");
+  await noteKiroAccount(home, { method: "google" });
+
+  const store = Store.open(":memory:", null);
+  const config = new ConfigFile(dir);
+  const accounts = new Accounts({
+    data: dir,
+    store,
+    config,
+    machine: null,
+    checkOnStart: false,
+    loginCommands: { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) },
+    check: async () => ({ state: "ok", detail: "ok", models: null, checkedAt: 0 }),
+    quota: async () => ({ state: "unsupported", windows: [], detail: null, checkedAt: 0 }),
+  });
+  const viewer = { email: "owner@example.com" } as never;
+  const wait = (state: LoginState) => upon((wake) => accounts.logins.changes(wake), () => (accounts.logins.get("k")?.state === state ? accounts.logins.get("k")! : undefined), `k ${state}`);
+  accounts.start();
+  try {
+    await accounts.startLogin("k", viewer, "en");
+    await wait("needs_approval");
+    assert.deepEqual(files.names(), ["data.sqlite3-wal.before-sign-in", "data.sqlite3.before-sign-in"]);
+    // Simulate a database being written by the running sign-in.
+    writeFileSync(join(files.dir, "data.sqlite3"), "in progress");
+    // While the sign-in is under way, recovery, start sweep, and check must leave the set-aside files untouched.
+    await accounts.logins.restoreKiro(home);
+    await accounts.restoreKiroSignIns();
+    await accounts.check("k", "en");
+    assert.deepEqual(files.names(), ["data.sqlite3", "data.sqlite3-wal.before-sign-in", "data.sqlite3.before-sign-in"]);
+    assert.equal(files.db(), "in progress");
+    assert.equal(readFileSync(join(files.dir, "data.sqlite3.before-sign-in"), "utf8"), "signed in before");
+
+    // Cancelling puts it back through the queue; awaiting restoreKiro waits for that queued put-back to settle.
+    accounts.logins.cancel("k");
+    await accounts.logins.restoreKiro(home);
+    assert.deepEqual(files.names(), ["data.sqlite3", "data.sqlite3-wal"]);
+    assert.equal(files.db(), "signed in before");
+    assert.equal(readFileSync(join(files.dir, "data.sqlite3-wal"), "utf8"), "old wal");
+
+    // Finishing done: an immediate check chains behind kiroDropAside and never overwrites the new sign-in.
+    await accounts.startLogin("k", viewer, "en");
+    await wait("needs_approval");
+    await approved.approve();
+    await wait("done");
+    await accounts.check("k", "en");
+    assert.deepEqual([files.names(), files.db()], [["data.sqlite3"], "signed in with Google"]);
   } finally {
     await accounts.close();
     store.close();

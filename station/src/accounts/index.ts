@@ -594,6 +594,13 @@ export class Accounts {
     await Promise.all(codex.map((p) => this.codexAccountRead(p, true)));
   }
 
+  /// Puts back any Kiro sign-in left set aside by a station that ended mid-sign-in, skipping any profile whose
+  /// sign-in is under way.
+  async restoreKiroSignIns(): Promise<void> {
+    const kiro = this.profiles().filter((p) => p.runtime === "kiro" && accessKind(p) === "subscription" && !borrowed(p));
+    await Promise.all(kiro.map((p) => this.logins.restoreKiro(p.home)));
+  }
+
   /// How a profile is doing, told to a station borrowing it: its allowance asked again first when older than a round
   /// (the rounds run only while someone follows this station, and the borrower is not someone).
   /// `recheck`: the borrower was refused on it, so it is asked of its provider again first (`recheckProfile`).
@@ -1868,6 +1875,7 @@ export class Accounts {
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
     const key = kimi ? (kimiLogin?.access ?? "") : String((profile.access as Json)?.key ?? "").trim();
     const signedOut = kimi && (kimiLogin?.refresh ?? "") === "";
+    if (profile.runtime === "kiro" && kind === "subscription" && !borrowed(profile)) await this.logins.restoreKiro(profile.home);
     const check = await this.checkFn(
       { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: profileVia(profile), service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
       lang,

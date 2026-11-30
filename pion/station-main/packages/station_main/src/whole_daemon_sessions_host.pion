@@ -4391,6 +4391,15 @@ fn build_actor_dispatch_ports(
         if st.core.agents.token_for_session(actor_key) is None && row.token.length() > 0 {
           st.core.agents.register_adopted_token(actor_key, row.token)
         }
+        // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in before launching `kiro-cli`,
+        // unless a sign-in of that profile's data directory is under way.
+        match (rt_kind, policy.profile.access_kind) {
+          (station_drivers::RuntimeKind::Kiro, station_drivers::AccessKind::Subscription) =>
+          if !policy.profile.borrowed {
+            st.accounts_logins.restore_kiro(policy.profile.home, bridge.sep)
+          }
+          _ => ()
+        }
         let spec = match st.core.agents.build_driver_launch_spec(
           actor_key,
           rt_kind,

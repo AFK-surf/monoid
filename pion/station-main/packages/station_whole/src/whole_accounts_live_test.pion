@@ -687,6 +687,141 @@ test "kiro sign-in: in a terminal, its menu answered with the way asked for, ano
   }
 }
 
+test "kiro restore: puts abandoned set-aside back on startup and session open, skips active sign-ins and clean dirs" {
+  let files : Map[String, String] = Map::new()
+  let mut mut_ops = 0
+  let backend = LoginProcBackend::{
+    spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      Ok(station_sys::ChildProcess::{ handle: 1L, pid: 1 })
+    },
+    write_stdin: fn(_ch : station_sys::ChildProcess, _data : Bytes) -> Bool { false },
+    kill: fn(_ch : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+    close: fn(_ch : station_sys::ChildProcess) -> Bool { true },
+    mkdir_p: fn(_dir : String) -> Bool { true },
+    env_get: fn(_k : String) -> Option[String] { None },
+    env_all: fn() -> Array[String] { ["PATH=/usr/bin:/bin"] },
+    write_file_mode: fn(_p : String, _b : Bytes, _m : Int) -> Bool { true },
+    cred_fingerprint: fn(_rt : String, home : String, _sep : String) -> Option[String] {
+      match files.get(home + "/kiro/data/kiro-cli/data.sqlite3") {
+        Some(text) => Some("fp-" + text)
+        None => None
+      }
+    },
+    spawn_pty: fn(_ev_id : Int64, _program : String, _args : Array[String], _env : Array[String], _cwd : String) -> Result[station_sys::PtyHandle, String] {
+      Ok(station_sys::PtyHandle::{ handle: 90L, pid: 900 })
+    },
+    pty_write: fn(_p : station_sys::PtyHandle, _data : Bytes) -> Bool { true },
+    pty_kill: fn(_p : station_sys::PtyHandle, _sig : Int) -> Bool { true },
+    pty_close: fn(_p : station_sys::PtyHandle) -> Bool { true },
+    rename: fn(from : String, to : String) -> Bool {
+      mut_ops = mut_ops + 1
+      match files.get(from) {
+        Some(text) => {
+          files.remove(from)
+          files.set(to, text)
+          true
+        }
+        None => false
+      }
+    },
+    unlink: fn(path : String) -> Bool {
+      mut_ops = mut_ops + 1
+      let was = files.get(path).is_some()
+      files.remove(path)
+      was
+    },
+    exists: fn(path : String) -> Bool { files.get(path).is_some() },
+  }
+  let mgr = AccountsLoginManager::new(backend, timeout_ms=900000L, verify_wait_ms=1000L)
+  let db_of = fn(home : String) -> String { home + "/kiro/data/kiro-cli/data.sqlite3" }
+  let leave_abandoned = fn(home : String, with_wal : Bool) -> Unit {
+    let db = db_of(home)
+    files.set(db + ".before-sign-in", "signed in before")
+    if with_wal {
+      files.set(db + "-wal.before-sign-in", "old wal")
+    }
+    files.set(db, "half written")
+    files.set(db + "-wal", "half wal")
+    files.set(db + "-shm", "half shm")
+  }
+
+  // 1. Direct restore puts back the original DB and WAL and drops leftover half-written files and *.before-sign-in.
+  let h1 = "/data/homes/k1"
+  leave_abandoned(h1, true)
+  mgr.restore_kiro(h1, "/")
+  if files.get(db_of(h1)) != Some("signed in before")
+  || files.get(db_of(h1) + "-wal") != Some("old wal")
+  || files.get(db_of(h1) + "-shm").is_some()
+  || files.get(db_of(h1) + ".before-sign-in").is_some()
+  || files.get(db_of(h1) + "-wal.before-sign-in").is_some() {
+    panic("restore_kiro must restore the set-aside DB/WAL and remove leftover and *.before-sign-in files")
+  }
+
+  // 2. Nothing set aside: touches nothing (zero unlink/rename calls, existing files kept).
+  let ops_before = mut_ops
+  mgr.restore_kiro(h1, "/")
+  mgr.restore_kiro("/data/homes/empty", "/")
+  if mut_ops != ops_before || files.get(db_of(h1)) != Some("signed in before") {
+    panic("restore_kiro must touch nothing when no *.before-sign-in file is present")
+  }
+
+  // 3. Startup sweep (`restore_kiro_profiles`) restores local Kiro subscription profiles (enabled or disabled,
+  //    relative or absolute home) and skips borrowed, env, non-Kiro, and actively signing-in profiles.
+  let cfg_str = "{" +
+  "\"profiles\":[" +
+  "{\"id\":\"k1\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/k1\"}," +
+  "{\"id\":\"k2\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"/abs/k2\",\"enabled\":false}," +
+  "{\"id\":\"k-bor\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/k-bor\",\"share\":{\"borrowed\":true,\"host\":\"other\"}}," +
+  "{\"id\":\"k-env\",\"runtime\":\"kiro\",\"access\":{\"kind\":\"env\"},\"home\":\"homes/k-env\"}," +
+  "{\"id\":\"cl\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cl\"}" +
+  "]" +
+  "}"
+  let cfg = match base_codec::json_parse(cfg_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad test cfg: " + e)
+  }
+  let h2 = "/abs/k2"
+  let h_bor = "/data/homes/k-bor"
+  let h_env = "/data/homes/k-env"
+  let h_cl = "/data/homes/cl"
+  leave_abandoned(h2, false)
+  leave_abandoned(h_bor, false)
+  leave_abandoned(h_env, false)
+  leave_abandoned(h_cl, false)
+
+  // Start an active sign-in for k1: its files are set aside and must NOT be put back while it runs.
+  let _ = mgr.start("k1", "kiro", h1, None, "/", 1000L, 1795862100000L, station_ops::Lang::En, kiro=Some("google"))
+  files.set(db_of(h1), "in progress")
+  mgr.restore_kiro(h1, "/")
+  mgr.restore_kiro_profiles(cfg, "/data", "/")
+
+  // k1 is actively signing in -> untouched (set-aside preserved, in-progress DB preserved).
+  if files.get(db_of(h1)) != Some("in progress") || files.get(db_of(h1) + ".before-sign-in") != Some("signed in before") {
+    panic("restore_kiro and restore_kiro_profiles must skip a profile whose sign-in is under way")
+  }
+  // k2 (disabled local Kiro subscription, absolute home) -> restored!
+  if files.get(db_of(h2)) != Some("signed in before")
+  || files.get(db_of(h2) + "-wal").is_some()
+  || files.get(db_of(h2) + "-shm").is_some()
+  || files.get(db_of(h2) + ".before-sign-in").is_some() {
+    panic("restore_kiro_profiles must restore abandoned local Kiro subscription profiles")
+  }
+  // Borrowed, env, and non-Kiro profiles -> untouched!
+  if files.get(db_of(h_bor) + ".before-sign-in") != Some("signed in before")
+  || files.get(db_of(h_env) + ".before-sign-in") != Some("signed in before")
+  || files.get(db_of(h_cl) + ".before-sign-in") != Some("signed in before") {
+    panic("restore_kiro_profiles must leave borrowed, env, and non-Kiro profiles untouched")
+  }
+
+  // Once k1's sign-in is cancelled, k1 is back to its original DB.
+  if !mgr.cancel("k1", now_mono_ms=1100L) {
+    panic("cancel must return true")
+  }
+  if files.get(db_of(h1)) != Some("signed in before") || files.get(db_of(h1) + ".before-sign-in").is_some() {
+    panic("cancelling k1 must put its sign-in back")
+  }
+}
+
 test "wave17e4c: borrowed profile 409, role gates 403, overview cache role partitioning" {
   let (_, _, api, _, mem_fs, hooks) = make_mem_whole_api_fixture()
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")

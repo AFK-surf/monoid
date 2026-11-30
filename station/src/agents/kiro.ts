@@ -20,7 +20,7 @@ import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { AcpDriver, AcpSession, KeptTranscript, acpOutcome, type AcpStart } from "./acp.ts";
 import type { Events } from "./own-process.ts";
-import { expandRoute, profileEnv, profileModel } from "./profiles.ts";
+import { accessKind, expandRoute, profileEnv, profileModel } from "./profiles.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions, type Profile } from "./runtime.ts";
 
 type Json = any;
@@ -175,6 +175,8 @@ export type KiroDriverOptions = {
   data: string;
   /// The CLI, by name on the agent's PATH or a path.
   command?: string;
+  /// Puts back a Kiro sign-in left set aside by a station that ended mid-sign-in, unless one is under way.
+  restoreSignIn?: (home: string) => Promise<void>;
 };
 
 export function kiroArgs(): string[] {
@@ -195,10 +197,12 @@ export function kiroEnv(options: OpenOptions, steeringHome: string): Record<stri
 export class KiroDriver extends AcpDriver<KiroSession> {
   protected readonly keepsTranscript = true;
   private readonly command: string;
+  private readonly restoreSignIn?: (home: string) => Promise<void>;
 
   constructor(options: KiroDriverOptions) {
     super(options.data);
     this.command = options.command ?? "kiro-cli";
+    this.restoreSignIn = options.restoreSignIn;
   }
 
   runtime(): "kiro" {
@@ -230,6 +234,7 @@ export class KiroDriver extends AcpDriver<KiroSession> {
     const sessions = join(kiroHome(home), SESSIONS);
     await mkdir(sessions, { recursive: true });
     await mkdir(kiroData(home), { recursive: true });
+    if (accessKind(options.profile) === "subscription") await this.restoreSignIn?.(home);
     // Not one the station kept.
     if (options.resume !== undefined && !(await access(join(sessions, `${options.resume}.jsonl`)).then(() => true, () => false))) {
       throw new Error(`no Kiro session ${options.resume}`);

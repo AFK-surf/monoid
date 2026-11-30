@@ -3075,6 +3075,10 @@ fn kiro_aside_name(name : String) -> String {
   name + ".before-sign-in"
 }
 
+fn kiro_data_dir(home_dir : String, sep : String) -> String {
+  nodepath::join(sep, [home_dir, "kiro", "data", "kiro-cli"])
+}
+
 /// Puts the Kiro sign-in set aside back where it was, in place of whatever the sign-in given up left there (all of
 /// it: a log left beside another database would be read into it). Nothing set aside: what is there stays
 /// (`login.ts` `kiroPutBack`).
@@ -3218,6 +3222,54 @@ pub fn AccountsLoginManager::active_count(self : AccountsLoginManager) -> Int {
 
 pub fn AccountsLoginManager::draining_count(self : AccountsLoginManager) -> Int {
   self.draining.length()
+}
+
+/// Whether a Kiro sign-in for `data` is currently under way (`login.ts` `kiroSigningIn`).
+fn AccountsLoginManager::kiro_signing_in(self : AccountsLoginManager, data : String) -> Bool {
+  let ks = self.active.keys()
+  for i in 0..<ks.length() {
+    match self.active.get(ks[i]) {
+      Some(r) if r.kiro.is_some() && r.kiro_data == data => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Puts a Kiro sign-in left set aside by a station that ended mid-sign-in back where it was; skipped while a
+/// sign-in of that data directory is under way (`login.ts` `restoreKiro`).
+pub fn AccountsLoginManager::restore_kiro(
+  self : AccountsLoginManager,
+  home_dir : String,
+  sep : String,
+) -> Unit {
+  let data = kiro_data_dir(home_dir, sep)
+  if self.kiro_signing_in(data) {
+    return
+  }
+  kiro_put_back(self.backend, data, sep)
+}
+
+/// Puts back any Kiro sign-in left set aside across local subscription profiles in `cfg_raw` (called on station
+/// startup once the predecessor is gone). Skips borrowed profiles and any profile whose sign-in is under way.
+pub fn AccountsLoginManager::restore_kiro_profiles(
+  self : AccountsLoginManager,
+  cfg_raw : base_codec::Json,
+  data_dir : String,
+  sep : String,
+) -> Unit {
+  let profiles = parse_profiles_from_config(cfg_raw, data_dir, sep)
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    if p.borrowed || p.home.length() == 0 {
+      continue
+    }
+    match (p.runtime, p.access_kind) {
+      (Some(station_drivers::RuntimeKind::Kiro), station_drivers::AccessKind::Subscription) =>
+      self.restore_kiro(p.home, sep)
+      _ => ()
+    }
+  }
 }
 
 /// Drain profile IDs whose interactive login just reached `"done"` (for `afterSignIn` quota refresh).
@@ -3530,7 +3582,7 @@ pub fn AccountsLoginManager::start(
   } else {
     None
   }
-  let kiro_data = nodepath::join(sep, [home_dir, "kiro", "data", "kiro-cli"])
+  let kiro_data = kiro_data_dir(home_dir, sep)
   let job = ProfileLoginJob::{
     profile: profile_id,
     runtime: Some(runtime),

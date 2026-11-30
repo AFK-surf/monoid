@@ -32,7 +32,8 @@
 //   and finishes by itself, as Codex's; a link of another way than asked for is never shown. GitHub's was not tried:
 //   taken to be Google's with its own name. Signed in already, it only says so and ends: its sign-in
 //   (<home>/kiro/data/kiro-cli/data.sqlite3) is set aside before it starts, put back unless the sign-in is done, and
-//   removed once it is (never `kiro-cli logout`, which could end the account's sign-in elsewhere).
+//   removed once it is (never `kiro-cli logout`, which could end the account's sign-in elsewhere). One left set aside by
+//   a station that ended mid-sign-in is put back on start, check and session open whenever no sign-in is under way.
 // - OpenCode Go (`startConsole`): no command; the station asks the OpenCode Console for a code itself (console.ts) and
 //   keeps asking until it is approved, then leaves the tokens in the profile's home. The page shows it as Codex's.
 // - Kimi Code (`startKimi`): the same with Kimi's device grant (kimi.ts).
@@ -46,7 +47,7 @@ import type { Clock } from "effect";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileCredentialsSoon } from "../agents/no-keychain.ts";
 import { CONSOLE, type ConsoleLogin, type Device, type DeviceAnswer, deviceToken, startDevice, type Token, whoIs, writeConsole } from "./console.ts";
 import { KIMI_AUTH, kimiDeviceToken, newDeviceId, readKimi, startKimiDevice, writeKimi } from "./kimi.ts";
@@ -125,6 +126,8 @@ const KIRO_SIGN_IN = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"];
 const KIRO_END_MS = 5_000;
 /// The name each is set aside under while it signs in again.
 const kiroAside = (name: string) => `${name}.before-sign-in`;
+/// Normalized Kiro sign-in data directory for a profile home (shared key for `kiroFiles` and `kiroSigningIn`).
+const kiroDataDir = (home: string) => resolve(kiroData(home), "kiro-cli");
 /// What the Antigravity CLI says when a company's sign-in fails after its code or project went in (1.5.9).
 /// (Its own errors say `[Auth Error]`.)
 const AGY_FAILURES = ["[Auth Error]", "Couldn't sign in", "Failed to select license", "Failed to save GCP settings", "Permission denied"];
@@ -430,7 +433,7 @@ export class LoginManager {
     // The shell lookup can take time. Record the sign-in first so cancelling or replacing it stops this start too.
     const running: Running = {
       run, job, child: null, raw: "", output: "", exited: true, opened, lang, home: profile.home,
-      ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: join(kiroData(profile.home), "kiro-cli") } } : {}),
+      ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: kiroDataDir(profile.home) } } : {}),
       ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
     };
@@ -875,6 +878,25 @@ export class LoginManager {
     const run = running.run;
     this.background.after(AGY_KEY_GAP_MS, () => {
       if (this.jobs.get(profile)?.run === run) this.keys(profile, running, rest);
+    });
+  }
+
+  /// Whether a Kiro sign-in for `data` is currently under way.
+  private kiroSigningIn(data: string): boolean {
+    for (const running of this.jobs.values()) {
+      if (running.kiro?.data === data) return true;
+    }
+    return false;
+  }
+
+  /// Puts a Kiro sign-in left set aside by a station that ended mid-sign-in back where it was, through the same
+  /// per-directory queue as sign-ins (`kiroFiles`); skipped while a sign-in of that data directory is under way.
+  restoreKiro(home: string): Promise<void> {
+    const data = kiroDataDir(home);
+    if (this.kiroSigningIn(data)) return Promise.resolve();
+    return this.kiroFile(data, async () => {
+      if (this.kiroSigningIn(data)) return;
+      await kiroPutBack(data);
     });
   }
 
