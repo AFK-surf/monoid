@@ -17,6 +17,8 @@ const meta = (path: string) => lstat(path, { bigint: true }).catch((e: NodeJS.Er
   throw e;
 });
 
+class AgyImportError extends Error {}
+
 const SNAPSHOT_KEYS: Record<string, string> = {
   busy: "station.session.agyUpdating",
   changed: "station.session.agyChanged",
@@ -39,7 +41,7 @@ export async function withAgyMachineFiles<T>(
   id: string, source: string, home: string, lang: Lang, commit: (transcript: string) => Promise<T>, registered: () => boolean,
 ): Promise<T> {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || basename(source) !== id + ".db") {
-    throw new Error(tr(lang, "station.session.agyUnreadable"));
+    throw new AgyImportError(tr(lang, "station.session.agyUnreadable"));
   }
   const conversations = agyConversations(home);
   const history = join(home, transcriptDir("agy"));
@@ -47,12 +49,12 @@ export async function withAgyMachineFiles<T>(
     await mkdir(conversations, { recursive: true, mode: 0o700 });
     await mkdir(history, { recursive: true, mode: 0o700 });
     if (await realpath(dirname(source)) === await realpath(conversations)) {
-      throw new Error(tr(lang, "station.session.agySameLibrary"));
+      throw new AgyImportError(tr(lang, "station.session.agySameLibrary"));
     }
   } catch (error) {
-    if (error instanceof Error && error.message === tr(lang, "station.session.agySameLibrary")) throw error;
+    if (error instanceof AgyImportError) throw error;
     log.warn("hub", "Antigravity machine import preparation failed", { id, error: error instanceof Error ? error.message : String(error) });
-    throw new Error(tr(lang, "station.session.agyUnreadable"));
+    throw new AgyImportError(tr(lang, "station.session.agyUnreadable"));
   }
   const db = join(conversations, id + ".db");
   const transcript = join(history, id + ".jsonl");
@@ -72,19 +74,19 @@ export async function withAgyMachineFiles<T>(
       await rm(final);
     }
     await Promise.all([dbStage, logStage].map(path => rm(path, { recursive: true, force: true })));
-    if (collision) throw new Error(tr(lang, "station.session.agyAlreadyInProfile"));
+    if (collision) throw new AgyImportError(tr(lang, "station.session.agyAlreadyInProfile"));
   };
   for (const suffix of ["-wal", "-shm", "-journal"]) {
-    if (await meta(db + suffix).catch(() => null)) throw new Error(tr(lang, "station.session.agyAlreadyInProfile"));
+    if (await meta(db + suffix).catch(() => null)) throw new AgyImportError(tr(lang, "station.session.agyAlreadyInProfile"));
   }
-  await discard();
   try {
+    await discard();
     await mkdir(dbStage, { mode: 0o700 });
   } catch (error) {
+    if (error instanceof AgyImportError) throw error;
     log.warn("hub", "Antigravity machine import staging failed", { id, error: error instanceof Error ? error.message : String(error) });
-    throw new Error(tr(lang, "station.session.agyUnreadable"));
+    throw new AgyImportError(tr(lang, "station.session.agyUnreadable"));
   }
-  let prepared = false;
   try {
     try {
       await mkdir(logStage, { mode: 0o700 });
@@ -94,35 +96,32 @@ export async function withAgyMachineFiles<T>(
         const { code, detail } = parseHelperFailure(error);
         const key = SNAPSHOT_KEYS[code];
         if (!key) log.warn("hub", "Antigravity machine snapshot failed", { id, code, detail });
-        throw new Error(tr(lang, key ?? "station.session.agyUnreadable"));
+        throw new AgyImportError(tr(lang, key ?? "station.session.agyUnreadable"));
       }
       for (const [stage, final] of files) {
         try {
           await link(stage, final);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw new Error(tr(lang, "station.session.agyAlreadyInProfile"));
+          if ((error as NodeJS.ErrnoException)?.code === "EEXIST") throw new AgyImportError(tr(lang, "station.session.agyAlreadyInProfile"));
           log.warn("hub", "Antigravity machine publish failed", { id, error: error instanceof Error ? error.message : String(error) });
-          throw new Error(tr(lang, "station.session.agyUnreadable"));
+          throw new AgyImportError(tr(lang, "station.session.agyUnreadable"));
         }
       }
-      prepared = true;
     } catch (error) {
-      if (error instanceof Error && (
-        error.message === tr(lang, "station.session.agyUpdating") ||
-        error.message === tr(lang, "station.session.agyChanged") ||
-        error.message === tr(lang, "station.session.agyEmpty") ||
-        error.message === tr(lang, "station.session.agyAlreadyInProfile") ||
-        error.message === tr(lang, "station.session.agyUnreadable")
-      )) throw error;
+      if (error instanceof AgyImportError) throw error;
       log.warn("hub", "Antigravity machine import failed", { id, error: error instanceof Error ? error.message : String(error) });
-      throw new Error(tr(lang, "station.session.agyUnreadable"));
+      throw new AgyImportError(tr(lang, "station.session.agyUnreadable"));
     }
-    if (!prepared) throw new Error(tr(lang, "station.session.agyUnreadable"));
     return await commit(transcript);
   } finally {
-    if (!registered()) await discard().catch((error) => {
-      log.warn("hub", "Antigravity machine import cleanup failed", { id, error: error instanceof Error ? error.message : String(error) });
-    });
-    else await Promise.all([dbStage, logStage].map(path => rm(path, { recursive: true, force: true })));
+    if (!registered()) {
+      await discard().catch((error) => {
+        log.warn("hub", "Antigravity machine import cleanup failed", { id, error: error instanceof Error ? error.message : String(error) });
+      });
+    } else {
+      await Promise.all([dbStage, logStage].map(path => rm(path, { recursive: true, force: true }))).catch((error) => {
+        log.warn("hub", "Antigravity machine staging cleanup failed", { id, error: error instanceof Error ? error.message : String(error) });
+      });
+    }
   }
 }

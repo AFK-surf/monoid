@@ -1495,6 +1495,12 @@ export async function deleteSession(hub: Hub, key: string) {
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
   const exclusiveDirs: string[] = [];
+  const exclusiveAgy = new Map<string, string[]>();
+  const addAgyExclusive = (id: string, path: string) => {
+    const list = exclusiveAgy.get(id);
+    if (list) list.push(path);
+    else exclusiveAgy.set(id, [path]);
+  };
   if (realData !== null) {
     for (const source of sources) {
       if (hub.store.transcriptReferenced(source.runtime, source.id, key)) continue;
@@ -1505,7 +1511,8 @@ export async function deleteSession(hub: Hub, key: string) {
         const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
         if (parent !== null && within(parent, realData)) {
           const logical = join(parent, basename(found));
-          exclusiveFiles.push(logical);
+          if (runtime === "agy") addAgyExclusive(source.id, logical);
+          else exclusiveFiles.push(logical);
           if (runtime === "claude") {
             const subDir = join(parent, basename(found, ".jsonl"));
             await jsonlFilesSoon(subDir, exclusiveFiles);
@@ -1518,7 +1525,7 @@ export async function deleteSession(hub: Hub, key: string) {
           const convDir = await realpath(agyConversations(home)).catch(() => null);
           if (convDir === null || !within(convDir, realData)) continue;
           for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-            exclusiveFiles.push(join(convDir, `${source.id}.db${suffix}`));
+            addAgyExclusive(source.id, join(convDir, `${source.id}.db${suffix}`));
           }
         }
       }
@@ -1530,7 +1537,7 @@ export async function deleteSession(hub: Hub, key: string) {
   await rm(transcriptCopy(hub, key), { force: true });
   await forgetMarksSoon(marksDir(dataDir), transcripts);
   if (realData !== null) {
-    for (const logical of new Set(exclusiveFiles)) {
+    const removeExclusive = async (logical: string) => {
       for (const candidate of [logical, packed(logical)]) {
         const st = await lstat(candidate).catch(() => null);
         if (st === null || st.isSymbolicLink()) continue;
@@ -1538,6 +1545,19 @@ export async function deleteSession(hub: Hub, key: string) {
         if (realPath === null || !within(realPath, realData)) continue;
         await rm(candidate, { force: true }).catch((error) => log.warn("hub", "exclusive transcript not removed", { session: key, path: candidate, error: (error as Error).message }));
       }
+    };
+    for (const logical of new Set(exclusiveFiles)) {
+      await removeExclusive(logical);
+    }
+    if (exclusiveAgy.size > 0) {
+      const agyLockDir = sharedTranscripts(dataDir, "agy");
+      await mkdir(agyLockDir, { recursive: true });
+      await withLock(agyLockDir, async () => {
+        for (const [agyId, paths] of exclusiveAgy) {
+          if (hub.store.sessionOfRuntime("agy", agyId) !== null) continue;
+          for (const logical of new Set(paths)) await removeExclusive(logical);
+        }
+      });
     }
     for (const dir of new Set(exclusiveDirs)) {
       const st = await lstat(dir).catch(() => null);
