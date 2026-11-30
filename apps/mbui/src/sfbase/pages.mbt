@@ -1208,6 +1208,8 @@ fn setting_kind(r : @settings.Route) -> String {
     Usage => "Usage"
     Archive => "Archive"
     AdbShare(_) => "AdbShare"
+    Plugins => "Plugins"
+    Plugin(_) => "Plugin"
     NewProfile(_) => "NewProfile"
     ProfileAccount(_) => "ProfileAccount"
     VaultItems => "VaultItems"

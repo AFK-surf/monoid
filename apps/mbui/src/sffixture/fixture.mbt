@@ -2315,6 +2315,49 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
         "personal": if f.mode == "chat-rig-outside" { "outside" } else { "member" },
         "rigs": [],
       })
+    "passwords" => {
+      let enabled = f.mode == "settings-plugin-bitwarden-connect" ||
+        f.mode == "settings-plugin-bitwarden-connected" ||
+        f.mode == "chat-bitwarden-approve"
+      let connected = f.mode == "settings-plugin-bitwarden-connected" || f.mode == "chat-bitwarden-approve"
+      let unlocked = connected
+      Some({
+        "available": true,
+        "enabled": enabled,
+        "connected": connected,
+        "unlocked": unlocked,
+        "pinLockedOut": false,
+        "autoLockAt": 0,
+        "provider": if connected { "bitwarden" } else { "" },
+        "serverUrl": "https://vault.bitwarden.com",
+        "email": if connected { "lin@example.com" } else { "" },
+        "authMode": "password",
+        "unlockMethod": "biometric",
+        "timeoutMinutes": 15,
+        "itemCount": if unlocked { 18 } else { 0 },
+        "requests": [],
+        "history": if connected {
+          [
+            {
+              "id": "p_hist_1",
+              "ws": "ws1",
+              "session": "chat:c-1",
+              "chat": "发布构建",
+              "query": "GitHub Deploy Token",
+              "mode": "proxy",
+              "hosts": ["api.github.com"],
+              "status": "granted",
+              "at": 1795900000,
+              "provider": "bitwarden",
+              "matchedName": "GitHub Deploy Token",
+              "uses": [],
+            },
+          ]
+        } else {
+          []
+        },
+      })
+    }
     // what a web link in a message is, as the link's station says it (the core's `linkPreview`: peeks.mbt)
     "linkPreview" => Some(fixture_link_preview(text(Some(Json::object(params)), "url")))
     // what a file a message names is, as the station reads it under its agent's working directory (peeks.mbt)

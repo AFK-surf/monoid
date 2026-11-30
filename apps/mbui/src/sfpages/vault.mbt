@@ -58,6 +58,13 @@ pub fn vault_node(
   @sfbase.clear_vault_secrets.val = clear_vault_ui_secrets
   let ws = fn() { here().workspace }
   let view = fn() { (core.topic)("vaults", { "workspace": str(ws()) }).get() }
+  let pw_view = fn() {
+    if @ui.platform() == 4 {
+      None
+    } else {
+      (core.topic)("passwords", { "workspace": str(ws()) }).get().value
+    }
+  }
   // (what the library's blocks show of it: each vault but how many items it keeps, which changes with every one added
   // and none of them shows; worked out once for each change of it, read by all that shows it)
   let shown = @signals.computed(fn(_) { vault_shown(view().value) })
@@ -65,7 +72,13 @@ pub fn vault_node(
   let keys = @signals.computed(fn(_) {
     match vault_first_keys(ws(), view().value, include_discover=true) {
       Some(keys) => keys
-      None => vault_library_keys(shown.get())
+      None => {
+        let out = vault_library_keys(shown.get())
+        if flag(pw_view(), "enabled") {
+          out.push("external-providers")
+        }
+        out
+      }
     }
   })
   // (its vaults kept by id once, as the library shows them and as the core says them: a block reads its own vault
@@ -89,6 +102,19 @@ pub fn vault_node(
             vault_library_block(sb, quiet, here, fn() { sample }, sample_by, k.untracked())
           })
         }) {
+        return
+      }
+      if key == "external-providers" {
+        @sf.section_node(b, fn() { @sf.t("web-pages.plugins.bitwarden.vaultSourceHeading") }, fn(s) {
+          @sf.group_node(s, fn(g) {
+            @sf.link_row_node(
+              g,
+              fn() { @sf.t("web-pages.plugins.bitwarden.vaultSourceTitle") },
+              fn() { (core.push)(Plugin("bitwarden")) },
+              value=fn() { bitwarden_plugin_status(pw_view()) },
+            )
+          })
+        })
         return
       }
       vault_library_block(b, core, here, fn() { shown.get() }, vaults_by, key)

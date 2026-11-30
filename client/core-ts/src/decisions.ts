@@ -55,6 +55,9 @@ export function cardShown(card: J): J {
   if (request !== null) v.vault = request;
   const ask = vaultAsk(get(card, "vault"));
   if (ask !== null) v.vaultAsk = ask;
+  // An agent's request for a third-party password manager item (station/src/passwords/).
+  const pw = passwordAsk(get(card, "password"));
+  if (pw !== null) v.passwordAsk = pw;
   // An agent's ask to sign in to a site ( 登录态): which, why, on which tab, how it goes.
   const signin = signinAsk(get(card, "signin"));
   if (signin !== null) v.signinAsk = signin;
@@ -79,16 +82,49 @@ export function cardShown(card: J): J {
 }
 
 /// A card's fields that stand for an ask living beyond its post (inMessages: one card on screen for each).
-const LIVE_ASK_FIELDS = ["login", "station", "vault", "vaultAsk", "signinAsk", "phoneAsk", "rigAsk"];
+const LIVE_ASK_FIELDS = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk"];
 
 /// Which ask living beyond its post a shown card is (cardShown's), or null: the same one twice is one ask.
 function liveAsk(s: J): string | null {
   if (s.login !== undefined) return `login ${s.station ?? ""} ${s.login}`;
   if (s.vault !== undefined) return `vault ${s.vault}`;
+  if (s.passwordAsk !== undefined) return `password ${s.passwordAsk.request}`;
   if (s.signinAsk !== undefined) return `signin ${s.signinAsk.id}`;
   if (s.phoneAsk !== undefined) return `phone ${s.phoneAsk.request}`;
   if (s.rigAsk !== undefined) return `rig ${s.rigAsk.request}`;
   return null;
+}
+
+/// A third-party password manager request as its card says it (station/src/passwords/).
+function passwordAsk(v: J): J | null {
+  const request = trimmed(get(v, "request"));
+  const mode = trimmed(get(v, "mode"));
+  if (request === null || mode === null) return null;
+  const hosts = arr(get(v, "hosts")).filter((h): h is string => typeof h === "string");
+  const out: J = {
+    request,
+    reason: str(get(v, "reason")) ?? "",
+    mode,
+    hosts,
+    howText: howText(mode, hosts),
+  };
+  const query = trimmed(get(v, "query")) ?? trimmed(get(v, "name"));
+  if (query !== null) out.query = query;
+  const uri = trimmed(get(v, "uri"));
+  if (uri !== null) out.uri = uri;
+  const kind = trimmed(get(v, "kind"));
+  if (kind !== null) out.kind = kind;
+  const command = trimmed(get(v, "command"));
+  if (command !== null) out.command = command;
+  const outcome = get(v, "outcome");
+  const status = trimmed(get(outcome, "status"));
+  if (status !== null) out.status = status;
+  const matched = get(outcome, "matched");
+  const provider = trimmed(get(matched, "provider")) ?? trimmed(get(outcome, "provider"));
+  if (provider !== null) out.provider = provider;
+  const matchedName = trimmed(get(matched, "name")) ?? trimmed(get(outcome, "matchedName"));
+  if (matchedName !== null) out.matchedName = matchedName;
+  return out;
 }
 
 /// A vault request as its card says it (station/src/vault/secrets.ts): which item, why, the command, how (or, one to

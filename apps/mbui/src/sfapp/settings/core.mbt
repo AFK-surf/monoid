@@ -190,6 +190,10 @@ pub(all) enum Route {
   Archive
   /// this device's adb lent to a station's agents, by the station's address
   AdbShare(String)
+  /// built-in client plugins list (native apps only)
+  Plugins
+  /// a built-in client plugin's detail page (e.g. "bitwarden")
+  Plugin(String)
   /// a new profile on a station (NewProfileScreen), by its address
   NewProfile(String)
   /// an account on several stations (ProfileAccountScreen), by its key in the workspace's profiles
@@ -695,7 +699,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  r is (About | Changelog | Memories | McpServers | Memory(_) | MemoryDoc(_, _, _) | Archive | Archiving | StationArchiving(_) | Backup | StationBackup(_) | StationMove(_) | AutoDecisions | Progress | Usage | UsagePrices(_) | Shortcuts | Network | Notifications | AutoCompletion | Permissions | AutoPolicy(_) | Appearance | Experimental | Projects | Project(_) | LocalStation | Security | SecurityOpen | Workspace | Vault | VaultItems | VaultItem(_, _) | AdbShare(_) | KeptFiles | KeptChat(_, _) | Connects(_) | Connect(_, _) | Profile(_, _) | NewProfile(_) | Station(_) | Me | Fonts | BarSettings | Home | Stations | Profiles(_) | ProfilesOverview | ProfilesManage(_) | ProfileAccount(_))
+  r is (About | Changelog | Memories | McpServers | Memory(_) | MemoryDoc(_, _, _) | Archive | Archiving | StationArchiving(_) | Backup | StationBackup(_) | StationMove(_) | AutoDecisions | Progress | Usage | UsagePrices(_) | Shortcuts | Network | Notifications | AutoCompletion | Permissions | AutoPolicy(_) | Appearance | Experimental | Projects | Project(_) | LocalStation | Security | SecurityOpen | Workspace | Vault | VaultItems | VaultItem(_, _) | AdbShare(_) | Plugins | Plugin(_) | KeptFiles | KeptChat(_, _) | Connects(_) | Connect(_, _) | Profile(_, _) | NewProfile(_) | Station(_) | Me | Fonts | BarSettings | Home | Stations | Profiles(_) | ProfilesOverview | ProfilesManage(_) | ProfileAccount(_))
 }
 
 ///|
@@ -715,6 +719,8 @@ pub fn route_of(name : String) -> Route? {
     "security-open" => Some(SecurityOpen)
     "vault" => Some(Vault)
     "vault-items" => Some(VaultItems)
+    "plugins" => Some(Plugins)
+    "plugin-bitwarden-connect" | "plugin-bitwarden-connected" => Some(Plugin("bitwarden"))
     "stations" => Some(Stations)
     "profiles" => Some(Profiles(""))
     "profiles-overview" => Some(ProfilesOverview)
@@ -754,6 +760,7 @@ pub fn route_of(name : String) -> Route? {
             "project" => Some(Project(arg))
             "station" => Some(Station(arg))
             "adb" => Some(AdbShare(arg))
+            "plugin" => Some(Plugin(arg))
             // (the person's own lock's page of before: the devices that approve phone debugging are 共享调试's now,
             // the user, 2026-11-10; its links keep working)
             "personal-lock" => Some(AdbShare(""))

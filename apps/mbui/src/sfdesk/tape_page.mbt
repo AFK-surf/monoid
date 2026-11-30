@@ -648,6 +648,16 @@ fn tape_made(
           here().sub
         })
       })
+    Setting(Plugins) =>
+      made("plugins", fn(p, core, here, _stint, told, _acts) {
+        context_node(p)
+        @sfpages.plugins_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~, tips~)
+      })
+    Setting(Plugin(id)) =>
+      made("plugin/" + id, fn(p, core, here, _stint, told, _acts) {
+        context_node(p)
+        @sfpages.plugin_detail_node(p, core, here, id, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width~, tips~)
+      })
     Setting(Vault) =>
       made("vault", fn(p, core, here, _stint, told, _acts) {
         context_node(p)

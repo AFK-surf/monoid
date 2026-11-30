@@ -250,6 +250,27 @@ export class BridgeHost implements Host {
     return null;
   }
 
+  /// The shell's Argon2id (`crypto.argon2id`), until it says it has none.
+  #argon2 = true;
+  argon2id(password: Uint8Array, salt: Uint8Array, opts: { iterations: number; memoryKiB: number; parallelism: number; length: number }): Uint8Array | null {
+    if (!this.#argon2) return null;
+    try {
+      const out = this.#bridge.sync("crypto.argon2id", {
+        password: hex(password),
+        salt: hex(salt),
+        iterations: opts.iterations,
+        memoryKiB: opts.memoryKiB,
+        parallelism: opts.parallelism,
+        length: opts.length,
+      });
+      if (typeof out === "string") return unhex(out);
+    } catch {
+      // A shell from before it.
+    }
+    this.#argon2 = false;
+    return null;
+  }
+
   /// The shell's Ed25519 (`ed25519.sign`), until it says it has none.
   #signs = true;
   ed25519Sign(seed: Uint8Array, message: Uint8Array): { publicKey: Uint8Array; signature: Uint8Array } | null {

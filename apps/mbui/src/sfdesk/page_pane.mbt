@@ -494,6 +494,10 @@ fn pane_made(
       made("adb/" + focus, fn(a, core, here, _stint, frame, width) {
         @settings.adb_node(a, core, focus, on_back=core.pop, frame~, width~, tips~, sub=fn() { here().sub })
       })
+    Setting(Plugins) =>
+      made("plugins", fn(a, core, here, _stint, frame, width) { @sfpages.plugins_node(a, core, here, on_back=core.pop, frame~, width~, tips~) })
+    Setting(Plugin(id)) =>
+      made("plugin/" + id, fn(a, core, here, _stint, frame, width) { @sfpages.plugin_detail_node(a, core, here, id, on_back=core.pop, frame~, width~, tips~) })
     Setting(Vault) =>
       made("vault", fn(a, core, here, _stint, frame, width) { @sfpages.vault_node(a, core, here, on_back=core.pop, frame~, width~, tips~) })
     // (by its vault and item: another's another page)

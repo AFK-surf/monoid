@@ -216,6 +216,7 @@ pub fn route_reads(src : Source, ws : String, r : @settings.Route) -> OpenReads 
     // (its first page: sfbase bars.mbt place_reads')
     Archive => reads_of([("archive", { "scope": of, "limit": Json::number(60.0) })])
     AdbShare(_) => reads_of([("adbShare", Map([]))])
+    Plugins | Plugin(_) => reads_of([("passwords", { "workspace": of })])
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
     NewProfile(address) => reads_of([stations, station_ask(ws, address)])
     ProfileAccount(key) => reads_of(account_page_asks(ws, key))

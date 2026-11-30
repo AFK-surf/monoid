@@ -21,6 +21,7 @@ fn agent_card_kind(m : Message) -> String {
     Phone => "phone"
     SignIn => "signin"
     Rig => "rig"
+    Password => "password"
     Words => ""
   }
 }

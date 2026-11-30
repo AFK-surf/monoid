@@ -84,6 +84,7 @@ import * as publish from "./views/publish.ts";
 import * as lockCalls from "./views/lock.ts";
 import * as pairing from "./views/pair.ts";
 import * as vaultCalls from "./views/vault.ts";
+import * as passwordCalls from "./views/passwords.ts";
 import * as waysCalls from "./views/ways-stations.ts";
 import * as stationMarkCalls from "./views/station-marks.ts";
 import * as presetCalls from "./views/presets.ts";
@@ -505,6 +506,7 @@ export class Core {
       lockCalls.install(inner);
       pairing.install(inner);
       vaultCalls.install(inner);
+      passwordCalls.install(inner);
       waysCalls.install(inner);
       stationMarkCalls.install(inner);
       inner.presets = presetCalls.install(inner);
