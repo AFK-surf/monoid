@@ -171,6 +171,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
           now_w,
           on_done,
           on_moved_to=Some(make_local_moved_fwd(cid)),
+          on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+            match self.state_opt {
+              Some(st) => st.sessions_host.notify_thread_delivered(ctx, st, tid)
+              None => ()
+            }
+          }),
         )
         None => on_done(false)
       }
@@ -195,6 +201,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
           now_w,
           on_done,
           on_moved_to=Some(make_local_moved_fwd(cid)),
+          on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+            match self.state_opt {
+              Some(st) => st.sessions_host.notify_thread_delivered(ctx, st, tid)
+              None => ()
+            }
+          }),
         )
         None => on_done(false)
       }
@@ -289,14 +301,17 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       None => Err("no such chat")
     }
   })
+  ctx.edge_hub.set_overflow_handler(fn(queue_name : String, id : Int64) -> Unit {
+    ctx.log("[edge-mux] ERROR: " + queue_name + " overflow at id=" + id.to_string())
+  })
   ctx.edge_hub.set_router(fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
     connects.handle_mux_reply(tok, done)
   })
   core.agents.on_external_post = Some(fn(req : station_whole::ExternalPostRequest) -> Result[Option[String], String] {
     let cid = req.connect_id
     if cid.length() == 0 {
-      if req.files.length() > 0 {
-        return Err("no platform connector bound to thread " + req.thread_id.to_string())
+      if req.surface != station_store::STILLFAIL_SURFACE {
+        return Err("connect for thread " + req.thread_id.to_string() + " is not connected")
       }
       return Ok(None)
     }
@@ -336,13 +351,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
           // Never return fake `Ok(None)` synchronously if invoked outside a deferrable MCP request.
           Err("remote connect " + cid + " on " + rec.station + " requires async deferred delivery")
         }
-        None => {
-          if req.files.length() > 0 {
-            Err("connect " + cid + " is not running on this station")
-          } else {
-            Ok(None)
-          }
-        }
+        None => Err("connect " + cid + " is not connected")
       }
     }
   })
@@ -362,6 +371,47 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         height: None,
       },
     )
+  })
+  connects.set_comma_tasks_path(nodepath::join(ctx.sep, [ctx.data, "comma-tasks.json"]))
+  core.agents.on_direct_post = Some(fn(
+    caller_ws : String,
+    target : String,
+    text : String,
+    files : Array[station_whole::AttachmentItem],
+    card : Option[base_codec::Json],
+  ) -> Result[(String, String, String), String] {
+    let mut feishu_cid = ""
+    let cm_keys = connect_meta.keys()
+    for i in 0..<cm_keys.length() {
+      let cid = cm_keys[i]
+      match connect_meta.get(cid) {
+        Some(m) => {
+          if m.ws == caller_ws && m.config_surface.starts_with("feishu:") && connects.has_connect(cid) {
+            feishu_cid = cid
+            break
+          }
+        }
+        None => ()
+      }
+    }
+    if feishu_cid.length() == 0 {
+      return Err("no Feishu connector is connected in workspace " + caller_ws)
+    }
+    let outbound_files : Array[station_connects::OutboundFile] = []
+    for fi in 0..<files.length() {
+      let att = files[fi]
+      match (core.agents.jobs.fs.read_bytes)(att.path) {
+        Some(b) => outbound_files.push(
+          station_connects::OutboundFile::{
+            name: att.name,
+            mime: station_whole::guess_mime_for_filename(att.name),
+            bytes: b,
+          },
+        )
+        None => return Err("failed to read attachment: " + att.name)
+      }
+    }
+    connects.begin_thread(feishu_cid, target, text, "", files=outbound_files, card=card)
   })
   let collect_ws_connect_meta = fn(caller_ws : String, want_kind : String) -> (Array[String], Map[String, String], Map[String, String]) {
     let live_cfg = live_config_raw(core, ctx.cfg_raw)

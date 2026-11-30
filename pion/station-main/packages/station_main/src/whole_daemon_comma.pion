@@ -827,7 +827,9 @@ fn wdc_cleanup_staged_files(remove_file : (String) -> Bool, paths : Array[String
 }
 
 /// Full inbound `connect.call` handler (`upload`, `post` with `replyTo`/`attachments`/`card`,
-/// `edit`, `cardEnded`, `download`, `working`, `standsAt`, `api`, `person`, `channel`).
+/// `begin`, `edit`, `cardEnded`, `download`, `working`, `standsAt`, `api`, `person`, `userName`,
+/// `userEmail`, `userOf`, `channel`, `channelName`, `places`, `peopleIn`, `history`,
+/// `findNoticeInHistory`).
 pub fn handle_connect_call_full(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -836,6 +838,7 @@ pub fn handle_connect_call_full(
   bin_opt : Option[Bytes],
   v2_bytes : Bool,
   now_ms : Int64,
+  peer : String = "",
 ) -> Result[(base_codec::Json, Option[Bytes]), String] {
   let here = ctx.station_key.id
   let (_, _, local_id) = match pi_parse_known_connect(req, here) {
@@ -862,7 +865,13 @@ pub fn handle_connect_call_full(
   && op != "person"
   && op != "channel"
   && op != "userName"
+  && op != "userEmail"
+  && op != "userOf"
   && op != "channelName"
+  && op != "places"
+  && op != "peopleIn"
+  && op != "history"
+  && op != "findNoticeInHistory"
   {
     return Err("read-only handover active: external platform writes forbidden")
   }
@@ -1205,6 +1214,256 @@ pub fn handle_connect_call_full(
     return Ok((base_codec::json_obj([("result", name_j)]), None))
   }
 
+  if op == "userEmail" {
+    let uid = if args.length() >= 1 {
+      match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let email_j = match st.connects.lookup_user_email(local_id, uid) {
+      Ok(Some(em)) => base_codec::json_str(em)
+      Ok(None) => base_codec::json_null()
+      Err(e) => if wdc_lookup_is_fatal(e) { return Err(e) } else { base_codec::json_null() }
+    }
+    return Ok((base_codec::json_obj([("result", email_j)]), None))
+  }
+
+  if op == "userOf" {
+    let email = if args.length() >= 1 {
+      match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let uid_j = match st.connects.lookup_user_of(local_id, email) {
+      Ok(Some(u)) => base_codec::json_str(u)
+      Ok(None) => base_codec::json_null()
+      Err(e) => if wdc_lookup_is_fatal(e) { return Err(e) } else { base_codec::json_null() }
+    }
+    return Ok((base_codec::json_obj([("result", uid_j)]), None))
+  }
+
+  if op == "places" {
+    match st.connects.list_places(local_id) {
+      Ok(items) => return Ok((base_codec::json_obj([("result", base_codec::json_arr(items))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "peopleIn" {
+    if args.length() < 1 {
+      return Err("connect.call peopleIn requires channel")
+    }
+    let ch = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    if ch.length() == 0 {
+      return Err("channel is required")
+    }
+    match st.connects.list_people_in(local_id, ch) {
+      Ok(items) => return Ok((base_codec::json_obj([("result", base_codec::json_arr(items))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "history" {
+    if args.length() < 1 {
+      return Err("connect.call history requires thread")
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let before = if args.length() >= 2 {
+      match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    let limit = if args.length() >= 3 {
+      match args[2] { base_codec::Json::Num(n, _) => n.to_int(), _ => 50 }
+    } else {
+      50
+    }
+    match st.connects.fetch_history(local_id, station_connects::ThreadRef::new(ch, tts), before, limit) {
+      Ok(msgs) => return Ok((base_codec::json_obj([("result", base_codec::json_arr(msgs))]), None))
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "findNoticeInHistory" {
+    if args.length() < 2 {
+      return Err("connect.call findNoticeInHistory requires thread and opts")
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let opts = args[1]
+    let proposal_id = wdc_str(opts, "proposalId")
+    let marker = wdc_str(opts, "marker")
+    let since_sec = wdc_i64(opts, "sinceSec", 0L)
+    let cursor = wdc_opt_str(opts, "cursor")
+    let max_pages = wdc_i64(opts, "maxPages", 1L).to_int()
+    match st.connects.find_notice_in_history(local_id, station_connects::ThreadRef::new(ch, tts), proposal_id, marker, since_sec, cursor, max_pages) {
+      Ok((ts_opt, next_cur, done_b)) => {
+        return Ok(
+          (
+            base_codec::json_obj([
+              (
+                "result",
+                base_codec::json_obj([
+                  ("ts", match ts_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() }),
+                  ("cursor", match next_cur { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
+                  ("done", base_codec::json_bool(done_b)),
+                ]),
+              ),
+            ]),
+            None,
+          ),
+        )
+      }
+      Err(e) => return Err(e)
+    }
+  }
+
+  if op == "beg" + "in" {
+    if args.length() < 2 {
+      return Err("connect.call begin requires channel and message")
+    }
+    let ch = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+    let title = if args.length() >= 3 {
+      match args[2] { base_codec::Json::Str(s) => s, _ => "" }
+    } else {
+      ""
+    }
+    if ch.length() == 0 {
+      return Err("channel is required")
+    }
+    let outbound_files : Array[station_connects::OutboundFile] = []
+    let cleanup_paths : Array[String] = []
+    if args.length() >= 4 {
+      match args[3] {
+        base_codec::Json::Null => ()
+        base_codec::Json::Arr(att_arr) => {
+          if att_arr.length() > 20 {
+            return Err("too many attachments")
+          }
+          let real_root = match station_sys::realpath(uploads_root) {
+            Some(r) => r
+            None => uploads_root
+          }
+          for i in 0..<att_arr.length() {
+            let a = att_arr[i]
+            let apath = wdc_str(a, "path")
+            let aname = wdc_safe_basename(wdc_str(a, "name"))
+            if apath.length() == 0 {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              return Err("that file did not come here")
+            }
+            match station_sys::lstat_raw(apath) {
+              Some(ls) => {
+                let parts = ls.split("|")
+                if parts.length() == 0 || parts[0] != "file" {
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  return Err("that file did not come here")
+                }
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("that file did not come here")
+              }
+            }
+            let norm = match station_sys::realpath(apath) {
+              Some(rp) => rp
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("that file did not come here")
+              }
+            }
+            if !station_whole::comma_path_strictly_within(norm, real_root, ctx.sep) {
+              wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+              return Err("that file did not come here")
+            }
+            match (st.core.agents.jobs.fs.read_bytes)(norm) {
+              Some(b) => {
+                if b.length() > station_whole::CONNECTS_MAX_ATTACHMENT_BYTES {
+                  cleanup_paths.push(norm)
+                  wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                  return Err("attachment exceeds 50 MiB limit")
+                }
+                outbound_files.push(
+                  station_connects::OutboundFile::{
+                    name: aname,
+                    mime: station_whole::guess_mime_for_filename(aname),
+                    bytes: b,
+                  },
+                )
+                cleanup_paths.push(norm)
+              }
+              None => {
+                wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+                return Err("failed to read staged attachment: " + aname)
+              }
+            }
+          }
+        }
+        _ => return Err("invalid attachments argument")
+      }
+    }
+    let card_opt : Option[base_codec::Json] = if args.length() >= 5 {
+      match args[4] {
+        base_codec::Json::Null => None
+        c => Some(c)
+      }
+    } else {
+      None
+    }
+    let res = st.connects.begin_thread(local_id, ch, text, title, files=outbound_files, card=card_opt)
+    wdc_cleanup_staged_files(st.core.agents.jobs.fs.remove_file, cleanup_paths, ctx.sep)
+    match res {
+      Ok((res_ch, res_tts, res_ts)) => {
+        // Pin routed thread to asking peer station (1:1 with Node `remote.ts` `beginPost: true`).
+        if peer.length() > 0 && peer != "self" && peer != here {
+          let is_routed = match st.connect_meta.get(local_id) {
+            Some(m) => !m.single && (m.config_surface.starts_with("slack:") || m.config_surface.starts_with("feishu:"))
+            None => false
+          }
+          if is_routed {
+            match st.core.store.require_open() {
+              Ok(st_db) => {
+                let _ = st_db.db.run(
+                  "INSERT OR REPLACE INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4)",
+                  [
+                    base_codec::json_str(local_id),
+                    base_codec::json_str(res_ch),
+                    base_codec::json_str(res_tts),
+                    base_codec::json_str(peer),
+                  ],
+                )
+              }
+              Err(_) => ()
+            }
+          }
+        }
+        return Ok(
+          (
+            base_codec::json_obj([
+              (
+                "result",
+                base_codec::json_obj([
+                  ("ts", base_codec::json_str(res_ts)),
+                  (
+                    "thread",
+                    base_codec::json_obj([
+                      ("channel", base_codec::json_str(res_ch)),
+                      ("threadTs", base_codec::json_str(res_tts)),
+                    ]),
+                  ),
+                ]),
+              ),
+            ]),
+            None,
+          ),
+        )
+      }
+      Err(e) => return Err(e)
+    }
+  }
+
   Err("unsupported connect.call op: " + op)
 }
 
@@ -1381,8 +1640,10 @@ pub fn handle_tools_alpn_request(
     }
     let mut state_str = "idle"
     let mut summary_str = ""
+    // P1-6: Use real `turns` schema columns (`session_key`, `outcome`), query latest turn per
+    // active member session (no cross-session `LIMIT 8` truncation), and never swallow SQL errors.
     match st.db.all(
-      "SELECT t.ended_at, t.declared, t.ending, t.detail FROM turns t JOIN thread_sessions m ON m.session = t.session WHERE m.thread = ?1 ORDER BY t.started_at DESC LIMIT 8",
+      "SELECT t.session_key, t.ended_at, t.declared, t.outcome, t.detail FROM turns t JOIN (SELECT t2.session_key, MAX(t2.started_at) AS max_started FROM turns t2 JOIN thread_sessions m ON m.session = t2.session_key WHERE m.thread = ?1 AND m.left_at IS NULL GROUP BY t2.session_key) latest ON latest.session_key = t.session_key AND latest.max_started = t.started_at ORDER BY t.started_at DESC",
       [sql_db::int64_to_json(tid)],
     ) {
       Ok(rows) => {
@@ -1397,9 +1658,9 @@ pub fn handle_tools_alpn_request(
         }
         if state_str != "running" && rows.length() > 0 {
           let decl = match rows[0].get("declared") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let ending = match rows[0].get("ending") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let outcome = match rows[0].get("outcome") { Some(base_codec::Json::Str(s)) => s, _ => "" }
           let detail = match rows[0].get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let said = if decl.length() > 0 { decl } else { ending }
+          let said = if decl.length() > 0 { decl } else { outcome }
           if said == "all_done" || said == "final" {
             state_str = "all_done"
           } else if said == "need_help" || said == "need_human" || said == "block" || said == "need_decision" {
@@ -1410,7 +1671,7 @@ pub fn handle_tools_alpn_request(
           summary_str = detail.trim()
         }
       }
-      Err(_) => ()
+      Err(e) => return wdc_tools_err("failed", "session.status query failed: " + e.message)
     }
     let res_fields : Array[(String, base_codec::Json)] = [
       ("state", base_codec::json_str(state_str)),

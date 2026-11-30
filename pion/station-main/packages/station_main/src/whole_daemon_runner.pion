@@ -551,9 +551,11 @@ pub fn format_message_envelope(
   sb.to_string()
 }
 
-/// Queries local SQLite `handed_over` for the destination station of a moved thread,
-/// strictly scoped to `eff_ws` — matching both in-flight (`s.ws = eff_ws`) and completed
-/// handed-out (`s.ws = 'handed:' || eff_ws`, 1:1 with Node `store.ts:2859` `shownThere`) rows.
+/// Queries local SQLite `connect_threads` (cross-station routed threads, 1:1 with Node
+/// `station/src/connects/workspace.ts:654` `connectThreadStation`) and `handed_over` for the
+/// destination station of a moved/routed thread, strictly scoped to `eff_ws` — matching both
+/// in-flight (`s.ws = eff_ws`) and completed handed-out (`s.ws = 'handed:' || eff_ws`, 1:1
+/// with Node `store.ts:2859` `shownThere`) rows.
 pub fn query_thread_moved_to(
   st : station_store::Store,
   surface : String,
@@ -563,6 +565,22 @@ pub fn query_thread_moved_to(
   eff_ws : String,
   home_ws : String,
 ) -> Option[String] {
+  // P0-2: Check `connect_threads` first so cross-station routed threads forward to their
+  // owning station instead of creating duplicate local sessions.
+  match st.db.first(
+    "SELECT station FROM connect_threads WHERE connect = ?1 AND channel = ?2 AND thread_ts = ?3 LIMIT 1",
+    [
+      base_codec::json_str(connect_id),
+      base_codec::json_str(channel),
+      base_codec::json_str(thread_ts),
+    ],
+  ) {
+    Ok(Some(row)) => match row.get("station") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { return Some(s) }
+      _ => ()
+    }
+    _ => ()
+  }
   let surf_key = if surface.contains(":") { surface } else { surface + ":" + connect_id }
   let target_ws = if eff_ws.length() > 0 { eff_ws } else { home_ws }
   match st.db.first(

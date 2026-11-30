@@ -183,6 +183,25 @@ fn run_smoke_sys() -> Int {
               Some(dest) => if dest != "st-dest-r10" { r10_ok = false; r10_step = "moved_to wrong dest: " + dest }
               None => { r10_ok = false; r10_step = "moved_to returned None" }
             }
+            // Wave A-2 P0-2: `connect_threads` routes cross-station threads without `handed_over`
+            if r10_ok {
+              let _ = vst.db.run("INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) VALUES('c-slack-ct', 'C_CT', '1700.999', 'st-ct-remote')", [])
+              match query_thread_moved_to(vst, "slack:T_TEAM_R10", "c-slack-ct", "C_CT", "1700.999", "ws-target", "ws-home") {
+                Some(dest) => if dest != "st-ct-remote" { r10_ok = false; r10_step = "connect_threads wrong dest: " + dest }
+                None => { r10_ok = false; r10_step = "connect_threads returned None" }
+              }
+            }
+            // Wave A-2 P1-6: `turns` schema (`session_key`, `outcome`) query for `session.status`
+            if r10_ok {
+              let _ = vst.db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, detail, declared) VALUES('t-a2-1', 's-moved', 'user', 2000, NULL, NULL, NULL, NULL)", [])
+              match vst.db.all(
+                "SELECT t.session_key, t.ended_at, t.declared, t.outcome, t.detail FROM turns t JOIN (SELECT t2.session_key, MAX(t2.started_at) AS max_started FROM turns t2 JOIN thread_sessions m ON m.session = t2.session_key WHERE m.thread = ?1 AND m.left_at IS NULL GROUP BY t2.session_key) latest ON latest.session_key = t.session_key AND latest.max_started = t.started_at ORDER BY t.started_at DESC",
+                [sql_db::int64_to_json(101L)],
+              ) {
+                Ok(rows) => if rows.length() != 1 { r10_ok = false; r10_step = "turns session.status expected 1 row" }
+                Err(e) => { r10_ok = false; r10_step = "turns session.status SQL failed: " + e.message }
+              }
+            }
           }
           if r10_ok && station_sys::geteuid() > 0 {
             // R19/R20 real OS FS check:

@@ -653,6 +653,7 @@ pub struct CommaConnector {
   mut ask_post_keys : Map[String, String]
   mut pending_asks : Map[String, CommaPendingAsk]
   mut next_req_id : Int64
+  pub mut on_tasks_changed : Option[(String) -> Unit]
 }
 
 pub fn CommaConnector::new(
@@ -691,6 +692,130 @@ pub fn CommaConnector::new(
     ask_post_keys: Map::new(),
     pending_asks: Map::new(),
     next_req_id: 1.to_int64(),
+    on_tasks_changed: None,
+  }
+}
+
+/// Serializes this connector's Tasks map as a JSON object keyed by task address,
+/// 1:1 with Node `station/src/comma/tasks.ts` `<data>/comma-tasks.json` per-connect section.
+pub fn CommaConnector::export_tasks_json(self : CommaConnector) -> base_codec::Json {
+  let entries : Array[(String, base_codec::Json)] = []
+  for i in 0..<self.task_order.length() {
+    let tid = self.task_order[i]
+    match self.tasks.get(tid) {
+      Some(st) => {
+        let start_fields : Array[(String, base_codec::Json)] = [
+          ("requester", base_codec::json_str(st.requester)),
+        ]
+        match st.comma_memory {
+          Some(mem) => {
+            start_fields.push(
+              (
+                "memory",
+                base_codec::json_obj([
+                  ("mode", base_codec::json_str("comma")),
+                  ("content", base_codec::json_str(mem)),
+                ]),
+              ),
+            )
+          }
+          None => ()
+        }
+        let fields : Array[(String, base_codec::Json)] = [
+          ("task", base_codec::json_str(st.task)),
+          ("threadTs", base_codec::json_str(st.thread_ts)),
+          ("start", base_codec::json_obj(start_fields)),
+          ("fetched", base_codec::json_int64(st.fetched)),
+          ("answered", base_codec::json_int64(st.answered)),
+        ]
+        if st.left {
+          fields.push(("left", base_codec::json_bool(true)))
+        }
+        entries.push((tid, base_codec::json_obj(fields)))
+      }
+      None => ()
+    }
+  }
+  base_codec::json_obj(entries)
+}
+
+/// Restores this connector's Tasks map from a parsed `comma-tasks.json` per-connect object
+/// (or full `comma-tasks.json` file keyed by `connect_id`).
+pub fn CommaConnector::load_tasks_json(self : CommaConnector, raw : String) -> Unit {
+  let parsed = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return
+  }
+  let target = match base_codec::json_get(parsed, self.connect_id) {
+    Some(sub) => match sub {
+      base_codec::Json::Obj(_) => sub
+      _ => parsed
+    }
+    None => parsed
+  }
+  match target {
+    base_codec::Json::Obj(entries) => {
+      for i in 0..<entries.length() {
+        let (tid, v) = entries[i]
+        let task_name = {
+          let s = str_trim(json_str_field(v, "task"))
+          if s != "" { s } else { tid }
+        }
+        if task_name == "" {
+          continue
+        }
+        let tts = {
+          let s = str_trim(json_str_field(v, "threadTs"))
+          if s != "" { s } else { comma_thread_ts(task_name) }
+        }
+        let start_j = match base_codec::json_get(v, "start") {
+          Some(s) => s
+          None => base_codec::json_obj([])
+        }
+        let requester = json_str_field(start_j, "requester")
+        let mem = comma_parse_task_memory(start_j)
+        let fetched = match json_safe_count_field(v, "fetched") {
+          Some(n) => n
+          None => 0.to_int64()
+        }
+        let answered = match json_safe_count_field(v, "answered") {
+          Some(n) => n
+          None => 0.to_int64()
+        }
+        let left = match base_codec::json_get(v, "left") {
+          Some(base_codec::Json::Bool(b)) => b
+          _ => false
+        }
+        if !self.tasks.contains(task_name) {
+          self.task_order.push(task_name)
+        }
+        self.tasks.set(
+          task_name,
+          CommaTaskState::{
+            task: task_name,
+            thread_ts: tts,
+            requester: requester,
+            comma_memory: mem,
+            fetched: fetched,
+            answered: answered,
+            left: left,
+            running: false,
+            pending: 0,
+            for_ms: None,
+            last_failure: None,
+          },
+        )
+        self.by_thread.set(tts, task_name)
+      }
+    }
+    _ => ()
+  }
+}
+
+fn CommaConnector::notify_tasks_changed(self : CommaConnector) -> Unit {
+  match self.on_tasks_changed {
+    Some(cb) => cb(self.connect_id)
+    None => ()
   }
 }
 
@@ -794,6 +919,7 @@ pub fn CommaConnector::leave_task(self : CommaConnector, task : String) -> Bool 
   match self.tasks.get(task) {
     Some(t) => {
       t.left = true
+      self.notify_tasks_changed()
       true
     }
     None => false
@@ -860,6 +986,7 @@ pub fn CommaConnector::commit_put(
         }
         None => {}
       }
+      self.notify_tasks_changed()
     }
     None => {}
   }
@@ -1120,6 +1247,7 @@ pub fn CommaConnector::handle_frame(
             computed
           }
         }
+        self.notify_tasks_changed()
         let session = self.connect_id + ":" + COMMA_TASK_CHANNEL + "/" + tts
         let result = base_codec::json_obj([
           ("session", base_codec::json_str(session)),

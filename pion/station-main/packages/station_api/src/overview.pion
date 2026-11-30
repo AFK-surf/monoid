@@ -445,33 +445,58 @@ pub struct ConnectOverviewInput {
   pub workspace : Option[String]
   pub enabled : Bool
   pub mode : String
+  pub require_mention : Bool
   pub runtime : String
   pub model : Option[String]
+  pub effort : Option[String]
   pub profile : Option[String]
+  pub profiles : Array[String]
   pub slack_app_token : String
   pub slack_bot_token : String
   pub feishu_app_secret : String
+  pub created_by : Option[base_codec::Json]
   pub sessions : Int
+  pub session : Option[String]
+  pub starts_on : Option[String]
+  pub starts_on_stations : Option[Array[String]]
+  pub starts_on_auto : Bool
   pub connection_state : String
 }
 
 /// Sanitize connect entry: always mask Slack/Feishu tokens/secrets.
 pub fn sanitize_connect(c : ConnectOverviewInput) -> base_codec::Json {
+  let eff_require_mention = if c.mode == "single-session" { c.require_mention } else { true }
+  let bind_fields : Array[(String, base_codec::Json)] = [
+    ("runtime", base_codec::json_str(c.runtime)),
+    ("model", opt_str_json(c.model)),
+    ("effort", opt_str_json(c.effort)),
+    ("profile", opt_str_json(c.profile)),
+  ]
+  if c.profiles.length() > 1 {
+    let parr : Array[base_codec::Json] = []
+    for i in 0..<c.profiles.length() {
+      parr.push(base_codec::json_str(c.profiles[i]))
+    }
+    bind_fields.push(("profiles", base_codec::json_arr(parr)))
+  }
+  let starts_on_stations_j : base_codec::Json = match c.starts_on_stations {
+    Some(arr) => {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<arr.length() {
+        out.push(base_codec::json_str(arr[i]))
+      }
+      base_codec::json_arr(out)
+    }
+    None => base_codec::json_null()
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(c.id)),
     ("name", base_codec::json_str(c.name)),
     ("kind", base_codec::json_str(c.kind)),
     ("enabled", base_codec::json_bool(c.enabled)),
     ("mode", base_codec::json_str(c.mode)),
-    ("requireMention", base_codec::json_bool(true)),
-    (
-      "bind",
-      base_codec::json_obj([
-        ("runtime", base_codec::json_str(c.runtime)),
-        ("model", opt_str_json(c.model)),
-        ("profile", opt_str_json(c.profile)),
-      ]),
-    ),
+    ("requireMention", base_codec::json_bool(eff_require_mention)),
+    ("bind", base_codec::json_obj(bind_fields)),
     (
       "slack",
       base_codec::json_obj([
@@ -480,9 +505,16 @@ pub fn sanitize_connect(c : ConnectOverviewInput) -> base_codec::Json {
       ]),
     ),
     ("connection", base_codec::json_obj([("state", base_codec::json_str(c.connection_state))])),
+    ("createdBy", match c.created_by { Some(cb) => cb, None => base_codec::json_null() }),
     ("sessions", base_codec::json_int(c.sessions)),
+    ("session", opt_str_json(c.session)),
+    ("startsOn", opt_str_json(c.starts_on)),
+    ("startsOnStations", starts_on_stations_j),
     ("moves", base_codec::json_bool(true)),
   ]
+  if c.starts_on_auto {
+    fields.push(("startsOnAuto", base_codec::json_bool(true)))
+  }
   if c.feishu_app_secret.length() > 0 {
     fields.push(("feishu", base_codec::json_obj([("appSecret", base_codec::json_str(mask_secret(c.feishu_app_secret)))])))
   }

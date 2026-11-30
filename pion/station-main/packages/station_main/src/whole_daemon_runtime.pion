@@ -596,14 +596,8 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
                   st.connect_meta.set(
                     cid,
                     ConnectMeta::{
-                      ws: m.ws,
+                      ..m,
                       config_surface: want,
-                      single: m.single,
-                      require_mention: m.require_mention,
-                      runtime: m.runtime,
-                      profile: m.profile,
-                      cwd: m.cwd,
-                      owner_email: m.owner_email,
                     },
                   )
                 }

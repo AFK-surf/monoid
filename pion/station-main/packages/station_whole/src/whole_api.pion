@@ -436,6 +436,8 @@ pub fn build_overview_with_counts(
   disk_free_bytes : Option[Int64] = None,
   disk_total_bytes : Option[Int64] = None,
   path_sep : String = "/",
+  connect_session_counts : Map[String, Int] = Map::new(),
+  connect_bindings : Map[String, String] = Map::new(),
 ) -> base_codec::Json {
   let raw_cfg = read_config_raw(cfg_opt)
   let raw_profiles = read_profiles_array(raw_cfg)
@@ -624,6 +626,163 @@ pub fn build_overview_with_counts(
       login_command: plogin_cmd,
     })
   }
+  let fstr = fn(obj : base_codec::Json, k : String) -> String {
+    match json_field_str(obj, k) {
+      Some(s) => s
+      None => ""
+    }
+  }
+  let connect_inputs : Array[station_api::ConnectOverviewInput] = []
+  let raw_connects_arr : Array[base_codec::Json] = match base_codec::json_get(raw_cfg, "connects") {
+    Some(base_codec::Json::Arr(arr)) => arr
+    _ => []
+  }
+  for ci in 0..<raw_connects_arr.length() {
+    let cj = raw_connects_arr[ci]
+    let cid = fstr(cj, "id")
+    if cid.length() == 0 {
+      continue
+    }
+    let ckind = {
+      let k = fstr(cj, "kind")
+      if k.length() > 0 { k } else { "slack" }
+    }
+    let cws_raw = fstr(cj, "workspace").trim()
+    let cws_opt : Option[String] = if cws_raw.length() > 0 { Some(cws_raw) } else { None }
+    let cenabled = match json_field_bool(cj, "enabled") {
+      Some(b) => b
+      None => true
+    }
+    let cmode = {
+      let m = fstr(cj, "mode")
+      if m.length() > 0 { m } else { "multi-session" }
+    }
+    let creq_mention = if cmode == "single-session" {
+      match json_field_bool(cj, "requireMention") {
+        Some(b) => b
+        None => true
+      }
+    } else {
+      true
+    }
+    let bind_j = match base_codec::json_get(cj, "bind") {
+      Some(b) => b
+      None => base_codec::json_obj([])
+    }
+    let cruntime = {
+      let r = fstr(bind_j, "runtime")
+      if r.length() > 0 { r } else { "claude" }
+    }
+    let cmodel_s = fstr(bind_j, "model").trim()
+    let cmodel_opt : Option[String] = if cmodel_s.length() > 0 { Some(cmodel_s) } else { None }
+    let ceffort_s = fstr(bind_j, "effort").trim()
+    let ceffort_opt : Option[String] = if ceffort_s.length() > 0 { Some(ceffort_s) } else { None }
+    let cprofiles : Array[String] = []
+    match base_codec::json_get(bind_j, "profiles") {
+      Some(base_codec::Json::Arr(parr)) => {
+        for pi in 0..<parr.length() {
+          match parr[pi] {
+            base_codec::Json::Str(ps) => {
+              let pt = ps.trim()
+              if pt.length() > 0 { cprofiles.push(pt) }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let cprofile_s = fstr(bind_j, "profile").trim()
+    let cprofile_opt : Option[String] = if cprofile_s.length() > 0 {
+      Some(cprofile_s)
+    } else if cprofiles.length() == 1 {
+      Some(cprofiles[0])
+    } else {
+      None
+    }
+    let slack_sub = match base_codec::json_get(cj, "slack") {
+      Some(s) => s
+      None => base_codec::json_obj([])
+    }
+    let slack_app_tok = fstr(slack_sub, "appToken")
+    let slack_bot_tok = fstr(slack_sub, "botToken")
+    let feishu_sub = match base_codec::json_get(cj, "feishu") {
+      Some(s) => s
+      None => base_codec::json_obj([])
+    }
+    let feishu_sec = fstr(feishu_sub, "appSecret")
+    let created_by_opt : Option[base_codec::Json] = match base_codec::json_get(cj, "createdBy") {
+      Some(cb) => if fstr(cb, "id").length() > 0 { Some(cb) } else { None }
+      None => None
+    }
+    let starts_on_auto = json_field_bool(cj, "autoStation") == Some(true)
+    let starts_on_opt : Option[String] = if starts_on_auto {
+      None
+    } else {
+      let s = fstr(cj, "station").trim()
+      if s.length() > 0 { Some(s) } else { None }
+    }
+    let starts_on_stations_opt : Option[Array[String]] = if starts_on_auto {
+      None
+    } else {
+      let arr_out : Array[String] = []
+      match base_codec::json_get(cj, "stations") {
+        Some(base_codec::Json::Arr(sarr)) => {
+          for si in 0..<sarr.length() {
+            match sarr[si] {
+              base_codec::Json::Str(ss) => {
+                let st = ss.trim()
+                if st.length() > 0 { arr_out.push(st) }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      if arr_out.length() > 0 {
+        Some(arr_out)
+      } else {
+        match starts_on_opt {
+          Some(one) => Some([one])
+          None => None
+        }
+      }
+    }
+    let csess_count = match connect_session_counts.get(cid) {
+      Some(n) => n
+      None => 0
+    }
+    let csess_binding : Option[String] = if cmode == "single-session" {
+      connect_bindings.get(cid)
+    } else {
+      None
+    }
+    connect_inputs.push(station_api::ConnectOverviewInput::{
+      id: cid,
+      name: cid,
+      kind: ckind,
+      workspace: cws_opt,
+      enabled: cenabled,
+      mode: cmode,
+      require_mention: creq_mention,
+      runtime: cruntime,
+      model: cmodel_opt,
+      effort: ceffort_opt,
+      profile: cprofile_opt,
+      profiles: cprofiles,
+      slack_app_token: slack_app_tok,
+      slack_bot_token: slack_bot_tok,
+      feishu_app_secret: feishu_sec,
+      created_by: created_by_opt,
+      sessions: csess_count,
+      session: csess_binding,
+      starts_on: starts_on_opt,
+      starts_on_stations: starts_on_stations_opt,
+      starts_on_auto: starts_on_auto,
+      connection_state: if !cenabled { "disabled" } else { "starting" },
+    })
+  }
   let base_in = station_api::OverviewInput::minimal()
   let accept_auto_chats = json_field_bool(raw_cfg, "acceptAutoChats") == Some(true)
   let auto_archive_days = match base_codec::json_get(raw_cfg, "autoArchiveDays") {
@@ -645,7 +804,7 @@ pub fn build_overview_with_counts(
     }),
     reached: true,
     built_at: base_in.built_at,
-    connects: base_in.connects,
+    connects: connect_inputs,
     profiles: profile_inputs,
     mcp_servers: mcp_servers_in,
     backup_s3: base_in.backup_s3,
@@ -726,6 +885,40 @@ fn build_whole_overview(
     None => station_jobs::ParsedDisk::{ free: None, total: None }
   }
   let path_sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let connect_session_counts : Map[String, Int] = Map::new()
+  let connect_bindings : Map[String, String] = Map::new()
+  match whole_store.require_open() {
+    Ok(st) => {
+      match st.db.all(
+        "SELECT connect, COUNT(*) AS n FROM sessions WHERE archived_at IS NULL AND COALESCE(ws, ?1) = ?2 GROUP BY connect",
+        [base_codec::json_str(home_ws_str), base_codec::json_str(viewer.workspace)],
+      ) {
+        Ok(rows) => {
+          for i in 0..<rows.length() {
+            let cid = match rows[i].get("connect") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let cnt = match rows[i].get("n") { Some(base_codec::Json::Num(n, _)) => n.to_int(), _ => 0 }
+            if cid.length() > 0 {
+              connect_session_counts.set(cid, cnt)
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      match st.db.all("SELECT connect, session_key FROM bindings", []) {
+        Ok(rows) => {
+          for i in 0..<rows.length() {
+            let cid = match rows[i].get("connect") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let sk = match rows[i].get("session_key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            if cid.length() > 0 && sk.length() > 0 {
+              connect_bindings.set(cid, sk)
+            }
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    Err(_) => ()
+  }
   let base_ov = build_overview_with_counts(
     station_id_str,
     home_ws_str,
@@ -747,6 +940,8 @@ fn build_whole_overview(
     disk_free_bytes=disk_parsed.free,
     disk_total_bytes=disk_parsed.total,
     path_sep=path_sep,
+    connect_session_counts=connect_session_counts,
+    connect_bindings=connect_bindings,
   )
   let ov_out = match hooks.copies_restoring_json {
     Some(f) => match f(viewer.workspace) {

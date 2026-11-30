@@ -382,6 +382,8 @@ pub struct WholeAgents {
   pub mut on_thread_deleted : Option[(Int64, Option[String]) -> Unit]
   pub mut on_external_post : Option[(ExternalPostRequest) -> Result[Option[String], String]]
   pub mut on_external_post_async : Option[(ExternalPostRequest, (Result[Option[String], String]) -> station_tools::ToolReply) -> Bool]
+  /// Proactive Feishu direct target (`oc_...` / `ou_...` / email) handler: `(ws, to, text, files, card) -> Result[(channel, thread_ts, ts), String]`.
+  pub mut on_direct_post : Option[(String, String, String, Array[AttachmentItem], Option[base_codec::Json]) -> Result[(String, String, String), String]]
   pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
   pub mut on_resolve_slack_connect : Option[(String, Option[String], Option[String], Option[String]) -> Result[(String, String), String]]
   pub mut on_slack_api : Option[(String, String, String, String, base_codec::Json, Bool) -> Result[String, String]]
@@ -475,6 +477,7 @@ pub fn WholeAgents::new_with_deps(
     on_thread_deleted: None,
     on_external_post: None,
     on_external_post_async: None,
+    on_direct_post: None,
     on_platform_download: None,
     on_resolve_slack_connect: None,
     on_slack_api: None,
@@ -3792,7 +3795,35 @@ fn WholeAgents::build_domain_handlers(
         Some(c) => Some(base_codec::json_stringify(c))
         None => None
       }
-      let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+      let to_raw_opt = mcp_arg_str(eff_args, "to")
+      match to_raw_opt {
+        Some(to_raw) => {
+          let to_trimmed = to_raw.trim()
+          if !to_trimmed.contains("/") && (to_trimmed.starts_with("oc_") || station_connects::feishu_is_direct_target(to_trimmed)) {
+            match self.on_direct_post {
+              Some(direct_cb) => {
+                match direct_cb(caller_ws, to_trimmed, text, [], card_val_opt) {
+                  Ok((res_ch, res_tts, res_ts)) => {
+                    return station_tools::text_reply(
+                      base_codec::json_stringify(
+                        base_codec::json_obj([
+                          ("ok", base_codec::json_bool(true)),
+                          ("to", base_codec::json_str(res_ch + "/" + res_tts)),
+                          ("ts", base_codec::json_str(res_ts)),
+                        ]),
+                      ),
+                    )
+                  }
+                  Err(e) => return station_tools::error_reply(e)
+                }
+              }
+              None => return station_tools::error_reply("direct Feishu post unavailable: no Feishu connector configured")
+            }
+          }
+        }
+        None => ()
+      }
+      let tid = match resolve_scoped_thread_id(st, session, to_raw_opt, caller_ws, home_ws) {
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }

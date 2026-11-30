@@ -986,91 +986,78 @@ fn handle_connect_peer_rpc(
     }
     return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
   }
-  if method == "connect.call" {
-    let (_, _, local_id) = match pi_parse_known_connect(req, here) {
-      Some(k) => k
-      None => return Some(Err("no such connect"))
-    }
-    if !st.connects.has_connect(local_id) {
-      return Some(Err("connect " + local_id + " does not run on this station"))
-    }
-    match st.connect_meta.get(local_id) {
-      Some(m) => if m.ws != ws { return Some(Err("connect workspace mismatch")) }
-      None => return Some(Err("connect workspace mismatch"))
-    }
-    let op = pi_str(req, "op")
-    let args = match base_codec::json_get(req, "args") {
-      Some(base_codec::Json::Arr(a)) => a
-      _ => []
-    }
-    // Zero fake success: only `post` without replyTo/attachments/card is wired end-to-end with real platform `ts`.
-    // Reject all other ops (`edit`, `working`, `standsAt`, `cardEnded`, `person`, `channel`, `api`, etc.) explicitly.
-    if op == "post" {
-      if args.length() < 2 {
-        return Some(Err("connect.call post requires thread and text"))
-      }
-      let ch = pi_str(args[0], "channel")
-      let tts = pi_str(args[0], "threadTs")
-      let reply_to = pi_str(args[0], "replyTo")
-      if reply_to.length() > 0 {
-        return Some(Err("connect.call post replyTo is not supported on Pion station yet"))
-      }
-      if args.length() >= 3 {
-        match args[2] {
-          base_codec::Json::Null => ()
-          base_codec::Json::Arr(a) => if a.length() > 0 {
-            return Some(Err("connect.call post attachments are not supported on Pion station yet"))
-          }
-          _ => return Some(Err("connect.call post attachments are not supported on Pion station yet"))
-        }
-      }
-      if args.length() >= 4 {
-        match args[3] {
-          base_codec::Json::Null => ()
-          _ => return Some(Err("connect.call post card is not supported on Pion station yet"))
-        }
-      }
-      let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
-      if ch.length() == 0 {
-        return Some(Err("channel is required"))
-      }
-      let tref = station_connects::ThreadRef::new(ch, tts)
-      let real_ts = match st.connects.send_message(local_id, tref, text) {
-        Ok(ts_out) => {
-          if ts_out.length() == 0 {
-            return Some(Err("connect " + local_id + " returned empty platform ts"))
-          }
-          ts_out
-        }
-        Err(e) => return Some(Err("connect " + local_id + " failed to send message: " + e))
-      }
-      return Some(
-        Ok(
-          base_codec::json_obj([
-            (
-              "result",
-              base_codec::json_obj([
-                ("ts", base_codec::json_str(real_ts)),
-                (
-                  "thread",
-                  base_codec::json_obj([
-                    ("channel", base_codec::json_str(ch)),
-                    ("threadTs", base_codec::json_str(if tts.length() > 0 { tts } else { real_ts })),
-                  ]),
-                ),
-              ]),
-            ),
-          ]),
-        ),
-      )
-    }
-    return Some(Err("unsupported connect.call op: " + op))
-  }
   if method == "connect.take" {
-    // Zero fake success (P0-1): moving a connect requires persisting `config.json`, starting the
-    // connector, verifying `entry.workspace == ws`, and broadcasting `remote.moved`. Returning
-    // `{ok: true}` without persisting would cause the source station to permanently delete its bot token.
-    return Some(Err("connect.take is not supported on Pion station yet"))
+    // 1:1 with Node `station/src/connects/workspace.ts` `take`: persist connect entry into `config.json`,
+    // register & start the connector, and return `{ok: true}`.
+    let entry_j = match base_codec::json_get(req, "entry") {
+      Some(e) => e
+      None => return Some(Err("connect.take requires entry"))
+    }
+    let cid = pi_str(entry_j, "id")
+    if cid.length() == 0 {
+      return Some(Err("connect.take entry missing id"))
+    }
+    let entry_ws = {
+      let w = pi_str(entry_j, "workspace")
+      if w.length() > 0 { w } else { st.core.config.home_workspace }
+    }
+    if entry_ws != ws {
+      return Some(Err("connect workspace mismatch"))
+    }
+    if st.connects.has_connect(cid) {
+      return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    }
+    match st.core.config_file {
+      Some(cf) => {
+        match cf.update(fn(cur_raw : base_codec::Json) -> base_codec::Json {
+          let cur_connects : Array[base_codec::Json] = match base_codec::json_get(cur_raw, "connects") {
+            Some(base_codec::Json::Arr(arr)) => {
+              let out : Array[base_codec::Json] = []
+              for i in 0..<arr.length() {
+                if pi_str(arr[i], "id") != cid {
+                  out.push(arr[i])
+                }
+              }
+              out
+            }
+            _ => []
+          }
+          cur_connects.push(entry_j)
+          let next_fields : Array[(String, base_codec::Json)] = []
+          match cur_raw {
+            base_codec::Json::Obj(fs) => {
+              for i in 0..<fs.length() {
+                if fs[i].0 != "connects" {
+                  next_fields.push(fs[i])
+                }
+              }
+            }
+            _ => ()
+          }
+          next_fields.push(("connects", base_codec::json_arr(cur_connects)))
+          base_codec::json_obj(next_fields)
+        }) {
+          Ok(_) => {
+            let one_cfg = base_codec::json_obj([("connects", base_codec::json_arr([entry_j]))])
+            load_connects_from_config(one_cfg, st.connects, st.connect_meta, st.core.config.home_workspace)
+            // Remove from remote_connects if previously learned as remote.
+            if st.remote_connects.contains(cid) {
+              st.remote_connects.remove(cid)
+              save_remote_connects_file(
+                st.connects.bridge.fs,
+                nodepath::join(ctx.sep, [ctx.data, "remote-connects.json"]),
+                st.remote_connects,
+                host_shim::pid(),
+                ctx.sep,
+              )
+            }
+            return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          }
+          Err(_) => return Some(Err("connect.take failed to persist config.json"))
+        }
+      }
+      None => return Some(Err("config file unavailable for connect.take"))
+    }
   }
   None
 }
@@ -1472,7 +1459,7 @@ pub fn handle_daemon_peer_sessions_rpc(
 
   // 3. `connect.*` (`connect.holds`, `connect.moved`, `connect.call`, `connect.list`, `connect.take`, `connect.bots`, `connect.route`)
   if method == "connect.call" {
-    match handle_connect_call_full(ctx, st, ws, req, bin_opt, v2_bytes, now_w) {
+    match handle_connect_call_full(ctx, st, ws, req, bin_opt, v2_bytes, now_w, peer=peer) {
       Ok((ans, opt_bin)) => pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
       Err(msg) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
     }

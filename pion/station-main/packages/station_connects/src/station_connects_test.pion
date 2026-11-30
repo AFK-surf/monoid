@@ -1997,3 +1997,42 @@ test "feishu proactive direct target validation and open_id send request (FB-87)
   debug_assert(req.method == "POST", "method POST")
   debug_assert(req.url == "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id", "open_id receive_id_type")
 }
+
+test "Wave A-2 P1-6: CommaConnector persists tasks to comma-tasks.json across restart" {
+  let c1 = CommaConnector::new("cm-p16", "https://comma.example.com", "tok", "box", "inst-1")
+  let sent : Array[String] = []
+  let tr = ConnectTransport::{
+    fetch: fn(_req : HttpRequest) -> HttpResponse { HttpResponse::fail("unused") },
+    ws_open: fn(_req : WsOpenRequest) -> Result[Int64, String] { Ok(1L) },
+    ws_next: fn(_h : Int64) -> Result[Option[WsFrame], String] { Ok(None) },
+    ws_send: fn(_h : Int64, f : WsFrame) -> Result[Unit, String] {
+      match f {
+        WsFrame::Text(t) => sent.push(t)
+        _ => ()
+      }
+      Ok(())
+    },
+    ws_ping: fn(_h : Int64) -> Result[Unit, String] { Ok(()) },
+    ws_close: fn(_h : Int64) -> Unit { () },
+    now_ms: fn() -> Int64 { 1700000000000L },
+  }
+  c1.ws_handle = Some(1L)
+  let saved : Array[String] = []
+  c1.on_tasks_changed = Some(fn(_cid : String) -> Unit {
+    saved.push(base_codec::json_stringify(base_codec::json_obj([("cm-p16", c1.export_tasks_json())])))
+  })
+  let invite = "{\"id\":\"r1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/persist-1\",\"answered\":2,\"start\":{\"requester\":\"lin@example.com\",\"title\":\"Persist\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}}"
+  let _ = c1.handle_frame(tr, WsFrame::Text(invite))
+  debug_assert(saved.length() == 1, "on_tasks_changed fired on task.invite")
+  // Simulate restart with fresh CommaConnector loading persisted comma-tasks.json
+  let c2 = CommaConnector::new("cm-p16", "https://comma.example.com", "tok", "box", "inst-1")
+  c2.load_tasks_json(saved[0])
+  c2.ws_handle = Some(2L)
+  sent.clear()
+  let put = "{\"id\":\"r2\",\"type\":\"request\",\"method\":\"task.put\",\"params\":{\"task\":\"t/persist-1\",\"through\":3,\"messages\":[]}}"
+  let _ = c2.handle_frame(tr, WsFrame::Text(put))
+  let reply = if sent.length() > 0 { sent[0] } else { "" }
+  if reply.contains("\"gone\":true") || reply.contains("\"unknown\":true") {
+    panic("P1-6 FAIL: task became gone after restart (no comma-tasks.json persistence): " + reply)
+  }
+}

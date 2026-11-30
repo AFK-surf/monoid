@@ -2032,3 +2032,82 @@ test "ConnectsOsRuntime Comma outbound task.post + task.posted_file & inbound mu
 
   rt.stop()
 }
+
+test "Wave A-2 P0/P1-4: EdgeMuxHub never drops ProcStdout/ProcStderr/ProcExit on deferred_sys cap" {
+  let h = MockMuxHarness::new(1000L, fn(_id : Int64, _op : String, _args : String, _b : Option[Bytes], _q : Array[host_shim::HostEvent]) -> Unit { () })
+  let ov_hub = EdgeMuxHub::from_transport(h.hub.transport, max_deferred_done=4, max_deferred_sys=2)
+  // Build real station_sys ProcStdout (tag=10), ProcStderr (tag=11), ProcExit (tag=14) payloads
+  let stdout_bytes = Bytes::new(4)
+  stdout_bytes[0] = 10.to_byte()
+  stdout_bytes[1] = b'o'
+  stdout_bytes[2] = b'u'
+  stdout_bytes[3] = b't'
+  let stderr_bytes = Bytes::new(4)
+  stderr_bytes[0] = 11.to_byte()
+  stderr_bytes[1] = b'e'
+  stderr_bytes[2] = b'r'
+  stderr_bytes[3] = b'r'
+  let exit_bytes = Bytes::new(9)
+  exit_bytes[0] = 14.to_byte()
+  // Push process events first, then flood with non-process FsChange (tag=1) events beyond max_deferred_sys=2
+  ov_hub.deliver_host_event(host_shim::HostEvent::Sys(100L, stdout_bytes))
+  ov_hub.deliver_host_event(host_shim::HostEvent::Sys(101L, stderr_bytes))
+  ov_hub.deliver_host_event(host_shim::HostEvent::Sys(102L, exit_bytes))
+  let fs_bytes = Bytes::new(3)
+  fs_bytes[0] = 1.to_byte()
+  fs_bytes[1] = 2.to_byte()
+  fs_bytes[2] = b'a'
+  ov_hub.deliver_host_event(host_shim::HostEvent::Sys(200L, fs_bytes))
+  ov_hub.deliver_host_event(host_shim::HostEvent::Sys(201L, fs_bytes))
+  ov_hub.deliver_host_event(host_shim::HostEvent::Sys(202L, fs_bytes))
+  let seen_proc_ids : Array[Int64] = []
+  let _ = ov_hub.drain_deferred_sys(fn(ev_id : Int64, _payload : Bytes) -> Bool {
+    if ev_id == 100L || ev_id == 101L || ev_id == 102L {
+      seen_proc_ids.push(ev_id)
+    }
+    true
+  })
+  if seen_proc_ids.length() != 3 {
+    panic("P0/P1-4 FAIL: process Sys events dropped! kept " + seen_proc_ids.length().to_string() + "/3")
+  }
+}
+
+test "Wave A-2 P0/P1-4: ConnectsOsRuntime::start_connect_async and fetch_async never call transport.wait" {
+  let mut wait_calls = 0
+  let mut open_cid = 0L
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, _args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "ws.open" {
+        open_cid = id
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] {
+      wait_calls = wait_calls + 1
+      None
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.register_comma("cm-async", "https://comma.example.test", "tok", "box", "inst-1")
+  match rt.start_connect_async("cm-async") {
+    Ok(_) => ()
+    Err(e) => panic("start_connect_async failed: " + e)
+  }
+  edge_assert(wait_calls == 0)
+  edge_assert(open_cid >= EDGE_MUX_CALL_ID_BASE)
+  // Deliver ws.open completion via deliver_host_event -> connects asynchronously with zero wait!
+  hub.deliver_host_event(
+    host_shim::HostEvent::ShellDone(
+      host_shim::ShellDone::{ id: open_cid, json: "{\"id\":42}", error: "", bytes: None },
+    ),
+  )
+  edge_assert(wait_calls == 0)
+  edge_assert(rt.is_connect_running("cm-async"))
+  rt.stop()
+}

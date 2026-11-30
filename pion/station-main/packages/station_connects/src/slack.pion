@@ -638,6 +638,21 @@ pub fn slack_to_event(
 // Slack Socket Mode Connector (at-least-once explicit ACK + resumable post)
 // ---------------------------------------------------------------------------
 
+pub struct SlackThreadStatus {
+  pub mut legacy : Bool
+  pub mut reaction_only : Bool
+  pub mut reacted : Option[String]
+}
+
+fn slack_no_status_error(err : String) -> Bool {
+  err.contains("missing_scope") ||
+  err.contains("unknown_method") ||
+  err.contains("not_allowed_token_type") ||
+  err.contains("feature_not_enabled") ||
+  err.contains("method_not_supported_for_channel_type") ||
+  err.contains("not_in_channel")
+}
+
 pub struct SlackConnector {
   pub base_url : String
   pub app_token : String
@@ -658,6 +673,7 @@ pub struct SlackConnector {
   mut user_cache_order : Array[String]
   mut channel_cache : Map[String, String]
   mut channel_cache_order : Array[String]
+  mut thread_status : Map[String, SlackThreadStatus]
 }
 
 pub fn SlackConnector::new(
@@ -692,6 +708,7 @@ pub fn SlackConnector::new(
       user_cache_order: [],
       channel_cache: Map::new(),
       channel_cache_order: [],
+      thread_status: Map::new(),
     },
   )
 }
@@ -1890,4 +1907,115 @@ pub fn SlackConnector::lookup_channel_name(
     SlackApiOutcome::RateLimited(sec) => Err("slack conversations.info: rate_limited (" + sec.to_string() + "s)")
     SlackApiOutcome::ApiError(e) => Err(e)
   }
+}
+
+/// Updates Slack "working / processing" status for a thread, 1:1 with Node `station/src/slack/status.ts`:
+/// tries `agents.sessions.setStatus`, falls back to `assistant.threads.setStatus`, and finally
+/// falls back to an `eyes` reaction (`reactions.add` / `reactions.remove`) on `message_ts`.
+pub fn SlackConnector::update_working(
+  self : SlackConnector,
+  transport : ConnectTransport,
+  thread : ThreadRef,
+  message_ts : Option[String],
+  status : String,
+) -> Result[Unit, String] {
+  let key = thread.channel + "\u{0000}" + thread.thread_ts
+  let st = match self.thread_status.get(key) {
+    Some(s) => s
+    None => {
+      let s = SlackThreadStatus::{ legacy: false, reaction_only: false, reacted: None }
+      self.thread_status.set(key, s)
+      s
+    }
+  }
+  if !st.reaction_only {
+    if !st.legacy {
+      let agent_status = if status == "" { "active" } else { "processing" }
+      let resp = (transport.fetch)(
+        slack_api_request(
+          self.base_url,
+          self.bot_token,
+          "agents.sessions.setStatus",
+          [("channel_id", thread.channel), ("thread_ts", thread.thread_ts), ("status", agent_status)],
+          timeout_ms=5000L,
+        ),
+      )
+      match parse_slack_api_response("agents.sessions.setStatus", resp) {
+        SlackApiOutcome::Ok(_) => return Ok(())
+        SlackApiOutcome::ApiError(said) => {
+          if !slack_no_status_error(said) && !said.contains("not_authorized") && !said.contains("feature_disabled") {
+            return Ok(())
+          }
+          st.legacy = true
+        }
+        SlackApiOutcome::RateLimited(_) => return Ok(())
+      }
+    }
+    let params : Array[(String, String)] = [
+      ("channel_id", thread.channel),
+      ("thread_ts", thread.thread_ts),
+      ("status", status),
+    ]
+    if status != "" {
+      params.push(("loading_messages", status))
+    }
+    let resp2 = (transport.fetch)(
+      slack_api_request(self.base_url, self.bot_token, "assistant.threads.setStatus", params, timeout_ms=5000L),
+    )
+    match parse_slack_api_response("assistant.threads.setStatus", resp2) {
+      SlackApiOutcome::Ok(_) => {
+        if status == "" {
+          st.legacy = false
+        }
+        return Ok(())
+      }
+      SlackApiOutcome::ApiError(said) => {
+        if !slack_no_status_error(said) {
+          return Ok(())
+        }
+        st.reaction_only = true
+      }
+      SlackApiOutcome::RateLimited(_) => return Ok(())
+    }
+  }
+  if status != "" {
+    match message_ts {
+      Some(target) if target != "" => {
+        let already = match st.reacted {
+          Some(r) => r == target
+          None => false
+        }
+        if !already {
+          let _ = (transport.fetch)(
+            slack_api_request(
+              self.base_url,
+              self.bot_token,
+              "reactions.add",
+              [("channel", thread.channel), ("timestamp", target), ("name", "eyes")],
+              timeout_ms=5000L,
+            ),
+          )
+          st.reacted = Some(target)
+        }
+      }
+      _ => ()
+    }
+  } else {
+    match st.reacted {
+      Some(prev) => {
+        st.reacted = None
+        let _ = (transport.fetch)(
+          slack_api_request(
+            self.base_url,
+            self.bot_token,
+            "reactions.remove",
+            [("channel", thread.channel), ("timestamp", prev), ("name", "eyes")],
+            timeout_ms=5000L,
+          ),
+        )
+      }
+      None => ()
+    }
+  }
+  Ok(())
 }

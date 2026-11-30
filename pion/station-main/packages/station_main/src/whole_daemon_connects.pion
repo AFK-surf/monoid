@@ -19,8 +19,50 @@ struct ConnectMeta {
   require_mention : Bool
   runtime : String
   profile : String
+  profiles : Array[String]
+  model : Option[String]
+  effort : Option[String]
   cwd : Option[String]
   owner_email : Option[String]
+  bot_user_id : String
+  bot_id : String
+  bot_name : String
+  bot_name_said : Option[String]
+  station : Option[String]
+  stations : Array[String]
+  auto_station : Bool
+}
+
+fn ConnectMeta::basic(
+  ws : String,
+  config_surface : String,
+  single : Bool,
+  require_mention : Bool,
+  runtime : String,
+  profile : String,
+  cwd : Option[String] = None,
+  owner_email : Option[String] = None,
+) -> ConnectMeta {
+  ConnectMeta::{
+    ws: ws,
+    config_surface: config_surface,
+    single: single,
+    require_mention: require_mention,
+    runtime: runtime,
+    profile: profile,
+    profiles: [],
+    model: None,
+    effort: None,
+    cwd: cwd,
+    owner_email: owner_email,
+    bot_user_id: "",
+    bot_id: "",
+    bot_name: "",
+    bot_name_said: None,
+    station: None,
+    stations: [],
+    auto_station: false,
+  }
 }
 
 struct RemoteConnectRecord {
@@ -155,6 +197,27 @@ fn connect_meta_from_described(
     }
     None => "default"
   }
+  let model_opt = match bind_opt {
+    Some(b) => {
+      let m = get_s(b, "model")
+      if m.length() > 0 { Some(m) } else { None }
+    }
+    None => None
+  }
+  let effort_opt = match bind_opt {
+    Some(b) => {
+      let e = get_s(b, "effort")
+      if e.length() > 0 { Some(e) } else { None }
+    }
+    None => None
+  }
+  let bot_user_id = get_s(described, "botUserId")
+  let bot_id = get_s(described, "botId")
+  let bot_name = get_s(described, "botName")
+  let bot_name_said = {
+    let bns = get_s(described, "botNameSaid")
+    if bns.length() > 0 { Some(bns) } else { None }
+  }
   // Security (P0-3, 1:1 with TS `station/src/connects/remote.ts::connectOf`):
   // NEVER trust or read `bind.cwd` from a remote station's `described` payload!
   ConnectMeta::{
@@ -164,8 +227,18 @@ fn connect_meta_from_described(
     require_mention: require_mention,
     runtime: runtime,
     profile: profile,
+    profiles: [],
+    model: model_opt,
+    effort: effort_opt,
     cwd: None,
     owner_email: None,
+    bot_user_id: bot_user_id,
+    bot_id: bot_id,
+    bot_name: bot_name,
+    bot_name_said: bot_name_said,
+    station: None,
+    stations: [],
+    auto_station: false,
   }
 }
 
@@ -326,6 +399,7 @@ fn handle_slack_interactive_payload(
   now_ms : Int64,
   on_done : (Bool) -> Unit,
   on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
 ) -> Unit {
   let get_s = fn(obj : base_codec::Json, k : String) -> String {
     match base_codec::json_get(obj, k) {
@@ -413,7 +487,17 @@ fn handle_slack_interactive_payload(
       },
     },
   )
-  let _ = handle_connect_inbound_event(core, connects, connect_meta, connect_id, ev, now_ms, on_done=Some(on_done), on_moved_to=on_moved_to)
+  let _ = handle_connect_inbound_event(
+    core,
+    connects,
+    connect_meta,
+    connect_id,
+    ev,
+    now_ms,
+    on_done=Some(on_done),
+    on_moved_to=on_moved_to,
+    on_thread_delivered=on_thread_delivered,
+  )
 }
 
 pub fn parse_wire_chat_event(ev : base_codec::Json) -> Option[station_connects::ChatEvent] {
@@ -654,21 +738,103 @@ pub fn encode_connect_event_rpc(
 fn describe_connect_meta(connect_id : String, meta : ConnectMeta) -> base_codec::Json {
   let parts = meta.config_surface.split(":")
   let kind = if parts.length() > 0 && parts[0].length() > 0 { parts[0] } else { "slack" }
-  let team = if parts.length() > 1 && parts[1].length() > 0 { parts[1] } else { connect_id }
-  base_codec::json_obj([
+  let team = if parts.length() > 1 && parts[1].length() > 0 { Some(parts[1]) } else { None }
+  let bind_fields : Array[(String, base_codec::Json)] = [
+    ("runtime", base_codec::json_str(meta.runtime)),
+    ("profile", base_codec::json_str(meta.profile)),
+  ]
+  match meta.model {
+    Some(m) => if m.length() > 0 { bind_fields.push(("model", base_codec::json_str(m))) }
+    None => ()
+  }
+  match meta.effort {
+    Some(e) => if e.length() > 0 { bind_fields.push(("effort", base_codec::json_str(e))) }
+    None => ()
+  }
+  let (mention_pre, mention_post) = if kind == "feishu" {
+    ("<at user_id=\"", "\"></at>")
+  } else if kind == "group" || kind == "comma" {
+    ("@", "")
+  } else {
+    ("<@", ">")
+  }
+  let link_j : base_codec::Json = if kind == "feishu" {
+    base_codec::json_str("[\u{0002}](\u{0001})")
+  } else if kind == "slack" {
+    base_codec::json_str("<\u{0001}|\u{0002}>")
+  } else {
+    base_codec::json_null()
+  }
+  let has_ops : Array[base_codec::Json] = if kind == "slack" {
+    [
+      base_codec::json_str("cardEnded"),
+      base_codec::json_str("download"),
+      base_codec::json_str("userName"),
+      base_codec::json_str("working"),
+      base_codec::json_str("standsAt"),
+      base_codec::json_str("api"),
+      base_codec::json_str("userEmail"),
+      base_codec::json_str("userOf"),
+      base_codec::json_str("channelName"),
+      base_codec::json_str("places"),
+      base_codec::json_str("peopleIn"),
+      base_codec::json_str("beg" + "in"),
+      base_codec::json_str("edit"),
+      base_codec::json_str("history"),
+      base_codec::json_str("findNoticeInHistory"),
+      base_codec::json_str("findNoticeInHistoryV2"),
+    ]
+  } else if kind == "feishu" {
+    [
+      base_codec::json_str("cardEnded"),
+      base_codec::json_str("download"),
+      base_codec::json_str("userName"),
+      base_codec::json_str("working"),
+      base_codec::json_str("api"),
+      base_codec::json_str("userEmail"),
+      base_codec::json_str("userOf"),
+      base_codec::json_str("places"),
+      base_codec::json_str("peopleIn"),
+      base_codec::json_str("beg" + "in"),
+      base_codec::json_str("edit"),
+      base_codec::json_str("history"),
+      base_codec::json_str("findNoticeInHistory"),
+      base_codec::json_str("findNoticeInHistoryV2"),
+    ]
+  } else {
+    [base_codec::json_str("download")]
+  }
+  let has_begin = kind == "slack" || kind == "feishu"
+  let cards = kind == "slack" || kind == "feishu" || kind == "comma"
+  let login_cards = kind == "slack" || kind == "feishu"
+  let fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str(kind)),
     ("workspace", base_codec::json_str(meta.ws)),
-    ("team", base_codec::json_str(team)),
-    ("mode", base_codec::json_str(if meta.single { "single-session" } else { "threads" })),
+    ("mode", base_codec::json_str(if meta.single { "single-session" } else { "multi-session" })),
     ("requireMention", base_codec::json_bool(meta.require_mention)),
-    (
-      "bind",
-      base_codec::json_obj([
-        ("runtime", base_codec::json_str(meta.runtime)),
-        ("profile", base_codec::json_str(meta.profile)),
-      ]),
-    ),
-  ])
+    ("bind", base_codec::json_obj(bind_fields)),
+    ("botUserId", base_codec::json_str(meta.bot_user_id)),
+    ("botName", base_codec::json_str(meta.bot_name)),
+    ("identity", base_codec::json_null()),
+    ("platform", base_codec::json_str(kind)),
+    ("team", match team { Some(t) => base_codec::json_str(t), None => base_codec::json_str(connect_id) }),
+    ("cards", base_codec::json_bool(cards)),
+    ("loginCards", base_codec::json_bool(login_cards)),
+    ("mention", base_codec::json_arr([base_codec::json_str(mention_pre), base_codec::json_str(mention_post)])),
+    ("link", link_j),
+    ("has", base_codec::json_arr(has_ops)),
+  ]
+  if meta.bot_id.length() > 0 {
+    fields.push(("botId", base_codec::json_str(meta.bot_id)))
+  }
+  match meta.bot_name_said {
+    Some(bns) => if bns.length() > 0 { fields.push(("botNameSaid", base_codec::json_str(bns))) }
+    None => ()
+  }
+  if has_begin {
+    fields.push(("beginPost", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
 }
 
 fn emit_thread_sse_event(
@@ -819,6 +985,82 @@ fn handle_connect_inbound_event(
     None => ()
   }
   let routed_elsewhere = moved_station_opt is Some(_)
+  // P1-5: Fresh external thread station routing via `ConnectWorkspace::select_station`
+  // (1:1 with Node `station/src/connects/workspace.ts:682-720`).
+  if existing_tid is None && !routed_elsewhere && !meta.single {
+    let is_fresh_msg = match ev {
+      station_connects::ChatEvent::Message(m) => m.addressed
+      _ => false
+    }
+    if is_fresh_msg && (meta.auto_station || meta.station is Some(_) || meta.stations.length() > 0) {
+      let cands : Array[station_connects::StationCandidate] = []
+      let seen_ids : Map[String, Bool] = Map::new()
+      let add_cand = fn(sid : String) -> Unit {
+        let s = sid.trim()
+        if s.length() > 0 && !seen_ids.contains(s) {
+          seen_ids.set(s, true)
+          cands.push(station_connects::StationCandidate::{
+            id: s,
+            running_turns: 0,
+            inflight_count: 0,
+            cpu_share: None,
+            load_avg_1m: None,
+            cpus: 1,
+            mem_free_ratio: 1.0,
+            accept_auto_chats: true,
+            tasks_only: false,
+          })
+        }
+      }
+      if meta.stations.length() > 0 {
+        for si in 0..<meta.stations.length() {
+          add_cand(meta.stations[si])
+        }
+      } else {
+        match meta.station {
+          Some(s) => add_cand(s)
+          None => ()
+        }
+      }
+      if cands.length() > 0 {
+        match connects.workspace.select_station(connect_id, cands, meta.auto_station) {
+          Some(target_st) if target_st.length() > 0 && target_st != connects.workspace.here_station => {
+            match on_moved_to {
+              Some(fwd_fn) => {
+                let done_cb = match on_done {
+                  Some(cb) => cb
+                  None => fn(_ok : Bool) -> Unit { () }
+                }
+                fwd_fn(
+                  target_st,
+                  meta.ws,
+                  describe_connect_meta(connect_id, meta),
+                  encode_wire_chat_event(ev),
+                  fn(ok : Bool) -> Unit {
+                    if ok {
+                      let _ = st_db.db.run(
+                        "INSERT OR REPLACE INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4)",
+                        [
+                          base_codec::json_str(connect_id),
+                          base_codec::json_str(ch),
+                          base_codec::json_str(tts),
+                          base_codec::json_str(target_st),
+                        ],
+                      )
+                    }
+                    done_cb(ok)
+                  },
+                )
+                return true
+              }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  }
   let ok = handle_connect_inbound_event_local(
     core,
     connects,
@@ -930,6 +1172,11 @@ fn handle_connect_inbound_event_local(
             // R7 P0-1: Always use shared collision-free `server_session_workspace_dir(data_dir, ws, skey, sep)`.
             let sess_ws_dir = station_whole::server_session_workspace_dir(core.config.data_dir, meta.ws, default_skey, sep)
             let _ = station_sys::mkdir_p(sess_ws_dir)
+            let eff_profile = if meta.profiles.length() > 0 {
+              meta.profiles[0]
+            } else {
+              meta.profile
+            }
             let new_sess = station_store::NewSession::{
               key: default_skey,
               connect: connect_id,
@@ -938,19 +1185,34 @@ fn handle_connect_inbound_event_local(
               created_by: Some(m.user),
               created_by_sub: None,
               runtime: meta.runtime,
-              profile: meta.profile,
-              model: None,
-              effort: None,
+              profile: eff_profile,
+              model: meta.model,
+              effort: meta.effort,
               workspace: sess_ws_dir,
               cwd: meta.cwd,
               token: tok,
               created_at: now_ms,
               last_active_at: now_ms,
               ws: Some(meta.ws),
-              told_notes: 0L,
+              told_notes: 1L,
             }
             match st_db.insert_session(new_sess) {
               Ok(_) => {
+                if meta.profiles.length() > 0 {
+                  let prof_arr : Array[base_codec::Json] = []
+                  for pi in 0..<meta.profiles.length() {
+                    prof_arr.push(base_codec::json_str(meta.profiles[pi]))
+                  }
+                  let pinned = if meta.profiles.length() == 1 { 1 } else { 0 }
+                  let _ = st_db.db.run(
+                    "UPDATE sessions SET profile_pinned = ?1, profiles = ?2 WHERE key = ?3",
+                    [
+                      base_codec::json_int(pinned),
+                      base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(prof_arr))),
+                      base_codec::json_str(default_skey),
+                    ],
+                  )
+                }
                 core.agents.register_adopted_token(default_skey, tok)
                 let _ = core.agents.adopt_all_active_tokens_from_store(core.store)
               }
@@ -1243,6 +1505,7 @@ fn handle_feishu_card_answer(
   now_ms : Int64,
   on_done : (Bool) -> Unit,
   on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
 ) -> Unit {
   let tts = if ans.thread_ts.length() > 0 { ans.thread_ts } else { ans.message_id }
   let ts = if ans.event_id.length() > 0 { "card-" + ans.event_id } else { "card-" + now_ms.to_string() }
@@ -1258,7 +1521,17 @@ fn handle_feishu_card_answer(
       quoted: if ans.message_id.length() > 0 { Some(ans.message_id) } else { None },
     },
   )
-  let _ = handle_connect_inbound_event(core, connects, connect_meta, connect_id, ev, now_ms, on_done=Some(on_done), on_moved_to=on_moved_to)
+  let _ = handle_connect_inbound_event(
+    core,
+    connects,
+    connect_meta,
+    connect_id,
+    ev,
+    now_ms,
+    on_done=Some(on_done),
+    on_moved_to=on_moved_to,
+    on_thread_delivered=on_thread_delivered,
+  )
 }
 
 /// Local attachment chunk reader for Comma `task.read_file` & `comma.read_file`
@@ -1584,12 +1857,52 @@ fn load_connects_from_config(
       }
       if r.length() > 0 { r } else { "claude" }
     }
+    let profiles : Array[String] = []
+    match bind_opt {
+      Some(b) => match base_codec::json_get(b, "profiles") {
+        Some(base_codec::Json::Arr(arr)) => {
+          for pi in 0..<arr.length() {
+            match arr[pi] {
+              base_codec::Json::Str(s) => {
+                let st = s.trim()
+                if st.length() > 0 {
+                  profiles.push(st)
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
     let profile = {
       let p = match bind_opt {
         Some(b) => get_str(b, "profile").trim()
         None => ""
       }
-      if p.length() > 0 { p } else { "default" }
+      if p.length() > 0 {
+        p
+      } else if profiles.length() > 0 {
+        profiles[0]
+      } else {
+        "default"
+      }
+    }
+    let model_opt : Option[String] = match bind_opt {
+      Some(b) => {
+        let m = get_str(b, "model").trim()
+        if m.length() > 0 { Some(m) } else { None }
+      }
+      None => None
+    }
+    let effort_opt : Option[String] = match bind_opt {
+      Some(b) => {
+        let e = get_str(b, "effort").trim()
+        if e.length() > 0 { Some(e) } else { None }
+      }
+      None => None
     }
     let cwd_opt : Option[String] = match bind_opt {
       Some(b) => {
@@ -1597,6 +1910,60 @@ fn load_connects_from_config(
         if c.length() > 0 { Some(c) } else { None }
       }
       None => None
+    }
+    let auto_station = match base_codec::json_get(it, "autoStation") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let station_opt : Option[String] = {
+      let s = get_str(it, "station").trim()
+      if s.length() > 0 { Some(s) } else { None }
+    }
+    let stations_list : Array[String] = []
+    match base_codec::json_get(it, "stations") {
+      Some(base_codec::Json::Arr(arr)) => {
+        for si in 0..<arr.length() {
+          match arr[si] {
+            base_codec::Json::Str(s) => {
+              let st = s.trim()
+              if st.length() > 0 {
+                stations_list.push(st)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    let make_meta = fn(
+      surf : String,
+      owner_email : Option[String],
+      bot_name_said : Option[String],
+      bot_user_id : String,
+      bot_id : String,
+      bot_name : String,
+    ) -> ConnectMeta {
+      ConnectMeta::{
+        ws: ws,
+        config_surface: surf,
+        single: single,
+        require_mention: require_mention,
+        runtime: runtime,
+        profile: profile,
+        profiles: profiles,
+        model: model_opt,
+        effort: effort_opt,
+        cwd: cwd_opt,
+        owner_email: owner_email,
+        bot_user_id: bot_user_id,
+        bot_id: bot_id,
+        bot_name: bot_name,
+        bot_name_said: bot_name_said,
+        station: station_opt,
+        stations: stations_list,
+        auto_station: auto_station,
+      }
     }
     if kind == "slack" {
       let sub = base_codec::json_get(it, "slack")
@@ -1607,20 +1974,12 @@ fn load_connects_from_config(
         }
         None => ""
       }
+      let bot_name_said : Option[String] = {
+        let bn = get_nested_str(it, sub, "botName").trim()
+        if bn.length() > 0 { Some(bn) } else { None }
+      }
       let cfg_surface = if team_id.length() > 0 { "slack:" + team_id } else { "slack:" + cid }
-      connect_meta.set(
-        cid,
-        ConnectMeta::{
-          ws: ws,
-          config_surface: cfg_surface,
-          single: single,
-          require_mention: require_mention,
-          runtime: runtime,
-          profile: profile,
-          cwd: cwd_opt,
-          owner_email: None,
-        },
-      )
+      connect_meta.set(cid, make_meta(cfg_surface, None, bot_name_said, "", "", ""))
       let bot_tok = get_nested_str(it, sub, "botToken")
       let app_tok = get_nested_str(it, sub, "appToken")
       let cfg_base = get_nested_str(it, sub, "baseUrl")
@@ -1636,24 +1995,11 @@ fn load_connects_from_config(
           Ok(_) => match connects.start_connect(cid) {
             Ok(_) => {
               // 1:1 with `station/src/slack/index.ts:173`: prefer runtime `auth.test` `team_id` over config `team.id` / `cid`.
-              match connects.slack_team_id(cid) {
-                Some(rt_tid) => {
-                  connect_meta.set(
-                    cid,
-                    ConnectMeta::{
-                      ws: ws,
-                      config_surface: "slack:" + rt_tid,
-                      single: single,
-                      require_mention: require_mention,
-                      runtime: runtime,
-                      profile: profile,
-                      cwd: cwd_opt,
-                      owner_email: None,
-                    },
-                  )
-                }
-                None => ()
+              let eff_surf = match connects.slack_team_id(cid) {
+                Some(rt_tid) => "slack:" + rt_tid
+                None => cfg_surface
               }
+              connect_meta.set(cid, make_meta(eff_surf, None, bot_name_said, "", "", ""))
             }
             Err(se) => {
               let _ = host_shim::write_stderr_line("[whole] slack connect " + cid + " start failed: " + se)
@@ -1665,19 +2011,7 @@ fn load_connects_from_config(
         }
       }
     } else if kind == "feishu" {
-      connect_meta.set(
-        cid,
-        ConnectMeta::{
-          ws: ws,
-          config_surface: "feishu:" + cid,
-          single: single,
-          require_mention: require_mention,
-          runtime: runtime,
-          profile: profile,
-          cwd: cwd_opt,
-          owner_email: None,
-        },
-      )
+      connect_meta.set(cid, make_meta("feishu:" + cid, None, None, "", "", ""))
       let sub = base_codec::json_get(it, "feishu")
       let app_id = get_nested_str(it, sub, "appId")
       let app_sec = get_nested_str(it, sub, "appSecret")
@@ -1702,19 +2036,7 @@ fn load_connects_from_config(
         Some(cb_obj) => station_connects::comma_valid_requester_email(get_str(cb_obj, "id"))
         None => None
       }
-      connect_meta.set(
-        cid,
-        ConnectMeta::{
-          ws: ws,
-          config_surface: "comma:" + cid,
-          single: single,
-          require_mention: require_mention,
-          runtime: runtime,
-          profile: profile,
-          cwd: cwd_opt,
-          owner_email: created_by_email,
-        },
-      )
+      connect_meta.set(cid, make_meta("comma:" + cid, created_by_email, None, "", "", ""))
       let sub = base_codec::json_get(it, "comma")
       let srv = get_nested_str(it, sub, "server")
       let url = if srv.length() > 0 { srv } else { get_nested_str(it, sub, "url") }
@@ -1733,19 +2055,7 @@ fn load_connects_from_config(
         let _ = connects.start_connect(cid)
       }
     } else if kind == "group" {
-      connect_meta.set(
-        cid,
-        ConnectMeta::{
-          ws: ws,
-          config_surface: "group:" + cid,
-          single: single,
-          require_mention: require_mention,
-          runtime: runtime,
-          profile: profile,
-          cwd: cwd_opt,
-          owner_email: None,
-        },
-      )
+      connect_meta.set(cid, make_meta("group:" + cid, None, None, "", "", ""))
       let sub = base_codec::json_get(it, "group")
       let srv = get_nested_str(it, sub, "server")
       let origin = if srv.length() > 0 { srv } else { get_nested_str(it, sub, "origin") }

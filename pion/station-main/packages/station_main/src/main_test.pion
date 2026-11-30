@@ -1650,16 +1650,7 @@ test "W17C-1 R8 P0 modern root symlink anchor, legacy Node Connects cwd=NULL, en
   // 3. `encode_connect_event_rpc` round-trips directly into `validate_connect_event` with `connect: {id, origin}`!
   let desc = describe_connect_meta(
     "sl-1",
-    ConnectMeta::{
-      ws: "ws-1",
-      config_surface: "slack:T1",
-      single: false,
-      require_mention: true,
-      runtime: "claude",
-      profile: "default",
-      cwd: None,
-      owner_email: None,
-    },
+    ConnectMeta::basic("ws-1", "slack:T1", false, true, "claude", "default"),
   )
   let ev_j = encode_wire_chat_event(
     station_connects::ChatEvent::Message(

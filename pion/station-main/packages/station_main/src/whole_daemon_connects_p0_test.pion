@@ -1,0 +1,196 @@
+// Wave A-2 P0/P1 Connects / Comma / Event-Loop pure-Pion regression tests (Red-Test-First).
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "station_api"
+import "station_connects"
+import "station_ops"
+import "station_whole"
+
+fn wa2_make_noop_connects(
+  http_handler : (String, String) -> (Int, String),
+) -> station_whole::ConnectsOsRuntime {
+  let queue : Array[host_shim::HostEvent] = []
+  let mut fake_now = 1700000000000L
+  let pending_bodies : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        let parsed = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => j
+          _ => base_codec::json_obj([])
+        }
+        let url = match base_codec::json_get(parsed, "url") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let body_s = match base_codec::json_get(parsed, "body") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let (status, resp_body) = http_handler(url, body_s)
+        pending_bodies.push(resp_body)
+        queue.push(
+          host_shim::HostEvent::ShellDone(
+            host_shim::ShellDone::{
+              id: id,
+              json: "{\"id\":1,\"status\":" + status.to_string() + ",\"headers\":[]}",
+              error: "",
+              bytes: None,
+            },
+          ),
+        )
+      } else if op == "stream.read" {
+        if pending_bodies.length() > 0 {
+          let b = pending_bodies[0]
+          let rest : Array[String] = []
+          for i in 1..<pending_bodies.length() {
+            rest.push(pending_bodies[i])
+          }
+          pending_bodies.clear()
+          for i in 0..<rest.length() {
+            pending_bodies.push(rest[i])
+          }
+          queue.push(
+            host_shim::HostEvent::ShellDone(
+              host_shim::ShellDone::{ id: id, json: "{}", error: "", bytes: Some(b.to_bytes()) },
+            ),
+          )
+        } else {
+          queue.push(
+            host_shim::HostEvent::ShellDone(
+              host_shim::ShellDone::{ id: id, json: "{\"end\":true}", error: "", bytes: None },
+            ),
+          )
+        }
+      } else {
+        queue.push(
+          host_shim::HostEvent::ShellDone(
+            host_shim::ShellDone::{ id: id, json: "{\"ok\":true}", error: "", bytes: None },
+          ),
+        )
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { fake_now },
+    wall_ms: fn() -> Int64 { fake_now },
+    wait: fn(t : Int64) -> Option[host_shim::HostEvent] {
+      if queue.length() == 0 {
+        fake_now = fake_now + (if t > 0L { t } else { 100L })
+        None
+      } else {
+        let head = queue[0]
+        let rest : Array[host_shim::HostEvent] = []
+        for i in 1..<queue.length() {
+          rest.push(queue[i])
+        }
+        queue.clear()
+        for i in 0..<rest.length() {
+          queue.push(rest[i])
+        }
+        Some(head)
+      }
+    },
+  }
+  let hub = station_whole::EdgeMuxHub::from_transport(tr)
+  let bridge = station_whole::ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  station_whole::ConnectsOsRuntime::new(bridge, "st-self", station_whole::ConnectsCallbacks::noop())
+}
+
+test "Wave A-2 P0-3: describe_connect_meta includes all required Node RemoteSurface fields" {
+  let desc = describe_connect_meta(
+    "sl-1",
+    ConnectMeta::basic("ws-1", "slack:T1", false, true, "claude", "default"),
+  )
+  match base_codec::json_get(desc, "has") {
+    Some(base_codec::Json::Arr(arr)) => assert_true(arr.length() > 0, "has must list supported ops")
+    _ => panic("P0-3 FAIL: describe_connect_meta missing array field `has`")
+  }
+  match base_codec::json_get(desc, "mention") {
+    Some(base_codec::Json::Arr(arr)) => assert_true(arr.length() == 2, "mention must be 2-element tuple")
+    _ => panic("P0-3 FAIL: describe_connect_meta missing 2-element array `mention`")
+  }
+  match base_codec::json_get(desc, "botUserId") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => panic("P0-3 FAIL: describe_connect_meta missing string `botUserId`")
+  }
+  match base_codec::json_get(desc, "cards") {
+    Some(base_codec::Json::Bool(_)) => ()
+    _ => panic("P0-3 FAIL: describe_connect_meta missing bool `cards`")
+  }
+  match base_codec::json_get(desc, "loginCards") {
+    Some(base_codec::Json::Bool(_)) => ()
+    _ => panic("P0-3 FAIL: describe_connect_meta missing bool `loginCards`")
+  }
+  match base_codec::json_get(desc, "link") {
+    Some(_) => ()
+    None => panic("P0-3 FAIL: describe_connect_meta missing `link`")
+  }
+  match base_codec::json_get(desc, "beginPost") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => panic("P0-3 FAIL: describe_connect_meta missing `beginPost: true`")
+  }
+}
+
+test "Wave A-2 P1-5: Slack update_working sends agents.sessions.setStatus instead of no-op" {
+  let seen_urls : Array[String] = []
+  let rt = wa2_make_noop_connects(fn(url : String, _body : String) -> (Int, String) {
+    seen_urls.push(url)
+    (200, "{\"ok\":true}")
+  })
+  match rt.register_slack("sl-w", "xapp-1", "xoxb-1", base_url="https://slack.example.test/api") {
+    Ok(_) => ()
+    Err(e) => panic("register_slack failed: " + e)
+  }
+  let tref = station_connects::ThreadRef::new("C1", "1700.1")
+  match rt.update_working("sl-w", tref, Some("1700.2"), "Thinking...", None, 1700000000000L) {
+    Ok(_) => ()
+    Err(e) => panic("update_working failed: " + e)
+  }
+  if seen_urls.length() == 0 {
+    panic("P1-5 FAIL: Slack update_working was a no-op (0 HTTP calls)")
+  }
+}
+
+test "Wave A-2 P1-5: sanitize_connect does not hardcode requireMention=true" {
+  let c = station_api::ConnectOverviewInput::{
+    id: "sl-1",
+    name: "sl-1",
+    kind: "slack",
+    workspace: Some("ws-1"),
+    enabled: true,
+    mode: "single-session",
+    require_mention: false,
+    runtime: "claude",
+    model: Some("claude-opus-5-5"),
+    effort: Some("high"),
+    profile: Some("p1"),
+    profiles: ["p1", "p2"],
+    slack_app_token: "xapp-secret",
+    slack_bot_token: "xoxb-secret",
+    feishu_app_secret: "",
+    created_by: Some(base_codec::json_obj([("id", base_codec::json_str("lin@example.com"))])),
+    sessions: 2,
+    session: Some("sl-1:C1"),
+    starts_on: Some("st-2"),
+    starts_on_stations: Some(["st-2"]),
+    starts_on_auto: false,
+    connection_state: "connected",
+  }
+  let j = station_api::sanitize_connect(c)
+  match base_codec::json_get(j, "requireMention") {
+    Some(base_codec::Json::Bool(false)) => ()
+    _ => panic("P1-5 FAIL: sanitize_connect hardcoded requireMention=true")
+  }
+  match base_codec::json_get(j, "startsOn") {
+    Some(base_codec::Json::Str(s)) => assert_str_eq(s, "st-2")
+    _ => panic("P1-5 FAIL: sanitize_connect missing startsOn")
+  }
+  match base_codec::json_get(j, "session") {
+    Some(base_codec::Json::Str(s)) => assert_str_eq(s, "sl-1:C1")
+    _ => panic("P1-5 FAIL: sanitize_connect missing session")
+  }
+}

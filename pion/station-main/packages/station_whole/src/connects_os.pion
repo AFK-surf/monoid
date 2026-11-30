@@ -39,6 +39,19 @@ pub let CONNECTS_TOK_FEISHU_TOKEN : Int = 3110
 pub let CONNECTS_TOK_GROUP_SSE_OPEN : Int = 3111
 pub let CONNECTS_TOK_GROUP_SSE_READ : Int = 3112
 pub let CONNECTS_TOK_ASYNC_POST : Int = 3113
+pub let CONNECTS_TOK_ASYNC_STREAM_OPEN : Int = 3114
+pub let CONNECTS_TOK_ASYNC_STREAM_READ : Int = 3115
+pub let CONNECTS_TOK_ASYNC_WS_OPEN : Int = 3116
+
+/// Returns `true` for process lifecycle `Sys` frames (`ProcStdout=10`, `ProcStderr=11`,
+/// `ProcStdoutEof=12`, `ProcStderrEof=13`, `ProcExit=14`) which MUST NEVER be dropped on overflow.
+fn conn_is_lossless_sys_event(payload : Bytes) -> Bool {
+  if payload.length() == 0 {
+    return false
+  }
+  let tag = payload[0].to_int() & 0xFF
+  tag >= 10 && tag <= 14
+}
 
 fn conn_is_http_url(url : String) -> Bool {
   url.starts_with("http://") || url.starts_with("https://")
@@ -517,19 +530,39 @@ fn EdgeMuxHub::buffer_deferred_done(
 
 fn EdgeMuxHub::buffer_deferred_sys(self : EdgeMuxHub, ev_id : Int64, payload : Bytes) -> Unit {
   if self.deferred_sys.length() >= self.max_deferred_sys {
-    let (oldest_id, _) = self.deferred_sys[0]
-    let rest : Array[(Int64, Bytes)] = []
-    for i in 1..<self.deferred_sys.length() {
-      rest.push(self.deferred_sys[i])
+    // P0/P1-4: NEVER evict or drop process events (`ProcStdout`/`ProcStderr`/`Proc*Eof`/`ProcExit`).
+    // Find the oldest non-process event to evict; if all queued events are process events, grow
+    // losslessly and notify `on_overflow` rather than dropping process output or exit status.
+    let mut evict_idx = -1
+    for i in 0..<self.deferred_sys.length() {
+      let (_, p) = self.deferred_sys[i]
+      if !conn_is_lossless_sys_event(p) {
+        evict_idx = i
+        break
+      }
     }
-    self.deferred_sys.clear()
-    for i in 0..<rest.length() {
-      self.deferred_sys.push(rest[i])
-    }
-    self.deferred_sys_dropped = self.deferred_sys_dropped + 1L
-    match self.on_overflow {
-      Some(cb) => cb("deferred_sys", oldest_id)
-      None => ()
+    if evict_idx >= 0 {
+      let (evicted_id, _) = self.deferred_sys[evict_idx]
+      let rest : Array[(Int64, Bytes)] = []
+      for i in 0..<self.deferred_sys.length() {
+        if i != evict_idx {
+          rest.push(self.deferred_sys[i])
+        }
+      }
+      self.deferred_sys.clear()
+      for i in 0..<rest.length() {
+        self.deferred_sys.push(rest[i])
+      }
+      self.deferred_sys_dropped = self.deferred_sys_dropped + 1L
+      match self.on_overflow {
+        Some(cb) => cb("deferred_sys", evicted_id)
+        None => ()
+      }
+    } else {
+      match self.on_overflow {
+        Some(cb) => cb("deferred_sys_proc_retained", ev_id)
+        None => ()
+      }
     }
   }
   self.deferred_sys.push((ev_id, payload))
@@ -1282,6 +1315,18 @@ pub enum ConnectorEntry {
   Group(station_connects::GroupConnector)
 }
 
+struct AsyncStreamFetch {
+  max_body_bytes : Int
+  deadline_ms : Int64
+  mut stream_id : Int
+  mut status : Int
+  mut headers : Array[(String, String)]
+  mut redirected : Bool
+  parts : Array[Bytes]
+  mut total : Int
+  on_done : (station_connects::HttpResponse) -> Unit
+}
+
 pub struct ConnectsOsRuntime {
   pub bridge : ConnectMuxBridge
   pub callbacks : ConnectsCallbacks
@@ -1299,10 +1344,14 @@ pub struct ConnectsOsRuntime {
   group_read_paused : Map[String, Bool]
   pending_feishu_refresh : Map[Int64, String]
   pending_async_calls : Map[Int64, String]
+  pending_async_fetches : Map[Int64, AsyncStreamFetch]
+  pending_async_ws_opens : Map[Int64, (Result[Int64, String]) -> Unit]
+  pending_group_sse_opens : Map[Int64, String]
   pending_feishu_catchup : Map[String, Bool]
   feishu_catchup_retry_at : Map[String, Int64]
   feishu_status_lines : Map[String, station_connects::StatusLineState]
   mut feishu_threads_dir : Option[String]
+  mut comma_tasks_path : Option[String]
   mut on_comma_read_file : Option[(String, station_connects::CommaReadFileReq) -> Result[base_codec::Json, String]]
   mut on_comma_read_file_async : Option[(String, station_connects::CommaReadFileReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_read : Option[(String, station_connects::CommaReadReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
@@ -1339,10 +1388,14 @@ pub fn ConnectsOsRuntime::new(
     group_read_paused: Map::new(),
     pending_feishu_refresh: Map::new(),
     pending_async_calls: Map::new(),
+    pending_async_fetches: Map::new(),
+    pending_async_ws_opens: Map::new(),
+    pending_group_sse_opens: Map::new(),
     pending_feishu_catchup: Map::new(),
     feishu_catchup_retry_at: Map::new(),
     feishu_status_lines: Map::new(),
     feishu_threads_dir: None,
+    comma_tasks_path: None,
     on_comma_read_file: None,
     on_comma_read_file_async: None,
     on_comma_task_read: None,
@@ -1691,6 +1744,54 @@ pub fn ConnectsOsRuntime::register_feishu(
   }
 }
 
+pub fn ConnectsOsRuntime::set_comma_tasks_path(
+  self : ConnectsOsRuntime,
+  path : String,
+) -> Unit {
+  if path.length() > 0 {
+    self.comma_tasks_path = Some(path)
+    match self.bridge.fs.read_text(path) {
+      Ok(raw) => {
+        let keys = self.connectors.keys()
+        for i in 0..<keys.length() {
+          match self.connectors.get(keys[i]) {
+            Some(ConnectorEntry::Comma(c)) => c.load_tasks_json(raw)
+            _ => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+/// Atomically persists all Comma connectors' Tasks state to `comma-tasks.json`
+/// (1:1 with Node `station/src/comma/tasks.ts:82`).
+pub fn ConnectsOsRuntime::save_comma_tasks(self : ConnectsOsRuntime) -> Unit {
+  match self.comma_tasks_path {
+    Some(p) => {
+      let entries : Array[(String, base_codec::Json)] = []
+      let keys = self.connectors.keys()
+      for i in 0..<keys.length() {
+        let cid = keys[i]
+        match self.connectors.get(cid) {
+          Some(ConnectorEntry::Comma(c)) => entries.push((cid, c.export_tasks_json()))
+          _ => ()
+        }
+      }
+      let body = base_codec::json_stringify(base_codec::json_obj(entries))
+      let tmp = p + ".tmp"
+      match (self.bridge.fs.write_bytes)(tmp, body.to_bytes(), 384) {
+        Ok(_) => {
+          let _ = (self.bridge.fs.rename)(tmp, p)
+        }
+        Err(_) => ()
+      }
+    }
+    None => ()
+  }
+}
+
 pub fn ConnectsOsRuntime::register_comma(
   self : ConnectsOsRuntime,
   connect_id : String,
@@ -1708,6 +1809,14 @@ pub fn ConnectsOsRuntime::register_comma(
     instance_id,
     workspace=workspace,
   )
+  match self.comma_tasks_path {
+    Some(p) => match self.bridge.fs.read_text(p) {
+      Ok(raw) => c.load_tasks_json(raw)
+      Err(_) => ()
+    }
+    None => ()
+  }
+  c.on_tasks_changed = Some(fn(_cid : String) -> Unit { self.save_comma_tasks() })
   self.connectors.set(connect_id, ConnectorEntry::Comma(c))
   self.statuses.set(connect_id, station_connects::ConnectStatus::Disabled)
 }
@@ -2492,6 +2601,130 @@ pub fn ConnectsOsRuntime::handle_mux_reply(
         self.pending_feishu_refresh.remove(done.id)
         return true
       }
+      if kind == CONNECTS_TOK_ASYNC_WS_OPEN {
+        match self.pending_async_ws_opens.get(done.id) {
+          Some(cb) => {
+            self.pending_async_ws_opens.remove(done.id)
+            match station_http::decode_ws_open_done(done) {
+              Err(e) => cb(Err(e.message))
+              Ok(ws_id) => {
+                let h = ws_id.to_int64()
+                self.bridge.open_ws.set(h, true)
+                cb(Ok(h))
+              }
+            }
+            return true
+          }
+          None => return true
+        }
+      }
+      if kind == CONNECTS_TOK_ASYNC_STREAM_OPEN {
+        match self.pending_async_fetches.get(done.id) {
+          Some(st) => {
+            self.pending_async_fetches.remove(done.id)
+            match station_http::decode_stream_open_done(done) {
+              Err(e) => (st.on_done)(station_connects::HttpResponse::fail(e.message))
+              Ok(head) => {
+                st.stream_id = head.id
+                st.status = head.status
+                st.headers = head.headers
+                st.redirected = head.redirected
+                self.arm_async_fetch_read(st)
+              }
+            }
+            return true
+          }
+          None => return true
+        }
+      }
+      if kind == CONNECTS_TOK_ASYNC_STREAM_READ {
+        match self.pending_async_fetches.get(done.id) {
+          Some(st) => {
+            self.pending_async_fetches.remove(done.id)
+            let close_st = fn() -> Unit {
+              let _ = self.bridge.hub.call_async_discard(
+                "stream.close",
+                "{\"id\":" + st.stream_id.to_string() + "}",
+                None,
+              )
+            }
+            match station_http::decode_stream_read_done(done) {
+              Err(e) => {
+                close_st()
+                (st.on_done)(station_connects::HttpResponse::fail(e.message))
+              }
+              Ok(station_http::StreamChunk::End) => {
+                close_st()
+                (st.on_done)(
+                  station_connects::HttpResponse::ok(
+                    st.status,
+                    conn_concat_bytes(st.parts),
+                    headers=st.headers,
+                    redirected=st.redirected,
+                  ),
+                )
+              }
+              Ok(station_http::StreamChunk::Data(chunk)) => {
+                let next_total = st.total + chunk.length()
+                if next_total > st.max_body_bytes {
+                  close_st()
+                  (st.on_done)(
+                    station_connects::HttpResponse::fail(
+                      "response body exceeded max_body_bytes (" +
+                      next_total.to_string() +
+                      " > " +
+                      st.max_body_bytes.to_string() +
+                      ")",
+                    ),
+                  )
+                } else {
+                  if chunk.length() > 0 {
+                    st.parts.push(chunk)
+                    st.total = next_total
+                  }
+                  self.arm_async_fetch_read(st)
+                }
+              }
+            }
+            return true
+          }
+          None => return true
+        }
+      }
+      if kind == CONNECTS_TOK_GROUP_SSE_OPEN {
+        match self.pending_group_sse_opens.get(done.id) {
+          Some(connect_id) => {
+            self.pending_group_sse_opens.remove(done.id)
+            match self.connectors.get(connect_id) {
+              Some(ConnectorEntry::Group(g)) => match station_http::decode_stream_open_done(done) {
+                Err(e) => {
+                  g.machine.on_close((self.bridge.now_fn)(), Some(e.message))
+                  self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e.message))
+                }
+                Ok(head) => {
+                  if head.status < 200 || head.status >= 300 {
+                    self.close_group_stream_handle(head.id)
+                    let msg = "Group SSE HTTP " + head.status.to_string()
+                    g.machine.on_close((self.bridge.now_fn)(), Some(msg))
+                    self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(msg))
+                  } else {
+                    self.running_connects.set(connect_id, true)
+                    self.group_sse_streams.set(connect_id, head.id)
+                    self.sse_stream_to_connect.set(head.id, connect_id)
+                    self.group_utf8_decoders.set(connect_id, Utf8ChunkDecoder::new())
+                    g.machine.on_open((self.bridge.now_fn)())
+                    self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
+                    let _ = self.arm_group_sse_read(head.id)
+                  }
+                }
+              }
+              _ => ()
+            }
+            return true
+          }
+          None => return true
+        }
+      }
       if kind == CONNECTS_TOK_WS_CLOSE
       || kind == CONNECTS_TOK_WS_SEND
       || kind == CONNECTS_TOK_WS_PING
@@ -3151,8 +3384,509 @@ pub fn ConnectsOsRuntime::update_working(
       ]
       f.update_status_card(tr, thread, message_ts, status, page_url, now_ms, extra_idle=extra_idle)
     }
-    ConnectorEntry::Slack(_) => Ok(())
+    ConnectorEntry::Slack(s) => s.update_working(tr, thread, message_ts, status)
     _ => Ok(())
+  }
+}
+
+/// Starts a new proactive conversation on `channel` (or Feishu direct target `ou_...` / email),
+/// returning `(resolved_channel, thread_ts, message_ts)`.
+pub fn ConnectsOsRuntime::begin_thread(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  channel : String,
+  text : String,
+  _title : String,
+  files : Array[station_connects::OutboundFile] = [],
+  card : Option[base_codec::Json] = None,
+) -> Result[(String, String, String), String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  if self.read_only_handover {
+    return Err("read-only handover active: external platform writes forbidden")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match entry {
+    ConnectorEntry::Feishu(f) => {
+      let target = channel.trim()
+      if station_connects::feishu_is_direct_target(target) {
+        let open_id = if target.starts_with("ou_") {
+          target
+        } else {
+          match self.lookup_user_of(connect_id, target) {
+            Ok(Some(uid)) => uid
+            Ok(None) => return Err("feishu user not found for email: " + target)
+            Err(e) => return Err(e)
+          }
+        }
+        let tok = match f.tokens.get_or_refresh(tr) {
+          Ok(t) => t
+          Err(e) => return Err("feishu token failed: " + e)
+        }
+        let content = base_codec::json_stringify(base_codec::json_obj([("text", base_codec::json_str(text))]))
+        let req = station_connects::feishu_send_direct_message_request(f.tokens.base_url, tok, open_id, "text", content)
+        let resp = (tr.fetch)(req)
+        match resp.error {
+          Some(err) if err.length() > 0 => return Err("feishu direct send failed: " + err)
+          _ => ()
+        }
+        if resp.status < 200 || resp.status >= 300 {
+          return Err("feishu direct send HTTP " + resp.status.to_string())
+        }
+        match base_codec::json_parse(resp.body.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => {
+            let code = match base_codec::json_get(j, "code") {
+              Some(base_codec::Json::Num(n, _)) => n.to_int()
+              _ => -1
+            }
+            if code != 0 {
+              let msg = match base_codec::json_get(j, "msg") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => "code " + code.to_string()
+              }
+              return Err("feishu direct send error: " + msg)
+            }
+            let data = match base_codec::json_get(j, "data") {
+              Some(d) => d
+              None => base_codec::json_obj([])
+            }
+            let mid = match base_codec::json_get(data, "message_id") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            let cid_out = match base_codec::json_get(data, "chat_id") {
+              Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { open_id }
+              _ => open_id
+            }
+            if mid.length() == 0 {
+              return Err("feishu direct send returned empty message_id")
+            }
+            return Ok((cid_out, mid, mid))
+          }
+          _ => return Err("feishu direct send returned invalid JSON")
+        }
+      }
+      let tref = station_connects::ThreadRef::new(target, "")
+      match self.send_message(connect_id, tref, text, files=files, card=card) {
+        Ok(ts_out) => Ok((target, ts_out, ts_out))
+        Err(e) => Err(e)
+      }
+    }
+    _ => {
+      let tref = station_connects::ThreadRef::new(channel, "")
+      match self.send_message(connect_id, tref, text, files=files, card=card) {
+        Ok(ts_out) => Ok((channel, ts_out, ts_out))
+        Err(e) => Err(e)
+      }
+    }
+  }
+}
+
+pub fn ConnectsOsRuntime::lookup_user_email(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  user_id : String,
+) -> Result[Option[String], String] {
+  match self.lookup_person(connect_id, user_id) {
+    Ok(Some((_, email))) => if email.length() > 0 { Ok(Some(email)) } else { Ok(None) }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+pub fn ConnectsOsRuntime::lookup_user_of(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  email : String,
+) -> Result[Option[String], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let clean = email.trim()
+  if clean.length() == 0 {
+    return Ok(None)
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => {
+      let params = base_codec::json_obj([("email", base_codec::json_str(clean))])
+      match s.call_api(tr, "users.lookupByEmail", params) {
+        Ok(ans) => match base_codec::json_get(ans, "user") {
+          Some(u) => match base_codec::json_get(u, "id") {
+            Some(base_codec::Json::Str(uid)) if uid.length() > 0 => Ok(Some(uid))
+            _ => Ok(None)
+          }
+          None => Ok(None)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(ConnectorEntry::Feishu(f)) => {
+      let params = base_codec::json_obj([
+        ("emails", base_codec::json_arr([base_codec::json_str(clean)])),
+      ])
+      match f.call_api_parsed(tr, "POST", "/open-apis/contact/v3/users/batch_get_id", "user_id_type=open_id", params) {
+        Ok(ans) => match base_codec::json_get(ans, "data") {
+          Some(d) => match base_codec::json_get(d, "user_list") {
+            Some(base_codec::Json::Arr(arr)) if arr.length() > 0 => {
+              match base_codec::json_get(arr[0], "user_id") {
+                Some(base_codec::Json::Str(uid)) if uid.length() > 0 => Ok(Some(uid))
+                _ => Ok(None)
+              }
+            }
+            _ => Ok(None)
+          }
+          None => Ok(None)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(_) => Err("userOf lookup not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::list_places(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Result[Array[base_codec::Json], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => {
+      let params = base_codec::json_obj([
+        ("types", base_codec::json_str("public_channel,private_channel")),
+        ("limit", base_codec::json_int(200)),
+      ])
+      match s.call_api(tr, "conversations.list", params) {
+        Ok(ans) => {
+          let out : Array[base_codec::Json] = []
+          match base_codec::json_get(ans, "channels") {
+            Some(base_codec::Json::Arr(arr)) => {
+              for i in 0..<arr.length() {
+                let id = match base_codec::json_get(arr[i], "id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                let name = match base_codec::json_get(arr[i], "name") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                if id.length() > 0 {
+                  out.push(base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))]))
+                }
+              }
+            }
+            _ => ()
+          }
+          Ok(out)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(ConnectorEntry::Feishu(f)) => {
+      match f.call_api_parsed(tr, "GET", "/open-apis/im/v1/chats", "page_size=100", base_codec::json_obj([])) {
+        Ok(ans) => {
+          let out : Array[base_codec::Json] = []
+          match base_codec::json_get(ans, "data") {
+            Some(d) => match base_codec::json_get(d, "items") {
+              Some(base_codec::Json::Arr(arr)) => {
+                for i in 0..<arr.length() {
+                  let id = match base_codec::json_get(arr[i], "chat_id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  let name = match base_codec::json_get(arr[i], "name") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  if id.length() > 0 {
+                    out.push(base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))]))
+                  }
+                }
+              }
+              _ => ()
+            }
+            None => ()
+          }
+          Ok(out)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(_) => Err("places is not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::list_people_in(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  channel : String,
+) -> Result[Array[base_codec::Json], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => {
+      let params = base_codec::json_obj([
+        ("channel", base_codec::json_str(channel)),
+        ("limit", base_codec::json_int(200)),
+      ])
+      match s.call_api(tr, "conversations.members", params) {
+        Ok(ans) => {
+          let out : Array[base_codec::Json] = []
+          match base_codec::json_get(ans, "members") {
+            Some(base_codec::Json::Arr(arr)) => {
+              for i in 0..<arr.length() {
+                match arr[i] {
+                  base_codec::Json::Str(uid) if uid.length() > 0 => {
+                    out.push(base_codec::json_obj([("id", base_codec::json_str(uid))]))
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          Ok(out)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(ConnectorEntry::Feishu(f)) => {
+      let path = "/open-apis/im/v1/chats/" + station_connects::url_encode_component(channel) + "/members"
+      match f.call_api_parsed(tr, "GET", path, "page_size=100", base_codec::json_obj([])) {
+        Ok(ans) => {
+          let out : Array[base_codec::Json] = []
+          match base_codec::json_get(ans, "data") {
+            Some(d) => match base_codec::json_get(d, "items") {
+              Some(base_codec::Json::Arr(arr)) => {
+                for i in 0..<arr.length() {
+                  let id = match base_codec::json_get(arr[i], "member_id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  let name = match base_codec::json_get(arr[i], "name") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  if id.length() > 0 {
+                    out.push(base_codec::json_obj([("id", base_codec::json_str(id)), ("name", base_codec::json_str(name))]))
+                  }
+                }
+              }
+              _ => ()
+            }
+            None => ()
+          }
+          Ok(out)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(_) => Err("peopleIn is not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::fetch_history(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  before : String,
+  limit : Int,
+) -> Result[Array[base_codec::Json], String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let eff_limit = if limit > 0 && limit <= 200 { limit } else { 50 }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => {
+      let pfields : Array[(String, base_codec::Json)] = [
+        ("channel", base_codec::json_str(thread.channel)),
+        ("ts", base_codec::json_str(thread.thread_ts)),
+        ("limit", base_codec::json_int(eff_limit)),
+      ]
+      if before.length() > 0 {
+        pfields.push(("latest", base_codec::json_str(before)))
+      }
+      match s.call_api(tr, "conversations.replies", base_codec::json_obj(pfields)) {
+        Ok(ans) => {
+          let out : Array[base_codec::Json] = []
+          match base_codec::json_get(ans, "messages") {
+            Some(base_codec::Json::Arr(arr)) => {
+              for i in 0..<arr.length() {
+                let m = arr[i]
+                let ts = match base_codec::json_get(m, "ts") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                let user = match base_codec::json_get(m, "user") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                let text = match base_codec::json_get(m, "text") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                if ts.length() > 0 {
+                  out.push(
+                    base_codec::json_obj([
+                      ("ts", base_codec::json_str(ts)),
+                      ("user", base_codec::json_str(user)),
+                      ("text", base_codec::json_str(text)),
+                    ]),
+                  )
+                }
+              }
+            }
+            _ => ()
+          }
+          Ok(out)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(ConnectorEntry::Feishu(f)) => {
+      let qs = "container_id_type=chat&container_id=" + station_connects::url_encode_component(thread.channel) + "&page_size=" + eff_limit.to_string()
+      match f.call_api_parsed(tr, "GET", "/open-apis/im/v1/messages", qs, base_codec::json_obj([])) {
+        Ok(ans) => {
+          let out : Array[base_codec::Json] = []
+          match base_codec::json_get(ans, "data") {
+            Some(d) => match base_codec::json_get(d, "items") {
+              Some(base_codec::Json::Arr(arr)) => {
+                for i in 0..<arr.length() {
+                  let m = arr[i]
+                  let ts = match base_codec::json_get(m, "message_id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  let user = match base_codec::json_get(m, "sender") {
+                    Some(sn) => match base_codec::json_get(sn, "id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                    None => ""
+                  }
+                  let text = match base_codec::json_get(m, "body") {
+                    Some(bd) => match base_codec::json_get(bd, "content") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                    None => ""
+                  }
+                  if ts.length() > 0 {
+                    out.push(
+                      base_codec::json_obj([
+                        ("ts", base_codec::json_str(ts)),
+                        ("user", base_codec::json_str(user)),
+                        ("text", base_codec::json_str(text)),
+                      ]),
+                    )
+                  }
+                }
+              }
+              _ => ()
+            }
+            None => ()
+          }
+          Ok(out)
+        }
+        Err(e) => Err(e)
+      }
+    }
+    Some(_) => Err("history is not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
+  }
+}
+
+pub fn ConnectsOsRuntime::find_notice_in_history(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  thread : station_connects::ThreadRef,
+  proposal_id : String,
+  marker : String,
+  since_sec : Int64,
+  cursor : Option[String],
+  max_pages : Int,
+) -> Result[(Option[String], Option[String], Bool), String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let needle = if proposal_id.length() > 0 { proposal_id } else { marker }
+  let pages = if max_pages > 0 && max_pages <= 10 { max_pages } else { 1 }
+  let tr = self.bridge.transport(async_ws_writes=true)
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Slack(s)) => {
+      let mut cur = cursor
+      for _p in 0..<pages {
+        let pfields : Array[(String, base_codec::Json)] = [
+          ("channel", base_codec::json_str(thread.channel)),
+          ("ts", base_codec::json_str(thread.thread_ts)),
+          ("limit", base_codec::json_int(100)),
+        ]
+        if since_sec > 0L {
+          pfields.push(("oldest", base_codec::json_str(since_sec.to_string())))
+        }
+        match cur {
+          Some(c) if c.length() > 0 => pfields.push(("cursor", base_codec::json_str(c)))
+          _ => ()
+        }
+        match s.call_api(tr, "conversations.replies", base_codec::json_obj(pfields)) {
+          Ok(ans) => {
+            match base_codec::json_get(ans, "messages") {
+              Some(base_codec::Json::Arr(arr)) => {
+                for i in 0..<arr.length() {
+                  let text = match base_codec::json_get(arr[i], "text") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  let ts = match base_codec::json_get(arr[i], "ts") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                  if ts.length() > 0 && needle.length() > 0 && text.contains(needle) {
+                    return Ok((Some(ts), None, true))
+                  }
+                }
+              }
+              _ => ()
+            }
+            let next_cur : Option[String] = match base_codec::json_get(ans, "response_metadata") {
+              Some(rm) => match base_codec::json_get(rm, "next_cursor") {
+                Some(base_codec::Json::Str(nc)) if nc.length() > 0 => Some(nc)
+                _ => None
+              }
+              None => None
+            }
+            cur = next_cur
+            if cur is None {
+              return Ok((None, None, true))
+            }
+          }
+          Err(e) => return Err(e)
+        }
+      }
+      Ok((None, cur, cur is None))
+    }
+    Some(ConnectorEntry::Feishu(f)) => {
+      let mut cur = cursor
+      for _p in 0..<pages {
+        let mut qs = "container_id_type=chat&container_id=" + station_connects::url_encode_component(thread.channel) + "&page_size=50"
+        match cur {
+          Some(c) if c.length() > 0 => qs = qs + "&page_token=" + station_connects::url_encode_component(c)
+          _ => ()
+        }
+        match f.call_api_parsed(tr, "GET", "/open-apis/im/v1/messages", qs, base_codec::json_obj([])) {
+          Ok(ans) => {
+            match base_codec::json_get(ans, "data") {
+              Some(d) => {
+                match base_codec::json_get(d, "items") {
+                  Some(base_codec::Json::Arr(arr)) => {
+                    for i in 0..<arr.length() {
+                      let mid = match base_codec::json_get(arr[i], "message_id") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                      let content = match base_codec::json_get(arr[i], "body") {
+                        Some(bd) => match base_codec::json_get(bd, "content") { Some(base_codec::Json::Str(v)) => v, _ => "" }
+                        None => ""
+                      }
+                      if mid.length() > 0 && needle.length() > 0 && content.contains(needle) {
+                        return Ok((Some(mid), None, true))
+                      }
+                    }
+                  }
+                  _ => ()
+                }
+                let next_tok : Option[String] = match base_codec::json_get(d, "page_token") {
+                  Some(base_codec::Json::Str(pt)) if pt.length() > 0 => Some(pt)
+                  _ => None
+                }
+                let has_more = match base_codec::json_get(d, "has_more") {
+                  Some(base_codec::Json::Bool(b)) => b
+                  _ => false
+                }
+                cur = if has_more { next_tok } else { None }
+                if cur is None {
+                  return Ok((None, None, true))
+                }
+              }
+              None => return Ok((None, None, true))
+            }
+          }
+          Err(e) => return Err(e)
+        }
+      }
+      Ok((None, cur, cur is None))
+    }
+    Some(_) => Err("findNoticeInHistory is not supported for connect " + connect_id)
+    None => Err("unknown connect_id: " + connect_id)
   }
 }
 
@@ -3539,6 +4273,9 @@ pub fn ConnectsOsRuntime::stop(self : ConnectsOsRuntime) -> Unit {
     self.bridge.hub.cancel(pending[i])
   }
   self.pending_async_calls.clear()
+  self.pending_async_fetches.clear()
+  self.pending_async_ws_opens.clear()
+  self.pending_group_sse_opens.clear()
   self.pending_feishu_refresh.clear()
   self.ws_to_connect.clear()
   self.group_sse_streams.clear()
@@ -3546,4 +4283,357 @@ pub fn ConnectsOsRuntime::stop(self : ConnectsOsRuntime) -> Unit {
   self.group_utf8_decoders.clear()
   self.bridge.hub.clear_router()
   self.bridge.close_all()
+}
+
+fn ConnectsOsRuntime::arm_async_fetch_read(
+  self : ConnectsOsRuntime,
+  st : AsyncStreamFetch,
+) -> Unit {
+  let rem = st.deadline_ms - (self.bridge.now_fn)()
+  if rem <= 0L {
+    let _ = self.bridge.hub.call_async_discard(
+      "stream.close",
+      "{\"id\":" + st.stream_id.to_string() + "}",
+      None,
+    )
+    (st.on_done)(station_connects::HttpResponse::fail("streaming HTTP response timed out"))
+    return
+  }
+  let read_args = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_int(st.stream_id)),
+      ("stallMs", base_codec::json_int(conn_clamp_i32(rem))),
+    ]),
+  )
+  let cid = self.bridge.hub.call_async_raw(
+    builders_core::MuxToken::Tagged(st.stream_id, CONNECTS_TOK_ASYNC_STREAM_READ, 0L),
+    "stream.read",
+    read_args,
+    None,
+  )
+  self.pending_async_calls.set(cid, "async_stream_read")
+  self.pending_async_fetches.set(cid, st)
+}
+
+/// Non-blocking streaming HTTP fetch routed through `pending_async_calls` + `handle_mux_reply`
+/// (zero `await_call` / zero nested `transport.wait` on the main event loop).
+pub fn ConnectsOsRuntime::fetch_async(
+  self : ConnectsOsRuntime,
+  req : station_connects::HttpRequest,
+  on_done : (station_connects::HttpResponse) -> Unit,
+  max_body_bytes : Int = CONNECTS_DEFAULT_MAX_BODY_BYTES,
+) -> Unit {
+  if !conn_is_http_url(req.url) {
+    on_done(station_connects::HttpResponse::fail("disallowed HTTP URL scheme: " + req.url))
+    return
+  }
+  let eff_timeout = if req.timeout_ms > 0L { req.timeout_ms } else { self.bridge.default_timeout_ms }
+  let eff_max = if max_body_bytes > 0 { max_body_bytes } else { self.bridge.max_body_bytes }
+  let rid = self.bridge.hub.next_id()
+  let cid = self.bridge.hub.call_async_raw(
+    builders_core::MuxToken::Tagged(rid, CONNECTS_TOK_ASYNC_STREAM_OPEN, 0L),
+    "stream.open",
+    conn_build_http_args_json(req.method, req.url, req.headers, eff_timeout),
+    req.body,
+  )
+  let st = AsyncStreamFetch::{
+    max_body_bytes: eff_max,
+    deadline_ms: (self.bridge.now_fn)() + eff_timeout,
+    stream_id: 0,
+    status: 0,
+    headers: [],
+    redirected: false,
+    parts: [],
+    total: 0,
+    on_done: on_done,
+  }
+  self.pending_async_calls.set(cid, "async_stream_open")
+  self.pending_async_fetches.set(cid, st)
+}
+
+/// Non-blocking WebSocket open routed through `pending_async_calls` + `handle_mux_reply`
+/// (zero `await_call` / zero nested `transport.wait` on the main event loop).
+pub fn ConnectsOsRuntime::ws_open_async(
+  self : ConnectsOsRuntime,
+  req : station_connects::WsOpenRequest,
+  on_done : (Result[Int64, String]) -> Unit,
+) -> Unit {
+  if !conn_is_ws_url(req.url) {
+    on_done(Err("disallowed WebSocket URL scheme: " + req.url))
+    return
+  }
+  let timeout_ms = if req.timeout_ms > 0L { req.timeout_ms } else { self.bridge.default_timeout_ms }
+  let rid = self.bridge.hub.next_id()
+  let cid = self.bridge.hub.call_async_raw(
+    builders_core::MuxToken::Tagged(rid, CONNECTS_TOK_ASYNC_WS_OPEN, 0L),
+    "ws.open",
+    conn_build_ws_open_json(req, timeout_ms),
+    None,
+  )
+  self.pending_async_calls.set(cid, "async_ws_open")
+  self.pending_async_ws_opens.set(cid, on_done)
+}
+
+/// Non-blocking connect startup for production event loop (zero `await_call` / zero nested `wait`).
+pub fn ConnectsOsRuntime::start_connect_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+) -> Result[Unit, String] {
+  if self.stopped {
+    return Err("connects runtime is stopped")
+  }
+  let entry = match self.connectors.get(connect_id) {
+    Some(e) => e
+    None => return Err("unknown connect_id: " + connect_id)
+  }
+  self.statuses.set(connect_id, station_connects::ConnectStatus::Starting)
+  match entry {
+    ConnectorEntry::Group(g) => {
+      if conn_is_hex64(g.anchor_url) {
+        self.statuses.set(connect_id, station_connects::ConnectStatus::Error("unsupported_im2"))
+        return Err("unsupported_im2")
+      }
+      if !conn_is_http_url(g.anchor_url) {
+        self.statuses.set(connect_id, station_connects::ConnectStatus::Error("invalid anchor_url"))
+        return Err("disallowed Group anchor URL scheme: " + g.anchor_url)
+      }
+      let _ = self.reset_group_stream_state(connect_id)
+      match self.group_sse_streams.get(connect_id) {
+        Some(old_sid) => {
+          self.group_sse_streams.remove(connect_id)
+          self.sse_stream_to_connect.remove(old_sid)
+          self.close_group_stream_handle(old_sid)
+        }
+        None => ()
+      }
+      let sse_url = if g.anchor_url.ends_with("/") { g.anchor_url + "events" } else { g.anchor_url + "/events" }
+      let now = (self.bridge.now_fn)()
+      g.machine.begin_connect(now)
+      let rid = self.bridge.hub.next_id()
+      let open_cid = self.bridge.hub.call_async_raw(
+        builders_core::MuxToken::Tagged(rid, CONNECTS_TOK_GROUP_SSE_OPEN, 0L),
+        "stream.open",
+        conn_build_http_args_json("GET", sse_url, [("accept", "text/event-stream")], self.bridge.default_timeout_ms),
+        None,
+      )
+      self.pending_async_calls.set(open_cid, "group_sse_open")
+      self.pending_group_sse_opens.set(open_cid, connect_id)
+      Ok(())
+    }
+    ConnectorEntry::Comma(c) => {
+      let now = (self.bridge.now_fn)()
+      c.machine.begin_connect(now)
+      let ws_url = station_connects::comma_connect_url(c.server, c.name, c.workspace)
+      let headers = station_connects::comma_auth_headers(c.token, c.instance_id, c.station_version)
+      let req = station_connects::WsOpenRequest::{
+        url: ws_url,
+        headers: headers,
+        timeout_ms: self.bridge.default_timeout_ms,
+      }
+      self.ws_open_async(req, fn(res : Result[Int64, String]) -> Unit {
+        if self.stopped {
+          return
+        }
+        match res {
+          Err(e) => {
+            c.machine.on_close((self.bridge.now_fn)(), Some(e))
+            self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e))
+          }
+          Ok(h) => {
+            c.ws_handle = Some(h)
+            c.machine.on_open((self.bridge.now_fn)())
+            self.running_connects.set(connect_id, true)
+            self.ws_to_connect.set(h, connect_id)
+            self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
+            let _ = c.send_metadata(self.bridge.transport(async_ws_writes=true), force=true)
+            let _ = self.arm_ws_next(h)
+            match self.on_comma_connected {
+              Some(cb) => cb(connect_id)
+              None => ()
+            }
+          }
+        }
+      })
+      Ok(())
+    }
+    ConnectorEntry::Slack(s) => {
+      let now = (self.bridge.now_fn)()
+      s.machine.begin_connect(now)
+      let req = station_connects::HttpRequest::new(
+        "POST",
+        s.base_url + "/apps.connections.open",
+        [("authorization", "Bearer " + s.app_token), ("content-type", "application/x-www-form-urlencoded")],
+        None,
+        self.bridge.default_timeout_ms,
+      )
+      self.fetch_async(req, fn(resp : station_connects::HttpResponse) -> Unit {
+        if self.stopped {
+          return
+        }
+        let resp_err = match resp.error {
+          Some(e) if e.length() > 0 => Some(e)
+          _ => None
+        }
+        if resp_err is Some(_) || resp.status < 200 || resp.status >= 300 {
+          let err = match resp_err {
+            Some(e) => e
+            None => "slack apps.connections.open HTTP " + resp.status.to_string()
+          }
+          s.machine.on_close((self.bridge.now_fn)(), Some(err))
+          self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(err))
+          return
+        }
+        let ws_url = match base_codec::json_parse(resp.body.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "url") {
+            Some(base_codec::Json::Str(u)) => u
+            _ => ""
+          }
+          _ => ""
+        }
+        if ws_url.length() == 0 {
+          let err = "slack apps.connections.open missing url"
+          s.machine.on_close((self.bridge.now_fn)(), Some(err))
+          self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(err))
+          return
+        }
+        self.ws_open_async(
+          station_connects::WsOpenRequest::{ url: ws_url, headers: [], timeout_ms: self.bridge.default_timeout_ms },
+          fn(wres : Result[Int64, String]) -> Unit {
+            if self.stopped {
+              return
+            }
+            match wres {
+              Err(e) => {
+                s.machine.on_close((self.bridge.now_fn)(), Some(e))
+                self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e))
+              }
+              Ok(h) => {
+                s.ws_handle = Some(h)
+                s.machine.on_open((self.bridge.now_fn)())
+                self.running_connects.set(connect_id, true)
+                self.ws_to_connect.set(h, connect_id)
+                self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
+                let _ = self.arm_ws_next(h)
+              }
+            }
+          },
+        )
+      })
+      Ok(())
+    }
+    ConnectorEntry::Feishu(f) => {
+      self.load_feishu_threads_state(connect_id, f)
+      let now = (self.bridge.now_fn)()
+      f.machine.begin_connect(now)
+      let body = base_codec::json_stringify(
+        base_codec::json_obj([
+          ("AppID", base_codec::json_str(f.tokens.app_id)),
+          ("AppSecret", base_codec::json_str(f.tokens.app_secret)),
+        ]),
+      )
+      let req = station_connects::HttpRequest::new(
+        "POST",
+        f.tokens.base_url + "/callback/ws/endpoint",
+        [("content-type", "application/json; charset=utf-8")],
+        Some(body.to_bytes()),
+        self.bridge.default_timeout_ms,
+      )
+      self.fetch_async(req, fn(resp : station_connects::HttpResponse) -> Unit {
+        if self.stopped {
+          return
+        }
+        let resp_err = match resp.error {
+          Some(e) if e.length() > 0 => Some(e)
+          _ => None
+        }
+        if resp_err is Some(_) || resp.status < 200 || resp.status >= 300 {
+          let err = match resp_err {
+            Some(e) => e
+            None => "feishu ws endpoint HTTP " + resp.status.to_string()
+          }
+          f.machine.on_close((self.bridge.now_fn)(), Some(err))
+          self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(err))
+          return
+        }
+        let ws_url = match base_codec::json_parse(resp.body.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "data") {
+            Some(d) => match base_codec::json_get(d, "URL") {
+              Some(base_codec::Json::Str(u)) => u
+              _ => ""
+            }
+            None => ""
+          }
+          _ => ""
+        }
+        if ws_url.length() == 0 {
+          let err = "feishu ws endpoint missing URL"
+          f.machine.on_close((self.bridge.now_fn)(), Some(err))
+          self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(err))
+          return
+        }
+        self.ws_open_async(
+          station_connects::WsOpenRequest::{ url: ws_url, headers: [], timeout_ms: self.bridge.default_timeout_ms },
+          fn(wres : Result[Int64, String]) -> Unit {
+            if self.stopped {
+              return
+            }
+            match wres {
+              Err(e) => {
+                f.machine.on_close((self.bridge.now_fn)(), Some(e))
+                self.statuses.set(connect_id, station_connects::ConnectStatus::Reconnecting(e))
+              }
+              Ok(h) => {
+                f.ws_handle = Some(h)
+                f.machine.on_open((self.bridge.now_fn)())
+                self.running_connects.set(connect_id, true)
+                self.ws_to_connect.set(h, connect_id)
+                self.statuses.set(connect_id, station_connects::ConnectStatus::Connected)
+                if f.threads.conversations(connect_id).length() > 0 {
+                  self.pending_feishu_catchup.set(connect_id, true)
+                }
+                let _ = self.arm_ws_next(h)
+              }
+            }
+          },
+        )
+      })
+      Ok(())
+    }
+  }
+}
+
+/// Non-blocking bounded file download routed through `fetch_async` (zero `await_call`).
+pub fn ConnectsOsRuntime::download_file_async(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  file : station_connects::InboundFile,
+  on_done : (Result[Bytes, String]) -> Unit,
+) -> Unit {
+  let now = (self.bridge.now_fn)()
+  match self.prepare_async_download(connect_id, file, now) {
+    Err(e) => on_done(Err(e))
+    Ok(plan) => {
+      let req = station_connects::HttpRequest::new(
+        "GET",
+        plan.url,
+        plan.headers,
+        None,
+        self.bridge.default_timeout_ms,
+      )
+      self.fetch_async(
+        req,
+        fn(resp : station_connects::HttpResponse) -> Unit {
+          match resp.error {
+            Some(err) if err.length() > 0 => on_done(Err(err))
+            _ => if resp.status < 200 || resp.status >= 300 {
+              on_done(Err("download HTTP " + resp.status.to_string()))
+            } else {
+              on_done(Ok(resp.body))
+            }
+          }
+        },
+        max_body_bytes=CONNECTS_MAX_ATTACHMENT_BYTES,
+      )
+    }
+  }
 }
