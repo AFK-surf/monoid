@@ -2416,7 +2416,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // as its own)
       made => {
         let ground = match made {
-          Some(gl) if gl.ground_only => gl.solid
+          Some(gl) if gl.ground_only && gl.strength > 0.001 => gl.solid
           _ => c.ground
         }
         if glass_paint.ink_r > 0.0 && ground != 0L && (ground & 0xFFL) >= 0xC0L {

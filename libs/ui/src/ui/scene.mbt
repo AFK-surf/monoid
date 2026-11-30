@@ -1948,7 +1948,7 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
     made => {
       // (an opaque ground, its own colour or a glass drawn as its ground alone (Glass::ground))
       let ground = match made {
-        Some(gl) if gl.ground_only => gl.solid
+        Some(gl) if gl.ground_only && gl.strength > 0.001 => gl.solid
         _ => n.bg
       }
       if glass_paint.ink_r > 0.0 && ground != 0L && (ground & 0xFFL) >= 0xC0L {
