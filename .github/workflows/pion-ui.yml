@@ -25,6 +25,11 @@ on:
       - "libs/ui/src/ui/**"
       - "libs/ui/src/view/**"
       - "libs/ui/src/zip/**"
+      - "apps/mbui/src/core/**"
+      - "apps/mbui/src/sfcore/**"
+      - "apps/mbui/src/gallery/**"
+      - "apps/mbui/src/sfapp/settings/**"
+      - "apps/mbui/src/sfbase/**"
       - ".github/workflows/pion-ui.yml"
   workflow_dispatch:
 
@@ -51,8 +56,10 @@ jobs:
         run: |
           sh pion/tools/mbt2pion-monoid/check_single_invar_pin.sh
           node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
+          node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
           sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
           sh pion/tools/mbt2pion-monoid/regen_sf.sh --check-inputs --warn-upstream-drift
+          sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs --warn-upstream-drift
 
       - name: Verify access to AFK-surf/pion, pion-packages, and invar (fail loudly)
         env:
@@ -109,10 +116,10 @@ jobs:
           "$PIONC" check --json pion/ui
           "$PIONC" check --json pion/app
           "$PIONC" test --json pion/ui
+          "$PIONC" test --json pion/app
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"
-          ls -lh "$RUNNER_TEMP/pion_ui.wasm"
-          "$PIONC" test --json --package sf_smoke pion/app
-          "$PIONC" test --json --package app_state pion/app
+          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+          ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
       - name: Warn if job exceeded 60s budget
         if: always()

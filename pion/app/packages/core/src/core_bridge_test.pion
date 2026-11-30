@@ -1,0 +1,102 @@
+// Native C FFI bridge tests for `pion/app/packages/core` (`native/pion_core_bridge.c`).
+
+extern "C" fn c_test_install_loopback() -> Unit = "pion_mbc_test_install_loopback"
+
+extern "C" fn c_test_uninstall() -> Unit = "pion_mbc_test_uninstall"
+
+extern "C" fn c_test_starts() -> Int64 = "pion_mbc_test_starts"
+
+extern "C" fn c_test_stops() -> Int64 = "pion_mbc_test_stops"
+
+extern "C" fn c_test_sends() -> Int64 = "pion_mbc_test_sends"
+
+extern "C" fn c_test_drops() -> Int64 = "pion_mbc_test_drops"
+
+extern "C" fn c_test_last_blen() -> Int64 = "pion_mbc_test_last_blen"
+
+extern "C" fn c_test_last_posted() -> Ptr = "pion_mbc_test_last_posted"
+
+fn test_last_posted_str() -> String {
+  let p = c_test_last_posted()
+  let s = cstr_to_str(p)
+  ptr_free(p)
+  s
+}
+
+test "core native bridge defaults cleanly without engine" {
+  c_test_uninstall()
+  debug_assert(ffi_start("/tmp/unused", "https://app.still.fail", 0) == 0, "no engine returns 0")
+  debug_assert(ffi_has_web_auth() == 0, "no web auth without engine")
+  debug_assert(auth_scheme() == "stillfail", "default auth scheme")
+  debug_assert(auth_redirect() == "stillfail://auth/callback", "default auth redirect")
+  debug_assert(auth_return_to() == "/", "default auth return_to")
+  debug_assert(ffi_now() >= 0.0, "monotonic clock non-negative")
+  debug_assert(ffi_wall_ms() > 1700000000000.0, "wall clock valid epoch ms")
+}
+
+test "core native bridge loopback start, send, send_bytes, screen, stop" {
+  c_test_install_loopback()
+  debug_assert(auth_scheme() == "stillfail-test", "custom auth scheme from engine")
+  debug_assert(ffi_start("/tmp/pion-core-test", "https://app.still.fail", 1) == 1, "start returns 1")
+  debug_assert(c_test_starts() == 1L, "engine start invoked once")
+
+  ffi_send("{\"id\":1,\"call\":\"accounts.list\"}")
+  debug_assert(c_test_sends() == 1L, "send count 1")
+  debug_assert(c_test_last_blen() == 0L, "plain send blen 0")
+  debug_assert(
+    test_last_posted_str() == "{\"id\":1,\"call\":\"accounts.list\"}",
+    "loopback echoed JSON via post",
+  )
+
+  let payload = "hello-bytes".to_bytes()
+  ffi_send_bytes("{\"id\":2,\"call\":\"upload\"}", payload)
+  debug_assert(c_test_sends() == 2L, "send count 2")
+  debug_assert(c_test_last_blen() == 11L, "send_bytes passed exact byte length")
+  debug_assert(
+    test_last_posted_str() == "{\"id\":2,\"call\":\"upload\"}",
+    "loopback echoed send_bytes JSON",
+  )
+
+  debug_assert(ffi_screen_ack(1.0, 42.0) == 1, "screen_ack positive call")
+  debug_assert(ffi_screen_ack(0.0, 42.0) == 0, "screen_ack zero call")
+  debug_assert(ffi_screen_input(1.0, "{\"type\":\"key\"}") == 1, "screen_input positive call")
+  debug_assert(ffi_screen_input(0.0, "{\"type\":\"key\"}") == 0, "screen_input zero call")
+
+  ffi_stop()
+  debug_assert(c_test_stops() == 1L, "engine stop invoked once")
+  debug_assert(c_test_drops() == 1L, "post_drop invoked on stop")
+  c_test_uninstall()
+}
+
+test "core native bridge web_auth escapes JSON for url and error callbacks" {
+  c_test_install_loopback()
+  debug_assert(ffi_has_web_auth() == 1, "loopback exposes web_auth")
+  debug_assert(
+    ffi_web_auth(7, "stillfail-test://cb?q=\"a\\b\"\n", "stillfail-test") == 1,
+    "web_auth url callback invoked",
+  )
+  debug_assert(
+    test_last_posted_str() == "{\"mbui_auth\":7,\"url\":\"stillfail-test://cb?q=\\\"a\\\\b\\\"\\u000a\"}",
+    "web_auth url escaped quotes, backslashes, and control chars",
+  )
+  debug_assert(
+    ffi_web_auth(9, "err:bad \"token\"\t!", "stillfail-test") == 1,
+    "web_auth error callback invoked",
+  )
+  debug_assert(
+    test_last_posted_str() == "{\"mbui_auth\":9,\"error\":\"bad \\\"token\\\"\\u0009!\"}",
+    "web_auth error escaped JSON",
+  )
+  c_test_uninstall()
+}
+
+test "core native bridge empty data_dir emits fatal" {
+  c_test_install_loopback()
+  debug_assert(ffi_start("", "https://app.still.fail", 0) == 1, "start with empty dir returns 1")
+  debug_assert(c_test_starts() == 0L, "engine start skipped without dir")
+  debug_assert(
+    test_last_posted_str() == "{\"fatal\":\"no place for the core's files\"}",
+    "empty dir emits fatal JSON",
+  )
+  c_test_uninstall()
+}
