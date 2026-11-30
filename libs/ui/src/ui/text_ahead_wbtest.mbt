@@ -43,7 +43,7 @@ fn ahead_page(root : @view.View) -> Unit {
 fn ahead_hits(asked : Array[Int]) -> (Int, Int, Int) {
   let at : Map[Int, Bool] = Map([])
   for k in asked {
-    at[k] = true
+    at[k & 0x0FFFFFFF] = true
   }
   let mut placed = 0
   let mut hit = 0
@@ -1153,6 +1153,7 @@ test "mid-paint view_rephase dispatches batch glyphs_ahead on Windows only and s
   assert_true(first_rephase_n >= 10, msg="expected view_rephase mid-paint batch prewarm >= 10, got \{first_rephase_n}")
   let seen : Map[Int, Bool] = Map([])
   for k in asked {
+    assert_true((k & paint_ahead_prio_bit) != 0, msg="expected paint_ahead_prio_bit on view_rephase key: \{k}")
     assert_true(!seen.contains(k), msg="duplicate key dispatched in view_rephase prewarm: \{k}")
     seen[k] = true
   }
@@ -1211,15 +1212,24 @@ test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blo
   })
   t.draw()
   fake_ahead.val = None
-  // Every single painted glyph phase must have been prewarmed (layout + mid-paint combined) with ZERO duplicates.
-  let seen : Map[Int, Bool] = Map([])
+  // Layout dispatches (`prio == 0`) and paint-priority promotions (`prio != 0`) are disjoint tiers: zero duplicates
+  // within either tier, and paint-priority dispatches cover 100% of visible painted glyphs.
+  let seen_layout : Map[Int, Bool] = Map([])
+  let seen_paint : Map[Int, Bool] = Map([])
+  let paint_only : Array[Int] = []
   for k in asked {
-    assert_true(!seen.contains(k), msg="duplicate (key, phase) across layout + mid-paint prewarm: \{k}")
-    seen[k] = true
+    if (k & paint_ahead_prio_bit) != 0 {
+      assert_true(!seen_paint.contains(k), msg="duplicate paint-priority key: \{k}")
+      seen_paint[k] = true
+      paint_only.push(k)
+    } else {
+      assert_true(!seen_layout.contains(k), msg="duplicate layout key: \{k}")
+      seen_layout[k] = true
+    }
   }
-  let (placed, hit, _) = ahead_hits(asked)
+  let (placed, hit, _) = ahead_hits(paint_only)
   assert_true(placed > 30, msg="expected > 30 placed glyphs, got \{placed}")
-  assert_eq(hit, placed, msg="expected 100% painted glyphs prewarmed including centered lines (\{hit}/\{placed})")
+  assert_eq(hit, placed, msg="expected 100% painted glyphs promoted via paint-priority (\{hit}/\{placed})")
 }
 
 ///|
@@ -1229,7 +1239,7 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
   let seen_indices : Array[Int] = []
   let t = Tester::new(fn(_c) {  }, w=300.0, h=120.0, scale=2.0, platform=3)
   // 1. Tiny batch (< 4) undoes optimistic paint_ahead_asked marks so a larger block later in the frame can batch them;
-  //    batch >= 4 dispatches in reverse order so workers meet UI scan in the middle.
+  //    batch >= 4 dispatches in reverse order with paint_ahead_prio_bit so workers meet UI scan in the middle.
   fake_ahead.val = Some(asked)
   paint_ahead_clear()
   paint_ahead_push(101)
@@ -1241,7 +1251,12 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
   paint_ahead_push(103)
   paint_ahead_push(104)
   paint_ahead_flush()
-  assert_eq(asked, [104, 103, 102, 101])
+  assert_eq(asked, [
+    104 | paint_ahead_prio_bit,
+    103 | paint_ahead_prio_bit,
+    102 | paint_ahead_prio_bit,
+    101 | paint_ahead_prio_bit,
+  ])
   paint_ahead_clear()
   asked.clear()
 
@@ -1308,7 +1323,7 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   fake_ahead.val = Some(asked)
   let t_win = Tester::new(fn(_c) {  }, w=360.0, h=120.0, scale=2.0, platform=3)
   assert_true(paint_ahead_able())
-  paint_ahead_note(777)
+  paint_ahead_push(777)
   assert_true(paint_ahead_asked.contains(777))
   glyphs_forget()
   assert_false(paint_ahead_asked.contains(777))
@@ -1334,6 +1349,9 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   rec_whole.val = prev_rec
   paint_phase.val = prev_phase
   assert_true(asked.length() >= 8, msg="expected rec_whole == false positive control to dispatch >= 8, got \{asked.length()}")
+  for k in asked {
+    assert_true((k & paint_ahead_prio_bit) != 0, msg="expected paint_ahead_prio_bit on carried emit_text key: \{k}")
+  }
   let (placed_c, hit_c, _) = ahead_hits(asked)
   assert_true(placed_c >= asked.length() && hit_c == asked.length(), msg="expected carried emit_text prewarmed keys to match placed phases (\{hit_c}/\{asked.length()})")
 
@@ -1356,12 +1374,85 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   fake_ahead.val = None
   assert_true(got_shot.val)
   assert_true(shot_asked.length() >= 8, msg="expected non-empty shot_asked for zoomed Windows shot, got \{shot_asked.length()}")
-  let seen_shot : Map[Int, Bool] = Map([])
+  let seen_layout_s : Map[Int, Bool] = Map([])
+  let seen_paint_s : Map[Int, Bool] = Map([])
   for k in shot_asked {
-    assert_true(!seen_shot.contains(k), msg="duplicate key in zoomed Windows shot: \{k}")
-    seen_shot[k] = true
+    if (k & paint_ahead_prio_bit) != 0 {
+      assert_true(!seen_paint_s.contains(k), msg="duplicate paint-priority key in zoomed Windows shot: \{k}")
+      seen_paint_s[k] = true
+    } else {
+      assert_true(!seen_layout_s.contains(k), msg="duplicate layout key in zoomed Windows shot: \{k}")
+      seen_layout_s[k] = true
+    }
   }
   let (placed_s, hit_s, _) = ahead_hits(shot_asked)
   assert_true(placed_s >= 8, msg="expected >= 8 placed zoomed glyphs, got \{placed_s}")
   assert_eq(hit_s, placed_s, msg="expected every zoomed shot painted glyph to hit prewarmed keys (\{hit_s}/\{placed_s})")
+}
+
+///|
+test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in reverse order, batches tiny blocks, excludes offscreen, and is silent when cached" {
+  let look = { ..@view.words_plain, size: 15.0, line: 22.0, wrap: false }
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  let t = Tester::new(fn(_c) {  }, w=320.0, h=120.0, scale=2.0, platform=3)
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(320.0))).height(Is(Some(400.0))).shrink(Is(0.0)) |> ignore
+      // 3 visible tiny (< 4 glyph) blocks + 1 visible rich block (no fixed height so layout measures all of them).
+      p.box(fn(v) { v.width(Is(Some(320.0))).shrink(Is(0.0)).words(Is("甲乙"), look~) |> ignore }) |> ignore
+      p.box(fn(v) { v.width(Is(Some(320.0))).shrink(Is(0.0)).words(Is("丙丁"), look~) |> ignore }) |> ignore
+      p.box(fn(v) { v.width(Is(Some(320.0))).shrink(Is(0.0)).words(Is("戊己"), look~) |> ignore }) |> ignore
+      p.box(fn(v) {
+        v
+        .width(Is(Some(320.0)))
+        .shrink(Is(0.0))
+        .words_runs(Is([@view.words_run("庚辛"), @view.words_run("壬癸", weight=700)]), look~)
+        |> ignore
+      })
+      |> ignore
+      // Spacer pushing the next block far below the 120pt viewport (y >= 260 > 120 + 32).
+      p.box(fn(v) { v.height(Is(Some(180.0))).shrink(Is(0.0)) |> ignore }) |> ignore
+      p.box(fn(v) { v.width(Is(Some(320.0))).shrink(Is(0.0)).words(Is("屏外隐藏文字不会被提权"), look~) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let layout_keys : Array[Int] = []
+  let paint_keys : Array[Int] = []
+  let seen_paint : Map[Int, Bool] = Map([])
+  for k in asked {
+    if (k & paint_ahead_prio_bit) != 0 {
+      assert_true(!seen_paint.contains(k), msg="duplicate paint-priority key: \{k}")
+      seen_paint[k] = true
+      paint_keys.push(k)
+    } else {
+      layout_keys.push(k)
+    }
+  }
+  // Layout dispatched BOTH visible (10) + offscreen (10) = 20 glyphs without paint_ahead_prio_bit.
+  assert_true(layout_keys.length() >= 18, msg="expected layout to dispatch visible + offscreen glyphs, got \{layout_keys.length()}")
+  // Frame-start view_paint_ahead_visible promoted ONLY the 10 visible glyphs (including the 3 tiny 2-glyph blocks)
+  // in ONE reverse-order paint-priority batch, excluding the 10 offscreen glyphs.
+  assert_eq(paint_keys.length(), 10, msg="expected exactly 10 visible glyphs promoted (excluding offscreen), got \{paint_keys.length()}")
+  // Verify reverse paint order: last visible glyph ("癸") was dispatched BEFORE first visible glyph ("甲").
+  let k_first = shape("甲", 15.0, 400).keys[0]
+  let k_last = shape("癸", 15.0, 700).keys[0]
+  let mut idx_first = -1
+  let mut idx_last = -1
+  for i, k in paint_keys {
+    let base = k & 0x03FFFFFF
+    if base == k_first {
+      idx_first = i
+    }
+    if base == k_last {
+      idx_last = i
+    }
+  }
+  assert_true(idx_last >= 0 && idx_first >= 0 && idx_last < idx_first, msg="expected reverse paint order (last \{idx_last} before first \{idx_first})")
+  // Steady-state cached frame must emit ZERO dispatches.
+  asked.clear()
+  t.draw()
+  fake_ahead.val = None
+  assert_eq(asked.length(), 0, msg="expected zero dispatches on steady-state cached frame, got \{asked.length()}")
 }

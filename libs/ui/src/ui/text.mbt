@@ -2162,6 +2162,9 @@ fn ahead_origin_same(a : Double, b : Double, sc : Double) -> Bool {
 /// does not (centred, or at a padding of no whole pixels) has its glyphs at another phase, drawn on the frame's thread
 /// as before. Returns `true` when every cluster was processed without hitting the `glyphs_ahead_most` truncation cap.
 fn laid_ahead(keys : Array[Int], x : (Int) -> Double) -> Bool {
+  if paint_phase.val == 1 && paint_ahead_able() {
+    return false
+  }
   let sc = g().scale
   let z = words_zoom.val
   let ox = measuring_origin_x.val
@@ -2202,11 +2205,11 @@ let glyphs_ahead_laid_keys : Map[Int, Bool] = Map([])
 let glyphs_ahead_laid_bases : Map[Int, Bool] = Map([])
 
 ///|
-/// Phased glyph keys dispatched to the host's background rasterizer since the previous `frame_paint` (covering
-/// between-frame `glyphs_ahead` / `words_ahead_flush`, layout `glyphs_laid_flush`, and mid-paint block prewarm),
-/// cleared at the end of `frame_paint` and in `glyphs_forget`. Avoids duplicate `h_glyphs_ahead` dispatches when
-/// mid-paint prewarm scans blocks (if the host evicted an entry under `AHEAD_MOST`, mid-paint prewarm skips it until
-/// the next `frame_paint` clears the map; correctness is unaffected).
+/// Phased glyph keys already promoted to paint-priority (`ahead_paint`) during the current `frame_paint`,
+/// cleared at the end of `frame_paint` and in `glyphs_forget`. Intentionally disjoint from layout `glyphs_laid_flush` /
+/// `glyphs_ahead` dispatches (`ahead_first`) so layout-queued visible glyphs are still promoted into `ahead_paint`
+/// when `frame_paint` begins (ahead of offscreen layout items) without duplicate paint-priority dispatches within the
+/// same frame.
 // kept across runs: cleared at end of frame_paint and in glyphs_forget
 let paint_ahead_asked : Map[Int, Bool] = Map([])
 
@@ -2217,6 +2220,12 @@ let paint_ahead_buf : Array[Int] = []
 
 ///|
 let paint_ahead_min_batch : Int = 4
+
+///|
+/// Bit 28 on phased glyph keys passed to `h_glyphs_ahead` during `frame_paint` (Windows only): instructs
+/// `win_text.cpp` to activate paint-priority worker mode immediately and promote the key's exact visible phase into
+/// `ahead_paint` even if layout already queued it in `ahead_first`.
+let paint_ahead_prio_bit : Int = 1 << 28
 
 ///|
 /// Whether mid-paint batch glyph prewarming is active on the current host: enabled only on Windows
@@ -2237,11 +2246,6 @@ fn paint_ahead_clear() -> Unit {
 }
 
 ///|
-fn paint_ahead_note(key : Int) -> Unit {
-  paint_ahead_asked[key] = true
-}
-
-///|
 fn paint_ahead_push(key : Int) -> Unit {
   if key >= 0 && !text_cache.glyphs.contains(key) && !paint_ahead_asked.contains(key) {
     paint_ahead_asked[key] = true
@@ -2250,15 +2254,15 @@ fn paint_ahead_push(key : Int) -> Unit {
 }
 
 ///|
-fn paint_ahead_flush() -> Unit {
+fn paint_ahead_flush(min_batch? : Int = paint_ahead_min_batch) -> Unit {
   let n = paint_ahead_buf.length()
   if n == 0 {
     return
   }
-  if n >= paint_ahead_min_batch {
-    // Dispatch in reverse block order so background workers popping from the front of the batch meet the UI thread's
-    // forward paint scan in the middle without lockstep collision from glyph 0.
-    let keys = FixedArray::makei(n, fn(i) { paint_ahead_buf[n - 1 - i] })
+  if n >= min_batch {
+    // Dispatch in reverse paint order with `paint_ahead_prio_bit` so Windows workers enter active-paint mode
+    // immediately and rasterize from the bottom visible glyph upward while the UI thread paints top-down.
+    let keys = FixedArray::makei(n, fn(i) { paint_ahead_buf[n - 1 - i] | paint_ahead_prio_bit })
     paint_ahead_buf.clear()
     h_glyphs_ahead(keys, n)
   } else {
@@ -2277,7 +2281,6 @@ fn glyphs_laid_flush() -> Unit {
   if laid.is_empty() {
     return
   }
-  let track = paint_ahead_able()
   let keys = FixedArray::make(laid.length(), 0)
   let mut n = 0
   for k in laid {
@@ -2285,9 +2288,6 @@ fn glyphs_laid_flush() -> Unit {
     if !glyphs_ahead_laid_keys.contains(k) && !text_cache.glyphs.contains(k) {
       glyphs_ahead_laid_keys[k] = true
       glyphs_ahead_laid_bases[base] = true
-      if track {
-        paint_ahead_note(k)
-      }
       keys[n] = k
       n = n + 1
     }
@@ -2318,7 +2318,6 @@ fn glyphs_ahead() -> Unit {
     }
     return
   }
-  let track = paint_ahead_able()
   let keys = FixedArray::make(fresh.length() + laid.length(), 0)
   let mut n = 0
   // (each key once; a glyph laid out at a phase not asked again at phase 0 for having been shaped)
@@ -2328,9 +2327,6 @@ fn glyphs_ahead() -> Unit {
     if !glyphs_ahead_laid_keys.contains(k) && !asked.contains(k) && !text_cache.glyphs.contains(k) {
       asked[k] = true
       asked[base | (1 << 30)] = true
-      if track {
-        paint_ahead_note(k)
-      }
       keys[n] = k
       n = n + 1
     }
@@ -2338,9 +2334,6 @@ fn glyphs_ahead() -> Unit {
   for k in fresh {
     if !asked.contains(k | (1 << 30)) && !glyphs_ahead_laid_bases.contains(k) && !glyph_drawn_any_sub(k) {
       asked[k | (1 << 30)] = true
-      if track {
-        paint_ahead_note(k)
-      }
       keys[n] = k
       n = n + 1
     }

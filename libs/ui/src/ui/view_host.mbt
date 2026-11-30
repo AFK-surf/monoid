@@ -1755,6 +1755,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let n0 = self.ninst
   // (what is drawn off where it is laid out drawn off by whole pixels of this frame's: View::drawn_off)
   tree.set_pixel_grid(self.scale)
+  if paint_phase.val == 1 && !shooting.val && !rec_whole.val && dr.mode == 0 && paint_ahead_able() {
+    self.view_paint_ahead_visible(tree)
+  }
   old_cuts.clear()
   // (the nodes whose clips are pushed now, the innermost last: each popped as what is drawn next is no longer in it)
   let clipping : Array[@view.NodeId] = []
@@ -4019,6 +4022,166 @@ fn rephased(b : ViewBlock, gl : UnplacedGlyph, key : Int, sc : Double, zoom : Do
   b.inst[off + 14] = g.gw * (sc / zoom)
   b.inst[off + 15] = g.gh * (sc / zoom)
   Some(g)
+}
+
+///|
+/// Windows-only frame-start pre-scan (`paint_ahead_able()`): before painting node 0, collects every uncached visible
+/// phased glyph key across viewport text blocks (cached rephase + uncached plain/rich blocks, including small <4-glyph
+/// badges/timestamps) and flushes them in a single reverse-order paint-priority batch (`paint_ahead_prio_bit`) so
+/// background workers immediately enter active-paint mode and rasterize visible glyphs from the bottom up while the UI
+/// thread paints top-down. Steady-state cached frames hit `view_blocks` in O(1) and emit zero dispatches.
+fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
+  let sc = self.scale
+  let zoom = words_zoom.val
+  let win_w = self.window_w
+  let win_h = self.window_h
+  let carried_x = glyphs_carried[0]
+  if !paint_ahead_buf.is_empty() {
+    paint_ahead_buf.clear()
+  }
+  tree.each_drawn_laid_or_past(fn(c, x, y, a, s, ux, _uy) {
+    if paint_ahead_buf.length() >= glyphs_ahead_most {
+      return true
+    }
+    if c.id.at == 0 || c.hosted {
+      return false
+    }
+    if a <= 0.002 {
+      return true
+    }
+    if c.bones != 0L || (c.words == "" && c.words_drawn is None && c.runs.is_empty()) {
+      return false
+    }
+    let w_drawn = c.w * s
+    let h_drawn = c.h * s
+    if x + w_drawn < -32.0 || x > win_w + 32.0 || y + h_drawn < -32.0 || y > win_h + 32.0 {
+      return false
+    }
+    if c.halo.0 > 0.0 || tree.glyphs_of(c.id) is Some(_) {
+      return false
+    }
+    let origin_x = ux - carried_x
+    match view_blocks.get(c.id) {
+      Some(b) if b.scale == sc => {
+        if b.glyphs.is_empty() || ride_whole(origin_x - b.ux, sc) {
+          return false
+        }
+        let gn = b.glyphs.length()
+        let has_kept = b.kept.length() == gn
+        for i in 0..<gn {
+          if paint_ahead_buf.length() >= glyphs_ahead_most {
+            break
+          }
+          let gl = b.glyphs[i]
+          let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
+          if has_kept && key == b.kept[i].0 {
+            continue
+          }
+          paint_ahead_push(key)
+        }
+        return false
+      }
+      _ => ()
+    }
+    let words_scale = tree.words_scale_of(c.id)
+    if c.words != "" && !c.runs.is_empty() {
+      let (r, lay, _over) = view_runs_laid(
+        c.runs,
+        c.words_look,
+        c.runs_look,
+        c.w,
+        words_scale,
+        kept=c.words_breaks,
+        tabular=c.words_tabular,
+      )
+      let center_in = if c.words_center { c.w } else { -1.0 }
+      let zoomed = rich_zoomed_keys(r, lay)
+      let rn = lay.starts.length()
+      for i in 0..<rn {
+        if paint_ahead_buf.length() >= glyphs_ahead_most {
+          break
+        }
+        let key = lay.keys[i]
+        if key < 0 {
+          continue
+        }
+        let l = lay.line_of[i]
+        let top = y + lay.line_y[l] * s
+        if top > win_h + 32.0 || top + lay.line_h[l] * s < -32.0 {
+          continue
+        }
+        let dx = if center_in >= 0.0 && l < lay.line_w.length() {
+          dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+        } else {
+          0.0
+        }
+        let (base_key, z) = match zoomed {
+          Some(big) if big[i] >= 0 => (big[i], zoom)
+          _ => (key, 1.0)
+        }
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + lay.xs[i] + lay.pre[i], sc, z))
+      }
+    } else if c.words_drawn.unwrap_or(c.words) != "" {
+      let shown = c.words_drawn.unwrap_or(c.words)
+      let k = c.words_look
+      let (size, line, style, spacing) = (
+        view_sp(words_scale, k.size),
+        view_line(words_scale, k),
+        view_words_style(tabular=c.words_tabular),
+        view_spacing(words_scale, k),
+      )
+      let words = view_words_set(shown, k, c.words_breaks)
+      let tl = layout_words(
+        words,
+        size,
+        k.weight,
+        if k.wrap { c.w } else { 1.0e9 },
+        k.wrap,
+        balance=k.balance,
+        line~,
+        style~,
+        spacing~,
+        max_lines=k.max_lines,
+      )
+      let tl = if !k.wrap && tl.w > c.w + 0.5 {
+        ellipsized(words, tl, c.w, fn(ws, keep_tabular) {
+          layout_text(ws, size, k.weight, 1.0e9, false, line~, style~, spacing~, keep_tabular~)
+        })
+      } else {
+        tl
+      }
+      let s_shaped = tl.shaped
+      let zoomed = zoomed_keys(tl.text, s_shaped, size, k.weight, style, spacing)
+      let (keys, z) = match zoomed {
+        Some(big) => (big, zoom)
+        None => (s_shaped.keys, 1.0)
+      }
+      let center_in = if c.words_center { c.w } else { -1.0 }
+      let n = s_shaped.starts.length()
+      for i in 0..<n {
+        if paint_ahead_buf.length() >= glyphs_ahead_most {
+          break
+        }
+        let base_key = keys[i]
+        if base_key < 0 {
+          continue
+        }
+        let ln = tl.line_of[i]
+        let top = y + ln.to_double() * tl.line_h * s
+        if top > win_h + 32.0 || top + tl.line_h * s < -32.0 {
+          continue
+        }
+        let dx = if center_in >= 0.0 && ln < tl.line_w.length() {
+          dmax((center_in - tl.line_w[ln]) / 2.0, 0.0)
+        } else {
+          0.0
+        }
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + tl.pen_x(i), sc, z))
+      }
+    }
+    false
+  })
+  paint_ahead_flush(min_batch=1)
 }
 
 ///|
