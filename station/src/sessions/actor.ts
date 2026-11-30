@@ -4,7 +4,7 @@
 // notices). The actor itself runs in the MoonBit program (mb/src/reader/actor_run.mbt), the hub holding a shell of
 // each (mb-actor.ts) that answers it with these.
 import { presetCopyOf, presetInstructions } from "./presets.ts";
-import { RenewRefused } from "../accounts/console.ts";
+import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
 import { markNotice } from "./chat.ts";
 import { sessionSkills } from "./agent-home.ts";
 import { extractSlashInvocations, formatSkillInvocations, type ResolvedSkill } from "./skills.ts";
@@ -558,7 +558,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     return { ...told, session: agent, generation, identity: { runtime, model: row.model ?? null, effort: row.effort ?? null }, profile: profile.id };
   } catch (error) {
     deps.releaseClaim?.(key);
-    if (error instanceof RenewRefused && error.profileId === null) error.profileId = profile.id;
+    if ((error instanceof RenewRefused || error instanceof ShareNotLent) && error.profileId === null) error.profileId = profile.id;
     throw error;
   }
 }

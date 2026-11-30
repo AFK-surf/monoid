@@ -168,6 +168,7 @@ pub struct ProfileHealth {
   pub check : Option[ProfileCheck]
   pub quota : Option[ProfileQuota]
   pub spent : Bool
+  pub host_unreachable : Bool
 }
 
 pub fn ProfileHealth::ok(windows : Array[QuotaWindow]) -> ProfileHealth {
@@ -184,6 +185,7 @@ pub fn ProfileHealth::ok(windows : Array[QuotaWindow]) -> ProfileHealth {
       checked_at: 0L,
     }),
     spent: false,
+    host_unreachable: false,
   }
 }
 
@@ -1145,10 +1147,20 @@ pub fn pick_profile(
       }
     }
   }
+  let filter_reachable = fn(list : Array[Int]) -> Array[Int] {
+    let out : Array[Int] = []
+    for k in 0..<list.length() {
+      if !healths[list[k]].host_unreachable {
+        out.push(list[k])
+      }
+    }
+    out
+  }
   let filter_healthy = fn(list : Array[Int]) -> Array[Int] {
     let out : Array[Int] = []
     for k in 0..<list.length() {
-      if !quota_unavailable(healths[list[k]]) {
+      let h = healths[list[k]]
+      if !quota_unavailable(h) && !h.host_unreachable {
         out.push(list[k])
       }
     }
@@ -1172,24 +1184,36 @@ pub fn pick_profile(
   }
   let paid_healthy = filter_healthy(paid)
   let paid_healthy_uncapped = filter_uncapped(paid_healthy)
+  let paid_reachable = filter_reachable(paid)
+  let paid_reachable_uncapped = filter_uncapped(paid_reachable)
   let paid_uncapped = filter_uncapped(paid)
   let fit_healthy = filter_healthy(fit)
+  let fit_reachable = filter_reachable(fit)
   let signed_in_healthy = filter_healthy(signed_in)
+  let signed_in_reachable = filter_reachable(signed_in)
 
   let pool = if paid_healthy_uncapped.length() > 0 {
     paid_healthy_uncapped
+  } else if paid_reachable_uncapped.length() > 0 {
+    paid_reachable_uncapped
   } else if paid_uncapped.length() > 0 {
     paid_uncapped
   } else if paid_healthy.length() > 0 {
     paid_healthy
+  } else if paid_reachable.length() > 0 {
+    paid_reachable
   } else if paid.length() > 0 {
     paid
   } else if fit_healthy.length() > 0 {
     fit_healthy
+  } else if fit_reachable.length() > 0 {
+    fit_reachable
   } else if fit.length() > 0 {
     fit
   } else if signed_in_healthy.length() > 0 {
     signed_in_healthy
+  } else if signed_in_reachable.length() > 0 {
+    signed_in_reachable
   } else if signed_in.length() > 0 {
     signed_in
   } else {

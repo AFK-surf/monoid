@@ -178,3 +178,56 @@ for (const force of [false, true]) {
     }
   });
 }
+
+test("markBorrowUnavailable marks borrowed profile failed without loginLost, skips recheckProfile timeout/revoke, and clears on host recovery", async () => {
+  let unreachable = false;
+  let statusCalls = 0;
+  let hostAnswer: { check: Partial<ProfileCheck>; quota: ProfileQuota } = {
+    check: { state: "ok", detail: "", models: ["claude-opus-5-5"], checkedAt: 10 },
+    quota: ok(1000),
+  };
+  const r = rig({
+    profiles: [lent("sh-offline")],
+    shared: {
+      status: async () => {
+        statusCalls++;
+        if (unreachable) throw new Error("peer request timed out");
+        return hostAnswer as any;
+      },
+      isHostUnreachable: () => unreachable,
+      view: () => null,
+      hostName: () => "Host Offline",
+    },
+  });
+  try {
+    await r.accounts.check("sh-offline");
+    assert.equal(r.accounts.health("sh-offline").check?.state, "ok");
+    assert.equal(r.accounts.health("sh-offline").hostUnreachable, undefined);
+
+    // Host goes unreachable and lend fails -> markBorrowUnavailable.
+    unreachable = true;
+    r.accounts.markBorrowUnavailable("sh-offline");
+    const h = r.accounts.health("sh-offline");
+    assert.equal(h.check?.state, "failed");
+    assert.deepEqual(h.check?.models, ["claude-opus-5-5"], "preserves known models");
+    assert.equal(h.hostUnreachable, true);
+    assert.equal(r.lost.length, 0, "does not alert managers as login lost");
+
+    // recheckProfile triggered by open_over returns immediately without calling status() or revoking to login.
+    const beforeCalls = statusCalls;
+    await r.recheck("sh-offline");
+    assert.equal(statusCalls, beforeCalls, "skips double status() RPC against unreachable host");
+    assert.equal(r.accounts.health("sh-offline").check?.state, "failed", "stays failed, not falsely revoked to login");
+    assert.equal(r.lost.length, 0);
+
+    // Host comes back online: check() succeeds, clears borrowFailed, restores state = "ok".
+    unreachable = false;
+    hostAnswer = { check: { state: "ok", detail: "", models: ["claude-opus-5-5"], checkedAt: 20 }, quota: ok(2000) };
+    await r.accounts.check("sh-offline");
+    const recovered = r.accounts.health("sh-offline");
+    assert.equal(recovered.check?.state, "ok");
+    assert.equal(recovered.hostUnreachable, undefined);
+  } finally {
+    await r.close();
+  }
+});

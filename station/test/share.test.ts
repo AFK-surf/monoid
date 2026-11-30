@@ -9,6 +9,7 @@ import { checkConfig } from "../src/accounts/check.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import type { profileFetch } from "../src/ops/agent-env.ts";
 import { BorrowedCopilotLeases, CopilotLeases, readCopilotLease } from "../src/share/copilot.ts";
+import { RenewRefused, ShareNotLent } from "../src/accounts/console.ts";
 import { Sharing, shareRefusal } from "../src/share/index.ts";
 import { agyAccountFile, agyToken } from "../src/agents/agy.ts";
 import { NoLink, Refused } from "../src/mesh/bus.ts";
@@ -1723,6 +1724,54 @@ test("an unanswered peer hanging outbound share notifications never blocks quota
 
   hungOnD.resolve();
   await Promise.all([a.sharing.reconcile(), b.sharing.reconcile()]);
+  await a.sharing.close();
+  await b.sharing.close();
+});
+
+test("lend failure on unreachable host throws ShareNotLent, notifies borrowUnavailable, and claimBorrowedSlot short-circuits while unreachable", async () => {
+  const cloud = new FakeCloud();
+  const time = testClock();
+  const all = new Map<string, Station>();
+  const unavailable: string[] = [];
+  const a = station(cloud, A, () => all, [SUB]);
+  const b = station(cloud, B, () => all, [], undefined, {
+    clock: time.clock,
+    borrowUnavailable: (id: string) => unavailable.push(id),
+  } as any);
+  all.set(A, a).set(B, b);
+
+  await a.sharing.shareProfile("max", true, null);
+  await settle(a, b);
+  const borrowed = b.config.raw().profiles[0];
+  assert.ok(borrowed?.share?.borrowed === true);
+  assert.equal(b.sharing.isHostUnreachable(borrowed), false);
+
+  // Host disappears before any token was lent.
+  all.delete(A);
+  let thrown: unknown;
+  try {
+    await b.sharing.lendClaude(borrowed);
+  } catch (e) {
+    thrown = e;
+  }
+  assert.ok(thrown instanceof ShareNotLent, "throws ShareNotLent for failover");
+  assert.ok(!(thrown instanceof RenewRefused), "ShareNotLent is not a login revocation");
+  assert.equal((thrown as ShareNotLent).profileId, borrowed.id);
+  assert.deepEqual(unavailable, [borrowed.id]);
+  assert.equal(b.sharing.isHostUnreachable(borrowed), true);
+
+  // claimBorrowedSlot short-circuits without sending an RPC while host is known unreachable.
+  let slotAsks = 0;
+  const origAsk = (b.sharing as any).deps.ask;
+  (b.sharing as any).deps.ask = async (to: string, ws: string | null, req: any) => {
+    if (req?.method === "share.slotClaim") slotAsks++;
+    return origAsk(to, ws, req);
+  };
+  const slot = await b.sharing.claimBorrowedSlot(borrowed, "sess-1");
+  assert.equal(slot.ok, true);
+  assert.equal((slot as any).fallback, true);
+  assert.equal(slotAsks, 0, "skips RPC timeout while host is already unreachable");
+
   await a.sharing.close();
   await b.sharing.close();
 });
