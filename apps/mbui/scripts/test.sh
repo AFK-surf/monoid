@@ -135,18 +135,21 @@ for t in $targets; do
     light="$light ${p#stillfail/}/$n.internal_test ${p#stillfail/}/$n.blackbox_test ${p#stillfail/}/$n.whitebox_test"
   done
   export MBC_LIGHT_TESTS="$light"
-  # (release/*: sfapp keeps mbui's and sfgraphic's units at -O1 via MBC_LIGHT_KEEP_OPT (unchanged units still hit
-  # main's -O2 store via alt_argv): at -O0 its app shards ran 2.5 times as long (44243493008), while cold-compiling
-  # ui_/stillfail_sfgraphic_ at -O2 pushed app build past its 233 s cut on release/2026-11-30 (46279845435). Leave
-  # sfapp_realsize, sfapp_pages_test and sfreplay/flows light: release/* runs them at the default rate alone (~44-126 s
-  # across 4 cores, well under 5 minutes even unoptimised), while cold-compiling ui_/stillfail_sfgraphic_ at -O2 on
-  # 4-core runners pushed pages test build (46025875592), replay build (46160393323) and realsize build (46279845435)
+  # (release/*: sfapp keeps only the hot rendering/layout/signals/pixel framework units (ui_ui, ui_signals,
+  # ui_glass, ui_pixels, ui_flex, ui_damage, stillfail_sfgraphic; ~120 of 352 ui_* units) at -O1 via
+  # MBC_LIGHT_KEEP_OPT (unchanged units still hit main's -O2 store via alt_argv). Keeping all of ui_* (including
+  # 144 ui_view_ and 76 ui_controls_ units) at -O1 pushed cold release/2026-12-01 app build past its 244 s cut
+  # (46451488472), while dropping ui_ui_ or all of ui_* slowed whitebox runtime 1.86x-3.71x; narrowing
+  # MBC_LIGHT_KEEP cuts cold mbc compile time by ~42% on 4 cores with no runtime regression. Leave sfapp_realsize,
+  # sfapp_pages_test and sfreplay/flows light: release/* runs them at the default rate alone (~44-126 s across 4
+  # cores, well under 5 minutes even unoptimised), while cold-compiling ui_/stillfail_sfgraphic_ at -O2 on 4-core
+  # runners pushed pages test build (46025875592), replay build (46160393323) and realsize build (46279845435)
   # past their 234-245 s cuts; unchanged units still hit main's -O2 store via mbc's alt_argv.)
   if [ "$release_light" = 1 ]; then
     case " $light " in
       *" sfapp/sfapp.whitebox_test "*)
         if [ "$pkgs" = "-p stillfail/sfapp" ]; then
-          export MBC_LIGHT_KEEP="ui_ stillfail_sfgraphic_"
+          export MBC_LIGHT_KEEP="ui_ui.c ui_ui_ ui_signals.c ui_signals_ ui_glass.c ui_glass_ ui_pixels.c ui_pixels_ ui_flex.c ui_flex_ ui_damage.c ui_damage_ stillfail_sfgraphic.c stillfail_sfgraphic_"
           export MBC_LIGHT_KEEP_OPT="-O1"
         fi
         ;;
