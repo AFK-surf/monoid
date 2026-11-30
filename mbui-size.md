@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9cbc0e867](https://github.com/AFK-surf/monoid/commit/9cbc0e86710212d6a3145678709db98b4de48d78) perf(mbui): fix Android cold-start animation stutt | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.94 | 71.57 | 113.59 | 168.2 |
 | [f69d49667](https://github.com/AFK-surf/monoid/commit/f69d49667e585455640acfaf09ac71515a7ad149) perf(ui,mbui): break stream decoder error retry lo | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.9 | 137.82 |
 | [a38c82774](https://github.com/AFK-surf/monoid/commit/a38c82774d31101a39dc07a14ef70d13c2e13ca1) feat(station): add external password-provider requ | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
 | [d3d45f045](https://github.com/AFK-surf/monoid/commit/d3d45f045ca790c0a16e23b987324e4efcb6e995) feat(station): mount station_sessions_host behind  | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 | [21297dc52](https://github.com/AFK-surf/monoid/commit/21297dc524f324e89026b636dbe3fe732e1654e7) fix(rescue): add BBRv3 QUIC transport config and s | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
-| [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.64 | 128.43 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9cbc0e867](https://github.com/AFK-surf/monoid/commit/9cbc0e86710212d6a3145678709db98b4de48d78) perf(mbui): fix Android cold-start animation stutt | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
 | [f69d49667](https://github.com/AFK-surf/monoid/commit/f69d49667e585455640acfaf09ac71515a7ad149) perf(ui,mbui): break stream decoder error retry lo | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.26 |
 | [a38c82774](https://github.com/AFK-surf/monoid/commit/a38c82774d31101a39dc07a14ef70d13c2e13ca1) feat(station): add external password-provider requ | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.48 |
 | [d3d45f045](https://github.com/AFK-surf/monoid/commit/d3d45f045ca790c0a16e23b987324e4efcb6e995) feat(station): mount station_sessions_host behind  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a9f7c7665](https://github.com/AFK-surf/monoid/commit/a9f7c766592cae15db60a2d8bda57227527b09a5) feat(station): add dual-engine loop-lag histograms | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [db06dfcb7](https://github.com/AFK-surf/monoid/commit/db06dfcb7aeb3e5fb98194211f88175a5491831b) fix(accounts): run only the models a subscription' | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
 | [21297dc52](https://github.com/AFK-surf/monoid/commit/21297dc524f324e89026b636dbe3fe732e1654e7) fix(rescue): add BBRv3 QUIC transport config and s | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.89 |
-| [2f51c3015](https://github.com/AFK-surf/monoid/commit/2f51c30153e61ab7ba0afd91f860e3396fb08acb) fix(ui/web): route rc only to main window 0 in H.g | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.02 |
