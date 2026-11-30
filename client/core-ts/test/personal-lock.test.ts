@@ -1675,3 +1675,16 @@ test("a lock seen that its station no longer keeps: a grant signed reads them al
     p.runner.shutdown();
   }
 });
+
+test("a genesis one station refused while it may be on its way to another: a begin decided on a read from before begins none", async () => {
+  const st = stations();
+  const at = { env: { ...st.env, bring: () => Effect.fail(new CoreError("lock_refused", "at odds with the one kept", 409)) } } as unknown as ReturnType<typeof stations>;
+  const p = device(cloud(), "p", at);
+  try {
+    const read = await p.runner.run(p.lock.refresh(SUB));
+    assert.equal((await failed(p, p.lock.open(SUB, "why")))?.code, "lock_refused");
+    assert.equal((await failed(p, p.lock.begin(SUB, "why", read)))?.code, "personal_unknown");
+  } finally {
+    p.runner.shutdown();
+  }
+});

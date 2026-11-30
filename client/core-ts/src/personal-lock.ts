@@ -1989,12 +1989,11 @@ export class PersonalLock {
       const doubt = this.#doubted.get(sub);
       if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.#notKnownNone());
       this.#beginning.set(sub, over);
-      let refused = false;
-      const signing = Effect.tapError(Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null), Effect.sync(() => void this.#beginning.delete(sub)))), (e) => Effect.sync(() => void (refused = e.code === "lock_refused")));
-      // (refused where it was heard: none of it out; failed or given up otherwise, it may land yet)
+      const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null), Effect.sync(() => void this.#beginning.delete(sub))));
+      // (not pinned, it may land yet, refused as it was by one station while another still had it on its way)
       yield* Effect.onExit(signing, (exit) => Effect.sync(() => {
         if (exit._tag === "Success") this.#doubted.delete(sub);
-        else if (!refused) this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
+        else this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
       }));
     }));
   }
@@ -3624,6 +3623,8 @@ export class PersonalLock {
         const res = yield* stations.bringBatch(sub, wal.chain, within);
         if (res.refused !== null && res.took.length === 0) {
           yield* this.clearTofuWal(sub);
+          // (refused by one, it may be on its way to another still)
+          this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
           return yield* Effect.fail(res.refused);
         }
         chainStations = res.took;
@@ -3638,7 +3639,7 @@ export class PersonalLock {
         const brought = yield* Effect.result(stations.bring(sub, wal.chain, within));
         if (brought._tag === "Failure") {
           if (brought.failure.code === "lock_refused") yield* this.clearTofuWal(sub);
-          else this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
+          this.#doubted.set(sub, this.#readNo.get(sub) ?? 0);
           return yield* Effect.fail(brought.failure);
         }
         tookByStations = typeof brought.success === "number" && brought.success > 0;
