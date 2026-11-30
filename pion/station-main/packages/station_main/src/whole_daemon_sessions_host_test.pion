@@ -788,13 +788,17 @@ test "sessions_host: recorded_groups excludes ended jobs and persists restarted 
   sh_t_assert(stale_rec.exit_code == Some(0), "apply_job_ended records exit_code")
   sh_t_assert(stale_rec.ended_at == Some(2000L), "apply_job_ended records ended_at")
 
-  // 2. Restarted job: originally started at 1000L, restarted much later at 100_000L on pgid 4001.
-  //    `apply_job_spawned(..., restarted=true)` must update `ran_at`, `start_time_ms`, and `restarts`.
+  // 2. Restarted job: originally started at 1000L, exited at 5000L, then restarted much later at 100_000L on pgid 4001.
+  //    `apply_job_spawned(..., restarted=true)` must update `ran_at`, `start_time_ms`, and `restarts`,
+  //    and clear prior terminal fields (`exit_code`, `ended_at`).
   let live_rec = mk_rec("j-restarted", "svc-live", station_jobs::JobState::Running, Some(3001), 1000L, Some(1000L))
+  apply_job_ended(live_rec, "exited", Some(137), 5000L)
   apply_job_spawned(live_rec, 4001, 100000L, true)
   sh_t_assert(live_rec.restarts == 1, "restarted spawn increments restarts")
   sh_t_assert(live_rec.ran_at == Some(100000L), "restarted spawn updates ran_at")
   sh_t_assert(live_rec.start_time_ms == Some(100000L), "restarted spawn updates start_time_ms")
+  sh_t_assert(live_rec.exit_code is None, "restarted spawn clears prior exit_code")
+  sh_t_assert(live_rec.ended_at is None, "restarted spawn clears prior ended_at")
 
   // Simulate SQLite store round-trip across S2 handover via `station_whole::job_record_from_store` + `adopt_from_store`.
   let store_row = station_store::JobRecord::{

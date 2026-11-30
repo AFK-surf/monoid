@@ -2770,6 +2770,8 @@ fn apply_job_spawned(
   rec.pgid = Some(pgid)
   rec.start_time_ms = Some(spawned_at_ms)
   rec.ran_at = Some(spawned_at_ms)
+  rec.exit_code = None
+  rec.ended_at = None
   if restarted {
     rec.restarts = rec.restarts + 1
   }
