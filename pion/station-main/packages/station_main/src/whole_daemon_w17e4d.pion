@@ -2098,7 +2098,9 @@ fn w17e4d_handle_restore_item_bytes(
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
       if crypto::sha256_hex(plain) != h {
-        fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + h, "error")
+        // Single-file hash mismatch: skip without writing so takeBack records it as missing.
+        bump_done()
+        w17e4d_pump_restore_job(ctx, st, job)
         return
       }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", h])
@@ -2125,7 +2127,9 @@ fn w17e4d_handle_restore_item_bytes(
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
       if crypto::sha256_hex(plain) != h {
-        fail_copies_restore_job(ctx, st, "restored transcript file sha256 mismatch for " + h, "error")
+        // Single transcript hash mismatch: skip without writing so takeBack records it as missing.
+        bump_done()
+        w17e4d_pump_restore_job(ctx, st, job)
         return
       }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", h])
@@ -2278,15 +2282,22 @@ fn w17e4d_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : Co
               }
             }
             if job.kept_offset >= total_sz || chunk.length() == 0 {
+              let mut hash_mismatch = false
               match (it, job.kept_hasher) {
                 (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
                   if h.finalize_hex() != expected_h {
                     let _ = station_sys::unlink(part_p)
-                    fail_copies_restore_job(ctx, st, "kept restore sha256 mismatch for " + expected_h, "error")
-                    return
+                    hash_mismatch = true
                   }
                 }
                 _ => ()
+              }
+              if hash_mismatch {
+                w17e4d_clear_restore_item_cursors(job)
+                job.current_item = None
+                w17e4d_bump_restore_done(st, job)
+                items_done = items_done + 1
+                continue
               }
               match station_sys::sync_file(part_p) {
                 Err(_) => {
@@ -3718,15 +3729,22 @@ pub fn w17e4d_handle_role_done(
                     Ok(_) => ()
                   }
                 }
+                let mut s3_hash_mismatch = false
                 match (it, job.s3_hasher) {
                   (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
                     if h.finalize_hex() != expected_h {
                       let _ = station_sys::unlink(part_p)
-                      fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + expected_h, "error")
-                      return true
+                      s3_hash_mismatch = true
                     }
                   }
                   _ => ()
+                }
+                if s3_hash_mismatch {
+                  w17e4d_clear_restore_item_cursors(job)
+                  job.current_item = None
+                  w17e4d_bump_restore_done(st, job)
+                  w17e4d_pump_restore_job(ctx, st, job)
+                  return true
                 }
                 match station_sys::sync_file(part_p) {
                   Err(_) => { fail_copies_restore_job(ctx, st, "s3 restore fsync failed", "error"); return true }

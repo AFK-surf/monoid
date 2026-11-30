@@ -421,8 +421,8 @@ export class Handover {
     this.#work = d.work ?? {
       gather: (dataDir, db, ws, home, scratch, signal, agent = null, keys = null) =>
         gatherSoon(dataDir, db, ws, home, scratch, signal, agent, keys, d.readers),
-      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false) =>
-        placeSoon(dataDir, index, from, made, aside, placed, projects, d.readers),
+      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false, _readers = undefined, auth = undefined) =>
+        placeSoon(dataDir, index, from, made, aside, placed, projects, d.readers, auth),
     };
     this.#flush = d.flush !== undefined ? d.flush : flushesOnce ? flushOnce : null;
     this.#reads = {
@@ -1788,22 +1788,28 @@ export class Handover {
     return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true };
   }
 
-  /// Authorize session rooms for handover `i` from receiver-owned `i.keys` (and existing store rows when present).
-  #roomMatchesKey(key: string, room: string): boolean {
+  /// Derive the authoritative 2-level session room `<data>/sessions/<connect>/<dir>` for an authorized key
+  /// using receiver-owned state (store row if present, else deterministic connect+key room derivation).
+  #authoritativeRoomForKey(key: string): string | null {
     const existing = this.#d.store.getSession(key);
     if (existing !== null) {
       const expected = sessionRoomOfPath(this.#d.data, existing.workspace);
-      if (expected !== null) return expected === room;
+      if (expected !== null) return expected;
     }
     const at = key.indexOf(":");
-    if (at <= 0) return false;
+    if (at <= 0) return null;
     const connect = key.slice(0, at);
     const rest = key.slice(at + 1);
-    const rel = relative(join(this.#d.data, "sessions"), room);
-    const parts = rel.split(sep);
-    if (parts.length !== 2 || parts[0] !== connect) return false;
-    if (connect === "chat" || connect === "ember") return parts[1] === rest;
-    return validSingleFilename(parts[1]!);
+    if (!validSingleFilename(connect) || rest === "") return null;
+    const dirName = rest.includes("/") ? rest.replace(/\//g, "-").replace(/\./g, "-") : rest;
+    if (dirName === "" || dirName === "." || dirName === ".." || dirName.includes("/") || dirName.includes("\\") || dirName.includes("\0")) return null;
+    return join(this.#d.data, "sessions", connect, dirName);
+  }
+
+  /// Authorize session rooms for handover `i` from receiver-owned `i.keys`.
+  #roomMatchesKey(key: string, room: string): boolean {
+    const auth = this.#authoritativeRoomForKey(key);
+    return auth !== null && auth === room;
   }
 
   async #place(i: In, carry: string): Promise<Json> {
@@ -1813,7 +1819,11 @@ export class Handover {
     if (index === null) throw new Refused(why("badRequest", { detail: "missing or unsafe copy index" }));
     const c = JSON.parse(await readFile(index, "utf8")) as CarryIndex;
     const allowedKeys = new Set(i.keys);
-    const allowedRooms: string[] = [];
+    const allowedRoomsMap: Record<string, string> = {};
+    for (const k of i.keys) {
+      const r = this.#authoritativeRoomForKey(k);
+      if (r !== null) allowedRoomsMap[k] = r;
+    }
     for (const s of c.sessions ?? []) {
       if (typeof s.key !== "string" || !allowedKeys.has(s.key)) {
         throw new Refused(why("badRequest", { detail: "session key not authorized for this handover" }));
@@ -1821,27 +1831,28 @@ export class Handover {
       if (typeof s.list !== "string" || !validSingleFilename(s.list)) {
         throw new Refused(why("badRequest", { detail: "unsafe carry session list name" }));
       }
-      const listPath = await safeSingleFileIn(files, s.list);
-      if (listPath !== null) {
-        const rawRoom = s.room ? moved(s.room, c.dataDir, this.#d.data) : "";
-        const rawWs = s.workspace ? moved(s.workspace, c.dataDir, this.#d.data) : "";
-        const derivedRoom = (rawRoom ? sessionRoomOfPath(this.#d.data, rawRoom) : null) ?? (rawWs ? sessionRoomOfPath(this.#d.data, rawWs) : null);
-        if (derivedRoom !== null) {
-          if (!this.#roomMatchesKey(s.key, derivedRoom)) {
-            throw new Refused(why("badRequest", { detail: "session room does not match authorized key" }));
-          }
-          allowedRooms.push(derivedRoom);
-        }
+      if (allowedRoomsMap[s.key] === undefined) {
+        throw new Refused(why("badRequest", { detail: "no authoritative room for handover session key" }));
       }
     }
-    // (what the first pass placed stays placed: the second looks only at what the lists say otherwise of)
-    const placed = await this.#work.place(this.#d.data, index, files, inMade(this.#d.data, i.id), inAside(this.#d.data, i.id), join(dir(this.#d.data), "in", i.id, "placed.txt"), true);
+    // Pass receiver-derived authoritative rooms directly to the builder so sender s.room/s.workspace cannot widen or swap rooms.
+    const placed = await this.#work.place(
+      this.#d.data,
+      index,
+      files,
+      inMade(this.#d.data, i.id),
+      inAside(this.#d.data, i.id),
+      join(dir(this.#d.data), "in", i.id, "placed.txt"),
+      true,
+      undefined,
+      { allowedRooms: allowedRoomsMap },
+    );
     // (each worktree git makes for it kept, as the files it makes are: a drop takes it out again)
     const gits = inGits(this.#d.data, i.id);
     if (c.gits.length > 0 && this.#d.git !== undefined) {
       await rebuildGits(this.#d.data, this.#d.reposDir, c, files, this.#d.git, {
         clone: false,
-        allowedRooms: allowedRooms.length > 0 ? allowedRooms : undefined,
+        allowedRooms: Object.values(allowedRoomsMap),
         made: (m) => appendFile(gits, `${JSON.stringify(m)}\n`),
       });
     }
@@ -2343,6 +2354,60 @@ export class Handover {
   async #dropIn(i: In): Promise<Json> {
     if (i.step === "dropped") return { ok: true };
     if (i.step === "shown") throw new Refused(why("shownHere"));
+    // Pre-validate ALL rollback logs and staged originals BEFORE mutating Git, made files, or aside entries.
+    const checkRollbackPath = async (rawPath: string): Promise<string> => {
+      if (!carriedPlace(this.#d.data, rawPath)) throw new Error(`unsafe rollback path outside carried roots: ${rawPath}`);
+      const safe = await safePlaceUnder(this.#d.data, rawPath);
+      const room = sessionRoomOfPath(this.#d.data, safe);
+      if (room !== null && !i.keys.some((k) => this.#roomMatchesKey(k, room))) {
+        throw new Error(`unsafe rollback path outside authorized session rooms: ${safe}`);
+      }
+      return safe;
+    };
+    const madePath = inMade(this.#d.data, i.id);
+    const made = await readFile(madePath, "utf8").catch(() => "");
+    const madePaths: string[] = [];
+    for (const line of made.split("\n")) {
+      if (line === "") continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new Error("ambiguous or corrupt made.txt rollback log; stopping rollback to preserve state");
+      }
+      if (parsed === null || typeof parsed !== "object" || typeof parsed.path !== "string" || parsed.path === "") {
+        throw new Error("invalid made.txt rollback record; stopping rollback to preserve state");
+      }
+      madePaths.push(await checkRollbackPath(parsed.path));
+    }
+    const aside = inAside(this.#d.data, i.id);
+    const asideListPath = join(aside, "list.txt");
+    const asideEntries: { path: string; name: string }[] = [];
+    for (const line of (await readFile(asideListPath, "utf8").catch(() => "")).split("\n")) {
+      if (line === "") continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new Error("ambiguous or corrupt aside/list.txt rollback log; stopping rollback to preserve state");
+      }
+      if (
+        parsed === null ||
+        typeof parsed !== "object" ||
+        typeof parsed.path !== "string" ||
+        parsed.path === "" ||
+        typeof parsed.name !== "string" ||
+        !validSingleFilename(parsed.name)
+      ) {
+        throw new Error("invalid aside/list.txt rollback record; stopping rollback to preserve state");
+      }
+      const checkedPath = await checkRollbackPath(parsed.path);
+      const stagedSt = await lstat(join(aside, parsed.name)).catch(() => null);
+      if (stagedSt === null) {
+        throw new Error(`missing staged rollback original ${parsed.name}; stopping rollback to preserve state`);
+      }
+      asideEntries.push({ path: checkedPath, name: parsed.name });
+    }
     await this.#work.drop?.(i.id);
     // What git made for it: each worktree's own `.git` taken out and its registration with it (`worktree prune`), the
     // branch and the ref it made there deleted; the repository and all it had before stay.
@@ -2368,61 +2433,40 @@ export class Handover {
       if (m.ref !== null) await this.#d.git(m.repo, ["update-ref", "-d", m.ref]).catch(() => {});
       await this.#emptied(m.dir);
     }
-    const checkRollbackPath = async (rawPath: string): Promise<string> => {
-      if (!carriedPlace(this.#d.data, rawPath)) throw new Error(`unsafe rollback path outside carried roots: ${rawPath}`);
-      const safe = await safePlaceUnder(this.#d.data, rawPath);
-      const room = sessionRoomOfPath(this.#d.data, safe);
-      if (room !== null && !i.keys.some((k) => this.#roomMatchesKey(k, room))) {
-        throw new Error(`unsafe rollback path outside authorized session rooms: ${safe}`);
-      }
-      return safe;
-    };
-    const made = await readFile(inMade(this.#d.data, i.id), "utf8").catch(() => "");
-    const madePaths: string[] = [];
-    for (const line of made.split("\n")) {
-      if (line === "") continue;
-      let parsed: any;
+    // Remove placed files incrementally; on failure keep remaining log entries and preserve `in/<id>` for retry.
+    const remainingMade: string[] = [];
+    let firstError: unknown = null;
+    for (let idx = 0; idx < madePaths.length; idx++) {
+      const path = madePaths[idx]!;
       try {
-        parsed = JSON.parse(line);
-      } catch {
-        throw new Error("ambiguous or corrupt made.txt rollback log; stopping rollback to preserve state");
+        await rm(path, { force: true });
+        await this.#emptied(dirname(path));
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+          remainingMade.push(path);
+          if (firstError === null) firstError = e;
+        }
       }
-      if (parsed === null || typeof parsed !== "object" || typeof parsed.path !== "string" || parsed.path === "") {
-        throw new Error("invalid made.txt rollback record; stopping rollback to preserve state");
-      }
-      madePaths.push(await checkRollbackPath(parsed.path));
     }
-    const aside = inAside(this.#d.data, i.id);
-    const asideEntries: { path: string; name: string }[] = [];
-    for (const line of (await readFile(join(aside, "list.txt"), "utf8").catch(() => "")).split("\n")) {
-      if (line === "") continue;
-      let parsed: any;
+    if (remainingMade.length > 0) {
+      await writeFile(madePath, remainingMade.map((p) => `${JSON.stringify({ path: p })}\n`).join("")).catch(() => {});
+    }
+    // Restore aside originals incrementally; NEVER swallow rename failures and NEVER delete `in/<id>` while entries remain.
+    const remainingAside: { path: string; name: string }[] = [];
+    for (const entry of asideEntries) {
       try {
-        parsed = JSON.parse(line);
-      } catch {
-        throw new Error("ambiguous or corrupt aside/list.txt rollback log; stopping rollback to preserve state");
+        await rm(entry.path, { recursive: true, force: true });
+        await mkdir(dirname(entry.path), { recursive: true });
+        await rename(join(aside, entry.name), entry.path);
+      } catch (e) {
+        remainingAside.push(entry);
+        if (firstError === null) firstError = e;
       }
-      if (
-        parsed === null ||
-        typeof parsed !== "object" ||
-        typeof parsed.path !== "string" ||
-        parsed.path === "" ||
-        typeof parsed.name !== "string" ||
-        !validSingleFilename(parsed.name)
-      ) {
-        throw new Error("invalid aside/list.txt rollback record; stopping rollback to preserve state");
-      }
-      asideEntries.push({ path: await checkRollbackPath(parsed.path), name: parsed.name });
     }
-    for (const path of madePaths) {
-      await rm(path, { force: true }).catch(() => {});
-      await this.#emptied(dirname(path));
+    if (remainingAside.length > 0) {
+      await writeFile(asideListPath, remainingAside.map((e) => `${JSON.stringify(e)}\n`).join("")).catch(() => {});
     }
-    for (const { path, name } of asideEntries) {
-      await rm(path, { recursive: true, force: true }).catch(() => {});
-      await mkdir(dirname(path), { recursive: true }).catch(() => {});
-      await rename(join(aside, name), path).catch(() => {});
-    }
+    if (firstError !== null) throw firstError;
     i.step = "dropped";
     this.#letIn(i.id);
     await this.#saveIn(i);

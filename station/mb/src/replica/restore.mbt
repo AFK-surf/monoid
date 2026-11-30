@@ -360,33 +360,46 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                   continue
                 }
                 let tid = field_num(crow, "thread")
-                let s_rows = d.all("SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?", [Json::number(tid)]) catch { _ => [] }
+                let s_rows = d.all("SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?", [Json::number(tid)])
                 let allowed_rooms : Array[String] = []
+                let mut has_external_ws = false
                 for sr in s_rows {
                   let sws = field_text(sr, "workspace")
-                  if files.session_room_of_path(data_dir, sws) is Some(r) {
-                    allowed_rooms.push(r)
+                  if sws != "" {
+                    match files.session_room_of_path(data_dir, sws) {
+                      Some(r) => allowed_rooms.push(r)
+                      None => has_external_ws = true
+                    }
                   }
                 }
                 for cpath in cpaths {
-                  let f_hit = (d.all("SELECT hash FROM temp.restore_files WHERE path = ?", [s(cpath)]) catch { _ => [] }).length() > 0
-                  if !f_hit {
-                    continue
+                  if has_nul(cpath) {
+                    fail("unsafe restored attachment path containing NUL")
                   }
-                  let shaped_path = files.valid_restore_attachment_shape(data_dir, cpath)
-                  if allowed_rooms.length() > 0 {
-                    let mut matched_room = false
-                    if files.session_room_of_path(data_dir, shaped_path) is Some(ar) {
-                      for r in allowed_rooms {
-                        if files.key(r) == files.key(ar) {
-                          matched_room = true
-                          break
+                  let f_hit = d.all("SELECT hash FROM temp.restore_files WHERE path = ?", [s(cpath)]).length() > 0
+                  let shape_res : Result[String, Error] = try Ok(files.valid_restore_attachment_shape(data_dir, cpath)) catch { e => Err(e) }
+                  match shape_res {
+                    Ok(shaped_path) =>
+                      if allowed_rooms.length() > 0 && !has_external_ws {
+                        let mut matched_room = false
+                        if files.session_room_of_path(data_dir, shaped_path) is Some(ar) {
+                          for r in allowed_rooms {
+                            if files.key(r) == files.key(ar) {
+                              matched_room = true
+                              break
+                            }
+                          }
+                        }
+                        if !matched_room {
+                          fail("unsafe restored attachment outside thread session room: \{shaped_path}")
                         }
                       }
-                    }
-                    if !matched_room {
-                      fail("unsafe restored attachment outside thread session room: \{shaped_path}")
-                    }
+                    Err(e) =>
+                      if !(has_external_ws && files.session_room_of_path(data_dir, cpath) is None) {
+                        if f_hit || files.session_room_of_path(data_dir, cpath) is Some(_) {
+                          raise e
+                        }
+                      }
                   }
                 }
               }
@@ -426,11 +439,33 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
       for table in ["entries", "letters"] {
         let mut after = 0.0
         while true {
-          let page_rows = d.all("SELECT rowid AS r, attachments FROM \{table} WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500", [Json::number(after)])
+          let page_rows = d.all("SELECT rowid AS r, thread, attachments FROM \{table} WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500", [Json::number(after)])
           for p in page_rows {
             for path in attached_paths(row_of(p)) {
               guard d.all("SELECT hash FROM replica_restore_files WHERE path = ?", [s(path)]) is [f, ..] else { continue }
-              let safe_path = files.safe_restore_attachment(data_dir, path)
+              let safe_res : Result[String, Error] = try Ok(files.safe_restore_attachment(data_dir, path)) catch { e => Err(e) }
+              let safe_path = match safe_res {
+                Ok(sp) => sp
+                Err(e) => {
+                  if files.session_room_of_path(data_dir, path) is None {
+                    let tid = field_num(p, "thread")
+                    let ext_rows = d.all("SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?", [Json::number(tid)])
+                    let mut is_ext = false
+                    for er in ext_rows {
+                      let sws = field_text(er, "workspace")
+                      if sws != "" && files.session_room_of_path(data_dir, sws) is None {
+                        is_ext = true
+                        break
+                      }
+                    }
+                    if is_ext {
+                      missing += 1
+                      continue
+                    }
+                  }
+                  raise e
+                }
+              }
               let hash = field_text(f, "hash")
               if !hash_ok(hash) || !head_files.contains(hash) {
                 fail("unsafe restored file hash: \{hash}")
@@ -520,8 +555,12 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
           let chunks = strings_of(Some(@jsjson.parse(field_text(row, "chunks_json")) catch { _ => Arr([]) }))
           let mut all_present = true
           for ch in chunks {
-            if !hash_ok(ch) || !head_tr_files.contains(ch) {
+            if !hash_ok(ch) {
               fail("unsafe restored transcript chunk hash: \{ch}")
+            }
+            if !head_tr_files.contains(ch) {
+              all_present = false
+              break
             }
             let ch_path = match files.safe_blob(from_files, ch) {
               Some(b) => b

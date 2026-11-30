@@ -1437,16 +1437,8 @@ fn Exporter::session_ws(self : Exporter, table : String, row : JValue, ws_of : (
 ///|
 /// The hash and size of the file at `path`, read once while it is as it was; none where it is not there.
 fn Exporter::hashed(self : Exporter, path : String) -> (String, Double)? raise {
-  let ok = try {
-    ignore(self.files.safe_place(self.data_dir, path))
-    true
-  } catch {
-    _ => false
-  }
-  if !ok {
-    return None
-  }
   guard self.files.lstat(path) is Some(("file", _, _, _)) else { return None }
+  guard self.files.lstat(self.files.dirname(path)) is Some(("dir", _, _, _)) else { return None }
   guard self.files.meta(path) is Some((size, mtime)) else { return None }
   match self.state.all("SELECT size, mtime, hash FROM files WHERE path = ?", [s(path)]) {
     [k, ..] if field_num(k, "size") == size && field_num(k, "mtime") == mtime => return Some((field_text(k, "hash"), size))

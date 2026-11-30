@@ -676,45 +676,57 @@ fn restore_build_in_db(
                 [sql_db::double_to_json(tid)],
               ) {
                 Ok(rs) => rs
-                Err(_) => []
+                Err(e) => return Err(RestoreError::Other(e.message))
               }
               let allowed_rooms : Array[String] = []
+              let mut has_external_ws = false
               for sri in 0..<s_rows.length() {
                 let sws = field_text(s_rows[sri], "workspace")
-                match files.session_room_of_path(data_dir, sws) {
-                  Some(r) => allowed_rooms.push(r)
-                  None => ()
+                if sws != "" {
+                  match files.session_room_of_path(data_dir, sws) {
+                    Some(r) => allowed_rooms.push(r)
+                    None => has_external_ws = true
+                  }
                 }
               }
               for cpi in 0..<cpaths.length() {
                 let cpath = cpaths[cpi]
+                if has_nul(cpath) {
+                  return Err(RestoreError::Other("unsafe restored attachment path containing NUL"))
+                }
                 let f_hit = match tx_db.all("SELECT hash FROM temp.restore_files WHERE path = ?", [base_codec::json_str(cpath)]) {
                   Ok(rs) => rs.length() > 0
-                  Err(_) => false
+                  Err(e) => return Err(RestoreError::Other(e.message))
                 }
-                if !f_hit {
-                  continue
-                }
-                let shaped_path = match files.valid_restore_attachment_shape(data_dir, cpath) {
-                  Ok(p) => p
-                  Err(e) => return Err(RestoreError::Other(e))
-                }
-                if allowed_rooms.length() > 0 {
-                  let att_room = files.session_room_of_path(data_dir, shaped_path)
-                  let mut matched_room = false
-                  match att_room {
-                    Some(ar) => {
-                      for ari in 0..<allowed_rooms.length() {
-                        if files.key(allowed_rooms[ari]) == files.key(ar) {
-                          matched_room = true
-                          break
+                match files.valid_restore_attachment_shape(data_dir, cpath) {
+                  Ok(shaped_path) => {
+                    if allowed_rooms.length() > 0 && !has_external_ws {
+                      let att_room = files.session_room_of_path(data_dir, shaped_path)
+                      let mut matched_room = false
+                      match att_room {
+                        Some(ar) => {
+                          for ari in 0..<allowed_rooms.length() {
+                            if files.key(allowed_rooms[ari]) == files.key(ar) {
+                              matched_room = true
+                              break
+                            }
+                          }
                         }
+                        None => ()
+                      }
+                      if !matched_room {
+                        return Err(RestoreError::Other("unsafe restored attachment outside thread session room: " + shaped_path))
                       }
                     }
-                    None => ()
                   }
-                  if !matched_room {
-                    return Err(RestoreError::Other("unsafe restored attachment outside thread session room: " + shaped_path))
+                  Err(e) => {
+                    // External-workspace sessions may reference attachments outside <data>/sessions/:
+                    // allow DB commit and let file placement skip them as missing rather than bricking restore.
+                    if !(has_external_ws && files.session_room_of_path(data_dir, cpath) is None) {
+                      if f_hit || files.session_room_of_path(data_dir, cpath) is Some(_) {
+                        return Err(RestoreError::Other(e))
+                      }
+                    }
                   }
                 }
               }
@@ -797,7 +809,7 @@ fn place_restored_files(
     let mut after = 0.0
     while true {
       let page_rows = match d.all_ordered(
-        "SELECT rowid AS r, attachments FROM " + table + " WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500",
+        "SELECT rowid AS r, thread, attachments FROM " + table + " WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500",
         [sql_db::double_to_json(after)],
       ) {
         Ok(rs) => rs
@@ -817,7 +829,33 @@ fn place_restored_files(
           }
           let safe_path = match files.safe_restore_attachment(data_dir, path) {
             Ok(p) => p
-            Err(e) => return Err(e)
+            Err(e) => {
+              // If the attachment path is outside <data>/sessions/ because its session uses an external workspace,
+              // skip it as missing rather than failing the whole restore.
+              if files.session_room_of_path(data_dir, path) is None {
+                let tid = num_of(jval_get(row_j, "thread"))
+                let ext_rows = match d.all(
+                  "SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
+                  [sql_db::double_to_json(tid)],
+                ) {
+                  Ok(rs) => rs
+                  Err(db_err) => return Err(db_err.message)
+                }
+                let mut is_ext = false
+                for eri in 0..<ext_rows.length() {
+                  let sws = field_text(ext_rows[eri], "workspace")
+                  if sws != "" && files.session_room_of_path(data_dir, sws) is None {
+                    is_ext = true
+                    break
+                  }
+                }
+                if is_ext {
+                  inc_missing()
+                  continue
+                }
+              }
+              return Err(e)
+            }
           }
           let hash = field_text(f_rows[0], "hash")
           if !hash_ok(hash) || !map_has(head_files, hash) {
@@ -935,8 +973,13 @@ fn place_restored_files(
       let mut all_present = true
       for ci in 0..<chunks.length() {
         let ch = chunks[ci]
-        if !hash_ok(ch) || !map_has(head_tr_files, ch) {
+        if !hash_ok(ch) {
           return Err("unsafe restored transcript chunk hash: " + ch)
+        }
+        if !map_has(head_tr_files, ch) {
+          // Valid hash omitted by partialHead: do not open blob and do not abort restore; count transcript as missing.
+          all_present = false
+          break
         }
         let ch_path = match files.safe_blob(from_files, ch) {
           Ok(Some(b)) => b

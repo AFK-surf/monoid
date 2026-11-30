@@ -441,9 +441,15 @@ moonbit_bytes_t sfc_file_fnv64(moonbit_bytes_t path) {
   wchar_t *w = wide((const char *)path);
   if (w == NULL) return moonbit_make_bytes(0, 0);
   HANDLE fh = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                          FILE_ATTRIBUTE_NORMAL, NULL);
+                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   free(w);
   if (fh == INVALID_HANDLE_VALUE) return moonbit_make_bytes(0, 0);
+  BY_HANDLE_FILE_INFORMATION finfo;
+  if (GetFileType(fh) != FILE_TYPE_DISK || !GetFileInformationByHandle(fh, &finfo) ||
+      (finfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+    CloseHandle(fh);
+    return moonbit_make_bytes(0, 0);
+  }
   for (;;) {
     DWORD got = 0;
     if (!ReadFile(fh, buf, (DWORD)sizeof(buf), &got, NULL)) {

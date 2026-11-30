@@ -506,25 +506,76 @@ fn Files::safe_symlink_target(self : Files, target : String, link_path : String,
 ///|
 fn Files::session_room_from_meta(self : Files, root : String, was : String, data : String, raw_room : String, raw_workspace : String) -> String? {
   let sessions_root = self.join([root, "sessions"])
-  if raw_room != "" {
+  let room_opt : String? = if raw_room != "" {
     let r = self.resolve(moved(self, raw_room, was, data))
     if self.under_of(sessions_root, r) is Some(rel) {
       let parts = self.segments(rel)
       if parts.length() == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
-        return Some(self.join([sessions_root, parts[0], parts[1]]))
+        Some(self.join([sessions_root, parts[0], parts[1]]))
+      } else {
+        return None
       }
+    } else {
+      return None
     }
+  } else {
+    None
   }
-  if raw_workspace != "" {
+  let ws_opt : String? = if raw_workspace != "" {
     let w = self.resolve(moved(self, raw_workspace, was, data))
     if self.under_of(sessions_root, w) is Some(rel) {
       let parts = self.segments(rel)
       if parts.length() >= 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
-        return Some(self.join([sessions_root, parts[0], parts[1]]))
+        Some(self.join([sessions_root, parts[0], parts[1]]))
+      } else {
+        None
+      }
+    } else {
+      None
+    }
+  } else {
+    None
+  }
+  match (room_opt, ws_opt) {
+    (Some(r), Some(w)) => if self.key(r) == self.key(w) { Some(r) } else { None }
+    (Some(r), None) => Some(r)
+    (None, Some(w)) => Some(w)
+    (None, None) => None
+  }
+}
+
+///|
+fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String, allowed : Array[String]) -> Bool {
+  if allowed.length() == 0 {
+    return false
+  }
+  let resolved_root = self.resolve(data_dir)
+  let resolved_path = self.resolve(path)
+  guard self.under_of(resolved_root, resolved_path) is Some(rel) else { return false }
+  let parts = self.segments(rel)
+  let path_key = self.key(resolved_path)
+  for tok in allowed {
+    if tok == "" {
+      continue
+    }
+    let tok_key = self.key(tok)
+    if self.within(resolved_path, tok) || path_key.has_prefix(tok_key) {
+      return true
+    }
+    for seg in parts {
+      if seg == tok ||
+        seg == "\{tok}.jsonl" ||
+        seg == "\{tok}.json" ||
+        seg == "\{tok}.db" ||
+        seg == "\{tok}.db-wal" ||
+        seg == "\{tok}.pbtxt" ||
+        seg.has_prefix("\{tok}.") ||
+        seg.has_prefix("\{tok}-") {
+        return true
       }
     }
   }
-  None
+  false
 }
 
 ///|
@@ -1811,6 +1862,8 @@ pub fn carry_place(
   aside : String?,
   placed : String?,
   projects : Bool,
+  allowed_rooms? : Map[String, String],
+  allowed_transcripts? : Array[String],
 ) -> JValue raise {
   let files : Files = { host, sep }
   guard files.read(index_path) is Some(text) else { fail("ENOENT: no such file or directory, open '\{index_path}'") }
@@ -1871,15 +1924,36 @@ pub fn carry_place(
       fail("unsafe carry list filename: \{list_name}")
     }
     let list = files.join([resolved_from, list_name])
+    let s_key = text_of(get(s, "key")).unwrap_or("")
+    let session_room : String? = match allowed_rooms {
+      Some(ar_map) =>
+        match ar_map.get(s_key) {
+          Some(auth_room) => {
+            if auth_room == "" {
+              fail("unsafe carry empty authorized room for key: \{s_key}")
+            }
+            Some(files.resolve(auth_room))
+          }
+          None => fail("unsafe carry session key not in authorized rooms: \{s_key}")
+        }
+      None =>
+        files.session_room_from_meta(
+          root,
+          was,
+          data,
+          text_of(get(s, "room")).unwrap_or(""),
+          text_of(get(s, "workspace")).unwrap_or(""),
+        )
+    }
     // (a chat handed over: its Claude transcripts under the project of its room here as the runtime sees it)
-    let room = if projects { Some(files.real_of(moved(files, text_of(get(s, "workspace")).unwrap_or(""), was, data))) } else { None }
-    let session_room = files.session_room_from_meta(
-      root,
-      was,
-      data,
-      text_of(get(s, "room")).unwrap_or(""),
-      text_of(get(s, "workspace")).unwrap_or(""),
-    )
+    let room = if projects {
+      match session_room {
+        Some(sr) => Some(files.real_of(files.join([sr, "workspace"])))
+        None => Some(files.real_of(moved(files, text_of(get(s, "workspace")).unwrap_or(""), was, data)))
+      }
+    } else {
+      None
+    }
     match files.lstat(list) {
       None => {
         missing += num(get(s, "files")).to_int()
@@ -1912,6 +1986,10 @@ pub fn carry_place(
         match session_room {
           Some(sr) => if !files.within(safe_path, sr) { fail("unsafe carry path outside session room: \{safe_path}") }
           None => fail("unsafe carry path without session room: \{safe_path}")
+        }
+      } else if allowed_transcripts is Some(trs) {
+        if !files.transcript_path_allowed(root, safe_path, trs) {
+          fail("unsafe carry transcript path outside authorized sessions: \{safe_path}")
         }
       }
       let link = match f {

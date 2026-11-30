@@ -300,6 +300,11 @@ export const gatherSoon = (
   readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
 ) => inProgram<Gathered>({ op: "gather", dataDir, db, ws, home, scratch, agent, keys, own: OWN_SKILLS }, signal, undefined, readers);
 
+export type PlaceAuth = {
+  allowedRooms?: Record<string, string>;
+  allowedTranscripts?: readonly string[];
+};
+
 export const placeSoon = (
   dataDir: string,
   index: string,
@@ -309,7 +314,25 @@ export const placeSoon = (
   placed: string | null = null,
   projects = false,
   readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
-) => inProgram<Placed>({ op: "place", dataDir, index, from, made, aside, placed, projects }, undefined, undefined, readers);
+  auth?: PlaceAuth,
+) =>
+  inProgram<Placed>(
+    {
+      op: "place",
+      dataDir,
+      index,
+      from,
+      made,
+      aside,
+      placed,
+      projects,
+      ...(auth?.allowedRooms !== undefined ? { allowedRooms: auth.allowedRooms } : {}),
+      ...(auth?.allowedTranscripts !== undefined ? { allowedTranscripts: [...auth.allowedTranscripts] } : {}),
+    },
+    undefined,
+    undefined,
+    readers,
+  );
 
 export const sizesSoon = (
   dataDir: string,

@@ -2263,12 +2263,14 @@ fn Exporter::session_ws(
 }
 
 fn Exporter::hashed(self : Exporter, path : String) -> Result[Option[(String, Double)], String] {
-  match self.files.safe_place(self.data_dir, path) {
-    Ok(_) => ()
-    Err(_) => return Ok(None)
-  }
+  // Reject final-component symlinks/non-regular files AND symlinked immediate parent dir (e.g. uploads -> ~/.ssh),
+  // while preserving legitimate external workspace attachments and ops-symlinked <data>/sessions.
   match self.files.lstat(path) {
     Some(("file", _, _, _)) => ()
+    _ => return Ok(None)
+  }
+  match self.files.lstat(self.files.dirname(path)) {
+    Some(("dir", _, _, _)) => ()
     _ => return Ok(None)
   }
   let (size, mtime) = match self.files.meta(path) {

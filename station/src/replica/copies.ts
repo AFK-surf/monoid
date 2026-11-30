@@ -1823,6 +1823,7 @@ export class Copies {
         off += bytesWritten;
       }
     };
+    class FileSha256Mismatch extends Error {}
     const save = async (path: string, g: string | null, name: string) => {
       let expectedPrefix: string | null = null;
       if (g === null) {
@@ -1850,7 +1851,7 @@ export class Copies {
       if (g === null) {
         if (actual !== name) {
           await rm(`${path}.part`, { force: true }).catch(() => {});
-          throw new Error(`restored file sha256 mismatch for ${name}: got ${actual}`);
+          throw new FileSha256Mismatch(`restored file sha256 mismatch for ${name}: got ${actual}`);
         }
       } else if (expectedPrefix !== null && !actual.startsWith(expectedPrefix)) {
         await rm(`${path}.part`, { force: true }).catch(() => {});
@@ -1929,17 +1930,26 @@ export class Copies {
       this.#changed(TELL_RESTORE_MS);
     }
     for (const hash of chatWanted) {
-      await save(join(dir, "files", hash), null, hash);
+      try {
+        await save(join(dir, "files", hash), null, hash);
+      } catch (e) {
+        if (e instanceof FileSha256Mismatch) {
+          log.warn("replica", "skipping tampered/mismatched restored chat file", { hash, error: e.message });
+        } else {
+          throw e;
+        }
+      }
       r.done++;
       this.#changed(TELL_RESTORE_MS);
     }
-    // Chat-first fault tolerance: a missing individual transcript chunk does not block chat DB/attachments restore;
+    // Chat-first fault tolerance: a missing or mismatched individual transcript chunk does not block chat DB/attachments restore;
     // takeBack records it in `missing`.
     for (const hash of transcriptWanted) {
       try {
         await save(join(dir, "files", hash), null, hash);
       } catch (e) {
         const missingChunk =
+          e instanceof FileSha256Mismatch ||
           isEnoent(e) ||
           (e instanceof S3HttpError && e.status === 404) ||
           (e instanceof Refused && /not kept here/i.test(e.message));

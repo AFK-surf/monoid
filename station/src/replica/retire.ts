@@ -39,7 +39,7 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { cloneFile } from "../ops/clone.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
@@ -1813,6 +1813,10 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
       if (r === null) throw new Error("checkout dir is not under a session room");
       if (allowedSet !== null && !allowedSet.has(resolve(r))) throw new Error("checkout dir outside authorized handover rooms");
       room = r;
+      const dirSt = await lstat(dir).catch(() => null);
+      if (dirSt !== null && (!dirSt.isDirectory() || dirSt.isSymbolicLink())) {
+        throw new Error("checkout dir is a symlink or non-directory");
+      }
       if (typeof g.head !== "string" || !/^[0-9a-f]{40,64}$/i.test(g.head)) throw new Error("unsafe git head commit hash");
       if (g.branch !== null && (typeof g.branch !== "string" || g.branch === "" || g.branch.startsWith("-") || g.branch.includes("..") || g.branch.includes("\0"))) {
         throw new Error("unsafe git branch name");
@@ -1864,9 +1868,19 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
     } catch (e) {
       failed++;
       // (its commits no remote has stay beside it, as a bundle git takes back: `git fetch <it>`)
+      // Exclusively create the fallback bundle inside the validated room so a pre-existing symlink is never followed.
       if (bundlePath !== null) {
         const destBundle = await safePlaceUnder(room, `${dir}.carried.bundle`).catch(() => null);
-        if (destBundle !== null) await cloneFile(bundlePath, destBundle).catch(() => {});
+        if (destBundle !== null) {
+          const existing = await lstat(destBundle).catch(() => null);
+          if (existing !== null) {
+            log.warn("retire", "refusing to overwrite existing fallback bundle or symlink", { destBundle });
+          } else {
+            await cloneFile(bundlePath, destBundle, { excl: true }).catch((err) => {
+              log.warn("retire", "fallback bundle exclusive copy failed", { destBundle, error: (err as Error).message });
+            });
+          }
+        }
       }
       log.warn("retire", "a checkout not made again by git: its files are there", { dir, error: (e as Error).message });
     }

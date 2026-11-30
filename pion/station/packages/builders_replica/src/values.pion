@@ -1399,6 +1399,8 @@ pub fn Files::safe_symlink_target(
 }
 
 /// Derive a carry session's allowed exact 2-level room directory `<root>/sessions/<c>/<id>` from `s.room` / `s.workspace`.
+/// If `raw_room` is present, it MUST parse as an exact 2-level room (never falls back to `raw_workspace` on malformed room).
+/// If both `raw_room` and `raw_workspace` are present, they MUST agree on the same 2-level room.
 pub fn Files::session_room_from_meta(
   self : Files,
   root : String,
@@ -1408,31 +1410,89 @@ pub fn Files::session_room_from_meta(
   raw_workspace : String,
 ) -> Option[String] {
   let sessions_root = self.join([root, "sessions"])
-  if raw_room != "" {
+  let room_opt : Option[String] = if raw_room != "" {
     let r = self.resolve(moved(self, raw_room, was, data))
     match self.under_of(sessions_root, r) {
       Some(rel) => {
         let parts = self.segments(rel)
         if parts.length() == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
-          return Some(self.join([sessions_root, parts[0], parts[1]]))
+          Some(self.join([sessions_root, parts[0], parts[1]]))
+        } else {
+          return None
         }
       }
-      None => ()
+      None => return None
     }
+  } else {
+    None
   }
-  if raw_workspace != "" {
+  let ws_opt : Option[String] = if raw_workspace != "" {
     let w = self.resolve(moved(self, raw_workspace, was, data))
     match self.under_of(sessions_root, w) {
       Some(rel) => {
         let parts = self.segments(rel)
         if parts.length() >= 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
-          return Some(self.join([sessions_root, parts[0], parts[1]]))
+          Some(self.join([sessions_root, parts[0], parts[1]]))
+        } else {
+          None
         }
       }
-      None => ()
+      None => None
+    }
+  } else {
+    None
+  }
+  match (room_opt, ws_opt) {
+    (Some(r), Some(w)) => if self.key(r) == self.key(w) { Some(r) } else { None }
+    (Some(r), None) => Some(r)
+    (None, Some(w)) => Some(w)
+    (None, None) => None
+  }
+}
+
+/// Check whether a transcript or CLI-kept path under `data_dir` matches at least one authorized
+/// transcript token (exact prefix, path segment, or filename stem).
+pub fn Files::transcript_path_allowed(
+  self : Files,
+  data_dir : String,
+  path : String,
+  allowed : Array[String],
+) -> Bool {
+  if allowed.length() == 0 {
+    return false
+  }
+  let resolved_root = self.resolve(data_dir)
+  let resolved_path = self.resolve(path)
+  let rel = match self.under_of(resolved_root, resolved_path) {
+    Some(r) => r
+    None => return false
+  }
+  let parts = self.segments(rel)
+  let path_key = self.key(resolved_path)
+  for i in 0..<allowed.length() {
+    let tok = allowed[i]
+    if tok == "" {
+      continue
+    }
+    let tok_key = self.key(tok)
+    if self.within(resolved_path, tok) || str_has_prefix(path_key, tok_key) {
+      return true
+    }
+    for pi in 0..<parts.length() {
+      let seg = parts[pi]
+      if seg == tok ||
+      seg == tok + ".jsonl" ||
+      seg == tok + ".json" ||
+      seg == tok + ".db" ||
+      seg == tok + ".db-wal" ||
+      seg == tok + ".pbtxt" ||
+      str_has_prefix(seg, tok + ".") ||
+      str_has_prefix(seg, tok + "-") {
+        return true
+      }
     }
   }
-  None
+  false
 }
 
 pub fn Files::is_transcript_path(self : Files, data : String, path : String) -> Bool {

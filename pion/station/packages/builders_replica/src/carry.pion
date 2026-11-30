@@ -1415,6 +1415,8 @@ pub fn carry_place(
   aside : Option[String],
   placed : Option[String],
   projects : Bool,
+  allowed_rooms : Option[Map[String, String]] = None,
+  allowed_transcripts : Option[Array[String]] = None,
 ) -> Result[js_json::JValue, String] {
   let text = match files.read(index_path) {
     Ok(Some(t)) => t
@@ -1510,7 +1512,7 @@ pub fn carry_place(
     made_out: made_out,
     aside: aside,
   }
-  let res = carry_place_body(placing, data, index, from, projects)
+  let res = carry_place_body(placing, data, index, from, projects, allowed_rooms, allowed_transcripts)
   match made_out {
     Some(w) => w.close()
     None => ()
@@ -1528,6 +1530,8 @@ fn carry_place_body(
   index : js_json::JValue,
   from : String,
   projects : Bool,
+  allowed_rooms : Option[Map[String, String]],
+  allowed_transcripts : Option[Array[String]],
 ) -> Result[js_json::JValue, String] {
   let files = p.files
   let mut n_placed = 0
@@ -1545,18 +1549,36 @@ fn carry_place_body(
       return Err("unsafe carry list filename: " + list_name)
     }
     let list = files.join([resolved_from, list_name])
+    let s_key = text_or(jval_get(s, "key"), "")
+    let session_room : Option[String] = match allowed_rooms {
+      Some(ar_map) => {
+        match ar_map.get(s_key) {
+          Some(auth_room) => {
+            if auth_room == "" {
+              return Err("unsafe carry empty authorized room for key: " + s_key)
+            }
+            Some(files.resolve(auth_room))
+          }
+          None => return Err("unsafe carry session key not in authorized rooms: " + s_key)
+        }
+      }
+      None =>
+      files.session_room_from_meta(
+        root,
+        was,
+        data,
+        text_or(jval_get(s, "room"), ""),
+        text_or(jval_get(s, "workspace"), ""),
+      )
+    }
     let room : Option[String] = if projects {
-      Some(files.real_of(moved(files, text_or(jval_get(s, "workspace"), ""), was, data)))
+      match session_room {
+        Some(sr) => Some(files.real_of(files.join([sr, "workspace"])))
+        None => Some(files.real_of(moved(files, text_or(jval_get(s, "workspace"), ""), was, data)))
+      }
     } else {
       None
     }
-    let session_room = files.session_room_from_meta(
-      root,
-      was,
-      data,
-      text_or(jval_get(s, "room"), ""),
-      text_or(jval_get(s, "workspace"), ""),
-    )
     match files.lstat(list) {
       None => {
         missing = missing + num_of(jval_get(s, "files")).to_int()
@@ -1600,6 +1622,15 @@ fn carry_place_body(
             }
           }
           None => return Err("unsafe carry path without session room: " + safe_path)
+        }
+      } else {
+        match allowed_transcripts {
+          Some(trs) => {
+            if !files.transcript_path_allowed(root, safe_path, trs) {
+              return Err("unsafe carry transcript path outside authorized sessions: " + safe_path)
+            }
+          }
+          None => ()
         }
       }
       let is_link = jval_has_key(f, "link")
