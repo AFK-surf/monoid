@@ -1047,6 +1047,27 @@ test "peer_sync_r2: personal lock heard isolation, as_entry check, and CHAINS_A_
   }
   ps_assert(evict_count == PERSON_CHAINS_A_PERSON, "CHAINS_A_PERSON chains kept, no more")
   ps_assert(find_kept_person_chain(cloud, first_evict) is Some(_), "the first chain kept must never be let go for a newer one")
+  // Room granted (`lock reset --person`): a chain a peer brings uses it as a device's would; none left, refused again.
+  cloud.set_person_room("u-evict", 1)
+  for ci in 0..<2 {
+    let ge = ps_sign_person_genesis(ps_make_key(140 + ci), "u-evict")
+    let put = handle_whole_peer_lock_sync(
+      cloud,
+      None,
+      "ws-a",
+      peer_k.id,
+      base_codec::json_obj([
+        ("method", base_codec::json_str("lock.person.put")),
+        ("chain", base_codec::json_arr([station_rules_bridge::form_to_base(ge)])),
+      ]),
+      1700000000.0,
+    )
+    match put {
+      Ok(_) => ps_assert(ci == 0, "only the room granted is used")
+      Err(e) => ps_assert(ci == 1 && e.contains(PERSON_FULL), "past the room: refused " + e)
+    }
+  }
+  ps_assert(cloud.person_room_of("u-evict") == 0, "the room used by the peer's chain")
 }
 
 test "peer_sync_r2: ways/marks rollback on persist error, safe-int at, partial-batch marks, and hex64 reload" {

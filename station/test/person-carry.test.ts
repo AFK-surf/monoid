@@ -96,8 +96,8 @@ test("the chains kept are read back after a restart, the workspaces they were he
 // Anyone with a member credential can sign a genesis of a person's lock, of any length (a device entry signed by its
 // own key after it), and bring as many: none of a chain's length, age or workspaces tells theirs from the person's. So a
 // station never lets a chain it keeps go for a new one: past CHAINS_A_PERSON the new one is refused, `person_full`, the
-// device told the step (`stillfail lock reset --person`), which sets the person's chains aside at the machine.
-test("planted locks of a person never push the one kept out: past the cap a new one is refused, `person_full`, even a longer one; `lock reset --person` sets theirs aside", async () => {
+// device told the step (`stillfail lock reset --person`), which grants the person room for one more at the machine.
+test("planted locks of a person never push the one kept out: past the cap a new one is refused, `person_full`, even a longer one; `lock reset --person` grants room for one more, nothing let go", async () => {
   const data = mkdtempSync(join(tmpdir(), "person-cap-"));
   const cloud = fakeCloud(data);
   const held = personal("carol");
@@ -121,31 +121,38 @@ test("planted locks of a person never push the one kept out: past the cap a new 
   assert.equal(kept.length, CHAINS_A_PERSON);
   // Another's lock is no part of it.
   assert.equal(lockPartRoute(cloud, "person", "POST", body({ chain: personal("bob").chain }), viewer("bob"))[0], 200);
-  // The step the refusal names: at the machine, carol's chains set aside by the station's own process (as its watch of
-  // the mesh directory tells it was asked), the file as it was kept beside; bob's stay.
+  // The step the refusal names: at the machine, room for one more of carol's, granted by the station's own process (as
+  // its watch of the mesh directory tells it was asked); nothing let go.
   const chains = personChainsOf(cloud);
   await chains.written();
   assert.match(lockCommand(data, "reset", undefined, "carol"), /carol/);
-  assert.ok(readdirSync(join(data, "mesh")).some((f) => f.startsWith("person-chains.json.reset-")));
-  assert.equal(await chains.applyResets(), CHAINS_A_PERSON);
-  assert.deepEqual(chains.of("carol"), []);
-  assert.equal(chains.of("bob").length, 1);
-  assert.ok(!readdirSync(join(data, "mesh")).includes("person-reset.json"), "the request let go of once applied");
-  assert.equal(new PersonChains(join(data, "mesh", "person-chains.json")).of("carol").length, 0, "written");
-  // Asked while the station was not running: applied as it next starts.
+  assert.equal(await chains.applyResets(), 1);
+  assert.equal(chains.roomOf("carol"), 1);
+  assert.ok(!readdirSync(join(data, "mesh")).some((f) => f.startsWith("person-reset.json")), "the request let go of once granted");
+  assert.equal(chains.of("carol").length, CHAINS_A_PERSON, "nothing let go");
+  // Then a lock of carol's is taken, using the room; the next one past it refused again.
+  assert.equal(lockPartRoute(cloud, "person", "POST", body({ chain: past.chain }), viewer("carol"))[0], 200);
+  assert.equal(chains.roomOf("carol"), 0);
+  assert.ok(chains.kept(held.genesis) !== null, "the lock kept stays");
+  assert.equal((lockPartRoute(cloud, "person", "POST", body({ chain: personal("carol").chain }), viewer("carol")) as [number, any])[1].code, "person_full");
+  // The room is kept with the chains: read back as the station starts again.
+  assert.match(lockCommand(data, "reset", undefined, "carol"), /carol/);
+  await chains.applyResets();
+  await chains.written();
+  assert.equal(new PersonChains(join(data, "mesh", "person-chains.json")).roomOf("carol"), 1);
+  // None of a person's kept: said so, nothing asked.
+  assert.match(lockCommand(data, "reset", undefined, "dave"), /dave/);
+  assert.ok(!readdirSync(join(data, "mesh")).includes("person-reset.json"));
+  // Asked while the station was not running: granted as it next starts (the station's, never a command's).
   const offline = mkdtempSync(join(tmpdir(), "person-cap-off-"));
   const before = new PersonChains(join(offline, "mesh", "person-chains.json"));
   before.keep(held.genesis, held.chain, "w1");
   await before.written();
   assert.match(lockCommand(offline, "reset", undefined, "carol"), /carol/);
-  const started = new PersonChains(join(offline, "mesh", "person-chains.json"));
-  await new Promise((r) => setImmediate(r));
-  await started.applyResets();
-  assert.deepEqual(started.of("carol"), []);
-  // Then a lock of carol's is taken again.
-  assert.equal(lockPartRoute(cloud, "person", "POST", body({ chain: past.chain }), viewer("carol"))[0], 200);
-  // None of a person's kept: said so.
-  assert.match(lockCommand(data, "reset", undefined, "dave"), /dave/);
+  const read = new PersonChains(join(offline, "mesh", "person-chains.json"));
+  assert.equal(read.roomOf("carol"), 0, "a command's PersonChains grants nothing");
+  assert.equal(await read.applyResets(), 1);
+  assert.equal(read.roomOf("carol"), 1);
 });
 
 test("stations bring each other level in the person locks heard in their workspace", async () => {
@@ -289,4 +296,22 @@ test("a peer keeping as many of a person's locks as it keeps: that log alone not
   await personSyncWith(a, toB, "b", "w1");
   assert.equal(b.kept(carol.genesis), null, "carol's past the cap not taken");
   assert.equal(b.kept(dan.genesis)?.length, 1, "dan's brought all the same");
+  // Room granted on b: the next sync takes it, using the room as a device's would; none left, a third is refused again.
+  const dir = mkdtempSync(join(tmpdir(), "person-room-"));
+  const c = new PersonChains(join(dir, "mesh", "person-chains.json"));
+  for (let i = 0; i < CHAINS_A_PERSON; i++) {
+    const l = personal("carol");
+    c.keep(l.genesis, l.chain, "w1");
+  }
+  await c.written();
+  assert.match(lockCommand(dir, "reset", undefined, "carol"), /carol/);
+  await c.applyResets();
+  const toC = async (_peer: string, ws: string | null, request: any) => answerPerson(c, request, ws!) as any;
+  await personSyncWith(a, toC, "c", "w1");
+  assert.equal(c.kept(carol.genesis)?.length, 1, "taken with the room");
+  assert.equal(c.roomOf("carol"), 0, "the room used by the peer's");
+  const another = personal("carol");
+  a.keep(another.genesis, another.chain, "w1");
+  await personSyncWith(a, toC, "c", "w1");
+  assert.equal(c.kept(another.genesis), null, "no room left: refused, quietly");
 });

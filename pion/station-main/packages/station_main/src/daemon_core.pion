@@ -232,6 +232,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     sep=sep,
     verify_fn=Some(station_cloud::shell_verifier_of_client(shell_client)),
   )
+  // (room `lock reset --person` asked while the station was not running: granted as it starts, by the daemon alone)
+  let _ = cloud.apply_person_resets()
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   match (hooks.validate_mode)(data, ops_fs, cloud, now_secs, sep) {
     Ok(_) => ()

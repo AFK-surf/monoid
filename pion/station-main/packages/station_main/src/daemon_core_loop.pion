@@ -1372,7 +1372,7 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
           } else if local_id == CORE_EV_MESH_WATCH_LOCAL {
             let reload_kind = match sev {
               station_sys::SysEvent::FsChange(kind, name) => {
-                // `lock reset --person` at the machine: a person's chains set aside by this process (`apply_person_resets`)
+                // `lock reset --person` at the machine: room for a person's chain granted by this process (`apply_person_resets`)
                 if name == "person-reset.json" {
                   let _ = cloud.apply_person_resets()
                 }

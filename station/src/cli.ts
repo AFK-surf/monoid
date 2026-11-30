@@ -299,30 +299,26 @@ function unpinned(data: string, say: (key: string, args?: Record<string, unknown
   return `${say("station.cli.lock.none")}\n${say("station.cli.lock.code", { code })}`;
 }
 
-/// Every chain of person `sub`'s own lock this station keeps set aside (mesh/person-chains.ts `CHAINS_A_PERSON`: it
-/// refuses theirs past it, never letting one it keeps go for another): asked of the station's own process, the one
-/// writer of the chains (`resetsPath`, `PersonChains.applyResets`, as it runs or as it next starts), the chains' file as
-/// it is now kept beside as <file>.reset-<time>. How many of theirs it keeps.
+/// Room for one more chain of person `sub`'s own lock past mesh/person-chains.ts `CHAINS_A_PERSON` on this station
+/// (which refuses theirs past it, never letting one it keeps go for another): asked of the station's own process, the
+/// chains' one writer (`resetsPath`, `PersonChains.applyResets`, as it runs or as it next starts). How many of theirs it
+/// keeps (none: nothing asked).
 export function resetPersonChains(data: string, sub: string): number {
   const path = join(meshDir(data), "person-chains.json");
   if (!existsSync(path)) return 0;
-  const text = readFileSync(path, "utf8");
   let read: any;
   try {
-    read = JSON.parse(text);
+    read = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     return 0;
   }
-  const chains: Record<string, unknown> = read?.chains !== undefined && typeof read.chains === "object" ? read.chains : (read ?? {});
+  const raw = read?.chains !== undefined ? read.chains : read;
+  const chains: Record<string, unknown> = raw !== null && typeof raw === "object" ? raw : {};
   const n = Object.values(chains).filter((c) => Array.isArray(c) && subOf(c) === sub).length;
   if (n === 0) return 0;
-  // (a name of its own: two resets within a second keep both files as they were)
-  let beside = `${path}.reset-${nowSecs()}`;
-  for (let i = 1; existsSync(beside); i++) beside = `${path}.reset-${nowSecs()}-${i}`;
-  writePrivate(beside, text);
   const asked = resetsPath(path);
   const subs = existsSync(asked) ? resetsOf(readFileSync(asked, "utf8")) : [];
-  writePrivate(asked, JSON.stringify({ subs: [...new Set([...subs, sub])] }));
+  writePrivate(asked, JSON.stringify({ subs: [...subs, sub] }));
   return n;
 }
 

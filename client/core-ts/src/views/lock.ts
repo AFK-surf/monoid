@@ -2420,10 +2420,18 @@ function heardTail(inner: Inner, ws: string, raw: unknown): void {
 /// A station's refusal of `sub`'s own lock as it is brought, said: one keeping as many locks of theirs as it keeps
 /// (`person_full`, station/src/mesh/person-chains.ts `CHAINS_A_PERSON`) names the station and the step its owner takes
 /// there; any other is a lock at odds, `lock_refused`, as the station said it.
-function personRefusal(inner: Inner, sub: string, at: StationAddr | undefined, e: CoreError): CoreError {
-  if (e.code !== "person_full") return new CoreError("lock_refused", e.message, 409);
-  const name = at === undefined ? "" : str(arr(get(view(inner, at.workspace), "stations")).find((s) => s?.id === at.station)?.name) || at.station.slice(0, 8);
-  return new CoreError("person_full", t("core-misc.personal.full", { station: name, account: sub }), 409);
+function personRefusal(e: CoreError): CoreError {
+  return e.code === "person_full" ? e : new CoreError("lock_refused", e.message, 409);
+}
+
+/// `sub`'s own lock brought to station `at` (POST /lock/person): its `person_full` said with that station named, as
+/// the answers a call gathers are not in the stations' order (`answersOf` leaves out those that did not answer).
+function bringPerson(inner: Inner, sub: string, at: StationAddr, body: unknown): Effect.Effect<unknown, CoreError> {
+  return Effect.mapError(inner.stations.requests.call(at, "POST", "/lock/person", body, { quiet: true }), (e) => {
+    if (e.code !== "person_full") return e;
+    const name = str(arr(get(view(inner, at.workspace), "stations")).find((s) => s?.id === at.station)?.name) || at.station.slice(0, 8);
+    return new CoreError("person_full", t("core-misc.personal.full", { station: name, account: sub }), 409);
+  });
 }
 
 /// The stations of `sub`'s linked workspaces here, each once (one in two of them is asked in the first).
@@ -2494,7 +2502,7 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
     inner.runner.fork(Effect.ignore(inner.stations.requests.call(other, "POST", "/lock/person", { chain }, { quiet: true }), { log: "Unhandled", message: "personal lock brought to a station of another workspace" }));
   }
   const hashes = new Set(stated.bodies.map((b) => bodyHash(b)));
-  const answering = answersOf(inner, at.map((a) => inner.stations.requests.call(a, "POST", "/lock/person", { chain, bodies: stated.bodies }, { quiet: true })), tookOrRefused, at.map(String));
+  const answering = answersOf(inner, at.map((a) => bringPerson(inner, sub, a, { chain, bodies: stated.bodies })), tookOrRefused, at.map(String));
   const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
     const took = answers.filter((r) => r._tag === "Success" && !arr(get(r.success, "refused")).some((x) => hashes.has(get(x, "hash") as string))).length;
     if (took > 0) {
@@ -2503,9 +2511,8 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
       for (const e of chain) shown.add(hashOf(e));
       return Effect.succeed(took);
     }
-    const refusedAt = answers.findIndex((r) => r._tag === "Failure" && r.failure.status === 409);
-    const refused = answers[refusedAt];
-    return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(inner, sub, at[refusedAt], refused.failure)) : Effect.succeed(0);
+    const refused = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+    return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(refused.failure)) : Effect.succeed(0);
   };
   if (within === undefined) return Effect.flatMap(answering, decide);
   return Effect.flatMap(within.first(answering), (r): Effect.Effect<number | null | { later: Effect.Effect<number | null, CoreError> }, CoreError> =>
@@ -2650,7 +2657,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const asked = personStations(inner, sub);
       const answering = answersOf(
         inner,
-        asked.map((at) => Effect.map(inner.stations.requests.call(at, "POST", "/lock/person", { chain }, { quiet: true }), () => at.toString())),
+        asked.map((at) => Effect.map(bringPerson(inner, sub, at, { chain }), () => at.toString())),
         tookOrRefused,
         asked.map(String),
       );
@@ -2661,11 +2668,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           personShownOf(inner).shown.set(sub, shown);
           for (const e of chain) shown.add(hashOf(e));
         }
-        const refusedAt = answers.findIndex((r) => r._tag === "Failure" && r.failure.status === 409);
-        const refusedRes = answers[refusedAt];
-        const refused = refusedRes !== undefined && refusedRes._tag === "Failure"
-          ? personRefusal(inner, sub, asked[refusedAt], refusedRes.failure)
-          : null;
+        const refusedRes = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+        const refused = refusedRes !== undefined && refusedRes._tag === "Failure" ? personRefusal(refusedRes.failure) : null;
         return Effect.succeed({ took, asked: asked.length, refused });
       };
       if (within === undefined) return Effect.flatMap(answering, decide);
@@ -2675,7 +2679,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       if (stated !== undefined) return bringStated(inner, sub, chain, within, stated);
       const asked = personStations(inner, sub);
       // (done once one took it: the others are brought it all the same, and keep each other level)
-      const answering = answersOf(inner, asked.map((at) => inner.stations.requests.call(at, "POST", "/lock/person", { chain }, { quiet: true })), tookOrRefused, asked.map(String));
+      const answering = answersOf(inner, asked.map((at) => bringPerson(inner, sub, at, { chain })), tookOrRefused, asked.map(String));
       const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
         const took = answers.filter((r) => r._tag === "Success").length;
         if (took > 0) {
@@ -2686,9 +2690,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
         // Refused where it was heard (another device's entry got there first): said so, as the cloud's refusal was.
         // Else none took it (0), or none could be asked (null: they are none, a person's lock no station keeps).
-        const refusedAt = answers.findIndex((r) => r._tag === "Failure" && r.failure.status === 409);
-        const refused = answers[refusedAt];
-        return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(inner, sub, asked[refusedAt], refused.failure)) : Effect.succeed(asked.length === 0 ? null : 0);
+        const refused = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
+        return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(refused.failure)) : Effect.succeed(asked.length === 0 ? null : 0);
       };
       if (within === undefined) return Effect.flatMap(answering, decide);
       // A call a person waits on: as the stations stand at its wait's end, else the way to hear them still, the cloud

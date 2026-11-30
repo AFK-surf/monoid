@@ -513,7 +513,7 @@ function personTold(cloud: Cloud, ws: string | null, viewer: Admitted["viewer"],
     if (!t.on) return [409, { error: AT_ODDS, head: personHead(t.chain), ...off }];
     return [200, { ...off }];
   } catch (e) {
-    return [409, { error: (e as Error).message }];
+    return [409, { error: (e as Error).message, ...(e instanceof PersonFull ? { code: "person_full" } : {}) }];
   }
 }
 
@@ -806,7 +806,8 @@ function onPersonalLock(cloud: Cloud, admitted: Admitted, named: string, endpoin
   }
   if (newest === null) return null;
   const { role, device } = admitPerson(state, who, newest);
-  chains.keep(pin, raw ?? newest, v.workspace);
+  // (the log the workspace's lock binds its person by: never counted against CHAINS_A_PERSON, as in Pion's upsert)
+  chains.keep(pin, raw ?? newest, v.workspace, false, true);
   return { ...admitted, viewer: { ...v, role: lowerRole(role, named), lockId: device } };
 }
 

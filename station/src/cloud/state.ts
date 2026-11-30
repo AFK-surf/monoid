@@ -179,6 +179,8 @@ export function personChainsOf(cloud: Cloud): PersonChains {
   let c = personChains.get(cloud);
   if (c === undefined) {
     personChains.set(cloud, (c = new PersonChains(cloud.data === undefined ? null : join(meshDir(cloud.data), "person-chains.json"))));
+    // (room asked at the machine while the station was not running: granted as it starts)
+    void c.applyResets();
     c.watch((genesis) => {
       const kept = c!.kept(genesis);
       const sub = kept ? personSubOf(kept) : null;
@@ -610,7 +612,7 @@ export class Cloud {
       this.watcher = watch(meshDir(data), { persistent: false }, (_, name) => {
         if (name === "cloud.json" && !this.writing) this.reload();
         if (name === "lock.json" && !this.writing) this.reloadLock();
-        // `lock reset --person`: a person's chains set aside at the machine, applied by this process (`applyResets`)
+        // `lock reset --person`: room for a person's chain asked at the machine, granted by this process (`applyResets`)
         if (name === "person-reset.json") void personChains.get(this)?.applyResets();
       });
       // The watch failing later (macOS turning it down: EMFILE) ends it, not the station.

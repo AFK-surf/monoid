@@ -337,10 +337,18 @@ fn store_person_chain_and_save(
 ) -> Result[Unit, String] {
   let prev_chains = cloud.person_chains
   // A chain of a genesis not kept here, of a person with as many kept as it keeps: refused, never one kept let go for it
-  // (a log a workspace's state is made of, heard there or brought in it, not counted).
+  // (a log a workspace's state is made of, heard there or brought in it, not counted), unless room was granted
+  // (`lock reset --person`), which it uses as it is kept, from a device or a peer alike.
+  let prev_room = cloud.person_chains_room
   if changed && !uncapped && !person_chain_kept(prev_chains, genesis) && !person_needed_here(cloud, genesis, ws, now_secs) {
     match person_sub_of_entries(kept.entries) {
-      Some(sub) => if person_countable(cloud, sub, now_secs) >= PERSON_CHAINS_A_PERSON { return Err(PERSON_FULL) }
+      Some(sub) => if person_countable(cloud, sub, now_secs) >= PERSON_CHAINS_A_PERSON {
+        let room = cloud.person_room_of(sub)
+        if room == 0 {
+          return Err(PERSON_FULL)
+        }
+        cloud.set_person_room(sub, room - 1)
+      }
       None => ()
     }
   }
@@ -437,6 +445,7 @@ fn store_person_chain_and_save(
       cloud.set_person_chains(prev_chains)
       cloud.person_chains_heard = prev_heard
       cloud.person_chains_aside = prev_aside
+      cloud.person_chains_room = prev_room
       Err("failed to persist personal lock chains: " + e)
     }
   }
