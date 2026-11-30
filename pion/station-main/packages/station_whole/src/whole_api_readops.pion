@@ -4217,6 +4217,28 @@ pub fn dispatch_wave17c3a_call_op(
 // 6. Real SQLite + Real FS Production Integration Selftest (`--smoke-w17c3a-sqlite`)
 // ---------------------------------------------------------------------------
 
+/// Load the cached model catalog JSON (`<data_dir>/model-catalog.json`) once per usage sweep.
+pub fn load_model_catalog_json(data_dir : String, sep : String) -> Option[base_codec::Json] {
+  if data_dir.length() == 0 {
+    return None
+  }
+  let path = data_dir + sep + "model-catalog.json"
+  match station_sys::read_file_strict(path) {
+    Ok(raw) => {
+      match base_codec::json_parse(raw.to_string()) {
+        Ok(j) => {
+          match base_codec::json_get(j, "models") {
+            Some(models_j) => Some(models_j)
+            None => Some(j)
+          }
+        }
+        Err(_) => None
+      }
+    }
+    Err(_) => None
+  }
+}
+
 fn load_catalog_for_usage(
   rstate : readops_core::ReaderState,
   data_dir : String,
@@ -4230,23 +4252,9 @@ fn load_catalog_for_usage(
     }
     None => ()
   }
-  if data_dir.length() == 0 {
-    return
-  }
-  let path = data_dir + sep + "models.json"
-  match station_sys::read_file_strict(path) {
-    Ok(raw) => {
-      match base_codec::json_parse(raw.to_string()) {
-        Ok(j) => {
-          match base_codec::json_get(j, "models") {
-            Some(models_j) => readops_local::learn_catalog(rstate, models_j)
-            None => readops_local::learn_catalog(rstate, j)
-          }
-        }
-        Err(_) => ()
-      }
-    }
-    Err(_) => ()
+  match load_model_catalog_json(data_dir, sep) {
+    Some(models_j) => readops_local::learn_catalog(rstate, models_j)
+    None => ()
   }
 }
 
@@ -4626,7 +4634,16 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     }
     _ => return Err("session_usage row missing after keep_session_usage")
   }
-  // P2-1: Custom model catalog price prices a non-default model (`unpricedCalls == 0`).
+  // P2-1 (R4): Load real `<data>/model-catalog.json` once and price a custom catalog model (`unpricedCalls == 0`).
+  let _ = station_sys::write_file_atomic(
+    tmp + "/model-catalog.json",
+    "{\"etag\":\"e-r4\",\"models\":{\"custom-catalog-model-x\":{\"cost\":{\"input\":3.0,\"output\":15.0,\"cacheRead\":0.3}}}}\n".to_bytes(),
+    420,
+  )
+  let disk_catalog = load_model_catalog_json(tmp, "/")
+  if disk_catalog.is_none() {
+    return Err("load_model_catalog_json returned None for real model-catalog.json")
+  }
   match st.db.run(
     "INSERT INTO usage (id, at, session, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u-cat', 1700000002000, 's-other', 'claude', 'custom-catalog-model-x', 1000000, 0, 0, 0, 1000000, 1)",
     [],
@@ -4634,22 +4651,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     Ok(_) => ()
     Err(e) => return Err("insert u-cat failed: " + e.message)
   }
-  let cat_json = base_codec::json_obj([
-    (
-      "custom-catalog-model-x",
-      base_codec::json_obj([
-        (
-          "cost",
-          base_codec::json_obj([
-            ("input", base_codec::json_num(3.0)),
-            ("output", base_codec::json_num(15.0)),
-            ("cacheRead", base_codec::json_num(0.3)),
-          ]),
-        ),
-      ]),
-    ),
-  ])
-  match keep_session_usage(st.db, "/", "s-other", catalog_models=Some(cat_json)) {
+  match keep_session_usage(st.db, "/", "s-other", catalog_models=disk_catalog) {
     Ok(true) => ()
     Ok(false) => return Err("keep_session_usage returned false for catalog-priced s-other")
     Err(e) => return Err("keep_session_usage catalog failed: " + e)
@@ -4658,7 +4660,7 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     Ok(Some(r)) => {
       let ustr = station_store::row_str(r, "usage", "")
       if !ustr.contains("\"unpricedCalls\":0") || !ustr.contains("\"cost\":18") {
-        return Err("catalog pricing not applied to s-other: " + ustr)
+        return Err("catalog pricing from model-catalog.json not applied to s-other: " + ustr)
       }
     }
     _ => return Err("session_usage row missing for s-other")

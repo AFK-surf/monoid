@@ -332,3 +332,16 @@ test "wave_a3b_r3: sessions worker on_changes triggers UsageCounter settle sweep
     None => panic("all-days merged event must flush at 60s")
   }
 }
+
+test "wave_a3b_r4: usage session update refreshes overview without broadcasting bare session SSE event" {
+  let hub = station_api::EventsHub::new("st-r4", station_api::EventKeeps::default())
+  let emitted_events : Array[String] = []
+  hub.on_emit = Some(fn(ev : String, _data : base_codec::Json) -> Unit {
+    emitted_events.push(ev)
+  })
+  notify_usage_session_updated(hub)
+  uc_assert(hub.is_overview_dirty(), "usage session update must mark overview dirty")
+  for i in 0..<emitted_events.length() {
+    uc_assert(emitted_events[i] != "session", "must NEVER emit bare {key} session SSE event to everyone")
+  }
+}

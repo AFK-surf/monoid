@@ -321,6 +321,13 @@ fn WholeDaemonRuntime::stop_threads(self : WholeDaemonRuntime) -> Unit {
   read_client.close()
 }
 
+/// Notify clients that one or more `session_usage` summaries changed after a usage sweep.
+/// NEVER emit a bare `{"key": ...}` `"session"` SSE event to `EventTarget::everyone()` (which would
+/// overwrite the full summary in `core-ts` and leak keys across workspaces); use `overview_changed`.
+fn notify_usage_session_updated(events : station_api::EventsHub) -> Unit {
+  events.overview_changed("session")
+}
+
 /// Handle `bundle.actors.on_changes` from the `--sessions` worker: refresh overview,
 /// schedule usage counter sweeps on session/turn updates, and arm `usage_chat_*` drain.
 fn on_sessions_worker_changes(
@@ -480,6 +487,8 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
           let wall_sys = host_shim::wall_ms()
           let mut earliest_from : Option[Int64] = None
           let mut any_null_from = false
+          let mut any_session_updated = false
+          let sweep_catalog = station_whole::load_model_catalog_json(ctx.data, ctx.sep)
           for si in 0..<sweeps.length() {
             let sw = sweeps[si]
             match sw.from_ms {
@@ -493,16 +502,8 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
               Ok(open_st) => {
                 for ki in 0..<sw.sessions.length() {
                   let sk = sw.sessions[ki]
-                  match station_whole::keep_session_usage(open_st.db, ctx.sep, sk, data_dir=ctx.data) {
-                    Ok(true) => {
-                      let _ = st.core.api.events.emit(
-                        "session",
-                        base_codec::json_obj([("key", base_codec::json_str(sk))]),
-                        station_api::EventTarget::everyone(),
-                        wall_sys,
-                        None,
-                      )
-                    }
+                  match station_whole::keep_session_usage(open_st.db, ctx.sep, sk, catalog_models=sweep_catalog) {
+                    Ok(true) => any_session_updated = true
                     Ok(false) => ()
                     Err(e) => ctx.log("[usage] keep_session_usage(" + sk + ") failed: " + e)
                   }
@@ -510,6 +511,9 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
               }
               Err(e) => ctx.log("[usage] keep_session_usage skipped (store closed): " + e)
             }
+          }
+          if any_session_updated {
+            notify_usage_session_updated(st.core.api.events)
           }
           let merged_from : Option[Int64] = if any_null_from { None } else { earliest_from }
           match st.usage_event_throttle.note(merged_from, now_sys) {
