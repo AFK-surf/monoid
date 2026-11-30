@@ -1,6 +1,6 @@
 ---
 name: stillfail-chats
-description: Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy. Read it before using any of these.
+description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy. Read it before using any of these."
 ---
 
 # Other chats, agents and services

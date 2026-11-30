@@ -50,6 +50,351 @@ pub fn has_all_terms(text : String, words : Array[String]) -> Bool {
   true
 }
 
+let SKILL_MAX_SUBTOKENS : Int = 24
+
+fn is_cjk(cp : Int) -> Bool {
+  (cp >= 0x3400 && cp <= 0x4DBF) ||
+  (cp >= 0x4E00 && cp <= 0x9FFF) ||
+  (cp >= 0xF900 && cp <= 0xFAFF) ||
+  (cp >= 0x20000 && cp <= 0x2FA1F)
+}
+
+fn is_skill_sep(cp : Int) -> Bool {
+  if cp < 0x80 {
+    !((cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A))
+  } else {
+    (cp >= 0x2000 && cp <= 0x206F) || (cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFF00 && cp <= 0xFFEF)
+  }
+}
+
+fn utf8_next_cp(b : Bytes, i : Int) -> (Int, Int) {
+  let n = b.length()
+  let lead = b[i].to_int() & 0xFF
+  if lead < 0x80 {
+    (lead, 1)
+  } else if (lead & 0xE0) == 0xC0 && i + 1 < n {
+    let cp = ((lead & 0x1F) << 6) | (b[i + 1].to_int() & 0x3F)
+    (cp, 2)
+  } else if (lead & 0xF0) == 0xE0 && i + 2 < n {
+    let cp = ((lead & 0x0F) << 12) | ((b[i + 1].to_int() & 0x3F) << 6) | (b[i + 2].to_int() & 0x3F)
+    (cp, 3)
+  } else if (lead & 0xF8) == 0xF0 && i + 3 < n {
+    let cp =
+    ((lead & 0x07) << 18) |
+    ((b[i + 1].to_int() & 0x3F) << 12) |
+    ((b[i + 2].to_int() & 0x3F) << 6) |
+    (b[i + 3].to_int() & 0x3F)
+    (cp, 4)
+  } else {
+    (lead, 1)
+  }
+}
+
+fn push_sub_token(out : Array[String], tok : String) -> Unit {
+  if tok.length() > 0 && out.length() < SKILL_MAX_SUBTOKENS && !contains_str(out, tok) {
+    out.push(tok)
+  }
+}
+
+/// Breaks lowercased query terms into Latin/digit tokens and overlapping CJK bigrams for skill relevance matching.
+pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let keep_single = words.length() == 1
+  let mut wi = 0
+  while wi < words.length() && out.length() < SKILL_MAX_SUBTOKENS {
+    let w = words[wi]
+    let wb = w.to_bytes()
+    let wn = wb.length()
+    let mut word_start = -1
+    let mut word_len = 0
+    let mut cjk_run : Array[String] = []
+    let mut i = 0
+    while i < wn {
+      let (cp, step) = utf8_next_cp(wb, i)
+      if is_cjk(cp) {
+        if word_len >= 2 || (word_len == 1 && keep_single) {
+          push_sub_token(out, w.slice(word_start, i))
+        }
+        word_start = -1
+        word_len = 0
+        cjk_run.push(w.slice(i, i + step))
+      } else if is_skill_sep(cp) {
+        if word_len >= 2 || (word_len == 1 && keep_single) {
+          push_sub_token(out, w.slice(word_start, i))
+        }
+        word_start = -1
+        word_len = 0
+        if cjk_run.length() == 1 {
+          if keep_single {
+            push_sub_token(out, cjk_run[0])
+          }
+        } else if cjk_run.length() >= 2 {
+          let mut ci = 0
+          while ci + 1 < cjk_run.length() {
+            push_sub_token(out, cjk_run[ci] + cjk_run[ci + 1])
+            ci = ci + 1
+          }
+        }
+        cjk_run = []
+      } else {
+        if cjk_run.length() == 1 {
+          if keep_single {
+            push_sub_token(out, cjk_run[0])
+          }
+        } else if cjk_run.length() >= 2 {
+          let mut ci = 0
+          while ci + 1 < cjk_run.length() {
+            push_sub_token(out, cjk_run[ci] + cjk_run[ci + 1])
+            ci = ci + 1
+          }
+        }
+        cjk_run = []
+        if word_start < 0 {
+          word_start = i
+        }
+        word_len = word_len + 1
+      }
+      i = i + step
+    }
+    if word_len >= 2 || (word_len == 1 && keep_single) {
+      push_sub_token(out, w.slice(word_start, wn))
+    }
+    if cjk_run.length() == 1 {
+      if keep_single {
+        push_sub_token(out, cjk_run[0])
+      }
+    } else if cjk_run.length() >= 2 {
+      let mut ci = 0
+      while ci + 1 < cjk_run.length() {
+        push_sub_token(out, cjk_run[ci] + cjk_run[ci + 1])
+        ci = ci + 1
+      }
+    }
+    wi = wi + 1
+  }
+  out
+}
+
+fn str_find_from(hay : String, needle : String, from : Int) -> Int {
+  let hb = hay.to_bytes()
+  let nb = needle.to_bytes()
+  let hn = hb.length()
+  let nn = nb.length()
+  let start = if from < 0 { 0 } else { from }
+  if nn == 0 || start + nn > hn {
+    return -1
+  }
+  let last = hn - nn
+  let mut i = start
+  while i <= last {
+    let mut ok = true
+    let mut j = 0
+    while j < nn {
+      if hb[i + j] != nb[j] {
+        ok = false
+        break
+      }
+      j = j + 1
+    }
+    if ok {
+      return i
+    }
+    i = i + 1
+  }
+  -1
+}
+
+fn tf_cap(haystack : String, needle : String, cap : Int) -> Int {
+  let nlen = needle.to_bytes().length()
+  if nlen == 0 {
+    return 0
+  }
+  let mut pos = 0
+  let mut count = 0
+  while count < cap {
+    let idx = str_find_from(haystack, needle, pos)
+    if idx < 0 {
+      break
+    }
+    count = count + 1
+    pos = idx + nlen
+  }
+  count
+}
+
+fn tf_sat(c : Int) -> Int {
+  if c <= 0 {
+    0
+  } else if c == 1 {
+    10
+  } else if c == 2 {
+    16
+  } else if c == 3 {
+    20
+  } else {
+    22
+  }
+}
+
+fn join_hyphen(words : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < words.length() {
+    if i > 0 {
+      sb.write_string("-")
+    }
+    sb.write_string(words[i])
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+/// Extract the `description` value from a `SKILL.md` YAML frontmatter block, or `""`.
+pub fn skill_front_description(text : String) -> String {
+  if !text.starts_with("---\n") && !text.starts_with("---\r\n") {
+    return ""
+  }
+  let start = if text.starts_with("---\r\n") { 5 } else { 4 }
+  let body = text.slice(start, text.to_bytes().length())
+  let end = body.index_of("\n---")
+  if end < 0 {
+    return ""
+  }
+  let head = body.slice(0, end)
+  let lines = head.split("\n")
+  let mut i = 0
+  while i < lines.length() {
+    let raw = lines[i]
+    let line = if raw.ends_with("\r") { raw.slice(0, raw.to_bytes().length() - 1) } else { raw }
+    if line.starts_with("description:") {
+      let mut v = jscase::trim_white(line.slice(12, line.to_bytes().length()))
+      while v.starts_with("\"") {
+        v = v.slice(1, v.to_bytes().length())
+      }
+      while v.ends_with("\"") && v.to_bytes().length() > 0 {
+        v = v.slice(0, v.to_bytes().length() - 1)
+      }
+      return v
+    }
+    i = i + 1
+  }
+  ""
+}
+
+/// Deterministic integer relevance score for a skill document (0 = not a match), matching `station/src/search/match.ts`.
+pub fn skill_match_score(
+  title : String,
+  description : String,
+  body : String,
+  words : Array[String],
+  sub_tokens : Array[String],
+) -> Int {
+  if words.length() == 0 {
+    return 0
+  }
+  let t = jscase::lower(title)
+  let desc = jscase::lower(description)
+  let b = jscase::lower(body)
+  let mut score = 0
+  if (words.length() == 1 && t == words[0]) || (words.length() > 1 && t == join_hyphen(words)) {
+    score = score + 2000
+  }
+  let mut orig_matched = 0
+  let mut wi = 0
+  while wi < words.length() {
+    let w = words[wi]
+    let in_t = t.index_of(w) >= 0
+    let in_d = desc.length() > 0 && desc.index_of(w) >= 0
+    let bc = tf_cap(b, w, 4)
+    if in_t || in_d || bc > 0 {
+      orig_matched = orig_matched + 1
+      if in_t {
+        score = score + 300
+      }
+      if in_d {
+        score = score + 160
+      }
+      score = score + tf_sat(bc) * 4
+    }
+    wi = wi + 1
+  }
+  let mut sub_matched = 0
+  let mut title_sub_matched = false
+  let mut si = 0
+  while si < sub_tokens.length() {
+    let tok = sub_tokens[si]
+    let in_t = t.index_of(tok) >= 0
+    let in_d = desc.length() > 0 && desc.index_of(tok) >= 0
+    let bc = tf_cap(b, tok, 4)
+    if in_t || in_d || bc > 0 {
+      sub_matched = sub_matched + 1
+      if in_t {
+        title_sub_matched = true
+        score = score + 120
+      }
+      if in_d {
+        score = score + 80
+      }
+      score = score + tf_sat(bc) * 2
+    }
+    si = si + 1
+  }
+  let full_orig = orig_matched == words.length()
+  let min_partial = if sub_tokens.length() <= 2 {
+    1
+  } else {
+    let q = (sub_tokens.length() + 2) / 3
+    if q < 2 { 2 } else { q }
+  }
+  if !full_orig && !title_sub_matched && !(sub_tokens.length() > 0 && sub_matched >= min_partial) {
+    return 0
+  }
+  if full_orig {
+    score = score + 1000
+  }
+  score = score + orig_matched * 400 / words.length()
+  if sub_tokens.length() > 0 {
+    score = score + sub_matched * 300 / sub_tokens.length()
+  }
+  let raw_pen = utf16_len(b) / 2048 * 2
+  let len_penalty = if raw_pen > 80 { 80 } else { raw_pen }
+  let final_score = score - len_penalty
+  if final_score < 1 { 1 } else { final_score }
+}
+
+/// Merge `words` and `sub_tokens` without duplicates for skill excerpting.
+pub fn skill_excerpt_words(words : Array[String], sub_tokens : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let mut i = 0
+  while i < words.length() {
+    out.push(words[i])
+    i = i + 1
+  }
+  let mut j = 0
+  while j < sub_tokens.length() {
+    if !contains_str(out, sub_tokens[j]) {
+      out.push(sub_tokens[j])
+    }
+    j = j + 1
+  }
+  out
+}
+
+fn ref_description(refs : Array[(String, base_codec::Json)]) -> String {
+  let mut i = 0
+  while i < refs.length() {
+    let (rk, rv) = refs[i]
+    if rk == "description" {
+      match rv {
+        base_codec::Json::Str(s) => return s
+        _ => ()
+      }
+    }
+    i = i + 1
+  }
+  ""
+}
+
 fn collapse_whitespace(text : String) -> String {
   let parts = jscase::split_by(jscase::trim_white(text), jscase::is_white_space)
   let sb = StringBuilder::new()
@@ -239,6 +584,7 @@ pub fn SearchResult::to_json(self : SearchResult) -> base_codec::Json {
 }
 
 struct RankedHit {
+  score : Int
   titled : Bool
   at : Option[Int64]
   order : Int
@@ -246,6 +592,9 @@ struct RankedHit {
 }
 
 fn ranked_before(a : RankedHit, b : RankedHit) -> Bool {
+  if a.score != b.score {
+    return a.score > b.score
+  }
   if a.titled != b.titled {
     return a.titled
   }
@@ -281,6 +630,8 @@ pub fn search_pick(
   if words.length() == 0 {
     return Ok(SearchResult::{ groups: [], building: false })
   }
+  let sub_tokens = skill_sub_tokens(words)
+  let skill_ex_words = skill_excerpt_words(words, sub_tokens)
   let clamped_limit = if limit < 1 {
     1
   } else if limit > SEARCH_MAX_LIMIT {
@@ -302,23 +653,51 @@ pub fn search_pick(
       Some(ks) => ks.length() == 0 || contains_str(ks, d.kind)
     }
     if kind_ok && doc_visible(d, asker) {
-      let combined = d.title + "\n" + d.body
-      if has_all_terms(combined, words) {
-        let titled = jscase::lower(d.title).index_of(words[0]) >= 0
+      let mut matched = false
+      let mut score = 0
+      let mut titled = false
+      if d.kind == "skill" {
+        let desc = ref_description(d.ref_fields)
+        score = skill_match_score(d.title, desc, d.body, words, sub_tokens)
+        if score > 0 {
+          matched = true
+          let lt = jscase::lower(d.title)
+          if lt.index_of(words[0]) >= 0 {
+            titled = true
+          } else {
+            let mut si = 0
+            while si < sub_tokens.length() {
+              if lt.index_of(sub_tokens[si]) >= 0 {
+                titled = true
+                break
+              }
+              si = si + 1
+            }
+          }
+        }
+      } else {
+        let combined = d.title + "\n" + d.body
+        if has_all_terms(combined, words) {
+          matched = true
+          titled = jscase::lower(d.title).index_of(words[0]) >= 0
+        }
+      }
+      if matched {
         let excerpt_src = if d.kind == "chat" && has_all_terms(d.title, words) {
           d.title
         } else {
           d.body
         }
+        let ex_words = if d.kind == "skill" { skill_ex_words } else { words }
         let hit = SearchHit::{
           kind: d.kind,
           key: d.key,
           title: d.title,
-          text: make_excerpt(excerpt_src, words),
+          text: make_excerpt(excerpt_src, ex_words),
           at: d.at,
           ref_fields: d.ref_fields,
         }
-        let ranked = RankedHit::{ titled: titled, at: d.at, order: order, hit: hit }
+        let ranked = RankedHit::{ score: score, titled: titled, at: d.at, order: order, hit: hit }
         order = order + 1
         let mut gidx = -1
         let mut gi = 0

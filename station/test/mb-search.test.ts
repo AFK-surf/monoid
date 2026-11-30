@@ -74,6 +74,7 @@ function station() {
   skill(agent, "stillfail-move", "---\ndescription: move plan\n---\n");
   skill(agent, "zeta", "no front plan");
   skill(agent, "alpha", "---\r\ndescription: alpha\r\n---\r\nplan");
+  skill(agent, "sync-guide", "---\ndescription: \"项目记忆：记忆与跨站同步规则\"\n---\nWorkspace 记忆与 Skill 跨站同步，记忆同步三方合并");
   writeFileSync(join(agent, "skills", "bad.md"), "plan");
   skill(join(agent, "workspaces", "W1"), "w1skill", "---\ndescription: W1 plan\n---\n");
   writeFileSync(join(agent, "workspaces", "W1", "MEMORY.md"), "W1 plan memory");
@@ -88,7 +89,7 @@ function station() {
 const askers: Asker[] = [
   { workspace: "W1", home: true, scopes: ["write"] }, { workspace: "W2", home: false, scopes: [] }, { workspace: "*", home: false, scopes: [] },
 ];
-const queries = ["plan", "PLAN agent", "σίσυφος", "i̇stanbul", "οδος", "ας", "kelvinK", "café", "batch", "job", "release", "nothing at all", "   ", "a b c d e f g h i j"];
+const queries = ["plan", "PLAN agent", "记忆 同步", "记忆跨站同步", "deploy missing", "σίσυφος", "i̇stanbul", "οδος", "ας", "kelvinK", "café", "batch", "job", "release", "nothing at all", "   ", "a b c d e f g h i j"];
 const optionSets: { kinds?: string[]; limit?: number; offset?: number; archived?: boolean }[] = [
   {}, { kinds: ["message"], limit: 3, offset: 2 }, { kinds: ["chat"] }, { kinds: ["job"], limit: 5 }, { kinds: ["skill", "memory"] },
   { kinds: ["profile"] }, { archived: true }, { limit: 200, offset: 40 },
