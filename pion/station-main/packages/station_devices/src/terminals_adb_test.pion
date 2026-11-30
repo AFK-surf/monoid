@@ -280,4 +280,31 @@ test "adb displays, door gate_admit, GrantServers reap, PhoneGrants idle timeout
     Some(PhoneFetchLine::Done(p)) => t_assert(p == "/data/user/0/app/a.apk", "path")
     _ => t_assert(false, "unexpected")
   }
+
+  // phone_reached distinguishes missing grant server from unlent phone
+  let not_lent = phone_reached([], None, None)
+  t_assert(not_lent.contains("phone is not lent to this station right now"), "empty serials says not lent")
+  let no_server = phone_reached(
+    [
+      AdbPhoneSerial::{
+        serial: "127.0.0.1:37001",
+        adb: "missing",
+        device: "Pixel 8",
+        message: Some("No adb on this station"),
+      },
+    ],
+    None,
+    None,
+  )
+  t_assert(
+    no_server.contains("phone is lent to this station (Pixel 8 (adb missing: No adb on this station))"),
+    "no_server reports lent phone status",
+  )
+  t_assert(no_server.contains("could not start an adb server for the grant"), "no_server reports server start failure")
+  let ok_reached = phone_reached(
+    [AdbPhoneSerial::{ serial: "127.0.0.1:37001", adb: "connected", device: "Pixel 8", message: None }],
+    Some(41000),
+    None,
+  )
+  t_assert(ok_reached.contains("adb -P 41000 -s 127.0.0.1:37001"), "ok_reached includes grant port and serial")
 }

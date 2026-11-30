@@ -1207,6 +1207,7 @@ pub struct AdbPhoneSerial {
   pub serial : String
   pub adb : String
   pub device : String
+  pub message : Option[String]
 }
 
 pub fn phone_reached(
@@ -1214,12 +1215,28 @@ pub fn phone_reached(
   port : Option[Int],
   display : Option[PhoneDisplay],
 ) -> String {
-  let p = match port {
-    Some(v) => v
-    None => return "Granted, but the phone is not lent to this station right now."
-  }
   if serials.length() == 0 {
     return "Granted, but the phone is not lent to this station right now."
+  }
+  let p = match port {
+    Some(v) => v
+    None => {
+      let details : Array[String] = []
+      let mut i = 0
+      while i < serials.length() {
+        let s = serials[i]
+        let name = if s.device != "" { s.device } else { "phone" }
+        let msg = match s.message {
+          Some(m) => if m != "" { ": " + m } else { "" }
+          None => ""
+        }
+        details.push(name + " (adb " + s.adb + msg + ")")
+        i = i + 1
+      }
+      return "Granted, and the phone is lent to this station (" +
+      join_strings(details, ", ") +
+      "), but this station could not start an adb server for the grant. Check that Android platform-tools (adb) is installed on this station and on PATH, then call phone_use again."
+    }
   }
   let lines : Array[String] = [
     "Granted. Use this chat's adb server, with -P on every adb command (the station's own adb, 5037, does not have the phone):",
