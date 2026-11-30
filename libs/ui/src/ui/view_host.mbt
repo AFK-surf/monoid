@@ -3097,7 +3097,7 @@ fn Ctx::view_picture(self : Ctx, c : @view.Content, x : Double, y : Double, s : 
     // View::image_fades; a GIF that moves going through its frames, each woken for, as an old view's: moving_key)
     None => {
       let frame = self.moving_key(shown, w, h, fit)
-      let fade = c.image_fade && moving_fades(shown, frame)
+      let fade = c.image_fade && moving_fades(shown)
       self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade~, max_px=most, decode_size~)
     }
   }

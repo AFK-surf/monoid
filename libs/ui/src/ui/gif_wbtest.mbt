@@ -1447,7 +1447,7 @@ fn frames_faded_in(old : Bool, key : String) -> Array[(Int, Double)] raise {
     let t = Tester::new(fn(_c) {  }, w=100.0, h=100.0)
     set_view_app(fn(root) {
       root.box(fn(n) {
-        n.width(Is(Some(40.0))).height(Is(Some(30.0))).image(Is(Some((key, "", 4096)))) |> ignore
+        n.width(Is(Some(40.0))).height(Is(Some(30.0))).image(Is(Some((key, "", 4096)))).image_fades(Is(true)) |> ignore
       })
       |> ignore
     })
@@ -1481,7 +1481,7 @@ fn frames_faded_in(old : Bool, key : String) -> Array[(Int, Double)] raise {
 }
 
 ///|
-test "a GIF's frames past its first are drawn whole as each turn comes, never fading in over nothing" {
+test "a GIF's frames are drawn whole as each turn comes, never fading in over nothing" {
   for old in [true, false] {
     let faded = frames_faded_in(old, if old { "mem:fade-old" } else { "mem:fade-tree" })
     assert_eq(faded.length(), 10, msg="old=\{old}")
