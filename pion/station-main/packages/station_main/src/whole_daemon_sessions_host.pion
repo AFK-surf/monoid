@@ -3496,6 +3496,7 @@ pub struct WholeSessionsHostBridge {
   pub mut handover_max_bytes : Int64
   claimed_runner_ids : Map[String, Bool]
   mut next_open_generation : Int
+  actor_open_generations : Map[String, Int]
   mut next_runner_spawn_local : Int64
   told_callbacks : Map[Int, () -> Unit]
   mut next_told_id : Int
@@ -3589,6 +3590,7 @@ pub fn WholeSessionsHostBridge::new(
     handover_max_bytes: station_sessions_host::HANDOVER_MAX_BYTES,
     claimed_runner_ids: Map::new(),
     next_open_generation: 0,
+    actor_open_generations: Map::new(),
     next_runner_spawn_local: 100L,
     told_callbacks: Map::new(),
     next_told_id: 0,
@@ -9181,7 +9183,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     (Some(bundle), Some(a)) => (bundle, a)
     _ => return Err(station_sessions_host::RpcError::simple("actor unavailable after runner ready"))
   }
-  let open_gen = self.alloc_open_generation()
+  let open_gen = self.alloc_open_generation(actor_key)
   let mut is_busy = false
   let mut disposed = false
   let mut req_seq = 0
@@ -9246,7 +9248,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       return
     }
     handshake_settled = true
-    let _ = self.pending_handshakes.remove(proc_n_ref[0])
+    let _ = self.pending_handshakes.remove(open_gen)
     match on_handshake_settled {
       Some(cb) => cb(res)
       None => ()
@@ -9493,7 +9495,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     }
     // timer: bounded async protocol handshake timeout for Codex/ACP cold open (8s)
     self.pending_handshakes.set(
-      proc.n,
+      open_gen,
       PendingHandshake::{
         deadline_ms: host_shim::now_ms() + SESSIONS_RUNNER_SPAWN_TIMEOUT_MS,
         on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out") },
@@ -11707,19 +11709,24 @@ fn WholeSessionsHostBridge::drop_settled_codex_thread(
 }
 
 /// Allocate a strictly increasing per-open generation (1:1 with Node `mb-actor.ts` `nextGeneration()`): reopening the
-/// same actor always gets a fresh generation so late events from a prior open never pass the worker's `is_current`.
-fn WholeSessionsHostBridge::alloc_open_generation(self : WholeSessionsHostBridge) -> Int {
+/// same actor always gets a fresh generation so late events or timed-out handshake responses from a prior open never
+/// pass the worker's `is_current` or overwrite the newer open's SQLite/routing state. Also used as the unique
+/// `pending_handshakes` key across both ACP and Codex opens so they never collide.
+fn WholeSessionsHostBridge::alloc_open_generation(self : WholeSessionsHostBridge, actor_key : String) -> Int {
   self.next_open_generation = self.next_open_generation + 1
-  self.next_open_generation
+  let g = self.next_open_generation
+  self.actor_open_generations.set(actor_key, g)
+  g
 }
 
 /// A thread whose batch its actor channel refused (`post_routed == false`). The session's open turn is ended first,
 /// in SQLite (`end_undelivered_turn`: `ended_at` set, `running = 0`), and its actor told the turn failed under the
 /// generation its open returned (the actor's own `cutOffByRestart` does nothing while it holds a turn). Only once
 /// both sides took it is the thread unmounted (`codex.ts` `forget`) and dropped from the worker's routing
-/// (`codexDrop`). When the SQLite write fails, or the actor channel refuses the compensating `turnEnded`, the route,
-/// its batch and its `turn_from` stay (nothing acknowledged, `keep` unmoved) and the session is quarantined: nothing
-/// new is opened or delivered for it until `repair_quarantined_session` settles both sides.
+/// (`codexDrop`). When the SQLite write fails, or the actor channel refuses the compensating `turnEnded`, the session
+/// is quarantined while keeping `h.threads[tid]` and its pinned `turn_from` (so `keep` never passes its batch), AND
+/// we send `route(on=false, thread=tid)` to the worker so it stops allocating new pending `batches` in memory for
+/// this thread and unblocks shared worker ACK for healthy sibling threads on the same Codex host.
 fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
   self : WholeSessionsHostBridge,
   b : station_sessions_host::SessionsHostBundle,
@@ -11731,20 +11738,23 @@ fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
     None => return
   }
   let key = entry.actor_key
-  // Already quarantined: keep its route and pinned `turn_from` untouched until `repair_quarantined_session` settles
-  // both sides and lifts quarantine.
+  // Already quarantined: ensure worker routing stays off so pending batches stay bounded, and keep host route +
+  // pinned `turn_from` untouched until `repair_quarantined_session` settles both sides and lifts quarantine.
   if self.recovery_quarantined.contains(key) {
+    let _ = b.agents.post_route(h.proc_n, false, Some(tid))
     return
   }
   match (self.end_undelivered_turn)(key) {
     Err(e) => {
       self.quarantine_session(key, "undelivered codex batch and its turn could not be ended: " + e)
+      let _ = b.agents.post_route(h.proc_n, false, Some(tid))
       return
     }
     Ok(_) => ()
   }
   if !post_undelivered_turn_ended(b, key, entry.generation) {
     self.quarantine_session(key, "undelivered codex batch: its actor did not take the turn's end")
+    let _ = b.agents.post_route(h.proc_n, false, Some(tid))
     return
   }
   self.drop_settled_codex_thread(b, h, tid, key)
@@ -12165,9 +12175,21 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
             }
           })
           // Only then each thread's turn from the worker's own thread events (a normal `turn/started` /
-          // `turn/completed` arrives there, never in `lines`): a refused thread keeps its `turn_from` pinned, so a
-          // `turnEnded` it never delivered cannot let the shared `keep` pass its batch.
-          h.apply_thread_events(batch.threads, routing.failed)
+          // `turn/completed` arrives there, never in `lines`): both newly refused threads AND any already-quarantined
+          // thread (whose worker routing is off so its events arrive unbatched without bloating worker `batches`) stay
+          // in `held` so a `turnEnded` never unpins `turn_from` or moves shared `keep` past its unsettled batch.
+          let held = routing.failed.copy()
+          for ti in 0..<batch.threads.length() {
+            let tid = sh_json_str(batch.threads[ti], "thread")
+            if tid.length() == 0 || held.contains(tid) {
+              continue
+            }
+            match h.threads.get(tid) {
+              Some(entry) if !entry.disposed && self.recovery_quarantined.contains(entry.actor_key) => held.push(tid)
+              _ => ()
+            }
+          }
+          h.apply_thread_events(batch.threads, held)
           if routing.failed.length() > 0 {
             for fi in 0..<routing.failed.length() {
               self.fail_undelivered_codex_thread(b, h, routing.failed[fi])
@@ -12378,7 +12400,7 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     base_codec::Json::Obj(_) => init_live
     _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
   }
-  let open_gen = self.alloc_open_generation()
+  let open_gen = self.alloc_open_generation(actor_key)
   let entry = CodexThreadEntry::{
     actor_key: actor_key,
     actor_instance_id: actor.instance_id,
@@ -12401,7 +12423,11 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
   let mut thread_state : HandshakeState = if fresh_open { HandshakeState::WaitOpen } else { HandshakeState::Ready }
   let mut settled = !fresh_open
   let pending_prompts : Array[(String, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
-  let hs_key = host.proc_n * 100000 + entry.generation
+  let open_rpc_id_ref : Array[String] = [""]
+  let hs_key = entry.generation
+  let is_still_current_open = fn() -> Bool {
+    !entry.disposed && self.actor_open_generations.get(actor_key) == Some(entry.generation)
+  }
   let notify_settled = fn(res : Result[Unit, String]) -> Unit {
     if settled {
       return
@@ -12429,6 +12455,10 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     true
   }
   let fail_thread_open = fn(reason : String) -> Unit {
+    if open_rpc_id_ref[0].length() > 0 {
+      let _ = host.pending_thread_opens.remove(open_rpc_id_ref[0])
+      open_rpc_id_ref[0] = ""
+    }
     match thread_state {
       HandshakeState::Failed(_) => return
       _ => ()
@@ -12470,18 +12500,29 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     }
   } else {
     let send_thread_open = fn() -> Unit {
+      if !is_still_current_open() || !(thread_state is HandshakeState::WaitOpen) {
+        return
+      }
       let params_str = match handshake_params_json {
         Some(s) if s.length() > 0 => s
         _ => "{}"
       }
       let open_id = host.alloc_next_id()
+      let open_id_str = open_id.to_string()
       match build_codex_open_frame_with_id(params_str, entry.thread_id.length() > 0, open_id) {
         Ok(frame) => {
+          open_rpc_id_ref[0] = open_id_str
           host.pending_thread_opens.set(
-            open_id.to_string(),
+            open_id_str,
             (
               actor_key,
               fn(res : Result[String, String]) -> Unit {
+                open_rpc_id_ref[0] = ""
+                // Stale guard: a timed-out, disposed, or superseded open MUST NEVER write SQLite, overwrite
+                // `host.threads_by_actor`, or flip `thread_state` back to Ready.
+                if !is_still_current_open() || !(thread_state is HandshakeState::WaitOpen) {
+                  return
+                }
                 match res {
                   Err(emsg) => fail_thread_open(emsg)
                   Ok(assigned_tid) => {
@@ -12516,7 +12557,8 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
             ),
           )
           if !b.agents.post_write(host.proc_n, frame) {
-            let _ = host.pending_thread_opens.remove(open_id.to_string())
+            let _ = host.pending_thread_opens.remove(open_id_str)
+            open_rpc_id_ref[0] = ""
             fail_thread_open("agents.post_write failed on codex thread open")
           }
         }
@@ -12551,10 +12593,13 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     mcp_url: fn() -> Option[String] { mcp_url_opt },
     can_compact: fn() -> Bool { !entry.disposed },
     dispose: fn(done : (Result[Unit, station_sessions_host::RpcError]) -> Unit) -> Unit {
+      let was_current = self.actor_open_generations.get(actor_key) == Some(entry.generation)
       entry.disposed = true
       entry.busy = false
       fail_thread_open("actor closed")
-      let _ = self.codex_actor_host.remove(actor_key)
+      if was_current {
+        let _ = self.codex_actor_host.remove(actor_key)
+      }
       if self.handover_freezing {
         match b.agents.sessions.get(host.proc_n) {
           Some(p) => b.agents.detach_process(p)
@@ -12562,17 +12607,24 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
         }
       } else {
         if entry.thread_id.length() > 0 {
-          let _ = host.threads.remove(entry.thread_id)
-          let _ = b.agents.post_route(host.proc_n, false, Some(entry.thread_id))
-          // (`codex.ts` `forget`: its turn will not be read to its end here, so it no longer holds what is kept)
-          if host.turn_from.contains(entry.thread_id) {
-            host.turn_from.remove(entry.thread_id)
-            if host.reckon(host.read_to) {
-              let _ = b.agents.post_keep(host.proc_n, host.keep)
+          match host.threads.get(entry.thread_id) {
+            Some(cur) if cur.generation == entry.generation => {
+              let _ = host.threads.remove(entry.thread_id)
+              let _ = b.agents.post_route(host.proc_n, false, Some(entry.thread_id))
+              // (`codex.ts` `forget`: its turn will not be read to its end here, so it no longer holds what is kept)
+              if host.turn_from.contains(entry.thread_id) {
+                host.turn_from.remove(entry.thread_id)
+                if host.reckon(host.read_to) {
+                  let _ = b.agents.post_keep(host.proc_n, host.keep)
+                }
+              }
             }
+            _ => ()
           }
         }
-        let _ = host.threads_by_actor.remove(actor_key)
+        if was_current {
+          let _ = host.threads_by_actor.remove(actor_key)
+        }
         // Shared Codex host stays alive while other sessions still have threads on it;
         // terminate ONLY when the last thread is removed!
         if host.threads.length() == 0 && host.pending_thread_opens.length() == 0 {

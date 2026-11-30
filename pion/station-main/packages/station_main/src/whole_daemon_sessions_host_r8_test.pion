@@ -388,3 +388,180 @@ test "w3-a2-r8: an adopted shared codex host has no creation identity; a spawned
   // (`NormalStop` then stops the adopted one only through `stop_adopted_runner_via_socket`, a kernel-proven runner
   // socket, run against live runners by `station/side/pion-station-whole-e2e.test.ts`.)
 }
+
+test "w3-a2-r10: timed-out fresh codex open unregisters its RPC and a late reply never overwrites a newer open" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-reopen")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  let persisted : Array[String] = []
+  let settled1 : Array[String] = []
+  let open1 = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, tid : String) -> Unit { persisted.push(tid) },
+    host,
+    "chat:cx-reopen",
+    "",
+    fresh_open=true,
+    on_handshake_settled=Some(fn(res : Result[Unit, String]) -> Unit {
+      match res {
+        Ok(_) => settled1.push("ok")
+        Err(e) => settled1.push("err:" + e)
+      }
+    }),
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  let gen1 = r8_int(open1, "generation")
+  r8_assert(host.pending_thread_opens.length() == 1, "open 1 registered its RPC")
+  let open1_rpc_id = host.pending_thread_opens.keys()[0]
+  let stale_cb = match host.pending_thread_opens.get(open1_rpc_id) {
+    Some((_, cb)) => cb
+    None => panic("missing cb")
+  }
+  // Trigger handshake timeout for open #1: must unregister pending_thread_opens and fail handshake.
+  match bridge.pending_handshakes.get(gen1) {
+    Some(ph) => (ph.on_timeout)()
+    None => panic("missing pending_handshake for gen1")
+  }
+  r8_assert(!host.pending_thread_opens.contains(open1_rpc_id), "timed-out open unregistered from pending_thread_opens")
+  r8_assert(settled1.length() == 1 && settled1[0].starts_with("err:"), "open 1 timed out")
+  // Open #2 on the SAME actor succeeds and persists `thr-new`.
+  let settled2 : Array[String] = []
+  let open2 = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, tid : String) -> Unit { persisted.push(tid) },
+    host,
+    "chat:cx-reopen",
+    "",
+    fresh_open=true,
+    on_handshake_settled=Some(fn(res : Result[Unit, String]) -> Unit {
+      match res {
+        Ok(_) => settled2.push("ok")
+        Err(e) => settled2.push("err:" + e)
+      }
+    }),
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  let gen2 = r8_int(open2, "generation")
+  r8_assert(gen2 > gen1, "open 2 got a strictly newer generation")
+  let open2_rpc_id = host.pending_thread_opens.keys()[0]
+  let reply2 = "{\"id\":" + open2_rpc_id + ",\"result\":{\"thread\":{\"id\":\"thr-new\"}}}\n"
+  let reply2_bytes = reply2.to_bytes()
+  b.agents.on_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([
+        ("lines", base_codec::json_int(host.proc_n)),
+        ("to", base_codec::json_int64(100L)),
+        (
+          "at",
+          base_codec::json_arr([
+            base_codec::json_arr([
+              base_codec::json_int64(0L),
+              base_codec::json_int64(100L),
+              base_codec::json_int(reply2_bytes.length()),
+            ]),
+          ]),
+        ),
+        ("bytes", base_codec::json_int(reply2_bytes.length())),
+      ]),
+      body: Some(reply2_bytes),
+    },
+  )
+  r8_assert(settled2 == ["ok"], "open 2 settled ok")
+  r8_assert(persisted == ["thr-new"], "open 2 persisted thr-new")
+  r8_assert(host.threads_by_actor.get("chat:cx-reopen") == Some("thr-new"), "threads_by_actor points to thr-new")
+  // Late RPC success reply for timed-out open #1 arrives last (both over wire AND direct callback invocation):
+  // MUST NOT write SQLite, MUST NOT overwrite threads_by_actor, and MUST NOT register thr-stale.
+  let reply1 = "{\"id\":" + open1_rpc_id + ",\"result\":{\"thread\":{\"id\":\"thr-stale\"}}}\n"
+  let reply1_bytes = reply1.to_bytes()
+  b.agents.on_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([
+        ("lines", base_codec::json_int(host.proc_n)),
+        ("to", base_codec::json_int64(200L)),
+        (
+          "at",
+          base_codec::json_arr([
+            base_codec::json_arr([
+              base_codec::json_int64(100L),
+              base_codec::json_int64(200L),
+              base_codec::json_int(reply1_bytes.length()),
+            ]),
+          ]),
+        ),
+        ("bytes", base_codec::json_int(reply1_bytes.length())),
+      ]),
+      body: Some(reply1_bytes),
+    },
+  )
+  stale_cb(Ok("thr-stale"))
+  r8_assert(persisted == ["thr-new"], "late reply did not overwrite SQLite")
+  r8_assert(host.threads_by_actor.get("chat:cx-reopen") == Some("thr-new"), "threads_by_actor still points to thr-new")
+  r8_assert(!host.threads.contains("thr-stale"), "stale thread not mounted")
+  r8_assert(settled1.length() == 1, "open 1 did not flip back to ok")
+}
+
+test "w3-a2-r10: quarantined codex thread turns off worker routing while pinning keep and unblocking healthy sibling" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-1")
+  let _ = r6_actor(bridge, b, "chat:cx-2")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  r8_assert(r6_mount(bridge, host, "chat:cx-1", "thr-1", false) is Ok(_), "mount 1")
+  r8_assert(r6_mount(bridge, host, "chat:cx-2", "thr-2", false) is Ok(_), "mount 2")
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 100L, "thr-1", r6_thread_events("turn/started", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\"}}", 40L, 100L), 1))
+  // Quarantine thread 1: SQLite refuses end_undelivered_turn -> worker MUST be told `route(on=false, thread="thr-1")`
+  // so it stops allocating new pending batches in memory and unblocks shared worker ACK.
+  bridge.end_undelivered_turn = fn(_k : String) -> Result[Int, String] { Err("database is locked") }
+  wire.refuse = fn(l : String) -> Bool { l.starts_with("{\"routed\":") && l.contains("chat:cx-1") }
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 200L, "thr-1", r6_thread_events("turn/completed", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\",\"status\":\"completed\"}}", 150L, 200L), 2))
+  let mut route_off = 0
+  for i in 0..<wire.lines.length() {
+    let l = wire.lines[i]
+    if l.contains("\"route\":") && l.contains("\"on\":false") && l.contains("\"thr-1\"") {
+      route_off = route_off + 1
+    }
+  }
+  r8_assert(route_off >= 1, "quarantining thread 1 sends route(on=false) to bound worker batches")
+  // Now worker emits unbatched events for quarantined thr-1 (since t.routed == false) alongside a routed batch for
+  // healthy thr-2: healthy thr-2 delivers normally while quarantined thr-1's turnEnded STILL leaves keep pinned at 40.
+  wire.refuse = fn(_l : String) -> Bool { false }
+  let before_cx2 = r6_count(wire.lines, "\"chat:cx-2\"")
+  b.agents.on_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([
+        ("lines", base_codec::json_int(host.proc_n)),
+        ("to", base_codec::json_int64(500L)),
+        (
+          "threads",
+          base_codec::json_arr([
+            base_codec::json_obj([
+              ("thread", base_codec::json_str("thr-1")),
+              ("events", r6_thread_events("turn/completed", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\",\"status\":\"completed\"}}", 420L, 450L)),
+            ]),
+            base_codec::json_obj([
+              ("thread", base_codec::json_str("thr-2")),
+              ("events", r6_thread_events("turn/started", "{\"threadId\":\"thr-2\",\"turn\":{\"id\":\"b\"}}", 460L, 500L)),
+              ("batch", base_codec::json_int(3)),
+            ]),
+          ]),
+        ),
+      ]),
+      body: None,
+    },
+  )
+  r8_assert(r6_count(wire.lines, "\"chat:cx-2\"") == before_cx2 + 1, "healthy sibling thread 2 delivered")
+  r8_assert(host.read_to == 500L && host.turn_from.get("thr-1") == Some(40L) && host.keep == 40L, "unbatched turnEnded on quarantined thread never unpins keep")
+}
