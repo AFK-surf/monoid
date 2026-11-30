@@ -28,7 +28,7 @@ export const CHAT_POST = {
     "properties": {
       "to": {
         "type": "string",
-        "description": "CHANNEL/THREAD_TS: the thread attribute of the message you are answering; a Feishu chat_id (oc_…) to begin a conversation there; or a Feishu user's open_id (ou_…) or email to send them a proactive direct message."
+        "description": "CHANNEL/THREAD_TS of the message you answer; or a Feishu chat_id (oc_…), open_id (ou_…) or email."
       },
       "send": {
         "type": "string",
