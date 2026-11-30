@@ -281,6 +281,11 @@ fn on_frame(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   faces_from_env()
   atlas_said.val = Some(h_atlas_generation())
   text_arrive()
+  // (a frame of the atlas's, whatever of it is drawn: built whole, its window's tree painted alone or of its looks
+  // alone. What an earlier frame drew can then be let go of for what comes, and a glyph that found no room in the last
+  // one is drawn as the atlas starts over (none_short); counted in frame_body alone, a still screen drawn again kept
+  // every shelf as drawn from in this frame and a glyph short of room was never drawn)
+  text_frame()
   // (whether nothing came since the frame before to cause anything of this one: no signal set since it ended (what
   // the host's settings, the device and the faces said as this one began among them), no input, nothing from outside,
   // nothing due, the window and its glyphs as they were: sizes_steady.mbt's first frame)
@@ -478,6 +483,7 @@ pub fn frame_offscreen(
   // its size and pixels are the window's, not this frame's).
   atlas_said.val = Some(h_atlas_generation())
   text_arrive()
+  text_frame()
   frame_moment.val = t
   frame_serial.val += 1
   frame_body(g(), w, h, scale, t) |> ignore
@@ -571,7 +577,6 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   c.nav_rest = -1.0
   c.read_back_moved = false
   faces_from_env()
-  text_frame()
   if bench.mode > 0 && c.bench_list != 0 && bench.frames >= 30 {
     c.scroll_list(c.bench_list, bench.speed)
   }

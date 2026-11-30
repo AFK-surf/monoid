@@ -317,9 +317,11 @@ priv struct ViewBlock {
   ground_n : Int
   /// whether its edge is drawn after what it holds (as an old view's box's border over what it holds): its ground then
   /// inside the edge, the edge its own instance (`ring_at`, among its ground's: moved, turned, faded and cut as the
-  /// rest of it is as it is composed, then held till what it holds is drawn: view_paint's rings); -1 none
+  /// rest of it is as it is composed, then held till what it holds is drawn: view_paint's rings); -1 none. `ring_n`
+  /// instances from it, a dashed edge's (View::edge_dashed) one a dash's band
   edge_after : Bool
   ring_at : Int
+  ring_n : Int
   /// its words' instances (from, to; none: 0, 0) cut to its own box as it is composed, within what the frame cuts it by:
   /// one line cut short whose ellipsis has not the room either (what is not cut keeps its own way out of its box, a
   /// ring's, a shadow's), and how big the box is
@@ -1788,6 +1790,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let glass_open : Array[Int] = []
   // (foreground optical lens nodes currently open: (node id, kind==8 header instance index))
   let lens_open : Array[(@view.NodeId, Int)] = []
+  // (an instance taken out from before a lens's header: the header one back with it, as view_ring_take moves what it
+  // heads)
+  let lens_back = fn(k : Int) {
+    for j in 0..<lens_open.length() {
+      let (lid, hdr) = lens_open[j]
+      if hdr > k {
+        lens_open[j] = (lid, hdr - 1)
+      }
+    }
+  }
   let mut nav_scope_gen = 0
   let nav_scope_stack : Array[(@view.NodeId, Int)] = []
   // (what was open and holds not `next` (none: the end) closed, the innermost first: a clip popped, an edge drawn)
@@ -2760,10 +2772,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
       let (held, by) = self.view_ring_take(outer_ring_at)
       rings.push((c.id, held, by))
+      lens_back(outer_ring_at)
     }
-    if ring_at >= 0 && ring_at < self.ninst {
-      let (held, by) = self.view_ring_take(ring_at)
-      rings.push((c.id, held, by))
+    // (each of its edge's instances, from the first: a dashed edge's dashes, each taken where the one before it was)
+    if ring_at >= 0 {
+      for _ in 0..<view_ring_n(c.id) {
+        if ring_at < self.ninst {
+          let (held, by) = self.view_ring_take(ring_at)
+          rings.push((c.id, held, by))
+          lens_back(ring_at)
+        }
+      }
     }
     match nav_veil {
       Some((vx, vy, vw, vh, ink)) => {
@@ -3271,6 +3290,16 @@ fn Ctx::emit_outer_ring(self : Ctx, c : @view.Content, x : Double, y : Double, a
   at
 }
 
+///|
+/// How many instances node `id`'s edge drawn after what it holds is (its block's `ring_n`; one where it has no block).
+fn view_ring_n(id : @view.NodeId) -> Int {
+  match view_blocks.get(id) {
+    Some(b) => if b.ring_n > 1 { b.ring_n } else { 1 }
+    None => 1
+  }
+}
+
+///|
 fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Double, Double), @view.NodeId?, Int)) {
   let held = FixedArray::make(inst_size, 0.0)
   self.inst.blit_to(held, len=inst_size, src_offset=k * inst_size)
@@ -3409,11 +3438,14 @@ fn glyphs_held_drawn() -> Unit {
   let sc = glyphs_held_sc.val
   tree.each_drawn_laid_or_past(
     fn(c, _x, _y, a, _s, _ux, _uy) {
-      if c.id.at == 0 || a <= 0.002 || c.hosted {
+      if c.id.at == 0 || a <= 0.002 {
         return false
       }
+      // (an old view hosted in the tree, kept as a row is (island_rides), drawn again from what it kept while it reads
+      // as it did (island_still), glyphs and all: its glyphs said drawn from as a row's are, the frame a frame of the
+      // atlas's whether it is built or painted alone)
       match ride_kept.get(c.id) {
-        Some(k) if tree.drawn_rev(c.id) <= k.rev => {
+        Some(k) if (if c.hosted { island_still(c.id, g().build_no) } else { tree.drawn_rev(c.id) <= k.rev }) => {
           for g in k.kept {
             glyphs_still(g, sc) |> ignore
           }
@@ -3421,13 +3453,16 @@ fn glyphs_held_drawn() -> Unit {
         }
         _ => ()
       }
+      if c.hosted {
+        return false
+      }
       match view_blocks.get(c.id) {
         Some(b) => glyphs_still(b.kept, sc) |> ignore
         None => ()
       }
       false
     },
-    draws=fn(c) { view_blocks.contains(c.id) },
+    draws=fn(c) { view_blocks.contains(c.id) || ride_kept.contains(c.id) },
   )
 }
 
@@ -3622,19 +3657,39 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
   // (where its edge is drawn after what it holds: its ground stops at the edge's inside, the edge's band left clear, as
   // an old view's box with a border over what it holds draws its ground (scene.mbt's border_over))
   let mut ring_at = -1
+  let mut ring_n = 0
   // (a clear edge too, as a border of no colour: its band left clear, its ring drawn with no colour)
   if ew > 0.0 && edge_after {
+    // (dashed, as an old view's box's `dashed` border over what it holds is (scene.mbt's line_over): its ground whole
+    // under its dashes, their gaps showing it, and they in their own colour; each band of them its own instance, all
+    // held till what it holds is drawn)
+    let dashed = edged && tree.edge_dashed_of(c.id)
     if (ground_c & 0xFFL) != 0L {
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, ew, 0L, 1.0)
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, if dashed { 0.0 } else { ew }, 0L, 1.0)
       notched()
       each()
     }
     ring_at = self.ninst - start
-    // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
-    let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
-    self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
-    notched()
-    each()
+    if dashed {
+      // (one radius for all its dashes: the largest of its corners', as scene.mbt's line_over draws them round a ground
+      // with corners of its own; never each() on them, whose last slot it would take for a corner)
+      let r = match c.corners {
+        Some((tl, tr, br, bl)) => dmax(dmax(tl, tr), dmax(br, bl))
+        None => c.radius
+      }
+      self.emit_dashes(0.0, 0.0, c.w, c.h, r, ew, ec, 1.0)
+    } else {
+      // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
+      let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
+      notched()
+      each()
+    }
+    ring_n = self.ninst - start - ring_at
+    if ring_n <= 0 {
+      ring_at = -1
+      ring_n = 0
+    }
   } else if edged && tree.edge_dashed_of(c.id) {
     // (its edge as dashes round its ground, as an old view's box's `dashed` border: its ground filled alone, then them)
     if (ground_c & 0xFFL) != 0L {
@@ -4014,6 +4069,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     ground_n,
     edge_after,
     ring_at,
+    ring_n,
     cut,
     w: c.w,
     h: c.h,

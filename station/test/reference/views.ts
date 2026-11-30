@@ -19,7 +19,7 @@ import { Refused as HttpError } from "../../src/api/request.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { trim } from "../../../client/core-ts/src/whitespace.ts";
 import * as chatRow from "../../../client/core-ts/src/chat-row.ts";
-import { knownChannel, knownPerson, slackCreator, teamName } from "./slack-known.ts";
+import { knownChannel, knownPerson, slackCreator, teamName, teamOf } from "./slack-known.ts";
 import { log } from "../../src/ops/log.ts";
 import { ANSWER_AFTER, ASKER_BEFORE, CONVERSATION_CARD_LATEST, SYSTEM_CARDS_WAITING, WAITS_ON_JOB, WAITS_ON_LED } from "../../src/store/card-kinds.ts";
 import { type AuthorKind, type Json, type MessageRow, type Store, type ThreadRow, type ThreadSummary, STILLFAIL_SURFACE, takeChars } from "./store.ts";
@@ -778,7 +778,32 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     const tags = t.thread.tags !== undefined && t.thread.tags.length > 0 ? t.thread.tags : from?.thread.tags;
     if (tags !== undefined && tags.length > 0) row.tags = tags;
     row.named = named;
-    row.mineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? [])].filter((p) => p !== null);
+    const collectThreadConnects = (item: Pick<ThreadSummary, "thread" | "sessions">, out: string[]) => {
+      for (const m of item.sessions) if (m.connect !== "" && m.connect !== STILLFAIL_CONNECT) out.push(m.connect);
+      if (item.thread.surface.startsWith("comma:")) {
+        const c = item.thread.surface.slice("comma:".length);
+        if (c !== "") out.push(c);
+      }
+    };
+    const personalCommaOwners = (connects: readonly string[]): Json[] => {
+      const seenConnects = new Set<string>();
+      const seenOwners = new Set<string>();
+      const out: Json[] = [];
+      for (const c of connects) {
+        if (c === "" || c === STILLFAIL_CONNECT || seenConnects.has(c)) continue;
+        seenConnects.add(c);
+        const owner = teamOf(s, c)?.owner;
+        if (!owner || seenOwners.has(owner)) continue;
+        seenOwners.add(owner);
+        const p = creator(owner);
+        if (p !== null) out.push(p);
+      }
+      return out;
+    };
+    const commaConnects: string[] = [];
+    collectThreadConnects(t, commaConnects);
+    if (from !== null) collectThreadConnects(from, commaConnects);
+    row.mineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? []), ...personalCommaOwners(commaConnects)].filter((p) => p !== null);
     row.said = said;
     row.archiveReminderDismissed = false;
     // The decision looked at it (after its agent said all done) and found nothing left to do; with the review on, only
@@ -845,12 +870,34 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     const starter = creator(x.createdBy);
     let lastActiveAt = x.lastActiveAt;
     const mineOf: Json[] = [];
+    const commaConnects: string[] = [];
     for (const mk of ms) {
       const mx = shown.get(mk)!;
       if (mx.lastActiveAt > lastActiveAt) lastActiveAt = mx.lastActiveAt;
       const st = creator(mx.createdBy);
       if (st !== null) mineOf.push(st);
       mineOf.push(...(spoke.get(mk) ?? []));
+      if (mx.connect !== "" && mx.connect !== STILLFAIL_CONNECT) commaConnects.push(mx.connect);
+    }
+    if (from !== null) {
+      for (const m of from.sessions) if (m.connect !== "" && m.connect !== STILLFAIL_CONNECT) commaConnects.push(m.connect);
+      if (from.thread.surface.startsWith("comma:")) {
+        const c = from.thread.surface.slice("comma:".length);
+        if (c !== "") commaConnects.push(c);
+      }
+    }
+    {
+      const seenConnects = new Set<string>();
+      const seenOwners = new Set<string>();
+      for (const c of commaConnects) {
+        if (c === "" || c === STILLFAIL_CONNECT || seenConnects.has(c)) continue;
+        seenConnects.add(c);
+        const owner = teamOf(s, c)?.owner;
+        if (!owner || seenOwners.has(owner)) continue;
+        seenOwners.add(owner);
+        const p = creator(owner);
+        if (p !== null) mineOf.push(p);
+      }
     }
     const peopleArr = ms.length === 1 ? (starter === null ? [] : [starter]) : from !== null && from.summary !== null && from.summary.people.length > 0 ? people(from.summary.people) : starter === null ? [] : [starter];
     const row: Json = {

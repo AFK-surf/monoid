@@ -76,7 +76,7 @@ check_variant beta \
   "fail.still.desktop.beta" \
   "youdid.wtf" \
   "youdid.wtf" \
-  "stillfail-beta,stillfail" \
+  "stillfail-beta" \
   "stillfail-beta" \
   "mac" \
   "MBUI_BETA=1;MBUI_OWN=1"
@@ -94,7 +94,7 @@ check_variant monoid-beta \
   "build.monoid.desktop.beta" \
   "monoid.zone" \
   "monoid.zone" \
-  "monoid-beta,monoid" \
+  "monoid-beta" \
   "monoid-beta" \
   "mac" \
   "MBUI_BETA=1;MBUI_CLOUD=https://app.monoid.build;MBUI_OWN=1;MBUI_PRODUCT=monoid;MBUI_STATION_ID=monoid;MBUI_STATION_LABEL=build.monoid.station;MBUI_STATION_NAME=monoid"
@@ -138,11 +138,11 @@ echo "ok: bash -n mac-app.sh win.sh"
     $'MBUI_UPDATE_FEED=win/mbui\nMBUI_BETA=1'
   check_win_variant stable "fail.still.desktop" "still.fail" "still.fail" "stillfail" "stillfail" \
     $'MBUI_UPDATE_FEED=win\nMBUI_OWN=1'
-  check_win_variant beta "fail.still.desktop.beta" "youdid.wtf" "youdid.wtf" "stillfail-beta" "stillfail-beta,stillfail" \
+  check_win_variant beta "fail.still.desktop.beta" "youdid.wtf" "youdid.wtf" "stillfail-beta" "stillfail-beta" \
     $'MBUI_UPDATE_FEED=win\nMBUI_BETA=1\nMBUI_OWN=1'
   check_win_variant monoid "build.monoid.desktop" "monoid" "monoid" "monoid" "monoid" \
     $'MBUI_UPDATE_FEED=win\nMBUI_CLOUD=https://app.monoid.build\nMBUI_OWN=1\nMBUI_PRODUCT=monoid\nMBUI_STATION_ID=monoid\nMBUI_STATION_NAME=monoid'
-  check_win_variant monoid-beta "build.monoid.desktop.beta" "monoid.zone" "monoid.zone" "monoid-beta" "monoid-beta,monoid" \
+  check_win_variant monoid-beta "build.monoid.desktop.beta" "monoid.zone" "monoid.zone" "monoid-beta" "monoid-beta" \
     $'MBUI_UPDATE_FEED=win\nMBUI_BETA=1\nMBUI_CLOUD=https://app.monoid.build\nMBUI_OWN=1\nMBUI_PRODUCT=monoid\nMBUI_STATION_ID=monoid\nMBUI_STATION_NAME=monoid'
 
   if MBUI_VARIANT=bogus variant 2>/dev/null; then

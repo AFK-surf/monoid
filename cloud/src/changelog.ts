@@ -3,12 +3,12 @@
 // what its version has and what is still to come. Bug reports an entry fixes (`Fixes: FB-<n>`) are marked fixed with
 // it, and once the fix is out on the channel the report came on, the station that sent it is told (POST
 // /v1/feedback/fixed), for its agent to tell the person who reported it.
-import { etagMatches, readText, reply } from "./auth";
+import { clock, etagMatches, readText, reply } from "./auth";
 import { betaOrigin, header } from "./compat";
 import type { Env } from "./env";
 import { sharedRelease } from "./install.ts";
 import { retryRead, unavailable, type ReleaseBucket } from "./releases";
-import { noted, stationSender } from "./tracing";
+import { noted, stationSender, type SpanNotes } from "./tracing";
 
 export type Part = "station" | "web" | "android" | "desktop" | "cloud";
 export type Channel = "stable" | "beta";
@@ -392,17 +392,20 @@ export async function serveChangelog(request: Request, env: Env, ctx?: Pick<Exec
 }
 
 /** Marks the reports the changelog fixes, and gives what has been fixed of a station's reports and is out on their channel. */
-export async function fixedFor(env: Env, station: string, told: string[]): Promise<FixedReport[]> {
+export async function fixedFor(env: Env, station: string, told: string[], notes?: SpanNotes): Promise<FixedReport[]> {
   const dir = env.DIRECTORY.getByName("primary");
   const ttl = changelogCacheSeconds(env);
   const status = ttl > 0 && env.SERVICE_STATUS ? env.SERVICE_STATUS.getByName("primary") : null;
+  const fixesStart = clock.now();
   const fixes = status
     ? await status.changelogFixes(ttl).catch(async (error) => {
         console.error("changelog cache unavailable:", error);
         return changelogFixesOf(await changelog(env.RELEASES));
       })
     : changelogFixesOf(await changelog(env.RELEASES));
+  const dirStart = clock.now();
   const reports = await dir.fixedForStation(station, fixes, told);
+  const releasedStart = clock.now();
   const have: Partial<Record<Channel, PlatformReleases>> = {};
   const fixed: FixedReport[] = [];
   for (const report of reports) {
@@ -418,6 +421,13 @@ export async function fixedFor(env: Env, station: string, told: string[]): Promi
     if (desktopPlatform === "windows") parts.desktop = windows;
     if (out(details, parts)) fixed.push({ ...details, released: parts });
   }
+  const done = clock.now();
+  if (notes) {
+    notes["stillfail.fixed.fixes_ms"] = Math.max(0, dirStart - fixesStart);
+    notes["stillfail.fixed.dir_ms"] = Math.max(0, releasedStart - dirStart);
+    notes["stillfail.fixed.released_ms"] = Math.max(0, done - releasedStart);
+    notes["stillfail.fixed.reports"] = reports.length;
+  }
   return fixed;
 }
 
@@ -432,7 +442,9 @@ export async function serveFixed(request: Request, env: Env): Promise<Response> 
   } catch {
     return reply({ error: "too_large" }, 413);
   }
+  const authStart = clock.now();
   const station = await stationSender(request, env, raw, "station-feedback-fixed-v1");
+  const authMs = Math.max(0, clock.now() - authStart);
   if (!station) return reply({ error: "invalid_session" }, 401);
   let told: string[] = [];
   try {
@@ -441,5 +453,7 @@ export async function serveFixed(request: Request, env: Env): Promise<Response> 
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
-  return reply({ fixed: await fixedFor(env, station, told) });
+  const notes: SpanNotes = { "stillfail.fixed.auth_ms": authMs };
+  const fixed = await fixedFor(env, station, told, notes);
+  return noted(reply({ fixed }), notes);
 }

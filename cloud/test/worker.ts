@@ -177,9 +177,50 @@ export class Directory extends ProductionDirectory {
   failTo(...targets: string[]) {
     this.#failing = new Set(targets);
   }
+  #holdingTarget: string | null = null;
+  #lateSend = new LateOpening();
+  #sentWaiting = new Map<string, ((said: { live: boolean }) => void)[]>();
+  #sentResults = new Map<string, { live: boolean }>();
+  holdSend(target: string) {
+    this.#holdingTarget = target;
+    this.#lateSend.hold();
+  }
+  sendHeld() {
+    return this.#lateSend.held();
+  }
+  letSend() {
+    this.#holdingTarget = null;
+    this.#lateSend.go();
+  }
+  watchSend(target: string) {
+    this.#sentResults.delete(target);
+  }
+  sent(target: string): Promise<{ live: boolean }> {
+    const got = this.#sentResults.get(target);
+    if (got) {
+      this.#sentResults.delete(target);
+      return Promise.resolve(got);
+    }
+    return new Promise<{ live: boolean }>((resolve) => {
+      const list = this.#sentWaiting.get(target) ?? [];
+      list.push(resolve);
+      this.#sentWaiting.set(target, list);
+    });
+  }
   override send(kind: "account" | "station", key: string, body: Delivery) {
-    if (this.#failing.has(`${kind} ${key}`)) return Promise.reject(new Error("network down (test)"));
-    return super.send(kind, key, body);
+    const target = `${kind} ${key}`;
+    if (this.#failing.has(target)) return Promise.reject(new Error("network down (test)"));
+    const answer = super.send(kind, key, body).then((said) => {
+      const waiters = this.#sentWaiting.get(target);
+      if (waiters?.length) {
+        this.#sentWaiting.delete(target);
+        for (const w of waiters) w(said);
+      } else {
+        this.#sentResults.set(target, said);
+      }
+      return said;
+    });
+    return this.#holdingTarget === target ? this.#lateSend.through(answer) : answer;
   }
   /** How many socket openings the Directory has noted (an account's `seen`, a station's `stationConnected`). */
   openings(): number {

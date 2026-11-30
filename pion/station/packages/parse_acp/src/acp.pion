@@ -556,6 +556,14 @@ pub fn kiro_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] 
   }
 }
 
+/// kiro.ts `KiroSession.heard`: whether a notification of Kiro CLI's says its config options changed
+/// (`config_option_update`: its model, its effort), which Node reads.
+pub fn kiro_tunes(message : Option[js_json::JValue]) -> Bool {
+  let update = live_wire::field(live_wire::field(message, "params"), "update")
+  live_wire::is_str(live_wire::field(message, "method"), "session/update") &&
+  live_wire::is_str(live_wire::field(update, "sessionUpdate"), "config_option_update")
+}
+
 /// hermes.ts `hermesUpdate`: Hermes' title is `<tool>: <its input>`, scoped MCP tool renamed.
 pub fn hermes_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
   if !live_wire::is_str(live_wire::field(update, "sessionUpdate"), "tool_call") {
@@ -1111,7 +1119,7 @@ pub fn Session::line_with(
   let meth = live_wire::field(m, "method")
   if live_wire::is_str(meth, "session/update") {
     self.update_with(live_wire::field(m, "params"), now, events, fmt_num)
-    return Said::{ events: events, node: false }
+    return Said::{ events: events, node: self.flavor == "kiro" && kiro_tunes(m) }
   }
   match meth {
     Some(_) => {

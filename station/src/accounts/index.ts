@@ -172,7 +172,7 @@ export type AccountsDeps = {
   /// Copilot's SDK lists every model its GitHub account may use (agents/copilot.ts).
   copilot?: () => { models(profile: Profile): Promise<string[]> } | undefined;
   /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
-  kiro?: () => { models(profile: Profile): Promise<string[]> } | undefined;
+  kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
@@ -1962,18 +1962,27 @@ export class Accounts {
         }
       }
     }
-    if (profile.runtime === "kiro" && (check.state === "ok" || check.state === "unknown") && check.models === null && this.deps.kiro?.()) {
+    // (A subscription's models are listed by its CLI already (profiles.ts): its session is asked all the same, as only
+    // it says the models' effort levels.)
+    if (profile.runtime === "kiro" && (check.state === "ok" || check.state === "unknown") && this.deps.kiro?.()) {
       try {
-        const models = await this.deps.kiro()!.models(profile);
-        if (models.length > 0) {
-          check.models = models;
+        const kiro = this.deps.kiro()!;
+        const catalog = kiro.catalog ? await kiro.catalog(profile) : check.models === null ? { models: await kiro.models(profile) } : null;
+        if (catalog !== null && catalog.models.length > 0) {
+          if (check.models === null) check.models = catalog.models;
+          if (catalog.efforts !== undefined) check.modelEfforts = { kiro: catalog.efforts };
+          if (catalog.defaults !== undefined && Object.keys(catalog.defaults).length > 0) check.modelEffortDefaults = { kiro: catalog.defaults };
           if (check.state === "unknown") {
             check.state = "ok";
-            check.detail = tr(lang, "station.profile.works", { n: models.length });
+            check.detail = tr(lang, "station.profile.works", { n: check.models.length });
           }
         }
       } catch (e) {
-        if (check.state === "unknown") check.models = this.checks.get(id)?.models ?? null;
+        // (its session not opened this time: the levels its models were found to offer stay)
+        const previous = this.checks.get(id);
+        if (check.state === "unknown") check.models = previous?.models ?? null;
+        if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
+        if (previous?.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
         log.warn("accounts", "could not list Kiro models", { profile: id, error: (e as Error).message });
       }
     }
