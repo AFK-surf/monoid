@@ -99,6 +99,10 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
         return
         return
       }
+      if kind == COLD_RESTORE_TOK_TAR_UNPACK || kind == COLD_RESTORE_TOK_ZSTD_UNPACK {
+        st.sessions_host.handle_cold_restore_shell_done(ctx, kind, sid, d)
+        return
+      }
       // TCP port-forward completions (`tcp.open` / `tcp.write` / `tcp.read`).
       if kind == PROXY_TOK_TCP_OPEN {
         self.on_role_proxy_tcp_open_done(ctx, st, kind, sid, d)

@@ -83,7 +83,8 @@ pub fn claude_transcript_at_with(
 }
 
 /// 1:1 with `station/src/agents/claude.ts:136-148` `bringTranscript(home, sessionId, cwd, found)`:
-/// links a transcript found in another project directory into `cwd`'s project directory so `--resume` finds it.
+/// tries hardlink/clone first, falling back to symlink, to place a transcript found in another project directory
+/// into `cwd`'s project directory so `--resume` finds it.
 pub fn claude_bring_transcript_with(
   claude_home : String,
   session_id : String,
@@ -93,6 +94,7 @@ pub fn claude_bring_transcript_with(
   realpath_fn : (String) -> Option[String],
   mkdir_p_fn : (String) -> Bool,
   link_file_fn : (String, String) -> Bool,
+  hardlink_fn : Option[(String, String) -> Bool] = None,
 ) -> Bool {
   let real_cwd = match realpath_fn(cwd) {
     Some(r) if r.length() > 0 => r
@@ -108,6 +110,10 @@ pub fn claude_bring_transcript_with(
     return true
   }
   let _ = mkdir_p_fn(dir)
+  match hardlink_fn {
+    Some(hl) => if hl(found, here) { return true }
+    None => ()
+  }
   link_file_fn(found, here)
 }
 
@@ -521,9 +527,10 @@ pub fn session_tmp_dir_opt(row_cwd : Option[String], row_workspace : String, sep
   Some(nodepath::join(sep, [parent, "tmp"]))
 }
 
-/// Read preset instructions from `<workspace>/.stillfail-preset.json` if present (1:1 with `station/src/sessions/presets.ts:681-722`).
-/// Emits header, dirs/repo/skills, `<folder-instructions>` from `AGENTS.md`/`CLAUDE.md` in `dirs`, and `<preset-instructions>`
-/// even when `instructions` is empty.
+/// Read preset instructions from `<workspace>/.stillfail-preset.json` if present
+/// (1:1 with `station/src/sessions/presets.ts:681-723` `presetCopyOf` + `presetInstructions`).
+/// Validates string `id` and `name`, parses Node object-format `dirs` (`{path, repo?, elsewhere?, guides?, skills?}`),
+/// and renders `<folder-instructions>` from `guides` in the copy rather than re-reading disk.
 pub fn read_preset_instructions_with(
   row_cwd : Option[String],
   workspace : String,
@@ -539,107 +546,152 @@ pub fn read_preset_instructions_with(
     Some(s) if s.trim().length() > 0 => s
     _ => return ""
   }
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(j) => {
-      let name = sh_json_str(j, "name").trim()
-      let instr = sh_json_str(j, "instructions").trim()
-      let repo = sh_json_str(j, "repo").trim()
-      let elsewhere = sh_json_bool(j, "elsewhere")
-      let dirs : Array[String] = []
-      match base_codec::json_get(j, "dirs") {
-        Some(base_codec::Json::Arr(arr)) => {
-          for i in 0..<arr.length() {
-            match arr[i] {
-              base_codec::Json::Str(s) if s.trim().length() > 0 => dirs.push(s.trim())
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      let skills : Array[String] = []
-      match base_codec::json_get(j, "skills") {
-        Some(base_codec::Json::Arr(arr)) => {
-          for i in 0..<arr.length() {
-            match arr[i] {
-              base_codec::Json::Str(s) if s.trim().length() > 0 => skills.push(s.trim())
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      if name.length() == 0 && instr.length() == 0 && dirs.length() == 0 && repo.length() == 0 && skills.length() == 0 {
-        return ""
-      }
-      let parts : Array[String] = []
-      if name.length() > 0 {
-        parts.push("This chat was opened with the preset \"" + name + "\".")
-      }
-      if repo.length() > 0 {
-        if elsewhere {
-          parts.push("Repository: " + repo + " (checked out elsewhere).")
-        } else {
-          parts.push("Repository: " + repo + ".")
-        }
-      }
-      if dirs.length() > 0 {
-        let ds = StringBuilder::new()
-        for i in 0..<dirs.length() {
-          if i > 0 {
-            ds.write_string(", ")
-          }
-          ds.write_string("`")
-          ds.write_string(dirs[i])
-          ds.write_string("`")
-        }
-        parts.push("Working folders in this workspace: " + ds.to_string() + ".")
-      }
-      if skills.length() > 0 {
-        let ss = StringBuilder::new()
-        for i in 0..<skills.length() {
-          if i > 0 {
-            ss.write_string(", ")
-          }
-          ss.write_string("`")
-          ss.write_string(skills[i])
-          ss.write_string("`")
-        }
-        parts.push("Preset skills: " + ss.to_string() + ".")
-      }
-      for di in 0..<dirs.length() {
-        let d = dirs[di]
-        let is_abs_d = d.starts_with("/") || (sep == "\\" && d.length() >= 3 && d.slice(1, 3) == ":\\")
-        let base_dir = if is_abs_d { d } else { nodepath::join(sep, [workspace, d]) }
-        let cand_files = ["AGENTS.md", "CLAUDE.md"]
-        for fi in 0..<cand_files.length() {
-          let fpath = nodepath::join(sep, [base_dir, cand_files[fi]])
-          match read_file_fn(fpath) {
-            Some(content) if content.trim().length() > 0 => {
-              parts.push(
-                "<folder-instructions path=\"" + station_drivers::escape_attr(d + "/" + cand_files[fi]) + "\">\n" + content.trim() + "\n</folder-instructions>",
-              )
-              break
-            }
-            _ => ()
-          }
-        }
-      }
-      if instr.length() > 0 {
-        parts.push("<preset-instructions>\n" + instr + "\n</preset-instructions>")
-      }
-      if parts.length() == 0 {
-        return ""
-      }
-      let out = StringBuilder::new()
-      for pi in 0..<parts.length() {
-        out.write_string("\n\n")
-        out.write_string(parts[pi])
-      }
-      out.to_string()
-    }
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return ""
+  }
+  // 1:1 with `presetCopyOf`: require string `id` and string `name`.
+  let _id = match base_codec::json_get(j, "id") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return ""
+  }
+  let name = match base_codec::json_get(j, "name") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return ""
+  }
+  let instr = match base_codec::json_get(j, "instructions") {
+    Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
+  let dir_lines : Array[String] = []
+  let all_skills : Array[String] = []
+  let guide_lines : Array[String] = []
+  let mut has_elsewhere = false
+  match base_codec::json_get(j, "dirs") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let d = arr[i]
+        let dpath = match base_codec::json_get(d, "path") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => continue
+        }
+        let drepo : Option[String] = match base_codec::json_get(d, "repo") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+          _ => None
+        }
+        let delsewhere : Option[String] = match base_codec::json_get(d, "elsewhere") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+          _ => None
+        }
+        match delsewhere {
+          None => {
+            let repo_note = match drepo {
+              Some(r) => " (a clone of " + r + ": change it in a worktree of your own with `stillfail worktree add --detach`, as with any repository)"
+              None => ""
+            }
+            dir_lines.push("  - " + dpath + repo_note)
+          }
+          Some(ew) => {
+            has_elsewhere = true
+            match drepo {
+              Some(r) =>
+              dir_lines.push(
+                "  - " + r + ": this station's clone of it (in the repository cache; clone it there if it is not yet), a worktree of your own to change it with `stillfail worktree add --detach` (on " + ew + " it is " + dpath + ")",
+              )
+              None =>
+              dir_lines.push(
+                "  - " + dpath + " on station " + ew + ": read it there with the station tools (station_task, station_file), not copied here",
+              )
+            }
+          }
+        }
+        match base_codec::json_get(d, "skills") {
+          Some(base_codec::Json::Arr(sarr)) => {
+            for si in 0..<sarr.length() {
+              match sarr[si] {
+                base_codec::Json::Str(sk) if sk.length() > 0 => all_skills.push(sk)
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        match base_codec::json_get(d, "guides") {
+          Some(base_codec::Json::Arr(garr)) => {
+            for gi in 0..<garr.length() {
+              let g = garr[gi]
+              let gfile = match base_codec::json_get(g, "file") {
+                Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+                _ => continue
+              }
+              let gtext = match base_codec::json_get(g, "text") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => continue
+              }
+              let gwhole = match base_codec::json_get(g, "whole") {
+                Some(base_codec::Json::Bool(b)) => b
+                _ => true
+              }
+              let gpath = nodepath::join(sep, [dpath, gfile])
+              guide_lines.push("<folder-instructions path=\"" + gpath + "\">")
+              guide_lines.push(gtext)
+              if !gwhole {
+                guide_lines.push("(only its start: read the rest there)")
+              }
+              guide_lines.push("</folder-instructions>")
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let lines : Array[String] = [
+    "",
+    "",
+    "This chat was opened with the preset \"" + name + "\": what people set up for this kind of work. It does not change for this chat.",
+  ]
+  if dir_lines.length() > 0 {
+    lines.push(
+      "- The directories it works with (no need to ask which; you still run in your session workspace and may go anywhere):",
+    )
+    for i in 0..<dir_lines.length() {
+      lines.push(dir_lines[i])
+    }
+    if all_skills.length() > 0 {
+      let skb = StringBuilder::new()
+      for i in 0..<all_skills.length() {
+        if i > 0 {
+          skb.write_string(", ")
+        }
+        skb.write_string(all_skills[i])
+      }
+      lines.push(
+        "  Their skills are linked into your workspace (.claude/skills, .agents/skills): " + skb.to_string() + "; use them as your own.",
+      )
+    }
+    for i in 0..<guide_lines.length() {
+      lines.push(guide_lines[i])
+    }
+    if has_elsewhere {
+      lines.push("  For those on other stations, read their AGENTS.md, CLAUDE.md and skills there before the first task.")
+    }
+  }
+  if instr.length() > 0 {
+    lines.push("- What people want of chats with this preset (theirs to change, not yours):")
+    lines.push("<preset-instructions>")
+    lines.push(instr)
+    lines.push("</preset-instructions>")
+  }
+  let out = StringBuilder::new()
+  for i in 0..<lines.length() {
+    if i > 0 {
+      out.write_string("\n")
+    }
+    out.write_string(lines[i])
+  }
+  out.to_string()
 }
 
 /// Canonical `node.open` reply object (1:1 with `station/src/sessions/mb-actor.ts:1175` + `actor.ts:561`).
@@ -798,63 +850,294 @@ pub fn restore_cold_archive_with(
   Ok(true)
 }
 
-/// Build `/bin/sh` args for cold archive restore (R3 P0):
-/// - Zero unguarded pipes (POSIX `/bin/sh` lacks `pipefail`; macOS `bsdtar -xf -` exits 0 on empty stdin).
-/// - Explicitly verifies `zstd -dc --` exit code, non-empty tar output, and `tar -xf` exit code into sibling
-///   staging dir `workspace.restoring`.
-/// - Overlays existing live files (`workspace.retiring`, `workspace.restored-old`, `workspace`) on top of
-///   staging so newer files written while archived are NEVER overwritten, then atomically swaps into `workspace`.
-pub fn build_cold_archive_restore_args(
-  archive_path : String,
-  workspace : String,
+pub let ARCHIVE_WORKTREE_LOCK_PREFIX : String = "still.fail archived workspace: "
+
+/// 1:1 with `station/src/sessions/cold.ts:366-388` `isCold`:
+/// true when `<room>/cold`, `<room>/workspace.tar.zst`, `<room>/workspace-locks.json` exists,
+/// OR any current-runtime-session logical `.jsonl` transcript is missing while its `.jsonl.zst` exists.
+pub fn is_cold_room_with(
   room : String,
-) -> Array[String] {
-  let script = "set -eu\n" +
-  "archive=\"$1\"\n" +
-  "workspace=\"$2\"\n" +
-  "room=\"$3\"\n" +
-  "stage=\"$room/workspace.restoring\"\n" +
-  "old=\"$room/workspace.restored-old\"\n" +
-  "retiring=\"$room/workspace.retiring\"\n" +
-  "tmp_tar=\"$room/workspace.restoring.tar.$$\"\n" +
-  "cleanup() { rm -f \"$tmp_tar\"; }\n" +
-  "trap cleanup EXIT HUP INT TERM\n" +
-  "rm -rf \"$stage\" \"$room\"/workspace.restoring.tar.*\n" +
-  "mkdir -p \"$stage\"\n" +
-  "chmod 700 \"$stage\"\n" +
-  "if ! zstd -dc -- \"$archive\" > \"$tmp_tar\"; then\n" +
-  "  rm -rf \"$stage\" \"$tmp_tar\"\n" +
-  "  exit 1\n" +
-  "fi\n" +
-  "if [ ! -s \"$tmp_tar\" ]; then\n" +
-  "  rm -rf \"$stage\" \"$tmp_tar\"\n" +
-  "  exit 1\n" +
-  "fi\n" +
-  "if ! tar -xf \"$tmp_tar\" -C \"$stage\"; then\n" +
-  "  rm -rf \"$stage\" \"$tmp_tar\"\n" +
-  "  exit 1\n" +
-  "fi\n" +
-  "rm -f \"$tmp_tar\"\n" +
-  "for live in \"$retiring\" \"$old\" \"$workspace\"; do\n" +
-  "  if [ -d \"$live\" ]; then\n" +
-  "    cp -RPpf \"$live/.\" \"$stage/\"\n" +
-  "  fi\n" +
-  "done\n" +
-  "rm -rf \"$old\"\n" +
-  "if [ -e \"$workspace\" ]; then\n" +
-  "  mv \"$workspace\" \"$old\"\n" +
-  "fi\n" +
-  "if ! mv \"$stage\" \"$workspace\"; then\n" +
-  "  if [ -e \"$old\" ] && [ ! -e \"$workspace\" ]; then\n" +
-  "    mv \"$old\" \"$workspace\" || true\n" +
-  "  fi\n" +
-  "  exit 1\n" +
-  "fi\n" +
-  "rm -rf \"$retiring\" \"$old\"\n"
-  ["-c", script, "--", archive_path, workspace, room]
+  sep : String,
+  current_transcript_paths : Array[String],
+  exists_fn : (String) -> Bool,
+) -> Bool {
+  if exists_fn(nodepath::join(sep, [room, "cold"]))
+  || exists_fn(nodepath::join(sep, [room, "workspace.tar.zst"]))
+  || exists_fn(nodepath::join(sep, [room, "workspace-locks.json"])) {
+    return true
+  }
+  for i in 0..<current_transcript_paths.length() {
+    let p = current_transcript_paths[i]
+    if p.length() > 0 && !exists_fn(p) && exists_fn(p + ".zst") {
+      return true
+    }
+  }
+  false
 }
 
-/// Finalize a cold archive restore exit (R3 P0): only unlink `archive_path` and `cold_marker`
+/// 1:1 with `station/src/sessions/archive.ts:381-389` `unlockWorktrees(room)`:
+/// removes each worktree `.git/worktrees/<name>/locked` file whose contents match this room's marker,
+/// then removes `<room>/workspace-locks.json`.
+pub fn unlock_worktrees_with(
+  room : String,
+  sep : String,
+  read_file_fn : (String) -> Option[String],
+  unlink_fn : (String) -> Bool,
+) -> Unit {
+  let locks_path = nodepath::join(sep, [room, "workspace-locks.json"])
+  let raw = match read_file_fn(locks_path) {
+    Some(s) if s.length() > 0 => s
+    _ => return
+  }
+  let marker = ARCHIVE_WORKTREE_LOCK_PREFIX + room + "\n"
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Str(locked) if locked.length() > 0 => {
+            match read_file_fn(locked) {
+              Some(content) if content == marker => {
+                let _ = unlink_fn(locked)
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let _ = unlink_fn(locks_path)
+}
+
+/// Build JSON args for Rust `client/shell` `tar.unpack` (`{"path": archive, "dest": stage}`).
+pub fn build_tar_unpack_args_json(archive_path : String, stage_dir : String) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("path", base_codec::json_str(archive_path)),
+      ("dest", base_codec::json_str(stage_dir)),
+    ]),
+  )
+}
+
+/// Build JSON args for Rust `client/shell` `zstd.check` transcript restore (`{"path": source_zst, "into": temp_path}`).
+pub fn build_zstd_restore_args_json(source_zst : String, temp_path : String) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("path", base_codec::json_str(source_zst)),
+      ("into", base_codec::json_str(temp_path)),
+    ]),
+  )
+}
+
+/// Parse `{"refused": [[path, target], ...]}` returned by Rust `client/shell` `tar.unpack`.
+pub fn parse_tar_unpack_refused(json_str : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  if json_str.length() == 0 {
+    return out
+  }
+  match base_codec::json_parse(json_str) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "refused") {
+        Some(base_codec::Json::Arr(arr)) => {
+          for i in 0..<arr.length() {
+            match arr[i] {
+              base_codec::Json::Arr(pair) if pair.length() >= 2 => {
+                match (pair[0], pair[1]) {
+                  (base_codec::Json::Str(p), base_codec::Json::Str(t)) if p.length() > 0 => out.push((p, t))
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Collect current-runtime-session logical `.jsonl` transcript paths that have a packed `.jsonl.zst`
+/// counterpart (and no live `.jsonl` yet), returning `(source_zst, temp_restoring, target_jsonl)` triples.
+pub fn collect_current_session_packed_transcripts_with(
+  data_dir : String,
+  claude_home_opt : Option[String],
+  runtime : String,
+  cwd : String,
+  rsid_opt : Option[String],
+  sep : String,
+  realpath_fn : (String) -> Option[String],
+  read_dir_fn : (String) -> Option[Array[String]],
+  exists_fn : (String) -> Bool,
+) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add_if_packed = fn(logical : String) -> Unit {
+    if logical.length() == 0 || seen.contains(logical) {
+      return
+    }
+    seen.set(logical, true)
+    let src = logical + ".zst"
+    if !exists_fn(logical) && exists_fn(src) {
+      let temp = logical + ".restoring"
+      out.push((src, temp, logical))
+    }
+  }
+  let rsid = match rsid_opt {
+    Some(s) if s.trim().length() > 0 => s.trim()
+    _ => return out
+  }
+  // 1. Station-owned transcript path (`<data>/transcripts/<rsid>.jsonl`).
+  add_if_packed(nodepath::join(sep, [data_dir, "transcripts", rsid + ".jsonl"]))
+  // 2. Claude Code project transcripts (`<claude_home>/projects/<slug>/<rsid>.jsonl` + subagents).
+  if runtime == "claude" {
+    match claude_home_opt {
+      Some(ch) if ch.length() > 0 => {
+        let projects_dir = nodepath::join(sep, [ch, "projects"])
+        let real_cwd = match realpath_fn(cwd) {
+          Some(r) if r.length() > 0 => r
+          _ => cwd
+        }
+        let slugs : Array[String] = []
+        match claude_project_slug_for_cwd(real_cwd) {
+          Some(sl) => slugs.push(sl)
+          None => ()
+        }
+        match read_dir_fn(projects_dir) {
+          Some(entries) => {
+            for i in 0..<entries.length() {
+              let e = entries[i]
+              if e.length() > 0 && !slugs.contains(e) {
+                slugs.push(e)
+              }
+            }
+          }
+          None => ()
+        }
+        for si in 0..<slugs.length() {
+          let pdir = nodepath::join(sep, [projects_dir, slugs[si]])
+          add_if_packed(nodepath::join(sep, [pdir, rsid + ".jsonl"]))
+          let sub_dir = nodepath::join(sep, [pdir, rsid, "subagents"])
+          match read_dir_fn(sub_dir) {
+            Some(subs) => {
+              for ji in 0..<subs.length() {
+                let sf = subs[ji]
+                if sf.ends_with(".jsonl.zst") {
+                  let logical_name = station_connects::str_slice(sf, 0, sf.length() - 4)
+                  add_if_packed(nodepath::join(sep, [sub_dir, logical_name]))
+                }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+pub let CLAUDE_TOKEN_MARGIN_MS : Int64 = 300000L
+
+/// Per-handle credential lease for `node.outlived` (1:1 with `agy.ts:1335` & `claude.ts:572`).
+pub struct HandleOutlivedLease {
+  pub runtime : String
+  pub agy_lease : Option[station_drivers::CredentialLease]
+  pub claude_tui : Bool
+  pub claude_machine_expires_ms : Option[Int64]
+}
+
+/// 1:1 with `accounts/index.ts:247`: `p.share?.borrowed === true`.
+pub fn profile_is_borrowed_json(prof_json : base_codec::Json) -> Bool {
+  match base_codec::json_get(prof_json, "share") {
+    Some(sh) => sh_json_bool(sh, "borrowed")
+    None => false
+  }
+}
+
+/// Read real `signInUntil` / `expiresAt` ms from a profile JSON `share` object (if present and > 0).
+pub fn profile_share_expires_at_ms(prof_json : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(prof_json, "share") {
+    Some(sh) => {
+      for k in ["expiresAt", "signInUntil", "expires_at"] {
+        match base_codec::json_get(sh, k) {
+          Some(base_codec::Json::Num(v, _)) if v > 0.0 => return Some(v.to_int64())
+          _ => ()
+        }
+      }
+      None
+    }
+    None => None
+  }
+}
+
+/// Build a `HandleOutlivedLease` for `node.outlived` (1:1 with `agy.ts:1323-1337` & `claude.ts:572-574`):
+/// - Only `agy` (borrowed with known `signInUntil`) and `claude` TUI (with known `machineExpires`) can outlive;
+/// - Never fabricates `started_ms + AGY_LENT_RENEW_MS` (which would expire immediately on open).
+pub fn build_handle_outlived_lease(
+  runtime : String,
+  profile_id : String,
+  is_borrowed : Bool,
+  agy_sign_in_until_ms : Option[Int64],
+  claude_tui : Bool,
+  claude_machine_expires_ms : Option[Int64],
+  opened_at_ms : Int64,
+) -> HandleOutlivedLease {
+  if runtime == "agy" && is_borrowed {
+    let agy_l = match agy_sign_in_until_ms {
+      Some(until_ms) if until_ms > 0L =>
+      Some(station_drivers::agy_credential_lease(profile_id, Some(until_ms), Some(opened_at_ms)))
+      _ => None
+    }
+    HandleOutlivedLease::{
+      runtime: runtime,
+      agy_lease: agy_l,
+      claude_tui: false,
+      claude_machine_expires_ms: None,
+    }
+  } else if runtime == "claude" && claude_tui {
+    HandleOutlivedLease::{
+      runtime: runtime,
+      agy_lease: None,
+      claude_tui: true,
+      claude_machine_expires_ms: claude_machine_expires_ms,
+    }
+  } else {
+    HandleOutlivedLease::{
+      runtime: runtime,
+      agy_lease: None,
+      claude_tui: false,
+      claude_machine_expires_ms: None,
+    }
+  }
+}
+
+/// Evaluate `node.outlived` against `now_ms` (1:1 with `agy.ts:1335` & `claude.ts:572`).
+pub fn eval_handle_outlived(lease : HandleOutlivedLease, now_ms : Int64) -> Bool {
+  if lease.runtime == "agy" {
+    match lease.agy_lease {
+      Some(l) => station_drivers::agy_lease_outlived(l, now_ms)
+      None => false
+    }
+  } else if lease.runtime == "claude" {
+    if !lease.claude_tui {
+      return false
+    }
+    match lease.claude_machine_expires_ms {
+      Some(exp) => exp - now_ms < CLAUDE_TOKEN_MARGIN_MS
+      None => false
+    }
+  } else {
+    false
+  }
+}
+
+/// Finalize a cold archive restore exit (R3/R4 P0): only unlink `archive_path` and `cold_marker`
 /// when exit code is 0 AND `workspace` is confirmed in place as a directory.
 pub fn finish_cold_archive_restore_exit(
   exit_code : Int,

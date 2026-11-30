@@ -1228,6 +1228,7 @@ pub fn prepare_runtime_prespawn_files_with(
   realpath_fn~ : (String) -> Option[String] = fn(p : String) -> Option[String] { Some(p) },
   read_dir_fn~ : (String) -> Option[Array[String]] = fn(_d : String) -> Option[Array[String]] { None },
   link_file_fn~ : Option[(String, String) -> Bool] = None,
+  hardlink_fn~ : Option[(String, String) -> Bool] = None,
 ) -> Result[Unit, String] {
   let ph = profile.home.trim()
   if ph.length() > 0 {
@@ -1291,7 +1292,17 @@ pub fn prepare_runtime_prespawn_files_with(
             }
             match claude_transcript_at_with(claude_home, r, spec.cwd, sep, realpath_fn, is_file_fn, read_dir_fn) {
               Some(found) => {
-                let _ = claude_bring_transcript_with(claude_home, r, spec.cwd, found, sep, realpath_fn, mkdir_p_fn, link_f)
+                let _ = claude_bring_transcript_with(
+                  claude_home,
+                  r,
+                  spec.cwd,
+                  found,
+                  sep,
+                  realpath_fn,
+                  mkdir_p_fn,
+                  link_f,
+                  hardlink_fn=hardlink_fn,
+                )
               }
               None => return Err("no Claude transcript " + r)
             }
@@ -1424,9 +1435,21 @@ pub fn prepare_runtime_prespawn_files(
     spec,
     sep,
     fn(p : String) -> Bool { station_sys::mkdir_p(p) },
-    fn(p : String) -> Bool { stat_raw_has_type(station_sys::stat_raw(p), "file") },
+    fn(p : String) -> Bool {
+      if kind is station_drivers::RuntimeKind::Claude {
+        stat_raw_has_type(station_sys::stat_raw(p), "file")
+      } else {
+        stat_raw_has_type(station_sys::lstat_raw(p), "file")
+      }
+    },
     fn(_home : String, _r : String) -> Bool { false },
-    fn(p : String) -> Bool { stat_raw_has_type(station_sys::stat_raw(p), "dir") },
+    fn(p : String) -> Bool {
+      if kind is station_drivers::RuntimeKind::Claude {
+        stat_raw_has_type(station_sys::stat_raw(p), "dir")
+      } else {
+        stat_raw_has_type(station_sys::lstat_raw(p), "dir")
+      }
+    },
     fn(p : String, data : Bytes) -> Bool { station_sys::write_file_atomic(p, data, mode=384) },
     fn(p : String) -> Bool { station_sys::unlink(p) },
     fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=true) },
@@ -1439,6 +1462,12 @@ pub fn prepare_runtime_prespawn_files(
     },
     read_dir_fn=fn(d : String) -> Option[Array[String]] { station_sys::read_dir(d) },
     link_file_fn=Some(fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=false) }),
+    hardlink_fn=Some(fn(src : String, dst : String) -> Bool {
+      match station_sys::clone_file_only(src, dst, true) {
+        Ok(_) => true
+        Err(_) => false
+      }
+    }),
   )
 }
 

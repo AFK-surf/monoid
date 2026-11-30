@@ -21,6 +21,7 @@ import "builders_core"
 import "host_shim"
 import "http1"
 import "nodepath"
+import "readops_core"
 import "station_api"
 import "station_http"
 import "station_jobs"
@@ -2576,228 +2577,248 @@ pub fn smoke_sessions_host_a3a_r2_sqlite() -> Result[Unit, String] {
     }
     None => return fail("#jobs-1 lookup_job_by_token_db missing")
   }
-  // 9. R3 P0 & P1: Real `/bin/sh` + `zstd`/`tar` cold archive restore & live `cancel_pending_cold_restore`
-  if station_sys::lstat_raw("/bin/sh") is Some(_) {
-    let base_dir = "/tmp/sf-r3-cold-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
-    let run_sh = fn(ev_id : Int64, args : Array[String], env_opt : Option[Array[String]], cwd : String) -> Result[Int, String] {
-      let opts = station_sys::SpawnOptions::{
-        program: "/bin/sh",
-        args: args,
-        env: env_opt,
-        cwd: cwd,
-        new_pgid: true,
-        strip_malloc_space_efficient: true,
-        pipe_stdin: false,
-        pipe_stdout: false,
-        pipe_stderr: false,
+  // 9. R4 P0-1, P1-2, P1-4, P1-6, P1-7 & P2-4: Real `libstillfail_shell.a` (`tar.unpack` + `zstd.check` under empty PATH=""),
+  //    `readops_core::delivery_card_state` system-card exclusion, `runtime_sessions (profile, runtime)`, and `deps.toolsUnreachable`/`toolsReached`.
+  {
+    let base_dir = "/tmp/sf-r4-cold-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
+    let orig_path = station_sys::env_get("PATH")
+    let cleanup_r4 = fn() -> Unit {
+      match orig_path {
+        Some(p) => {
+          let _ = station_sys::env_set("PATH", p)
+        }
+        None => {
+          let _ = station_sys::env_unset("PATH")
+        }
       }
-      let ch = match station_sys::proc_spawn(ev_id, opts) {
-        Ok(c) => c
-        Err(e) => return Err("r3 proc_spawn failed: " + e)
+      let _ = remove_tree_os(base_dir, "/")
+    }
+    let r4_fail = fn(msg : String) -> Result[Unit, String] {
+      cleanup_r4()
+      fail(msg)
+    }
+    // Clear PATH completely to prove cold restore has ZERO dependency on external `zstd`/`tar`/`/bin/sh`!
+    let _ = station_sys::env_set("PATH", "")
+    let _ = station_sys::mkdir_p(base_dir + "/shell")
+    let _ = station_sys::mkdir_p(base_dir + "/room1/workspace")
+    let _ = station_sys::mkdir_p(base_dir + "/room2/workspace")
+    let _ = station_sys::mkdir_p(base_dir + "/src")
+    let _ = station_sys::mkdir_p(base_dir + "/wt")
+    let _ = station_sys::mkdir_p(base_dir + "/data/transcripts")
+    let started_here = if !host_shim::shell_active() {
+      host_shim::start(base_dir + "/shell", false)
+    } else {
+      false
+    }
+    let shell_call_sync = fn(call_id : Int64, op : String, args_json : String) -> Result[String, String] {
+      if !host_shim::shell_active() {
+        return Err("shell not active")
       }
-      // timer: bounded smoke test wait for cold restore child exit
+      host_shim::shell_call(call_id, op, args_json, None)
+      // timer: bounded smoke test wait for libstillfail_shell.a completion
       let deadline = host_shim::now_ms() + 10000L
       while true {
         let rem = deadline - host_shim::now_ms()
         if rem <= 0L {
-          let _ = ch.kill(station_sys::SIG_KILL, true)
-          let _ = ch.close()
-          return Err("r3 child timed out")
+          return Err(op + " timed out")
         }
         let step = if rem < 100L { rem } else { 100L }
         match host_shim::wait(step) {
-          Some(host_shim::HostEvent::Sys(id, payload)) if id == ev_id => {
-            match station_sys::decode_sys_event(payload) {
-              Some(station_sys::SysEvent::ProcExit(es)) => {
-                let _ = ch.close()
-                return Ok(es.code)
-              }
-              _ => ()
+          Some(host_shim::HostEvent::ShellDone(d)) if d.id == call_id => {
+            if d.error.length() > 0 {
+              return Err(d.error)
             }
+            return Ok(d.json)
           }
           _ => ()
         }
       }
       Err("unreachable")
     }
-    let cleanup_r3 = fn() -> Unit {
-      let _ = run_sh(990099L, ["-c", "rm -rf -- \"$1\"", "--", base_dir], None, "/tmp")
-    }
-    let r3_fail = fn(msg : String) -> Result[Unit, String] {
-      cleanup_r3()
-      fail(msg)
-    }
-    let _ = station_sys::mkdir_p(base_dir + "/bin")
-    let _ = station_sys::mkdir_p(base_dir + "/room1/workspace")
-    let _ = station_sys::mkdir_p(base_dir + "/room2/workspace")
-    let _ = station_sys::mkdir_p(base_dir + "/room3/workspace")
-    let _ = station_sys::mkdir_p(base_dir + "/src")
-    // Case A: Corrupt archive with macOS `bsdtar`-compatible tar shim (exits 0 on empty stdin) MUST fail closed!
-    let tar_shim = "#!/bin/sh\n" +
-    "for a in \"$@\"; do\n" +
-    "  if [ \"$a\" = \"-\" ]; then\n" +
-    "    buf=$(cat)\n" +
-    "    if [ -z \"$buf\" ]; then exit 0; fi\n" +
-    "    printf \"%s\" \"$buf\" | /usr/bin/tar \"$@\"\n" +
-    "    exit $?\n" +
-    "  fi\n" +
-    "done\n" +
-    "exec /usr/bin/tar \"$@\"\n"
-    let _ = station_sys::write_file_mode(base_dir + "/bin/tar", tar_shim.to_bytes(), 493)
-    let _ = station_sys::write_file_mode(base_dir + "/room1/cold", "1".to_bytes(), 420)
-    let _ = station_sys::write_file_mode(base_dir + "/room1/workspace.tar.zst", "corrupt-zstd-bytes".to_bytes(), 420)
-    let shim_env = Some(["PATH=" + base_dir + "/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"])
-    let rc1 = match run_sh(
-      990001L,
-      build_cold_archive_restore_args(base_dir + "/room1/workspace.tar.zst", base_dir + "/room1/workspace", base_dir + "/room1"),
-      shim_env,
-      base_dir + "/room1",
-    ) {
-      Ok(c) => c
-      Err(e) => return r3_fail("R3 P0 Case A spawn error: " + e)
-    }
-    let fin1 = finish_cold_archive_restore_exit(
-      rc1,
-      base_dir + "/room1/workspace",
-      base_dir + "/room1/workspace.tar.zst",
-      base_dir + "/room1/cold",
-      fn(p : String) -> Bool {
-        match station_sys::lstat_raw(p) {
-          Some(s) => s.starts_with("dir|")
-          None => false
-        }
-      },
-      fn(p : String) -> Bool { station_sys::unlink(p) },
-    )
-    if fin1 is Ok(_) {
-      return r3_fail("R3 P0 Case A: corrupt archive MUST NOT succeed (rc=" + rc1.to_string() + ")")
-    }
-    if station_sys::lstat_raw(base_dir + "/room1/workspace.tar.zst") is None ||
-    station_sys::lstat_raw(base_dir + "/room1/cold") is None {
-      return r3_fail("R3 P0 Case A: corrupt archive failure MUST preserve workspace.tar.zst and cold")
-    }
-    // Case B: Valid archive restores archived files WITHOUT overwriting newer live files in `workspace`.
-    let has_zstd = match run_sh(990002L, ["-c", "command -v zstd >/dev/null 2>&1"], None, "/tmp") {
-      Ok(0) => true
-      _ => false
-    }
-    if has_zstd {
+    if host_shim::shell_active() {
+      // Case A: Corrupt `workspace.tar.zst` fails closed via built-in `tar.unpack`, preserving `cold` and archive.
+      let _ = station_sys::write_file_mode(base_dir + "/room1/cold", "1".to_bytes(), 420)
+      let _ = station_sys::write_file_mode(base_dir + "/room1/workspace.tar.zst", "corrupt-zstd-bytes".to_bytes(), 420)
+      let _ = station_sys::mkdir_p(base_dir + "/room1/workspace.restoring")
+      match shell_call_sync(
+        991001L,
+        "tar.unpack",
+        build_tar_unpack_args_json(base_dir + "/room1/workspace.tar.zst", base_dir + "/room1/workspace.restoring"),
+      ) {
+        Ok(_) => return r4_fail("R4 P0-1 Case A: corrupt archive MUST fail tar.unpack")
+        Err(_) => ()
+      }
+      if station_sys::lstat_raw(base_dir + "/room1/workspace.tar.zst") is None ||
+      station_sys::lstat_raw(base_dir + "/room1/cold") is None {
+        return r4_fail("R4 P0-1 Case A: corrupt archive MUST preserve workspace.tar.zst and cold")
+      }
+      // Case B: Real `tar.pack` -> `tar.unpack` + `finish_workspace_stage_swap_os` + `unlock_worktrees_os` with empty PATH="".
       let _ = station_sys::write_file_mode(base_dir + "/src/same.txt", "archived-old".to_bytes(), 420)
       let _ = station_sys::write_file_mode(base_dir + "/src/from_archive.txt", "archived-only".to_bytes(), 420)
       let _ = station_sys::write_file_mode(base_dir + "/room2/workspace/same.txt", "newer-live".to_bytes(), 420)
       let _ = station_sys::write_file_mode(base_dir + "/room2/cold", "1".to_bytes(), 420)
-      let pack_rc = match run_sh(
-        990003L,
-        [
-          "-c",
-          "tar -cf \"$1/tmp.tar\" -C \"$1/src\" . && zstd -q -f \"$1/tmp.tar\" -o \"$1/room2/workspace.tar.zst\" && rm -f \"$1/tmp.tar\"",
-          "--",
-          base_dir,
-        ],
-        None,
-        base_dir,
-      ) {
-        Ok(c) => c
-        Err(e) => return r3_fail("R3 P0 Case B pack error: " + e)
-      }
-      if pack_rc != 0 {
-        return r3_fail("R3 P0 Case B pack failed with rc=" + pack_rc.to_string())
-      }
-      let rc2 = match run_sh(
-        990004L,
-        build_cold_archive_restore_args(base_dir + "/room2/workspace.tar.zst", base_dir + "/room2/workspace", base_dir + "/room2"),
-        None,
-        base_dir + "/room2",
-      ) {
-        Ok(c) => c
-        Err(e) => return r3_fail("R3 P0 Case B restore spawn error: " + e)
-      }
-      let fin2 = finish_cold_archive_restore_exit(
-        rc2,
-        base_dir + "/room2/workspace",
-        base_dir + "/room2/workspace.tar.zst",
-        base_dir + "/room2/cold",
-        fn(p : String) -> Bool {
-          match station_sys::lstat_raw(p) {
-            Some(s) => s.starts_with("dir|")
-            None => false
-          }
-        },
-        fn(p : String) -> Bool { station_sys::unlink(p) },
+      let wt_lock = base_dir + "/wt/locked"
+      let _ = station_sys::write_file_mode(wt_lock, (ARCHIVE_WORKTREE_LOCK_PREFIX + base_dir + "/room2\n").to_bytes(), 420)
+      let _ = station_sys::write_file_mode(
+        base_dir + "/room2/workspace-locks.json",
+        ("[\"" + wt_lock + "\"]").to_bytes(),
+        420,
       )
-      match fin2 {
+      let pack_args = base_codec::json_stringify(
+        base_codec::json_obj([
+          ("dir", base_codec::json_str(base_dir + "/src")),
+          ("out", base_codec::json_str(base_dir + "/room2/workspace.tar.zst")),
+        ]),
+      )
+      match shell_call_sync(991002L, "tar.pack", pack_args) {
         Ok(_) => ()
-        Err(e) => return r3_fail("R3 P0 Case B valid restore failed: " + e)
+        Err(e) => return r4_fail("R4 P0-1 Case B tar.pack failed: " + e)
+      }
+      let stage2 = base_dir + "/room2/workspace.restoring"
+      let _ = station_sys::mkdir_p(stage2)
+      let unpack_json = match shell_call_sync(
+        991003L,
+        "tar.unpack",
+        build_tar_unpack_args_json(base_dir + "/room2/workspace.tar.zst", stage2),
+      ) {
+        Ok(j) => j
+        Err(e) => return r4_fail("R4 P0-1 Case B tar.unpack failed under empty PATH: " + e)
+      }
+      match finish_workspace_stage_swap_os(
+        base_dir + "/room2",
+        base_dir + "/room2/workspace",
+        stage2,
+        base_dir + "/room2/workspace.tar.zst",
+        "/",
+        parse_tar_unpack_refused(unpack_json),
+      ) {
+        Ok(_) => ()
+        Err(e) => return r4_fail("R4 P0-1 Case B stage swap failed: " + e)
       }
       if station_sys::lstat_raw(base_dir + "/room2/workspace.tar.zst") is Some(_) ||
-      station_sys::lstat_raw(base_dir + "/room2/cold") is Some(_) {
-        return r3_fail("R3 P0 Case B: archive and cold marker must be removed after verified success")
+      station_sys::lstat_raw(base_dir + "/room2/workspace-locks.json") is Some(_) ||
+      station_sys::lstat_raw(wt_lock) is Some(_) {
+        return r4_fail("R4 P0-1 Case B: archive, workspace-locks.json, and matching worktree lock must be removed")
       }
       let same_bytes = match station_sys::read_range(base_dir + "/room2/workspace/same.txt", 0L, 64L) {
         Some(b) => b.to_string()
         None => ""
       }
       if same_bytes != "newer-live" {
-        return r3_fail("R3 P0 Case B: newer live file was overwritten! got=" + same_bytes)
+        return r4_fail("R4 P0-1 Case B: newer live file was overwritten! got=" + same_bytes)
       }
       let arch_bytes = match station_sys::read_range(base_dir + "/room2/workspace/from_archive.txt", 0L, 64L) {
         Some(b) => b.to_string()
         None => ""
       }
       if arch_bytes != "archived-only" {
-        return r3_fail("R3 P0 Case B: archived file not restored! got=" + arch_bytes)
+        return r4_fail("R4 P0-1 Case B: archived file not restored! got=" + arch_bytes)
+      }
+      // Case C (P1-2): Real packed `.jsonl.zst` transcript restore via built-in `zstd.segments` + `zstd.check` under empty PATH="".
+      let tr_logical = base_dir + "/data/transcripts/rs-r4.jsonl"
+      let tr_zst = tr_logical + ".zst"
+      let tr_body = "{\"type\":\"user\",\"text\":\"hello from cold transcript\"}\n"
+      let _ = station_sys::write_file_mode(tr_logical, tr_body.to_bytes(), 384)
+      let seg_args = base_codec::json_stringify(
+        base_codec::json_obj([
+          ("path", base_codec::json_str(tr_logical)),
+          ("out", base_codec::json_str(tr_zst)),
+          ("unzstd", base_codec::json_bool(false)),
+          ("segment", base_codec::json_int(262144)),
+        ]),
+      )
+      match shell_call_sync(991004L, "zstd.segments", seg_args) {
+        Ok(_) => ()
+        Err(e) => return r4_fail("R4 P1-2 zstd.segments failed: " + e)
+      }
+      let _ = station_sys::unlink(tr_logical)
+      let found_packed = collect_current_session_packed_transcripts_with(
+        base_dir + "/data",
+        None,
+        "claude",
+        base_dir + "/room2/workspace",
+        Some("rs-r4"),
+        "/",
+        fn(p : String) -> Option[String] { Some(p) },
+        fn(d : String) -> Option[Array[String]] { station_sys::read_dir(d) },
+        fn(p : String) -> Bool { station_sys::lstat_raw(p) is Some(_) },
+      )
+      if found_packed.length() != 1 {
+        return r4_fail("R4 P1-2 expected 1 packed transcript, got " + found_packed.length().to_string())
+      }
+      let (src_z, tmp_z, tgt_z) = found_packed[0]
+      match shell_call_sync(991005L, "zstd.check", build_zstd_restore_args_json(src_z, tmp_z)) {
+        Ok(_) => ()
+        Err(e) => return r4_fail("R4 P1-2 zstd.check restore failed under empty PATH: " + e)
+      }
+      if !station_sys::rename(tmp_z, tgt_z) {
+        return r4_fail("R4 P1-2 rename restored transcript failed")
+      }
+      let _ = station_sys::unlink(src_z)
+      let restored_tr = match station_sys::read_range(tgt_z, 0L, 128L) {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      if restored_tr != tr_body {
+        return r4_fail("R4 P1-2 restored transcript mismatch: got=" + restored_tr)
+      }
+      if started_here {
+        host_shim::stop()
       }
     }
-    // Case C: Live `cancel_pending_cold_restore` terminates running unpack child without deleting `cold`/`workspace.tar.zst`.
-    let _ = station_sys::write_file_mode(base_dir + "/room3/cold", "1".to_bytes(), 420)
-    let _ = station_sys::write_file_mode(base_dir + "/room3/workspace.tar.zst", "keep-me".to_bytes(), 420)
-    let sleep_opts = station_sys::SpawnOptions::{
-      program: "/bin/sh",
-      args: ["-c", "sleep 30"],
-      env: None,
-      cwd: base_dir + "/room3",
-      new_pgid: true,
-      strip_malloc_space_efficient: true,
-      pipe_stdin: false,
-      pipe_stdout: false,
-      pipe_stderr: false,
+    // Case D (P1-6): `query_delivery_card_state_db` via `readops_core::delivery_card_state` excludes ALL system cards (`vault`, `login`)
+    // and reports normal `options` cards.
+    let _ = sdb.db.exec("INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (30, 'chat', 'CHAT', '30.1', 300)")
+    let _ = sdb.db.exec("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, card, at) VALUES (30, 1, 'message', '30.1', 'agent', 's-r2', 'need secret', '{\"type\":\"text\",\"vault\":{\"secret\":\"api_key\"}}', 301)")
+    let _ = sdb.db.exec("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (30, 2, 'message', '30.2', 'person', 'lin@example.com', 'here', 302)")
+    let _ = sdb.db.exec("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, card, at) VALUES (30, 3, 'message', '30.3', 'agent', 's-r2', 'please login', '{\"type\":\"login\",\"login\":\"l1\"}', 303)")
+    let _ = sdb.db.exec("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (30, 4, 'message', '30.4', 'person', 'lin@example.com', 'done', 304)")
+    let _ = sdb.db.exec("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, card, at) VALUES (30, 5, 'message', '30.5', 'agent', 's-r2', 'choose', '{\"type\":\"options\",\"options\":[{\"label\":\"A\"}]}', 305)")
+    let _ = sdb.db.exec("INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (30, 6, 'message', '30.6', 'person', 'lin@example.com', 'A', 306)")
+    if query_delivery_card_state_db(sdb.db, 30L, 2L) is Some(_) {
+      return r4_fail("R4 P1-6: vault system card MUST NOT produce <card-state>")
     }
-    match station_sys::proc_spawn(990005L, sleep_opts) {
-      Ok(sleep_child) => {
-        let br = WholeSessionsHostBridge::new(base_dir, "/", "linux", host_shim::pid())
-        let mut c_continued = false
-        let mut c_actor_closed = false
-        br.pending_cold_restores.set(
-          990005L,
-          PendingColdRestore::{
-            open_call_id: 88,
-            actor_key: "chat:c-r3-cancel",
-            cold_marker: base_dir + "/room3/cold",
-            archive_path: base_dir + "/room3/workspace.tar.zst",
-            workspace: base_dir + "/room3/workspace",
-            child: sleep_child,
-            deadline_ms: host_shim::now_ms() + 60000L,
-            on_done: fn(_r : Result[Unit, String]) -> Unit { c_continued = true },
-            reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
-              match res {
-                Err(e) => c_actor_closed = e.actor_closed
-                Ok(_) => ()
-              }
-            },
-          },
-        )
-        let ok_cancel = br.cancel_pending_cold_restore("chat:c-r3-cancel", 88)
-        if !ok_cancel || !c_actor_closed || c_continued || br.pending_cold_restores.contains(990005L) {
-          return r3_fail("R3 P1 Case C: cancel_pending_cold_restore failed")
-        }
-        if station_sys::lstat_raw(base_dir + "/room3/cold") is None ||
-        station_sys::lstat_raw(base_dir + "/room3/workspace.tar.zst") is None {
-          return r3_fail("R3 P1 Case C: cancelOpen MUST preserve cold and workspace.tar.zst")
-        }
-      }
-      Err(e) => return r3_fail("R3 P1 Case C sleep spawn failed: " + e)
+    if query_delivery_card_state_db(sdb.db, 30L, 4L) is Some(_) {
+      return r4_fail("R4 P1-6: login system card MUST NOT produce <card-state>")
     }
-    cleanup_r3()
+    match query_delivery_card_state_db(sdb.db, 30L, 6L) {
+      Some(cc) if cc.ended_ts == "30.5" => ()
+      _ => return r4_fail("R4 P1-6: normal options card MUST produce DeliveryCardChange with ended_ts=30.5")
+    }
+    // Case E (P1-7 & P2-4): `runtime_sessions (profile, runtime)` triggers `afresh` even when `prev_profile = None`,
+    // and `read_back_told` is `false` on afresh (only `true` when opening with no rsid).
+    let afresh_plan = resolve_open_resume_and_afresh_db(
+      sdb.db,
+      "s-r2",
+      "claude",
+      Some("rsid-old"),
+      "p-other",
+      None,
+      false,
+      false,
+      [],
+    )
+    if afresh_plan.effective_resume is Some(_) || afresh_plan.afresh_note is None || afresh_plan.read_back_told {
+      return r4_fail("R4 P1-7/P2-4: runtime_sessions profile mismatch must trigger afresh with read_back_told=false")
+    }
+    // Case F (P1-4): `handle_deps_tools_unreachable_db` moves session to healthy profile and `handle_deps_tools_reached_db` clears mark.
+    let br4 = WholeSessionsHostBridge::new(base_dir, "/", "linux", host_shim::pid())
+    let cfg_r4 = match base_codec::json_parse("{\"profiles\":[{\"id\":\"p-ok\",\"name\":\"ProfOK\",\"runtime\":\"claude\",\"enabled\":true},{\"id\":\"p-alt\",\"name\":\"ProfAlt\",\"runtime\":\"claude\",\"enabled\":true}]}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => base_codec::json_obj([])
+    }
+    match handle_deps_tools_unreachable_db(br4, sdb, cfg_r4, "ws-1", "s-r2", None, "claude", 1700000000000L) {
+      Some((l, r)) if l == "ProfOK" && r == "ProfAlt" => ()
+      _ => return r4_fail("R4 P1-4: handle_deps_tools_unreachable_db must rotate from ProfOK to ProfAlt")
+    }
+    if !br4.is_tools_out("p-ok", "claude", 1700000000100L) {
+      return r4_fail("R4 P1-4: p-ok/claude must be marked tools-out for 1h")
+    }
+    let _ = sdb.db.exec("UPDATE sessions SET profile = 'p-ok' WHERE key = 's-r2'")
+    if !handle_deps_tools_reached_db(br4, sdb, "s-r2") || br4.is_tools_out("p-ok", "claude", 1700000000100L) {
+      return r4_fail("R4 P1-4: handle_deps_tools_reached_db must clear tools-out mark")
+    }
+    cleanup_r4()
   }
   sdb.close()
   Ok(())
@@ -4104,8 +4125,8 @@ pub struct WholeSessionsHostBridge {
   remote_uncollected_mirrors : Map[String, String]
   /// Per-handle MCP heard baseline & nudge tracking (`node.toolsUnheard`, 1:1 with `mb-actor.ts:1190-1205`).
   handle_tools_track : Map[Int, HandleToolsTrack]
-  /// Per-handle credential lease for `node.outlived`.
-  handle_leases : Map[Int, station_drivers::CredentialLease]
+  /// Per-handle credential lease for `node.outlived` (1:1 with `agy.ts:1335` & `claude.ts:572`).
+  handle_leases : Map[Int, HandleOutlivedLease]
   /// In-flight concurrency slot claims (`session_key -> profile_id`) for `acquireRunOn` / `maxConcurrentSessions`.
   in_flight_claims : Map[String, String]
   /// Profiles temporarily passed over for a runtime due to unreachable tools (`profile\0runtime -> until_ms`).
@@ -4123,20 +4144,218 @@ pub struct PendingJobGrace {
   pub reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
 }
 
+pub enum ColdRestorePhase {
+  UnpackingWorkspace
+  UnpackingTranscript
+}
+
 pub struct PendingColdRestore {
   pub open_call_id : Int
   pub actor_key : String
+  pub room : String
+  pub workspace : String
   pub cold_marker : String
   pub archive_path : String
-  pub workspace : String
-  pub child : station_sys::ChildProcess
-  pub deadline_ms : Int64
+  pub stage_dir : String
+  pub sep : String
+  pub pending_transcripts : Array[(String, String, String)]
+  pub mut transcript_idx : Int
+  pub mut phase : ColdRestorePhase
   pub on_done : (Result[Unit, String]) -> Unit
   pub reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
 }
 
-pub let JOB_STOP_GRACE_MS : Int64 = 3000L
-pub let COLD_RESTORE_TIMEOUT_MS : Int64 = 60000L
+pub let JOB_STOP_GRACE_MS : Int64 = station_jobs::JOB_STOP_GRACE_MS
+pub let TOOLS_OUT_FOR_MS : Int64 = 3600000L
+pub let TOOLS_OUT_RUNTIME : Int = 2
+
+/// 1:1 with `accounts.ts:965-971` `toolsOutOf`:
+/// true when `(profile_id, runtime)` itself is marked unreachable (unexpired) OR when `>= TOOLS_OUT_RUNTIME` (2)
+/// profiles of `runtime` are marked unreachable (the whole runtime is passed over).
+pub fn WholeSessionsHostBridge::is_tools_out(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  runtime : String,
+  now_ms : Int64,
+) -> Bool {
+  let suffix = "\u{0000}" + runtime
+  let own_key = profile_id + suffix
+  let mut own = false
+  let mut of_runtime = 0
+  let keys = self.tools_out_until.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.tools_out_until.get(k) {
+      Some(until) if until > now_ms => {
+        if k == own_key {
+          own = true
+        }
+        if k.ends_with(suffix) {
+          of_runtime = of_runtime + 1
+        }
+      }
+      _ => ()
+    }
+  }
+  own || of_runtime >= TOOLS_OUT_RUNTIME
+}
+
+/// 1:1 with `accounts.ts:979-1019` `toolsUnreachable`:
+/// marks `(left, runtime)` unreachable for `TOOLS_OUT_FOR_MS` (1h), and if the session is unpinned and still on
+/// `(left, runtime)`, moves it to another usable uncapped profile of `runtime` (or across runtimes, never from paid
+/// to billed-per-use). Returns `Some((left_name, next_name))` when moved, else `None`.
+pub fn handle_deps_tools_unreachable_db(
+  bridge : WholeSessionsHostBridge,
+  sdb : station_store::Store,
+  live_cfg : base_codec::Json,
+  home_workspace : String,
+  actor_key : String,
+  ran_on_opt : Option[String],
+  runtime : String,
+  now_ms : Int64,
+) -> Option[(String, String)] {
+  let row = match sdb.get_session(actor_key) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let left = match ran_on_opt {
+    Some(s) if s.trim().length() > 0 => s.trim()
+    _ => row.profile
+  }
+  if left.length() > 0 && runtime.length() > 0 {
+    bridge.tools_out_until.set(left + "\u{0000}" + runtime, now_ms + TOOLS_OUT_FOR_MS)
+  }
+  let discovered_models = station_whole::read_profile_status_models_from_db(sdb.db)
+  let allowed_models = station_whole::read_profile_status_allowed_from_db(sdb.db)
+  let cfg_profiles = station_whole::parse_profiles_from_config(
+    live_cfg,
+    bridge.data_dir,
+    bridge.sep,
+    discovered_models=discovered_models,
+    allowed_models=allowed_models,
+  )
+  let name_of = fn(pid : String) -> String {
+    match base_codec::json_get(live_cfg, "profiles") {
+      Some(base_codec::Json::Arr(arr)) => {
+        for i in 0..<arr.length() {
+          if sh_json_str(arr[i], "id") == pid {
+            let nm = sh_json_str(arr[i], "name").trim()
+            if nm.length() > 0 {
+              return nm
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    pid
+  }
+  if row.profile != left || row.runtime != runtime {
+    return Some((name_of(left), name_of(row.profile)))
+  }
+  let mut sess_profile_pinned = false
+  match sdb.db.first(
+    "SELECT profile_pinned FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::json_str(actor_key)],
+  ) {
+    Ok(Some(er)) => {
+      sess_profile_pinned = match er.get("profile_pinned") {
+        Some(base_codec::Json::Num(v, _)) => v != 0.0
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+    }
+    _ => ()
+  }
+  if sess_profile_pinned {
+    return None
+  }
+  let health_map = match load_profile_health_map_from_db(sdb.db, now_ms) {
+    Ok(hm) => hm
+    Err(_) => Map::new()
+  }
+  let active_map = match load_active_sessions_map_from_db(sdb.db, bridge.in_flight_claims, actor_key) {
+    Ok(am) => am
+    Err(_) => Map::new()
+  }
+  let sess_ws_opt = match row.ws {
+    Some(w) if w.length() > 0 => Some(w)
+    _ => if home_workspace.length() > 0 { Some(home_workspace) } else { None }
+  }
+  let home_ws_opt = if home_workspace.length() > 0 { Some(home_workspace) } else { None }
+  let disabled_rts = station_whole::disabled_runtimes_from_json(live_cfg)
+  match select_run_on_profile(
+    cfg_profiles,
+    row.runtime,
+    left,
+    false,
+    row.model,
+    sess_ws_opt,
+    home_ws_opt,
+    disabled_rts,
+    health_map,
+    active_map,
+    fn(pid : String, rts : String) -> Bool { bridge.is_tools_out(pid, rts, now_ms) },
+    false,
+    true,
+    false,
+    now_ms,
+  ) {
+    Ok(sel) if sel.profile.id != left || sel.runtime != runtime => {
+      let upd = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let r = if sel.rotated_runtime {
+          txdb.run(
+            "UPDATE sessions SET profile = ?1, runtime = ?2, runtime_session_id = NULL WHERE key = ?3",
+            [
+              base_codec::json_str(sel.profile.id),
+              base_codec::json_str(sel.runtime),
+              base_codec::json_str(actor_key),
+            ],
+          )
+        } else {
+          txdb.run(
+            "UPDATE sessions SET profile = ?1, runtime = ?2 WHERE key = ?3",
+            [
+              base_codec::json_str(sel.profile.id),
+              base_codec::json_str(sel.runtime),
+              base_codec::json_str(actor_key),
+            ],
+          )
+        }
+        match r {
+          Ok(_) => Ok(())
+          Err(e) => Err(e)
+        }
+      })
+      match upd {
+        Ok(_) => Some((name_of(left), name_of(sel.profile.id)))
+        Err(_) => None
+      }
+    }
+    _ => None
+  }
+}
+
+/// 1:1 with `accounts.ts:1023-1028` `toolsReached`:
+/// clears the `(row.profile, row.runtime)` unreachable mark once a turn declares a state via station tools.
+pub fn handle_deps_tools_reached_db(
+  bridge : WholeSessionsHostBridge,
+  sdb : station_store::Store,
+  actor_key : String,
+) -> Bool {
+  if bridge.tools_out_until.length() == 0 {
+    return false
+  }
+  match sdb.get_session(actor_key) {
+    Ok(Some(row)) => {
+      let k = row.profile + "\u{0000}" + row.runtime
+      let had = bridge.tools_out_until.contains(k)
+      let _ = bridge.tools_out_until.remove(k)
+      had
+    }
+    _ => false
+  }
+}
 
 pub fn WholeSessionsHostBridge::new(
   data_dir : String,
@@ -4445,7 +4664,7 @@ pub fn resolve_open_resume_and_afresh_db(
           was_cleared: false,
           effective_resume: None,
           afresh_note: Some(format_afresh_note(actor_key, thread_addrs)),
-          read_back_told: true,
+          read_back_told: false,
         }
       }
       let mut src_runtime : Option[String] = None
@@ -4483,7 +4702,7 @@ pub fn resolve_open_resume_and_afresh_db(
           was_cleared: false,
           effective_resume: None,
           afresh_note: Some(format_afresh_note(actor_key, thread_addrs)),
-          read_back_told: true,
+          read_back_told: false,
         }
       } else {
         OpenResumePlan::{
@@ -4493,6 +4712,132 @@ pub fn resolve_open_resume_and_afresh_db(
           read_back_told: false,
         }
       }
+    }
+  }
+}
+
+/// P1-6 (R4): Query `<card-state>` via canonical `readops_core::delivery_card_state`
+/// (which excludes ALL system cards — login, vault, adb, signin, rig, password — via `systemCardSql`).
+/// If `card_posts` has not been built for this thread yet, steps `builders_core::card_posts_step` once and retries.
+pub fn query_delivery_card_state_db(
+  db : sql_db::Db,
+  tid : Int64,
+  n : Int64,
+) -> Option[DeliveryCardChange] {
+  let req = base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(tid)),
+    ("n", sql_db::int64_to_json(n)),
+  ])
+  let res = match readops_core::delivery_card_state(db, req) {
+    Ok(v) => Ok(v)
+    Err(_) => {
+      for _ in 0..<16 {
+        match builders_core::card_posts_step(db, tid, limit=128) {
+          Ok(true) => break
+          Ok(false) => continue
+          Err(_) => break
+        }
+      }
+      readops_core::delivery_card_state(db, req)
+    }
+  }
+  match res {
+    Ok(j) => {
+      match j {
+        base_codec::Json::Obj(_) => ()
+        _ => return None
+      }
+      let ended = match base_codec::json_get(j, "ended") {
+        Some(e) => e
+        None => return None
+      }
+      let cauthor = sh_json_str(ended, "author")
+      let cts = sh_json_str(ended, "ts")
+      if cts.length() == 0 {
+        return None
+      }
+      let special_opt = match base_codec::json_get(j, "card") {
+        Some(cj) => delivery_card_special_hint(cj)
+        None => None
+      }
+      let cur_ts : Option[String] = match base_codec::json_get(j, "current") {
+        Some(cur) => {
+          let t = sh_json_str(cur, "ts")
+          if t.length() > 0 { Some(t) } else { None }
+        }
+        None => None
+      }
+      Some(DeliveryCardChange::{
+        ended_author: cauthor,
+        ended_ts: cts,
+        current_ts: cur_ts,
+        special: special_opt,
+      })
+    }
+    Err(_) => {
+      // Fallback when `card_post_meta` / `card_posts` tables are not installed yet:
+      // still uses `readops_core::answer_at_sql`, `readops_core::system_card_sql`, and `readops_core::answer_between_sql` 1:1.
+      let t_j = sql_db::int64_to_json(tid)
+      let n_j = sql_db::int64_to_json(n)
+      match db.first(readops_core::answer_at_sql(), [t_j, n_j]) {
+        Ok(Some(_)) => ()
+        _ => return None
+      }
+      let before_sql = "SELECT e.n AS cn, e.author AS cauthor, e.ts AS cts, e.card AS ccard, e.options AS coptions FROM entries e WHERE e.thread = ?1 AND e.n < ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT " +
+      readops_core::system_card_sql("e.card") +
+      " ORDER BY e.n DESC LIMIT 1"
+      let cr = match db.first(before_sql, [t_j, n_j]) {
+        Ok(Some(r)) => r
+        _ => return None
+      }
+      let cn_j = match cr.get("cn") {
+        Some(v) => v
+        None => return None
+      }
+      match db.first(readops_core::answer_between_sql(), [t_j, cn_j, n_j]) {
+        Ok(Some(_)) => return None
+        Ok(None) => ()
+        Err(_) => return None
+      }
+      match db.first("SELECT 1 AS x FROM closed_cards WHERE thread = ?1 AND n = ?2", [t_j, cn_j]) {
+        Ok(Some(_)) => return None
+        Ok(None) => ()
+        Err(_) => return None
+      }
+      let cauthor = match cr.get("cauthor") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let cts = match cr.get("cts") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if cts.length() == 0 {
+        return None
+      }
+      let special_opt = match cr.get("ccard") {
+        Some(base_codec::Json::Str(cstr)) if cstr.length() > 0 => match base_codec::json_parse(cstr) {
+          base_codec::JsonParseResult::Ok(cj) => delivery_card_special_hint(cj)
+          _ => None
+        }
+        _ => None
+      }
+      let cur_sql = "SELECT e.ts AS cts FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT " +
+      readops_core::system_card_sql("e.card") +
+      " AND NOT EXISTS (SELECT 1 FROM closed_cards cc WHERE cc.thread = e.thread AND cc.n = e.n) ORDER BY e.n DESC LIMIT 1"
+      let cur_ts : Option[String] = match db.first(cur_sql, [t_j, n_j]) {
+        Ok(Some(nr)) => match nr.get("cts") {
+          Some(base_codec::Json::Str(nts)) if nts.length() > 0 => Some(nts)
+          _ => None
+        }
+        _ => None
+      }
+      Some(DeliveryCardChange::{
+        ended_author: cauthor,
+        ended_ts: cts,
+        current_ts: cur_ts,
+        special: special_opt,
+      })
     }
   }
 }
@@ -5022,7 +5367,7 @@ fn build_actor_dispatch_ports(
     },
     deps_call: fn(
       op : String,
-      _args : Array[base_codec::Json],
+      args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Bool {
       if op == "nextTs" {
@@ -5039,6 +5384,50 @@ fn build_actor_dispatch_ports(
           _ => false
         }
         reply(Ok(base_codec::json_bool(has_profiles)))
+        return true
+      }
+      if op == "toolsUnreachable" {
+        let ran_on_opt : Option[String] = if args.length() > 0 {
+          match args[0] {
+            base_codec::Json::Str(s) if s.trim().length() > 0 => Some(s.trim())
+            _ => None
+          }
+        } else {
+          None
+        }
+        let rt_arg = sh_arg_str(args, 1)
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
+            match handle_deps_tools_unreachable_db(
+              bridge,
+              sdb,
+              live_cfg,
+              st.core.config.home_workspace,
+              actor_key,
+              ran_on_opt,
+              rt_arg,
+              host_shim::wall_ms(),
+            ) {
+              Some((left_name, next_name)) => {
+                st.core.api.events.overview_changed("sessions_host")
+                reply(Ok(base_codec::json_arr([base_codec::json_str(left_name), base_codec::json_str(next_name)])))
+              }
+              None => reply(Ok(base_codec::json_null()))
+            }
+          }
+          Err(_) => reply(Ok(base_codec::json_null()))
+        }
+        return true
+      }
+      if op == "toolsReached" {
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let _ = handle_deps_tools_reached_db(bridge, sdb, actor_key)
+          }
+          Err(_) => ()
+        }
+        reply(Ok(base_codec::json_null()))
         return true
       }
       false
@@ -5070,15 +5459,7 @@ fn build_actor_dispatch_ports(
           Some(track) => {
             let cur = st.core.agents.mcp.heard(actor_key)
             match eval_tools_unheard(track, cur, nudged) {
-              Some(why) => {
-                if track.profile_id.length() > 0 && track.runtime.length() > 0 {
-                  bridge.tools_out_until.set(
-                    track.profile_id + "\u{0000}" + track.runtime,
-                    host_shim::wall_ms() + TOOLS_OUT_COOLDOWN_MS,
-                  )
-                }
-                reply(Ok(base_codec::json_str(why)))
-              }
+              Some(why) => reply(Ok(base_codec::json_str(why)))
               None => reply(Ok(base_codec::json_null()))
             }
           }
@@ -5252,10 +5633,7 @@ fn build_actor_dispatch_ports(
             let home_ws_opt = if st.core.config.home_workspace.length() > 0 { Some(st.core.config.home_workspace) } else { None }
             let disabled_rts = station_whole::disabled_runtimes_from_json(live_cfg)
             let tools_out_fn = fn(pid : String, rts : String) -> Bool {
-              match bridge.tools_out_until.get(pid + "\u{0000}" + rts) {
-                Some(until) => until > now_w
-                None => false
-              }
+              bridge.is_tools_out(pid, rts, now_w)
             }
             match select_run_on_profile(
               cfg_profiles,
@@ -5923,71 +6301,118 @@ fn build_actor_dispatch_ports(
           }
           spawn_once(effective_resume_opt, false, retry_fresh_cb)
         }
-        if station_sys::lstat_raw(cold_marker) is Some(_) {
+        // P0-1 & P1-2 (R4): Cross-platform cold archive + packed transcript restore via built-in Rust
+        // `client/shell` (`tar.unpack` + `zstd.check`), zero `/bin/sh` / external `zstd`/`tar` / 60s timeout.
+        let cold_claude_home : Option[String] = {
+          let live_cfg_c = live_config_raw(st.core, ctx.config_file.raw())
+          let cfg_ps = station_whole::parse_profiles_from_config(live_cfg_c, bridge.data_dir, bridge.sep)
+          let mut found_ch : Option[String] = None
+          for ci in 0..<cfg_ps.length() {
+            if cfg_ps[ci].id == row.profile {
+              found_ch = Some(nodepath::join(bridge.sep, [cfg_ps[ci].home, "claude"]))
+              break
+            }
+          }
+          found_ch
+        }
+        let cold_rt_sid : Option[String] = match sdb.db.first(
+          "SELECT runtime_session_id FROM sessions WHERE key = ?1 LIMIT 1",
+          [base_codec::json_str(actor_key)],
+        ) {
+          Ok(Some(sr)) => match sr.get("runtime_session_id") {
+            Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => Some(s.trim())
+            _ => None
+          }
+          _ => None
+        }
+        let cold_eff_cwd = match row.cwd {
+          Some(c) if c.trim().length() > 0 => c.trim()
+          _ => row.workspace
+        }
+        let cold_packed_transcripts = collect_current_session_packed_transcripts_with(
+          bridge.data_dir,
+          cold_claude_home,
+          row.runtime,
+          cold_eff_cwd,
+          cold_rt_sid,
+          bridge.sep,
+          fn(p : String) -> Option[String] { station_sys::realpath(p) },
+          fn(d : String) -> Option[Array[String]] { station_sys::read_dir(d) },
+          fn(p : String) -> Bool { station_sys::lstat_raw(p) is Some(_) },
+        )
+        let cold_logical_paths : Array[String] = []
+        for ti in 0..<cold_packed_transcripts.length() {
+          cold_logical_paths.push(cold_packed_transcripts[ti].2)
+        }
+        let room_is_cold = is_cold_room_with(
+          sess_dir_parent,
+          bridge.sep,
+          cold_logical_paths,
+          fn(p : String) -> Bool { station_sys::lstat_raw(p) is Some(_) },
+        )
+        if room_is_cold {
+          let cold_open_call_id = match bridge.actors_by_key.get(actor_key) {
+            Some(a) => a.last_call_id
+            None => 0
+          }
+          bridge.next_runner_spawn_local = bridge.next_runner_spawn_local + 1L
+          let restore_id = bridge.next_runner_spawn_local
+          let stage_dir = nodepath::join(bridge.sep, [sess_dir_parent, "workspace.restoring"])
+          let cr = PendingColdRestore::{
+            open_call_id: cold_open_call_id,
+            actor_key: actor_key,
+            room: sess_dir_parent,
+            workspace: row.workspace,
+            cold_marker: cold_marker,
+            archive_path: cold_archive,
+            stage_dir: stage_dir,
+            sep: bridge.sep,
+            pending_transcripts: cold_packed_transcripts,
+            transcript_idx: 0,
+            phase: ColdRestorePhase::UnpackingWorkspace,
+            on_done: fn(res : Result[Unit, String]) -> Unit {
+              match res {
+                Ok(_) => {
+                  if !should_continue_after_cold_restore(bridge.handover_freezing, bridge.shutting_down) {
+                    reply(
+                      Err(station_sessions_host::RpcError::simple("station handover freezing or shutting down")),
+                    )
+                    return
+                  }
+                  continue_open()
+                }
+                Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+              }
+            },
+            reply: reply,
+          }
           if station_sys::lstat_raw(cold_archive) is Some(_) {
-            let cold_open_call_id = match bridge.actors_by_key.get(actor_key) {
-              Some(a) => a.last_call_id
-              None => 0
+            let _ = remove_tree_os(stage_dir, bridge.sep)
+            if !station_sys::mkdir_p(stage_dir) {
+              reply(Err(station_sessions_host::RpcError::simple("cold restore: mkdir staging failed: " + stage_dir)))
+              return
             }
-            let _ = station_sys::mkdir_p(row.workspace)
-            bridge.next_runner_spawn_local = bridge.next_runner_spawn_local + 1L
-            let ev_id = match encode_event_id(EventDomain::SessionsWorker, bridge.next_runner_spawn_local) {
-              Ok(id) => id
-              Err(e) => {
-                reply(Err(station_sessions_host::RpcError::simple("cold archive restore event id failed: " + e)))
-                return
-              }
-            }
-            let restore_opts = station_sys::SpawnOptions::{
-              program: "/bin/sh",
-              args: build_cold_archive_restore_args(cold_archive, row.workspace, sess_dir_parent),
-              env: None,
-              cwd: sess_dir_parent,
-              new_pgid: true,
-              strip_malloc_space_efficient: true,
-              pipe_stdin: false,
-              pipe_stdout: false,
-              pipe_stderr: false,
-            }
-            match station_sys::proc_spawn(ev_id, restore_opts) {
-              Ok(child) => {
-                bridge.pending_cold_restores.set(
-                  ev_id,
-                  PendingColdRestore::{
-                    open_call_id: cold_open_call_id,
-                    actor_key: actor_key,
-                    cold_marker: cold_marker,
-                    archive_path: cold_archive,
-                    workspace: row.workspace,
-                    child: child,
-                    deadline_ms: host_shim::now_ms() + COLD_RESTORE_TIMEOUT_MS,
-                    on_done: fn(res : Result[Unit, String]) -> Unit {
-                      match res {
-                        Ok(_) => {
-                          if !should_continue_after_cold_restore(bridge.handover_freezing, bridge.shutting_down) {
-                            reply(
-                              Err(station_sessions_host::RpcError::simple("station handover freezing or shutting down")),
-                            )
-                            return
-                          }
-                          continue_open()
-                        }
-                        Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
-                      }
-                    },
-                    reply: reply,
-                  },
-                )
-              }
-              Err(e) => {
-                // Keep `cold` marker intact on failure!
-                reply(Err(station_sessions_host::RpcError::simple("cold archive restore spawn failed: " + e)))
-              }
-            }
+            let _ = station_sys::chmod(stage_dir, 448)
+            bridge.pending_cold_restores.set(restore_id, cr)
+            let unpack_args = build_tar_unpack_args_json(cold_archive, stage_dir)
+            let _ = ctx.edge_hub.call_async_raw(
+              builders_core::MuxToken::Tagged(0, COLD_RESTORE_TOK_TAR_UNPACK, restore_id),
+              "tar.unpack",
+              unpack_args,
+              None,
+            )
             return
           } else {
             let _ = station_sys::mkdir_p(row.workspace)
-            let _ = station_sys::unlink(cold_marker)
+            unlock_worktrees_os(sess_dir_parent, bridge.sep)
+            if cr.pending_transcripts.length() > 0 {
+              cr.phase = ColdRestorePhase::UnpackingTranscript
+              bridge.pending_cold_restores.set(restore_id, cr)
+              bridge.start_next_cold_transcript_or_finish(ctx, restore_id, cr)
+              return
+            } else {
+              let _ = station_sys::unlink(cold_marker)
+            }
           }
         }
         continue_open()
@@ -6198,52 +6623,10 @@ fn build_actor_dispatch_ports(
           } else {
             None
           }
-          let mut card_change_opt : Option[DeliveryCardChange] = None
-          if !apart && ak == "person" {
-            // Find the latest card before `n` in this thread that had no intervening person message or explicit close before this message.
-            match sdb.db.first(
-              "SELECT e.n AS cn, e.author AS cauthor, e.ts AS cts, e.card AS ccard FROM entries e WHERE e.thread = ?1 AND e.n < ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM entries p WHERE p.thread = ?1 AND p.n > e.n AND p.n < ?2 AND p.kind = 'message' AND p.author_kind = 'person') AND NOT EXISTS (SELECT 1 FROM closed_cards cc WHERE cc.thread = e.thread AND cc.n = e.n) ORDER BY e.n DESC LIMIT 1",
-              [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
-            ) {
-              Ok(Some(cr)) => {
-                let cauthor = match cr.get("cauthor") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                let cts = match cr.get("cts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                let mut special_opt : Option[String] = None
-                let mut is_system_card = false
-                match cr.get("ccard") {
-                  Some(base_codec::Json::Str(cstr)) if cstr.length() > 0 => match base_codec::json_parse(cstr) {
-                    base_codec::JsonParseResult::Ok(cj) => {
-                      special_opt = delivery_card_special_hint(cj)
-                      if base_codec::json_get(cj, "rig").is_some()
-                      || base_codec::json_get(cj, "password").is_some() {
-                        is_system_card = true
-                      }
-                    }
-                    _ => ()
-                  }
-                  _ => ()
-                }
-                if !is_system_card && cts.length() > 0 {
-                  let cur_pending_ts : Option[String] = match sdb.db.first(
-                    "SELECT e.ts AS cts FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM closed_cards cc WHERE cc.thread = e.thread AND cc.n = e.n) ORDER BY e.n DESC LIMIT 1",
-                    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
-                  ) {
-                    Ok(Some(nr)) => match nr.get("cts") {
-                      Some(base_codec::Json::Str(nts)) if nts.length() > 0 => Some(nts)
-                      _ => None
-                    }
-                    _ => None
-                  }
-                  card_change_opt = Some(DeliveryCardChange::{
-                    ended_author: cauthor,
-                    ended_ts: cts,
-                    current_ts: cur_pending_ts,
-                    special: special_opt,
-                  })
-                }
-              }
-              _ => ()
-            }
+          let card_change_opt : Option[DeliveryCardChange] = if !apart && ak == "person" {
+            query_delivery_card_state_db(sdb.db, tid, n)
+          } else {
+            None
           }
           items.push(DeliveryInboundItem::{
             thread: tid,
@@ -6872,7 +7255,7 @@ fn build_actor_dispatch_ports(
       if op == "node.outlived" {
         let handle = sh_arg_int(args, 0, 0)
         let is_out = match bridge.handle_leases.get(handle) {
-          Some(lease) => station_drivers::agy_lease_outlived(lease, host_shim::wall_ms())
+          Some(lease) => eval_handle_outlived(lease, host_shim::wall_ms())
           None => false
         }
         reply(Ok(base_codec::json_bool(is_out)))
@@ -6889,6 +7272,8 @@ fn build_actor_dispatch_ports(
       }
       if op == "node.limitAfter" {
         let prof_id = sh_arg_str(args, 0)
+        // P2-1 (R4): Invalidate cached quota snapshots before reading fresh `profile_status` (1:1 with `accounts.ts:199`).
+        st.core.api.hooks.pace_cache.mark_quotas_dirty()
         match st.core.store.require_open() {
           Ok(sdb) => {
             let model_opt = match sdb.get_session(actor_key) {
@@ -11398,14 +11783,13 @@ pub fn WholeSessionsHostBridge::cancel_pending_handshake(
   cancelled
 }
 
-/// Cancel an in-flight `PendingColdRestore` matching `(actor_key, cancel_id)` (R3 P1):
-/// kills & closes the unpack process group, preserves `cold` and `workspace.tar.zst`,
+/// Cancel an in-flight `PendingColdRestore` matching `(actor_key, cancel_id)` (R3/R4 P1):
+/// detaches the in-flight shell unpack, preserves `cold`, `workspace.tar.zst`, and `.jsonl.zst`,
 /// releases any `in_flight_claims`, and replies `RpcError::actor_closed()`.
-pub fn WholeSessionsHostBridge::cancel_pending_cold_restore_with(
+pub fn WholeSessionsHostBridge::cancel_pending_cold_restore(
   self : WholeSessionsHostBridge,
   actor_key : String,
   cancel_id : Int,
-  kill_close_fn : (station_sys::ChildProcess) -> Unit,
 ) -> Bool {
   if cancel_id <= 0 {
     return false
@@ -11413,11 +11797,10 @@ pub fn WholeSessionsHostBridge::cancel_pending_cold_restore_with(
   let mut cancelled = false
   let keys = self.pending_cold_restores.keys()
   for i in 0..<keys.length() {
-    let ev_id = keys[i]
-    match self.pending_cold_restores.get(ev_id) {
+    let restore_id = keys[i]
+    match self.pending_cold_restores.get(restore_id) {
       Some(cr) if cr.actor_key == actor_key && should_cancel_pending_open(cr.open_call_id, cancel_id) => {
-        kill_close_fn(cr.child)
-        let _ = self.pending_cold_restores.remove(ev_id)
+        let _ = self.pending_cold_restores.remove(restore_id)
         let _ = self.in_flight_claims.remove(actor_key)
         (cr.reply)(Err(station_sessions_host::RpcError::actor_closed()))
         cancelled = true
@@ -11428,15 +11811,288 @@ pub fn WholeSessionsHostBridge::cancel_pending_cold_restore_with(
   cancelled
 }
 
-pub fn WholeSessionsHostBridge::cancel_pending_cold_restore(
+/// Cross-platform recursive tree removal via `station_sys` (zero `/bin/sh`).
+pub fn remove_tree_os(path : String, sep : String) -> Bool {
+  match station_sys::lstat_raw(path) {
+    None => true
+    Some(st_raw) => {
+      if st_raw.starts_with("dir|") {
+        let _ = station_sys::chmod(path, 448)
+        match station_sys::read_dir(path) {
+          Some(entries) => {
+            for i in 0..<entries.length() {
+              let child = nodepath::join(sep, [path, entries[i]])
+              let _ = remove_tree_os(child, sep)
+            }
+          }
+          None => ()
+        }
+        station_sys::rmdir(path)
+      } else {
+        station_sys::unlink(path)
+      }
+    }
+  }
+}
+
+/// Cross-platform recursive overlay of `source` onto `dest` (1:1 with Node `archive.ts:535-568`):
+/// newer live files in `source` overwrite archived files in `dest` via `clone_file`/`symlink`;
+/// any overlaid path is deleted from `refused` so stale stand-ins are not re-applied.
+pub fn overlay_tree_os(
+  source : String,
+  dest : String,
+  sep : String,
+  refused : Map[String, String],
+) -> Result[Unit, String] {
+  let _ = station_sys::chmod(dest, 448)
+  let entries = match station_sys::read_dir(source) {
+    Some(es) => es
+    None => return Ok(())
+  }
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    let from = nodepath::join(sep, [source, name])
+    let into = nodepath::join(sep, [dest, name])
+    let src_stat = match station_sys::lstat_raw(from) {
+      Some(s) => s
+      None => continue
+    }
+    let _ = refused.remove(into)
+    if src_stat.starts_with("dir|") {
+      match station_sys::lstat_raw(into) {
+        Some(dst_s) if !dst_s.starts_with("dir|") => return Err("restore path conflict: " + into)
+        _ => ()
+      }
+      if !station_sys::mkdir_p(into) {
+        return Err("restore overlay mkdir failed: " + into)
+      }
+      match overlay_tree_os(from, into, sep, refused) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    } else if src_stat.starts_with("symlink|") {
+      match station_sys::lstat_raw(into) {
+        Some(dst_s) if dst_s.starts_with("dir|") => return Err("restore path conflict: " + into)
+        Some(_) => {
+          let _ = station_sys::unlink(into)
+        }
+        None => ()
+      }
+      match station_sys::readlink(from) {
+        Some(target) => {
+          let is_d = station_sys::is_dir_symlink(from)
+          if !station_sys::symlink(target, into, is_dir=is_d) {
+            refused.set(into, target)
+          }
+        }
+        None => ()
+      }
+    } else if src_stat.starts_with("file|") {
+      match station_sys::lstat_raw(into) {
+        Some(dst_s) if dst_s.starts_with("dir|") => return Err("restore path conflict: " + into)
+        Some(_) => {
+          let _ = station_sys::unlink(into)
+        }
+        None => ()
+      }
+      match station_sys::clone_file(from, into, false) {
+        Ok(_) => ()
+        Err(_) => {
+          // Fallback byte copy if clone_file returns cross-volume/unsupported.
+          match station_sys::read_file_strict(from) {
+            Ok(bytes) => {
+              if !station_sys::write_file_atomic(into, bytes, mode=384) {
+                return Err("restore overlay copy failed: " + into)
+              }
+            }
+            Err(_) => return Err("restore overlay read failed: " + from)
+          }
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Cross-platform `unlockWorktrees(room)` using `station_sys` (1:1 with `archive.ts:381-389`).
+pub fn unlock_worktrees_os(room : String, sep : String) -> Unit {
+  unlock_worktrees_with(
+    room,
+    sep,
+    fn(p : String) -> Option[String] {
+      match station_sys::read_file_strict_capped(p, 1048576L) {
+        Ok(b) => Some(b.to_string())
+        Err(_) => None
+      }
+    },
+    fn(p : String) -> Bool { station_sys::unlink(p) },
+  )
+}
+
+/// Complete workspace staging swap after `tar.unpack` succeeds (1:1 with `archive.ts:587-609`):
+/// overlays `retiring`/`old`/`workspace` onto `stage_dir`, atomically swaps `stage_dir -> workspace`,
+/// restores remaining `refused` symlinks, cleans `retiring`/`old`, unlinks `archive_path`, unlocks worktrees.
+pub fn finish_workspace_stage_swap_os(
+  room : String,
+  workspace : String,
+  stage_dir : String,
+  archive_path : String,
+  sep : String,
+  refused_pairs : Array[(String, String)],
+) -> Result[Unit, String] {
+  let refused : Map[String, String] = Map::new()
+  for i in 0..<refused_pairs.length() {
+    refused.set(refused_pairs[i].0, refused_pairs[i].1)
+  }
+  let retiring = nodepath::join(sep, [room, "workspace.retiring"])
+  let old = nodepath::join(sep, [room, "workspace.restored-old"])
+  let lives = [retiring, old, workspace]
+  for li in 0..<lives.length() {
+    match station_sys::lstat_raw(lives[li]) {
+      Some(s) if s.starts_with("dir|") => {
+        match overlay_tree_os(lives[li], stage_dir, sep, refused) {
+          Ok(_) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      _ => ()
+    }
+  }
+  if station_sys::lstat_raw(old) is Some(_) {
+    let _ = remove_tree_os(old, sep)
+  }
+  if station_sys::lstat_raw(workspace) is Some(_) {
+    if !station_sys::rename(workspace, old) {
+      return Err("cold restore: failed to move existing workspace aside")
+    }
+  }
+  if !station_sys::rename(stage_dir, workspace) {
+    if station_sys::lstat_raw(old) is Some(_) && station_sys::lstat_raw(workspace) is None {
+      let _ = station_sys::rename(old, workspace)
+    }
+    return Err("cold restore: failed to swap staging into workspace")
+  }
+  // Best-effort recreate refused symlinks at their final path under `workspace`.
+  let rkeys = refused.keys()
+  for ri in 0..<rkeys.length() {
+    let rpath = rkeys[ri]
+    match refused.get(rpath) {
+      Some(target) => {
+        let prefix = stage_dir + sep
+        if rpath.starts_with(prefix) {
+          let rel = station_connects::str_slice(rpath, prefix.length(), rpath.length())
+          let final_at = nodepath::join(sep, [workspace, rel])
+          if station_sys::lstat_raw(final_at) is None {
+            let _ = station_sys::symlink(target, final_at, is_dir=false)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if station_sys::lstat_raw(retiring) is Some(_) {
+    let _ = remove_tree_os(retiring, sep)
+  }
+  if station_sys::lstat_raw(old) is Some(_) {
+    let _ = remove_tree_os(old, sep)
+  }
+  match station_sys::lstat_raw(workspace) {
+    Some(s) if s.starts_with("dir|") => {
+      let _ = station_sys::unlink(archive_path)
+      unlock_worktrees_os(room, sep)
+      Ok(())
+    }
+    _ => Err("cold restore: workspace directory missing after swap")
+  }
+}
+
+/// Advance a `PendingColdRestore` through its remaining packed `.jsonl.zst` transcripts (via `zstd.check`),
+/// removing `cold_marker` and invoking `on_done(Ok(()))` ONLY after all transcripts are restored.
+pub fn WholeSessionsHostBridge::start_next_cold_transcript_or_finish(
   self : WholeSessionsHostBridge,
-  actor_key : String,
-  cancel_id : Int,
-) -> Bool {
-  self.cancel_pending_cold_restore_with(actor_key, cancel_id, fn(child : station_sys::ChildProcess) -> Unit {
-    let _ = child.kill(station_sys::SIG_KILL, true)
-    let _ = child.close()
-  })
+  ctx : DaemonCtx,
+  restore_id : Int64,
+  cr : PendingColdRestore,
+) -> Unit {
+  while cr.transcript_idx < cr.pending_transcripts.length() {
+    let (src_zst, temp_path, target_jsonl) = cr.pending_transcripts[cr.transcript_idx]
+    if station_sys::lstat_raw(target_jsonl) is Some(_) || station_sys::lstat_raw(src_zst) is None {
+      cr.transcript_idx = cr.transcript_idx + 1
+      continue
+    }
+    cr.phase = ColdRestorePhase::UnpackingTranscript
+    let args_json = build_zstd_restore_args_json(src_zst, temp_path)
+    let _ = ctx.edge_hub.call_async_raw(
+      builders_core::MuxToken::Tagged(0, COLD_RESTORE_TOK_ZSTD_UNPACK, restore_id),
+      "zstd.check",
+      args_json,
+      None,
+    )
+    return
+  }
+  let _ = station_sys::unlink(cr.cold_marker)
+  let _ = self.pending_cold_restores.remove(restore_id)
+  (cr.on_done)(Ok(()))
+}
+
+/// Handle async `libstillfail_shell.a` completions (`tar.unpack` / `zstd.check`) for cold archive restore.
+pub fn WholeSessionsHostBridge::handle_cold_restore_shell_done(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  kind : Int,
+  restore_id : Int64,
+  d : host_shim::ShellDone,
+) -> Unit {
+  let cr = match self.pending_cold_restores.get(restore_id) {
+    Some(c) => c
+    None => return
+  }
+  if kind == COLD_RESTORE_TOK_TAR_UNPACK {
+    if d.error.length() > 0 {
+      let _ = remove_tree_os(cr.stage_dir, cr.sep)
+      let _ = self.pending_cold_restores.remove(restore_id)
+      // Fail closed: keep `workspace.tar.zst` and `cold` intact!
+      (cr.on_done)(Err("restoring the archived workspace: " + d.error))
+      return
+    }
+    let refused = parse_tar_unpack_refused(d.json)
+    match finish_workspace_stage_swap_os(cr.room, cr.workspace, cr.stage_dir, cr.archive_path, cr.sep, refused) {
+      Ok(_) => self.start_next_cold_transcript_or_finish(ctx, restore_id, cr)
+      Err(e) => {
+        let _ = remove_tree_os(cr.stage_dir, cr.sep)
+        let _ = self.pending_cold_restores.remove(restore_id)
+        (cr.on_done)(Err(e))
+      }
+    }
+    return
+  }
+  if kind == COLD_RESTORE_TOK_ZSTD_UNPACK {
+    if cr.transcript_idx >= cr.pending_transcripts.length() {
+      self.start_next_cold_transcript_or_finish(ctx, restore_id, cr)
+      return
+    }
+    let (src_zst, temp_path, target_jsonl) = cr.pending_transcripts[cr.transcript_idx]
+    if d.error.length() > 0 {
+      let _ = station_sys::unlink(temp_path)
+      let _ = self.pending_cold_restores.remove(restore_id)
+      // Fail closed: keep `.jsonl.zst` and `cold` intact!
+      (cr.on_done)(Err("restoring archived transcript " + target_jsonl + ": " + d.error))
+      return
+    }
+    if station_sys::lstat_raw(target_jsonl) is None {
+      if !station_sys::rename(temp_path, target_jsonl) {
+        let _ = station_sys::unlink(temp_path)
+        let _ = self.pending_cold_restores.remove(restore_id)
+        (cr.on_done)(Err("restoring archived transcript rename failed: " + target_jsonl))
+        return
+      }
+      let _ = station_sys::unlink(src_zst)
+    } else {
+      let _ = station_sys::unlink(temp_path)
+    }
+    cr.transcript_idx = cr.transcript_idx + 1
+    self.start_next_cold_transcript_or_finish(ctx, restore_id, cr)
+  }
 }
 
 /// Pure predicate: during `handover_freezing`, only runtimes that require a post-ready protocol handshake
@@ -12606,6 +13262,10 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       None => ()
     }
   }
+  let open_profile_id_early = match register_meta {
+    Some((profile_id, _, _, _, _, _, _)) if profile_id.length() > 0 => profile_id
+    _ => ""
+  }
   let persist_runtime_sid = fn(sid : String) -> Result[Unit, String] {
     if sid.length() == 0 {
       return Ok(())
@@ -12622,8 +13282,14 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
             Err(e) => return Err(e)
           }
           match txdb.run(
-            "INSERT OR IGNORE INTO runtime_sessions (session_key, id, at) VALUES (?1, ?2, ?3)",
-            [base_codec::json_str(actor_key), base_codec::json_str(sid), sql_db::int64_to_json(now_w)],
+            "INSERT OR IGNORE INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5)",
+            [
+              base_codec::json_str(actor_key),
+              base_codec::json_str(sid),
+              base_codec::json_str(open_profile_id_early),
+              sql_db::int64_to_json(now_w),
+              base_codec::json_str(runtime_str),
+            ],
           ) {
             Ok(_) => Ok(())
             Err(e) => Err(e)
@@ -13614,28 +14280,34 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       if method == "lentExpired" || method == "signInExpired" {
         let now_w = host_shim::wall_ms()
         let lease_opt : Option[station_drivers::CredentialLease] = match register_meta {
-          Some((pid_str, _, _, _, _, _, started_ms)) => {
+          Some((pid_str, _, _, _, _, _, started_ms)) if runtime_str == "agy" => {
             let mut is_borrowed = false
+            let mut sign_in_until : Option[Int64] = None
             match st.core.agents.profiles_json_fn {
               Some(pfn) => {
                 let ps = pfn()
                 for pi in 0..<ps.length() {
                   if sh_json_str(ps[pi], "id") == pid_str {
-                    is_borrowed = sh_json_bool(ps[pi], "borrowed")
+                    is_borrowed = profile_is_borrowed_json(ps[pi])
+                    sign_in_until = profile_share_expires_at_ms(ps[pi])
                     break
                   }
                 }
               }
               None => ()
             }
-            if is_borrowed {
-              let until_ms = started_ms + station_drivers::AGY_LENT_RENEW_MS
-              Some(station_drivers::agy_credential_lease(pid_str, Some(until_ms), Some(started_ms)))
-            } else {
-              Some(station_drivers::agy_credential_lease(pid_str, None, None))
-            }
+            let hlease = build_handle_outlived_lease(
+              runtime_str,
+              pid_str,
+              is_borrowed,
+              sign_in_until,
+              false,
+              None,
+              started_ms,
+            )
+            hlease.agy_lease
           }
-          None => None
+          _ => None
         }
         let expired = match lease_opt {
           Some(lease) => if method == "lentExpired" {
@@ -13733,28 +14405,34 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     Some((profile_id, _, _, _, _, _, _)) if profile_id.length() > 0 => profile_id
     _ => ""
   }
-  // P1-9: Populate `handle_leases` for `node.outlived`.
+  // P1-3 (R4): Populate `handle_leases` for `node.outlived` (1:1 with `agy.ts:1335` & `claude.ts:572`):
+  // reads `p.share.borrowed === true` and real expiry (`share.expiresAt` / `signInUntil`), never `started + AGY_LENT_RENEW_MS`.
   match register_meta {
     Some((pid_str, _, _, _, _, _, started_ms)) => {
       let mut is_borrowed = false
+      let mut sign_in_until : Option[Int64] = None
       match st.core.agents.profiles_json_fn {
         Some(pfn) => {
           let ps = pfn()
           for pi in 0..<ps.length() {
             if sh_json_str(ps[pi], "id") == pid_str {
-              is_borrowed = sh_json_bool(ps[pi], "borrowed")
+              is_borrowed = profile_is_borrowed_json(ps[pi])
+              sign_in_until = profile_share_expires_at_ms(ps[pi])
               break
             }
           }
         }
         None => ()
       }
-      let lease = if is_borrowed {
-        let until_ms = started_ms + station_drivers::AGY_LENT_RENEW_MS
-        station_drivers::agy_credential_lease(pid_str, Some(until_ms), Some(started_ms))
-      } else {
-        station_drivers::agy_credential_lease(pid_str, None, None)
-      }
+      let lease = build_handle_outlived_lease(
+        runtime_str,
+        pid_str,
+        is_borrowed,
+        sign_in_until,
+        false,
+        None,
+        started_ms,
+      )
       self.handle_leases.set(h, lease)
     }
     None => ()
@@ -14088,35 +14766,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
           }
           return true
         }
-        None => {
-          match self.pending_cold_restores.get(ev_id) {
-            Some(cr) => {
-              match sev {
-                station_sys::SysEvent::ProcExit(es) => {
-                  let _ = cr.child.close()
-                  let _ = self.pending_cold_restores.remove(ev_id)
-                  let finish_res = finish_cold_archive_restore_exit(
-                    es.code,
-                    cr.workspace,
-                    cr.archive_path,
-                    cr.cold_marker,
-                    fn(p : String) -> Bool {
-                      match station_sys::lstat_raw(p) {
-                        Some(s) => s.starts_with("dir|")
-                        None => false
-                      }
-                    },
-                    fn(p : String) -> Bool { station_sys::unlink(p) },
-                  )
-                  (cr.on_done)(finish_res)
-                }
-                _ => ()
-              }
-              return true
-            }
-            None => return false
-          }
-        }
+        None => return false
       }
     }
     match self.transport {
@@ -14546,20 +15196,6 @@ pub fn WholeSessionsHostBridge::on_tick(
           if opener_live {
             (sp.reply)(Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")))
           }
-        }
-        _ => ()
-      }
-    }
-    // P1-4: Sweep timed-out cold archive restore processes (keep `cold` marker intact!).
-    let cr_evs = self.pending_cold_restores.keys()
-    for ci in 0..<cr_evs.length() {
-      let cev_id = cr_evs[ci]
-      match self.pending_cold_restores.get(cev_id) {
-        Some(cr) if now_ms >= cr.deadline_ms => {
-          let _ = cr.child.kill(station_sys::SIG_KILL, true)
-          let _ = cr.child.close()
-          let _ = self.pending_cold_restores.remove(cev_id)
-          (cr.on_done)(Err("cold archive restore timed out"))
         }
         _ => ()
       }
@@ -16843,8 +17479,14 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host(
               [base_codec::json_str(tid), base_codec::json_str(key)],
             )
             match txdb.run(
-              "INSERT OR IGNORE INTO runtime_sessions (session_key, id, at) VALUES (?1, ?2, ?3)",
-              [base_codec::json_str(key), base_codec::json_str(tid), sql_db::int64_to_json(now_w)],
+              "INSERT OR IGNORE INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5)",
+              [
+                base_codec::json_str(key),
+                base_codec::json_str(tid),
+                base_codec::json_str(host.profile_id),
+                sql_db::int64_to_json(now_w),
+                base_codec::json_str("codex"),
+              ],
             ) {
               Ok(_) => Ok(())
               Err(e) => Err(e)
@@ -17340,21 +17982,6 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.pending_handshakes.clear()
   self.pending_handshake_cancels.clear()
   self.pending_stop_kills.clear()
-  let cr_shutdown_keys = self.pending_cold_restores.keys()
-  for cri in 0..<cr_shutdown_keys.length() {
-    match self.pending_cold_restores.get(cr_shutdown_keys[cri]) {
-      Some(cr) => {
-        match eff_reason {
-          ShutdownReason::NormalStop => {
-            let _ = cr.child.kill(station_sys::SIG_KILL, true)
-          }
-          _ => ()
-        }
-        let _ = cr.child.close()
-      }
-      None => ()
-    }
-  }
   self.pending_cold_restores.clear()
   self.clear_pending_disposes(flush_disposing=true)
   // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!

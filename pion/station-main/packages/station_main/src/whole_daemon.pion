@@ -74,6 +74,9 @@ let SESSION_TOK_TAR_FILE : Int = 5201
 let LINK_PREVIEW_TOK_OPEN : Int = 5202
 let LINK_PREVIEW_TOK_READ : Int = 5203
 let FEEDBACK_TOK_POST : Int = 5204
+// `mux_role` tokens for non-blocking cross-platform cold archive (`tar.unpack`) & transcript (`zstd.check`) restore.
+let COLD_RESTORE_TOK_TAR_UNPACK : Int = 5205
+let COLD_RESTORE_TOK_ZSTD_UNPACK : Int = 5206
 
 pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
   match check_sessions_host_env() {

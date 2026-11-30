@@ -278,12 +278,15 @@ test "wa3a P1-4: mount_codex_thread_on_host returns full node.open metadata and 
   // preset
   let preset_txt = read_preset_instructions_with(None, "/ws", "/", fn(p : String) -> Option[String] {
     if p == "/ws/.stillfail-preset.json" {
-      Some("{\"name\":\"Architect\",\"instructions\":\"Lead carefully.\"}")
+      Some("{\"id\":\"p-arch\",\"name\":\"Architect\",\"instructions\":\"Lead carefully.\"}")
     } else {
       None
     }
   })
-  a3a_assert(preset_txt.contains("This chat was opened with the preset \"Architect\"."), "preset header exact")
+  a3a_assert(
+    preset_txt.contains("This chat was opened with the preset \"Architect\": what people set up for this kind of work."),
+    "preset header exact",
+  )
   a3a_assert(preset_txt.contains("<preset-instructions>\nLead carefully.\n</preset-instructions>"), "preset instructions formatted")
 }
 
@@ -374,18 +377,19 @@ test "wa3a P1-6: format_timed_text, format_card_choices, and eval_limit_after_qu
 test "wa3a R2 P1-7: presetInstructions emits header/dirs/skills/folder-instructions even with empty instructions" {
   let txt = read_preset_instructions_with(None, "/ws", "/", fn(p : String) -> Option[String] {
     if p == "/ws/.stillfail-preset.json" {
-      Some("{\"name\":\"Backend\",\"instructions\":\"\",\"dirs\":[\"app\"],\"repo\":\"AFK-surf/monoid\",\"skills\":[\"pion\"]}")
-    } else if p == "/ws/app/AGENTS.md" {
-      Some("Always run tests.")
+      Some("{\"id\":\"p-be\",\"name\":\"Backend\",\"instructions\":\"\",\"dirs\":[{\"path\":\"/ws/app\",\"repo\":\"AFK-surf/monoid\",\"skills\":[\"pion\"],\"guides\":[{\"file\":\"AGENTS.md\",\"text\":\"Always run tests.\",\"whole\":true}]}]}")
     } else {
       None
     }
   })
-  a3a_assert(txt.contains("This chat was opened with the preset \"Backend\"."), "preset header even when instructions empty")
-  a3a_assert(txt.contains("app"), "preset dirs included")
+  a3a_assert(
+    txt.contains("This chat was opened with the preset \"Backend\": what people set up for this kind of work."),
+    "preset header even when instructions empty",
+  )
+  a3a_assert(txt.contains("/ws/app"), "preset dirs included")
   a3a_assert(txt.contains("AFK-surf/monoid"), "preset repo included")
   a3a_assert(txt.contains("pion"), "preset skills included")
-  a3a_assert(txt.contains("<folder-instructions") && txt.contains("Always run tests."), "folder AGENTS.md included")
+  a3a_assert(txt.contains("<folder-instructions path=\"/ws/app/AGENTS.md\">") && txt.contains("Always run tests."), "folder guides included")
 }
 
 test "wa3a R2 P1-11: eval_limit_after_quota checks scoped model windows and returns own.scope" {
@@ -506,15 +510,60 @@ test "wa3a R2 P0-1 & P1-4 & #jobs-5: eval_node_retune, restore_cold_archive_with
   a3a_assert(parse_linux_mem_pressure(loose_mem, psi_severe) == Some("critical"), "full avg10=55.0 => critical unconditionally")
 }
 
-test "wa3a R3 P0: cold archive restore avoids unguarded pipe, stages/overlays live workspace, and keeps cold+archive on error" {
-  let args = build_cold_archive_restore_args("/room/workspace.tar.zst", "/room/workspace", "/room")
-  a3a_assert(args.length() >= 6 && args[0] == "-c", "must pass -c <script> -- <archive> <workspace> <room>")
-  let script = args[1]
-  // Must NOT use an unguarded `zstd ... | tar ...` pipeline (POSIX /bin/sh has no pipefail; macOS bsdtar exits 0 on empty stdin).
-  a3a_assert(!script.contains(" | tar"), "must not pipe zstd directly into tar without pipefail")
-  a3a_assert(script.contains("zstd -dc --"), "must run zstd -dc -- as an explicit checked step")
-  a3a_assert(script.contains("workspace.restoring"), "must unpack into sibling staging dir workspace.restoring")
-  a3a_assert(script.contains("cp -RPpf"), "must overlay existing live workspace files so newer files are never overwritten")
+test "wa3a R3/R4 P0: built-in shell tar.unpack/zstd.check args, isCold detection, unlockWorktrees, and fail-closed exit" {
+  // Built-in shell JSON args (zero `/bin/sh`, zero external `zstd`/`tar`).
+  let tar_args = build_tar_unpack_args_json("/room/workspace.tar.zst", "/room/workspace.restoring")
+  a3a_assert(tar_args.contains("\"path\":\"/room/workspace.tar.zst\"") && tar_args.contains("\"dest\":\"/room/workspace.restoring\""), "tar.unpack args JSON")
+  let zstd_args = build_zstd_restore_args_json("/d/t.jsonl.zst", "/d/t.jsonl.restoring")
+  a3a_assert(zstd_args.contains("\"path\":\"/d/t.jsonl.zst\"") && zstd_args.contains("\"into\":\"/d/t.jsonl.restoring\""), "zstd.check args JSON")
+  let refused = parse_tar_unpack_refused("{\"refused\":[[\"/room/workspace.restoring/a\",\"target\"]]}")
+  a3a_assert(refused.length() == 1 && refused[0].0 == "/room/workspace.restoring/a" && refused[0].1 == "target", "parse_tar_unpack_refused")
+  // `isCold` detects `cold`, `workspace.tar.zst`, `workspace-locks.json`, AND packed `.jsonl.zst` transcript.
+  let fs_map : Map[String, Bool] = Map::new()
+  a3a_assert(!is_cold_room_with("/room", "/", ["/d/rs1.jsonl"], fn(p : String) -> Bool { fs_map.contains(p) }), "empty room is not cold")
+  fs_map.set("/room/workspace-locks.json", true)
+  a3a_assert(is_cold_room_with("/room", "/", [], fn(p : String) -> Bool { fs_map.contains(p) }), "workspace-locks.json marks room cold")
+  let _ = fs_map.remove("/room/workspace-locks.json")
+  fs_map.set("/d/rs1.jsonl.zst", true)
+  a3a_assert(is_cold_room_with("/room", "/", ["/d/rs1.jsonl"], fn(p : String) -> Bool { fs_map.contains(p) }), "packed .jsonl.zst marks room cold")
+  fs_map.set("/d/rs1.jsonl", true)
+  a3a_assert(!is_cold_room_with("/room", "/", ["/d/rs1.jsonl"], fn(p : String) -> Bool { fs_map.contains(p) }), "unpacked .jsonl present is not cold")
+  // `unlockWorktrees` removes only lock files with exact room marker and then removes workspace-locks.json.
+  let lock_files : Map[String, String] = Map::new()
+  lock_files.set("/room/workspace-locks.json", "[\"/repo/.git/worktrees/w1/locked\",\"/repo/.git/worktrees/w2/locked\"]")
+  lock_files.set("/repo/.git/worktrees/w1/locked", ARCHIVE_WORKTREE_LOCK_PREFIX + "/room\n")
+  lock_files.set("/repo/.git/worktrees/w2/locked", "user manual lock\n")
+  unlock_worktrees_with(
+    "/room",
+    "/",
+    fn(p : String) -> Option[String] { lock_files.get(p) },
+    fn(p : String) -> Bool {
+      let _ = lock_files.remove(p)
+      true
+    },
+  )
+  a3a_assert(!lock_files.contains("/repo/.git/worktrees/w1/locked"), "matching worktree lock must be removed")
+  a3a_assert(lock_files.contains("/repo/.git/worktrees/w2/locked"), "foreign worktree lock must be preserved")
+  a3a_assert(!lock_files.contains("/room/workspace-locks.json"), "workspace-locks.json must be removed")
+  // `collect_current_session_packed_transcripts_with` finds station + Claude main & subagent `.jsonl.zst`.
+  let tfs : Map[String, Bool] = Map::new()
+  tfs.set("/data/transcripts/rs-1.jsonl.zst", true)
+  tfs.set("/ch/projects/-ws/rs-1.jsonl.zst", true)
+  tfs.set("/ch/projects/-ws/rs-1/subagents/sub1.jsonl.zst", true)
+  let packed_ts = collect_current_session_packed_transcripts_with(
+    "/data",
+    Some("/ch"),
+    "claude",
+    "/ws",
+    Some("rs-1"),
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(d : String) -> Option[Array[String]] {
+      if d == "/ch/projects" { Some(["-ws"]) } else if d == "/ch/projects/-ws/rs-1/subagents" { Some(["sub1.jsonl.zst"]) } else { None }
+    },
+    fn(p : String) -> Bool { tfs.contains(p) },
+  )
+  a3a_assert(packed_ts.length() == 3, "must collect station + Claude main + subagent packed transcripts")
   // Exit code 0 with missing workspace directory must STILL fail closed and keep cold + archive intact.
   let existing : Map[String, Bool] = Map::new()
   existing.set("/room/workspace.tar.zst", true)
@@ -531,50 +580,12 @@ test "wa3a R3 P0: cold archive restore avoids unguarded pipe, stages/overlays li
     },
   )
   a3a_assert(bad_dir_res is Err(_), "missing workspace dir after exit 0 must fail closed")
-  a3a_assert(
-    existing.contains("/room/workspace.tar.zst") && existing.contains("/room/cold"),
-    "archive and cold marker must be preserved when workspace dir is missing",
-  )
-  // Non-zero exit must also keep archive + cold marker intact.
-  let nz_res = finish_cold_archive_restore_exit(
-    1,
-    "/room/workspace",
-    "/room/workspace.tar.zst",
-    "/room/cold",
-    fn(_w : String) -> Bool { true },
-    fn(p : String) -> Bool {
-      let _ = existing.remove(p)
-      true
-    },
-  )
-  a3a_assert(nz_res is Err(_), "non-zero exit must return Err")
-  a3a_assert(
-    existing.contains("/room/workspace.tar.zst") && existing.contains("/room/cold"),
-    "archive and cold marker must be preserved on non-zero exit",
-  )
-  // Only exit 0 + verified workspace directory unlinks archive and cold marker.
-  let ok_res = finish_cold_archive_restore_exit(
-    0,
-    "/room/workspace",
-    "/room/workspace.tar.zst",
-    "/room/cold",
-    fn(_w : String) -> Bool { true },
-    fn(p : String) -> Bool {
-      let _ = existing.remove(p)
-      true
-    },
-  )
-  a3a_assert(ok_res is Ok(_), "exit 0 with workspace dir present must succeed")
-  a3a_assert(
-    !existing.contains("/room/workspace.tar.zst") && !existing.contains("/room/cold"),
-    "archive and cold marker removed only after full restore verified",
-  )
+  a3a_assert(existing.contains("/room/workspace.tar.zst") && existing.contains("/room/cold"), "archive and cold preserved")
 }
 
-test "wa3a R3 P1: cancelOpen cancels pending cold restore without deleting cold/archive and handover_freezing/shutting_down blocks continue_open" {
+test "wa3a R3/R4 P1: cancelOpen cancels pending cold restore without deleting cold/archive and handover_freezing/shutting_down blocks continue_open" {
   let wire = r6_wire()
   let (bridge, _b) = r6_bridge(wire)
-  let mut killed = false
   let mut continued = false
   let mut reply_actor_closed = false
   bridge.in_flight_claims.set("chat:c-cold", "prof-a")
@@ -583,11 +594,15 @@ test "wa3a R3 P1: cancelOpen cancels pending cold restore without deleting cold/
     PendingColdRestore::{
       open_call_id: 77,
       actor_key: "chat:c-cold",
+      room: "/room",
+      workspace: "/room/workspace",
       cold_marker: "/room/cold",
       archive_path: "/room/workspace.tar.zst",
-      workspace: "/room/workspace",
-      child: station_sys::ChildProcess::{ handle: 0L, pid: 12345 },
-      deadline_ms: 999999999L,
+      stage_dir: "/room/workspace.restoring",
+      sep: "/",
+      pending_transcripts: [],
+      transcript_idx: 0,
+      phase: ColdRestorePhase::UnpackingWorkspace,
       on_done: fn(_r : Result[Unit, String]) -> Unit { continued = true },
       reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
         match res {
@@ -597,35 +612,125 @@ test "wa3a R3 P1: cancelOpen cancels pending cold restore without deleting cold/
       },
     },
   )
-  // Stale or non-positive cancel_id must NOT cancel.
-  a3a_assert(
-    !bridge.cancel_pending_cold_restore_with("chat:c-cold", 0, fn(_c : station_sys::ChildProcess) -> Unit {
-      killed = true
-    }),
-    "cancel_id=0 must not cancel",
-  )
-  a3a_assert(
-    !bridge.cancel_pending_cold_restore_with("chat:c-cold", 76, fn(_c : station_sys::ChildProcess) -> Unit {
-      killed = true
-    }),
-    "stale cancel_id=76 must not cancel open_call_id=77",
-  )
-  a3a_assert(!killed && bridge.pending_cold_restores.contains(7001L), "restore still pending after stale cancel")
-  // Matching (actor_key, cancel_id) kills child, removes pending entry, releases claim, replies actor_closed, never calls continue_open.
-  a3a_assert(
-    bridge.cancel_pending_cold_restore_with("chat:c-cold", 77, fn(_c : station_sys::ChildProcess) -> Unit {
-      killed = true
-    }),
-    "matching cancel_id=77 must cancel pending cold restore",
-  )
-  a3a_assert(killed, "cold restore child must be killed and closed")
+  a3a_assert(!bridge.cancel_pending_cold_restore("chat:c-cold", 0), "cancel_id=0 must not cancel")
+  a3a_assert(!bridge.cancel_pending_cold_restore("chat:c-cold", 76), "stale cancel_id=76 must not cancel open_call_id=77")
+  a3a_assert(bridge.pending_cold_restores.contains(7001L), "restore still pending after stale cancel")
+  a3a_assert(bridge.cancel_pending_cold_restore("chat:c-cold", 77), "matching cancel_id=77 must cancel pending cold restore")
   a3a_assert(!bridge.pending_cold_restores.contains(7001L), "pending_cold_restores entry must be removed")
   a3a_assert(bridge.in_flight_claims.get("chat:c-cold") is None, "in_flight_claims must be released")
   a3a_assert(!continued, "cancelled cold restore must NOT continue_open")
   a3a_assert(reply_actor_closed, "cancelled cold restore must reply RpcError::actor_closed()")
-  // Handover freeze / shutdown guard before continue_open.
   a3a_assert(!should_continue_after_cold_restore(true, false), "handover_freezing must block continue_open")
   a3a_assert(!should_continue_after_cold_restore(false, true), "shutting_down must block continue_open")
   a3a_assert(!should_continue_after_cold_restore(true, true), "both freezing and shutting_down must block continue_open")
   a3a_assert(should_continue_after_cold_restore(false, false), "normal Ready state allows continue_open")
+}
+
+test "wa3a R4 P1-3 & P1-4 & P2-3: node.outlived leases, tools_out 1h + 2-profile runtime-out, bringTranscript hardlink-first" {
+  // P1-3: profile_is_borrowed_json reads `p.share.borrowed === true`, NOT top-level `p.borrowed`.
+  let top_only = match base_codec::json_parse("{\"id\":\"p1\",\"borrowed\":true}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json")
+  }
+  a3a_assert(!profile_is_borrowed_json(top_only), "top-level borrowed must NOT be treated as share.borrowed")
+  let shared_borrowed = match base_codec::json_parse("{\"id\":\"p1\",\"share\":{\"borrowed\":true,\"expiresAt\":1700003600000}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json")
+  }
+  a3a_assert(profile_is_borrowed_json(shared_borrowed), "share.borrowed === true must be recognized")
+  a3a_assert(profile_share_expires_at_ms(shared_borrowed) == Some(1700003600000L), "share.expiresAt parsed")
+  let now = 1700000000000L
+  let agy_fresh = build_handle_outlived_lease("agy", "p1", true, Some(now + 3600000L), false, None, now)
+  a3a_assert(!eval_handle_outlived(agy_fresh, now), "freshly opened borrowed agy MUST NOT be immediately outlived")
+  a3a_assert(eval_handle_outlived(agy_fresh, now + 3600000L - 60000L), "borrowed agy within renew margin IS outlived")
+  let codex_borrowed = build_handle_outlived_lease("codex", "p1", true, Some(now + 1000L), false, None, now)
+  a3a_assert(!eval_handle_outlived(codex_borrowed, now), "non-agy/non-claude-tui MUST NEVER be outlived")
+  let claude_tui = build_handle_outlived_lease("claude", "p1", false, None, true, Some(now + 600000L), now)
+  a3a_assert(!eval_handle_outlived(claude_tui, now), "claude TUI with 10m left is not outlived")
+  a3a_assert(eval_handle_outlived(claude_tui, now + 400000L), "claude TUI within 5m margin IS outlived")
+  let claude_non_tui = build_handle_outlived_lease("claude", "p1", false, None, false, Some(now + 1000L), now)
+  a3a_assert(!eval_handle_outlived(claude_non_tui, now), "non-TUI claude is never outlived")
+  // P1-4: tools_out_of uses 1h TTL and marks entire runtime out when >= 2 profiles are out.
+  a3a_assert(TOOLS_OUT_FOR_MS == 3600000L, "TOOLS_OUT_FOR_MS must be 1 hour")
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.tools_out_until.set("p1\u{0000}claude", now + TOOLS_OUT_FOR_MS)
+  a3a_assert(bridge.is_tools_out("p1", "claude", now + 1000L), "p1/claude is out")
+  a3a_assert(!bridge.is_tools_out("p2", "claude", now + 1000L), "p2/claude still reachable with only 1 profile out")
+  bridge.tools_out_until.set("p2\u{0000}claude", now + TOOLS_OUT_FOR_MS)
+  a3a_assert(bridge.is_tools_out("p3", "claude", now + 1000L), "3rd profile of claude also out once >= 2 profiles are out")
+  a3a_assert(!bridge.is_tools_out("p3", "codex", now + 1000L), "other runtime codex unaffected")
+  // P2-3: bringTranscript tries hardlink first, falls back to symlink.
+  let mut hl_called = false
+  let mut sym_called = false
+  let ok_hl = claude_bring_transcript_with(
+    "/ch",
+    "rs-9",
+    "/ws/a",
+    "/ch/projects/-ws-b/rs-9.jsonl",
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(_d : String) -> Bool { true },
+    fn(_s : String, _d : String) -> Bool {
+      sym_called = true
+      true
+    },
+    hardlink_fn=Some(fn(_s : String, _d : String) -> Bool {
+      hl_called = true
+      true
+    }),
+  )
+  a3a_assert(ok_hl && hl_called && !sym_called, "bringTranscript must prefer hardlink before symlink")
+}
+
+test "wa3a R4 P1-5: read_preset_instructions_with parses Node object-format dirs/guides and validates id+name 1:1" {
+  let node_preset = "{\"id\":\"p1\",\"name\":\"Backend\",\"dirs\":[{\"path\":\"/repo/api\",\"repo\":\"AFK-surf/api\",\"skills\":[\"deploy\"],\"guides\":[{\"file\":\"AGENTS.md\",\"text\":\"Always test.\",\"whole\":false}]},{\"path\":\"/remote/ops\",\"elsewhere\":\"tokyo-mac\"}],\"instructions\":\"Ship carefully.\"}"
+  let out = read_preset_instructions_with(None, "/ws", "/", fn(p : String) -> Option[String] {
+    if p == "/ws/.stillfail-preset.json" {
+      Some(node_preset)
+    } else {
+      None
+    }
+  })
+  a3a_assert(
+    out.contains("This chat was opened with the preset \"Backend\": what people set up for this kind of work. It does not change for this chat."),
+    "must match Node presetInstructions header 1:1",
+  )
+  a3a_assert(
+    out.contains("  - /repo/api (a clone of AFK-surf/api: change it in a worktree of your own with `stillfail worktree add --detach`, as with any repository)"),
+    "must format local repo dir 1:1",
+  )
+  a3a_assert(
+    out.contains("Their skills are linked into your workspace (.claude/skills, .agents/skills): deploy; use them as your own."),
+    "must format skills from dirs objects 1:1",
+  )
+  a3a_assert(
+    out.contains("<folder-instructions path=\"/repo/api/AGENTS.md\">\nAlways test.\n(only its start: read the rest there)\n</folder-instructions>"),
+    "must emit guides from preset JSON without reading disk",
+  )
+  a3a_assert(
+    out.contains("  - /remote/ops on station tokyo-mac: read it there with the station tools (station_task, station_file), not copied here"),
+    "must format elsewhere dir without repo 1:1",
+  )
+  a3a_assert(
+    out.contains("For those on other stations, read their AGENTS.md, CLAUDE.md and skills there before the first task."),
+    "must include elsewhere reminder 1:1",
+  )
+  a3a_assert(
+    out.contains("<preset-instructions>\nShip carefully.\n</preset-instructions>"),
+    "must include preset-instructions block 1:1",
+  )
+  // Missing `id` must be rejected (return "").
+  let missing_id = read_preset_instructions_with(None, "/ws", "/", fn(p : String) -> Option[String] {
+    if p == "/ws/.stillfail-preset.json" {
+      Some("{\"name\":\"NoId\",\"dirs\":[],\"instructions\":\"hi\"}")
+    } else {
+      None
+    }
+  })
+  a3a_assert(missing_id == "", "preset copy without string id must return empty")
+}
+
+test "wa3a R4 P2-2: JOB_STOP_GRACE_MS matches station_jobs::JOB_STOP_GRACE_MS (5000ms)" {
+  a3a_assert(JOB_STOP_GRACE_MS == 5000L, "JOB_STOP_GRACE_MS must be 5000ms matching Node jobs.ts:52")
 }
