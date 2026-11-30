@@ -906,6 +906,7 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
   const m: J = { ...message };
   const card = decisions.ofMessage(message);
   if (card !== null) m.card = decisions.labelAssignee(card, viewer, members_, creator);
+  else delete m.card;
   const kind = str(m.authorKind) ?? "";
   const author = str(m.author) ?? "";
   const saidName = str(m.authorName) || null;
