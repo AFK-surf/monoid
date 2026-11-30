@@ -42,6 +42,7 @@ function optionsCard(options: J): J {
 export function ofMessage(m: J): J | null {
   const card = get(m, "card");
   if (card !== undefined && typeof get(card, "type") === "string") return structuredClone(card);
+  if (isObject(card) && isObject(get(card, "password"))) return { type: "password", ...structuredClone(card) };
   const options = get(m, "options");
   return Array.isArray(options) && options.length > 0 ? optionsCard(structuredClone(options)) : null;
 }

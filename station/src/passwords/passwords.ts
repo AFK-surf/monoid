@@ -360,6 +360,7 @@ export class Passwords {
     const latest = this.#d.hub.store.latestThread(session);
     if (latest !== null) {
       const card = {
+        type: "password",
         assignee: owner,
         password: {
           request: id,

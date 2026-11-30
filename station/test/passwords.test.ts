@@ -63,12 +63,14 @@ function lockWith(devices: ReturnType<typeof fakeDevice>[], ws = "ws_test"): Loc
 function fakeHub(ws: string, starterEmail: string) {
   const notifications: { session: string; text: string }[] = [];
   const withdrawn: string[] = [];
+  const inserted: Record<string, unknown>[] = [];
   const subscribers: ((c: { type: string; key?: string }) => void)[] = [];
   const archived = new Set<string>();
   let seq = 0;
   return {
     notifications,
     withdrawn,
+    inserted,
     archive(session: string) {
       archived.add(session);
       for (const s of subscribers) s({ type: "archived", key: session });
@@ -93,7 +95,8 @@ function fakeHub(ws: string, starterEmail: string) {
         pendingCardHeader() {
           return null;
         },
-        insertMessage() {
+        insertMessage(m: Record<string, unknown>) {
+          inserted.push(m);
           seq++;
           return [{ ts: `card-${seq}`, n: seq }];
         },
@@ -132,7 +135,7 @@ test("password_use -> fake device approval -> password_run (env + scrubbing) -> 
   const owner = fakeDevice("u_alice", "alice@example.com", "dev-alice");
   const bob = fakeDevice("u_bob", "bob@example.com", "dev-bob");
   const lock = lockWith([owner, bob]);
-  const { hub, notifications } = fakeHub(ws, owner.email);
+  const { hub, notifications, inserted } = fakeHub(ws, owner.email);
   const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
   const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy });
   try {
@@ -148,6 +151,7 @@ test("password_use -> fake device approval -> password_run (env + scrubbing) -> 
     );
     assert.equal(asked.status, "pending");
     assert.ok(asked.request.startsWith("p_"));
+    assert.equal((inserted[0]?.card as { type?: string } | undefined)?.type, "password");
 
     const pending = pw.pending(ws, owner.email);
     assert.equal(pending.length, 1);
@@ -227,7 +231,7 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
   const ws = "ws_test";
   const owner = fakeDevice("u_alice", "alice@example.com", "dev-alice");
   const lock = lockWith([owner]);
-  const { hub, notifications } = fakeHub(ws, owner.email);
+  const { hub, notifications, inserted } = fakeHub(ws, owner.email);
   const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
   const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy });
   const rts = passwordRoutes({ passwords: pw, lock: () => lock });

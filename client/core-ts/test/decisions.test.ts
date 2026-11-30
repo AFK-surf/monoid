@@ -5,6 +5,7 @@ import { conform } from "../src/conform.ts";
 import * as d from "../src/decisions.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
 import { rowStateLine } from "../src/present.ts";
+import { shownMessage } from "../src/views/views.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -352,4 +353,34 @@ test("what_waits_in_a_chat_says_the_agents_need_else_its_posts_first_line", () =
   // None once the viewer let it go, or with nothing asked.
   assert.deepEqual(d.undecided({ creator: me, card: { ...card, dismissed: true } }), []);
   assert.deepEqual(d.undecided({ creator: me }), []);
+});
+
+test("legacy_password_card_without_type_is_normalized_and_conforms", () => {
+  const legacy = {
+    seq: 22,
+    ts: "9.000022",
+    authorKind: "agent",
+    text: "请求使用密码管理器条目「路由器」：登录配置页",
+    card: {
+      assignee: "owner@x.com",
+      password: {
+        request: "p_01TEST",
+        query: "路由器",
+        reason: "登录配置页",
+        mode: "env",
+        hosts: [],
+        owner: "owner@x.com",
+        box: "box_1",
+      },
+    },
+  };
+  const card = d.ofMessage(legacy);
+  assert.equal(card?.type, "password");
+  const out = d.inMessages([legacy], undefined);
+  shape("MessageCard", out[0].card);
+  assert.equal(out[0].card.type, "password");
+  assert.equal(out[0].card.passwordAsk?.request, "p_01TEST");
+
+  const malformed = shownMessage({ seq: 23, ts: "9.000023", authorKind: "agent", text: "bad card", card: { foo: "bar" } }, [], { email: "owner@x.com" }, [], [], [], null);
+  assert.equal("card" in malformed, false);
 });
