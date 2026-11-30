@@ -275,3 +275,191 @@ test("personal Comma tasks belong to the connect owner's mine list, while CFT ta
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("shared_rows surfaces pending cards on external-only origin threads (thread: null)", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "stillfail-mb-ext-card-"));
+  const connect = "comma-ext";
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      connects: [{ id: connect, kind: "comma", enabled: true, createdBy: { id: "alice@example.com", name: "Alice" }, comma: { product: "personal" } }],
+    }),
+  );
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const now = wall.now();
+  const sess = `${connect}:TASK:100.000000`;
+  store.insertSession({
+    key: sess,
+    connect,
+    runtime: "claude",
+    profile: "cc",
+    workspace: "/w",
+    token: sess,
+    ws: "w",
+    createdBy: `slack:${connect}:agent:router`,
+    createdAt: 1,
+    lastActiveAt: 1000,
+  } as Parameters<Store["insertSession"]>[0]);
+  const extThread = store.openThread(`comma:${connect}`, "TASK", "100.000000", null, `slack:${connect}:agent:router`);
+  store.joinThread(extThread.id, sess, connect);
+  store.insertMessage({ ...newMessage(extThread.id, "1.000000", "agent", "agent:router", "Please sign in to gcloud"), at: now - 20_000 });
+  store.insertMessage({
+    ...newMessage(extThread.id, "2.000000", "agent", sess, "Click to finish gcloud sign-in"),
+    at: now - 10_000,
+    declared: "need_help",
+    card: { type: "login", login: "login-ext-1", assignee: "alice@example.com" },
+  } as ReturnType<typeof newMessage>);
+
+  const program = readersOf(data, binary);
+  const worker = readersOf(data, null);
+  try {
+    const prog = JSON.parse(await program.read("sharedOf", { sessions: null, threads: null }, "en"));
+    const work = JSON.parse(await worker.read("sharedOf", { sessions: null, threads: null }, "en"));
+    assert.deepEqual(prog, work);
+    const row = prog.rows.find((r: any) => r.id === sess);
+    assert.ok(row, "external-only session row exists");
+    assert.equal(row.thread, null);
+    assert.equal(row.card?.card?.type, "login");
+    assert.equal(row.card?.card?.login, "login-ext-1");
+    assert.equal(row.card?.card?.assignee, "alice@example.com");
+    assert.equal(row.card?.message?.thread, extThread.id);
+    assert.equal(row.creator?.email, "alice@example.com");
+
+    // Unassigned login card on external-only personal Comma thread falls back row.creator to owner;
+    // Loop 1 chatted session respects priority: card(chat) > card(from) > need(chat) > need(from),
+    // and closing a card on from.thread clears it on incremental scope read.
+    const sessUnassigned = `${connect}:TASK:200.000000`;
+    store.insertSession({
+      key: sessUnassigned,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessUnassigned,
+      ws: "w",
+      createdBy: `slack:${connect}:agent:router`,
+      createdAt: 1,
+      lastActiveAt: 2000,
+    } as Parameters<Store["insertSession"]>[0]);
+    const ext2 = store.openThread(`comma:${connect}`, "TASK", "200.000000", null, `slack:${connect}:agent:router`);
+    store.joinThread(ext2.id, sessUnassigned, connect);
+    const nUnassigned = (() => {
+      store.insertMessage({
+        ...newMessage(ext2.id, "3.000000", "agent", sessUnassigned, "Please sign in"),
+        at: now - 8_000,
+        declared: "need_help",
+        card: { type: "login", login: "login-ext-2" },
+      } as ReturnType<typeof newMessage>);
+      return Number(store.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(ext2.id)!.n);
+    })();
+
+    // Chatted session with BOTH a chat thread (having a need) and an external origin thread (having a card):
+    // card(from) must beat need(chat).
+    const sessDual = `${connect}:TASK:300.000000`;
+    store.insertSession({
+      key: sessDual,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessDual,
+      ws: "w",
+      createdBy: `slack:${connect}:agent:router`,
+      createdAt: 1,
+      lastActiveAt: 3000,
+    } as Parameters<Store["insertSession"]>[0]);
+    const ext3 = store.openThread(`comma:${connect}`, "TASK", "300.000000", null, `slack:${connect}:agent:router`);
+    store.joinThread(ext3.id, sessDual, connect);
+    const chat3 = store.openThread("chat", "CHAT", "c-dual-3", "Dual task", `slack:${connect}:agent:router`);
+    store.joinThread(chat3.id, sessDual, "chat");
+    store.insertMessage({ ...newMessage(chat3.id, "4.000000", "agent", sessDual, "Waiting on chat need"), at: now - 7_000 });
+    store.db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES ('t-dual','comma-ext:TASK:300.000000','input',?,?,'completed','block','need on chat')").run(now - 9_000, now - 6_000);
+    const nExt3 = (() => {
+      store.insertMessage({
+        ...newMessage(ext3.id, "5.000000", "agent", sessDual, "Login on external thread"),
+        at: now - 5_000,
+        declared: "need_help",
+        card: { type: "login", login: "login-ext-3" },
+      } as ReturnType<typeof newMessage>);
+      return Number(store.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(ext3.id)!.n);
+    })();
+
+    // Chatted session created by an emailless Feishu user while also holding a personal Comma connect:
+    // row.creator must NOT be hijacked by the personal Comma owner.
+    const sessFeishu = `${connect}:TASK:400.000000`;
+    store.insertSession({
+      key: sessFeishu,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessFeishu,
+      ws: "w",
+      createdBy: "slack:fs:F1",
+      createdAt: 1,
+      lastActiveAt: 3500,
+    } as Parameters<Store["insertSession"]>[0]);
+    const chatFs = store.openThread("chat", "CHAT", "c-fs-4", "Feishu chat", "slack:fs:F1");
+    store.joinThread(chatFs.id, sessFeishu, "chat");
+    store.insertMessage({ ...newMessage(chatFs.id, "6.000000", "agent", sessFeishu, "hello"), at: now - 4_000 });
+
+    // Local-created chat holding a personal Comma connect must also NOT be hijacked.
+    const sessLocal = `${connect}:TASK:401.000000`;
+    store.insertSession({
+      key: sessLocal,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessLocal,
+      ws: "w",
+      createdBy: "local",
+      createdAt: 1,
+      lastActiveAt: 3400,
+    } as Parameters<Store["insertSession"]>[0]);
+    const chatLocal = store.openThread("chat", "CHAT", "c-loc-5", "Local chat", "local");
+    store.joinThread(chatLocal.id, sessLocal, "chat");
+    store.insertMessage({ ...newMessage(chatLocal.id, "7.000000", "agent", sessLocal, "hello"), at: now - 3_500 });
+
+    const prog2 = JSON.parse(await program.read("sharedOf", { sessions: null, threads: null }, "en"));
+    const work2 = JSON.parse(await worker.read("sharedOf", { sessions: null, threads: null }, "en"));
+    assert.deepEqual(prog2, work2);
+
+    const rowUnassigned = prog2.rows.find((r: any) => r.id === sessUnassigned);
+    assert.equal(rowUnassigned.creator?.email, "alice@example.com");
+    assert.equal(rowUnassigned.card?.card?.login, "login-ext-2");
+
+    const rowDual = prog2.rows.find((r: any) => r.thread === chat3.id);
+    assert.ok(rowDual, "chatted session row exists");
+    assert.equal(rowDual.creator?.email, "alice@example.com");
+    assert.equal(rowDual.card?.card?.login, "login-ext-3", "card(from) beats need(chat)");
+    assert.equal(rowDual.card?.message?.thread, ext3.id);
+    assert.equal(rowDual.need, undefined);
+    const rowFs = prog2.rows.find((r: any) => r.thread === chatFs.id);
+    assert.ok(rowFs, "Feishu-created row exists");
+    assert.notEqual(rowFs.creator?.email, "alice@example.com", "emailless Feishu creator must not be hijacked by personal Comma owner");
+    const rowLocal = prog2.rows.find((r: any) => r.thread === chatLocal.id);
+    assert.ok(rowLocal, "local-created row exists");
+    assert.equal(rowLocal.creator?.via, "local");
+    assert.notEqual(rowLocal.creator?.email, "alice@example.com", "local creator must not be hijacked by personal Comma owner");
+
+    // Close external cards and verify incremental scope read by external thread updates both rows.
+    store.db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'alice@example.com', ?)").run(ext2.id, nUnassigned, now - 1_000);
+    store.db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'alice@example.com', ?)").run(ext3.id, nExt3, now - 1_000);
+    store.db.prepare("DELETE FROM pending_cards WHERE thread IN (?, ?)").run(ext2.id, ext3.id);
+
+    const progScoped = JSON.parse(await program.read("sharedOf", { sessions: [], threads: [ext2.id, ext3.id] }, "en"));
+    const workScoped = JSON.parse(await worker.read("sharedOf", { sessions: [], threads: [ext2.id, ext3.id] }, "en"));
+    assert.deepEqual(progScoped, workScoped);
+    const scopedUnassigned = progScoped.rows.find((r: any) => r.id === sessUnassigned);
+    assert.equal(scopedUnassigned?.card, undefined);
+    const scopedDual = progScoped.rows.find((r: any) => r.thread === chat3.id);
+    assert.equal(scopedDual?.card, undefined);
+    assert.equal(scopedDual?.need?.message?.text, "Waiting on chat need", "falls back to need(chat) once card(from) closes");
+  } finally {
+    worker.close();
+    program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

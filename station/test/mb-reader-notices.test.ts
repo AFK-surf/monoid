@@ -111,3 +111,64 @@ test("the MoonBit reader makes chats' notices as the worker does", { skip: binar
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("personal Comma task notices fall back to the connect owner when created_by has no email, while CFT does not", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-comma-notices-"));
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    connects: [
+      { id: "comma-p", kind: "comma", createdBy: { id: "Alice@Example.com", name: "Alice" }, comma: { server: "https://salix.example.com", product: "personal" } },
+      { id: "comma-cft", kind: "comma", createdBy: { id: "admin@example.com", name: "Admin" }, comma: { server: "https://salix.example.com", product: "cft" } },
+    ],
+  }));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const setup = (connect: string, key: string) => {
+    const createdBy = `slack:${connect}:agent:agt1`;
+    store.insertSession({ key, connect, runtime: "claude", profile: "cc", workspace: "/w", token: key, createdAt: 1, lastActiveAt: 100, createdBy } as Parameters<Store["insertSession"]>[0]);
+    const tid = store.openThread("chat", "CHAT", `c-${key}`, `Task ${key}`, createdBy).id;
+    store.joinThread(tid, key, "chat");
+    return tid;
+  };
+  const pCard = setup("comma-p", "p-card");
+  store.insertMessage({ ...newMessage(pCard, "1", "agent", "p-card", "please sign in"), at: 2100, card: { type: "login", login: "lg-1" } } as ReturnType<typeof newMessage>);
+  db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES ('tp1','p-card','input',2000,2200,'completed','need_help','sign in')").run();
+
+  const pDone = setup("comma-p", "p-done");
+  store.insertMessage({ ...newMessage(pDone, "2", "agent", "p-done", "finished work"), at: 2100 } as ReturnType<typeof newMessage>);
+  db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES ('tp2','p-done','input',2000,2200,'completed','all_done',NULL)").run();
+
+  const cftCard = setup("comma-cft", "cft-card");
+  store.insertMessage({ ...newMessage(cftCard, "3", "agent", "cft-card", "please sign in"), at: 2100, card: { type: "login", login: "lg-2" } } as ReturnType<typeof newMessage>);
+  db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES ('tc1','cft-card','input',2000,2200,'completed','need_help','sign in')").run();
+
+  const worker = readersOf(data, null);
+  const program = readersOf(data, binary);
+  const read = (r: Readers, op: string, args: unknown) => r.read(op, args, "en", { told: true }).then((t) => JSON.parse(t));
+  const strip = (v: unknown): unknown => JSON.parse(JSON.stringify(v, (k, x) => (k === "at" && typeof x === "number" && x > 1e12 ? 0 : x)));
+  try {
+    const pCardMb = strip(await read(program, "turnNotices", { key: "p-card", since: 0, ended: null, lang: "en" })) as any;
+    const pCardTs = strip(await read(worker, "turnNotices", { key: "p-card", since: 0, ended: null, lang: "en" })) as any;
+    assert.deepEqual(pCardMb, pCardTs);
+    assert.deepEqual(pCardMb.notices.map((n: any) => [n.kind, n.to]), [["block", ["alice@example.com"]]]);
+
+    const pDoneMb = strip(await read(program, "turnNotices", { key: "p-done", since: 0, ended: null, lang: "en" })) as any;
+    const pDoneTs = strip(await read(worker, "turnNotices", { key: "p-done", since: 0, ended: null, lang: "en" })) as any;
+    assert.deepEqual(pDoneMb, pDoneTs);
+    assert.deepEqual(pDoneMb.notices, [], "done is not duplicated onto Monoid push for personal Comma connects");
+
+    const cftMb = strip(await read(program, "turnNotices", { key: "cft-card", since: 0, ended: null, lang: "en" })) as any;
+    const cftTs = strip(await read(worker, "turnNotices", { key: "cft-card", since: 0, ended: null, lang: "en" })) as any;
+    assert.deepEqual(cftMb, cftTs);
+    assert.deepEqual(cftMb.notices, []);
+
+    const wrongEntry = [{ n: 9, kind: "message", authorKind: "station", author: "station", text: "⚠️ Model failed", at: 3000 }];
+    const failMb = strip(await read(program, "saidNotices", { thread: pDone, entries: wrongEntry, since: 0, lang: "en" })) as any;
+    const failTs = strip(await read(worker, "saidNotices", { thread: pDone, entries: wrongEntry, since: 0, lang: "en" })) as any;
+    assert.deepEqual(failMb, failTs);
+    assert.deepEqual(failMb.map((n: any) => [n.kind, n.to]), [["failed", ["alice@example.com"]]]);
+  } finally {
+    worker.close(); program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

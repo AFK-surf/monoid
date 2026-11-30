@@ -307,6 +307,13 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["unsure", opt("bool"), { doc: "Failed after its POST went out with no answer (a timeout, a cut connection): the station may have it\nalready, so it is only sent again (重试, once by its idempotency key), never deleted. Absent otherwise." }],
     ["progress", opt("f64"), { doc: "Its files going up (`waits` says so, 正在上传 42%): how much of them all the station has, 0 to 1. Absent\nwhile one has not said yet (a station's file copied across), and otherwise." }],
   ], { doc: "A message sent from here that the chat does not show yet: sending, sent (the station has it as `seq`; its entry not here\nyet) or failed." }),
+  ElsewhereCard: struct([
+    ["type", "String", { doc: "login" }],
+    ["login", opt("String"), { doc: "With type \"login\": the login's id on its station." }],
+    ["station", opt("String"), { doc: "With type \"login\": the station the login runs on when not the chat's own." }],
+    ["assignee", opt("String"), { doc: "The email of the person who must finish this login." }],
+    ["assigneeText", opt("String"), { said: true, doc: "Who is to finish it, in the viewer's language." }],
+  ], { doc: "A login card an agent posted with a message elsewhere (e.g. a Comma Task or Slack thread)." }),
   ChatSentElsewhere: struct([
     ["key", "String"],
     ["after", "i64", { client: "I54", doc: "The message it comes after (its seq); 0 before the first of the chat." }],
@@ -316,6 +323,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["failed", "bool", { default: true }],
     ["received", opt("bool"), { doc: "A person's message in Slack its agent was given (`by`: who said it); absent for what the agent sent there." }],
     ["attachments", vec("Attachment"), { default: true, doc: "The files a person's message in Slack came with, as the station keeps them for its agent (`owner`: that\nagent's session). Empty for what the agent sent there." }],
+    ["card", opt("ElsewhereCard"), { doc: "A login card the agent posted with this message elsewhere (e.g. a Comma Task or Slack thread). Absent when none." }],
     ["by", "MessageBy"],
     ["time", opt(map("SaidAt")), { doc: "Its times in words, by field (`createdAt`)." }],
   ], { doc: "A message in Slack an agent of a chat sent (chat_post to a Slack thread, slack_api chat.postMessage) or was given,\nread from its transcript: the chat shows it after the message it followed, without it being one of the chat's." }),

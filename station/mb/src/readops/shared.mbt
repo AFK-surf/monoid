@@ -425,9 +425,10 @@ fn append_personal_comma_owners(
   known : Known,
   connects : Array[String],
   mine_of : Array[Json],
-) -> Unit raise {
+) -> Array[Json] raise {
   let seen_connects : Set[String] = Set::new()
   let seen_owners : Set[String] = Set::new()
+  let owners : Array[Json] = []
   for c in connects {
     if c == "" || c == "chat" || seen_connects.contains(c) {
       continue
@@ -441,8 +442,47 @@ fn append_personal_comma_owners(
     let p = known.creator(Json::string(owner))
     if !(p is Null) {
       mine_of.push(p)
+      owners.push(p)
     }
   }
+  owners
+}
+
+///|
+/// When a personal Comma Task's creator has no workspace member email (e.g. a Router agent id) and the row belongs to
+/// a single personal Comma connect owner, fall back to that owner so `decisions.ts` routes unassigned cards & `need`
+/// to the owner instead of the agent.
+fn personal_comma_creator_fallback(
+  known : Known,
+  raw_created_by : Json,
+  creator : Json,
+  comma_owners : Array[Json],
+) -> Json raise {
+  if creator is Object(_) {
+    match creator.value("email") {
+      Some(String(e)) if e != "" => return creator
+      _ => ()
+    }
+  }
+  if raw_created_by is Null {
+    return if comma_owners.length() == 1 { comma_owners[0] } else { creator }
+  }
+  if raw_created_by is String(s) && s.has_prefix("slack:") {
+    let rest = s.view(start_offset=6).to_owned()
+    match rest.find(":") {
+      Some(i) if i > 0 && i < rest.length() - 1 => {
+        let owner = known.personal_comma_owner(rest.view(start_offset=0, end_offset=i).to_owned())
+        if owner != "" {
+          let p = known.creator(Json::string(owner))
+          if !(p is Null) {
+            return p
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  creator
 }
 
 ///|
@@ -657,7 +697,25 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     }
   }
   let item_threads = threads.filter(t => field(t.thread, "surface") == Json::string("chat") && listed(t) && in_chat(t).length() > 0)
-  let carded = if archived { [] } else { threads_with_cards(db, item_threads.map(t => field(t.thread, "id"))) }
+  let card_thread_ids : Array[Json] = []
+  let seen_card_tids : Set[String] = Set::new()
+  for t in item_threads {
+    let tid = field(t.thread, "id")
+    let k = tid.stringify()
+    if !seen_card_tids.contains(k) {
+      seen_card_tids.add(k)
+      card_thread_ids.push(tid)
+    }
+  }
+  for _, ot in origins {
+    let tid = field(ot.thread, "id")
+    let k = tid.stringify()
+    if !seen_card_tids.contains(k) {
+      seen_card_tids.add(k)
+      card_thread_ids.push(tid)
+    }
+  }
+  let carded = if archived { [] } else { threads_with_cards(db, card_thread_ids) }
   let carded_set : Set[String] = Set::new()
   for c in carded {
     carded_set.add(c.stringify())
@@ -860,7 +918,8 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
       None => ()
     }
-    append_personal_comma_owners(known, comma_connects, mine_of)
+    let comma_owners = append_personal_comma_owners(known, comma_connects, mine_of)
+    row["creator"] = personal_comma_creator_fallback(known, field(t.thread, "created_by"), creator, comma_owners)
     row["mineOf"] = Json::array(mine_of.filter(p => !(p is Null)))
     row["said"] = said_by.get(id.stringify()).unwrap_or(Json::null())
     row["archiveReminderDismissed"] = false
@@ -875,7 +934,22 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     if known.client_keys.get(key) is Some(k) {
       row["clientKey"] = Json::string(k)
     }
-    let card = if !archived && carded_set.contains(id.stringify()) { card_view(db, id, names) } else { Json::null() }
+    // Priority: card(chat) > card(from) > need(chat) > need(from)
+    let mut card = if !archived && carded_set.contains(id.stringify()) { card_view(db, id, names) } else { Json::null() }
+    let mut from_names : Names? = None
+    if !(card is Object(_)) && !archived {
+      match from {
+        Some(f) => {
+          let fid = field(f.thread, "id")
+          if carded_set.contains(fid.stringify()) {
+            let fn_ = known.author_names_preloaded(db, field(f.thread, "surface"), f.sessions, all)
+            from_names = Some(fn_)
+            card = card_view(db, fid, fn_)
+          }
+        }
+        None => ()
+      }
+    }
     if card is Object(_) {
       let c = card.value("card").unwrap_or(Json::null())
       if c.value("type") == Some(Json::string("options")) {
@@ -889,7 +963,20 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       }
       row["card"] = card
     } else if !archived {
-      let need = need_view(db, id, agents, names)
+      let mut need = need_view(db, id, agents, names)
+      if need is Null {
+        match from {
+          Some(f) => {
+            let fid = field(f.thread, "id")
+            let fn_ = match from_names {
+              Some(v) => v
+              None => known.author_names_preloaded(db, field(f.thread, "surface"), f.sessions, all)
+            }
+            need = need_view(db, fid, agents, fn_)
+          }
+          None => ()
+        }
+      }
       if !(need is Null) {
         row["need"] = need
       }
@@ -1001,7 +1088,8 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
       None => ()
     }
-    append_personal_comma_owners(known, comma_connects, mine_of)
+    let comma_owners = append_personal_comma_owners(known, comma_connects, mine_of)
+    let row_creator = personal_comma_creator_fallback(known, field(ax, "created_by"), starter, comma_owners)
     let people_arr : Array[Json] = if ms.length() == 1 {
       if starter is Null { [] } else { [starter] }
     } else {
@@ -1013,12 +1101,13 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
         None => if starter is Null { [] } else { [starter] }
       }
     }
+    let agents_arr = ms.map(agent)
     let row : Map[String, Json] = {
       "id": Json::string(anchor),
       "session": Json::string(anchor),
       "thread": Json::null(),
       "title": "",
-      "agents": Json::array(ms.map(agent)),
+      "agents": Json::array(agents_arr),
       "last": Json::null(),
       "unread": false,
       "mine": false,
@@ -1026,7 +1115,7 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       "connect": if field(ax, "connect") == Json::string("chat") { Json::null() } else { field(ax, "connect") },
       "origin": origin,
       "people": Json::array(people_arr),
-      "creator": starter,
+      "creator": row_creator,
     }
     row["ws"] = field(ax, "ws")
     match from {
@@ -1048,6 +1137,33 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     }
     row["named"] = named
     row["mineOf"] = Json::array(mine_of.filter(p => !(p is Null)))
+    if !archived {
+      match from {
+        Some(f) => {
+          let fid = field(f.thread, "id")
+          let names = known.author_names_preloaded(db, field(f.thread, "surface"), f.sessions, all)
+          let card = if carded_set.contains(fid.stringify()) { card_view(db, fid, names) } else { Json::null() }
+          if card is Object(_) {
+            let c = card.value("card").unwrap_or(Json::null())
+            if c.value("type") == Some(Json::string("options")) {
+              row["decision"] = {
+                "seq": card.value("seq").unwrap(),
+                "before": card.value("before").unwrap(),
+                "message": card.value("message").unwrap(),
+                "options": c.value("options").unwrap_or(Json::null()),
+              }
+            }
+            row["card"] = card
+          } else {
+            let need = need_view(db, fid, agents_arr, names)
+            if !(need is Null) {
+              row["need"] = need
+            }
+          }
+        }
+        None => ()
+      }
+    }
     if archived {
       row["archived"] = archived_of(ax)
     }

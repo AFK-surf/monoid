@@ -4834,14 +4834,22 @@ export class Views implements Owner {
       }
     }
     // what is asked here, let go from here (忽略): said let go at once, as its station will say it (back if refused)
+    const askThread = (d: J) => {
+      const ct = get(get(d, "message"), "thread");
+      return typeof ct === "number" ? ct : id;
+    };
+    const sameThread = (d: J) => {
+      const ct = get(get(d, "message"), "thread");
+      return typeof ct !== "number" || ct === id;
+    };
     const asking = found !== undefined && found !== null ? decisions.asked(found) : null;
-    const lettingGo = found !== undefined && found !== null && asking !== null && this.local.lettingGo(station, id, u64(asking.seq) ?? -1);
+    const lettingGo = found !== undefined && found !== null && asking !== null && this.local.lettingGo(station, askThread(asking), u64(asking.seq) ?? -1);
     const row = lettingGo ? decisions.withLetGo(found) : (found ?? undefined);
-    const open = (d: J) => !this.local.answered(station, id, u64(d.seq) ?? 0);
+    const open = (d: J) => !this.local.answered(station, askThread(d), u64(d.seq) ?? 0);
     let pendingCard: [number, boolean] | null | undefined;
     if (found !== undefined) {
       const d = row !== undefined ? decisions.ofRow(row) : null;
-      pendingCard = d !== null && open(d) ? [u64(d.seq) ?? 0, decisions.dismissed(d)] : null;
+      pendingCard = d !== null && sameThread(d) && open(d) ? [u64(d.seq) ?? 0, decisions.dismissed(d)] : null;
     }
     messages.splice(0, messages.length, ...decisions.inMessages(messages, pendingCard, outbox.filter((m) => m.state !== "failed")));
     const elsewhere = timed("chat.elsewhere", () => this.#sentElsewhere(station, thread, agents, messages, u64(page.first) !== null && page.first > 1, page.end === false, { members: members_, bots }));
@@ -4970,7 +4978,7 @@ export class Views implements Owner {
     // let go under its post (`asked`), with its options; an agent's need where the chat's end says what it needs
     // (`stateAsk`), the reminder the viewer reads, else under the post that asks.
     view.asks = row !== undefined && view.archived !== true
-      ? decisions.undecided(row).filter((d) => u64(d.seq) !== null && open(d)).map((d) => decisions.askOf(row, d, view.me))
+      ? decisions.undecided(row).filter((d) => u64(d.seq) !== null && sameThread(d) && open(d)).map((d) => decisions.askOf(row, d, view.me))
       : [];
     for (const ask of view.asks) {
       if (!ask.card && view.stateLead === "need") {
@@ -5542,6 +5550,7 @@ export class Views implements Owner {
         const words = s.out ? { text: s.text, files: [] } : heardFiles(s.text);
         const text = present.mentions(words.text, people.bots, people.members);
         const item: J = { key: `${key}/${s.i}/${s.k}`, after, createdAt: s.at, text, place, failed: s.failed, by };
+        if (s.out && !s.failed && isObject(s.card) && s.card.type === "login") item.card = decisions.labelAssignee(decisions.cardShown(s.card), this.me(ofAddress(station)), people.members, null);
         if (words.files.length > 0) item.attachments = words.files.map((f) => ({ ...f, owner: keeper(f.path, a.session, key) }));
         if (!s.out) item.received = true;
         out.push(item);

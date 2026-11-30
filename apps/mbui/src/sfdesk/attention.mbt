@@ -298,6 +298,8 @@ fn attention_dismiss(src : Source, i : Json) -> (() -> Unit)? {
   let v = Some(i)
   let key = attention_key(i)
   let thread = number(v, "thread")
+  let card_thread = number(v, "cardThread")
+  let dismiss_thread = if card_thread > 0.0 { card_thread } else { thread }
   let seq = field(v, "seq")
   let failure = text(v, "failure")
   if text(v, "kind") == "alert" && failure != "" {
@@ -315,7 +317,7 @@ fn attention_dismiss(src : Source, i : Json) -> (() -> Unit)? {
         failed=fn() { attention.gone.remove(key) },
       )
     })
-  } else if text(v, "kind") == "wait" && thread > 0.0 && seq is Some(Number(_, ..)) {
+  } else if text(v, "kind") == "wait" && dismiss_thread > 0.0 && seq is Some(Number(_, ..)) {
     Some(fn() {
       attention.gone[key] = true
       act(
@@ -323,7 +325,7 @@ fn attention_dismiss(src : Source, i : Json) -> (() -> Unit)? {
         @sf.t("web-main.decisions.dismissWhat"),
         "",
         "decision.dismiss",
-        { "station": Json::string(text(v, "station")), "thread": Json::number(thread), "seq": seq.unwrap() },
+        { "station": Json::string(text(v, "station")), "thread": Json::number(dismiss_thread), "seq": seq.unwrap() },
         // not let go: listed again
         failed=fn() { attention.gone.remove(key) },
       )

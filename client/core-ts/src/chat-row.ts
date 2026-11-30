@@ -78,6 +78,9 @@ export function sidecarOf(shared: J, rowDigest: string): SharedSidecar {
   };
 }
 
+const cardThread = (c: J | null | undefined, fallback: number | null): number | null =>
+  typeof c?.message?.thread === "number" ? c.message.thread : fallback;
+
 /// Re-projects a persisted viewer chat row using its minimal sidecar, updated viewer marks (`own`), and language
 /// `words`. Preserves `mine` and `answered` (identity changes discard the baseline and refetch whole). Revokes derived
 /// marks (`pinned`, `hidden`, `muted`, `archiveReminderDismissed`, `unread`, `card`/`need`/`decision` `dismissed`)
@@ -99,19 +102,23 @@ export function reprojectChatRow(row: J, sidecar: SharedSidecar, own: Own, words
     out.archiveReminderDismissed = own.kept.has(thread);
     if (own.hidden !== undefined) out.hidden = own.hidden.has(thread);
     if (own.muted !== undefined) out.muted = own.muted.has(thread);
-    for (const k of ["card", "need"] as const) {
-      const c = out[k];
-      if (c && typeof c === "object") {
-        const dismissed = own.dismissed.has(`${thread}:${c.seq}`);
-        if (dismissed && c.dismissed !== true) out[k] = { ...c, dismissed: true };
-        else if (!dismissed && c.dismissed !== undefined) {
-          const { dismissed: _, ...rest } = c;
-          out[k] = rest;
-        }
+  }
+  for (const k of ["card", "need"] as const) {
+    const c = out[k];
+    const ct = cardThread(c, thread);
+    if (c && typeof c === "object" && ct !== null) {
+      const dismissed = own.dismissed.has(`${ct}:${c.seq}`);
+      if (dismissed && c.dismissed !== true) out[k] = { ...c, dismissed: true };
+      else if (!dismissed && c.dismissed !== undefined) {
+        const { dismissed: _, ...rest } = c;
+        out[k] = rest;
       }
     }
-    if (out.decision && typeof out.decision === "object") {
-      const dismissed = own.dismissed.has(`${thread}:${out.decision.seq}`);
+  }
+  if (out.decision && typeof out.decision === "object") {
+    const ct = cardThread(out.decision, thread);
+    if (ct !== null) {
+      const dismissed = own.dismissed.has(`${ct}:${out.decision.seq}`);
       if (dismissed && out.decision.dismissed !== true) out.decision = { ...out.decision, dismissed: true };
       else if (!dismissed && out.decision.dismissed !== undefined) {
         const { dismissed: _, ...rest } = out.decision;
@@ -135,13 +142,17 @@ export function rowFor(shared: J, own: Own, words?: Words): J {
     row.archiveReminderDismissed = own.kept.has(thread);
     if (own.hidden !== undefined) row.hidden = own.hidden.has(thread);
     if (own.muted !== undefined) row.muted = own.muted.has(thread);
-    for (const k of ["card", "need"] as const) {
-      const c = row[k];
-      if (c && typeof c === "object" && own.dismissed.has(`${thread}:${c.seq}`)) row[k] = { ...c, dismissed: true };
-    }
-    if (row.decision && own.dismissed.has(`${thread}:${row.decision.seq}`)) row.decision = { ...row.decision, dismissed: true };
     const answered = (Array.isArray(answeredBy) ? answeredBy : []).filter((a: J) => own.mine(a.by)).map(({ by: _, ...a }: J) => a);
     if (answered.length > 0) row.answered = answered;
+  }
+  for (const k of ["card", "need"] as const) {
+    const c = row[k];
+    const ct = cardThread(c, thread);
+    if (c && typeof c === "object" && ct !== null && own.dismissed.has(`${ct}:${c.seq}`)) row[k] = { ...c, dismissed: true };
+  }
+  if (row.decision) {
+    const ct = cardThread(row.decision, thread);
+    if (ct !== null && own.dismissed.has(`${ct}:${row.decision.seq}`)) row.decision = { ...row.decision, dismissed: true };
   }
   row.pinned = typeof row.id === "string" ? (own.pins.get(row.id) ?? null) : null;
   return row;

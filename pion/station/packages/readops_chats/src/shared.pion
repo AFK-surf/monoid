@@ -882,9 +882,10 @@ fn append_personal_comma_owners(
   known : readops_core::Known,
   connects : Array[String],
   mine_of : Array[base_codec::Json],
-) -> Result[Unit, readops_core::ReadError] {
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
   let seen_connects : Map[String, Bool] = Map::new()
   let seen_owners : Map[String, Bool] = Map::new()
+  let owners : Array[base_codec::Json] = []
   for i in 0..<connects.length() {
     let c = connects[i]
     if c == "" || c == "chat" || seen_connects.contains(c) {
@@ -905,10 +906,57 @@ fn append_personal_comma_owners(
     }
     match p {
       base_codec::Json::Null => ()
-      _ => mine_of.push(p)
+      _ => {
+        mine_of.push(p)
+        owners.push(p)
+      }
     }
   }
-  Ok(())
+  Ok(owners)
+}
+
+fn personal_comma_creator_fallback(
+  known : readops_core::Known,
+  raw_created_by : base_codec::Json,
+  creator : base_codec::Json,
+  comma_owners : Array[base_codec::Json],
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  match creator {
+    base_codec::Json::Obj(_) => match readops_core::json_val(creator, "email") {
+      Some(base_codec::Json::Str(e)) if e.length() > 0 => return Ok(creator)
+      _ => ()
+    }
+    _ => ()
+  }
+  match raw_created_by {
+    base_codec::Json::Null => {
+      if comma_owners.length() == 1 {
+        return Ok(comma_owners[0])
+      }
+      return Ok(creator)
+    }
+    base_codec::Json::Str(s) => {
+      let cid = slack_ref_connect(s)
+      if cid.length() > 0 {
+        let owner = match known.personal_comma_owner(cid) {
+          Ok(v) => v
+          Err(e) => return Err(e)
+        }
+        if owner.length() > 0 {
+          let p = match known.creator(base_codec::json_str(owner)) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+          match p {
+            base_codec::Json::Null => ()
+            _ => return Ok(p)
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(creator)
 }
 
 fn collect_thread_connects(
@@ -1318,19 +1366,41 @@ pub fn shared_rows(
   }
   let item_threads : Array[Listed] = []
   let item_thread_ids : Array[base_codec::Json] = []
+  let card_thread_ids : Array[base_codec::Json] = []
+  let seen_card_tids : Map[String, Bool] = Map::new()
   for i in 0..<threads.length() {
     let t = threads[i]
     if base_codec::json_eq(readops_core::field(t.thread, "surface"), base_codec::json_str("chat")) &&
     listed_pred(t) &&
     in_chat(t).length() > 0 {
       item_threads.push(t)
-      item_thread_ids.push(readops_core::field(t.thread, "id"))
+      let tid = readops_core::field(t.thread, "id")
+      item_thread_ids.push(tid)
+      let k = readops_core::js_text(tid)
+      if !seen_card_tids.contains(k) {
+        seen_card_tids.set(k, true)
+        card_thread_ids.push(tid)
+      }
+    }
+  }
+  let origin_keys = origins.keys()
+  for i in 0..<origin_keys.length() {
+    match origins.get(origin_keys[i]) {
+      Some(ot) => {
+        let tid = readops_core::field(ot.thread, "id")
+        let k = readops_core::js_text(tid)
+        if !seen_card_tids.contains(k) {
+          seen_card_tids.set(k, true)
+          card_thread_ids.push(tid)
+        }
+      }
+      None => ()
     }
   }
   let carded : Array[base_codec::Json] = if archived {
     []
   } else {
-    match threads_with_cards(db, item_thread_ids) {
+    match threads_with_cards(db, card_thread_ids) {
       Ok(cs) => cs
       Err(e) => return Err(e)
     }
@@ -1660,8 +1730,12 @@ pub fn shared_rows(
       Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
       None => ()
     }
-    match append_personal_comma_owners(known, comma_connects, mine_of) {
-      Ok(_) => ()
+    let comma_owners = match append_personal_comma_owners(known, comma_connects, mine_of) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let row_creator = match personal_comma_creator_fallback(known, readops_core::field(t.thread, "created_by"), creator, comma_owners) {
+      Ok(v) => v
       Err(e) => return Err(e)
     }
     let said_val = match said_by.get(id_str) {
@@ -1688,7 +1762,7 @@ pub fn shared_rows(
       ("lastActiveAt", base_codec::json_num(last_active_at)),
       ("connect", connect_val),
       ("origin", origin),
-      ("creator", creator),
+      ("creator", row_creator),
       ("people", base_codec::json_arr(people)),
       ("ws", ws_val),
     ]
@@ -1767,13 +1841,36 @@ pub fn shared_rows(
       Some(ck) => row.push(("clientKey", base_codec::json_str(ck)))
       None => ()
     }
-    let card = if !archived && carded_set.contains(id_str) {
+    // Priority: card(chat) > card(from) > need(chat) > need(from)
+    let mut card = if !archived && carded_set.contains(id_str) {
       match card_view(db, id, names) {
         Ok(c) => c
         Err(e) => return Err(e)
       }
     } else {
       base_codec::json_null()
+    }
+    let mut from_names : Option[readops_core::Names] = None
+    let card_is_obj = match card {
+      base_codec::Json::Obj(_) => true
+      _ => false
+    }
+    if !card_is_obj && !archived {
+      match from_opt {
+        Some(f) => {
+          let fid = readops_core::field(f.thread, "id")
+          let fid_str = sql_db::stringify_json(fid)
+          if carded_set.contains(fid_str) {
+            let fn_ = known.author_names_preloaded(db, readops_core::field(f.thread, "surface"), f.sessions, all)
+            from_names = Some(fn_)
+            card = match card_view(db, fid, fn_) {
+              Ok(c) => c
+              Err(e) => return Err(e)
+            }
+          }
+        }
+        None => ()
+      }
     }
     match card {
       base_codec::Json::Obj(_) => {
@@ -1795,9 +1892,26 @@ pub fn shared_rows(
       }
       _ => {
         if !archived {
-          let need = match need_view(db, id, agents, names) {
+          let mut need = match need_view(db, id, agents, names) {
             Ok(n) => n
             Err(e) => return Err(e)
+          }
+          match need {
+            base_codec::Json::Null => match from_opt {
+              Some(f) => {
+                let fid = readops_core::field(f.thread, "id")
+                let fn_ = match from_names {
+                  Some(v) => v
+                  None => known.author_names_preloaded(db, readops_core::field(f.thread, "surface"), f.sessions, all)
+                }
+                need = match need_view(db, fid, agents, fn_) {
+                  Ok(n) => n
+                  Err(e) => return Err(e)
+                }
+              }
+              None => ()
+            }
+            _ => ()
           }
           match need {
             base_codec::Json::Null => ()
@@ -2039,8 +2153,12 @@ pub fn shared_rows(
       Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
       None => ()
     }
-    match append_personal_comma_owners(known, comma_connects, mine_of) {
-      Ok(_) => ()
+    let comma_owners = match append_personal_comma_owners(known, comma_connects, mine_of) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    let row_creator = match personal_comma_creator_fallback(known, readops_core::field(ax, "created_by"), starter, comma_owners) {
+      Ok(v) => v
       Err(e) => return Err(e)
     }
     let starter_arr : Array[base_codec::Json] = match starter {
@@ -2080,7 +2198,7 @@ pub fn shared_rows(
       ("connect", connect_val),
       ("origin", origin),
       ("people", base_codec::json_arr(people_arr)),
-      ("creator", starter),
+      ("creator", row_creator),
       ("ws", readops_core::field(ax, "ws")),
     ]
     match from_opt {
@@ -2106,6 +2224,53 @@ pub fn shared_rows(
     }
     row.push(("named", named))
     row.push(("mineOf", base_codec::json_arr(mine_of)))
+    if !archived {
+      match from_opt {
+        Some(f) => {
+          let fid = readops_core::field(f.thread, "id")
+          let fid_str = sql_db::stringify_json(fid)
+          let names = known.author_names_preloaded(db, readops_core::field(f.thread, "surface"), f.sessions, all)
+          let card = if carded_set.contains(fid_str) {
+            match card_view(db, fid, names) {
+              Ok(c) => c
+              Err(e) => return Err(e)
+            }
+          } else {
+            base_codec::json_null()
+          }
+          match card {
+            base_codec::Json::Obj(_) => {
+              let c = readops_core::json_val_or_null(card, "card")
+              if base_codec::json_eq(readops_core::json_val_or_null(c, "type"), base_codec::json_str("options")) {
+                row.push(
+                  (
+                    "decision",
+                    base_codec::json_obj([
+                      ("seq", readops_core::json_val_or_null(card, "seq")),
+                      ("before", readops_core::json_val_or_null(card, "before")),
+                      ("message", readops_core::json_val_or_null(card, "message")),
+                      ("options", readops_core::json_val_or_null(c, "options")),
+                    ]),
+                  ),
+                )
+              }
+              row.push(("card", card))
+            }
+            _ => {
+              let need = match need_view(db, fid, ms_agents, names) {
+                Ok(n) => n
+                Err(e) => return Err(e)
+              }
+              match need {
+                base_codec::Json::Null => ()
+                _ => row.push(("need", need))
+              }
+            }
+          }
+        }
+        None => ()
+      }
+    }
     if archived {
       row.push(("archived", archived_of(ax)))
     }

@@ -170,6 +170,7 @@ type RowMade = {
   lang: Lang;
   asks: boolean;
   seq: unknown;
+  cardThread: number | null;
   tone: string | null;
   failure: string | null;
   watch: boolean;
@@ -198,6 +199,7 @@ function rowMade(station: string, row: J, me: J): RowMade {
     lang,
     asks: d !== null,
     seq: get(d, "seq"),
+    cardThread: typeof get(get(d, "message"), "thread") === "number" ? (get(get(d, "message"), "thread") as number) : null,
     tone,
     failure: tone === "alert" ? failureOf(station, row) : null,
     login: decisions.kind(get(d, "card")) === "login" ? (str(get(get(d, "card"), "login")) ?? null) : null,
@@ -249,7 +251,8 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J):
     if (decisions.led(row)) continue;
     const made = rowMade(address, row, me);
     const thread = get(row, "thread");
-    const waits = made.asks && !(typeof thread === "number" && local.answered(address, thread, typeof made.seq === "number" ? made.seq : 0));
+    const askThread = made.cardThread ?? (typeof thread === "number" ? thread : null);
+    const waits = made.asks && !(askThread !== null && local.answered(address, askThread, typeof made.seq === "number" ? made.seq : 0));
     const unsent = typeof thread === "number" ? unsentIn.get(address)?.get(thread) : undefined;
     if (unsent !== undefined) unsentSaid.add(`${address} ${thread}`);
     const asked = unsent !== undefined ? "alert" : waits ? "wait" : made.tone;
@@ -292,6 +295,7 @@ export function workspaceMark(views: Views, local: Local, id: string, prefs: J):
         at: typeof get(row, "lastActiveAt") === "number" ? row.lastActiveAt : 0,
       };
       if (waits && typeof made.seq === "number") item.seq = made.seq;
+      if (waits && askThread !== null && askThread !== thread) item.cardThread = askThread;
       if (waits && made.login !== null) item.login = made.login;
       // (when it runs out of time: the app says how long is left as it goes, 剩 12 分钟)
       if (waits && typeof login?.ends === "number") item.loginEnds = login.ends;

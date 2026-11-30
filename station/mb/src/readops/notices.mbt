@@ -181,7 +181,7 @@ fn notice(
     _ => ()
   }
   for s in sessions {
-    if one(db, "SELECT * FROM sessions WHERE key = ?", [s]) is Some(r) && !(field(r, "created_by") is Null) {
+    if one(db, "SELECT created_by FROM sessions WHERE key = ?", [s]) is Some(r) && !(field(r, "created_by") is Null) {
       refs.push(field(r, "created_by"))
     }
   }
@@ -191,7 +191,7 @@ fn notice(
   // (what a card asks of one person, its assignee, is told to them alone)
   match only {
     Some(o) => recipients.push(@jscase.lower(o))
-    None =>
+    None => {
       for p in known.people(Json::array(refs)) {
         guard p.value("email") is Some(String(e)) else { continue }
         let e = @jscase.lower(e)
@@ -201,6 +201,7 @@ fn notice(
         seen.add(e)
         recipients.push(e)
       }
+    }
   }
   let muted : Set[String] = Set::new()
   if recipients.length() > 0 {
@@ -230,15 +231,91 @@ fn notice(
 }
 
 ///|
+fn slack_ref_connect(ref_ : String) -> String {
+  if !ref_.has_prefix("slack:") {
+    return ""
+  }
+  let rest = ref_.view(start_offset=6).to_owned()
+  match rest.find(":") {
+    Some(i) if i > 0 && i < rest.length() - 1 => rest.view(start_offset=0, end_offset=i).to_owned()
+    _ => ""
+  }
+}
+
+///|
+fn personal_comma_owners_of(known : Known, connects : Array[String]) -> Array[String] raise {
+  let seen_connects : Set[String] = Set::new()
+  let seen_owners : Set[String] = Set::new()
+  let out : Array[String] = []
+  for cid in connects {
+    if cid == "" || seen_connects.contains(cid) {
+      continue
+    }
+    seen_connects.add(cid)
+    let owner = known.personal_comma_owner(cid)
+    if owner == "" {
+      continue
+    }
+    let lower = @jscase.lower(owner)
+    if seen_owners.contains(lower) {
+      continue
+    }
+    seen_owners.add(lower)
+    out.push(lower)
+  }
+  out
+}
+
+///|
 /// Whoever started thread `t`, by their address (none: it says no one the workspace knows).
-fn starter_of(known : Known, t : Map[String, Json]) -> String? raise {
-  guard !(field(t, "created_by") is Null) else { return None }
-  for p in known.people(Json::array([field(t, "created_by")])) {
-    if p.value("email") is Some(String(e)) {
-      return Some(e)
+fn starter_of(db : @sql.Db, known : Known, t : Map[String, Json]) -> String? raise {
+  let cb = field(t, "created_by")
+  if !(cb is Null) {
+    for p in known.people(Json::array([cb])) {
+      if p.value("email") is Some(String(e)) {
+        return Some(e)
+      }
+    }
+    if cb is String(s) {
+      let cid = slack_ref_connect(s)
+      if cid != "" {
+        let owner = known.personal_comma_owner(cid)
+        if owner != "" {
+          return Some(@jscase.lower(owner))
+        }
+      }
+    }
+    return None
+  }
+  let connects : Array[String] = []
+  match field(t, "surface") {
+    String(s) if s.has_prefix("comma:") => {
+      let cid = s.view(start_offset=6).to_owned()
+      if cid != "" {
+        connects.push(cid)
+      }
+    }
+    _ => ()
+  }
+  for m in db.all("SELECT session FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [field(t, "id")]) {
+    if one(db, "SELECT connect, created_by FROM sessions WHERE key = ?", [field(m, "session")]) is Some(r) {
+      if field(r, "connect") is String(c) && c != "" {
+        connects.push(c)
+      }
+      if field(r, "created_by") is String(s) {
+        let cid = slack_ref_connect(s)
+        if cid != "" {
+          connects.push(cid)
+        }
+      }
     }
   }
-  None
+  let owners = personal_comma_owners_of(known, connects)
+  if owners.length() == 1 {
+    Some(owners[0])
+  } else {
+    None
+  }
 }
 
 ///|
@@ -252,7 +329,7 @@ fn asked_of(db : @sql.Db, known : Known, t : Map[String, Json], last : Json) -> 
       Array([_, card]) =>
         match card.value("assignee") {
           Some(String(a)) if a.contains("@") => return Some(a)
-          _ => return starter_of(known, t)
+          _ => return starter_of(db, known, t)
         }
       _ => ()
     }
@@ -265,7 +342,7 @@ fn asked_of(db : @sql.Db, known : Known, t : Map[String, Json], last : Json) -> 
       }
     None => ()
   }
-  starter_of(known, t)
+  starter_of(db, known, t)
 }
 
 ///|
@@ -377,7 +454,7 @@ pub fn said_notices(db : @sql.Db, host : @host.Host, data : String, sep : String
     }
   }
   // (gone wrong, told to whoever started it alone: client/core-ts chat-stage.ts failedForViewer)
-  if wrong is Some((n, what)) && starter_of(known, t) is Some(starter) {
+  if wrong is Some((n, what)) && starter_of(db, known, t) is Some(starter) {
     if notice(db, known, untitled, id, n, session, "failed", "", what, None, only=starter) is Some(x) {
       out.push(x)
     }

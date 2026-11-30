@@ -128,3 +128,58 @@ test "a Comma Task named after 发送到 pressed opens its app link on macOS/iOS
   t.draw()
   assert_true(t.opened().contains(app), msg="\{Repr(t.opened())}")
 }
+
+///|
+test "a login card posted to a Comma Task renders its live login card inside the elsewhere row" {
+  let calls : Array[Made] = []
+  let said : Json = {
+    "key": "e11",
+    "text": "安装包签名已经核对完了",
+    "place": { "name": "Comma", "surface": "comma", "url": "https://app.comma.surf/#/tasks/wsp_1/grp1_2/cnv_3" },
+    "failed": false,
+    "received": false,
+    "by": @sffixture.by_agent("anthropic", "claude", "s-c1"),
+    "card": { "type": "login", "login": "login-ext-1", "assigneeText": "等你完成" },
+  }
+  let login = login_of([
+    ("id", "login-ext-1"),
+    ("title", "在 Willow 上登录 gcloud"),
+    ("domain", "accounts.example.com"),
+    ("step", "open"),
+    ("url", "https://accounts.example.com/oauth"),
+  ])
+  let t = fake_core(calls, over=fn(name, tp) {
+    match name {
+      "machineLogin" => { value: Some(login), error: None, version: 1 }
+      "machineLogins" => { value: Some({ "canLogin": true, "canRelay": true }), error: None, version: 1 }
+      "chat" => {
+        guard tp.value is Some(Object(m)) else { return tp }
+        let all = items(tp.value, "messages").copy()
+        let last = all.length() - 1
+        match all[last] {
+          Object(lm) => {
+            let w = lm.copy()
+            w["elsewhere"] = Json::array([said])
+            all[last] = Json::object(w)
+          }
+          _ => ()
+        }
+        let o = m.copy()
+        o["messages"] = Json::array(all)
+        o["askClear"] = Json::boolean(false)
+        { ..tp, value: Some(Json::object(o)) }
+      }
+      _ => tp
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("安装包签名已经核对完了") is Some(_))
+  assert_true(t.find("等你完成") is Some(_))
+  assert_true(t.find("在 Willow 上登录 gcloud") is Some(_))
+  assert_true(t.find("登录页在 accounts.example.com") is Some(_))
+  t.tap_text("在浏览器里登录")
+  t.draw()
+  assert_true(t.opened().contains("https://accounts.example.com/oauth"), msg="\{Repr(t.opened())}")
+  let faults = t.audit()
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
+}

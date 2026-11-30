@@ -9,6 +9,7 @@ import { type Lang, tr as translate } from "../../src/ops/i18n.ts";
 import { type EntryRow, type MessageRow, STILLFAIL_SURFACE, type Store, type TurnSummary } from "./store.ts";
 import * as store from "./store.ts";
 import { apiOf, authorNames, people, titleOf, useNames } from "./views.ts";
+import { teamOf } from "./slack-known.ts";
 import { wall } from "../../src/ops/fibers.ts";
 import { STATION_AUTHOR } from "../../src/store/rows.ts";
 import { ASKER_BEFORE } from "../../src/store/card-kinds.ts";
@@ -42,6 +43,48 @@ export function wentWrong(text: string): string | null {
   return text.startsWith("⚠️") ? text.slice("⚠️".length).split("\n\n")[0]!.trim() : null;
 }
 
+function slackRefConnect(ref: string | null): string {
+  if (typeof ref !== "string" || !ref.startsWith("slack:")) return "";
+  const rest = ref.slice("slack:".length);
+  const colon = rest.indexOf(":");
+  return colon > 0 && colon < rest.length - 1 ? rest.slice(0, colon) : "";
+}
+
+function personalCommaOwnersOf(s: Store, connects: readonly string[]): string[] {
+  const seenConnects = new Set<string>();
+  const seenOwners = new Set<string>();
+  const out: string[] = [];
+  for (const cid of connects) {
+    if (cid === "" || seenConnects.has(cid)) continue;
+    seenConnects.add(cid);
+    const owner = teamOf(s, cid)?.owner;
+    if (typeof owner !== "string" || owner === "") continue;
+    const lower = owner.toLowerCase();
+    if (seenOwners.has(lower)) continue;
+    seenOwners.add(lower);
+    out.push(lower);
+  }
+  return out;
+}
+
+function personalCommaConnectsOfThread(s: Store, surface: string, creator: string | null, sessions: readonly string[]): string[] {
+  const connects: string[] = [];
+  if (surface.startsWith("comma:")) {
+    const cid = surface.slice("comma:".length);
+    if (cid !== "") connects.push(cid);
+  }
+  const cFromCreator = slackRefConnect(creator);
+  if (cFromCreator !== "") connects.push(cFromCreator);
+  for (const k of sessions) {
+    const sess = store.getSession(s, k);
+    if (!sess) continue;
+    if (typeof sess.connect === "string" && sess.connect !== "") connects.push(sess.connect);
+    const cFromSess = slackRefConnect(sess.createdBy);
+    if (cFromSess !== "") connects.push(cFromSess);
+  }
+  return connects;
+}
+
 /// The emails of a chat's people: who made it, who said something in it, who started its agents; but `except`.
 function emailsOf(s: Store, creator: string | null, said: string[], sessions: string[], except: string | null): string[] {
   const starters = sessions.flatMap((k) => store.getSession(s, k)?.createdBy ?? []);
@@ -71,23 +114,33 @@ function notice(s: Store, thread: number, seq: number | null, session: string, k
 }
 
 /// Whoever started a chat, by their address (null: no one the workspace knows).
-function starterOf(createdBy: string | null): string | null {
-  if (createdBy === null) return null;
-  const email = people([createdBy]).find((p) => typeof p.email === "string")?.email;
-  return typeof email === "string" ? email : null;
+function starterOf(s: Store, thread: number, createdBy: string | null, surface: string): string | null {
+  if (createdBy !== null) {
+    const email = people([createdBy]).find((p) => typeof p.email === "string")?.email;
+    if (typeof email === "string") return email;
+    const creatorConn = slackRefConnect(createdBy);
+    if (creatorConn !== "") {
+      const owner = teamOf(s, creatorConn)?.owner;
+      if (typeof owner === "string" && owner !== "") return owner.toLowerCase();
+    }
+    return null;
+  }
+  const sessions = store.threadSessions(s, thread).map((m) => m.session);
+  const owners = personalCommaOwnersOf(s, personalCommaConnectsOfThread(s, surface, createdBy, sessions));
+  return owners.length === 1 ? owners[0]! : null;
 }
 
 /// Whom what a chat asks now is asked of (its last message, at `n`, the asking one): its card's assignee; for what an
 /// agent needs with no card, the person it was answering (card-kinds.ts ASKER_BEFORE); else whoever started it.
-function askedOf(s: Store, thread: number, createdBy: string | null, n: number | null): string | null {
+function askedOf(s: Store, thread: number, createdBy: string | null, n: number | null, surface: string): string | null {
   const card = store.pendingCard(s, thread);
   if (card !== null && card !== undefined) {
     const assignee = card[1]?.assignee;
-    return typeof assignee === "string" && assignee.includes("@") ? assignee : starterOf(createdBy);
+    return typeof assignee === "string" && assignee.includes("@") ? assignee : starterOf(s, thread, createdBy, surface);
   }
   const asker = n === null ? undefined : store.one(s, ASKER_BEFORE, thread, n) as { author?: unknown } | undefined;
   if (typeof asker?.author === "string" && asker.author.includes("@")) return asker.author;
-  return starterOf(createdBy);
+  return starterOf(s, thread, createdBy, surface);
 }
 
 /// A session changed: its last turn, if it ended since `since` and is not `ended` (the end already told), told to its
@@ -121,7 +174,7 @@ export function turnNotices(s: Store, key: string, since: number, ended: number 
     const told = turnNotice(turn, last, key, translate(lang, "station.notice.file"), fresh);
     if (told === null) continue;
     const by = authorNames(api, thread.id)("agent", key) ?? "";
-    const asked = told[0] === "block" ? askedOf(s, thread.id, thread.createdBy, last?.n ?? null) : null;
+    const asked = told[0] === "block" ? askedOf(s, thread.id, thread.createdBy, last?.n ?? null, thread.surface) : null;
     const n = notice(s, thread.id, last?.n ?? null, key, told[0], by, told[1], null, asked);
     if (n !== null) out.push(n);
   }
@@ -150,7 +203,7 @@ export function saidNotices(s: Store, id: number, entries: EntryRow[], since: nu
     const n = notice(s, id, person.n, session, "message", by, text, person.author);
     if (n !== null) out.push(n);
   }
-  const starter = starterOf(thread.createdBy);
+  const starter = starterOf(s, thread.id, thread.createdBy, thread.surface);
   if (wrong !== undefined && starter !== null) {
     const n = notice(s, id, wrong.n, session, "failed", "", wrong.what, null, starter);
     if (n !== null) out.push(n);
