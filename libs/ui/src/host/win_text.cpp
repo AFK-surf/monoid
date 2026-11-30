@@ -1082,9 +1082,9 @@ struct WinShapeFont {
   bool cjk_punct_ok;
   float space_adv;
   float ascii_adv[95];
-  // Isolated reference widths recorded once during piece probe (25 pure Latin/UI chars, no CJK fallback)
+  // Isolated reference widths recorded once during piece probe (29 pure Latin/UI chars, no CJK fallback)
   // and reused by the lazy Han probe.
-  float iso_w[25];
+  float iso_w[29];
   int *bmp_pages[256];
   float *han_adv_pages[WIN_HAN_PAGES];
   // Worst-case piece cache footprint: WIN_PIECE_SETS(256) * 2 ways * ~360B * WIN_SHAPE_FONTS_MOST(32) ≈ 5.9 MiB
@@ -1299,10 +1299,11 @@ static bool dw_single_width(WCHAR ch, double size, int weight, int style,
 }
 
 // Isolated pure Latin/UI reference characters measured in one newline-separated DirectWrite layout during piece probe
-// (no Han chars, so Latin-only fonts never trigger CJK fallback).
-static const WCHAR kIsoChars[25] = {
+// (all 8 is_safe_ui_punct chars included; no Han chars, so Latin-only fonts never trigger CJK fallback).
+static const WCHAR kIsoChars[29] = {
     L'A', L'T', L'V', L'W', L'Y', L'L', L'f', L'r', L'y', L',', L'.', L'-',
-    L'\'', L'"', L'0', L':', L';', L'!', L'?', L'(', L')', 0x00B7, 0x2014, 0x2026, 0x201C,
+    L'\'', L'"', L'0', L':', L';', L'!', L'?', L'(', L')',
+    0x00B7, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026,
 };
 
 static void win_shape_probe_mono(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
@@ -1351,17 +1352,17 @@ static void win_shape_probe_piece(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_
   if (!dw_single_width(L' ', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &sf->space_adv)) return;
   if (!dw_single_width(L'A', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_a_solo)) return;
 
-  // Measure all 25 isolated Latin/UI reference characters in a single newline-separated DirectWrite layout (each char
+  // Measure all 29 isolated Latin/UI reference characters in a single newline-separated DirectWrite layout (each char
   // sits on its own line, verified against solo 'A' at index 0; no CJK fallback triggered).
-  WCHAR iso_buf[56];
+  WCHAR iso_buf[64];
   int ipos = 0;
-  for (int i = 0; i < 25; i++) {
+  for (int i = 0; i < 29; i++) {
     if (i > 0) iso_buf[ipos++] = L'\n';
     iso_buf[ipos++] = kIsoChars[i];
   }
   UINT32 n = 0;
   if (!dw_cluster_metrics(iso_buf, ipos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != ipos) return;
-  for (int i = 0; i < 25; i++) {
+  for (int i = 0; i < 29; i++) {
     int ci = i * 2;
     if ((*cm_buf)[ci].length != 1 || (*cm_buf)[ci].isNewline || (*cm_buf)[ci].width < 0.0f) return;
     if (i > 0 && ((*cm_buf)[ci - 1].length != 1 || !(*cm_buf)[ci - 1].isNewline)) return;
@@ -1369,16 +1370,16 @@ static void win_shape_probe_piece(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_
   }
   if (sf->iso_w[0] != w_a_solo) return;
 
-  // Verify ' ' does not kern on either side with all 25 ASCII letters, digits, punctuation, and UI marks (· — … “).
-  WCHAR sp_buf[80];
+  // Verify ' ' does not kern on either side with all 29 ASCII letters, digits, punctuation, and UI marks (all 8).
+  WCHAR sp_buf[96];
   int spos = 0;
-  for (int i = 0; i < 25; i++) {
+  for (int i = 0; i < 29; i++) {
     sp_buf[spos++] = L' ';
     sp_buf[spos++] = kIsoChars[i];
     sp_buf[spos++] = L' ';
   }
   if (!dw_cluster_metrics(sp_buf, spos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != spos) return;
-  for (int i = 0; i < 25; i++) {
+  for (int i = 0; i < 29; i++) {
     int b = i * 3;
     if ((*cm_buf)[b].length != 1 || (*cm_buf)[b].width != sf->space_adv ||
         (*cm_buf)[b + 1].length != 1 || (*cm_buf)[b + 1].width != sf->iso_w[i] ||
@@ -1399,11 +1400,13 @@ static void win_shape_probe_han(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_bu
       !dw_single_width(0x4E00, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_yi)) {
     return;
   }
-  // Verify Han additivity against Han, space, letters, digits, ASCII punct (: ; ! ? ( ) " ' , . -), and UI marks (· — … “).
-  static const int kAdjIdx[] = {0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24};
+  // Verify Han additivity against Han, space, letters, digits, ASCII punct (: ; ! ? ( ) " ' , . -), and all 8 UI marks.
+  static const int kAdjIdx[] = {
+      0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28,
+  };
   const int nadj = (int)(sizeof kAdjIdx / sizeof kAdjIdx[0]);
-  WCHAR hbuf[128];
-  float hexp[128];
+  WCHAR hbuf[160];
+  float hexp[160];
   int pos = 0;
   hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
   hbuf[pos] = 0x56FD; hexp[pos++] = w_gu;
