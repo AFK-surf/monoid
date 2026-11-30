@@ -1,0 +1,1010 @@
+// `WholeDaemonRuntime` `stillfail/http/1` local port forward (`whole_daemon_runtime.pion`): HTTP/1.1 and WebSocket
+// proxy streams, upstream TCP backpressure and the `on_peer_http_*` callbacks.
+
+import "base64"
+import "base_codec"
+import "builders_core"
+import "crypto"
+import "host_shim"
+import "http1"
+import "mesh_accept"
+import "mesh_door"
+import "mesh_wire"
+import "station_mesh"
+import "station_sys"
+import "websocket"
+
+fn WholeDaemonRuntime::send_proxy_refusal_and_finish(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, status : Int, text : String) -> Unit {
+  let head_b = encode_proxy_head_line(status, [("content-type", "text/plain; charset=utf-8")])
+  ctx.write_peer_http_chunk(sid, head_b)
+  if text.length() > 0 {
+    ctx.write_peer_http_chunk(sid, text.to_bytes())
+  }
+  ctx.finish_peer_http(sid)
+}
+
+fn WholeDaemonRuntime::close_proxy_local_resources(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, pstream : ProxyStreamState) -> Unit {
+  match pstream.mode {
+    ProxyStreamMode::ResolvingHost(ev_id, _, _, _, _, _) => st.dns_streams.remove(ev_id)
+    _ => ()
+  }
+  pstream.tcp_write_queue.clear()
+  pstream.tcp_write_queue_bytes = 0
+  pstream.tcp_write_in_flight = false
+  pstream.tcp_end_pending = false
+  pstream.tcp_read_paused = false
+  pstream.downstream_pending = []
+  pstream.downstream_pending_idx = 0
+  pstream.downstream_finish_after = false
+  if pstream.mesh_read_paused {
+    pstream.mesh_read_paused = false
+    ctx.set_peer_http_read_paused(pstream.sid, false)
+  }
+  if pstream.local_sock >= 0L {
+    let lsid = pstream.local_sock
+    pstream.local_sock = -1L
+    st.proxy_by_sock.remove(lsid)
+    let _ = ctx.mux_role.call_async_raw(
+      builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_CLOSE, pstream.sid),
+      "tcp.close",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lsid))])),
+      None,
+    )
+  }
+}
+
+// Serialized upstream TCP writer (max 1 in-flight `tcp.write` per local socket + true inbound mesh read-pause backpressure).
+
+fn WholeDaemonRuntime::enqueue_proxy_tcp_write(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, pstream : ProxyStreamState, data : Bytes) -> Unit {
+  if data.length() == 0 || pstream.local_sock < 0L {
+    return
+  }
+  if pstream.tcp_write_in_flight {
+    if pstream.tcp_write_queue_bytes + data.length() > WHOLE_MAX_UPSTREAM_WRITE_Q {
+      self.close_proxy_local_resources(ctx, st, pstream)
+      ctx.close_peer_http(pstream.sid)
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+    pstream.tcp_write_queue.push(data)
+    pstream.tcp_write_queue_bytes = pstream.tcp_write_queue_bytes + data.length()
+    if !pstream.mesh_read_paused && pstream.tcp_write_queue_bytes >= WHOLE_UPSTREAM_READ_PAUSE_HIGH {
+      pstream.mesh_read_paused = true
+      ctx.set_peer_http_read_paused(pstream.sid, true)
+    }
+  } else {
+    pstream.tcp_write_in_flight = true
+    let _ = ctx.mux_role.call_async_raw(
+      builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_WRITE, pstream.sid),
+      "tcp.write",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
+      Some(data),
+    )
+  }
+}
+
+fn WholeDaemonRuntime::enqueue_proxy_tcp_end(self : WholeDaemonRuntime, ctx : DaemonCtx, pstream : ProxyStreamState) -> Unit {
+  if pstream.local_sock < 0L {
+    return
+  }
+  if pstream.tcp_write_in_flight {
+    pstream.tcp_end_pending = true
+  } else {
+    let _ = ctx.mux_role.call_async_raw(
+      builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_END, pstream.sid),
+      "tcp.end",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
+      None,
+    )
+  }
+}
+
+fn WholeDaemonRuntime::issue_proxy_tcp_read_or_pause(self : WholeDaemonRuntime, ctx : DaemonCtx, pstream : ProxyStreamState) -> Unit {
+  if pstream.local_sock < 0L {
+    return
+  }
+  if pstream.downstream_pending_idx < pstream.downstream_pending.length()
+  || ctx.is_peer_http_write_paused(pstream.sid)
+  {
+    pstream.tcp_read_paused = true
+    return
+  }
+  pstream.tcp_read_paused = false
+  let _ = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, pstream.sid),
+    "tcp.read",
+    base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
+    None,
+  )
+}
+
+fn WholeDaemonRuntime::pump_proxy_downstream(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, pstream : ProxyStreamState) -> Unit {
+  while pstream.downstream_pending_idx < pstream.downstream_pending.length() {
+    if ctx.is_peer_http_write_paused(pstream.sid) {
+      pstream.tcp_read_paused = true
+      return
+    }
+    let piece = pstream.downstream_pending[pstream.downstream_pending_idx]
+    pstream.downstream_pending_idx = pstream.downstream_pending_idx + 1
+    ctx.write_peer_http_chunk(pstream.sid, piece)
+  }
+  if pstream.downstream_pending.length() > 0 {
+    pstream.downstream_pending = []
+    pstream.downstream_pending_idx = 0
+  }
+  if pstream.downstream_finish_after {
+    pstream.downstream_finish_after = false
+    ctx.finish_peer_http(pstream.sid)
+    self.close_proxy_local_resources(ctx, st, pstream)
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  if pstream.tcp_read_paused && pstream.local_sock >= 0L
+  && ctx.peer_http_write_queued_bytes(pstream.sid) <= PEER_HTTP_WRITE_LOW_WATER
+  {
+    self.issue_proxy_tcp_read_or_pause(ctx, pstream)
+  }
+}
+
+// Enqueue a potentially large downstream WS frame (up to 16 MiB) in 64 KiB slices so it NEVER
+// trips `PEER_HTTP_WRITE_HARD_CAP` (2 MiB) and naturally pauses upstream `tcp.read` on backpressure.
+
+fn WholeDaemonRuntime::enqueue_proxy_downstream_chunked(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, pstream : ProxyStreamState, data : Bytes, finish_after : Bool) -> Unit {
+  let n = data.length()
+  let mut off = 0
+  while off < n {
+    let end = if off + WHOLE_WS_DOWNSTREAM_CHUNK < n { off + WHOLE_WS_DOWNSTREAM_CHUNK } else { n }
+    let piece = if off == 0 && end == n { data } else { slice_bytes_local(data, off, end) }
+    pstream.downstream_pending.push(piece)
+    off = end
+  }
+  if finish_after {
+    pstream.downstream_finish_after = true
+  }
+  self.pump_proxy_downstream(ctx, st, pstream)
+}
+
+fn WholeDaemonRuntime::ws_random_mask(self : WholeDaemonRuntime) -> UInt {
+  match station_sys::random_bytes(4) {
+    Ok(b) => {
+      if b.length() == 4 {
+        let b0 = (b[0].to_int() & 0xFF).to_uint()
+        let b1 = (b[1].to_int() & 0xFF).to_uint()
+        let b2 = (b[2].to_int() & 0xFF).to_uint()
+        let b3 = (b[3].to_int() & 0xFF).to_uint()
+        (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+      } else {
+        0x5A3C9E17U
+      }
+    }
+    Err(_) => 0x5A3C9E17U
+  }
+}
+
+fn WholeDaemonRuntime::build_ws_upgrade_request(self : WholeDaemonRuntime, port : Int, path : String, headers : Array[(String, String)]) -> (Bytes, String) {
+  let key_raw = match station_sys::random_bytes(16) {
+    Ok(b) => if b.length() == 16 { b } else { "0123456789abcdef".to_bytes() }
+    Err(_) => "0123456789abcdef".to_bytes()
+  }
+  let ws_key = base64::encode(key_raw)
+  let accept_hex = crypto::sha1_hex((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())
+  let expected_accept = match base_codec::hex_decode(accept_hex) {
+    Some(ab) => base64::encode(ab)
+    None => ""
+  }
+  let eff_path = if path.length() > 0 && path.starts_with("/") { path } else { "/" + path }
+  let sb = StringBuilder::new()
+  sb.write_string("GET ")
+  sb.write_string(eff_path)
+  sb.write_string(" HTTP/1.1\r\nHost: 127.0.0.1:")
+  sb.write_string(port.to_string())
+  sb.write_string("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ")
+  sb.write_string(ws_key)
+  sb.write_string("\r\nSec-WebSocket-Version: 13\r\nOrigin: http://localhost:")
+  sb.write_string(port.to_string())
+  sb.write_string("\r\n")
+  for hi in 0..<headers.length() {
+    let (hk, hv) = headers[hi]
+    let kl = mesh_wire::ascii_lower(hk)
+    if kl == "sec-websocket-protocol" || kl == "cookie" || kl == "user-agent" || kl == "authorization" {
+      sb.write_string(hk)
+      sb.write_string(": ")
+      sb.write_string(hv)
+      sb.write_string("\r\n")
+    }
+  }
+  sb.write_string("\r\n")
+  (sb.to_string().to_bytes(), expected_accept)
+}
+
+// Decode `[kind: u8][len: u32be][payload]` WebSocket proxy frames from mesh stream -> masked RFC 6455
+// frames queued over the bounded, serialized upstream TCP writer (`enqueue_proxy_tcp_write`).
+
+fn WholeDaemonRuntime::drain_ws_proxy_rx(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, pstream : ProxyStreamState, lsock : Int64, dec : websocket::Decoder, buf_in : Bytes) -> Unit {
+  let mut buf = buf_in
+  while buf.length() >= 5 {
+    let kind = buf[0].to_int() & 0xFF
+    let flen64 = read_u32_be(buf, 1)
+    if flen64 < 0L || flen64 > WS_MAX_FRAME.to_int64() {
+      self.close_proxy_local_resources(ctx, st, pstream)
+      ctx.close_peer_http(pstream.sid)
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+    let flen = flen64.to_int()
+    if buf.length() < 5 + flen {
+      break
+    }
+    let payload = slice_bytes_local(buf, 5, 5 + flen)
+    buf = slice_bytes_local(buf, 5 + flen, buf.length())
+    let mask = self.ws_random_mask()
+    if kind == WS_FRAME_TEXT {
+      let frame_b = websocket::encode_message(
+        websocket::Message::Text(bytes_to_str_local(payload, payload.length())),
+        Some(mask),
+      )
+      self.enqueue_proxy_tcp_write(ctx, st, pstream, frame_b)
+    } else if kind == WS_FRAME_BINARY {
+      let frame_b = websocket::encode_message(websocket::Message::Binary(payload), Some(mask))
+      self.enqueue_proxy_tcp_write(ctx, st, pstream, frame_b)
+    } else if kind == WS_FRAME_CLOSE {
+      let cf_opt : Option[websocket::CloseFrame] = if payload.length() >= 2 {
+        let code = ((payload[0].to_int() & 0xFF) * 256) + (payload[1].to_int() & 0xFF)
+        let reason = if payload.length() > 2 {
+          let rb = slice_bytes_local(payload, 2, payload.length())
+          bytes_to_str_local(rb, rb.length())
+        } else {
+          ""
+        }
+        Some(websocket::CloseFrame::new(code, reason))
+      } else {
+        None
+      }
+      let frame_b = websocket::encode_message(websocket::Message::Close(cf_opt), Some(mask))
+      self.enqueue_proxy_tcp_write(ctx, st, pstream, frame_b)
+      self.enqueue_proxy_tcp_end(ctx, pstream)
+      pstream.mode = ProxyStreamMode::WsForwarding(lsock, dec, Bytes::new(0))
+      return
+    }
+    if pstream.local_sock < 0L {
+      return
+    }
+  }
+  pstream.mode = ProxyStreamMode::WsForwarding(lsock, dec, buf)
+}
+
+// Feed upstream RFC 6455 bytes into `websocket::Decoder` -> emit `[kind: u8][len: u32be][payload]`
+// frames onto mesh stream, replying Pong automatically and pausing upstream `tcp.read` on backpressure.
+
+fn WholeDaemonRuntime::feed_ws_upstream_bytes(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, pstream : ProxyStreamState, lsock : Int64, dec : websocket::Decoder, chunk : Bytes) -> Unit {
+  if chunk.length() > 0 {
+    dec.feed(chunk)
+  }
+  while true {
+    match dec.next_message() {
+      Ok(None) => break
+      Ok(Some(websocket::Message::Text(txt))) => {
+        self.enqueue_proxy_downstream_chunked(ctx, st, pstream, encode_ws_proxy_frame(WS_FRAME_TEXT, txt.to_bytes()), false)
+      }
+      Ok(Some(websocket::Message::Binary(bin))) => {
+        self.enqueue_proxy_downstream_chunked(ctx, st, pstream, encode_ws_proxy_frame(WS_FRAME_BINARY, bin), false)
+      }
+      Ok(Some(websocket::Message::Ping(payload))) => {
+        let pong_b = websocket::encode_message(websocket::Message::Pong(payload), Some(self.ws_random_mask()))
+        self.enqueue_proxy_tcp_write(ctx, st, pstream, pong_b)
+      }
+      Ok(Some(websocket::Message::Pong(_))) => ()
+      Ok(Some(websocket::Message::Close(cf_opt))) => {
+        let (code, reason) = match cf_opt {
+          Some(cf) => (cf.code, cf.reason)
+          None => (1000, "")
+        }
+        let rb = reason.to_bytes()
+        let payload = Bytes::new(2 + rb.length())
+        payload[0] = ((code / 256) & 0xFF) as Byte
+        payload[1] = (code & 0xFF) as Byte
+        for ri in 0..<rb.length() {
+          payload[2 + ri] = rb[ri]
+        }
+        self.enqueue_proxy_downstream_chunked(ctx, st, pstream, encode_ws_proxy_frame(WS_FRAME_CLOSE, payload), true)
+        return
+      }
+      Err(_) => {
+        ctx.finish_peer_http(pstream.sid)
+        self.close_proxy_local_resources(ctx, st, pstream)
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+    }
+  }
+  if pstream.local_sock == lsock {
+    self.issue_proxy_tcp_read_or_pause(ctx, pstream)
+  }
+}
+
+fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, pstream : ProxyStreamState) -> Result[Unit, String] {
+  match pstream.mode {
+    ProxyStreamMode::Done => {
+      pstream.rx_buf = Bytes::new(0)
+      return Ok(())
+    }
+    ProxyStreamMode::ReadingHeadLine => {
+      let nl = find_newline_byte(pstream.rx_buf)
+      if nl < 0 {
+        if pstream.rx_buf.length() > WHOLE_MAX_PROXY_HEAD {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 431, "request head too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+        }
+        return Ok(())
+      }
+      if nl > WHOLE_MAX_PROXY_HEAD {
+        self.send_proxy_refusal_and_finish(ctx, pstream.sid, 431, "request head too large")
+        pstream.mode = ProxyStreamMode::Done
+        pstream.rx_buf = Bytes::new(0)
+        return Ok(())
+      }
+      let line = bytes_to_str_local(pstream.rx_buf, nl)
+      let carry = slice_bytes_local(pstream.rx_buf, nl + 1, pstream.rx_buf.length())
+      pstream.rx_buf = Bytes::new(0)
+      let head_j = match base_codec::json_parse(line) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(e) => {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 400, "invalid head json: " + e)
+          pstream.mode = ProxyStreamMode::Done
+          return Ok(())
+        }
+      }
+      let now_s = (host_shim::wall_ms() / 1000L).to_double()
+      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+      let own_ports : Map[Int, Bool] = Map::new()
+      let lb_port = ctx.loopback_port()
+      if lb_port > 0 {
+        own_ports.set(lb_port, true)
+      }
+      let shown_lb = ctx.shown_loopback_port()
+      if shown_lb > 0 {
+        own_ports.set(shown_lb, true)
+      }
+      let mcp_port = st.mcp_srv.port()
+      if mcp_port > 0 {
+        own_ports.set(mcp_port, true)
+      }
+      match ctx.args.launcher.ports {
+        Some(lp) => {
+          if lp.admin > 0 { own_ports.set(lp.admin, true) }
+          if lp.mcp > 0 { own_ports.set(lp.mcp, true) }
+        }
+        None => ()
+      }
+      let policy = station_mesh::HttpLocalPolicy::new(
+        own_ports,
+        fn(_p : Int) -> Bool { false },
+        fn(_peer : String, _ws : String) -> Option[String] { None },
+        true,
+      )
+      match station_mesh::authorize_peer_http(roster, pstream.remote_id, head_j, policy) {
+        Err(mesh_wire::WireError::HttpRefusal(status, msg, _)) => {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, status, msg)
+          pstream.mode = ProxyStreamMode::Done
+          return Ok(())
+        }
+        Err(_) => {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 403, "refused")
+          pstream.mode = ProxyStreamMode::Done
+          return Ok(())
+        }
+        Ok(station_mesh::PeerHttpAction::TcpProbe(_)) => {
+          ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
+          ctx.finish_peer_http(pstream.sid)
+          pstream.mode = ProxyStreamMode::Done
+          return Ok(())
+        }
+        Ok(station_mesh::PeerHttpAction::TcpForward(port)) => {
+          if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+            self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+            pstream.mode = ProxyStreamMode::Done
+            return Ok(())
+          }
+          pstream.mode = ProxyStreamMode::OpeningTcp(port, carry, pstream.peer_ended)
+          let _ = ctx.mux_role.call_async_raw(
+            builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
+            "tcp.open",
+            base_codec::json_stringify(base_codec::json_obj([("port", base_codec::json_int(port))])),
+            None,
+          )
+          return Ok(())
+        }
+        Ok(station_mesh::PeerHttpAction::HttpProxy(port, method, path, headers, has_body)) => {
+          if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+            self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+            pstream.mode = ProxyStreamMode::Done
+            return Ok(())
+          }
+          pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, pstream.peer_ended)
+          let _ = ctx.mux_role.call_async_raw(
+            builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
+            "tcp.open",
+            base_codec::json_stringify(base_codec::json_obj([("port", base_codec::json_int(port))])),
+            None,
+          )
+          return Ok(())
+        }
+        Ok(station_mesh::PeerHttpAction::WebSocketProxy(port, path, headers)) => {
+          if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+            self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+            pstream.mode = ProxyStreamMode::Done
+            return Ok(())
+          }
+          pstream.mode = ProxyStreamMode::OpeningWsTcp(port, path, headers, carry)
+          let _ = ctx.mux_role.call_async_raw(
+            builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
+            "tcp.open",
+            base_codec::json_stringify(base_codec::json_obj([("port", base_codec::json_int(port))])),
+            None,
+          )
+          return Ok(())
+        }
+        Ok(station_mesh::PeerHttpAction::DeviceTunnel(ws, session, dev_id, is_probe)) => {
+          handle_device_tunnel(ctx, st, pstream, ws, session, dev_id, is_probe, carry, own_ports, fn(a0 : DaemonCtx, a1 : Int64, a2 : Int, a3 : String) -> Unit { self.send_proxy_refusal_and_finish(a0, a1, a2, a3) })
+          return Ok(())
+        }
+      }
+    }
+    ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, carry, ended) => {
+      if pstream.rx_buf.length() > 0 {
+        if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          st.dns_streams.remove(ev_id)
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_carry = concat_bytes_local(carry, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, next_carry, ended)
+      }
+      return Ok(())
+    }
+    ProxyStreamMode::OpeningTcp(port, carry, ended) => {
+      if pstream.rx_buf.length() > 0 {
+        if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_carry = concat_bytes_local(carry, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        pstream.mode = ProxyStreamMode::OpeningTcp(port, next_carry, ended)
+      }
+      return Ok(())
+    }
+    ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, ended) => {
+      if pstream.rx_buf.length() > 0 {
+        if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_carry = concat_bytes_local(carry, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, next_carry, ended)
+      }
+      return Ok(())
+    }
+    ProxyStreamMode::OpeningWsTcp(port, path, headers, carry) => {
+      if pstream.rx_buf.length() > 0 {
+        if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_carry = concat_bytes_local(carry, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        pstream.mode = ProxyStreamMode::OpeningWsTcp(port, path, headers, next_carry)
+      }
+      return Ok(())
+    }
+    ProxyStreamMode::WsHandshaking(lsock, expected_acc, http_buf, carry) => {
+      if pstream.rx_buf.length() > 0 {
+        if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          self.close_proxy_local_resources(ctx, st, pstream)
+          self.send_proxy_refusal_and_finish(ctx, pstream.sid, 413, "pre-connect payload too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_carry = concat_bytes_local(carry, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        pstream.mode = ProxyStreamMode::WsHandshaking(lsock, expected_acc, http_buf, next_carry)
+      }
+      return Ok(())
+    }
+    ProxyStreamMode::WsForwarding(lsock, dec, buf) => {
+      if pstream.rx_buf.length() > 0 {
+        let next_buf = concat_bytes_local(buf, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        self.drain_ws_proxy_rx(ctx, st, pstream, lsock, dec, next_buf)
+      }
+      return Ok(())
+    }
+    ProxyStreamMode::Tunneling(_) => {
+      if pstream.rx_buf.length() > 0 {
+        let data = pstream.rx_buf
+        pstream.rx_buf = Bytes::new(0)
+        self.enqueue_proxy_tcp_write(ctx, st, pstream, data)
+      }
+      return Ok(())
+    }
+    ProxyStreamMode::ProxyHttpReadingHead(_, _, _)
+    | ProxyStreamMode::ProxyHttpRawBody(_, _, _, _)
+    | ProxyStreamMode::ProxyHttpChunkedBody(_, _, _) => {
+      if pstream.rx_buf.length() > 0 {
+        let data = pstream.rx_buf
+        pstream.rx_buf = Bytes::new(0)
+        let wire = if pstream.req_chunked { http1::encode_chunk(data) } else { data }
+        self.enqueue_proxy_tcp_write(ctx, st, pstream, wire)
+      }
+      return Ok(())
+    }
+  }
+}
+
+fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, remote_id : String, alpn : String, is_front : Bool) -> Result[Unit, String] {
+  match self.state_opt {
+    Some(st) => {
+      if alpn == station_mesh::ALPN {
+        let conn_id = ctx.stream_conn_id(sid)
+        let aconn = match st.admin_conns.get(conn_id) {
+          Some(c) => c
+          None => {
+            let _ = st.serve.on_connection(mesh_accept::ConnMeta::{
+              conn_id: conn_id,
+              remote_id: remote_id,
+              alpn: station_mesh::ALPN,
+              via: if is_front { "front" } else { "direct" },
+              accepted_ms: host_shim::wall_ms(),
+            })
+            let fresh = AdminConnState::{
+              conn_id: conn_id,
+              remote_id: remote_id,
+              is_front: is_front,
+              control_sid: None,
+              early: AdminEarlyQueue::new(),
+              iat: 0L,
+              sid_claim: "",
+              cred_role: "",
+              effective_role: "",
+              lock_base: None,
+              lock_proof: None,
+            }
+            st.admin_conns.set(conn_id, fresh)
+            fresh
+          }
+        }
+        let sidx = ctx.stream_index(sid)
+        let door_awaiting = st.serve.is_member_awaiting_hello(conn_id)
+        match sidx {
+          Some(idx) if idx == 0L => {
+            // Guaranteed first bidi stream (QUIC open index 0 via `front.sock` kbyte == 2): control stream.
+            if aconn.control_sid is Some(_) {
+              return Err("duplicate control stream")
+            }
+            aconn.control_sid = Some(sid)
+            st.admin_streams.set(
+              sid,
+              AdminStreamState::{
+                sid: sid,
+                conn_id: conn_id,
+                remote_id: remote_id,
+                is_front: is_front,
+                mode: AdminStreamMode::ControlStream,
+                rx_buf: Bytes::new(0),
+                last_sse_ping_ms: host_shim::now_ms(),
+              },
+            )
+            return Ok(())
+          }
+          Some(idx) => {
+            // Guaranteed request stream (QUIC open index > 0): queue while `AwaitingHello`, else accept now.
+            if door_awaiting {
+              if !aconn.early.enqueue_early_request(sid, stream_index=Some(idx)) {
+                return Err("too many early streams before hello")
+              }
+              st.admin_streams.set(
+                sid,
+                AdminStreamState::{
+                  sid: sid,
+                  conn_id: conn_id,
+                  remote_id: remote_id,
+                  is_front: is_front,
+                  mode: AdminStreamMode::AwaitingAuth,
+                  rx_buf: Bytes::new(0),
+                  last_sse_ping_ms: host_shim::now_ms(),
+                },
+              )
+              return Ok(())
+            }
+          }
+          None => {
+            if aconn.control_sid is None {
+              if !door_awaiting {
+                return Err("member stream refused")
+              }
+              // Transport did not provide QUIC open index (direct iroh / legacy front):
+              // inspect the first JSON line so an out-of-order request stream is never mistaken for control!
+              if !aconn.early.enqueue_detecting(sid) {
+                return Err("too many early streams before hello")
+              }
+              st.admin_streams.set(
+                sid,
+                AdminStreamState::{
+                  sid: sid,
+                  conn_id: conn_id,
+                  remote_id: remote_id,
+                  is_front: is_front,
+                  mode: AdminStreamMode::DetectingControl,
+                  rx_buf: Bytes::new(0),
+                  last_sse_ping_ms: host_shim::now_ms(),
+                },
+              )
+              return Ok(())
+            }
+            // `control_sid` is already bound: this is a request stream.
+            if door_awaiting {
+              if !aconn.early.enqueue_early_request(sid) {
+                return Err("too many early streams before hello")
+              }
+              st.admin_streams.set(
+                sid,
+                AdminStreamState::{
+                  sid: sid,
+                  conn_id: conn_id,
+                  remote_id: remote_id,
+                  is_front: is_front,
+                  mode: AdminStreamMode::AwaitingAuth,
+                  rx_buf: Bytes::new(0),
+                  last_sse_ping_ms: host_shim::now_ms(),
+                },
+              )
+              return Ok(())
+            }
+          }
+        }
+        // Door is no longer `AwaitingHello`: accept request stream immediately (guarded by real `MemberCheckHooks`).
+        let now_w = host_shim::wall_ms()
+        let now_s = (now_w / 1000L).to_double()
+        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+        let check_hooks = self.build_member_check_hooks(ctx, aconn, now_s)
+        let acts = st.serve.accept_member_stream(conn_id, sid, roster, now_w, check_hooks)
+        let mut rejected = false
+        for ai in 0..<acts.length() {
+          match acts[ai] {
+            mesh_door::DoorAction::ResetStream(_, _) | mesh_door::DoorAction::CloseConn(_, _) => rejected = true
+            _ => ()
+          }
+        }
+        self.apply_door_actions(ctx, aconn, acts)
+        if rejected {
+          return Err("member stream refused")
+        }
+        st.admin_streams.set(
+          sid,
+          AdminStreamState::{
+            sid: sid,
+            conn_id: conn_id,
+            remote_id: remote_id,
+            is_front: is_front,
+            mode: AdminStreamMode::ReadingHeadLine,
+            rx_buf: Bytes::new(0),
+            last_sse_ping_ms: host_shim::now_ms(),
+          },
+        )
+        return Ok(())
+      }
+      // `stillfail/http/1` (`PEER_HTTP_ALPN`): station-to-station local port forward.
+      st.proxy_streams.set(
+        sid,
+        ProxyStreamState::{
+          sid: sid,
+          conn_id: ctx.stream_conn_id(sid),
+          remote_id: remote_id,
+          is_front: is_front,
+          ws: None,
+          mode: ProxyStreamMode::ReadingHeadLine,
+          rx_buf: Bytes::new(0),
+          local_sock: -1L,
+          req_chunked: false,
+          peer_ended: false,
+          tcp_write_queue: [],
+          tcp_write_queue_bytes: 0,
+          tcp_write_in_flight: false,
+          tcp_end_pending: false,
+          tcp_read_paused: false,
+          downstream_pending: [],
+          downstream_pending_idx: 0,
+          downstream_finish_after: false,
+          mesh_read_paused: false,
+          preview_port: 0,
+        },
+      )
+      Ok(())
+    }
+    None => Err("whole runtime not initialized")
+  }
+}
+
+fn WholeDaemonRuntime::on_peer_http_data(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] {
+  match self.state_opt {
+    Some(st) => {
+      match st.admin_streams.get(sid) {
+        Some(astream) => {
+          match astream.mode {
+            AdminStreamMode::Done
+            | AdminStreamMode::SseStreaming(_)
+            | AdminStreamMode::DriveDownloading(_)
+            | AdminStreamMode::SessionFileDownloading(_)
+            | AdminStreamMode::WaitingArchiveExtract(_)
+            | AdminStreamMode::WaitingDeferredDownload(_)
+            | AdminStreamMode::WaitingAsyncOp(_)
+            | AdminStreamMode::WaitingLinkPreview(_)
+            | AdminStreamMode::WaitingFeedbackReport(_)
+            | AdminStreamMode::WaitingRead
+            | AdminStreamMode::SendingBody(_) => {
+              return Ok(())
+            }
+            _ => {
+              astream.rx_buf = concat_bytes_local(astream.rx_buf, chunk)
+              return self.process_admin_stream_rx(ctx, st, astream)
+            }
+          }
+        }
+        None => ()
+      }
+      match st.proxy_streams.get(sid) {
+        Some(pstream) => {
+          match pstream.mode {
+            ProxyStreamMode::Done => return Ok(())
+            _ => {
+              pstream.rx_buf = concat_bytes_local(pstream.rx_buf, chunk)
+              return self.process_proxy_stream_rx(ctx, st, pstream)
+            }
+          }
+        }
+        None => Err("unknown full-duplex stream")
+      }
+    }
+    None => Err("whole runtime not initialized")
+  }
+}
+
+fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
+  match self.state_opt {
+    Some(st) => {
+      match st.admin_streams.get(sid) {
+        Some(astream) => {
+          match astream.mode {
+            AdminStreamMode::AwaitingAuth => {
+              match st.admin_conns.get(astream.conn_id) {
+                Some(aconn) => aconn.early.mark_eof(sid)
+                None => ()
+              }
+            }
+            AdminStreamMode::DetectingControl => {
+              match st.admin_conns.get(astream.conn_id) {
+                Some(aconn) => {
+                  if aconn.control_sid is None {
+                    // Early EOF before a complete first line on an indexless transport:
+                    // reset ONLY this single stream so a cancelled request cannot abort a legitimate hello!
+                    aconn.early.remove(sid)
+                    astream.rx_buf = Bytes::new(0)
+                    astream.mode = AdminStreamMode::Done
+                    st.admin_streams.remove(sid)
+                    ctx.close_peer_http(sid)
+                  } else {
+                    aconn.early.mark_eof(sid)
+                  }
+                }
+                None => ()
+              }
+            }
+            AdminStreamMode::ControlStream => {
+              match st.admin_conns.get(astream.conn_id) {
+                Some(aconn) => self.process_admin_control_bytes(ctx, st, aconn, astream, Bytes::new(0), true)
+                None => ()
+              }
+            }
+            _ => self.handle_admin_request_stream_eof(ctx, st, astream)
+          }
+          return
+        }
+        None => ()
+      }
+      match st.proxy_streams.get(sid) {
+        Some(pstream) => {
+          pstream.peer_ended = true
+          match pstream.mode {
+            ProxyStreamMode::ReadingHeadLine => {
+              if pstream.rx_buf.length() > 0 {
+                self.send_proxy_refusal_and_finish(ctx, sid, 400, "incomplete head line")
+              } else {
+                ctx.finish_peer_http(sid)
+              }
+              pstream.rx_buf = Bytes::new(0)
+              pstream.mode = ProxyStreamMode::Done
+            }
+            ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, carry, _) => {
+              pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, host, port, is_probe, carry, true)
+            }
+            ProxyStreamMode::OpeningTcp(port, carry, _) => {
+              pstream.mode = ProxyStreamMode::OpeningTcp(port, carry, true)
+            }
+            ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, _) => {
+              pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, true)
+            }
+            ProxyStreamMode::Tunneling(_) => {
+              self.enqueue_proxy_tcp_end(ctx, pstream)
+            }
+            ProxyStreamMode::ProxyHttpReadingHead(_, _, _)
+            | ProxyStreamMode::ProxyHttpRawBody(_, _, _, _)
+            | ProxyStreamMode::ProxyHttpChunkedBody(_, _, _) => {
+              if pstream.req_chunked {
+                self.enqueue_proxy_tcp_write(ctx, st, pstream, "0\r\n\r\n".to_bytes())
+              }
+            }
+            ProxyStreamMode::WsForwarding(_, _, _) => {
+              let close_b = websocket::encode_message(websocket::Message::Close(None), Some(self.ws_random_mask()))
+              self.enqueue_proxy_tcp_write(ctx, st, pstream, close_b)
+              self.enqueue_proxy_tcp_end(ctx, pstream)
+            }
+            ProxyStreamMode::OpeningWsTcp(_, _, _, _)
+            | ProxyStreamMode::WsHandshaking(_, _, _, _)
+            | ProxyStreamMode::Done => ()
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
+  match self.state_opt {
+    Some(st) => {
+      match st.admin_streams.get(sid) {
+        Some(astream) => {
+          let is_ctrl = match astream.mode {
+            AdminStreamMode::ControlStream => {
+              match st.admin_conns.get(astream.conn_id) {
+                Some(aconn) => {
+                  if st.serve.is_member_awaiting_hello(astream.conn_id) {
+                    let eof_acts = st.serve.eof_member_control(astream.conn_id)
+                    if eof_acts.length() > 0 {
+                      self.apply_door_actions(ctx, aconn, eof_acts)
+                    }
+                    self.reset_and_clear_early_streams(ctx, st, aconn)
+                  }
+                }
+                None => ()
+              }
+              true
+            }
+            AdminStreamMode::AwaitingAuth | AdminStreamMode::DetectingControl => {
+              match st.admin_conns.get(astream.conn_id) {
+                Some(aconn) => aconn.early.remove(sid)
+                None => ()
+              }
+              true
+            }
+            AdminStreamMode::WaitingRead => {
+              self.read_forget_sid(astream.sid)
+              false
+            }
+            AdminStreamMode::SseStreaming(cid) => {
+              let _ = st.core.api.events.disconnect(cid)
+              false
+            }
+            AdminStreamMode::SessionFileDownloading(dl) => {
+              if dl.unlink_on_done {
+                let _ = (st.core.agents.jobs.fs.remove_file)(dl.path)
+              }
+              false
+            }
+            AdminStreamMode::WaitingArchiveExtract(spec) => {
+              let _ = (st.core.agents.jobs.fs.remove_file)(spec.out_path)
+              false
+            }
+            AdminStreamMode::WaitingDeferredDownload(sf_key) => {
+              cancel_deferred_download_waiter(ctx, st, sf_key, sid)
+              false
+            }
+            AdminStreamMode::WaitingAsyncOp(async_st) => {
+              cancel_async_admin_op(ctx, st, async_st)
+              false
+            }
+            AdminStreamMode::WaitingLinkPreview(lp) => {
+              if lp.dns_ev_id > 0L {
+                st.dns_streams.remove(lp.dns_ev_id)
+              }
+              if lp.call_id > 0L {
+                ctx.mux_role.cancel(lp.call_id)
+              }
+              if lp.stream_id > 0 {
+                let _ = ctx.edge_hub.call_async_discard(
+                  "stream.close",
+                  "{\"id\":" + lp.stream_id.to_string() + "}",
+                  None,
+                )
+              }
+              false
+            }
+            AdminStreamMode::WaitingFeedbackReport(fb_cid) => {
+              if fb_cid > 0L {
+                ctx.mux_role.cancel(fb_cid)
+              }
+              false
+            }
+            _ => false
+          }
+          if !is_ctrl {
+            match st.serve.door_of(astream.conn_id) {
+              Some(door) => door.finish_request_stream(sid)
+              None => ()
+            }
+          }
+          st.admin_streams.remove(sid)
+        }
+        None => ()
+      }
+      match st.proxy_streams.get(sid) {
+        Some(pstream) => {
+          if pstream.preview_port > 0 {
+            match st.serve.door_of(pstream.conn_id) {
+              Some(door) => door.finish_request_stream(sid)
+              None => ()
+            }
+          }
+          self.close_proxy_local_resources(ctx, st, pstream)
+          st.proxy_streams.remove(sid)
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+fn WholeDaemonRuntime::on_peer_http_writable(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
+  match self.state_opt {
+    Some(st) => {
+      match st.admin_streams.get(sid) {
+        Some(astream) => {
+          match astream.mode {
+            AdminStreamMode::DriveDownloading(dl) => {
+              self.pump_drive_download_chunk(ctx, st, astream, dl)
+            }
+            AdminStreamMode::SessionFileDownloading(dl) => {
+              self.pump_session_file_download_chunk(ctx, st, astream, dl)
+            }
+            AdminStreamMode::SendingBody(bs) => {
+              self.pump_admin_body_chunk(ctx, astream, bs)
+            }
+            _ => ()
+          }
+        }
+        None => ()
+      }
+      match st.proxy_streams.get(sid) {
+        Some(pstream) => {
+          self.pump_proxy_downstream(ctx, st, pstream)
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
