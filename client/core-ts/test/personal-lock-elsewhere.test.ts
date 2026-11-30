@@ -344,7 +344,7 @@ test("这不是我的: the devices told of are never told again on this device, 
     await d.runner.run(d.lock.refresh(SUB));
     assert.notEqual(d.lock.elsewhere(SUB), null);
     const a = adbOn(d);
-    await a.runner.run(a.adb.run({ kind: "personalNotMine", sub: SUB }));
+    await a.runner.run(a.adb.run({ kind: "personalNotMine", sub: SUB, roots: d.lock.elsewhereRoots(SUB) }));
     a.runner.shutdown();
     assert.equal(d.lock.elsewhere(SUB), null);
     await d.runner.run(d.lock.refresh(SUB));
@@ -355,6 +355,89 @@ test("这不是我的: the devices told of are never told again on this device, 
     const again = new PersonalLock({ host: d.host, runner: d.runner, cloud: d.cloud.call, device: () => Effect.succeed(d.id), label: () => "d", changed: () => {}, stations: w.st.env });
     await d.runner.run(again.refresh(SUB));
     assert.equal(again.elsewhere(SUB), null);
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+/// A lock of the person's that someone began with a genesis of their own (device `i` of many, each its own keys).
+async function forged(i: number): Promise<Entry[]> {
+  const f = device(String.fromCharCode(0x80 + i));
+  try {
+    await f.runner.run(f.lock.signGrant(SUB, body(), "why"));
+    return f.lock.pinnedOf(SUB) as Entry[];
+  } finally {
+    f.runner.shutdown();
+  }
+}
+
+/// Device d on its own lock B alone, which station "st0" keeps; what its stations keep besides is the test's.
+async function onB() {
+  const st = stations();
+  const d = device("d", st);
+  await d.runner.run(d.lock.refresh(SUB));
+  await d.runner.run(d.lock.signGrant(SUB, body(), "why"));
+  const b = d.lock.pinnedOf(SUB) as Entry[];
+  st.kept.set("st0", [b]);
+  return { st, d, b };
+}
+
+const rejectedTofuOf = async (d: ReturnType<typeof device>) =>
+  await d.runner.run(Effect.orElseSucceed(d.host.storageGet(`personal-tofu-rejected-${hex(utf8(SUB))}`), () => null));
+
+test("这不是我的 on 32 self-signed geneses, then 32 more: none dismissed comes back, and no genesis turned down at a vault's setup is let go", async () => {
+  const { st, d } = await onB();
+  try {
+    const all = await Promise.all(Array.from({ length: 64 }, (_, i) => forged(i)));
+    // (one turned down at a first vault's setup, kept apart)
+    const tofu = entryHash(all[63]![0]!);
+    await d.runner.run(d.lock.rejectTofu(SUB, tofu));
+    const tofuKept = await rejectedTofuOf(d);
+    st.kept.set("st9", all.slice(0, 32));
+    await d.runner.run(d.lock.refresh(SUB));
+    const first = d.lock.elsewhereRoots(SUB);
+    assert.equal(first.length, 32);
+    await d.runner.run(d.lock.rejectElsewhere(SUB, first));
+    st.kept.set("st9", all.slice(0, 63));
+    await d.runner.run(d.lock.refresh(SUB));
+    const second = d.lock.elsewhereRoots(SUB);
+    assert.equal(second.length, 31, "the 31 new ones (the 64th turned down at setup)");
+    assert.ok(second.every((r) => !first.includes(r)));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, second));
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.elsewhere(SUB), null, "none of the 63 told again");
+    assert.deepEqual(await rejectedTofuOf(d), tofuKept, "the one turned down at setup kept as it was");
+  } finally {
+    d.runner.shutdown();
+  }
+});
+
+test("这不是我的 turns down only what the card showed: a lock told of since, not on it, is told still; refused off the lock", async () => {
+  const { st, d } = await onB();
+  try {
+    const fake = await forged(1);
+    const x = device("x");
+    await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+    const a = x.lock.pinnedOf(SUB) as Entry[];
+    st.kept.set("st9", [fake]);
+    await d.runner.run(d.lock.refresh(SUB));
+    const shown = d.lock.elsewhereRoots(SUB);
+    assert.deepEqual(shown, [entryHash(fake[0]!)]);
+    // (the real one told of after the card was drawn)
+    st.kept.set("st1", [a]);
+    await d.runner.run(d.lock.refresh(SUB));
+    await d.runner.run(d.lock.rejectElsewhere(SUB, shown));
+    assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)]);
+    // (a root never told is not taken either)
+    await d.runner.run(d.lock.rejectElsewhere(SUB, ["ab".repeat(32)]));
+    assert.deepEqual(d.lock.elsewhereRoots(SUB), [entryHash(a[0]!)]);
+    // Off its person's own lock (none pinned): refused.
+    const n = device("n", st);
+    await n.runner.run(n.lock.refresh(SUB));
+    const r = await n.runner.run(Effect.result(n.lock.rejectElsewhere(SUB, [entryHash(a[0]!)])));
+    assert.equal(r._tag, "Failure");
+    n.runner.shutdown();
+    x.runner.shutdown();
   } finally {
     d.runner.shutdown();
   }

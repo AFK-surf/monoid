@@ -3478,7 +3478,9 @@ export function vaultsView(inner: Inner, ws: string): J {
     : null;
   // (on its person's own lock, their stations keeping another beside it: told, nothing changed, personal-lock.ts
   // `elsewhere`; joined by `adb.personalJoin` and the code a device on it shows)
-  const elsewhereText = !safe && sub !== null && typeof personalLock.elsewhere === "function" && personalLock.standing(sub) === "member" && personalLock.elsewhere(sub) !== null ? t("core-misc.personal.elsewhere") : null;
+  // (the geneses it tells of, by hash, at most CANDIDATE_ROOTS_MAX: what 这不是我的 on the card turns down, `adb.personalNotMine`)
+  const elsewhereRoots = !safe && sub !== null && typeof personalLock.elsewhereRoots === "function" && personalLock.standing(sub) === "member" ? personalLock.elsewhereRoots(sub) : [];
+  const elsewhereText = elsewhereRoots.length > 0 ? t("core-misc.personal.elsewhere") : null;
   const preMeta = !safe && sub !== null && typeof personalLock.preRegMeta === "function" && personalLock.standing(sub) === "none"
     ? personalLock.preRegMeta(sub)
     : null;
@@ -3518,7 +3520,7 @@ export function vaultsView(inner: Inner, ws: string): J {
     thisDeviceText,
     ...(thisDeviceTofuCode ? { thisDeviceTofuCode } : {}),
     ...(thisLockCode ? { thisLockCode } : {}),
-    ...(elsewhereText !== null ? { elsewhereText } : {}),
+    ...(elsewhereText !== null ? { elsewhereText, elsewhereNoteText: t("core-misc.personal.elsewhereNotMineNote"), elsewhereRoots } : {}),
     ...(setupPending !== undefined ? { setupPending } : {}),
     ...(tofuCand !== null ? {
       tofuCandidate: {

@@ -2,7 +2,7 @@
 import { CoreError } from "./error.ts";
 import { t } from "./i18n.ts";
 import { StationAddr } from "./station/addr.ts";
-import { get } from "./util.ts";
+import { arr, get } from "./util.ts";
 
 export const MINUTES = 60;
 export const MAX_MINUTES = 8 * 60;
@@ -36,7 +36,8 @@ export type AdbCall =
   | { kind: "personalRemove"; sub: string; key: string }
   | { kind: "personalPendingDismiss"; sub: string; id: string }
   | { kind: "personalForget"; sub: string }
-  | { kind: "personalNotMine"; sub: string }
+  /// `roots`: the geneses the card it was pressed on showed (the vaults' `elsewhereRoots`): only those turned down.
+  | { kind: "personalNotMine"; sub: string; roots: string[] }
   | { kind: "personalRestart"; sub: string }
   /// The grants made before they were signed, signed now at one go (the person asked once).
   | { kind: "personalConfirm" }
@@ -90,7 +91,7 @@ export function parseAdb(name: string, params: unknown): AdbCall | null {
     case "adb.personalForget":
       return { kind: "personalForget", sub: text("sub") };
     case "adb.personalNotMine":
-      return { kind: "personalNotMine", sub: text("sub") };
+      return { kind: "personalNotMine", sub: text("sub"), roots: (arr(get(params, "roots")) ?? []).filter((r): r is string => typeof r === "string" && /^[0-9a-f]{64}$/.test(r)).slice(0, 64) };
     case "adb.personalRestart":
       return { kind: "personalRestart", sub: text("sub") };
     case "adb.personalConfirm":

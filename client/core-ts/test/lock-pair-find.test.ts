@@ -20,6 +20,7 @@ import type { IrohConnection, IrohStream } from "../src/iroh.ts";
 import { PersonalLock } from "../src/personal-lock.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
+import { t } from "../src/i18n.ts";
 const unhex = (h: string) => Uint8Array.from(h.match(/../g) ?? [], (b) => parseInt(b, 16));
 
 /// The mesh's own dial (views/pair.ts `dialer`), before a test puts a line of its own there.
@@ -897,3 +898,20 @@ test("joining a lock kept elsewhere, the device whose code was typed bringing a 
   assert.equal(personal.root("s1"), root);
   assert.equal(await Effect.runPromise(w.host.storageGet(`personal-lock-left-${hex(new TextEncoder().encode("s1"))}`)), null);
 });
+
+// A trusted device on a build from before hellos whose personal part comes with the confirmation reads the hello of a
+// join of a lock kept elsewhere as asking it nothing (`not_here`, no `later`): the page says to update the app there,
+// never the generic "open the app on your other devices". An ordinary join's refusal says what it said before.
+for (const elsewhere of [true, false]) {
+  test(`a trusted device too old for ${elsewhere ? "a join of a lock kept elsewhere: the page says to update its app" : "nothing new (an ordinary join): its refusal said as before"}`, async () => {
+    const w = await waiting({ [PHONE_APP]: "no" });
+    const personal = w.core.inner.adb.personal();
+    if (elsewhere) await onLockOf(w, await deviceOf("cd".repeat(32), 9));
+    else personal.approvers = () => [{ id: PHONE_APP, key: "ed25519:" + "77".repeat(32), label: "phone" }];
+    await Effect.runPromise(personalBegin(w.core.inner, ["s1"], elsewhere ? [{ id: PHONE_APP, key: "ed25519:" + "77".repeat(32), label: "phone" }] : undefined));
+    await w.host.time.passUntil(PAIR_DIAL_TRIES * PAIR_REDIAL_MS + 10_000, () => personalPairState(w.core.inner, "s1")?.state === "failed" || personalPairState(w.core.inner, "s1")?.state === "none");
+    const state = personalPairState(w.core.inner, "s1");
+    if (elsewhere) assert.deepEqual([state.state, state.error], ["failed", t("core-misc.personal.elsewhereOldApp")]);
+    else assert.notEqual(state?.error, t("core-misc.personal.elsewhereOldApp"));
+  });
+}

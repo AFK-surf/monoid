@@ -4984,7 +4984,15 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ),
           ("setUp", Json::boolean(!fx.vault_off)),
           // (the core's words, core-misc.personal.elsewhere)
-          ..(if fx.vault_told { [("elsewhereText", str(fx_told_words))] } else { [] }),
+          ..(if fx.vault_told {
+            [
+              ("elsewhereText", str(fx_told_words)),
+              ("elsewhereNoteText", str("如果选错了：在那组设备中的一台上批准这台设备即可")),
+              ("elsewhereRoots", Json::array([str("ab".repeat(32))])),
+            ]
+          } else {
+            []
+          }),
           ("canCreateWorkspace", Json::boolean(fx.vault_workspace == "create")),
           ("plainLeft", Json::number(fx.plain_left.to_double())),
           (
@@ -5528,7 +5536,8 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       Some(Ok(obj([])))
     }
     // (not theirs, they say: told of none any more, 开启 back)
-    "adb.personalNotMine" if fx.vault_told => {
+    // (only with the geneses the card showed, as the core turns down no others)
+    "adb.personalNotMine" if fx.vault_told && items(Some(params), "roots").map(fn(r) { r.as_string() }).contains(Some("ab".repeat(32))) => {
       fx.vault_told = false
       fx_changed()
       Some(Ok(Json::null()))

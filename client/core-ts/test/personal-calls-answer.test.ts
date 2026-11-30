@@ -833,3 +833,13 @@ for (const said of ["with its key", "with no key"] as const) {
     }
   });
 }
+
+// Asked into a lock it is not on, by a hello whose personal part comes with the confirmation: refused, saying it reads
+// such hellos (`later`), so the new device does not take it for a build from before them (views/pair.ts `dial`).
+test("a hello whose personal part comes with the confirmation, for a person not here: refused, saying it reads such hellos", async () => {
+  const s = await setUp({ phone: true });
+  const [trusted, phone] = await pipe();
+  s.inner.runner.fork(serveTrusted(s.inner, NEW, ME, trusted));
+  const answer = await s.run(Effect.andThen(phone.send({ t: "hello", v: 1, workspaces: [], kind: "app", label: "", sign_key: null, personal: { subs: ["s9"], later: true } }), phone.next()));
+  assert.deepEqual(answer, { t: "no", error: "not_here", later: true });
+});

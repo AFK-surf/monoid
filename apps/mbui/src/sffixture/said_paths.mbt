@@ -1651,6 +1651,7 @@ pub let said_paths : Map[String, Array[String]] = {
     "availableWorkspaceVaults.*.requestedAtText",
     "thisDeviceText",
     "elsewhereText",
+    "elsewhereNoteText",
     "tofuCandidate.initiatorLabel",
   ],
   "workspaceMarks": [

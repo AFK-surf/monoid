@@ -262,7 +262,7 @@ test "密钥 with no safe mode: 开启, what is left to encrypt, this device app
     ("settings-vault-own-replaced", ["你的受信任设备被重新设置过", "是我做的，继续"], ["去安全设置"]),
     // (on their own lock, their stations keeping other trusted devices of theirs: told so over 开启, 发送批准请求 there;
     // asked, the code one of those shows, typed in on the card)
-    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "这不是我的"], ["去安全设置", "密钥库未开启", "开启密钥库"]),
+    ("settings-vault-own-told", [vault_told_words, "发送批准请求", "这不是我的", "如果选错了：在那组设备中的一台上批准这台设备即可"], ["去安全设置", "密钥库未开启", "开启密钥库"]),
     ("settings-vault-own-told-code", [vault_told_words, "看「林的 MacBook Pro · still.fail 桌面版」上显示的安全码", vault_unverified_words, "14:05 前有效"], ["去安全设置", "开启密钥库"]),
   ]
   for size in sizes {

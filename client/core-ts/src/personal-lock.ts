@@ -75,6 +75,12 @@ const tofuRecoveryKeepAs = (sub: string) => `personal-tofu-rec-keep-${hex(utf8(s
 const tofuRecoveryAs = (sub: string) => `personal-tofu-rec-${hex(utf8(sub))}`;
 const tofuRecoverySlotAs = (sub: string, pub: string) => `personal-tofu-rec-${hex(utf8(sub))}-${pub.slice(-16)}`;
 const REJECTED_TOFU_MAX = 32;
+/// The geneses told of beside the one pinned (`elsewhere`) the person said are not theirs (这不是我的), kept apart from
+/// those turned down at a first vault's setup (`rejectTofu`), so one never pushes out the other.
+const notMineAs = (sub: string) => `personal-elsewhere-not-mine-${hex(utf8(sub))}`;
+/// How many of those are kept, the oldest let go past it: many times what one read tells (CANDIDATE_ROOTS_MAX), so
+/// that a station saying ever new geneses of its own wears out none dismissed within a thousand.
+const NOT_MINE_MAX = 1024;
 const CANDIDATE_ROOTS_MAX = 32;
 const CANDIDATE_CACHE_MAX = 64;
 
@@ -284,7 +290,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -460,6 +466,8 @@ export class PersonalLock {
   readonly #preregLocks = new Map<string, ReturnType<typeof Semaphore.makeUnsafe>>();
   /// Rejected TOFU candidate genesis hashes per account.
   readonly #rejectedTofu = new Map<string, Set<string>>();
+  /// Of each person, the geneses told of the person said are not theirs (`rejectElsewhere`, `notMineAs`).
+  readonly #notMine = new Map<string, Set<string>>();
   /// Active in-flight TOFU batch-setup WAL per account (never holds committed or retired roots).
   readonly #tofuWal = new Map<string, TofuWal>();
   /// Unconfirmed local recovery-word keep records per account, decoupled from lock roots & WALs.
@@ -530,8 +538,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub))],
+        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -598,6 +606,8 @@ export class PersonalLock {
             const keptRej = rej.filter((r): r is string => typeof r === "string").slice(-REJECTED_TOFU_MAX);
             this.#rejectedTofu.set(sub, new Set(keptRej));
           }
+          const notMine = parseJson(notMineKept) as unknown;
+          if (Array.isArray(notMine)) this.#notMine.set(sub, new Set(notMine.filter((r): r is string => typeof r === "string").slice(-NOT_MINE_MAX)));
           const recKeepRaw = parseJson(recKeepKept) as unknown;
           const loadedKeeps: TofuRecoveryKeep[] = (Array.isArray(recKeepRaw) ? recKeepRaw : recKeepRaw ? [recKeepRaw] : [])
             .filter(
@@ -750,7 +760,7 @@ export class PersonalLock {
     for (const c of chains) {
       if (c.length === 0 || this.#isLeft(sub, c)) continue;
       const g = entryHash(c[0]!);
-      if (g === root || (rejected?.has(g) ?? false)) continue;
+      if (g === root || (rejected?.has(g) ?? false) || (this.#notMine.get(sub)?.has(g) ?? false)) continue;
       const k = keeper?.(c) ?? "";
       let by = kept.get(k);
       if (by === undefined) kept.set(k, (by = { roots: [], has: new Set() }));
@@ -807,15 +817,39 @@ export class PersonalLock {
     const root = this.root(sub);
     if (r === undefined || r === null || root === null) return null;
     const rejected = this.#rejectedTofu.get(sub);
-    const all = r.elsewhere.filter((c) => entryHash(c[0]!) !== root && !this.#isLeft(sub, c) && !(rejected?.has(entryHash(c[0]!)) ?? false));
+    const notMine = this.#notMine.get(sub);
+    const all = r.elsewhere.filter((c) => {
+      const g = entryHash(c[0]!);
+      return g !== root && !this.#isLeft(sub, c) && !(rejected?.has(g) ?? false) && !(notMine?.has(g) ?? false);
+    });
     return all.length > 0 ? all : null;
   }
 
-  /// The person says the devices told of are not theirs (这不是我的): each genesis told now (`elsewhere`) is kept as
-  /// turned down on this device, as `rejectTofu` keeps one, and never told again. Nothing else changes, and nobody is
-  /// asked: it only stops a notice.
-  rejectElsewhere(sub: string): Effect.Effect<void, CoreError> {
-    return Effect.forEach(this.elsewhere(sub) ?? [], (c) => this.rejectTofu(sub, entryHash(c[0]!)), { discard: true });
+  /// The person says the devices told of are not theirs (这不是我的), of the geneses the card they pressed it on showed
+  /// (`roots`, the vaults' `elsewhereRoots`): those of them told now (`elsewhere`) are kept apart as not theirs on this
+  /// device (`notMineAs`) and never told again; one told since, not on that card, is not. Only a device on its person's
+  /// own lock says so. Nothing else changes, and nobody is asked: it only stops a notice.
+  rejectElsewhere(sub: string, roots: readonly string[]): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      if (this.standing(sub) !== "member") return yield* Effect.fail(CoreError.invalid("this device is not on its person's own lock"));
+      const told = new Set((this.elsewhere(sub) ?? []).map((c) => entryHash(c[0]!)));
+      const take = roots.filter((r) => told.has(r));
+      if (take.length === 0) return;
+      const kept = new Set(this.#notMine.get(sub) ?? []);
+      for (const r of take) {
+        kept.delete(r);
+        kept.add(r);
+      }
+      while (kept.size > NOT_MINE_MAX) kept.delete(kept.values().next().value!);
+      this.#notMine.set(sub, kept);
+      yield* Effect.mapError(this.#write(notMineAs(sub), utf8(JSON.stringify([...kept]))), asCoreError);
+      this.#env.changed();
+    });
+  }
+
+  /// The geneses `elsewhere` tells of now, by hash: what the vaults' card shows, and what 这不是我的 on it turns down.
+  elsewhereRoots(sub: string): string[] {
+    return (this.elsewhere(sub) ?? []).map((c) => entryHash(c[0]!));
   }
 
   /// Whom this device dials to join one of the locks its stations keep beside the one pinned (`elsewhere`): the devices

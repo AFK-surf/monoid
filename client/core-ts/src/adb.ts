@@ -957,7 +957,7 @@ export class Adb {
         return this.#of(call.sub, (sub) => Effect.sync(() => (this.#env.personal.dismissPending(sub, call.id), null)));
       // The devices told of (the vaults' `elsewhereText`) not theirs, the person says (这不是我的): never told again.
       case "personalNotMine":
-        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.rejectElsewhere(sub), null));
+        return this.#of(call.sub, (sub) => Effect.as(this.#env.personal.rejectElsewhere(sub, call.roots), null));
       case "personalForget":
         return this.#of(call.sub, (sub) => this.#env.personal.forget(sub, t("core-misc.personal.reason.forget")));
       case "personalRestart":

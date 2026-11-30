@@ -445,7 +445,9 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
         }
         return yield* d.send({ t: "no", error: "off" });
       }
-      return yield* d.send({ t: "no", error: "not_here" });
+      // (to a hello whose personal part comes with the confirmation, said with `later`: this device reads such a hello,
+      // so the new device knows its refusal is not that of a build from before it, `dial`)
+      return yield* d.send({ t: "no", error: "not_here", ...(get(get(hello.value, "personal"), "later") === true ? { later: true } : {}) });
     }
     // (their lock begun with nobody asked where it can be, so that its root goes with the code, `rootsOf`)
     if (personal !== null) for (const sub of personal.subs) yield* inner.adb.personal().beginForQuietly(sub);
@@ -1218,6 +1220,11 @@ function dial(inner: Inner, y: Trying, id: string, relays: string[], hello: J): 
         const answer = yield* Effect.orElseSucceed(Effect.timeoutOption(d.next(), PAIR_ANSWER_MS), () => null);
         // (no word from it, or this try over meanwhile, or another begun: nothing kept of it)
         if (answer === null || answer._tag === "None" || !looking(inner, y) || !isObject(answer.value) || answer.value.t !== "code") {
+          // A device from before hellos whose personal part comes with the confirmation (`personalBegin`'s `elsewhere`)
+          // reads such a hello as asking it nothing: it says so without `later`, and its person is to update it there.
+          if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "not_here" && answer.value.later !== true && y.later !== undefined && looking(inner, y)) {
+            if (!(y.lastEnds ??= []).some((e) => e.code === "pair_old_app")) y.lastEnds.push(new CoreError("pair_old_app", "the trusted device's app is too old for this request"));
+          }
           if (answer !== null && answer._tag === "Some" && isObject(answer.value) && answer.value.t === "no" && answer.value.error === "off" && looking(inner, y)) {
             if (!(y.lastEnds ??= []).some((e) => e.code === "pair_off")) {
               y.lastEnds.push(new CoreError("pair_off", "security mode is off"));
@@ -1548,6 +1555,7 @@ function endedText(ends: CoreError[]): string {
   if (codes.includes("pair_tries")) return t("core-misc.lock.pairTries");
   if (codes.includes("pair_late")) return t("core-misc.lock.pairLate");
   if (codes.includes("pair_off")) return t("core-misc.lock.pairOff");
+  if (codes.includes("pair_old_app")) return t("core-misc.personal.elsewhereOldApp");
   return t("core-misc.lock.pairGone");
 }
 

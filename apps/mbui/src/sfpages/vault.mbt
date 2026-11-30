@@ -1544,8 +1544,11 @@ fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : (
   let request = fn() { @sf.t("web-pages.security.request") }
   let doing = fn() { is_doing(core, ["adb.personalJoin", "adb.personalCode", "adb.personalNotMine"], []) }
   let not_mine = fn() { @sf.t("core-misc.personal.elsewhereNotMine") }
+  // (its words, and the note under it, told on only as they change: a vault's item changed runs none of what shows them)
+  let words = @signals.computed(fn(_) { text(view().value, "elsewhereText") })
+  let note = @signals.computed(fn(_) { text(view().value, "elsewhereNoteText") })
   @sf.page_card_node(b, footed=true, fn(k) {
-    @sf.card_lines_node(k, fn() { "" }, words=fn() { text(view().value, "elsewhereText") })
+    @sf.card_lines_node(k, fn() { "" }, words=fn() { words.get() })
     @sf.card_foot_node(k, fn(f) {
       f.show(fn() { state() is ("" | "none" | "failed" | "done") }, fn(s) {
         @sf.button_node(
@@ -1566,7 +1569,11 @@ fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : (
         @sf.button_node(
           s,
           not_mine,
-          fn() { @settings.act(core, @signals.untracked(not_mine), "adb.personalNotMine", obj([("sub", str(@signals.untracked(here).sub))])) },
+          fn() {
+            // (only what this card shows: one told since it was drawn is not turned down with them)
+            let roots = field(@signals.untracked(view).value, "elsewhereRoots").unwrap_or(Json::array([]))
+            @settings.act(core, @signals.untracked(not_mine), "adb.personalNotMine", obj([("sub", str(@signals.untracked(here).sub)), ("roots", roots)]))
+          },
           tone=Ghost,
           disabled=doing,
           card_words=true,
@@ -1575,6 +1582,8 @@ fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : (
       })
     })
   })
+  // (under 这不是我的, what to do where that was a mistake: the core's words)
+  b.show(fn() { state() is ("" | "none" | "failed" | "done") && note.get() != "" }, fn(n) { @sf.page_note_node(n, fn() { note.get() }) })
   // (asked: the code one of those devices shows, typed in here, as far as it got; under the card at the page's width,
   // as the page that waits for approval has it, so its six boxes stand as there)
   b.show(fn() { state() != "" && state() != "done" }, fn(j) {
