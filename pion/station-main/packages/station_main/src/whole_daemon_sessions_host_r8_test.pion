@@ -1116,3 +1116,105 @@ test "w3-d: runner signal names are the runner's own and a stop never ends a res
   // The grace and the TERM->KILL gap are Node's.
   r8_assert(station_drivers::STOP_GRACE_MS == 30000L && station_drivers::KILL_GRACE_MS == 5000L, "Node graces")
 }
+
+test "w3-d R2: a first stop keeps the turn busy and signals nothing; a second stop of that turn sends TERM and arms KILL" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let stop = RunnerStop::new(41)
+  let turn : Array[Option[String]] = [Some("turn-1")]
+  let cur = fn() -> Option[String] { turn[0] }
+  let cancel = "{\"type\":\"control_request\",\"request_id\":\"int-1\",\"request\":{\"subtype\":\"interrupt\"}}\n"
+  // First stop: aborting + cancel, no signal, busy unchanged, grace armed.
+  match bridge.abort_hosted_runner(stop, 7, false, cancel, true, "claude chat:s1", cur, 1000L) {
+    Ok(busy) => r8_assert(busy, "first stop keeps the turn busy")
+    Err(e) => panic(e)
+  }
+  r8_assert(r6_count(wire.lines, "{\"aborting\":7}") == 1, "program told aborting")
+  r8_assert(r6_count(wire.lines, "\"write\":7") == 1, "runtime's own cancel written")
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "first stop signals nothing")
+  match bridge.pending_stop_kills.get(41) {
+    Some(sk) => r8_assert(sk.deadline_ms == 1000L + station_drivers::STOP_GRACE_MS, "STOP_GRACE_MS armed")
+    None => panic("grace not armed")
+  }
+  r8_assert(bridge.sweep_stop_kills(1000L + station_drivers::STOP_GRACE_MS - 1L) == 0, "grace not yet over")
+  // Second stop while that turn still runs: TERM now, KILL after KILL_GRACE_MS.
+  match bridge.abort_hosted_runner(stop, 7, false, cancel, true, "claude chat:s1", cur, 2000L) {
+    Ok(busy) => r8_assert(busy, "second stop keeps busy")
+    Err(e) => panic(e)
+  }
+  r8_assert(r6_count(wire.lines, "{\"signal\":7,\"name\":\"TERM\"}") == 1, "second stop sends TERM")
+  match bridge.pending_stop_kills.get(41) {
+    Some(sk) => r8_assert(sk.deadline_ms == 2000L + station_drivers::KILL_GRACE_MS, "KILL_GRACE_MS armed")
+    None => panic("KILL not armed")
+  }
+  // A third stop does not signal again.
+  let _ = bridge.abort_hosted_runner(stop, 7, false, cancel, true, "claude chat:s1", cur, 2500L)
+  r8_assert(r6_count(wire.lines, "\"name\":\"TERM\"") == 1, "TERM sent once")
+  r8_assert(bridge.sweep_stop_kills(2000L + station_drivers::KILL_GRACE_MS) == 1, "KILL grace ran out")
+  r8_assert(r6_count(wire.lines, "{\"signal\":7,\"name\":\"KILL\"}") == 1, "KILL after grace")
+  r8_assert(bridge.pending_stop_kills.length() == 0, "nothing left pending")
+  r8_assert(r6_count(wire.lines, "SIGTERM") == 0, "no name the runner refuses")
+}
+
+test "w3-d R2: a stop's grace ends the process only while that same turn runs; codex is interrupt-only" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let stop = RunnerStop::new(42)
+  let turn : Array[Option[String]] = [Some("turn-a")]
+  let cur = fn() -> Option[String] { turn[0] }
+  let _ = bridge.abort_hosted_runner(stop, 8, false, "cancel\n", true, "pi chat:s2", cur, 0L)
+  // The turn ended and a new one started before the grace ran out: no kill.
+  turn[0] = Some("turn-b")
+  r8_assert(bridge.sweep_stop_kills(station_drivers::STOP_GRACE_MS) == 1, "grace ran")
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "new turn never killed")
+  // A stop of the new turn is a first stop again.
+  let _ = bridge.abort_hosted_runner(stop, 8, false, "cancel\n", true, "pi chat:s2", cur, 100L)
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "first stop of the new turn signals nothing")
+  r8_assert(bridge.sweep_stop_kills(100L + station_drivers::STOP_GRACE_MS) == 1, "its grace ran out")
+  r8_assert(r6_count(wire.lines, "{\"signal\":8,\"name\":\"TERM\"}") == 1, "turn that did not stop: TERM")
+  // Codex: interrupt only, twice, no signal, no grace.
+  let cstop = RunnerStop::new(43)
+  let _ = bridge.abort_hosted_runner(cstop, 9, true, "interrupt\n", true, "codex chat:s3", cur, 0L)
+  let _ = bridge.abort_hosted_runner(cstop, 9, true, "interrupt\n", true, "codex chat:s3", cur, 1L)
+  r8_assert(r6_count(wire.lines, "{\"signal\":9") == 0 && !bridge.pending_stop_kills.contains(43), "codex never signalled")
+  r8_assert(r6_count(wire.lines, "{\"write\":9") == 2, "codex interrupted on each stop")
+  // No protocol cancel: INT on first stop.
+  let istop = RunnerStop::new(44)
+  let _ = bridge.abort_hosted_runner(istop, 10, false, "", true, "x chat:s4", cur, 0L)
+  r8_assert(r6_count(wire.lines, "{\"signal\":10,\"name\":\"INT\"}") == 1, "INT without a protocol cancel")
+}
+
+test "w3-d R2: no stop deadline runs during a freeze or once Stopped; FailedRetire and fail-stop paths drop them" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let stop = RunnerStop::new(51)
+  let cur = fn() -> Option[String] { Some("turn-x") }
+  let _ = bridge.abort_hosted_runner(stop, 11, false, "cancel\n", true, "claude chat:r", cur, 0L)
+  r8_assert(bridge.pending_stop_kills.contains(51), "grace armed")
+  bridge.handover_freezing = true
+  r8_assert(bridge.sweep_stop_kills(station_drivers::STOP_GRACE_MS * 2L) == 0, "frozen: nothing runs")
+  // Second stop during the freeze: never ends a process held for the next station.
+  r8_assert(!bridge.end_hosted_runner(stop, 11, "asked to stop again", "claude chat:r", 1L), "no kill while frozen")
+  // The handover fails over (retiring): every deadline is dropped.
+  bridge.ho_retiring = true
+  let res = bridge.unwind_handover("launcher already handed over")
+  r8_assert(res is HandoverResult::FailedRetire(_), "retiring unwind")
+  r8_assert(bridge.pending_stop_kills.length() == 0, "FailedRetire drops every stop deadline")
+  // Stopped: even a fresh deadline never runs, and no process is ended.
+  bridge.pending_stop_kills.set(52, PendingHandshake::{ deadline_ms: 0L, on_timeout: fn() -> Unit { panic("ran after Stopped") } })
+  r8_assert(bridge.sweep_stop_kills(station_drivers::STOP_GRACE_MS * 3L) == 0, "Stopped: nothing runs")
+  r8_assert(!bridge.end_hosted_runner(RunnerStop::new(53), 11, "x", "claude chat:r", 1L), "Stopped: no kill")
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "no signal at all")
+  // The stop being over (process left/ended, handle closed) drops its deadline.
+  bridge.pending_stop_kills.clear()
+  bridge.phase = SessionsHostPhase::Ready
+  bridge.handover_freezing = false
+  let s2 = RunnerStop::new(54)
+  let _ = bridge.abort_hosted_runner(s2, 12, false, "cancel\n", true, "claude chat:r2", cur, 0L)
+  r8_assert(bridge.pending_stop_kills.contains(54), "armed")
+  bridge.runner_stop_clear(s2)
+  r8_assert(!bridge.pending_stop_kills.contains(54) && s2.turn is None, "cleared on left/ended/exit/dispose")
+}
