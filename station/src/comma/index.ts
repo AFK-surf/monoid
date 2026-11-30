@@ -99,6 +99,8 @@ export type CommaOptions = ConnectsOptions & {
   onOwnerActiveChange?: (changed: () => void) => () => void;
   /// This station's id (cloud.state?.station ?? null), used to scope connect-level task.index fields.
   stationId?: () => string | null;
+  /// Builds the public still.fail session page URL for a Comma Task session in workspace `ws` (null: home).
+  sessionUrl?: (ws: string | null, session: string) => string | null;
 };
 
 export type CommaParts = ReturnType<typeof makeComma>;
@@ -142,7 +144,8 @@ export function makeComma(options: CommaOptions) {
         onWorkspaceMetaChange: isIn ? options.onWorkspaceMetaChange : undefined,
         ownerActiveAt: isIn && options.ownerActiveAt ? () => options.ownerActiveAt!(c.workspace ?? null, c.resolvedOwnerEmail) : undefined,
         onOwnerActiveChange: isIn ? options.onOwnerActiveChange : undefined,
-        stationId: options.stationId });
+        stationId: options.stationId,
+        sessionUrl: options.sessionUrl ? (session) => options.sessionUrl!(c.workspace ?? null, session) : undefined });
     });
   let livePeerOf = (_id: string): CommaPeerInfo | null => null;
   const connects = makeConnects<ScopedConnect>(options, {

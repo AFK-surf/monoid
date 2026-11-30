@@ -1176,9 +1176,10 @@ test("a machine's lsof says where a process listens", { skip: WINDOWS && "lsof i
 
 test("what a Slack login card shows: a device code's page and code, or a page that gives a code to paste; nothing else", () => {
   const base: Login = { id: "l", name: "gh", command: ["gh"], state: "browser", waiting: false, by: { email: "", name: "" }, startedAt: 0, expiresAt: 1 };
-  assert.deepEqual(slackPage({ ...base, step: "device", url: "https://github.com/login/device", code: "ABCD-1234" }), { url: "https://github.com/login/device", domain: "github.com", code: "ABCD-1234", paste: false });
+  assert.deepEqual(slackPage({ ...base, step: "device", url: "https://github.com/login/device", code: "ABCD-1234" }), { url: "https://github.com/login/device", domain: "github.com", code: "ABCD-1234", paste: false, expiresAt: 1 });
   assert.deepEqual(slackPage({ ...base, step: "device", url: "https://x.dev/d", codeUrl: "https://x.dev/d?user_code=AB", code: "AB" })?.url, "https://x.dev/d?user_code=AB");
-  assert.deepEqual(slackPage({ ...base, step: "open", url: "https://accounts.google.com/o/oauth2/auth?x=1", paste: true }), { url: "https://accounts.google.com/o/oauth2/auth?x=1", domain: "accounts.google.com", paste: true });
+  assert.deepEqual(slackPage({ ...base, step: "open", url: "https://accounts.google.com/o/oauth2/auth?x=1", paste: true }), { url: "https://accounts.google.com/o/oauth2/auth?x=1", domain: "accounts.google.com", paste: true, expiresAt: 1 });
+  assert.deepEqual(slackPage({ ...base, expiresAt: 0, step: "open", url: "https://accounts.google.com/o/oauth2/auth?x=1", paste: true }), { url: "https://accounts.google.com/o/oauth2/auth?x=1", domain: "accounts.google.com", paste: true });
   // A page to open that gives no code back, a loopback one, a device step without its code, one being checked or ended.
   assert.equal(slackPage({ ...base, step: "open", url: "https://www.npmjs.com/login" }), null);
   assert.equal(slackPage({ ...base, step: "loopback", url: "https://accounts.google.com/o/oauth2/auth?redirect_uri=http://localhost:8085/" }), null);

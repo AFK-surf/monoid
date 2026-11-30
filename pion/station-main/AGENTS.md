@@ -66,7 +66,7 @@ Cross-platform C11 system primitives plus a Pion wrapper (`packages/station_sys/
 - `packages/station_connects`: connectors with pre-ACK deduplication and card/event framing:
   - Slack Socket Mode.
   - Feishu WebSocket/protobuf: `FeishuThreadsState` delivery and catch-up holds with a bounded 10-page `catch_up` (#6911); `reply_to` validation and thread-root override (#9045); `StatusLineState`, and `feishu_should_open_status_card` skips the card when there is no chat message (#9052).
-  - Comma Tasks: `PeerChangeNotifier` + `CommaUnreadRetry` (#8886); `CommaConnector` cancels its ask timer on settle/close (#8908); `task.read_file` and `task_read_file: 1` (#9001).
+  - Comma Tasks: `PeerChangeNotifier` + `CommaUnreadRetry` (#8886); `CommaConnector` cancels its ask timer on settle/close (#8908); `task.read_file` and `task_read_file: 1` (#9001); `session_url` on `task.invite`/`task.hello` wired at connect registration, `task_login_cards: 1` with `slack_page` projection (`expires_at`), and out-of-band `task.login_code` through `LoginsManager::answer` (#9512).
   - Group Ed25519 IM.
 - `packages/station_replica`: chat replica backup/restore (`SFB1` binary framing, rendezvous placement, lazy transcript streaming), station-to-station `move` handover, workspace `share` (memory/skills/presets 3-way merge via `pion/station/packages/memory`).
 - `packages/station_devices`: interactive CLI `logins` VT100 flow, member `terminals` (`native/runner --pty` adoption, exclusive driver), `adb` device door/tunneling, AirPlay / Android TV `devices` pairing and control.

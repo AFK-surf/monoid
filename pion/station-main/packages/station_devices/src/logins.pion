@@ -1467,6 +1467,57 @@ fn LoginsManager::shown_entry(self : LoginsManager, e : LoginEntry) -> LoginView
   }
 }
 
+pub struct CardPage {
+  pub url : String
+  pub domain : String
+  pub code : Option[String]
+  pub paste : Bool
+  pub expires_at : Int64
+}
+
+/// 1:1 port of Node `slackPage` (`station/src/logins/index.ts`):
+/// returns the page a person opens on a login card (device code or paste-back open step),
+/// or `None` when ended, verifying, loopback/terminal, or missing URL/device code.
+pub fn slack_page(login : LoginView) -> Option[CardPage] {
+  if login.ended_at.is_some() || login.state == LoginState::Verifying {
+    return None
+  }
+  let raw_url : Option[String] = match login.step {
+    Some(LoginStep::Device) => match login.code_url {
+      Some(cu) => Some(cu)
+      None => login.url
+    }
+    Some(LoginStep::Open) if login.paste => login.url
+    _ => None
+  }
+  if !web_page(raw_url) {
+    return None
+  }
+  let url = match raw_url {
+    Some(u) => u
+    None => return None
+  }
+  let domain = match domain_of(url) {
+    Some(d) => d
+    None => url
+  }
+  match login.step {
+    Some(LoginStep::Open) => Some(CardPage::{ url, domain, code: None, paste: true, expires_at: login.expires_at })
+    Some(LoginStep::Device) => match login.code {
+      Some(code) if code.length() > 0 => Some(CardPage::{ url, domain, code: Some(code), paste: false, expires_at: login.expires_at })
+      _ => None
+    }
+    _ => None
+  }
+}
+
+pub fn LoginsManager::page(self : LoginsManager, id : String) -> Option[CardPage] {
+  match self.get(id) {
+    Some(view) => slack_page(view)
+    None => None
+  }
+}
+
 fn station_page(r : LoginRun) -> Option[String] {
   if !r.active() || r.state == LoginState::Verifying {
     return None

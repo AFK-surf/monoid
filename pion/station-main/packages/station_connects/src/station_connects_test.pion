@@ -1997,3 +1997,90 @@ test "feishu proactive direct target validation and open_id send request (FB-87)
   debug_assert(req.method == "POST", "method POST")
   debug_assert(req.url == "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id", "open_id receive_id_type")
 }
+
+test "comma: session_url on invite/hello, native login card in send_post, and task.login_code RPC" {
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("login")),
+    ("login", base_codec::json_str("lg1")),
+    (
+      "page",
+      base_codec::json_obj([
+        ("url", base_codec::json_str("https://accounts.example.com/oauth")),
+        ("domain", base_codec::json_str("accounts.example.com")),
+        ("code", base_codec::json_str("ABCD-1234")),
+        ("paste", base_codec::json_bool(true)),
+      ]),
+    ),
+  ])
+  match comma_login_of(card) {
+    Some(l) => {
+      let s = base_codec::json_stringify(l)
+      debug_assert(str_contains(s, "\"type\":\"login\""), "login block type")
+      debug_assert(str_contains(s, "\"id\":\"lg1\""), "login block id")
+      debug_assert(str_contains(s, "\"code\":\"ABCD-1234\""), "login block device code")
+      debug_assert(str_contains(s, "\"paste\":true"), "login block paste")
+    }
+    None => panic("expected comma_login_of to produce login block")
+  }
+
+  let caps_frame = base_codec::json_stringify(comma_build_metadata_frame("host", CommaCapabilitiesConfig::default()))
+  debug_assert(str_contains(caps_frame, "\"task_login_cards\":1"), "task_login_cards advertised")
+
+  let mock = MockNet::new(i64(1000))
+  let tr = mock.transport()
+  let c = CommaConnector::new("comma", "https://salix.example", "tok_12345678", "host", "inst-1")
+  c.set_session_url(fn(sess : String) -> Option[String] {
+    Some("https://app.still.fail/o/ws_1/st_1/" + sess)
+  })
+  let _ = c.connect(tr)
+  let _ = c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"dev-1\"}"))
+
+  let last_text = fn() -> String {
+    match mock.ws_sent[mock.ws_sent.length() - 1] {
+      WsFrame::Text(s) => s
+      _ => ""
+    }
+  }
+  let mut tts = ""
+  match c.handle_frame(tr, WsFrame::Text("{\"id\":\"inv-1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"cnv_1\",\"start\":{\"requester\":\"Alice\"}}}")) {
+    CommaStep::TaskInvited(_, addr) => tts = str_slice(addr, 5, addr.to_bytes().length())
+    _ => panic("expected TaskInvited")
+  }
+  let inv_reply = last_text()
+  debug_assert(str_contains(inv_reply, "\"url\":\"https://app.still.fail/o/ws_1/st_1/comma:TASK/" + tts + "\""), "task.invite returns session url")
+
+  let _ = match c.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "Please sign in", "pk-login", card=Some(card)) {
+    Ok(id) => id
+    Err(e) => panic("send_post login failed: " + e)
+  }
+  let post_frame = last_text()
+  debug_assert(str_contains(post_frame, "\"login\":{\"type\":\"login\""), "task.post includes login block")
+
+  match c.handle_frame(tr, WsFrame::Text("{\"id\":\"lc-1\",\"type\":\"request\",\"method\":\"task.login_code\",\"params\":{\"task\":\"cnv_1\",\"seq\":12,\"code\":\"4/0A_code\",\"user\":{\"id\":\"usr_a\",\"name\":\"Alice\",\"email\":\"alice@example.com\"}}}")) {
+    CommaStep::TaskLoginCode(req) => {
+      debug_assert(req.req_id == "lc-1", "req_id")
+      debug_assert(req.task == "cnv_1", "task")
+      debug_assert(req.seq == i64(12), "seq")
+      debug_assert(req.ts == "12.000000", "ts")
+      debug_assert(req.user == "usr_a", "user")
+      debug_assert(req.user_name == Some("Alice"), "user_name")
+      debug_assert(req.user_email == Some("alice@example.com"), "user_email")
+      debug_assert(req.code == "4/0A_code", "code")
+    }
+    _ => panic("expected TaskLoginCode")
+  }
+
+  // Empty code rejected with error response
+  match c.handle_frame(tr, WsFrame::Text("{\"id\":\"lc-2\",\"type\":\"request\",\"method\":\"task.login_code\",\"params\":{\"task\":\"cnv_1\",\"seq\":12,\"code\":\"   \"}}")) {
+    CommaStep::NoOp => {
+      let err_reply = last_text()
+      debug_assert(str_contains(err_reply, "code is required"), "empty code error")
+    }
+    _ => panic("expected NoOp error for empty code")
+  }
+
+  // Reconnect hello carries session url for active task
+  let _ = c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"dev-1\"}"))
+  let hello_frame = last_text()
+  debug_assert(str_contains(hello_frame, "\"method\":\"task.hello\"") && str_contains(hello_frame, "\"url\":\"https://app.still.fail/o/ws_1/st_1/comma:TASK/" + tts + "\""), "task.hello carries session url")
+}

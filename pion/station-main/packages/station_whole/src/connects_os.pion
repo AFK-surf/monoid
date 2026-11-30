@@ -1307,6 +1307,7 @@ pub struct ConnectsOsRuntime {
   mut on_comma_read_file_async : Option[(String, station_connects::CommaReadFileReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_read : Option[(String, station_connects::CommaReadReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_task_say : Option[(String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
+  mut on_comma_task_login_code : Option[(String, station_connects::CommaLoginCodeReq, (Result[base_codec::Json, String]) -> Unit) -> Unit]
   mut on_comma_connected : Option[(String) -> Unit]
   mut on_comma_index_reply : Option[(String, String, Result[base_codec::Json, String]) -> Unit]
   comma_inflight_asks : Map[String, String]
@@ -1347,6 +1348,7 @@ pub fn ConnectsOsRuntime::new(
     on_comma_read_file_async: None,
     on_comma_task_read: None,
     on_comma_task_say: None,
+    on_comma_task_login_code: None,
     on_comma_connected: None,
     on_comma_index_reply: None,
     comma_inflight_asks: Map::new(),
@@ -1397,6 +1399,27 @@ pub fn ConnectsOsRuntime::set_on_comma_task_say(
   cb : (String, station_connects::CommaSayReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
 ) -> Unit {
   self.on_comma_task_say = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::set_on_comma_task_login_code(
+  self : ConnectsOsRuntime,
+  cb : (String, station_connects::CommaLoginCodeReq, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+) -> Unit {
+  self.on_comma_task_login_code = Some(cb)
+}
+
+pub fn ConnectsOsRuntime::comma_set_session_url(
+  self : ConnectsOsRuntime,
+  connect_id : String,
+  f : (String) -> Option[String],
+) -> Bool {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(c)) => {
+      c.set_session_url(f)
+      true
+    }
+    _ => false
+  }
 }
 
 pub fn ConnectsOsRuntime::comma_set_capabilities(
@@ -1593,6 +1616,13 @@ pub fn ConnectsOsRuntime::running_count(self : ConnectsOsRuntime) -> Int {
 
 pub fn ConnectsOsRuntime::has_connect(self : ConnectsOsRuntime, connect_id : String) -> Bool {
   self.connectors.contains(connect_id)
+}
+
+pub fn ConnectsOsRuntime::is_comma(self : ConnectsOsRuntime, connect_id : String) -> Bool {
+  match self.connectors.get(connect_id) {
+    Some(ConnectorEntry::Comma(_)) => true
+    _ => false
+  }
 }
 
 pub fn ConnectsOsRuntime::feishu_should_open_status_card(
@@ -2309,6 +2339,24 @@ fn ConnectsOsRuntime::dispatch_ws_frame(
             }
             None => c.respond_error(tr, req.req_id, "task.read_file is not something this station does in this workspace")
           }
+        }
+        true
+      }
+      station_connects::CommaStep::TaskLoginCode(req) => {
+        match self.on_comma_task_login_code {
+          Some(cb) => {
+            cb(connect_id, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+              if !self.is_connect_running(connect_id) {
+                return
+              }
+              let wtr = self.bridge.transport(async_ws_writes=true)
+              match res {
+                Ok(ans) => c.respond_result(wtr, req.req_id, ans)
+                Err(err) => c.respond_error(wtr, req.req_id, err)
+              }
+            })
+          }
+          None => c.respond_error(tr, req.req_id, "task.login_code is not supported here")
         }
         true
       }

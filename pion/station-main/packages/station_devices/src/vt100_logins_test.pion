@@ -321,3 +321,95 @@ test "regression: LoginsManager enforces cross-workspace sees() 404 isolation" {
   // Same workspace can open_page cleanly
   t_assert(mgr.open_page(view.id, None, same_ws) is Ok(_), "same ws open_page succeeds")
 }
+
+test "slack_page matches Node slackPage 1:1 (device code_url, open paste, verifying/loopback/ended)" {
+  let base_view = fn(
+    state : LoginState,
+    step : Option[LoginStep],
+    url : Option[String],
+    code_url : Option[String],
+    code : Option[String],
+    paste : Bool,
+    ended_at : Option[Int64],
+  ) -> LoginView {
+    LoginView::{
+      id: "lg-1",
+      name: "gh",
+      command: ["gh", "auth", "login"],
+      state: state,
+      step: step,
+      url: url,
+      domain: Some("github.com"),
+      callback: None,
+      code: code,
+      code_url: code_url,
+      waiting: true,
+      paste: paste,
+      by: LoginPerson::{ email: "lin@example.com", name: "Lin" },
+      workspace: Some("ws-1"),
+      chat: None,
+      chat_title: None,
+      done_by: None,
+      started_at: 1000.to_int64(),
+      expires_at: 901000.to_int64(),
+      ended_at: ended_at,
+      error: None,
+      timed_out: false,
+      browser: false,
+      screen: None,
+      again: None,
+      from: None,
+      by_code: false,
+    }
+  }
+
+  // Ended or Verifying -> None
+  t_assert(
+    slack_page(base_view(LoginState::Code, Some(LoginStep::Device), Some("https://github.com/login"), Some("https://github.com/login/device"), Some("ABCD-1234"), false, Some(2000.to_int64()))) is None,
+    "ended login returns None",
+  )
+  t_assert(
+    slack_page(base_view(LoginState::Verifying, Some(LoginStep::Open), Some("https://accounts.example.com/oauth"), None, None, true, None)) is None,
+    "verifying login returns None",
+  )
+  // Loopback or Terminal -> None
+  t_assert(
+    slack_page(base_view(LoginState::Browser, Some(LoginStep::Loopback), Some("https://accounts.example.com/oauth"), None, None, false, None)) is None,
+    "loopback login returns None",
+  )
+  // Open without paste -> None; Open with paste -> paste=true, no code, expires_at preserved
+  t_assert(
+    slack_page(base_view(LoginState::Browser, Some(LoginStep::Open), Some("https://accounts.example.com/oauth"), None, None, false, None)) is None,
+    "open without paste returns None",
+  )
+  match slack_page(base_view(LoginState::Browser, Some(LoginStep::Open), Some("https://accounts.example.com/oauth"), None, None, true, None)) {
+    Some(pg) => {
+      t_assert(pg.url == "https://accounts.example.com/oauth", "open url")
+      t_assert(pg.domain == "accounts.example.com", "open domain")
+      t_assert(pg.paste, "open paste true")
+      t_assert(pg.code is None, "open code none")
+      t_assert(pg.expires_at == 901000.to_int64(), "open expires_at")
+    }
+    None => t_assert(false, "open with paste must return CardPage")
+  }
+  // Device prefers code_url over url and requires non-empty code
+  t_assert(
+    slack_page(base_view(LoginState::Code, Some(LoginStep::Device), Some("https://github.com/login"), Some("https://github.com/login/device"), None, false, None)) is None,
+    "device without code returns None",
+  )
+  match slack_page(base_view(LoginState::Code, Some(LoginStep::Device), Some("https://github.com/login"), Some("https://github.com/login/device"), Some("ABCD-1234"), false, None)) {
+    Some(pg) => {
+      t_assert(pg.url == "https://github.com/login/device", "device prefers code_url")
+      t_assert(pg.domain == "github.com", "device domain")
+      t_assert(!pg.paste, "device paste false")
+      t_assert(pg.code == Some("ABCD-1234"), "device code")
+      t_assert(pg.expires_at == 901000.to_int64(), "device expires_at")
+    }
+    None => t_assert(false, "device with code must return CardPage")
+  }
+  // Non-http(s) scheme rejected
+  t_assert(
+    slack_page(base_view(LoginState::Browser, Some(LoginStep::Open), Some("javascript:alert(1)"), None, None, true, None)) is None,
+    "non-http url rejected",
+  )
+}

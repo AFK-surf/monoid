@@ -12,8 +12,9 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { commaEntry } from "../src/api/routes/comma.ts";
 import { commaDisplayName, commaProductFromFrame, commaTeamLabel } from "../src/comma/identity.ts";
 import { commaConnects, commaLine, makeComma } from "../src/comma/index.ts";
-import { type CommaWorkspaceMeta, CommaSurface, OwnerActivity, connectUrl, questionOf, workspaceMetaOf } from "../src/comma/surface.ts";
+import { type CommaWorkspaceMeta, CommaSurface, OwnerActivity, connectUrl, loginOf, questionOf, workspaceMetaOf } from "../src/comma/surface.ts";
 import { CommaTasks, threadTsOf } from "../src/comma/tasks.ts";
+import { slackPage } from "../src/logins/index.ts";
 import { Rig, settle } from "./hub-fakes.ts";
 
 type Json = any;
@@ -712,6 +713,161 @@ test("comma identity distinguishes CFT vs personal Comma from connected frame, p
     assert.equal((shown.comma as any).product, "cft");
   } finally {
     await comma.close();
+    await fake.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CommaSurface returns session url on invite/hello, sends native login cards, and routes task.login_code out-of-band", async () => {
+  assert.equal(loginOf(null), null);
+  assert.equal(loginOf({ type: "login", login: "lg1" }), null);
+  assert.deepEqual(
+    loginOf({
+      type: "login",
+      login: "lg1",
+      page: { url: "https://accounts.example.com/oauth", domain: "accounts.example.com", code: "ABCD-1234", paste: true, expiresAt: 1_900_000_000_000 },
+    }),
+    {
+      type: "login",
+      id: "lg1",
+      url: "https://accounts.example.com/oauth",
+      domain: "accounts.example.com",
+      code: "ABCD-1234",
+      paste: true,
+      expires_at: 1_900_000_000_000,
+    },
+  );
+  assert.deepEqual(
+    slackPage({
+      id: "lg1",
+      name: "gcloud",
+      command: ["gcloud", "auth", "login"],
+      state: "browser",
+      step: "open",
+      url: "https://accounts.example.com/oauth",
+      domain: "accounts.example.com",
+      waiting: true,
+      paste: true,
+      by: { name: "Lin", email: "lin@example.com" },
+      startedAt: 1000,
+      expiresAt: 901000,
+    }),
+    { url: "https://accounts.example.com/oauth", domain: "accounts.example.com", paste: true, expiresAt: 901000 },
+  );
+  assert.equal(
+    slackPage({
+      id: "lg1",
+      name: "gcloud",
+      command: ["gcloud", "auth", "login"],
+      state: "verifying",
+      step: "open",
+      url: "https://accounts.example.com/oauth",
+      domain: "accounts.example.com",
+      waiting: false,
+      paste: true,
+      by: { name: "Lin", email: "lin@example.com" },
+      startedAt: 1000,
+      expiresAt: 901000,
+    }),
+    null,
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "comma-login-card-"));
+  const fake = await FakeComma.start();
+  const tasks = new CommaTasks(join(dir, "comma-tasks.json"));
+  const store: any = {
+    getSession: () => null,
+    threadAt: () => null,
+    setThreadLinks: () => {},
+    leaveThread: () => {},
+    pendingCount: () => 0,
+  };
+  const events: Json[] = [];
+  const surface = new CommaSurface({
+    connect: "comma",
+    server: fake.base,
+    token: "salix_conn_abcdefgh",
+    name: "pvg-test",
+    workspace: "ws_1",
+    tasks,
+    store,
+    models: () => [],
+    sessionUrl: (session) => `https://app.still.fail/o/ws_1/st_1/${encodeURIComponent(session)}`,
+  });
+  assert.equal(surface.loginCards, true);
+  fake.answer = (req) => (req.method === "task.post" ? { seq: 12 } : {});
+  try {
+    surface.start(async (event) => {
+      events.push(event);
+    });
+    await fake.until("metadata sent", () => fake.frames.some((f) => f.type === "metadata"));
+    const meta = fake.frames.find((f) => f.type === "metadata");
+    assert.equal(meta?.capabilities?.task_login_cards, 1);
+
+    const invFrame = await fake.request("task.invite", { task: "cnv_login", start: { requester: "Alice" } });
+    assert.equal(invFrame.type, "response");
+    const inv = invFrame.result;
+    assert.equal(inv.url, `https://app.still.fail/o/ws_1/st_1/${encodeURIComponent(inv.session)}`);
+
+    const [channel, threadTs] = String(inv.thread).split("/");
+    const ts = await surface.post(
+      { channel, threadTs },
+      "Please sign in to gcloud",
+      [],
+      {
+        type: "login",
+        login: "lg_abc",
+        page: { url: "https://accounts.example.com/o/oauth2", domain: "accounts.example.com", paste: true },
+      },
+    );
+    assert.equal(ts, "12.000000");
+    const posted = fake.frames.find((f) => f.type === "request" && f.method === "task.post");
+    assert.deepEqual(posted?.params?.login, {
+      type: "login",
+      id: "lg_abc",
+      url: "https://accounts.example.com/o/oauth2",
+      domain: "accounts.example.com",
+      paste: true,
+    });
+
+    const ansFrame = await fake.request("task.login_code", {
+      task: "cnv_login",
+      session: inv.session,
+      seq: 12,
+      code: "4/0A_secret_code",
+      user: { id: "usr_alice", name: "Alice", email: "alice@example.com" },
+    });
+    assert.equal(ansFrame.type, "response");
+    assert.deepEqual(ansFrame.result, { ok: true });
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0], {
+      type: "loginCode",
+      channel: "TASK",
+      threadTs,
+      ts: "12.000000",
+      user: "usr_alice",
+      code: "4/0A_secret_code",
+    });
+
+    const badSession = await fake.request("task.login_code", { task: "cnv_login", session: "wrong", seq: 12, code: "123" });
+    assert.equal(badSession.type, "error");
+    assert.match(badSession.error, /wrong session/);
+    const emptyCode = await fake.request("task.login_code", { task: "cnv_login", seq: 12, code: "   " });
+    assert.equal(emptyCode.type, "error");
+    assert.match(emptyCode.error, /code is required/);
+    const missingTask = await fake.request("task.login_code", { task: "cnv_missing", seq: 12, code: "123" });
+    assert.equal(missingTask.type, "error");
+    assert.match(missingTask.error, /no such Comma Task/);
+
+    // Reconnect: task.hello carries the session url for active tasks.
+    fake.frames = [];
+    fake.socket?.close();
+    await fake.until("reconnected task.hello", () => fake.frames.some((f) => f.type === "request" && f.method === "task.hello"));
+    const hello = fake.frames.find((f) => f.type === "request" && f.method === "task.hello");
+    assert.equal(hello?.params?.tasks?.[0]?.url, inv.url);
+  } finally {
+    await surface.stop();
+    await tasks.written();
     await fake.close();
     rmSync(dir, { recursive: true, force: true });
   }

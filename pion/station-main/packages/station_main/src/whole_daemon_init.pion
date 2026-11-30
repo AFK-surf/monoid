@@ -254,6 +254,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       None => on_done(Err("station state not ready"))
     }
   })
+  connects.set_on_comma_task_login_code(fn(cid : String, req : station_connects::CommaLoginCodeReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_task_login_code(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
   connects.set_on_comma_read_file_async(fn(cid : String, req : station_connects::CommaReadFileReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
     match self.state_opt {
       Some(st) => dispatch_comma_task_read_file(ctx, st, cid, req, on_done)
@@ -319,13 +325,17 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         )
       }
       let tref = station_connects::ThreadRef::new(req.channel, req.thread_ts, reply_to=req.reply_to)
+      let card_for_send = match req.card {
+        Some(c) => Some(project_login_card_for_connect(c, logins.manager, connects.is_comma(cid)))
+        None => None
+      }
       match connects.send_message(
         cid,
         tref,
         req.text,
         files=outbound_files,
         post_key=req.post_key,
-        card=req.card,
+        card=card_for_send,
         await_comma_post=true,
       ) {
         Ok(ts_out) => Ok(if ts_out.length() > 0 { Some(ts_out) } else { None })
@@ -1076,7 +1086,15 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             }
             Err(_) => ()
           }
-          load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          load_connects_from_config(
+            ctx.cfg_raw,
+            st.connects,
+            st.connect_meta,
+            home_ws,
+            session_url_for=Some(fn(ws : String) -> (String) -> Option[String] {
+              comma_session_url_fn(ctx, ws)
+            }),
+          )
           st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
           let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.
