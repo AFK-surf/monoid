@@ -1,7 +1,8 @@
 // Words of the station module others match by.
-import { t } from "../i18n.ts";
 
-/// What a write waits on while its station is asked again whether it was done (a status wait's `what`).
+/// What a write waits on while its station is asked again whether it was done (a status wait's `what`). It is a
+/// matching token, never shown: the wait is a connecting one, which status.ts says as "connecting" words, so waits()
+/// can compare it by value across a language change.
 export function RECHECKING(): string {
-  return t("core-logic.status.rechecking");
+  return "等它回来确认";
 }
