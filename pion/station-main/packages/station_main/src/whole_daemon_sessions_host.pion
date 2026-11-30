@@ -2494,43 +2494,158 @@ pub fn parse_claimed_handover_meta(name : String) -> Option[(Int, Option[Int64])
   }
 }
 
-/// Scan `<data>/run` directory entries for either `"handover.json"` or a crash-abandoned
-/// `"handover.claimed-<deadpid>[-<start_ms>].json"`. Never silently drops a dead-PID claim
-/// or overwrites when both canonical and dead-PID claimed files coexist!
-pub fn discover_unclaimed_or_dead_claimed_handover(
+/// Signals a background job process group (`pgid > 0`) and propagates non-ESRCH kill failures.
+pub fn signal_job_pgid_with(
+  pgid : Int,
+  sig_name : String,
+  kill_fn : (Int, Int, Bool) -> Int,
+) -> Result[Unit, String] {
+  if pgid <= 0 {
+    return Ok(())
+  }
+  let rc = kill_fn(pgid, map_signal_name_to_int(sig_name), true)
+  if rc == 0 || station_sys::proc_kill_is_esrch(rc) {
+    Ok(())
+  } else {
+    Err("failed to signal job process group " + pgid.to_string() + " with " + sig_name + " (rc=" + rc.to_string() + ")")
+  }
+}
+
+pub struct HandoverDiscovery {
+  pub winner : String
+  pub superseded_dead_claims : Array[String]
+}
+
+fn handover_candidate_ranks_newer(
+  a_name : String,
+  a_is_canonical : Bool,
+  a_mtime : Int64,
+  a_pid : Int,
+  a_start_ms : Int64,
+  b_name : String,
+  b_is_canonical : Bool,
+  b_mtime : Int64,
+  b_pid : Int,
+  b_start_ms : Int64,
+) -> Bool {
+  if a_mtime != b_mtime {
+    return a_mtime > b_mtime
+  }
+  if a_is_canonical != b_is_canonical {
+    return a_is_canonical
+  }
+  if a_start_ms != b_start_ms {
+    return a_start_ms > b_start_ms
+  }
+  if a_pid != b_pid {
+    return a_pid > b_pid
+  }
+  a_name > b_name
+}
+
+/// Reconcile `"handover.json"` and crash-abandoned `"handover.claimed-<deadpid>[-<start_ms>].json"`
+/// deterministically by `(mtime_ms, is_canonical, start_ms, pid, name)` instead of refusing startup
+/// when a new canonical snapshot and an old dead-PID claim coexist.
+pub fn reconcile_unclaimed_or_dead_claimed_handover(
   run_entries : Array[String],
   is_claim_alive : (Int, Option[Int64]) -> Bool,
-) -> Result[Option[String], String] {
-  let mut has_canonical = false
+  mtime_ms : (String) -> Option[Int64],
+) -> Option[HandoverDiscovery] {
+  let mut best_name = ""
+  let mut best_canonical = false
+  let mut best_mtime = -1L
+  let mut best_pid = -1
+  let mut best_start_ms = -1L
+  let mut had_canonical = false
   let dead_claims : Array[String] = []
   for i in 0..<run_entries.length() {
     let name = run_entries[i]
     if name == "handover.json" {
-      has_canonical = true
+      had_canonical = true
+      let mt = match mtime_ms(name) {
+        Some(v) => v
+        None => -1L
+      }
+      if best_name.length() == 0 || handover_candidate_ranks_newer(
+        name,
+        true,
+        mt,
+        0,
+        -1L,
+        best_name,
+        best_canonical,
+        best_mtime,
+        best_pid,
+        best_start_ms,
+      ) {
+        best_name = name
+        best_canonical = true
+        best_mtime = mt
+        best_pid = 0
+        best_start_ms = -1L
+      }
     } else {
       match parse_claimed_handover_meta(name) {
-        Some((pid, start_ms)) => {
-          if !is_claim_alive(pid, start_ms) {
+        Some((pid, start_ms_opt)) => {
+          if !is_claim_alive(pid, start_ms_opt) {
             dead_claims.push(name)
+            let mt = match mtime_ms(name) {
+              Some(v) => v
+              None => -1L
+            }
+            let st_ms = match start_ms_opt {
+              Some(v) => v
+              None => -1L
+            }
+            if best_name.length() == 0 || handover_candidate_ranks_newer(
+              name,
+              false,
+              mt,
+              pid,
+              st_ms,
+              best_name,
+              best_canonical,
+              best_mtime,
+              best_pid,
+              best_start_ms,
+            ) {
+              best_name = name
+              best_canonical = false
+              best_mtime = mt
+              best_pid = pid
+              best_start_ms = st_ms
+            }
           }
         }
         None => ()
       }
     }
   }
-  if has_canonical && dead_claims.length() > 0 {
-    return Err("both handover.json and dead-PID claimed snapshot (" + dead_claims[0] + ") exist; preserving both")
+  if best_name.length() == 0 {
+    return None
   }
-  if dead_claims.length() > 1 {
-    return Err("multiple dead-PID claimed handover snapshots exist; preserving all")
+  let superseded : Array[String] = []
+  if had_canonical && best_name != "handover.json" {
+    superseded.push("handover.json")
   }
-  if dead_claims.length() == 1 {
-    return Ok(Some(dead_claims[0]))
+  for i in 0..<dead_claims.length() {
+    if dead_claims[i] != best_name {
+      superseded.push(dead_claims[i])
+    }
   }
-  if has_canonical {
-    return Ok(Some("handover.json"))
+  Some(HandoverDiscovery::{ winner: best_name, superseded_dead_claims: superseded })
+}
+
+/// Scan `<data>/run` directory entries for either `"handover.json"` or a crash-abandoned
+/// `"handover.claimed-<deadpid>[-<start_ms>].json"`, reconciling deterministically when multiple exist.
+pub fn discover_unclaimed_or_dead_claimed_handover(
+  run_entries : Array[String],
+  is_claim_alive : (Int, Option[Int64]) -> Bool,
+) -> Result[Option[String], String] {
+  match reconcile_unclaimed_or_dead_claimed_handover(run_entries, is_claim_alive, fn(_n : String) -> Option[Int64] { None }) {
+    Some(d) => Ok(Some(d.winner))
+    None => Ok(None)
   }
-  Ok(None)
 }
 
 /// Build the `{ "<id>": { endedAt, ... } | null }` map required by `#remote` `store.jobsEnds`
@@ -3636,6 +3751,7 @@ pub struct WholeSessionsHostBridge {
   mut adopt_deadline_ms : Int64
   mut adopt_file_stamp : Option[String]
   mut adopt_claimed_rel : Option[String]
+  mut adopt_superseded_dead_claims : Array[String]
   // Async handover state
   mut ho_pending : Int
   mut ho_snapshots : Array[base_codec::Json]
@@ -3765,6 +3881,7 @@ pub fn WholeSessionsHostBridge::new(
     adopt_deadline_ms: 0L,
     adopt_file_stamp: None,
     adopt_claimed_rel: None,
+    adopt_superseded_dead_claims: [],
     ho_pending: 0,
     ho_snapshots: [],
     ho_frozen_agents: Map::new(),
@@ -6154,10 +6271,10 @@ fn build_jobs_host_ports(
       sig_name : String,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      if pgid > 0 {
-        let _ = station_sys::proc_kill(pgid, map_signal_name_to_int(sig_name), true)
+      match signal_job_pgid_with(pgid, sig_name, station_sys::proc_kill) {
+        Ok(_) => reply(Ok(base_codec::json_null()))
+        Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
       }
-      reply(Ok(base_codec::json_null()))
     },
     spawn_job: fn(
       job_id : String,
@@ -8213,7 +8330,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       Err(e) => ctx.log("[sessions-host] warn: " + e)
     }
   }
-  let source_rel_opt = match discover_unclaimed_or_dead_claimed_handover(
+  let discovery_opt = reconcile_unclaimed_or_dead_claimed_handover(
     run_entries,
     fn(pid : Int, expected_start_ms : Option[Int64]) -> Bool {
       if pid <= 0 {
@@ -8230,13 +8347,29 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
         None => true
       }
     },
-  ) {
-    Err(e) => {
-      self.phase = SessionsHostPhase::Stopped
-      ctx.fail_and_stop(e)
-      return
+    fn(name : String) -> Option[Int64] {
+      match station_sys::lstat_raw(nodepath::join(self.sep, [run_dir, name])) {
+        Some(raw) => {
+          let parts = raw.split("|")
+          if parts.length() >= 3 {
+            sh_parse_positive_i64(parts[2])
+          } else {
+            None
+          }
+        }
+        None => None
+      }
+    },
+  )
+  let source_rel_opt = match discovery_opt {
+    Some(d) => {
+      self.adopt_superseded_dead_claims = d.superseded_dead_claims
+      Some(d.winner)
     }
-    Ok(v) => v
+    None => {
+      self.adopt_superseded_dead_claims = []
+      None
+    }
   }
   let mut claimed_is_io_err = false
   let mut claimed_oversized = false
@@ -8375,6 +8508,10 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
             return
           }
         }
+        for si in 0..<self.adopt_superseded_dead_claims.length() {
+          let _ = station_sys::unlink_under_nofollow(run_dir, self.adopt_superseded_dead_claims[si])
+        }
+        self.adopt_superseded_dead_claims = []
         self.enter_ready_and_sweep(ctx, st)
         return
       }
@@ -9409,6 +9546,10 @@ fn WholeSessionsHostBridge::check_adopt_complete(
         return
       }
     }
+    for si in 0..<self.adopt_superseded_dead_claims.length() {
+      let _ = station_sys::unlink_under_nofollow(run_dir, self.adopt_superseded_dead_claims[si])
+    }
+    self.adopt_superseded_dead_claims = []
   }
   self.adopt_file_stamp = None
   self.enter_ready_and_sweep(ctx, st)

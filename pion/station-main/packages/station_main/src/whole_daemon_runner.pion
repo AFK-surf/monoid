@@ -32,23 +32,89 @@ pub let SWEEP_MAX_ORPHANS_PER_ROUND : Int = 8
 
 /// Maximum time `stillfail-runner` has to print its `{"ready":true,...}` JSON line (30 s, 1:1 with `runner.ts`).
 
-pub fn resolve_live_runner_bin(configured : String, sep : String, os_name : String) -> Option[String] {
-  match station_sys::env_get("STILLFAIL_RUNNER") {
+/// Returns `base` with a platform executable suffix (`.exe` on Windows unless already present).
+pub fn platform_exe_name(base : String, os_name : String) -> String {
+  if os_name != "win32" {
+    return base
+  }
+  let n = base.length()
+  if n >= 4 {
+    let c0 = base.code_unit_at(n - 4)
+    let c1 = base.code_unit_at(n - 3)
+    let c2 = base.code_unit_at(n - 2)
+    let c3 = base.code_unit_at(n - 1)
+    let is_exe = c0 == 46 && (c1 == 101 || c1 == 69) && (c2 == 120 || c2 == 88) && (c3 == 101 || c3 == 69)
+    if is_exe {
+      return base
+    }
+  }
+  base + ".exe"
+}
+
+/// Resolves the initial `runner_bin` config path from `STILLFAIL_RUNNER` or `<app>/station/stillfail-runner[.exe]`.
+pub fn resolve_startup_runner_bin(
+  env_runner : Option[String],
+  app : Option[String],
+  sep : String,
+  os_name : String,
+) -> String {
+  match env_runner {
     Some(p) => {
       let t = p.trim()
-      if t.length() > 0 && station_sys::is_executable(t) {
-        return Some(t)
+      if t.length() > 0 {
+        return t
       }
     }
     None => ()
   }
-  let cfg = configured.trim()
-  if cfg.length() > 0 && station_sys::is_executable(cfg) {
-    return Some(cfg)
+  match app {
+    Some(a) => nodepath::join(sep, [a, "station", platform_exe_name("stillfail-runner", os_name)])
+    None => ""
   }
-  let bin_name = if os_name == "win32" { "stillfail-runner.exe" } else { "stillfail-runner" }
+}
+
+fn try_executable_candidate(
+  raw : String,
+  os_name : String,
+  is_executable : (String) -> Bool,
+) -> Option[String] {
+  let t = raw.trim()
+  if t.length() == 0 {
+    return None
+  }
+  if is_executable(t) {
+    return Some(t)
+  }
+  if os_name == "win32" {
+    let with_exe = platform_exe_name(t, os_name)
+    if with_exe != t && is_executable(with_exe) {
+      return Some(with_exe)
+    }
+  }
+  None
+}
+
+pub fn resolve_live_runner_bin_with(
+  configured : String,
+  sep : String,
+  os_name : String,
+  env_get : (String) -> Option[String],
+  is_executable : (String) -> Bool,
+) -> Option[String] {
+  match env_get("STILLFAIL_RUNNER") {
+    Some(p) => match try_executable_candidate(p, os_name, is_executable) {
+      Some(found) => return Some(found)
+      None => ()
+    }
+    None => ()
+  }
+  match try_executable_candidate(configured, os_name, is_executable) {
+    Some(found) => return Some(found)
+    None => ()
+  }
+  let bin_name = platform_exe_name("stillfail-runner", os_name)
   let delim = if os_name == "win32" { ";" } else { ":" }
-  match station_sys::env_get("PATH") {
+  match env_get("PATH") {
     Some(path_env) => {
       let dirs = path_env.split(delim)
       for i in 0..<dirs.length() {
@@ -57,7 +123,7 @@ pub fn resolve_live_runner_bin(configured : String, sep : String, os_name : Stri
           continue
         }
         let cand = nodepath::join(sep, [d, bin_name])
-        if station_sys::is_executable(cand) {
+        if is_executable(cand) {
           return Some(cand)
         }
       }
@@ -65,6 +131,16 @@ pub fn resolve_live_runner_bin(configured : String, sep : String, os_name : Stri
     }
     None => None
   }
+}
+
+pub fn resolve_live_runner_bin(configured : String, sep : String, os_name : String) -> Option[String] {
+  resolve_live_runner_bin_with(
+    configured,
+    sep,
+    os_name,
+    station_sys::env_get,
+    station_sys::is_executable,
+  )
 }
 
 /// Whether `kind` speaks ACP JSON-RPC over stdio (`agy`, `devin`, `grok`, `hermes`, `kiro`).

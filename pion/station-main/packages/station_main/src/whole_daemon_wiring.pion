@@ -615,30 +615,66 @@ pub fn resolve_vault_chains_for_ws(
   }
 }
 
-/// Trigger a real `SIGUSR2` hot handover restart via launcher discovery (`station_ops::plan_page_restart`).
-/// - Windows: NEVER calls `proc_kill` (which runs `TerminateProcess` and kills the launcher); returns honest 501.
-/// - Unix: verifies launcher PID identity via `is_launcher` (`stillfail-station` process check, never bare `kill(pid, 0)`).
+/// Trigger a real hot handover restart via launcher discovery (`station_ops::plan_page_restart`).
+/// - Unix: verifies launcher PID identity via `is_launcher` (`stillfail-station` parent check) and sends `SIGUSR2`.
+/// - Windows: verifies launcher PID identity via `is_launcher` and sends `{"op":"handover"}` on `\\.\pipe\stillfail-launcher-<pid>`.
 pub fn trigger_hot_handover_restart(
   os_name : String,
   ops_fs : station_ops::OpsFs,
   data_dir : String,
   sep : String,
   is_launcher : (Int) -> Bool,
-  send_usr2 : (Int) -> Int,
+  send_handover : (Int) -> Int,
 ) -> Result[Unit, station_api::ApiError] {
-  if os_name == "win32" {
-    return Err(station_api::ApiError::new(501, "network.station.restart is not yet implemented on Windows Pion station"))
-  }
   match station_ops::plan_page_restart(ops_fs, data_dir, false, is_launcher, sep=sep) {
     station_ops::RestartAction::Handover(pid) => {
-      if send_usr2(pid) == 0 {
+      if send_handover(pid) == 0 {
         Ok(())
       } else {
-        Err(station_api::ApiError::new(500, "failed to signal launcher PID " + pid.to_string() + " with SIGUSR2"))
+        let how = if os_name == "win32" { "control pipe" } else { "SIGUSR2" }
+        Err(station_api::ApiError::new(500, "failed to signal launcher PID " + pid.to_string() + " via " + how))
       }
     }
     station_ops::RestartAction::RestartFrontAfter(_) => Ok(())
     station_ops::RestartAction::NoneAvailable => Err(station_api::ApiError::new(409, "no launcher available for hot handover restart"))
+  }
+}
+
+fn ascii_lower_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32) as Byte)
+    } else if c < 128 {
+      sb.write_byte(c as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+pub fn is_windows_launcher_image_path(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  let mut start = 0
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i)
+    if c == 92 || c == 47 {
+      start = i + 1
+    }
+  }
+  let base = ascii_lower_str(path.slice(start, path.length()))
+  base == "stillfail-station.exe" || base == "stillfail-station-w.exe"
+}
+
+fn is_windows_launcher_pid(pid : Int) -> Bool {
+  if pid <= 0 {
+    return false
+  }
+  match station_sys::proc_cmdline(pid) {
+    Some(image_path) => is_windows_launcher_image_path(image_path)
+    None => false
   }
 }
 
@@ -765,14 +801,26 @@ pub fn wire_whole_core_runtime_hooks(
     resolve_vault_chains_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
   })
   core.api.hooks.on_restart = Some(fn() -> Result[Unit, station_api::ApiError] {
-    trigger_hot_handover_restart(
-      station_sys::os_name(),
-      ctx.ops_fs,
-      ctx.data,
-      ctx.sep,
-      is_unix_launcher_pid,
-      fn(pid : Int) -> Int { station_sys::proc_kill(pid, station_sys::SIG_USR2, false) },
-    )
+    let os = station_sys::os_name()
+    if os == "win32" {
+      trigger_hot_handover_restart(
+        os,
+        ctx.ops_fs,
+        ctx.data,
+        ctx.sep,
+        is_windows_launcher_pid,
+        fn(pid : Int) -> Int { station_sys::win_ask_launcher(pid, "handover") },
+      )
+    } else {
+      trigger_hot_handover_restart(
+        os,
+        ctx.ops_fs,
+        ctx.data,
+        ctx.sep,
+        is_unix_launcher_pid,
+        fn(pid : Int) -> Int { station_sys::proc_kill(pid, station_sys::SIG_USR2, false) },
+      )
+    }
   })
   core.api.hooks.on_cloud_origin = Some(fn(target : String, ops_lang : station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError] {
     match ctx.cloud.switch_to_monoid_origin(target) {
