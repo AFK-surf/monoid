@@ -21,8 +21,10 @@ type Station = { id: string; data: string; home: string; sync: MemorySync; up: b
 
 /// `live`: stations set going by themselves (`start()`, brought level by `#bring`), their watches none; `asked`: each
 /// request between them as it goes, handled once what it answers is done, and `answered` told once it is.
-function world(ids: string[], opts: { old?: string[]; live?: string[]; asked?: (from: string, request: any) => Promise<void>; answered?: (request: any) => void } = {}) {
+function world(ids: string[], opts: { old?: string[]; live?: string[]; asked?: (from: string, request: any, to: string) => Promise<void>; answered?: (request: any, to: string) => void } = {}) {
   const stations = new Map<string, Station>();
+  const inFlight = new Set<Promise<unknown>>();
+  let stopped = false;
   const peers = ids.map((id) => ({ id, name: NAMES[id]! }));
   const cloudFor = (station: string) =>
     Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
@@ -46,12 +48,18 @@ function world(ids: string[], opts: { old?: string[]; live?: string[]; asked?: (
       still: !opts.live?.includes(id),
       watch: () => ({ close() {}, on() {} }),
       ask: async (to, ws, request) => {
-        await opts.asked?.(id, request);
+        await opts.asked?.(id, request, to);
         const other = stations.get(to);
-        if (!other || !other.up) throw new Error("peer unavailable");
+        if (stopped || !other || !other.up) throw new Error("peer unavailable");
         if (opts.old?.includes(to)) throw new Error(`unsupported peer method: ${request.method}`);
-        const answer = JSON.parse(JSON.stringify(await other.sync.handle(id, request, ws)));
-        opts.answered?.(request);
+        const handling = other.sync.handle(id, request, ws);
+        inFlight.add(handling);
+        handling.then(
+          () => inFlight.delete(handling),
+          () => inFlight.delete(handling),
+        );
+        const answer = JSON.parse(JSON.stringify(await handling));
+        opts.answered?.(request, to);
         return answer;
       },
     });
@@ -60,13 +68,16 @@ function world(ids: string[], opts: { old?: string[]; live?: string[]; asked?: (
   const level = async (...order: string[]) => {
     for (const id of order.length > 0 ? order : ids) if (stations.get(id)!.up) await stations.get(id)!.sync.levelNow();
   };
-  const done = async () => {
-    for (const s of stations.values()) {
-      await s.sync.stop();
-      rmSync(s.data, { recursive: true, force: true });
-    }
+  const settle = async () => {
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
   };
-  return { stations, level, done, at: (id: string) => stations.get(id)! };
+  const done = async () => {
+    stopped = true;
+    for (const s of stations.values()) await s.sync.stop();
+    await settle();
+    for (const s of stations.values()) rmSync(s.data, { recursive: true, force: true });
+  };
+  return { stations, level, settle, done, at: (id: string) => stations.get(id)! };
 }
 
 const write = (s: Station, path: string, text: string) => {
@@ -492,8 +503,8 @@ test("inbound memory.put propagates to a third live peer and still delegates rev
   const doneProp = new Promise<void>((r) => (propagated = r));
   const w = world([A, B, C], {
     live: [B],
-    answered: (request) => {
-      if (request?.method === "memory.put" && request.files?.["MEMORY.md"]) propagated?.();
+    answered: (request, to) => {
+      if (to === C && request?.method === "memory.put" && request.files?.["MEMORY.md"]) propagated?.();
     },
   });
   try {
@@ -512,6 +523,8 @@ test("inbound memory.put propagates to a third live peer and still delegates rev
     );
     await doneProp;
     assert.equal(read(w.at(C), "MEMORY.md"), v1);
+    await w.at(B).sync.stop();
+    await w.settle();
 
     // Revert-cycle check: both mine.prev contains rec.hash AND rec.prev contains mine.hash -> decide returns Take.
     const v2 = "- v2\n";
