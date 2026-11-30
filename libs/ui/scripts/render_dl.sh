@@ -7,54 +7,39 @@
 # format makes it again (render_dl_make) and the references with it. Sourced by the hosts' render scripts
 # (scripts/render_android.sh, render_windows.sh, render_linux.sh, render_web.sh, render_offscreen.sh) from the
 # repository's root.
-# Build kitdemo/gallery's whitebox test program once per shell (skipping its empty internal/blackbox test programs and
-# compiling its whitebox tests at -O0) and run dl_print_wbtest.mbt directly instead of re-entering `moon test` on every
-# draw list print.
+# Build kitdemo/gallery's whitebox test program once per shell (deriving empty internal/blackbox test programs from
+# src/kitdemo/gallery's files for MBC_EMPTY_TESTS, as scripts/test_native.sh does, and compiling its whitebox tests at
+# -O0) and run dl_print_wbtest.mbt directly via MoonBit's native test driver format (`__whitebox_test_info.json` and
+# `file:0-N`, matching apps/mbui/tools/testexe; check when upgrading MoonBit) instead of re-entering `moon test` on
+# every draw list print.
 _render_dl_ensure_exe() {
   local exe="_build/native/release/test/kitdemo/gallery/gallery.whitebox_test.exe"
   local info="_build/native/release/test/kitdemo/gallery/__whitebox_test_info.json"
   if [ -z "${_RENDER_DL_EXE:-}" ] || [ ! -x "$_RENDER_DL_EXE" ] || [ -z "${_RENDER_DL_RANGE:-}" ]; then
-    local empty="${MBC_EMPTY_TESTS:-}"
-    case " $empty " in *" kitdemo/gallery/gallery.internal_test "*) ;; *) empty="${empty:+$empty }kitdemo/gallery/gallery.internal_test" ;; esac
-    case " $empty " in *" kitdemo/gallery/gallery.blackbox_test "*) ;; *) empty="${empty:+$empty }kitdemo/gallery/gallery.blackbox_test" ;; esac
+    local empty="${MBC_EMPTY_TESTS:-}" d=src/kitdemo/gallery
+    if [ -z "$(ls "$d"/*.mbt 2>/dev/null | grep -vE '_(wb)?test\.mbt$' | xargs grep -l '^test ' 2>/dev/null)" ]; then
+      case " $empty " in *" kitdemo/gallery/gallery.internal_test "*) ;; *) empty="${empty:+$empty }kitdemo/gallery/gallery.internal_test" ;; esac
+    fi
+    if [ -z "$(ls "$d"/*_test.mbt 2>/dev/null | grep -v '_wbtest\.mbt$')" ]; then
+      case " $empty " in *" kitdemo/gallery/gallery.blackbox_test "*) ;; *) empty="${empty:+$empty }kitdemo/gallery/gallery.blackbox_test" ;; esac
+    fi
     local light="${MBC_LIGHT_TESTS:-}"
     case " $light " in *" kitdemo/gallery/gallery.whitebox_test "*) ;; *) light="${light:+$light }kitdemo/gallery/gallery.whitebox_test" ;; esac
+    local build_log
+    build_log=$(mktemp)
     if ! MBC_EMPTY_TESTS="$empty" MBC_LIGHT_TESTS="$light" \
-      moon_test_native --build-only src/kitdemo/gallery/dl_print_wbtest.mbt >/dev/null 2>&1; then
-      MBC_EMPTY_TESTS="$empty" MBC_LIGHT_TESTS="$light" \
-        moon_test_native --build-only src/kitdemo/gallery/dl_print_wbtest.mbt >&2 || return 1
+      moon_test_native --build-only src/kitdemo/gallery/dl_print_wbtest.mbt >"$build_log" 2>&1; then
+      cat "$build_log" >&2
+      rm -f "$build_log"
+      return 1
     fi
+    rm -f "$build_log"
     local count
-    count=$(awk '
-      { s = s $0 }
-      END {
-        p = index(s, "\"dl_print_wbtest.mbt\":[")
-        if (!p) exit 1
-        s = substr(s, p + 22)
-        depth = 0; end = 0; in_str = 0; esc = 0
-        for (i = 1; i <= length(s); i++) {
-          ch = substr(s, i, 1)
-          if (in_str) {
-            if (esc) esc = 0
-            else if (ch == "\\") esc = 1
-            else if (ch == "\"") in_str = 0
-          } else if (ch == "\"") in_str = 1
-          else if (ch == "[") depth++
-          else if (ch == "]") {
-            depth--
-            if (depth == 0) { end = i; break }
-          }
-        }
-        if (!end) exit 1
-        s = substr(s, 1, end)
-        n = 0
-        while (match(s, /"index":[0-9]+/)) {
-          v = substr(s, RSTART + 8, RLENGTH - 8) + 0
-          if (v + 1 > n) n = v + 1
-          s = substr(s, RSTART + RLENGTH)
-        }
-        print n
-      }
+    count=$(node -e '
+      const j = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      const ts = j.tests && j.tests["dl_print_wbtest.mbt"];
+      if (!Array.isArray(ts) || !ts.length) process.exit(1);
+      console.log(Math.max(...ts.map((t) => t.index)) + 1);
     ' "$info") || count=""
     [ -x "$exe" ] && [ -n "$count" ] && [ "$count" -gt 0 ] || {
       echo "render_dl: failed to prepare $exe ($info, count=${count:-empty})" >&2
@@ -87,7 +72,7 @@ render_dl_print() {
 
 render_dl_make() {
   local out=${1:-goldens/render/controls.dl}
-  render_dl_print 1 "$out" || { echo "render_dl_make: no draw list"; return 1; }
+  render_dl_print 1 "$out"
 }
 
 render_dl() {

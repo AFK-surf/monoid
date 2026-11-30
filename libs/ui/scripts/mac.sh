@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the macOS app and run it. MODE=release|debug, APP=demo|textdiff|bench (only that app is built; `build APP…`
-# builds several apps in one `moon build`; an app of a module outside mbui: MBUI_APP_MOD), then:
+# builds several hook-free mbui apps in one `moon build`; an app of a module outside mbui: MBUI_APP_MOD), then:
 #   scripts/mac.sh build [APP…] | bundle | run [env...] | script ime | bench | shot
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
@@ -25,6 +25,10 @@ case "${1:-build}" in
     shift 2>/dev/null || true
     pkgs=("$@")
     [ ${#pkgs[@]} -gt 0 ] || pkgs=("$PKG")
+    if [ ${#pkgs[@]} -gt 1 ] && [ -n "${MBUI_MAC_HOOK:-}" ]; then
+      echo "mac.sh: multi-app build does not support MBUI_MAC_HOOK" >&2
+      exit 1
+    fi
     src_pkgs=()
     exes=()
     for p in "${pkgs[@]}"; do

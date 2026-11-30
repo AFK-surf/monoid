@@ -341,8 +341,7 @@ jobs:
       - working-directory: ${{ runner.temp }}
         shell: bash
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v5
-        with: { fetch-tags: false }
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk' }
       - uses: actions/cache/restore@v4
@@ -398,8 +397,7 @@ jobs:
       - working-directory: ${{ runner.temp }}
         shell: bash
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v5
-        with: { fetch-tags: false }
+      - uses: actions/checkout@v4
       - uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk' }
       - uses: actions/cache/restore@v4

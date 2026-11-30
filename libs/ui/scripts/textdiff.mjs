@@ -105,6 +105,7 @@ function readPng(buf) {
         data[d + 3] = trns && idx < trns.length ? trns[idx] : 255;
       }
     } else {
+      // 16-bit samples use high-byte truncation (>> 8); all host screenshots are 8-bit.
       const step = bitDepth === 16 ? 2 : 1;
       for (let x = 0; x < width; x++) {
         const s = x * ch * step, d = rowOut + x * 4;

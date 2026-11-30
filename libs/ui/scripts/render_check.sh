@@ -30,6 +30,7 @@ render_strips_dl "$O"
 render_matte_dl "$O"
 # Run the independent offscreen Metal renders in parallel (each writes its own PNG and log, then logs print in order).
 jobs=${MBUI_RENDER_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 3)}
+case "$jobs" in ''|*[!0-9]*) jobs=3 ;; esac
 [ "$jobs" -gt 4 ] && jobs=4
 [ "$jobs" -ge 1 ] || jobs=1
 render_tasks=(
