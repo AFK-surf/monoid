@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [dd10868e0](https://github.com/AFK-surf/monoid/commit/dd10868e0e8ebe436cb0c620c5d97e3028d51ced) fix(mbui,ui): draw dashed edges over held nodes an | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
 | [67067008f](https://github.com/AFK-surf/monoid/commit/67067008f1904e5cedea6e4edbc97366ede19f98) fix(mbui): keep beta desktop URL schemes separate  | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
 | [879db62a5](https://github.com/AFK-surf/monoid/commit/879db62a59e6c1c715d14fda8b09386d60fcca0f) fix(core,cloud,extension): fix moved-lock pairing  | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.19 | 71.91 | 116 | 151.78 |
 | [82f7ec57c](https://github.com/AFK-surf/monoid/commit/82f7ec57c5367dcd966435c473a8fd4a83b9bd81) fix(station): suppress export failure warnings and | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0d39e70b0](https://github.com/AFK-surf/monoid/commit/0d39e70b0427a8cc7e897862c5b3111e93a1073e) feat(client,mbui): add built-in Bitwarden vault pr | 3.02 | 4.13 | 17.57 | 39.98 | 62.5 | 35.1 | 71.79 | 115.84 | 135.69 |
 | [4b29f5cfc](https://github.com/AFK-surf/monoid/commit/4b29f5cfc287e898af533aa1e44afe6222e3491f) fix(ui): create Metal inflight semaphore before ba | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.58 | 139.07 |
 | [5ae8d945f](https://github.com/AFK-surf/monoid/commit/5ae8d945f55c7dd138a9098fbc335832e250180c) fix(station): fix Linux/Windows FFmpeg H.264 probe | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
-| [653f465cb](https://github.com/AFK-surf/monoid/commit/653f465cb6097597700523ff064d1f1538baf69a) perf(station): eliminate temp B-tree sort in profi | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [dd10868e0](https://github.com/AFK-surf/monoid/commit/dd10868e0e8ebe436cb0c620c5d97e3028d51ced) fix(mbui,ui): draw dashed edges over held nodes an | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.56 |
 | [67067008f](https://github.com/AFK-surf/monoid/commit/67067008f1904e5cedea6e4edbc97366ede19f98) fix(mbui): keep beta desktop URL schemes separate  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [879db62a5](https://github.com/AFK-surf/monoid/commit/879db62a59e6c1c715d14fda8b09386d60fcca0f) fix(core,cloud,extension): fix moved-lock pairing  | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.23 |
 | [82f7ec57c](https://github.com/AFK-surf/monoid/commit/82f7ec57c5367dcd966435c473a8fd4a83b9bd81) fix(station): suppress export failure warnings and | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.23 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0d39e70b0](https://github.com/AFK-surf/monoid/commit/0d39e70b0427a8cc7e897862c5b3111e93a1073e) feat(client,mbui): add built-in Bitwarden vault pr | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.89 |
 | [4b29f5cfc](https://github.com/AFK-surf/monoid/commit/4b29f5cfc287e898af533aa1e44afe6222e3491f) fix(ui): create Metal inflight semaphore before ba | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.92 |
 | [5ae8d945f](https://github.com/AFK-surf/monoid/commit/5ae8d945f55c7dd138a9098fbc335832e250180c) fix(station): fix Linux/Windows FFmpeg H.264 probe | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.07 |
-| [653f465cb](https://github.com/AFK-surf/monoid/commit/653f465cb6097597700523ff064d1f1538baf69a) perf(station): eliminate temp B-tree sort in profi | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.16 |
