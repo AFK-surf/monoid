@@ -849,6 +849,127 @@ let archived_error_words : @ui.TextStyle = @ui.text_style(size=Meta, color=Dange
 let feedback_open_words : @ui.TextStyle = @ui.text_style(size=Meta, weight=Medium, wrap=false)
 
 ///|
+// kept across runs: a value (no field of it changes)
+let move_failed_card : @ui.Style = @ui.css("w=Full bg=DangerBg")
+
+///|
+// kept across runs: a value (no field of it changes)
+let move_failed_title : @ui.TextStyle = @ui.text_style(size=Meta, weight=Medium, color=Danger, wrap=true)
+
+///|
+/// A chat's failed or refused migration to another station, as a dismissible inline card at the foot of its list
+/// (in a message_row_frame_node, matching chat_feedback_node): alert icon aligned to the first line, title + wrapped
+/// reason, Retry and × dismiss.
+fn chat_move_failed_node(
+  v : @view.View,
+  src : Source,
+  here : MessageNodeHere,
+  failed : () -> (String, String, String, Double)?,
+) -> Unit {
+  let meta_line = fn(b : @view.View) { @ui.sp_at(b.words_scale(), @sf.theme().t.meta_line) }
+  let head = fn(b : @view.View) { @sf.dmax(meta_line(b), 28.0) }
+  let title = fn() {
+    match failed() {
+      Some((_, to_name, _, _)) => @sf.t("web-main.chat.moveFailedTitle", args=[("station", to_name)])
+      None => ""
+    }
+  }
+  let detail = fn() {
+    match failed() {
+      Some((_, _, err, _)) => err
+      None => ""
+    }
+  }
+  v.box(fn(card) {
+    @sf.style_node(card, fn() { move_failed_card })
+    let end_pad = fn() { @sf.dmax(4.0, @ui.capsule_in(@sf.row_corner, head(card))) }
+    let start_pad = fn() { @ui.capsule_in(@sf.row_corner, @sf.theme().items.mark) }
+    card
+    .radius(Is(@sf.row_corner))
+    .padding(By(fn() { (start_pad(), end_pad(), end_pad(), end_pad()) }))
+    |> ignore
+    card.box(fn(line) {
+      line
+      .row(Is(true))
+      .lines_up(Is(Some(Start)))
+      .gap(Is(@ui.Space::S2.px()))
+      |> ignore
+      line.box(fn(m) {
+        m
+        .width(By(fn() { Some(@sf.theme().items.mark) }))
+        .height(By(fn() { Some(head(m)) }))
+        .lines_up(Is(Some(Middle)))
+        .lies_along(Is(Middle))
+        .shrink(Is(0.0))
+        |> ignore
+        @sf.icon_node(m, "info", 16.0, By(fn() { @sf.theme().p.red })) |> ignore
+      })
+      |> ignore
+      line.box(fn(words) {
+        words
+        .grow(Is(1.0))
+        .shrink(Is(1.0))
+        .min_width(Is(Some(0.0)))
+        .padding(By(fn() {
+          let v_pad = @sf.dmax(0.0, (head(words) - meta_line(words)) / 2.0)
+          (0.0, v_pad, 0.0, v_pad)
+        }))
+        |> ignore
+        @sf.words_node(words, title, fn() { move_failed_title }) |> ignore
+      })
+      |> ignore
+      line.box(fn(acts) {
+        acts
+        .row(Is(true))
+        .height(By(fn() { Some(head(acts)) }))
+        .lines_up(Is(Some(Middle)))
+        .gap(Is(@ui.Space::S1.px()))
+        .shrink(Is(0.0))
+        |> ignore
+        acts.show(fn() { !src.read_only && !(here.view)().offline }, at_once=true, fn(r) {
+          @sf.link_node(
+            r,
+            fn() { @sf.t("web-main.chat.moveRetry") },
+            fn() {
+              guard @signals.untracked(failed) is Some((to_id, to_name, _, at)) else { return }
+              guard to_id != "" else { return }
+              chat_move_retry(src, here.station, here.session, to_id, to_name, at)
+            },
+            style=fn() { feedback_open_words },
+            ink=fn() { @sf.theme().p.text },
+          )
+          |> ignore
+        })
+        @sf.icon_button_node(
+          acts,
+          "close",
+          fn() { @sf.t("web-main.chat.moveFailedDismiss") },
+          fn() {
+            guard @signals.untracked(failed) is Some((_, _, _, at)) else { return }
+            (src.call)(
+              "chat.dismissMoveFailed",
+              { "station": Json::string(here.station), "session": Json::string(here.session), "at": Json::number(at) },
+              @sfbase.answer_unread,
+            )
+          },
+          tips=here.tips,
+          size=28.0,
+          icon_size=16.0,
+        )
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    card.show(fn() { detail() != "" }, at_once=true, fn(d) {
+      d.padding(By(fn() { (@sf.theme().items.mark + @ui.Space::S2.px(), @ui.Space::S1.px(), 6.0, @sf.dmax(0.0, (head(d) - meta_line(d)) / 2.0)) })) |> ignore
+      @sf.words_node(d, detail, fn() { cache_cold_detail }) |> ignore
+    })
+  })
+  |> ignore
+}
+
+///|
 /// An archived chat's inline card at the foot of its list (in a message_row_frame_node, matching chat_cache_cold_node):
 /// says sending restores it, offers 还原对话, and shows any restore error below in red.
 fn chat_archived_node(

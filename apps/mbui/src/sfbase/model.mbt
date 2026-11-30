@@ -115,6 +115,8 @@ pub(all) struct ChatItem {
   may_publish : Bool
   /// its menu's 迁移到其他 station (the core's mayMove): the viewer one of the workspace's owners and admins
   may_move : Bool
+  /// its latest move to another station failed or was refused (the core's `moveFailed`): target id, name, error, at
+  move_failed : (String, String, String, Double)?
   slack_url : String
   slack_app : String
   feishu_url : String
@@ -434,6 +436,10 @@ pub fn chat_item(v : Json) -> ChatItem {
     may_share: flag(s, "mayShare"),
     may_publish: flag(s, "mayPublish"),
     may_move: flag(s, "mayMove"),
+    move_failed: match field(s, "moveFailed") {
+      Some(Object(_)) as mf => Some((text(mf, "to"), text(mf, "toName"), text(mf, "error"), number(mf, "at")))
+      _ => None
+    },
     slack_url: text(s, "slackUrl"),
     slack_app: text(s, "slackApp"),
     feishu_url: text(s, "feishuUrl"),

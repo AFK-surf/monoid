@@ -223,6 +223,11 @@ fn smoke_wa2_r5_production(data_dir : String) -> Result[Unit, String] {
   }
   let mux_dummy = builders_core::ShellMux::new(tr)
   let told_peers : Array[String] = []
+  let rig_adds = make_cloud_rig_adds(
+    cloud,
+    fn() -> Int64 { 5L },
+    station_whole::production_rig_crypto(None),
+  )
   let ctx = DaemonCtx::{
     role_name: "whole",
     station_version: "0.1.0",
@@ -236,6 +241,7 @@ fn smoke_wa2_r5_production(data_dir : String) -> Result[Unit, String] {
     config_file: config_file,
     cfg_raw: base_codec::json_obj([("connects", base_codec::json_arr([]))]),
     cloud: cloud,
+    rig_adds: rig_adds,
     station_key: station_key,
     ways_store: ways_store,
     control: control,
@@ -262,6 +268,7 @@ fn smoke_wa2_r5_production(data_dir : String) -> Result[Unit, String] {
     announce_mcp_port_fn: fn(_p : Int) -> Bool { true },
     enqueue_tell_fn: fn(pid : String, _ws : String, _msg : base_codec::Json) -> Unit { told_peers.push(pid) },
     ask_peer_rpc_fn: fn(_p, _w, _q, _cb, _t) -> Int64 { 0L },
+    ask_peer_rpc_outcome_fn: fn(_p, _w, _q, _cb, _t) -> Int64 { 0L },
     ask_peer_rpc_v2_bytes_fn: fn(_p, _w, _q, _s, _sz, _t, _cb) -> Int64 { 0L },
     ask_peer_rpc_v2_fn: fn(_p, _w, _q, _cb, _t) -> Int64 { 0L },
     ask_peer_rpc_with_bytes_fn: fn(_p, _w, _q, _b, _cb, _t) -> Int64 { 0L },
@@ -304,11 +311,14 @@ fn smoke_wa2_r5_production(data_dir : String) -> Result[Unit, String] {
     },
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (station_ops::FrontLink::Ok, false) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { None },
+    reconnect_presence_fn: fn(_r : String) -> Unit { () },
   }
 
   let read_pool = station_pool::Pool::new(1)
   let read_client = station_pool::Client::of(read_pool)
   let rt = WholeDaemonRuntime::{
+    data_dir: data_dir,
+    sep: "/",
     state_opt: None,
     shutdown_exit_code: 0,
     read_pool: read_pool,

@@ -113,6 +113,14 @@ fn viewer_to_readops_json(v : station_api::Viewer) -> base_codec::Json {
   ])
 }
 
+fn agy_machine_root(sep : String, home : String) -> base_codec::Json {
+  let root = match station_sys::env_get("ANTIGRAVITY_GEMINI_DIR") {
+    Some(path) if path != "" => path
+    _ => nodepath::join(sep, [home, ".gemini"])
+  }
+  base_codec::json_str(root)
+}
+
 fn is_ascii_digits(s : String) -> Bool {
   let bs = s.to_bytes()
   if bs.length() == 0 {
@@ -1564,7 +1572,7 @@ pub fn ReadOpsPort::production(
         Err(e) => Err(read_error_to_api(e))
       }
     },
-    read_machine_sessions: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+    read_machine_sessions: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
       let st = match whole_store.require_open() {
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
@@ -1574,7 +1582,11 @@ pub fn ReadOpsPort::production(
         ("claude", base_codec::json_str(nodepath::join(sep, [home, ".claude", "projects"]))),
         ("codex", base_codec::json_str(nodepath::join(sep, [home, ".codex", "sessions"]))),
       ])
-      let args = base_codec::json_obj([("roots", roots)])
+      let fields = [("roots", roots)]
+      if req.viewer.home && req.viewer.role == "owner" {
+        fields.push(("agyRoot", agy_machine_root(sep, home)))
+      }
+      let args = base_codec::json_obj(fields)
       match readops_local::machine_sessions(st.db, reader_state.client, sep, args) {
         Ok(j) => Ok(j)
         Err(e) => Err(read_error_to_api(e))
@@ -1596,6 +1608,9 @@ pub fn ReadOpsPort::production(
         ("id", base_codec::json_str(id)),
         ("roots", roots),
       ]
+      if req.viewer.home && req.viewer.role == "owner" && runtime == "agy" {
+        fs.push(("agyRoot", agy_machine_root(sep, home)))
+      }
       match req.param("limit") {
         Some(l) => fs.push(("limit", base_codec::json_str(l)))
         None => ()
@@ -5382,6 +5397,61 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   if live_actor.started_entries.length() != 1 || live_actor.pending_internal_notices.length() != 0 {
     return Err("on_turn_ended must promote buffered dead-job notice into a new turn")
   }
+  // R5 P1-2 + P1-3 + P1-4 real OS `station_sys::read_file_strict` + `open_os_rig_grants_store` verification:
+  let r5_os_dir = r3_dir + "/r5-grants-os"
+  let r5_store = open_os_rig_grants_store(r5_os_dir)
+  let r5_lc = station_rig::default_rig_crypto().lock_crypto
+  // 1) Missing both -> Ok(None)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Ok(None) => ()
+    _ => return Err("r5_store missing both expected Ok(None)")
+  }
+  // 2) Directory at canonical path (`EISDIR`) -> Err (fail-closed!)
+  let r5_eisdir_store = open_os_rig_grants_store(r3_dir + "/r5-grants-eisdir")
+  let _ = station_sys::mkdir_p(r5_eisdir_store.canonical_path)
+  match r5_eisdir_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store EISDIR MUST fail closed with Err")
+  }
+  // 3) Unreadable `chmod 000` file (`EACCES`) -> Err (fail-closed, file NOT deleted!)
+  let _ = station_sys::mkdir_p(r5_os_dir + "/rig")
+  let _ = station_sys::write_file_atomic(r5_store.canonical_path, "{\"v\":2}".to_bytes(), mode=0)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store chmod 000 EACCES MUST fail closed with Err")
+  }
+  let _ = station_sys::unlink(r5_store.canonical_path)
+  // 4) Corrupt JSON -> Err (fail-closed, file NOT deleted!)
+  let _ = station_sys::write_file_atomic(r5_store.canonical_path, "{corrupt".to_bytes(), mode=384)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store corrupt JSON MUST fail closed with Err")
+  }
+  if station_sys::stat_raw(r5_store.canonical_path) is None {
+    return Err("r5_store corrupt JSON MUST NOT delete canonical file")
+  }
+  // 5) Dual-file merge preserves revocations across BOTH canonical & legacy files and removes legacy after atomic write
+  let _ = station_sys::write_file_atomic(
+    r5_store.canonical_path,
+    "{\"v\":2,\"scopedRevoked\":{\"ws-a\":{\"req-a\":1899999999}},\"revoked\":{\"req-a\":1899999999}}".to_bytes(),
+    mode=384,
+  )
+  let _ = station_sys::write_file_atomic(
+    r5_store.legacy_path,
+    "{\"v\":2,\"scopedRevoked\":{\"ws-b\":{\"req-b\":1899999999}},\"revoked\":{\"req-b\":1899999999}}".to_bytes(),
+    mode=384,
+  )
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Ok(Some(merged_s)) => {
+      if !merged_s.contains("\"req-a\"") || !merged_s.contains("\"req-b\"") {
+        return Err("r5_store dual-file merge dropped a revocation")
+      }
+      if station_sys::stat_raw(r5_store.legacy_path) is Some(_) {
+        return Err("r5_store legacy file should be removed after successful merged write")
+      }
+    }
+    _ => return Err("r5_store dual-file merge expected Ok(Some)")
+  }
   if r3_core.agents.hub.actors.contains("s-arch-n") {
     return Err("archived session s-arch-n must NOT be woken by job notice")
   }
@@ -6037,6 +6107,85 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   let cl2 = (wa3_handlers.chat)("s-main", "chat_leave", base_codec::json_obj([("to", base_codec::json_str("C999/1700000006.000002"))]))
   if cl1.is_error || !cl2.is_error {
     return Err("wa3 chat_leave must succeed once and refuse already-left")
+  }
+
+  // Wave A-1 P1-1: Same-workspace cross-session `chat_post`, `chat_state`, `chat_history` MUST be refused,
+  // while same-workspace `chat_read` remains allowed (read-only).
+  let wa1_b_dir = root_tmp + "/sessions/s-wa1-b"
+  let _ = (agents.jobs.fs.mkdir_p)(wa1_b_dir)
+  let _ = st.insert_session(station_store::NewSession::{
+    key: "s-wa1-b",
+    connect: "internal",
+    sess_scope: "CHAT/wa1.b",
+    title: Some("Mei Chat"),
+    created_by: Some("mei@example.com"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: wa1_b_dir,
+    cwd: None,
+    token: "tok-s-wa1-b",
+    created_at: 1700000010000L,
+    last_active_at: 1700000010000L,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  let wa1_b_tid = match st.ensure_thread("chat", "CHAT", "1700000010.000001", Some("Mei Chat"), Some("mei@example.com"), 1700000010000L, home=Some("s-wa1-b")) {
+    Ok(id) => id
+    Err(e) => return Err("wa1 ensure wa1_b_tid failed: " + e.message)
+  }
+  let _ = st.join_thread(wa1_b_tid, "s-wa1-b", "internal", 1700000010000L)
+  let cp_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000010.000001")),
+      ("text", base_codec::json_str("cross-session post")),
+    ]),
+  )
+  if !cp_x.is_error || !wa3_reply_str(cp_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_post must fail: " + wa3_reply_str(cp_x))
+  }
+  let cp_title_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_post",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000010.000001")),
+      ("title", base_codec::json_str("Hijack")),
+    ]),
+  )
+  if !cp_title_x.is_error || !wa3_reply_str(cp_title_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_post title must fail: " + wa3_reply_str(cp_title_x))
+  }
+  let cs_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_state",
+    base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/1700000010.000001")),
+      ("kind", base_codec::json_str("all_done")),
+      ("done", base_codec::json_str("spoofed done commit abc12345")),
+    ]),
+  )
+  if !cs_x.is_error || !wa3_reply_str(cs_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_state must fail: " + wa3_reply_str(cs_x))
+  }
+  let ch_x = (wa3_handlers.chat)(
+    "s-main",
+    "chat_history",
+    base_codec::json_obj([("to", base_codec::json_str("CHAT/1700000010.000001"))]),
+  )
+  if !ch_x.is_error || !wa3_reply_str(ch_x).contains("is not a conversation of this session") {
+    return Err("wa1 P1-1 cross-session chat_history must fail: " + wa3_reply_str(ch_x))
+  }
+  let cr_ok = (wa3_handlers.chat)(
+    "s-main",
+    "chat_read",
+    base_codec::json_obj([("chat", base_codec::json_str("CHAT/1700000010.000001"))]),
+  )
+  if cr_ok.is_error {
+    return Err("wa1 P1-1 same-workspace chat_read must succeed: " + wa3_reply_str(cr_ok))
   }
 
   let _ = (agents.jobs.fs.remove_dir_all)(root_tmp)

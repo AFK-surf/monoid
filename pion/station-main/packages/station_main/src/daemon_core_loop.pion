@@ -15,6 +15,7 @@ import "station_http"
 import "station_jobs"
 import "station_mesh"
 import "station_ops"
+import "station_rig"
 import "station_sys"
 import "station_whole"
 
@@ -33,6 +34,7 @@ struct DaemonLoop {
   control : station_ops::LauncherChannel
   shell_client : builders_core::ShellClient
   cloud : station_cloud::CloudStore
+  rig_adds : station_rig::RigAdds
   station_key : station_cloud::StationKey
   prev_identity : Option[station_ops::PreviousIdentity]
   prev_proc : station_ops::PreviousProcess
@@ -180,7 +182,7 @@ fn DaemonLoop::current_effective_ways(self : DaemonLoop, w_s : Double) -> (stati
     }
   }
   let eff_ways = effective_ways_store(ways_store, fallback, cloud_ways)
-  let roster = build_cloud_roster(cloud, w_s, cloud.peers_current)
+  let roster = build_cloud_roster(cloud, w_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
   (roster, eff_ways, fallback)
 }
 
@@ -864,6 +866,17 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
     let is_front_out = self.mesh_ep_id is None
     for qi in 0..<due.length() {
       let tell = due[qi]
+      // Gate 2 (dispatch / retry): re-verify live roster & RigAdds before dialing or opening a stream.
+      match self.authorize_outbound_now(tell.peer, tell.ws, tell.method, tell.has_bytes) {
+        Ok(_) => ()
+        Err(msg) => {
+          match tell.on_ask {
+            Some(cb) => cb(PeerAskOutcome::Transport(msg))
+            None => ()
+          }
+          continue
+        }
+      }
       self.next_outbound_id = self.next_outbound_id + 1L
       let oid = self.next_outbound_id
       let out_alpn = select_outbound_alpn(tell.use_v2_bytes)
@@ -882,6 +895,8 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
         started_at_ms: now,
         max_retry_ms: tell.max_retry_ms,
         use_v2_bytes: tell.use_v2_bytes,
+        has_bytes: tell.has_bytes,
+        strict_outcome: tell.strict_outcome,
         alpn: out_alpn,
         conn_id: None,
         stream_id: None,
@@ -889,7 +904,7 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
         reply_buf: Bytes::new(0),
         sent: false,
         cancelled: false,
-        on_ask_done: tell.on_ask_done,
+        on_ask: tell.on_ask,
       }
       active_outbounds.set(oid, ob)
       match peer_out_pool.dispatch_outbound(pool_key, oid, is_front_out, now) {
@@ -1195,8 +1210,9 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
   let expired_q = expire_queued_outbound_tells(outbound_queue, now)
   for eqi in 0..<expired_q.length() {
     let et = expired_q[eqi]
-    match et.on_ask_done {
-      Some(cb) => cb(Err("peer RPC " + et.method + " to " + et.peer + " timed out"))
+    let tmsg = "peer RPC " + et.method + " to " + et.peer + " timed out"
+    match et.on_ask {
+      Some(cb) => cb(PeerAskOutcome::Transport(tmsg))
       None => ()
     }
   }
@@ -1333,6 +1349,7 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
             let phase = presence.on_close(None, reason, w_s, now)
             self.write_presence_status_if_changed()
             self.schedule_presence_lapse(now)
+            self.evict_revoked_outbound_conns(w_s.to_double())
             (hooks.on_cloud_changed)(ctx, w_s, wall, false)
             let delay = match phase {
               station_cloud::PresencePhase::BackingOff(ms) => ms
@@ -1372,7 +1389,18 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
             self.answer_daemon_heap()
           } else if local_id == CORE_EV_MESH_WATCH_LOCAL {
             let reload_kind = match sev {
-              station_sys::SysEvent::FsChange(kind, name) => classify_mesh_watch_file(kind, name)
+              station_sys::SysEvent::FsChange(kind, name) => {
+                // `lock reset --person` at the machine: room for a person's chain granted by this process (`apply_person_resets`);
+                // an event naming no file, or several lost, may be it too
+                let overflow = match kind {
+                  station_sys::FsChangeKind::Overflow => true
+                  _ => false
+                }
+                if name == "person-reset.json" || name.length() == 0 || overflow {
+                  let _ = cloud.apply_person_resets()
+                }
+                classify_mesh_watch_file(kind, name)
+              }
               _ => MeshWatchReload::Ignore
             }
             match reload_kind {
@@ -1428,6 +1456,7 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
                       self.write_health_if_allowed()
                     }
                   }
+                  self.evict_revoked_outbound_conns(w_s.to_double())
                   (hooks.on_cloud_changed)(ctx, w_s, w_ms, ws_guard.handle is Some(_))
                 }
               }
@@ -1448,4 +1477,28 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
       return true
     }
   }
+}
+
+fn DaemonLoop::reconnect_presence_now(self : DaemonLoop, reason : String) -> Unit {
+  let w_ms = host_shim::wall_ms()
+  let w_s = w_ms / 1000L
+  let now_m = host_shim::now_ms()
+  let ctx = self.ctx()
+  match self.ws_guard.invalidate() {
+    Some(wid) => {
+      let _ = self.ws_client.close_async(wid)
+      let _ = self.presence.on_close(None, reason, w_s, now_m)
+      self.write_presence_status_if_changed()
+    }
+    None => ()
+  }
+  let has_origin = match self.cloud.state {
+    Some(s) => s.origin.length() > 0 && !self.cloud.removed()
+    None => false
+  }
+  if has_origin {
+    self.next_ws_connect_ms = now_m
+  }
+  self.write_health_if_allowed()
+  (self.hooks.on_cloud_changed)(ctx, w_s, w_ms, self.ws_guard.handle is Some(_))
 }

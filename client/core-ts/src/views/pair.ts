@@ -1073,7 +1073,7 @@ function ownLogAfterRead(inner: Inner, sub: string, moved: readonly string[], re
       // puts this one on the log it begins as it approves it, `carriedUnbound`, never an owner or admin)
       if (moved.every((ws) => carriedUnbound(inner, ws, sub))) return null;
       // (none known only where the stations that answered keep none of it, `heardNone`'s `acted`)
-      if (!personal.heardNone(sub, true, read.success)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
+      if (!personal.heardNone(sub, true, read.success)) return yield* Effect.fail(personal.notKnownNone(read.success));
       // Begun on the person's act (they asked to be let in): with nobody asked where this device made no key of its own
       // before (`beginQuietly`'s `acted`: the read just made found none kept, every station it reached saying so; a
       // station that did not answer holds nobody out of the workspace, as it did not before a move: the lead,

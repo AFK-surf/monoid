@@ -1434,7 +1434,10 @@ exec "${realMv}" "$@"
     installMvWrapper();
     const ok = m.run();
     assert.equal(ok.status, 0, ok.out);
-    const calls = readFileSync(mvLog, "utf8").trim().split("\n");
+    const calls = readFileSync(mvLog, "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => !line.includes("/install.lock/"));
     assert.equal(calls.length, 3, calls.join("\n"));
     assert.match(calls[0]!, new RegExp(`/stillfail\\|${app}\\.new\\|pion=1$`));
     assert.equal(calls[1], `${app}|${app}.old|pion=1`);
@@ -1553,5 +1556,41 @@ test("install.sh seeds stillfail-rescue outside app on first install and never o
     assert.equal(readFileSync(rescueBin, "utf8"), v1Body, "existing rescue binary must stay isolated from daily station updates");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("install.lock reclaims stale locks on boot_id or process-signature mismatch and ages empty locks by mtime", () => {
+  const m = machine("linux");
+  const data = join(m.home, ".stillfail");
+  const lockDir = join(data, "run", "install.lock");
+  try {
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+
+    // 1. Alive PID (this test process) with mismatched boot_id in meta -> reclaimed immediately.
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, "meta"), "00000000-0000-0000-0000-000000000000\nMon Jan 1 00:00:00 2020 /bin/other\n");
+    writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
+    const r1 = m.run();
+    assert.equal(r1.status, 0, `stale boot_id lock must be reclaimed: ${r1.out}`);
+    assert.equal(existsSync(lockDir), false, "lock dir cleaned up on exit");
+
+    // 2. Alive PID with mismatched process signature (PID reuse) -> reclaimed immediately.
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, "meta"), "\nMon Jan 1 00:00:00 2020 /bin/unrelated-reused-pid\n");
+    writeFileSync(join(lockDir, "pid"), `${process.pid}\n`);
+    const r2 = m.run();
+    assert.equal(r2.status, 0, `reused PID lock must be reclaimed: ${r2.out}`);
+    assert.equal(existsSync(lockDir), false, "lock dir cleaned up on exit");
+
+    // 3. Empty lock dir with old mtime (>30s ago) -> reclaimed immediately without waiting 30s.
+    mkdirSync(lockDir, { recursive: true });
+    const oldTime = new Date(Date.now() - 60_000);
+    execFileSync("touch", ["-d", oldTime.toISOString(), lockDir]);
+    const r3 = m.run();
+    assert.equal(r3.status, 0, `aged empty lock dir must be reclaimed by mtime: ${r3.out}`);
+    assert.equal(existsSync(lockDir), false, "lock dir cleaned up on exit");
+  } finally {
+    m.done();
   }
 });

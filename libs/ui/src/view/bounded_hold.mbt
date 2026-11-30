@@ -332,7 +332,7 @@ fn HoldGate::start(self : HoldGate, run : HoldRun) -> Unit {
   let first = Ref(Waiting)
   // The node owns the wait directly so it can stop on settlement as well as on node disposal. Its signal changes
   // use the tree's structure machinery for the cause time, with drawing left to the bindings that read pending.
-  let owner = @signals.set_owner(None)
+  let owner_depth = @signals.push_owner(None)
   let unwatch = node.tree.structured(
     fn() {
       let result = self.read(run)
@@ -347,7 +347,7 @@ fn HoldGate::start(self : HoldGate, run : HoldRun) -> Unit {
     at_start=false,
     draws=false,
   )
-  @signals.set_owner(owner) |> ignore
+  @signals.pop_owner(owner_depth)
   if !self.is_current(run) {
     unwatch()
     return

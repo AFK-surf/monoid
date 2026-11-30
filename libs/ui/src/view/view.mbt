@@ -455,7 +455,7 @@ struct Node {
   /// which making of this index it is (a handle on an earlier one finds it let go)
   mut gen : Int
   mut live : Bool
-  mut flex : @flex.Node
+  flex : @flex.Node
   look : Look
   mut parent : Int
   /// A last-resort ellipsis in its own words was deliberately allowed, without changing their sizing.
@@ -474,16 +474,16 @@ struct Node {
   mut stop : (() -> Unit)?
   /// what else goes with it (View::owns, its structure's binding), each by its key, run once as it is let go: a few,
   /// most of them none (an array: no map made for each node, nor its values copied as it goes)
-  mut drops : Array[(Int, () -> Unit)]
+  drops : Array[(Int, () -> Unit)]
   /// the key the next of them is kept by
   mut drop_next : Int
   /// what it said to do as it starts leaving (View::on_leaving) and as it comes back from leaving (View::on_back), and
   /// whether its starting to leave has been told (Tree::tell_leaving: once, told anew once it has come back)
-  mut leavings : Array[() -> Unit]
-  mut backs : Array[() -> Unit]
+  leavings : Array[() -> Unit]
+  backs : Array[() -> Unit]
   mut leave_told : Bool
   /// its properties' bindings, by property (Prop::ord): what stops each (Node::prop_set; a few, as `drops`)
-  mut props : Array[(Int, () -> Unit)]
+  props : Array[(Int, () -> Unit)]
   mut on_press : (() -> Unit)?
   /// what the second of two presses of it does in place of its press (View::on_double_press)
   mut on_double_press : (() -> Unit)?
@@ -1602,7 +1602,7 @@ struct Bound {
   mut answered : Bool
   /// the transitions told as what it reads was marked (transition.mbt), done in them as it next runs; let go of as its
   /// read comes out the same (Tree::pull)
-  mut moved : Array[Int]
+  mut moved : Array[Int]?
   /// what follows what it read (none once let go)
   mut watch : @signals.Watch?
   mut run : () -> Unit
@@ -1624,7 +1624,7 @@ let bound_gone : Bound = {
   told_at: -1.0,
   by_clock: false,
   answered: false,
-  moved: [],
+  moved: None,
   watch: None,
   run: fn() {  },
 }
@@ -1632,6 +1632,105 @@ let bound_gone : Bound = {
 ///|
 /// The same for its queues of what to run (Tree's `after_bindings`, `laid_waits`, `afters`, `old_built_waits`).
 let run_gone : () -> Unit = fn() {  }
+
+///|
+/// Placeholders for `Node.props` and `Node.drops` `release_unused`.
+let prop_gone : (Int, () -> Unit) = (-1, run_gone)
+
+///|
+/// Shared immutable default values for `Node` / `Look` initialization and reset (avoiding per-node heap allocs).
+let zero_pair_i : (Int, Int) = (0, 0)
+
+///|
+let zero_pair_d : (Double, Double) = (0.0, 0.0)
+
+///|
+let zero_edge : (Double, Int64) = (0.0, 0L)
+
+///|
+let zero_ring : (Double, Double, Int64) = (0.0, 0.0, 0L)
+
+///|
+let zero_quad_d : (Double, Double, Double, Double) = (0.0, 0.0, 0.0, 0.0)
+
+///|
+let default_flip_in : (Double, Double, Double, Double) = (0.0, 0.0, 1.0, 1.0)
+
+///|
+let default_pivot : Pivot = At(0.5, 0.5)
+
+///|
+let default_content_lens : @paint.ContentLens = @paint.ContentLens::none()
+
+///|
+/// Shared immutable empty arrays for `Node` / `Look` fields that are only ever replaced, never mutated in place.
+let empty_strings : Array[String] = []
+
+///|
+let empty_runs : Array[@text.Run] = []
+
+///|
+let empty_runs_marks : Array[RunsMark] = []
+
+///|
+let empty_rects : Array[@paint.Rect] = []
+
+///|
+let empty_shapes : Array[@paint.Shape] = []
+
+///|
+let empty_lines : Array[@paint.Line] = []
+
+///|
+/// Active `View::owning` stack for lazy `@signals` scope materialization (cleared to `None` before pop so no `Tree` is retained).
+// kept across runs: stack always emptied on exit from `View::owning` / `View::owning_make`, `Tree` slot cleared before pop
+let owner_trees : Array[Tree?] = []
+
+///|
+// kept across runs: primitive stack always emptied on exit from `View::owning` / `View::owning_make`
+let owner_ats : Array[Int] = []
+
+///|
+// kept across runs: primitive stack always emptied on exit from `View::owning` / `View::owning_make`
+let owner_gens : Array[Int] = []
+
+///|
+/// Materialize `Node.owner` on first demand for the active `View::owning` frame at `idx` (top-level fn, zero captures).
+fn materialize_view_owner(idx : Int) -> @signals.ReactiveNode? {
+  match owner_trees[idx] {
+    Some(t) => {
+      let at = owner_ats[idx]
+      let gen = owner_gens[idx]
+      let n = t.nodes[at]
+      if !n.live || n.gen != gen {
+        return None
+      }
+      match n.owner {
+        Some(o) => Some(o)
+        None => {
+          let o = @signals.scope_new()
+          n.owner = Some(o)
+          Some(o)
+        }
+      }
+    }
+    None => None
+  }
+}
+
+///|
+/// Primitive scratch stacks for `View::let_go` / `View::retire_parked` child teardown (reentrant via saved base index).
+// kept across runs: primitive stack always truncated back to base on exit
+let let_go_kids_at : Array[Int] = []
+
+///|
+// kept across runs: primitive stack always truncated back to base on exit
+let let_go_kids_gen : Array[Int] = []
+
+///|
+/// Scratch stack for draining `Node.props` and `Node.drops` callbacks without per-node array allocation.
+// kept across runs: truncated back to base and cleared with `release_unused(placeholder=run_gone)` on exit
+let stop_scratch : Array[() -> Unit] = []
 
 ///|
 let waits_gone : (Bool) -> Unit = fn(_) {  }
@@ -2047,7 +2146,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       let n = self.nodes[i]
       n.gen = n.gen + 1
       n.live = true
-      n.flex = @flex.Node::new()
+      n.flex.reset()
       n.look.ground = 0L
       n.look.ground_over = 0L
       n.look.ink = 0L
@@ -2055,7 +2154,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.look.words_drawn = None
       // (each array it holds empty made anew only where it is not: never changed in place, only set again)
       if n.shorter.length() > 0 {
-        n.shorter = []
+        n.shorter = empty_strings
       }
       n.shrink_said = None
       n.min_w_said = None
@@ -2063,25 +2162,25 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.min_w_within = false
       n.max_w_within = false
       if n.look.runs.length() > 0 {
-        n.look.runs = []
+        n.look.runs = empty_runs
       }
       n.look.runs_look = runs_plain
       n.look.runs_pressed = -1
-      n.look.runs_picked = (0, 0)
+      n.look.runs_picked = zero_pair_i
       if n.look.runs_marks.length() > 0 {
-        n.look.runs_marks = []
+        n.look.runs_marks = empty_runs_marks
       }
       if n.look.shapes.length() > 0 {
-        n.look.shapes = []
+        n.look.shapes = empty_shapes
       }
       n.look.tint = 0L
       n.look.radius = 0.0
       n.look.corners = None
-      n.look.edge = (0.0, 0L)
-      n.look.ring = (0.0, 0.0, 0L)
+      n.look.edge = zero_edge
+      n.look.ring = zero_ring
       n.look.focus_ring = None
       n.look.image = None
-      n.look.image_for = (0.0, 0.0)
+      n.look.image_for = zero_pair_d
       n.look.image_cover = false
       n.look.image_contain = false
       n.look.image_cover_at = None
@@ -2090,8 +2189,8 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.look.glass = None
       n.look.adaptive_ink = false
       n.look.words_look = words_plain
-      n.look.shadow = (0.0, 0.0, 0L)
-      n.look.halo = (0.0, 0L)
+      n.look.shadow = zero_ring
+      n.look.halo = zero_edge
       n.said = None
       n.said_hidden = false
       if n.behind {
@@ -2121,7 +2220,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       if n.look.pivot.drawn() {
         self.drawn_pivots_add(-1)
       }
-      n.look.pivot = At(0.5, 0.5)
+      n.look.pivot = default_pivot
       n.look.scale_shift = 0.0
       n.look.scale_peak = 0.0
       n.look.scale_for_beside = true
@@ -2136,28 +2235,28 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.look.picture = None
       n.look.turn = 0.0
       n.look.turn_drawn = false
-      n.look.fades = (0.0, 0.0, 0.0, 0.0)
+      n.look.fades = zero_quad_d
       n.look.fades_past_in = None
       n.look.fades_past = 0.0
       n.look.stretch = 0.0
-      n.look.drawn_off = (0.0, 0.0)
+      n.look.drawn_off = zero_pair_d
       n.look.drawn_exact = false
       n.look.ground_drawn = ground_as_laid
-      n.look.content_lens = @paint.ContentLens::none()
+      n.look.content_lens = default_content_lens
       n.look.cut_soft = false
       if n.look.rects.length() > 0 {
-        n.look.rects = []
+        n.look.rects = empty_rects
       }
       if n.look.lines.length() > 0 {
-        n.look.lines = []
+        n.look.lines = empty_lines
       }
       n.drew = false
-      n.drawn_off = (0.0, 0.0, 0.0, 0.0)
+      n.drawn_off = zero_quad_d
       n.glyphs_fn = None
       n.moved_by = None
-      n.moved = (0.0, 0.0)
-      n.flip_in = (0.0, 0.0, 1.0, 1.0)
-      n.flip_across = (0.0, 0.0)
+      n.moved = zero_pair_d
+      n.flip_in = default_flip_in
+      n.flip_across = zero_pair_d
       n.flip_round = None
       n.moved_holds = None
       n.moved_ends = None
@@ -2276,7 +2375,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.ls = 1.0
       n.lpx = 0.0
       n.lpy = 0.0
-      n.drawn_box = (0.0, 0.0, 0.0, 0.0)
+      n.drawn_box = zero_quad_d
       n.drawn_words = 0
       n.drawn_stale = true
       n.content = None
@@ -2290,7 +2389,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
       n.leave_told = false
       n.coming = false
       n.come_said = None
-      n.come_off = fn() {  }
+      n.come_off = run_gone
       n.come_wake = None
       n.before_let_go = None
       n.clips_said = false
@@ -2326,7 +2425,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
         gen: 0,
         live: true,
         flex: @flex.Node::new(),
-        look: { ground: 0L, ground_over: 0L, ink: 0L, words: "", words_drawn: None, words_look: words_plain, runs: [], runs_look: runs_plain, runs_pressed: -1, runs_picked: (0, 0), runs_marks: [], shadow: (0.0, 0.0, 0L), halo: (0.0, 0L), rects: [], shapes: [], tint: 0L, lines: [], edge: (0.0, 0L), ring: (0.0, 0.0, 0L), focus_ring: None, image: None, image_for: (0.0, 0.0), image_cover: false, image_contain: false, image_cover_at: None, image_fade: false, stretch: 0.0, image_in: None, radius: 0.0, corners: None, glass: None, adaptive_ink: false, content_lens: @paint.ContentLens::none(), alpha: 1.0, dx: 0.0, dy: 0.0, sx: 0.0, sy: 0.0, scale: 1.0, pivot: At(0.5, 0.5), scale_shift: 0.0, scale_peak: 0.0, scale_for_beside: true, turn: 0.0, turn_drawn: false, fades: (0.0, 0.0, 0.0, 0.0), drawn_off: (0.0, 0.0), drawn_exact: false, ground_drawn: ground_as_laid, cut_soft: false, drawn_as: "", clips: false, clips_past: 0.0, fades_past_in: None, fades_past: 0.0, words_center: false, words_breaks: false, words_optical: false, words_tabular: None, glyphs_said: 0, ellipsis_past: false, picture: None },
+        look: { ground: 0L, ground_over: 0L, ink: 0L, words: "", words_drawn: None, words_look: words_plain, runs: empty_runs, runs_look: runs_plain, runs_pressed: -1, runs_picked: zero_pair_i, runs_marks: empty_runs_marks, shadow: zero_ring, halo: zero_edge, rects: empty_rects, shapes: empty_shapes, tint: 0L, lines: empty_lines, edge: zero_edge, ring: zero_ring, focus_ring: None, image: None, image_for: zero_pair_d, image_cover: false, image_contain: false, image_cover_at: None, image_fade: false, stretch: 0.0, image_in: None, radius: 0.0, corners: None, glass: None, adaptive_ink: false, content_lens: default_content_lens, alpha: 1.0, dx: 0.0, dy: 0.0, sx: 0.0, sy: 0.0, scale: 1.0, pivot: default_pivot, scale_shift: 0.0, scale_peak: 0.0, scale_for_beside: true, turn: 0.0, turn_drawn: false, fades: zero_quad_d, drawn_off: zero_pair_d, drawn_exact: false, ground_drawn: ground_as_laid, cut_soft: false, drawn_as: "", clips: false, clips_past: 0.0, fades_past_in: None, fades_past: 0.0, words_center: false, words_breaks: false, words_optical: false, words_tabular: None, glyphs_said: 0, ellipsis_past: false, picture: None },
         parent,
         allow_ellipsis: false,
         cut_middle: false,
@@ -2414,7 +2513,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
         max_w_said: None,
         min_w_within: false,
         max_w_within: false,
-        shorter: [],
+        shorter: empty_strings,
         claims_scroll: false,
         claims_for: None,
         scroll_held: -1,
@@ -2467,16 +2566,16 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
         ls: 1.0,
         lpx: 0.0,
         lpy: 0.0,
-        drawn_box: (0.0, 0.0, 0.0, 0.0),
+        drawn_box: zero_quad_d,
         drawn_words: 0,
         drawn_stale: true,
         drew: false,
-        drawn_off: (0.0, 0.0, 0.0, 0.0),
+        drawn_off: zero_quad_d,
         glyphs_fn: None,
         moved_by: None,
-        moved: (0.0, 0.0),
-        flip_in: (0.0, 0.0, 1.0, 1.0),
-        flip_across: (0.0, 0.0),
+        moved: zero_pair_d,
+        flip_in: default_flip_in,
+        flip_across: zero_pair_d,
         flip_round: None,
         grid_put: 0.0,
         near_rest: 0.0,
@@ -2490,7 +2589,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
         going: None,
         coming: false,
         come_said: None,
-        come_off: fn() {  },
+        come_off: run_gone,
         come_wake: None,
         before_let_go: None,
         clips_said: false,
@@ -2528,11 +2627,9 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
     Some(l) if self.sources => Some({ made: l, made_for: None, said: {} })
     _ => None
   }
-  let was = @signals.set_active_sub(None)
-  let was_owner = @signals.set_owner(None)
-  n.stop = Some(@signals.effect_scope(fn() { n.owner = @signals.active_sub() }))
-  @signals.set_active_sub(was) |> ignore
-  @signals.set_owner(was_owner) |> ignore
+  // (scope materialized lazily on first effect/watch/scope created under `View::owning`: View::owning, materialize_view_owner)
+  n.owner = None
+  n.stop = None
   // (an index given back and made again: in no order yet, of no top, whatever the one let go of there was)
   if at < self.order_of.length() {
     self.order_of[at] = -1
@@ -2540,7 +2637,11 @@ fn Tree::made(self : Tree, parent : Int, words_as_said? : Bool = false, loc? : S
   }
   // (put in the order by what holds it as it is laid out there: View::box_appended by its own run, View::slot from what
   // holds it)
-  self.soft_min_applied(at)
+  if self.rooming >= 0 {
+    self.soft_min_applied_now(at)
+  } else {
+    self.soft_min_queue(at)
+  }
   self.handle(at)
 }
 
@@ -2561,11 +2662,25 @@ fn View::live(self : View) -> Node? {
 
 ///|
 /// `f` run owned by the node's scope (what it makes, tracked or not, let go with the node), nothing it reads followed,
-/// where the node lives.
+/// where the node lives. Materializes the node's scope lazily only if `f` actually registers an effect, scope, or watch.
 fn View::owning(self : View, f : () -> Unit) -> Unit {
   guard self.live() is Some(n) else { return }
   let was = @signals.set_active_sub(None)
-  let was_owner = @signals.set_owner(n.owner)
+  let lazy_idx = match n.owner {
+    Some(_) => -1
+    None => {
+      let idx = owner_trees.length()
+      owner_trees.push(Some(self.tree))
+      owner_ats.push(self.at)
+      owner_gens.push(self.gen)
+      idx
+    }
+  }
+  let saved_owner = if lazy_idx >= 0 {
+    @signals.push_lazy_owner(materialize_view_owner, lazy_idx)
+  } else {
+    @signals.push_owner(n.owner)
+  }
   let making = making_box.val
   let making_v = making_view.val
   if making is Some(_) || making_v is Some(_) {
@@ -2578,7 +2693,54 @@ fn View::owning(self : View, f : () -> Unit) -> Unit {
     f()
   }
   @signals.set_active_sub(was) |> ignore
-  @signals.set_owner(was_owner) |> ignore
+  @signals.pop_owner(saved_owner)
+  if lazy_idx >= 0 {
+    owner_trees[lazy_idx] = None
+    owner_trees.pop() |> ignore
+    owner_ats.pop() |> ignore
+    owner_gens.pop() |> ignore
+  }
+}
+
+///|
+/// Like `View::owning`, invoking `make(self)` directly without allocating a zero-arg wrapper closure per `View::box`.
+fn View::owning_make(self : View, make : (View) -> Unit) -> Unit {
+  guard self.live() is Some(n) else { return }
+  let was = @signals.set_active_sub(None)
+  let lazy_idx = match n.owner {
+    Some(_) => -1
+    None => {
+      let idx = owner_trees.length()
+      owner_trees.push(Some(self.tree))
+      owner_ats.push(self.at)
+      owner_gens.push(self.gen)
+      idx
+    }
+  }
+  let saved_owner = if lazy_idx >= 0 {
+    @signals.push_lazy_owner(materialize_view_owner, lazy_idx)
+  } else {
+    @signals.push_owner(n.owner)
+  }
+  let making = making_box.val
+  let making_v = making_view.val
+  if making is Some(_) || making_v is Some(_) {
+    making_box.val = None
+    making_view.val = None
+    make(self)
+    making_box.val = making
+    making_view.val = making_v
+  } else {
+    make(self)
+  }
+  @signals.set_active_sub(was) |> ignore
+  @signals.pop_owner(saved_owner)
+  if lazy_idx >= 0 {
+    owner_trees[lazy_idx] = None
+    owner_trees.pop() |> ignore
+    owner_ats.pop() |> ignore
+    owner_gens.pop() |> ignore
+  }
 }
 
 ///|
@@ -3311,7 +3473,7 @@ pub fn View::box(
   } else if self.tree.sources {
     v.owning(fn() { v.make_with_effect_diagnostics(make) })
   } else {
-    v.owning(fn() { make(v) })
+    v.owning_make(make)
   }
   v
 }
@@ -3331,7 +3493,7 @@ fn View::structure_box(self : View, make : (View) -> Unit, loc~ : SourceLoc) -> 
   if self.tree.sources {
     v.owning(fn() { v.make_with_effect_diagnostics(make) })
   } else {
-    v.owning(fn() { make(v) })
+    v.owning_make(make)
   }
   self.tree.structure_row_sync_one(v.at)
   v
@@ -3486,6 +3648,7 @@ fn Tree::laid_over_alone(self : Tree, at : Int, holder : Int) -> Int {
 /// was asked before (@flex.relayout), to be placed by as the rest is; before the layout of all of it, which keeps it as
 /// it is unless what holds it asks it otherwise now.
 fn Tree::alone_laid_out(self : Tree) -> Unit {
+  self.flush_soft_min()
   // (by its index: one that what it holds asks to be laid out again (below) put after the rest, laid out in turn)
   while self.alone_at < self.alone_due.length() {
     let at = self.alone_due[self.alone_at]
@@ -4052,6 +4215,7 @@ fn[T] Tree::queued(
   at? : Int = -1,
   moves_hits? : Bool = true,
   may_draw? : Bool = false,
+  set_looks? : Bool = false,
 ) -> () -> Unit {
   // (its one state, every way it is run read from it: queued for a frame (told as a change ended), marked as what it
   // read changed (in a change's batch too: what asks at once pulls it), live; run once it is due, by any of them, and
@@ -4068,7 +4232,7 @@ fn[T] Tree::queued(
     told_at: -1.0,
     by_clock: false,
     answered: false,
-    moved: [],
+    moved: None,
     watch: None,
     run: bound_runs_not,
   }
@@ -4095,9 +4259,16 @@ fn[T] Tree::queued(
     }
   })
   w.on_marked(fn() {
-    let told = if b.live { transition_marked() } else { [] }
-    if !told.is_empty() {
-      b.moved = b.moved + told
+    if b.live && has_transition_marked() {
+      let told = transition_marked()
+      if !told.is_empty() {
+        b.moved = match b.moved {
+          Some(prev) => Some(prev + told)
+          None => Some(told)
+        }
+      } else if !self.standing && !self.laying {
+        self.unsettled_clean = false
+      }
     } else if !self.standing && !self.laying {
       self.unsettled_clean = false
     }
@@ -4128,35 +4299,59 @@ fn[T] Tree::queued(
       if b.live {
         w.touch()
       }
-      b.moved = []
+      b.moved = None
       return
     }
     self.work.bindings_run += 1
     let scopes = b.moved
-    b.moved = []
-    transition_again(scopes, fn() {
-      let reading_was = self.binding_reading
-      self.binding_reading = at
+    b.moved = None
+    match scopes {
+      Some(sc) => {
+        for s in sc {
+          transition_scopes.push(s)
+        }
+        transition_depth.val += 1
+      }
+      None => ()
+    }
+    let reading_was = self.binding_reading
+    self.binding_reading = at
+    let v = if set_looks {
+      let looks_was = self.looks_reading
+      self.looks_reading = !moves_hits
       let v = w.read(read)
-      self.binding_reading = reading_was
-      let was = self.cause_at
-      self.cause_at = b.told_at
-      b.told_at = -1.0
-      let by_clock_was = self.bound_by_clock
-      self.bound_by_clock = b.by_clock
-      let answered_was = self.binding_answered
-      self.binding_answered = b.answered
-      b.answered = false
-      self.binding_running = self.binding_running + 1
-      // (untracked: what it sets read by nothing that reads now)
-      let was_sub = @signals.set_active_sub(None)
-      then(v)
-      @signals.set_active_sub(was_sub) |> ignore
-      self.bound_by_clock = by_clock_was
-      self.binding_answered = answered_was
-      self.binding_running = self.binding_running - 1
-      self.cause_at = was
-    })
+      self.looks_reading = looks_was
+      v
+    } else {
+      w.read(read)
+    }
+    self.binding_reading = reading_was
+    let was = self.cause_at
+    self.cause_at = b.told_at
+    b.told_at = -1.0
+    let by_clock_was = self.bound_by_clock
+    self.bound_by_clock = b.by_clock
+    let answered_was = self.binding_answered
+    self.binding_answered = b.answered
+    b.answered = false
+    self.binding_running = self.binding_running + 1
+    // (untracked: what it sets read by nothing that reads now)
+    let was_sub = @signals.set_active_sub(None)
+    then(v)
+    @signals.set_active_sub(was_sub) |> ignore
+    self.bound_by_clock = by_clock_was
+    self.binding_answered = answered_was
+    self.binding_running = self.binding_running - 1
+    self.cause_at = was
+    match scopes {
+      Some(sc) => {
+        transition_depth.val -= 1
+        for _ in sc {
+          transition_scopes.pop() |> ignore
+        }
+      }
+      None => ()
+    }
     self.change_ended()
   }
   (b.run)()
@@ -4199,7 +4394,7 @@ fn Tree::pull(self : Tree) -> Unit {
             (b.run)()
           } else {
             b.marked = false
-            b.moved = []
+            b.moved = None
           }
         }
         _ => ()
@@ -5024,37 +5219,31 @@ fn[T : Eq] View::bind(
       // (read so that a way it reads as it goes says its end a moment what is under a still pointer is found again at
       // only where what it sets may move that: Prop::moves_hits)
       // (each binding says it for itself: one run inside another's run is its own)
-      let looks = !moves_hits
-      let f = fn() {
-        let was = tree.looks_reading
-        tree.looks_reading = looks
-        let v = f()
-        tree.looks_reading = was
-        v
-      }
-    let stop = tree.queued(
-      at~,
-      moves_hits~,
-      may_draw=prop.may_draw(),
-      f,
-      fn(v) {
-        let n = tree.nodes[at]
-        if !n.live || n.gen != gen {
-          return
-        }
-        let work = tree.work
-        work.bound = work.bound + 1
-        if last.val == Some(v) {
-          work.same = work.same + 1
-          return
-        }
-        last.val = Some(v)
-        apply(v)
-        tree.bound_marked(at, phase, moves_hits~)
-        if tree.binding_answered && !(phase is Said) {
-          tree.answer_mark(at)
-        }
-      })
+      let stop = tree.queued(
+        at~,
+        moves_hits~,
+        may_draw=prop.may_draw(),
+        set_looks=true,
+        f,
+        fn(v) {
+          let n = tree.nodes[at]
+          if !n.live || n.gen != gen {
+            return
+          }
+          let work = tree.work
+          work.bound = work.bound + 1
+          if last.val == Some(v) {
+            work.same = work.same + 1
+            return
+          }
+          last.val = Some(v)
+          apply(v)
+          tree.bound_marked(at, phase, moves_hits~)
+          if tree.binding_answered && !(phase is Said) {
+            tree.answer_mark(at)
+          }
+        },
+      )
       n.prop_set(prop.ord(), stop)
     }
   }
@@ -7738,6 +7927,7 @@ fn Tree::measured_now(self : Tree) -> Unit {
   self.standing = true
   @signals.untracked(fn() {
     self.bound_at(at)
+    self.flush_soft_min()
     if self.layout_due && self.measured_gen < 0 {
       let g = @flex.computes() + 1
       self.alone_laid_out()
@@ -10227,6 +10417,7 @@ fn Node::prop_stop(self : Node, ord : Int) -> Unit {
   for i, p in self.props {
     if p.0 == ord {
       self.props.remove(i) |> ignore
+      self.props.release_unused(placeholder=prop_gone)
       (p.1)()
       return
     }
@@ -10851,16 +11042,16 @@ fn Node::let_go_held(self : Node) -> Unit {
   look.words = ""
   look.words_drawn = None
   if look.runs.length() > 0 {
-    look.runs = []
+    look.runs = empty_runs
   }
   if look.runs_marks.length() > 0 {
-    look.runs_marks = []
+    look.runs_marks = empty_runs_marks
   }
   if look.shapes.length() > 0 {
-    look.shapes = []
+    look.shapes = empty_shapes
   }
   if look.lines.length() > 0 {
-    look.lines = []
+    look.lines = empty_lines
   }
   look.image = None
   look.picture = None
@@ -10868,7 +11059,7 @@ fn Node::let_go_held(self : Node) -> Unit {
   look.adaptive_ink = false
   look.drawn_as = ""
   if self.shorter.length() > 0 {
-    self.shorter = []
+    self.shorter = empty_strings
   }
   if self.takes_units.length() > 0 {
     self.takes_units = []
@@ -10896,7 +11087,7 @@ fn Node::let_go_held(self : Node) -> Unit {
   self.moved_holds = None
   self.moved_ends = None
   self.fault_to = None
-  self.come_off = fn() {  }
+  self.come_off = run_gone
   self.come_wake = None
   self.before_let_go = None
   self.share_told = None
@@ -10967,14 +11158,22 @@ fn View::let_go(self : View) -> Unit {
     k.let_go()
     self.tree.letting.pop() |> ignore
   } else if !n.kids.is_empty() {
-    let kids = n.kids.map(fn(k) { self.tree.handle(k) })
+    let base = let_go_kids_at.length()
+    for k in n.kids {
+      let_go_kids_at.push(k)
+      let_go_kids_gen.push(self.tree.nodes[k].gen)
+    }
     n.kids.clear()
+    let end = let_go_kids_at.length()
     // (what it holds goes out of the order with it, its run whole: none of theirs taken out by itself)
     self.tree.letting.push(self.at)
-    for k in kids {
-      k.let_go()
+    for i = base; i < end; i = i + 1 {
+      let h : View = { tree: self.tree, at: let_go_kids_at.unsafe_get(i), gen: let_go_kids_gen.unsafe_get(i) }
+      h.let_go()
     }
     self.tree.letting.pop() |> ignore
+    let_go_kids_at.truncate(base)
+    let_go_kids_gen.truncate(base)
   }
   if n.on_back is Some(_) || n.on_back_step is Some(_) {
     match self.tree.backs.search(self.at) {
@@ -10998,12 +11197,21 @@ fn View::let_go(self : View) -> Unit {
       None => ()
     }
   }
-  match n.stop {
-    Some(stop) => stop()
-    None => ()
+  match n.owner {
+    Some(o) => {
+      n.owner = None
+      n.stop = None
+      @signals.scope_stop(o)
+    }
+    None =>
+      match n.stop {
+        Some(stop) => {
+          n.stop = None
+          stop()
+        }
+        None => ()
+      }
   }
-  n.stop = None
-  n.owner = None
   // (where it takes a finger let go of with it: what read it told at once, following what it read no more)
   n.takes = None
   if !n.takes_units.is_empty() || n.takes_ver is Some(_) {
@@ -11011,26 +11219,52 @@ fn View::let_go(self : View) -> Unit {
     n.takes_ver = None
   }
   // (each taken out before any is run: one may say another of it again, or let go of one)
-  if !n.props.is_empty() {
-    let props = n.props
-    n.props = []
-    for p in props {
-      (p.1)()
+  if n.props.length() == 1 {
+    let stop = n.props[0].1
+    n.props.clear()
+    n.props.release_unused(placeholder=prop_gone)
+    stop()
+  } else if !n.props.is_empty() {
+    let base = stop_scratch.length()
+    for p in n.props {
+      stop_scratch.push(p.1)
     }
+    n.props.clear()
+    n.props.release_unused(placeholder=prop_gone)
+    let end = stop_scratch.length()
+    for i = base; i < end; i = i + 1 {
+      (stop_scratch.unsafe_get(i))()
+    }
+    stop_scratch.truncate(base)
+    stop_scratch.release_unused(placeholder=run_gone)
   }
-  if !n.drops.is_empty() {
-    let drops = n.drops
-    n.drops = []
-    for d in drops {
-      (d.1)()
+  if n.drops.length() == 1 {
+    let drop = n.drops[0].1
+    n.drops.clear()
+    n.drops.release_unused(placeholder=prop_gone)
+    drop()
+  } else if !n.drops.is_empty() {
+    let base = stop_scratch.length()
+    for d in n.drops {
+      stop_scratch.push(d.1)
     }
+    n.drops.clear()
+    n.drops.release_unused(placeholder=prop_gone)
+    let end = stop_scratch.length()
+    for i = base; i < end; i = i + 1 {
+      (stop_scratch.unsafe_get(i))()
+    }
+    stop_scratch.truncate(base)
+    stop_scratch.release_unused(placeholder=run_gone)
   }
   // (a node let go is made another's (Tree's `free`): what these held let go of with it, not kept in their slots)
   if !n.leavings.is_empty() {
-    n.leavings = []
+    n.leavings.clear()
+    n.leavings.release_unused(placeholder=run_gone)
   }
   if !n.backs.is_empty() {
-    n.backs = []
+    n.backs.clear()
+    n.backs.release_unused(placeholder=run_gone)
   }
   n.leave_told = false
   n.on_press = None
@@ -11063,7 +11297,7 @@ fn View::let_go(self : View) -> Unit {
   n.said_hidden = false
   if n.look.pivot.drawn() {
     self.tree.drawn_pivots_add(-1)
-    n.look.pivot = At(0.5, 0.5)
+    n.look.pivot = default_pivot
   }
   if n.behind {
     self.tree.behind_set -= 1
@@ -11183,11 +11417,19 @@ fn View::retire_parked(self : View) -> Unit {
     n.kids.clear()
     k.retire_parked()
   } else if !n.kids.is_empty() {
-    let kids = n.kids.map(fn(k) { self.tree.handle(k) })
-    n.kids.clear()
-    for k in kids {
-      k.retire_parked()
+    let base = let_go_kids_at.length()
+    for k in n.kids {
+      let_go_kids_at.push(k)
+      let_go_kids_gen.push(self.tree.nodes[k].gen)
     }
+    n.kids.clear()
+    let end = let_go_kids_at.length()
+    for i = base; i < end; i = i + 1 {
+      let h : View = { tree: self.tree, at: let_go_kids_at.unsafe_get(i), gen: let_go_kids_gen.unsafe_get(i) }
+      h.retire_parked()
+    }
+    let_go_kids_at.truncate(base)
+    let_go_kids_gen.truncate(base)
   }
   if n.on_back is Some(_) || n.on_back_step is Some(_) {
     match self.tree.backs.search(self.at) {
@@ -11210,30 +11452,63 @@ fn View::retire_parked(self : View) -> Unit {
       None => ()
     }
   }
-  match n.stop {
-    Some(stop) => stop()
-    None => ()
+  match n.owner {
+    Some(o) => {
+      n.owner = None
+      n.stop = None
+      @signals.scope_stop(o)
+    }
+    None =>
+      match n.stop {
+        Some(stop) => {
+          n.stop = None
+          stop()
+        }
+        None => ()
+      }
   }
-  n.stop = None
-  n.owner = None
   n.takes = None
   if !n.takes_units.is_empty() || n.takes_ver is Some(_) {
     self.tree.takes_off(n)
     n.takes_ver = None
   }
-  if !n.props.is_empty() {
-    let props = n.props.copy()
+  if n.props.length() == 1 {
+    let stop = n.props[0].1
     n.props.clear()
-    for p in props {
-      (p.1)()
+    n.props.release_unused(placeholder=prop_gone)
+    stop()
+  } else if !n.props.is_empty() {
+    let base = stop_scratch.length()
+    for p in n.props {
+      stop_scratch.push(p.1)
     }
+    n.props.clear()
+    n.props.release_unused(placeholder=prop_gone)
+    let end = stop_scratch.length()
+    for i = base; i < end; i = i + 1 {
+      (stop_scratch.unsafe_get(i))()
+    }
+    stop_scratch.truncate(base)
+    stop_scratch.release_unused(placeholder=run_gone)
   }
-  if !n.drops.is_empty() {
-    let drops = n.drops.copy()
+  if n.drops.length() == 1 {
+    let drop = n.drops[0].1
     n.drops.clear()
-    for d in drops {
-      (d.1)()
+    n.drops.release_unused(placeholder=prop_gone)
+    drop()
+  } else if !n.drops.is_empty() {
+    let base = stop_scratch.length()
+    for d in n.drops {
+      stop_scratch.push(d.1)
     }
+    n.drops.clear()
+    n.drops.release_unused(placeholder=prop_gone)
+    let end = stop_scratch.length()
+    for i = base; i < end; i = i + 1 {
+      (stop_scratch.unsafe_get(i))()
+    }
+    stop_scratch.truncate(base)
+    stop_scratch.release_unused(placeholder=run_gone)
   }
   match self.tree.backing {
     Some((b, _)) if b.at == self.at && b.gen == self.gen => self.tree.backing = None
@@ -11248,7 +11523,7 @@ fn View::retire_parked(self : View) -> Unit {
   }
   if n.look.pivot.drawn() {
     self.tree.drawn_pivots_add(-1)
-    n.look.pivot = At(0.5, 0.5)
+    n.look.pivot = default_pivot
   }
   if n.behind {
     self.tree.behind_set -= 1
@@ -13365,7 +13640,7 @@ fn View::comes(
     let gen = n.gen
     let vat = v.at
     // (the clock followed by the tree, not by what it holds: what rests as it closes its way does not rest this)
-    let owner = @signals.set_owner(None)
+    let owner_depth = @signals.push_owner(None)
     let stop = tree.queued(
       fn() {
         said.get() |> ignore
@@ -13414,7 +13689,7 @@ fn View::comes(
         }
       },
     )
-    @signals.set_owner(owner) |> ignore
+    @signals.pop_owner(owner_depth)
     n.prop_set(Comes.ord(), stop)
   }
   said.set(said.untracked() + 1)
@@ -14670,17 +14945,13 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     if n.gen != gen || n.live {
       continue
     }
-    if n.props.is_empty() {
-      n.props = []
-    }
-    if n.drops.is_empty() {
-      n.drops = []
-    }
     if !n.leavings.is_empty() {
-      n.leavings = []
+      n.leavings.clear()
+      n.leavings.release_unused(placeholder=run_gone)
     }
     if !n.backs.is_empty() {
-      n.backs = []
+      n.backs.clear()
+      n.backs.release_unused(placeholder=run_gone)
     }
     n.leave_told = false
     n.on_press = None
@@ -15546,6 +15817,7 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   let t_laid = self.part_began()
   // (laid out in a change holding its boxes, a host drawing a frame at once as it is told of one: those put first)
   self.boxes_flushed()
+  self.flush_soft_min()
   // (what goes beside another placed by it only where anything was laid out or placed again: View::beside)
   let placing = self.layout_due || !self.places_due.is_empty()
   // (a pass is one that lays out or places something: one that only runs bindings or changes looks is none)
@@ -16169,6 +16441,17 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
 fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   let n = self.nodes[at]
   guard n.live else { return }
+  if n.flex.dirty && self.layout_due && self.rooming < 0 {
+    self.soft_min_queue(at)
+    return
+  }
+  self.soft_min_applied_now(at)
+}
+
+///|
+fn Tree::soft_min_applied_now(self : Tree, at : Int) -> Unit {
+  let n = self.nodes[at]
+  guard n.live else { return }
   let st = n.flex.style
   let p = self.box_holder(at)
   let ineligible = n.slot ||
@@ -16563,7 +16846,7 @@ fn Tree::place(self : Tree, at : Int) -> Unit {
   // anything about it is)
   match n.moved_by {
     Some(_) => n.moved = self.moved_of(n)
-    None => if n.moved.0 != 0.0 || n.moved.1 != 0.0 { n.moved = (0.0, 0.0) }
+    None => if n.moved.0 != 0.0 || n.moved.1 != 0.0 { n.moved = zero_pair_d }
   }
   let w = n.flex.width
   let h = n.flex.height

@@ -621,6 +621,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : Map[String, Json]
             with_chat_remote(rich_chat(f.older), f.mode == "chat-terminal-side", f.test_channel)
           } else if f.mode == "chat-cache-cold" {
             with_cache_cold(rich_chat(f.older))
+          } else if f.mode == "chat-move-failed" {
+            with_move_failed(rich_chat(f.older))
           } else if f.mode == "chat-done" {
             with_state(rich_chat(f.older), done_state)
           } else if f.mode == "chat-image-coming" {
@@ -3951,6 +3953,29 @@ pub fn with_cache_cold(v : Json) -> Json {
         ("缓存已过期", "重读约 $1.49")
       }
       o["cacheCold"] = { "session": "s-c1", "status": Json::string(status), "detail": Json::string(detail), "afresh": false }
+      Json::object(o)
+    }
+    _ => v
+  }
+}
+
+///|
+/// chat-move-failed: a chat whose latest migration to Cedar failed with a realistic multi-line reason.
+pub fn with_move_failed(v : Json) -> Json {
+  match v {
+    Object(m) => {
+      let o = m.copy()
+      let err = if @sf.language() == "en" {
+        "Cedar does not have enough free disk space (8.4 GB free; moving this chat adds 3.2 GB and leaves less than the 20.0 GB reserve floor). Free up space on Cedar or choose another station."
+      } else {
+        "Cedar 磁盘可用空间不足（剩余 8.4 GB，迁移此对话需要 3.2 GB，迁移后将低于 20.0 GB 预留红线），请先清理目标 station 磁盘空间或改选其他 station。"
+      }
+      o["moveFailed"] = {
+        "to": "st-cedar",
+        "toName": "Cedar",
+        "error": Json::string(err),
+        "at": 1700000500000.0,
+      }
       Json::object(o)
     }
     _ => v

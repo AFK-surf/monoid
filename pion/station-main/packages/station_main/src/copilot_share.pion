@@ -143,7 +143,7 @@ struct CopilotHostRequest {
 // in and the share is not withheld from (as Node's `reach`: a Node borrower asks from its own home workspace).
 fn copilot_current_login(ctx : DaemonCtx, st : WholeRuntimeState, peer : String, ws : String, id : String) -> Result[(String, String), String] {
   let core = st.core
-  let roster = build_cloud_roster(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double(), ctx.cloud.peers_current)
+  let roster = build_cloud_roster(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double(), ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
   if core.shut_down || !core.ready || !roster.peers_current { return Err("Copilot share unavailable") }
   let tried : Array[String] = [ws]
   let full = roster.full_memberships()

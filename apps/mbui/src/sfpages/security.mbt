@@ -1038,6 +1038,19 @@ fn sec_station_lead(guarded : () -> Bool, emoji : () -> String, icon : () -> Str
 }
 
 ///|
+/// Strip scheme and trailing slash from an origin URL for concise display (`https://app.still.fail` -> `app.still.fail`).
+fn host_of_origin(origin : String) -> String {
+  let no_scheme = if origin.has_prefix("https://") {
+    origin.unsafe_substring(start=8, end=origin.length())
+  } else if origin.has_prefix("http://") {
+    origin.unsafe_substring(start=7, end=origin.length())
+  } else {
+    origin
+  }
+  no_scheme.trim_end(chars="/").to_owned()
+}
+
+///|
 /// 关闭安全模式, asked first (turn_off_dialog): at the foot, in red, a row on a card of its own, as every settings' page
 /// ends with what takes something away; a spinner while it goes, pressed none then.
 fn turn_off_node(parent : @view.View, core : Core, ws : () -> String, here : () -> Here) -> Unit {

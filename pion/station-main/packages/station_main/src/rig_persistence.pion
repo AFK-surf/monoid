@@ -1,0 +1,285 @@
+// Shared rig persistence helpers for `rig.added` (pending lock pinning) and `rig.full`
+// (`full_pending` state persistence) used by both `rig_daemon` (pure rig) and `whole_daemon`
+// (mixed-mode rig). Never silently swallows write failures.
+
+import "base_codec"
+import "station_cloud"
+import "station_ops"
+import "station_rig"
+import "station_whole"
+
+/// Persist a pending workspace lock hash from `rig.added` without overwriting an already
+/// pinned workspace lock or an already named pending lock (FB-45 invariant).
+/// Returns `Err` if the atomic private write fails so the RPC never fakes `{ok:true}`.
+fn persist_rig_pending_lock(
+  cloud : station_cloud::CloudStore,
+  ops_fs : station_ops::OpsFs,
+  data : String,
+  sep : String,
+  pid : Int,
+  seq : Int,
+  ws : String,
+  hash : String,
+) -> Result[Unit, String] {
+  let is_home = cloud.is_home(Some(ws))
+  if is_home {
+    if cloud.chain(ws=None) is None && cloud.pending_lock(ws=None) is None {
+      let p = station_cloud::pending_lock_path(data, sep=sep)
+      let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
+      return match station_ops::write_private(ops_fs, p, body.to_bytes(), pid, seq, sep=sep) {
+        Ok(_) => Ok(())
+        Err(e) => Err(station_ops::fs_err_msg(e))
+      }
+    }
+  } else if cloud.chain(ws=Some(ws)) is None && cloud.pending_lock(ws=Some(ws)) is None {
+    let p = station_cloud::joined_pending_path(data, ws, sep=sep)
+    let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
+    return match station_ops::write_private(ops_fs, p, body.to_bytes(), pid, seq, sep=sep) {
+      Ok(_) => Ok(())
+      Err(e) => Err(station_ops::fs_err_msg(e))
+    }
+  }
+  Ok(())
+}
+
+/// Transactionally record `full_pending[ws] = at_s` in `CloudStore` and persist `cloud.json`.
+/// Rolls back the in-memory map entry and returns `Err` if `save_state()` fails.
+fn persist_rig_full_pending(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  at_s : Int64,
+) -> Result[Unit, String] {
+  match cloud.state {
+    Some(st) => {
+      let prev = st.full_pending.get(ws)
+      st.full_pending.set(ws, at_s)
+      match cloud.save_state() {
+        Ok(_) => Ok(())
+        Err(e) => {
+          match prev {
+            Some(old_at) => st.full_pending.set(ws, old_at)
+            None => st.full_pending.remove(ws)
+          }
+          Err(e)
+        }
+      }
+    }
+    None => Err("cloud state not loaded")
+  }
+}
+
+/// Wire real `rig.added`, `rig.full`, `rig.join` persistence hooks AND live per-workspace
+/// `CloudStore` rig membership resolvers (`owner` = `sub`, `person` = personal lock, dynamic
+/// `is_rig_workspace` so `rig.full` immediately lifts rig restrictions without restart) into
+/// a `WholeCore`'s mixed-mode `Rig` instance.
+fn wire_whole_rig_persistence(
+  core : station_whole::WholeCore,
+  cloud : station_cloud::CloudStore,
+  ops_fs : station_ops::OpsFs,
+  data : String,
+  sep : String,
+  pid : Int,
+  recheck_dirty : Option[Array[Bool]] = None,
+) -> Unit {
+  let mut write_seq = 0
+  match recheck_dirty {
+    Some(flag) => {
+      core.rig.grants.deps.ended = fn(_e : station_rig::Ended) -> Unit { flag[0] = true }
+      core.rig.grants.deps.cut = fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { flag[0] = true }
+      core.rig.grants.deps.changed = fn(_ws : String) -> Unit { flag[0] = true }
+    }
+    None => ()
+  }
+  core.rig.grants.deps.self_for = fn(ws : String) -> Option[station_rig::RigWs] {
+    if cloud.removed() {
+      return None
+    }
+    match (cloud.state, cloud.rig_in(ws)) {
+      (Some(st), Some(r)) => Some(station_rig::RigWs::{
+        id: st.station,
+        workspace: ws,
+        owner: r.owner,
+        person: r.person,
+      })
+      _ => None
+    }
+  }
+  core.rig.grants.deps.workspaces = fn() -> Array[station_rig::RigWs] {
+    let out : Array[station_rig::RigWs] = []
+    if cloud.removed() {
+      return out
+    }
+    let st_id = match cloud.state {
+      Some(s) => s.station
+      None => return out
+    }
+    let rms = cloud.rig_memberships(((core.clock_ms)() / 1000L).to_double())
+    for i in 0..<rms.length() {
+      match rms[i].rig {
+        Some(r) => out.push(station_rig::RigWs::{
+          id: st_id,
+          workspace: rms[i].workspace,
+          owner: r.owner,
+          person: r.person,
+        })
+        None => ()
+      }
+    }
+    out
+  }
+  core.rig.deps.is_rig_workspace = fn(ws : String) -> Bool {
+    !cloud.removed() && cloud.rig_in(ws) is Some(_)
+  }
+  core.rig.deps.owner_meta = fn(ws : String) -> Option[station_rig::RigOwnerMeta] {
+    match cloud.rig_in(ws) {
+      Some(r) => Some(station_rig::RigOwnerMeta::{
+        owner_email: r.owner_email,
+        owner_name: r.owner_name,
+      })
+      None => None
+    }
+  }
+  core.rig.deps.on_pending_lock = fn(ws : String, hash : String) -> Result[Unit, String] {
+    write_seq = write_seq + 1
+    persist_rig_pending_lock(cloud, ops_fs, data, sep, pid, write_seq, ws, hash)
+  }
+  core.rig.deps.on_full_pending = fn(ws : String, at_s : Int64) -> Result[Unit, String] {
+    persist_rig_full_pending(cloud, ws, at_s)
+  }
+  core.rig.deps.on_join = fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
+    Err("rig.join requires live control-plane enrollment")
+  }
+}
+
+/// Snapshot current `(workspace -> owner\0person)` rig membership signatures from `CloudStore`.
+fn snapshot_rig_owners(cloud : station_cloud::CloudStore, now_s : Double) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  if cloud.removed() {
+    return out
+  }
+  let rms = cloud.rig_memberships(now_s)
+  for i in 0..<rms.length() {
+    match rms[i].rig {
+      Some(r) => out.set(rms[i].workspace, r.owner + "\u{0000}" + r.person)
+      None => ()
+    }
+  }
+  out
+}
+
+/// Diff `prev_rig_owners` against live `cloud.rig_memberships(now_s)`:
+/// whenever a workspace leaves rig mode (`rig.full` or removal) or changes rig owner / personal lock,
+/// call `rig.grants.clear_workspace(ws)` (removing open settings & active grants while keeping
+/// unexpired revocations and leaving other rig workspaces untouched, 1:1 with Node `rig/module.ts:140`).
+fn sync_rig_workspace_memberships(
+  cloud : station_cloud::CloudStore,
+  rig : station_rig::Rig,
+  prev_rig_owners : Map[String, String],
+  now_s : Double,
+) -> Array[String] {
+  let cur = snapshot_rig_owners(cloud, now_s)
+  let cleared : Array[String] = []
+  let cleared_set : Map[String, Bool] = Map::new()
+  let failed_prev : Map[String, String] = Map::new()
+  // Always flush any previously unpersisted `pending_clears` first once past the handover `held` barrier!
+  if !rig.grants.held() {
+    match rig.grants.flush_pending_clears() {
+      Ok(flushed) => {
+        for fi in 0..<flushed.length() {
+          let fws = flushed[fi]
+          if !cleared_set.contains(fws) {
+            cleared.push(fws)
+            cleared_set.set(fws, true)
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  let prev_keys = prev_rig_owners.keys()
+  for i in 0..<prev_keys.length() {
+    let ws = prev_keys[i]
+    let (should_clear, old_sig_opt) = match (prev_rig_owners.get(ws), cur.get(ws)) {
+      (Some(old_sig), Some(new_sig)) => (old_sig != new_sig, Some(old_sig))
+      (Some(old_sig), None) => (true, Some(old_sig))
+      _ => (false, None)
+    }
+    if should_clear {
+      match rig.grants.clear_workspace(ws) {
+        Ok(_) => {
+          if !cleared_set.contains(ws) {
+            cleared.push(ws)
+            cleared_set.set(ws, true)
+          }
+        }
+        Err(_) => {
+          match old_sig_opt {
+            Some(old_sig) => failed_prev.set(ws, old_sig)
+            None => ()
+          }
+        }
+      }
+    }
+  }
+  // Once past handover `held` barrier, also sweep any residual workspaces persisted on disk
+  // that are no longer live rig memberships OR hold ANY record signed by a stale personal lock
+  // (covering legacy Node snapshots with no `wsPersons` and no `settings`).
+  // When only a single device left the SAME personal lock, selectively purge only that device's
+  // stale records while preserving valid other devices' grants and settings seq floors.
+  if !rig.grants.held() {
+    let active = rig.grants.active_workspaces()
+    for i in 0..<active.length() {
+      let ws = active[i]
+      let stale_person = cur.contains(ws) && rig.grants.has_stale_person_records(ws)
+      if (!cur.contains(ws) || rig.grants.has_pending_clear(ws)) && !cleared_set.contains(ws) {
+        match rig.grants.clear_workspace(ws) {
+          Ok(_) => {
+            cleared.push(ws)
+            cleared_set.set(ws, true)
+          }
+          Err(_) => {
+            match prev_rig_owners.get(ws) {
+              Some(old_sig) => failed_prev.set(ws, old_sig)
+              None => ()
+            }
+          }
+        }
+      } else if stale_person && !cleared_set.contains(ws) {
+        match rig.grants.purge_stale_workspace_records(ws) {
+          Ok(true) => {
+            cleared.push(ws)
+            cleared_set.set(ws, true)
+          }
+          Ok(false) => ()
+          Err(_) => {
+            match prev_rig_owners.get(ws) {
+              Some(old_sig) => failed_prev.set(ws, old_sig)
+              None => ()
+            }
+          }
+        }
+      }
+    }
+  }
+  prev_rig_owners.clear()
+  let cur_keys = cur.keys()
+  for i in 0..<cur_keys.length() {
+    let ws = cur_keys[i]
+    if !rig.grants.has_pending_clear(ws) {
+      match cur.get(ws) {
+        Some(sig) => prev_rig_owners.set(ws, sig)
+        None => ()
+      }
+    }
+  }
+  // Never advance `prev_rig_owners` for any workspace whose `clear_workspace` failed to persist (held or IoError).
+  let failed_keys = failed_prev.keys()
+  for i in 0..<failed_keys.length() {
+    let ws = failed_keys[i]
+    match failed_prev.get(ws) {
+      Some(old_sig) => prev_rig_owners.set(ws, old_sig)
+      None => ()
+    }
+  }
+  cleared
+}

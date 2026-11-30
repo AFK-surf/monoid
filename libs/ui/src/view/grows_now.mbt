@@ -108,6 +108,7 @@ fn Tree::laid_with_comes_at(
       j = self.nodes[j].parent
     }
   }
+  self.flush_soft_min()
   self.measuring = true
   self.laids = self.laids + 1
   @flex.compute(self.nodes[0].flex, width=self.last_w, height=self.last_h, round=false, reuse=true)

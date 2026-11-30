@@ -205,6 +205,12 @@ pub fn View::transition_gate(self : View) -> Bool {
 }
 
 ///|
+/// Whether any transition scope is currently active or held (fast check to avoid allocating `[]` in `transition_marked`).
+fn has_transition_marked() -> Bool {
+  transition_depth.val > 0 || !transition_held.val.is_empty()
+}
+
+///|
 /// The transitions told now, as the nodes each was said within (none where none is told): what a structure marked by
 /// a write now keeps, to be done in them as it is next run (Tree::structured_by), whenever that is.
 fn transition_marked() -> Array[Int] {

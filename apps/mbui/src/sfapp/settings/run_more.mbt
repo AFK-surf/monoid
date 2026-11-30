@@ -120,16 +120,18 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
         own += 1
       } else {
         let f = text(sv, "folder")
-        let mut at = None
-        for i in 0..<folders.length() {
-          if folders[i].0 == f {
-            at = Some(i)
-            break
+        if f != "" {
+          let mut at = None
+          for i in 0..<folders.length() {
+            if folders[i].0 == f {
+              at = Some(i)
+              break
+            }
           }
-        }
-        match at {
-          Some(i) => folders[i] = (f, folders[i].1 + 1)
-          None => folders.push((f, 1))
+          match at {
+            Some(i) => folders[i] = (f, folders[i].1 + 1)
+            None => folders.push((f, 1))
+          }
         }
       }
     }

@@ -98,11 +98,12 @@ test "chat_entry_policy covers all 14 Entry variants accurately" {
   assert_true(p_w1.live_role is ChatLiveRole::LiveWhenStarted)
   assert_false(chat_entry_policy(Entry::Working(ag_idle)).comes)
 
-  // Trailers: State, CacheCold, Archived, Feedback
+  // Trailers: State, CacheCold, MoveFailed, Archived, Feedback
   for
     e in [
       Entry::State("ok", "", ""),
       Entry::CacheCold("s1", "cold", "", false),
+      Entry::MoveFailed("st-2", "Cedar", "disk full", 100.0),
       Entry::Archived,
       Entry::Feedback,
     ] {
@@ -120,10 +121,11 @@ test "chat_entry_policy covers all 14 Entry variants accurately" {
   }
   assert_true(chat_entry_policy(Entry::State("", "", "")).hide_on_online_send)
   assert_true(chat_entry_policy(Entry::CacheCold("", "", "", false)).hide_on_online_send)
+  assert_false(chat_entry_policy(Entry::MoveFailed("", "", "", 0.0)).hide_on_online_send)
   assert_true(chat_entry_policy(Entry::Archived).hide_on_online_send)
   assert_false(chat_entry_policy(Entry::Feedback).hide_on_online_send)
 
-  // Key-based helpers align bidirectionally with policy table across all 14 Entry variants
+  // Key-based helpers align bidirectionally with policy table across all 15 Entry variants
   let all_entries : Array[Entry] = [
     Entry::Top,
     Entry::Older(""),
@@ -136,6 +138,7 @@ test "chat_entry_policy covers all 14 Entry variants accurately" {
     Entry::State("ok", "", ""),
     Entry::Working(ag_started),
     Entry::CacheCold("s1", "cold", "", false),
+    Entry::MoveFailed("st-2", "Cedar", "disk full", 100.0),
     Entry::Archived,
     Entry::Feedback,
     Entry::Foot,
@@ -252,6 +255,7 @@ test "Bug B regression: State, CacheCold, Archived, and Feedback rekey on predec
   let init_entries = base_entries.copy()
   init_entries.push(Entry::State("ok", "", ""))
   init_entries.push(Entry::CacheCold("s1", "cold", "", false))
+  init_entries.push(Entry::MoveFailed("st-2", "Cedar", "disk full", 100.0))
   init_entries.push(Entry::Archived)
   init_entries.push(Entry::Foot)
 
@@ -314,6 +318,7 @@ test "Bug B regression: State, CacheCold, Archived, and Feedback rekey on predec
   next_entries.push(Entry::Said(extra_msg))
   next_entries.push(Entry::State("ok", "", ""))
   next_entries.push(Entry::CacheCold("s1", "cold", "", false))
+  next_entries.push(Entry::MoveFailed("st-2", "Cedar", "disk full", 100.0))
   next_entries.push(Entry::Archived)
   next_entries.push(Entry::Foot)
   entries.set(next_entries)
@@ -323,10 +328,11 @@ test "Bug B regression: State, CacheCold, Archived, and Feedback rekey on predec
   let ks = @signals.untracked(bl.keys)
   assert_true(ks.contains("state:1"))
   assert_true(ks.contains("cache_cold:1"))
+  assert_true(ks.contains("move_failed:1"))
   assert_true(ks.contains("archived:1"))
   assert_true(ks.contains("feedback:1"))
   // Aliased keys resolve both row and slices properly
-  for ak in ["state:1", "cache_cold:1", "archived:1", "feedback:1"] {
+  for ak in ["state:1", "cache_cold:1", "move_failed:1", "archived:1", "feedback:1"] {
     assert_true(@signals.untracked(fn() { (bl.row)(ak) }) is Some(_))
     assert_eq(@signals.untracked(fn() { (bl.slices)(ak) }), 1)
   }

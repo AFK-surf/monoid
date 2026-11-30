@@ -1111,7 +1111,8 @@ export class StationsSync {
         const path = `/move?to=${encode(to)}${module === "" ? "" : `&module=${encode(module)}&limit=${page}${after === null ? "" : `&after=${encode(after)}`}`}`;
         const answer = yield* Effect.result(this.requests.call(link.addr, "GET", path, null, { quiet: true }));
         if (answer._tag === "Failure") {
-          if (answer.failure.status !== undefined && !link.memory.has(key)) {
+          // Record non-HTTP failures (timeouts, disconnects) too: `open_chat_move`'s `press_wait` relies on `stationMove` erroring out instead of hanging or silently canceling.
+          if (!link.memory.has(key)) {
             link.errors.set(key, answer.failure);
             this.onChange(address, "errors", key);
           }

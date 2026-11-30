@@ -596,3 +596,28 @@ test("a_chat_is_brought_whole_onto_the_device_for_its_outline_which_fills_in_by_
   assert.deepEqual([v(values, 1).count, v(values, 1).whole, v(values, 1).days[0].seqs[0]], [300, true, 1]);
   core.close();
 });
+
+test("station detail exposes legacyOrigin for legacy still.fail origins while stations list omits it", async () => {
+  const answers = base();
+  const mesh = (origin: string) => ({ state: "running", origin, station: "st", workspace: "W", workspaceId: "ws", name: "box", reached: true });
+  answers["GET /overview"] = { ...(answers["GET /overview"] as Record<string, unknown>), mesh: mesh("https://app.still.fail") };
+  const { host, core, push } = await started(answers);
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "station", scope: "ws", station: "ws/st" });
+  subscribe(core, ui, 2, { topic: "stations", scope: "ws" });
+  await host.settle();
+  const page = () => {
+    const x = core.inner.store.get({ topic: "station", scope: "ws", station: "ws/st" }) as Record<string, unknown> | Record<string, unknown>[];
+    return Array.isArray(x) ? x[0] : x;
+  };
+  const row = () => (core.inner.store.get({ topic: "stations", scope: "ws" }) as Record<string, unknown>[]).find((s) => s.station === "ws/st");
+  assert.equal(page()?.legacyOrigin, "https://app.still.fail");
+  assert.equal("legacyOrigin" in (row() ?? {}), false, "stations list row omits legacyOrigin");
+
+  // Once switched to monoid, legacyOrigin clears on the station detail topic.
+  answers["GET /overview"] = { ...(answers["GET /overview"] as Record<string, unknown>), mesh: mesh("https://app.monoid.build") };
+  push("overview", answers["GET /overview"]);
+  await host.time.pass(600);
+  assert.equal(page()?.legacyOrigin, undefined);
+  core.close();
+});

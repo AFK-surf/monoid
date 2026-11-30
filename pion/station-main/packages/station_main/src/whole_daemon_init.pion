@@ -17,6 +17,8 @@ import "station_sys"
 import "station_whole"
 
 fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Result[Unit, String] {
+  self.data_dir = ctx.data
+  self.sep = ctx.sep
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   let cfg = build_whole_core_config(ctx, now_secs)
   let verify_fn = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
@@ -43,6 +45,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     }
   })
   wire_whole_remote_callbacks(ctx, core)
+  let rig_recheck_dirty : Array[Bool] = [false]
+  wire_whole_rig_persistence(core, ctx.cloud, ctx.ops_fs, ctx.data, ctx.sep, ctx.self_pid, recheck_dirty=Some(rig_recheck_dirty))
   // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
   match core.config_file {
     Some(cfg_file) => {
@@ -679,6 +683,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   mcp_cb_cell[0] = Some(mcp_cb)
   let now0 = host_shim::now_ms()
   let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  let seen_devices_path = nodepath::join(ctx.sep, [station_cloud::mesh_dir(ctx.data, sep=ctx.sep), "seen-devices.json"])
+  let seen_devices = SeenDevices::open(ctx.ops_fs, seen_devices_path, ctx.self_pid, sep=ctx.sep)
   let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
   let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
   if station_sys::os_name() == "darwin" {
@@ -752,9 +758,13 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     serve: station_mesh::ServeEndpoint::new(),
     admin_conns: Map::new(),
     seen_members: seen_members,
+    seen_devices: seen_devices,
     admin_streams: Map::new(),
     proxy_streams: Map::new(),
     proxy_by_sock: Map::new(),
+    rig_recheck_dirty: rig_recheck_dirty,
+    next_grants_retry_ms: 0L,
+    prev_rig_owners: snapshot_rig_owners(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double()),
     drive_rpc_puts: Map::new(),
     rig_put_streams: Map::new(),
     w17e4d: W17e4dRuntime::new(),
@@ -778,6 +788,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     bg_sids: BgSidAllocator::new(),
     station_marks: station_marks,
     marks_write_seq: 0,
+    rig_meet_tracker: RigMeetTracker::new(),
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
@@ -1330,6 +1341,14 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
       ) {
         Ok(_) => {
           let _ = read_opened.fetch_add(1)
+          let flush_errs = attach_rig_adds_sqlite_persistence(ctx.rig_adds, st.core)
+          for fi in 0..<flush_errs.length() {
+            ctx.log("[rigs] " + flush_errs[fi])
+          }
+          rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
+          rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+          // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in once the predecessor is gone.
+          st.accounts_logins.restore_kiro_profiles(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
             Ok(_) => ()
             Err(e) => {
@@ -1339,6 +1358,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
             }
           }
           ctx.sync_rescue_trust_now()
+          let _ = sync_rig_workspace_memberships(ctx.cloud, st.core.rig, st.prev_rig_owners, (host_shim::wall_ms() / 1000L).to_double())
           st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)

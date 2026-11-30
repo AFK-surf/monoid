@@ -3557,6 +3557,35 @@ fn resolve_scoped_thread_id(
   }
 }
 
+/// Strictly resolve a thread ID that MUST belong to `session_key` (1:1 with Node `conversations.ts:215-227`
+/// `target(hub, key, to)` -> `hub.store.sessionThread(key, ch, ts)`). Used by `chat_post`, `chat_state`,
+/// and `chat_history` so one session can never post to, title, withdraw cards on, or mutate state of
+/// another session's conversation in the same workspace. (`chat_read` uses `resolve_scoped_thread_id`
+/// for same-workspace read-only access.)
+fn resolve_owned_thread_id(
+  st : station_store::Store,
+  session_key : String,
+  explicit_target : Option[String],
+  caller_ws : String,
+  home_ws : String,
+) -> Result[Int64, String] {
+  let tid = match resolve_scoped_thread_id(st, session_key, explicit_target, caller_ws, home_ws) {
+    Ok(id) => id
+    Err(e) => return Err(e)
+  }
+  match st.is_session_in_thread(tid, session_key) {
+    Ok(true) => Ok(tid)
+    Ok(false) => {
+      let label = match explicit_target {
+        Some(raw) if raw.trim().length() > 0 => raw.trim()
+        _ => tid.to_string()
+      }
+      Err(label + " is not a conversation of this session")
+    }
+    Err(e) => Err("is_session_in_thread failed: " + e.message)
+  }
+}
+
 fn thread_row_to_json(t : station_store::ThreadRow) -> base_codec::Json {
   base_codec::json_obj([
     ("id", base_codec::json_int64(t.id)),
@@ -3638,7 +3667,7 @@ fn WholeAgents::build_domain_handlers(
           if w_ts.length() == 0 {
             return station_tools::error_reply("withdraw must be your question's message ts")
           }
-          let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+          let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
             Ok(id) => id
             Err(e) => return station_tools::error_reply(e)
           }
@@ -3729,7 +3758,7 @@ fn WholeAgents::build_domain_handlers(
         if cleaned.length() == 0 {
           return station_tools::error_reply("title is empty")
         }
-        let tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
+        let tid = match resolve_owned_thread_id(st, session, mcp_arg_str(eff_args, "to"), caller_ws, home_ws) {
           Ok(id) => id
           Err(e) => return station_tools::error_reply(e)
         }
@@ -3961,7 +3990,7 @@ fn WholeAgents::build_domain_handlers(
         }
         None => ()
       }
-      let tid = match resolve_scoped_thread_id(st, session, to_raw_opt, caller_ws, home_ws) {
+      let tid = match resolve_owned_thread_id(st, session, to_raw_opt, caller_ws, home_ws) {
         Ok(id) => id
         Err(e) => return station_tools::error_reply(e)
       }
@@ -4328,9 +4357,19 @@ fn WholeAgents::build_domain_handlers(
         Ok(d) => d
         Err(e) => return station_tools::error_reply(e)
       }
-      let state_tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+      let explicit_to = mcp_arg_str(args, "to")
+      let has_explicit_to = match explicit_to {
+        Some(s) if s.trim().length() > 0 => true
+        _ => false
+      }
+      let state_tid = match resolve_owned_thread_id(st, session, explicit_to, caller_ws, home_ws) {
         Ok(id) => id
-        Err(_) => 0L
+        Err(e) => {
+          if has_explicit_to {
+            return station_tools::error_reply(e)
+          }
+          0L
+        }
       }
       // For `need_human`, require either `about` pointing to this session's own visible asking message
       // (not a human message, other agent's message, proposal, or closed/withdrawn card) or a pending answer card.
@@ -4458,9 +4497,16 @@ fn WholeAgents::build_domain_handlers(
       if tool == "chat_read" && target_opt.is_none() {
         return station_tools::error_reply("chat is required for chat_read")
       }
-      let tid = match resolve_scoped_thread_id(st, session, target_opt, caller_ws, home_ws) {
-        Ok(id) => id
-        Err(e) => return station_tools::error_reply(e)
+      let tid = if tool == "chat_history" {
+        match resolve_owned_thread_id(st, session, target_opt, caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
+      } else {
+        match resolve_scoped_thread_id(st, session, target_opt, caller_ws, home_ws) {
+          Ok(id) => id
+          Err(e) => return station_tools::error_reply(e)
+        }
       }
       let fetch_ids = if tool == "chat_history" { parse_str_array_field(args, "fetch") } else { [] }
       let fetched_json : Array[base_codec::Json] = []
@@ -7703,9 +7749,19 @@ pub fn WholeAgents::validate_and_persist_turn_state(
     Ok(d) => d
     Err(e) => return Err((false, e))
   }
-  let state_tid = match resolve_scoped_thread_id(st, session, mcp_arg_str(args, "to"), caller_ws, home_ws) {
+  let explicit_to = mcp_arg_str(args, "to")
+  let has_explicit_to = match explicit_to {
+    Some(s) if s.trim().length() > 0 => true
+    _ => false
+  }
+  let state_tid = match resolve_owned_thread_id(st, session, explicit_to, caller_ws, home_ws) {
     Ok(id) => id
-    Err(_) => 0L
+    Err(e) => {
+      if has_explicit_to {
+        return Err((false, e))
+      }
+      0L
+    }
   }
   let about_ts_opt : Option[String] = match mcp_arg_str(args, "about") {
     Some(s) => {

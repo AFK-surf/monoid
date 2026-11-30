@@ -2609,3 +2609,132 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
   assert_true(t_plain_off.query(Button, label=@sf.t("web-pages.security.joinShort")) is Some(_), msg="plain offline unprotected keeps header 加入安全模式 button")
   assert_eq(t_plain_off.audit(), [], msg="plain offline unprotected audit: " + t_plain_off.audit().join("; "))
 }
+
+///|
+test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dialog, calls station.switchToMonoid, and hides when cleared or offline" {
+  for (w, platform) in page_cases {
+    let legacy = Ref(true)
+    let asked : Array[(String, Json)] = []
+    let t = setting_tester(
+      Station("ws1/st1"),
+      w,
+      platform~,
+      h=1200.0,
+      ready=fn() { @settings.station_parts["ws1/st1"] = "settings" },
+      over=fn(base) {
+        {
+          ..base,
+          call: fn(name, params, done) {
+            if name == "station.switchToMonoid" {
+              asked.push((name, params))
+              legacy.val = false
+              @settings.fixture_changed()
+              done(Ok(Json::object({ "origin": Json::string("https://app.monoid.build") })))
+            } else {
+              (base.call)(name, params, done)
+            }
+          },
+          topic_read: fn(name, params) {
+            @settings.fixture_followed()
+            let r = (base.topic_read)(name, params)
+            if name == "station" && legacy.val {
+              match r.value {
+                Some(Object(m)) => {
+                  let copy = m.copy()
+                  copy["legacyOrigin"] = Json::string("https://app.still.fail")
+                  { ..r, value: Some(Json::object(copy)), version: r.version + 1 }
+                }
+                _ => r
+              }
+            } else {
+              r
+            }
+          },
+        }
+      },
+    )
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    assert_true(drawn_whole(t, "云端域名"), msg=at)
+    assert_true(drawn_whole(t, "app.still.fail"), msg=at)
+    assert_true(t.query(Button, label="切换为 monoid") is Some(_), msg=at)
+    assert_eq(t.audit(), [], msg=at + ": " + t.audit().join("; "))
+    t.click(Button, label="切换为 monoid")
+    t.run_for(@ui.move_most_ms)
+    assert_true(@sf.presenting(), msg=at)
+    assert_true(drawn_whole(t, "当前域名"), msg=at)
+    assert_true(drawn_whole(t, "切换后域名"), msg=at)
+    assert_true(drawn_whole(t, "app.monoid.build"), msg=at)
+    assert_eq(t.audit(), [], msg=at + " dialog: " + t.audit().join("; "))
+    let (bx, by, bw, bh) = t.get(Button, label="切换为 monoid").rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(asked.length(), 1, msg=at)
+    assert_eq(asked[0].0, "station.switchToMonoid", msg=at)
+    assert_eq(asked[0].1, { "station": "ws1/st1" }, msg=at)
+    assert_false(@sf.presenting(), msg=at)
+    assert_false(drawn_whole(t, "云端域名"), msg=at)
+  }
+  // Offline station hides 云端域名 even if legacyOrigin is cached; 1.3x narrow online passes audit.
+  let off = setting_tester(
+    Station("ws1/st1"),
+    390.0,
+    platform=2,
+    h=1200.0,
+    ready=fn() { @settings.station_parts["ws1/st1"] = "settings" },
+    over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          let r = (base.topic_read)(name, params)
+          if name == "station" {
+            match r.value {
+              Some(Object(m)) => {
+                let copy = m.copy()
+                copy["online"] = Json::boolean(false)
+                copy["legacyOrigin"] = Json::string("https://app.still.fail")
+                { ..r, value: Some(Json::object(copy)) }
+              }
+              _ => r
+            }
+          } else {
+            r
+          }
+        },
+      }
+    },
+  )
+  off.run_for(@ui.move_most_ms)
+  assert_true(off.find("云端域名") is None, msg="offline station hides switch row")
+  let narrow = setting_tester(
+    Station("ws1/st1"),
+    390.0,
+    platform=2,
+    h=1200.0,
+    ready=fn() { @settings.station_parts["ws1/st1"] = "settings" },
+    over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          let r = (base.topic_read)(name, params)
+          if name == "station" {
+            match r.value {
+              Some(Object(m)) => {
+                let copy = m.copy()
+                copy["legacyOrigin"] = Json::string("https://app.still.fail")
+                { ..r, value: Some(Json::object(copy)) }
+              }
+              _ => r
+            }
+          } else {
+            r
+          }
+        },
+      }
+    },
+  )
+  narrow.set_font_scale(1.3)
+  narrow.run_for(@ui.move_most_ms)
+  assert_true(drawn_whole(narrow, "云端域名"))
+  assert_eq(narrow.audit(), [], msg="1.3x narrow: " + narrow.audit().join("; "))
+}

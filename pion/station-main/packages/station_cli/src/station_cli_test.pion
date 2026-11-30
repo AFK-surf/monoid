@@ -562,6 +562,39 @@ test "status & lock: frozen snapshots (unjoined, running normal, unresponsive, c
   // lock status --workspace refused with exit 2
   let l_bad_usage = dispatch_cli(["lock", "status", "--workspace", "ws2", "--data", "/ok"], env, ports)
   assert_eq(l_bad_usage.exit_code, 2)
+
+  // `lock reset --person alice` asks the station's own process for room for one more of alice's: nothing let go
+  let entry = fn(sub : String, at : Int) -> String {
+    "{\"v\":1,\"ws\":\"person:" + sub + "\",\"seq\":0,\"prev\":null,\"at\":" + at.to_string() + ",\"kind\":\"genesis\",\"body\":{},\"sig\":{\"key\":\"k\",\"sig\":\"s\",\"alg\":\"Ed25519\"}}"
+  }
+  let chains = "{\"chains\":{\"ga1\":[" + entry("alice", 1) + "],\"ga2\":[" + entry("alice", 2) + "],\"gb1\":[" + entry("bob", 3) + "]},\"heard\":{\"ga1\":[\"ws\"],\"gb1\":[\"ws\"]}}"
+  let _ = mem.put_text("/ok/mesh/person-chains.json", chains)
+  let l_preset = dispatch_cli(["lock", "reset", "--person", "alice", "--data", "/ok"], env, ports)
+  assert_eq(l_preset.exit_code, 0)
+  assert_true(l_preset.stdout.contains("alice"))
+  assert_true(ports.fs.exists("/ok/mesh/person-reset.json"))
+  // asked twice: room for two
+  let _ = dispatch_cli(["lock", "reset", "--person", "alice", "--data", "/ok"], env, ports)
+  // a command's store grants nothing; the daemon's apply does, kept with the chains, none let go
+  let store = station_cloud::CloudStore::open("/ok", ports.cloud_fs)
+  assert_eq(store.person_room_of("alice"), 0)
+  assert_eq(store.apply_person_resets(), 2)
+  assert_eq(store.person_room_of("alice"), 2)
+  assert_true(!ports.fs.exists("/ok/mesh/person-reset.json"))
+  assert_true(!ports.fs.exists("/ok/mesh/person-reset.json.taking"))
+  let after = station_cloud::read_person_chains_doc("/ok", ports.cloud_fs)
+  assert_eq(after.chains.length(), 3)
+  assert_eq(station_cloud::CloudStore::open("/ok", ports.cloud_fs).person_room_of("alice"), 2)
+  // none of a person's kept: said so, nothing written
+  let l_pnone = dispatch_cli(["lock", "reset", "--person", "carol", "--data", "/ok"], env, ports)
+  assert_eq(l_pnone.exit_code, 0)
+  assert_true(l_pnone.stdout.contains("carol"))
+  // --person named with no value: usage, never the whole lock reset
+  assert_eq(dispatch_cli(["lock", "reset", "--person"], env, ports).exit_code, 2)
+  assert_eq(dispatch_cli(["lock", "reset", "--person", "--data", "/ok"], env, ports).exit_code, 2)
+  // --person with --workspace, or with status: usage
+  assert_eq(dispatch_cli(["lock", "reset", "--person", "a", "--workspace", "w", "--data", "/ok"], env, ports).exit_code, 2)
+  assert_eq(dispatch_cli(["lock", "status", "--person", "a", "--data", "/ok"], env, ports).exit_code, 2)
 }
 
 // ── 4. `enroll` tests (normal, token starting with `--`, `--lock`, `--rig`, `--join`, `--stay`) ──

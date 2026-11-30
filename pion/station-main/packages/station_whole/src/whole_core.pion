@@ -429,6 +429,9 @@ pub struct WholeCore {
   pub mut on_read_only_handover_change : Option[(Bool) -> Unit]
   pending_job_notices : Array[(String, String)]
   job_notify_ready : Array[Bool]
+  rig_can_migrate : Array[Bool]
+  rig_load_failed : Array[Bool]
+  sep : String
 }
 
 /// Synchronously updates `self.api.read_only_handover` and notifies any registered listener
@@ -447,7 +450,7 @@ fn build_rig_for_core(
   clock_ms : () -> Int64,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
   grants_read : () -> Option[String],
-  grants_write : (String) -> Unit,
+  grants_write : (String) -> Result[Unit, String],
   log_path : String,
   log_backend : station_rig::LogBackend,
   held_initial : Bool,
@@ -459,6 +462,26 @@ fn build_rig_for_core(
   let person_lock = config.rig_person_lock_id
   let rig_crypto = production_rig_crypto(verify_fn)
 
+  let running_chats = fn() -> Array[station_rig::RunningChat] {
+    let out : Array[station_rig::RunningChat] = []
+    let seen : Map[String, Bool] = Map::new()
+    let tasks = remote.list(room_id_opt=None)
+    for i in 0..<tasks.length() {
+      let t = tasks[i]
+      if !station_jobs::remote_task_is_done(t.state) && t.workspace.length() > 0 && t.source_station.length() > 0 && t.source_session.length() > 0 {
+        let key = t.workspace + "\u{0000}" + t.source_station + "\u{0000}" + t.source_session
+        if !seen.contains(key) {
+          seen.set(key, true)
+          out.push(station_rig::RunningChat::{
+            workspace: t.workspace,
+            station: t.source_station,
+            session: t.source_session,
+          })
+        }
+      }
+    }
+    out
+  }
   let grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
     read_text: grants_read,
     write_text: grants_write,
@@ -499,7 +522,7 @@ fn build_rig_for_core(
     stop: fn(ws : String, peer : String, sess : String) -> Unit {
       let _ = remote.cancel_session_tasks(ws, peer, sess, clock_ms())
     },
-    running: fn() -> Array[station_rig::RunningChat] { [] },
+    running: running_chats,
     ended: fn(_e : station_rig::Ended) -> Unit { () },
     cut: fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { () },
     changed: fn(_ws : String) -> Unit { () },
@@ -521,10 +544,14 @@ fn build_rig_for_core(
           None
         }
       },
-      on_pending_lock: fn(_ws : String, _hash : String) -> Unit { () },
-      on_full_pending: fn(_ws : String, _at : Int64) -> Unit { () },
-      on_join: fn(_ws : String, _name : String, _owner : Option[String], _token : String) -> Result[station_rig::JoinResult, String] {
-        Err("join not wired in WholeCore")
+      on_pending_lock: fn(_ws : String, _hash : String) -> Result[Unit, String] {
+        Err("rig.added persistence not wired in WholeCore")
+      },
+      on_full_pending: fn(_ws : String, _at : Int64) -> Result[Unit, String] {
+        Err("rig.full persistence not wired in WholeCore")
+      },
+      on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
+        Err("rig.join requires live control-plane enrollment")
       },
       reach_device: fn(_dev : station_rig::Device) -> Result[() -> Unit, String] {
         Err("device tunneling not enabled")
@@ -532,12 +559,149 @@ fn build_rig_for_core(
       stop_session: fn(ws : String, peer : String, sess : String) -> Unit {
         let _ = remote.cancel_session_tasks(ws, peer, sess, clock_ms())
       },
-      running: fn() -> Array[station_rig::RunningChat] { [] },
+      running: running_chats,
     },
   )
   rig.pure_rig = false
   rig.devices_enabled = false
   rig
+}
+
+/// Canonical rig grants file path (`<data>/rig/grants.json`), matching pure-rig (`station_cloud::rig_grants_path`)
+/// and Node (`station/src/rig/module.ts:89`).
+pub fn rig_grants_file_path(data_dir : String, sep : String = "/") -> String {
+  nodepath::join(sep, [nodepath::join(sep, [data_dir, "rig"]), "grants.json"])
+}
+
+/// Legacy mixed-mode grants path (`<data>/rig-grants.json`) kept only for smooth one-way migration.
+pub fn legacy_rig_grants_file_path(data_dir : String, sep : String = "/") -> String {
+  nodepath::join(sep, [data_dir, "rig-grants.json"])
+}
+
+/// Parse `mtime_ms` (column 3, 0-indexed) from `station_sys::stat_raw`'s pipe-delimited output
+/// (`kind|size|exec|mtime_ms|dev|ino|mode|uid`, `station_sys.c:7939`).
+pub fn parse_stat_raw_mtime_ms(raw : String) -> Option[Int64] {
+  let parts = split_pipe_fields(raw)
+  if parts.length() < 4 {
+    return None
+  }
+  let s = parts[3].trim()
+  if s.length() == 0 {
+    return None
+  }
+  let bs = s.to_bytes()
+  let mut idx = 0
+  if (bs[0].to_int() & 0xFF) == 45 {
+    if bs.length() == 1 {
+      return None
+    }
+    idx = 1
+  }
+  while idx < bs.length() {
+    let c = bs[idx].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return None
+    }
+    idx = idx + 1
+  }
+  Some(parse_i64_dec(s))
+}
+
+/// Strict outcome for reading a rig grants file, separating ENOENT (`Missing`) from real I/O errors (`IoErr`).
+pub enum RigGrantsReadOutcome {
+  Missing
+  Loaded(Bytes)
+  IoErr(String)
+}
+
+/// Classify the result of removing a migrated legacy grants file:
+/// ONLY `unlinked == true` OR `stat_res == Err(-2)` (`ENOENT`) counts as removed (`Ok(())`).
+/// Any other error (`EACCES` -3, `EISDIR` -4, `EIO` -1) or existing file (`Ok(_)`) fails closed with actionable guidance.
+pub fn classify_legacy_remove_result(
+  unlinked : Bool,
+  stat_res : Result[String, Int],
+  path : String,
+) -> Result[Unit, String] {
+  if unlinked {
+    return Ok(())
+  }
+  match stat_res {
+    Err(code) if code == -2 => Ok(())
+    _ => Err("failed to remove legacy rig grants file: " + path + "; remove it manually and retry")
+  }
+}
+
+/// Single OS-backed `RigGrantsStore` shared by both mixed-mode (`WholeCore`) and pure-rig (`rig_daemon`).
+/// Uses `station_sys::read_file_strict` so `ENOENT` (`Missing`) is never confused with `EACCES`/`EISDIR`/`EIO`.
+pub fn open_os_rig_grants_store(data_dir : String, sep : String = "/") -> station_rig::RigGrantsStore {
+  let rig_dir = nodepath::join(sep, [data_dir, "rig"])
+  let canonical = rig_grants_file_path(data_dir, sep=sep)
+  let legacy = legacy_rig_grants_file_path(data_dir, sep=sep)
+  station_rig::RigGrantsStore::{
+    canonical_path: canonical,
+    legacy_path: legacy,
+    read_fn: fn(p : String) -> station_rig::RigGrantsReadOutcome {
+      match station_sys::read_file_strict(p) {
+        Ok(b) => station_rig::RigGrantsReadOutcome::Loaded(b)
+        Err(station_sys::StrictReadErr::NotFound) => station_rig::RigGrantsReadOutcome::Missing
+        Err(station_sys::StrictReadErr::PermissionDenied) => station_rig::RigGrantsReadOutcome::IoErr("EACCES")
+        Err(station_sys::StrictReadErr::TooLarge) => station_rig::RigGrantsReadOutcome::IoErr("EFBIG")
+        Err(station_sys::StrictReadErr::Other) => station_rig::RigGrantsReadOutcome::IoErr("EIO")
+      }
+    },
+    write_fn: fn(p : String, b : Bytes) -> Result[Unit, String] {
+      if !station_sys::mkdir_p(rig_dir) {
+        return Err("mkdir rig dir failed")
+      }
+      if station_sys::write_file_atomic(p, b, mode=384) {
+        Ok(())
+      } else {
+        Err("write_file_atomic failed")
+      }
+    },
+    remove_fn: fn(p : String) -> Result[Unit, String] {
+      let unlinked = station_sys::unlink(p)
+      if unlinked {
+        Ok(())
+      } else {
+        classify_legacy_remove_result(false, station_sys::stat_raw_err(p), p)
+      }
+    },
+    mtime_fn: fn(p : String) -> Option[Int64] {
+      match station_sys::stat_raw(p) {
+        Some(raw) => parse_stat_raw_mtime_ms(raw)
+        None => None
+      }
+    },
+  }
+}
+
+/// Read `<data>/rig/grants.json` with fail-closed error handling, strict JSON validation,
+/// and per-workspace revocation-preserving one-way migration via `station_rig::RigGrantsStore`.
+pub fn resolve_and_read_rig_grants(
+  data_dir : String,
+  sep : String,
+  read_fn : (String) -> RigGrantsReadOutcome,
+  write_fn : (String, Bytes) -> Result[Unit, String],
+  remove_fn : (String) -> Result[Unit, String],
+  mtime_fn : (String) -> Option[Int64],
+  migrate : Bool = true,
+) -> Result[Option[String], String] {
+  let store = station_rig::RigGrantsStore::{
+    canonical_path: rig_grants_file_path(data_dir, sep=sep),
+    legacy_path: legacy_rig_grants_file_path(data_dir, sep=sep),
+    read_fn: fn(p : String) -> station_rig::RigGrantsReadOutcome {
+      match read_fn(p) {
+        RigGrantsReadOutcome::Missing => station_rig::RigGrantsReadOutcome::Missing
+        RigGrantsReadOutcome::Loaded(b) => station_rig::RigGrantsReadOutcome::Loaded(b)
+        RigGrantsReadOutcome::IoErr(m) => station_rig::RigGrantsReadOutcome::IoErr(m)
+      }
+    },
+    write_fn: write_fn,
+    remove_fn: remove_fn,
+    mtime_fn: mtime_fn,
+  }
+  store.load_and_migrate(migrate, station_rig::default_rig_crypto().lock_crypto)
 }
 
 /// Pure dependency-injected `WholeCore` constructor (zero OS or SQLite FFI references,
@@ -696,7 +860,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
     clock_ms,
     verify_fn,
     fn() -> Option[String] { None },
-    fn(_s : String) -> Unit { () },
+    fn(_s : String) -> Result[Unit, String] { Ok(()) },
     config.data_dir + "/rig-commands.jsonl",
     station_rig::MemLogFs::new().backend(),
     held_rig,
@@ -726,6 +890,9 @@ pub fn WholeCore::init_pre_handover_with_deps(
     on_read_only_handover_change: None,
     pending_job_notices: [],
     job_notify_ready: [false],
+    rig_can_migrate: [true],
+    rig_load_failed: [false],
+    sep: "/",
   }
 }
 
@@ -915,13 +1082,16 @@ pub fn WholeCore::init_pre_handover(
     }
     let _ = deliver_job_notice_to_session(store, agents, session_key, notice_text)
   }
-  let grants_path = nodepath::join(sep, [config.data_dir, "rig-grants.json"])
   let log_path = nodepath::join(sep, [config.data_dir, "rig-commands.jsonl"])
   let log_backend = if use_mem_rig_log {
     station_rig::MemLogFs::new().backend()
   } else {
     os_command_log_backend()
   }
+  let rig_can_migrate : Array[Bool] = [false]
+  let rig_load_failed : Array[Bool] = [false]
+  let grants_store = open_os_rig_grants_store(config.data_dir, sep=sep)
+  let lock_crypto = station_rig::default_rig_crypto().lock_crypto
   let rig = build_rig_for_core(
     config,
     remote,
@@ -929,22 +1099,33 @@ pub fn WholeCore::init_pre_handover(
     verify_fn,
     fn() -> Option[String] {
       if use_mem_rig_log {
+        rig_load_failed[0] = false
         return None
       }
-      match station_sys::read_file_strict(grants_path) {
-        Ok(b) => Some(b.to_string())
-        Err(_) => None
+      match grants_store.load_and_migrate(rig_can_migrate[0], lock_crypto) {
+        Ok(text_opt) => {
+          rig_load_failed[0] = false
+          text_opt
+        }
+        Err(_) => {
+          rig_load_failed[0] = true
+          None
+        }
       }
     },
-    fn(text : String) -> Unit {
-      if !use_mem_rig_log {
-        let _ = station_sys::write_file_atomic(grants_path, text.to_bytes(), mode=384)
+    fn(text : String) -> Result[Unit, String] {
+      if use_mem_rig_log {
+        return Ok(())
       }
+      grants_store.save_text(text)
     },
     log_path,
     log_backend,
     true,
   )
+  if rig_load_failed[0] {
+    rig.grants.load_failed = true
+  }
   WholeCore::{
     config: config,
     config_file: cfg_opt,
@@ -967,6 +1148,9 @@ pub fn WholeCore::init_pre_handover(
     on_read_only_handover_change: None,
     pending_job_notices: pending_job_notices,
     job_notify_ready: job_notify_ready,
+    rig_can_migrate: rig_can_migrate,
+    rig_load_failed: rig_load_failed,
+    sep: sep,
   }
 }
 
@@ -1252,10 +1436,32 @@ pub fn WholeCore::open_after_predecessor_gone(
   // Only after EVERY step succeeds do we lift the read-only handover, MCP readiness & Rig held barriers!
   // Note: `job_notify_ready` stays `false` until the daemon finishes live runner adoption,
   // orphan open-turn recovery, and carried prompt restoration, then calls `release_job_notices()`.
+  self.rig_can_migrate[0] = true
   self.rig.grants.reload()
+  if self.rig_load_failed[0] {
+    self.rig.grants.load_failed = true
+  }
   self.set_read_only_handover(false)
   self.ready = true
   Ok(())
+}
+
+/// Retry strict loading of `<data>/rig/grants.json` after a transient startup/handover I/O failure.
+/// Clears `load_failed` ONLY when strict read AND JSON validation succeed.
+pub fn WholeCore::try_recover_rig_grants(self : WholeCore) -> Bool {
+  if !self.rig.grants.load_failed || self.rig.grants.held() {
+    return false
+  }
+  let store = open_os_rig_grants_store(self.config.data_dir, sep=self.sep)
+  let lc = station_rig::default_rig_crypto().lock_crypto
+  if self.rig.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] {
+    store.load_and_migrate(self.rig_can_migrate[0], lc)
+  }) {
+    self.rig_load_failed[0] = false
+    true
+  } else {
+    false
+  }
 }
 
 /// Dispatch an authenticated peer RPC with strict `MixedRig` workspace isolation and REAL

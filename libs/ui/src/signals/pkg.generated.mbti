@@ -88,7 +88,17 @@ pub fn[T] optimistic_by(() -> T, same~ : (T, T) -> Bool, loc~ : SourceLoc) -> Op
 #callsite(autofill(loc))
 pub fn[T] optimistic_ref(() -> T, loc~ : SourceLoc) -> Optimistic[T]
 
+pub fn pop_owner(Int32) -> Unit
+
+pub fn push_lazy_owner((Int32) -> ReactiveNode?, Int32) -> Int32
+
+pub fn push_owner(ReactiveNode?) -> Int32
+
 pub fn rest(ReactiveNode) -> () -> Unit
+
+pub fn scope_new() -> ReactiveNode
+
+pub fn scope_stop(ReactiveNode) -> Unit
 
 pub fn set_active_sub(ReactiveNode?) -> ReactiveNode?
 

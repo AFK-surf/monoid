@@ -182,10 +182,10 @@ pub fn key_fs_from_ops(
 
 // ── Shared CLI usage & formatting helpers ──
 
-pub let CLI_VALUED_FLAGS : Array[String] = ["--data", "--provider", "--lock", "--rig", "--workspace"]
+pub let CLI_VALUED_FLAGS : Array[String] = ["--data", "--provider", "--lock", "--rig", "--workspace", "--person"]
 
 pub fn cli_usage() -> String {
-  "usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID] | heap | [-C <repo>] worktree <args> | admin ..."
+  "usage: stillfail-station run --app DIR [--port N] [--data DIR] | enroll <cloud> <token> [--provider stillfail|comma] [--lock HASH] [--rig HASH] [--join | --stay] | status | id | channel [stable|beta] | update [--beta|--stable] --app DIR | lock status | lock reset [--workspace ID | --person ACCOUNT] | heap | [-C <repo>] worktree <args> | admin ..."
 }
 
 pub fn cli_ascii_lower(s : String) -> String {
