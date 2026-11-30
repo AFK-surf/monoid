@@ -2741,6 +2741,114 @@ fn job_state_from_str(s : String) -> station_jobs::JobState {
   }
 }
 
+fn job_record_is_active_for_relaunch(state : station_jobs::JobState) -> Bool {
+  match state {
+    station_jobs::JobState::Running => true
+    station_jobs::JobState::Stopping => true
+    _ => false
+  }
+}
+
+fn apply_job_ended(
+  rec : station_jobs::JobRecord,
+  state_str : String,
+  exit_code_opt : Option[Int],
+  now_ms : Int64,
+) -> Unit {
+  rec.state = job_state_from_str(state_str)
+  rec.pgid = None
+  rec.exit_code = exit_code_opt
+  rec.ended_at = Some(now_ms)
+}
+
+fn apply_job_spawned(
+  rec : station_jobs::JobRecord,
+  pgid : Int,
+  spawned_at_ms : Int64,
+  restarted : Bool,
+) -> Unit {
+  rec.pgid = Some(pgid)
+  rec.start_time_ms = Some(spawned_at_ms)
+  rec.ran_at = Some(spawned_at_ms)
+  if restarted {
+    rec.restarts = rec.restarts + 1
+  }
+  rec.state = station_jobs::JobState::Running
+}
+
+fn recorded_groups_from_jobs_with(
+  bridge_procs : Map[String, HostedJobProc],
+  jobs : station_jobs::JobManager,
+  probe_group_alive : (Int) -> Bool,
+) -> Array[base_codec::Json] {
+  // Include both live child handles and active persisted jobs loaded from SQLite (e.g. across handover),
+  // with `"ours"` verified via `JobManager::still_ours` so `#jobs` `relaunch()` follows surviving
+  // process groups instead of double-spawning them. Historical exited/stopped/failed jobs are excluded
+  // so Pass 3 never kills unrelated/reused groups and stale rows never shadow a live job on the same pgid.
+  let out : Array[base_codec::Json] = []
+  let seen : Map[Int, Bool] = Map::new()
+  let keys = bridge_procs.keys()
+  for i in 0..<keys.length() {
+    match bridge_procs.get(keys[i]) {
+      Some(jp) => {
+        if jp.pgid > 0 && !seen.contains(jp.pgid) {
+          seen.set(jp.pgid, true)
+          // Live child handle spawned by this daemon instance (not a persisted PID from a prior run),
+          // so process-group liveness probe alone suffices without start-time comparison.
+          let ours = probe_group_alive(jp.pgid)
+          let label = match jobs.get(jp.job_id) {
+            Some(rec) => rec.name
+            None => jp.job_id
+          }
+          out.push(
+            base_codec::json_obj([
+              ("id", base_codec::json_str(jp.job_id)),
+              ("pgid", base_codec::json_int(jp.pgid)),
+              ("label", base_codec::json_str(label)),
+              ("ours", base_codec::json_bool(ours)),
+            ]),
+          )
+        }
+      }
+      None => ()
+    }
+  }
+  let all = jobs.list(None)
+  for i in 0..<all.length() {
+    let rec = all[i]
+    if !job_record_is_active_for_relaunch(rec.state) {
+      continue
+    }
+    match rec.pgid {
+      Some(pgid) => {
+        if pgid > 0 && !seen.contains(pgid) {
+          seen.set(pgid, true)
+          let ours = jobs.still_ours(rec, pgid)
+          out.push(
+            base_codec::json_obj([
+              ("id", base_codec::json_str(rec.id)),
+              ("pgid", base_codec::json_int(pgid)),
+              ("label", base_codec::json_str(rec.name)),
+              ("ours", base_codec::json_bool(ours)),
+            ]),
+          )
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn recorded_groups_from_jobs(
+  bridge_procs : Map[String, HostedJobProc],
+  jobs : station_jobs::JobManager,
+) -> Array[base_codec::Json] {
+  recorded_groups_from_jobs_with(bridge_procs, jobs, fn(pgid : Int) -> Bool {
+    !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid, 0, true))
+  })
+}
+
 fn build_jobs_host_ports(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2773,9 +2881,7 @@ fn build_jobs_host_ports(
         }
         match st.core.agents.jobs.get(jid) {
           Some(rec) => {
-            rec.state = job_state_from_str(state_str)
-            rec.exit_code = exit_code_opt
-            rec.ended_at = Some(host_shim::wall_ms())
+            apply_job_ended(rec, state_str, exit_code_opt, host_shim::wall_ms())
             let _ = st.core.store.update_job_state(rec)
           }
           None => ()
@@ -3067,50 +3173,7 @@ fn build_jobs_host_ports(
       reply(Ok(base_codec::json_null()))
     },
     recorded_groups: fn(reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
-      // Include both live child handles and persisted jobs loaded from SQLite (e.g. across handover),
-      // with `"ours"` verified via `JobManager::still_ours` so `#jobs` `relaunch()` follows surviving
-      // process groups instead of double-spawning them.
-      let out : Array[base_codec::Json] = []
-      let seen : Map[Int, Bool] = Map::new()
-      let keys = bridge.job_procs_by_id.keys()
-      for i in 0..<keys.length() {
-        match bridge.job_procs_by_id.get(keys[i]) {
-          Some(jp) => {
-            if jp.pgid > 0 && !seen.contains(jp.pgid) {
-              seen.set(jp.pgid, true)
-              let ours = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(jp.pgid, 0, true))
-              out.push(
-                base_codec::json_obj([
-                  ("id", base_codec::json_str(jp.job_id)),
-                  ("pgid", base_codec::json_int(jp.pgid)),
-                  ("ours", base_codec::json_bool(ours)),
-                ]),
-              )
-            }
-          }
-          None => ()
-        }
-      }
-      let all = st.core.agents.jobs.list(None)
-      for i in 0..<all.length() {
-        let rec = all[i]
-        match rec.pgid {
-          Some(pgid) => {
-            if pgid > 0 && !seen.contains(pgid) {
-              seen.set(pgid, true)
-              let ours = st.core.agents.jobs.still_ours(rec, pgid)
-              out.push(
-                base_codec::json_obj([
-                  ("id", base_codec::json_str(rec.id)),
-                  ("pgid", base_codec::json_int(pgid)),
-                  ("ours", base_codec::json_bool(ours)),
-                ]),
-              )
-            }
-          }
-          None => ()
-        }
-      }
+      let out = recorded_groups_from_jobs(bridge.job_procs_by_id, st.core.agents.jobs)
       reply(Ok(base_codec::json_arr(out)))
     },
     signal: fn(
@@ -3125,7 +3188,7 @@ fn build_jobs_host_ports(
     },
     spawn_job: fn(
       job_id : String,
-      _restarted : Bool,
+      restarted : Bool,
       _extra : base_codec::Json,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
@@ -3164,9 +3227,11 @@ fn build_jobs_host_ports(
       match station_sys::proc_spawn(ev_id, opts) {
         Ok(child) => {
           let pgid = child.pid
-          rec.pgid = Some(pgid)
-          rec.start_time_ms = station_sys::proc_start_time_ms(pgid)
-          rec.state = station_jobs::JobState::Running
+          let spawned_at = match station_sys::proc_start_time_ms(pgid) {
+            Some(t) => t
+            None => host_shim::wall_ms()
+          }
+          apply_job_spawned(rec, pgid, spawned_at, restarted)
           let _ = st.core.store.update_job_state(rec)
           let init_off = match station_sys::lstat_raw(rec.log_path) {
             Some(raw) => parse_stat_size(raw)

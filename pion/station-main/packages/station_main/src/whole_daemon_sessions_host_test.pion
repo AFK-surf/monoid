@@ -696,3 +696,190 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     "live handle after SIGKILL without ProcExit fails closed",
   )
 }
+
+test "sessions_host: recorded_groups excludes ended jobs and persists restarted ran_at across handover" {
+  let tmp_root = "/virtual/sf-sh-jobs-relaunch"
+  let mock_fs = station_jobs::FsPort::{
+    sep: "/",
+    lstat: fn(_p : String) -> Option[station_jobs::FsStat] { None },
+    lstat_err: None,
+    stat: fn(_p : String) -> Option[station_jobs::FsStat] { None },
+    read_dir: fn(_p : String) -> Option[Array[String]] { Some([]) },
+    read_file: fn(_p : String) -> Option[String] { None },
+    read_bytes: fn(_p : String) -> Option[Bytes] { None },
+    read_range: fn(_p : String, _off : Int64, _len : Int64) -> Option[Bytes] { None },
+    write_file: fn(_p : String, _s : String) -> Bool { true },
+    write_bytes: fn(_p : String, _b : Bytes) -> Bool { true },
+    write_file_mode: fn(_p : String, _b : Bytes, _m : Int, _a : Bool) -> Bool { true },
+    append_file: fn(_p : String, _s : String) -> Bool { true },
+    truncate_in_place: fn(_p : String) -> Bool { true },
+    rename: fn(_a : String, _b : String) -> Bool { true },
+    remove_file: fn(_p : String) -> Bool { true },
+    rmdir: fn(_p : String) -> Bool { true },
+    remove_dir_all: fn(_p : String) -> Bool { true },
+    mkdir_p: fn(_p : String) -> Bool { true },
+    readlink: fn(_p : String) -> Option[String] { None },
+    realpath: fn(p : String) -> Option[String] { Some(p) },
+    chmod: fn(_p : String, _m : Int) -> Bool { true },
+    clone_file: None,
+    exists: fn(_p : String) -> Bool { false },
+    now_ms: fn() -> Int64 { 101000L },
+  }
+
+  let make_mock_backend = fn(start_times : Map[Int, Int64], alive_pgids : Map[Int, Bool]) -> station_jobs::ProcBackend {
+    station_jobs::ProcBackend::{
+      spawn_proc: fn(_ev : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+        Err("unused in unit test")
+      },
+      kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+      close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+      kill_pid: fn(pid : Int, _sig : Int, _group : Bool) -> Int {
+        if alive_pgids.contains(pid) {
+          0
+        } else {
+          -3 // ESRCH
+        }
+      },
+      proc_start_time_ms: fn(pid : Int) -> Option[Int64] { start_times.get(pid) },
+      base_env: fn() -> Array[String] { [] },
+      random_token: fn() -> Result[String, String] { Ok("tok") },
+    }
+  }
+
+  let mk_rec = fn(
+    id : String,
+    name : String,
+    state : station_jobs::JobState,
+    pgid : Option[Int],
+    started_at : Int64,
+    ran_at : Option[Int64],
+  ) -> station_jobs::JobRecord {
+    station_jobs::JobRecord::{
+      id: id,
+      session: "chat:c-test",
+      name: name,
+      command: "sleep 30",
+      cwd: tmp_root,
+      port: None,
+      token: "tok-" + id,
+      state: state,
+      pgid: pgid,
+      start_time_ms: ran_at,
+      exit_code: None,
+      started_at: started_at,
+      ended_at: None,
+      restarts: 0,
+      log_path: tmp_root + "/" + id + ".log",
+      watch: false,
+      queued: false,
+      screen: false,
+      small: false,
+      ran_at: ran_at,
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+  }
+
+  // 1. Historical exited job: `apply_job_ended` must clear `pgid`, record exit_code & ended_at.
+  let stale_rec = mk_rec("j-old-exited", "old-job", station_jobs::JobState::Running, Some(4001), 1000L, Some(1000L))
+  apply_job_ended(stale_rec, "exited", Some(0), 2000L)
+  sh_t_assert(stale_rec.pgid is None, "apply_job_ended must clear pgid")
+  sh_t_assert(stale_rec.exit_code == Some(0), "apply_job_ended records exit_code")
+  sh_t_assert(stale_rec.ended_at == Some(2000L), "apply_job_ended records ended_at")
+
+  // 2. Restarted job: originally started at 1000L, restarted much later at 100_000L on pgid 4001.
+  //    `apply_job_spawned(..., restarted=true)` must update `ran_at`, `start_time_ms`, and `restarts`.
+  let live_rec = mk_rec("j-restarted", "svc-live", station_jobs::JobState::Running, Some(3001), 1000L, Some(1000L))
+  apply_job_spawned(live_rec, 4001, 100000L, true)
+  sh_t_assert(live_rec.restarts == 1, "restarted spawn increments restarts")
+  sh_t_assert(live_rec.ran_at == Some(100000L), "restarted spawn updates ran_at")
+  sh_t_assert(live_rec.start_time_ms == Some(100000L), "restarted spawn updates start_time_ms")
+
+  // Simulate SQLite store round-trip across S2 handover via `station_whole::job_record_from_store` + `adopt_from_store`.
+  let store_row = station_store::JobRecord::{
+    id: live_rec.id,
+    session_key: live_rec.session,
+    name: live_rec.name,
+    command: live_rec.command,
+    cwd: live_rec.cwd,
+    port: None,
+    token: live_rec.token,
+    state: "running",
+    pgid: match live_rec.pgid {
+      Some(p) => Some(p.to_int64())
+      None => None
+    },
+    exit_code: None,
+    started_at: live_rec.started_at,
+    ended_at: None,
+    restarts: live_rec.restarts.to_int64(),
+    log: live_rec.log_path,
+    watch: false,
+    queued: Some(0L),
+    screen: Some(0L),
+    size: None,
+    small: Some(0L),
+    ran_at: live_rec.ran_at,
+  }
+  let hydrated = station_whole::job_record_from_store(store_row)
+  sh_t_assert(hydrated.restarts == 1, "hydrated job preserves restarts == 1")
+  sh_t_assert(hydrated.pgid == Some(4001), "hydrated job preserves pgid == 4001")
+  sh_t_assert(hydrated.start_time_ms == Some(100000L), "hydrated job restores start_time_ms from ran_at")
+
+  let start_times : Map[Int, Int64] = Map::new()
+  start_times.set(4001, 100050L) // within 5000ms of ran_at=100000L, far from started_at=1000L
+  start_times.set(4002, 100000L)
+  let alive_pgids : Map[Int, Bool] = Map::new()
+  alive_pgids.set(4001, true)
+  alive_pgids.set(4002, true)
+  let jobs2 = station_jobs::JobManager::new(
+    tmp_root,
+    mock_fs,
+    make_mock_backend(start_times, alive_pgids),
+    "http://127.0.0.1:0/job-notify",
+    fn(_id : String, _t : String) -> Unit { () },
+    fn(_r : station_jobs::JobRecord) -> Unit { () },
+  )
+  // Inject historical terminal records (Exited/Stopped/Failed) with colliding pgid=4001 AHEAD of `j-restarted`
+  // to verify they are excluded and never shadow the active job.
+  let colliding_exited = mk_rec("j-ended-mem", "ended-mem", station_jobs::JobState::Exited, Some(4001), 1000L, Some(1000L))
+  let colliding_stopped = mk_rec("j-stopped-mem", "stopped-mem", station_jobs::JobState::Stopped, Some(4001), 1000L, Some(1000L))
+  let colliding_failed = mk_rec("j-failed-mem", "failed-mem", station_jobs::JobState::Failed, Some(4001), 1000L, Some(1000L))
+  for rec in [colliding_exited, colliding_stopped, colliding_failed] {
+    jobs2.jobs.set(rec.id, rec)
+    jobs2.job_ids.push(rec.id)
+  }
+  sh_t_assert(jobs2.adopt_from_store(hydrated, 101000L), "adopt_from_store adopts restarted running job")
+  let stopping_rec = mk_rec("j-stopping", "svc-stopping", station_jobs::JobState::Stopping, Some(4002), 100000L, Some(100000L))
+  sh_t_assert(jobs2.adopt_from_store(stopping_rec, 101000L), "adopt_from_store adopts stopping job")
+
+  // Verify live bridge_procs entry takes precedence on pgid dedup and resolves label from jobs2.
+  let bridge_procs : Map[String, HostedJobProc] = Map::new()
+  bridge_procs.set(
+    "j-stopping",
+    HostedJobProc::{
+      job_id: "j-stopping",
+      ev_id: 1L,
+      pgid: 4002,
+      started_at_ms: 100000L,
+      log_path: tmp_root + "/j-stopping.log",
+      log_offset: 0L,
+      child: station_sys::ChildProcess::{ handle: 0L, pid: 4002 },
+    },
+  )
+  let groups = recorded_groups_from_jobs_with(bridge_procs, jobs2, fn(pgid : Int) -> Bool {
+    alive_pgids.contains(pgid)
+  })
+  sh_t_assert(groups.length() == 2, "recorded_groups must exclude ended jobs and deduplicate active jobs")
+  let g0 = groups[0]
+  sh_t_assert(sh_json_str(g0, "id") == "j-stopping", "bridge_procs entry emitted first")
+  sh_t_assert(sh_json_str(g0, "label") == "svc-stopping", "bridge_procs entry resolves job name label")
+  sh_t_assert(sh_json_int(g0, "pgid") == 4002, "bridge_procs entry pgid")
+  sh_t_assert(sh_json_bool(g0, "ours", false), "live bridge_procs entry verified via probe_group_alive")
+  let g1 = groups[1]
+  sh_t_assert(sh_json_str(g1, "id") == "j-restarted", "active restarted job id reported")
+  sh_t_assert(sh_json_str(g1, "label") == "svc-live", "active restarted job label reported")
+  sh_t_assert(sh_json_int(g1, "pgid") == 4001, "active restarted job pgid reported")
+  sh_t_assert(sh_json_bool(g1, "ours", false), "restarted job must verify ours=true via persisted ran_at")
+}

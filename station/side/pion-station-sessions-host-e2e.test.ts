@@ -22,7 +22,7 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,10 +67,33 @@ function isGroupAlive(pgid: number): boolean {
   }
 }
 
-function collectRunnerPids(dataDir: string): number[] {
+function readProcCmdline(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 1) return null;
+  if (process.platform === "linux") {
+    try {
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+    } catch {
+      return null;
+    }
+  }
+  const r = spawnSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+  if (r.status !== 0) return null;
+  const out = r.stdout.trim();
+  return out.length > 0 ? out : null;
+}
+
+function collectOwnedRunnerTargets(dataDir: string, ownedDirs: readonly string[]): Array<{ pid: number; killGroup: boolean }> {
   const runnersDir = join(dataDir, "run", "runners");
   if (!existsSync(runnersDir)) return [];
-  const pids: number[] = [];
+  const needles: string[] = [];
+  for (const d of ownedDirs) {
+    needles.push(d);
+    try {
+      const rp = realpathSync(d);
+      if (rp !== d) needles.push(rp);
+    } catch {}
+  }
+  const targets: Array<{ pid: number; killGroup: boolean }> = [];
   for (const name of readdirSync(runnersDir)) {
     if (!name.endsWith(".json")) continue;
     try {
@@ -79,12 +102,24 @@ function collectRunnerPids(dataDir: string): number[] {
         pid?: unknown;
         pgid?: unknown;
       };
-      for (const v of [info.runner, info.pid, info.pgid]) {
-        if (typeof v === "number" && Number.isInteger(v) && v > 1) pids.push(v);
+      const entries: Array<{ v: unknown; killGroup: boolean }> = [
+        { v: info.runner, killGroup: false },
+        { v: info.pid, killGroup: false },
+        { v: info.pgid, killGroup: true },
+      ];
+      for (const { v, killGroup } of entries) {
+        if (typeof v !== "number" || !Number.isInteger(v) || v <= 1) continue;
+        if (v === process.pid || v === process.ppid) continue;
+        // Verify process identity via command line containing one of this test's unique temp dirs
+        // so a stale runner.json whose PID wrapped and was reused by another process is never killed.
+        const cmd = readProcCmdline(v);
+        if (cmd && needles.some((d) => cmd.includes(d))) {
+          targets.push({ pid: v, killGroup });
+        }
       }
     } catch {}
   }
-  return pids;
+  return targets;
 }
 
 function findSessionsWorkerChildPid(parentPid: number): number | null {
@@ -409,18 +444,25 @@ async function peerRpcRaw(
 }
 
 after(async () => {
-  // Collect live extra PIDs (workers, background jobs) AND any detached `stillfail-runner` + child processes
-  // recorded under this test's own `<data>/run/runners/*.json` files.
-  const toKill = new Set<number>(liveExtraPids);
+  // Collect live extra PIDs (workers, background jobs) AND any identity-verified detached
+  // `stillfail-runner` + child processes recorded under this test's own `<data>/run/runners/*.json` files.
+  const targets = new Map<number, boolean>();
+  for (const p of liveExtraPids) {
+    if (p > 1 && p !== process.pid && p !== process.ppid) targets.set(p, true);
+  }
   liveExtraPids.clear();
   for (const d of dirs) {
-    for (const p of collectRunnerPids(d)) toKill.add(p);
+    for (const t of collectOwnedRunnerTargets(d, dirs)) {
+      targets.set(t.pid, (targets.get(t.pid) ?? false) || t.killGroup);
+    }
   }
-  const killedPids: number[] = [];
-  for (const p of toKill) {
-    if (isAlive(p) || isGroupAlive(p)) {
-      killedPids.push(p);
-      try { process.kill(-p, "SIGKILL"); } catch {}
+  const killedPids: Array<{ pid: number; killGroup: boolean }> = [];
+  for (const [p, killGroup] of targets) {
+    if (isAlive(p) || (killGroup && isGroupAlive(p))) {
+      killedPids.push({ pid: p, killGroup });
+      if (killGroup) {
+        try { process.kill(-p, "SIGKILL"); } catch {}
+      }
       try { process.kill(p, "SIGKILL"); } catch {}
     }
   }
@@ -436,7 +478,11 @@ after(async () => {
   // Wait for every killed process/group to finish exiting before `after()` returns so `setup-env.mjs`'s
   // `process.on("exit")` orphan detector never races with asynchronous kernel teardown.
   if (killedPids.length > 0) {
-    await until("cleanup pids exited", () => killedPids.every((p) => !isAlive(p) && !isGroupAlive(p)), 3_000).catch(() => {});
+    await until(
+      "cleanup pids exited",
+      () => killedPids.every(({ pid, killGroup }) => !isAlive(pid) && (!killGroup || !isGroupAlive(pid))),
+      3_000,
+    ).catch(() => {});
   }
   if (childExits.length > 0) {
     await Promise.race([Promise.allSettled(childExits), new Promise<void>((r) => setTimeout(r, 3_000))]);
