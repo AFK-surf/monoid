@@ -1983,7 +1983,7 @@ test "R3: clear_workspace retains unexpired revocations, Pion reload is lossless
   }
 
   // (3) clear_workspace MUST NOT delete unexpired revocations (leave + rejoin cannot resurrect revoked grant)
-  reloaded_rev.clear_workspace(ws1)
+  assert_true(reloaded_rev.clear_workspace(ws1) is Ok(_), "clear_workspace must succeed")
   match reloaded_rev.grant(ws1, station, grant_ws1, None) {
     Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::Revoked), "clear_workspace kept unexpired revocation")
     Ok(_) => panic("clear_workspace must not allow revoked grant replay")
@@ -2482,4 +2482,121 @@ test "r4_p1_b_load_failed_blocks_save_and_never_clobbers_disk" {
     Ok(_) => panic("revoke on load_failed MUST NOT succeed")
   }
   assert_true(writes[0] == 0, "revoke on load_failed MUST call write_text 0 times")
+}
+
+test "r5_p1_4_corrupt_json_and_non_object_root_fail_closed_and_block_writes" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 93, rc.lock_crypto)
+  let ws = "ws-r5-p1-4"
+  let rig_id = hex_repeat("e1", 32)
+  let now_s = 1796000500L
+  let now_ms = now_s * 1000L
+  let make_with = fn(raw : String) -> (RigGrants, Array[Int]) {
+    let writes : Array[Int] = [0]
+    let g = RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { Some(raw) },
+      write_text: fn(_t : String) -> Result[Unit, String] {
+        writes[0] = writes[0] + 1
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+    (g, writes)
+  }
+
+  // Case 1: malformed JSON syntax
+  let (g1, w1) = make_with("{not-valid-json")
+  assert_true(g1.load_failed, "corrupt JSON MUST set load_failed=true")
+  assert_true(!g1.open(ws), "corrupt JSON MUST fail closed on open()")
+  let open_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")),
+    ("open", form::Json::Bool(true)),
+    ("seq", form::Json::Num(1.0)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match g1.settings(ws, sign_rig_stmt(Kind::Settings, open_body, lin.first), Some(lin.chain)) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "corrupt JSON MUST block settings with IoError")
+    Ok(_) => panic("corrupt JSON MUST NOT allow settings write")
+  }
+  assert_true(w1[0] == 0, "corrupt JSON MUST call write_text 0 times")
+
+  // Case 2: valid JSON but non-object root (array)
+  let (g2, w2) = make_with("[1,2,3]")
+  assert_true(g2.load_failed, "non-object JSON root MUST set load_failed=true")
+  match g2.settings(ws, sign_rig_stmt(Kind::Settings, open_body, lin.first), Some(lin.chain)) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "non-object root MUST block settings with IoError")
+    Ok(_) => panic("non-object root MUST NOT allow settings write")
+  }
+  assert_true(w2[0] == 0, "non-object root MUST call write_text 0 times")
+}
+
+test "r5_p1_6_person_lock_rotation_with_same_owner_denies_old_grants_after_reload" {
+  let rc = default_rig_crypto()
+  let lin1 = make_person("lin", 94, rc.lock_crypto)
+  let lin2 = make_person("lin", 95, rc.lock_crypto)
+  let ws = "ws-r5-p1-6-person"
+  let rig_id = hex_repeat("e2", 32)
+  let station = hex_repeat("e3", 32)
+  let now_s = 1796000600L
+  let now_ms = now_s * 1000L
+  let saved : Array[Option[String]] = [None]
+  let cur_person : Array[String] = [lin1.genesis]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        saved[0] = Some(s)
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: cur_person[0] }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: cur_person[0] }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  let g = make_g(None)
+  let open_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")),
+    ("open", form::Json::Bool(true)),
+    ("seq", form::Json::Num(1.0)),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  match g.settings(ws, sign_rig_stmt(Kind::Settings, open_body, lin1.first), Some(lin1.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("open failed: " + r.message)
+  }
+  assert_true(g.open(ws), "open under lin1 personal lock")
+
+  // Same owner "lin", personal lock rotated to lin2.genesis -> reload without clear_workspace MUST DENY!
+  cur_person[0] = lin2.genesis
+  let reloaded = make_g(saved[0])
+  assert_true(!reloaded.open(ws), "rotated personal lock MUST deny old open setting")
+  assert_true(!is_none(reloaded.refusal(ws, station, "sess-1")), "rotated personal lock MUST refuse ungranted chat")
 }

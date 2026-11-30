@@ -171,6 +171,9 @@ struct KeptState {
   revoked_global : form::OrderedMap[Int64]
   devices : form::OrderedMap[form::OrderedMap[(Signed[DeviceBody], form::Json)]]
   device_settings : form::OrderedMap[form::OrderedMap[(Signed[SettingsBody], form::Json)]]
+  /// Bound personal lock genesis per workspace so rotating personal lock with the same owner
+  /// constructively invalidates old settings/grants even across crashes/reloads.
+  ws_persons : form::OrderedMap[String]
 }
 
 fn empty_kept() -> KeptState {
@@ -183,6 +186,7 @@ fn empty_kept() -> KeptState {
     revoked_global: form::OrderedMap::new(),
     devices: form::OrderedMap::new(),
     device_settings: form::OrderedMap::new(),
+    ws_persons: form::OrderedMap::new(),
   }
 }
 
@@ -342,6 +346,14 @@ fn serialize_kept(k : KeptState) -> String {
     dsi = dsi + 1
   }
 
+  let ws_persons_entries : Array[(String, form::Json)] = []
+  let wp_items = k.ws_persons.entries()
+  let mut wpi = 0
+  while wpi < wp_items.length() {
+    ws_persons_entries.push((wp_items[wpi].0, form::Json::Str(wp_items[wpi].1)))
+    wpi = wpi + 1
+  }
+
   form::json_stringify(form::Json::Obj([
     ("v", form::Json::Num(2.0)),
     ("chains", form::Json::Obj(chain_entries)),
@@ -354,6 +366,7 @@ fn serialize_kept(k : KeptState) -> String {
     ("globalRevoked", form::Json::Obj(global_rev_entries)),
     ("devices", form::Json::Obj(devices_entries)),
     ("deviceSettings", form::Json::Obj(dev_settings_entries)),
+    ("wsPersons", form::Json::Obj(ws_persons_entries)),
   ]))
 }
 
@@ -722,7 +735,462 @@ fn parse_kept(raw : form::Json, lc : lock::Crypto) -> KeptState {
     }
     _ => ()
   }
+  // wsPersons (ws -> bound personal lock genesis)
+  match form::json_obj_get(root, "wsPersons") {
+    Some(form::Json::Obj(wps)) => {
+      let mut i = 0
+      while i < wps.length() {
+        match wps[i].1 {
+          form::Json::Str(p) => {
+            if p.length() > 0 {
+              out.ws_persons.set(wps[i].0, p)
+            }
+          }
+          _ => ()
+        }
+        i = i + 1
+      }
+    }
+    _ => ()
+  }
   out
+}
+
+///| Strictly parse and validate a `grants.json` text snapshot: rejects invalid JSON or non-object roots.
+fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, String] {
+  match form::parse_json(text) {
+    Ok(v) => {
+      match v {
+        form::Json::Obj(_) => Ok(parse_kept(v, lc))
+        _ => Err("rig grants root must be a JSON object")
+      }
+    }
+    Err(_) => Err("rig grants file is malformed JSON")
+  }
+}
+
+///| Merge two already-validated `KeptState` snapshots (canonical + legacy) without dropping any
+///| revocation from either file, and failing closed when conflicting open settings cannot be ordered.
+fn merge_kept_states(
+  can : KeptState,
+  leg : KeptState,
+  can_mtime_ms : Option[Int64],
+  leg_mtime_ms : Option[Int64],
+) -> Result[KeptState, String] {
+  let out = empty_kept()
+  let prefer_legacy = match (can_mtime_ms, leg_mtime_ms) {
+    (Some(cm), Some(lm)) => Some(lm > cm)
+    _ => None
+  }
+  // 1. Chains: union, preferring longer chain per person.
+  let c_chains = can.chains.entries()
+  let mut i = 0
+  while i < c_chains.length() {
+    out.chains.set(c_chains[i].0, c_chains[i].1)
+    i = i + 1
+  }
+  let l_chains = leg.chains.entries()
+  i = 0
+  while i < l_chains.length() {
+    let (pk, xs) = l_chains[i]
+    match out.chains.get(pk) {
+      Some(prev) => {
+        if xs.length() > prev.length() {
+          out.chains.set(pk, xs)
+        }
+      }
+      None => out.chains.set(pk, xs)
+    }
+    i = i + 1
+  }
+  // 2. Revocations: STRICT UNION across both files (keep max expiry per (ws, req) and global req).
+  let rg_c = can.revoked_global.entries()
+  i = 0
+  while i < rg_c.length() {
+    out.revoked_global.set(rg_c[i].0, rg_c[i].1)
+    i = i + 1
+  }
+  let rg_l = leg.revoked_global.entries()
+  i = 0
+  while i < rg_l.length() {
+    let (req, exp) = rg_l[i]
+    match out.revoked_global.get(req) {
+      Some(prev) => out.revoked_global.set(req, if exp > prev { exp } else { prev })
+      None => out.revoked_global.set(req, exp)
+    }
+    i = i + 1
+  }
+  let merge_ws_rev = fn(src : form::OrderedMap[form::OrderedMap[Int64]]) -> Unit {
+    let ws_items = src.entries()
+    let mut wi = 0
+    while wi < ws_items.length() {
+      let ws = ws_items[wi].0
+      let dst = get_or_make_rev_bucket(out, ws)
+      let rs = ws_items[wi].1.entries()
+      let mut ri = 0
+      while ri < rs.length() {
+        let (req, exp) = rs[ri]
+        match dst.get(req) {
+          Some(prev) => dst.set(req, if exp > prev { exp } else { prev })
+          None => dst.set(req, exp)
+        }
+        ri = ri + 1
+      }
+      wi = wi + 1
+    }
+  }
+  merge_ws_rev(can.revoked_by_ws)
+  merge_ws_rev(leg.revoked_by_ws)
+  // 3. Grants: union minus any grant revoked in EITHER file.
+  let is_revoked_in_out = fn(ws : String, req : String) -> Bool {
+    if out.revoked_global.contains(req) {
+      return true
+    }
+    match out.revoked_by_ws.get(ws) {
+      Some(b) => b.contains(req)
+      None => false
+    }
+  }
+  let merge_grants = fn(src : form::OrderedMap[form::OrderedMap[LiveGrant]]) -> Unit {
+    let ws_items = src.entries()
+    let mut wi = 0
+    while wi < ws_items.length() {
+      let ws = ws_items[wi].0
+      let gs = ws_items[wi].1.entries()
+      let mut gi = 0
+      while gi < gs.length() {
+        let (req, live) = gs[gi]
+        if !is_revoked_in_out(ws, req) {
+          let dst = get_or_make_grant_bucket(out, ws)
+          match dst.get(req) {
+            Some(prev) => {
+              if live.used_at_ms > prev.used_at_ms {
+                dst.set(req, live)
+              }
+            }
+            None => dst.set(req, live)
+          }
+        }
+        gi = gi + 1
+      }
+      wi = wi + 1
+    }
+  }
+  merge_grants(can.grants)
+  merge_grants(leg.grants)
+  // 4. Settings per workspace: monotonic signed `seq` wins; on tie fail-closed (`!open` wins);
+  //    when only one file has `open=true`, require known mtime and never widen from the older file.
+  let ws_seen : Map[String, Bool] = Map::new()
+  let all_s_ws : Array[String] = []
+  let add_ws = fn(ks : Array[String]) -> Unit {
+    let mut k = 0
+    while k < ks.length() {
+      if !ws_seen.contains(ks[k]) {
+        ws_seen.set(ks[k], true)
+        all_s_ws.push(ks[k])
+      }
+      k = k + 1
+    }
+  }
+  add_ws(can.settings.keys())
+  add_ws(leg.settings.keys())
+  i = 0
+  while i < all_s_ws.length() {
+    let ws = all_s_ws[i]
+    match (can.settings.get(ws), leg.settings.get(ws)) {
+      (Some(cs), Some(ls)) => {
+        if cs.0.body.seq > ls.0.body.seq {
+          out.settings.set(ws, cs)
+        } else if ls.0.body.seq > cs.0.body.seq {
+          out.settings.set(ws, ls)
+        } else if !cs.0.body.open {
+          out.settings.set(ws, cs)
+        } else if !ls.0.body.open {
+          out.settings.set(ws, ls)
+        } else {
+          out.settings.set(ws, cs)
+        }
+      }
+      (Some(cs), None) => {
+        if !cs.0.body.open {
+          out.settings.set(ws, cs)
+        } else {
+          match prefer_legacy {
+            Some(false) => out.settings.set(ws, cs)
+            Some(true) => ()
+            None => return Err("cannot determine mtime for conflicting rig grants settings")
+          }
+        }
+      }
+      (None, Some(ls)) => {
+        if !ls.0.body.open {
+          out.settings.set(ws, ls)
+        } else {
+          match prefer_legacy {
+            Some(true) => out.settings.set(ws, ls)
+            Some(false) => ()
+            None => return Err("cannot determine mtime for conflicting rig grants settings")
+          }
+        }
+      }
+      (None, None) => ()
+    }
+    i = i + 1
+  }
+  // 5. Devices (higher `at` wins) and deviceSettings (monotonic `seq` + fail-closed).
+  let merge_devs = fn(src : form::OrderedMap[form::OrderedMap[(Signed[DeviceBody], form::Json)]]) -> Unit {
+    let ws_items = src.entries()
+    let mut wi = 0
+    while wi < ws_items.length() {
+      let ws = ws_items[wi].0
+      let dst = match out.devices.get(ws) {
+        Some(b) => b
+        None => {
+          let b : form::OrderedMap[(Signed[DeviceBody], form::Json)] = form::OrderedMap::new()
+          out.devices.set(ws, b)
+          b
+        }
+      }
+      let ds = ws_items[wi].1.entries()
+      let mut di = 0
+      while di < ds.length() {
+        let (did, entry) = ds[di]
+        match dst.get(did) {
+          Some(prev) => {
+            if entry.0.body.at > prev.0.body.at {
+              dst.set(did, entry)
+            }
+          }
+          None => dst.set(did, entry)
+        }
+        di = di + 1
+      }
+      wi = wi + 1
+    }
+  }
+  merge_devs(can.devices)
+  merge_devs(leg.devices)
+  let ds_ws_seen : Map[String, Bool] = Map::new()
+  let ds_ws_list : Array[String] = []
+  let add_dsws = fn(ks : Array[String]) -> Unit {
+    let mut k = 0
+    while k < ks.length() {
+      if !ds_ws_seen.contains(ks[k]) {
+        ds_ws_seen.set(ks[k], true)
+        ds_ws_list.push(ks[k])
+      }
+      k = k + 1
+    }
+  }
+  add_dsws(can.device_settings.keys())
+  add_dsws(leg.device_settings.keys())
+  i = 0
+  while i < ds_ws_list.length() {
+    let ws = ds_ws_list[i]
+    let c_map = can.device_settings.get(ws)
+    let l_map = leg.device_settings.get(ws)
+    let dev_seen : Map[String, Bool] = Map::new()
+    let dev_ids : Array[String] = []
+    match c_map {
+      Some(m) => {
+        let ks = m.keys()
+        let mut k = 0
+        while k < ks.length() {
+          if !dev_seen.contains(ks[k]) {
+            dev_seen.set(ks[k], true)
+            dev_ids.push(ks[k])
+          }
+          k = k + 1
+        }
+      }
+      None => ()
+    }
+    match l_map {
+      Some(m) => {
+        let ks = m.keys()
+        let mut k = 0
+        while k < ks.length() {
+          if !dev_seen.contains(ks[k]) {
+            dev_seen.set(ks[k], true)
+            dev_ids.push(ks[k])
+          }
+          k = k + 1
+        }
+      }
+      None => ()
+    }
+    let dst : form::OrderedMap[(Signed[SettingsBody], form::Json)] = form::OrderedMap::new()
+    let mut di = 0
+    while di < dev_ids.length() {
+      let did = dev_ids[di]
+      let cv = match c_map {
+        Some(m) => m.get(did)
+        None => None
+      }
+      let lv = match l_map {
+        Some(m) => m.get(did)
+        None => None
+      }
+      match (cv, lv) {
+        (Some(cs), Some(ls)) => {
+          if cs.0.body.seq > ls.0.body.seq {
+            dst.set(did, cs)
+          } else if ls.0.body.seq > cs.0.body.seq {
+            dst.set(did, ls)
+          } else if !cs.0.body.open {
+            dst.set(did, cs)
+          } else if !ls.0.body.open {
+            dst.set(did, ls)
+          } else {
+            dst.set(did, cs)
+          }
+        }
+        (Some(cs), None) => {
+          if !cs.0.body.open {
+            dst.set(did, cs)
+          } else {
+            match prefer_legacy {
+              Some(false) => dst.set(did, cs)
+              Some(true) => ()
+              None => return Err("cannot determine mtime for conflicting rig device settings")
+            }
+          }
+        }
+        (None, Some(ls)) => {
+          if !ls.0.body.open {
+            dst.set(did, ls)
+          } else {
+            match prefer_legacy {
+              Some(true) => dst.set(did, ls)
+              Some(false) => ()
+              None => return Err("cannot determine mtime for conflicting rig device settings")
+            }
+          }
+        }
+        (None, None) => ()
+      }
+      di = di + 1
+    }
+    if dst.length() > 0 {
+      out.device_settings.set(ws, dst)
+    }
+    i = i + 1
+  }
+  // 6. Adds & ws_persons: union preferring newer file on conflict.
+  let (first_adds, second_adds) = match prefer_legacy {
+    Some(true) => (can.adds, leg.adds)
+    _ => (leg.adds, can.adds)
+  }
+  let fa = first_adds.entries()
+  i = 0
+  while i < fa.length() {
+    out.adds.set(fa[i].0, fa[i].1)
+    i = i + 1
+  }
+  let sa = second_adds.entries()
+  i = 0
+  while i < sa.length() {
+    out.adds.set(sa[i].0, sa[i].1)
+    i = i + 1
+  }
+  let (first_wp, second_wp) = match prefer_legacy {
+    Some(true) => (can.ws_persons, leg.ws_persons)
+    _ => (leg.ws_persons, can.ws_persons)
+  }
+  let fwp = first_wp.entries()
+  i = 0
+  while i < fwp.length() {
+    out.ws_persons.set(fwp[i].0, fwp[i].1)
+    i = i + 1
+  }
+  let swp = second_wp.entries()
+  i = 0
+  while i < swp.length() {
+    out.ws_persons.set(swp[i].0, swp[i].1)
+    i = i + 1
+  }
+  Ok(out)
+}
+
+///| Strict outcome for reading a rig grants file, separating ENOENT (`Missing`) from real I/O errors (`IoErr`).
+pub enum RigGrantsReadOutcome {
+  Missing
+  Loaded(Bytes)
+  IoErr(String)
+}
+
+///| Single unified storage abstraction for rig grants across mixed-mode (`WholeCore`) and pure-rig (`rig_daemon`).
+///| Owns strict reading, JSON validation, per-workspace revocation-preserving migration, and atomic writes.
+pub struct RigGrantsStore {
+  pub canonical_path : String
+  pub legacy_path : String
+  pub read_fn : (String) -> RigGrantsReadOutcome
+  pub write_fn : (String, Bytes) -> Result[Unit, String]
+  pub remove_fn : (String) -> Unit
+  pub mtime_fn : (String) -> Option[Int64]
+}
+
+pub fn RigGrantsStore::load_and_migrate(
+  self : RigGrantsStore,
+  migrate : Bool,
+  lc : lock::Crypto,
+) -> Result[Option[String], String] {
+  let can_res = (self.read_fn)(self.canonical_path)
+  let leg_res = (self.read_fn)(self.legacy_path)
+  match (can_res, leg_res) {
+    (RigGrantsReadOutcome::IoErr(msg), _) => Err("canonical rig grants read error: " + msg)
+    (_, RigGrantsReadOutcome::IoErr(msg)) => Err("legacy rig grants read error: " + msg)
+    (RigGrantsReadOutcome::Missing, RigGrantsReadOutcome::Missing) => Ok(None)
+    (RigGrantsReadOutcome::Loaded(cb), RigGrantsReadOutcome::Missing) => {
+      let s = cb.to_string()
+      match parse_kept_strict(s, lc) {
+        Ok(_) => Ok(Some(s))
+        Err(e) => Err("canonical " + e)
+      }
+    }
+    (RigGrantsReadOutcome::Missing, RigGrantsReadOutcome::Loaded(lb)) => {
+      let s = lb.to_string()
+      match parse_kept_strict(s, lc) {
+        Err(e) => Err("legacy " + e)
+        Ok(_) => {
+          if migrate {
+            match (self.write_fn)(self.canonical_path, lb) {
+              Ok(_) => (self.remove_fn)(self.legacy_path)
+              Err(_) => ()
+            }
+          }
+          Ok(Some(s))
+        }
+      }
+    }
+    (RigGrantsReadOutcome::Loaded(cb), RigGrantsReadOutcome::Loaded(lb)) => {
+      let can_kept = match parse_kept_strict(cb.to_string(), lc) {
+        Ok(k) => k
+        Err(e) => return Err("canonical " + e)
+      }
+      let leg_kept = match parse_kept_strict(lb.to_string(), lc) {
+        Ok(k) => k
+        Err(e) => return Err("legacy " + e)
+      }
+      match merge_kept_states(can_kept, leg_kept, (self.mtime_fn)(self.canonical_path), (self.mtime_fn)(self.legacy_path)) {
+        Err(e) => Err(e)
+        Ok(merged) => {
+          let merged_text = serialize_kept(merged)
+          if migrate {
+            match (self.write_fn)(self.canonical_path, merged_text.to_bytes()) {
+              Ok(_) => (self.remove_fn)(self.legacy_path)
+              Err(_) => ()
+            }
+          }
+          Ok(Some(merged_text))
+        }
+      }
+    }
+  }
+}
+
+pub fn RigGrantsStore::save_text(self : RigGrantsStore, text : String) -> Result[Unit, String] {
+  (self.write_fn)(self.canonical_path, text.to_bytes())
 }
 
 pub struct RigGrants {
@@ -749,21 +1217,55 @@ pub fn RigGrants::new(deps : GrantsDeps) -> RigGrants {
     dirty: false,
     pending_releases: Map::new(),
   }
-  g.take_text((g.deps.read_text)())
+  if !g.take_text((g.deps.read_text)()) {
+    g.load_failed = true
+  }
   g.look()
   g
 }
 
-fn RigGrants::take_text(self : RigGrants, text : Option[String]) -> Unit {
-  self.kept = empty_kept()
+fn RigGrants::take_text(self : RigGrants, text : Option[String]) -> Bool {
   match text {
-    None => ()
+    None => {
+      self.kept = empty_kept()
+      true
+    }
     Some(t) => {
-      match form::parse_json(t) {
-        Ok(v) => {
-          self.kept = parse_kept(v, self.deps.crypto.lock_crypto)
+      match parse_kept_strict(t, self.deps.crypto.lock_crypto) {
+        Ok(parsed) => {
+          self.kept = parsed
+          true
         }
-        Err(_) => ()
+        Err(_) => {
+          self.load_failed = true
+          false
+        }
+      }
+    }
+  }
+}
+
+///| Retry loading grants after a prior startup/handover load failure (when not held).
+///| Clears `load_failed` ONLY when strict read AND JSON validation succeed.
+pub fn RigGrants::try_recover_from_load_failure(
+  self : RigGrants,
+  read_strict : () -> Result[Option[String], String],
+) -> Bool {
+  if !self.load_failed || self.held_flag || self.closed_flag {
+    return false
+  }
+  match read_strict() {
+    Err(_) => false
+    Ok(text_opt) => {
+      if self.take_text(text_opt) {
+        self.load_failed = false
+        self.dirty = false
+        self.rev_num = self.rev_num + 1.to_int64()
+        self.look()
+        true
+      } else {
+        self.load_failed = true
+        false
       }
     }
   }
@@ -794,8 +1296,12 @@ pub fn RigGrants::reload(self : RigGrants) -> Unit {
   if self.closed_flag {
     return
   }
-  self.take_text((self.deps.read_text)())
+  let ok = self.take_text((self.deps.read_text)())
   self.held_flag = false
+  if !ok {
+    self.load_failed = true
+    return
+  }
   self.dirty = false
   self.pending_releases.clear()
   self.rev_num = self.rev_num + 1.to_int64()
@@ -958,8 +1464,8 @@ pub fn RigGrants::grant(
     None => return Err(refusal_err(RefusalCode::Malformed, "not a rig's grant"))
   }
   let b = s.body
-  match self.check_envelope(workspace, Kind::Grant, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
-    Ok(_) => ()
+  let self_ws = match self.check_envelope(workspace, Kind::Grant, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
+    Ok(sw) => sw
     Err(e) => return Err(e)
   }
   if b.station != peer {
@@ -994,6 +1500,8 @@ pub fn RigGrants::grant(
     Some(was) => was.used_at_ms
     None => (self.deps.now_ms)()
   }
+  let prev_ws_person = self.kept.ws_persons.get(workspace)
+  self.kept.ws_persons.set(workspace, self_ws.person)
   ws_grants.set(b.request, LiveGrant::{ signed: s, raw_json: signed_json, used_at_ms: used_at })
   match self.save() {
     Ok(_) => ()
@@ -1001,6 +1509,10 @@ pub fn RigGrants::grant(
       match prev_grant {
         Some(old) => ws_grants.set(b.request, old)
         None => ws_grants.remove(b.request)
+      }
+      match prev_ws_person {
+        Some(old_p) => self.kept.ws_persons.set(workspace, old_p)
+        None => self.kept.ws_persons.remove(workspace)
       }
       return Err(e)
     }
@@ -1115,12 +1627,25 @@ pub fn RigGrants::settings(
     None => return Err(refusal_err(RefusalCode::Malformed, "not a rig's settings"))
   }
   let b = s.body
-  match self.check_envelope(workspace, Kind::Settings, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
-    Ok(_) => ()
+  let self_ws = match self.check_envelope(workspace, Kind::Settings, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
+    Ok(sw) => sw
     Err(e) => return Err(e)
   }
   match b.device {
-    Some(dev_id) => return self.apply_device_settings(workspace, dev_id, s, signed_json)
+    Some(dev_id) => {
+      let prev_wp = self.kept.ws_persons.get(workspace)
+      self.kept.ws_persons.set(workspace, self_ws.person)
+      match self.apply_device_settings(workspace, dev_id, s, signed_json) {
+        Ok(_) => return Ok(())
+        Err(e) => {
+          match prev_wp {
+            Some(old_p) => self.kept.ws_persons.set(workspace, old_p)
+            None => self.kept.ws_persons.remove(workspace)
+          }
+          return Err(e)
+        }
+      }
+    }
     None => ()
   }
   let had = self.kept.settings.get(workspace)
@@ -1142,6 +1667,8 @@ pub fn RigGrants::settings(
     Some((h, _)) => h.body.open
     None => false
   }
+  let prev_ws_person = self.kept.ws_persons.get(workspace)
+  self.kept.ws_persons.set(workspace, self_ws.person)
   self.kept.settings.set(workspace, (s, signed_json))
   let save_res = self.save()
   match save_res {
@@ -1151,6 +1678,10 @@ pub fn RigGrants::settings(
         match had {
           Some(old) => self.kept.settings.set(workspace, old)
           None => self.kept.settings.remove(workspace)
+        }
+        match prev_ws_person {
+          Some(old_p) => self.kept.ws_persons.set(workspace, old_p)
+          None => self.kept.ws_persons.remove(workspace)
         }
         return Err(e)
       }
@@ -1350,6 +1881,20 @@ pub fn RigGrants::devices(self : RigGrants, workspace : String) -> Array[Device]
   out
 }
 
+fn RigGrants::person_matches(self : RigGrants, workspace : String, self_ws : RigWs, sig_key : String) -> Bool {
+  match self.kept.ws_persons.get(workspace) {
+    Some(bound) => bound == self_ws.person
+    None => {
+      // Legacy grants.json without `wsPersons`: if chains are loaded, ensure the signing key belongs to `self_ws.person`.
+      if self.kept.chains.length() > 0 {
+        self.person_has_key(self_ws, sig_key)
+      } else {
+        true
+      }
+    }
+  }
+}
+
 fn RigGrants::device_open(self : RigGrants, workspace : String, id : String) -> Bool {
   if self.load_failed {
     return false
@@ -1361,7 +1906,7 @@ fn RigGrants::device_open(self : RigGrants, workspace : String, id : String) -> 
   match self.kept.device_settings.get(workspace) {
     Some(ws_ds) => {
       match ws_ds.get(id) {
-        Some((s, _)) => s.body.open && s.body.rig == self_ws.id && s.body.ws == self_ws.workspace && s.body.sub == self_ws.owner
+        Some((s, _)) => s.body.open && s.body.rig == self_ws.id && s.body.ws == self_ws.workspace && s.body.sub == self_ws.owner && self.person_matches(workspace, self_ws, s.sig.key)
         None => false
       }
     }
@@ -1387,7 +1932,7 @@ fn RigGrants::device_grant_of(
       while i < vals.length() {
         let live = vals[i]
         let b = live.signed.body
-        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && b.station == station && b.session == session {
+        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && self.person_matches(workspace, self_ws, live.signed.sig.key) && b.station == station && b.session == session {
           match b.device {
             Some(d) => {
               if d == id {
@@ -1627,7 +2172,9 @@ pub fn RigGrants::join(
 }
 
 ///| Clear all state, stop running tasks, and cut device connections for `ws`.
-pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Unit {
+///| Returns `Ok(true)` if state changed and persisted, `Ok(false)` if nothing to clear,
+///| or `Err(Refusal)` if held pending handover or persistence failed (callers must NOT advance owner snapshots).
+pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Result[Bool, Refusal] {
   let running = (self.deps.running)()
   let mut i = 0
   while i < running.length() {
@@ -1671,9 +2218,22 @@ pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Unit {
     self.kept.device_settings.remove(ws)
     changed = true
   }
-  if changed {
-    let _ = self.save()
+  if self.kept.ws_persons.contains(ws) {
+    self.kept.ws_persons.remove(ws)
+    changed = true
+  }
+  if !changed {
+    return Ok(false)
+  }
+  if self.held_flag {
     self.look()
+    return Err(refusal_err(RefusalCode::IoError, "rig grants held pending handover"))
+  }
+  let res = self.save()
+  self.look()
+  match res {
+    Ok(_) => Ok(true)
+    Err(e) => Err(e)
   }
 }
 
@@ -1723,7 +2283,7 @@ pub fn RigGrants::open(self : RigGrants, workspace : String) -> Bool {
     None => return false
   }
   match self.kept.settings.get(workspace) {
-    Some((s, _)) => s.body.open && s.body.rig == self_ws.id && s.body.ws == self_ws.workspace && s.body.sub == self_ws.owner
+    Some((s, _)) => s.body.open && s.body.rig == self_ws.id && s.body.ws == self_ws.workspace && s.body.sub == self_ws.owner && self.person_matches(workspace, self_ws, s.sig.key)
     None => false
   }
 }
@@ -1749,7 +2309,7 @@ fn RigGrants::grant_of(
           None => true
           Some(_) => false
         }
-        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && b.station == station && b.session == session && is_rig_grant {
+        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && self.person_matches(workspace, self_ws, live.signed.sig.key) && b.station == station && b.session == session && is_rig_grant {
           return Some(live)
         }
         i = i + 1
@@ -1844,7 +2404,7 @@ pub fn RigGrants::station_refusal_detail(
           None => true
           Some(_) => false
         }
-        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && b.station == station && is_rig {
+        if b.ws == self_ws.workspace && b.rig == self_ws.id && b.sub == self_ws.owner && self.person_matches(workspace, self_ws, g.signed.sig.key) && b.station == station && is_rig {
           lives.push(g)
         }
         i = i + 1

@@ -1087,7 +1087,22 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
               Ok((_, Some(chunk))) => {
                 if chunk.length() == 0 {
                   self.close_local_resources_io(io, pstream)
-                  (io.finish_peer_http)(sid)
+                  match pstream.mode {
+                    ProxyStreamMode::ProxyHttpReadingHead(_, _, _) | ProxyStreamMode::WsHandshaking(_, _, _, _) => {
+                      rig_proxy_send_refusal_io(io, sid, 502, "upstream closed before response headers")
+                    }
+                    ProxyStreamMode::ProxyHttpRawBody(_, Some(cl), sent, _) => {
+                      if sent < cl {
+                        (io.close_peer_http)(sid)
+                      } else {
+                        (io.finish_peer_http)(sid)
+                      }
+                    }
+                    ProxyStreamMode::ProxyHttpChunkedBody(_, _, _) => {
+                      (io.close_peer_http)(sid)
+                    }
+                    _ => (io.finish_peer_http)(sid)
+                  }
                   pstream.mode = ProxyStreamMode::Done
                   return
                 }
@@ -1203,6 +1218,7 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                               dec.feed(tail)
                             }
                             let mut finished = false
+                            let mut decode_err = false
                             while true {
                               match dec.next() {
                                 Ok(http1::ChunkStep::Data(c)) => {
@@ -1211,13 +1227,21 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                                   }
                                 }
                                 Ok(http1::ChunkStep::NeedMore) => break
-                                Ok(http1::ChunkStep::Done(_)) | Err(_) => {
+                                Ok(http1::ChunkStep::Done(_)) => {
                                   finished = true
+                                  break
+                                }
+                                Err(_) => {
+                                  decode_err = true
                                   break
                                 }
                               }
                             }
-                            if finished {
+                            if decode_err {
+                              self.close_local_resources_io(io, pstream)
+                              (io.close_peer_http)(sid)
+                              pstream.mode = ProxyStreamMode::Done
+                            } else if finished {
                               self.close_local_resources_io(io, pstream)
                               (io.finish_peer_http)(sid)
                               pstream.mode = ProxyStreamMode::Done
@@ -1227,9 +1251,21 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                             }
                           } else {
                             let mut sent = 0L
-                            if tail.length() > 0 {
-                              (io.write_peer_http_chunk)(sid, tail)
-                              sent = tail.length().to_int64()
+                            let to_send = match cl_opt {
+                              Some(cl) => {
+                                if cl <= 0L {
+                                  Bytes::new(0)
+                                } else if tail.length().to_int64() > cl {
+                                  slice_bytes_local(tail, 0, cl.to_int())
+                                } else {
+                                  tail
+                                }
+                              }
+                              None => tail
+                            }
+                            if to_send.length() > 0 {
+                              (io.write_peer_http_chunk)(sid, to_send)
+                              sent = to_send.length().to_int64()
                             }
                             let finished = match cl_opt {
                               Some(cl) => sent >= cl
@@ -1250,8 +1286,23 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                     }
                   }
                   ProxyStreamMode::ProxyHttpRawBody(lsock, cl_opt, sent0, is_head) => {
-                    (io.write_peer_http_chunk)(sid, chunk)
-                    let sent = sent0 + chunk.length().to_int64()
+                    let to_send = match cl_opt {
+                      Some(cl) => {
+                        let rem = cl - sent0
+                        if rem <= 0L {
+                          Bytes::new(0)
+                        } else if chunk.length().to_int64() > rem {
+                          slice_bytes_local(chunk, 0, rem.to_int())
+                        } else {
+                          chunk
+                        }
+                      }
+                      None => chunk
+                    }
+                    if to_send.length() > 0 {
+                      (io.write_peer_http_chunk)(sid, to_send)
+                    }
+                    let sent = sent0 + to_send.length().to_int64()
                     let finished = match cl_opt {
                       Some(cl) => sent >= cl
                       None => false
@@ -1268,6 +1319,7 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                   ProxyStreamMode::ProxyHttpChunkedBody(lsock, dec, is_head) => {
                     dec.feed(chunk)
                     let mut finished = false
+                    let mut decode_err = false
                     while true {
                       match dec.next() {
                         Ok(http1::ChunkStep::Data(c)) => {
@@ -1276,13 +1328,21 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
                           }
                         }
                         Ok(http1::ChunkStep::NeedMore) => break
-                        Ok(http1::ChunkStep::Done(_)) | Err(_) => {
+                        Ok(http1::ChunkStep::Done(_)) => {
                           finished = true
+                          break
+                        }
+                        Err(_) => {
+                          decode_err = true
                           break
                         }
                       }
                     }
-                    if finished {
+                    if decode_err {
+                      self.close_local_resources_io(io, pstream)
+                      (io.close_peer_http)(sid)
+                      pstream.mode = ProxyStreamMode::Done
+                    } else if finished {
                       self.close_local_resources_io(io, pstream)
                       (io.finish_peer_http)(sid)
                       pstream.mode = ProxyStreamMode::Done
@@ -1296,7 +1356,12 @@ fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo,
               }
               _ => {
                 self.close_local_resources_io(io, pstream)
-                (io.finish_peer_http)(sid)
+                match pstream.mode {
+                  ProxyStreamMode::ProxyHttpReadingHead(_, _, _) | ProxyStreamMode::WsHandshaking(_, _, _, _) => {
+                    rig_proxy_send_refusal_io(io, sid, 502, "upstream read error")
+                  }
+                  _ => (io.close_peer_http)(sid)
+                }
                 pstream.mode = ProxyStreamMode::Done
               }
             }

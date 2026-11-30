@@ -1126,9 +1126,6 @@ pub fn apply_frame(
       store.skipped_rig_ws = []
       store.skipped_rig_frame = None
     }
-    if cleared_rig_ws.length() > 0 && store.rig_memberships(now_f).length() == 0 {
-      let _ = (store.fs.remove_file)(rig_grants_path(store.data, sep=store.sep))
-    }
     if !wrong_home {
       sync_lock(store, base_codec::json_get(body, "lock"), None, now_f, out)
     }

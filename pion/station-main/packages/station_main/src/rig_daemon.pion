@@ -68,6 +68,9 @@ struct RigRuntimeState {
   peer_http : RigPeerHttpProxy
   rig_recheck_dirty : Array[Bool]
   rig_load_failed : Array[Bool]
+  rig_can_migrate : Array[Bool]
+  rig_grants_store : station_rig::RigGrantsStore
+  mut next_grants_retry_ms : Int64
   prev_rig_owners : Map[String, String]
   prev_peers_by_ws : Map[String, Array[String]]
   prev_workspaces : Array[String]
@@ -359,40 +362,31 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
 
       let rig_recheck_dirty : Array[Bool] = [false]
       let rig_load_failed : Array[Bool] = [false]
+      let rig_can_migrate : Array[Bool] = [!ctx.has_predecessor()]
+      let rig_grants_store = station_whole::open_os_rig_grants_store(data, sep=sep)
+      let rig_crypto = station_rig::default_rig_crypto()
       let rig_grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
         read_text: fn() -> Option[String] {
-          match ops_fs.read_text(grants_path) {
-            Ok(t) => {
+          match rig_grants_store.load_and_migrate(rig_can_migrate[0], rig_crypto.lock_crypto) {
+            Ok(text_opt) => {
               rig_load_failed[0] = false
-              Some(t)
+              text_opt
             }
-            Err(station_ops::FsErr::NotFound) => {
-              rig_load_failed[0] = false
-              None
-            }
-            Err(e) => {
+            Err(msg) => {
               rig_load_failed[0] = true
-              ctx.log("failed to read grants.json (fail-closed): " + station_ops::fs_err_msg(e))
+              ctx.log("failed to read grants.json (fail-closed): " + msg)
               None
             }
           }
         },
         write_text: fn(text : String) -> Result[Unit, String] {
-          write_seq = write_seq + 1
-          match station_ops::write_private(
-            ops_fs,
-            grants_path,
-            text.to_bytes(),
-            self_pid,
-            write_seq,
-            sep=sep,
-          ) {
+          match rig_grants_store.save_text(text) {
             Ok(_) => {
               last_grants_write_err = None
               Ok(())
             }
             Err(e) => {
-              let msg = "failed to write grants.json: " + station_ops::fs_err_msg(e)
+              let msg = "failed to write grants.json: " + e
               last_grants_write_err = Some(msg)
               ctx.log(msg)
               Err(msg)
@@ -495,9 +489,11 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           }
         },
         held: ctx.has_predecessor(),
-        crypto: station_rig::default_rig_crypto(),
+        crypto: rig_crypto,
       })
-      rig_grants.load_failed = rig_load_failed[0]
+      if rig_load_failed[0] {
+        rig_grants.load_failed = true
+      }
 
       let cmd_log_path = nodepath::join(sep, [data, "rig", "commands.log"])
       let cmd_log = station_rig::CommandLog::new(cmd_log_path, sys_command_log_backend(jobs_fs))
@@ -921,6 +917,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         peer_http: RigPeerHttpProxy::new(),
         rig_recheck_dirty: rig_recheck_dirty,
         rig_load_failed: rig_load_failed,
+        rig_can_migrate: rig_can_migrate,
+        rig_grants_store: rig_grants_store,
+        next_grants_retry_ms: 0L,
         prev_rig_owners: snapshot_rig_owners(cloud, (host_shim::wall_ms() / 1000L).to_double()),
         prev_peers_by_ws: prev_peers_by_ws,
         prev_workspaces: prev_workspaces,
@@ -1256,8 +1255,11 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                     station_store::lookup_job_started_at(st.store.db, jid)
                   }),
                 )
+                st.rig_can_migrate[0] = true
                 st.rig.grants.reload()
-                st.rig.grants.load_failed = st.rig_load_failed[0]
+                if st.rig_load_failed[0] {
+                  st.rig.grants.load_failed = true
+                }
                 let _ = sync_rig_workspace_memberships(ctx.cloud, st.rig, st.prev_rig_owners, (w_now / 1000L).to_double())
               }
               ctx.mark_role_ready()
@@ -1276,6 +1278,17 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           st.rig.grants.tick()
+          if st.rig.grants.load_failed && !st.rig.grants.held() && now >= st.next_grants_retry_ms {
+            st.next_grants_retry_ms = now + 5000L
+            let lc = station_rig::default_rig_crypto().lock_crypto
+            if st.rig.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] {
+              st.rig_grants_store.load_and_migrate(st.rig_can_migrate[0], lc)
+            }) {
+              st.rig_load_failed[0] = false
+              let _ = sync_rig_workspace_memberships(ctx.cloud, st.rig, st.prev_rig_owners, (wall / 1000L).to_double())
+              ctx.log("recovered rig grants.json from prior load failure")
+            }
+          }
           if st.rig_recheck_dirty[0] {
             st.rig_recheck_dirty[0] = false
             if st.peer_http.proxy_streams.length() > 0 {

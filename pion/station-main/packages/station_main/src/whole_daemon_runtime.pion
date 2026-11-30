@@ -435,6 +435,10 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
   match self.state_opt {
     Some(st) => {
       st.core.on_tick(wall)
+      if st.core.rig.grants.load_failed && !st.core.rig.grants.held() && st.core.try_recover_rig_grants() {
+        let _ = sync_rig_workspace_memberships(ctx.cloud, st.core.rig, st.prev_rig_owners, (wall / 1000L).to_double())
+        ctx.log("recovered rig grants.json from prior load failure")
+      }
       if st.rig_recheck_dirty[0] {
         st.rig_recheck_dirty[0] = false
         self.recheck_live_proxy_streams(ctx, st, (wall / 1000L).to_double(), false)

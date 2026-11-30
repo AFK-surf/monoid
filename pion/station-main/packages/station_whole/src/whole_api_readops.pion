@@ -5382,6 +5382,61 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   if live_actor.started_entries.length() != 1 || live_actor.pending_internal_notices.length() != 0 {
     return Err("on_turn_ended must promote buffered dead-job notice into a new turn")
   }
+  // R5 P1-2 + P1-3 + P1-4 real OS `station_sys::read_file_strict` + `open_os_rig_grants_store` verification:
+  let r5_os_dir = r3_dir + "/r5-grants-os"
+  let r5_store = open_os_rig_grants_store(r5_os_dir)
+  let r5_lc = station_rig::default_rig_crypto().lock_crypto
+  // 1) Missing both -> Ok(None)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Ok(None) => ()
+    _ => return Err("r5_store missing both expected Ok(None)")
+  }
+  // 2) Directory at canonical path (`EISDIR`) -> Err (fail-closed!)
+  let r5_eisdir_store = open_os_rig_grants_store(r3_dir + "/r5-grants-eisdir")
+  let _ = station_sys::mkdir_p(r5_eisdir_store.canonical_path)
+  match r5_eisdir_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store EISDIR MUST fail closed with Err")
+  }
+  // 3) Unreadable `chmod 000` file (`EACCES`) -> Err (fail-closed, file NOT deleted!)
+  let _ = station_sys::mkdir_p(r5_os_dir + "/rig")
+  let _ = station_sys::write_file_atomic(r5_store.canonical_path, "{\"v\":2}".to_bytes(), mode=0)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store chmod 000 EACCES MUST fail closed with Err")
+  }
+  let _ = station_sys::unlink(r5_store.canonical_path)
+  // 4) Corrupt JSON -> Err (fail-closed, file NOT deleted!)
+  let _ = station_sys::write_file_atomic(r5_store.canonical_path, "{corrupt".to_bytes(), mode=384)
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Err(_) => ()
+    Ok(_) => return Err("r5_store corrupt JSON MUST fail closed with Err")
+  }
+  if station_sys::stat_raw(r5_store.canonical_path) is None {
+    return Err("r5_store corrupt JSON MUST NOT delete canonical file")
+  }
+  // 5) Dual-file merge preserves revocations across BOTH canonical & legacy files and removes legacy after atomic write
+  let _ = station_sys::write_file_atomic(
+    r5_store.canonical_path,
+    "{\"v\":2,\"scopedRevoked\":{\"ws-a\":{\"req-a\":1899999999}},\"revoked\":{\"req-a\":1899999999}}".to_bytes(),
+    mode=384,
+  )
+  let _ = station_sys::write_file_atomic(
+    r5_store.legacy_path,
+    "{\"v\":2,\"scopedRevoked\":{\"ws-b\":{\"req-b\":1899999999}},\"revoked\":{\"req-b\":1899999999}}".to_bytes(),
+    mode=384,
+  )
+  match r5_store.load_and_migrate(true, r5_lc) {
+    Ok(Some(merged_s)) => {
+      if !merged_s.contains("\"req-a\"") || !merged_s.contains("\"req-b\"") {
+        return Err("r5_store dual-file merge dropped a revocation")
+      }
+      if station_sys::stat_raw(r5_store.legacy_path) is Some(_) {
+        return Err("r5_store legacy file should be removed after successful merged write")
+      }
+    }
+    _ => return Err("r5_store dual-file merge expected Ok(Some)")
+  }
   if r3_core.agents.hub.actors.contains("s-arch-n") {
     return Err("archived session s-arch-n must NOT be woken by job notice")
   }

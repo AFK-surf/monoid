@@ -180,18 +180,28 @@ fn sync_rig_workspace_memberships(
   let cur = snapshot_rig_owners(cloud, now_s)
   let cleared : Array[String] = []
   let cleared_set : Map[String, Bool] = Map::new()
+  let failed_prev : Map[String, String] = Map::new()
   let prev_keys = prev_rig_owners.keys()
   for i in 0..<prev_keys.length() {
     let ws = prev_keys[i]
-    let should_clear = match (prev_rig_owners.get(ws), cur.get(ws)) {
-      (Some(old_sig), Some(new_sig)) => old_sig != new_sig
-      (Some(_), None) => true
-      _ => false
+    let (should_clear, old_sig_opt) = match (prev_rig_owners.get(ws), cur.get(ws)) {
+      (Some(old_sig), Some(new_sig)) => (old_sig != new_sig, Some(old_sig))
+      (Some(old_sig), None) => (true, Some(old_sig))
+      _ => (false, None)
     }
     if should_clear {
-      rig.grants.clear_workspace(ws)
-      cleared.push(ws)
-      cleared_set.set(ws, true)
+      match rig.grants.clear_workspace(ws) {
+        Ok(_) => {
+          cleared.push(ws)
+          cleared_set.set(ws, true)
+        }
+        Err(_) => {
+          match old_sig_opt {
+            Some(old_sig) => failed_prev.set(ws, old_sig)
+            None => ()
+          }
+        }
+      }
     }
   }
   // Once past handover `held` barrier, also sweep any residual workspaces persisted on disk
@@ -201,9 +211,13 @@ fn sync_rig_workspace_memberships(
     for i in 0..<active.length() {
       let ws = active[i]
       if !cur.contains(ws) && !cleared_set.contains(ws) {
-        rig.grants.clear_workspace(ws)
-        cleared.push(ws)
-        cleared_set.set(ws, true)
+        match rig.grants.clear_workspace(ws) {
+          Ok(_) => {
+            cleared.push(ws)
+            cleared_set.set(ws, true)
+          }
+          Err(_) => ()
+        }
       }
     }
   }
@@ -213,6 +227,15 @@ fn sync_rig_workspace_memberships(
     let ws = cur_keys[i]
     match cur.get(ws) {
       Some(sig) => prev_rig_owners.set(ws, sig)
+      None => ()
+    }
+  }
+  // Never advance `prev_rig_owners` for any workspace whose `clear_workspace` failed to persist (held or IoError).
+  let failed_keys = failed_prev.keys()
+  for i in 0..<failed_keys.length() {
+    let ws = failed_keys[i]
+    match failed_prev.get(ws) {
+      Some(old_sig) => prev_rig_owners.set(ws, old_sig)
       None => ()
     }
   }
