@@ -2194,12 +2194,12 @@ export class Store {
     }));
   }
 
-  /// Whether `id` is already owned by any session outside `allowedKeys` (in `sessions` or `runtime_sessions`).
+  /// Whether `id` is already owned by any session outside `allowedKeys` (case-insensitive to protect Win/macOS volumes).
   runtimeIdOwnedByOther(id: string, allowedKeys: ReadonlySet<string>): boolean {
-    for (const r of this.#all("SELECT key FROM sessions WHERE runtime_session_id = ?", id)) {
+    for (const r of this.#all("SELECT key FROM sessions WHERE runtime_session_id = ? COLLATE NOCASE", id)) {
       if (!allowedKeys.has(String(r.key ?? ""))) return true;
     }
-    for (const r of this.#all("SELECT session_key FROM runtime_sessions WHERE id = ?", id)) {
+    for (const r of this.#all("SELECT session_key FROM runtime_sessions WHERE id = ? COLLATE NOCASE", id)) {
       if (!allowedKeys.has(String(r.session_key ?? ""))) return true;
     }
     return false;

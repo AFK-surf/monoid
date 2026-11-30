@@ -1456,6 +1456,91 @@ fn is_ascii_digit(b : Int) -> Bool {
   b >= 48 && b <= 57
 }
 
+/// Exact DSH version transcript filename: `session.v<digits>.jsonl` or `session.v<digits>.jsonl.zst`
+/// (aligned with `locate/src/paths.pion:491`).
+fn dsh_version_file(name : String) -> Bool {
+  let stem = if str_has_suffix(name, ".jsonl.zst") {
+    str_slice(name, 0, name.to_bytes().length() - 10)
+  } else if str_has_suffix(name, ".jsonl") {
+    str_slice(name, 0, name.to_bytes().length() - 6)
+  } else {
+    return false
+  }
+  if !str_has_prefix(stem, "session.v") {
+    return false
+  }
+  let sb = stem.to_bytes()
+  if sb.length() <= 9 {
+    return false
+  }
+  for i in 9..<sb.length() {
+    if !is_ascii_digit(sb[i].to_int()) {
+      return false
+    }
+  }
+  true
+}
+
+/// Single source of truth for deriving a session's 2-level room `<data_dir>/sessions/<connect>/<dir>`
+/// from its session key (aligned with `station/src/sessions/internal.ts:sessionRoomDirOf`).
+pub fn Files::session_room_dir_of(self : Files, data_dir : String, key : String) -> Option[String] {
+  if key == "" || has_nul(key) {
+    return None
+  }
+  let kb = key.to_bytes()
+  let mut at = -1
+  for i in 0..<kb.length() {
+    if kb[i].to_int() == 58 {
+      at = i
+      break
+    }
+  }
+  if at <= 0 {
+    return None
+  }
+  let connect = str_slice(key, 0, at)
+  let rest = str_slice(key, at + 1, kb.length())
+  if rest == "" || !valid_single_filename(connect) {
+    return None
+  }
+  let rb = rest.to_bytes()
+  let mut colon = -1
+  for i in 0..<rb.length() {
+    if rb[i].to_int() == 58 {
+      colon = i
+      break
+    }
+  }
+  let dir_name = if colon > 0 {
+    let channel = str_slice(rest, 0, colon)
+    let thread_ts = str_slice(rest, colon + 1, rb.length())
+    if thread_ts == "" {
+      return None
+    }
+    // Replace first `.` with `-` (matching JS String.prototype.replace(".", "-")).
+    let tb = thread_ts.to_bytes()
+    let mut dot = -1
+    for i in 0..<tb.length() {
+      if tb[i].to_int() == 46 {
+        dot = i
+        break
+      }
+    }
+    let ts_clean = if dot >= 0 {
+      str_slice(thread_ts, 0, dot) + "-" + str_slice(thread_ts, dot + 1, tb.length())
+    } else {
+      thread_ts
+    }
+    channel + "-" + ts_clean
+  } else {
+    rest
+  }
+  if !valid_single_filename(dir_name) {
+    return None
+  }
+  Some(self.join([self.resolve(data_dir), "sessions", connect, dir_name]))
+}
+
 /// Extract exact full Codex session ID from `rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl(.zst)`,
 /// `rollout-<id>.jsonl(.zst)`, or `<id>.jsonl(.zst)` — never suffix-overlap matching.
 fn codex_rollout_session_id(base : String) -> Option[String] {
@@ -1497,6 +1582,20 @@ fn codex_rollout_session_id(base : String) -> Option[String] {
   is_ascii_digit(rb[18].to_int()) &&
   rb[19].to_int() == 45 {
     Some(str_slice(rest, 20, rb.length()))
+  } else if rb.length() > 11 &&
+  is_ascii_digit(rb[0].to_int()) &&
+  is_ascii_digit(rb[1].to_int()) &&
+  is_ascii_digit(rb[2].to_int()) &&
+  is_ascii_digit(rb[3].to_int()) &&
+  rb[4].to_int() == 45 &&
+  is_ascii_digit(rb[5].to_int()) &&
+  is_ascii_digit(rb[6].to_int()) &&
+  rb[7].to_int() == 45 &&
+  is_ascii_digit(rb[8].to_int()) &&
+  is_ascii_digit(rb[9].to_int()) &&
+  rb[10].to_int() == 45 {
+    // Date-only prefix: YYYY-MM-DD- (11 bytes)
+    Some(str_slice(rest, 11, rb.length()))
   } else if rest != "" {
     Some(rest)
   } else {
@@ -1543,10 +1642,10 @@ pub fn Files::transcript_path_allowed(
     }
     if str_has_prefix(raw, "codex-id:") {
       let cid = str_slice(raw, 9, raw.to_bytes().length())
-      if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && parts[0] == "transcripts" && parts[1] == "codex" {
+      if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && self.key(parts[0]) == "transcripts" && self.key(parts[1]) == "codex" {
         let base = parts[parts.length() - 1]
         match codex_rollout_session_id(base) {
-          Some(parsed_id) if parsed_id == cid => return true
+          Some(parsed_id) if self.key(parsed_id) == self.key(cid) => return true
           _ => ()
         }
       }
@@ -1557,11 +1656,11 @@ pub fn Files::transcript_path_allowed(
       if gid != "" &&
       valid_single_filename(gid) &&
       parts.length() == 5 &&
-      parts[0] == "transcripts" &&
-      parts[1] == "grok" &&
+      self.key(parts[0]) == "transcripts" &&
+      self.key(parts[1]) == "grok" &&
       valid_single_filename(parts[2]) &&
-      parts[3] == gid &&
-      (parts[4] == "chat_history.jsonl" || parts[4] == "chat_history.jsonl.zst") {
+      self.key(parts[3]) == self.key(gid) &&
+      (self.key(parts[4]) == "chat_history.jsonl" || self.key(parts[4]) == "chat_history.jsonl.zst") {
         return true
       }
       continue
@@ -1571,11 +1670,11 @@ pub fn Files::transcript_path_allowed(
       if did != "" &&
       valid_single_filename(did) &&
       parts.length() == 5 &&
-      parts[0] == "transcripts" &&
-      parts[1] == "dsh" &&
+      self.key(parts[0]) == "transcripts" &&
+      self.key(parts[1]) == "dsh" &&
       valid_single_filename(parts[2]) &&
-      parts[3] == did &&
-      valid_single_filename(parts[4]) {
+      self.key(parts[3]) == self.key(did) &&
+      dsh_version_file(parts[4]) {
         return true
       }
       continue
@@ -1598,10 +1697,12 @@ pub fn Files::transcript_path_allowed(
 
 /// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
 /// (each root is a thread's authorized session room or external session workspace). Allows the `uploads` directory
-/// itself to be a cross-disk symlink (`ops/files.ts`), while rejecting any other intermediate symlink, any final
+/// itself to be a symlink ONLY when its resolved real directory stays inside `real_of(data_dir)` (blocks arbitrary
+/// workspace symlinks to outside host directories), while rejecting any other intermediate symlink, any final
 /// file symlink, and requiring `real_of(file)` to stay within `real_of(root)` (or `real_of(uploads)`).
 pub fn Files::export_attachment_allowed(
   self : Files,
+  data_dir : String,
   path : String,
   allowed_roots : Array[String],
 ) -> Bool {
@@ -1609,6 +1710,7 @@ pub fn Files::export_attachment_allowed(
     return false
   }
   let resolved_path = self.resolve(path)
+  let real_data = self.real_of(self.resolve(data_dir))
   match self.lstat(resolved_path) {
     Some(("file", _, _, _)) => ()
     _ => return false
@@ -1642,10 +1744,9 @@ pub fn Files::export_attachment_allowed(
         match self.lstat(cur) {
           Some(("dir", _, _, _)) => ()
           Some(("link", _, _, _)) if is_uploads_mount => {
-            // Ops may mount workspace/uploads on another disk via symlink: verify target is a real directory
-            // and re-anchor realpath containment at the resolved uploads directory.
+            // Only allow uploads symlink when its resolved real directory stays inside real_of(data_dir).
             match self.real(cur) {
-              Some(real_up) => {
+              Some(real_up) if self.within(real_up, real_data) => {
                 match self.lstat(real_up) {
                   Some(("dir", _, _, _)) => real_anchor = real_up
                   _ => {
@@ -1654,7 +1755,7 @@ pub fn Files::export_attachment_allowed(
                   }
                 }
               }
-              None => {
+              _ => {
                 bad = true
                 break
               }

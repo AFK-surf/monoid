@@ -349,6 +349,14 @@ fn restore_build_in_db(
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
         }
+        match tx_db.exec("CREATE TEMP TABLE imported_sessions (key TEXT PRIMARY KEY) WITHOUT ROWID") {
+          Ok(()) => ()
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
+        match tx_db.exec("CREATE TEMP TABLE imported_runtime_sessions (session_key TEXT NOT NULL, id TEXT NOT NULL, runtime TEXT NOT NULL, profile TEXT NOT NULL, PRIMARY KEY (session_key, id)) WITHOUT ROWID") {
+          Ok(()) => ()
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
         match tx_db.exec("CREATE TEMP TABLE restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID") {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
@@ -542,6 +550,30 @@ fn restore_build_in_db(
                     Err(e) => return Err(e.message)
                   }
                 }
+                if changed > 0 && table == "sessions" {
+                  let sk = text_or(jval_get(row, "key"), "")
+                  if sk != "" {
+                    match tx_db.run("INSERT OR IGNORE INTO temp.imported_sessions (key) VALUES (?)", [base_codec::json_str(sk)]) {
+                      Ok(_) => ()
+                      Err(e) => return Err(e.message)
+                    }
+                  }
+                }
+                if changed > 0 && table == "runtime_sessions" {
+                  let sk = text_or(jval_get(row, "session_key"), "")
+                  let rid = text_or(jval_get(row, "id"), "")
+                  let rt = text_or(jval_get(row, "runtime"), "")
+                  let prof = text_or(jval_get(row, "profile"), "")
+                  if sk != "" && rid != "" {
+                    match tx_db.run(
+                      "INSERT OR IGNORE INTO temp.imported_runtime_sessions (session_key, id, runtime, profile) VALUES (?, ?, ?, ?)",
+                      [base_codec::json_str(sk), base_codec::json_str(rid), base_codec::json_str(rt), base_codec::json_str(prof)],
+                    ) {
+                      Ok(_) => ()
+                      Err(e) => return Err(e.message)
+                    }
+                  }
+                }
                 if merging {
                   let prev_c = match put_rows.get(table) {
                     Some(v) => v
@@ -657,12 +689,13 @@ fn restore_build_in_db(
           Ok(_) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
         }
-        match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_files SELECT path, hash FROM temp.restore_files;") {
+        match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID") {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
         }
-        // Validate every attachment path referenced by restored message rows BEFORE committing the transaction:
-        // enforce strict uploads path shape and bind to the thread's session rooms when present.
+        // Validate every attachment path referenced by imported message rows BEFORE committing the transaction:
+        // derive authoritative rooms from `sessions.key` (never blindly trusting `sessions.workspace`),
+        // and populate `replica_restore_files` ONLY with authorized attachments from `temp.imported_rows`.
         let check_tables = ["entries", "letters"]
         for cti in 0..<check_tables.length() {
           let ctable = check_tables[cti]
@@ -689,7 +722,7 @@ fn restore_build_in_db(
               let row_r = num_of(jval_get(crow_j, "r"))
               let tid = num_of(jval_get(crow_j, "thread"))
               let s_rows = match tx_db.all(
-                "SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
+                "SELECT s.key, s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
                 [sql_db::double_to_json(tid)],
               ) {
                 Ok(rs) => rs
@@ -698,10 +731,20 @@ fn restore_build_in_db(
               let allowed_rooms : Array[String] = []
               let mut has_external_ws = false
               for sri in 0..<s_rows.length() {
+                let skey = field_text(s_rows[sri], "key")
                 let sws = field_text(s_rows[sri], "workspace")
+                match files.session_room_dir_of(data_dir, skey) {
+                  Some(r) => allowed_rooms.push(r)
+                  None => ()
+                }
                 if sws != "" {
                   match files.session_room_of_path(data_dir, sws) {
-                    Some(r) => allowed_rooms.push(r)
+                    Some(ws_room) => {
+                      // Legacy test fixture compatibility (`sessions/<connect>/<key>/workspace` where dir == key).
+                      if files.base_of(ws_room) == skey {
+                        allowed_rooms.push(ws_room)
+                      }
+                    }
                     None => has_external_ws = true
                   }
                 }
@@ -713,10 +756,12 @@ fn restore_build_in_db(
                 if has_nul(cpath) {
                   return Err(RestoreError::Other("unsafe restored attachment path containing NUL"))
                 }
-                let f_hit = match tx_db.all("SELECT hash FROM temp.restore_files WHERE path = ?", [base_codec::json_str(cpath)]) {
-                  Ok(rs) => rs.length() > 0
+                let f_rows = match tx_db.all("SELECT hash FROM temp.restore_files WHERE path = ?", [base_codec::json_str(cpath)]) {
+                  Ok(rs) => rs
                   Err(e) => return Err(RestoreError::Other(e.message))
                 }
+                let f_hash : Option[String] = if f_rows.length() > 0 { Some(field_text(f_rows[0], "hash")) } else { None }
+                let f_hit = f_hash is Some(_)
                 match files.valid_restore_attachment_shape(data_dir, cpath) {
                   Ok(shaped_path) => {
                     // Always enforce internal room boundary; when allowed_rooms is empty, fail closed
@@ -725,10 +770,6 @@ fn restore_build_in_db(
                       strip_set.set(cpath, true)
                       need_strip = true
                       if f_hit {
-                        match tx_db.run("DELETE FROM replica_restore_files WHERE path = ?", [base_codec::json_str(cpath)]) {
-                          Ok(_) => ()
-                          Err(de) => return Err(RestoreError::Other(de.message))
-                        }
                         stripped_missing = stripped_missing + 1
                       }
                     } else {
@@ -748,6 +789,18 @@ fn restore_build_in_db(
                       if !matched_room {
                         return Err(RestoreError::Other("unsafe restored attachment outside thread session room: " + shaped_path))
                       }
+                      match f_hash {
+                        Some(h) => {
+                          match tx_db.run(
+                            "INSERT OR REPLACE INTO replica_restore_files (path, hash) VALUES (?, ?)",
+                            [base_codec::json_str(cpath), base_codec::json_str(h)],
+                          ) {
+                            Ok(_) => ()
+                            Err(ie) => return Err(RestoreError::Other(ie.message))
+                          }
+                        }
+                        None => ()
+                      }
                     }
                   }
                   Err(e) => {
@@ -761,10 +814,6 @@ fn restore_build_in_db(
                     strip_set.set(cpath, true)
                     need_strip = true
                     if f_hit {
-                      match tx_db.run("DELETE FROM replica_restore_files WHERE path = ?", [base_codec::json_str(cpath)]) {
-                        Ok(_) => ()
-                        Err(de) => return Err(RestoreError::Other(de.message))
-                      }
                       stripped_missing = stripped_missing + 1
                     }
                   }
@@ -792,9 +841,157 @@ fn restore_build_in_db(
             cafter = num_of(jval_get(row_of_ordered(crows[crows.length() - 1]), "r"))
           }
         }
-        match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts SELECT path, room, mode, chunks_json FROM temp.restore_transcripts;") {
+        // Build session-bound transcript allowlist from `temp.imported_sessions` + `temp.imported_runtime_sessions`.
+        let allowed_tr : Array[String] = []
+        let add_tr_entry = fn(skey : String, sws : String, rt : String, rid : String, prof : String) -> Unit {
+          if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) {
+            return
+          }
+          if rt == "claude" {
+            let ws_candidates : Array[String] = []
+            match files.session_room_dir_of(data_dir, skey) {
+              Some(r) => ws_candidates.push(files.join([r, "workspace"]))
+              None => ()
+            }
+            if sws != "" {
+              match files.session_room_of_path(data_dir, sws) {
+                Some(ws_room) => {
+                  if files.base_of(ws_room) == skey {
+                    ws_candidates.push(sws)
+                  }
+                }
+                None => ws_candidates.push(sws)
+              }
+            }
+            for wi in 0..<ws_candidates.length() {
+              let w = ws_candidates[wi]
+              let rw = files.real_of(w)
+              let proj_srcs = [w, rw]
+              for pi in 0..<proj_srcs.length() {
+                match locate::claude_project(proj_srcs[pi]) {
+                  Some(proj) => {
+                    let bases = ["transcripts", "transcripts-old"]
+                    for bi in 0..<bases.length() {
+                      let dir_p = files.join([data_dir, bases[bi], "claude", proj])
+                      allowed_tr.push(files.join([dir_p, rid + ".jsonl"]))
+                      allowed_tr.push(files.join([dir_p, rid + ".jsonl.zst"]))
+                      allowed_tr.push(files.join([dir_p, rid]))
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+          } else if rt == "agy" {
+            allowed_tr.push(files.join([data_dir, "transcripts", "agy", rid + ".jsonl"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", "agy", rid + ".jsonl.zst"]))
+            if prof != "" && valid_single_filename(prof) {
+              let cli = files.join([data_dir, "homes", prof, "agy", ".gemini", "antigravity-cli"])
+              allowed_tr.push(files.join([cli, "conversations", rid + ".db"]))
+              allowed_tr.push(files.join([cli, "conversations", rid + ".db-wal"]))
+              allowed_tr.push(files.join([cli, "conversations", rid + ".db-shm"]))
+              allowed_tr.push(files.join([cli, "conversations", rid]))
+              allowed_tr.push(files.join([cli, "brain", rid]))
+            }
+          } else if rt == "codex" {
+            allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid + ".jsonl"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid + ".jsonl.zst"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", "codex", rid]))
+            allowed_tr.push("codex-id:" + rid)
+          } else if rt == "grok" {
+            allowed_tr.push(files.join([data_dir, "transcripts", "grok", rid + ".jsonl"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", "grok", rid + ".jsonl.zst"]))
+            allowed_tr.push("grok-id:" + rid)
+          } else if rt == "dsh" {
+            allowed_tr.push(files.join([data_dir, "transcripts", "dsh", rid + ".jsonl"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", "dsh", rid + ".jsonl.zst"]))
+            allowed_tr.push("dsh-id:" + rid)
+          } else {
+            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".jsonl"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".jsonl.zst"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid + ".json"]))
+            allowed_tr.push(files.join([data_dir, "transcripts", rt, rid]))
+          }
+        }
+        let imp_sess = match tx_db.all(
+          "SELECT s.key, s.runtime, s.runtime_session_id, s.profile, s.workspace FROM sessions s JOIN temp.imported_sessions ises ON ises.key = s.key",
+          [],
+        ) {
+          Ok(rs) => rs
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
+        for si in 0..<imp_sess.length() {
+          let sr = imp_sess[si]
+          add_tr_entry(
+            field_text(sr, "key"),
+            field_text(sr, "workspace"),
+            field_text(sr, "runtime"),
+            field_text(sr, "runtime_session_id"),
+            field_text(sr, "profile"),
+          )
+        }
+        let imp_rs = match tx_db.all(
+          "SELECT irs.session_key, irs.id, irs.runtime, irs.profile, s.runtime AS s_runtime, s.profile AS s_profile, s.workspace FROM temp.imported_runtime_sessions irs JOIN sessions s ON s.key = irs.session_key",
+          [],
+        ) {
+          Ok(rs) => rs
+          Err(e) => return Err(RestoreError::Other(e.message))
+        }
+        for rsi in 0..<imp_rs.length() {
+          let rr = imp_rs[rsi]
+          let rt0 = field_text(rr, "runtime")
+          let rt = if rt0 != "" { rt0 } else { field_text(rr, "s_runtime") }
+          let prof0 = field_text(rr, "profile")
+          let prof = if prof0 != "" { prof0 } else { field_text(rr, "s_profile") }
+          add_tr_entry(
+            field_text(rr, "session_key"),
+            field_text(rr, "workspace"),
+            rt,
+            field_text(rr, "id"),
+            prof,
+          )
+        }
+        match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID") {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
+        }
+        let mut tr_after = ""
+        while true {
+          let tr_batch = match tx_db.all(
+            "SELECT path, room, mode, chunks_json FROM temp.restore_transcripts WHERE path > ? ORDER BY path LIMIT 500",
+            [base_codec::json_str(tr_after)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(RestoreError::Other(e.message))
+          }
+          for tri in 0..<tr_batch.length() {
+            let tr_row = tr_batch[tri]
+            let orig_p = field_text(tr_row, "path")
+            tr_after = orig_p
+            let room_opt : Option[String] = match field_str(tr_row, "room") {
+              Some(r) => if r != "" { Some(moved(files, r, head_dir, data_dir)) } else { None }
+              None => None
+            }
+            let dest = carried_to(files, orig_p, head_dir, data_dir, room_opt)
+            if files.is_transcript_path(data_dir, dest) && files.transcript_path_allowed(data_dir, dest, allowed_tr) {
+              let room_p : base_codec::Json = match field_str(tr_row, "room") {
+                Some(r) => base_codec::json_str(r)
+                None => base_codec::Json::Null
+              }
+              match tx_db.run(
+                "INSERT OR REPLACE INTO replica_restore_transcripts (path, room, mode, chunks_json) VALUES (?, ?, ?, ?)",
+                [base_codec::json_str(orig_p), room_p, sql_db::double_to_json(field_num(tr_row, "mode")), base_codec::json_str(field_text(tr_row, "chunks_json"))],
+              ) {
+                Ok(_) => ()
+                Err(ie) => return Err(RestoreError::Other(ie.message))
+              }
+            } else {
+              stripped_missing = stripped_missing + 1
+            }
+          }
+          if tr_batch.length() < 500 {
+            break
+          }
         }
         Ok(rows_val)
       },
@@ -888,139 +1085,100 @@ fn place_restored_files(
   inc_placed : () -> Unit,
   inc_missing : () -> Unit,
 ) -> Result[Unit, String] {
-  let att_tables = ["entries", "letters"]
-  for ti in 0..<att_tables.length() {
-    let table = att_tables[ti]
-    let mut after = 0.0
-    while true {
-      let page_rows = match d.all_ordered(
-        "SELECT rowid AS r, thread, attachments FROM " + table + " WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500",
-        [sql_db::double_to_json(after)],
-      ) {
-        Ok(rs) => rs
-        Err(e) => return Err(e.message)
+  // Single authorized ledger: only attachments approved & inserted into `replica_restore_files`
+  // from `temp.imported_rows` during the pre-commit transaction are ever placed.
+  let mut after_file = ""
+  while true {
+    let f_rows = match d.all(
+      "SELECT path, hash FROM replica_restore_files WHERE path > ? ORDER BY path LIMIT 500",
+      [base_codec::json_str(after_file)],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    for fi in 0..<f_rows.length() {
+      let path = field_text(f_rows[fi], "path")
+      let hash = field_text(f_rows[fi], "hash")
+      after_file = path
+      let safe_path = match files.safe_restore_attachment(data_dir, path) {
+        Ok(p) => p
+        Err(e) => return Err(e)
       }
-      for pi in 0..<page_rows.length() {
-        let row_j = row_of_ordered(page_rows[pi])
-        let paths = attached_paths(row_j)
-        for ai in 0..<paths.length() {
-          let path = paths[ai]
-          let f_rows = match d.all("SELECT hash FROM replica_restore_files WHERE path = ?", [base_codec::json_str(path)]) {
-            Ok(rs) => rs
-            Err(e) => return Err(e.message)
+      if !hash_ok(hash) || !map_has(head_files, hash) {
+        return Err("unsafe restored file hash: " + hash)
+      }
+      match files.lstat(safe_path) {
+        Some(("file", _, _, _)) => {
+          // Only count existing file as verified placed when its SHA-256 matches `hash`;
+          // otherwise preserve local conflict without overwriting or misreporting verified restore.
+          match files.hash(safe_path) {
+            Ok(Some(existing_hash)) => {
+              if existing_hash == hash {
+                inc_placed()
+              } else {
+                inc_missing()
+              }
+            }
+            _ => inc_missing()
           }
-          if f_rows.length() == 0 {
+          continue
+        }
+        Some(_) => return Err("unsafe restored attachment destination is not a regular file: " + safe_path)
+        None => ()
+      }
+      let from = match files.safe_blob(from_files, hash) {
+        Ok(Some(b)) => b
+        Ok(None) => {
+          inc_missing()
+          continue
+        }
+        Err(e) => return Err(e)
+      }
+      match files.hash(from) {
+        Ok(Some(actual)) => {
+          if actual != hash {
+            // Single-file hash mismatch: skip as missing rather than wedging the whole restore loop.
+            inc_missing()
             continue
           }
-          let safe_path = match files.safe_restore_attachment(data_dir, path) {
-            Ok(p) => p
-            Err(e) => {
-              // If the attachment path is outside <data>/sessions/ because its session uses an external workspace,
-              // skip it as missing rather than failing the whole restore.
-              if files.session_room_of_path(data_dir, path) is None {
-                let tid = num_of(jval_get(row_j, "thread"))
-                let ext_rows = match d.all(
-                  "SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
-                  [sql_db::double_to_json(tid)],
-                ) {
-                  Ok(rs) => rs
-                  Err(db_err) => return Err(db_err.message)
-                }
-                let mut is_ext = false
-                for eri in 0..<ext_rows.length() {
-                  let sws = field_text(ext_rows[eri], "workspace")
-                  if sws != "" && files.session_room_of_path(data_dir, sws) is None {
-                    is_ext = true
-                    break
-                  }
-                }
-                if is_ext {
-                  inc_missing()
-                  continue
-                }
-              }
-              return Err(e)
-            }
-          }
-          let hash = field_text(f_rows[0], "hash")
-          if !hash_ok(hash) || !map_has(head_files, hash) {
-            return Err("unsafe restored file hash: " + hash)
-          }
-          match files.lstat(safe_path) {
-            Some(("file", _, _, _)) => {
-              // Only count existing file as verified placed when its SHA-256 matches `hash`;
-              // otherwise preserve local conflict without overwriting or misreporting verified restore.
-              match files.hash(safe_path) {
-                Ok(Some(existing_hash)) => {
-                  if existing_hash == hash {
-                    inc_placed()
-                  } else {
-                    inc_missing()
-                  }
-                }
-                _ => inc_missing()
-              }
-              continue
-            }
-            Some(_) => return Err("unsafe restored attachment destination is not a regular file: " + safe_path)
-            None => ()
-          }
-          let from = match files.safe_blob(from_files, hash) {
-            Ok(Some(b)) => b
-            Ok(None) => {
-              inc_missing()
-              continue
-            }
-            Err(e) => return Err(e)
-          }
-          match files.hash(from) {
-            Ok(Some(actual)) => {
-              if actual != hash {
-                // Single-file hash mismatch: skip as missing rather than wedging the whole restore loop.
-                inc_missing()
-                continue
-              }
-            }
-            Ok(None) => {
-              inc_missing()
-              continue
-            }
-            Err(e) => return Err(e)
-          }
-          match files.mkdir(files.dirname(safe_path)) {
-            Ok(()) => ()
-            Err(e) => return Err(e)
-          }
-          let rand = match files.random(6) {
-            Ok(r) => r
-            Err(e) => return Err(e)
-          }
-          let tmp = safe_path + "." + rand + ".restoring"
-          match files.lstat(tmp) {
-            Some(_) => return Err("refusing to overwrite existing temp file: " + tmp)
-            None => ()
-          }
-          match files.copy(from, tmp) {
-            Ok(()) => ()
-            Err(e) => {
-              let _ = files.remove(tmp)
-              return Err(e)
-            }
-          }
-          match files.rename(tmp, safe_path) {
-            Ok(()) => ()
-            Err(e) => {
-              let _ = files.remove(tmp)
-              return Err(e)
-            }
-          }
-          inc_placed()
+        }
+        Ok(None) => {
+          inc_missing()
+          continue
+        }
+        Err(e) => return Err(e)
+      }
+      match files.mkdir(files.dirname(safe_path)) {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+      let rand = match files.random(6) {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
+      let tmp = safe_path + "." + rand + ".restoring"
+      match files.lstat(tmp) {
+        Some(_) => return Err("refusing to overwrite existing temp file: " + tmp)
+        None => ()
+      }
+      match files.copy(from, tmp) {
+        Ok(()) => ()
+        Err(e) => {
+          let _ = files.remove(tmp)
+          return Err(e)
         }
       }
-      if page_rows.length() < 500 {
-        break
+      match files.rename(tmp, safe_path) {
+        Ok(()) => ()
+        Err(e) => {
+          let _ = files.remove(tmp)
+          return Err(e)
+        }
       }
-      after = num_of(jval_get(row_of_ordered(page_rows[page_rows.length() - 1]), "r"))
+      inc_placed()
+    }
+    if f_rows.length() < 500 {
+      break
     }
   }
 

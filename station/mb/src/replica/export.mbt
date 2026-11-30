@@ -1363,7 +1363,7 @@ async fn Exporter::pass_in(self : Exporter, told : JValue, home : String) -> JVa
         continue
       }
       let allowed_roots = files_said_roots.get("\{ws}\u{0}\{path}").unwrap_or([])
-      if !self.files.export_attachment_allowed(path, allowed_roots) {
+      if !self.files.export_attachment_allowed(self.data_dir, path, allowed_roots) {
         continue
       }
       guard self.hashed(path) is Some((hash, size)) else { continue }

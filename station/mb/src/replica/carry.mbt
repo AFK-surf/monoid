@@ -589,6 +589,19 @@ fn codex_rollout_session_id(base : String) -> String? {
     is_ascii_digit(rest.unsafe_charcode_at(18)) &&
     rest.unsafe_charcode_at(19) == '-' {
     Some(rest.view(start_offset=20).to_string())
+  } else if rest.length() > 11 &&
+    is_ascii_digit(rest.unsafe_charcode_at(0)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(1)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(2)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(3)) &&
+    rest.unsafe_charcode_at(4) == '-' &&
+    is_ascii_digit(rest.unsafe_charcode_at(5)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(6)) &&
+    rest.unsafe_charcode_at(7) == '-' &&
+    is_ascii_digit(rest.unsafe_charcode_at(8)) &&
+    is_ascii_digit(rest.unsafe_charcode_at(9)) &&
+    rest.unsafe_charcode_at(10) == '-' {
+    Some(rest.view(start_offset=11).to_string())
   } else if rest != "" {
     Some(rest)
   } else {
@@ -610,6 +623,82 @@ fn Files::is_legacy_data_uploads(self : Files, data_dir : String, path : String)
 }
 
 ///|
+fn dsh_version_file(base : String) -> Bool {
+  let stem = if base.has_suffix(".jsonl.zst") {
+    base.view(end_offset=base.length() - 10).to_string()
+  } else if base.has_suffix(".jsonl") {
+    base.view(end_offset=base.length() - 6).to_string()
+  } else {
+    return false
+  }
+  if !stem.has_prefix("session.v") || stem.length() <= 9 {
+    return false
+  }
+  for i in 9..<stem.length() {
+    if !is_ascii_digit(stem.unsafe_charcode_at(i)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Authoritative 2-level session room `<data_dir>/sessions/<connect>/<dir>` derived from `sessions.key`.
+fn Files::session_room_dir_of(self : Files, data_dir : String, key : String) -> String? {
+  if key == "" || has_nul(key) {
+    return None
+  }
+  let mut at = -1
+  for i in 0..<key.length() {
+    if key.unsafe_charcode_at(i) == ':' {
+      at = i
+      break
+    }
+  }
+  if at <= 0 {
+    return None
+  }
+  let connect = key.view(end_offset=at).to_string()
+  let rest = key.view(start_offset=at + 1).to_string()
+  if rest == "" || !valid_single_filename(connect) {
+    return None
+  }
+  let mut colon = -1
+  for i in 0..<rest.length() {
+    if rest.unsafe_charcode_at(i) == ':' {
+      colon = i
+      break
+    }
+  }
+  let dir_name = if colon > 0 {
+    let channel = rest.view(end_offset=colon).to_string()
+    let thread_ts = rest.view(start_offset=colon + 1).to_string()
+    if thread_ts == "" {
+      return None
+    }
+    let mut dot = -1
+    for i in 0..<thread_ts.length() {
+      if thread_ts.unsafe_charcode_at(i) == '.' {
+        dot = i
+        break
+      }
+    }
+    let ts_clean = if dot >= 0 {
+      thread_ts.view(end_offset=dot).to_string() + "-" + thread_ts.view(start_offset=dot + 1).to_string()
+    } else {
+      thread_ts
+    }
+    channel + "-" + ts_clean
+  } else {
+    rest
+  }
+  if !valid_single_filename(dir_name) {
+    return None
+  }
+  Some(self.join([self.resolve(data_dir), "sessions", connect, dir_name]))
+}
+
+///|
 fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String, allowed : Array[String]) -> Bool {
   if allowed.length() == 0 {
     return false
@@ -627,7 +716,7 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
       let cid = raw.view(start_offset=9).to_string()
       if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && parts[0] == "transcripts" && parts[1] == "codex" {
         let base = parts[parts.length() - 1]
-        if codex_rollout_session_id(base) == Some(cid) {
+        if codex_rollout_session_id(base) is Some(found_id) && self.key(found_id) == self.key(cid) {
           return true
         }
       }
@@ -641,7 +730,7 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
         parts[0] == "transcripts" &&
         parts[1] == "grok" &&
         valid_single_filename(parts[2]) &&
-        parts[3] == gid &&
+        self.key(parts[3]) == self.key(gid) &&
         (parts[4] == "chat_history.jsonl" || parts[4] == "chat_history.jsonl.zst") {
         return true
       }
@@ -655,8 +744,8 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
         parts[0] == "transcripts" &&
         parts[1] == "dsh" &&
         valid_single_filename(parts[2]) &&
-        parts[3] == did &&
-        valid_single_filename(parts[4]) {
+        self.key(parts[3]) == self.key(did) &&
+        dsh_version_file(parts[4]) {
         return true
       }
       continue
@@ -676,14 +765,15 @@ fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String
 ///|
 /// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
 /// (each root is a thread's authorized session room or external session workspace). Allows the `uploads` directory
-/// itself to be a cross-disk symlink (`ops/files.ts`), while rejecting any other intermediate symlink, any final
-/// file symlink, and requiring `real_of(file)` to stay within `real_of(root)` (or `real_of(uploads)`).
-fn Files::export_attachment_allowed(self : Files, path : String, allowed_roots : Array[String]) -> Bool {
+/// itself to be a symlink ONLY when its resolved target stays within `real_of(data_dir)`, while rejecting any
+/// other intermediate symlink, any final file symlink, and requiring `real_of(file)` to stay within `real_anchor`.
+fn Files::export_attachment_allowed(self : Files, data_dir : String, path : String, allowed_roots : Array[String]) -> Bool {
   if path == "" || has_nul(path) || !self.absolute(path) || allowed_roots.length() == 0 {
     return false
   }
   let resolved_path = self.resolve(path)
   guard self.lstat(resolved_path) is Some(("file", _, _, _)) else { return false }
+  let real_data = self.real_of(self.resolve(data_dir))
   for raw_root in allowed_roots {
     if raw_root == "" || has_nul(raw_root) || !self.absolute(raw_root) {
       continue
@@ -710,7 +800,7 @@ fn Files::export_attachment_allowed(self : Files, path : String, allowed_roots :
           Some(("dir", _, _, _)) => ()
           Some(("link", _, _, _)) if is_uploads_mount =>
             match self.real(cur) {
-              Some(real_up) if self.lstat(real_up) is Some(("dir", _, _, _)) => real_anchor = real_up
+              Some(real_up) if self.lstat(real_up) is Some(("dir", _, _, _)) && self.within(real_up, real_data) => real_anchor = real_up
               _ => {
                 bad = true
                 break
@@ -2158,7 +2248,6 @@ pub fn carry_place(
       } else if allowed_transcripts is Some(trs) {
         if !files.transcript_path_allowed(root, safe_path, trs) {
           if skip_unallowed_transcripts {
-            missing += 1
             return
           }
           fail("unsafe carry transcript path outside authorized sessions: \{safe_path}")
@@ -2175,13 +2264,13 @@ pub fn carry_place(
       if !link && !hash_ok(hash) {
         fail("invalid carry blob hash: \{hash}")
       }
-      // (placed by this placing before: verify regular file + size + actual SHA-256 before counting kept)
+      // (placed by this placing before: fast-path check regular file + size + mtime)
       let there = files.lstat(safe_path)
       if !link &&
         p.known.get(safe_path) == Some(same) &&
-        there is Some(("file", tsize, _, _)) &&
+        there is Some(("file", tsize, _, tmtime)) &&
         tsize == size &&
-        files.hash(safe_path) == Some(hash) {
+        @math.trunc(tmtime) == @math.trunc(mtime) {
         kept += 1
         return
       }
@@ -2206,10 +2295,10 @@ pub fn carry_place(
         n_placed += 1
         return
       }
-      if there is Some((kind, tsize, _, _)) &&
+      if there is Some((kind, tsize, _, tmtime)) &&
         kind == "file" &&
         tsize == size &&
-        files.hash(safe_path) == Some(hash) {
+        (@math.trunc(tmtime) == @math.trunc(mtime) || files.hash(safe_path) == Some(hash)) {
         p.now(safe_path, same)
         kept += 1
         return

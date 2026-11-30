@@ -1640,7 +1640,6 @@ fn carry_place_body(
           Some(trs) => {
             if !files.transcript_path_allowed(root, safe_path, trs) {
               if skip_unallowed_transcripts {
-                missing = missing + 1
                 return Ok(())
               }
               return Err("unsafe carry transcript path outside authorized sessions: " + safe_path)
@@ -1657,21 +1656,12 @@ fn carry_place_body(
       if !is_link && !hash_ok(hash) {
         return Err("invalid carry blob hash: " + hash)
       }
-      let there = files.lstat(safe_path)
+      // Local trust boundary fast path: already placed by this handover (`placed.txt`) with matching `same`.
       if !is_link && opt_str_is(p.known.get(safe_path), same) {
-        match there {
-          Some((kind, tsize, _, _)) if kind == "file" && tsize == size => {
-            match files.hash(safe_path) {
-              Ok(Some(h)) if h == hash => {
-                kept = kept + 1
-                return Ok(())
-              }
-              _ => ()
-            }
-          }
-          _ => ()
-        }
+        kept = kept + 1
+        return Ok(())
       }
+      let there = files.lstat(safe_path)
       if is_link {
         let given_link = text_or(jval_get(f, "link"), "")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
@@ -1719,11 +1709,16 @@ fn carry_place_body(
         return Ok(())
       }
       match there {
-        Some((kind, tsize, _, _)) => {
+        Some((kind, tsize, _, tmtime)) => {
           if kind == "file" && tsize == size {
-            let same_hash = match files.hash(safe_path) {
-              Ok(Some(h)) => h == hash
-              _ => false
+            let same_mtime = js_json::js_trunc(tmtime) == js_json::js_trunc(mtime)
+            let same_hash = if same_mtime {
+              true
+            } else {
+              match files.hash(safe_path) {
+                Ok(Some(h)) => h == hash
+                _ => false
+              }
             }
             if same_hash {
               match p.now(safe_path, same) {

@@ -3,6 +3,7 @@
 // one of them is over the station transport (`replica.*`), and what a station answers of those it keeps.
 import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { openVerifiedFile } from "./verified-file.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead } from "./format.ts";
@@ -68,8 +69,16 @@ export class PeerPlace implements Place {
   }
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
-    const bytes = Buffer.isBuffer(source) ? oneBytes(source) : fileBytes(source, 0, (await stat(source)).size);
-    await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, kind: "file", name: hash }, bytes));
+    if (Buffer.isBuffer(source)) {
+      await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, kind: "file", name: hash }, oneBytes(source)));
+      return;
+    }
+    const vf = await openVerifiedFile(source, hash);
+    try {
+      await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, kind: "file", name: hash }, vf.stream()));
+    } finally {
+      await vf.close();
+    }
   }
 
   async drop(ws: string, origin: string, gen: string, batches: string[], files: string[]): Promise<void> {

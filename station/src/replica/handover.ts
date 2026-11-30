@@ -1969,6 +1969,9 @@ export class Handover {
       }
     }
     const { allowedTranscripts, skipUnallowedTranscripts } = await this.#allowedTranscriptsFor(i, allowedWorkspacesMap);
+    if (i.hasRuntimeSessions !== true) {
+      log.warn("handover", "legacy sender omitted runtimeSessions in handover.begin; unverified transcripts will be skipped", { id: i.id });
+    }
     // Pass receiver-derived authoritative rooms, workspaces, and transcript allowlist directly to the builder.
     const placed = await this.#work.place(
       this.#d.data,
@@ -2624,7 +2627,7 @@ export class Handover {
       }
       if (gitFailed) remainingGits.push(m);
     }
-    if (gits.size > 0) {
+    if (gits.size > 0 && this.#d.git !== undefined) {
       await persistRemainingLog(gitsPath, remainingGits.map((m) => `${JSON.stringify(m)}\n`));
     }
     // Remove placed files incrementally; persist remaining log (or remove when empty) without swallowing write errors.

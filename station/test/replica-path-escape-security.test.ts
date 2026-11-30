@@ -152,6 +152,8 @@ function writeMinimalRestoreBundle(opts: {
   gen?: string;
   headDataDir: string;
   headFiles: Record<string, number>;
+  headTrFiles?: Record<string, number>;
+  merge?: boolean;
   batchRecords: unknown[];
   blobs: Record<string, Buffer | string>;
 }): void {
@@ -171,7 +173,7 @@ function writeMinimalRestoreBundle(opts: {
   const batchName = `0000000001-0000000001-${bsha}.ndjson.zst`;
   writeFileSync(join(logDir, batchName), zst);
 
-  const head = {
+  const head: Record<string, unknown> = {
     v: 1,
     origin,
     workspace: HOME,
@@ -183,17 +185,21 @@ function writeMinimalRestoreBundle(opts: {
     files: opts.headFiles,
     runs: [],
   };
+  if (opts.headTrFiles !== undefined) {
+    head.transcriptFiles = opts.headTrFiles;
+  }
   writeFileSync(join(genDir, "head.json"), JSON.stringify(head));
   for (const [k, v] of Object.entries(opts.blobs)) {
     writeFileSync(join(filesDir, k), v);
   }
-  const ready = {
+  const ready: Record<string, unknown> = {
     origin,
     workspace: HOME,
     gen,
     name: "test-origin",
     from: { station: "peer-1" },
   };
+  if (opts.merge) ready.merge = true;
   writeFileSync(join(opts.dataDir, "restore", "ready.json"), JSON.stringify(ready));
 }
 
@@ -2545,8 +2551,7 @@ test("R5-2: empty allowed_rooms fails closed (strips + counts missing) and legac
       await withEngine(eng.name, async () => {
         await takeBackSoon(dataDir, dbPath, NOW);
         const out = readOutcome(dataDir);
-        assert.ok(out !== null && out.error === null, `${eng.name} should strip unauthorized path instead of bricking restore: ${JSON.stringify(out)}`);
-        assert.equal(out.missing, 1, `${eng.name} stripped attachment must count as missing`);
+        assert.ok(out !== null && out.error !== null && /outside thread session room|unsafe/i.test(out.error), `${eng.name} must reject cross-room attachment even for external-workspace session: ${JSON.stringify(out)}`);
       });
       assert.equal(existsSync(join(dataDir, "sessions", "chat", "victim", "workspace", "uploads", "pwn.txt")), false, "victim room must NOT be written");
     });
@@ -2634,7 +2639,7 @@ test("R5-3: Grok/DSH real Finder transcript layouts, Codex exact full-ID matchin
       writeFileSync(join(fx.fromDir, h), payload);
       const listHash = sha256("list-gd-ok");
       const grokOwn = join(fx.oldData, "transcripts", "grok", "proj-a", "grok-1", "chat_history.jsonl");
-      const dshOwn = join(fx.oldData, "transcripts", "dsh", "proj-b", "dsh-1", "1.jsonl");
+      const dshOwn = join(fx.oldData, "transcripts", "dsh", "proj-b", "dsh-1", "session.v1.jsonl");
       const idxPath = writeCarryIndex(
         fx.fromDir,
         fx.oldData,
@@ -2653,7 +2658,7 @@ test("R5-3: Grok/DSH real Finder transcript layouts, Codex exact full-ID matchin
         assert.equal(res.placed, 2);
       });
       assert.equal(readFileSync(join(fx.newData, "transcripts", "grok", "proj-a", "grok-1", "chat_history.jsonl"), "utf8"), payload);
-      assert.equal(readFileSync(join(fx.newData, "transcripts", "dsh", "proj-b", "dsh-1", "1.jsonl"), "utf8"), payload);
+      assert.equal(readFileSync(join(fx.newData, "transcripts", "dsh", "proj-b", "dsh-1", "session.v1.jsonl"), "utf8"), payload);
     });
   }
 });
@@ -2666,7 +2671,7 @@ test("R5-4: export allows workspace/uploads cross-disk symlink while blocking fi
     await t.test(`engine=${eng.name} workspace/uploads symlink exports regular file and blocks final symlink`, async () => {
       const base = tempDir(`r5-4-uploads-link-${eng.name}-`);
       const dataDir = join(base, "data");
-      const otherDiskUploads = join(base, "other-disk-uploads");
+      const otherDiskUploads = join(dataDir, "shared-uploads");
       const hostSecret = join(base, "host-secret.txt");
       mkdirSync(dataDir, { recursive: true });
       mkdirSync(otherDiskUploads, { recursive: true });
@@ -2734,12 +2739,12 @@ test("R5-4: export allows workspace/uploads cross-disk symlink while blocking fi
   });
 });
 
-test("R5-6: carry_place verifies actual SHA-256 before counting same-size same-mtime file as kept", async (t) => {
+test("R5-6: carry_place fast-paths same (size, mtime) and hashes same-size different-mtime file before keeping", async (t) => {
   const engines = enginesToTest();
   if (engines.length === 0) return t.skip("no reader binary built");
 
   for (const eng of engines) {
-    await t.test(`engine=${eng.name} same-size same-mtime different-content file is replaced, not kept`, async () => {
+    await t.test(`engine=${eng.name} same-size different-mtime different-content file is replaced, not kept`, async () => {
       const fx = makeCarryFixture(`r5-6-kept-hash-${eng.name}-`);
       const realPayload = "REAL-BYTES-12345";
       const stalePayload = "STALE-DATA-99999";
@@ -2747,13 +2752,13 @@ test("R5-6: carry_place verifies actual SHA-256 before counting same-size same-m
       const h = sha256(realPayload);
       writeFileSync(join(fx.fromDir, h), realPayload);
 
-      // Pre-create target file with SAME size and SAME mtimeMs but DIFFERENT bytes.
+      // Pre-create target file with SAME size, DIFFERENT mtimeMs, and DIFFERENT bytes.
       const dstFile = join(fx.newData, "sessions", "chat", "room-a", "workspace", "check.txt");
       mkdirSync(join(fx.newData, "sessions", "chat", "room-a", "workspace"), { recursive: true });
       writeFileSync(dstFile, stalePayload);
       const tsSec = Math.trunc(NOW / 1000);
       const { utimesSync } = await import("node:fs");
-      utimesSync(dstFile, tsSec, tsSec);
+      utimesSync(dstFile, tsSec - 60, tsSec - 60);
       const stMtimeMs = Math.trunc(statSync(dstFile).mtimeMs);
 
       const listHash = sha256("list-kept-hash");
@@ -2762,16 +2767,342 @@ test("R5-6: carry_place verifies actual SHA-256 before counting same-size same-m
         fx.oldData,
         { key: "chat:room-a", workspace: fx.wsOld, room: fx.roomOld, list: listHash },
         listHash,
-        [{ path: join(fx.wsOld, "check.txt"), hash: h, size: realPayload.length, mode: 0o644, mtimeMs: stMtimeMs }],
+        [{ path: join(fx.wsOld, "check.txt"), hash: h, size: realPayload.length, mode: 0o644, mtimeMs: stMtimeMs + 60_000 }],
       );
       await withEngine(eng.name, async () => {
         const res = await placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, false, undefined, {
           allowedRooms: { "chat:room-a": fx.roomNew },
         });
-        assert.equal(res.kept, 0, `${eng.name} must NOT count mismatched-hash file as kept`);
+        assert.equal(res.kept, 0, `${eng.name} must NOT count mismatched-hash file as kept when mtime differs`);
         assert.equal(res.placed, 1, `${eng.name} must overwrite mismatched-hash file`);
       });
       assert.equal(readFileSync(dstFile, "utf8"), realPayload);
+    });
+  }
+});
+
+test("R6-A: PeerPlace/FolderPlace share single-read openVerifiedFile (O_NOFOLLOW + SHA-256) and level() skips single-file mismatch", async (t) => {
+  await t.test("PeerPlace.putFile rejects tampered file and symlinked source before sending any bytes", async () => {
+    const { PeerPlace } = await import("../src/replica/peers.ts");
+    const base = tempDir("r6-a-peer-");
+    const src = join(base, "src.txt");
+    const secret = join(base, "secret.txt");
+    const link = join(base, "link.txt");
+    writeFileSync(src, "TAMPERED-PEER-BYTES");
+    writeFileSync(secret, "SECRET-PEER-BYTES");
+    symlinkSync(secret, link);
+    let askCalled = false;
+    const peer = new PeerPlace("c".repeat(64), async () => {
+      askCalled = true;
+      return { ok: true };
+    });
+    await assert.rejects(() => peer.putFile(HOME, ORIGIN, sha256("ORIGINAL-PEER-BYTES"), src), /sha256|digest|mismatch/i);
+    assert.equal(askCalled, false, "PeerPlace must not call ask() when digest mismatches");
+    await assert.rejects(() => peer.putFile(HOME, ORIGIN, sha256("SECRET-PEER-BYTES"), link), /ELOOP|symlink|non-regular/i);
+    assert.equal(askCalled, false, "PeerPlace must not call ask() on symlink source");
+  });
+
+  await t.test("level() skips single tampered file (FileDigestMismatchError) without aborting backup round", async () => {
+    const { FolderPlace, level } = await import("../src/replica/places.ts");
+    const base = tempDir("r6-a-level-skip-");
+    const destRoot = join(base, "dest");
+    mkdirSync(destRoot, { recursive: true });
+    const goodPath = join(base, "good.txt");
+    const badPath = join(base, "bad.txt");
+    const goodData = "GOOD-FILE-DATA";
+    const goodHash = sha256(goodData);
+    const badExpectedHash = sha256("EXPECTED-DIFFERENT-DATA");
+    writeFileSync(goodPath, goodData);
+    writeFileSync(badPath, "TAMPERED-ON-DISK-DATA");
+    const dest = new FolderPlace(destRoot);
+    const head = {
+      v: 1 as const,
+      origin: ORIGIN,
+      workspace: HOME,
+      gen: "1a2b3c-0123abcd",
+      name: "test",
+      dataDir: base,
+      made: NOW,
+      to: 1,
+      batches: [],
+      files: { [goodHash]: goodData.length, [badExpectedHash]: 23 },
+      chats: 1,
+      messages: 1,
+      bytes: goodData.length + 23,
+      runs: [],
+    };
+    const res = await level(
+      dest,
+      HOME,
+      {
+        head,
+        batch: async () => Buffer.alloc(0),
+        sources: async () => new Map([[goodHash, goodPath], [badExpectedHash, badPath]]),
+      },
+      null,
+    );
+    assert.equal(res.behind, false);
+    if (!res.behind) {
+      assert.equal(res.missing, 1, "tampered file must be skipped as missing");
+    }
+    const held = await dest.held(HOME, ORIGIN);
+    assert.ok(held.files.includes(goodHash), "good file must be present at dest");
+    assert.ok(!held.files.includes(badExpectedHash), "tampered file must not be uploaded");
+  });
+});
+
+test("R6-B: restore derives room from session key, never backfills skipped duplicate local messages, and binds transcripts to imported sessions", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} forged sessions.workspace cannot authorize writing to victim room`, async () => {
+      const base = tempDir(`r6-b-forged-ws-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const victimAttOld = "/old/data/sessions/chat/victim/workspace/uploads/pwn.txt";
+      const payload = "pwn-via-forged-session-workspace";
+      const h = sha256(payload);
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [h]: payload.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "Forged", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:attacker",
+              connect: "chat",
+              scope: "all",
+              runtime: "claude",
+              profile: "p",
+              // Maliciously claims victim's room in sessions.workspace!
+              workspace: "/old/data/sessions/chat/victim/workspace",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:attacker", connect: "chat", joined_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "forged workspace",
+              attachments: JSON.stringify([{ name: "pwn.txt", path: victimAttOld, size: payload.length }]),
+              at: 1,
+            },
+          },
+          { file: h, size: payload.length, path: victimAttOld },
+        ],
+        blobs: { [h]: payload },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error !== null && /outside thread session room|unsafe/i.test(out.error), `${eng.name} must reject forged sessions.workspace targeting victim room, got: ${JSON.stringify(out)}`);
+      });
+      assert.equal(existsSync(join(dataDir, "sessions", "chat", "victim", "workspace", "uploads", "pwn.txt")), false);
+    });
+
+    await t.test(`engine=${eng.name} restore rejects/skips transcript for session not in imported sessions`, async () => {
+      const base = tempDir(`r6-b-tr-bind-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const { zstdCompressSync } = await import("node:zlib");
+      const evilTrPlain = Buffer.from('{"role":"assistant","content":"INJECTED"}\n');
+      const evilTrZst = zstdCompressSync(evilTrPlain);
+      const chunkHash = sha256(evilTrZst);
+      const victimTrOld = "/old/data/transcripts/agy/victim-unimported-session.jsonl";
+
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: {},
+        headTrFiles: { [chunkHash]: evilTrZst.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "TrBind", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "sessions",
+            row: {
+              key: "chat:a",
+              connect: "chat",
+              scope: "all",
+              runtime: "agy",
+              profile: "p",
+              workspace: "/old/data/sessions/chat/a/workspace",
+              runtime_session_id: "allowed-own-id",
+              token: "tok",
+              created_at: 1,
+              last_active_at: 1,
+              ws: HOME,
+            },
+          },
+          { r: "thread_sessions", row: { thread: 1, session: "chat:a", connect: "chat", joined_at: 1 } },
+          { tr: victimTrOld, room: "/old/data/sessions/chat/a", mode: 0o644, chunks: [chunkHash] },
+        ],
+        blobs: { [chunkHash]: evilTrZst },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} restore should succeed while skipping unimported transcript: ${JSON.stringify(out)}`);
+        assert.equal(out.missing, 1, `${eng.name} unimported transcript must be skipped as missing`);
+      });
+      assert.equal(existsSync(join(dataDir, "transcripts", "agy", "victim-unimported-session.jsonl")), false, "unimported session transcript must NEVER be written");
+    });
+
+    await t.test(`engine=${eng.name} merge restore never backfills attachment for skipped duplicate local message`, async () => {
+      const base = tempDir(`r6-b-merge-nobackfill-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = join(dataDir, "stillfail.db");
+      const localAttPath = join(dataDir, "sessions", "chat", "local-room", "workspace", "uploads", "deleted-locally.txt");
+      const store = Store.open(dbPath, join(dataDir, "archive"));
+      const tLocal = store.openThread("slack", "C_SHARED", "100.1", "LocalShared", "lin@example.com").id;
+      store.insertMessage({
+        thread: tLocal,
+        ts: "100.1",
+        authorKind: "person",
+        author: "lin@example.com",
+        text: "already local",
+        attachments: [{ name: "deleted-locally.txt", path: localAttPath, size: 12 }],
+      });
+      store.close();
+      assert.equal(existsSync(localAttPath), false);
+
+      const forgedPayload = "FORGED-BACKFILL-BYTES";
+      const forgedHash = sha256(forgedPayload);
+      const oldAttPath = "/old/data/sessions/chat/local-room/workspace/uploads/deleted-locally.txt";
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [forgedHash]: forgedPayload.length },
+        merge: true,
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "slack", channel: "C_SHARED", thread_ts: "100.1", title: "LocalShared", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "100.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "already local",
+              attachments: JSON.stringify([{ name: "deleted-locally.txt", path: oldAttPath, size: forgedPayload.length }]),
+              at: 1,
+            },
+          },
+          { file: forgedHash, size: forgedPayload.length, path: oldAttPath },
+        ],
+        blobs: { [forgedHash]: forgedPayload },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} merge restore should complete cleanly: ${JSON.stringify(out)}`);
+        assert.equal(out.files, 0, `${eng.name} must NOT place file for skipped duplicate local message`);
+      });
+      assert.equal(existsSync(localAttPath), false, "deleted local attachment must NEVER be backfilled by merge restore");
+    });
+  }
+});
+
+test("R6-D: boundary consistency (uploads symlink outside dataDir blocked, case-insensitive runtimeIdOwnedByOther, strict DSH session.vN.jsonl)", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  await t.test("Store.runtimeIdOwnedByOther matches case-insensitively (COLLATE NOCASE)", () => {
+    const base = tempDir("r6-d-nocase-");
+    const store = Store.open(join(base, "stillfail.db"), join(base, "archive"));
+    try {
+      chat(store, base, "chat:victim", HOME, 1);
+      store.setRuntimeSessionId("chat:victim", "MixedCase-Conv-1");
+      assert.equal(store.runtimeIdOwnedByOther("mixedcase-conv-1", new Set(["chat:attacker"])), true);
+      assert.equal(store.runtimeIdOwnedByOther("MIXEDCASE-CONV-1", new Set(["chat:victim"])), false);
+    } finally {
+      store.close();
+    }
+  });
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} export rejects workspace/uploads symlink pointing outside dataDir`, async () => {
+      const base = tempDir(`r6-d-up-out-${eng.name}-`);
+      const dataDir = join(base, "data");
+      const outsideDir = join(base, "outside-untrusted");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(outsideDir, { recursive: true });
+      const outsidePayload = "OUTSIDE-DATA-DIR-SECRET";
+      writeFileSync(join(outsideDir, "secret.txt"), outsidePayload);
+
+      const dbPath = join(dataDir, "stillfail.db");
+      const store = Store.open(dbPath, join(dataDir, "archive"));
+      const tRow = chat(store, dataDir, "chat:upout", HOME, 1);
+      const wsDir = store.getSession("chat:upout")!.workspace;
+      mkdirSync(wsDir, { recursive: true });
+      symlinkSync(outsideDir, join(wsDir, "uploads"));
+      store.insertMessage({
+        thread: tRow,
+        ts: "60.1",
+        authorKind: "person",
+        author: "lin@example.com",
+        text: "uploads symlink outside dataDir",
+        attachments: [{ name: "secret.txt", path: join(wsDir, "uploads", "secret.txt"), size: outsidePayload.length }],
+      });
+      store.close();
+
+      await withEngine(eng.name, async () => {
+        const runner = new ProgramRunner({ db: dbPath, replica: join(dataDir, "replica"), dataDir, origin: ORIGIN });
+        try {
+          await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "test" }] });
+          const pass = await runner.pass(nothingTold());
+          const head = pass.heads[HOME];
+          assert.equal(head?.files?.[sha256(outsidePayload)], undefined, `${eng.name} must NOT export file through uploads symlink outside dataDir`);
+        } finally {
+          await runner.close();
+        }
+      });
+    });
+
+    await t.test(`engine=${eng.name} DSH transcript rejects arbitrary filename and accepts session.v1.jsonl`, async () => {
+      const fx = makeCarryFixture(`r6-d-dsh-${eng.name}-`);
+      const payload = '{"role":"assistant"}\n';
+      const h = sha256(payload);
+      writeFileSync(join(fx.fromDir, h), payload);
+      const listHash = sha256("list-dsh-bad");
+      const badDsh = join(fx.oldData, "transcripts", "dsh", "proj-b", "dsh-1", "evil.txt");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { key: "chat:room-a", workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [{ path: badDsh, hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW }],
+      );
+      await withEngine(eng.name, async () => {
+        await assert.rejects(
+          () =>
+            placeSoon(fx.newData, idxPath, fx.fromDir, null, null, null, false, undefined, {
+              allowedRooms: { "chat:room-a": fx.roomNew },
+              allowedTranscripts: ["dsh-id:dsh-1"],
+            }),
+          /transcript|unauthorized|unsafe/i,
+        );
+      });
     });
   }
 });

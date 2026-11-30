@@ -2175,7 +2175,7 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
         Some(rs) => rs
         None => []
       }
-      if !self.files.export_attachment_allowed(path, allowed_roots) {
+      if !self.files.export_attachment_allowed(self.data_dir, path, allowed_roots) {
         continue
       }
       let hashed_opt = match self.hashed(path) {
