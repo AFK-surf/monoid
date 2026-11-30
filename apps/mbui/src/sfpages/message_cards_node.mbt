@@ -536,6 +536,9 @@ fn password_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Co
             fn() { workspace_of(here.station) },
             fn() { ask().request },
             fn() { ask().query },
+            fn() { ask().uri },
+            fn() { ask().kind },
+            fn() { ask().mode },
             fn() { ask().reason },
             fn() { ask().how_text },
             fn() { ask().command },
@@ -545,6 +548,7 @@ fn password_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Co
               let a = ask()
               if a.matched_item_name != "" { a.matched_item_name } else { a.matched_name }
             },
+            fn() { ask().provider },
             fn() { if ask().status != "" { Some((ask().status, ask().matched_name)) } else { None } },
           )
         None => ()
@@ -555,6 +559,7 @@ fn password_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Co
         p,
         fn() { ask().status },
         fn() { ask().matched_name },
+        fn() { ask().provider },
         fn() { message_inline(here) },
       )
     },

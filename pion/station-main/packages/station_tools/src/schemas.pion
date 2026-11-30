@@ -1105,7 +1105,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "password_use",
-      "Request approval via card to use an item from the person's external password manager (e.g. Bitwarden). Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).",
+      "Request approval via card to use an item from the person's password manager: their device answers it from 1Password, the Bitwarden plugin, or a value typed in once on the card. Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).",
       s_obj(
         [
           ("name", s_str("Item name to look up in the person's password manager.")),

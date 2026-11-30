@@ -1,4 +1,4 @@
-// Agent MCP tools for third-party password managers (Bitwarden, etc.):
+// Agent MCP tools for the person's password managers (1Password, Bitwarden, or typed in on the card):
 // `password_use`, `password_run`, `password_cancel`. Kept separate from the built-in vault tools.
 import type { Tool } from "../tools/mcp.ts";
 import type { Passwords } from "./passwords.ts";
@@ -6,7 +6,7 @@ import type { Passwords } from "./passwords.ts";
 const text = (args: Record<string, unknown>, key: string): string => (typeof args[key] === "string" ? (args[key] as string) : "");
 
 export const PASSWORD_USE_DESCRIPTION =
-  "Request approval via card to use an item from the person's external password manager (e.g. Bitwarden). Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).";
+  "Request approval via card to use an item from the person's password manager: their device answers it from 1Password, the Bitwarden plugin, or a value typed in once on the card. Give name and/or uri and reason. Non-blocking: you are notified once approved on their device (gives a grant id for password_run).";
 
 export const PASSWORD_RUN_DESCRIPTION =
   "Run a shell command (sh -c, in your workspace) with a password_use grant. Proxy swaps placeholder (env / STILLFAIL_SECRET) on granted HTTPS hosts only; ssh sets SSH_AUTH_SOCK; env sets the variable; logins set STILLFAIL_USERNAME. Output redacts secret values.";
