@@ -169,10 +169,14 @@ jobs:
             else missing_mac=""; fi
             if grep -qE '^(check_mac|station)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)
             else missing_mac_reader=""; fi
-            # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (e.g. ios-arm64,
-            # ios-sim-arm64, station-load, agent-desktop) remain missing beyond what those four jobs already build.
+            # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (or lightweight
+            # natives-mac parts built on GitHub macos-26 instead of Mini1) remain missing from Mini1's cache.
             if [ -n "$missing_mac$missing_mac_reader$missing_mac_shell_station$missing_mac_station_pion" ]; then
-              missing_mac_main=$(apple_except $missing_mac $missing_mac_reader $missing_mac_shell_station $missing_mac_station_pion)
+              covered="$missing_mac_reader $missing_mac_shell_station $missing_mac_station_pion"
+              if [ "${{ vars.MINI1 }}" != off ] && printf '%s\n' ${missing_mac:-} | grep -qE '^(mesh|rescue|shell-apple):darwin-arm64$'; then
+                covered="$missing_mac $covered"
+              fi
+              missing_mac_main=$(apple_except $covered)
             else
               missing_mac_main=""
             fi
@@ -691,9 +695,9 @@ jobs:
       # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/mbui-moonbit
@@ -787,9 +791,9 @@ jobs:
       # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/mbui-moonbit
@@ -895,9 +899,9 @@ jobs:
     steps:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -962,9 +966,9 @@ jobs:
     steps:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -1028,8 +1032,8 @@ jobs:
     runs-on: [self-hosted, macos-ci]
     timeout-minutes: 5
     steps:
-      - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
+        env: { GIT_HTTP_LOW_SPEED_LIMIT: '1024', GIT_HTTP_LOW_SPEED_TIME: '20' }
         with: { fetch-depth: 0, fetch-tags: false }
       - uses: ./.github/actions/setup-mac
       - if: contains(format(' {0} ', needs.plan.outputs.missing_mac_main_list), ' reader:darwin-arm64 ')
@@ -2310,11 +2314,11 @@ jobs:
       - if: steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: apps/mbui/out/core-target*/native/shell-apple
-          key: shell-apple-target-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+          path: apps/mbui/out/core-target*/native/shell-apple-darwin-arm64
+          key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            shell-apple-target-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-
-            shell-apple-target-darwin-arm64-
+            shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-
+            shell-apple-target-v2-darwin-arm64-
       # (the core's engine, core.sh's libmbui_core.a, and libghostty-vt darwin-arm64: compiled and downloaded again on
       # every fresh runner, 14-36 s of the prebuild before moon's build started. Keyed by all the engine is made of, its
       # sources and the headers they include, core.sh, the compiler, the macOS it is for and Hermes, and by ghostty-vt's
@@ -2527,13 +2531,13 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('apps/mbui/out/core-target*/native/shell-apple/**/libstillfail_shell.a') != ''
+      - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('apps/mbui/out/core-target*/native/shell-apple-darwin-arm64/**/libstillfail_shell.a') != ''
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
         with:
-          path: apps/mbui/out/core-target*/native/shell-apple
-          key: shell-apple-target-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+          path: apps/mbui/out/core-target*/native/shell-apple-darwin-arm64
+          key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
       # (main's, when it compiled the engine here: a build that went through, the app handed over above)
       - if: github.ref == 'refs/heads/main' && steps.apple-native.outputs.cache-hit != 'true' && hashFiles('apps/mbui/out/core/aarch64-apple-darwin/libmbui_core.a') != ''
         uses: actions/cache/save@v4

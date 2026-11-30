@@ -567,7 +567,7 @@ const PARTS: Record<string, Part> = {
       : LINUX(t) ? { cargo: shellLinux(t) }
       : { ndk: NDK, api: ANDROID_API, cargo: shellCommand(), rustflags: SHELL_RUSTFLAGS },
     build(t, out) {
-      const target = targetDir(join(ROOT, "client/target"), `shell-${t}`);
+      const target = targetDir(join(ROOT, "client/target"), "shell");
       if (t === "win32-x64") return shellWin(out);
       if (LINUX(t)) return shellLinuxBuild(t, target, out);
       cargo(shellCommand(), join(ROOT, "client"), { CARGO_TARGET_DIR: target, ...ndkEnv() });
@@ -669,7 +669,7 @@ const PARTS: Record<string, Part> = {
     inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
     recipe: (t) => ({ cargo: shellStation(t) }),
     build(t, out) {
-      const target = targetDir(join(ROOT, "client/target"), `shell-station-${t}`);
+      const target = targetDir(join(ROOT, "client/target"), "shell-station");
       rustTarget(TRIPLE(t));
       run("cargo-zigbuild", shellStation(t), { cwd: join(ROOT, "client"), env: rustEnv({ CARGO_TARGET_DIR: target }) });
       copyFileSync(join(target, TRIPLE(t), "release/libstillfail_shell.a"), join(out, "libstillfail_shell.a"));
@@ -952,7 +952,7 @@ function xwinEnv(): { XWIN_CACHE_DIR: string; PATH: string } {
 /// The Windows shell and its tests, here: natively on Windows, with cargo-xwin on a Mac.
 function shellWin(out: string) {
   const cross = osPlatform() === "darwin";
-  const target = cross ? join(BUILD(), "target") : targetDir(join(ROOT, "client/target"), "shell-win32-x64");
+  const target = cross ? join(BUILD(), "target") : targetDir(join(ROOT, "client/target"), "shell");
   const env = { CARGO_TARGET_DIR: target, CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: SHELL_WIN_RUSTFLAGS, ...(cross ? xwinEnv() : {}) };
   const xwin = (args: string[]) => (cross ? ["xwin", ...args] : args);
   // the library and the tests' executables, from cargo's own account of what it built
@@ -1247,10 +1247,10 @@ const asset = (part: string, target: Target, k: string) => `${part}-${target}-${
 
 // ── the cache ──
 
-const CACHE = process.env.STILLFAIL_NATIVE_CACHE ??
+const CACHE = process.env.STILLFAIL_NATIVE_CACHE ||
   (osPlatform() === "darwin" ? join(homedir(), "Library/Caches/stillfail-native")
-    : osPlatform() === "win32" ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData/Local"), "stillfail-native")
-    : join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "stillfail-native"));
+    : osPlatform() === "win32" ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData/Local"), "stillfail-native")
+    : join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "stillfail-native"));
 const cached = (part: string, target: Target, k: string) => join(CACHE, part, `${target}-${k}`);
 const log = (msg: string) => process.stderr.write(`native: ${msg}\n`);
 
