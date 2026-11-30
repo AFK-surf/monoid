@@ -21,7 +21,7 @@ import { setCloud, type Lang } from "./i18n.ts";
 import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
-import type { RelayListed, RelayTokenInput } from "./relay-registry";
+import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
 import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
 import { DirectoryAdmin } from "./directory/admin";
@@ -506,6 +506,14 @@ export class Directory extends DurableObject<Env> {
 
   relayHeard(secretHash: string | null, named: string, from: string | null): string {
     return this.#relays.relayHeard(secretHash, named, from);
+  }
+
+  relayQuarantineState(): { own: string; relays: RelayQuarantineRow[] } {
+    return this.#relays.relayQuarantineState();
+  }
+
+  relaySetQuarantined(changes: QuarantineChange[]): QuarantineChange[] {
+    return this.#relays.relaySetQuarantined(changes);
   }
 
   // ── admin, operators, audit, and move ───────────────────────────────────

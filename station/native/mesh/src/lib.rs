@@ -57,7 +57,7 @@ fn failed(error: impl std::fmt::Display) -> napi::Error {
 /// iroh's own (5 s, 15 s; 30 s for a relay's) held a connection on a way that was gone that long (a relay down, a path
 /// punched through that stopped answering), every stream on it waiting.
 const PATH_KEEP_ALIVE: Duration = Duration::from_secs(1);
-const PATH_IDLE: Duration = Duration::from_secs(3);
+const PATH_IDLE: Duration = Duration::from_secs(6);
 /// How long a connection may hear nothing before it is given up: with iroh's 30 s, a phone's app frozen in the background
 /// that long came back to every link timed out and dialled each anew (2026-11-08). The peers take the lower of theirs.
 const CONNECTION_IDLE_MS: u32 = 10 * 60_000;
@@ -300,7 +300,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
     let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| {
         iroh::RelayConfig::from(relay.clone()).with_entries(entries.iter().filter(|(_, target)| target == relay).map(|(entry, _)| entry.clone()))
     }));
-    let transport = transport(options.congestion.as_deref().unwrap_or("cubic"))?;
+    let transport = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
     let mesh = mesh::Scopes::default();
     let mut builder = IrohEndpoint::builder(Minimal)
         .add_custom_transport(mesh.hub.clone())

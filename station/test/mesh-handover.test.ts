@@ -179,12 +179,12 @@ test("stopping the station during mesh backoff does not bind it again", async (t
   }
 });
 
-test("the mesh starts with its saved controller, cubic when no choice was made", async (t) => {
+test("the mesh starts with its saved controller, bbr when no choice was made", async (t) => {
   for (const choice of [undefined, "bbr", "cubic"] as const) {
     const s = startup(t, undefined, choice);
     try {
       await given(s.accepting.promise, "mesh accepts connections");
-      assert.equal(s.congestion(), choice ?? "cubic");
+      assert.equal(s.congestion(), choice ?? "bbr");
     } finally { await Effect.runPromise(Fiber.interrupt(s.running)); }
   }
 });

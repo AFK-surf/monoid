@@ -474,6 +474,13 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
       st.mesh_relays = meshRelays;
       if (Array.isArray(body.stillfail_relays)) st.stillfail_relays = body.stillfail_relays.filter((u: unknown): u is string => typeof u === "string");
       else delete st.stillfail_relays;
+      if (Array.isArray(body.relay_entries)) st.relay_entries = body.relay_entries.filter((u: unknown): u is string => typeof u === "string");
+      else delete st.relay_entries;
+      if (body.relay_entry_targets && typeof body.relay_entry_targets === "object" && !Array.isArray(body.relay_entry_targets)) {
+        const targets: Record<string, string> = {};
+        for (const [k, v] of Object.entries(body.relay_entry_targets)) if (typeof v === "string") targets[k] = v;
+        st.relay_entry_targets = targets;
+      } else delete st.relay_entry_targets;
       // The home workspace's own relays and ways turned off as the plane kept them: what mesh/ways.ts takes first.
       if (!wrongHome) {
         const ways = waysSaidOf(body.ways);

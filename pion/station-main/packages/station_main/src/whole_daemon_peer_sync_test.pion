@@ -59,6 +59,8 @@ fn ps_make_cloud(
     relay_url: "https://relay.still.fail",
     relay_urls: ["https://relay.still.fail"],
     stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
     mesh_relays: None,
     grant_keys: base_codec::json_arr([]),
     peers: peers_json,

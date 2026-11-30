@@ -142,6 +142,8 @@ for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] 
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";
 FAMILIES.relaysNow = "broadcast";
+FAMILIES.relayQuarantineState = "broadcast";
+FAMILIES.relaySetQuarantined = "broadcast";
 /** What it runs for itself rather than being called for. */
 export const UNCOUNTED = new Set(["constructor", "handOff", "migrateStationMembers", "migrateFreePlan", "send", "settled", "sweep"]);
 

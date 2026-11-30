@@ -6,15 +6,15 @@
 // itself (the shell's `iroh.bind`, the addon's): never a station silently unmarked.
 
 ///|
-/// `congestionOf`: "bbr" where the config says so, else "cubic".
+/// `congestionOf`: "cubic" where the config says so, else "bbr".
 pub fn congestion_of(raw : Json?) -> String {
   match raw {
     Some(Object(m)) =>
       match m.get("network") {
-        Some(Object(n)) if n.get("congestion") is Some(String("bbr")) => "bbr"
-        _ => "cubic"
+        Some(Object(n)) if n.get("congestion") is Some(String("cubic")) => "cubic"
+        _ => "bbr"
       }
-    _ => "cubic"
+    _ => "bbr"
   }
 }
 

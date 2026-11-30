@@ -48,7 +48,8 @@ test "JavaScript's Number, String(n), trim and Math.round" {
 
 ///|
 test "the network's settings, and the bind's DSCP (#6871): a number passed on, anything else refused" {
-  assert_eq(@mesh_runtime.congestion_of(None), "cubic")
+  assert_eq(@mesh_runtime.congestion_of(None), "bbr")
+  assert_eq(@mesh_runtime.congestion_of(Some(o([("network", o([("congestion", "cubic")]))]))), "cubic")
   assert_eq(@mesh_runtime.congestion_of(Some(o([("network", o([("congestion", "bbr")]))]))), "bbr")
   assert_eq(@mesh_runtime.check_network(Some(Json::array([]))), Some("network: expected an object"))
   assert_eq(@mesh_runtime.check_network(Some(o([("congestion", Json::null())]))), Some("network.congestion: expected cubic or bbr"))
@@ -89,12 +90,12 @@ test "a running endpoint follows the config's congestion controller, a refusal s
     },
     (level, words, _) => calls.push("\{level} \{words}"),
   )
-  f.told(Some(o([("network", o([("congestion", "bbr")]))])))
-  f.told(Some(o([("network", o([("congestion", "bbr")]))])))
+  f.told(Some(o([("network", o([("congestion", "cubic")]))])))
+  f.told(Some(o([("network", o([("congestion", "cubic")]))])))
   fails.val = true
   f.told(None)
   assert_eq(calls, [
-    "set bbr", "info congestion controller for new connections", "set cubic", "warn congestion controller not changed",
+    "set cubic", "info congestion controller for new connections", "set bbr", "warn congestion controller not changed",
     "info congestion controller for new connections",
   ])
 }

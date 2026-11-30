@@ -36,11 +36,11 @@ pub fn congestion_of(raw : base_codec::Json) -> Congestion {
   match base_codec::json_get(raw, "network") {
     Some(net) => {
       match base_codec::json_get(net, "congestion") {
-        Some(base_codec::Json::Str("bbr")) => Congestion::Bbr
-        _ => Congestion::Cubic
+        Some(base_codec::Json::Str("cubic")) => Congestion::Cubic
+        _ => Congestion::Bbr
       }
     }
-    None => Congestion::Cubic
+    None => Congestion::Bbr
   }
 }
 

@@ -150,6 +150,8 @@ test "P1-A & P2-A: non-head ws commit recovery rejects rotated key and renewal p
     relay_url: "https://r.example",
     relay_urls: ["https://r.example"],
     stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
     mesh_relays: None,
     grant_keys: old_jwks_base,
     peers: [],

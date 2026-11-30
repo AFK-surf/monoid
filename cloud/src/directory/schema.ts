@@ -112,6 +112,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // The cloud's list of relays (relay-registry.ts), and the tokens made for relays to put themselves on it. (What a
   // deploy's config said before was taken as the list once, 2026-11-17: the `relays-listed` migration.)
   db.ctx.storage.sql.exec(RELAY_TABLES);
+  if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "quarantined_at")) db.run("ALTER TABLE relays ADD COLUMN quarantined_at INTEGER");
   db.ctx.storage.sql.exec(MESH_RELAY_TABLES);
 }
 

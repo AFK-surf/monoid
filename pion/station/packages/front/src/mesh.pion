@@ -10,7 +10,7 @@ import "host_shim"
 import "js_json"
 
 pub let MESH_WAITING_MOST : Int = 256
-pub let MESH_DEFAULT_CONGESTION : String = "cubic"
+pub let MESH_DEFAULT_CONGESTION : String = "bbr"
 let MESH_ACCEPT_RETRY_MS : Int64 = 100.to_int64()
 
 fn mesh_end_key() -> String {

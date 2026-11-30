@@ -224,6 +224,20 @@ pub fn enroll_station(
   }
 
   let relays = json_str_array(base_codec::json_get(body, "relay_urls"))
+  let relay_entries = json_str_array(base_codec::json_get(body, "relay_entries"))
+  let relay_entry_targets : Map[String, String] = Map::new()
+  match base_codec::json_get(body, "relay_entry_targets") {
+    Some(base_codec::Json::Obj(tfs)) => {
+      for ti in 0..<tfs.length() {
+        let (tk, tv) = tfs[ti]
+        match tv {
+          base_codec::Json::Str(ts) => relay_entry_targets.set(tk, ts)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
   let raw_relay_url = cli_json_str(base_codec::json_get(body, "relay_url"), "")
   let is_comma = station_cloud::provider_eq(provider, station_cloud::Provider::Comma)
   let relay_url = if raw_relay_url != "" {
@@ -253,6 +267,8 @@ pub fn enroll_station(
     relay_url: relay_url,
     relay_urls: relays,
     stillfail_relays: None,
+    relay_entries: relay_entries,
+    relay_entry_targets: relay_entry_targets,
     mesh_relays: None,
     grant_keys: grant_keys,
     peers: [],
