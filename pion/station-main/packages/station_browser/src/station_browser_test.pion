@@ -1212,3 +1212,28 @@ test "w17b2_single_join_farview_and_video_encoder_readers" {
   assert_true(big.feed(bad_big) is Err(_))
   assert_true(big.closed)
 }
+
+test "ffmpeg_long_help_probe_and_mkv_mjpeg_packetizer" {
+  // `-fps_mode` only appears in `ffmpeg -h long`, not short `-h`
+  let args = ffmpeg_help_args()
+  assert_true(args.length() == 3 && args[0] == "-hide_banner" && args[1] == "-h" && args[2] == "long")
+  assert_true(ffmpeg_help_supports_fps_mode("-fps_mode[:<stream_spec>]  set framerate mode"))
+  assert_true(!ffmpeg_help_supports_fps_mode("-fps_mode_extra"))
+  assert_true(!ffmpeg_help_supports_fps_mode("Global options:\n-loglevel\n"))
+
+  // Matroska V_MJPEG header starts with EBML magic 0x1A45DFA3 and carries matroska + V_MJPEG
+  let hdr = build_mkv_mjpeg_header(1280, 813, 30)
+  assert_true(hdr.length() > 40)
+  assert_true(hdr[0] == 0x1A.to_byte() && hdr[1] == 0x45.to_byte() && hdr[2] == 0xDF.to_byte() && hdr[3] == 0xA3.to_byte())
+
+  // Matroska cluster wraps JPEG with Cluster ID 0x1F43B675
+  let jpeg = Bytes::new(4)
+  jpeg[0] = 0xFF.to_byte()
+  jpeg[1] = 0xD8.to_byte()
+  jpeg[2] = 0xFF.to_byte()
+  jpeg[3] = 0xD9.to_byte()
+  let cluster = build_mkv_mjpeg_frame(33L, jpeg)
+  assert_true(cluster[0] == 0x1F.to_byte() && cluster[1] == 0x43.to_byte() && cluster[2] == 0xB6.to_byte() && cluster[3] == 0x75.to_byte())
+  let tail = cluster.length()
+  assert_true(cluster[tail - 4] == 0xFF.to_byte() && cluster[tail - 3] == 0xD8.to_byte() && cluster[tail - 2] == 0xFF.to_byte() && cluster[tail - 1] == 0xD9.to_byte())
+}

@@ -1589,6 +1589,182 @@ pub fn pack_avcc_nalus(nalus : Array[Bytes]) -> Bytes {
   out
 }
 
+/// FFmpeg `-h long` help args that include `-fps_mode` (`video-encode.ts`).
+pub fn ffmpeg_help_args() -> Array[String] {
+  ["-hide_banner", "-h", "long"]
+}
+
+/// Check whether FFmpeg help output advertises `-fps_mode` (`video-encode.ts`).
+pub fn ffmpeg_help_supports_fps_mode(help_output : String) -> Bool {
+  let hay = help_output.to_bytes()
+  let needle = "-fps_mode".to_bytes()
+  let hlen = hay.length()
+  let nlen = needle.length()
+  let mut i = 0
+  while i + nlen <= hlen {
+    let mut matched = true
+    let mut j = 0
+    while j < nlen {
+      if hay[i + j] != needle[j] {
+        matched = false
+        break
+      }
+      j = j + 1
+    }
+    if matched {
+      let end = i + nlen
+      if end == hlen {
+        return true
+      }
+      let next_ch = hay[end].to_int() & 0xFF
+      let is_word = (next_ch >= 48 && next_ch <= 57) ||
+      (next_ch >= 65 && next_ch <= 90) ||
+      (next_ch >= 97 && next_ch <= 122) ||
+      next_ch == 95
+      if !is_word {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn ebml_vint(size : Int) -> Bytes {
+  if size < 0x7F {
+    let out = Bytes::new(1)
+    out[0] = (size | 0x80).to_byte()
+    return out
+  }
+  if size < 0x3FFF {
+    let out = Bytes::new(2)
+    out[0] = ((size >> 8) | 0x40).to_byte()
+    out[1] = (size & 0xFF).to_byte()
+    return out
+  }
+  if size < 0x1FFFFF {
+    let out = Bytes::new(3)
+    out[0] = ((size >> 16) | 0x20).to_byte()
+    out[1] = ((size >> 8) & 0xFF).to_byte()
+    out[2] = (size & 0xFF).to_byte()
+    return out
+  }
+  let out = Bytes::new(4)
+  out[0] = (((size >> 24) & 0x0F) | 0x10).to_byte()
+  out[1] = ((size >> 16) & 0xFF).to_byte()
+  out[2] = ((size >> 8) & 0xFF).to_byte()
+  out[3] = (size & 0xFF).to_byte()
+  out
+}
+
+fn ebml_uint64(value : Int64) -> Bytes {
+  let mut v = if value < 0L { 0L } else { value }
+  if v == 0L {
+    let out = Bytes::new(1)
+    out[0] = 0.to_byte()
+    return out
+  }
+  let rev : Array[Byte] = []
+  while v > 0L {
+    rev.push((v & 0xFFL).to_int().to_byte())
+    v = v >> 8
+  }
+  let n = rev.length()
+  let out = Bytes::new(n)
+  let mut i = 0
+  while i < n {
+    out[i] = rev[n - 1 - i]
+    i = i + 1
+  }
+  out
+}
+
+fn concat_bytes(parts : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  let mut i = 0
+  while i < parts.length() {
+    total = total + parts[i].length()
+    i = i + 1
+  }
+  let out = Bytes::new(total)
+  let mut off = 0
+  let mut k = 0
+  while k < parts.length() {
+    let p = parts[k]
+    let mut j = 0
+    while j < p.length() {
+      out[off + j] = p[j]
+      j = j + 1
+    }
+    off = off + p.length()
+    k = k + 1
+  }
+  out
+}
+
+fn bytes_from_ints(vals : Array[Int]) -> Bytes {
+  let out = Bytes::new(vals.length())
+  let mut i = 0
+  while i < vals.length() {
+    out[i] = (vals[i] & 0xFF).to_byte()
+    i = i + 1
+  }
+  out
+}
+
+fn ebml_elem(id : Array[Int], body : Bytes) -> Bytes {
+  concat_bytes([bytes_from_ints(id), ebml_vint(body.length()), body])
+}
+
+/// Build an EBML/Matroska `V_MJPEG` header for zero-lookahead FFmpeg stdin (`video-encode.ts`).
+pub fn build_mkv_mjpeg_header(width : Int, height : Int, fps : Int) -> Bytes {
+  let w = if width < 1 { 1 } else { width }
+  let h = if height < 1 { 1 } else { height }
+  let clamped_fps = if fps < 1 { 1 } else if fps > 120 { 120 } else { fps }
+  let default_dur_ns = 1000000000L / clamped_fps.to_int64()
+  let ebml = ebml_elem(
+    [0x1A, 0x45, 0xDF, 0xA3],
+    concat_bytes([
+      ebml_elem([0x42, 0x86], ebml_uint64(1L)),
+      ebml_elem([0x42, 0xF7], ebml_uint64(1L)),
+      ebml_elem([0x42, 0xF2], ebml_uint64(4L)),
+      ebml_elem([0x42, 0xF3], ebml_uint64(8L)),
+      ebml_elem([0x42, 0x82], "matroska".to_bytes()),
+      ebml_elem([0x42, 0x87], ebml_uint64(2L)),
+      ebml_elem([0x42, 0x85], ebml_uint64(2L)),
+    ]),
+  )
+  let seg_unknown = bytes_from_ints([0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+  let info = ebml_elem([0x15, 0x49, 0xA9, 0x66], ebml_elem([0x2A, 0xD7, 0xB1], ebml_uint64(1000000L)))
+  let track = ebml_elem(
+    [0xAE],
+    concat_bytes([
+      ebml_elem([0xD7], ebml_uint64(1L)),
+      ebml_elem([0x73, 0xC5], ebml_uint64(1L)),
+      ebml_elem([0x83], ebml_uint64(1L)),
+      ebml_elem([0x23, 0xE3, 0x83], ebml_uint64(default_dur_ns)),
+      ebml_elem([0x86], "V_MJPEG".to_bytes()),
+      ebml_elem(
+        [0xE0],
+        concat_bytes([
+          ebml_elem([0xB0], ebml_uint64(w.to_int64())),
+          ebml_elem([0xBA], ebml_uint64(h.to_int64())),
+        ]),
+      ),
+    ]),
+  )
+  let tracks = ebml_elem([0x16, 0x54, 0xAE, 0x6B], track)
+  concat_bytes([ebml, seg_unknown, info, tracks])
+}
+
+/// Wrap one JPEG frame in a known-size Matroska Cluster + SimpleBlock (`video-encode.ts`).
+pub fn build_mkv_mjpeg_frame(ts_ms : Int64, jpeg : Bytes) -> Bytes {
+  let tc = ebml_elem([0xE7], ebml_uint64(ts_ms))
+  let sb_head = bytes_from_ints([0x81, 0x00, 0x00, 0x80])
+  let sb = ebml_elem([0xA3], concat_bytes([sb_head, jpeg]))
+  ebml_elem([0x1F, 0x43, 0xB6, 0x75], concat_bytes([tc, sb]))
+}
+
 // ============================================================================
 // Single-join streamed frame readers (`farview-screen.ts` & `video-encode.ts`, `#9070`)
 // ============================================================================
