@@ -1,11 +1,18 @@
 // Models by what they are rather than how a provider spells them (the station reads them alike).
+import { current, t } from "../i18n.ts";
 
 /// What a model's id says, worked out once per id: lists sort and name their models on every change they make (a
 /// station's card, its profiles' series), each comparison reading both ids again, much of what the core did on a phone
 /// (2026-10-19). Kept for as many ids as a workspace has, then started over.
+/// Names and series say words of the viewer's language, so what is kept is started over when it changes.
 function remembered<T>(of: (id: string) => T): (id: string) => T {
   const kept = new Map<string, T>();
+  let lang = current();
   return (id) => {
+    if (lang !== current()) {
+      kept.clear();
+      lang = current();
+    }
     let v = kept.get(id);
     if (v === undefined && !kept.has(id)) {
       if (kept.size >= 2048) kept.clear();
@@ -129,21 +136,16 @@ export function devinFusionSidesFor(lead: string): readonly string[] | null {
   return DEVIN_FUSION_SIDES;
 }
 
-const SIDE_EFFORTS: Record<string, string> = {
-  low: "低",
-  medium: "中",
-  high: "高",
-  xhigh: "超高",
-  max: "最高",
-};
+const SIDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+const sideEffortName = (eff: string) => t(`core-views.model.side_effort.${eff}`);
 
 /// A Devin sidekick (`swe-2-medium`, `swe-2-flash-xhigh`, `glm-5-2`) formatted for a sidekick picker: `SWE-2 · 中`.
 export function sidekickName(side: string): string {
   const k = key(side);
-  const eff = Object.keys(SIDE_EFFORTS).find((l) => k.endsWith(`-${l}`) && k.length > l.length + 1);
+  const eff = SIDE_EFFORTS.find((l) => k.endsWith(`-${l}`) && k.length > l.length + 1);
   const core = eff === undefined ? k : k.slice(0, -eff.length - 1);
   const coreName = namedOf(core) ?? side;
-  return eff === undefined ? coreName : `${coreName} · ${SIDE_EFFORTS[eff]!}`;
+  return eff === undefined ? coreName : `${coreName} · ${sideEffortName(eff)}`;
 }
 
 /// A model as people call it: Opus 5.5, GPT-6 Astra, o4 Mini; one whose family is not known here reads as spelled.
@@ -171,7 +173,7 @@ function shortNameOf(id: string): string {
   if (base.startsWith("fusion-")) {
     const split = splitDevinFusion(base);
     if (split !== null) {
-      const sideEff = Object.keys(SIDE_EFFORTS).find((l) => split.side.endsWith(`-${l}`) && split.side.length > l.length + 1);
+      const sideEff = SIDE_EFFORTS.find((l) => split.side.endsWith(`-${l}`) && split.side.length > l.length + 1);
       const sideCore = sideEff === undefined ? split.side : split.side.slice(0, -sideEff.length - 1);
       return `${shortNameOf(split.lead)} + ${shortNameOf(sideCore)}`;
     }
@@ -233,7 +235,13 @@ function oSeries(first: string): boolean {
 }
 
 /// The series a model is of (Opus, Sol, GPT, o 系列, DeepSeek…); null when its family is not known here.
-export const family = remembered(familyOf);
+export function family(id: string): string | null {
+  const f = seriesOf(id);
+  return f === O_SERIES ? t("core-views.present.models_o_series") : f;
+}
+/// The series as family() says it, with o-series kept apart from its words so models sort the same in every language.
+const O_SERIES = "o series";
+const seriesOf = remembered(familyOf);
 function familyOf(id: string): string | null {
   const k = key(id);
   const rawBase = k.split("[")[0]!;
@@ -251,7 +259,7 @@ function familyOf(id: string): string | null {
     const f = words.slice(2).find((w) => ["sol", "astra", "luna"].includes(w.split(":")[0]!));
     if (f !== undefined) return word(f.split(":")[0]!);
   }
-  if (oSeries(first)) return "o 系列";
+  if (oSeries(first)) return O_SERIES;
   return word(first.replace(/[0-9.]+$/, ""));
 }
 
@@ -274,7 +282,7 @@ export function compareOrder(a: string, b: string): number {
 
 const orderKey = remembered(orderKeyOf);
 function orderKeyOf(id: string): Readonly<{ rank: number; family: string; version: readonly number[]; key: string }> {
-  const f = family(id);
+  const f = seriesOf(id);
   const rank = f === null ? CLAUDE.length + 1 : (() => {
     const i = CLAUDE.indexOf(f.toLowerCase());
     return i >= 0 ? i : CLAUDE.length;
@@ -292,10 +300,10 @@ function namedOf(base: string): string | null {
     const split = splitDevinFusion(base);
     if (split !== null) {
       const leadName = namedOf(split.lead) ?? split.lead;
-      const sideEff = Object.keys(SIDE_EFFORTS).find((l) => split.side.endsWith(`-${l}`) && split.side.length > l.length + 1);
+      const sideEff = SIDE_EFFORTS.find((l) => split.side.endsWith(`-${l}`) && split.side.length > l.length + 1);
       const sideCore = sideEff === undefined ? split.side : split.side.slice(0, -sideEff.length - 1);
       const sideName = namedOf(sideCore) ?? sideCore;
-      const sideDisplay = sideEff === undefined ? sideName : `${sideName} (${SIDE_EFFORTS[sideEff]!})`;
+      const sideDisplay = sideEff === undefined ? sideName : `${sideName} (${sideEffortName(sideEff)})`;
       return `${leadName} + ${sideDisplay}`;
     }
   }

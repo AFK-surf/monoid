@@ -197,7 +197,6 @@ const HISTORY_SESSION_GROUP = 32;
 /// And its jobs that may matter now (`jobs=now`: those up, and its latest), what its list shows (jobs.ts `isCurrent`).
 const sessionPath = (key: string) => `/sessions/${encode(key)}?turns=0&jobs=now`;
 
-export const RECHECKING = "等它回来确认";
 /// The station's events that change what a search of it finds.
 /// The station's open jobs, without the chat each is in: named here from the sidebar held (views.ts `longJobs`); a
 /// station from before names them all the same.
