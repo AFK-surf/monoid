@@ -22,7 +22,7 @@ import { PhoneDisplays } from "./displays.ts";
 import { grantChatTitle } from "./title.ts";
 import { PHONE_SEND, adbTools, phoneTools, reached } from "./tool.ts";
 import { fetchOnPhone, staged } from "./send.ts";
-import { Shares, adbPath, answerAdb } from "./link.ts";
+import { Shares, adbPath, adbPathAsync, answerAdb } from "./link.ts";
 
 export const AdbLive = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -63,7 +63,7 @@ export const AdbLive = Layer.effectDiscard(
       cwds: (pids) => platform.cwds(pids),
       self: process.pid,
     }, grant, holders);
-    const servers = yield* Effect.acquireRelease(Effect.sync(() => new GrantServers(adbPath, join(data, "run", "adb-servers.json"), admit)), (s) => Effect.promise(() => s.close()));
+    const servers = yield* Effect.acquireRelease(Effect.sync(() => new GrantServers(adbPathAsync, join(data, "run", "adb-servers.json"), admit)), (s) => Effect.promise(() => s.close()));
     void servers.reap(previous.gone).catch(() => undefined);
     // Chats' grants of people's phones: told to the owner's devices, their phones connected anew in
     // the grants' adb servers, a grant's server stopped as it ends.
@@ -165,8 +165,13 @@ export const AdbLive = Layer.effectDiscard(
       return r === null ? "" : grants.shown(r).chatTitle || r.reason.slice(0, 40);
     };
     const reach = async (owner: string, grant: string) => {
-      const phones = lent.list().filter((p) => p.owner.email.toLowerCase() === owner);
+      let phones = lent.list().filter((p) => p.owner.email.toLowerCase() === owner);
       const server = phones.length > 0 ? await servers.ensure(grant) : null;
+      // If adb just became available while the phone was offered as missing/failed, reconnect into this grant's server now.
+      if (server !== null && phones.some((p) => p.adb === "missing" || p.adb === "failed")) {
+        await lent.regrant(owner);
+        phones = lent.list().filter((p) => p.owner.email.toLowerCase() === owner);
+      }
       // Its own screen, made once the phone is in the grant's server (the first phone: one person lends one).
       const phone = phones.find((p) => p.adb === "connected");
       const display = server === null || phone === undefined ? null

@@ -259,6 +259,10 @@ export class Shares {
     return (this.options.adb ?? adbPath)();
   }
 
+  async adbAsync(): Promise<string | null> {
+    return this.options.adb ? this.options.adb() : adbPathAsync();
+  }
+
   /// The station stopping or handing over: listeners closed, offers ended without telling adb (the next station takes
   /// the phones on at the same ports as their offers come again).
   async close() {
@@ -292,12 +296,14 @@ export class Shares {
   }
 
   /// `email`'s grants changed: their phones connected anew in the servers they are to be in now.
-  regrant(email: string) {
+  regrant(email: string): Promise<void> {
+    const pending: Promise<void>[] = [];
     for (const share of this.byKey.values()) {
       if (share.owner.email.toLowerCase() !== email.toLowerCase() || share.streams === 0) continue;
       share.failures = 0;
-      void connect(this, share).catch(() => {});
+      pending.push(connect(this, share).catch(() => {}));
     }
+    return Promise.all(pending).then(() => {});
   }
 }
 
@@ -681,13 +687,14 @@ export async function serversOf(shares: Shares, share: Share): Promise<string[][
 /// `adb connect` to the phone in each server it is to be in (and out of the station's own once granted to chats), and
 /// how adb holds it then, as the first has it.
 async function connectOnce(shares: Shares, share: Share) {
-  const adb = shares.adb();
+  const adb = await shares.adbAsync();
+  if (adb === null) return share.set("missing", tr(share.lang, "station.adb.install"));
   const servers = await serversOf(shares, share);
-  if (adb !== null && servers !== null && servers[0]!.length > 0) await run(adb, ["disconnect", share.serial()], shares.limits.quick).catch(() => {});
   if (servers === null) return share.set("failed", tr(share.lang, "station.adb.serverDown"));
+  if (servers[0]!.length > 0) await run(adb, ["disconnect", share.serial()], shares.limits.quick).catch(() => {});
   let first: AdbState | null = null;
   for (const server of servers) {
-    await connectIn(shares, share, server);
+    await connectIn(shares, share, server, adb);
     first ??= share.state;
   }
   if (first !== null && first.adb !== share.state.adb) share.set(first.adb, first.message);
@@ -695,11 +702,9 @@ async function connectOnce(shares: Shares, share: Share) {
 
 /// `adb connect` to the phone in one adb server (`server`: its `-P <port>`, or none for the station's own), unless it
 /// holds it already, and how it holds it then.
-async function connectIn(shares: Shares, share: Share, server: string[]) {
+async function connectIn(shares: Shares, share: Share, server: string[], adb: string) {
   const run = (bin: string, args: string[], timeout: number | null) => runAdb(bin, [...server, ...args], timeout);
   const speaks = share.lang;
-  const adb = shares.adb();
-  if (adb === null) return share.set("missing", tr(speaks, "station.adb.install"));
   const serial = share.serial();
   // Nothing to reach: adb is not left trying to (it would, a few times a second).
   if (share.info.adbd === false) {
@@ -756,7 +761,7 @@ async function pair(shares: Shares, share: Share, typed: string, lang: Lang): Pr
   const code = [...typed].filter((c) => c >= "0" && c <= "9").join("");
   if (code.length !== 6) throw new Error(tr(lang, "station.adb.codeDigits"));
   if (share.info.pair !== true) throw new Error(tr(lang, "station.adb.pairingClosed"));
-  const adb = shares.adb();
+  const adb = await shares.adbAsync();
   if (adb === null) throw new Error(tr(lang, "station.adb.noAdb"));
   // A port for this pairing alone, its one connection the phone's pairing port.
   const server = await listenOn(0);
@@ -838,7 +843,7 @@ class GrantRefused extends Error {}
 async function grant(shares: Shares, share: Share, lang: Lang): Promise<string> {
   const pkg = share.info.package;
   if (!pkg) throw new Error(tr(lang, "station.adb.noPackage"));
-  const adb = shares.adb();
+  const adb = await shares.adbAsync();
   if (adb === null) throw new Error(tr(lang, "station.adb.noAdb"));
   const server = ((await serversOf(shares, share)) ?? [[]])[0]!;
   const said = await run(adb, [...server, "-s", share.serial(), "shell", "pm", "grant", pkg, "android.permission.WRITE_SECURE_SETTINGS"], shares.limits.long);
@@ -867,6 +872,10 @@ function adbCandidates(env: NodeJS.ProcessEnv, onPath: string | undefined): stri
   ];
 }
 
+function adbEnvKey(env: NodeJS.ProcessEnv): string {
+  return JSON.stringify([env.PATH, env.PATHEXT, env.ANDROID_HOME, env.ANDROID_SDK_ROOT, env.HOME, env.LOCALAPPDATA]);
+}
+
 /// Where adb was found, by the environment it was looked for in (what `adbCandidates` reads of it), and the look again
 /// under way. Asked often (each phone's offer, each grant's server, each screen's refresh): looked for on the
 /// station's thread once, and after that each ask looks again off it, for the next ask (adb installed or gone since).
@@ -875,7 +884,7 @@ const adbFound = new Map<string, { path: string | null; looking: Promise<void> |
 /// The machine's adb (`adbCandidates`), as last found.
 export function adbPath(): string | null {
   const env = process.env;
-  const key = JSON.stringify([env.PATH, env.PATHEXT, env.ANDROID_HOME, env.ANDROID_SDK_ROOT, env.HOME, env.LOCALAPPDATA]);
+  const key = adbEnvKey(env);
   const kept = adbFound.get(key);
   if (kept === undefined) {
     // Looked for here once an environment, before the station serves (GrantServers asks as it is made).
@@ -887,6 +896,15 @@ export function adbPath(): string | null {
     .then((path) => void (kept.path = path), () => undefined)
     .finally(() => (kept.looking = null));
   return kept.path;
+}
+
+/// The machine's adb, awaiting the off-thread refresh when the cached lookup is null (adb installed after startup).
+export async function adbPathAsync(): Promise<string | null> {
+  const found = adbPath();
+  if (found !== null) return found;
+  const kept = adbFound.get(adbEnvKey(process.env));
+  if (kept?.looking) await kept.looking;
+  return kept?.path ?? null;
 }
 
 /// `adbPath` looked for off the station's thread.
