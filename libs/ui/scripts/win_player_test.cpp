@@ -230,6 +230,39 @@ int main(void) {
     cache->release();
   }
 
+  // Test 1b: MP4 sample-table parser on AV1 (50 frames), B-frames + edit list + trailing moov (20 frames), and WebM (empty)
+  {
+    auto check_frames_file = [](const char *path, int expected_count) {
+      std::vector<uint8_t> bytes;
+      CHECK(load_file(path, bytes));
+      if (bytes.empty()) return;
+      WinMediaCache *c = new WinMediaCache(100);
+      EnterCriticalSection(&c->mu);
+      CHECK(c->write_store_locked(0, bytes.data(), bytes.size()));
+      c->add_range_locked(0, bytes.size());
+      c->total = (int64_t)bytes.size();
+      LeaveCriticalSection(&c->mu);
+      std::wstring f = win_mp4_parse_frames(c);
+      c->close();
+      c->release();
+      if (expected_count == 0) {
+        CHECK(f.empty());
+        return;
+      }
+      std::wstring want;
+      wchar_t buf[32];
+      for (int i = 0; i < expected_count; i++) {
+        if (i > 0) want += L',';
+        swprintf(buf, 32, L"%.3f", (double)i * 100.0);
+        want += buf;
+      }
+      CHECK(f == want);
+    };
+    check_frames_file("test/host/playcheck-av1.mp4", 50);
+    check_frames_file("test/host/playcheck-bframes.mp4", 20);
+    check_frames_file("test/host/playcheck.webm", 0);
+  }
+
   // Test 2: End-to-end native IMFMediaEngine playback + frames() + grab_frame(500) on playcheck.mp4
   // Feed bytes in small 512-byte chunks to exercise multi-chunk WinMediaCache streaming.
   {

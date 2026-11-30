@@ -105,18 +105,18 @@ static bool win_player_has_audio_device(void) {
 
 static std::wstring win_player_url_for_mime(const std::wstring &mime) {
   auto eq = [&](const wchar_t *m) { return _wcsicmp(mime.c_str(), m) == 0; };
-  if (eq(L"video/quicktime")) return L"mbui://media.mov";
-  if (eq(L"video/webm")) return L"mbui://media.webm";
-  if (eq(L"video/ogg")) return L"mbui://media.ogv";
-  if (eq(L"video/3gpp")) return L"mbui://media.3gp";
-  if (eq(L"video/3gpp2")) return L"mbui://media.3g2";
-  if (eq(L"audio/mpeg")) return L"mbui://media.mp3";
-  if (eq(L"audio/mp4")) return L"mbui://media.m4a";
-  if (eq(L"audio/aac")) return L"mbui://media.aac";
-  if (eq(L"audio/wav") || eq(L"audio/x-wav")) return L"mbui://media.wav";
-  if (eq(L"audio/ogg")) return L"mbui://media.ogg";
-  if (eq(L"audio/flac")) return L"mbui://media.flac";
-  return L"mbui://media.mp4";
+  if (eq(L"video/quicktime")) return L"file:///media.mov";
+  if (eq(L"video/webm")) return L"file:///media.webm";
+  if (eq(L"video/ogg")) return L"file:///media.ogv";
+  if (eq(L"video/3gpp")) return L"file:///media.3gp";
+  if (eq(L"video/3gpp2")) return L"file:///media.3g2";
+  if (eq(L"audio/mpeg")) return L"file:///media.mp3";
+  if (eq(L"audio/mp4")) return L"file:///media.m4a";
+  if (eq(L"audio/aac")) return L"file:///media.aac";
+  if (eq(L"audio/wav") || eq(L"audio/x-wav")) return L"file:///media.wav";
+  if (eq(L"audio/ogg")) return L"file:///media.ogg";
+  if (eq(L"audio/flac")) return L"file:///media.flac";
+  return L"file:///media.mp4";
 }
 
 // ---------------------------------------------------------------------------
