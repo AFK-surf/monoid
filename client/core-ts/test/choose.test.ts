@@ -1049,3 +1049,43 @@ test("usualMost sweeps leadOption capabilities when drafted on a Devin Fusion si
   }
   assert.ok(reachedFull, "expected unrun sonnet to reach full claude toggled usualText after leaving fusion");
 });
+
+test("auto station allowlist: skips allowlisted stations where the resolved runtime is not installed", () => {
+  const { choose, data, store, setStations, view } = makeAllowlistRig();
+  const claudeProfile = {
+    id: "c1", name: "alice@example.com", runtime: "claude", runtimes: ["claude"], models: ["claude-opus-5-5"],
+    access: { kind: "subscription" }, check: { state: "ok" }, quota: null,
+  };
+  const setFullOverview = (id: string, updates: J[]) => {
+    const ov = { topic: "overview" as const, station: `ws1/${id}` };
+    store.watch(ov, () => {});
+    store.set(ov, { ok: { profiles: [claudeProfile], updates } });
+    const part = { topic: "stationPart" as const, scope: "ws1", station: `ws1/${id}`, part: "profiles" };
+    store.watch(part, () => {});
+    store.set(part, { ok: [claudeProfile] });
+  };
+  setStations([
+    { id: "prover", station: "ws1/prover", name: "Prover", online: true, acceptAutoChats: true, overview: { counts: { running: 0 } } },
+    { id: "worker", station: "ws1/worker", name: "Worker", online: true, acceptAutoChats: true, overview: { counts: { running: 2 } } },
+  ]);
+  setFullOverview("prover", [{ id: "claude", installed: false }, { id: "agy", installed: true }]);
+  setFullOverview("worker", [{ id: "claude", installed: true }, { id: "agy", installed: true }]);
+
+  // Plain auto mode: prover is idler (running=0), but claude is not installed there -> picks worker.
+  choose.pickNew("ws1", { autoStation: true });
+  assert.equal(view().station.id, "worker");
+
+  // Preset bound to claude model: #runsBound excludes prover -> picks worker.
+  data.put("local", "ws:ws1:presets", {
+    records: {
+      "p-claude": { id: "p-claude", name: "Claude Preset", dirs: [], instructions: "", model: { runtime: "claude", model: "claude-opus-5-5" }, owner: "u1", createdBy: "alice@example.com", createdAt: 100, updatedAt: 100, rev: 1, home: "worker" },
+    },
+  }, false);
+  choose.pickNew("ws1", { preset: "p-claude", presetStation: "ws1/worker" });
+  assert.equal(view().station.id, "worker");
+
+  // When no allowlisted station has claude installed, plain auto mode falls back cleanly to the least busy station.
+  choose.pickNew("ws1", { preset: "" });
+  setFullOverview("worker", [{ id: "claude", installed: false }]);
+  assert.equal(view().station.id, "prover");
+});

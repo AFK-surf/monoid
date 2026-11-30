@@ -13,7 +13,7 @@ import { Said, stationLang } from "../ops/i18n.ts";
 import { SessionsProgram, sessionsBinaryAvailable, type ProgramUser } from "../agents/mb-program.ts";
 import type { HostedProcess, Router } from "../agents/mb-agents.ts";
 import { CommandMissing } from "../agents/runner.ts";
-import { RenewRefused } from "../accounts/console.ts";
+import { RenewRefused, ShareNotLent } from "../accounts/console.ts";
 import { modelLimitOf, runtimeKind, runtimeLabel, type AgentSession, type RuntimeEvent, type RuntimeKind } from "../agents/runtime.ts";
 import { chars } from "../agents/live.ts";
 import * as instructions from "../agents/instructions.ts";
@@ -589,7 +589,7 @@ function errorOf(error: unknown, runtime: RuntimeKind): Json {
     ...(error instanceof OpenAborted ? { openAbort: error.why } : {}),
     // (a login over, and on which profile where known: the program goes on on another profile, as after a turn
     // refused, actor_run.mbt `open_over`)
-    ...(error instanceof RenewRefused ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),
+    ...(error instanceof RenewRefused || error instanceof ShareNotLent ? { auth: true, ...(error.profileId ? { authProfile: error.profileId } : {}) } : {}),
     ...cap,
   };
 }

@@ -57,6 +57,16 @@ export class ProfileLoginOver extends RenewRefused {
   }
 }
 
+/// A borrowed profile whose host station could not lend a sign-in (share/index.ts `notLent`): a session that could not
+/// start on it goes on on another profile without revoking the login or alerting managers.
+export class ShareNotLent extends Said {
+  profileId: string | null;
+  constructor(profileId: string | null, message: string) {
+    super(message);
+    this.profileId = profileId;
+  }
+}
+
 export async function readConsole(home: string): Promise<ConsoleLogin | null> {
   try {
     return consoleIn(await readFile(join(home, CONSOLE_FILE), "utf8"));

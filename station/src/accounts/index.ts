@@ -216,6 +216,8 @@ export type AccountsDeps = {
     quotaReset?(profile: Profile, key: string): Promise<void>;
     /// A borrowed Claude subscription's token, lent by its host (to use one of its resets with).
     lendClaude?(profile: Profile, rejected?: string): Promise<MachineToken>;
+    /// Whether a borrowed profile's host station did not answer a recent share request.
+    isHostUnreachable?(profile: Profile): boolean;
     /// A sign-in changed here: its copies on other stations are told (`profileId`: a profile signed in anew).
     loginUpdated?(profileId?: string): void;
     /// A hosted profile's availability changed (restricted or recovered, FB-68): copies on other stations are told.
@@ -334,6 +336,7 @@ export class Accounts {
   private readonly codexAccounts = new Map<string, { home: string; account: string | null }>();
   private readonly codexAccountReads = new Map<string, { home: string; read: Promise<void> }>();
   private borrowedUnreachableSince = new Map<string, number>();
+  private borrowFailed = new Set<string>();
   /// What each profile's home said when last read (`HomeSays`), by profile, with what it was read for: the overview is
   /// made again at each change for each viewer, and read every profile's files on the thread each time (a few dozen
   /// calls; seconds on a machine short of memory). Read again off the thread as it is made, at most every
@@ -550,7 +553,13 @@ export class Accounts {
   health(id: string): ProfileHealth {
     const profile = this.profile(id);
     const account = profile?.runtime === "codex" && accessKind(profile) === "subscription" ? this.codexAccount(profile) : null;
-    return { check: this.checks.get(id) ?? null, quota: this.quotas.get(id) ?? null, ...(account === null ? {} : { account: `codex:${account}` }) };
+    const hostUnreachable = profile !== undefined && borrowed(profile) && this.deps.shared?.isHostUnreachable?.(profile) === true;
+    return {
+      check: this.checks.get(id) ?? null,
+      quota: this.quotas.get(id) ?? null,
+      ...(account === null ? {} : { account: `codex:${account}` }),
+      ...(hostUnreachable ? { hostUnreachable: true } : {}),
+    };
   }
 
   /// Which Codex account `profile` is signed in to, as last read; read again off the thread for the next ask (a login
@@ -1638,8 +1647,39 @@ export class Accounts {
 
   /// A borrowed profile's host said its login is over (share/index.ts LOGIN_OVER): the host tells its own managers.
   markLoginExpired(id: string) {
+    this.borrowFailed.delete(id);
     const profile = this.profile(id);
     this.revoke(id, profile !== undefined && !borrowed(profile));
+  }
+
+  /// A borrowed profile's host could not lend a sign-in (share/index.ts `notLent`): mark it unavailable right away
+  /// (bypassing the background `BORROWED_HOST_STANDS_MS` grace window) so sessions fail over to another profile without
+  /// revoking the login or alerting managers. Cleared once the host answers again.
+  markBorrowUnavailable(id: string) {
+    const profile = this.profile(id);
+    if (!profile || !borrowed(profile)) return;
+    const order = this.checkOrder(id);
+    this.checkKept(id, order);
+    this.borrowFailed.add(id);
+    this.borrowedUnreachableSince.set(id, this.background.now() - BORROWED_HOST_STANDS_MS);
+    const host = this.deps.shared?.hostName?.(profile) ?? "";
+    const previous = this.checks.get(id);
+    const check: ProfileCheck = {
+      state: "failed",
+      detail: tr(stationLang(), "station.share.hostOffline", { host }),
+      models: null,
+      checkedAt: 0,
+    };
+    if (previous !== undefined && previous.models !== null) {
+      check.models = previous.models;
+      if (previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
+      if (previous.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
+      if (previous.codexUltrafastModels !== undefined) check.codexUltrafastModels = previous.codexUltrafastModels;
+      if (previous.fusion !== undefined) check.fusion = previous.fusion;
+      if (previous.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
+    }
+    if (previous?.codexRevoked) check.codexRevoked = true;
+    this.keepCheck(id, check);
   }
 
   /// Marks a profile blocked after a turn hit a provider account-restriction error (e.g. Anthropic Verification
@@ -1672,6 +1712,9 @@ export class Accounts {
   async recheckProfile(id: string, force = false, reason?: string): Promise<void> {
     const profile = this.profile(id);
     if (!profile || profile.enabled === false) return;
+    if (borrowed(profile) && this.borrowFailed.has(id) && this.checks.get(id)?.state === "failed" && !(typeof reason === "string" && accountRestricted(reason))) {
+      return;
+    }
     if (typeof reason === "string" && accountRestricted(reason)) {
       if (this.quotas.get(id)?.state === "blocked" && this.quotas.get(id)?.restricted === true) return;
       if (borrowed(profile) && this.deps.shared) {
@@ -1939,6 +1982,7 @@ export class Accounts {
       if (this.checkStale(profile.id, order)) return older();
       this.checkKept(profile.id, order);
       this.borrowedUnreachableSince.delete(profile.id);
+      this.borrowFailed.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
       const local = this.checks.get(profile.id);
