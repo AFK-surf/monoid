@@ -219,7 +219,9 @@ function parseTokenResponse(status: number, body: unknown, endpoint: string): Ef
     }
     const desc = typeof body.error_description === "string" ? body.error_description : "";
     const modelMsg = isObject(body.ErrorModel) && typeof body.ErrorModel.Message === "string" ? body.ErrorModel.Message : "";
-    const msg = modelMsg || desc;
+    // (some servers say only `error`: `{"error":"Invalid credentials"}`)
+    const bare = typeof body.error === "string" ? body.error : "";
+    const msg = modelMsg || desc || bare;
     if (/new device verification/i.test(msg)) {
       return Effect.succeed({
         kind: "newDevice",
