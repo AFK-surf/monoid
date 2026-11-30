@@ -2083,6 +2083,10 @@ void mb_host_log(moonbit_string_t s) {
   logs_line_wide(LOGS_LOG, (const WCHAR *)s, n);
 }
 
+void mb_win_log_utf8(const char *text, size_t n) {
+  if (text && n > 0) logs_line(LOGS_LOG, text, n);
+}
+
 // The app over another app done (@hostapi.over_done): it never is here.
 void mb_host_over_done(int32_t open_app) { (void)open_app; }
 

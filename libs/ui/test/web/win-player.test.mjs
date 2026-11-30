@@ -22,7 +22,7 @@ function page(file) {
   });
   const v = element();
   let time = 0;
-  Object.assign(v, { paused: true, ended: false, readyState: 4, seeking: false, buffered: { length: 0 }, duration: 2,
+  Object.assign(v, { paused: true, ended: false, readyState: 4, networkState: 1, seeking: false, buffered: { length: 0 }, duration: 2,
     playbackRate: 1, videoWidth: 64, videoHeight: 36, error: null, seeks: 0, play: () => Promise.resolve(), pause() {} });
   Object.defineProperty(v, 'currentTime', { get: () => time, set(t) { time = t; v.seeking = true; v.seeks++; } });
   v.finishSeek = () => { v.seeking = false; v.emit('seeked'); };
@@ -93,4 +93,42 @@ test('a finger\'s seeks, exact or near, wait for the one going: the last asked t
   P.seek(500, false);
   assert.equal(v.seeks, 4);
   assert.equal(v.currentTime, 0.5);
+});
+
+test('a player entering waiting or stalled while buffering logs its diagnostic state once per episode', () => {
+  const { P, v, said } = page('');
+  v.paused = false;
+  v.readyState = 1;
+  v.networkState = 1;
+  v.buffered = { length: 1, start: () => 0, end: () => 3.1 };
+  v.getVideoPlaybackQuality = () => ({ totalVideoFrames: 77, droppedVideoFrames: 2 });
+  P.seek(1269, false);
+  P.play();
+  v.emit('waiting');
+  v.emit('waiting');
+  let logs = said.filter((m) => m.t === 'l');
+  assert.equal(logs.length, 1);
+  assert.match(logs[0].m, /^waiting ct=1\.269 d=2\.000 rs=1 ns=1 sk=1 want=1 pau=0 end=0 sz=64x36 ev=waiting buf=\[0\.00-3\.10\] dec=77\/2$/);
+  v.emit('stalled');
+  v.emit('stalled');
+  logs = said.filter((m) => m.t === 'l');
+  assert.equal(logs.length, 2);
+  assert.match(logs[1].m, /^stalled ct=1\.269 .* ev=stalled /);
+  // after recovery, a new buffering episode logs again
+  v.readyState = 4;
+  v.emit('canplay');
+  v.readyState = 1;
+  v.emit('waiting');
+  assert.equal(said.filter((m) => m.t === 'l').length, 3);
+});
+
+test('a rejected play() promise and a media error message are reported to the host', async () => {
+  const { P, v, said } = page('');
+  v.play = () => Promise.reject(Object.assign(new Error('blocked'), { name: 'NotAllowedError' }));
+  P.play();
+  await new Promise((ok) => setImmediate(ok));
+  assert.ok(said.some((m) => m.t === 'l' && m.m === 'play rejected: NotAllowedError: blocked'));
+  v.error = { code: 3, message: 'PIPELINE_ERROR_DECODE' };
+  v.emit('error');
+  assert.ok(said.some((m) => m.t === 's' && m.err === 3 && m.emsg === 'PIPELINE_ERROR_DECODE'));
 });
