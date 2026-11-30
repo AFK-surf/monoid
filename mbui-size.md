@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
 | [304267fcb](https://github.com/AFK-surf/monoid/commit/304267fcb89be18b045a1551674bf02c9e1d1129) fix(connects): cache remote name lookups and degra | 3.02 | 4.13 | 17.57 | 39.97 | 62.5 | 35.1 | 71.79 | 115.71 | 147.4 |
 | [082179749](https://github.com/AFK-surf/monoid/commit/08217974967a8ede657b1128ec748f9fdd889716) fix(core-ts): drop forceExit in core-ts tests and  | 3.02 | 4.13 | 17.57 | 39.97 | 62.5 | 35.1 | 71.79 | 115.71 | 147.4 |
 | [0d39e70b0](https://github.com/AFK-surf/monoid/commit/0d39e70b0427a8cc7e897862c5b3111e93a1073e) feat(client,mbui): add built-in Bitwarden vault pr | 3.02 | 4.13 | 17.57 | 39.98 | 62.5 | 35.1 | 71.79 | 115.84 | 135.69 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e6e3504e8](https://github.com/AFK-surf/monoid/commit/e6e3504e876fa1dcab12dd68af944215e982efe4) refactor(station): extract generic secret-run laye | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
 | [6ef00a71b](https://github.com/AFK-surf/monoid/commit/6ef00a71b63a0221bab1d9b77220477597aca57e) fix(mbui,ui): redesign Backup settings page around | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
 | [5a7dd9ead](https://github.com/AFK-surf/monoid/commit/5a7dd9ead50371848eb19cb2bcc74f09656cf240) fix(ci): keep mbui-check test artifact names stabl | 3 | 4.1 | 17.45 | 39.75 | 62.15 | 34.91 | 71.49 | 113.64 | 134.39 |
-| [6e87c9717](https://github.com/AFK-surf/monoid/commit/6e87c971771b651f7b2c6f939f281fe301f40722) perf(mbui): virtualize Setting Memories list with  | 3 | 4.1 | 17.45 | 39.75 | 62.15 | 34.91 | 71.49 | 113.64 | 134.39 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.95 |
 | [304267fcb](https://github.com/AFK-surf/monoid/commit/304267fcb89be18b045a1551674bf02c9e1d1129) fix(connects): cache remote name lookups and degra | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.95 |
 | [082179749](https://github.com/AFK-surf/monoid/commit/08217974967a8ede657b1128ec748f9fdd889716) fix(core-ts): drop forceExit in core-ts tests and  | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.18 |
 | [0d39e70b0](https://github.com/AFK-surf/monoid/commit/0d39e70b0427a8cc7e897862c5b3111e93a1073e) feat(client,mbui): add built-in Bitwarden vault pr | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.89 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e6e3504e8](https://github.com/AFK-surf/monoid/commit/e6e3504e876fa1dcab12dd68af944215e982efe4) refactor(station): extract generic secret-run laye | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
 | [6ef00a71b](https://github.com/AFK-surf/monoid/commit/6ef00a71b63a0221bab1d9b77220477597aca57e) fix(mbui,ui): redesign Backup settings page around | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.16 |
 | [5a7dd9ead](https://github.com/AFK-surf/monoid/commit/5a7dd9ead50371848eb19cb2bcc74f09656cf240) fix(ci): keep mbui-check test artifact names stabl | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.05 |
-| [6e87c9717](https://github.com/AFK-surf/monoid/commit/6e87c971771b651f7b2c6f939f281fe301f40722) perf(mbui): virtualize Setting Memories list with  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.72 |
