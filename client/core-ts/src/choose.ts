@@ -41,6 +41,29 @@ function offersUltrafast(overview: unknown, modelId: unknown, accounts: J[], all
 const TABLE = "choice";
 /// Sentinel kept in `ws:<scope>:last` when new chats are automatically load-balanced across allowlisted stations.
 const AUTO_STATION = "__auto__";
+/// Relative glyph advance widths for printable ASCII (32..126) measured in SF Pro 11pt, scaled to CJK = 100.
+const ASCII_WIDTHS = [
+  29, 32, 49, 64, 64, 94, 72, 30, 39, 39, 48, 64, 30, 48, 30, 31,
+  64, 47, 61, 64, 65, 63, 65, 58, 65, 65, 30, 30, 64, 64, 64, 52,
+  93, 68, 67, 73, 74, 61, 58, 76, 75, 28, 55, 67, 58, 89, 75, 78,
+  64, 78, 66, 65, 64, 75, 68, 98, 69, 67, 67, 39, 31, 39, 64, 59,
+  51, 56, 62, 57, 62, 58, 37, 62, 60, 25, 25, 55, 26, 88, 59, 60,
+  62, 62, 39, 53, 37, 59, 55, 78, 53, 55, 55, 39, 27, 39, 64,
+];
+
+/// Proportional width estimate for comparing candidate `usualText` strings (CJK = 100, `·` = 30, ASCII per-glyph).
+export function usualTextSpan(s: string): number {
+  let w = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 32 && c <= 126) w += ASCII_WIDTHS[c - 32]!;
+    else if (c === 0xb7) w += 30;
+    else if (c >= 0x2e80) w += 100;
+    else w += 55;
+  }
+  return w;
+}
+
 /// How many of the combinations used most a model control's panel keeps nearest what opened it.
 const NEAR = 4;
 const FIELDS = ["runtime", "model", "effort", "profile", "profiles", "fast", "speed", "tui", "context"];
@@ -1692,13 +1715,21 @@ export class Choose implements Owner {
     const otherStations = this.#otherStations.has(topicKey(topic));
     const shown = otherStations ? options : options.filter((opt: J) => opt.availability !== "borrowable");
     const multiRuntime = !fixed && new Set(shown.flatMap((opt: J) => arr(opt.runtimes))).size > 1;
-    work.annotated += shown.length;
-    const annotated = shown.map((opt: J) => {
-      const id = typeof opt.model === "string" ? opt.model : "";
-      const currentOption = id === m || id === panelOption;
-      const last = currentOption ? undefined : this.#usual(scope, id, history);
-      const ran = currentOption ? { runtime: on ?? null, effort, fast, ...speedFields({ speed }), ...tuiFields({ tui }), context } : (last ?? byHand(opt));
-      const r = ran === undefined ? null : resolve(options, { model: id, runtime: fixed ? value.runtime : ran.runtime, effort: ran.effort, fast: ran.fast, ...speedFields(ran), ...(offersTui ? tuiFields(currentOption || newTui === undefined ? ran : { tui: newTui }) : {}), context: ran.context });
+    const canContext = o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset;
+    const boundModel = Boolean(this.#bound(ofAddress(station))?.model);
+    const widerUsual = (a: string | null, b: string | null): string | null => {
+      if (a === null) return b;
+      if (b === null) return a;
+      const wa = usualTextSpan(a), wb = usualTextSpan(b);
+      return wb > wa || (wb === wa && b.length > a.length) ? b : a;
+    };
+    const fallbackLabel = t("core-logic.choose.speed.ultrafast_fallback");
+    const formatUsual = (
+      opt: J,
+      r: { runtime: string | null; effort: string | null; tui?: boolean; speed?: ModelSpeed | null; fast: boolean | null; context: number | null } | null,
+      fallbackSpeed: boolean,
+      codexUltrafast: boolean,
+    ): string | null => {
       const rts = arr(opt.runtimes);
       const parts: string[] = [];
       if (r !== null) {
@@ -1710,18 +1741,170 @@ export class Choose implements Owner {
         }
         if (r.effort !== null) parts.push(format.effortLabel(r.effort));
         if (r.tui) parts.push("TUI");
-        const handFallback = !currentOption && last === undefined && hand?.speed === "ultrafast" && r.speed === "standard";
-        if (handFallback || (r.speed === "ultrafast" && (r.runtime !== "codex" || !ultrafastOffered(id)))) parts.push(t("core-logic.choose.speed.ultrafast_fallback"));
+        if (fallbackSpeed || (r.speed === "ultrafast" && (r.runtime !== "codex" || !codexUltrafast))) parts.push(fallbackLabel);
         else if (r.speed === "ultrafast") parts.push("Ultrafast");
         else if (r.fast === true) parts.push("Fast");
-        if (r.context !== null && (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset)) parts.push(format.compactNumber(r.context));
+        if (r.context !== null && canContext) parts.push(format.compactNumber(r.context));
       } else if (!fixed && rts.length > 1) {
         parts.push(rts.map((rt) => format.runtimeShort(String(rt))).join(" · "));
       } else if (multiRuntime && rts.length === 1) {
         parts.push(format.runtimeShort(String(rts[0])));
       }
-      const usual = r === null ? null : { runtime: r.runtime, effort: r.effort, fast: r.fast, ...speedFields(r), ...tuiFields(r), context: o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset ? r.context : null };
-      return { ...opt, usual, usualText: parts.length > 0 ? parts.join(" · ") : null, liked: likedKeys.includes(model.key(id)) };
+      return parts.length > 0 ? parts.join(" · ") : null;
+    };
+    // Toggles reachable while this panel stays open (including switching the drafted model's runtime chip, accounts, or leaving a Devin Fusion sidekick).
+    const sweepOpt = leadOption ?? option;
+    const sweepModel = fusionSplit?.lead ?? nextModel;
+    const canSwitchRt = !fixed && leadRuntimes.length > 1;
+    const switchRts: string[] = fixed
+      ? (typeof value.runtime === "string" ? [value.runtime] : [])
+      : (canSwitchRt ? leadRuntimes.filter((r): r is string => typeof r === "string") : onName !== "" ? [onName] : []);
+    const overviewProfiles = arr(get(overview, "profiles"));
+    const fastAvailableFor = (rt: string): boolean => {
+      if (!fastRuntime(rt) || !canContext) return false;
+      if (rt === onName && fastAvailable) return true;
+      if (sweepOpt === undefined) return false;
+      const rtAccounts = arr(get(get(sweepOpt, "accounts"), rt));
+      return overviewProfiles.some((p) => typeof p.fast === "boolean" && rtAccounts.some((a) => a.id === p.id));
+    };
+    const panelEfforts = new Set<string>(efforts.filter((x): x is string => typeof x === "string"));
+    if (sweepOpt !== undefined) {
+      for (const rt of switchRts) {
+        for (const eLevel of arr(get(get(sweepOpt, "efforts"), rt))) {
+          if (typeof eLevel === "string") panelEfforts.add(eLevel);
+        }
+        // Individual accounts can expose a superset of the intersected `option.efforts[rt]`.
+        for (const acct of arr(get(get(sweepOpt, "accounts"), rt))) {
+          for (const eLevel of arr(get(acct, "efforts"))) {
+            if (typeof eLevel === "string") panelEfforts.add(eLevel);
+          }
+        }
+      }
+    }
+    if (typeof hand?.effort === "string") panelEfforts.add(hand.effort);
+    const panelContexts = new Set<number>(contexts);
+    if (canContext && sweepOpt !== undefined) {
+      for (const rt of switchRts) {
+        for (const cVal of arr(get(get(sweepOpt, "contexts"), rt))) {
+          if (typeof cVal === "number") panelContexts.add(cVal);
+        }
+      }
+    }
+    const handCtx = contextOf(hand?.context);
+    if (canContext && handCtx !== null) panelContexts.add(handCtx);
+    const panelTui =
+      claudeModeAvailable ||
+      newTui === true ||
+      (canSwitchRt && offersTui && switchRts.includes("claude")) ||
+      (o.kind === "new" && offersTui && !boundModel && hand?.tui === true);
+    const panelFast =
+      fastAvailable ||
+      switchRts.some((rt) => fastAvailableFor(rt)) ||
+      hand?.fast === true ||
+      hand?.speed === "fast";
+    const panelUltrafast =
+      ultrafastAvailable ||
+      (switchRts.includes("codex") && fastAvailableFor("codex") && offersUltrafast(overview, sweepModel, arr(get(get(sweepOpt, "accounts"), "codex")), null)) ||
+      hand?.speed === "ultrafast";
+    work.annotated += shown.length;
+    const annotated = shown.map((opt: J) => {
+      const id = typeof opt.model === "string" ? opt.model : "";
+      const currentOption = id === m || id === panelOption;
+      const hist = this.#usual(scope, id, history);
+      const last = currentOption ? undefined : hist;
+      const ran = currentOption ? { runtime: on ?? null, effort, fast, ...speedFields({ speed }), ...tuiFields({ tui }), context } : (last ?? byHand(opt));
+      const r = ran === undefined ? null : resolve(options, { model: id, runtime: fixed ? value.runtime : ran.runtime, effort: ran.effort, fast: ran.fast, ...speedFields(ran), ...(offersTui ? tuiFields(currentOption || newTui === undefined ? ran : { tui: newTui }) : {}), context: ran.context });
+      const optCodexAccts = arr(get(get(opt, "accounts"), "codex"));
+      const optUltrafast = optCodexAccts.length > 0 && ultrafastOffered(id);
+      const handFallback = !currentOption && last === undefined && hand?.speed === "ultrafast" && r !== null && r.speed === "standard";
+      const usualText = formatUsual(opt, r, handFallback, optUltrafast);
+      const codexCanUltrafast = optUltrafast || (optCodexAccts.length > 0 && offersUltrafast(overview, id, optCodexAccts, null));
+      const codexCanFallback = !optUltrafast || optCodexAccts.some((a) => !offersUltrafast(overview, id, optCodexAccts, [a.id]));
+      // `usualMost` bounds what this option displays as a non-current row in the list (current row hides `usualText`
+      // and only needs its non-current form if a borrowable model is drafted).
+      let usualMost: string | null = currentOption ? null : usualText;
+      if (hist !== undefined) {
+        const hr = currentOption
+          ? resolve(options, { model: id, runtime: fixed ? value.runtime : hist.runtime, effort: hist.effort, fast: hist.fast, ...speedFields(hist), ...(offersTui ? tuiFields(newTui === undefined ? hist : { tui: newTui }) : {}), context: hist.context })
+          : r;
+        if (hr !== null) {
+          usualMost = widerUsual(usualMost, formatUsual(opt, hr, false, optUltrafast));
+          if (o.kind === "new" && offersTui && !boundModel && panelTui && hr.runtime === "claude" && !hr.tui) {
+            usualMost = widerUsual(usualMost, formatUsual(opt, { ...hr, tui: true }, false, optUltrafast));
+          }
+          if (hr.runtime === "codex" && hr.speed === "ultrafast" && switchRts.includes("codex")) {
+            if (codexCanUltrafast) usualMost = widerUsual(usualMost, formatUsual(opt, hr, false, true));
+            if (codexCanFallback) usualMost = widerUsual(usualMost, formatUsual(opt, hr, true, false));
+          }
+        }
+      } else {
+        usualMost = widerUsual(usualMost, formatUsual(opt, null, false, optUltrafast));
+        const rts = arr(opt.runtimes);
+        const candRts: string[] = [];
+        const addRt = (rt: unknown) => {
+          if (typeof rt === "string" && rt !== "" && !candRts.includes(rt)) candRts.push(rt);
+        };
+        if (fixed) {
+          addRt(value.runtime);
+        } else {
+          addRt(rts[0]);
+          if (canSwitchRt) {
+            for (const rt of switchRts) {
+              if (rts.includes(rt)) addRt(rt);
+            }
+          }
+          if (typeof hand?.runtime === "string" && rts.includes(hand.runtime)) addRt(hand.runtime);
+        }
+        for (const at of candRts) {
+          let bestEff: string | null = null;
+          let bestEffLabel: string | null = null;
+          for (const eLevel of arr(get(get(opt, "efforts"), at))) {
+            if (typeof eLevel !== "string" || !panelEfforts.has(eLevel)) continue;
+            const lbl = format.effortLabel(eLevel);
+            if (bestEffLabel === null || widerUsual(bestEffLabel, lbl) === lbl) {
+              bestEff = eLevel;
+              bestEffLabel = lbl;
+            }
+          }
+          const bestTui = at === "claude" && panelTui ? true : undefined;
+          let bestCtx: number | null = null;
+          let bestCtxLabel: string | null = null;
+          if (canContext) {
+            for (const cVal of arr(get(get(opt, "contexts"), at))) {
+              if (typeof cVal !== "number" || !panelContexts.has(cVal)) continue;
+              const lbl = format.compactNumber(cVal);
+              if (bestCtxLabel === null || widerUsual(bestCtxLabel, lbl) === lbl) {
+                bestCtx = cVal;
+                bestCtxLabel = lbl;
+              }
+            }
+          }
+          const speedCands: { speed?: ModelSpeed; fast: boolean | null; fb: boolean; uf: boolean }[] = [];
+          if (fastRuntime(at)) {
+            if (panelUltrafast) {
+              if (at === "codex") {
+                if (codexCanUltrafast) speedCands.push({ speed: "ultrafast", fast: true, fb: false, uf: true });
+                if (codexCanFallback) speedCands.push({ speed: "standard", fast: false, fb: true, uf: false });
+              } else {
+                speedCands.push({ speed: "standard", fast: false, fb: true, uf: false });
+              }
+            }
+            if (panelFast) speedCands.push({ speed: "fast", fast: true, fb: false, uf: false });
+          }
+          if (speedCands.length === 0) speedCands.push({ fast: null, fb: false, uf: optUltrafast });
+          const rtSwitched = canSwitchRt && switchRts.includes(at);
+          for (const sc of speedCands) {
+            const hasAny = rtSwitched || bestEff !== null || bestTui === true || sc.fast !== null || sc.speed !== undefined || bestCtx !== null;
+            if (!hasAny) continue;
+            usualMost = widerUsual(
+              usualMost,
+              formatUsual(opt, { runtime: at, effort: bestEff, tui: bestTui, speed: sc.speed, fast: sc.fast, context: bestCtx }, sc.fb, sc.uf),
+            );
+          }
+        }
+      }
+      const usual = r === null ? null : { runtime: r.runtime, effort: r.effort, fast: r.fast, ...speedFields(r), ...tuiFields(r), context: canContext ? r.context : null };
+      return { ...opt, usual, usualText, usualMost, liked: likedKeys.includes(model.key(id)) };
     });
     // Two things, apart (the user, 2026-11-10: 「收藏跟常用不一样」「常用包括了思考深度和速度还有上下文长度」「是一种
     // 配置」): the configurations new chats here started on most (`combos`: a model with how it runs, the same model

@@ -103,7 +103,7 @@ test("the_panels_models_are_those_every_stations_page_with_its_models_would_give
   const own = models(overview, now);
   const was = [...sourced(own, overview, whole), ...borrowable(whole, CHAT.station, own, null, now)];
   const pick = t.store.get(PICK) as J;
-  const options = pick.options.map(({ usual: _u, usualText: _t, liked: _l, ...o }: J) => o);
+  const options = pick.options.map(({ usual: _u, usualText: _t, usualMost: _m, liked: _l, ...o }: J) => o);
   assert.ok(was.some((o) => o.availability === "borrowable"));
   assert.deepEqual(JSON.parse(JSON.stringify(options)), JSON.parse(JSON.stringify(was)));
 });

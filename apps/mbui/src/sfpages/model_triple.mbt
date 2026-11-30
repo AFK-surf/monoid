@@ -921,29 +921,11 @@ fn triple_body_node(
   // the panel, as wide as what it holds, as wide whichever is picked and whatever is typed (as a segmented choice's)
   // (and never narrower than it has been while it is open: a configuration taken out, its name the widest, leaves the
   // panel as wide as it was, what is at its foot where it was)
-  let names_cache : Ref[(Json?, Int, Double, String, Double)] = Ref((None, -1, 0.0, "", 0.0))
   let names_w = fn() {
     if sheet {
       return 0.0
     }
-    let pv = v()
-    let redone = b.words_redone()
-    let ui_sp = @sf.node_sp(b, @sf.theme().t.ui)
-    let lang_key = @sf.language()
-    let (c_pv, c_redone, c_sp, c_lang, c_w) = names_cache.val
-    let same_pv = match (pv, c_pv) {
-      (Some(a), Some(c)) => physical_equal(a, c)
-      (None, None) => c_redone >= 0
-      _ => false
-    }
-    let measured = if same_pv && redone == c_redone && ui_sp == c_sp && lang_key == c_lang {
-      c_w
-    } else {
-      let nw = triple_names_w(b, pv, combos(), all_efforts())
-      names_cache.val = (pv, redone, ui_sp, lang_key, nw)
-      nw
-    }
-    let w = dmax(contents.names_most, measured)
+    let w = dmax(contents.names_most, triple_names_w(b, v(), combos(), all_efforts()))
     contents.names_most = w
     w
   }
@@ -1731,11 +1713,7 @@ fn triple_body_node(
         w = dmax(w, @sf.node_words_w(e.1, size, weight=500) + padding + check_room)
       }
     }
-    let can_switch_fast = !flag(v(), "runtimeFixed") &&
-      text(field(v(), "draft"), "runtime") != "claude" &&
-      text(field(v(), "draft"), "runtime") != "codex" &&
-      (triple_has_runtime(items(v(), "runtimes"), "claude") || triple_has_runtime(items(v(), "runtimes"), "codex"))
-    if has_speed() || can_switch_fast {
+    if has_speed() {
       w = dmax(w, @sf.node_words_w(h_speed, size, weight=600) + padding)
       for s in all_speeds() {
         let ic = if s.0 == "standard" { 0.0 } else { 14.0 + @ui.Space::px(S1_5) }
@@ -1978,208 +1956,62 @@ fn triple_body_node(
 }
 
 ///|
-/// Whether `runtimes` (a JSON array of runtime ids on a pick or option) contains `target`.
-fn triple_has_runtime(runtimes : Array[Json], target : String) -> Bool {
-  for r in runtimes {
-    if r is String(s) && s == target {
-      return true
-    }
-  }
-  false
-}
-
-///|
 /// How wide a model's name column is in its rows (node `v`'s words, at the system's size of words): the widest of each
-/// model's picked name (with room for its check icon), each model's own name with its worst-case `usualText` across
-/// toggles available while the panel is open (effort, Claude TUI run mode, speed including Ultrafast fallback, and
-/// context on Claude/Codex), what each has spent under it, and each frequent combination's name with how it runs, so
-/// the panel stays one width whichever option or setting is toggled in it (triple_body_node's).
+/// model's picked name (with room for its check icon), each model's own name with its core-computed worst-case
+/// `usualMost` (falling back to `usualText`, or widest effort label for older cores when unrun), what each has spent
+/// under it, and each frequent combination's name with how it runs, so the panel stays one width whichever option or
+/// setting is toggled in it (triple_body_node's).
 fn triple_names_w(v : @view.View, pick : Json?, combos : Array[Json], efforts : Array[(String, String)]) -> Double {
   v.words_redone() |> ignore
   let ui = @sf.node_sp(v, @sf.theme().t.ui)
   let meta = @sf.node_sp(v, @sf.theme().t.meta)
   let usual_sp = @sf.node_sp(v, @ui.tree_theme().text_size(Xs2).0)
-  let note_w = fn(s : String) { @sf.node_words_w(s, usual_sp) }
+  let note_w = fn(s : String) { if s == "" { 0.0 } else { @sf.node_words_w(s, usual_sp) } }
   let spent_w = fn(s : String) { if s == "" { 0.0 } else { @sf.node_words_w(s, meta) } }
   let check_reserve = @ui.Space::px(S1_5) + @ui.Space::px(S3_5)
-  // Widest effort label offered in the panel.
-  let mut level_word = ""
-  let mut level_w = 0.0
-  for e in efforts {
-    let w = note_w(e.1)
-    if w > level_w {
-      level_w = w
-      level_word = e.1
-    }
-  }
-  // Claude TUI run mode can append ` · TUI` to Claude options while the panel is open (when claudeModeAvailable is on,
-  // when switching a multi-runtime draft to Claude, or in a new chat where another Claude option already shows TUI).
-  let draft_rt = text(field(pick, "draft"), "runtime")
-  let fixed_rt = match text(field(pick, "value"), "runtime") {
-    "" => draft_rt
-    r => r
-  }
-  let runtime_fixed = flag(pick, "runtimeFixed")
-  let pick_rts = items(pick, "runtimes")
-  let options = items(pick, "options")
-  let can_tui = flag(pick, "claudeModeAvailable") ||
-    (!runtime_fixed && draft_rt != "claude" && triple_has_runtime(pick_rts, "claude")) ||
-    options.iter().any(fn(o) { flag(field(Some(o), "usual"), "tui") })
-  // Speed toggle offered in the panel can append ` · Fast`, ` · Ultrafast`, or the localized Ultrafast-unavailable
-  // fallback on fast-capable options that do not offer Ultrafast.
-  let ultrafast_avail = flag(pick, "ultrafastAvailable")
-  let fallback_word = @sf.t("core-logic.choose.speed.ultrafast_fallback")
-  let can_switch_fast = !runtime_fixed &&
-    draft_rt != "claude" &&
-    draft_rt != "codex" &&
-    (triple_has_runtime(pick_rts, "claude") || triple_has_runtime(pick_rts, "codex"))
-  let (speed_word, speed_w) = if ultrafast_avail {
-    let uf_w = note_w("Ultrafast")
-    let fb_w = note_w(fallback_word)
-    if fb_w > uf_w { (fallback_word, fb_w) } else { ("Ultrafast", uf_w) }
-  } else if flag(pick, "fastAvailable") || can_switch_fast {
-    ("Fast", note_w("Fast"))
-  } else {
-    ("", 0.0)
-  }
-  // Non-default context caps offered in the panel can append ` · 500K` (etc.) to Claude/Codex options.
-  let mut ctx_word = ""
-  let mut ctx_w = 0.0
-  for c in items(pick, "contexts") {
-    let cid = text(Some(c), "id")
-    if cid != "" {
-      let lbl = text(Some(c), "text")
-      let w = note_w(lbl)
-      if w > ctx_w {
-        ctx_w = w
-        ctx_word = lbl
-      }
-    }
-  }
-  let names = options.fold(init=0.0, fn(m, o) {
+  // Fallback for older cores that do not send `usualMost`: reserve the widest effort label on unrun rows with no
+  // `usualText` yet.
+  let level_w = efforts.fold(init=0.0, fn(m, e) { dmax(m, note_w(e.1)) })
+  let cur_id = text(pick, "option")
+  let has_borrow = triple_other_stations(pick)
+  let opts = items(pick, "options")
+  // New cores omit null `usualMost` on wire; detect them once across options so missing fields on a new core mean
+  // "nothing to show" rather than falling back to the older-core `level_w` reservation.
+  let has_usual_most = opts.iter().any(fn(o) { field(Some(o), "usualMost") is Some(_) })
+  let names = opts.fold(init=0.0, fn(m, o) {
     let ov = Some(o)
-    let usual = field(ov, "usual")
-    let no_usual = match usual {
-      None | Some(Null) => true
-      _ => false
-    }
-    let said = text(ov, "usualText")
-    let rts = items(ov, "runtimes")
-    let eff_rt = match text(usual, "runtime") {
-      "" =>
-        if runtime_fixed {
-          fixed_rt
-        } else if draft_rt != "" && triple_has_runtime(pick_rts, draft_rt) && triple_has_runtime(rts, draft_rt) {
-          draft_rt
-        } else {
-          match rts.get(0) {
-            Some(String(r)) => r
-            _ => draft_rt
-          }
-        }
-      r => r
-    }
-    let raw_parts : Array[String] = if said == "" {
-      []
-    } else {
-      said.split(" · ").map(fn(s) { s.to_owned() }).collect()
-    }
-    let has_eff = text(usual, "effort") != ""
-    let has_tui = flag(usual, "tui")
-    let own_speed = text(usual, "speed")
-    let has_fallback_spd = (own_speed == "standard" || own_speed == "") &&
-      fallback_word != "" &&
-      raw_parts.contains(fallback_word)
-    let has_spd = own_speed == "ultrafast" || (own_speed != "standard" && flag(usual, "fast")) || has_fallback_spd
-    let has_ctx = match field(usual, "context") {
-      Some(Number(n, ..)) if n > 0.0 => true
-      _ => false
-    }
-    // `choose.ts` appends `[effort?, tui?, speed?, context?]` in that order after any runtime prefix, so peeling
-    // them by presence handles mixed-locale text and preserves runtime prefixes and out-of-list contexts (e.g. `1.1M`).
-    let tail_n = (if has_eff { 1 } else { 0 }) +
-      (if has_tui { 1 } else { 0 }) +
-      (if has_spd { 1 } else { 0 }) +
-      (if has_ctx { 1 } else { 0 })
-    let (prefix, own_eff_str, own_spd_str, own_ctx_str) = if no_usual &&
-      !runtime_fixed &&
-      rts.length() == 2 &&
-      raw_parts.length() == 2 {
-      // Before any `#hand` setting, a 2-runtime option joins its runtimes with ` · `; once any toggle is saved in
-      // the panel, `choose.ts` switches the pair to ` / `.
-      ([raw_parts[0] + " / " + raw_parts[1]], "", "", "")
-    } else if raw_parts.length() >= tail_n {
-      let prefix_len = raw_parts.length() - tail_n
-      let pref : Array[String] = []
-      for i in 0..<prefix_len {
-        pref.push(raw_parts[i])
-      }
-      let mut idx = prefix_len
-      let eff_s = if has_eff {
-        let s = raw_parts[idx]
-        idx += 1
-        s
-      } else {
-        ""
-      }
-      if has_tui {
-        idx += 1
-      }
-      let spd_s = if has_spd {
-        let s = raw_parts[idx]
-        idx += 1
-        s
-      } else {
-        ""
-      }
-      let ctx_s = if has_ctx {
-        raw_parts[idx]
-      } else {
-        ""
-      }
-      (pref, eff_s, spd_s, ctx_s)
-    } else {
-      (raw_parts, "", "", "")
-    }
-    let out = prefix.copy()
-    if own_eff_str != "" {
-      out.push(if level_w > 0.0 && own_eff_str != level_word && level_w > note_w(own_eff_str) { level_word } else { own_eff_str })
-    } else if level_w > 0.0 {
-      out.push(level_word)
-    }
-    let can_switch_to = fn(target : String) {
-      !runtime_fixed && no_usual && triple_has_runtime(pick_rts, target) && triple_has_runtime(rts, target)
-    }
-    if has_tui || (can_tui && (eff_rt == "claude" || can_switch_to("claude"))) {
-      out.push("TUI")
-    }
-    let fast_ctx_rt = eff_rt == "claude" || eff_rt == "codex" || can_switch_to("claude") || can_switch_to("codex")
-    if own_spd_str != "" {
-      out.push(if fast_ctx_rt && speed_w > 0.0 && own_spd_str != speed_word && speed_w > note_w(own_spd_str) { speed_word } else { own_spd_str })
-    } else if speed_w > 0.0 && fast_ctx_rt {
-      out.push(speed_word)
-    }
-    if own_ctx_str != "" {
-      out.push(if fast_ctx_rt && ctx_w > 0.0 && own_ctx_str != ctx_word && ctx_w > note_w(own_ctx_str) { ctx_word } else { own_ctx_str })
-    } else if ctx_w > 0.0 && fast_ctx_rt {
-      out.push(ctx_word)
-    }
-    let out_str = if out.is_empty() { "" } else { out.join(" · ") }
-    let opt_usual_w = if out_str == said {
-      if said == "" { 0.0 } else { note_w(said) }
-    } else {
-      dmax(
-        if said == "" { 0.0 } else { note_w(said) },
-        if out_str == "" { 0.0 } else { note_w(out_str) },
-      )
-    }
+    let is_cur = cur_id != "" && text(ov, "model") == cur_id
     let name_str = text(ov, "name")
     let name_picked_w = @sf.node_words_w(name_str, ui, weight=500)
-    let name_w = @sf.node_words_w(name_str, ui)
-    let row_w = dmax(
-      name_picked_w + check_reserve,
-      if opt_usual_w > 0.0 { name_w + @ui.Space::px(S1_5) + opt_usual_w } else { name_w },
-    )
+    let row_w = if is_cur && !has_borrow {
+      // Current row hides `usualText` (triple_model_node) and cannot become non-current without borrowable models.
+      name_picked_w + check_reserve
+    } else {
+      // Current row hides its live drafted `usualText`; when borrowable models exist, reserve only its non-current `usualMost`.
+      let said = if is_cur { "" } else { text(ov, "usualText") }
+      let opt_usual_w = match field(ov, "usualMost") {
+        Some(String(most)) if most != "" =>
+          if said == "" || most == said { note_w(most) } else { dmax(note_w(most), note_w(said)) }
+        Some(String(_)) | Some(Null) => if said == "" { 0.0 } else { note_w(said) }
+        _ =>
+          if has_usual_most {
+            if said == "" { 0.0 } else { note_w(said) }
+          } else if said == "" {
+            level_w
+          } else {
+            let own = match text(field(ov, "usual"), "effort") {
+              "" => 0.0
+              e => note_w(effort_text(e))
+            }
+            if own > 0.0 { note_w(said) - own + dmax(level_w, own) } else { note_w(said) }
+          }
+      }
+      let name_w = @sf.node_words_w(name_str, ui)
+      dmax(
+        name_picked_w + check_reserve,
+        if opt_usual_w > 0.0 { name_w + @ui.Space::px(S1_5) + opt_usual_w } else { name_w },
+      )
+    }
     dmax(dmax(m, row_w), spent_w(text(field(ov, "spent"), "text")))
   })
   // (and the configurations used most: a picked name with how it runs after it)

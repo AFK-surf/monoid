@@ -802,7 +802,6 @@ let en : Map[String, String] = {
   "common.uploadConfirming": "Waiting for the station to confirm",
   "common.uploading": "Uploading",
   "core-logic.accounts.login.failed": "Sign-in failed",
-  "core-logic.choose.speed.ultrafast_fallback": "Standard (Ultrafast unavailable)",
   "core-logic.decisions.replied": "{name} replied",
   "core-logic.decisions.you": "You",
   "core-logic.format.ago.now": "just now",
