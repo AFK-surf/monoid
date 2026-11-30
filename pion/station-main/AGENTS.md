@@ -174,14 +174,33 @@ The `stillfail-station-pion` entrypoint.
 
 #### `daemon_core`: transport and lifecycle
 
-`packages/station_main/src/daemon_core.pion` holds the constants and `run_daemon`. Its helpers are split by concern into `packages/station_main/src/daemon_core_mux.pion` (front client, `ShellMux` tags, run args), `packages/station_main/src/daemon_core_peer_wire.pion` (peer state, outbound tell queue, frame codecs), `packages/station_main/src/daemon_core_lifecycle.pion` (readiness gates, presence guard, handover RPC queue, peer admission) and `packages/station_main/src/daemon_core_ctx.pion` (`DaemonCtx`, `DaemonRoleHooks`).
+`packages/station_main/src/daemon_core.pion` holds the constants and `run_daemon`, which builds `DaemonLoop` and wires `DaemonCtx` and the launcher callbacks onto its methods. `DaemonLoop` methods are split by concern:
+
+- `packages/station_main/src/daemon_core_loop.pion`: the state, ways and rescue trust, health, presence and probes, handover takeover, and the main loop's per-iteration steps;
+- `packages/station_main/src/daemon_core_outbound.pion`: outbound tells and asks, rescue dials, v2 bytes uploads, fetches;
+- `packages/station_main/src/daemon_core_peer_http.pion`: peer RPC replies, `PEER_HTTP_ALPN` streams, admitted RPC and stream dispatch;
+- `packages/station_main/src/daemon_core_front.pion` and `packages/station_main/src/daemon_core_front_ctrl.pion`: the shared mesh front;
+- `packages/station_main/src/daemon_core_mesh_done.pion`: direct mesh, rescue, v2 bytes and presence WebSocket completions.
+
+Its helpers are split by concern into `packages/station_main/src/daemon_core_mux.pion` (front client, `ShellMux` tags, run args), `packages/station_main/src/daemon_core_peer_wire.pion` (peer state, outbound tell queue, frame codecs), `packages/station_main/src/daemon_core_lifecycle.pion` (readiness gates, presence guard, handover RPC queue, peer admission) and `packages/station_main/src/daemon_core_ctx.pion` (`DaemonCtx`, `DaemonRoleHooks`).
 
 - One process-wide `station_whole::EdgeMuxHub::from_host()` is the only `host_shim::wait` owner. It drives `mux_loopback`/`mux_door`/`mux_mesh`/`mux_role` through `edge_hub.as_mux_transport()` and is exposed as `edge_hub` on `DaemonCtx`.
 - Each loop drains `edge_hub.drain_deferred_sys()` into `DaemonRoleHooks::on_sys_event`, so `ShellMux` never swallows `HostEvent::Sys`.
+- `DaemonLoop` and `WholeDaemonRuntime` never hold a closure field. Callbacks capture the struct and call its methods, because Pion RC does not collect a struct -> closure -> struct cycle.
 
 #### `whole_daemon`: the full station
 
-`packages/station_main/src/whole_daemon.pion` holds the constants and `run_whole_daemon`. Its helpers are split by concern into `packages/station_main/src/whole_daemon_admin_proxy.pion`, `packages/station_main/src/whole_daemon_connects.pion`, `packages/station_main/src/whole_daemon_member_auth.pion`, `packages/station_main/src/whole_daemon_devices_drive.pion`, `packages/station_main/src/whole_daemon_startup.pion`, `packages/station_main/src/whole_daemon_live_runners.pion` and `packages/station_main/src/whole_daemon_mesh_directory.pion`.
+`packages/station_main/src/whole_daemon.pion` holds the constants and `run_whole_daemon`, which builds `WholeDaemonRuntime` and hands its methods to `run_daemon` as `DaemonRoleHooks`. `WholeDaemonRuntime` methods are split by concern:
+
+- `packages/station_main/src/whole_daemon_runtime.pion`: the state, threads, system events, ticks, cloud changes, handover and shutdown;
+- `packages/station_main/src/whole_daemon_init.pion`: `on_init` and `on_predecessor_gone`;
+- `packages/station_main/src/whole_daemon_peer_rpc.pion`: peer RPCs and peer RPC streams;
+- `packages/station_main/src/whole_daemon_admin_door.pion` and `packages/station_main/src/whole_daemon_admin_routes.pion`: the `stillfail/admin/1` door and its request routing;
+- `packages/station_main/src/whole_daemon_mcp_door.pion`: the loopback `/mcp` door;
+- `packages/station_main/src/whole_daemon_port_forward.pion`: the `stillfail/http/1` port forward;
+- `packages/station_main/src/whole_daemon_role_done.pion`: `mux_role` completions.
+
+Its helpers are split by concern into `packages/station_main/src/whole_daemon_admin_proxy.pion`, `packages/station_main/src/whole_daemon_connects.pion`, `packages/station_main/src/whole_daemon_member_auth.pion`, `packages/station_main/src/whole_daemon_devices_drive.pion`, `packages/station_main/src/whole_daemon_startup.pion`, `packages/station_main/src/whole_daemon_live_runners.pion` and `packages/station_main/src/whole_daemon_mesh_directory.pion`.
 
 It mounts `station_whole::WholeCore` and the 4 edge OS adapters:
 
