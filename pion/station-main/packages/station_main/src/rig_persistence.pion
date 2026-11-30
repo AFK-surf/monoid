@@ -205,12 +205,17 @@ fn sync_rig_workspace_memberships(
     }
   }
   // Once past handover `held` barrier, also sweep any residual workspaces persisted on disk
-  // that are no longer live rig memberships (e.g., workspace left rig mode while station was offline).
+  // that are no longer live rig memberships OR whose persisted personal lock differs from live `cur`
+  // (e.g., workspace left rig mode or rotated personal lock while station was offline).
   if !rig.grants.held() {
     let active = rig.grants.active_workspaces()
     for i in 0..<active.length() {
       let ws = active[i]
-      if !cur.contains(ws) && !cleared_set.contains(ws) {
+      let stale_person = match (cur.get(ws), rig.grants.bound_person(ws)) {
+        (Some(cur_sig), Some(bound_p)) => !cur_sig.ends_with("\u{0000}" + bound_p)
+        _ => false
+      }
+      if (!cur.contains(ws) || stale_person) && !cleared_set.contains(ws) {
         match rig.grants.clear_workspace(ws) {
           Ok(_) => {
             cleared.push(ws)

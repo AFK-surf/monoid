@@ -431,6 +431,7 @@ pub struct WholeCore {
   job_notify_ready : Array[Bool]
   rig_can_migrate : Array[Bool]
   rig_load_failed : Array[Bool]
+  sep : String
 }
 
 /// Synchronously updates `self.api.read_only_handover` and notifies any registered listener
@@ -641,7 +642,15 @@ pub fn open_os_rig_grants_store(data_dir : String, sep : String = "/") -> statio
         Err("write_file_atomic failed")
       }
     },
-    remove_fn: fn(p : String) -> Unit { let _ = station_sys::unlink(p) },
+    remove_fn: fn(p : String) -> Result[Unit, String] {
+      if station_sys::unlink(p) {
+        Ok(())
+      } else if station_sys::stat_raw(p) is None {
+        Ok(())
+      } else {
+        Err("failed to remove legacy rig grants file: " + p)
+      }
+    },
     mtime_fn: fn(p : String) -> Option[Int64] {
       match station_sys::stat_raw(p) {
         Some(raw) => parse_stat_raw_mtime_ms(raw)
@@ -658,7 +667,7 @@ pub fn resolve_and_read_rig_grants(
   sep : String,
   read_fn : (String) -> RigGrantsReadOutcome,
   write_fn : (String, Bytes) -> Result[Unit, String],
-  remove_fn : (String) -> Unit,
+  remove_fn : (String) -> Result[Unit, String],
   mtime_fn : (String) -> Option[Int64],
   migrate : Bool = true,
 ) -> Result[Option[String], String] {
@@ -867,6 +876,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
     job_notify_ready: [false],
     rig_can_migrate: [true],
     rig_load_failed: [false],
+    sep: "/",
   }
 }
 
@@ -1122,6 +1132,7 @@ pub fn WholeCore::init_pre_handover(
     job_notify_ready: job_notify_ready,
     rig_can_migrate: rig_can_migrate,
     rig_load_failed: rig_load_failed,
+    sep: sep,
   }
 }
 
@@ -1423,7 +1434,7 @@ pub fn WholeCore::try_recover_rig_grants(self : WholeCore) -> Bool {
   if !self.rig.grants.load_failed || self.rig.grants.held() {
     return false
   }
-  let store = open_os_rig_grants_store(self.config.data_dir)
+  let store = open_os_rig_grants_store(self.config.data_dir, sep=self.sep)
   let lc = station_rig::default_rig_crypto().lock_crypto
   if self.rig.grants.try_recover_from_load_failure(fn() -> Result[Option[String], String] {
     store.load_and_migrate(self.rig_can_migrate[0], lc)

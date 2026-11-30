@@ -622,6 +622,48 @@ fn parse_kept(raw : form::Json, lc : lock::Crypto) -> KeptState {
       }
       _ => ()
     }
+  } else {
+    // Even when `scopedRevoked` is present, merge any entry from flat `revoked` not covered by
+    // `scopedRevoked` (e.g. a revocation appended by an older Node build) into `revoked_global`.
+    match form::json_obj_get(root, "revoked") {
+      Some(form::Json::Obj(rs)) => {
+        let mut i = 0
+        while i < rs.length() {
+          let req = rs[i].0
+          match rs[i].1 {
+            form::Json::Num(n) => {
+              if n >= -max_safe_double && n <= max_safe_double && n.to_int64().to_double() == n {
+                let exp = n.to_int64()
+                let mut covered = false
+                let ws_revs = out.revoked_by_ws.values()
+                let mut wi = 0
+                while wi < ws_revs.length() {
+                  match ws_revs[wi].get(req) {
+                    Some(e) => {
+                      if e >= exp {
+                        covered = true
+                        break
+                      }
+                    }
+                    None => ()
+                  }
+                  wi = wi + 1
+                }
+                if !covered {
+                  match out.revoked_global.get(req) {
+                    Some(prev) => if exp > prev { out.revoked_global.set(req, exp) }
+                    None => out.revoked_global.set(req, exp)
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+          i = i + 1
+        }
+      }
+      _ => ()
+    }
   }
   // devices (legacy flat deviceId->Signed or per-ws ws->deviceId->Signed)
   match form::json_obj_get(root, "devices") {
@@ -756,12 +798,136 @@ fn parse_kept(raw : form::Json, lc : lock::Crypto) -> KeptState {
   out
 }
 
-///| Strictly parse and validate a `grants.json` text snapshot: rejects invalid JSON or non-object roots.
+fn is_safe_int_json(v : form::Json) -> Bool {
+  match v {
+    form::Json::Num(n) => n >= -max_safe_double && n <= max_safe_double && n.to_int64().to_double() == n
+    _ => false
+  }
+}
+
+fn validate_revoked_map(name : String, v : form::Json) -> Result[Unit, String] {
+  match v {
+    form::Json::Obj(rs) => {
+      let mut i = 0
+      while i < rs.length() {
+        if !is_safe_int_json(rs[i].1) {
+          return Err("corrupt rig grants field `" + name + "." + rs[i].0 + "`: expected integer timestamp")
+        }
+        i = i + 1
+      }
+      Ok(())
+    }
+    _ => Err("corrupt rig grants field `" + name + "`: expected JSON object")
+  }
+}
+
+///| Strictly parse and validate a `grants.json` text snapshot: rejects invalid JSON, non-object roots,
+///| and any malformed/corrupt security-critical field so revocations or settings can never be silently dropped.
 fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, String] {
   match form::parse_json(text) {
     Ok(v) => {
       match v {
-        form::Json::Obj(_) => Ok(parse_kept(v, lc))
+        form::Json::Obj(root) => {
+          match form::json_obj_get(root, "v") {
+            None | Some(form::Json::Num(_)) => ()
+            Some(_) => return Err("corrupt rig grants field `v`: expected number")
+          }
+          match form::json_obj_get(root, "revoked") {
+            None => ()
+            Some(rv) => {
+              match validate_revoked_map("revoked", rv) {
+                Ok(_) => ()
+                Err(e) => return Err(e)
+              }
+            }
+          }
+          match form::json_obj_get(root, "globalRevoked") {
+            None => ()
+            Some(grv) => {
+              match validate_revoked_map("globalRevoked", grv) {
+                Ok(_) => ()
+                Err(e) => return Err(e)
+              }
+            }
+          }
+          match form::json_obj_get(root, "scopedRevoked") {
+            None => ()
+            Some(form::Json::Obj(ws_list)) => {
+              let mut wi = 0
+              while wi < ws_list.length() {
+                match validate_revoked_map("scopedRevoked." + ws_list[wi].0, ws_list[wi].1) {
+                  Ok(_) => ()
+                  Err(e) => return Err(e)
+                }
+                wi = wi + 1
+              }
+            }
+            Some(_) => return Err("corrupt rig grants field `scopedRevoked`: expected JSON object")
+          }
+          match form::json_obj_get(root, "settings") {
+            None | Some(form::Json::Obj(_)) => ()
+            Some(_) => return Err("corrupt rig grants field `settings`: expected JSON object")
+          }
+          match form::json_obj_get(root, "grants") {
+            None | Some(form::Json::Obj(_)) => ()
+            Some(_) => return Err("corrupt rig grants field `grants`: expected JSON object")
+          }
+          match form::json_obj_get(root, "scopedGrants") {
+            None => ()
+            Some(form::Json::Obj(ws_list)) => {
+              let mut wi = 0
+              while wi < ws_list.length() {
+                match ws_list[wi].1 {
+                  form::Json::Obj(_) => ()
+                  _ => return Err("corrupt rig grants field `scopedGrants." + ws_list[wi].0 + "`: expected JSON object")
+                }
+                wi = wi + 1
+              }
+            }
+            Some(_) => return Err("corrupt rig grants field `scopedGrants`: expected JSON object")
+          }
+          match form::json_obj_get(root, "devices") {
+            None | Some(form::Json::Obj(_)) => ()
+            Some(_) => return Err("corrupt rig grants field `devices`: expected JSON object")
+          }
+          match form::json_obj_get(root, "deviceSettings") {
+            None | Some(form::Json::Obj(_)) => ()
+            Some(_) => return Err("corrupt rig grants field `deviceSettings`: expected JSON object")
+          }
+          match form::json_obj_get(root, "adds") {
+            None | Some(form::Json::Obj(_)) => ()
+            Some(_) => return Err("corrupt rig grants field `adds`: expected JSON object")
+          }
+          match form::json_obj_get(root, "chains") {
+            None => ()
+            Some(form::Json::Obj(cs)) => {
+              let mut ci = 0
+              while ci < cs.length() {
+                match cs[ci].1 {
+                  form::Json::Arr(_) => ()
+                  _ => return Err("corrupt rig grants field `chains." + cs[ci].0 + "`: expected JSON array")
+                }
+                ci = ci + 1
+              }
+            }
+            Some(_) => return Err("corrupt rig grants field `chains`: expected JSON object")
+          }
+          match form::json_obj_get(root, "wsPersons") {
+            None => ()
+            Some(form::Json::Obj(wps)) => {
+              let mut pi = 0
+              while pi < wps.length() {
+                match wps[pi].1 {
+                  form::Json::Str(_) => ()
+                  _ => return Err("corrupt rig grants field `wsPersons." + wps[pi].0 + "`: expected string")
+                }
+                pi = pi + 1
+              }
+            }
+            Some(_) => return Err("corrupt rig grants field `wsPersons`: expected JSON object")
+          }
+          Ok(parse_kept(v, lc))
+        }
         _ => Err("rig grants root must be a JSON object")
       }
     }
@@ -841,7 +1007,8 @@ fn merge_kept_states(
   }
   merge_ws_rev(can.revoked_by_ws)
   merge_ws_rev(leg.revoked_by_ws)
-  // 3. Grants: union minus any grant revoked in EITHER file.
+  // 3. Active grants: NEVER union with the older file (would resurrect voluntarily `release()`d grants!).
+  //    Take active grants strictly from the newer file, minus the merged revocations from BOTH files.
   let is_revoked_in_out = fn(ws : String, req : String) -> Bool {
     if out.revoked_global.contains(req) {
       return true
@@ -851,7 +1018,7 @@ fn merge_kept_states(
       None => false
     }
   }
-  let merge_grants = fn(src : form::OrderedMap[form::OrderedMap[LiveGrant]]) -> Unit {
+  let copy_non_revoked_grants = fn(src : form::OrderedMap[form::OrderedMap[LiveGrant]]) -> Unit {
     let ws_items = src.entries()
     let mut wi = 0
     while wi < ws_items.length() {
@@ -862,22 +1029,23 @@ fn merge_kept_states(
         let (req, live) = gs[gi]
         if !is_revoked_in_out(ws, req) {
           let dst = get_or_make_grant_bucket(out, ws)
-          match dst.get(req) {
-            Some(prev) => {
-              if live.used_at_ms > prev.used_at_ms {
-                dst.set(req, live)
-              }
-            }
-            None => dst.set(req, live)
-          }
+          dst.set(req, live)
         }
         gi = gi + 1
       }
       wi = wi + 1
     }
   }
-  merge_grants(can.grants)
-  merge_grants(leg.grants)
+  match prefer_legacy {
+    Some(true) => copy_non_revoked_grants(leg.grants)
+    Some(false) => copy_non_revoked_grants(can.grants)
+    None => {
+      // Without mtime ordering, fail closed if either file has any non-revoked active grant.
+      if can.grants.length() > 0 || leg.grants.length() > 0 {
+        return Err("cannot determine mtime for conflicting rig grants")
+      }
+    }
+  }
   // 4. Settings per workspace: monotonic signed `seq` wins; on tie fail-closed (`!open` wins);
   //    when only one file has `open=true`, require known mtime and never widen from the older file.
   let ws_seen : Map[String, Bool] = Map::new()
@@ -937,8 +1105,8 @@ fn merge_kept_states(
     }
     i = i + 1
   }
-  // 5. Devices (higher `at` wins) and deviceSettings (monotonic `seq` + fail-closed).
-  let merge_devs = fn(src : form::OrderedMap[form::OrderedMap[(Signed[DeviceBody], form::Json)]]) -> Unit {
+  // 5. Devices: take strictly from the newer file (never resurrect a removed device from the older file).
+  let copy_devs = fn(src : form::OrderedMap[form::OrderedMap[(Signed[DeviceBody], form::Json)]]) -> Unit {
     let ws_items = src.entries()
     let mut wi = 0
     while wi < ws_items.length() {
@@ -954,22 +1122,21 @@ fn merge_kept_states(
       let ds = ws_items[wi].1.entries()
       let mut di = 0
       while di < ds.length() {
-        let (did, entry) = ds[di]
-        match dst.get(did) {
-          Some(prev) => {
-            if entry.0.body.at > prev.0.body.at {
-              dst.set(did, entry)
-            }
-          }
-          None => dst.set(did, entry)
-        }
+        dst.set(ds[di].0, ds[di].1)
         di = di + 1
       }
       wi = wi + 1
     }
   }
-  merge_devs(can.devices)
-  merge_devs(leg.devices)
+  match prefer_legacy {
+    Some(true) => copy_devs(leg.devices)
+    Some(false) => copy_devs(can.devices)
+    None => {
+      if can.devices.length() > 0 || leg.devices.length() > 0 {
+        return Err("cannot determine mtime for conflicting rig devices")
+      }
+    }
+  }
   let ds_ws_seen : Map[String, Bool] = Map::new()
   let ds_ws_list : Array[String] = []
   let add_dsws = fn(ks : Array[String]) -> Unit {
@@ -1126,7 +1293,7 @@ pub struct RigGrantsStore {
   pub legacy_path : String
   pub read_fn : (String) -> RigGrantsReadOutcome
   pub write_fn : (String, Bytes) -> Result[Unit, String]
-  pub remove_fn : (String) -> Unit
+  pub remove_fn : (String) -> Result[Unit, String]
   pub mtime_fn : (String) -> Option[Int64]
 }
 
@@ -1155,8 +1322,13 @@ pub fn RigGrantsStore::load_and_migrate(
         Ok(_) => {
           if migrate {
             match (self.write_fn)(self.canonical_path, lb) {
-              Ok(_) => (self.remove_fn)(self.legacy_path)
-              Err(_) => ()
+              Err(e) => return Err("failed to write migrated canonical rig grants: " + e)
+              Ok(_) => {
+                match (self.remove_fn)(self.legacy_path) {
+                  Ok(_) => ()
+                  Err(e) => return Err("failed to remove migrated legacy rig grants: " + e)
+                }
+              }
             }
           }
           Ok(Some(s))
@@ -1178,8 +1350,13 @@ pub fn RigGrantsStore::load_and_migrate(
           let merged_text = serialize_kept(merged)
           if migrate {
             match (self.write_fn)(self.canonical_path, merged_text.to_bytes()) {
-              Ok(_) => (self.remove_fn)(self.legacy_path)
-              Err(_) => ()
+              Err(e) => return Err("failed to write merged canonical rig grants: " + e)
+              Ok(_) => {
+                match (self.remove_fn)(self.legacy_path) {
+                  Ok(_) => ()
+                  Err(e) => return Err("failed to remove merged legacy rig grants: " + e)
+                }
+              }
             }
           }
           Ok(Some(merged_text))
@@ -1203,6 +1380,7 @@ pub struct RigGrants {
   pub mut load_failed : Bool
   mut dirty : Bool
   pending_releases : Map[String, Bool]
+  pending_clears : Map[String, Bool]
 }
 
 pub fn RigGrants::new(deps : GrantsDeps) -> RigGrants {
@@ -1216,6 +1394,7 @@ pub fn RigGrants::new(deps : GrantsDeps) -> RigGrants {
     load_failed: false,
     dirty: false,
     pending_releases: Map::new(),
+    pending_clears: Map::new(),
   }
   if !g.take_text((g.deps.read_text)()) {
     g.load_failed = true
@@ -1304,6 +1483,7 @@ pub fn RigGrants::reload(self : RigGrants) -> Unit {
   }
   self.dirty = false
   self.pending_releases.clear()
+  self.pending_clears.clear()
   self.rev_num = self.rev_num + 1.to_int64()
   self.look()
 }
@@ -1319,7 +1499,7 @@ fn RigGrants::secs(self : RigGrants) -> Int64 {
 
 fn RigGrants::save(self : RigGrants) -> Result[Unit, Refusal] {
   if self.load_failed {
-    return Err(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+    return Err(refusal_err(RefusalCode::IoError, "rig grants file (rig/grants.json) is unreadable or corrupt; fix or remove it and retry"))
   }
   if self.held_flag {
     return Ok(())
@@ -1494,6 +1674,7 @@ pub fn RigGrants::grant(
     }
     None => ()
   }
+  self.purge_stale_person_state(workspace, self_ws)
   let ws_grants = get_or_make_grant_bucket(self.kept, workspace)
   let prev_grant = ws_grants.get(b.request)
   let used_at = match prev_grant {
@@ -1631,6 +1812,7 @@ pub fn RigGrants::settings(
     Ok(sw) => sw
     Err(e) => return Err(e)
   }
+  self.purge_stale_person_state(workspace, self_ws)
   match b.device {
     Some(dev_id) => {
       let prev_wp = self.kept.ws_persons.get(workspace)
@@ -1797,10 +1979,12 @@ pub fn RigGrants::device(
     None => return Err(refusal_err(RefusalCode::Malformed, "not a rig's device"))
   }
   let b = s.body
-  match self.check_envelope(workspace, Kind::Device, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
-    Ok(_) => ()
+  let self_ws = match self.check_envelope(workspace, Kind::Device, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
+    Ok(sw) => sw
     Err(e) => return Err(e)
   }
+  self.purge_stale_person_state(workspace, self_ws)
+  self.kept.ws_persons.set(workspace, self_ws.person)
   let id = b.device.id
   let ws_devs = match self.kept.devices.get(workspace) {
     Some(m) => m
@@ -1959,7 +2143,7 @@ pub fn RigGrants::device_refusal_detail(
   use_grant : Bool,
 ) -> Option[Refusal] {
   if self.load_failed {
-    return Some(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+    return Some(refusal_err(RefusalCode::IoError, "rig grants file (rig/grants.json) is unreadable or corrupt; fix or remove it and retry"))
   }
   match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
@@ -2171,6 +2355,34 @@ pub fn RigGrants::join(
   Ok(s)
 }
 
+///| Before binding `workspace` to `self_ws.person`, purge any stale non-revocation state from a prior
+///| personal lock so issuing a single grant under a new personal lock can NEVER reactivate an old `open=true`.
+fn RigGrants::purge_stale_person_state(self : RigGrants, workspace : String, self_ws : RigWs) -> Unit {
+  let stale_bound = match self.kept.ws_persons.get(workspace) {
+    Some(old_p) => old_p != self_ws.person
+    None => {
+      // Legacy file without `wsPersons`: check if stored workspace settings belong to a different key/person.
+      match self.kept.settings.get(workspace) {
+        Some((s, _)) => !self.person_has_key(self_ws, s.sig.key)
+        None => false
+      }
+    }
+  }
+  if !stale_bound {
+    return
+  }
+  self.kept.grants.remove(workspace)
+  self.kept.settings.remove(workspace)
+  self.kept.adds.remove(workspace)
+  self.kept.devices.remove(workspace)
+  self.kept.device_settings.remove(workspace)
+  self.kept.ws_persons.remove(workspace)
+}
+
+pub fn RigGrants::bound_person(self : RigGrants, ws : String) -> Option[String] {
+  self.kept.ws_persons.get(ws)
+}
+
 ///| Clear all state, stop running tasks, and cut device connections for `ws`.
 ///| Returns `Ok(true)` if state changed and persisted, `Ok(false)` if nothing to clear,
 ///| or `Err(Refusal)` if held pending handover or persistence failed (callers must NOT advance owner snapshots).
@@ -2222,9 +2434,11 @@ pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Result[Bool,
     self.kept.ws_persons.remove(ws)
     changed = true
   }
-  if !changed {
+  let had_pending = self.pending_clears.contains(ws)
+  if !changed && !had_pending {
     return Ok(false)
   }
+  self.pending_clears.set(ws, true)
   if self.held_flag {
     self.look()
     return Err(refusal_err(RefusalCode::IoError, "rig grants held pending handover"))
@@ -2232,7 +2446,10 @@ pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Result[Bool,
   let res = self.save()
   self.look()
   match res {
-    Ok(_) => Ok(true)
+    Ok(_) => {
+      self.pending_clears.remove(ws)
+      Ok(true)
+    }
     Err(e) => Err(e)
   }
 }
@@ -2327,7 +2544,7 @@ pub fn RigGrants::refusal_detail(
   session : String,
 ) -> Option[Refusal] {
   if self.load_failed {
-    return Some(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+    return Some(refusal_err(RefusalCode::IoError, "rig grants file (rig/grants.json) is unreadable or corrupt; fix or remove it and retry"))
   }
   match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
@@ -2380,7 +2597,7 @@ pub fn RigGrants::station_refusal_detail(
   use_grant : Bool = true,
 ) -> Option[Refusal] {
   if self.load_failed {
-    return Some(refusal_err(RefusalCode::IoError, "rig grants file is unreadable"))
+    return Some(refusal_err(RefusalCode::IoError, "rig grants file (rig/grants.json) is unreadable or corrupt; fix or remove it and retry"))
   }
   let self_ws = match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))

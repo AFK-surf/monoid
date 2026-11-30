@@ -1161,7 +1161,10 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
     files.set(p, b)
     Ok(())
   }
-  let remove_fn = fn(p : String) -> Unit { files.remove(p) }
+  let remove_fn = fn(p : String) -> Result[Unit, String] {
+    files.remove(p)
+    Ok(())
+  }
   let mtime_fn = fn(p : String) -> Option[Int64] {
     mtimes.get(p)
   }
@@ -1929,9 +1932,10 @@ test "r3_p1_1_and_p1_2_stat_raw_pipe_mtime_io_error_fail_closed_and_held_handove
     files.set(p, b)
     Ok(())
   }
-  let remove_fn = fn(p : String) -> Unit {
+  let remove_fn = fn(p : String) -> Result[Unit, String] {
     removes.push(p)
     files.remove(p)
+    Ok(())
   }
   let mtime_fn = fn(p : String) -> Option[Int64] {
     match raw_stats.get(p) {
@@ -2301,7 +2305,10 @@ test "r5_p1_3_dual_file_merge_preserves_revocations_across_both_files" {
     files.set(p, b)
     Ok(())
   }
-  let remove_fn = fn(p : String) -> Unit { files.remove(p) }
+  let remove_fn = fn(p : String) -> Result[Unit, String] {
+    files.remove(p)
+    Ok(())
+  }
   let mtime_fn = fn(p : String) -> Option[Int64] { mtimes.get(p) }
 
   let merged = match station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=true) {
