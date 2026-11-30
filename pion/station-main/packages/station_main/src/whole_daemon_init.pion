@@ -43,7 +43,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     }
   })
   wire_whole_remote_callbacks(ctx, core)
-  wire_whole_rig_persistence(core, ctx.cloud, ctx.ops_fs, ctx.data, ctx.sep, ctx.self_pid)
+  let rig_recheck_dirty : Array[Bool] = [false]
+  wire_whole_rig_persistence(core, ctx.cloud, ctx.ops_fs, ctx.data, ctx.sep, ctx.self_pid, recheck_dirty=Some(rig_recheck_dirty))
   // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
   match core.config_file {
     Some(cfg_file) => {
@@ -696,6 +697,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     admin_streams: Map::new(),
     proxy_streams: Map::new(),
     proxy_by_sock: Map::new(),
+    rig_recheck_dirty: rig_recheck_dirty,
     drive_rpc_puts: Map::new(),
     rig_put_streams: Map::new(),
     w17e4d: W17e4dRuntime::new(),

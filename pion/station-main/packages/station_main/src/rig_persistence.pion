@@ -68,8 +68,10 @@ fn persist_rig_full_pending(
   }
 }
 
-/// Wire real `rig.added`, `rig.full`, and `rig.join` persistence hooks into a `WholeCore`'s
-/// mixed-mode `Rig` instance.
+/// Wire real `rig.added`, `rig.full`, `rig.join` persistence hooks AND live per-workspace
+/// `CloudStore` rig membership resolvers (`owner` = `sub`, `person` = personal lock, dynamic
+/// `is_rig_workspace` so `rig.full` immediately lifts rig restrictions without restart) into
+/// a `WholeCore`'s mixed-mode `Rig` instance.
 fn wire_whole_rig_persistence(
   core : station_whole::WholeCore,
   cloud : station_cloud::CloudStore,
@@ -77,8 +79,66 @@ fn wire_whole_rig_persistence(
   data : String,
   sep : String,
   pid : Int,
+  recheck_dirty : Option[Array[Bool]] = None,
 ) -> Unit {
   let mut write_seq = 0
+  match recheck_dirty {
+    Some(flag) => {
+      core.rig.grants.deps.ended = fn(_e : station_rig::Ended) -> Unit { flag[0] = true }
+      core.rig.grants.deps.cut = fn(_ws : String, _dev : String, _st : Option[String], _sess : Option[String]) -> Unit { flag[0] = true }
+      core.rig.grants.deps.changed = fn(_ws : String) -> Unit { flag[0] = true }
+    }
+    None => ()
+  }
+  core.rig.grants.deps.self_for = fn(ws : String) -> Option[station_rig::RigWs] {
+    if cloud.removed() {
+      return None
+    }
+    match (cloud.state, cloud.rig_in(ws)) {
+      (Some(st), Some(r)) => Some(station_rig::RigWs::{
+        id: st.station,
+        workspace: ws,
+        owner: r.owner,
+        person: r.person,
+      })
+      _ => None
+    }
+  }
+  core.rig.grants.deps.workspaces = fn() -> Array[station_rig::RigWs] {
+    let out : Array[station_rig::RigWs] = []
+    if cloud.removed() {
+      return out
+    }
+    let st_id = match cloud.state {
+      Some(s) => s.station
+      None => return out
+    }
+    let rms = cloud.rig_memberships(((core.clock_ms)() / 1000L).to_double())
+    for i in 0..<rms.length() {
+      match rms[i].rig {
+        Some(r) => out.push(station_rig::RigWs::{
+          id: st_id,
+          workspace: rms[i].workspace,
+          owner: r.owner,
+          person: r.person,
+        })
+        None => ()
+      }
+    }
+    out
+  }
+  core.rig.deps.is_rig_workspace = fn(ws : String) -> Bool {
+    !cloud.removed() && cloud.rig_in(ws) is Some(_)
+  }
+  core.rig.deps.owner_meta = fn(ws : String) -> Option[station_rig::RigOwnerMeta] {
+    match cloud.rig_in(ws) {
+      Some(r) => Some(station_rig::RigOwnerMeta::{
+        owner_email: r.owner_email,
+        owner_name: r.owner_name,
+      })
+      None => None
+    }
+  }
   core.rig.deps.on_pending_lock = fn(ws : String, hash : String) -> Result[Unit, String] {
     write_seq = write_seq + 1
     persist_rig_pending_lock(cloud, ops_fs, data, sep, pid, write_seq, ws, hash)

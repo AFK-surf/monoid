@@ -874,6 +874,199 @@ fn verify_endpoint_proof_hex(
   crypto::ed25519_verify(pub_b, msg, sig_b)
 }
 
+enum LockGivenTo {
+  All
+  Hashes(Array[String])
+}
+
+fn lock_removal_subject(b : form::Json) -> Option[String] {
+  match form::json_field(Some(b), "kind") {
+    Some(form::Json::Str("member.remove")) => match form::json_field(Some(b), "sub") {
+      Some(form::Json::Str(s)) => Some("m|" + s)
+      _ => None
+    }
+    Some(form::Json::Str("station.remove")) => match form::json_field(Some(b), "key") {
+      Some(form::Json::Str(k)) => Some("s|" + k)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// 1:1 port of Node `Cloud.givenTo` + `Cloud.outOf` (`station/src/cloud/state.ts:837-900`):
+/// - Returns `LockGivenTo::All` when `key` is currently named by the workspace lock state;
+/// - Returns `LockGivenTo::Hashes(removal_chain)` when `key` was removed in a moved workspace;
+/// - Returns `LockGivenTo::Hashes([])` otherwise.
+fn lock_given_to(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  key : String,
+  now_secs : Double,
+) -> LockGivenTo {
+  if key.length() == 0 {
+    return LockGivenTo::Hashes([])
+  }
+  let ws_opt = lock_http_joined_ws(cloud, ws)
+  let st = match cloud.list(now_secs, ws=ws_opt) {
+    Some(eff) if !eff.waiting => match eff.state {
+      Some(s) => s
+      None => return LockGivenTo::Hashes([])
+    }
+    _ => return LockGivenTo::Hashes([])
+  }
+  if st.stations.contains(key) || st.devices.contains(key) {
+    return LockGivenTo::All
+  }
+  let dkeys = st.devices.keys()
+  for di in 0..<dkeys.length() {
+    match st.devices.get(dkeys[di]) {
+      Some(d) => match d.sign_key {
+        Some(sk) if sk == key => return LockGivenTo::All
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  let kl = match cloud.chain(ws=ws_opt) {
+    Some(l) => match l.state {
+      Some(s) if s.moved is Some(_) => l
+      _ => return LockGivenTo::Hashes([])
+    }
+    None => return LockGivenTo::Hashes([])
+  }
+  let chains : Array[Array[form::Json]] = []
+  for ci in 0..<cloud.person_chains.length() {
+    chains.push(cloud.person_chains[ci].1)
+  }
+  let kept_entries = cloud.bodies(ws=ws_opt).all_entries()
+  let kept_map : Map[String, form::Json] = Map::new()
+  let bodies : Array[form::Json] = []
+  for ki in 0..<kept_entries.length() {
+    let (h, b) = kept_entries[ki]
+    kept_map.set(h, b)
+    bodies.push(b)
+  }
+  let lc = station_rules_bridge::lock_crypto()
+  let base_roster = lock::roster_moved(ws, kl.entries, chains, bodies, [], lc)
+  let subjects : Map[String, Array[String]] = Map::new()
+  let seen_inf : Map[String, Bool] = Map::new()
+  for fi in 0..<base_roster.in_force.length() {
+    let h = base_roster.in_force[fi].1
+    if seen_inf.contains(h) {
+      continue
+    }
+    seen_inf.set(h, true)
+    match kept_map.get(h) {
+      Some(b) => match lock_removal_subject(b) {
+        Some(subj) => match subjects.get(subj) {
+          Some(arr) => arr.push(h)
+          None => subjects.set(subj, [h])
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  let named : Map[String, Bool] = Map::new()
+  let skeys = st.stations.keys()
+  for si in 0..<skeys.length() {
+    named.set(skeys[si], true)
+  }
+  for di in 0..<dkeys.length() {
+    match st.devices.get(dkeys[di]) {
+      Some(d) => {
+        named.set(d.id, true)
+        match d.sign_key {
+          Some(sk) => named.set(sk, true)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  if named.contains(key) {
+    return LockGivenTo::All
+  }
+  let out_set : Map[String, Bool] = Map::new()
+  let out_list : Array[String] = []
+  let subj_keys = subjects.keys()
+  for si in 0..<subj_keys.length() {
+    let subj = subj_keys[si]
+    let removals = match subjects.get(subj) {
+      Some(r) => r
+      None => continue
+    }
+    let r = lock::roster_moved(ws, kl.entries, chains, bodies, removals, lc)
+    let mut admits_key = false
+    for ri in 0..<r.stations.length() {
+      if r.stations[ri] == key {
+        admits_key = true
+        break
+      }
+    }
+    if !admits_key {
+      for mi in 0..<r.members.length() {
+        match r.members[mi].keys {
+          Some(mks) => {
+            for mki in 0..<mks.length() {
+              if mks[mki] == key {
+                admits_key = true
+                break
+              }
+            }
+          }
+          None => ()
+        }
+        if admits_key {
+          break
+        }
+      }
+    }
+    if !admits_key {
+      for ci in 0..<r.carried_keys.length() {
+        if r.carried_keys[ci].0 == key {
+          admits_key = true
+          break
+        }
+      }
+    }
+    if !admits_key {
+      continue
+    }
+    for ki in 0..<kept_entries.length() {
+      let (h, b) = kept_entries[ki]
+      match lock_removal_subject(b) {
+        Some(s) if s == subj => {
+          let mut cur : Option[String] = Some(h)
+          let mut steps = 0
+          while steps < 10000 {
+            let p = match cur {
+              Some(x) => x
+              None => break
+            }
+            match kept_map.get(p) {
+              Some(q) => {
+                if !out_set.contains(p) {
+                  out_set.set(p, true)
+                  out_list.push(p)
+                }
+                cur = match form::json_field(Some(q), "prev") {
+                  Some(form::Json::Str(prev_h)) => Some(prev_h)
+                  _ => None
+                }
+              }
+              None => break
+            }
+            steps = steps + 1
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  LockGivenTo::Hashes(out_list)
+}
+
 /// Build the Node-parity `refusalOf` payload fields (`lock`, `person`, `entries`, `out`, `left`)
 /// for a `LockRefusal` after the member's credential verified (`station/src/mesh/serve.ts:148-248`).
 fn build_lock_refusal_extras(
@@ -888,10 +1081,7 @@ fn build_lock_refusal_extras(
   let extras : Array[(String, base_codec::Json)] = []
   let ws_opt = lock_http_joined_ws(cloud, ws)
   let head_f = lock_http_head_json(cloud, ws_opt)
-  match head_f {
-    form::Json::Null => ()
-    _ => extras.push(("lock", station_rules_bridge::form_to_base(head_f)))
-  }
+  extras.push(("lock", station_rules_bridge::form_to_base(head_f)))
   let sub = match sub_opt {
     Some(s) if s.length() > 0 => s
     _ => return extras
@@ -1059,26 +1249,36 @@ fn build_lock_refusal_extras(
         }
       }
     }
-    let body_map : Map[String, base_codec::Json] = Map::new()
+    let hash_set : Map[String, Bool] = Map::new()
+    let hash_list : Array[String] = []
+    let mut is_given_all = false
     for ki in 0..<keys.length() {
-      let given = lock_bodies_given_to(cloud, ws, keys[ki], now_secs)
-      let gkeys = given.keys()
-      for gi in 0..<gkeys.length() {
-        let gh = gkeys[gi]
-        if !body_map.contains(gh) {
-          match given.get(gh) {
-            Some(bv) => body_map.set(gh, bv)
-            None => ()
+      match lock_given_to(cloud, ws, keys[ki], now_secs) {
+        LockGivenTo::All => {
+          is_given_all = true
+          break
+        }
+        LockGivenTo::Hashes(hs) => {
+          for hi in 0..<hs.length() {
+            let h = hs[hi]
+            if !hash_set.contains(h) {
+              hash_set.set(h, true)
+              hash_list.push(h)
+            }
           }
         }
       }
     }
-    if body_map.length() > 0 {
+    if !is_given_all && hash_list.length() > 0 {
+      let kept_entries = cloud.bodies(ws=ws_opt).all_entries()
+      let kept_map : Map[String, form::Json] = Map::new()
+      for ki in 0..<kept_entries.length() {
+        kept_map.set(kept_entries[ki].0, kept_entries[ki].1)
+      }
       let bodies_arr : Array[base_codec::Json] = []
-      let bkeys = body_map.keys()
-      for bi in 0..<bkeys.length() {
-        match body_map.get(bkeys[bi]) {
-          Some(bv) => bodies_arr.push(bv)
+      for bi in 0..<hash_list.length() {
+        match kept_map.get(hash_list[bi]) {
+          Some(bv) => bodies_arr.push(station_rules_bridge::form_to_base(bv))
           None => ()
         }
       }
@@ -1090,7 +1290,7 @@ fn build_lock_refusal_extras(
           let e = entries[ei]
           if station_cloud::entry_kind(e) == "ws" {
             match form::json_field(form::json_field(Some(e), "body"), "h") {
-              Some(form::Json::Str(h)) if body_map.contains(h) => last = ei
+              Some(form::Json::Str(h)) if hash_set.contains(h) => last = ei
               _ => ()
             }
           }

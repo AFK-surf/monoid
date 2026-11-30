@@ -547,7 +547,10 @@ test "RigGrants: grant -> allow -> fixed/idle expiry -> busy keeps idle alive ->
   let make_grants = fn(held : Bool) -> RigGrants {
     RigGrants::new(GrantsDeps::{
       read_text: fn() -> Option[String] { stored_text[0] },
-      write_text: fn(s : String) -> Unit { stored_text[0] = Some(s) },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        stored_text[0] = Some(s)
+        Ok(())
+      },
       now_ms: fn() -> Int64 { now_box[0] },
       self_for: fn(w : String) -> Option[RigWs] {
         if w == ws {
@@ -696,7 +699,7 @@ test "Security adversarial: forged sig, tampered body, cross-kind replay, remove
 
   let grants = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(_s : String) -> Unit {},
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[RigWs] {
       if w == ws || w == ws2 {
@@ -888,7 +891,7 @@ test "Rig module: allowlist, UNGATED, freeze, device connect/cut, command audit,
 
   let grants = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(_s : String) -> Unit {},
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[RigWs] {
       if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }) } else { None }
@@ -1364,7 +1367,7 @@ test "RigGrants: legacy grants.json migration and device-only grants, device ope
   let cuts : Array[String] = []
   let grants = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { Some(legacy_json) },
-    write_text: fn(_s : String) -> Unit {},
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[RigWs] {
       if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }) } else { None }
@@ -1413,7 +1416,7 @@ test "RigGrants: full and join freshness windows and target workspace check" {
 
   let grants = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(_s : String) -> Unit {},
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[RigWs] {
       if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }) } else { None }
@@ -1479,7 +1482,10 @@ test "P1-1: composite (ws, request) key isolates same request ID across workspac
     stored_text[0] = init_text
     RigGrants::new(GrantsDeps::{
       read_text: fn() -> Option[String] { stored_text[0] },
-      write_text: fn(s : String) -> Unit { stored_text[0] = Some(s) },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        stored_text[0] = Some(s)
+        Ok(())
+      },
       now_ms: fn() -> Int64 { now_box[0] },
       self_for: fn(w : String) -> Option[RigWs] {
         if w == ws1 || w == ws2 {
@@ -1622,7 +1628,7 @@ test "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device
   let cmd_log = CommandLog::new("/rig/commands.log", log_fs.backend())
   let grants = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(_s : String) -> Unit {},
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[RigWs] {
       if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }) } else { None }
@@ -1750,7 +1756,7 @@ test "P2-4, P2-5, P2-6, P2-7: UTF-16 truncation, Unicode whitespace, rig.log sin
 
   let single_grants = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(_s : String) -> Unit {},
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { 1800000000.to_int64() * 1000.to_int64() },
     self_for: fn(w : String) -> Option[RigWs] {
       if w == ws { Some(RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: owner.genesis }) } else { None }
@@ -1836,7 +1842,10 @@ test "R2: grants.json serializes pure request outer keys (Node-compatible) and i
   let last_saved : Array[String] = [""]
   let grants = RigGrants::new(GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(s : String) -> Unit { last_saved[0] = s },
+    write_text: fn(s : String) -> Result[Unit, String] {
+      last_saved[0] = s
+      Ok(())
+    },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[RigWs] {
       if w == ws1 || w == ws2 {
@@ -1917,7 +1926,10 @@ test "R3: clear_workspace retains unexpired revocations, Pion reload is lossless
     saved_box[0] = init_text
     RigGrants::new(GrantsDeps::{
       read_text: fn() -> Option[String] { saved_box[0] },
-      write_text: fn(s : String) -> Unit { saved_box[0] = Some(s) },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        saved_box[0] = Some(s)
+        Ok(())
+      },
       now_ms: fn() -> Int64 { now_ms },
       self_for: fn(w : String) -> Option[RigWs] {
         if w == ws1 || w == ws2 {
@@ -2017,4 +2029,90 @@ test "R3: clear_workspace retains unexpired revocations, Pion reload is lossless
     Ok(_) => ()
     Err(r) => panic("NUL key must not split into ws1/req-nul: " + r.message)
   }
+}
+
+test "r2_p1_5_write_failure_on_added_without_pin_and_revoke_returns_io_error_not_malformed" {
+  let rc = default_rig_crypto()
+  let owner = make_person("lin", 82, rc.lock_crypto)
+  let ws = "ws-p1-5"
+  let rig_id = hex_repeat("cc", 32)
+  let station = hex_repeat("dd", 32)
+  let now_ms = 1796000000000L
+  let now_s = 1796000000L
+  let fail_disk : Array[Bool] = [false]
+  let saved_box : Array[Option[String]] = [None]
+  let make_g = fn(init_text : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init_text },
+      write_text: fn(s : String) -> Result[Unit, String] {
+        if fail_disk[0] {
+          return Err("ENOSPC")
+        }
+        saved_box[0] = Some(s)
+        Ok(())
+      },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: owner.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: owner.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  let g = make_g(None)
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let grant_s = sign_rig_stmt(Kind::Grant, make_grant_body("lin", ws, rig_id, station, "sess-1", "req-1", t, now_s, now_s + 600L, None), owner.first)
+  match g.grant(ws, station, grant_s, Some(owner.chain)) {
+    Ok(_) => ()
+    Err(r) => panic("initial grant failed: " + r.message)
+  }
+  assert_true(is_none(g.refusal(ws, station, "sess-1")), "grant must be active")
+
+  // 1) Inject disk write failure on `rig.added` (without pin): MUST return IoError (NOT Ok, NOT Malformed) and roll back!
+  fail_disk[0] = true
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("rig", form::Json::Str(rig_id)),
+    ("sub", form::Json::Str("lin")),
+    ("at", form::Json::Num(now_s.to_double())),
+  ])
+  let add_s = sign_rig_stmt(Kind::Add, add_body, owner.first)
+  match g.added(ws, add_s, None, None) {
+    Err(r) => {
+      assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "added write failure MUST return IoError, not Malformed")
+      assert_true(g.proof(ws) is None, "failed added write MUST roll back in-memory proof")
+    }
+    Ok(_) => panic("added without pin MUST NOT return Ok when disk write fails")
+  }
+
+  // 2) Inject disk write failure on `rig.revoke`: MUST return IoError (NOT Ok, NOT Malformed),
+  //    AND memory MUST stay in revoked/deny state!
+  let rev_s = sign_rig_stmt(Kind::Revoke, make_revoke_body("lin", ws, rig_id, "req-1", now_s), owner.first)
+  match g.revoke(ws, rev_s, None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "revoke write failure MUST return IoError")
+    Ok(_) => panic("revoke MUST NOT return Ok when disk write fails")
+  }
+  assert_true(!is_none(g.refusal(ws, station, "sess-1")), "revoke write failure MUST still deny in memory")
+
+  // 3) Disk recovers -> retry both added and revoke -> both succeed and survive reload!
+  fail_disk[0] = false
+  match g.added(ws, add_s, None, None) {
+    Ok(_) => ()
+    Err(r) => panic("retry added failed: " + r.message)
+  }
+  match g.revoke(ws, rev_s, None) {
+    Ok(_) => ()
+    Err(r) => panic("retry revoke failed: " + r.message)
+  }
+  let reloaded = make_g(saved_box[0])
+  assert_true(reloaded.proof(ws) is Some(_), "reloaded rig must have persisted proof")
+  assert_true(!is_none(reloaded.refusal(ws, station, "sess-1")), "reloaded rig must keep revoked state")
 }

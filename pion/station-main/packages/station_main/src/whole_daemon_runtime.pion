@@ -435,6 +435,10 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
   match self.state_opt {
     Some(st) => {
       st.core.on_tick(wall)
+      if st.rig_recheck_dirty[0] {
+        st.rig_recheck_dirty[0] = false
+        self.recheck_live_proxy_streams(ctx, st, (wall / 1000L).to_double(), false)
+      }
       st.sessions_host.on_tick(ctx, st, now, wall)
       if st.core.store.is_primary_open() {
         let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
@@ -698,6 +702,9 @@ fn WholeDaemonRuntime::recheck_live_proxy_streams(
   now_s : Double,
   check_roster : Bool,
 ) -> Unit {
+  if st.proxy_streams.length() == 0 {
+    return
+  }
   let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
   let ps_keys = st.proxy_streams.keys()
   for psi in 0..<ps_keys.length() {
@@ -713,17 +720,28 @@ fn WholeDaemonRuntime::recheck_live_proxy_streams(
           pstream.remote_id,
           pstream.ws,
           check_roster,
+          device_scope=pstream.device_scope,
         ) {
-          Some((code, reason)) => {
+          Some(ProxyStreamKick::WholeConn(code, reason)) => {
             ctx.log(
               "kicking live peer-http stream " + sid.to_string()
-              + " (conn=" + pstream.conn_id.to_string() + "): " + reason,
+              + " and mesh conn " + pstream.conn_id.to_string() + ": " + reason,
             )
             self.close_proxy_local_resources(ctx, st, pstream)
             pstream.mode = ProxyStreamMode::Done
             ctx.close_peer_http(sid)
             st.proxy_streams.remove(sid)
             ctx.close_mesh_conn(pstream.conn_id, pstream.is_front, code, reason)
+          }
+          Some(ProxyStreamKick::StreamOnly(_code, reason)) => {
+            ctx.log(
+              "closing live peer-http stream " + sid.to_string()
+              + " (keeping mesh conn " + pstream.conn_id.to_string() + "): " + reason,
+            )
+            self.close_proxy_local_resources(ctx, st, pstream)
+            pstream.mode = ProxyStreamMode::Done
+            ctx.close_peer_http(sid)
+            st.proxy_streams.remove(sid)
           }
           None => ()
         }

@@ -25,22 +25,23 @@ fn str_in_ws_list(list : Array[String], ws : String) -> Bool {
 }
 
 /// `HttpLocalPolicy.allowed` for a mixed-mode whole station (`station/src/mesh/mesh.ts:348`).
-/// Full workspaces return `None`; rig workspaces enforce `Rig::station_refusal(peer, ws)`
+/// Full workspaces return `None`; rig workspaces (dynamically determined by `cloud.rig_in(ws)`
+/// so `rig.full` takes effect immediately without restart) enforce `Rig::station_refusal(peer, ws)`
 /// (or `"the rig is starting"` if the rig module is not yet ready).
 fn whole_peer_http_allowed(
   cloud : station_cloud::CloudStore,
-  rig_workspaces : Array[String],
+  _rig_workspaces : Array[String],
   rig_opt : Option[station_rig::Rig],
   peer : String,
   ws : String,
+  use_grant : Bool = true,
 ) -> Option[String] {
-  let is_rig = cloud.rig_in(ws) is Some(_) || str_in_ws_list(rig_workspaces, ws)
-  if !is_rig {
+  if cloud.rig_in(ws) is None {
     return None
   }
   match rig_opt {
     None => Some("the rig is starting")
-    Some(rig) => rig.station_refusal(peer, ws)
+    Some(rig) => rig.station_refusal(peer, ws, use_grant=use_grant)
   }
 }
 
@@ -51,18 +52,30 @@ fn rig_peer_http_allowed(
   rig_opt : Option[station_rig::Rig],
   peer : String,
   ws : String,
+  use_grant : Bool = true,
 ) -> Option[String] {
   if cloud.removed() {
     return Some("removed from workspace")
   }
   match rig_opt {
     None => Some("the rig is starting")
-    Some(rig) => rig.station_refusal(peer, ws)
+    Some(rig) => rig.station_refusal(peer, ws, use_grant=use_grant)
   }
 }
 
+/// Teardown granularity for an active `stillfail/http/1` proxy stream:
+/// - `WholeConn`: the peer itself was removed from the station or roster; tear down both the stream and the mesh connection.
+/// - `StreamOnly`: only this workspace/rig/device grant expired or was revoked; close this stream & local socket while
+///   preserving the peer's other active streams on the same mesh connection (e.g. full workspaces).
+enum ProxyStreamKick {
+  StreamOnly(Int, String)
+  WholeConn(Int, String)
+}
+
 /// Evaluate whether an active `stillfail/http/1` proxy stream must be torn down due to
-/// station removal, workspace/peer roster removal, rig grant revocation, settings change, or freeze.
+/// station removal, workspace/peer roster removal, rig grant revocation/expiry, device grant
+/// revocation, settings change, or freeze.
+/// Uses read-only eligibility checks (`use_grant=false`) so idle grants' `used_at_ms` is never mutated.
 fn evaluate_proxy_stream_kick(
   cloud : station_cloud::CloudStore,
   roster : station_mesh::CloudRoster,
@@ -72,34 +85,231 @@ fn evaluate_proxy_stream_kick(
   remote_id : String,
   ws_opt : Option[String],
   check_roster : Bool,
-) -> Option[(Int, String)] {
+  device_scope : Option[(String, String)] = None,
+) -> Option[ProxyStreamKick] {
   if cloud.removed() {
-    return Some((3, "removed from workspace"))
+    return Some(ProxyStreamKick::WholeConn(3, "removed from workspace"))
   }
   if check_roster {
     match station_mesh::check_peer_http_roster_change(roster, remote_id) {
-      Some(k) => return Some(k)
+      Some((code, reason)) => return Some(ProxyStreamKick::WholeConn(code, reason))
       None => ()
     }
   }
   match ws_opt {
     Some(ws) => {
       if check_roster && station_mesh::member(roster, remote_id, Some(ws)) is Err(_) {
-        return Some((3, "not in the workspace"))
+        return Some(ProxyStreamKick::StreamOnly(3, "not in the workspace"))
       }
-      let rig_refusal = if is_pure_rig {
-        rig_peer_http_allowed(cloud, rig_opt, remote_id, ws)
-      } else {
-        whole_peer_http_allowed(cloud, rig_workspaces, rig_opt, remote_id, ws)
-      }
-      match rig_refusal {
-        Some(why) => return Some((3, why))
-        None => ()
+      match device_scope {
+        Some((session, dev_id)) => {
+          // `device:` tunnels follow device authorization policy (not port-forward `station_refusal`).
+          if is_pure_rig || cloud.rig_in(ws) is Some(_) {
+            match rig_opt {
+              None => return Some(ProxyStreamKick::StreamOnly(3, "the rig is starting"))
+              Some(rig) => {
+                if !rig.devices_enabled {
+                  return Some(ProxyStreamKick::StreamOnly(3, "rig device requires owner approval"))
+                }
+                if rig.is_frozen(ws, Some(remote_id), Some(session), Some(dev_id)) {
+                  return Some(ProxyStreamKick::StreamOnly(3, "access is frozen on this rig"))
+                }
+                match rig.grants.device_refusal(ws, remote_id, session, dev_id, false) {
+                  Some(why) => return Some(ProxyStreamKick::StreamOnly(3, why))
+                  None => ()
+                }
+              }
+            }
+          }
+        }
+        None => {
+          let rig_refusal = if is_pure_rig {
+            rig_peer_http_allowed(cloud, rig_opt, remote_id, ws, use_grant=false)
+          } else {
+            whole_peer_http_allowed(cloud, rig_workspaces, rig_opt, remote_id, ws, use_grant=false)
+          }
+          match rig_refusal {
+            Some(why) => return Some(ProxyStreamKick::StreamOnly(3, why))
+            None => ()
+          }
+        }
       }
     }
     None => ()
   }
   None
+}
+
+/// Minimal transport adapter shared by `RigPeerHttpProxy`, `WholeDaemonRuntime`, and deterministic tests.
+struct ProxyIo {
+  mux_role : builders_core::ShellMux
+  write_peer_http_chunk : (Int64, Bytes) -> Unit
+  finish_peer_http : (Int64) -> Unit
+  close_peer_http : (Int64) -> Unit
+  set_peer_http_read_paused : (Int64, Bool) -> Unit
+  is_peer_http_write_paused : (Int64) -> Bool
+  peer_http_write_queued_bytes : (Int64) -> Int
+  stream_conn_id : (Int64) -> Int64
+  close_mesh_conn : (Int64, Bool, Int, String) -> Unit
+  random_bytes : (Int) -> Result[Bytes, String]
+  log : (String) -> Unit
+}
+
+fn ProxyIo::from_daemon(ctx : DaemonCtx) -> ProxyIo {
+  ProxyIo::{
+    mux_role: ctx.mux_role,
+    write_peer_http_chunk: fn(sid : Int64, b : Bytes) -> Unit { ctx.write_peer_http_chunk(sid, b) },
+    finish_peer_http: fn(sid : Int64) -> Unit { ctx.finish_peer_http(sid) },
+    close_peer_http: fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
+    set_peer_http_read_paused: fn(sid : Int64, p : Bool) -> Unit { ctx.set_peer_http_read_paused(sid, p) },
+    is_peer_http_write_paused: fn(sid : Int64) -> Bool { ctx.is_peer_http_write_paused(sid) },
+    peer_http_write_queued_bytes: fn(sid : Int64) -> Int { ctx.peer_http_write_queued_bytes(sid) },
+    stream_conn_id: fn(sid : Int64) -> Int64 { ctx.stream_conn_id(sid) },
+    close_mesh_conn: fn(cid : Int64, is_f : Bool, code : Int, r : String) -> Unit { ctx.close_mesh_conn(cid, is_f, code, r) },
+    random_bytes: fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) },
+    log: fn(s : String) -> Unit { ctx.log(s) },
+  }
+}
+
+fn proxy_io_ws_random_mask(io : ProxyIo) -> UInt {
+  match (io.random_bytes)(4) {
+    Ok(b) if b.length() == 4 => {
+      let b0 = (b[0].to_int() & 0xFF).to_uint()
+      let b1 = (b[1].to_int() & 0xFF).to_uint()
+      let b2 = (b[2].to_int() & 0xFF).to_uint()
+      let b3 = (b[3].to_int() & 0xFF).to_uint()
+      (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    }
+    _ => 0x5A3C9E17U
+  }
+}
+
+fn proxy_io_build_ws_upgrade_request(
+  io : ProxyIo,
+  port : Int,
+  path : String,
+  headers : Array[(String, String)],
+) -> (Bytes, String) {
+  let key_raw = match (io.random_bytes)(16) {
+    Ok(b) if b.length() == 16 => b
+    _ => "0123456789abcdef".to_bytes()
+  }
+  let ws_key = base64::encode(key_raw)
+  let accept_hex = crypto::sha1_hex((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())
+  let expected_accept = match base_codec::hex_decode(accept_hex) {
+    Some(ab) => base64::encode(ab)
+    None => ""
+  }
+  let eff_path = if path.length() > 0 && path.starts_with("/") { path } else { "/" + path }
+  let sb = StringBuilder::new()
+  sb.write_string("GET ")
+  sb.write_string(eff_path)
+  sb.write_string(" HTTP/1.1\r\nHost: 127.0.0.1:")
+  sb.write_string(port.to_string())
+  sb.write_string("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ")
+  sb.write_string(ws_key)
+  sb.write_string("\r\nSec-WebSocket-Version: 13\r\nOrigin: http://localhost:")
+  sb.write_string(port.to_string())
+  sb.write_string("\r\n")
+  for hi in 0..<headers.length() {
+    let (hk, hv) = headers[hi]
+    let kl = mesh_wire::ascii_lower(hk)
+    if kl == "sec-websocket-protocol" || kl == "cookie" || kl == "user-agent" || kl == "authorization" {
+      sb.write_string(hk)
+      sb.write_string(": ")
+      sb.write_string(hv)
+      sb.write_string("\r\n")
+    }
+  }
+  sb.write_string("\r\n")
+  (sb.to_string().to_bytes(), expected_accept)
+}
+
+/// Shared re-evaluation of live `stillfail/http/1` proxy streams across both whole and pure-rig runtimes.
+fn proxy_recheck_streams_with_io(
+  io : ProxyIo,
+  proxy_streams : Map[Int64, ProxyStreamState],
+  proxy_by_sock : Map[Int64, Int64],
+  cloud : station_cloud::CloudStore,
+  rig_workspaces : Array[String],
+  rig_opt : Option[station_rig::Rig],
+  is_pure_rig : Bool,
+  now_s : Double,
+  check_roster : Bool,
+) -> Unit {
+  if proxy_streams.length() == 0 {
+    return
+  }
+  let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+  let ps_keys = proxy_streams.keys()
+  for psi in 0..<ps_keys.length() {
+    let sid = ps_keys[psi]
+    match proxy_streams.get(sid) {
+      Some(pstream) => {
+        match evaluate_proxy_stream_kick(
+          cloud,
+          roster,
+          rig_workspaces,
+          rig_opt,
+          is_pure_rig,
+          pstream.remote_id,
+          pstream.ws,
+          check_roster,
+          device_scope=pstream.device_scope,
+        ) {
+          Some(ProxyStreamKick::WholeConn(code, reason)) => {
+            (io.log)(
+              "kicking live peer-http stream " + sid.to_string()
+              + " and mesh conn " + pstream.conn_id.to_string() + ": " + reason,
+            )
+            proxy_io_close_local(io, proxy_by_sock, pstream)
+            pstream.mode = ProxyStreamMode::Done
+            (io.close_peer_http)(sid)
+            proxy_streams.remove(sid)
+            (io.close_mesh_conn)(pstream.conn_id, pstream.is_front, code, reason)
+          }
+          Some(ProxyStreamKick::StreamOnly(_code, reason)) => {
+            (io.log)(
+              "closing live peer-http stream " + sid.to_string()
+              + " (keeping mesh conn " + pstream.conn_id.to_string() + "): " + reason,
+            )
+            proxy_io_close_local(io, proxy_by_sock, pstream)
+            pstream.mode = ProxyStreamMode::Done
+            (io.close_peer_http)(sid)
+            proxy_streams.remove(sid)
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn proxy_io_close_local(io : ProxyIo, proxy_by_sock : Map[Int64, Int64], pstream : ProxyStreamState) -> Unit {
+  pstream.tcp_write_queue.clear()
+  pstream.tcp_write_queue_bytes = 0
+  pstream.tcp_write_in_flight = false
+  pstream.tcp_end_pending = false
+  pstream.tcp_read_paused = false
+  pstream.downstream_pending = []
+  pstream.downstream_pending_idx = 0
+  pstream.downstream_finish_after = false
+  if pstream.mesh_read_paused {
+    pstream.mesh_read_paused = false
+    (io.set_peer_http_read_paused)(pstream.sid, false)
+  }
+  if pstream.local_sock >= 0L {
+    let lsid = pstream.local_sock
+    pstream.local_sock = -1L
+    proxy_by_sock.remove(lsid)
+    let _ = io.mux_role.call_async_raw(
+      builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_CLOSE, pstream.sid),
+      "tcp.close",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lsid))])),
+      None,
+    )
+  }
 }
 
 /// Pure-rig `stillfail/http/1` port-forward runtime (`TcpProbe`, `TcpForward`, `HttpProxy`, `WebSocketProxy`).
@@ -115,49 +325,27 @@ fn RigPeerHttpProxy::new() -> RigPeerHttpProxy {
   }
 }
 
-fn rig_proxy_send_refusal(ctx : DaemonCtx, sid : Int64, status : Int, text : String) -> Unit {
+fn rig_proxy_send_refusal_io(io : ProxyIo, sid : Int64, status : Int, text : String) -> Unit {
   let head_b = encode_proxy_head_line(status, [("content-type", "text/plain; charset=utf-8")])
-  ctx.write_peer_http_chunk(sid, head_b)
+  (io.write_peer_http_chunk)(sid, head_b)
   if text.length() > 0 {
-    ctx.write_peer_http_chunk(sid, text.to_bytes())
+    (io.write_peer_http_chunk)(sid, text.to_bytes())
   }
-  ctx.finish_peer_http(sid)
+  (io.finish_peer_http)(sid)
 }
 
-fn RigPeerHttpProxy::close_local_resources(self : RigPeerHttpProxy, ctx : DaemonCtx, pstream : ProxyStreamState) -> Unit {
-  pstream.tcp_write_queue.clear()
-  pstream.tcp_write_queue_bytes = 0
-  pstream.tcp_write_in_flight = false
-  pstream.tcp_end_pending = false
-  pstream.tcp_read_paused = false
-  pstream.downstream_pending = []
-  pstream.downstream_pending_idx = 0
-  pstream.downstream_finish_after = false
-  if pstream.mesh_read_paused {
-    pstream.mesh_read_paused = false
-    ctx.set_peer_http_read_paused(pstream.sid, false)
-  }
-  if pstream.local_sock >= 0L {
-    let lsid = pstream.local_sock
-    pstream.local_sock = -1L
-    self.proxy_by_sock.remove(lsid)
-    let _ = ctx.mux_role.call_async_raw(
-      builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_CLOSE, pstream.sid),
-      "tcp.close",
-      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lsid))])),
-      None,
-    )
-  }
+fn RigPeerHttpProxy::close_local_resources_io(self : RigPeerHttpProxy, io : ProxyIo, pstream : ProxyStreamState) -> Unit {
+  proxy_io_close_local(io, self.proxy_by_sock, pstream)
 }
 
-fn RigPeerHttpProxy::enqueue_tcp_write(self : RigPeerHttpProxy, ctx : DaemonCtx, pstream : ProxyStreamState, data : Bytes) -> Unit {
+fn RigPeerHttpProxy::enqueue_tcp_write_io(self : RigPeerHttpProxy, io : ProxyIo, pstream : ProxyStreamState, data : Bytes) -> Unit {
   if data.length() == 0 || pstream.local_sock < 0L {
     return
   }
   if pstream.tcp_write_in_flight {
     if pstream.tcp_write_queue_bytes + data.length() > WHOLE_MAX_UPSTREAM_WRITE_Q {
-      self.close_local_resources(ctx, pstream)
-      ctx.close_peer_http(pstream.sid)
+      self.close_local_resources_io(io, pstream)
+      (io.close_peer_http)(pstream.sid)
       pstream.mode = ProxyStreamMode::Done
       return
     }
@@ -165,11 +353,11 @@ fn RigPeerHttpProxy::enqueue_tcp_write(self : RigPeerHttpProxy, ctx : DaemonCtx,
     pstream.tcp_write_queue_bytes = pstream.tcp_write_queue_bytes + data.length()
     if !pstream.mesh_read_paused && pstream.tcp_write_queue_bytes >= WHOLE_UPSTREAM_READ_PAUSE_HIGH {
       pstream.mesh_read_paused = true
-      ctx.set_peer_http_read_paused(pstream.sid, true)
+      (io.set_peer_http_read_paused)(pstream.sid, true)
     }
   } else {
     pstream.tcp_write_in_flight = true
-    let _ = ctx.mux_role.call_async_raw(
+    let _ = io.mux_role.call_async_raw(
       builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_WRITE, pstream.sid),
       "tcp.write",
       base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
@@ -178,7 +366,7 @@ fn RigPeerHttpProxy::enqueue_tcp_write(self : RigPeerHttpProxy, ctx : DaemonCtx,
   }
 }
 
-fn RigPeerHttpProxy::enqueue_tcp_end(self : RigPeerHttpProxy, ctx : DaemonCtx, pstream : ProxyStreamState) -> Unit {
+fn RigPeerHttpProxy::enqueue_tcp_end_io(self : RigPeerHttpProxy, io : ProxyIo, pstream : ProxyStreamState) -> Unit {
   let _ = self
   if pstream.local_sock < 0L {
     return
@@ -186,7 +374,7 @@ fn RigPeerHttpProxy::enqueue_tcp_end(self : RigPeerHttpProxy, ctx : DaemonCtx, p
   if pstream.tcp_write_in_flight {
     pstream.tcp_end_pending = true
   } else {
-    let _ = ctx.mux_role.call_async_raw(
+    let _ = io.mux_role.call_async_raw(
       builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_END, pstream.sid),
       "tcp.end",
       base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
@@ -195,19 +383,19 @@ fn RigPeerHttpProxy::enqueue_tcp_end(self : RigPeerHttpProxy, ctx : DaemonCtx, p
   }
 }
 
-fn RigPeerHttpProxy::issue_tcp_read_or_pause(self : RigPeerHttpProxy, ctx : DaemonCtx, pstream : ProxyStreamState) -> Unit {
+fn RigPeerHttpProxy::issue_tcp_read_or_pause_io(self : RigPeerHttpProxy, io : ProxyIo, pstream : ProxyStreamState) -> Unit {
   let _ = self
   if pstream.local_sock < 0L {
     return
   }
   if pstream.downstream_pending_idx < pstream.downstream_pending.length()
-  || ctx.is_peer_http_write_paused(pstream.sid)
+  || (io.is_peer_http_write_paused)(pstream.sid)
   {
     pstream.tcp_read_paused = true
     return
   }
   pstream.tcp_read_paused = false
-  let _ = ctx.mux_role.call_async_raw(
+  let _ = io.mux_role.call_async_raw(
     builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, pstream.sid),
     "tcp.read",
     base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
@@ -215,15 +403,15 @@ fn RigPeerHttpProxy::issue_tcp_read_or_pause(self : RigPeerHttpProxy, ctx : Daem
   )
 }
 
-fn RigPeerHttpProxy::pump_downstream(self : RigPeerHttpProxy, ctx : DaemonCtx, pstream : ProxyStreamState) -> Unit {
+fn RigPeerHttpProxy::pump_downstream_io(self : RigPeerHttpProxy, io : ProxyIo, pstream : ProxyStreamState) -> Unit {
   while pstream.downstream_pending_idx < pstream.downstream_pending.length() {
-    if ctx.is_peer_http_write_paused(pstream.sid) {
+    if (io.is_peer_http_write_paused)(pstream.sid) {
       pstream.tcp_read_paused = true
       return
     }
     let piece = pstream.downstream_pending[pstream.downstream_pending_idx]
     pstream.downstream_pending_idx = pstream.downstream_pending_idx + 1
-    ctx.write_peer_http_chunk(pstream.sid, piece)
+    (io.write_peer_http_chunk)(pstream.sid, piece)
   }
   if pstream.downstream_pending.length() > 0 {
     pstream.downstream_pending = []
@@ -231,19 +419,160 @@ fn RigPeerHttpProxy::pump_downstream(self : RigPeerHttpProxy, ctx : DaemonCtx, p
   }
   if pstream.downstream_finish_after {
     pstream.downstream_finish_after = false
-    ctx.finish_peer_http(pstream.sid)
-    self.close_local_resources(ctx, pstream)
+    (io.finish_peer_http)(pstream.sid)
+    self.close_local_resources_io(io, pstream)
     pstream.mode = ProxyStreamMode::Done
     return
   }
   if pstream.tcp_read_paused && pstream.local_sock >= 0L
-  && ctx.peer_http_write_queued_bytes(pstream.sid) <= PEER_HTTP_WRITE_LOW_WATER
+  && (io.peer_http_write_queued_bytes)(pstream.sid) <= PEER_HTTP_WRITE_LOW_WATER
   {
-    self.issue_tcp_read_or_pause(ctx, pstream)
+    self.issue_tcp_read_or_pause_io(io, pstream)
   }
 }
 
-fn RigPeerHttpProxy::on_open(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int64, remote_id : String, alpn : String, is_front : Bool) -> Result[Unit, String] {
+fn RigPeerHttpProxy::enqueue_downstream_chunked_io(
+  self : RigPeerHttpProxy,
+  io : ProxyIo,
+  pstream : ProxyStreamState,
+  data : Bytes,
+  finish_after : Bool,
+) -> Unit {
+  let n = data.length()
+  let mut off = 0
+  while off < n {
+    let end = if off + WHOLE_WS_DOWNSTREAM_CHUNK < n { off + WHOLE_WS_DOWNSTREAM_CHUNK } else { n }
+    let piece = if off == 0 && end == n { data } else { slice_bytes_local(data, off, end) }
+    pstream.downstream_pending.push(piece)
+    off = end
+  }
+  if finish_after {
+    pstream.downstream_finish_after = true
+  }
+  self.pump_downstream_io(io, pstream)
+}
+
+fn RigPeerHttpProxy::drain_ws_rx_io(
+  self : RigPeerHttpProxy,
+  io : ProxyIo,
+  pstream : ProxyStreamState,
+  lsock : Int64,
+  dec : websocket::Decoder,
+  buf_in : Bytes,
+) -> Unit {
+  let mut buf = buf_in
+  while buf.length() >= 5 {
+    let kind = buf[0].to_int() & 0xFF
+    let flen64 = read_u32_be(buf, 1)
+    if flen64 < 0L || flen64 > WS_MAX_FRAME.to_int64() {
+      self.close_local_resources_io(io, pstream)
+      (io.close_peer_http)(pstream.sid)
+      pstream.mode = ProxyStreamMode::Done
+      return
+    }
+    let flen = flen64.to_int()
+    if buf.length() < 5 + flen {
+      break
+    }
+    let payload = slice_bytes_local(buf, 5, 5 + flen)
+    buf = slice_bytes_local(buf, 5 + flen, buf.length())
+    let mask = proxy_io_ws_random_mask(io)
+    if kind == WS_FRAME_TEXT {
+      let frame_b = websocket::encode_message(
+        websocket::Message::Text(bytes_to_str_local(payload, payload.length())),
+        Some(mask),
+      )
+      self.enqueue_tcp_write_io(io, pstream, frame_b)
+    } else if kind == WS_FRAME_BINARY {
+      let frame_b = websocket::encode_message(websocket::Message::Binary(payload), Some(mask))
+      self.enqueue_tcp_write_io(io, pstream, frame_b)
+    } else if kind == WS_FRAME_CLOSE {
+      let cf_opt : Option[websocket::CloseFrame] = if payload.length() >= 2 {
+        let code = ((payload[0].to_int() & 0xFF) * 256) + (payload[1].to_int() & 0xFF)
+        let reason = if payload.length() > 2 {
+          let rb = slice_bytes_local(payload, 2, payload.length())
+          bytes_to_str_local(rb, rb.length())
+        } else {
+          ""
+        }
+        Some(websocket::CloseFrame::new(code, reason))
+      } else {
+        None
+      }
+      let frame_b = websocket::encode_message(websocket::Message::Close(cf_opt), Some(mask))
+      self.enqueue_tcp_write_io(io, pstream, frame_b)
+      self.enqueue_tcp_end_io(io, pstream)
+      pstream.mode = ProxyStreamMode::WsForwarding(lsock, dec, Bytes::new(0))
+      return
+    }
+    if pstream.local_sock < 0L {
+      return
+    }
+  }
+  pstream.mode = ProxyStreamMode::WsForwarding(lsock, dec, buf)
+}
+
+fn RigPeerHttpProxy::feed_ws_upstream_io(
+  self : RigPeerHttpProxy,
+  io : ProxyIo,
+  pstream : ProxyStreamState,
+  lsock : Int64,
+  dec : websocket::Decoder,
+  chunk : Bytes,
+) -> Unit {
+  if chunk.length() > 0 {
+    dec.feed(chunk)
+  }
+  while true {
+    match dec.next_message() {
+      Ok(None) => break
+      Ok(Some(websocket::Message::Text(txt))) => {
+        self.enqueue_downstream_chunked_io(io, pstream, encode_ws_proxy_frame(WS_FRAME_TEXT, txt.to_bytes()), false)
+      }
+      Ok(Some(websocket::Message::Binary(bin))) => {
+        self.enqueue_downstream_chunked_io(io, pstream, encode_ws_proxy_frame(WS_FRAME_BINARY, bin), false)
+      }
+      Ok(Some(websocket::Message::Ping(payload))) => {
+        let pong_b = websocket::encode_message(websocket::Message::Pong(payload), Some(proxy_io_ws_random_mask(io)))
+        self.enqueue_tcp_write_io(io, pstream, pong_b)
+      }
+      Ok(Some(websocket::Message::Pong(_))) => ()
+      Ok(Some(websocket::Message::Close(cf_opt))) => {
+        let (code, reason) = match cf_opt {
+          Some(cf) => (cf.code, cf.reason)
+          None => (1000, "")
+        }
+        let rb = reason.to_bytes()
+        let payload = Bytes::new(2 + rb.length())
+        payload[0] = ((code / 256) & 0xFF) as Byte
+        payload[1] = (code & 0xFF) as Byte
+        for ri in 0..<rb.length() {
+          payload[2 + ri] = rb[ri]
+        }
+        self.enqueue_downstream_chunked_io(io, pstream, encode_ws_proxy_frame(WS_FRAME_CLOSE, payload), true)
+        return
+      }
+      Err(_) => {
+        (io.finish_peer_http)(pstream.sid)
+        self.close_local_resources_io(io, pstream)
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+    }
+  }
+  if pstream.local_sock == lsock {
+    self.issue_tcp_read_or_pause_io(io, pstream)
+  }
+}
+
+fn RigPeerHttpProxy::on_open_with_io(
+  self : RigPeerHttpProxy,
+  io : ProxyIo,
+  sid : Int64,
+  remote_id : String,
+  alpn : String,
+  is_front : Bool,
+) -> Result[Unit, String] {
   if alpn != station_mesh::PEER_HTTP_ALPN {
     return Err("unsupported alpn on rig: " + alpn)
   }
@@ -251,10 +580,11 @@ fn RigPeerHttpProxy::on_open(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int
     sid,
     ProxyStreamState::{
       sid: sid,
-      conn_id: ctx.stream_conn_id(sid),
+      conn_id: (io.stream_conn_id)(sid),
       remote_id: remote_id,
       is_front: is_front,
       ws: None,
+      device_scope: None,
       mode: ProxyStreamMode::ReadingHeadLine,
       rx_buf: Bytes::new(0),
       local_sock: -1L,
@@ -275,11 +605,17 @@ fn RigPeerHttpProxy::on_open(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int
   Ok(())
 }
 
-fn RigPeerHttpProxy::on_data(
+fn RigPeerHttpProxy::on_open(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int64, remote_id : String, alpn : String, is_front : Bool) -> Result[Unit, String] {
+  self.on_open_with_io(ProxyIo::from_daemon(ctx), sid, remote_id, alpn, is_front)
+}
+
+fn RigPeerHttpProxy::on_data_with_io(
   self : RigPeerHttpProxy,
-  ctx : DaemonCtx,
+  io : ProxyIo,
+  cloud : station_cloud::CloudStore,
   rig : station_rig::Rig,
-  door_port : Int,
+  own_ports : Map[Int, Bool],
+  now_s : Double,
   sid : Int64,
   chunk : Bytes,
 ) -> Result[Unit, String] {
@@ -288,7 +624,10 @@ fn RigPeerHttpProxy::on_data(
     None => return Err("unknown rig peer-http stream")
   }
   match pstream.mode {
-    ProxyStreamMode::Done => return Ok(())
+    ProxyStreamMode::Done => {
+      pstream.rx_buf = Bytes::new(0)
+      return Ok(())
+    }
     _ => pstream.rx_buf = concat_bytes_local(pstream.rx_buf, chunk)
   }
   match pstream.mode {
@@ -296,14 +635,14 @@ fn RigPeerHttpProxy::on_data(
       let nl = find_newline_byte(pstream.rx_buf)
       if nl < 0 {
         if pstream.rx_buf.length() > WHOLE_MAX_PROXY_HEAD {
-          rig_proxy_send_refusal(ctx, sid, 431, "request head too large")
+          rig_proxy_send_refusal_io(io, sid, 431, "request head too large")
           pstream.mode = ProxyStreamMode::Done
           pstream.rx_buf = Bytes::new(0)
         }
         return Ok(())
       }
       if nl > WHOLE_MAX_PROXY_HEAD {
-        rig_proxy_send_refusal(ctx, sid, 431, "request head too large")
+        rig_proxy_send_refusal_io(io, sid, 431, "request head too large")
         pstream.mode = ProxyStreamMode::Done
         pstream.rx_buf = Bytes::new(0)
         return Ok(())
@@ -314,7 +653,7 @@ fn RigPeerHttpProxy::on_data(
       let head_j = match base_codec::json_parse(line) {
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(e) => {
-          rig_proxy_send_refusal(ctx, sid, 400, "invalid head json: " + e)
+          rig_proxy_send_refusal_io(io, sid, 400, "invalid head json: " + e)
           pstream.mode = ProxyStreamMode::Done
           return Ok(())
         }
@@ -323,55 +662,41 @@ fn RigPeerHttpProxy::on_data(
         Some(base_codec::Json::Str(w)) => w
         _ => ""
       }
-      let now_s = (host_shim::wall_ms() / 1000L).to_double()
-      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
-      let own_ports : Map[Int, Bool] = Map::new()
-      let lb_port = ctx.loopback_port()
-      if lb_port > 0 { own_ports.set(lb_port, true) }
-      let shown_lb = ctx.shown_loopback_port()
-      if shown_lb > 0 { own_ports.set(shown_lb, true) }
-      if door_port > 0 { own_ports.set(door_port, true) }
-      match ctx.args.launcher.ports {
-        Some(lp) => {
-          if lp.admin > 0 { own_ports.set(lp.admin, true) }
-          if lp.mcp > 0 { own_ports.set(lp.mcp, true) }
-        }
-        None => ()
-      }
+      let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
       let policy = station_mesh::HttpLocalPolicy::new(
         own_ports,
         fn(_p : Int) -> Bool { false },
         fn(peer : String, ws : String) -> Option[String] {
-          rig_peer_http_allowed(ctx.cloud, Some(rig), peer, ws)
+          rig_peer_http_allowed(cloud, Some(rig), peer, ws)
         },
         false,
       )
       match station_mesh::authorize_peer_http(roster, pstream.remote_id, head_j, policy) {
         Err(mesh_wire::WireError::HttpRefusal(status, msg, _)) => {
-          rig_proxy_send_refusal(ctx, sid, status, msg)
+          rig_proxy_send_refusal_io(io, sid, status, msg)
           pstream.mode = ProxyStreamMode::Done
           Ok(())
         }
         Err(_) => {
-          rig_proxy_send_refusal(ctx, sid, 403, "refused")
+          rig_proxy_send_refusal_io(io, sid, 403, "refused")
           pstream.mode = ProxyStreamMode::Done
           Ok(())
         }
         Ok(station_mesh::PeerHttpAction::TcpProbe(_)) => {
-          ctx.write_peer_http_chunk(sid, encode_proxy_head_line(200, []))
-          ctx.finish_peer_http(sid)
+          (io.write_peer_http_chunk)(sid, encode_proxy_head_line(200, []))
+          (io.finish_peer_http)(sid)
           pstream.mode = ProxyStreamMode::Done
           Ok(())
         }
         Ok(station_mesh::PeerHttpAction::TcpForward(port)) => {
           if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-            rig_proxy_send_refusal(ctx, sid, 413, "pre-connect payload too large")
+            rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
           pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningTcp(port, carry, pstream.peer_ended)
-          let _ = ctx.mux_role.call_async_raw(
+          let _ = io.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid),
             "tcp.open",
             base_codec::json_stringify(base_codec::json_obj([("port", base_codec::json_int(port))])),
@@ -381,13 +706,13 @@ fn RigPeerHttpProxy::on_data(
         }
         Ok(station_mesh::PeerHttpAction::HttpProxy(port, method, path, headers, has_body)) => {
           if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-            rig_proxy_send_refusal(ctx, sid, 413, "pre-connect payload too large")
+            rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
           pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, pstream.peer_ended)
-          let _ = ctx.mux_role.call_async_raw(
+          let _ = io.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid),
             "tcp.open",
             base_codec::json_stringify(base_codec::json_obj([("port", base_codec::json_int(port))])),
@@ -397,13 +722,13 @@ fn RigPeerHttpProxy::on_data(
         }
         Ok(station_mesh::PeerHttpAction::WebSocketProxy(port, path, headers)) => {
           if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-            rig_proxy_send_refusal(ctx, sid, 413, "pre-connect payload too large")
+            rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
           pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningWsTcp(port, path, headers, carry)
-          let _ = ctx.mux_role.call_async_raw(
+          let _ = io.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid),
             "tcp.open",
             base_codec::json_stringify(base_codec::json_obj([("port", base_codec::json_int(port))])),
@@ -412,7 +737,7 @@ fn RigPeerHttpProxy::on_data(
           Ok(())
         }
         Ok(station_mesh::PeerHttpAction::DeviceTunnel(_, _, _, _)) => {
-          rig_proxy_send_refusal(ctx, sid, 404, "device tunneling is not available on this rig")
+          rig_proxy_send_refusal_io(io, sid, 404, "device tunneling is not available on this rig")
           pstream.mode = ProxyStreamMode::Done
           Ok(())
         }
@@ -421,7 +746,7 @@ fn RigPeerHttpProxy::on_data(
     ProxyStreamMode::OpeningTcp(port, carry, ended) => {
       if pstream.rx_buf.length() > 0 {
         if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-          rig_proxy_send_refusal(ctx, sid, 413, "pre-connect payload too large")
+          rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
           pstream.mode = ProxyStreamMode::Done
           pstream.rx_buf = Bytes::new(0)
           return Ok(())
@@ -435,7 +760,7 @@ fn RigPeerHttpProxy::on_data(
     ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, ended) => {
       if pstream.rx_buf.length() > 0 {
         if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
-          rig_proxy_send_refusal(ctx, sid, 413, "pre-connect payload too large")
+          rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
           pstream.mode = ProxyStreamMode::Done
           pstream.rx_buf = Bytes::new(0)
           return Ok(())
@@ -446,11 +771,48 @@ fn RigPeerHttpProxy::on_data(
       }
       Ok(())
     }
+    ProxyStreamMode::OpeningWsTcp(port, path, headers, carry) => {
+      if pstream.rx_buf.length() > 0 {
+        if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_carry = concat_bytes_local(carry, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        pstream.mode = ProxyStreamMode::OpeningWsTcp(port, path, headers, next_carry)
+      }
+      Ok(())
+    }
+    ProxyStreamMode::WsHandshaking(lsock, expected_acc, http_buf, carry) => {
+      if pstream.rx_buf.length() > 0 {
+        if carry.length() + pstream.rx_buf.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+          self.close_local_resources_io(io, pstream)
+          rig_proxy_send_refusal_io(io, sid, 413, "pre-connect payload too large")
+          pstream.mode = ProxyStreamMode::Done
+          pstream.rx_buf = Bytes::new(0)
+          return Ok(())
+        }
+        let next_carry = concat_bytes_local(carry, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        pstream.mode = ProxyStreamMode::WsHandshaking(lsock, expected_acc, http_buf, next_carry)
+      }
+      Ok(())
+    }
+    ProxyStreamMode::WsForwarding(lsock, dec, buf) => {
+      if pstream.rx_buf.length() > 0 {
+        let next_buf = concat_bytes_local(buf, pstream.rx_buf)
+        pstream.rx_buf = Bytes::new(0)
+        self.drain_ws_rx_io(io, pstream, lsock, dec, next_buf)
+      }
+      Ok(())
+    }
     ProxyStreamMode::Tunneling(_) => {
       if pstream.rx_buf.length() > 0 {
         let data = pstream.rx_buf
         pstream.rx_buf = Bytes::new(0)
-        self.enqueue_tcp_write(ctx, pstream, data)
+        self.enqueue_tcp_write_io(io, pstream, data)
       }
       Ok(())
     }
@@ -461,24 +823,53 @@ fn RigPeerHttpProxy::on_data(
         let data = pstream.rx_buf
         pstream.rx_buf = Bytes::new(0)
         let wire = if pstream.req_chunked { http1::encode_chunk(data) } else { data }
-        self.enqueue_tcp_write(ctx, pstream, wire)
+        self.enqueue_tcp_write_io(io, pstream, wire)
       }
       Ok(())
     }
-    _ => Ok(())
+    _ => {
+      // Strictly discard & bound rx_buf on any unexpected/unhandled state (no unbounded growth).
+      pstream.rx_buf = Bytes::new(0)
+      Ok(())
+    }
   }
 }
 
-fn RigPeerHttpProxy::on_end(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int64) -> Unit {
+fn RigPeerHttpProxy::on_data(
+  self : RigPeerHttpProxy,
+  ctx : DaemonCtx,
+  rig : station_rig::Rig,
+  door_port : Int,
+  sid : Int64,
+  chunk : Bytes,
+) -> Result[Unit, String] {
+  let own_ports : Map[Int, Bool] = Map::new()
+  let lb_port = ctx.loopback_port()
+  if lb_port > 0 { own_ports.set(lb_port, true) }
+  let shown_lb = ctx.shown_loopback_port()
+  if shown_lb > 0 { own_ports.set(shown_lb, true) }
+  if door_port > 0 { own_ports.set(door_port, true) }
+  match ctx.args.launcher.ports {
+    Some(lp) => {
+      if lp.admin > 0 { own_ports.set(lp.admin, true) }
+      if lp.mcp > 0 { own_ports.set(lp.mcp, true) }
+    }
+    None => ()
+  }
+  let now_s = (host_shim::wall_ms() / 1000L).to_double()
+  self.on_data_with_io(ProxyIo::from_daemon(ctx), ctx.cloud, rig, own_ports, now_s, sid, chunk)
+}
+
+fn RigPeerHttpProxy::on_end_with_io(self : RigPeerHttpProxy, io : ProxyIo, sid : Int64) -> Unit {
   match self.proxy_streams.get(sid) {
     Some(pstream) => {
       pstream.peer_ended = true
       match pstream.mode {
         ProxyStreamMode::ReadingHeadLine => {
           if pstream.rx_buf.length() > 0 {
-            rig_proxy_send_refusal(ctx, sid, 400, "incomplete head line")
+            rig_proxy_send_refusal_io(io, sid, 400, "incomplete head line")
           } else {
-            ctx.finish_peer_http(sid)
+            (io.finish_peer_http)(sid)
           }
           pstream.rx_buf = Bytes::new(0)
           pstream.mode = ProxyStreamMode::Done
@@ -490,13 +881,16 @@ fn RigPeerHttpProxy::on_end(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int6
           pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, true)
         }
         ProxyStreamMode::Tunneling(_) => {
-          self.enqueue_tcp_end(ctx, pstream)
+          self.enqueue_tcp_end_io(io, pstream)
+        }
+        ProxyStreamMode::WsForwarding(_, _, _) => {
+          self.enqueue_tcp_end_io(io, pstream)
         }
         ProxyStreamMode::ProxyHttpReadingHead(_, _, _)
         | ProxyStreamMode::ProxyHttpRawBody(_, _, _, _)
         | ProxyStreamMode::ProxyHttpChunkedBody(_, _, _) => {
           if pstream.req_chunked {
-            self.enqueue_tcp_write(ctx, pstream, "0\r\n\r\n".to_bytes())
+            self.enqueue_tcp_write_io(io, pstream, "0\r\n\r\n".to_bytes())
           }
         }
         _ => ()
@@ -506,24 +900,32 @@ fn RigPeerHttpProxy::on_end(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int6
   }
 }
 
-fn RigPeerHttpProxy::on_close(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int64) -> Unit {
+fn RigPeerHttpProxy::on_end(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int64) -> Unit {
+  self.on_end_with_io(ProxyIo::from_daemon(ctx), sid)
+}
+
+fn RigPeerHttpProxy::on_close_with_io(self : RigPeerHttpProxy, io : ProxyIo, sid : Int64) -> Unit {
   match self.proxy_streams.get(sid) {
     Some(pstream) => {
-      self.close_local_resources(ctx, pstream)
+      self.close_local_resources_io(io, pstream)
       self.proxy_streams.remove(sid)
     }
     None => ()
   }
 }
 
+fn RigPeerHttpProxy::on_close(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int64) -> Unit {
+  self.on_close_with_io(ProxyIo::from_daemon(ctx), sid)
+}
+
 fn RigPeerHttpProxy::on_writable(self : RigPeerHttpProxy, ctx : DaemonCtx, sid : Int64) -> Unit {
   match self.proxy_streams.get(sid) {
-    Some(pstream) => self.pump_downstream(ctx, pstream)
+    Some(pstream) => self.pump_downstream_io(ProxyIo::from_daemon(ctx), pstream)
     None => ()
   }
 }
 
-fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Unit {
+fn RigPeerHttpProxy::on_role_done_with_io(self : RigPeerHttpProxy, io : ProxyIo, tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Unit {
   match tok {
     builders_core::MuxToken::Tagged(0, kind, sid) => {
       if kind == PROXY_TOK_TCP_OPEN {
@@ -536,7 +938,7 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
             match self.proxy_streams.get(sid) {
               None => {
                 if lsid >= 0L {
-                  let _ = ctx.mux_role.call_async_raw(
+                  let _ = io.mux_role.call_async_raw(
                     builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_CLOSE, sid),
                     "tcp.close",
                     base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lsid))])),
@@ -546,7 +948,7 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
               }
               Some(pstream) => {
                 if lsid < 0L {
-                  rig_proxy_send_refusal(ctx, sid, 502, "local port connect returned invalid handle")
+                  rig_proxy_send_refusal_io(io, sid, 502, "local port connect returned invalid handle")
                   pstream.mode = ProxyStreamMode::Done
                   return
                 }
@@ -555,14 +957,14 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                     pstream.local_sock = lsid
                     self.proxy_by_sock.set(lsid, sid)
                     pstream.mode = ProxyStreamMode::Tunneling(lsid)
-                    ctx.write_peer_http_chunk(sid, encode_proxy_head_line(200, []))
+                    (io.write_peer_http_chunk)(sid, encode_proxy_head_line(200, []))
                     if carry.length() > 0 {
-                      self.enqueue_tcp_write(ctx, pstream, carry)
+                      self.enqueue_tcp_write_io(io, pstream, carry)
                     }
                     if ended {
-                      self.enqueue_tcp_end(ctx, pstream)
+                      self.enqueue_tcp_end_io(io, pstream)
                     }
-                    self.issue_tcp_read_or_pause(ctx, pstream)
+                    self.issue_tcp_read_or_pause_io(io, pstream)
                   }
                   ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, ended) => {
                     pstream.local_sock = lsid
@@ -578,11 +980,19 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                       first_out = concat_bytes_local(first_out, "0\r\n\r\n".to_bytes())
                     }
                     pstream.mode = ProxyStreamMode::ProxyHttpReadingHead(lsid, Bytes::new(0), method == "HEAD")
-                    self.enqueue_tcp_write(ctx, pstream, first_out)
-                    self.issue_tcp_read_or_pause(ctx, pstream)
+                    self.enqueue_tcp_write_io(io, pstream, first_out)
+                    self.issue_tcp_read_or_pause_io(io, pstream)
+                  }
+                  ProxyStreamMode::OpeningWsTcp(port, path, headers, carry) => {
+                    pstream.local_sock = lsid
+                    self.proxy_by_sock.set(lsid, sid)
+                    let (upgrade_b, expected_acc) = proxy_io_build_ws_upgrade_request(io, port, path, headers)
+                    pstream.mode = ProxyStreamMode::WsHandshaking(lsid, expected_acc, Bytes::new(0), carry)
+                    self.enqueue_tcp_write_io(io, pstream, upgrade_b)
+                    self.issue_tcp_read_or_pause_io(io, pstream)
                   }
                   _ => {
-                    let _ = ctx.mux_role.call_async_raw(
+                    let _ = io.mux_role.call_async_raw(
                       builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_CLOSE, sid),
                       "tcp.close",
                       base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(lsid))])),
@@ -596,7 +1006,7 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
           Err(e) => {
             match self.proxy_streams.get(sid) {
               Some(pstream) => {
-                rig_proxy_send_refusal(ctx, sid, 502, "nothing takes connections on local port: " + e.message)
+                rig_proxy_send_refusal_io(io, sid, 502, "nothing takes connections on local port: " + e.message)
                 pstream.mode = ProxyStreamMode::Done
               }
               None => ()
@@ -605,7 +1015,7 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
           _ => {
             match self.proxy_streams.get(sid) {
               Some(pstream) => {
-                rig_proxy_send_refusal(ctx, sid, 502, "local port connect failed")
+                rig_proxy_send_refusal_io(io, sid, 502, "local port connect failed")
                 pstream.mode = ProxyStreamMode::Done
               }
               None => ()
@@ -618,8 +1028,8 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
           Some(pstream) => {
             match builders_core::decode_shell_done(d) {
               Err(_) => {
-                self.close_local_resources(ctx, pstream)
-                ctx.close_peer_http(sid)
+                self.close_local_resources_io(io, pstream)
+                (io.close_peer_http)(sid)
                 pstream.mode = ProxyStreamMode::Done
               }
               Ok(_) => {
@@ -640,9 +1050,9 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                   }
                   if pstream.mesh_read_paused && pstream.tcp_write_queue_bytes <= WHOLE_UPSTREAM_READ_PAUSE_LOW {
                     pstream.mesh_read_paused = false
-                    ctx.set_peer_http_read_paused(sid, false)
+                    (io.set_peer_http_read_paused)(sid, false)
                   }
-                  let _ = ctx.mux_role.call_async_raw(
+                  let _ = io.mux_role.call_async_raw(
                     builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_WRITE, sid),
                     "tcp.write",
                     base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
@@ -653,11 +1063,11 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                   pstream.tcp_write_queue_bytes = 0
                   if pstream.mesh_read_paused {
                     pstream.mesh_read_paused = false
-                    ctx.set_peer_http_read_paused(sid, false)
+                    (io.set_peer_http_read_paused)(sid, false)
                   }
                   if pstream.tcp_end_pending {
                     pstream.tcp_end_pending = false
-                    let _ = ctx.mux_role.call_async_raw(
+                    let _ = io.mux_role.call_async_raw(
                       builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_END, sid),
                       "tcp.end",
                       base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(pstream.local_sock))])),
@@ -676,43 +1086,109 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
             match builders_core::decode_shell_done(d) {
               Ok((_, Some(chunk))) => {
                 if chunk.length() == 0 {
-                  self.close_local_resources(ctx, pstream)
-                  ctx.finish_peer_http(sid)
+                  self.close_local_resources_io(io, pstream)
+                  (io.finish_peer_http)(sid)
                   pstream.mode = ProxyStreamMode::Done
                   return
                 }
                 match pstream.mode {
                   ProxyStreamMode::Tunneling(_) => {
-                    ctx.write_peer_http_chunk(sid, chunk)
-                    self.issue_tcp_read_or_pause(ctx, pstream)
+                    (io.write_peer_http_chunk)(sid, chunk)
+                    self.issue_tcp_read_or_pause_io(io, pstream)
+                  }
+                  ProxyStreamMode::WsHandshaking(lsock, expected_acc, http_acc, carry) => {
+                    let buf = concat_bytes_local(http_acc, chunk)
+                    let sep_idx = find_crlf_crlf(buf)
+                    if sep_idx < 0 {
+                      if buf.length() > WHOLE_MAX_PROXY_HEAD {
+                        self.close_local_resources_io(io, pstream)
+                        rig_proxy_send_refusal_io(io, sid, 502, "upstream websocket header too large")
+                        pstream.mode = ProxyStreamMode::Done
+                        return
+                      }
+                      pstream.mode = ProxyStreamMode::WsHandshaking(lsock, expected_acc, buf, carry)
+                      self.issue_tcp_read_or_pause_io(io, pstream)
+                      return
+                    }
+                    let head_str = bytes_to_str_local(buf, sep_idx)
+                    let ws_tail = slice_bytes_local(buf, sep_idx + 4, buf.length())
+                    match parse_upstream_ws_head(head_str) {
+                      Err(e) => {
+                        self.close_local_resources_io(io, pstream)
+                        rig_proxy_send_refusal_io(io, sid, 502, e)
+                        pstream.mode = ProxyStreamMode::Done
+                        return
+                      }
+                      Ok((status, resp_hdrs)) => {
+                        if status != 101 {
+                          (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, resp_hdrs))
+                          if ws_tail.length() > 0 {
+                            (io.write_peer_http_chunk)(sid, ws_tail)
+                          }
+                          self.close_local_resources_io(io, pstream)
+                          (io.finish_peer_http)(sid)
+                          pstream.mode = ProxyStreamMode::Done
+                          return
+                        }
+                        let mut got_accept = ""
+                        let out_hdrs : Array[(String, String)] = []
+                        for hi in 0..<resp_hdrs.length() {
+                          let (hk, hv) = resp_hdrs[hi]
+                          let kl = mesh_wire::ascii_lower(hk)
+                          if kl == "sec-websocket-accept" {
+                            got_accept = hv.trim()
+                          } else if kl == "sec-websocket-protocol" {
+                            out_hdrs.push(("sec-websocket-protocol", hv.trim()))
+                          }
+                        }
+                        if expected_acc.length() > 0 && got_accept != expected_acc {
+                          self.close_local_resources_io(io, pstream)
+                          rig_proxy_send_refusal_io(io, sid, 502, "invalid sec-websocket-accept from upstream")
+                          pstream.mode = ProxyStreamMode::Done
+                          return
+                        }
+                        let dec = websocket::Decoder::new(websocket::Role::Client, WS_MAX_FRAME)
+                        (io.write_peer_http_chunk)(sid, encode_proxy_head_line(101, out_hdrs))
+                        pstream.mode = ProxyStreamMode::WsForwarding(lsock, dec, Bytes::new(0))
+                        if carry.length() > 0 {
+                          self.drain_ws_rx_io(io, pstream, lsock, dec, carry)
+                        }
+                        if pstream.local_sock == lsock {
+                          self.feed_ws_upstream_io(io, pstream, lsock, dec, ws_tail)
+                        }
+                      }
+                    }
+                  }
+                  ProxyStreamMode::WsForwarding(lsock, dec, _) => {
+                    self.feed_ws_upstream_io(io, pstream, lsock, dec, chunk)
                   }
                   ProxyStreamMode::ProxyHttpReadingHead(lsock, acc, is_head) => {
                     let buf = concat_bytes_local(acc, chunk)
                     let sep_idx = find_crlf_crlf(buf)
                     if sep_idx < 0 {
                       if buf.length() > WHOLE_MAX_PROXY_HEAD {
-                        self.close_local_resources(ctx, pstream)
-                        rig_proxy_send_refusal(ctx, sid, 502, "upstream http header too large")
+                        self.close_local_resources_io(io, pstream)
+                        rig_proxy_send_refusal_io(io, sid, 502, "upstream http header too large")
                         pstream.mode = ProxyStreamMode::Done
                         return
                       }
                       pstream.mode = ProxyStreamMode::ProxyHttpReadingHead(lsock, buf, is_head)
-                      self.issue_tcp_read_or_pause(ctx, pstream)
+                      self.issue_tcp_read_or_pause_io(io, pstream)
                       return
                     }
                     let head_str = bytes_to_str_local(buf, sep_idx)
                     let tail = slice_bytes_local(buf, sep_idx + 4, buf.length())
                     match parse_upstream_http_head(head_str) {
                       Err(e) => {
-                        self.close_local_resources(ctx, pstream)
-                        rig_proxy_send_refusal(ctx, sid, 502, e)
+                        self.close_local_resources_io(io, pstream)
+                        rig_proxy_send_refusal_io(io, sid, 502, e)
                         pstream.mode = ProxyStreamMode::Done
                       }
                       Ok((status, hdrs, is_chunked, cl_opt)) => {
-                        ctx.write_peer_http_chunk(sid, encode_proxy_head_line(status, hdrs))
+                        (io.write_peer_http_chunk)(sid, encode_proxy_head_line(status, hdrs))
                         if is_head || status < 200 || status == 204 || status == 304 {
-                          self.close_local_resources(ctx, pstream)
-                          ctx.finish_peer_http(sid)
+                          self.close_local_resources_io(io, pstream)
+                          (io.finish_peer_http)(sid)
                           pstream.mode = ProxyStreamMode::Done
                         } else if is_chunked {
                           let dec = http1::ChunkedDecoder::with_limits(http1::Limits::default())
@@ -724,7 +1200,7 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                             match dec.next() {
                               Ok(http1::ChunkStep::Data(c)) => {
                                 if c.length() > 0 {
-                                  ctx.write_peer_http_chunk(sid, c)
+                                  (io.write_peer_http_chunk)(sid, c)
                                 }
                               }
                               Ok(http1::ChunkStep::NeedMore) => break
@@ -735,17 +1211,17 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                             }
                           }
                           if finished {
-                            self.close_local_resources(ctx, pstream)
-                            ctx.finish_peer_http(sid)
+                            self.close_local_resources_io(io, pstream)
+                            (io.finish_peer_http)(sid)
                             pstream.mode = ProxyStreamMode::Done
                           } else {
                             pstream.mode = ProxyStreamMode::ProxyHttpChunkedBody(lsock, dec, is_head)
-                            self.issue_tcp_read_or_pause(ctx, pstream)
+                            self.issue_tcp_read_or_pause_io(io, pstream)
                           }
                         } else {
                           let mut sent = 0L
                           if tail.length() > 0 {
-                            ctx.write_peer_http_chunk(sid, tail)
+                            (io.write_peer_http_chunk)(sid, tail)
                             sent = tail.length().to_int64()
                           }
                           let finished = match cl_opt {
@@ -753,31 +1229,31 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                             None => false
                           }
                           if finished {
-                            self.close_local_resources(ctx, pstream)
-                            ctx.finish_peer_http(sid)
+                            self.close_local_resources_io(io, pstream)
+                            (io.finish_peer_http)(sid)
                             pstream.mode = ProxyStreamMode::Done
                           } else {
                             pstream.mode = ProxyStreamMode::ProxyHttpRawBody(lsock, cl_opt, sent, is_head)
-                            self.issue_tcp_read_or_pause(ctx, pstream)
+                            self.issue_tcp_read_or_pause_io(io, pstream)
                           }
                         }
                       }
                     }
                   }
                   ProxyStreamMode::ProxyHttpRawBody(lsock, cl_opt, sent0, is_head) => {
-                    ctx.write_peer_http_chunk(sid, chunk)
+                    (io.write_peer_http_chunk)(sid, chunk)
                     let sent = sent0 + chunk.length().to_int64()
                     let finished = match cl_opt {
                       Some(cl) => sent >= cl
                       None => false
                     }
                     if finished {
-                      self.close_local_resources(ctx, pstream)
-                      ctx.finish_peer_http(sid)
+                      self.close_local_resources_io(io, pstream)
+                      (io.finish_peer_http)(sid)
                       pstream.mode = ProxyStreamMode::Done
                     } else {
                       pstream.mode = ProxyStreamMode::ProxyHttpRawBody(lsock, cl_opt, sent, is_head)
-                      self.issue_tcp_read_or_pause(ctx, pstream)
+                      self.issue_tcp_read_or_pause_io(io, pstream)
                     }
                   }
                   ProxyStreamMode::ProxyHttpChunkedBody(lsock, dec, is_head) => {
@@ -787,7 +1263,7 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                       match dec.next() {
                         Ok(http1::ChunkStep::Data(c)) => {
                           if c.length() > 0 {
-                            ctx.write_peer_http_chunk(sid, c)
+                            (io.write_peer_http_chunk)(sid, c)
                           }
                         }
                         Ok(http1::ChunkStep::NeedMore) => break
@@ -798,20 +1274,20 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
                       }
                     }
                     if finished {
-                      self.close_local_resources(ctx, pstream)
-                      ctx.finish_peer_http(sid)
+                      self.close_local_resources_io(io, pstream)
+                      (io.finish_peer_http)(sid)
                       pstream.mode = ProxyStreamMode::Done
                     } else {
                       pstream.mode = ProxyStreamMode::ProxyHttpChunkedBody(lsock, dec, is_head)
-                      self.issue_tcp_read_or_pause(ctx, pstream)
+                      self.issue_tcp_read_or_pause_io(io, pstream)
                     }
                   }
-                  _ => ()
+                  _ => self.close_local_resources_io(io, pstream)
                 }
               }
               _ => {
-                self.close_local_resources(ctx, pstream)
-                ctx.finish_peer_http(sid)
+                self.close_local_resources_io(io, pstream)
+                (io.finish_peer_http)(sid)
                 pstream.mode = ProxyStreamMode::Done
               }
             }
@@ -823,8 +1299,33 @@ fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok 
   }
 }
 
+fn RigPeerHttpProxy::on_role_done(self : RigPeerHttpProxy, ctx : DaemonCtx, tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Unit {
+  self.on_role_done_with_io(ProxyIo::from_daemon(ctx), tok, d)
+}
+
 /// Re-evaluate all live `stillfail/http/1` proxy streams on a pure rig and immediately tear down
 /// any stream whose peer lost workspace membership, rig grant, or was frozen.
+fn RigPeerHttpProxy::recheck_streams_with_io(
+  self : RigPeerHttpProxy,
+  io : ProxyIo,
+  cloud : station_cloud::CloudStore,
+  rig : station_rig::Rig,
+  now_s : Double,
+  check_roster : Bool,
+) -> Unit {
+  proxy_recheck_streams_with_io(
+    io,
+    self.proxy_streams,
+    self.proxy_by_sock,
+    cloud,
+    [],
+    Some(rig),
+    true,
+    now_s,
+    check_roster,
+  )
+}
+
 fn RigPeerHttpProxy::recheck_streams(
   self : RigPeerHttpProxy,
   ctx : DaemonCtx,
@@ -832,50 +1333,22 @@ fn RigPeerHttpProxy::recheck_streams(
   now_s : Double,
   check_roster : Bool,
 ) -> Unit {
-  let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
-  let ps_keys = self.proxy_streams.keys()
-  for psi in 0..<ps_keys.length() {
-    let sid = ps_keys[psi]
-    match self.proxy_streams.get(sid) {
-      Some(pstream) => {
-        match evaluate_proxy_stream_kick(
-          ctx.cloud,
-          roster,
-          [],
-          Some(rig),
-          true,
-          pstream.remote_id,
-          pstream.ws,
-          check_roster,
-        ) {
-          Some((code, reason)) => {
-            ctx.log(
-              "kicking live rig peer-http stream " + sid.to_string()
-              + " (conn=" + pstream.conn_id.to_string() + "): " + reason,
-            )
-            self.close_local_resources(ctx, pstream)
-            pstream.mode = ProxyStreamMode::Done
-            ctx.close_peer_http(sid)
-            self.proxy_streams.remove(sid)
-            ctx.close_mesh_conn(pstream.conn_id, pstream.is_front, code, reason)
-          }
-          None => ()
-        }
-      }
-      None => ()
-    }
+  if self.proxy_streams.length() == 0 {
+    return
   }
+  self.recheck_streams_with_io(ProxyIo::from_daemon(ctx), ctx.cloud, rig, now_s, check_roster)
 }
 
 fn RigPeerHttpProxy::close_all(self : RigPeerHttpProxy, ctx : DaemonCtx) -> Unit {
+  let io = ProxyIo::from_daemon(ctx)
   let ps_keys = self.proxy_streams.keys()
   for i in 0..<ps_keys.length() {
     let sid = ps_keys[i]
     match self.proxy_streams.get(sid) {
       Some(pstream) => {
-        self.close_local_resources(ctx, pstream)
+        self.close_local_resources_io(io, pstream)
         pstream.mode = ProxyStreamMode::Done
-        ctx.close_peer_http(sid)
+        (io.close_peer_http)(sid)
       }
       None => ()
     }

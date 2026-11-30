@@ -723,6 +723,7 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
           remote_id: remote_id,
           is_front: is_front,
           ws: None,
+          device_scope: None,
           mode: ProxyStreamMode::ReadingHeadLine,
           rx_buf: Bytes::new(0),
           local_sock: -1L,

@@ -494,6 +494,7 @@ struct ProxyStreamState {
   remote_id : String
   is_front : Bool
   mut ws : Option[String]
+  mut device_scope : Option[(String, String)]
   mut mode : ProxyStreamMode
   mut rx_buf : Bytes
   mut local_sock : Int64

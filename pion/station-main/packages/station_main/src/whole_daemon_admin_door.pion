@@ -814,6 +814,7 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
             remote_id: pv_remote,
             is_front: pv_front,
             ws: Some(caller_ws),
+            device_scope: None,
             mode: pmode,
             rx_buf: Bytes::new(0),
             local_sock: -1L,

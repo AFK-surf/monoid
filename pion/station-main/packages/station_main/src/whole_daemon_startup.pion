@@ -231,6 +231,7 @@ struct WholeRuntimeState {
   admin_streams : Map[Int64, AdminStreamState]
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]
+  rig_recheck_dirty : Array[Bool]
   drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
   rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
   w17e4d : W17e4dRuntime

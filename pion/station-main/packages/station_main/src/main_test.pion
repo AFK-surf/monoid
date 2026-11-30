@@ -254,7 +254,7 @@ test "dispatch_rig_peer_rpc enforces handover hold, UNGATED allowlist, and grant
 
   let grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(_t : String) -> Unit {},
+    write_text: fn(_t : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[station_rig::RigWs] {
       if w == ws {
@@ -533,7 +533,7 @@ test "vault.capabilities is honest and vault.run fails closed on unsupported del
   let vgrants = station_vault::GrantStore::new()
   let grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
     read_text: fn() -> Option[String] { None },
-    write_text: fn(_t : String) -> Unit {},
+    write_text: fn(_t : String) -> Result[Unit, String] { Ok(()) },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[station_rig::RigWs] {
       if w == ws { Some(station_rig::RigWs::{ id: self_id, workspace: ws, owner: "u1", person: hex32 }) } else { None }

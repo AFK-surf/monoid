@@ -119,3 +119,94 @@ test "wave_a1_p2_2_vault_proxy_idle_timeout_and_per_run_quota" {
   }
   assert(saw_429)
 }
+
+test "r2_p1_9_slowloris_mitm_read_req_cannot_extend_phase_timeout" {
+  let (mux, _calls) = new_mock_mux()
+  let wall_base = 1796000000000L
+  let mono_base = 10000L
+  let ca = match make_ca(wall_base, DEFAULT_CA_NAME, make_seed(97), make_seed(98)) {
+    Ok(c) => c
+    Err(e) => panic("make_ca failed: " + e)
+  }
+  let p = match VaultProxy::new_with_seed(ca, make_seed(99)) {
+    Ok(vp) => vp
+    Err(e) => panic("new_with_seed failed: " + e)
+  }
+  p.handshake_timeout_ms = 5000L
+  let _ = p.start(mux)
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_LISTEN, 0, 0L),
+    host_shim::ShellDone::{ id: 1L, json: "{\"id\":10,\"port\":45125}", bytes: None, error: "" },
+    mono_base,
+    wall_base / 1000L,
+  )
+  let (tok, _url) = match p.admit(
+    "grant-slow-1",
+    ["api.example.com"],
+    DeliveryMode::Header("authorization"),
+    "sk-test-secret-lin",
+    (wall_base / 1000L) + 3600L,
+  ) {
+    Ok(v) => v
+    Err(e) => panic("admit failed: " + e)
+  }
+  let auth_b64 = base64::encode(("run:" + tok).to_bytes())
+  let connect_req = ("CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\nProxy-Authorization: Basic " + auth_b64 + "\r\n\r\n").to_bytes()
+  // Accept -> CONNECT -> 200 write -> TLS upgrade -> MitmReadReq at mono_base + 100
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_ACCEPT, 10, 0L),
+    host_shim::ShellDone::{ id: 2L, json: "{\"id\":301}", bytes: None, error: "" },
+    mono_base,
+    wall_base / 1000L,
+  )
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_READ_CLIENT, 301, 0L),
+    host_shim::ShellDone::{ id: 3L, json: "{}", bytes: Some(connect_req), error: "" },
+    mono_base + 50L,
+    wall_base / 1000L,
+  )
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_WRITE_CLIENT, 301, WRITE_CLIENT_THEN_TLS_UPGRADE),
+    host_shim::ShellDone::{ id: 4L, json: "{}", bytes: None, error: "" },
+    mono_base + 80L,
+    wall_base / 1000L,
+  )
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_TLS_UPGRADE, 301, 0L),
+    host_shim::ShellDone::{ id: 5L, json: "{\"id\":302}", bytes: None, error: "" },
+    mono_base + 100L,
+    wall_base / 1000L,
+  )
+  assert_eq(p.active_conns(), 1)
+  // Trickle 1 byte every 2000ms (total 6000ms > 5000ms phase timeout). Must NOT reset phase_since_ms!
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_READ_CLIENT, 302, 0L),
+    host_shim::ShellDone::{ id: 6L, json: "{}", bytes: Some("G".to_bytes()), error: "" },
+    mono_base + 2100L,
+    (wall_base / 1000L) + 2L,
+  )
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_READ_CLIENT, 302, 0L),
+    host_shim::ShellDone::{ id: 7L, json: "{}", bytes: Some("E".to_bytes()), error: "" },
+    mono_base + 4100L,
+    (wall_base / 1000L) + 4L,
+  )
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_READ_CLIENT, 302, 0L),
+    host_shim::ShellDone::{ id: 8L, json: "{}", bytes: Some("T".to_bytes()), error: "" },
+    mono_base + 5100L,
+    (wall_base / 1000L) + 5L,
+  )
+  // Total time in MitmReadReq is 5000ms (mono_base+100 -> mono_base+5100): MUST be swept!
+  let swept = p.sweep_idle_conns(mux, mono_base + 5100L)
+  assert_eq(swept, 1)
+  assert_eq(p.active_conns(), 0)
+}

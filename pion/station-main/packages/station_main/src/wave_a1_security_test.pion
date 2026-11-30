@@ -78,7 +78,10 @@ fn wa1_make_test_rig(
   }
   let grants = station_rig::RigGrants::new(station_rig::GrantsDeps::{
     read_text: fn() -> Option[String] { store_mem[0] },
-    write_text: fn(s : String) -> Unit { store_mem[0] = Some(s) },
+    write_text: fn(s : String) -> Result[Unit, String] {
+      store_mem[0] = Some(s)
+      Ok(())
+    },
     now_ms: fn() -> Int64 { now_ms },
     self_for: fn(w : String) -> Option[station_rig::RigWs] {
       if w == ws_rig { Some(self_ws) } else { None }
@@ -667,4 +670,1122 @@ test "wave_a1_p2_1_personal_chain_eviction_uses_real_now_secs" {
   test_wd_assert(find_kept_person_chain(cloud, h0) is Some(_), "moved-workspace needed root h0 MUST NOT be evicted")
   test_wd_assert(find_kept_person_chain(cloud, h1) is None, "oldest unneeded root h1 should be evicted")
   test_wd_assert(find_kept_person_chain(cloud, h5) is Some(_), "new root h5 must be kept")
+}
+
+test "r2_p1_9_secret_run_manager_proxy_timeout_uses_monotonic_clock_not_wall_clock" {
+  let srm = SecretRunManager::new("/tmp/srm-p1-9-test", "/")
+  let wall_base = 1796000000000L
+  let mono_base = 10000L
+  let seed1 = Bytes::new(32)
+  let seed2 = Bytes::new(32)
+  let seed3 = Bytes::new(32)
+  for i in 0..<32 {
+    seed1[i] = (i + 1) as Byte
+    seed2[i] = (i + 33) as Byte
+    seed3[i] = (i + 65) as Byte
+  }
+  let ca = match station_vault::make_ca(wall_base, station_vault::DEFAULT_CA_NAME, seed1, seed2) {
+    Ok(c) => c
+    Err(e) => panic("make_ca: " + e)
+  }
+  let proxy = match station_vault::VaultProxy::new_with_seed(ca, seed3) {
+    Ok(vp) => vp
+    Err(e) => panic("VaultProxy: " + e)
+  }
+  srm.proxy = Some(proxy)
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, _op : String, _json_str : String, _payload : Option[Bytes]) -> Unit {},
+    call_sync: fn(_op : String, _json_str : String) -> String { "{\"value\":{}}" },
+    write_stdout_line: fn(_line : String) -> Bool { true },
+    write_stdout_frame: fn(_fields : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { mono_base },
+    wall_ms: fn() -> Int64 { wall_base },
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let mux = builders_core::ShellMux::new(tr, start_stdin=false)
+  let _ = proxy.start(mux)
+  let _ = srm.handle_proxy_role_done(
+    mux,
+    builders_core::MuxToken::Tagged(station_vault::PROXY_MUX_TAG_LISTEN, 0, 0L),
+    host_shim::ShellDone::{ id: 1L, json: "{\"id\":10,\"port\":45999}", bytes: None, error: "" },
+    mono_base,
+    wall_base,
+  )
+  // Accept a connection at mono_base (10s) while wall_base is 2026 epoch (~1.796e12ms).
+  let _ = srm.handle_proxy_role_done(
+    mux,
+    builders_core::MuxToken::Tagged(station_vault::PROXY_MUX_TAG_ACCEPT, 10, 0L),
+    host_shim::ShellDone::{ id: 2L, json: "{\"id\":501}", bytes: None, error: "" },
+    mono_base,
+    wall_base,
+  )
+  test_wd_assert(proxy.active_conns() == 1, "accepted proxy conn must be tracked")
+  // Advance both clocks by 31 seconds: tick_proxy MUST sweep the stuck handshake conn!
+  srm.tick_proxy(mux, mono_base + 31000L, wall_base + 31000L)
+  test_wd_assert(proxy.active_conns() == 0, "30s handshake timeout MUST fire via SecretRunManager::tick_proxy with disjoint mono/wall clocks")
+}
+
+fn r2_make_cloud_with_ws(ws : String, st_pub : String, dir : String) -> station_cloud::CloudStore {
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let cs = station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: st_pub,
+    workspace: ws,
+    workspace_name: "WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "St1",
+    relay_url: "https://r.example",
+    relay_urls: ["https://r.example"],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([]),
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    full_pending: Map::new(),
+    rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state(dir, cs, fs) is Ok(_), "write_state")
+  station_cloud::CloudStore::open(dir, fs)
+}
+
+test "r2_p1_7_lock_refusal_must_include_code_lock_unconfirmed_and_lock_field" {
+  let now_s = 1796000000.0
+  let (_, st_pub, _) = test_wd_seed(91)
+  let cloud = r2_make_cloud_with_ws("ws-p1-7", st_pub, "/p17")
+  let extras = build_lock_refusal_extras(cloud, "ws-p1-7", "dev-new", None, None, Some("sub-lin"), now_s)
+  let ref = station_mesh::refusal_of_lock(
+    station_mesh::RefusalKind::LockRefusal("device is not confirmed on lock"),
+    extras,
+  )
+  // Client `mesh-wire.ts:592` checks `answer.code === "lock_unconfirmed"` and reads `answer.lock ?? null`.
+  let code_ok = match base_codec::json_get(ref.line, "code") {
+    Some(base_codec::Json::Str("lock_unconfirmed")) => true
+    _ => false
+  }
+  test_wd_assert(code_ok, "non-waiting LockRefusal MUST carry code: \"lock_unconfirmed\" for client approval flow")
+  let has_lock_key = match base_codec::json_get(ref.line, "lock") {
+    Some(_) => true
+    None => false
+  }
+  test_wd_assert(has_lock_key, "LockRefusal MUST always carry \"lock\" field (null when head is empty, matching Node)")
+}
+
+test "r2_p1_8_refusal_out_gives_removal_proof_to_removed_device_and_omits_for_named_device" {
+  let now_s = 1796000000.0
+  let ws = "ws-p1-8"
+  let (lin_seed, lin_pub, _) = test_wd_seed(92)
+  let (mei_seed, mei_pub, _) = test_wd_seed(93)
+  let (_, st_pub, _) = test_wd_seed(94)
+  let cloud = r2_make_cloud_with_ws(ws, st_pub, "/p18")
+
+  // Lin's root personal log genesis + Mei's personal log genesis
+  let (lin_gen, lin_root) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let (mei_gen, mei_root) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
+
+  // Workspace chain: genesis (Lin + Mei + St1) -> moved { root: lin_root }
+  let ws_gen = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1795000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("sub-lin")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", form::Json::Obj([])),
+      ("members", form::Json::Arr([
+        form::Json::Obj([("sub", form::Json::Str("sub-lin")), ("email", form::Json::Str("lin@example.com")), ("role", form::Json::Str("owner"))]),
+        form::Json::Obj([("sub", form::Json::Str("sub-mei")), ("email", form::Json::Str("mei@example.com")), ("role", form::Json::Str("member"))]),
+      ])),
+      ("devices", form::Json::Arr([
+        form::Json::Obj([
+          ("id", form::Json::Str(lin_pub)),
+          ("sub", form::Json::Str("sub-lin")),
+          ("kind", form::Json::Str("app")),
+          ("label", form::Json::Str("Lin Mac")),
+          ("sign_key", form::Json::Str("ed25519:" + lin_pub)),
+        ]),
+        form::Json::Obj([
+          ("id", form::Json::Str(mei_pub)),
+          ("sub", form::Json::Str("sub-mei")),
+          ("kind", form::Json::Str("app")),
+          ("label", form::Json::Str("Mei Mac")),
+          ("sign_key", form::Json::Str("ed25519:" + mei_pub)),
+        ]),
+      ])),
+      ("passkeys", form::Json::Arr([])),
+      ("stations", form::Json::Arr([form::Json::Obj([("key", form::Json::Str(st_pub)), ("name", form::Json::Str("St1"))])])),
+      ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let ws_moved = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(test_wd_entry_hash(ws_gen))),
+    ("at", form::Json::Num(1795000001.0)),
+    ("kind", form::Json::Str("moved")),
+    ("body", form::Json::Obj([("root", form::Json::Str(lin_root))])),
+  ])
+  let _ = cloud.take_lock([ws_gen, ws_moved], Some(now_s))
+
+  // Statement body: member.remove sub-mei (cancels carried member from moved genesis)
+  let lc = station_rules_bridge::lock_crypto()
+  let ws_tag = lock::ws_tag(ws, lin_root, lc)
+  let rem_body = form::Json::Obj([
+    ("ws", form::Json::Str(ws)),
+    ("kind", form::Json::Str("member.remove")),
+    ("sub", form::Json::Str("sub-mei")),
+    ("cancels", form::Json::Arr([])),
+    ("prev", form::Json::Null),
+    ("salt", form::Json::Str("0123456789abcdef0123456789abcdef")),
+  ])
+  let rem_h = match lock::body_hash(rem_body, lc) {
+    Ok(h) => h
+    Err(_) => panic("rem body_hash failed")
+  }
+  // Commit removal statement onto Lin's personal log
+  let lin_e1 = test_wd_sign_entry(lin_seed, lin_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:sub-lin")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(lin_root)),
+    ("at", form::Json::Num(1795000003.0)),
+    ("kind", form::Json::Str("ws")),
+    ("body", form::Json::Obj([("t", form::Json::Str(ws_tag)), ("h", form::Json::Str(rem_h))])),
+  ])
+  cloud.set_person_chains([(lin_root, [lin_gen, lin_e1]), (mei_root, [mei_gen])])
+  let tb_res = cloud.take_bodies(
+    None,
+    [rem_body],
+    fn(h : String) -> Array[lock::Commit] {
+      commits_to_body(cloud.person_chains, cloud.person_chains_aside, h)
+    },
+  )
+  match tb_res {
+    Ok(r) => test_wd_assert(r.taken == 1, "take_bodies must accept rem_body")
+    Err(e) => panic("take_bodies failed: " + e)
+  }
+
+  // 1) Removed device (Mei) MUST receive `out` with the removal body (`member.remove`) and Lin's log prefix!
+  let mei_extras = build_lock_refusal_extras(cloud, ws, mei_pub, None, None, Some("sub-mei"), now_s)
+  let mut mei_out : Option[base_codec::Json] = None
+  for i in 0..<mei_extras.length() {
+    if mei_extras[i].0 == "out" {
+      mei_out = Some(mei_extras[i].1)
+    }
+  }
+  let mei_out_j = match mei_out {
+    Some(v) => v
+    None => panic("removed device MUST receive `out` removal proof")
+  }
+  let mei_out_s = base_codec::json_stringify(mei_out_j)
+  test_wd_assert(mei_out_s.contains("member.remove"), "removed device `out` must contain member.remove body")
+
+  // 2) Named device (Lin) refused for another reason MUST NOT receive `out` (zero workspace bodies leaked)!
+  let lin_extras = build_lock_refusal_extras(cloud, ws, lin_pub, None, None, Some("sub-lin"), now_s)
+  let mut lin_has_out = false
+  for i in 0..<lin_extras.length() {
+    if lin_extras[i].0 == "out" {
+      lin_has_out = true
+    }
+  }
+  test_wd_assert(!lin_has_out, "named device MUST NOT receive `out` workspace bodies on refusal")
+}
+
+test "r2_p2_seen_devices_dirty_retry_and_per_sub_cap" {
+  let fail_write : Array[Bool] = [true]
+  let ops_mem = station_ops::MemFs::new()
+  let base_fs = ops_mem.ops()
+  let fs = station_ops::OpsFs::{
+    read_bytes: base_fs.read_bytes,
+    write_bytes: fn(p : String, b : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if fail_write[0] {
+        return Err(station_ops::FsErr::Other("ENOSPC"))
+      }
+      (base_fs.write_bytes)(p, b, mode)
+    },
+    rename: base_fs.rename,
+    remove: base_fs.remove,
+    mkdir_p: base_fs.mkdir_p,
+    stat: base_fs.stat,
+    lstat: base_fs.lstat,
+    readlink: base_fs.readlink,
+    realpath: base_fs.realpath,
+    truncate: base_fs.truncate,
+    readdir: base_fs.readdir,
+    rotate_in_place_native: base_fs.rotate_in_place_native,
+  }
+  let sd_path = "/data/mesh/seen-devices.json"
+  let sd = SeenDevices::open(fs, sd_path, 100, sep="/")
+  // First saw fails to persist -> must mark dirty
+  sd.saw(1000L, "ws-1", "sub-lin", "lin@example.com", "member", "dev-1", None, None)
+  test_wd_assert((base_fs.read_bytes)(sd_path) is Err(_), "initial failing write should not create file")
+  // Disk recovers; same device seen 10s later (< 1h dedupe): MUST retry persist because dirty!
+  fail_write[0] = false
+  sd.saw(1010L, "ws-1", "sub-lin", "lin@example.com", "member", "dev-1", None, None)
+  test_wd_assert((base_fs.read_bytes)(sd_path) is Ok(_), "dirty SeenDevices MUST retry persist within 1h dedupe window")
+
+  // Per-sub cap: flood 100 devices for sub-mei, verify sub-mei is bounded (<= 64) and sub-lin survives
+  for i in 0..<100 {
+    sd.saw(2000L + i.to_int64(), "ws-1", "sub-mei", "mei@example.com", "member", "mei-dev-" + i.to_string(), None, None)
+  }
+  let mei_rows = sd.of("ws-1", 2100L, "sub-mei", false)
+  let lin_rows = sd.of("ws-1", 2100L, "sub-lin", false)
+  test_wd_assert(mei_rows.length() <= 64, "per-sub cap must bound single sub to <= 64 seen devices")
+  test_wd_assert(lin_rows.length() == 1, "other sub's seen device must not be evicted by flood")
+}
+
+test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
+  let now_ms = 1796000000000L
+  let now_s = 1796000000.0
+  let (lin_seed, lin_pub, _) = test_wd_seed(101)
+  let (mei_seed, mei_pub, _) = test_wd_seed(102)
+  let (_, st_pub, _) = test_wd_seed(103)
+  let (_, peer_st, _) = test_wd_seed(104)
+  let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let (mei_gen, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
+
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let cs = station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: st_pub,
+    workspace: "ws-home",
+    workspace_name: "Home",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "MixedSt",
+    relay_url: "https://r.example",
+    relay_urls: ["https://r.example"],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([]),
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [
+      station_cloud::Joined::{
+        workspace: "ws-rig-a",
+        workspace_name: "Rig A",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "MixedSt",
+        locked: false,
+        peers: [],
+        revocations: [],
+        rigs: None,
+        ways: None,
+        rig: Some(station_cloud::RigSelf::{
+          owner: "sub-lin",
+          owner_email: "lin@example.com",
+          owner_name: "Lin",
+          person: lin_lock,
+        }),
+      },
+      station_cloud::Joined::{
+        workspace: "ws-rig-b",
+        workspace_name: "Rig B",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "MixedSt",
+        locked: false,
+        peers: [],
+        revocations: [],
+        rigs: None,
+        ways: None,
+        rig: Some(station_cloud::RigSelf::{
+          owner: "sub-mei",
+          owner_email: "mei@example.com",
+          owner_name: "Mei",
+          person: mei_lock,
+        }),
+      },
+    ],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    full_pending: Map::new(),
+    rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/p16", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/p16", fs)
+
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: st_pub,
+    station_build: "0.1.0",
+    data_dir: "/p16",
+    drive_roots: [],
+    drive_protected: [],
+    assets_dir: "/p16/assets",
+    runner_bin: "",
+    mcp_port: 0,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    rig_workspaces: ["ws-rig-a", "ws-rig-b"],
+    rig_owner_email: "lin@example.com",
+    rig_owner_name: "Lin",
+    rig_person_lock_id: lin_lock,
+  }
+  let drive_fs = station_screens::MemDriveFs::new().fs()
+  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+    cfg,
+    drive_fs,
+    None,
+    test_noop_fs(),
+    test_noop_proc_backend(),
+    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) },
+    None,
+    fn() -> Int64 { now_ms },
+    held_rig=false,
+  )
+  let ops_mem = station_ops::MemFs::new()
+  wire_whole_rig_persistence(core, cloud, ops_mem.ops(), "/p16", "/", 99)
+
+  // 1) Grant for ws-rig-a signed by sub-lin (sub != email!) MUST succeed!
+  let grant_a = wa1_make_rig_stmt(
+    lin_seed,
+    lin_pub,
+    station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("ws-rig-a")),
+      ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-lin")),
+      ("request", form::Json::Str("req-a")),
+      ("station", form::Json::Str(peer_st)),
+      ("session", form::Json::Str("sess-a")),
+      ("chat", form::Json::Str("chat-a")),
+      ("title", form::Json::Str("Chat A")),
+      ("by", form::Json::Str("lin@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(1800.0))])),
+      ("at", form::Json::Num(now_s)),
+      ("exp", form::Json::Num(now_s + 1800.0)),
+    ]),
+  )
+  match core.rig.grants.grant("ws-rig-a", peer_st, grant_a, Some([lin_gen])) {
+    Ok(_) => ()
+    Err(e) => panic("ws-rig-a grant signed by sub-lin (sub != email) MUST succeed, got: " + e.message)
+  }
+
+  // 2) Grant for ws-rig-b signed by sub-mei on mei_lock MUST succeed (must NOT hardcode first rig's owner/person)!
+  let grant_b = wa1_make_rig_stmt(
+    mei_seed,
+    mei_pub,
+    station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("ws-rig-b")),
+      ("rig", form::Json::Str(st_pub)),
+      ("sub", form::Json::Str("sub-mei")),
+      ("request", form::Json::Str("req-b")),
+      ("station", form::Json::Str(peer_st)),
+      ("session", form::Json::Str("sess-b")),
+      ("chat", form::Json::Str("chat-b")),
+      ("title", form::Json::Str("Chat B")),
+      ("by", form::Json::Str("mei@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(1800.0))])),
+      ("at", form::Json::Num(now_s)),
+      ("exp", form::Json::Num(now_s + 1800.0)),
+    ]),
+  )
+  match core.rig.grants.grant("ws-rig-b", peer_st, grant_b, Some([mei_gen])) {
+    Ok(_) => ()
+    Err(e) => panic("ws-rig-b grant signed by sub-mei on mei_lock MUST succeed, got: " + e.message)
+  }
+
+  // 3) P2: When ws-rig-a turns back to full workspace (`rig: None` in cloud), whole_peer_http_allowed
+  // MUST dynamically allow without restart (must NOT stay stuck on static `rig_workspaces`)!
+  match cloud.state {
+    Some(st) => {
+      st.joined[0] = station_cloud::Joined::{
+        workspace: "ws-rig-a",
+        workspace_name: "Rig A",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "MixedSt",
+        locked: false,
+        peers: [],
+        revocations: [],
+        rigs: None,
+        ways: None,
+        rig: None,
+      }
+    }
+    None => ()
+  }
+  let after_full = whole_peer_http_allowed(cloud, cfg.rig_workspaces, Some(core.rig), "peer-ungranted", "ws-rig-a")
+  test_wd_assert(after_full is None, "after rig.full, ws-rig-a MUST dynamically become unrestricted without restart")
+}
+
+test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
+  // 1) Mixed-mode path MUST equal pure-rig / Node path `<data>/rig/grants.json`
+  let mixed_path = station_whole::rig_grants_file_path("/data", sep="/")
+  let pure_path = station_cloud::rig_grants_path("/data", sep="/")
+  test_wd_assert(mixed_path == pure_path, "mixed-mode grants path MUST match pure-rig/Node <data>/rig/grants.json")
+  test_wd_assert(mixed_path == "/data/rig/grants.json", "canonical path must be /data/rig/grants.json")
+
+  // 2) Legacy-only `<data>/rig-grants.json` migrates to `<data>/rig/grants.json` and removes legacy file
+  let files : Map[String, Bytes] = Map::new()
+  let mtimes : Map[String, Int64] = Map::new()
+  files.set("/data/rig-grants.json", "{\"legacy\":1}".to_bytes())
+  mtimes.set("/data/rig-grants.json", 1000L)
+  let read_fn = fn(p : String) -> Result[Bytes, String] {
+    match files.get(p) {
+      Some(b) => Ok(b)
+      None => Err("ENOENT")
+    }
+  }
+  let write_fn = fn(p : String, b : Bytes) -> Result[Unit, String] {
+    files.set(p, b)
+    Ok(())
+  }
+  let remove_fn = fn(p : String) -> Unit { files.remove(p) }
+  let mtime_fn = fn(p : String) -> Int64 {
+    match mtimes.get(p) {
+      Some(m) => m
+      None => 0L
+    }
+  }
+  let got1 = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
+  test_wd_assert(got1 == Some("{\"legacy\":1}"), "legacy grants must be read on migration")
+  test_wd_assert(files.contains("/data/rig/grants.json"), "legacy grants must be migrated to canonical path")
+  test_wd_assert(!files.contains("/data/rig-grants.json"), "legacy grants file must be removed after migration")
+
+  // 3) Dual-file conflict: canonical newer wins & removes stale legacy
+  files.set("/data/rig/grants.json", "{\"canonical\":2}".to_bytes())
+  mtimes.set("/data/rig/grants.json", 2000L)
+  files.set("/data/rig-grants.json", "{\"stale_legacy\":1}".to_bytes())
+  mtimes.set("/data/rig-grants.json", 1500L)
+  let got2 = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
+  test_wd_assert(got2 == Some("{\"canonical\":2}"), "newer canonical grants must win dual-file conflict")
+  test_wd_assert(!files.contains("/data/rig-grants.json"), "stale legacy file must be removed")
+
+  // 4) Dual-file conflict: legacy strictly newer wins, overwrites canonical, and removes legacy
+  files.set("/data/rig/grants.json", "{\"older_canonical\":2}".to_bytes())
+  mtimes.set("/data/rig/grants.json", 2000L)
+  files.set("/data/rig-grants.json", "{\"newer_legacy\":3}".to_bytes())
+  mtimes.set("/data/rig-grants.json", 3000L)
+  let got3 = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
+  test_wd_assert(got3 == Some("{\"newer_legacy\":3}"), "strictly newer legacy grants must win and migrate")
+  match files.get("/data/rig/grants.json") {
+    Some(b) => test_wd_assert(b.to_string() == "{\"newer_legacy\":3}", "canonical path must be updated")
+    None => panic("canonical grants missing")
+  }
+  test_wd_assert(!files.contains("/data/rig-grants.json"), "legacy file must be removed after winning conflict")
+}
+
+fn r2_make_mock_proxy_io(
+  mux : builders_core::ShellMux,
+  written_chunks : Array[(Int64, Bytes)],
+  finished_sids : Array[Int64],
+  closed_sids : Array[Int64],
+  closed_conns : Array[(Int64, Bool, Int, String)],
+) -> ProxyIo {
+  ProxyIo::{
+    mux_role: mux,
+    write_peer_http_chunk: fn(sid : Int64, b : Bytes) -> Unit { written_chunks.push((sid, b)) },
+    finish_peer_http: fn(sid : Int64) -> Unit { finished_sids.push(sid) },
+    close_peer_http: fn(sid : Int64) -> Unit { closed_sids.push(sid) },
+    set_peer_http_read_paused: fn(_sid : Int64, _p : Bool) -> Unit {},
+    is_peer_http_write_paused: fn(_sid : Int64) -> Bool { false },
+    peer_http_write_queued_bytes: fn(_sid : Int64) -> Int { 0 },
+    stream_conn_id: fn(_sid : Int64) -> Int64 { 777L },
+    close_mesh_conn: fn(cid : Int64, is_f : Bool, code : Int, r : String) -> Unit {
+      closed_conns.push((cid, is_f, code, r))
+    },
+    random_bytes: fn(n : Int) -> Result[Bytes, String] {
+      let b = Bytes::new(n)
+      for i in 0..<n {
+        b[i] = ((i + 1) & 0xFF) as Byte
+      }
+      Ok(b)
+    },
+    log: fn(_s : String) -> Unit {},
+  }
+}
+
+test "r2_p1_1_pure_rig_accept_peer_http_enabled_for_direct_and_front" {
+  let accept = rig_daemon_accept_peer_http()
+  test_wd_assert(accept, "rig_daemon production hooks MUST set accept_peer_http: true")
+  let ws_rig = "ws-rig-p11"
+  let now_ms = 1796000000000L
+  let now_s = 1796000000L
+  let (_, self_st, _) = test_wd_seed(110)
+  let (_, peer_st, _) = test_wd_seed(111)
+  let (owner_seed, owner_pub, _) = test_wd_seed(115)
+  let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
+
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
+  let cs = station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: self_st,
+    workspace: ws_rig,
+    workspace_name: "RigWS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "PureRig",
+    relay_url: "https://r.example",
+    relay_urls: ["https://r.example"],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([]),
+    peers: [peer_j],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: Some(station_cloud::RigSelf::{
+      owner: "sub-lin",
+      owner_email: "lin@example.com",
+      owner_name: "Lin",
+      person: person_genesis,
+    }),
+    rig_pending: Map::new(),
+    full_pending: Map::new(),
+    rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/p11", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/p11", fs)
+  let roster = build_cloud_roster(cloud, now_s.to_double(), true)
+  match authorize_peer_http_conn(roster, peer_st, accept, role_name="rig") {
+    Ok(ws) => test_wd_assert(ws == ws_rig, "rig must admit known peer on PEER_HTTP_ALPN")
+    Err((_, msg)) => panic("rig PEER_HTTP_ALPN admission failed: " + msg)
+  }
+
+  let rig = wa1_make_test_rig(ws_rig, self_st, "sub-lin", person_genesis, true, now_ms)
+  let head_line = base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws_rig)),
+    ("tcp", base_codec::json_bool(true)),
+    ("port", base_codec::json_int(8080)),
+  ])) + "\n"
+
+  // Test both direct (`is_front=false`) and front (`is_front=true`) paths: 403 -> grant -> 200 -> revoke kick!
+  let front_modes = [false, true]
+  for fi in 0..<front_modes.length() {
+    let is_front = front_modes[fi]
+    let tcp_ops : Array[String] = []
+    let tr = builders_core::MuxTransport::{
+      call_async: fn(_id : Int64, op : String, _json_str : String, _payload : Option[Bytes]) -> Unit {
+        tcp_ops.push(op)
+      },
+      call_sync: fn(_op : String, _json_str : String) -> String { "{\"value\":{}}" },
+      write_stdout_line: fn(_line : String) -> Bool { true },
+      write_stdout_frame: fn(_fields : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
+      now_ms: fn() -> Int64 { now_ms },
+      wall_ms: fn() -> Int64 { now_ms },
+      wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+    }
+    let mux = builders_core::ShellMux::new(tr, start_stdin=false)
+    let written : Array[(Int64, Bytes)] = []
+    let finished : Array[Int64] = []
+    let closed_s : Array[Int64] = []
+    let closed_c : Array[(Int64, Bool, Int, String)] = []
+    let io = r2_make_mock_proxy_io(mux, written, finished, closed_s, closed_c)
+    let proxy = RigPeerHttpProxy::new()
+
+    // (a) Ungranted -> 403
+    let sid_un = (100 + fi * 10).to_int64()
+    test_wd_assert(proxy.on_open_with_io(io, sid_un, peer_st, station_mesh::PEER_HTTP_ALPN, is_front) is Ok(_), "open ungranted")
+    test_wd_assert(proxy.on_data_with_io(io, cloud, rig, Map::new(), now_s.to_double(), sid_un, head_line.to_bytes()) is Ok(_), "data ungranted")
+    test_wd_assert(written.length() >= 1 && written[0].1.to_string().contains("\"status\":403"), "ungranted pure rig MUST return 403")
+
+    // (b) Grant -> 200 & live tunnel established
+    let req_id = "req-p11-" + fi.to_string()
+    let grant_s = wa1_make_rig_stmt(
+      owner_seed,
+      owner_pub,
+      station_rig::Kind::Grant,
+      form::Json::Obj([
+        ("v", form::Json::Num(1.0)),
+        ("ws", form::Json::Str(ws_rig)),
+        ("rig", form::Json::Str(self_st)),
+        ("sub", form::Json::Str("sub-lin")),
+        ("request", form::Json::Str(req_id)),
+        ("station", form::Json::Str(peer_st)),
+        ("session", form::Json::Str("sess-p11")),
+        ("chat", form::Json::Str("CHAT/p11")),
+        ("title", form::Json::Str("P11")),
+        ("by", form::Json::Str("lin@example.com")),
+        ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(600.0))])),
+        ("at", form::Json::Num(now_s.to_double())),
+        ("exp", form::Json::Num((now_s + 600L).to_double())),
+      ]),
+    )
+    match rig.grants.grant(ws_rig, peer_st, grant_s, Some([pgen])) {
+      Ok(_) => ()
+      Err(e) => panic("grant p11 failed: " + e.message)
+    }
+    written.clear()
+    let sid_ok = (101 + fi * 10).to_int64()
+    test_wd_assert(proxy.on_open_with_io(io, sid_ok, peer_st, station_mesh::PEER_HTTP_ALPN, is_front) is Ok(_), "open granted")
+    test_wd_assert(proxy.on_data_with_io(io, cloud, rig, Map::new(), now_s.to_double(), sid_ok, head_line.to_bytes()) is Ok(_), "data granted")
+    proxy.on_role_done_with_io(
+      io,
+      builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid_ok),
+      host_shim::ShellDone::{ id: 1L, json: "{\"id\":55}", bytes: None, error: "" },
+    )
+    test_wd_assert(written.length() >= 1 && written[0].1.to_string().contains("\"status\":200"), "granted pure rig MUST return 200")
+
+    // (c) Revoke -> recheck tears down live stream & closes local socket!
+    let rev_s = wa1_make_rig_stmt(
+      owner_seed,
+      owner_pub,
+      station_rig::Kind::Revoke,
+      form::Json::Obj([
+        ("v", form::Json::Num(1.0)),
+        ("ws", form::Json::Str(ws_rig)),
+        ("rig", form::Json::Str(self_st)),
+        ("sub", form::Json::Str("sub-lin")),
+        ("request", form::Json::Str(req_id)),
+        ("at", form::Json::Num(now_s.to_double())),
+      ]),
+    )
+    match rig.grants.revoke(ws_rig, rev_s, None) {
+      Ok(_) => ()
+      Err(e) => panic("revoke p11 failed: " + e.message)
+    }
+    proxy.recheck_streams_with_io(io, cloud, rig, now_s.to_double(), false)
+    test_wd_assert(closed_s.length() >= 1 && closed_s[0] == sid_ok, "revoked pure rig stream MUST be closed")
+    let mut saw_tcp_close = false
+    for ti in 0..<tcp_ops.length() {
+      if tcp_ops[ti] == "tcp.close" {
+        saw_tcp_close = true
+      }
+    }
+    test_wd_assert(saw_tcp_close, "revoked pure rig stream MUST close local TCP socket")
+  }
+}
+
+test "r2_p1_2_pure_rig_websocket_proxy_upgrade_frames_close_and_bounded_rx" {
+  let ws_rig = "ws-rig-p12"
+  let now_ms = 1796000000000L
+  let now_s = 1796000000L
+  let (_, self_st, _) = test_wd_seed(116)
+  let (_, peer_st, _) = test_wd_seed(117)
+  let (owner_seed, owner_pub, _) = test_wd_seed(118)
+  let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
+
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
+  let cs = station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: self_st,
+    workspace: ws_rig,
+    workspace_name: "RigWS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "PureRig",
+    relay_url: "https://r.example",
+    relay_urls: ["https://r.example"],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([]),
+    peers: [peer_j],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: Some(station_cloud::RigSelf::{
+      owner: "sub-lin",
+      owner_email: "lin@example.com",
+      owner_name: "Lin",
+      person: person_genesis,
+    }),
+    rig_pending: Map::new(),
+    full_pending: Map::new(),
+    rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/p12", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/p12", fs)
+  let rig = wa1_make_test_rig(ws_rig, self_st, "sub-lin", person_genesis, true, now_ms)
+  let grant_s = wa1_make_rig_stmt(
+    owner_seed,
+    owner_pub,
+    station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws_rig)),
+      ("rig", form::Json::Str(self_st)),
+      ("sub", form::Json::Str("sub-lin")),
+      ("request", form::Json::Str("req-ws-1")),
+      ("station", form::Json::Str(peer_st)),
+      ("session", form::Json::Str("sess-ws")),
+      ("chat", form::Json::Str("CHAT/ws")),
+      ("title", form::Json::Str("WS")),
+      ("by", form::Json::Str("lin@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(600.0))])),
+      ("at", form::Json::Num(now_s.to_double())),
+      ("exp", form::Json::Num((now_s + 600L).to_double())),
+    ]),
+  )
+  match rig.grants.grant(ws_rig, peer_st, grant_s, Some([pgen])) {
+    Ok(_) => ()
+    Err(e) => panic("ws grant failed: " + e.message)
+  }
+
+  let tcp_writes : Array[Bytes] = []
+  let tcp_ops : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, op : String, _json_str : String, payload : Option[Bytes]) -> Unit {
+      tcp_ops.push(op)
+      if op == "tcp.write" {
+        match payload {
+          Some(b) => tcp_writes.push(b)
+          None => ()
+        }
+      }
+    },
+    call_sync: fn(_op : String, _json_str : String) -> String { "{\"value\":{}}" },
+    write_stdout_line: fn(_line : String) -> Bool { true },
+    write_stdout_frame: fn(_fields : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { now_ms },
+    wall_ms: fn() -> Int64 { now_ms },
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let mux = builders_core::ShellMux::new(tr, start_stdin=false)
+  let written : Array[(Int64, Bytes)] = []
+  let finished : Array[Int64] = []
+  let closed_s : Array[Int64] = []
+  let closed_c : Array[(Int64, Bool, Int, String)] = []
+  let io = r2_make_mock_proxy_io(mux, written, finished, closed_s, closed_c)
+  let proxy = RigPeerHttpProxy::new()
+  let sid = 201L
+
+  // 1) Open WS proxy stream
+  test_wd_assert(proxy.on_open_with_io(io, sid, peer_st, station_mesh::PEER_HTTP_ALPN, false) is Ok(_), "ws open")
+  let ws_head = base_codec::json_stringify(base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws_rig)),
+    ("port", base_codec::json_int(8080)),
+    ("socket", base_codec::json_bool(true)),
+    ("path", base_codec::json_str("/ws")),
+  ])) + "\n"
+  test_wd_assert(proxy.on_data_with_io(io, cloud, rig, Map::new(), now_s.to_double(), sid, ws_head.to_bytes()) is Ok(_), "ws head")
+
+  // 2) Send pre-connect client WS frame while in OpeningWsTcp: rx_buf MUST be drained into bounded carry (len 0)!
+  let client_hello = encode_ws_proxy_frame(WS_FRAME_TEXT, "hi-rig".to_bytes())
+  test_wd_assert(proxy.on_data_with_io(io, cloud, rig, Map::new(), now_s.to_double(), sid, client_hello) is Ok(_), "ws pre-connect")
+  match proxy.proxy_streams.get(sid) {
+    Some(ps) => test_wd_assert(ps.rx_buf.length() == 0, "OpeningWsTcp MUST drain rx_buf into bounded carry")
+    None => panic("missing ws stream")
+  }
+
+  // 3) Local TCP open completes -> MUST send HTTP Upgrade request (NOT tcp.close!)
+  proxy.on_role_done_with_io(
+    io,
+    builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, sid),
+    host_shim::ShellDone::{ id: 1L, json: "{\"id\":66}", bytes: None, error: "" },
+  )
+  test_wd_assert(tcp_writes.length() >= 1 && tcp_writes[0].to_string().contains("Upgrade: websocket"), "OpeningWsTcp MUST send WebSocket Upgrade request")
+  // Complete the upgrade tcp.write so subsequent WS frame writes go straight out
+  proxy.on_role_done_with_io(
+    io,
+    builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_WRITE, sid),
+    host_shim::ShellDone::{ id: 2L, json: "{}", bytes: None, error: "" },
+  )
+
+  // 4) Upstream replies 101 Switching Protocols with valid Sec-WebSocket-Accept (derived from deterministic mock random_bytes)
+  let key_raw = Bytes::new(16)
+  for ki in 0..<16 {
+    key_raw[ki] = ((ki + 1) & 0xFF) as Byte
+  }
+  let ws_key = base64::encode(key_raw)
+  let acc_hex = crypto::sha1_hex((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").to_bytes())
+  let expected_acc = match base_codec::hex_decode(acc_hex) {
+    Some(ab) => base64::encode(ab)
+    None => ""
+  }
+  let resp_101 = ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + expected_acc + "\r\n\r\n").to_bytes()
+  proxy.on_role_done_with_io(
+    io,
+    builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, sid),
+    host_shim::ShellDone::{ id: 3L, json: "{}", bytes: Some(resp_101), error: "" },
+  )
+  test_wd_assert(written.length() >= 1 && written[0].1.to_string().contains("\"status\":101"), "peer MUST receive 101 head line")
+  // Pre-connect client frame ("hi-rig") MUST have been flushed as a masked RFC 6455 frame to upstream TCP!
+  test_wd_assert(tcp_writes.length() >= 2, "carried client WS text frame MUST be forwarded to upstream TCP")
+
+  // 5) Upstream sends server WS text frame ("hello-peer") + Close frame -> peer receives both and finishes!
+  let srv_text = websocket::encode_message(websocket::Message::Text("hello-peer"), None)
+  let srv_close = websocket::encode_message(websocket::Message::Close(Some(websocket::CloseFrame::new(1000, "bye"))), None)
+  let srv_both = concat_bytes_local(srv_text, srv_close)
+  proxy.on_role_done_with_io(
+    io,
+    builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_READ, sid),
+    host_shim::ShellDone::{ id: 4L, json: "{}", bytes: Some(srv_both), error: "" },
+  )
+  let mut saw_text = false
+  let mut saw_close = false
+  for wi in 1..<written.length() {
+    let b = written[wi].1
+    if b.length() >= 5 {
+      let k = b[0].to_int() & 0xFF
+      if k == WS_FRAME_TEXT && b.to_string().contains("hello-peer") {
+        saw_text = true
+      } else if k == WS_FRAME_CLOSE {
+        saw_close = true
+      }
+    }
+  }
+  test_wd_assert(saw_text, "peer MUST receive upstream WS text frame")
+  test_wd_assert(saw_close, "peer MUST receive upstream WS close frame")
+  test_wd_assert(finished.length() >= 1 && finished[0] == sid, "WS stream MUST finish cleanly after upstream Close")
+}
+
+test "r2_p1_3_readonly_recheck_must_not_mutate_idle_used_at_and_fixed_timeout_kicks_stream" {
+  let ws_rig = "ws-rig-p13"
+  let (_, self_st, _) = test_wd_seed(112)
+  let (_, peer_st, _) = test_wd_seed(113)
+  let (owner_seed, owner_pub, _) = test_wd_seed(114)
+  let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
+  let clock_ms : Array[Int64] = [1796000000000L]
+
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let cs = station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: self_st,
+    workspace: "ws-home",
+    workspace_name: "Home",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "MixedSt",
+    relay_url: "https://r.example",
+    relay_urls: ["https://r.example"],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([]),
+    peers: [base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [
+      station_cloud::Joined::{
+        workspace: ws_rig,
+        workspace_name: "RigWS",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "MixedSt",
+        locked: false,
+        peers: [base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])],
+        revocations: [],
+        rigs: None,
+        ways: None,
+        rig: Some(station_cloud::RigSelf::{
+          owner: "sub-lin",
+          owner_email: "lin@example.com",
+          owner_name: "Lin",
+          person: person_genesis,
+        }),
+      },
+    ],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    full_pending: Map::new(),
+    rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/p13", cs, fs) is Ok(_), "write_state")
+  let cloud = station_cloud::CloudStore::open("/p13", fs)
+  let roster = build_cloud_roster(cloud, (clock_ms[0] / 1000L).to_double(), true)
+
+  // Build rig with injectable mutable clock and an IDLE 60s grant (exp = +3600s)
+  let rig = station_rig::Rig::new(
+    station_rig::RigGrants::new(station_rig::GrantsDeps::{
+      read_text: fn() -> Option[String] { None },
+      write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+      now_ms: fn() -> Int64 { clock_ms[0] },
+      self_for: fn(w : String) -> Option[station_rig::RigWs] {
+        if w == ws_rig { Some(station_rig::RigWs::{ id: self_st, workspace: w, owner: "sub-lin", person: person_genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[station_rig::RigWs] {
+        [station_rig::RigWs::{ id: self_st, workspace: ws_rig, owner: "sub-lin", person: person_genesis }]
+      },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+      ended: fn(_e : station_rig::Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: station_rig::default_rig_crypto(),
+    }),
+    station_rig::CommandLog::new("/tmp/p13.log", station_rig::MemLogFs::new().backend()),
+    station_rig::RigModuleDeps::{
+      boot: self_st,
+      now_ms: fn() -> Int64 { clock_ms[0] },
+      is_rig_workspace: fn(w : String) -> Bool { w == ws_rig },
+      owner_meta: fn(_w : String) -> Option[station_rig::RigOwnerMeta] { None },
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _a : Int64) -> Result[Unit, String] { Ok(()) },
+      on_join: fn(_t : String, _p : String, _l : Option[String], _w : String) -> Result[station_rig::JoinResult, String] { Err("disabled") },
+      reach_device: fn(_d : station_rig::Device) -> Result[() -> Unit, String] { Err("disabled") },
+      stop_session: fn(_w : String, _p : String, _s : String) -> Unit {},
+      running: fn() -> Array[station_rig::RunningChat] { [] },
+    },
+  )
+  let now_s = clock_ms[0] / 1000L
+  let idle_grant = wa1_make_rig_stmt(
+    owner_seed,
+    owner_pub,
+    station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws_rig)),
+      ("rig", form::Json::Str(self_st)),
+      ("sub", form::Json::Str("sub-lin")),
+      ("request", form::Json::Str("req-idle-1")),
+      ("station", form::Json::Str(peer_st)),
+      ("session", form::Json::Str("sess-idle")),
+      ("chat", form::Json::Str("CHAT/sess-idle")),
+      ("title", form::Json::Str("Idle")),
+      ("by", form::Json::Str("lin@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("idle")), ("seconds", form::Json::Num(60.0))])),
+      ("at", form::Json::Num(now_s.to_double())),
+      ("exp", form::Json::Num((now_s + 3600L).to_double())),
+    ]),
+  )
+  match rig.grants.grant(ws_rig, peer_st, idle_grant, Some([pgen])) {
+    Ok(_) => ()
+    Err(e) => panic("idle grant failed: " + e.message)
+  }
+  let v0 = match rig.grants.view(ws_rig) { Some(v) => v; None => panic("missing view") }
+  let initial_until = v0.grants[0].until
+  // Advance clock by 30s and run evaluate_proxy_stream_kick (re-check): MUST NOT extend `until` (`used_at_ms`)!
+  clock_ms[0] = clock_ms[0] + 30000L
+  let _ = evaluate_proxy_stream_kick(cloud, roster, [ws_rig], Some(rig), false, peer_st, Some(ws_rig), false)
+  let v1 = match rig.grants.view(ws_rig) { Some(v) => v; None => panic("missing view") }
+  test_wd_assert(v1.grants[0].until == initial_until, "read-only proxy stream re-check MUST NOT advance idle grant used_at_ms")
+
+  // 2) Fixed-timeout expiry via `ended` callback: closes ONLY the expired rig stream & local socket,
+  //    preserving another full-workspace stream on the SAME mesh conn_id (close_mesh_conn NOT called)!
+  let dirty : Array[Bool] = [false]
+  rig.grants.deps.ended = fn(_e : station_rig::Ended) -> Unit { dirty[0] = true }
+  let fixed_grant = wa1_make_rig_stmt(
+    owner_seed,
+    owner_pub,
+    station_rig::Kind::Grant,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws_rig)),
+      ("rig", form::Json::Str(self_st)),
+      ("sub", form::Json::Str("sub-lin")),
+      ("request", form::Json::Str("req-fixed-1")),
+      ("station", form::Json::Str(peer_st)),
+      ("session", form::Json::Str("sess-fixed")),
+      ("chat", form::Json::Str("CHAT/fixed")),
+      ("title", form::Json::Str("Fixed")),
+      ("by", form::Json::Str("lin@example.com")),
+      ("timeout", form::Json::Obj([("kind", form::Json::Str("fixed")), ("seconds", form::Json::Num(120.0))])),
+      ("at", form::Json::Num((clock_ms[0] / 1000L).to_double())),
+      ("exp", form::Json::Num((clock_ms[0] / 1000L + 120L).to_double())),
+    ]),
+  )
+  match rig.grants.grant(ws_rig, peer_st, fixed_grant, None) {
+    Ok(_) => ()
+    Err(e) => panic("fixed grant failed: " + e.message)
+  }
+  let tcp_ops : Array[String] = []
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, op : String, _json_str : String, _payload : Option[Bytes]) -> Unit {
+      tcp_ops.push(op)
+    },
+    call_sync: fn(_op : String, _json_str : String) -> String { "{\"value\":{}}" },
+    write_stdout_line: fn(_line : String) -> Bool { true },
+    write_stdout_frame: fn(_fields : Array[(String, base_codec::Json)], _body : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { clock_ms[0] },
+    wall_ms: fn() -> Int64 { clock_ms[0] },
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let mux = builders_core::ShellMux::new(tr, start_stdin=false)
+  let written : Array[(Int64, Bytes)] = []
+  let finished : Array[Int64] = []
+  let closed_s : Array[Int64] = []
+  let closed_c : Array[(Int64, Bool, Int, String)] = []
+  let io = r2_make_mock_proxy_io(mux, written, finished, closed_s, closed_c)
+
+  let streams : Map[Int64, ProxyStreamState] = Map::new()
+  let by_sock : Map[Int64, Int64] = Map::new()
+  streams.set(301L, ProxyStreamState::{
+    sid: 301L, conn_id: 777L, remote_id: peer_st, is_front: false,
+    ws: Some(ws_rig), device_scope: None, mode: ProxyStreamMode::Tunneling(81L),
+    rx_buf: Bytes::new(0), local_sock: 81L, req_chunked: false, peer_ended: false,
+    tcp_write_queue: [], tcp_write_queue_bytes: 0, tcp_write_in_flight: false,
+    tcp_end_pending: false, tcp_read_paused: false, downstream_pending: [],
+    downstream_pending_idx: 0, downstream_finish_after: false, mesh_read_paused: false, preview_port: 0,
+  })
+  by_sock.set(81L, 301L)
+  streams.set(302L, ProxyStreamState::{
+    sid: 302L, conn_id: 777L, remote_id: peer_st, is_front: false,
+    ws: Some("ws-home"), device_scope: None, mode: ProxyStreamMode::Tunneling(82L),
+    rx_buf: Bytes::new(0), local_sock: 82L, req_chunked: false, peer_ended: false,
+    tcp_write_queue: [], tcp_write_queue_bytes: 0, tcp_write_in_flight: false,
+    tcp_end_pending: false, tcp_read_paused: false, downstream_pending: [],
+    downstream_pending_idx: 0, downstream_finish_after: false, mesh_read_paused: false, preview_port: 0,
+  })
+  by_sock.set(82L, 302L)
+
+  // Advance clock past BOTH idle (60s) and fixed (120s) grant expiries and tick!
+  clock_ms[0] = clock_ms[0] + 125000L
+  dirty[0] = false
+  rig.grants.tick()
+  test_wd_assert(dirty[0], "expired grant tick MUST fire `ended` callback to trigger tunnel recheck")
+  proxy_recheck_streams_with_io(io, streams, by_sock, cloud, [ws_rig], Some(rig), false, (clock_ms[0] / 1000L).to_double(), false)
+  test_wd_assert(!streams.contains(301L), "expired rig stream 301 MUST be removed")
+  test_wd_assert(streams.contains(302L), "other full-workspace stream 302 on same conn_id MUST stay alive")
+  test_wd_assert(closed_s.length() == 1 && closed_s[0] == 301L, "only expired stream 301 MUST be closed")
+  test_wd_assert(closed_c.length() == 0, "mesh conn 777 MUST NOT be closed when only one rig workspace expired")
+  test_wd_assert(tcp_ops.length() == 1 && tcp_ops[0] == "tcp.close", "expired stream's local socket MUST be closed")
+
+  // 3) `device:` tunnel uses device policy (NOT port-forward station_refusal):
+  //    In full workspace `ws-home`, device tunnel is NOT blocked by rig policy; in `ws_rig` (devices_enabled=false), blocked!
+  test_wd_assert(
+    evaluate_proxy_stream_kick(cloud, roster, [ws_rig], Some(rig), false, peer_st, Some("ws-home"), false, device_scope=Some(("s1", "dev-1"))) is None,
+    "full-workspace device tunnel must not be kicked by rig policy",
+  )
+  match evaluate_proxy_stream_kick(cloud, roster, [ws_rig], Some(rig), false, peer_st, Some(ws_rig), false, device_scope=Some(("s1", "dev-1"))) {
+    Some(ProxyStreamKick::StreamOnly(_, _)) => ()
+    _ => panic("rig workspace device tunnel without device approval must be StreamOnly kicked")
+  }
 }

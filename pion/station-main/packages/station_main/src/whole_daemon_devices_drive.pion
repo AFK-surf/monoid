@@ -167,7 +167,7 @@ fn handle_device_tunnel(
   st : WholeRuntimeState,
   pstream : ProxyStreamState,
   ws : String,
-  _session : String,
+  session : String,
   dev_id : String,
   is_probe : Bool,
   carry : Bytes,
@@ -175,6 +175,7 @@ fn handle_device_tunnel(
   send_refusal : (DaemonCtx, Int64, Int, String) -> Unit,
 ) -> Unit {
   pstream.ws = Some(ws)
+  pstream.device_scope = Some((session, dev_id))
   if dev_id.length() == 0 {
     send_refusal(ctx, pstream.sid, 404, "no such device on this station")
     pstream.mode = ProxyStreamMode::Done

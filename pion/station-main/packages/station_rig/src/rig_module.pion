@@ -78,8 +78,8 @@ pub struct DeviceRefused {
 pub struct RigModuleDeps {
   pub boot : String
   pub now_ms : () -> Int64
-  pub is_rig_workspace : (String) -> Bool
-  pub owner_meta : (String) -> Option[RigOwnerMeta]
+  pub mut is_rig_workspace : (String) -> Bool
+  pub mut owner_meta : (String) -> Option[RigOwnerMeta]
   pub mut on_pending_lock : (String, String) -> Result[Unit, String]
   pub mut on_full_pending : (String, Int64) -> Result[Unit, String]
   pub mut on_join : (String, String, Option[String], String) -> Result[JoinResult, String]
@@ -411,14 +411,20 @@ pub fn Rig::disconnect_wire(self : Rig, wire_id : Int64) -> Unit {
 }
 
 ///| Why a station in `workspace` may not reach this rig's services now, or `None`.
-pub fn Rig::station_refusal(self : Rig, peer : String, workspace : String) -> Option[String] {
+///| Set `use_grant=false` for read-only re-checks so idle `used_at_ms` is not mutated.
+pub fn Rig::station_refusal(
+  self : Rig,
+  peer : String,
+  workspace : String,
+  use_grant : Bool = true,
+) -> Option[String] {
   if self.grants.held() {
     return Some("the rig is starting")
   }
   if self.is_frozen(workspace, Some(peer), None, None) {
     return Some("access is frozen on this rig")
   }
-  self.grants.station_refusal(workspace, peer)
+  self.grants.station_refusal(workspace, peer, use_grant=use_grant)
 }
 
 ///| Whether a `rig.*` RPC is permission-tightening or harmless read-only and therefore MUST remain
@@ -720,7 +726,7 @@ pub fn Rig::heard(
         match lock_opt {
           Some(h) => match (self.deps.on_pending_lock)(workspace, h) {
             Ok(_) => ()
-            Err(msg) => return Err(refusal_err(RefusalCode::Malformed, "failed to persist pending lock: " + msg))
+            Err(msg) => return Err(refusal_err(RefusalCode::IoError, "failed to persist pending lock: " + msg))
           }
           None => ()
         }
@@ -733,7 +739,7 @@ pub fn Rig::heard(
       Ok(s) => {
         match (self.deps.on_full_pending)(workspace, s.body.at) {
           Ok(_) => return Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
-          Err(msg) => return Err(refusal_err(RefusalCode::Malformed, "failed to persist full_pending: " + msg))
+          Err(msg) => return Err(refusal_err(RefusalCode::IoError, "failed to persist full_pending: " + msg))
         }
       }
       Err(e) => return Err(e)

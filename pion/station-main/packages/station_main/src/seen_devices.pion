@@ -14,6 +14,9 @@ pub let SEEN_DEVICES_AGAIN_SECS : Int64 = 3600L
 /// Maximum tracked devices across workspaces (`seen-devices.ts` `SEEN_MOST`).
 pub let SEEN_DEVICES_MAX : Int = 4096
 
+/// Per-(workspace, sub) cap so one member cannot flood and evict other members' pending devices.
+pub let SEEN_DEVICES_MAX_PER_SUB : Int = 64
+
 pub struct SeenDevice {
   pub workspace : String
   pub sub : String
@@ -35,6 +38,7 @@ pub struct SeenDevices {
   sep : String
   pid : Int
   mut write_seq : Int
+  mut dirty : Bool
 }
 
 fn seen_device_key(ws : String, sub : String, device : String) -> String {
@@ -158,6 +162,7 @@ pub fn SeenDevices::new() -> SeenDevices {
     sep: "/",
     pid: 0,
     write_seq: 0,
+    dirty: false,
   }
 }
 
@@ -175,6 +180,7 @@ pub fn SeenDevices::open(
     sep: sep,
     pid: pid,
     write_seq: 0,
+    dirty: false,
   }
   match ops_fs.read_text(path) {
     Ok(raw) => match base_codec::json_parse(raw) {
@@ -211,9 +217,12 @@ fn SeenDevices::persist(self : SeenDevices) -> Unit {
       }
       self.write_seq = self.write_seq + 1
       let body = base_codec::json_stringify(base_codec::json_arr(arr))
-      let _ = station_ops::write_private(fs, p, body.to_bytes(), self.pid, self.write_seq, sep=self.sep)
+      match station_ops::write_private(fs, p, body.to_bytes(), self.pid, self.write_seq, sep=self.sep) {
+        Ok(_) => self.dirty = false
+        Err(_) => self.dirty = true
+      }
     }
-    _ => ()
+    _ => self.dirty = false
   }
 }
 
@@ -296,7 +305,8 @@ pub fn SeenDevices::saw(
   }
   match was_opt {
     Some(w) => {
-      if at - w.last_seen < SEEN_DEVICES_AGAIN_SECS
+      if !self.dirty
+      && at - w.last_seen < SEEN_DEVICES_AGAIN_SECS
       && seen_opt_str_eq(w.base, next.base)
       && seen_opt_str_eq(w.kind, next.kind)
       && seen_opt_str_eq(w.label, next.label)
@@ -308,10 +318,12 @@ pub fn SeenDevices::saw(
     }
     None => ()
   }
-  // Move key to tail of `order` (MRU) and evict expired (>31d) + excess (>SEEN_DEVICES_MAX).
+  // Move key to tail of `order` (MRU) and evict expired (>31d), per-sub excess (>SEEN_DEVICES_MAX_PER_SUB),
+  // and global excess (>SEEN_DEVICES_MAX).
   self.rows.set(k, next)
   let cutoff = at - SEEN_DEVICES_TTL_SECS
   let next_order : Array[String] = []
+  let sub_indices : Array[Int] = []
   for i in 0..<self.order.length() {
     let ok = self.order[i]
     if ok == k {
@@ -322,26 +334,48 @@ pub fn SeenDevices::saw(
         if r.last_seen < cutoff {
           self.rows.remove(ok)
         } else {
+          if r.workspace == ws && r.sub == sub {
+            sub_indices.push(next_order.length())
+          }
           next_order.push(ok)
         }
       }
       None => ()
     }
   }
+  sub_indices.push(next_order.length())
   next_order.push(k)
-  if next_order.length() > SEEN_DEVICES_MAX {
-    let drop_n = next_order.length() - SEEN_DEVICES_MAX
-    let trimmed : Array[String] = []
+  let capped_order : Array[String] = if sub_indices.length() > SEEN_DEVICES_MAX_PER_SUB {
+    let drop_sub = sub_indices.length() - SEEN_DEVICES_MAX_PER_SUB
+    let drop_keys : Map[String, Bool] = Map::new()
+    for si in 0..<drop_sub {
+      let dk = next_order[sub_indices[si]]
+      drop_keys.set(dk, true)
+      self.rows.remove(dk)
+    }
+    let kept : Array[String] = []
     for i in 0..<next_order.length() {
+      if !drop_keys.contains(next_order[i]) {
+        kept.push(next_order[i])
+      }
+    }
+    kept
+  } else {
+    next_order
+  }
+  if capped_order.length() > SEEN_DEVICES_MAX {
+    let drop_n = capped_order.length() - SEEN_DEVICES_MAX
+    let trimmed : Array[String] = []
+    for i in 0..<capped_order.length() {
       if i < drop_n {
-        self.rows.remove(next_order[i])
+        self.rows.remove(capped_order[i])
       } else {
-        trimmed.push(next_order[i])
+        trimmed.push(capped_order[i])
       }
     }
     self.order = trimmed
   } else {
-    self.order = next_order
+    self.order = capped_order
   }
   self.persist()
 }

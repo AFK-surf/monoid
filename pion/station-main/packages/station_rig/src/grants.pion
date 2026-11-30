@@ -24,6 +24,7 @@ pub enum RefusalCode {
   PinNoLock
   LockChainInvalid
   Frozen
+  IoError
 }
 
 pub fn refusal_code_str(c : RefusalCode) -> String {
@@ -46,6 +47,7 @@ pub fn refusal_code_str(c : RefusalCode) -> String {
     RefusalCode::PinNoLock => "pin-no-lock"
     RefusalCode::LockChainInvalid => "lock-chain-invalid"
     RefusalCode::Frozen => "frozen"
+    RefusalCode::IoError => "io-error"
   }
 }
 
@@ -140,19 +142,19 @@ pub struct RigView {
 }
 
 ///| Wiring contract: `write_text` MUST atomically persist `grants.json` with private `0600` permissions
-///| (owner-only, equivalent to Node `PrivateFile`).
+///| (owner-only, equivalent to Node `PrivateFile`) and return `Err` on any I/O failure.
 pub struct GrantsDeps {
   pub read_text : () -> Option[String]
-  pub write_text : (String) -> Unit
+  pub write_text : (String) -> Result[Unit, String]
   pub now_ms : () -> Int64
-  pub self_for : (String) -> Option[RigWs]
-  pub workspaces : () -> Array[RigWs]
+  pub mut self_for : (String) -> Option[RigWs]
+  pub mut workspaces : () -> Array[RigWs]
   pub busy : (String, String, String) -> Bool
   pub stop : (String, String, String) -> Unit
   pub running : () -> Array[RunningChat]
-  pub ended : (Ended) -> Unit
-  pub cut : (String, String, Option[String], Option[String]) -> Unit
-  pub changed : (String) -> Unit
+  pub mut ended : (Ended) -> Unit
+  pub mut cut : (String, String, Option[String], Option[String]) -> Unit
+  pub mut changed : (String) -> Unit
   pub held : Bool
   pub crypto : RigCrypto
 }
@@ -801,12 +803,17 @@ fn RigGrants::secs(self : RigGrants) -> Int64 {
   (self.deps.now_ms)() / 1000.to_int64()
 }
 
-fn RigGrants::save(self : RigGrants) -> Unit {
+fn RigGrants::save(self : RigGrants) -> Result[Unit, Refusal] {
   if self.held_flag {
-    return
+    return Ok(())
   }
-  self.rev_num = self.rev_num + 1.to_int64()
-  (self.deps.write_text)(serialize_kept(self.kept))
+  match (self.deps.write_text)(serialize_kept(self.kept)) {
+    Ok(_) => {
+      self.rev_num = self.rev_num + 1.to_int64()
+      Ok(())
+    }
+    Err(msg) => Err(refusal_err(RefusalCode::IoError, "failed to persist rig grants: " + msg))
+  }
 }
 
 fn RigGrants::self_for_ws(self : RigGrants, workspace : String) -> Result[RigWs, Refusal] {
@@ -865,9 +872,18 @@ pub fn RigGrants::take_chain(
       return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought does not hold: " + lock::error_msg(err)))
     }
   }
+  let prev_chain = self.kept.chains.get(self_ws.person)
   self.kept.chains.set(self_ws.person, brought)
-  self.save()
-  Ok(())
+  match self.save() {
+    Ok(_) => Ok(())
+    Err(e) => {
+      match prev_chain {
+        Some(old) => self.kept.chains.set(self_ws.person, old)
+        None => self.kept.chains.remove(self_ws.person)
+      }
+      Err(e)
+    }
+  }
 }
 
 fn RigGrants::person_has_key(self : RigGrants, self_ws : RigWs, key_id : String) -> Bool {
@@ -958,12 +974,22 @@ pub fn RigGrants::grant(
     None => ()
   }
   let ws_grants = get_or_make_grant_bucket(self.kept, workspace)
-  let used_at = match ws_grants.get(b.request) {
+  let prev_grant = ws_grants.get(b.request)
+  let used_at = match prev_grant {
     Some(was) => was.used_at_ms
     None => (self.deps.now_ms)()
   }
   ws_grants.set(b.request, LiveGrant::{ signed: s, raw_json: signed_json, used_at_ms: used_at })
-  self.save()
+  match self.save() {
+    Ok(_) => ()
+    Err(e) => {
+      match prev_grant {
+        Some(old) => ws_grants.set(b.request, old)
+        None => ws_grants.remove(b.request)
+      }
+      return Err(e)
+    }
+  }
   self.look()
   (self.deps.changed)(workspace)
   Ok(b.exp)
@@ -999,17 +1025,17 @@ pub fn RigGrants::revoke(
   }
   let rev_bucket = get_or_make_rev_bucket(self.kept, workspace)
   rev_bucket.set(b.request, rev_exp)
+  // Keep revocation enforced in memory even if disk persistence fails, and return the retryable IoError.
   match live_opt {
     Some(live) => {
       if live.signed.body.ws == workspace {
-        self.end_grant(workspace, b.request, live, EndedWhy::Revoked)
+        return self.end_grant(workspace, b.request, live, EndedWhy::Revoked)
       } else {
-        self.save()
+        return self.save()
       }
     }
-    None => self.save()
+    None => return self.save()
   }
-  Ok(())
 }
 
 ///| Release a grant voluntarily by its own station.
@@ -1023,7 +1049,7 @@ pub fn RigGrants::release(self : RigGrants, workspace : String, peer : String, r
       if live.signed.body.ws != workspace || live.signed.body.station != peer {
         return false
       }
-      self.end_grant(workspace, request, live, EndedWhy::Released)
+      let _ = self.end_grant(workspace, request, live, EndedWhy::Released)
       true
     }
     None => false
@@ -1071,7 +1097,20 @@ pub fn RigGrants::settings(
     None => false
   }
   self.kept.settings.set(workspace, (s, signed_json))
-  self.save()
+  let save_res = self.save()
+  match save_res {
+    Err(e) => {
+      // If opening/widening failed to persist, roll back; if tightening (open=false), keep tightened in memory.
+      if b.open {
+        match had {
+          Some(old) => self.kept.settings.set(workspace, old)
+          None => self.kept.settings.remove(workspace)
+        }
+        return Err(e)
+      }
+    }
+    Ok(_) => ()
+  }
   if was_open && !b.open {
     let running = (self.deps.running)()
     let mut i = 0
@@ -1100,7 +1139,7 @@ pub fn RigGrants::settings(
     }
   }
   (self.deps.changed)(workspace)
-  Ok(())
+  save_res
 }
 
 fn RigGrants::apply_device_settings(
@@ -1142,12 +1181,24 @@ fn RigGrants::apply_device_settings(
     None => false
   }
   ws_ds.set(dev_id, (s, signed_json))
-  self.save()
+  let save_res = self.save()
+  match save_res {
+    Err(e) => {
+      if s.body.open {
+        match had {
+          Some(old) => ws_ds.set(dev_id, old)
+          None => ws_ds.remove(dev_id)
+        }
+        return Err(e)
+      }
+    }
+    Ok(_) => ()
+  }
   if was_open && !s.body.open && !self.open(workspace) {
     (self.deps.cut)(workspace, dev_id, None, None)
   }
   (self.deps.changed)(workspace)
-  Ok(())
+  save_res
 }
 
 ///| Attach or remove a device on this rig in `workspace`.
@@ -1193,7 +1244,7 @@ pub fn RigGrants::device(
       Some(m) => m.remove(id)
       None => ()
     }
-    self.save()
+    let save_res = self.save()
     match self.kept.grants.get(workspace) {
       Some(ws_grants) => {
         let all_grants = ws_grants.entries()
@@ -1203,7 +1254,7 @@ pub fn RigGrants::device(
           match live.signed.body.device {
             Some(d) => {
               if d == id {
-                self.end_grant(workspace, req_id, live, EndedWhy::Removed)
+                let _ = self.end_grant(workspace, req_id, live, EndedWhy::Removed)
               }
             }
             None => ()
@@ -1214,9 +1265,21 @@ pub fn RigGrants::device(
       None => ()
     }
     (self.deps.cut)(workspace, id, None, None)
+    (self.deps.changed)(workspace)
+    return save_res
   } else {
+    let prev_dev = ws_devs.get(id)
     ws_devs.set(id, (s, signed_json))
-    self.save()
+    match self.save() {
+      Ok(_) => ()
+      Err(e) => {
+        match prev_dev {
+          Some(old) => ws_devs.set(id, old)
+          None => ws_devs.remove(id)
+        }
+        return Err(e)
+      }
+    }
   }
   (self.deps.changed)(workspace)
   Ok(())
@@ -1364,8 +1427,18 @@ pub fn RigGrants::added(
   if !signature_holds(Kind::Add, signed_json, self.deps.crypto) {
     return Err(refusal_err(RefusalCode::SignatureInvalid, "the signature does not hold"))
   }
+  let prev_add = self.kept.adds.get(workspace)
   self.kept.adds.set(workspace, (s, signed_json))
-  self.save()
+  match self.save() {
+    Ok(_) => ()
+    Err(e) => {
+      match prev_add {
+        Some(old) => self.kept.adds.set(workspace, old)
+        None => self.kept.adds.remove(workspace)
+      }
+      return Err(e)
+    }
+  }
 
   let given = match pin {
     Some(form::Json::Null) | None => false
@@ -1536,7 +1609,7 @@ pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Unit {
     changed = true
   }
   if changed {
-    self.save()
+    let _ = self.save()
     self.look()
   }
 }
@@ -1639,7 +1712,7 @@ fn RigGrants::mark_used(self : RigGrants, live : LiveGrant) -> Unit {
   let write = now - live.used_at_ms >= 60000.to_int64()
   live.used_at_ms = now
   if write {
-    self.save()
+    let _ = self.save()
     self.look()
   }
 }
@@ -1648,6 +1721,7 @@ pub fn RigGrants::station_refusal_detail(
   self : RigGrants,
   workspace : String,
   station : String,
+  use_grant : Bool = true,
 ) -> Option[Refusal] {
   match (self.deps.self_for)(workspace) {
     None => return Some(refusal_err(RefusalCode::WrongWorkspace, "this rig is of another workspace"))
@@ -1656,7 +1730,9 @@ pub fn RigGrants::station_refusal_detail(
   if self.open(workspace) {
     return None
   }
-  self.look()
+  if use_grant {
+    self.look()
+  }
   let lives : Array[LiveGrant] = []
   match self.kept.grants.get(workspace) {
     Some(ws_grants) => {
@@ -1680,16 +1756,23 @@ pub fn RigGrants::station_refusal_detail(
   if lives.length() == 0 {
     return Some(refusal_err(RefusalCode::NoGrant, "no chat of that station has a grant of this one"))
   }
-  let mut j = 0
-  while j < lives.length() {
-    self.mark_used(lives[j])
-    j = j + 1
+  if use_grant {
+    let mut j = 0
+    while j < lives.length() {
+      self.mark_used(lives[j])
+      j = j + 1
+    }
   }
   None
 }
 
-pub fn RigGrants::station_refusal(self : RigGrants, workspace : String, station : String) -> Option[String] {
-  match self.station_refusal_detail(workspace, station) {
+pub fn RigGrants::station_refusal(
+  self : RigGrants,
+  workspace : String,
+  station : String,
+  use_grant : Bool = true,
+) -> Option[String] {
+  match self.station_refusal_detail(workspace, station, use_grant=use_grant) {
     Some(r) => Some(r.message)
     None => None
   }
@@ -1785,14 +1868,14 @@ fn RigGrants::end_grant(
   req_key : String,
   live : LiveGrant,
   why : EndedWhy,
-) -> Unit {
+) -> Result[Unit, Refusal] {
   let b = live.signed.body
   let ws = b.ws
   match self.kept.grants.get(ws_key) {
     Some(ws_grants) => ws_grants.remove(req_key)
     None => ()
   }
-  self.save()
+  let save_res = self.save()
   match b.device {
     Some(dev_id) => {
       let has_rig_grant = match self.grant_of(ws, b.station, b.session) {
@@ -1841,6 +1924,7 @@ fn RigGrants::end_grant(
   })
   (self.deps.changed)(ws)
   self.look()
+  save_res
 }
 
 ///| Sweep expired/idle grants and expired revocations; updates `next_deadline_ms`.
@@ -1863,7 +1947,7 @@ pub fn RigGrants::look(self : RigGrants) -> Unit {
       let (req_key, live) = entries[i]
       let b = live.signed.body
       if b.exp <= now {
-        self.end_grant(ws_key, req_key, live, EndedWhy::Expired)
+        let _ = self.end_grant(ws_key, req_key, live, EndedWhy::Expired)
         return
       }
       match b.timeout.kind {
@@ -1871,7 +1955,7 @@ pub fn RigGrants::look(self : RigGrants) -> Unit {
           if (self.deps.busy)(b.ws, b.station, b.session) {
             live.used_at_ms = (self.deps.now_ms)()
           } else if live.used_at_ms / 1000.to_int64() + b.timeout.seconds <= now {
-            self.end_grant(ws_key, req_key, live, EndedWhy::Idle)
+            let _ = self.end_grant(ws_key, req_key, live, EndedWhy::Idle)
             return
           }
         }
