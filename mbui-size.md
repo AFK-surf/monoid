@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
 | [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 3.02 | 4.14 | 17.62 | 40.07 | 62.67 | 35.2 | 71.92 | 121.31 | 138.7 |
 | [83703252f](https://github.com/AFK-surf/monoid/commit/83703252ff109e6f7f3470359333d6551e8d197c) feat(station,pion,core): add per-member Git commit | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.49 | 141.21 |
 | [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 3.02 | 4.14 | 17.62 | 40.06 | 62.67 | 35.19 | 71.92 | 121.23 | 136.34 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9c3d212db](https://github.com/AFK-surf/monoid/commit/9c3d212db8aec52a8eda4f3aa8956bb4441d982f) refactor(station-main): split daemon_core and whol | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 | [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 | [fa5ed354a](https://github.com/AFK-surf/monoid/commit/fa5ed354aafa3289334835375511ceb83de272ef) refactor(station): make station_sessions_host defa | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
-| [c7e450d64](https://github.com/AFK-surf/monoid/commit/c7e450d64f82b277ec6a148fdba9a13a54ebeed7) fix(core): degrade malformed optional fields and l | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [384fbed2d](https://github.com/AFK-surf/monoid/commit/384fbed2dca3cbdea4ee3f6eb91198b20940ff32) docs(releases): renumber tonight's stable notes to | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.95 |
 | [6c6672cfa](https://github.com/AFK-surf/monoid/commit/6c6672cfa23c5a592d2433ada5c972768dfba9c6) ci(mbui): keep ui_view/ui_motion/ui_headless at -O | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.87 |
 | [83703252f](https://github.com/AFK-surf/monoid/commit/83703252ff109e6f7f3470359333d6551e8d197c) feat(station,pion,core): add per-member Git commit | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.97 |
 | [daaeef5e8](https://github.com/AFK-surf/monoid/commit/daaeef5e8952d6f9d3df6050d83ba5deb600b261) ci: eliminate 5m timeouts in branch natives-mac-st | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [9c3d212db](https://github.com/AFK-surf/monoid/commit/9c3d212db8aec52a8eda4f3aa8956bb4441d982f) refactor(station-main): split daemon_core and whol | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
 | [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
 | [fa5ed354a](https://github.com/AFK-surf/monoid/commit/fa5ed354aafa3289334835375511ceb83de272ef) refactor(station): make station_sessions_host defa | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.93 |
-| [c7e450d64](https://github.com/AFK-surf/monoid/commit/c7e450d64f82b277ec6a148fdba9a13a54ebeed7) fix(core): degrade malformed optional fields and l | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.26 |
