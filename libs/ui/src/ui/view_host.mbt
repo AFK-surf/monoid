@@ -317,9 +317,11 @@ priv struct ViewBlock {
   ground_n : Int
   /// whether its edge is drawn after what it holds (as an old view's box's border over what it holds): its ground then
   /// inside the edge, the edge its own instance (`ring_at`, among its ground's: moved, turned, faded and cut as the
-  /// rest of it is as it is composed, then held till what it holds is drawn: view_paint's rings); -1 none
+  /// rest of it is as it is composed, then held till what it holds is drawn: view_paint's rings); -1 none. `ring_n`
+  /// instances from it, a dashed edge's (View::edge_dashed) one a dash's band
   edge_after : Bool
   ring_at : Int
+  ring_n : Int
   /// its words' instances (from, to; none: 0, 0) cut to its own box as it is composed, within what the frame cuts it by:
   /// one line cut short whose ellipsis has not the room either (what is not cut keeps its own way out of its box, a
   /// ring's, a shadow's), and how big the box is
@@ -2740,9 +2742,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let (held, by) = self.view_ring_take(outer_ring_at)
       rings.push((c.id, held, by))
     }
-    if ring_at >= 0 && ring_at < self.ninst {
-      let (held, by) = self.view_ring_take(ring_at)
-      rings.push((c.id, held, by))
+    // (each of its edge's instances, from the first: a dashed edge's dashes, each taken where the one before it was)
+    for _ in 0..<view_ring_n(c.id) {
+      if ring_at >= 0 && ring_at < self.ninst {
+        let (held, by) = self.view_ring_take(ring_at)
+        rings.push((c.id, held, by))
+      }
     }
     match nav_veil {
       Some((vx, vy, vw, vh, ink)) => {
@@ -3250,6 +3255,16 @@ fn Ctx::emit_outer_ring(self : Ctx, c : @view.Content, x : Double, y : Double, a
   at
 }
 
+///|
+/// How many instances node `id`'s edge drawn after what it holds is (its block's `ring_n`; one where it has no block).
+fn view_ring_n(id : @view.NodeId) -> Int {
+  match view_blocks.get(id) {
+    Some(b) => if b.ring_n > 1 { b.ring_n } else { 1 }
+    None => 1
+  }
+}
+
+///|
 fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Double, Double), @view.NodeId?, Int)) {
   let held = FixedArray::make(inst_size, 0.0)
   self.inst.blit_to(held, len=inst_size, src_offset=k * inst_size)
@@ -3601,6 +3616,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
   // (where its edge is drawn after what it holds: its ground stops at the edge's inside, the edge's band left clear, as
   // an old view's box with a border over what it holds draws its ground (scene.mbt's border_over))
   let mut ring_at = -1
+  let mut ring_n = 0
   // (a clear edge too, as a border of no colour: its band left clear, its ring drawn with no colour)
   if ew > 0.0 && edge_after {
     if (ground_c & 0xFFL) != 0L {
@@ -3611,9 +3627,20 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     ring_at = self.ninst - start
     // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
     let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
-    self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
-    notched()
+    if edged && tree.edge_dashed_of(c.id) {
+      // (dashed, as an old view's box's `dashed` border over what it holds is (scene.mbt's line_over): its dashes,
+      // each band of them its own instance, all held till what it holds is drawn)
+      self.emit_dashes(0.0, 0.0, c.w, c.h, c.radius, ew, ec, 1.0)
+    } else {
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
+      notched()
+    }
     each()
+    ring_n = self.ninst - start - ring_at
+    if ring_n <= 0 {
+      ring_at = -1
+      ring_n = 0
+    }
   } else if edged && tree.edge_dashed_of(c.id) {
     // (its edge as dashes round its ground, as an old view's box's `dashed` border: its ground filled alone, then them)
     if (ground_c & 0xFFL) != 0L {
@@ -3993,6 +4020,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     ground_n,
     edge_after,
     ring_at,
+    ring_n,
     cut,
     w: c.w,
     h: c.h,

@@ -902,7 +902,8 @@ fn quota_compact_aligned(
 ///   localize `W -> 周` and `M -> 月` in Chinese while keeping `W` / `M` in English.
 /// - Regular 1–3 windows (e.g. `5h`, `周`/`W`, `月`/`M`, single-model `Fable`/`Sonnet`): single horizontal
 ///   row (`gap=S1_5`, graceful `wraps(2.0)` only at extreme narrow widths + 1.3x font scale); rows missing
-///   a leading window render an equal-width empty placeholder box so later columns stay vertically aligned.
+///   a leading window render a dashed placeholder of the column (`quota_absent_slot_node`) so later columns stay
+///   vertically aligned.
 /// - Multi-window model pools (e.g. Antigravity `Gemini` / `Claude / GPT` via `quota_parts`): one compact
 ///   row per pool (`gap=S1` between rows, `gap=S2` after the group-shared pool-name column `pool_label_w`)
 ///   with group-measured `pool_columns` / `pool_col_widths` on the right.
@@ -971,7 +972,7 @@ pub fn quota_compact_node(
                   let w = fn() { held.get() }
                   quota_compact_slot_node(cell, w, fn() { quota_part_mark(part(k).0, w()) }, col_w, tips?)
                 } else {
-                  cell.min_width(By(fn() { Some(col_w()) })).shrink(Is(0.0)) |> ignore
+                  quota_absent_slot_node(cell, fn() { slot().map(fn(s) { s.0 }).unwrap_or("") }, col_w)
                 }
               })
             })
@@ -1010,7 +1011,7 @@ pub fn quota_compact_node(
               let w = fn() { held.get() }
               quota_compact_slot_node(cell, w, fn() { quota_mark(w()) }, col_w, tips?)
             } else {
-              cell.min_width(By(fn() { Some(col_w()) })).shrink(Is(0.0)) |> ignore
+              quota_absent_slot_node(cell, fn() { slot().map(fn(s) { s.0 }).unwrap_or("") }, col_w)
             }
           })
         })
@@ -1069,6 +1070,45 @@ fn quota_compact_slot_node(
 }
 
 ///|
+/// The slot of a column this row has no window of (another row of its group has): as wide and as high as the column's
+/// chips and as round, no ground of its own, its edge dashed and its mark faint, so the row says it has none of that
+/// window, never a blank that leaves its later chips standing apart from its first.
+fn quota_absent_slot_node(c : @view.View, mark : () -> String, col_w : () -> Double) -> Unit {
+  @sf.style_node(c, fn() {
+    let look = @ui.style_words(@sf.chip_text)
+    let scale = c.words_scale()
+    let line = if look.line < 0.0 { -look.line * @ui.sp_at(scale, look.size) } else { @ui.sp_at(scale, look.line) }
+    quota_absent_slot.then(@ui.style(h=Fixed(@sf.dmax(@sf.fill_chip_small_h, line))))
+  })
+  c
+  .min_width(By(fn() {
+    let cw = col_w()
+    if cw > 0.0 { Some(cw) } else { None }
+  }))
+  .shrink(Is(0.0))
+  .edge(By(fn() { (1.0, @sf.theme().p.line_strong) }))
+  .edge_dashed(Is(true))
+  |> ignore
+  @sf.words_node(c, fn() { quota_compact_mark_text(mark()) }, fn() { quota_absent_mark }) |> ignore
+}
+
+///|
+// kept across runs: a value (no field of it changes)
+let quota_absent_slot : @ui.Style = @ui.css("row radius=Full px=S1_25 align=ACenter justify=JCenter")
+
+///|
+/// An absent column's mark: a chip's label's size, in the muted ink.
+// kept across runs: a value (no field of it changes)
+let quota_absent_mark : @ui.TextStyle = @ui.text_style(
+  size=Caption,
+  weight=Normal,
+  leading=L4,
+  wrap=false,
+  color=Muted,
+  narrow=@ui.text_patch(size=Xs),
+)
+
+///|
 // kept across runs: a value (no field of it changes)
 let quota_compact_row : @ui.Style = @ui.css("row w=Full gap=S1_5 align=ACenter")
 
@@ -1094,8 +1134,8 @@ pub fn quota_is_pooled(q : Json?) -> Bool {
 
 ///|
 /// Render group-aligned compact quota micro-capsules inside row `r`: non-negative keys (`i`) mount a fill chip
-/// directly without an extra `pick` wrapper; negative keys (`-(i + 1)`) render an equal-width empty placeholder when
-/// a leading/middle column is absent on this row. Shared by `quota_table_chips_node` and `nav_quota_compact_node`.
+/// directly without an extra `pick` wrapper; negative keys (`-(i + 1)`) render a dashed placeholder
+/// (`quota_absent_slot_node`) when a leading/middle column is absent on this row. Shared by `quota_table_chips_node` and `nav_quota_compact_node`.
 fn quota_aligned_chips_node(
   r : @view.View,
   aligned : () -> Array[(String, Json?)],
@@ -1162,13 +1202,7 @@ fn quota_aligned_chips_node(
     } else {
       let idx = -(k + 1)
       let col_w = fn() { col_widths().get(idx).unwrap_or(0.0) }
-      c
-      .min_width(By(fn() {
-        let cw = col_w()
-        if cw > 0.0 { Some(cw) } else { None }
-      }))
-      .shrink(Is(0.0))
-      |> ignore
+      quota_absent_slot_node(c, fn() { aligned().get(idx).map(fn(s) { s.0 }).unwrap_or("") }, col_w)
     }
   })
 }
@@ -1300,7 +1334,7 @@ pub fn quota_table_chips_node(
 ///|
 /// Group-aligned compact quota micro-capsules for sidebar rows (`nav_item_node` foot in `places_side_node.mbt`):
 /// matches small-screen `quota_compact_node` column alignment (`QuotaCompactGroup`, equal-width slots per provider
-/// group, empty placeholders when leading/intermediate columns are absent, localized `周`/`月` marks in Chinese,
+/// group, dashed placeholders when leading/intermediate columns are absent, localized `周`/`月` marks in Chinese,
 /// full screen-reader `says()`, and 0 group-wide reflow on same-digit-width percentage/countdown refreshes) while
 /// preserving sidebar concentric corner geometry (`inset`, `band_pad_in(at)`, right `clear`, and multi-line `pad_y`)
 /// without per-row `View::by_room`.

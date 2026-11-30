@@ -366,3 +366,29 @@ test "a page's list's band over several blocks (a long message a block a piece),
   }
   assert_eq(apart, [], msg="one band from block 1's top to block 3's foot: \{Repr(apart)}")
 }
+
+///|
+test "a node's dashed edge round what it holds, reaching its edges: its dashes over what it holds, no line of one piece, as an old view's box's dashed border" {
+  let ink = 0xC1C4C9FFL
+  let t = Tester::new(fn(_c) {  })
+  set_view_app(fn(root) {
+    root.box(fn(n) {
+      n.offset(Is((20.0, 30.0))).width(Is(Some(96.0))).height(Is(Some(40.0))).edge(Is((1.0, ink))).edge_dashed(Is(true))
+      |> ignore
+      n.box(fn(k) { k.grow(Is(1.0)).ground(Is(0x2050A0FFL)) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // (as shape_test's dashed border: 96 by 40, its line's middle half a point in, 54 steps round, a dash 3/5 of each)
+  let step = 2.0 * (95.0 + 39.0) / 54.0
+  let dash = step * 3.0 / 5.0
+  assert_true(t.shape_cover(20.5 + dash / 2.0, 30.5) > 0.5, msg="no dash on its top edge")
+  assert_eq(t.shape_cover(20.5 + dash + (step - dash) / 2.0, 30.5), 0.0, msg="a gap filled")
+  assert_true(t.drawn_shapes().length() > 0 && t.drawn_shapes().iter().all(fn(b) { b.5 == ink }))
+  // (what it holds drawn first, its dashes after it, and no ring of one piece round it: the one rect as big as it is
+  // what it holds)
+  let c = g()
+  let held = inst_where(fn(at) { c.inst[at + 2] == 96.0 && c.inst[at + 3] == 40.0 })
+  assert_eq((held, rects_sized(96.0, 40.0).length()), (0, 1), msg="of \{c.ninst}")
+}
