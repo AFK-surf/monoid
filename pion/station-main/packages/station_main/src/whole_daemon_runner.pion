@@ -969,6 +969,39 @@ pub fn build_acp_set_model_frame(session_id : String, model : String) -> String 
   ) + "\n"
 }
 
+/// Builds Kiro CLI's `_kiro.dev/commands/options` request frame for its `effort` command (kiro.ts `kiroEffortAsked`):
+/// its answer lists the current model's effort levels, the one in use marked `[active]`.
+pub fn build_kiro_effort_options_frame(session_id : String) -> String {
+  station_drivers::acp_rpc_frame(
+    "effort_options",
+    "_kiro.dev/commands/options",
+    base_codec::json_obj([
+      ("sessionId", base_codec::json_str(session_id)),
+      ("command", base_codec::json_str("effort")),
+    ]),
+  ) + "\n"
+}
+
+/// Builds Kiro CLI's `_kiro.dev/commands/execute` request frame that sets the effort of a running session (kiro.ts
+/// `kiroEffortSet`): `command` is an object naming the command and its `args.value`, the one shape Kiro CLI parses.
+/// Sent only for a level the options frame's answer lists.
+pub fn build_kiro_effort_frame(session_id : String, effort : String) -> String {
+  station_drivers::acp_rpc_frame(
+    "effort",
+    "_kiro.dev/commands/execute",
+    base_codec::json_obj([
+      ("sessionId", base_codec::json_str(session_id)),
+      (
+        "command",
+        base_codec::json_obj([
+          ("command", base_codec::json_str("effort")),
+          ("args", base_codec::json_obj([("value", base_codec::json_str(effort))])),
+        ]),
+      ),
+    ]),
+  ) + "\n"
+}
+
 /// Parses a JSON-RPC response line for `"init"` or `"open"` handshake steps, returning
 /// `Some((rpc_id, Ok(assigned_session_or_thread_id) | Err(error_message)))`.
 pub fn parse_handshake_response_line(line : String, is_codex : Bool) -> Option[(String, Result[String, String])] {
