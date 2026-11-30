@@ -7,7 +7,9 @@
 name: mbui-android-sdk
 on:
   schedule:
-    - cron: "41 5 * * *"
+    # Run 1 h before mbui-ci.yml's daily 03:41 UTC schedule so any evicted Android emulator/image
+    # cache is restored before android-oldest / android-devices / android-streams-real run.
+    - cron: "41 2 * * *"
   workflow_dispatch:
   push:
     branches: [main]

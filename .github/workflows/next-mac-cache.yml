@@ -22,6 +22,7 @@ jobs:
     env:
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
       MACOSX_DEPLOYMENT_TARGET: '12.0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/apps/mbui/out/core-target-macos12.0
     steps:

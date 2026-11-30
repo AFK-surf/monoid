@@ -376,11 +376,19 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
-      - name: Cache Zig 0.16.0
-        uses: actions/cache@v4
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-station-zig/0.16.0
-          key: pion-station-zig-linux-x64-0.16.0
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Move shared Zig 0.16.0 toolchain into pion-station path
+        run: |
+          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+            rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+            mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+          fi
 
       - name: Restore Zig sysroot cache (linux-x64)
         id: zig-cache
@@ -568,11 +576,19 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
-      - name: Cache Zig 0.16.0
-        uses: actions/cache@v4
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-station-zig/0.16.0
-          key: pion-station-zig-linux-x64-0.16.0
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Move shared Zig 0.16.0 toolchain into pion-station path
+        run: |
+          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+            rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+            mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+          fi
 
       - name: Restore Zig sysroot cache (linux-arm64)
         id: zig-cache
@@ -727,11 +743,19 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
-      - name: Cache Zig 0.16.0
-        uses: actions/cache@v4
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-station-zig/0.16.0
-          key: pion-station-zig-linux-x64-0.16.0
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Move shared Zig 0.16.0 toolchain into pion-station path
+        run: |
+          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+            rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+            mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+          fi
 
       - name: Restore Zig sysroot cache (win32-x64)
         id: zig-cache

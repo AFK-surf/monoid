@@ -258,4 +258,45 @@ if [ "${1:-all}" != checkout ]; then
     fi
   done
   echo 'core cache says why it has no key'
+
+  # HBC_CACHE_KEEP bounds the cache to the newest N entries; invalid values fall back to 8 without dropping the new key.
+  rm -rf "$HBC_CACHE"
+  mkdir -p "$HBC_CACHE"
+  keep_keys=()
+  for n in 1 2 3 4; do
+    printf 'keep-v%s\n' "$n" > "$repo/client/core-ts/src/store.ts"
+    commit "keep-$n"
+    HBC_CACHE_KEEP=3 built
+    k=$(key)
+    if [ -z "$k" ] || [ ! -f "$HBC_CACHE/$k.hbc" ]; then
+      echo "HBC_CACHE_KEEP=3 must retain the newly built key (iter $n): $said" >&2
+      exit 1
+    fi
+    touch -t "20260101000$n" "$HBC_CACHE/$k.hbc"
+    keep_keys+=("$k")
+  done
+  kept=$(ls "$HBC_CACHE"/*.hbc | wc -l | tr -d ' ')
+  if [ "$kept" != 3 ] || [ -f "$HBC_CACHE/${keep_keys[0]}.hbc" ] || [ ! -f "$HBC_CACHE/${keep_keys[3]}.hbc" ]; then
+    echo "HBC_CACHE_KEEP=3 must keep only the newest 3 entries (got $kept): $(ls "$HBC_CACHE")" >&2
+    exit 1
+  fi
+  n=4
+  for bad in 0 -1 abc 00; do
+    n=$((n + 1))
+    printf 'keep-bad-%s\n' "$bad" > "$repo/client/core-ts/src/store.ts"
+    commit "keep-bad-$bad"
+    HBC_CACHE_KEEP="$bad" built
+    k=$(key)
+    if [ -z "$k" ] || [ ! -f "$HBC_CACHE/$k.hbc" ]; then
+      echo "invalid HBC_CACHE_KEEP=$bad must fall back to default and keep the new key: $said" >&2
+      exit 1
+    fi
+    touch -t "20260101000$n" "$HBC_CACHE/$k.hbc"
+  done
+  kept=$(ls "$HBC_CACHE"/*.hbc | wc -l | tr -d ' ')
+  if [ "$kept" != 7 ]; then
+    echo "invalid HBC_CACHE_KEEP values must fall back to default 8 (expected 7 entries, got $kept)" >&2
+    exit 1
+  fi
+  echo 'core cache honors HBC_CACHE_KEEP and falls back safely on invalid values'
 fi
