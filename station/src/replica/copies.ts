@@ -410,6 +410,7 @@ export class Copies {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#again = false;
     this.#gathering?.();
     this.#gathering = null;
     this.#transcriptGathering?.();
@@ -475,7 +476,10 @@ export class Copies {
 
   /// One pass at a time; what is told meanwhile goes in the next.
   async #pass(): Promise<void> {
-    if (this.#closed) return;
+    if (this.#closed) {
+      this.#again = false;
+      return;
+    }
     if (this.#passing !== null) {
       this.#again = true;
       return;
@@ -495,7 +499,10 @@ export class Copies {
         const passed = await this.#d.runner.pass(told);
         if (span && traces) traces.endInternal(span, "replica.export", [["stillfail.reason", reason], ["stillfail.changed", passed.wrote]], false, { alwaysKeep: true });
         this.#passed = passed;
-        if (this.#closed) return;
+        if (this.#closed) {
+          this.#again = false;
+          return;
+        }
         this.#retrying?.();
         this.#retrying = null;
         if (this.#exportError !== null) {
@@ -569,7 +576,7 @@ export class Copies {
     do {
       await this.#pass();
       while (this.#passing !== null) await this.#passing;
-    } while (this.#again);
+    } while (this.#again && !this.#closed);
     for (;;) {
       const busy = [...this.#keeping.values()].some((k) => k.busy);
       if (!busy && this.#handing === null && this.#savingHistory === null) break;
@@ -584,7 +591,12 @@ export class Copies {
   async placesChanged(): Promise<void> {
     if (this.#closed) return;
     const places = this.#d.places();
-    await this.#d.runner.places(places);
+    try {
+      await this.#d.runner.places(places);
+    } catch (e) {
+      if (this.#closed) return;
+      throw e;
+    }
     if (this.#closed) return;
     const ins = new Set(places.workspaces.map((w) => w.workspace));
     // (a workspace this station is not in any more: nothing of it kept here)
@@ -1325,7 +1337,7 @@ export class Copies {
     do {
       await this.#pass();
       while (this.#passing !== null) await this.#passing;
-    } while (this.#again);
+    } while (this.#again && !this.#closed);
   }
 
   #loadLocalTranscriptFilesMemo(replicaDir: string, head: Head): Promise<Record<string, number>> {

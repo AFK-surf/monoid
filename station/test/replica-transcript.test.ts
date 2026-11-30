@@ -965,22 +965,81 @@ test("Copies.close() suppresses false export failure warning, error span, and ch
   }
 });
 
-test("Copies.placesChanged() racing with close() does not start #pass or log export failure", async () => {
-  const data = dataDir("tr-copies-places-race");
+test("Copies.placesChanged() racing with close() handles both resolve and reject without starting #pass or warning", async () => {
+  for (const mode of ["resolve", "reject"] as const) {
+    const data = dataDir(`tr-copies-places-race-${mode}`);
+    const clock = testClock();
+    const fibers = new Fibers(`copies-places-race-${mode}`, clock);
+    closing.push(async () => fibers.close());
+    let settlePlaces!: (err?: Error) => void;
+    let passCalls = 0;
+    const runner = {
+      places: () => new Promise<void>((resolve, reject) => {
+        settlePlaces = (err) => (err ? reject(err) : resolve());
+      }),
+      pass: async () => {
+        passCalls++;
+        throw new Error("the copies' thread is closed");
+      },
+      newGenerations: async () => {},
+      sources: async () => ({}),
+      close: async () => {
+        if (mode === "reject") settlePlaces(new Error("the copies' thread is closed"));
+      },
+    };
+    const lines: Line[] = [];
+    let changedCalls = 0;
+    const copies = new Copies({
+      data,
+      here: () => sid("a"),
+      places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "a" }] }),
+      roster: () => [{ id: sid("a"), name: "a" }],
+      ask: async () => { throw new Error("offline"); },
+      runner,
+      fibers,
+      changed: () => { changedCalls++; },
+      restart: async () => null,
+    });
+
+    hearLines((line) => lines.push(line));
+    try {
+      const p = copies.placesChanged();
+      await copies.close();
+      if (mode === "resolve") settlePlaces();
+      await p;
+      assert.equal(passCalls, 0, `placesChanged() (${mode}) must not invoke #pass() once closed`);
+      assert.equal(changedCalls, 0);
+      assert.equal(
+        lines.filter((l) => l.level === "WARN" && l.at === "copies" && l.message === "an export failed").length,
+        0,
+      );
+    } finally {
+      hearLines(null);
+    }
+  }
+});
+
+test("Copies.settleExport() exits cleanly when close() happens while an in-flight pass resolves", async () => {
+  const data = dataDir("tr-copies-settle-close");
   const clock = testClock();
-  const fibers = new Fibers("copies-places-race", clock);
+  const fibers = new Fibers("copies-settle-close", clock);
   closing.push(async () => fibers.close());
-  let releasePlaces!: () => void;
+  let resolvePass!: (v: { heads: Record<string, never>; more: boolean; wrote: number; read: number; empty: boolean }) => void;
   let passCalls = 0;
   const runner = {
-    places: () => new Promise<void>((resolve) => { releasePlaces = resolve; }),
-    pass: async () => {
+    places: async () => {},
+    pass: () => {
       passCalls++;
-      throw new Error("the copies' thread is closed");
+      return new Promise<{ heads: Record<string, never>; more: boolean; wrote: number; read: number; empty: boolean }>((resolve) => {
+        resolvePass = resolve;
+      });
     },
     newGenerations: async () => {},
     sources: async () => ({}),
-    close: async () => {},
+    close: async () => {
+      // Simulate worker finishing its in-flight pass within closeGraceMs before shutting down.
+      resolvePass({ heads: {}, more: true, wrote: 1, read: 0, empty: false });
+    },
   };
   const lines: Line[] = [];
   let changedCalls = 0;
@@ -998,11 +1057,14 @@ test("Copies.placesChanged() racing with close() does not start #pass or log exp
 
   hearLines((line) => lines.push(line));
   try {
-    const p = copies.placesChanged();
+    copies.told({ type: "session", key: "s-in-flight" });
+    await clock.move(1_000);
+    assert.equal(passCalls, 1);
+    // Calling settleExport() while pass #1 is in flight sets #again = true.
+    const settled = copies.settleExport();
     await copies.close();
-    releasePlaces();
-    await p;
-    assert.equal(passCalls, 0, "placesChanged() must not invoke #pass() once closed");
+    await settled;
+    assert.equal(passCalls, 1, "settleExport() must not spin or start a new pass after close()");
     assert.equal(changedCalls, 0);
     assert.equal(
       lines.filter((l) => l.level === "WARN" && l.at === "copies" && l.message === "an export failed").length,
