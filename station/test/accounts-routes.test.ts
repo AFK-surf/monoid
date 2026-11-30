@@ -2565,15 +2565,26 @@ test("what a profile can decide with is probed once for its key, not on every ch
     checked = { state: "ok", models: ["deepseek-v4-pro"] };
     await t.accounts.check("cc");
     assert.equal(probes, 2, "the provider lists other models: probed again");
+    // An aggregator's list: past the models a discovery tries, what it adds or drops changes nothing.
+    const flash = Array.from({ length: 8 }, (_, i) => `flash-${i}`);
+    checked = { state: "ok", models: ["deepseek-v4-pro", ...flash] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 3, "the models tried first changed: probed again");
+    checked = { state: "ok", models: ["deepseek-v4-pro", ...flash, "flash-0", "glm-5-thinking"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 3, "one added past them, and a duplicate, are not");
+    checked = { state: "ok", models: ["deepseek-v4-pro"] };
+    await t.accounts.check("cc");
+    assert.equal(probes, 4);
     assert.equal((await t.call("POST", "/automatic-decisions/refresh"))[0], 200);
-    assert.equal(probes, 4, "a manager asking probes every profile again");
+    assert.equal(probes, 6, "a manager asking probes every profile again");
     checked = { state: "failed", models: null };
     await t.accounts.check("cc");
-    assert.equal(probes, 5);
+    assert.equal(probes, 7);
     assert.equal(t.view("cc")!.check.decision.reason, "signed_out");
     checked = { state: "ok", models: ["deepseek-v4-pro"] };
     await t.accounts.check("cc");
-    assert.equal(probes, 6, "working again: probed again");
+    assert.equal(probes, 8, "working again: probed again");
     assert.equal(t.view("cc")!.check.decision.state, "ready");
     // One kept from before `reason` (a sign-out's, maybe) is found again once.
     const old = store.profileStatus().get("cc")!.check as any;
@@ -2582,15 +2593,17 @@ test("what a profile can decide with is probed once for its key, not on every ch
     await t.close();
     // Started again on the same data: what the last run found stands.
     again = await rig({ data: t.data, store, discover, check });
+    await again.accounts.check("cx");
+    assert.equal(probes, 8, "a start does not probe again");
     await again.accounts.check("cc");
-    assert.equal(probes, 7, "one from before reason is probed again");
+    assert.equal(probes, 9, "one from before reason is probed again");
     await again.accounts.check("cc");
-    assert.equal(probes, 7, "a start, and checks after it, do not probe again");
+    assert.equal(probes, 9, "and not after that");
     // An edited profile is checked by the route in the background, and probed again there once.
     await again.call("PUT", "/profiles/cc", { models: ["other"] });
-    await until(() => probes === 8 && again!.view("cc")?.check?.decision?.state === "ready", "the edited profile probed again and kept");
+    await until(() => probes === 10 && again!.view("cc")?.check?.decision?.state === "ready", "the edited profile probed again and kept");
     await again.accounts.check("cc");
-    assert.equal(probes, 8);
+    assert.equal(probes, 10);
   } finally {
     await again?.close();
     await t.close();

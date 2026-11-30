@@ -37,7 +37,7 @@ import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, hubConfig, type HubConfig, type Profile } from "../sessions/config.ts";
-import { type Capability, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel } from "../sessions/decision.ts";
+import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
 import { hashPaceV2, paceView, paceViewV2, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
@@ -1557,7 +1557,7 @@ export class Accounts {
 
   /// What profile `id` can decide with: what was found for the same key, endpoint and models (`fingerprint`) is kept,
   /// and probed again only when a manager asks (`rediscover`), the profile changed, it was signed out, or the provider
-  /// now lists other models than the last check did. Each probe is a billed completion on the profile's own key (up to 8
+  /// now lists other models among those a discovery tries (`sameModelList`). Each probe is a billed completion on the profile's own key (up to 8
   /// models), and checks run on every start, catalog change and recheck: probing on each billed an idle key every day
   /// (beta updates restart a station some 50 times a day).
   private async decisionOf(profile: Profile, check: ProfileCheck, rediscover: boolean): Promise<Capability> {
@@ -3232,9 +3232,11 @@ function sameModels(a: readonly string[] | null, b: readonly string[] | null): b
   return a.every((m, i) => m === b[i]);
 }
 
-/// Whether two checks list the same models, in any order.
+/// Whether two checks list the same models `discover` would try first, in any order: an aggregator listing hundreds of
+/// models changes some of them most days, which is no cause to probe again.
 function sameModelList(a: readonly string[], b: readonly string[] | null | undefined): boolean {
-  if (!Array.isArray(b) || a.length !== b.length) return false;
-  const known = new Set(b);
-  return a.every((m) => known.has(m));
+  if (!Array.isArray(b)) return false;
+  const tried = (list: readonly string[]) => new Set([...new Set(list)].sort(byDecisionPriority).slice(0, DECISION_TRIED));
+  const [x, y] = [tried(a), tried(b)];
+  return x.size === y.size && [...x].every((m) => y.has(m));
 }
