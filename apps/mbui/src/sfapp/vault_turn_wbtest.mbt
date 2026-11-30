@@ -149,7 +149,11 @@ test "an answered secret request can be read again from its outcome without answ
       t.press_at(x, y)
       t.release(x, y)
       t.run_for(@ui.move_most_ms)
-      assert_true(t.find(title) is Some(_), msg="platform \{platform}: the original request")
+      if use_secret {
+        assert_true(t.find(title) is Some(_), msg="platform \{platform}: the original request")
+      } else {
+        assert_true(t.find("存入密码") is Some(_) && t.find("测试服务登录") is Some(_), msg="platform \{platform}: the original request")
+      }
       assert_true(t.find(detail) is Some(_), msg="platform \{platform}: its detail")
       assert_true(t.find(reason) is Some(_), msg="the request's reason is readable again")
       if use_secret {
@@ -264,15 +268,16 @@ test "a request decided in its chat: its card closes on screen to how it went, n
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   t.run_for(@ui.move_most_ms)
   // whole as it comes: its buttons with it
-  for words in ["存入密码 测试服务登录", "把测试服务密码安全保存，方便以后登录", "存入", "不存"] {
+  for words in ["存入密码", "测试服务登录", "把测试服务密码安全保存，方便以后登录", "存入"] {
     assert_true(t.find(words) is Some(_), msg=words)
   }
+  assert_true(t.query(Button, label="不存") is Some(_), msg="不存")
   // (where the card's title stood: clear of how it went's 详情 and its touch's room, its buttons under it in that room)
-  let (gx, gy) = t.find("存入密码 测试服务登录").unwrap()
+  let (gx, gy) = t.find("存入密码").unwrap()
   let buttons = fn() {
     t.semantics().filter(fn(s) { s.role == Button && !s.hidden && (s.label == "存入" || s.label == "不存") }).length()
   }
-  tap_now(t, "不存")
+  t.click(Button, label="不存")
   assert_eq(calls.filter(fn(n) { n.has_prefix("vault.") }), ["vault.deny"])
   // decided: how it went in its place, the room going to it as what else changes does (mbui's view/list_motion.mbt)
   t.run_for(answer_over_ms)

@@ -624,7 +624,7 @@ fn vault_title_runs(ask : Asked) -> Array[@ui.Run] {
   let t = @sf.theme()
   let save = ask.save_kind != ""
   let named = fn(n) { @ui.span(n, weight=600, color=t.p.text) }
-  let words = fn(w) { @ui.span(w, weight=500, color=t.p.text) }
+  let words = fn(w) { @ui.span(w, weight=400, color=t.p.text) }
   let runs = if ask.browse {
     if ask.browse_hint != "" {
       fill_named("android-settings.vault.ask.browseHint", [("workspace", ask.browse_hint)], named, words)
@@ -788,7 +788,7 @@ fn vault_asked_node(
     w.show(fn() { ask().renames() }, fn(p) {
       @sf.style_node(p, fn() { vault_describe_section })
       p.box(fn(sep) {
-        sep.width_share(Is(1.0)).height(Is(Some(0.5))).margin(Is((0.0, 6.0, 0.0, 6.0))).ground(By(fn() { @sf.alpha(@sf.theme().p.text, 0.10) })) |> ignore
+        sep.width_share(Is(1.0)).height(Is(Some(0.5))).margin(Is((0.0, 6.0, 0.0, 6.0))).ground(By(fn() { @sf.rule_color() })) |> ignore
       })
       |> ignore
       @sf.words_node(p, fn() { tr("android-settings.vault.ask.describe.nameLabel") }, fn() { @sf.ask_note }) |> ignore
@@ -798,7 +798,7 @@ fn vault_asked_node(
     w.show(fn() { ask().reabouts() }, fn(p) {
       @sf.style_node(p, fn() { vault_describe_section })
       p.box(fn(sep) {
-        sep.width_share(Is(1.0)).height(Is(Some(0.5))).margin(Is((0.0, 6.0, 0.0, 6.0))).ground(By(fn() { @sf.alpha(@sf.theme().p.text, 0.10) })) |> ignore
+        sep.width_share(Is(1.0)).height(Is(Some(0.5))).margin(Is((0.0, 6.0, 0.0, 6.0))).ground(By(fn() { @sf.rule_color() })) |> ignore
       })
       |> ignore
       @sf.words_node(p, fn() { tr("android-settings.vault.ask.describe.aboutLabel") }, fn() { @sf.ask_note }) |> ignore
@@ -1021,7 +1021,7 @@ fn vault_pass_card_node(parent : @view.View, body : (@view.View) -> Unit) -> Uni
 fn vault_pass_tray_node(parent : @view.View, body : (@view.View) -> Unit) -> Unit {
   parent.width_share(Is(1.0)).gap(Is(0.0)) |> ignore
   parent.box(fn(sep) {
-    sep.width_share(Is(1.0)).height(Is(Some(0.5))).ground(By(fn() { @sf.alpha(@sf.theme().p.text, 0.10) })) |> ignore
+    sep.width_share(Is(1.0)).height(Is(Some(0.5))).ground(By(fn() { @sf.rule_color() })) |> ignore
   })
   |> ignore
   parent.box(fn(tray) {

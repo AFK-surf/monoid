@@ -42,7 +42,7 @@ pub fn ask_glass_card_node(
       radius=card_corner,
       solid=fn() { theme().p.card },
       shadow=glass_control_shadow,
-      solid_edge=fn() { (0.5, alpha(theme().p.text, 0.14)) },
+      solid_edge=fn() { (0.5, rule_color()) },
       clips=true,
     )
     |> ignore
