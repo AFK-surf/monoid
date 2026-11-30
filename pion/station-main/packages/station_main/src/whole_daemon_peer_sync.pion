@@ -333,11 +333,12 @@ fn store_person_chain_and_save(
   ws : String,
   changed : Bool,
   now_secs : Double,
+  uncapped : Bool = false,
 ) -> Result[Unit, String] {
   let prev_chains = cloud.person_chains
   // A chain of a genesis not kept here, of a person with as many kept as it keeps: refused, never one kept let go for it
   // (a log a workspace's state is made of, heard there or brought in it, not counted).
-  if changed && !person_chain_kept(prev_chains, genesis) && !person_needed_here(cloud, genesis, ws, now_secs) {
+  if changed && !uncapped && !person_chain_kept(prev_chains, genesis) && !person_needed_here(cloud, genesis, ws, now_secs) {
     match person_sub_of_entries(kept.entries) {
       Some(sub) => if person_countable(cloud, sub, now_secs) >= PERSON_CHAINS_A_PERSON { return Err(PERSON_FULL) }
       None => ()

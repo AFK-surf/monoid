@@ -9,7 +9,8 @@
 // its head moved (`person`), and the stations of the workspaces it was heard in keep each other level (person-sync.ts). So it
 // keeps, by each chain, the workspaces it was heard in, and a few chains a person (each begun anew) at most.
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { readFile, rm } from "node:fs/promises";
 import { type Entry, LockRefusal, asEntry, personChain } from "../../../shared/lock.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
 import { writePrivateSoon } from "../ops/files.ts";
@@ -35,6 +36,20 @@ export class PersonFull extends LockRefusal {
   constructor(sub: string) {
     super(PERSON_FULL);
     this.sub = sub;
+  }
+}
+
+/// Where `stillfail lock reset --person` asks the station to set persons' chains aside (`{subs: [...]}`), beside the
+/// chains' file: the running station's process applies it (`applyResets`), never the command writing the chains.
+export const resetsPath = (chainsPath: string) => join(dirname(chainsPath), "person-reset.json");
+
+/// The persons a reset request names.
+export function resetsOf(text: string): string[] {
+  try {
+    const said = JSON.parse(text)?.subs;
+    return Array.isArray(said) ? said.filter((s: unknown): s is string => typeof s === "string" && s.length > 0) : [];
+  } catch {
+    return [];
   }
 }
 
@@ -79,35 +94,52 @@ export class PersonChains {
     this.#path = path;
     if (path === null) return;
     this.#load(path);
+    // (a `lock reset --person` asked while the station was not running: applied as it starts)
+    void this.applyResets();
   }
 
-  /// What this process last wrote of the file: its own write seen by a watch is no change.
-  #wrote: string | null = null;
-
-  /// The file read anew where another process changed it (`stillfail lock reset --person` at the machine): what is kept
-  /// here is what it says. Whether it did change anything.
-  async reload(): Promise<boolean> {
-    if (this.#path === null) return false;
+  /// The persons whose chains `stillfail lock reset --person` set aside at the machine (`resetsPath`), set aside here:
+  /// their chains no longer kept or served, written as every change is (this process the file's one writer, so no
+  /// write of its own undoes it), the request let go of once written. At the start, and as the watch of the mesh
+  /// directory tells it was written. How many chains.
+  async applyResets(): Promise<number> {
+    if (this.#path === null) return 0;
+    const at = resetsPath(this.#path);
     let text: string;
     try {
-      text = await readFile(this.#path, "utf8");
+      text = await readFile(at, "utf8");
     } catch {
-      return false;
+      return 0;
     }
-    if (text === this.#wrote || text === this.#latest) return false;
-    this.#kept.clear();
-    this.#aside.clear();
-    this.#heard.clear();
-    this.#load(this.#path, text);
-    this.#wrote = text;
-    this.#version++;
-    for (const g of [...this.#kept.keys()]) for (const f of [...this.#changed]) f(g);
-    return true;
+    const n = this.#setAside(resetsOf(text));
+    await this.written().catch(() => {});
+    // (another request written meanwhile is one still to apply: let go of only what was applied)
+    try {
+      if ((await readFile(at, "utf8")) === text) await rm(at, { force: true });
+    } catch {}
+    return n;
   }
 
-  #load(path: string, text?: string): void {
+  #setAside(subs: readonly string[]): number {
+    const theirs = [...this.#kept.keys()].filter((g) => subs.includes(subOf(this.#kept.get(g)!) ?? ""));
+    for (const g of theirs) {
+      this.#kept.delete(g);
+      this.#aside.delete(g);
+      this.#heard.delete(g);
+    }
+    if (theirs.length === 0) return 0;
+    this.#version++;
+    this.#persist();
+    for (const g of theirs) {
+      for (const f of [...this.#told]) f(g);
+      for (const f of [...this.#changed]) f(g);
+    }
+    return theirs.length;
+  }
+
+  #load(path: string): void {
     try {
-      const read = JSON.parse(text ?? readFileSync(path, "utf8")); // sync: read once, before the station serves
+      const read = JSON.parse(readFileSync(path, "utf8")); // sync: read once, before the station serves
       // Written before the workspaces were kept: the chains alone.
       const chains = read?.chains !== undefined && typeof read.chains === "object" ? read.chains : read;
       for (const [genesis, chain] of Object.entries(chains ?? {})) if (Array.isArray(chain)) this.#kept.set(genesis, chain);
@@ -172,9 +204,11 @@ export class PersonChains {
   /// kept, also off the chain gone by; else, brought by a device itself, only what goes on from the chain gone by's head
   /// (#onHead), as cloud/state.ts `keepLock` says why. Whoever listens told when the chain gone by moved (a device taken
   /// off it may be connected still). Throws why where the rules find no chain (its genesis not among them).
-  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false): PersonTook {
+  /// `uncapped`: a log a state checked whole is made of (a moved chain pinned with its logs and bodies, moved-pin.ts),
+  /// taken past `CHAINS_A_PERSON` too.
+  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false): PersonTook {
     const had = this.#kept.get(genesis);
-    if (had === undefined && !this.#needed(genesis) && !(ws !== null && this.needs(ws).has(genesis)) && this.#countable(sub).length >= CHAINS_A_PERSON) throw new PersonFull(sub);
+    if (had === undefined && !uncapped && !this.#needed(genesis) && !(ws !== null && this.needs(ws).has(genesis)) && this.#countable(sub).length >= CHAINS_A_PERSON) throw new PersonFull(sub);
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
     const { line, stop } = fork ? { line: all, stop: null } : this.#onHead(genesis, all);
@@ -314,7 +348,6 @@ export class PersonChains {
         const data = this.#latest;
         this.#latest = null;
         try {
-          this.#wrote = data;
           await writePrivateSoon(path, data);
           failed = null;
         } catch (error) {

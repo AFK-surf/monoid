@@ -14,7 +14,7 @@ import type { Cloud } from "../cloud/state.ts";
 import { asEntry, type Entry, LockRefusal, personFold } from "../../../shared/lock.ts";
 import { ASIDE_MOST, hashOf } from "../../../shared/log-keep.ts";
 import type { PeerCall } from "./bus.ts";
-import { AT_ODDS, CHAIN_MOST, type PersonChains, subOf } from "./person-chains.ts";
+import { AT_ODDS, CHAIN_MOST, PERSON_FULL, PersonFull, type PersonChains, subOf } from "./person-chains.ts";
 import { RETRY_MOST_MS, RETRY_MS, unknownMethod } from "./lock-sync.ts";
 
 /// A chain as it is brought: checked by the rules for its person, and as going on from the one kept. Its genesis;
@@ -155,7 +155,7 @@ export async function personSyncWith(chains: PersonChains, call: PeerCall, peer:
   for (const [genesis] of mine) {
     const has = new Set(Array.isArray(theirs[genesis]) ? (theirs[genesis] as unknown[]) : []);
     const lacks = chains.all(genesis).filter((e) => !has.has(hashOf(e)));
-    if (lacks.length > 0) await call(peer, ws, { method: "lock.person.offer", genesis, entries: lacks });
+    if (lacks.length > 0) await skipFull(call(peer, ws, { method: "lock.person.offer", genesis, entries: lacks }));
   }
   for (const [genesis, hs] of Object.entries(theirs)) {
     if (!Array.isArray(hs)) continue;
@@ -167,7 +167,18 @@ export async function personSyncWith(chains: PersonChains, call: PeerCall, peer:
     if (entries.some((e: Entry | null) => e === null)) throw new Error("a malformed lock entry");
     const sub = subOf(entries);
     if (entries.length === 0 || sub === null) continue;
-    chains.take(genesis, sub, entries, ws, true);
+    await skipFull(async () => chains.take(genesis, sub, entries, ws, true));
+  }
+}
+
+/// A log one station refuses as it keeps as many of its person's as it keeps (person-chains.ts `PersonFull`, told
+/// across as its words): that log alone not brought level, never the others after it nor the bodies after them.
+async function skipFull(work: Promise<unknown> | (() => Promise<unknown>)): Promise<void> {
+  try {
+    await (typeof work === "function" ? work() : work);
+  } catch (e) {
+    if (e instanceof PersonFull || String((e as Error)?.message ?? "").includes(PERSON_FULL)) return;
+    throw e;
   }
 }
 
@@ -178,13 +189,14 @@ async function asBefore(chains: PersonChains, call: PeerCall, peer: string, ws: 
   const mine = new Map(chains.heardIn(ws));
   for (const [genesis, chain] of mine) {
     const n = theirs[genesis];
-    if (typeof n !== "number" || n < chain.length) await call(peer, ws, { method: "lock.person.put", chain });
+    if (typeof n !== "number" || n < chain.length) await skipFull(call(peer, ws, { method: "lock.person.put", chain }));
   }
   for (const [genesis, n] of Object.entries(theirs)) {
     if (typeof n !== "number" || n <= (mine.get(genesis)?.length ?? 0)) continue;
     const got: any = await call(peer, ws, { method: "lock.person.get", genesis });
-    const t = takeChain(chains, got?.chain, null, ws, true);
-    if (!t.on) throw new LockRefusal(AT_ODDS);
+    let on = true;
+    await skipFull(async () => void (on = takeChain(chains, got?.chain, null, ws, true).on));
+    if (!on) throw new LockRefusal(AT_ODDS);
   }
 }
 

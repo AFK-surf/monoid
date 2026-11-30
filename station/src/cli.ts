@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { loadKey } from "./cloud/key.ts";
 import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
 import { LockBodies } from "./cloud/lock-bodies.ts";
-import { PersonChains, subOf } from "./mesh/person-chains.ts";
+import { PersonChains, resetsOf, resetsPath, subOf } from "./mesh/person-chains.ts";
 import { nowSecs, writePrivate } from "./ops/files.ts";
 import { entryHash, shortCode, state4Moved } from "../../shared/lock.ts";
 import { rmSync } from "node:fs";
@@ -300,20 +300,30 @@ function unpinned(data: string, say: (key: string, args?: Record<string, unknown
 }
 
 /// Every chain of person `sub`'s own lock this station keeps set aside (mesh/person-chains.ts `CHAINS_A_PERSON`: it
-/// refuses theirs past it, never letting one it keeps go for another), the file as it was kept beside as
-/// <file>.reset-<time>; the running station reads it again (PersonChains.reload). How many.
+/// refuses theirs past it, never letting one it keeps go for another): asked of the station's own process, the one
+/// writer of the chains (`resetsPath`, `PersonChains.applyResets`, as it runs or as it next starts), the chains' file as
+/// it is now kept beside as <file>.reset-<time>. How many of theirs it keeps.
 export function resetPersonChains(data: string, sub: string): number {
   const path = join(meshDir(data), "person-chains.json");
   if (!existsSync(path)) return 0;
-  const read = JSON.parse(readFileSync(path, "utf8"));
+  const text = readFileSync(path, "utf8");
+  let read: any;
+  try {
+    read = JSON.parse(text);
+  } catch {
+    return 0;
+  }
   const chains: Record<string, unknown> = read?.chains !== undefined && typeof read.chains === "object" ? read.chains : (read ?? {});
-  const theirs = Object.entries(chains).filter(([, c]) => Array.isArray(c) && subOf(c) === sub).map(([g]) => g);
-  if (theirs.length === 0) return 0;
-  const drop = (o: unknown) => Object.fromEntries(Object.entries((o ?? {}) as Record<string, unknown>).filter(([g]) => !theirs.includes(g)));
-  const next = { chains: drop(chains), heard: drop(read?.heard), ...(read?.aside !== undefined ? { aside: drop(read.aside) } : {}) };
-  writePrivate(`${path}.reset-${nowSecs()}`, readFileSync(path, "utf8"));
-  writePrivate(path, JSON.stringify(next));
-  return theirs.length;
+  const n = Object.values(chains).filter((c) => Array.isArray(c) && subOf(c) === sub).length;
+  if (n === 0) return 0;
+  // (a name of its own: two resets within a second keep both files as they were)
+  let beside = `${path}.reset-${nowSecs()}`;
+  for (let i = 1; existsSync(beside); i++) beside = `${path}.reset-${nowSecs()}-${i}`;
+  writePrivate(beside, text);
+  const asked = resetsPath(path);
+  const subs = existsSync(asked) ? resetsOf(readFileSync(asked, "utf8")) : [];
+  writePrivate(asked, JSON.stringify({ subs: [...new Set([...subs, sub])] }));
+  return n;
 }
 
 /// A joined workspace's lock taken away on this machine, kept beside as <file>.reset-<time>, and the lock joining named

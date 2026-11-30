@@ -2503,8 +2503,9 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
       for (const e of chain) shown.add(hashOf(e));
       return Effect.succeed(took);
     }
-    const refused = answers.find((r) => r._tag === "Failure" && r.failure.status === 409);
-    return refused !== undefined && refused._tag === "Failure" ? Effect.fail(new CoreError("lock_refused", refused.failure.message, 409)) : Effect.succeed(0);
+    const refusedAt = answers.findIndex((r) => r._tag === "Failure" && r.failure.status === 409);
+    const refused = answers[refusedAt];
+    return refused !== undefined && refused._tag === "Failure" ? Effect.fail(personRefusal(inner, sub, at[refusedAt], refused.failure)) : Effect.succeed(0);
   };
   if (within === undefined) return Effect.flatMap(answering, decide);
   return Effect.flatMap(within.first(answering), (r): Effect.Effect<number | null | { later: Effect.Effect<number | null, CoreError> }, CoreError> =>

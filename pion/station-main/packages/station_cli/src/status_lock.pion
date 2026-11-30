@@ -70,8 +70,9 @@ pub fn reset_joined_lock(
 }
 
 /// Every chain of person `sub`'s own lock this station keeps set aside (1:1 with `station/src/cli.ts`
-/// `resetPersonChains`): `person-chains.json` as it was kept beside as `<file>.reset-<now_secs>`, the rest written back.
-/// The running station reads it again (`CloudStore::reload_person_chains_if_changed`). How many.
+/// `resetPersonChains`): asked of the station's own process, the chains' one writer (`station_cloud::person_resets_path`,
+/// `CloudStore::apply_person_resets`, as it runs or as it next starts), `person-chains.json` as it is now kept beside as
+/// `<file>.reset-<now_secs>`. How many of theirs it keeps; -1 where the request could not be written.
 pub fn reset_person_chains(data : String, sub : String, now_secs : Int64, ports : CliPorts) -> Int {
   let path = station_cloud::person_chains_path(data, sep=ports.sep)
   let raw = match (ports.cloud_fs.read_text)(path) {
@@ -79,43 +80,48 @@ pub fn reset_person_chains(data : String, sub : String, now_secs : Int64, ports 
     _ => return 0
   }
   let doc = station_cloud::read_person_chains_doc(data, ports.cloud_fs, sep=ports.sep)
-  let theirs : Map[String, Bool] = Map::new()
   let mut n = 0
-  let rest : Array[(String, Array[form::Json])] = []
   for i in 0..<doc.chains.length() {
-    let (g, es) = doc.chains[i]
+    let (_, es) = doc.chains[i]
     if es.length() > 0 && station_cloud::entry_ws(es[0]) == "person:" + sub {
-      theirs.set(g, true)
       n = n + 1
-    } else {
-      rest.push((g, es))
     }
   }
   if n == 0 {
     return 0
   }
-  let keep_others = fn(o : Option[form::Json]) -> Option[form::Json] {
-    match o {
-      Some(form::Json::Obj(fields)) => {
-        let out : Array[(String, form::Json)] = []
-        for i in 0..<fields.length() {
-          if !theirs.contains(fields[i].0) {
-            out.push(fields[i])
-          }
-        }
-        if out.length() == 0 { None } else { Some(form::Json::Obj(out)) }
-      }
-      other => other
+  // (a name of its own: two resets within a second keep both files as they were)
+  let mut beside = path + ".reset-" + now_secs.to_string()
+  let mut k = 1
+  while (ports.cloud_fs.exists)(beside) {
+    beside = path + ".reset-" + now_secs.to_string() + "-" + k.to_string()
+    k = k + 1
+  }
+  match (ports.cloud_fs.write_private_text)(beside, raw) {
+    Ok(_) => ()
+    Err(_) => return -1
+  }
+  let asked = station_cloud::person_resets_path(data, sep=ports.sep)
+  let subs = match (ports.cloud_fs.read_text)(asked) {
+    Ok(Some(t)) => station_cloud::person_resets_of(t)
+    _ => []
+  }
+  let mut has = false
+  for i in 0..<subs.length() {
+    if subs[i] == sub {
+      has = true
     }
   }
-  match (ports.cloud_fs.write_private_text)(path + ".reset-" + now_secs.to_string(), raw) {
-    Ok(_) => ()
-    Err(_) => return 0
+  if !has {
+    subs.push(sub)
   }
-  let next = station_cloud::PersonChainsDoc::{ chains: rest, heard: keep_others(doc.heard), aside: keep_others(doc.aside) }
-  match station_cloud::write_person_chains_doc(data, next, ports.cloud_fs, sep=ports.sep) {
+  let items : Array[form::Json] = []
+  for i in 0..<subs.length() {
+    items.push(form::Json::Str(subs[i]))
+  }
+  match (ports.cloud_fs.write_private_text)(asked, form::json_stringify(form::Json::Obj([("subs", form::Json::Arr(items))]))) {
     Ok(_) => n
-    Err(_) => 0
+    Err(_) => -1
   }
 }
 
@@ -162,6 +168,9 @@ pub fn lock_command_text(
     match person {
       Some(sub) => {
         let n = reset_person_chains(data, sub, now_secs, ports)
+        if n < 0 {
+          return "error: " + station_cloud::person_resets_path(data, sep=ports.sep) + " could not be written"
+        }
         let key = if n > 0 { "station.cli.lock.resetPerson" } else { "station.cli.lock.nonePerson" }
         return i18n.tr(i18n.lang, key, [("person", sub), ("n", n.to_string())])
       }

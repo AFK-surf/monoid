@@ -73,7 +73,8 @@ function keep(cloud: Cloud, w: string | null, ws: string, entries: Entry[], logs
   const chains = personChainsOf(cloud);
   for (const log of logs) {
     const sub = subOf(log);
-    if (sub !== null) chains.take(hashOf(log[0] as Entry), sub, log as Entry[], ws, true);
+    // (the state checked whole: its logs taken past CHAINS_A_PERSON too)
+    if (sub !== null) chains.take(hashOf(log[0] as Entry), sub, log as Entry[], ws, true, true);
   }
   cloud.takeBodies(w, bodies);
 }

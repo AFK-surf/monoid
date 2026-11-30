@@ -374,6 +374,7 @@ fn lock_http_take_person_chain(
   keep : Bool,
   now_secs : Double,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool],
+  uncapped : Bool = false,
 ) -> Result[(String, Array[form::Json], Bool, Array[station_cloud::OffChain], Bool), (Int, String)] {
   if incoming.length() == 0 {
     return Err((409, "chain: expected non-empty entry array"))
@@ -443,7 +444,7 @@ fn lock_http_take_person_chain(
   }
   let on_chosen = entries_all_on_chain(chosen, valid_entries)
   let mut cleared_dk = false
-  match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs) {
+  match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs, uncapped=uncapped) {
     Ok(_) => {
       // P1-1: Copy-on-write candidate snapshot -> persist FIRST -> swap ONLY on commit success.
       let dk_cand = device_keys.clone()
@@ -695,7 +696,8 @@ pub fn handle_whole_lock_root(
         let log_entries = logs_arr[li]
         match person_sub_of_entries(log_entries) {
           Some(psub) => {
-            let _ = lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared)
+            // (the state checked whole: its logs taken past PERSON_CHAINS_A_PERSON too, 1:1 with moved-pin.ts `keep`)
+            let _ = lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared, uncapped=true)
           }
           None => ()
         }

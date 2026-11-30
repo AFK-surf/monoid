@@ -121,15 +121,27 @@ test("planted locks of a person never push the one kept out: past the cap a new 
   assert.equal(kept.length, CHAINS_A_PERSON);
   // Another's lock is no part of it.
   assert.equal(lockPartRoute(cloud, "person", "POST", body({ chain: personal("bob").chain }), viewer("bob"))[0], 200);
-  // The step the refusal names: at the machine, carol's chains set aside, the file kept beside; bob's stay. The station
-  // reads the file anew (as its watch of the mesh directory does).
+  // The step the refusal names: at the machine, carol's chains set aside by the station's own process (as its watch of
+  // the mesh directory tells it was asked), the file as it was kept beside; bob's stay.
   const chains = personChainsOf(cloud);
   await chains.written();
   assert.match(lockCommand(data, "reset", undefined, "carol"), /carol/);
   assert.ok(readdirSync(join(data, "mesh")).some((f) => f.startsWith("person-chains.json.reset-")));
-  assert.equal(await chains.reload(), true);
+  assert.equal(await chains.applyResets(), CHAINS_A_PERSON);
   assert.deepEqual(chains.of("carol"), []);
   assert.equal(chains.of("bob").length, 1);
+  assert.ok(!readdirSync(join(data, "mesh")).includes("person-reset.json"), "the request let go of once applied");
+  assert.equal(new PersonChains(join(data, "mesh", "person-chains.json")).of("carol").length, 0, "written");
+  // Asked while the station was not running: applied as it next starts.
+  const offline = mkdtempSync(join(tmpdir(), "person-cap-off-"));
+  const before = new PersonChains(join(offline, "mesh", "person-chains.json"));
+  before.keep(held.genesis, held.chain, "w1");
+  await before.written();
+  assert.match(lockCommand(offline, "reset", undefined, "carol"), /carol/);
+  const started = new PersonChains(join(offline, "mesh", "person-chains.json"));
+  await new Promise((r) => setImmediate(r));
+  await started.applyResets();
+  assert.deepEqual(started.of("carol"), []);
   // Then a lock of carol's is taken again.
   assert.equal(lockPartRoute(cloud, "person", "POST", body({ chain: past.chain }), viewer("carol"))[0], 200);
   // None of a person's kept: said so.
@@ -259,4 +271,22 @@ test("a device refused for the lock is told its person's own lock, for a new one
   assert.equal(refusalOf(cloud, {}, "ee".repeat(32), new LockRefusal("x"), undefined, null).person, undefined);
   assert.equal(refusalOf(cloud, {}, "ee".repeat(32), new LockRefusal("x"), undefined, null).entries, undefined);
   assert.equal(refusalOf(cloud, {}, "ee".repeat(32), new LockRefusal("x"), undefined, "bob").person, undefined);
+});
+
+// A peer refusing one log as it keeps as many of that person's as it keeps refuses that log alone: the others after it,
+// and what follows them, are still brought level.
+test("a peer keeping as many of a person's locks as it keeps: that log alone not brought, the others still are", async () => {
+  const a = new PersonChains(null), b = new PersonChains(null);
+  for (let i = 0; i < CHAINS_A_PERSON; i++) {
+    const l = personal("carol");
+    b.keep(l.genesis, l.chain, "w1");
+  }
+  assert.equal(b.of("carol").length, CHAINS_A_PERSON);
+  const carol = personal("carol"), dan = personal("dan");
+  a.keep(carol.genesis, carol.chain, "w1");
+  a.keep(dan.genesis, dan.chain, "w1");
+  const toB = async (_peer: string, ws: string | null, request: any) => answerPerson(b, request, ws!) as any;
+  await personSyncWith(a, toB, "b", "w1");
+  assert.equal(b.kept(carol.genesis), null, "carol's past the cap not taken");
+  assert.equal(b.kept(dan.genesis)?.length, 1, "dan's brought all the same");
 });

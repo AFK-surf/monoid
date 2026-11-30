@@ -1396,7 +1396,7 @@ pub fn CloudStore::open(
   }
   let lock = read_lock(data, fs, ws=None, sep=sep, verify_fn=verify_fn)
   let pdoc = read_person_chains_doc(data, fs, sep=sep)
-  CloudStore::{
+  let store = CloudStore::{
     data: data,
     sep: sep,
     fs: fs,
@@ -1422,6 +1422,9 @@ pub fn CloudStore::open(
     last_cloud_raw: initial_cloud_raw,
     last_lock_raw: initial_lock_raw,
   }
+  // (a `lock reset --person` asked while the station was not running: applied as it starts)
+  let _ = store.apply_person_resets()
+  store
 }
 
 /// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
@@ -1651,26 +1654,101 @@ pub fn CloudStore::set_person_chains(self : CloudStore, chains : Array[(String, 
   self.person_chains = chains
 }
 
-/// The person chains read anew from `person-chains.json` where another process changed it (`stillfail lock reset
-/// --person` at the machine, 1:1 with `person-chains.ts` `reload`). Whether anything kept changed.
-pub fn CloudStore::reload_person_chains_if_changed(self : CloudStore) -> Bool {
-  let doc = read_person_chains_doc(self.data, self.fs, sep=self.sep)
-  let same = doc.chains.length() == self.person_chains.length() && {
-    let mut all = true
-    for i in 0..<doc.chains.length() {
-      if doc.chains[i].0 != self.person_chains[i].0 || doc.chains[i].1.length() != self.person_chains[i].1.length() {
-        all = false
+/// Where `stillfail lock reset --person` asks the station to set persons' chains aside (`{"subs": [...]}`), beside
+/// `person-chains.json` (1:1 with `person-chains.ts` `resetsPath`).
+pub fn person_resets_path(data : String, sep : String = "/") -> String {
+  nodepath::join(sep, [mesh_dir(data, sep=sep), "person-reset.json"])
+}
+
+/// The persons a reset request names (1:1 with `person-chains.ts` `resetsOf`).
+pub fn person_resets_of(text : String) -> Array[String] {
+  let out : Array[String] = []
+  match form::parse_json(text) {
+    Ok(j) => match form::json_field(Some(j), "subs") {
+      Some(form::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            form::Json::Str(s) => if s.length() > 0 { out.push(s) }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+fn person_json_without(o : Option[form::Json], gone : Map[String, Bool]) -> Option[form::Json] {
+  match o {
+    Some(form::Json::Obj(fields)) => {
+      let out : Array[(String, form::Json)] = []
+      for i in 0..<fields.length() {
+        if !gone.contains(fields[i].0) {
+          out.push(fields[i])
+        }
+      }
+      if out.length() == 0 { None } else { Some(form::Json::Obj(out)) }
+    }
+    other => other
+  }
+}
+
+/// The persons whose chains `stillfail lock reset --person` set aside at the machine, set aside by this process, the
+/// chains' one writer (1:1 with `person-chains.ts` `applyResets`): written, then the request let go of where it is
+/// still the one applied. At the start and as the mesh directory's watch tells it was written. How many chains.
+pub fn CloudStore::apply_person_resets(self : CloudStore) -> Int {
+  let at = person_resets_path(self.data, sep=self.sep)
+  let text = match (self.fs.read_text)(at) {
+    Ok(Some(t)) => t
+    _ => return 0
+  }
+  let subs = person_resets_of(text)
+  let gone : Map[String, Bool] = Map::new()
+  let kept : Array[(String, Array[form::Json])] = []
+  let mut n = 0
+  for i in 0..<self.person_chains.length() {
+    let (g, es) = self.person_chains[i]
+    let theirs = es.length() > 0 && {
+      let w = entry_ws(es[0])
+      let mut hit = false
+      for k in 0..<subs.length() {
+        if w == "person:" + subs[k] {
+          hit = true
+        }
+      }
+      hit
+    }
+    if theirs {
+      gone.set(g, true)
+      n = n + 1
+    } else {
+      kept.push((g, es))
+    }
+  }
+  if n > 0 {
+    let prev_chains = self.person_chains
+    let prev_heard = self.person_chains_heard
+    let prev_aside = self.person_chains_aside
+    self.person_chains = kept
+    self.person_chains_heard = person_json_without(prev_heard, gone)
+    self.person_chains_aside = person_json_without(prev_aside, gone)
+    match self.save_person_chains() {
+      Ok(_) => ()
+      Err(_) => {
+        self.person_chains = prev_chains
+        self.person_chains_heard = prev_heard
+        self.person_chains_aside = prev_aside
+        return 0
       }
     }
-    all
   }
-  if same {
-    return false
+  match (self.fs.read_text)(at) {
+    Ok(Some(t)) => if t == text { let _ = (self.fs.remove_file)(at) }
+    _ => ()
   }
-  self.person_chains = doc.chains
-  self.person_chains_heard = doc.heard
-  self.person_chains_aside = doc.aside
-  true
+  n
 }
 
 pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String] {
