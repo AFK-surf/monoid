@@ -196,12 +196,12 @@ fn rs_col_floors(col : String) -> Array[String] {
 }
 
 ///|
-/// Minimum formatted figure each column emits (`resources.ts` at zero), used as a row-independent baseline when
-/// scaling column floor slack down to fit narrow screens (`room - S8`) without coupling column widths to live ticks.
+/// Smallest typical figure each column emits (`resources.ts` at zero), used as a row-independent baseline when
+/// scaling floor slack down to fit narrow widths without coupling widths to live ticks.
 fn rs_col_min(col : String) -> String {
   match col {
     "cpu" => "0%"
-    "memory" => "0.0 MB"
+    "memory" => "0 B"
     "net" | "disk" => "0 B/s"
     _ => ""
   }
@@ -209,10 +209,11 @@ fn rs_col_min(col : String) -> String {
 
 ///|
 /// The layout of a table `room` wide (rs_layout's), its heads' words drawn `head` large and its figures' `figure` (a
-/// figure's digits tabular). When `room` cannot hold all column floors plus the end cell (e.g. a narrow phone at
-/// large font scale with all four columns active), the floor slack above each column's row-independent baseline
-/// (`max(head, rs_col_min)`) scales down to fit `room - S8` so floors stay invariant across live ticks and never
-/// themselves overflow the container, while outlier rows still widen their own column via `dmax`.
+/// figure's digits tabular). When `room` cannot hold all column floors plus the sorted column's share bar and the end
+/// cell (e.g. a 390pt phone with all four columns active), the floor slack above each column's row-independent baseline
+/// (`head_w`) scales down to fit `room - share_reserve - S8` so floors stay invariant across live ticks and shrink
+/// before the share bar is dropped; if an outlier row widens one column beyond its scaled floor, any remaining floor
+/// slack on other columns yields before `share` is dropped.
 fn rs_layout_of(
   room : Double,
   head : Double,
@@ -232,8 +233,6 @@ fn rs_layout_of(
     let name = @sf.t("web-main.resources.column." + col.0)
     let head_w = @ui.text_advance(if sorted { name + " ↓" } else { name }, size=head, weight=500).ceil() + pad
     let floor_weight = if sorted { 600 } else { 400 }
-    let min_adv = @ui.text_advance(rs_col_min(col.0), size=figure, weight=floor_weight, style=@hostapi.style_tabular)
-    let min_w = dmax(head_w, min_adv.ceil() + pad)
     let mut floor_adv = 0.0
     for sample in rs_col_floors(col.0) {
       floor_adv = dmax(floor_adv, @ui.text_advance(sample, size=figure, weight=floor_weight, style=@hostapi.style_tabular))
@@ -243,22 +242,34 @@ fn rs_layout_of(
       let weight = if sorted && r.1 { 600 } else { 400 }
       row_adv = dmax(row_adv, @ui.text_advance(text(r.0, col.1), size=figure, weight~, style=@hostapi.style_tabular))
     }
-    min_ws.push(min_w)
-    floor_ws.push(dmax(min_w, floor_adv.ceil() + pad))
+    min_ws.push(head_w)
+    floor_ws.push(dmax(head_w, floor_adv.ceil() + pad))
     row_ws.push(dmax(head_w, row_adv.ceil() + pad))
   }
+  let share_w = sp(S9) + sp(S2)
+  let sorted = columns.search_by(fn(col) { col.0 == by })
+  let share_reserve = if sorted is Some(_) { share_w } else { 0.0 }
   let min_sum = min_ws.fold(init=0.0, fn(s, w) { s + w })
   let floor_sum = floor_ws.fold(init=0.0, fn(s, w) { s + w })
   let want = floor_sum - min_sum
-  let budget = dmax(0.0, room - sp(S8) - min_sum)
-  let ratio = if want > 0.0 && floor_sum + sp(S8) > room { dmin(1.0, budget / want) } else { 1.0 }
-  let widths = Array::makei(columns.length(), fn(k) {
-    let scaled = min_ws[k] + (floor_ws[k] - min_ws[k]) * ratio
+  let budget = dmax(0.0, room - sp(S8) - share_reserve - min_sum)
+  let ratio = if want > 0.0 && floor_sum + share_reserve + sp(S8) > room { dmin(1.0, budget / want) } else { 1.0 }
+  let mut widths = Array::makei(columns.length(), fn(k) {
+    let scaled = min_ws[k] + ((floor_ws[k] - min_ws[k]) * ratio).floor()
     dmax(scaled, row_ws[k])
   })
-  let share_w = sp(S9) + sp(S2)
-  let sorted = columns.search_by(fn(col) { col.0 == by })
-  let figures = widths.fold(init=0.0, fn(s, w) { s + w }) + (if sorted is Some(_) { share_w } else { 0.0 })
+  // Never let floor slack drop the sorted column's share bar when the actual row widths fit alongside it.
+  if sorted is Some(_) && widths.fold(init=0.0, fn(s, w) { s + w }) + share_reserve + sp(S8) > room {
+    let row_sum = row_ws.fold(init=0.0, fn(s, w) { s + w })
+    if row_sum + share_reserve + sp(S8) <= room {
+      let slack_want = Array::makei(columns.length(), fn(k) { dmax(0.0, floor_ws[k] - row_ws[k]) })
+      let slack_sum = slack_want.fold(init=0.0, fn(s, w) { s + w })
+      let slack_budget = room - sp(S8) - share_reserve - row_sum
+      let r2 = if slack_sum > 0.0 { dmin(1.0, slack_budget / slack_sum) } else { 0.0 }
+      widths = Array::makei(columns.length(), fn(k) { row_ws[k] + (slack_want[k] * r2).floor() })
+    }
+  }
+  let figures = widths.fold(init=0.0, fn(s, w) { s + w }) + share_reserve
   let left = room - figures - sp(S8)
   let beside = left >= sp(rs_name_least) * names.to_double()
   let share = left >= 0.0

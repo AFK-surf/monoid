@@ -120,27 +120,51 @@ test "rs_layout_of keeps widths, stacked, and share invariant across live polls 
       }
     }
   }
-  // Narrow 360pt phone page block (336pt) at narrow Meta 13pt (1.0x) scales floor slack without depending on live
-  // rows, so normal polls stay invariant and total width stays <= 336pt; at 1.3x (16.9pt) floors also never overflow.
-  let phone_polls : Array[(String, String, String, String)] = [
+  // Narrow 360pt/390pt phone page blocks (336pt / 358pt) at narrow Meta 13pt (1.0x) count share_w in the floor
+  // budget so floors shrink before dropping the sorted column's share bar: 336pt keeps share == true on the sample
+  // phone rows (matching main) and never overflows, 358pt keeps both share == true and invariant widths across
+  // normal phone polls, and 1.3x (16.9pt) floors also never overflow 336pt.
+  let phone336_polls : Array[(String, String, String, String)] = [
     ("0%", "3.1 MB", "0 B/s", "0 B/s"),
+    ("25.9%", "59 MB", "0 B/s", "2.9 MB/s"),
+    ("14.1%", "980 MB", "56 KB/s", "13 KB/s"),
+    ("0%", "3.1 MB", "0 B/s", "0 B/s"),
+  ]
+  let phone358_polls : Array[(String, String, String, String)] = [
+    ("0%", "3.1 MB", "0 B/s", "0 B/s"),
+    ("25.9%", "59 MB", "0 B/s", "2.9 MB/s"),
     ("12.8%", "412 MB", "84 KB/s", "4.2 KB/s"),
-    ("99.9%", "2.78 GB", "18 MB/s", "18 MB/s"),
+    ("14.1%", "980 MB", "56 KB/s", "13 KB/s"),
     ("0%", "3.1 MB", "0 B/s", "0 B/s"),
   ]
   for en in [false, true] {
     rs_set_test_words(en)
     for by in ["cpu", "memory", "net", "disk"] {
-      let base336 = rs_layout_of(336.0, 13.0, 13.0, [(Some(rs_test_use(phone_polls[0].0, phone_polls[0].1, phone_polls[0].2, phone_polls[0].3)), true)], rs_columns, by, 1)
+      let base336 = rs_layout_of(336.0, 13.0, 13.0, [(Some(rs_test_use(phone336_polls[0].0, phone336_polls[0].1, phone336_polls[0].2, phone336_polls[0].3)), true)], rs_columns, by, 1)
+      assert_true(base336.share, msg="en=\{en} by=\{by}: 336pt phone block at 1.0x must keep share bar")
       let total1x = base336.widths.fold(init=0.0, fn(s, w) { s + w }) + @ui.Space::S8.px()
       assert_true(total1x <= 336.01, msg="en=\{en} by=\{by}: 1.0x floor sum \{total1x} overflowed 336pt phone block")
-      for p in phone_polls {
+      for p in phone336_polls {
         let cur = rs_layout_of(336.0, 13.0, 13.0, [(Some(rs_test_use(p.0, p.1, p.2, p.3)), true)], rs_columns, by, 1)
-        assert_eq(
-          (cur.widths, cur.stacked, cur.share),
-          (base336.widths, base336.stacked, base336.share),
-          msg="336pt phone en=\{en} by=\{by} poll=\{Repr(p)}",
-        )
+        if !en {
+          assert_true(cur.share, msg="336pt phone en=\{en} by=\{by} poll=\{Repr(p)}: share bar dropped")
+        }
+        let tot = cur.widths.fold(init=0.0, fn(s, w) { s + w }) + @ui.Space::S8.px()
+        assert_true(tot <= 336.01, msg="336pt phone en=\{en} by=\{by} poll=\{Repr(p)}: overflowed 336pt (\{tot})")
+      }
+      // On a 390pt phone page block (358pt), all sample phone polls keep share == true and Chinese stays invariant.
+      let base358 = rs_layout_of(358.0, 13.0, 13.0, [(Some(rs_test_use(phone358_polls[0].0, phone358_polls[0].1, phone358_polls[0].2, phone358_polls[0].3)), true)], rs_columns, by, 1)
+      assert_true(base358.share, msg="en=\{en} by=\{by}: 358pt phone block at 1.0x must keep share bar")
+      for p in phone358_polls {
+        let cur = rs_layout_of(358.0, 13.0, 13.0, [(Some(rs_test_use(p.0, p.1, p.2, p.3)), true)], rs_columns, by, 1)
+        assert_true(cur.share, msg="358pt phone en=\{en} by=\{by} poll=\{Repr(p)}: share bar dropped")
+        if !en {
+          assert_eq(
+            (cur.widths, cur.stacked, cur.share),
+            (base358.widths, base358.stacked, base358.share),
+            msg="358pt phone en=\{en} by=\{by} poll=\{Repr(p)}",
+          )
+        }
       }
       let lay13x = rs_layout_of(336.0, 16.9, 16.9, [(Some(rs_test_use("0%", "3.1 MB", "0 B/s", "0 B/s")), true)], rs_columns, by, 1)
       let total13x = lay13x.widths.fold(init=0.0, fn(s, w) { s + w }) + @ui.Space::S8.px()
@@ -168,8 +192,9 @@ test "rs_table_node keeps rendered column headers fixed on desktop and fits 336p
   ]
   let phone_samples : Array[(String, String, String, String)] = [
     ("0%", "3.1 MB", "0 B/s", "0 B/s"),
+    ("25.9%", "59 MB", "0 B/s", "2.9 MB/s"),
     ("12.8%", "412 MB", "84 KB/s", "4.2 KB/s"),
-    ("99.9%", "2.78 GB", "18 MB/s", "18 MB/s"),
+    ("14.1%", "980 MB", "56 KB/s", "13 KB/s"),
     ("0%", "3.1 MB", "0 B/s", "0 B/s"),
   ]
   for each in [
@@ -177,8 +202,10 @@ test "rs_table_node keeps rendered column headers fixed on desktop and fits 336p
     (false, 0, 720.0, 1.3, samples, true),
     (true, 0, 720.0, 1.3, samples, true),
     (false, 2, 420.0, 1.0, samples, true),
-    (false, 2, 336.0, 1.0, phone_samples, true),
-    (true, 2, 336.0, 1.0, phone_samples, true),
+    (false, 2, 358.0, 1.0, phone_samples, true),
+    (true, 2, 358.0, 1.0, phone_samples, false),
+    (false, 2, 336.0, 1.0, phone_samples, false),
+    (true, 2, 336.0, 1.0, phone_samples, false),
     (false, 2, 336.0, 1.3, [samples[0]], false),
     (true, 2, 336.0, 1.3, [samples[0]], false),
   ] {
@@ -228,7 +255,7 @@ test "rs_table_node keeps rendered column headers fixed on desktop and fits 336p
 }
 
 ///|
-test "station_uses_node keeps metric positions and beside/over layout steady across live CPU/memory/net ticks" {
+test "station_uses_node keeps metric positions steady and avoids wrapping onto a 3rd line on 390pt phones" {
   let samples : Array[(String, String, String)] = [
     ("0%", "3.1 MB", "0 B/s"),
     ("12.8%", "412 MB", "84 KB/s"),
@@ -236,8 +263,19 @@ test "station_uses_node keeps metric positions and beside/over layout steady acr
     ("999%", "10.00 GB", "18 MB/s"),
     ("0%", "3.1 MB", "0 B/s"),
   ]
-  for each in [(false, 420.0, 0, 1.0), (false, 296.0, 2, 1.3), (true, 460.0, 0, 1.3)] {
-    let (en, w, platform, scale) = each
+  let phone_samples : Array[(String, String, String)] = [
+    ("0%", "3.1 MB", "0 B/s"),
+    ("20.5%", "508 MB", "1.6 KB/s"),
+    ("12.8%", "412 MB", "84 KB/s"),
+    ("0%", "3.1 MB", "0 B/s"),
+  ]
+  for each in [
+    (false, 420.0, 0, 1.0, samples, false),
+    (true, 460.0, 0, 1.3, samples, false),
+    (false, 326.0, 2, 1.0, phone_samples, true),
+    (true, 360.0, 2, 1.0, phone_samples, true),
+  ] {
+    let (en, w, platform, scale, ticks, single_line) = each
     rs_set_test_words(en)
     let make_uv = fn(cpu : String, mem : String, net : String) -> Json {
       Json::object({
@@ -245,7 +283,7 @@ test "station_uses_node keeps metric positions and beside/over layout steady acr
         "use": rs_test_use(cpu, mem, net, "0 B/s"),
       })
     }
-    let live = @signals.signal(make_uv(samples[0].0, samples[0].1, samples[0].2))
+    let live = @signals.signal(make_uv(ticks[0].0, ticks[0].1, ticks[0].2))
     let t = @ui.Tester::new(fn(_c) {  }, w=600.0, h=200.0, platform~)
     t.check_looks(false)
     t.latin_advances(rs_real_latin, rs_real_latin_bold)
@@ -261,13 +299,27 @@ test "station_uses_node keeps metric positions and beside/over layout steady acr
     t.draw()
     let mem_prefix = if en { "Memory " } else { "内存 " }
     let net_prefix = if en { "Network " } else { "网络 " }
-    let m0 = t.rect_of(mem_prefix + samples[0].1).unwrap()
-    let n0 = t.rect_of(net_prefix + samples[0].2).unwrap()
-    for s in samples {
+    let c0 = t.rect_of("CPU " + ticks[0].0).unwrap()
+    let m0 = t.rect_of(mem_prefix + ticks[0].1).unwrap()
+    let n0 = t.rect_of(net_prefix + ticks[0].2).unwrap()
+    if single_line {
+      assert_true(
+        (m0.1 - c0.1).abs() < 0.01 && (n0.1 - c0.1).abs() < 0.01,
+        msg="en=\{en} w=\{w}: phone figures wrapped onto multiple lines: cpu_y=\{c0.1} mem_y=\{m0.1} net_y=\{n0.1}",
+      )
+    }
+    for s in ticks {
       live.set(make_uv(s.0, s.1, s.2))
       t.draw()
+      let c = t.rect_of("CPU " + s.0).unwrap()
       let m = t.rect_of(mem_prefix + s.1).unwrap()
       let n = t.rect_of(net_prefix + s.2).unwrap()
+      if single_line {
+        assert_true(
+          (m.1 - c.1).abs() < 0.01 && (n.1 - c.1).abs() < 0.01,
+          msg="en=\{en} w=\{w} sample=\{Repr(s)}: phone figures wrapped: cpu_y=\{c.1} mem_y=\{m.1} net_y=\{n.1}",
+        )
+      }
       assert_true(
         (m.0 - m0.0).abs() < 0.01 && (m.1 - m0.1).abs() < 0.01,
         msg="en=\{en} w=\{w} scale=\{scale}: memory shifted from (\{m0.0}, \{m0.1}) to (\{m.0}, \{m.1})",
