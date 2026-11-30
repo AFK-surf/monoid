@@ -108,44 +108,92 @@ jobs:
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Cache pinned Pion toolchain
-        uses: actions/cache@v4
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-ui-toolchain
-          key: pion-ui-toolchain-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Cache Pion CAS & git checkouts
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pion
-          key: pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-
-      - name: Build or restore pinned pionc
+      - name: Build pinned pionc (--release, cache miss only)
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
         run: |
+          set -eu
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
           if [ ! -x "$PREFIX/bin/pionc" ]; then
             PION_SRC="$RUNNER_TEMP/pion-src"
-            git clone --filter=blob:none --no-checkout https://github.com/AFK-surf/pion.git "$PION_SRC"
-            git -C "$PION_SRC" checkout "${{ steps.pin.outputs.pion_sha }}"
-            (cd "$PION_SRC" && bash scripts/install.sh --prefix "$PREFIX")
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            (cd "$PION_SRC" && sh scripts/build-release.sh)
+            cp "$PION_SRC/out/pionc_release" "$PION_SRC/out/pionc2"
+            (cd "$PION_SRC" && sh scripts/install.sh --prefix "$PREFIX" --no-bootstrap)
+            rm -rf "$PION_SRC"
           fi
+
+      - name: Save pinned Pion toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Configure Pion toolchain PATH
+        run: |
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
 
+      - name: Cache Pion git checkouts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v1-
+
+      - name: Cache Pion CAS
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+
       - name: Pion fmt, check, unit tests, wasm32 build & 4-FPS app_state/sf_smoke
         run: |
+          set -euo pipefail
+          "$PIONC" fetch pion/ui >/dev/null
+          "$PIONC" fetch pion/app >/dev/null
           "$PIONC" fmt --check pion/ui pion/app &
           PID_FMT=$!
-          "$PIONC" check --json pion/ui
-          "$PIONC" check --json pion/app
-          "$PIONC" test --json pion/ui
+          "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json" &
+          PID_CHK_UI=$!
+          "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json" &
+          PID_CHK_APP=$!
+          RC_FMT=0; RC_CHK_UI=0; RC_CHK_APP=0
+          wait "$PID_FMT" || RC_FMT=$?
+          wait "$PID_CHK_UI" || RC_CHK_UI=$?
+          wait "$PID_CHK_APP" || RC_CHK_APP=$?
+          cat "$RUNNER_TEMP/check_ui.json"
+          cat "$RUNNER_TEMP/check_app.json"
+          test "$RC_FMT" -eq 0 && test "$RC_CHK_UI" -eq 0 && test "$RC_CHK_APP" -eq 0
           "$PIONC" test --json pion/app
-          wait "$PID_FMT"
-          "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm"
-          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm"
+          "$PIONC" test --json pion/ui > "$RUNNER_TEMP/test_ui.json" &
+          PID_TEST_UI=$!
+          "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
+          PID_WASM_UI=$!
+          "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
+          PID_WASM_CORE=$!
+          RC_TEST_UI=0; RC_WASM_UI=0; RC_WASM_CORE=0
+          wait "$PID_TEST_UI" || RC_TEST_UI=$?
+          wait "$PID_WASM_UI" || RC_WASM_UI=$?
+          wait "$PID_WASM_CORE" || RC_WASM_CORE=$?
+          cat "$RUNNER_TEMP/test_ui.json"
+          test "$RC_TEST_UI" -eq 0 && test "$RC_WASM_UI" -eq 0 && test "$RC_WASM_CORE" -eq 0
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
@@ -195,38 +243,71 @@ jobs:
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Cache pinned Pion toolchain & mbt2pion binary
-        uses: actions/cache@v4
+      - name: Restore pinned Pion toolchain & mbt2pion binary
+        id: pilot-toolchain-cache
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-ui-toolchain
-          key: pion-ui-toolchain-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-pilot-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
           restore-keys: |
-            pion-ui-toolchain-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}
+            pion-ui-toolchain-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Cache Pion CAS & git checkouts
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pion
-          key: pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-
-      - name: Build or restore pinned pionc, mbt2pion, and mbt_compat
+      - name: Build pinned pionc & mbt2pion (--release, cache miss only)
+        if: steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
         run: |
+          set -eu
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          PION_SRC="$RUNNER_TEMP/pion-src"
-          git clone --filter=blob:none --no-checkout https://github.com/AFK-surf/pion.git "$PION_SRC"
-          git -C "$PION_SRC" checkout "${{ steps.pin.outputs.pion_sha }}"
-          if [ ! -x "$PREFIX/bin/pionc" ]; then
-            (cd "$PION_SRC" && bash scripts/install.sh --prefix "$PREFIX")
+          if [ ! -x "$PREFIX/bin/pionc" ] || [ ! -x "$PREFIX/bin/mbt2pion" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            if [ ! -x "$PREFIX/bin/pionc" ]; then
+              (cd "$PION_SRC" && sh scripts/build-release.sh)
+              cp "$PION_SRC/out/pionc_release" "$PION_SRC/out/pionc2"
+              (cd "$PION_SRC" && sh scripts/install.sh --prefix "$PREFIX" --no-bootstrap)
+            fi
+            if [ ! -x "$PREFIX/bin/mbt2pion" ]; then
+              "$PREFIX/bin/pionc" build --release "$PION_SRC/tools/mbt2pion_cli" -o "$PREFIX/bin/mbt2pion"
+            fi
+            rm -rf "$PION_SRC"
           fi
-          if [ ! -x "$PREFIX/bin/mbt2pion" ]; then
-            "$PREFIX/bin/pionc" build "$PION_SRC/tools/mbt2pion_cli" -o "$PREFIX/bin/mbt2pion"
-          fi
+
+      - name: Save pinned Pion toolchain & mbt2pion binary
+        if: steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-pilot-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Cache Pion git checkouts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v1-
+
+      - name: Cache Pion CAS
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Configure toolchain & resolve pinned invar checkout
+        run: |
+          set -eu
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           echo "MBT2PION_BIN=$PREFIX/bin/mbt2pion" >> "$GITHUB_ENV"
+          "$PREFIX/bin/pionc" --version
           "$PREFIX/bin/pionc" fetch pion/ui >/dev/null
+          "$PREFIX/bin/pionc" fetch pion/app >/dev/null
           INVAR_REV="$(sed -n 's/.*AFK-surf\/invar\.git.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/ui/pion.toml | head -n 1)"
           test "${#INVAR_REV}" -eq 40
           echo "INVAR_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV" >> "$GITHUB_ENV"

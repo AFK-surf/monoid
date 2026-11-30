@@ -15,7 +15,7 @@
 #   --mbt-compat <dir>         Path to `mbt_compat` package (defaults to $MBT_COMPAT_DIR if set)
 #   --package-manifest <path>  Optional package pion.toml for real Stage A.5 / Stage B check
 #   --dep <name=path>          Optional extra dependency (repeatable)
-#   --src-prefix <rel>         Repo-relative SourceLoc prefix (default: ui/src/controls)
+#   --src-prefix <rel>         Repo-relative SourceLoc prefix (default: src/controls@ui)
 #   --with-tests               Include *_test.mbt / *_wbtest.mbt
 #   --check                    Verify 100% full-byte equality (including headers) without modifying disk
 #   --no-fmt                   Skip `pionc fmt` pass
@@ -46,7 +46,7 @@ OVERLAY_DIR=""
 MBT_COMPAT_ARG="${MBT_COMPAT_DIR:-}"
 PKG_MANIFEST=""
 DEPS_LIST=""
-SRC_PREFIX="ui/src/controls"
+SRC_PREFIX="src/controls@ui"
 WITH_TESTS=""
 CHECK_FLAG=""
 NO_FMT=""
