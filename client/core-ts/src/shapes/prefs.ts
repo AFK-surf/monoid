@@ -323,6 +323,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["stationName", "String", { said: true }],
     ["session", opt("String")],
     ["thread", opt("u64")],
+    ["cardThread", opt("u64"), { doc: "For `wait` on an external-only chat (`thread` absent): the external origin thread holding the waiting card (`decision.dismiss`)." }],
     ["title", "String", { said: true }],
     ["what", "String", { said: true, doc: "Its row's state line without its lead (待处理 · , 需要你处理：, 出错：): what it asks, what it needs,\nwhy it stopped. (The line whole, `text`, stays the core's: no UI draws it, and 待处理 lists every chat that waits.)" }],
     ["seq", opt("u64"), { doc: "The waiting card's post (`decision.dismiss`), for `wait`; its last message (`chat.read`), for `done`." }],

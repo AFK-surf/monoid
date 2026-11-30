@@ -425,9 +425,10 @@ fn append_personal_comma_owners(
   known : Known,
   connects : Array[String],
   mine_of : Array[Json],
-) -> Unit raise {
+) -> Array[Json] raise {
   let seen_connects : Set[String] = Set::new()
   let seen_owners : Set[String] = Set::new()
+  let owners : Array[Json] = []
   for c in connects {
     if c == "" || c == "chat" || seen_connects.contains(c) {
       continue
@@ -441,7 +442,27 @@ fn append_personal_comma_owners(
     let p = known.creator(Json::string(owner))
     if !(p is Null) {
       mine_of.push(p)
+      owners.push(p)
     }
+  }
+  owners
+}
+
+///|
+/// When a personal Comma Task's creator has no workspace member email (e.g. a Router agent id) and the row belongs to
+/// a single personal Comma connect owner, fall back to that owner so `decisions.ts` routes unassigned cards & `need`
+/// to the owner instead of the agent.
+fn personal_comma_creator_fallback(creator : Json, comma_owners : Array[Json]) -> Json {
+  if creator is Object(_) {
+    match creator.value("email") {
+      Some(String(e)) if e != "" => return creator
+      _ => ()
+    }
+  }
+  if comma_owners.length() == 1 {
+    comma_owners[0]
+  } else {
+    creator
   }
 }
 
@@ -878,7 +899,8 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
       None => ()
     }
-    append_personal_comma_owners(known, comma_connects, mine_of)
+    let comma_owners = append_personal_comma_owners(known, comma_connects, mine_of)
+    row["creator"] = personal_comma_creator_fallback(creator, comma_owners)
     row["mineOf"] = Json::array(mine_of.filter(p => !(p is Null)))
     row["said"] = said_by.get(id.stringify()).unwrap_or(Json::null())
     row["archiveReminderDismissed"] = false
@@ -893,7 +915,22 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
     if known.client_keys.get(key) is Some(k) {
       row["clientKey"] = Json::string(k)
     }
-    let card = if !archived && carded_set.contains(id.stringify()) { card_view(db, id, names) } else { Json::null() }
+    // Priority: card(chat) > card(from) > need(chat) > need(from)
+    let mut card = if !archived && carded_set.contains(id.stringify()) { card_view(db, id, names) } else { Json::null() }
+    let mut from_names : Names? = None
+    if !(card is Object(_)) && !archived {
+      match from {
+        Some(f) => {
+          let fid = field(f.thread, "id")
+          if carded_set.contains(fid.stringify()) {
+            let fn_ = known.author_names_preloaded(db, field(f.thread, "surface"), f.sessions, all)
+            from_names = Some(fn_)
+            card = card_view(db, fid, fn_)
+          }
+        }
+        None => ()
+      }
+    }
     if card is Object(_) {
       let c = card.value("card").unwrap_or(Json::null())
       if c.value("type") == Some(Json::string("options")) {
@@ -907,7 +944,20 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       }
       row["card"] = card
     } else if !archived {
-      let need = need_view(db, id, agents, names)
+      let mut need = need_view(db, id, agents, names)
+      if need is Null {
+        match from {
+          Some(f) => {
+            let fid = field(f.thread, "id")
+            let fn_ = match from_names {
+              Some(v) => v
+              None => known.author_names_preloaded(db, field(f.thread, "surface"), f.sessions, all)
+            }
+            need = need_view(db, fid, agents, fn_)
+          }
+          None => ()
+        }
+      }
       if !(need is Null) {
         row["need"] = need
       }
@@ -1019,7 +1069,8 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       Some(f) => collect_thread_connects(f.thread, f.sessions, comma_connects)
       None => ()
     }
-    append_personal_comma_owners(known, comma_connects, mine_of)
+    let comma_owners = append_personal_comma_owners(known, comma_connects, mine_of)
+    let row_creator = personal_comma_creator_fallback(starter, comma_owners)
     let people_arr : Array[Json] = if ms.length() == 1 {
       if starter is Null { [] } else { [starter] }
     } else {
@@ -1045,7 +1096,7 @@ fn shared_rows(db : @sql.Db, known : Known, scope : Scope?, archived? : Bool = f
       "connect": if field(ax, "connect") == Json::string("chat") { Json::null() } else { field(ax, "connect") },
       "origin": origin,
       "people": Json::array(people_arr),
-      "creator": starter,
+      "creator": row_creator,
     }
     row["ws"] = field(ax, "ws")
     match from {

@@ -801,10 +801,19 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       }
       return out;
     };
+    const personalCommaCreatorFallback = (current: Json, commaOwners: readonly Json[]): Json => {
+      if (current !== null && typeof current === "object" && !Array.isArray(current)) {
+        const email = (current as Record<string, unknown>).email;
+        if (typeof email === "string" && email !== "") return current;
+      }
+      return commaOwners.length === 1 ? commaOwners[0]! : current;
+    };
     const commaConnects: string[] = [];
     collectThreadConnects(t, commaConnects);
     if (from !== null) collectThreadConnects(from, commaConnects);
-    row.mineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? []), ...personalCommaOwners(commaConnects)].filter((p) => p !== null);
+    const commaOwners = personalCommaOwners(commaConnects);
+    row.creator = personalCommaCreatorFallback(creator_, commaOwners);
+    row.mineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? []), ...commaOwners].filter((p) => p !== null);
     row.said = said;
     row.archiveReminderDismissed = false;
     // The decision looked at it (after its agent said all done) and found nothing left to do; with the review on, only
@@ -820,7 +829,13 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     const clientKey = s.clientKeys.get(String(key));
     if (clientKey !== undefined) row.clientKey = clientKey;
     // The card it waits on, if any, and whether the viewer dismissed it; an options card is its `decision` too.
-    const card = archived || names === null || !cardedSet.has(t.thread.id) ? null : cardView(api, t.thread.id, dismissed, names);
+    // Priority: card(chat) > card(from) > need(chat) > need(from)
+    let card = archived || names === null || !cardedSet.has(t.thread.id) ? null : cardView(api, t.thread.id, dismissed, names);
+    let fromNames: ReturnType<typeof authorNames> | null = null;
+    if (card === null && !archived && names !== null && from !== null && cardedSet.has(from.thread.id)) {
+      fromNames = authorNames(api, from.thread.id);
+      card = cardView(api, from.thread.id, dismissed, fromNames);
+    }
     if (card !== null) {
       if (field(card.card, "type") === "options") {
         const decision = swapRemove(card, "card");
@@ -830,7 +845,11 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       row.card = card;
     } else if (!archived && names !== null) {
       // With no card waiting: what an agent needs a person for all the same, the message that asks.
-      const need = needView(api, t.thread.id, agents, dismissed, names);
+      let need = needView(api, t.thread.id, agents, dismissed, names);
+      if (need === null && from !== null) {
+        const fn = fromNames ?? authorNames(api, from.thread.id);
+        need = needView(api, from.thread.id, agents, dismissed, fn);
+      }
       if (need !== null) row.need = need;
     }
     const list = answered.get(t.thread.id);
@@ -887,6 +906,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
         if (c !== "") commaConnects.push(c);
       }
     }
+    const commaOwners: Json[] = [];
     {
       const seenConnects = new Set<string>();
       const seenOwners = new Set<string>();
@@ -897,9 +917,19 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
         if (!owner || seenOwners.has(owner)) continue;
         seenOwners.add(owner);
         const p = creator(owner);
-        if (p !== null) mineOf.push(p);
+        if (p !== null) {
+          mineOf.push(p);
+          commaOwners.push(p);
+        }
       }
     }
+    const rowCreator = (() => {
+      if (starter !== null && typeof starter === "object" && !Array.isArray(starter)) {
+        const email = (starter as Record<string, unknown>).email;
+        if (typeof email === "string" && email !== "") return starter;
+      }
+      return commaOwners.length === 1 ? commaOwners[0]! : starter;
+    })();
     const peopleArr = ms.length === 1 ? (starter === null ? [] : [starter]) : from !== null && from.summary !== null && from.summary.people.length > 0 ? people(from.summary.people) : starter === null ? [] : [starter];
     const agentsArr = ms.map(agent);
     const row: Json = {
@@ -913,7 +943,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       connect: x.connect === STILLFAIL_CONNECT ? null : x.connect,
       origin: origin_,
       people: peopleArr,
-      creator: starter,
+      creator: rowCreator,
     };
     row.ws = x.ws;
     if (from?.thread.project !== undefined) row.project = from.thread.project;

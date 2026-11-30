@@ -323,6 +323,95 @@ test("shared_rows surfaces pending cards on external-only origin threads (thread
     assert.equal(row.card?.card?.login, "login-ext-1");
     assert.equal(row.card?.card?.assignee, "alice@example.com");
     assert.equal(row.card?.message?.thread, extThread.id);
+    assert.equal(row.creator?.email, "alice@example.com");
+
+    // Unassigned login card on external-only personal Comma thread falls back row.creator to owner;
+    // Loop 1 chatted session respects priority: card(chat) > card(from) > need(chat) > need(from),
+    // and closing a card on from.thread clears it on incremental scope read.
+    const sessUnassigned = `${connect}:TASK:200.000000`;
+    store.insertSession({
+      key: sessUnassigned,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessUnassigned,
+      ws: "w",
+      createdBy: `slack:${connect}:agent:router`,
+      createdAt: 1,
+      lastActiveAt: 2000,
+    } as Parameters<Store["insertSession"]>[0]);
+    const ext2 = store.openThread(`comma:${connect}`, "TASK", "200.000000", null, `slack:${connect}:agent:router`);
+    store.joinThread(ext2.id, sessUnassigned, connect);
+    const nUnassigned = (() => {
+      store.insertMessage({
+        ...newMessage(ext2.id, "3.000000", "agent", sessUnassigned, "Please sign in"),
+        at: now - 8_000,
+        declared: "need_help",
+        card: { type: "login", login: "login-ext-2" },
+      } as ReturnType<typeof newMessage>);
+      return Number(store.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(ext2.id)!.n);
+    })();
+
+    // Chatted session with BOTH a chat thread (having a need) and an external origin thread (having a card):
+    // card(from) must beat need(chat).
+    const sessDual = `${connect}:TASK:300.000000`;
+    store.insertSession({
+      key: sessDual,
+      connect,
+      runtime: "claude",
+      profile: "cc",
+      workspace: "/w",
+      token: sessDual,
+      ws: "w",
+      createdBy: `slack:${connect}:agent:router`,
+      createdAt: 1,
+      lastActiveAt: 3000,
+    } as Parameters<Store["insertSession"]>[0]);
+    const ext3 = store.openThread(`comma:${connect}`, "TASK", "300.000000", null, `slack:${connect}:agent:router`);
+    store.joinThread(ext3.id, sessDual, connect);
+    const chat3 = store.openThread("chat", "CHAT", "c-dual-3", "Dual task", `slack:${connect}:agent:router`);
+    store.joinThread(chat3.id, sessDual, "chat");
+    store.insertMessage({ ...newMessage(chat3.id, "4.000000", "agent", sessDual, "Waiting on chat need"), at: now - 7_000 });
+    store.db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need) VALUES ('t-dual','comma-ext:TASK:300.000000','input',?,?,'completed','block','need on chat')").run(now - 9_000, now - 6_000);
+    const nExt3 = (() => {
+      store.insertMessage({
+        ...newMessage(ext3.id, "5.000000", "agent", sessDual, "Login on external thread"),
+        at: now - 5_000,
+        declared: "need_help",
+        card: { type: "login", login: "login-ext-3" },
+      } as ReturnType<typeof newMessage>);
+      return Number(store.db.prepare("SELECT MAX(n) AS n FROM entries WHERE thread = ?").get(ext3.id)!.n);
+    })();
+
+    const prog2 = JSON.parse(await program.read("sharedOf", { sessions: null, threads: null }, "en"));
+    const work2 = JSON.parse(await worker.read("sharedOf", { sessions: null, threads: null }, "en"));
+    assert.deepEqual(prog2, work2);
+
+    const rowUnassigned = prog2.rows.find((r: any) => r.id === sessUnassigned);
+    assert.equal(rowUnassigned.creator?.email, "alice@example.com");
+    assert.equal(rowUnassigned.card?.card?.login, "login-ext-2");
+
+    const rowDual = prog2.rows.find((r: any) => r.thread === chat3.id);
+    assert.ok(rowDual, "chatted session row exists");
+    assert.equal(rowDual.creator?.email, "alice@example.com");
+    assert.equal(rowDual.card?.card?.login, "login-ext-3", "card(from) beats need(chat)");
+    assert.equal(rowDual.card?.message?.thread, ext3.id);
+    assert.equal(rowDual.need, undefined);
+
+    // Close external cards and verify incremental scope read by external thread updates both rows.
+    store.db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'alice@example.com', ?)").run(ext2.id, nUnassigned, now - 1_000);
+    store.db.prepare("INSERT INTO closed_cards (thread, n, viewer, at) VALUES (?, ?, 'alice@example.com', ?)").run(ext3.id, nExt3, now - 1_000);
+    store.db.prepare("DELETE FROM pending_cards WHERE thread IN (?, ?)").run(ext2.id, ext3.id);
+
+    const progScoped = JSON.parse(await program.read("sharedOf", { sessions: [], threads: [ext2.id, ext3.id] }, "en"));
+    const workScoped = JSON.parse(await worker.read("sharedOf", { sessions: [], threads: [ext2.id, ext3.id] }, "en"));
+    assert.deepEqual(progScoped, workScoped);
+    const scopedUnassigned = progScoped.rows.find((r: any) => r.id === sessUnassigned);
+    assert.equal(scopedUnassigned?.card, undefined);
+    const scopedDual = progScoped.rows.find((r: any) => r.thread === chat3.id);
+    assert.equal(scopedDual?.card, undefined);
+    assert.equal(scopedDual?.need?.message?.text, "Waiting on chat need", "falls back to need(chat) once card(from) closes");
   } finally {
     worker.close();
     program.close();

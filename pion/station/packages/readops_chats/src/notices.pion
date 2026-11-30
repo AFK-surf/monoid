@@ -355,9 +355,26 @@ pub fn notice(
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let refs : Array[base_codec::Json] = []
+  let comma_connects : Array[String] = []
+  match readops_core::field(t, "surface") {
+    base_codec::Json::Str(s) if s.starts_with("comma:") => {
+      let cid = s.slice(6, s.length())
+      if cid.length() > 0 {
+        comma_connects.push(cid)
+      }
+    }
+    _ => ()
+  }
   let t_cb = readops_core::field(t, "created_by")
   match t_cb {
     base_codec::Json::Null => ()
+    base_codec::Json::Str(s) => {
+      refs.push(t_cb)
+      let cid = slack_ref_connect(s)
+      if cid.length() > 0 {
+        comma_connects.push(cid)
+      }
+    }
     _ => refs.push(t_cb)
   }
   let tp = match thread_people(db, thread, readops_core::field(t, "surface")) {
@@ -376,9 +393,20 @@ pub fn notice(
     let s = readops_core::field(ts_rows[i], "session")
     match readops_core::one(db, "SELECT * FROM sessions WHERE key = ?", [s]) {
       Ok(Some(r)) => {
+        match readops_core::field(r, "connect") {
+          base_codec::Json::Str(c) if c.length() > 0 => comma_connects.push(c)
+          _ => ()
+        }
         let r_cb = readops_core::field(r, "created_by")
         match r_cb {
           base_codec::Json::Null => ()
+          base_codec::Json::Str(cs) => {
+            refs.push(r_cb)
+            let cid = slack_ref_connect(cs)
+            if cid.length() > 0 {
+              comma_connects.push(cid)
+            }
+          }
           _ => refs.push(r_cb)
         }
       }
@@ -404,6 +432,22 @@ pub fn notice(
           Some(base_codec::Json::Str(s)) => jscase::lower(s)
           _ => continue
         }
+        let is_excluded = match not_lower {
+          Some(ne) => ne == e
+          None => false
+        }
+        if is_excluded || seen.contains(e) {
+          continue
+        }
+        seen.set(e, true)
+        recipients.push(e)
+      }
+      let comma_owners = match personal_comma_owners_of(known, comma_connects) {
+        Ok(os) => os
+        Err(e) => return Err(e)
+      }
+      for i in 0..<comma_owners.length() {
+        let e = comma_owners[i]
         let is_excluded = match not_lower {
           Some(ne) => ne == e
           None => false
@@ -472,26 +516,128 @@ pub fn notice(
   )
 }
 
+fn slack_ref_connect(ref_ : String) -> String {
+  if !ref_.starts_with("slack:") {
+    return ""
+  }
+  let rest = ref_.slice(6, ref_.length())
+  let mut i = 0
+  while i < rest.length() {
+    if rest.slice(i, i + 1) == ":" {
+      if i > 0 && i < rest.length() - 1 {
+        return rest.slice(0, i)
+      }
+      return ""
+    }
+    i = i + 1
+  }
+  ""
+}
+
+fn personal_comma_owners_of(
+  known : readops_core::Known,
+  connects : Array[String],
+) -> Result[Array[String], readops_core::ReadError] {
+  let seen_connects : Map[String, Bool] = Map::new()
+  let seen_owners : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for i in 0..<connects.length() {
+    let cid = connects[i]
+    if cid.length() == 0 || seen_connects.contains(cid) {
+      continue
+    }
+    seen_connects.set(cid, true)
+    let owner = match known.personal_comma_owner(cid) {
+      Ok(o) => o
+      Err(e) => return Err(e)
+    }
+    if owner.length() == 0 {
+      continue
+    }
+    let lower = jscase::lower(owner)
+    if seen_owners.contains(lower) {
+      continue
+    }
+    seen_owners.set(lower, true)
+    out.push(lower)
+  }
+  Ok(out)
+}
+
 fn starter_of(
+  db : sql_db::Db,
   known : readops_core::Known,
   t : Map[String, base_codec::Json],
 ) -> Result[Option[String], readops_core::ReadError] {
   let cb = readops_core::field(t, "created_by")
   match cb {
-    base_codec::Json::Null => return Ok(None)
-    _ => ()
-  }
-  let people = match known.people(base_codec::json_arr([cb])) {
-    Ok(ps) => ps
-    Err(e) => return Err(e)
-  }
-  for i in 0..<people.length() {
-    match readops_core::json_val(people[i], "email") {
-      Some(base_codec::Json::Str(e)) => return Ok(Some(e))
-      _ => ()
+    base_codec::Json::Null => ()
+    _ => {
+      let people = match known.people(base_codec::json_arr([cb])) {
+        Ok(ps) => ps
+        Err(e) => return Err(e)
+      }
+      for i in 0..<people.length() {
+        match readops_core::json_val(people[i], "email") {
+          Some(base_codec::Json::Str(e)) => return Ok(Some(e))
+          _ => ()
+        }
+      }
     }
   }
-  Ok(None)
+  let connects : Array[String] = []
+  match readops_core::field(t, "surface") {
+    base_codec::Json::Str(s) if s.starts_with("comma:") => {
+      let cid = s.slice(6, s.length())
+      if cid.length() > 0 {
+        connects.push(cid)
+      }
+    }
+    _ => ()
+  }
+  match cb {
+    base_codec::Json::Str(s) => {
+      let cid = slack_ref_connect(s)
+      if cid.length() > 0 {
+        connects.push(cid)
+      }
+    }
+    _ => ()
+  }
+  let ts_rows = match db.all("SELECT session FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid", [readops_core::field(t, "id")]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  for i in 0..<ts_rows.length() {
+    match readops_core::one(db, "SELECT connect, created_by FROM sessions WHERE key = ?", [readops_core::field(ts_rows[i], "session")]) {
+      Ok(Some(r)) => {
+        match readops_core::field(r, "connect") {
+          base_codec::Json::Str(c) if c.length() > 0 => connects.push(c)
+          _ => ()
+        }
+        match readops_core::field(r, "created_by") {
+          base_codec::Json::Str(s) => {
+            let cid = slack_ref_connect(s)
+            if cid.length() > 0 {
+              connects.push(cid)
+            }
+          }
+          _ => ()
+        }
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  let owners = match personal_comma_owners_of(known, connects) {
+    Ok(os) => os
+    Err(e) => return Err(e)
+  }
+  if owners.length() == 1 {
+    Ok(Some(owners[0]))
+  } else {
+    Ok(None)
+  }
 }
 
 fn asked_of(
@@ -516,9 +662,9 @@ fn asked_of(
                 if readops_core::str_contains_sub(a, "@") {
                   return Ok(Some(a))
                 }
-                return starter_of(known, t)
+                return starter_of(db, known, t)
               }
-              _ => return starter_of(known, t)
+              _ => return starter_of(db, known, t)
             }
           }
         }
@@ -541,7 +687,7 @@ fn asked_of(
     Ok(None) => ()
     Err(e) => return Err(e)
   }
-  starter_of(known, t)
+  starter_of(db, known, t)
 }
 
 fn word_of(args : base_codec::Json, k : String) -> String {
@@ -797,7 +943,7 @@ pub fn said_notices(
   }
   match wrong {
     Some((n, what)) => {
-      match starter_of(known, t) {
+      match starter_of(db, known, t) {
         Ok(Some(starter)) => {
           match notice(db, known, untitled, id, n, session, "failed", "", what, None, only=Some(starter)) {
             Ok(Some(x)) => out.push(x)
