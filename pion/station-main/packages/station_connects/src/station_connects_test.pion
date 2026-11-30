@@ -1986,3 +1986,14 @@ test "comma_peer_from_frame distinguishes CFT vs personal Comma and updates Comm
   debug_assert(opt_str_eq(c.peer_info.tenant_name, Some("Acme Org")), "connector stored tenant_name")
   debug_assert(opt_str_eq(c.peer_info.group_name, Some("Core Swarm")), "connector stored group_name")
 }
+
+test "feishu proactive direct target validation and open_id send request (FB-87)" {
+  debug_assert(feishu_is_direct_target("ou_abc123"), "open_id accepted")
+  debug_assert(feishu_is_direct_target("alice@example.com"), "email accepted")
+  debug_assert(!feishu_is_direct_target("oc_group123"), "chat_id rejected")
+  debug_assert(!feishu_is_direct_target("oc_group123/om_1"), "thread address rejected")
+  debug_assert(!feishu_is_direct_target("ou_"), "empty open_id rejected")
+  let req = feishu_send_direct_message_request(FEISHU_OPEN_BASE, "tok", "ou_abc123", "post", "{}")
+  debug_assert(req.method == "POST", "method POST")
+  debug_assert(req.url == "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id", "open_id receive_id_type")
+}
