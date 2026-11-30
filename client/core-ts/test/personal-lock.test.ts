@@ -1015,8 +1015,6 @@ test("a station serving a valid lock of another genesis, self-signed, leaves a d
     assert.deepEqual(a.lock.entries(SUB), lockA);
     const signed = await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
     assert.equal(grantHolds(grantOf(signed), STATION, SUB, a.lock.chain(SUB)!.devices, NOW), 2_000_000_000);
-    // (told only: the person may join it by the code a device on it shows)
-    assert.deepEqual(a.lock.elsewhere(SUB), [forged]);
   } finally {
     a.runner.shutdown();
     m.runner.shutdown();
@@ -1042,32 +1040,6 @@ async function twoLocks() {
   return { a, b, lockA, lockB };
 }
 
-test("a device on a lock begun second, the stations keeping the first beside it: told so, nothing changed, and joining the first leaves the second in the same step", async () => {
-  const { a, b, lockA, lockB } = await twoLocks();
-  try {
-    await b.runner.run(b.lock.refresh(SUB));
-    assert.equal(b.lock.standing(SUB), "member", "nothing changed by itself");
-    assert.deepEqual(b.lock.entries(SUB), lockB);
-    assert.deepEqual(b.lock.elsewhere(SUB), [lockA], "told of the first");
-    assert.deepEqual(b.lock.elsewhereApprovers(SUB).map((d) => d.label), ["a"], "the devices to ask to join it: the first's");
-    // a's device approves it, the code checked (views/pair.ts `approvedNow`): b's device joins A, and B is left.
-    const bKey = await b.runner.run(b.lock.makeKey());
-    const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
-    await b.runner.run(b.lock.joined(SUB, whole, true));
-    assert.equal(b.lock.standing(SUB), "member");
-    assert.equal(b.lock.root(SUB), entryHash(lockA[0]!));
-    assert.equal(b.lock.elsewhere(SUB), null);
-    // Its station still keeping B: never taken again, nor told of.
-    await b.runner.run(b.lock.refresh(SUB));
-    assert.equal(b.lock.standing(SUB), "member");
-    assert.equal(b.lock.root(SUB), entryHash(lockA[0]!));
-    assert.equal(b.lock.elsewhere(SUB), null);
-  } finally {
-    a.runner.shutdown();
-    b.runner.shutdown();
-  }
-});
-
 test("a lock forgotten is never taken again: a read that still finds it gives the one to join", async () => {
   const { a, b } = await twoLocks();
   try {
@@ -1079,31 +1051,6 @@ test("a lock forgotten is never taken again: a read that still finds it gives th
   } finally {
     a.runner.shutdown();
     b.runner.shutdown();
-  }
-});
-
-test("a lock of another genesis told of changes nothing of who approves on the one pinned: approvers() as before, its own devices for the join alone", async () => {
-  const st = stations();
-  const a = device(cloud(), "a", st);
-  const c = device(cloud(), "c", st);
-  const m = device(cloud(), "m");
-  try {
-    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-    const cKey = await c.runner.run(c.lock.makeKey());
-    await a.runner.run(a.lock.addDevice(SUB, { key: cKey, id: c.id, label: "c" }, "why"));
-    await a.runner.run(a.lock.refresh(SUB));
-    assert.deepEqual(a.lock.approvers(SUB).map((d) => d.label), ["c"]);
-    await m.runner.run(m.lock.signGrant(SUB, body(), "why"));
-    const forged = m.lock.entries(SUB);
-    st.kept.set(JSON.stringify(forged[0]), forged);
-    await a.runner.run(a.lock.refresh(SUB));
-    assert.deepEqual(a.lock.elsewhere(SUB), [forged]);
-    assert.deepEqual(a.lock.approvers(SUB).map((d) => d.label), ["c"], "approvers() stays on the lock pinned");
-    assert.deepEqual(a.lock.elsewhereApprovers(SUB).map((d) => d.label), ["m"]);
-  } finally {
-    a.runner.shutdown();
-    c.runner.shutdown();
-    m.runner.shutdown();
   }
 });
 
@@ -1217,33 +1164,6 @@ test("a read of one station alone leaves what the last read of them all heard, i
   }
 });
 
-test("a join of the lock told of beside the one pinned, its answer lost on the way back: found where it was told, the cloud keeping none", async () => {
-  const stA = stations();
-  const stB = stations();
-  const a = device(cloud(), "a", stA);
-  const b = device(cloud(), "b", stB);
-  try {
-    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-    await b.runner.run(b.lock.signGrant(SUB, body(), "why"));
-    const rootA = entryHash(a.lock.entries(SUB)[0]!);
-    // a's device puts b's on A (its answer lost on the way back); b's station keeps A as it is now beside B.
-    const bKey = await b.runner.run(b.lock.makeKey());
-    const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
-    stB.kept.set(JSON.stringify(whole[0]), whole);
-    const found = await b.runner.run(b.lock.recoverJoined(SUB, new Set([rootA]), undefined, true));
-    assert.deepEqual(found, whole);
-    assert.equal(b.lock.root(SUB), rootA);
-    assert.equal(b.lock.standing(SUB), "member");
-    // (asked to join it here: the one pinned before left behind)
-    await b.runner.run(b.lock.refresh(SUB));
-    assert.equal(b.lock.root(SUB), rootA);
-    assert.equal(b.lock.elsewhere(SUB), null);
-  } finally {
-    a.runner.shutdown();
-    b.runner.shutdown();
-  }
-});
-
 // Rule 1: one snapshot per read of all the stations, written once, by the latest alone.
 test("a read of all the stations landing after a newer one: nothing of it taken, the one it saw not seen, none still heard", async () => {
   const lockA = (await (async () => {
@@ -1270,19 +1190,6 @@ test("a read of all the stations landing after a newer one: nothing of it taken,
     assert.equal(p.lock.heardNone(SUB), true, "the newer read's none stands");
   } finally {
     p.runner.shutdown();
-  }
-});
-
-test("a refusal heard (heardFrom) leaves what the last read of all the stations told of", async () => {
-  const { a, b, lockA } = await twoLocks();
-  try {
-    await b.runner.run(b.lock.refresh(SUB));
-    assert.deepEqual(b.lock.elsewhere(SUB), [lockA]);
-    await b.runner.run(b.lock.heardFrom(SUB, [b.lock.entries(SUB)]));
-    assert.deepEqual(b.lock.elsewhere(SUB), [lockA], "still told of");
-  } finally {
-    a.runner.shutdown();
-    b.runner.shutdown();
   }
 });
 
@@ -1315,51 +1222,77 @@ test("a read made while the person is asked to begin a lock: refused after the p
   }
 });
 
-// Rule 3: a join bound to whom it was dialled for: the root joined taken out of what was left behind.
-test("a lock left behind and joined again by a code: taken out of what was left, so a read keeps it pinned", async () => {
-  const { a, b, lockA, lockB } = await twoLocks();
+// The gate (`#mayBegin`): what it refuses.
+test("a read of all the stations begun and not answered yet: the one before it, which heard none, begins no lock", async () => {
+  const st = heldReads();
+  const p = device(cloud(), "p", st.at);
   try {
-    await b.runner.run(b.lock.forget(SUB, "why"));
-    await b.runner.run(b.lock.joined(SUB, lockB));
-    await b.runner.run(b.lock.refresh(SUB));
-    assert.equal(b.lock.root(SUB), entryHash(lockB[0]!), "B pinned still");
-    assert.equal(b.lock.standing(SUB), "member");
-    assert.deepEqual(b.lock.elsewhere(SUB), [lockA]);
+    const first = p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    st.answer(0, []);
+    await p.runner.run(Fiber.join(first));
+    assert.equal(p.lock.heardNone(SUB), true);
+    // A newer read begun (a station's event), its answer not in yet: what the older heard is no longer the latest.
+    p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    assert.equal(st.asked.length, 2);
+    assert.deepEqual(await failed(p, p.lock.begin(SUB, "why")), UNKNOWN());
+    assert.equal(p.lock.standing(SUB), "none", "nothing signed");
+    assert.equal(p.asks.n, 0, "refused before the person is asked");
   } finally {
-    a.runner.shutdown();
-    b.runner.shutdown();
+    p.runner.shutdown();
   }
 });
 
-// P2: the roots told of are capped fairly: one station's many forged roots do not push out one the others keep too.
-test("one station serving more forged roots than are told of: the root two stations keep is told of still", async () => {
-  const stX = stations();
-  const stY = stations();
-  const p = device(cloud(), "p", both(stX, stY));
-  const a = device(cloud(), "a");
+test("two locks begun at once on one device, the stations keeping none and then out of reach (the genesis kept by the cloud alone): one is signed, the other refused", async () => {
+  const st = stations();
+  const p = device(cloud(), "p", st);
   try {
-    await p.runner.run(p.lock.signGrant(SUB, body(), "why"));
-    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
-    const lockA = a.lock.entries(SUB);
-    for (let i = 0; i < 33; i++) {
-      const f = device(cloud(), String.fromCharCode(0x21 + i));
-      try {
-        await f.runner.run(f.lock.signGrant(SUB, body(), "why"));
-        const forged = f.lock.entries(SUB);
-        stX.kept.set(JSON.stringify(forged[0]), forged);
-      } finally {
-        f.runner.shutdown();
-      }
-    }
-    stX.kept.set(JSON.stringify(lockA[0]), lockA);
-    stY.kept.set(JSON.stringify(lockA[0]), lockA);
     await p.runner.run(p.lock.refresh(SUB));
-    const told = p.lock.elsewhere(SUB) ?? [];
-    assert.equal(told.length, 32, "capped");
-    assert.ok(told.some((c) => entryHash(c[0]!) === entryHash(lockA[0]!)), "A told of");
+    assert.equal(p.lock.heardNone(SUB), true);
+    st.say.up = false;
+    const one = p.runner.fork(Effect.result(p.lock.begin(SUB, "why")));
+    const two = p.runner.fork(Effect.result(p.lock.begin(SUB, "why")));
+    const [r1, r2] = await p.runner.run(Effect.all([Fiber.join(one), Fiber.join(two)]));
+    assert.deepEqual([r1, r2].map((r) => r._tag).sort(), ["Failure", "Success"]);
+    const refused = [r1, r2].find((r) => r._tag === "Failure");
+    assert.equal(refused?._tag === "Failure" ? refused.failure.code : null, "personal_unknown");
     assert.equal(p.lock.standing(SUB), "member");
+    assert.equal(p.lock.entries(SUB).length, 1, "one genesis");
   } finally {
     p.runner.shutdown();
+  }
+});
+
+test("a read of one station alone that it does not answer asks the cloud nothing", async () => {
+  const c = cloud();
+  const a = device(c, "a");
+  const st = heldReads(null);
+  const p = device(c, "p", st.at);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const asked = c.say.asked;
+    await p.runner.run(p.lock.refresh(SUB, STATION));
+    assert.equal(c.say.asked, asked, "the cloud not asked");
+    assert.equal(p.lock.standing(SUB), "none");
+    assert.equal(p.lock.heardNone(SUB), false);
+  } finally {
     a.runner.shutdown();
+    p.runner.shutdown();
+  }
+});
+
+test("a refusal that tells of a chain that does not hold: none heard counts no more", async () => {
+  const theirs = await anotherPersons();
+  const st = stations();
+  const p = device(cloud(), "p", st);
+  try {
+    await p.runner.run(p.lock.refresh(SUB));
+    assert.deepEqual([p.lock.heardNone(SUB), p.lock.heardNone(SUB, true)], [true, true]);
+    await p.runner.run(p.lock.heardFrom(SUB, [theirs]));
+    assert.deepEqual([p.lock.heardNone(SUB), p.lock.heardNone(SUB, true)], [false, false]);
+    assert.deepEqual(await failed(p, p.lock.begin(SUB, "why")), UNKNOWN());
+  } finally {
+    p.runner.shutdown();
   }
 });

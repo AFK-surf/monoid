@@ -6701,3 +6701,56 @@ test("a WAL whose genesis no station took, resumed where not every station answe
     a.runner.shutdown();
   }
 });
+
+test("a WAL kept: no other lock begun beside it, however none the stations keep", async () => {
+  const cluster = makeStationCluster();
+  const cloud = makeCloud();
+  const a = makeDevice("Mac A", 183, cluster, cloud);
+  try {
+    cluster.setOnline(false);
+    await a.runner.run(Effect.result(a.lock.beginBatch(ALICE, { ws: WS, devices: [], certs: {}, reason: "on" })));
+    assert.ok(a.lock.tofuWal(ALICE) !== null);
+    cluster.setOnline(true);
+    await a.runner.run(a.lock.refresh(ALICE));
+    assert.equal(a.lock.heardNone(ALICE), true);
+    await assert.rejects(
+      a.runner.run(a.lock.begin(ALICE, "why")),
+      (e: unknown) => e instanceof CoreError && e.code === "personal_unknown",
+    );
+    assert.equal(cluster.chains.size, 0, "nothing begun");
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
+test("a WAL resumed, a read made while its selected devices are checked again: refused before it is published", async () => {
+  const cluster = makeStationCluster();
+  const cloud = makeCloud();
+  const a = makeDevice("Mac A", 184, cluster, cloud);
+  const b = makeDevice("iPad B", 185, cluster, cloud);
+  try {
+    await b.runner.run(b.lock.refresh(ALICE));
+    const bSigner = await b.runner.run(Signer.make(b.host));
+    const bMeta = (await b.runner.run(b.lock.ensurePreReg(ALICE)))!;
+    const devices = [{ id: b.mesh.id, key: bMeta.key, label: "iPad B", sign_key: bSigner.id }];
+    const selected = [{ base: b.mesh.id, digest: "0".repeat(64), at: 1 }];
+    cluster.setOnline(false);
+    await a.runner.run(Effect.result(a.lock.beginBatch(ALICE, { ws: WS, devices, certs: {}, selected, reason: "on" })));
+    assert.ok(a.lock.tofuWal(ALICE) !== null);
+    cluster.setOnline(true);
+    let checks = 0;
+    await assert.rejects(
+      a.runner.run(a.lock.beginBatch(ALICE, {
+        ws: WS, devices, certs: {}, selected, reason: "on",
+        // (a station's event as the devices are checked: the lock read again)
+        beforeResumePublish: () => Effect.andThen(Effect.sync(() => void checks++), Effect.ignore(a.lock.refresh(ALICE))),
+      })),
+      (e: unknown) => e instanceof CoreError && e.code === "personal_unknown",
+    );
+    assert.equal(checks, 1, "refused after the devices were checked again");
+    assert.equal(cluster.chains.size, 0, "nothing published");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
