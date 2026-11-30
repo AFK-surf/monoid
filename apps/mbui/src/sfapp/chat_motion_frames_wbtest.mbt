@@ -475,9 +475,13 @@ fn mf_drawn_part_box(t : @ui.Tester, sub : String, whole? : Bool = false) -> (Do
     None => ()
   }
   if best_area == 1.0e18 {
+    // (not the viewer's own bubble: it holds a quote or file embedded in it with its words, the two parts this test
+    // holds apart, as one ground)
+    let own_bubble = @glass.neutral_bubble_glass(outgoing=true).solid
     for r in t.drawn_rects() {
       let (rx, ry, rw, rh, color) = r
       if (color & 0xFFL) >= 12L &&
+        color >> 8 != own_bubble >> 8 &&
         rw >= ww + 8.0 &&
         rh >= wh + 4.0 &&
         rw < 360.0 &&

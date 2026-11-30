@@ -96,10 +96,6 @@ pub fn liquid_message_bubble_glass(outgoing~ : Bool, accent? : Int64, tail? : Bo
 #callsite(autofill(loc))
 pub fn liquid_message_bubble_node(@view.View, (@view.View) -> Unit, outgoing~ : Bool, tail? : Bool, group? : BubbleGroup, accent? : Int64, interactive? : Bool, label? : String, on_press? : () -> Unit, loc~ : SourceLoc) -> @view.View
 
-pub fn liquid_neutral_bubble_decorate(@view.View, outgoing~ : Bool, () -> Bool, sharing? : Bool, strength? : () -> Double, max_w? : () -> Double?) -> @view.View
-
-pub fn liquid_neutral_bubble_glass(outgoing~ : Bool, tail? : Bool, spot? : (Double, Double)?, solid? : Int64, sharing? : Bool) -> @paint.Glass
-
 pub fn liquid_overlay_solid_edge() -> (Double, Int64)
 
 pub fn liquid_panel_glass(solid? : Int64) -> @paint.Glass
@@ -249,6 +245,10 @@ pub let merge_merged_gap : Double
 pub let merge_sat_size : Double
 
 pub let merge_separated_gap : Double
+
+pub fn neutral_bubble_decorate(@view.View, outgoing~ : Bool, () -> Bool, strength? : () -> Double, max_w? : () -> Double?) -> @view.View
+
+pub fn neutral_bubble_glass(outgoing~ : Bool, tail? : Bool, solid? : Int64) -> @paint.Glass
 
 pub fn over(Int64, Int64) -> Int64
 

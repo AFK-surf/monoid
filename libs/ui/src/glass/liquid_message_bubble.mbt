@@ -1,7 +1,8 @@
 // iOS 27 Liquid Glass iMessage-style message bubble recipe and interactive node component.
 // Uses single-layer `@paint.Glass::liquid` with integrated Apple C-hook SDF tail (`tail = 1` / `-1`),
 // symmetric 18pt Apple G² smooth corners matching `ChatKit.framework` (grouping via `tail` + 3pt spacing),
-// `InteractiveHighlight` touch-tracked GPU `spot` + elastic squeeze, and `MBUI_GLASS=solid` fallback.
+// `InteractiveHighlight` touch-tracked GPU `spot` + elastic squeeze, and `MBUI_GLASS=solid` fallback;
+// the neutral chat bubble (`neutral_bubble_glass`) is an opaque ground of the same shape, no glass.
 
 ///|
 /// Position of a bubble inside a consecutive same-speaker message group.
@@ -131,59 +132,17 @@ pub fn liquid_message_bubble_glass(
 }
 
 ///|
-/// Neutral liquid glass material recipe for a chat message bubble.
-/// Uses `adaptive=false` with high-opacity neutral tint (`col_a >= 0.46`, `col_ch <= 0.08`)
-/// so foreground text contrast remains deterministic on both light and dark surfaces.
-pub fn liquid_neutral_bubble_glass(
-  outgoing~ : Bool,
-  tail? : Bool = true,
-  spot? : (Double, Double)? = None,
-  solid? : Int64 = clear,
-  sharing? : Bool = false,
-) -> @paint.Glass {
-  let d = is_dark()
+/// Neutral chat message bubble ground: its shape (18pt corners, its tail) drawn in one opaque neutral colour on every
+/// glass material (Glass::ground), no liquid glass, frost or refraction, so its words read the same over anything.
+pub fn neutral_bubble_glass(outgoing~ : Bool, tail? : Bool = true, solid? : Int64 = clear) -> @paint.Glass {
   let sol = if solid != clear {
     solid
-  } else if d {
-    0x2D2E32FFL
+  } else if is_dark() {
+    0x292A2EFFL
   } else {
     0xEAE8E4FFL
   }
-  let tail_dir = if tail { if outgoing { 1 } else { -1 } } else { 0 }
-  if @ui.glass_material() == Frosted {
-    let frosted_tint = if d { 0x2E2F34D0L } else { 0xE1E0DDD7L }
-    return maybe_sharing(
-      @paint.Glass::frosted(
-        blur=14.0,
-        tint=frosted_tint,
-        solid=sol,
-        saturation=1.65,
-        rim_edge=0.0,
-        rim_lit=0.0,
-        rim_back=0.0,
-        tail=tail_dir,
-      ),
-      sharing,
-    )
-  }
-  let tint = if d { 0x2E2F34C8L } else { 0xDFDEDAD0L }
-  maybe_sharing(
-    @paint.Glass::liquid(
-      blur=2.0,
-      tint~,
-      solid=sol,
-      saturation=1.12,
-      rim=0.72,
-      bezel=15.0,
-      refraction=22.0,
-      chroma=0.05,
-      merge=0.0,
-      adaptive=false,
-      spot~,
-      tail=tail_dir,
-    ),
-    sharing,
-  )
+  @paint.Glass::ground(solid=sol, tail=if tail { if outgoing { 1 } else { -1 } } else { 0 })
 }
 
 ///|
@@ -278,20 +237,19 @@ pub fn liquid_message_bubble_node(
 }
 
 ///|
-/// Decorates `v` as a neutral liquid glass chat message bubble surface (18pt Apple G² smooth corners,
-/// optional tail, borderless Frosted mode, solid degradation, and continuous materialisation `strength`).
-/// When `max_w` is provided, binds `max_width` and `glass` together in a single reactive binding.
+/// Decorates `v` as a neutral chat message bubble (neutral_bubble_glass: 18pt corners, optional tail, opaque on every
+/// glass material) coming in by `strength` (0: none of it drawn, 1: all of it).
+/// When `max_w` is provided, binds `max_width` and its ground together in a single reactive binding.
 /// Returns `v` for chaining.
-pub fn liquid_neutral_bubble_decorate(
+pub fn neutral_bubble_decorate(
   v : @view.View,
   outgoing~ : Bool,
   tail : () -> Bool,
-  sharing? : Bool = true,
   strength? : () -> Double = fn() { 1.0 },
   max_w? : () -> Double?,
 ) -> @view.View {
   let glass_now = fn() {
-    let gl = liquid_neutral_bubble_glass(outgoing~, tail=tail(), sharing~)
+    let gl = neutral_bubble_glass(outgoing~, tail=tail())
     let s = strength()
     Some(if s < 0.999 { { ..gl, strength: s } } else { gl })
   }

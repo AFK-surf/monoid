@@ -790,7 +790,7 @@ fn Ctx::paint_glass(self : Ctx, n : Node, gl : Glass, alpha : Double) -> Unit {
     }
     return
   }
-  if glass_paint.solid {
+  if glass_paint.solid || gl.ground_only {
     if n.shadow > 0.0 {
       self.paint_shadow(n, alpha, false)
     }

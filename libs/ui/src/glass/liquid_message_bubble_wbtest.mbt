@@ -38,24 +38,21 @@ test "liquid_message_bubble_glass sets tail polarity and optical parameters" {
 }
 
 ///|
-test "liquid_neutral_bubble_glass uses deterministic non-adaptive neutral tint in light and dark" {
+test "neutral_bubble_glass is an opaque neutral ground with its tail in light and dark" {
   set_dark(Some(false))
-  let light_out = liquid_neutral_bubble_glass(outgoing=true, tail=true)
-  assert_eq(light_out.liquid, true)
-  assert_eq(light_out.adaptive, false)
+  let light_out = neutral_bubble_glass(outgoing=true, tail=true)
+  assert_eq(light_out.ground_only, true)
+  assert_eq(light_out.liquid, false)
   assert_eq(light_out.tail, 1)
-  assert_eq(light_out.tint, 0xDFDEDAD0L)
   assert_eq(light_out.solid, 0xEAE8E4FFL)
-  assert_eq(liquid_neutral_bubble_glass(outgoing=true, tail=false).tail, 0)
-  assert_eq(liquid_neutral_bubble_glass(outgoing=false, tail=true).tail, -1)
+  assert_eq(neutral_bubble_glass(outgoing=true, tail=false).tail, 0)
+  assert_eq(neutral_bubble_glass(outgoing=false, tail=true).tail, -1)
 
   set_dark(Some(true))
-  let dark_out = liquid_neutral_bubble_glass(outgoing=true, tail=true)
-  assert_eq(dark_out.liquid, true)
-  assert_eq(dark_out.adaptive, false)
+  let dark_out = neutral_bubble_glass(outgoing=true, tail=true)
+  assert_eq(dark_out.ground_only, true)
   assert_eq(dark_out.tail, 1)
-  assert_eq(dark_out.tint, 0x2E2F34C8L)
-  assert_eq(dark_out.solid, 0x2D2E32FFL)
+  assert_eq(dark_out.solid, 0x292A2EFFL)
   set_dark(None)
 }
 
@@ -122,39 +119,42 @@ test "liquid_message_bubble_node packs slot 23 tail markers in liquid mode and M
 }
 
 ///|
-test "liquid_neutral_bubble_glass in Frosted mode emits borderless kind==5 with tail and zero frosted_ring" {
-  let t = glass_case(false, false, fn(page) {
-    page.box(fn(b) {
-      b
-      .radius(Is(18.0))
-      .glass(By(fn() { Some(liquid_neutral_bubble_glass(outgoing=true, tail=true)) }))
-      .box(fn(w) { w.words(Is("Neutral frosted tail"), look=words_at(16.0)).ink(Is(0x1D1F21FFL)) |> ignore })
+test "neutral_bubble_glass draws one tailed opaque rect and no glass on every glass material" {
+  for named in [("liquid", @ui.GlassMaterial::Liquid), ("frosted", Frosted), ("solid", Solid)] {
+    let (name, material) = named
+    let t = glass_case(false, false, fn(page) {
+      page.box(fn(b) {
+        b
+        .radius(Is(18.0))
+        .glass(By(fn() { Some(neutral_bubble_glass(outgoing=true, tail=true)) }))
+        .box(fn(w) { w.words(Is("Neutral tail"), look=words_at(16.0)).ink(Is(0x1D1F21FFL)) |> ignore })
+        |> ignore
+      })
       |> ignore
     })
-    |> ignore
-  })
-  @ui.set_glass_material(Frosted)
-  t.run_for(glass_springs_out)
-  let insts = t.drawn_instances()
-  let audit = t.audit()
-  @ui.set_glass_material(Liquid)
-  set_dark(None)
-  let frosted_tails = insts.filter(fn(a) {
-    a.length() > 23 && a[5] == 5.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0
-  })
-  assert_eq(frosted_tails.length(), 1, msg="neutral bubble in Frosted mode must emit 1 tailed kind==5 instance")
-  let rings = insts.filter(fn(a) { a.length() > 6 && a[5] == 0.0 && a[6] == 0.5 })
-  assert_eq(rings.length(), 0, msg="neutral bubble in Frosted mode must emit zero frosted_ring borders")
-  assert_eq(audit, [])
+    @ui.set_glass_material(material)
+    t.run_for(glass_springs_out)
+    let insts = t.drawn_instances()
+    let audit = t.audit()
+    @ui.set_glass_material(Liquid)
+    set_dark(None)
+    let glass_insts = insts.filter(fn(a) { a.length() > 5 && (a[5] == 5.0 || a[5] == 6.0) })
+    assert_eq(glass_insts.length(), 0, msg="\{name}: the neutral bubble must emit no kind 5/6 glass")
+    let tails = insts.filter(fn(a) { a.length() > 23 && a[5] == 0.0 && a[4] == 18.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0 })
+    assert_eq(tails.length(), 1, msg="\{name}: the neutral bubble must emit 1 tailed kind==0 rect")
+    let rings = insts.filter(fn(a) { a.length() > 6 && a[5] == 0.0 && a[6] == 0.5 })
+    assert_eq(rings.length(), 0, msg="\{name}: the neutral bubble must emit no frosted ring")
+    assert_eq(audit, [])
+  }
 }
 
 ///|
-test "liquid_neutral_bubble_decorate under bones suppresses live glass and emits bone solid rect" {
+test "neutral_bubble_decorate under bones suppresses live glass and emits bone solid rect" {
   let t = glass_case(false, false, fn(page) {
     page.box(fn(host) {
       host.bones(Is(0xCCCCCCFFL)) |> ignore
       host.box(fn(b) {
-        liquid_neutral_bubble_decorate(b, outgoing=true, fn() { true }, sharing=true) |> ignore
+        neutral_bubble_decorate(b, outgoing=true, fn() { true }) |> ignore
         b.box(fn(w) { w.words(Is("Loading placeholder"), look=words_at(16.0)).ink(Is(0x1D1F21FFL)) |> ignore })
         |> ignore
       })
