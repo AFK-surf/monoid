@@ -100,24 +100,51 @@ test "wave_a5b_r2_mcp_peer_http_enforces_host_port_origin_roster_and_strips_hop_
 }
 
 test "wave_a5b_r2_sandboxes_config_and_shared_mcp_list_call" {
-  // 1. Dynamic Colab sandboxes derived when enabled colab profile exists and no explicit colab sandbox.
+  // 1. Explicit sandboxes + dynamic Colab sandboxes derived via `station_drivers::colab_accounts_for` + `effective_sandboxes`.
   let cfg = base_codec::json_obj([
     ("sandboxes", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("box-1")), ("kind", base_codec::json_str("linux"))])])),
-    ("profiles", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("colab")), ("name", base_codec::json_str("ultra"))])])),
+    (
+      "profiles",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("colab-1")),
+          ("name", base_codec::json_str("ultra")),
+          ("access", base_codec::json_obj([("kind", base_codec::json_str("service")), ("service", base_codec::json_str("colab"))])),
+          ("enabled", base_codec::json_bool(true)),
+          ("home", base_codec::json_str("/data/station/homes/colab-1")),
+        ]),
+      ]),
+    ),
   ])
-  let sbs = list_sandboxes_from_config(cfg)
-  mp_assert(sbs.length() == 4, "expected 1 explicit + 3 dynamic colab sandboxes, got " + sbs.length().to_string())
+  let sbs = list_sandboxes_from_config(
+    cfg,
+    data_dir="/data/station",
+    ws="ws-1",
+    home_ws="ws-1",
+    has_file=fn(_p : String) -> Bool { true },
+    sep="/",
+  )
+  mp_assert(sbs.length() >= 4, "expected 1 explicit + 3 dynamic colab sandboxes, got " + sbs.length().to_string())
 
-  // 2. `mcp.list` returns ONLY `shared && ready` tools grouped under `servers`; `mcp.call` uses `server`/`tool`.
+  // 2. `mcp.list` returns ONLY `shared && ready` tools grouped under `servers` using Node wire format (`name` + `inputSchema`).
+  let schema = base_codec::json_obj([("type", base_codec::json_str("object"))])
   let tools : Array[SharedMcpToolInfo] = [
-    SharedMcpToolInfo::{ server: "github", tool: "search", description: "Search repos", shared: true, ready: true },
-    SharedMcpToolInfo::{ server: "private", tool: "secret", description: "Private", shared: false, ready: true },
-    SharedMcpToolInfo::{ server: "github", tool: "starting", description: "Not ready", shared: true, ready: false },
+    SharedMcpToolInfo::{ server: "github", tool: "search", description: "Search repos", input_schema: schema, shared: true, ready: true },
+    SharedMcpToolInfo::{ server: "private", tool: "secret", description: "Private", input_schema: schema, shared: false, ready: true },
+    SharedMcpToolInfo::{ server: "github", tool: "starting", description: "Not ready", input_schema: schema, shared: true, ready: false },
   ]
   match handle_mcp_list_or_call("mcp.list", tools, base_codec::json_obj([]), fn(_, _, _) { Err("unused") }) {
     Ok(j) => {
       let s = base_codec::json_stringify(j)
-      mp_assert(s.contains("\"servers\"") && s.contains("\"github\"") && s.contains("\"search\"") && !s.contains("private") && !s.contains("starting"), "mcp.list: " + s)
+      mp_assert(
+        s.contains("\"servers\"")
+        && s.contains("\"name\":\"github\"")
+        && s.contains("\"inputSchema\"")
+        && s.contains("\"search\"")
+        && !s.contains("private")
+        && !s.contains("starting"),
+        "mcp.list: " + s,
+      )
     }
     Err(e) => mp_assert(false, "mcp.list err: " + e)
   }

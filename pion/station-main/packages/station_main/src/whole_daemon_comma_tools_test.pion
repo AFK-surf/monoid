@@ -164,12 +164,22 @@ test "wave_a5b_g5_comma_tools_all_13_ops_and_protected_path_isolation" {
 }
 
 test "wave_a5b_r2_p0_3_comma_tools_stat_parser_protect_roots_and_event_domain" {
-  // 1. Pipe-delimited `lstat_raw_err` format (`kind|size|is_dir|mtime_ms|dev|ino|mode`) parses accurately.
+  // 1. Pipe-delimited `lstat_raw_err` format: both POSIX 7-column and Windows 6-column parse accurately.
   match parse_comma_stat_raw("file|128|0|1700000000000|1|3|384") {
     Some(st) => {
-      ct_assert(st.kind == "file" && st.size == 128L && st.mtime_ms == 1700000000000L && st.mode == 384, "file stat mismatch")
+      ct_assert(st.kind == "file" && st.size == 128L && st.mtime_ms == 1700000000000L && st.mode == 384, "POSIX file stat mismatch")
     }
-    None => ct_assert(false, "file stat must parse")
+    None => ct_assert(false, "POSIX file stat must parse")
+  }
+  match parse_comma_stat_raw("file|256|0|1700000000000|1|3") {
+    Some(st) => {
+      ct_assert(st.kind == "file" && st.size == 256L && st.mode == 420, "Windows 6-column file stat mismatch")
+    }
+    None => ct_assert(false, "Windows 6-column file stat must parse")
+  }
+  match parse_comma_stat_raw("dir|0|0|1700000000000|1|3") {
+    Some(st) => ct_assert(st.kind == "dir" && st.mode == 493, "Windows 6-column dir stat mismatch")
+    None => ct_assert(false, "Windows 6-column dir stat must parse")
   }
   match parse_comma_stat_raw("link|12|0|1700000000000|1|3|511") {
     Some(st) => ct_assert(st.kind == "symlink", "link must map to symlink")
@@ -177,9 +187,8 @@ test "wave_a5b_r2_p0_3_comma_tools_stat_parser_protect_roots_and_event_domain" {
   }
   ct_assert(parse_comma_stat_raw("{\"kind\":\"file\"}") is None, "JSON must not parse as pipe-delimited stat")
 
-  // 2. `comma_tools_protect_roots` includes external profile homes outside `<data>`.
+  // 2. `comma_tools_protect_roots` includes loaded config_path, `$CODEX_HOME`, and external profile homes.
   let cfg = base_codec::json_obj([
-    ("configPath", base_codec::json_str("/etc/stillfail/config.json")),
     (
       "profiles",
       base_codec::json_arr([
@@ -188,18 +197,27 @@ test "wave_a5b_r2_p0_3_comma_tools_stat_parser_protect_roots_and_event_domain" {
       ]),
     ),
   ])
-  let roots = comma_tools_protect_roots("/data/station", cfg, "/home/lin", "/")
+  let roots = comma_tools_protect_roots(
+    "/data/station",
+    cfg,
+    "/home/lin",
+    "/",
+    config_path=Some("/etc/stillfail/config.json"),
+    codex_home_env=Some("/srv/custom-codex"),
+  )
   let mut has_ext_claude = false
   let mut has_ext_codex = false
   let mut has_cfg = false
+  let mut has_codex_env = false
   for i in 0..<roots.length() {
     if roots[i] == "/opt/ext-claude-home" { has_ext_claude = true }
     if roots[i] == "/opt/ext-codex-home" { has_ext_codex = true }
     if roots[i] == "/etc/stillfail/config.json" { has_cfg = true }
+    if roots[i] == "/srv/custom-codex" { has_codex_env = true }
   }
-  ct_assert(has_ext_claude && has_ext_codex && has_cfg, "protect_roots must cover configPath and external profile homes")
+  ct_assert(has_ext_claude && has_ext_codex && has_cfg && has_codex_env, "protect_roots must cover config_path, CODEX_HOME, and external profile homes")
 
-  // 3. `CommaToolsState::alloc_ev_id` uses `EventDomain::CommaTools` (slot 27) and `handle_sys_event` routes output & exit.
+  // 3. `CommaToolsState::alloc_ev_id` uses `EventDomain::CommaTools` (slot 27), and trailing stdout after `ProcExit` is preserved!
   let st = CommaToolsState::new()
   let ev1 = st.alloc_ev_id()
   let ev2 = st.alloc_ev_id()
@@ -220,8 +238,9 @@ test "wave_a5b_r2_p0_3_comma_tools_stat_parser_protect_roots_and_event_domain" {
   st.ev_to_proc.set(ev1, "p1")
   ct_assert(st.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout("hello\n".to_bytes())), "stdout event handled")
   ct_assert(st.handle_sys_event(ev1, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" })), "exit event handled")
+  ct_assert(st.handle_sys_event(ev1, station_sys::SysEvent::ProcStdout("tail\n".to_bytes())), "trailing stdout after ProcExit MUST be preserved")
   match st.processes.get("p1") {
-    Some(p) => ct_assert(p.total == 6 && p.exited && p.exit_code == Some(0), "process output/exit must update")
+    Some(p) => ct_assert(p.total == 11 && p.exited && p.exit_code == Some(0), "process trailing output/exit must update, total=" + p.total.to_string())
     None => ct_assert(false, "missing p1")
   }
 }

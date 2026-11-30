@@ -50,6 +50,7 @@ fn xs_ws_in(ws : String, list : Array[String]) -> Bool {
 
 /// Parses a `chat_shares` row (`session, shared, write, at`) into live vs lapsed workspaces
 /// using Node's 6-hour per-workspace idle expiry (`station/src/store/rows.ts:619-649`).
+/// Strictly matches Node `rows.ts:638`: ignores bare string entries in `shared`, only `{workspace}` objects count.
 pub fn xshare_parse_share_row(
   session : String,
   shared_raw : String,
@@ -63,13 +64,6 @@ pub fn xshare_parse_share_row(
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
       for j in 0..<xs.length() {
         match xs[j] {
-          base_codec::Json::Str(w) if w.length() > 0 => {
-            if now_ms - at_ms < XSHARE_IDLE_MS {
-              if !xs_ws_in(w, live) { live.push(w) }
-            } else {
-              if !xs_ws_in(w, lapsed) { lapsed.push(w) }
-            }
-          }
           base_codec::Json::Obj(_) => {
             let w = xs_str(xs[j], "workspace")
             if w.length() > 0 {
@@ -98,7 +92,7 @@ pub fn xshare_parse_share_row(
   }
 }
 
-/// Updates `used = now_ms` ONLY for entries in `chat_shares.shared` whose `workspace` is in `workspaces`.
+/// Updates `used = now_ms` ONLY for `{workspace}` object entries in `chat_shares.shared` whose `workspace` is in `workspaces`.
 pub fn xshare_update_shared_used_json(
   shared_raw : String,
   workspaces : Array[String],
@@ -109,14 +103,6 @@ pub fn xshare_update_shared_used_json(
       let out : Array[base_codec::Json] = []
       for i in 0..<xs.length() {
         match xs[i] {
-          base_codec::Json::Str(w) if xs_ws_in(w, workspaces) => {
-            out.push(
-              base_codec::json_obj([
-                ("workspace", base_codec::json_str(w)),
-                ("used", sql_db::int64_to_json(now_ms)),
-              ]),
-            )
-          }
           base_codec::Json::Obj(fs) => {
             let w = xs_str(xs[i], "workspace")
             if w.length() > 0 && xs_ws_in(w, workspaces) {
@@ -457,6 +443,60 @@ pub fn touch_xshare_chat_share_used_db(
   }
 }
 
+/// Resolves a raw `session.read`/`session.file`/`session.message`/`session.put` target
+/// (session key, chat link `.../chats/<key>` or `.../o/<ws>/<st>/<key>`, or `CHANNEL/THREAD_TS`)
+/// to canonical session key(s) matching `chat_shares.session` (`station/src/sessions/others.ts:194-215`).
+pub fn xshare_resolve_target_sessions(db : sql_db::Db, raw : String) -> Array[String] {
+  let trimmed = raw.trim()
+  if trimmed.length() == 0 {
+    return []
+  }
+  // Strip URL prefix if given as a chat link (`.../chats/<key>` or `.../o/<ws>/<st>/<key>`).
+  let candidate = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let parts = trimmed.split("/")
+    if parts.length() > 0 { parts[parts.length() - 1] } else { trimmed }
+  } else {
+    trimmed
+  }
+  // Check direct session key match first.
+  match db.all("SELECT key FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(candidate)]) {
+    Ok(rs) if rs.length() > 0 => return [candidate]
+    _ => ()
+  }
+  // Check `CHANNEL/THREAD_TS` thread address -> linked sessions via `threads` + `thread_sessions`.
+  let mut slash = -1
+  let bs = candidate.to_bytes()
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xFF) == 47 {
+      slash = i
+      break
+    }
+  }
+  if slash > 0 && slash + 1 < candidate.length() {
+    let ch = candidate.slice(0, slash)
+    let tts = candidate.slice(slash + 1, candidate.length())
+    match db.all(
+      "SELECT DISTINCT ts.session FROM threads t JOIN thread_sessions ts ON ts.thread = t.id WHERE t.channel = ?1 AND t.thread_ts = ?2",
+      [base_codec::json_str(ch), base_codec::json_str(tts)],
+    ) {
+      Ok(rs) if rs.length() > 0 => {
+        let out : Array[String] = []
+        for i in 0..<rs.length() {
+          match rs[i].get("session") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => out.push(s)
+            _ => ()
+          }
+        }
+        if out.length() > 0 {
+          return out
+        }
+      }
+      _ => ()
+    }
+  }
+  [candidate]
+}
+
 /// Production outside-workspace RPC entrypoint called from `whole_daemon_peer_rpc.pion`.
 pub fn handle_daemon_xshare_outside_rpc(
   ctx : DaemonCtx,
@@ -486,9 +526,13 @@ pub fn handle_daemon_xshare_outside_rpc(
     }
     return
   }
+  // Fail closed with transient EOF if xshare state cannot be read (NEVER fall back to empty `{}` and emit hard Refused).
   let state_j = match w17e4d_read_xshare_state_anchored(ctx.data, ctx.sep) {
     Ok(s) => s
-    Err(_) => base_codec::json_obj([])
+    Err(_) => {
+      ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
+      return
+    }
   }
   let now_ms = host_shim::wall_ms()
   let store = match st.core.store.require_open() {
@@ -505,10 +549,43 @@ pub fn handle_daemon_xshare_outside_rpc(
       return
     }
   }
+  // Resolve canonical session key(s) for `session.read`/`session.file`/`session.message`/`session.put`.
+  let raw_touched = xshare_touched_chats(req)
+  let resolved_req = if raw_touched.length() == 1 {
+    let resolved = xshare_resolve_target_sessions(store.db, raw_touched[0])
+    if resolved.length() == 1 && resolved[0] != raw_touched[0] {
+      let canon = resolved[0]
+      if method == "session.read" {
+        base_codec::json_obj([
+          ("method", base_codec::json_str(method)),
+          ("as", base_codec::json_str(xs_str(req, "as"))),
+          ("args", base_codec::json_obj([("chat", base_codec::json_str(canon))])),
+        ])
+      } else if method == "session.file" {
+        base_codec::json_obj([
+          ("method", base_codec::json_str(method)),
+          ("as", base_codec::json_str(xs_str(req, "as"))),
+          ("chat", base_codec::json_str(canon)),
+        ])
+      } else if method == "session.message" || method == "session.put" {
+        base_codec::json_obj([
+          ("method", base_codec::json_str(method)),
+          ("as", base_codec::json_str(xs_str(req, "as"))),
+          ("to", base_codec::json_str(canon)),
+        ])
+      } else {
+        req
+      }
+    } else {
+      req
+    }
+  } else {
+    req
+  }
   let touch_used = fn(chat_key : String, matched_ws : Array[String]) -> Unit {
     let _ = touch_xshare_chat_share_used_db(store.db, chat_key, matched_ws, now_ms)
   }
-  match xshare_authorize_outside_request(state_j, shares, auth.remote_id, req, now_ms, touch_used) {
+  match xshare_authorize_outside_request(state_j, shares, auth.remote_id, resolved_req, now_ms, touch_used) {
     XshareOutsideAuth::DescribeReply(j) => {
       let reply_b = station_mesh::encode_peer_answer_ok(j, false, v2_bytes)
       ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)

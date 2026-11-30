@@ -681,8 +681,8 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
       let db_ref = st.db
       self.store = Some(st)
       self.vault_store = Some(vs)
-      self.passwords.on_persist = Some(fn(r : WholePasswordReq) -> Unit {
-        let _ = save_password_request_sql(db_ref, r)
+      self.passwords.on_persist = Some(fn(r : WholePasswordReq) -> Result[Unit, String] {
+        save_password_request_sql(db_ref, r)
       })
       match self.passwords.load_requests_sql(db_ref) {
         Ok(_) => ()

@@ -1176,24 +1176,20 @@ pub fn mcp_handle_chat_create(
   }
   match cs_trim_nonempty(args, "preset") {
     Some(preset_name) => {
-      // Enforce owner rule (`station/src/sessions/opened.ts:300-303`):
-      // a preset has NO override privilege — reject if combined with explicit runtime/model/effort/speed/fast/context.
-      if runtime_arg.is_some()
-      || model_opt.is_some()
-      || effort_opt.is_some()
-      || speed_opt.is_some()
-      || fast_opt.is_some()
-      || context_opt.is_some() {
-        return station_tools::error_reply(
-          "preset cannot be combined with explicit runtime, model, effort, speed, fast, or context",
-        )
+      // Read workspace-scoped presets (`station/src/sessions/agent-home.ts` `workspaceAgentHomePath`,
+      // matching `whole_api_ops.pion:2015`): home workspace uses `<agent_home>/presets.json`,
+      // joined workspaces use `<agent_home>/workspaces/<ws>/presets.json`. NEVER fall back to `<data>/presets.json`.
+      let base_agent_home = match agents.agent_home_override {
+        Some(h) if h.length() > 0 => h
+        _ => nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "agent"])
       }
-      let ws_path = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "workspaces", caller_ws, "presets.json"])
-      let root_path = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "presets.json"])
-      let raw_opt = match (agents.jobs.fs.read_file)(ws_path) {
-        Some(r) => Some(r)
-        None => (agents.jobs.fs.read_file)(root_path)
+      let ws_home = match station_sessions::workspace_agent_home_path(base_agent_home, Some(caller_ws), Some(agents.config.home_ws)) {
+        Ok(p) => p
+        Err(e) => return station_tools::error_reply(e)
       }
+      let presets_path = nodepath::join(agents.jobs.fs.sep, [ws_home, "presets.json"])
+      let raw_opt = (agents.jobs.fs.read_file)(presets_path)
+      let want_lower = jscase::lower(preset_name)
       let mut found_preset : Option[base_codec::Json] = None
       match raw_opt {
         Some(raw) => match base_codec::json_parse(raw) {
@@ -1218,7 +1214,7 @@ pub fn mcp_handle_chat_create(
                 let p = items[pi]
                 let pid = match cs_trim_nonempty(p, "id") { Some(s) => s, None => "" }
                 let pnm = match cs_trim_nonempty(p, "name") { Some(s) => s, None => "" }
-                if (pid.length() > 0 && pid == preset_name) || (pnm.length() > 0 && pnm == preset_name) {
+                if (pid.length() > 0 && pid == preset_name) || (pnm.length() > 0 && jscase::lower(pnm) == want_lower) {
                   if pid.length() == 0 || !gone_ids.contains(pid) {
                     found_preset = Some(p)
                     break
@@ -1240,12 +1236,36 @@ pub fn mcp_handle_chat_create(
       }
       match found_preset {
         Some(pj) => {
+          let pname = match cs_trim_nonempty(pj, "name") { Some(s) => s, None => preset_name }
+          // Reject presets with `dirs` or `instructions` until `presetCopy` propagation is wired (never silently drop!).
+          let has_dirs = match base_codec::json_get(pj, "dirs") {
+            Some(base_codec::Json::Arr(a)) => a.length() > 0
+            _ => false
+          }
+          let has_instructions = cs_trim_nonempty(pj, "instructions").is_some()
+          if has_dirs || has_instructions {
+            return station_tools::error_reply(
+              "preset " + pname + " defines dirs/instructions (presetCopy propagation is not yet wired on the Pion engine)",
+            )
+          }
+          // Enforce owner rule (`station/src/sessions/opened.ts:301`):
+          // ONLY when the preset defines `model` does it forbid explicit runtime/model/effort/speed/fast/context.
           let m_obj = match base_codec::json_get(pj, "model") {
             Some(base_codec::Json::Obj(_)) => base_codec::json_get(pj, "model")
             _ => None
           }
           match m_obj {
             Some(mo) => {
+              if runtime_arg.is_some()
+              || model_opt.is_some()
+              || effort_opt.is_some()
+              || speed_opt.is_some()
+              || fast_opt.is_some()
+              || context_opt.is_some() {
+                return station_tools::error_reply(
+                  "the preset " + pname + " specifies its own model configuration: leave runtime, model, effort, fast, speed and context out, or omit preset",
+                )
+              }
               match cs_trim_nonempty(mo, "runtime") { Some(rt) => eff_runtime = rt, None => () }
               model_opt = cs_trim_nonempty(mo, "model")
               effort_opt = cs_trim_nonempty(mo, "effort")
@@ -1253,19 +1273,47 @@ pub fn mcp_handle_chat_create(
               fast_opt = cs_bool(mo, "fast")
               context_opt = ps_i64(mo, "context")
             }
-            None => {
-              match cs_trim_nonempty(pj, "runtime") { Some(rt) => eff_runtime = rt, None => () }
-              model_opt = cs_trim_nonempty(pj, "model")
-              effort_opt = cs_trim_nonempty(pj, "effort")
-              speed_opt = cs_trim_nonempty(pj, "speed")
-              fast_opt = cs_bool(pj, "fast")
-              context_opt = ps_i64(pj, "context")
+            None => ()
+          }
+          // Validate `stations[]` binding (`opened.ts:304,312-316`):
+          // single station auto-selects when caller omitted `station`; explicit `station` must be in `stations[]`.
+          let binds_to : Array[String] = []
+          match base_codec::json_get(pj, "stations") {
+            Some(base_codec::Json::Arr(sarr)) => {
+              for si in 0..<sarr.length() {
+                match sarr[si] {
+                  base_codec::Json::Str(s) if s.trim().length() > 0 => binds_to.push(s.trim())
+                  _ => ()
+                }
+              }
+            }
+            _ => match cs_trim_nonempty(pj, "station") {
+              Some(st_p) => binds_to.push(st_p)
+              None => ()
             }
           }
-          if station_arg.length() == 0 {
-            match cs_trim_nonempty(pj, "station") {
-              Some(st_p) => station_arg = st_p
-              None => ()
+          if binds_to.length() > 0 {
+            if station_arg.length() == 0 {
+              if binds_to.length() == 1 {
+                station_arg = binds_to[0]
+              } else {
+                return station_tools::error_reply(
+                  "the preset " + pname + " opens its chats only on stations " + binds_to.join(", ") + ": name one of them as station",
+                )
+              }
+            } else {
+              let mut allowed = false
+              for bi in 0..<binds_to.length() {
+                if binds_to[bi] == station_arg {
+                  allowed = true
+                  break
+                }
+              }
+              if !allowed {
+                return station_tools::error_reply(
+                  "the preset " + pname + " opens its chats only on station(s) " + binds_to.join(", ") + ": name one of them as station",
+                )
+              }
             }
           }
         }

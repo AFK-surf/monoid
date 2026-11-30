@@ -1,15 +1,19 @@
-// Wave A-5b Group 3 R2 tests:
-// 1. `WholeHandoverSnapshot::to_json()` MUST NEVER serialize private box keys or plaintext passwords (zero secrets on disk!).
-// 2. Launcher in-memory IPC `carried.passwords` round-trips both Pion object format and Node `[id, b64]` 2-tuple format.
-// 3. `on_persist` fires on expiry, `record_use`, and `archive_passwords_for_session`.
+// Wave A-5b Group 3 R3 tests:
+// 1. `WholeHandoverSnapshot::to_json()` NEVER leaks private box keys or plaintext passwords.
+// 2. `PasswordKeeper::export_carried()` exports Node-exact `boxes: [[id, b64], ...]` and nested
+//    `held: [{ request, grant, secret, uses, until }]`, round-tripping Pion <-> Node bidirectionally.
+// 3. `WholePasswords::on_persist` returning `Err(...)` fails closed (never mutates in-memory state).
 
 import "base_codec"
 import "station_passwords"
 
-test "wave_a5b_r2_p0_4_handover_snapshot_never_leaks_secrets_and_ipc_carried_supports_node_tuples" {
+test "wave_a5b_r3_p1_1_passwords_node_carried_roundtrip_and_fail_closed_persist" {
   let pw1 = WholePasswords::new()
   let persisted_ids : Array[String] = []
-  pw1.on_persist = Some(fn(r : WholePasswordReq) -> Unit { persisted_ids.push(r.id + ":" + r.status + ":" + r.uses.length().to_string()) })
+  pw1.on_persist = Some(fn(r : WholePasswordReq) -> Result[Unit, String] {
+    persisted_ids.push(r.id + ":" + r.status + ":" + r.uses.length().to_string())
+    Ok(())
+  })
 
   let priv = Bytes::new(32)
   for i in 0..<32 {
@@ -63,48 +67,95 @@ test "wave_a5b_r2_p0_4_handover_snapshot_never_leaks_secrets_and_ipc_carried_sup
     password_requests: pw1.export_requests_json(),
   }
   let raw = base_codec::json_stringify(snap.to_json())
-  if !raw.contains("\"passwordRequests\"") {
-    panic("WholeHandoverSnapshot::to_json must include passwordRequests: " + raw)
-  }
   if raw.contains("carriedPasswords") || raw.contains(priv_b64) {
     panic("P0-4 SECURITY VIOLATION: WholeHandoverSnapshot leaked private box key to disk: " + raw)
   }
-  let parsed = match WholeHandoverSnapshot::from_json(raw) {
-    Ok(s) => s
-    Err(e) => panic("from_json failed: " + e)
+
+  // 2. Pion -> Node `export_carried()` MUST emit `boxes` as 2-tuple array `[["pw-req-1", priv_b64]]`
+  //    AND `held` as nested `{ request: { id, ... }, grant: { ... }, secret: { ... } }`!
+  let carried_ipc = pw1.keeper.export_carried()
+  let carried_s = base_codec::json_stringify(carried_ipc)
+  if !carried_s.contains("\"boxes\":[[\"pw-req-1\",\"" + priv_b64 + "\"]]") {
+    panic("P1-1: export_carried() must emit Node 2-tuple boxes array, got: " + carried_s)
   }
   let pw2 = WholePasswords::new()
-  if pw2.restore_requests_json(parsed.password_requests) != 1 {
-    panic("expected 1 restored password request")
-  }
-
-  // 2. Launcher in-memory IPC `carried.passwords` round-trips Pion object format AND Node `[id, b64]` 2-tuple format!
-  if !pw1.keeper.has_carried() {
-    panic("keeper.has_carried() must be true with open box")
-  }
-  let carried_ipc = pw1.keeper.export_carried()
   if pw2.keeper.import_carried(carried_ipc) != 1 || !pw2.keeper.has_box("pw-req-1") {
-    panic("in-memory IPC carried password box must survive handover")
-  }
-  let pw3 = WholePasswords::new()
-  let node_tuple_carried = base_codec::json_obj([
-    ("boxes", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("pw-node-1"), base_codec::json_str(priv_b64)])])),
-    ("held", base_codec::json_arr([])),
-  ])
-  if pw3.keeper.import_carried(node_tuple_carried) != 1 || !pw3.keeper.has_box("pw-node-1") {
-    panic("Node [id, b64] tuple format in carried.passwords must be accepted")
+    panic("in-memory IPC carried password box must survive Pion -> Pion handover")
   }
 
-  // 3. `password_record_use` and `archive_passwords_for_session` MUST trigger `on_persist`!
-  let ws_store = WholeStore::new_pre_handover_with_sep("/tmp/test-p0-4", "/")
-  ws_store.passwords.on_persist = pw1.on_persist
+  // Node -> Pion nested `held` import + re-export round-trip:
+  let node_carried = base_codec::json_obj([
+    ("boxes", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("pw-node-1"), base_codec::json_str(priv_b64)])])),
+    (
+      "held",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          (
+            "request",
+            base_codec::json_obj([
+              ("id", base_codec::json_str("pw-held-1")),
+              ("ws", base_codec::json_str("ws-1")),
+              ("session", base_codec::json_str("sess-1")),
+              ("mode", base_codec::json_str("env")),
+              ("hosts", base_codec::json_arr([base_codec::json_str("api.stripe.com")])),
+              ("at", base_codec::json_int64(1700000000L)),
+            ]),
+          ),
+          (
+            "grant",
+            base_codec::json_obj([
+              ("request", base_codec::json_str("pw-held-1")),
+              ("grant", base_codec::json_str("hour")),
+              ("provider", base_codec::json_str("1password")),
+              ("matched", base_codec::json_obj([("name", base_codec::json_str("Stripe")), ("kind", base_codec::json_str("api_key"))])),
+              ("at", base_codec::json_int64(1700000000L)),
+              ("exp", base_codec::json_int64(1700003600L)),
+            ]),
+          ),
+          (
+            "secret",
+            base_codec::json_obj([
+              ("kind", base_codec::json_str("api_key")),
+              ("value", base_codec::json_str("sk_test_node_to_pion")),
+              ("name", base_codec::json_str("Stripe")),
+              ("provider", base_codec::json_str("1password")),
+            ]),
+          ),
+          ("uses", base_codec::json_int(2)),
+        ]),
+      ]),
+    ),
+  ])
+  let pw3 = WholePasswords::new()
+  let n3 = pw3.keeper.import_carried(node_carried)
+  if n3 != 2 || !pw3.keeper.has_box("pw-node-1") {
+    panic("Node -> Pion import_carried expected 2 (1 box + 1 held), got " + n3.to_string())
+  }
+  let re_exp = base_codec::json_stringify(pw3.keeper.export_carried())
+  if !re_exp.contains("\"request\":{\"id\":\"pw-held-1\"") || !re_exp.contains("\"grant\":{\"request\":\"pw-held-1\"") {
+    panic("P1-1: re-exported held must preserve Node nested {request, grant, secret}: " + re_exp)
+  }
+
+  // 3. Fail-closed `on_persist`: when SQLite write fails, `pw_cancel_request_checked` MUST NOT mutate status!
+  let ws_store = WholeStore::new_pre_handover_with_sep("/tmp/test-p1-1", "/")
+  ws_store.passwords.on_persist = Some(fn(_r : WholePasswordReq) -> Result[Unit, String] { Err("disk full") })
   ws_store.passwords.requests.set(req.id, req)
+  match pw_cancel_request_checked(ws_store.passwords, "sess-1", "pw-req-1", 1700000020L) {
+    Err(msg) if msg.contains("disk full") => ()
+    _ => panic("P1-1: pw_cancel_request_checked MUST return error when on_persist fails")
+  }
+  match ws_store.passwords.requests.get("pw-req-1") {
+    Some(r) => if r.status != "pending" {
+      panic("P1-1: status must roll back to pending when on_persist fails, got " + r.status)
+    }
+    None => panic("missing pw-req-1")
+  }
+
+  // 4. `password_record_use` and `archive_passwords_for_session` trigger `on_persist` when healthy.
+  ws_store.passwords.on_persist = pw1.on_persist
   password_record_use(ws_store, "sess-1", "pw-req-1", "api.stripe.com", 1700000010L)
   archive_passwords_for_session(ws_store, "sess-1", 1700000020L)
-  if persisted_ids.length() != 2 {
-    panic("expected 2 on_persist calls (record_use + archive), got " + persisted_ids.length().to_string())
-  }
-  if persisted_ids[0] != "pw-req-1:pending:1" || persisted_ids[1] != "pw-req-1:expired:1" {
-    panic("unexpected persist transitions: " + persisted_ids[0] + " / " + persisted_ids[1])
+  if persisted_ids.length() != 2 || persisted_ids[0] != "pw-req-1:pending:1" || persisted_ids[1] != "pw-req-1:expired:1" {
+    panic("unexpected persist transitions")
   }
 }

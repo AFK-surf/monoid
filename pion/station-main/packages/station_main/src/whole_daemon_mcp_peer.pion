@@ -7,6 +7,7 @@ import "base_codec"
 import "host_shim"
 import "http1"
 import "station_cloud"
+import "station_drivers"
 import "station_http"
 import "station_mesh"
 import "station_tools"
@@ -237,86 +238,46 @@ pub fn handle_daemon_mcp_peer_http(
 }
 
 // ---------------------------------------------------------------------------
-// `list_sandboxes` from live config.json (including dynamic Colab sandboxes)
+// `list_sandboxes` from live config.json (reusing `station_drivers::colab_accounts_for` + `effective_sandboxes`)
 // ---------------------------------------------------------------------------
 
-pub fn list_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[station_whole::McpSandboxInfo] {
+pub fn list_sandboxes_from_config(
+  cfg_raw : base_codec::Json,
+  data_dir : String = "",
+  ws : String = "",
+  home_ws : String = "",
+  has_file : (String) -> Bool = fn(_p : String) -> Bool { false },
+  sep : String = "/",
+) -> Array[station_whole::McpSandboxInfo] {
+  let configured = parse_configured_sandboxes_from_config(cfg_raw)
+  let profiles = station_whole::parse_profiles_from_config(cfg_raw, data_dir, sep)
+  let ws_opt = if ws.length() > 0 { Some(ws) } else { None }
+  let home_opt = if home_ws.length() > 0 { Some(home_ws) } else { None }
+  let accounts = station_drivers::colab_accounts_for(profiles, ws_opt, home_opt, has_file, sep)
+  let eff = station_drivers::effective_sandboxes(configured, accounts.length())
   let out : Array[station_whole::McpSandboxInfo] = []
-  let mut has_explicit_colab = false
-  let parse_sb = fn(name_fallback : String, j : base_codec::Json) -> Unit {
-    let nm = match base_codec::json_get(j, "name") {
-      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
-      _ => name_fallback
-    }
-    if nm.length() == 0 {
-      return
-    }
-    let kind = match base_codec::json_get(j, "kind") {
-      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
-      _ => "linux"
-    }
-    if kind == "colab" {
-      has_explicit_colab = true
-    }
-    let detail = match base_codec::json_get(j, "gpu") {
-      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
-      _ => ""
-    }
+  for i in 0..<eff.length() {
+    let s = eff[i]
+    let is_c = station_drivers::is_colab_sandbox(s)
     out.push(station_whole::McpSandboxInfo::{
-      name: nm,
-      kind: kind,
+      name: s.name,
+      kind: if is_c { "colab" } else { "linux" },
       available: true,
-      detail: detail,
+      detail: if is_c { accounts.length().to_string() + " colab account(s)" } else { "" },
     })
-  }
-  match base_codec::json_get(cfg_raw, "sandboxes") {
-    Some(base_codec::Json::Arr(items)) => {
-      for i in 0..<items.length() {
-        parse_sb("", items[i])
-      }
-    }
-    Some(base_codec::Json::Obj(pairs)) => {
-      for i in 0..<pairs.length() {
-        parse_sb(pairs[i].0, pairs[i].1)
-      }
-    }
-    _ => ()
-  }
-  // Dynamic Colab sandboxes (`station/src/remote/sandbox.ts:96`): when enabled Colab profiles exist
-  // and no explicit `kind: "colab"` sandbox is configured, expose default GPU tiers.
-  if !has_explicit_colab {
-    let mut has_colab_profile = false
-    match base_codec::json_get(cfg_raw, "profiles") {
-      Some(base_codec::Json::Arr(profs)) => {
-        for i in 0..<profs.length() {
-          let p = profs[i]
-          let rt = match base_codec::json_get(p, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let disabled = match base_codec::json_get(p, "disabled") { Some(base_codec::Json::Bool(true)) => true, _ => false }
-          if !disabled && rt == "colab" {
-            has_colab_profile = true
-            break
-          }
-        }
-      }
-      _ => ()
-    }
-    if has_colab_profile {
-      out.push(station_whole::McpSandboxInfo::{ name: "colab-g4", kind: "colab", available: true, detail: "G4" })
-      out.push(station_whole::McpSandboxInfo::{ name: "colab-l4", kind: "colab", available: true, detail: "L4" })
-      out.push(station_whole::McpSandboxInfo::{ name: "colab-t4", kind: "colab", available: true, detail: "T4" })
-    }
   }
   out
 }
 
 // ---------------------------------------------------------------------------
-// `mcp.list` / `mcp.call` peer RPC dispatch (`station/src/tools/managed-mcp.ts:287,298`)
+// `mcp.list` / `mcp.call` peer RPC dispatch (`station/src/tools/managed-mcp.ts:231-254,287,298`)
 // ---------------------------------------------------------------------------
 
 pub struct SharedMcpToolInfo {
   pub server : String
   pub tool : String
   pub description : String
+  pub input_schema : base_codec::Json
   pub shared : Bool
   pub ready : Bool
 }
@@ -344,6 +305,7 @@ pub fn handle_mcp_list_or_call(
           base_codec::json_obj([
             ("name", base_codec::json_str(t.tool)),
             ("description", base_codec::json_str(t.description)),
+            ("inputSchema", t.input_schema),
           ]),
         )
         None => ()
@@ -355,7 +317,7 @@ pub fn handle_mcp_list_or_call(
       let tools_arr = match by_srv.get(sn) { Some(a) => a, None => [] }
       servers_out.push(
         base_codec::json_obj([
-          ("server", base_codec::json_str(sn)),
+          ("name", base_codec::json_str(sn)),
           ("tools", base_codec::json_arr(tools_arr)),
         ]),
       )

@@ -914,12 +914,13 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           Err(e) => return Err(e)
         }
         // 4b. Clear matching `vault_renewals` row atomically on grant settlement if request carried a renewal
+        //     (`station/src/vault/secrets.ts:2526-2534` `#renewalGranted`: compares `id` + `digest`, propagates DELETE errors).
         if next_status == "granted" && iid.length() > 0 {
           match base_codec::json_parse(next_raw) {
             base_codec::JsonParseResult::Ok(next_obj) => match base_codec::json_get(next_obj, "renewal") {
               Some(ren_j) => {
                 let ren_id = match base_codec::json_get(ren_j, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                let ren_dig = match base_codec::json_get(ren_j, "sealedDigest") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                let ren_dig = match base_codec::json_get(ren_j, "digest") { Some(base_codec::Json::Str(s)) => s, _ => "" }
                 if ren_id.length() > 0 && ren_dig.length() > 0 {
                   match txdb.all("SELECT body FROM vault_renewals WHERE ws = ?1 AND item = ?2", [base_codec::json_str(ws), base_codec::json_str(iid)]) {
                     Ok(rrows) if rrows.length() > 0 => {
@@ -927,9 +928,12 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                         Some(base_codec::Json::Str(rraw)) => match base_codec::json_parse(rraw) {
                           base_codec::JsonParseResult::Ok(rj) => {
                             let kept_id = match base_codec::json_get(rj, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-                            let kept_dig = match base_codec::json_get(rj, "sealedDigest") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                            let kept_dig = match base_codec::json_get(rj, "digest") { Some(base_codec::Json::Str(s)) => s, _ => "" }
                             if kept_id == ren_id && kept_dig == ren_dig {
-                              let _ = txdb.run("DELETE FROM vault_renewals WHERE ws = ?1 AND item = ?2", [base_codec::json_str(ws), base_codec::json_str(iid)])
+                              match txdb.run("DELETE FROM vault_renewals WHERE ws = ?1 AND item = ?2", [base_codec::json_str(ws), base_codec::json_str(iid)]) {
+                                Ok(_) => ()
+                                Err(e) => return Err(e)
+                              }
                             }
                           }
                           _ => ()
@@ -937,7 +941,8 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
                         _ => ()
                       }
                     }
-                    _ => ()
+                    Ok(_) => ()
+                    Err(e) => return Err(e)
                   }
                 }
               }

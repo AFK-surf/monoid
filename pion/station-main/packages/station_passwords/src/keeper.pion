@@ -426,13 +426,24 @@ pub fn PasswordKeeper::has_carried(self : PasswordKeeper) -> Bool {
   self.boxes.keys().length() > 0 || self.held.keys().length() > 0
 }
 
-/// Export pending one-time box private keys and active grants for hot handover (`keeper.ts` `carried`).
+pub fn PasswordKeeper::drop_held(self : PasswordKeeper, request_id : String) -> Unit {
+  self.held.remove(request_id)
+}
+
+/// Export pending one-time box private keys and active grants for hot handover (`keeper.ts:264-269` 1:1):
+/// - `boxes`: Node 2-tuple array `[[id, priv_b64], ...]`
+/// - `held`: Node nested `{ request: {...}, grant: {...}, secret: {...}, uses, until? }`
 pub fn PasswordKeeper::export_carried(self : PasswordKeeper) -> base_codec::Json {
-  let box_entries : Array[(String, base_codec::Json)] = []
+  let box_tuples : Array[base_codec::Json] = []
   let bkeys = self.boxes.keys()
   for i in 0..<bkeys.length() {
     match self.boxes.get(bkeys[i]) {
-      Some(priv) => box_entries.push((bkeys[i], base_codec::json_str(base_codec::base64_encode(priv))))
+      Some(priv) => box_tuples.push(
+        base_codec::json_arr([
+          base_codec::json_str(bkeys[i]),
+          base_codec::json_str(base_codec::base64_encode(priv)),
+        ]),
+      )
       None => ()
     }
   }
@@ -445,6 +456,38 @@ pub fn PasswordKeeper::export_carried(self : PasswordKeeper) -> base_codec::Json
         for j in 0..<h.hosts.length() {
           host_arr.push(base_codec::json_str(h.hosts[j]))
         }
+        let req_fields : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(h.request_id)),
+          ("ws", base_codec::json_str(h.ws)),
+          ("session", base_codec::json_str(h.session)),
+          ("mode", base_codec::json_str(h.mode)),
+          ("hosts", base_codec::json_arr(host_arr)),
+          ("at", base_codec::json_int64(h.at)),
+        ]
+        match (h.timeout_kind, h.timeout_seconds) {
+          (Some(tk), Some(ts)) => req_fields.push((
+            "timeout",
+            base_codec::json_obj([
+              ("kind", base_codec::json_str(tk)),
+              ("seconds", base_codec::json_int64(ts)),
+            ]),
+          ))
+          _ => ()
+        }
+        let grant_fields : Array[(String, base_codec::Json)] = [
+          ("request", base_codec::json_str(h.request_id)),
+          ("grant", base_codec::json_str(h.grant_scope)),
+          ("provider", base_codec::json_str(h.provider)),
+          (
+            "matched",
+            base_codec::json_obj([
+              ("name", base_codec::json_str(h.matched_name)),
+              ("kind", base_codec::json_str(h.secret.kind)),
+            ]),
+          ),
+          ("at", base_codec::json_int64(h.at)),
+          ("exp", base_codec::json_int64(h.exp)),
+        ]
         let sec_fields : Array[(String, base_codec::Json)] = [
           ("kind", base_codec::json_str(h.secret.kind)),
           ("value", base_codec::json_str(h.secret.value)),
@@ -456,29 +499,13 @@ pub fn PasswordKeeper::export_carried(self : PasswordKeeper) -> base_codec::Json
           None => ()
         }
         let hf : Array[(String, base_codec::Json)] = [
-          ("requestId", base_codec::json_str(h.request_id)),
-          ("ws", base_codec::json_str(h.ws)),
-          ("session", base_codec::json_str(h.session)),
-          ("mode", base_codec::json_str(h.mode)),
-          ("hosts", base_codec::json_arr(host_arr)),
-          ("grantScope", base_codec::json_str(h.grant_scope)),
-          ("provider", base_codec::json_str(h.provider)),
-          ("matchedName", base_codec::json_str(h.matched_name)),
+          ("request", base_codec::json_obj(req_fields)),
+          ("grant", base_codec::json_obj(grant_fields)),
           ("secret", base_codec::json_obj(sec_fields)),
-          ("at", base_codec::json_int64(h.at)),
-          ("exp", base_codec::json_int64(h.exp)),
           ("uses", base_codec::json_int(h.uses)),
         ]
         match h.until {
           Some(u) => hf.push(("until", base_codec::json_int64(u)))
-          None => ()
-        }
-        match h.timeout_kind {
-          Some(tk) => hf.push(("timeoutKind", base_codec::json_str(tk)))
-          None => ()
-        }
-        match h.timeout_seconds {
-          Some(ts) => hf.push(("timeoutSeconds", base_codec::json_int64(ts)))
           None => ()
         }
         held_arr.push(base_codec::json_obj(hf))
@@ -487,7 +514,7 @@ pub fn PasswordKeeper::export_carried(self : PasswordKeeper) -> base_codec::Json
     }
   }
   base_codec::json_obj([
-    ("boxes", base_codec::json_obj(box_entries)),
+    ("boxes", base_codec::json_arr(box_tuples)),
     ("held", base_codec::json_arr(held_arr)),
   ])
 }
@@ -563,22 +590,6 @@ pub fn PasswordKeeper::import_carried(self : PasswordKeeper, j : base_codec::Jso
     Some(base_codec::Json::Arr(arr)) => {
       for i in 0..<arr.length() {
         let item = arr[i]
-        let req_id = pk_str(item, "requestId")
-        if req_id.length() == 0 {
-          continue
-        }
-        let hosts : Array[String] = []
-        match base_codec::json_get(item, "hosts") {
-          Some(base_codec::Json::Arr(hs)) => {
-            for hi in 0..<hs.length() {
-              match hs[hi] {
-                base_codec::Json::Str(s) => hosts.push(s)
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
         let sec = match base_codec::json_get(item, "secret") {
           Some(so) => PasswordSecret::{
             kind: pk_str(so, "kind"),
@@ -589,25 +600,106 @@ pub fn PasswordKeeper::import_carried(self : PasswordKeeper, j : base_codec::Jso
           }
           None => continue
         }
-        let h = HeldPasswordGrant::{
-          request_id: req_id,
-          ws: pk_str(item, "ws"),
-          session: pk_str(item, "session"),
-          mode: pk_str(item, "mode"),
-          hosts: hosts,
-          grant_scope: pk_str(item, "grantScope"),
-          provider: pk_str(item, "provider"),
-          matched_name: pk_str(item, "matchedName"),
-          secret: sec,
-          at: match pk_opt_i64(item, "at") { Some(v) => v, None => 0L },
-          exp: match pk_opt_i64(item, "exp") { Some(v) => v, None => 0L },
-          until: pk_opt_i64(item, "until"),
-          timeout_kind: pk_opt_str(item, "timeoutKind"),
-          timeout_seconds: pk_opt_i64(item, "timeoutSeconds"),
-          uses: match pk_opt_i64(item, "uses") { Some(v) => v.to_int(), None => 0 },
+        // Support BOTH Node nested `{ request, grant, secret, uses, until }` AND legacy flat format.
+        match (base_codec::json_get(item, "request"), base_codec::json_get(item, "grant")) {
+          (Some(req_o), Some(gr_o)) => {
+            let req_id = pk_str(req_o, "id")
+            if req_id.length() == 0 {
+              continue
+            }
+            let hosts : Array[String] = []
+            match base_codec::json_get(req_o, "hosts") {
+              Some(base_codec::Json::Arr(hs)) => {
+                for hi in 0..<hs.length() {
+                  match hs[hi] {
+                    base_codec::Json::Str(s) => hosts.push(s)
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+            let mut tk : Option[String] = None
+            let mut ts : Option[Int64] = None
+            match base_codec::json_get(req_o, "timeout") {
+              Some(to) => {
+                tk = pk_opt_str(to, "kind")
+                ts = pk_opt_i64(to, "seconds")
+              }
+              None => ()
+            }
+            let matched_name = match base_codec::json_get(gr_o, "matched") {
+              Some(m) => {
+                let mn = pk_str(m, "name")
+                if mn.length() > 0 { mn } else { sec.name }
+              }
+              None => sec.name
+            }
+            let prov = {
+              let gp = pk_str(gr_o, "provider")
+              if gp.length() > 0 { gp } else { sec.provider }
+            }
+            let h = HeldPasswordGrant::{
+              request_id: req_id,
+              ws: pk_str(req_o, "ws"),
+              session: pk_str(req_o, "session"),
+              mode: pk_str(req_o, "mode"),
+              hosts: hosts,
+              grant_scope: pk_str(gr_o, "grant"),
+              provider: prov,
+              matched_name: matched_name,
+              secret: sec,
+              at: match pk_opt_i64(gr_o, "at") {
+                Some(v) => v
+                None => match pk_opt_i64(req_o, "at") { Some(v) => v, None => 0L }
+              },
+              exp: match pk_opt_i64(gr_o, "exp") { Some(v) => v, None => 0L },
+              until: pk_opt_i64(item, "until"),
+              timeout_kind: tk,
+              timeout_seconds: ts,
+              uses: match pk_opt_i64(item, "uses") { Some(v) => v.to_int(), None => 0 },
+            }
+            self.held.set(req_id, h)
+            restored = restored + 1
+          }
+          _ => {
+            let req_id = pk_str(item, "requestId")
+            if req_id.length() == 0 {
+              continue
+            }
+            let hosts : Array[String] = []
+            match base_codec::json_get(item, "hosts") {
+              Some(base_codec::Json::Arr(hs)) => {
+                for hi in 0..<hs.length() {
+                  match hs[hi] {
+                    base_codec::Json::Str(s) => hosts.push(s)
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+            let h = HeldPasswordGrant::{
+              request_id: req_id,
+              ws: pk_str(item, "ws"),
+              session: pk_str(item, "session"),
+              mode: pk_str(item, "mode"),
+              hosts: hosts,
+              grant_scope: pk_str(item, "grantScope"),
+              provider: pk_str(item, "provider"),
+              matched_name: pk_str(item, "matchedName"),
+              secret: sec,
+              at: match pk_opt_i64(item, "at") { Some(v) => v, None => 0L },
+              exp: match pk_opt_i64(item, "exp") { Some(v) => v, None => 0L },
+              until: pk_opt_i64(item, "until"),
+              timeout_kind: pk_opt_str(item, "timeoutKind"),
+              timeout_seconds: pk_opt_i64(item, "timeoutSeconds"),
+              uses: match pk_opt_i64(item, "uses") { Some(v) => v.to_int(), None => 0 },
+            }
+            self.held.set(req_id, h)
+            restored = restored + 1
+          }
         }
-        self.held.set(req_id, h)
-        restored = restored + 1
       }
     }
     _ => ()

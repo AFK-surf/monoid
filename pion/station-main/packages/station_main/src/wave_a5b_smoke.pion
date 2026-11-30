@@ -284,8 +284,69 @@ pub fn smoke_wave_a5b_sqlite() -> Result[String, String] {
     cleanup()
     return Err("session.status real SQLite query mismatch: " + sstat_s)
   }
+  // Real `os_comma_tools_host` `session.start` -> `session.say` -> `session.status` E2E on real SQLite:
+  // verifies numeric thread ID, person author (NOT `slack:comma:`), and zero `comma_router_connects` pollution!
+  core.api.read_only_handover = false
+  let sstart = dispatch_comma_tool_op(
+    ct_state,
+    host,
+    "session.start",
+    "ws-smoke",
+    base_codec::json_obj([("prompt", base_codec::json_str("hello from comma tools")), ("title", base_codec::json_str("Smoke Start"))]),
+    ctx_j,
+  )
+  let sstart_s = base_codec::json_stringify(sstart)
+  let started_thread = match base_codec::json_get(sstart, "result") {
+    Some(r) => match base_codec::json_get(r, "thread") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    None => ""
+  }
+  match base_codec::parse_int64_str(started_thread) {
+    Some(n) if n > 0L => ()
+    _ => {
+      cleanup()
+      return Err("session.start must return numeric thread id, got: " + sstart_s)
+    }
+  }
+  let ssay = dispatch_comma_tool_op(
+    ct_state,
+    host,
+    "session.say",
+    "ws-smoke",
+    base_codec::json_obj([("thread", base_codec::json_str(started_thread)), ("text", base_codec::json_str("second msg"))]),
+    ctx_j,
+  )
+  if !base_codec::json_stringify(ssay).contains("\"ok\":true") {
+    cleanup()
+    return Err("session.say failed: " + base_codec::json_stringify(ssay))
+  }
+  match st.db.all("SELECT author_kind, author FROM entries WHERE thread = ?1 ORDER BY n", [base_codec::json_str(started_thread)]) {
+    Ok(erows) if erows.length() >= 2 => {
+      let ak0 = match erows[0].get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let au0 = match erows[0].get("author") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      if ak0 != "person" || au0.starts_with("slack:comma:") {
+        cleanup()
+        return Err("session.start/say must record person author without slack:comma: prefix: " + ak0 + "/" + au0)
+      }
+    }
+    _ => {
+      cleanup()
+      return Err("session.start/say did not persist 2 entries to thread " + started_thread)
+    }
+  }
+  let sstat2 = dispatch_comma_tool_op(
+    ct_state,
+    host,
+    "session.status",
+    "ws-smoke",
+    base_codec::json_obj([("thread", base_codec::json_str(started_thread))]),
+    ctx_j,
+  )
+  if !base_codec::json_stringify(sstat2).contains("\"state\":\"idle\"") {
+    cleanup()
+    return Err("session.status on fresh started thread expected idle: " + base_codec::json_stringify(sstat2))
+  }
 
   let _ = core.store.close()
   cleanup()
-  Ok("smoke-wave-a5b-sqlite: ok (xshare chat_shares + password_requests + vault_renewals + os_comma_tools_host 0600/append/stat/list/protect + turns session.status)")
+  Ok("smoke-wave-a5b-sqlite: ok (xshare chat_shares + password_requests + vault_renewals + os_comma_tools_host 0600/append/stat/list/protect + session.start/say/status)")
 }

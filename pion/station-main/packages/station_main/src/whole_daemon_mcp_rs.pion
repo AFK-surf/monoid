@@ -611,7 +611,14 @@ pub fn wire_daemon_mcp_remote_system(
       build_daemon_station_peers(ctx, core, ws)
     },
     list_sandboxes: fn() -> Array[station_whole::McpSandboxInfo] {
-      list_sandboxes_from_config(live_config_raw(core, ctx.cfg_raw))
+      list_sandboxes_from_config(
+        live_config_raw(core, ctx.cfg_raw),
+        data_dir=ctx.data,
+        ws=core.config.home_workspace,
+        home_ws=core.config.home_workspace,
+        has_file=fn(p : String) -> Bool { station_sys::stat_raw_err(p) is Ok(_) },
+        sep=ctx.sep,
+      )
     },
     rig_requests: None,
     prepared_tasks: Map::new(),
