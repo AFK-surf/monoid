@@ -1289,3 +1289,1066 @@ test "wide: synchronous read-only pick.set rejection keeps scope radio and resti
     assert_true((tcx - r0cx).abs() < 1.0, msg="plat=\{plat}: capsule center \{tcx} must stay on 本机 (\{r0cx})")
   }
 }
+
+///|
+test "wide: switching Run mode (Print <-> TUI), effort, speed, or context keeps the model panel width steady in first-level and all-models views" {
+  // Reproduces the choose.ts `#pick` usualText updates (appending `· TUI`, effort, speed, context) when toggling
+  // settings in an open wide model panel, across both first-level and three-column All models views.
+  for lang in ["zh", "en"] {
+    for scale in [1.0, 1.3] {
+      let effort_word = fn(e : String) {
+        match e {
+          "low" => @sf.t("web-main.model.effortLevel.low")
+          "medium" => @sf.t("web-main.model.effortLevel.medium")
+          "high" => @sf.t("web-main.model.effortLevel.high")
+          "xhigh" => @sf.t("web-main.model.effortLevel.xhigh")
+          "max" => @sf.t("web-main.model.effortLevel.max")
+          _ => e
+        }
+      }
+      let ctx_word = fn(c : String) {
+        match c {
+          "500000" => "500K"
+          "300000" => "300K"
+          "200000" => "200K"
+          _ => ""
+        }
+      }
+      let make_src = fn(init_effort : String) -> Source {
+        let tui_on = Ref(false)
+        let hand_effort = Ref("")
+        let hand_fast = Ref(false)
+        let hand_context = Ref("")
+        let cur_effort = Ref(init_effort)
+        let cur_fast = Ref(false)
+        let cur_context = Ref("")
+        let make_option = fn(
+          id : String,
+          name : String,
+          family : String,
+          maker : String,
+          runtimes : Array[String],
+          saved_effort : String,
+          saved_ctx : String,
+        ) -> Json {
+          let is_claude = runtimes.contains("claude")
+          let is_ctx_rt = is_claude || runtimes.contains("codex")
+          let is_cur = id == "claude-fable-5"
+          let has_saved = saved_effort != "" || saved_ctx != ""
+          let eff = if is_cur { cur_effort.val } else if has_saved { saved_effort } else if is_ctx_rt { hand_effort.val } else { "" }
+          let fast = if is_cur { cur_fast.val } else if !has_saved && is_ctx_rt { hand_fast.val } else { false }
+          let ctx = if is_cur { cur_context.val } else if has_saved { saved_ctx } else if is_ctx_rt { hand_context.val } else { "" }
+          let tui = is_claude && tui_on.val
+          let has_usual = is_cur || has_saved || eff != "" || fast || ctx != "" || tui
+          let parts : Array[String] = []
+          if runtimes.length() == 2 {
+            parts.push(if has_usual { "CC / AGY" } else { "CC · AGY" })
+          } else {
+            parts.push(
+              match runtimes[0] {
+                "claude" => "CC"
+                "codex" => "Codex"
+                _ => "AGY"
+              },
+            )
+          }
+          if eff != "" {
+            parts.push(effort_word(eff))
+          }
+          if tui {
+            parts.push("TUI")
+          }
+          if fast {
+            parts.push("Fast")
+          }
+          if ctx != "" {
+            parts.push(ctx_word(ctx))
+          }
+          let usual : Json = if has_usual {
+            let u : Map[String, Json] = { "runtime": Json::string(runtimes[0]) }
+            if eff != "" {
+              u["effort"] = Json::string(eff)
+            }
+            if tui {
+              u["tui"] = Json::boolean(true)
+            }
+            if fast {
+              u["fast"] = Json::boolean(true)
+            }
+            if ctx != "" {
+              u["context"] = Json::number(if ctx == "500000" { 500000.0 } else if ctx == "300000" { 300000.0 } else { 200000.0 })
+            }
+            Json::object(u)
+          } else {
+            Json::null()
+          }
+          {
+            "model": Json::string(id),
+            "name": Json::string(name),
+            "family": Json::string(family),
+            "maker": { "id": Json::string(maker) },
+            "runtimes": Json::array(runtimes.map(fn(r) { Json::string(r) })),
+            "ids": [Json::string(id)],
+            "availability": "here",
+            "usual": usual,
+            "usualText": Json::string(parts.join(" · ")),
+            "liked": Json::boolean(id == "claude-opus-5-5"),
+          }
+        }
+        let ver = @signals.signal(1)
+        let base = fixture_app("newchat-providers-model")
+        {
+          ..base,
+          topic_read: fn(topic, params) {
+            @settings.fixture_followed()
+            let snap = base.topic(topic, params).get().snapshot()
+            if topic != "pick" {
+              return snap
+            }
+            let cur_ver = ver.get()
+            let options : Array[Json] = [
+              make_option("claude-fable-5-2", "Fable 5.2", "Fable", "anthropic", ["claude", "agy"], "", ""),
+              make_option("claude-fable-5-1", "Fable 5.1", "Fable", "anthropic", ["claude"], "", ""),
+              make_option("claude-fable-5", "Fable 5", "Fable", "anthropic", ["claude"], "", ""),
+              make_option("claude-opus-5-5", "Opus 5.5", "Opus", "anthropic", ["claude", "agy"], "xhigh", "500000"),
+              make_option("claude-opus-5", "Opus 5", "Opus", "anthropic", ["claude"], "", ""),
+              make_option("claude-opus-4-8", "Opus 4.8", "Opus", "anthropic", ["claude"], "", ""),
+              make_option("claude-opus-4-7", "Opus 4.7", "Opus", "anthropic", ["claude"], "", ""),
+              make_option("claude-sonnet-5", "Sonnet 5", "Sonnet", "anthropic", ["claude"], "", ""),
+              make_option("claude-sonnet-4-8", "Sonnet 4.8", "Sonnet", "anthropic", ["claude"], "", ""),
+              make_option("claude-haiku-5", "Haiku 5", "Haiku", "anthropic", ["claude"], "", ""),
+              make_option("gpt-6-astra", "GPT-6 Astra", "GPT", "openai", ["codex"], "", ""),
+              make_option("gemini-3-1-pro-preview", "Gemini 3.1 Pro Preview", "Gemini", "gemini", ["agy"], "", ""),
+              make_option("gemini-3-flash", "Gemini 3 Flash", "Gemini", "gemini", ["agy"], "", ""),
+            ]
+            let draft : Map[String, Json] = {
+              "model": "claude-fable-5",
+              "runtime": "claude",
+              "effort": Json::string(cur_effort.val),
+              "fast": Json::boolean(cur_fast.val),
+            }
+            if tui_on.val {
+              draft["tui"] = Json::boolean(true)
+            }
+            if cur_context.val != "" {
+              draft["context"] = Json::number(if cur_context.val == "500000" { 500000.0 } else { 300000.0 })
+            }
+            let full_ctx = @sf.t("web-main.model.fullContext", args=[("size", "1M")])
+            let full_ctx_label = if full_ctx == "web-main.model.fullContext" {
+              if lang == "zh" { "完整 · 1M" } else { "Full · 1M" }
+            } else {
+              full_ctx
+            }
+            let v : Json = {
+              "options": Json::array(options),
+              "combos": [
+                {
+                  "model": "claude-fable-5",
+                  "runtime": "claude",
+                  "effort": "xhigh",
+                  "name": "Fable 5",
+                  "text": Json::string("CC · " + effort_word("xhigh")),
+                  "selected": Json::boolean(cur_effort.val == "xhigh" && !tui_on.val && !cur_fast.val && cur_context.val == ""),
+                },
+              ],
+              "liked": ["claude-opus-5-5"],
+              "makers": [
+                { "id": "anthropic", "title": "Anthropic", "count": 10 },
+                { "id": "openai", "title": "OpenAI", "count": 1 },
+                { "id": "gemini", "title": "Google", "count": 2 },
+              ],
+              "runtimeFixed": false,
+              "showRuntime": true,
+              "value": Json::object(draft),
+              "valueOption": options[2],
+              "draft": Json::object(draft),
+              "option": "claude-fable-5",
+              "runtimes": ["claude"],
+              "efforts": ["low", "medium", "high", "xhigh", "max"],
+              "claudeModeAvailable": true,
+              "defaultTui": false,
+              "fastAvailable": false,
+              "fastPlan": false,
+              "contexts": [
+                { "id": "", "text": Json::string(full_ctx_label) },
+                { "id": "500000", "text": "500K" },
+                { "id": "300000", "text": "300K" },
+                { "id": "200000", "text": "200K" },
+              ],
+              "contextNow": Json::string(cur_context.val),
+              "accounts": [{ "id": "p1", "name": "Claude Max", "runtime": "claude" }],
+              "who": @sf.t("web-main.model.selectAll"),
+              "autoNote": "",
+              "changed": false,
+              "was": [],
+              "becomes": [],
+              "modelText": "Fable 5",
+              "accountText": "",
+              "accountNote": "",
+              "accountWarn": false,
+              "saveText": "",
+            }
+            { value: Some(v), error: None, version: cur_ver }
+          },
+          call: fn(name, params, done) {
+            if name == "pick.save" {
+              match field(Some(params), "tui") {
+                Some(True) => tui_on.val = true
+                Some(False) => tui_on.val = false
+                _ => ()
+              }
+              match field(Some(params), "effort") {
+                Some(String(e)) => {
+                  cur_effort.val = e
+                  hand_effort.val = e
+                }
+                _ => ()
+              }
+              match field(Some(params), "fast") {
+                Some(True) => {
+                  cur_fast.val = true
+                  hand_fast.val = true
+                }
+                Some(False) => {
+                  cur_fast.val = false
+                  hand_fast.val = false
+                }
+                _ => ()
+              }
+              match field(Some(params), "context") {
+                Some(String(c)) => {
+                  cur_context.val = c
+                  hand_context.val = c
+                }
+                Some(Null) => {
+                  cur_context.val = ""
+                  hand_context.val = ""
+                }
+                _ => ()
+              }
+              ver.set(ver.untracked() + 1)
+              done(Ok({ "saved": true }))
+            } else {
+              (base.call)(name, params, done)
+            }
+          },
+        }
+      }
+      @sf.set_language(Some(lang))
+      // 1. Fresh panel -> enter All models directly in Print mode -> toggle Print -> TUI -> Print & params.
+      let src_all = make_src("xhigh")
+      let t_all = @ui.Tester::new(fn(c) { view(c, src_all) }, tree=app_tree(src_all), w=1280.0, h=800.0, platform=0)
+      t_all.set_font_scale(scale)
+      t_all.run_for(squeeze_opening)
+      let assert_steady = fn(t : @ui.Tester, expected : (Double, Double, Double, Double), step : String) raise {
+        let now = t.get(@ui.Role::Dialog).rect
+        assert_true(
+          (now.0 - expected.0).abs() < 0.01 && (now.2 - expected.2).abs() < 0.01,
+          msg="\{lang} \{scale} [\{step}]: rect \{Repr(now)} drifted from \{Repr(expected)}",
+        )
+      }
+      t_all.click(Button, label=@sf.t("web-main.model.allModels"))
+      t_all.run_for(@ui.move_most_ms)
+      let all_rect = t_all.get(@ui.Role::Dialog).rect
+      t_all.click(Button, label="Print")
+      t_all.run_for(squeeze_opening)
+      t_all.click(MenuItemRadio, label="TUI")
+      t_all.run_for(squeeze_opening)
+      assert_steady(t_all, all_rect, "all: Print->TUI")
+      let opus_row = t_all.get(Button, label="Opus 5.5").rect
+      let opus_name = words_whole(t_all, "Opus 5.5", opus_row)
+      let opus_usual = words_whole(t_all, "CC / AGY · " + effort_word("xhigh") + " · TUI · 500K", opus_row)
+      assert_true(
+        opus_name is Some(n) && opus_usual is Some(u) && u.0 >= n.0 + n.2 && (n.1 - u.1).abs() < 6.0,
+        msg="\{lang} \{scale}: Opus 5.5 + usualText with TUI must stay on one line: \{Repr((opus_row, opus_name, opus_usual))}",
+      )
+      t_all.click(Radio, label=effort_word("max"))
+      t_all.run_for(squeeze_opening)
+      assert_steady(t_all, all_rect, "all: effort max")
+      t_all.click(Radio, label="500K")
+      t_all.run_for(squeeze_opening)
+      assert_steady(t_all, all_rect, "all: context 500K")
+      // Unrun 2-runtime option (`CC · AGY` -> `CC / AGY · max · TUI · 500K`) must stay on one line too.
+      let f52_row = t_all.get(Button, label="Fable 5.2").rect
+      let f52_name = words_whole(t_all, "Fable 5.2", f52_row)
+      let f52_usual = words_whole(t_all, "CC / AGY · " + effort_word("max") + " · TUI · 500K", f52_row)
+      assert_true(
+        f52_name is Some(n) && f52_usual is Some(u) && u.0 >= n.0 + n.2 && (n.1 - u.1).abs() < 6.0,
+        msg="\{lang} \{scale}: Fable 5.2 + usualText must stay on one line: \{Repr((f52_row, f52_name, f52_usual))}",
+      )
+      t_all.click(Button, label="TUI")
+      t_all.run_for(squeeze_opening)
+      t_all.click(MenuItemRadio, label="Print")
+      t_all.run_for(squeeze_opening)
+      assert_steady(t_all, all_rect, "all: TUI->Print")
+      // 2. Fresh panel -> first level (starting with combo UNSELECTED, cur_effort=high) -> toggle effort to select
+      //    combo, then Print -> TUI -> Print, Effort, Context.
+      let src_first = make_src("high")
+      let t_first = @ui.Tester::new(fn(c) { view(c, src_first) }, tree=app_tree(src_first), w=1280.0, h=800.0, platform=0)
+      t_first.set_font_scale(scale)
+      t_first.run_for(squeeze_opening)
+      let first_rect = t_first.get(@ui.Role::Dialog).rect
+      t_first.click(Radio, label=effort_word("xhigh"))
+      t_first.run_for(squeeze_opening)
+      assert_steady(t_first, first_rect, "first: combo unselected->selected")
+      t_first.click(Button, label="Print")
+      t_first.run_for(squeeze_opening)
+      t_first.click(MenuItemRadio, label="TUI")
+      t_first.run_for(squeeze_opening)
+      assert_steady(t_first, first_rect, "first: Print->TUI")
+      t_first.click(Radio, label=effort_word("max"))
+      t_first.run_for(squeeze_opening)
+      assert_steady(t_first, first_rect, "first: effort max")
+      t_first.click(Radio, label="500K")
+      t_first.run_for(squeeze_opening)
+      assert_steady(t_first, first_rect, "first: context 500K")
+      t_first.click(Button, label="TUI")
+      t_first.run_for(squeeze_opening)
+      t_first.click(MenuItemRadio, label="Print")
+      t_first.run_for(squeeze_opening)
+      assert_steady(t_first, first_rect, "first: TUI->Print")
+    }
+  }
+  @sf.set_language(None)
+}
+
+///|
+test "wide, narrow panel: switching Run mode from TUI to Print keeps footer width steady" {
+  let base = fixture_app("newchat-tui-model")
+  new_fix.tui = Some(true)
+  let t = @ui.Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=1280.0, h=800.0, platform=0)
+  t.run_for(squeeze_opening)
+  let opened = t.get(@ui.Role::Dialog).rect
+  t.click(Button, label="TUI")
+  t.run_for(squeeze_opening)
+  t.click(MenuItemRadio, label="Print")
+  t.run_for(squeeze_opening)
+  let after_print = t.get(@ui.Role::Dialog).rect
+  assert_true(
+    (after_print.0 - opened.0).abs() < 0.01 && (after_print.2 - opened.2).abs() < 0.01,
+    msg="TUI->Print shifted narrow panel: opened \{Repr(opened)}, after \{Repr(after_print)}",
+  )
+}
+
+///|
+test "wide: switching Speed (Standard <-> Fast / Ultrafast fallback) and new-chat TUI on Codex keeps the model panel width steady" {
+  for lang in ["zh", "en"] {
+    @sf.set_language(Some(lang))
+    for ultrafast in [false, true] {
+      let make_src = fn() -> Source {
+        let hand_speed = Ref("")
+        let hand_effort = Ref("")
+        let cur_speed = Ref("standard")
+        let cur_effort = Ref("high")
+        let ver = @signals.signal(1)
+        let base = fixture_app("newchat-providers-model")
+        let make_opt = fn(id : String, name : String, family : String, maker : String, rts : Array[String]) -> Json {
+          let is_cur = id == "gpt-6-2-sol"
+          let has_hist = id == "claude-sonnet-5"
+          let is_claude = rts.contains("claude")
+          let is_fast_rt = rts.contains("codex") || is_claude
+          let sp = if is_cur { cur_speed.val } else if has_hist { "" } else if is_fast_rt { hand_speed.val } else { "" }
+          let eff = if is_cur { cur_effort.val } else if has_hist { "high" } else if is_fast_rt { hand_effort.val } else { "" }
+          // Mirrors choose.ts:1681 & 1713-1716: Claude and non-Ultrafast Codex models fall back to standard with
+          // `core-logic.choose.speed.ultrafast_fallback` when hand.speed == "ultrafast".
+          let fallback = !is_cur && !has_hist && sp == "ultrafast" && (is_claude || id != "gpt-6-2-sol")
+          // Mirrors choose.ts:1701: in a new chat with `newTui = true`, a previously run Claude option already carries
+          // `usual.tui = true`, and unrun Claude options gain `tui = true` once `#hand` resolves them, even though
+          // `claudeModeAvailable` and `defaultTui` are both omitted while drafting Codex (`choose.ts:1782`).
+          let tui = has_hist || (!is_cur && is_claude && (sp != "" || eff != ""))
+          let parts : Array[String] = [
+            match rts[0] {
+              "codex" => "Codex"
+              "claude" => "CC"
+              _ => "AGY"
+            },
+          ]
+          if eff != "" {
+            parts.push(@sf.t("web-main.model.effortLevel." + eff))
+          }
+          if tui {
+            parts.push("TUI")
+          }
+          if fallback {
+            parts.push(@sf.t("core-logic.choose.speed.ultrafast_fallback"))
+          } else if sp == "ultrafast" {
+            parts.push("Ultrafast")
+          } else if sp == "fast" {
+            parts.push("Fast")
+          }
+          let usual : Json = if is_cur || has_hist || sp != "" || eff != "" {
+            let u : Map[String, Json] = { "runtime": Json::string(rts[0]) }
+            if eff != "" {
+              u["effort"] = Json::string(eff)
+            }
+            if tui {
+              u["tui"] = Json::boolean(true)
+            }
+            if fallback {
+              u["speed"] = "standard"
+              u["fast"] = Json::boolean(false)
+            } else if sp == "ultrafast" {
+              u["speed"] = "ultrafast"
+              u["fast"] = Json::boolean(true)
+            } else if sp == "fast" {
+              u["speed"] = "fast"
+              u["fast"] = Json::boolean(true)
+            } else {
+              u["speed"] = "standard"
+              u["fast"] = Json::boolean(false)
+            }
+            Json::object(u)
+          } else {
+            Json::null()
+          }
+          {
+            "model": Json::string(id),
+            "name": Json::string(name),
+            "family": Json::string(family),
+            "maker": { "id": Json::string(maker) },
+            "runtimes": Json::array(rts.map(fn(r) { Json::string(r) })),
+            "ids": [Json::string(id)],
+            "availability": "here",
+            "usual": usual,
+            "usualText": Json::string(parts.join(" · ")),
+            "liked": Json::boolean(id == "gpt-6-astra"),
+          }
+        }
+        {
+          ..base,
+          topic_read: fn(topic, params) {
+            @settings.fixture_followed()
+            let snap = base.topic(topic, params).get().snapshot()
+            if topic != "pick" {
+              return snap
+            }
+            let cur_ver = ver.get()
+            let options : Array[Json] = [
+              make_opt("gpt-6-2-sol", "GPT-6.2 Sol", "GPT", "openai", ["codex"]),
+              make_opt("gpt-6-astra", "GPT-6 Astra", "GPT", "openai", ["codex"]),
+              make_opt("gpt-6-1-terra", "GPT-6.1 Terra", "GPT", "openai", ["codex"]),
+              make_opt("claude-opus-5-5", "Opus 5.5", "Opus", "anthropic", ["claude"]),
+              make_opt("claude-sonnet-5", "Sonnet 5", "Sonnet", "anthropic", ["claude"]),
+              make_opt("claude-haiku-5", "Haiku 5", "Haiku", "anthropic", ["claude"]),
+              make_opt("claude-fable-5-2", "Fable 5.2", "Fable", "anthropic", ["claude"]),
+              make_opt("claude-fable-5-1", "Fable 5.1", "Fable", "anthropic", ["claude"]),
+              make_opt("claude-fable-5", "Fable 5", "Fable", "anthropic", ["claude"]),
+              make_opt("claude-opus-5", "Opus 5", "Opus", "anthropic", ["claude"]),
+              make_opt("claude-opus-4-8", "Opus 4.8", "Opus", "anthropic", ["claude"]),
+              make_opt("claude-sonnet-4-8", "Sonnet 4.8", "Sonnet", "anthropic", ["claude"]),
+              make_opt("gemini-3-1-pro-preview", "Gemini 3.1 Pro Preview", "Gemini", "gemini", ["agy"]),
+            ]
+            let draft : Json = {
+              "model": "gpt-6-2-sol",
+              "runtime": "codex",
+              "effort": Json::string(cur_effort.val),
+              "fast": Json::boolean(cur_speed.val != "standard"),
+              "speed": Json::string(cur_speed.val),
+            }
+            let v : Json = {
+              "options": Json::array(options),
+              "combos": [],
+              "liked": ["gpt-6-astra"],
+              "makers": [
+                { "id": "openai", "title": "OpenAI", "count": 3 },
+                { "id": "anthropic", "title": "Anthropic", "count": 9 },
+                { "id": "gemini", "title": "Google", "count": 1 },
+              ],
+              "runtimeFixed": false,
+              "showRuntime": true,
+              "value": draft,
+              "valueOption": options[0],
+              "draft": draft,
+              "option": "gpt-6-2-sol",
+              "runtimes": ["codex"],
+              "efforts": ["low", "medium", "high"],
+              "claudeModeAvailable": false,
+              "fastAvailable": true,
+              "ultrafastAvailable": Json::boolean(ultrafast),
+              "fastPlan": false,
+              "contexts": [],
+              "contextNow": "",
+              "accounts": [{ "id": "p1", "name": "Codex", "runtime": "codex" }],
+              "who": @sf.t("web-main.model.selectAll"),
+              "autoNote": "",
+              "changed": false,
+              "was": [],
+              "becomes": [],
+              "modelText": "GPT-6.2 Sol",
+              "accountText": "",
+              "accountNote": "",
+              "accountWarn": false,
+              "saveText": "",
+            }
+            { value: Some(v), error: None, version: cur_ver }
+          },
+          call: fn(name, params, done) {
+            if name == "pick.save" {
+              match field(Some(params), "effort") {
+                Some(String(e)) => {
+                  cur_effort.val = e
+                  hand_effort.val = e
+                }
+                _ => ()
+              }
+              match field(Some(params), "speed") {
+                Some(String(s)) => {
+                  cur_speed.val = s
+                  hand_speed.val = s
+                }
+                _ =>
+                  match field(Some(params), "fast") {
+                    Some(True) => {
+                      cur_speed.val = "fast"
+                      hand_speed.val = "fast"
+                    }
+                    Some(False) => {
+                      cur_speed.val = "standard"
+                      hand_speed.val = "standard"
+                    }
+                    _ => ()
+                  }
+              }
+              ver.set(ver.untracked() + 1)
+              done(Ok({ "saved": true }))
+            } else {
+              (base.call)(name, params, done)
+            }
+          },
+        }
+      }
+      let check_speed = fn(enter_all : Bool) raise {
+        let src = make_src()
+        let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+        t.run_for(squeeze_opening)
+        if enter_all {
+          t.click(Button, label=@sf.t("web-main.model.allModels"))
+          t.run_for(@ui.move_most_ms)
+        }
+        let opened = t.get(@ui.Role::Dialog).rect
+        let target = if ultrafast { "Ultrafast" } else { "Fast" }
+        t.click(Radio, label=target)
+        t.run_for(squeeze_opening)
+        let after = t.get(@ui.Role::Dialog).rect
+        assert_true(
+          (after.0 - opened.0).abs() < 0.01 && (after.2 - opened.2).abs() < 0.01,
+          msg="\{lang} ultrafast=\{ultrafast} all=\{enter_all} ->\{target}: \{Repr(after)} drifted from \{Repr(opened)}",
+        )
+        t.click(Radio, label=@sf.t("web-main.model.effortLevel.medium"))
+        t.run_for(squeeze_opening)
+        let after_eff = t.get(@ui.Role::Dialog).rect
+        assert_true(
+          (after_eff.0 - opened.0).abs() < 0.01 && (after_eff.2 - opened.2).abs() < 0.01,
+          msg="\{lang} ultrafast=\{ultrafast} all=\{enter_all} ->medium: \{Repr(after_eff)} drifted from \{Repr(opened)}",
+        )
+        t.click(Radio, label=@sf.t("web-main.model.standard"))
+        t.run_for(squeeze_opening)
+        let back = t.get(@ui.Role::Dialog).rect
+        assert_true(
+          (back.0 - opened.0).abs() < 0.01 && (back.2 - opened.2).abs() < 0.01,
+          msg="\{lang} ultrafast=\{ultrafast} all=\{enter_all} ->standard: \{Repr(back)} drifted from \{Repr(opened)}",
+        )
+      }
+      check_speed(false)
+      check_speed(true)
+    }
+  }
+  @sf.set_language(None)
+}
+
+///|
+test "wide: unrun multi-runtime [agy, claude] option keeps panel width steady when runtime, speed, and context are toggled" {
+  let hand_rt = Ref("")
+  let hand_speed = Ref("")
+  let hand_ctx = Ref("")
+  let cur_rt = Ref("codex")
+  let cur_speed = Ref("standard")
+  let cur_ctx = Ref("")
+  let ver = @signals.signal(1)
+  let base = fixture_app("newchat-providers-model")
+  let make_opt = fn(id : String, name : String, family : String, maker : String, rts : Array[String]) -> Json {
+    let is_cur = id == "gpt-6-2-sol"
+    let rt = if is_cur {
+      cur_rt.val
+    } else if hand_rt.val != "" && rts.contains(hand_rt.val) {
+      hand_rt.val
+    } else {
+      rts[0]
+    }
+    let has_hand = !is_cur && (hand_rt.val != "" || hand_speed.val != "" || hand_ctx.val != "")
+    let fast_ok = rt == "claude" || rt == "codex"
+    let sp = if is_cur { cur_speed.val } else if has_hand && fast_ok { hand_speed.val } else { "" }
+    let ctx = if is_cur { cur_ctx.val } else if has_hand && fast_ok { hand_ctx.val } else { "" }
+    let parts : Array[String] = if has_hand && rts.length() == 2 {
+      let other = if rts[0] == rt { rts[1] } else { rts[0] }
+      let short_of = fn(r : String) {
+        match r {
+          "claude" => "CC"
+          "codex" => "Codex"
+          _ => "AGY"
+        }
+      }
+      [short_of(rt) + " / " + short_of(other)]
+    } else if !is_cur && rts.length() == 2 {
+      ["AGY", "CC"]
+    } else {
+      [
+        match rt {
+          "claude" => "CC"
+          "codex" => "Codex"
+          _ => "AGY"
+        },
+      ]
+    }
+    if sp == "fast" {
+      parts.push("Fast")
+    }
+    if ctx != "" {
+      parts.push(ctx)
+    }
+    let usual : Json = if is_cur || has_hand {
+      let u : Map[String, Json] = { "runtime": Json::string(rt) }
+      if sp == "fast" {
+        u["speed"] = "fast"
+        u["fast"] = Json::boolean(true)
+      }
+      if ctx != "" {
+        u["context"] = Json::number(500000.0)
+      }
+      Json::object(u)
+    } else {
+      Json::null()
+    }
+    {
+      "model": Json::string(id),
+      "name": Json::string(name),
+      "family": Json::string(family),
+      "maker": { "id": Json::string(maker) },
+      "runtimes": Json::array(rts.map(fn(r) { Json::string(r) })),
+      "ids": [Json::string(id)],
+      "availability": "here",
+      "usual": usual,
+      "usualText": Json::string(parts.join(" · ")),
+      "liked": Json::boolean(id == "sonnet-5-5-ext"),
+    }
+  }
+  let src : Source = {
+    ..base,
+    topic_read: fn(topic, params) {
+      @settings.fixture_followed()
+      let snap = base.topic(topic, params).get().snapshot()
+      if topic != "pick" {
+        return snap
+      }
+      let cur_ver = ver.get()
+      let options : Array[Json] = [
+        make_opt("gpt-6-2-sol", "GPT-6.2 Sol", "GPT", "openai", ["codex", "claude"]),
+        make_opt("sonnet-5-5-ext", "Sonnet 5.5 Extended", "Sonnet", "anthropic", ["agy", "claude"]),
+      ]
+      let draft : Json = {
+        "model": "gpt-6-2-sol",
+        "runtime": Json::string(cur_rt.val),
+        "fast": Json::boolean(cur_speed.val == "fast"),
+        "speed": Json::string(cur_speed.val),
+        "context": if cur_ctx.val == "" { Json::null() } else { Json::number(500000.0) },
+      }
+      let v : Json = {
+        "options": Json::array(options),
+        "combos": [],
+        "liked": ["sonnet-5-5-ext"],
+        "makers": [
+          { "id": "openai", "title": "OpenAI", "count": 1 },
+          { "id": "anthropic", "title": "Anthropic", "count": 1 },
+        ],
+        "runtimeFixed": false,
+        "showRuntime": true,
+        "value": draft,
+        "valueOption": options[0],
+        "draft": draft,
+        "option": "gpt-6-2-sol",
+        "runtimes": ["codex", "claude"],
+        "efforts": [],
+        "claudeModeAvailable": false,
+        "fastAvailable": true,
+        "fastPlan": false,
+        "contexts": [{ "id": "", "text": "200K" }, { "id": "500000", "text": "500K" }],
+        "contextNow": Json::string(if cur_ctx.val == "" { "" } else { "500000" }),
+        "accounts": [{ "id": "p1", "name": "Codex", "runtime": Json::string(cur_rt.val) }],
+        "who": @sf.t("web-main.model.selectAll"),
+        "autoNote": "",
+        "changed": false,
+        "was": [],
+        "becomes": [],
+        "modelText": "GPT-6.2 Sol",
+        "accountText": "",
+        "accountNote": "",
+        "accountWarn": false,
+        "saveText": "",
+      }
+      { value: Some(v), error: None, version: cur_ver }
+    },
+    call: fn(name, params, done) {
+      if name == "pick.save" {
+        match field(Some(params), "runtime") {
+          Some(String(r)) => {
+            cur_rt.val = r
+            hand_rt.val = r
+          }
+          _ => ()
+        }
+        match field(Some(params), "speed") {
+          Some(String(s)) => {
+            cur_speed.val = s
+            hand_speed.val = s
+          }
+          _ =>
+            match field(Some(params), "fast") {
+              Some(True) => {
+                cur_speed.val = "fast"
+                hand_speed.val = "fast"
+              }
+              Some(False) => {
+                cur_speed.val = "standard"
+                hand_speed.val = "standard"
+              }
+              _ => ()
+            }
+        }
+        match field(Some(params), "context") {
+          Some(Number(n, ..)) if n > 0.0 => {
+            cur_ctx.val = "500K"
+            hand_ctx.val = "500K"
+          }
+          Some(Null) => {
+            cur_ctx.val = ""
+            hand_ctx.val = ""
+          }
+          _ => ()
+        }
+        ver.set(ver.untracked() + 1)
+        done(Ok({ "saved": true }))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(squeeze_opening)
+  let opened = t.get(@ui.Role::Dialog).rect
+  // Switch Runtime chip Codex -> Claude Code, then enable Fast and 500K context.
+  t.click(Button, label="Codex")
+  t.run_for(squeeze_opening)
+  t.click(MenuItemRadio, label="Claude Code")
+  t.run_for(squeeze_opening)
+  let after_rt = t.get(@ui.Role::Dialog).rect
+  assert_true(
+    (after_rt.0 - opened.0).abs() < 0.01 && (after_rt.2 - opened.2).abs() < 0.01,
+    msg="runtime Codex->Claude shifted panel: opened \{Repr(opened)}, after \{Repr(after_rt)}",
+  )
+  t.click(Radio, label="Fast")
+  t.run_for(squeeze_opening)
+  t.click(Radio, label="500K")
+  t.run_for(squeeze_opening)
+  let after_all = t.get(@ui.Role::Dialog).rect
+  assert_true(
+    (after_all.0 - opened.0).abs() < 0.01 && (after_all.2 - opened.2).abs() < 0.01,
+    msg="unrun [agy, claude] after Fast+500K shifted panel: opened \{Repr(opened)}, after \{Repr(after_all)}",
+  )
+}
+
+///|
+test "wide: runtimeFixed on claude and agy->claude runtime switch keep panel width steady for unrun [agy, claude] options" {
+  // 1. runtimeFixed=true on claude: unrun ["agy", "claude"] must resolve eff_rt to value.runtime ("claude"), not rts[0] ("agy").
+  {
+    let hand_tui = Ref(false)
+    let hand_fast = Ref(false)
+    let hand_ctx = Ref("")
+    let cur_tui = Ref(false)
+    let cur_fast = Ref(false)
+    let cur_ctx = Ref("")
+    let ver = @signals.signal(1)
+    let base = fixture_app("newchat-providers-model")
+    let make_opt = fn(id : String, name : String, family : String, maker : String, rts : Array[String]) -> Json {
+      let is_cur = id == "claude-opus-5-5"
+      let has_hand = !is_cur && (hand_tui.val || hand_fast.val || hand_ctx.val != "")
+      let tui = if is_cur { cur_tui.val } else { hand_tui.val }
+      let fast = if is_cur { cur_fast.val } else { hand_fast.val }
+      let ctx = if is_cur { cur_ctx.val } else { hand_ctx.val }
+      let parts : Array[String] = []
+      if tui { parts.push("TUI") }
+      if fast { parts.push("Fast") }
+      if ctx != "" { parts.push(ctx) }
+      let usual : Json = if is_cur || has_hand {
+        let u : Map[String, Json] = { "runtime": "claude" }
+        if tui { u["tui"] = Json::boolean(true) }
+        if fast {
+          u["speed"] = "fast"
+          u["fast"] = Json::boolean(true)
+        }
+        if ctx != "" { u["context"] = Json::number(500000.0) }
+        Json::object(u)
+      } else {
+        Json::null()
+      }
+      {
+        "model": Json::string(id),
+        "name": Json::string(name),
+        "family": Json::string(family),
+        "maker": { "id": Json::string(maker) },
+        "runtimes": Json::array(rts.map(fn(r) { Json::string(r) })),
+        "ids": [Json::string(id)],
+        "availability": "here",
+        "usual": usual,
+        "usualText": if parts.is_empty() { Json::null() } else { Json::string(parts.join(" · ")) },
+        "liked": Json::boolean(id == "sonnet-5-5-fixed"),
+      }
+    }
+    let src : Source = {
+      ..base,
+      topic_read: fn(topic, params) {
+        @settings.fixture_followed()
+        let snap = base.topic(topic, params).get().snapshot()
+        if topic != "pick" { return snap }
+        let cur_ver = ver.get()
+        let options : Array[Json] = [
+          make_opt("claude-opus-5-5", "Opus 5.5", "Opus", "anthropic", ["claude"]),
+          make_opt("sonnet-5-5-fixed", "Sonnet 5.5 Extended", "Sonnet", "anthropic", ["agy", "claude"]),
+        ]
+        let draft : Json = {
+          "model": "claude-opus-5-5",
+          "runtime": "claude",
+          "tui": Json::boolean(cur_tui.val),
+          "fast": Json::boolean(cur_fast.val),
+          "speed": Json::string(if cur_fast.val { "fast" } else { "standard" }),
+          "context": if cur_ctx.val == "" { Json::null() } else { Json::number(500000.0) },
+        }
+        let v : Json = {
+          "options": Json::array(options),
+          "combos": [],
+          "liked": ["sonnet-5-5-fixed"],
+          "makers": [{ "id": "anthropic", "title": "Anthropic", "count": 2 }],
+          "runtimeFixed": true,
+          "showRuntime": false,
+          "value": draft,
+          "valueOption": options[0],
+          "draft": draft,
+          "option": "claude-opus-5-5",
+          "runtimes": [],
+          "efforts": [],
+          "claudeModeAvailable": true,
+          "fastAvailable": true,
+          "fastPlan": false,
+          "contexts": [{ "id": "", "text": "200K" }, { "id": "500000", "text": "500K" }],
+          "contextNow": Json::string(if cur_ctx.val == "" { "" } else { "500000" }),
+          "accounts": [{ "id": "p1", "name": "Claude", "runtime": "claude" }],
+          "who": @sf.t("web-main.model.selectAll"),
+          "autoNote": "",
+          "changed": false,
+          "was": [],
+          "becomes": [],
+          "modelText": "Opus 5.5",
+          "accountText": "",
+          "accountNote": "",
+          "accountWarn": false,
+          "saveText": "",
+        }
+        { value: Some(v), error: None, version: cur_ver }
+      },
+      call: fn(name, params, done) {
+        if name == "pick.save" {
+          match field(Some(params), "tui") {
+            Some(True) => { cur_tui.val = true; hand_tui.val = true }
+            Some(False) => { cur_tui.val = false; hand_tui.val = false }
+            _ => ()
+          }
+          match field(Some(params), "speed") {
+            Some(String("fast")) => { cur_fast.val = true; hand_fast.val = true }
+            Some(String("standard")) => { cur_fast.val = false; hand_fast.val = false }
+            _ =>
+              match field(Some(params), "fast") {
+                Some(True) => { cur_fast.val = true; hand_fast.val = true }
+                Some(False) => { cur_fast.val = false; hand_fast.val = false }
+                _ => ()
+              }
+          }
+          match field(Some(params), "context") {
+            Some(Number(n, ..)) if n > 0.0 => { cur_ctx.val = "500K"; hand_ctx.val = "500K" }
+            Some(Null) => { cur_ctx.val = ""; hand_ctx.val = "" }
+            _ => ()
+          }
+          ver.set(ver.untracked() + 1)
+          done(Ok({ "saved": true }))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+    t.run_for(squeeze_opening)
+    let opened = t.get(@ui.Role::Dialog).rect
+    t.click(Button, label="Print")
+    t.run_for(squeeze_opening)
+    t.click(MenuItemRadio, label="TUI")
+    t.run_for(squeeze_opening)
+    t.click(Radio, label="Fast")
+    t.run_for(squeeze_opening)
+    t.click(Radio, label="500K")
+    t.run_for(squeeze_opening)
+    let after = t.get(@ui.Role::Dialog).rect
+    assert_true(
+      (after.0 - opened.0).abs() < 0.01 && (after.2 - opened.2).abs() < 0.01,
+      msg="runtimeFixed claude with unrun [agy, claude] shifted panel: opened \{Repr(opened)}, after \{Repr(after)}",
+    )
+  }
+  // 2. Starting on agy (fastAvailable=false, claudeModeAvailable=false) with runtimes=["agy", "claude"], switching
+  //    Runtime to Claude Code and toggling Fast + TUI must keep panel width steady.
+  {
+    let cur_rt = Ref("agy")
+    let hand_rt = Ref("")
+    let cur_fast = Ref(false)
+    let hand_fast = Ref(false)
+    let cur_tui = Ref(false)
+    let hand_tui = Ref(false)
+    let ver = @signals.signal(1)
+    let base = fixture_app("newchat-providers-model")
+    let make_opt = fn(id : String, name : String, family : String, maker : String, rts : Array[String]) -> Json {
+      let is_cur = id == "claude-fable-5-2"
+      let rt = if is_cur { cur_rt.val } else if hand_rt.val != "" && rts.contains(hand_rt.val) { hand_rt.val } else { rts[0] }
+      let has_hand = !is_cur && (hand_rt.val != "" || hand_fast.val || hand_tui.val)
+      let is_cc = rt == "claude"
+      let tui = if is_cur { cur_tui.val && is_cc } else { has_hand && is_cc && hand_tui.val }
+      let fast = if is_cur { cur_fast.val && is_cc } else { has_hand && is_cc && hand_fast.val }
+      let parts : Array[String] = if has_hand && rts.length() == 2 {
+        let other = if rts[0] == rt { rts[1] } else { rts[0] }
+        let short_of = fn(r : String) { if r == "claude" { "CC" } else { "AGY" } }
+        [short_of(rt) + " / " + short_of(other)]
+      } else if !is_cur && rts.length() == 2 {
+        ["AGY", "CC"]
+      } else {
+        [if rt == "claude" { "CC" } else { "AGY" }]
+      }
+      if tui { parts.push("TUI") }
+      if fast { parts.push("Fast") }
+      let usual : Json = if is_cur || has_hand {
+        let u : Map[String, Json] = { "runtime": Json::string(rt) }
+        if tui { u["tui"] = Json::boolean(true) }
+        if fast {
+          u["speed"] = "fast"
+          u["fast"] = Json::boolean(true)
+        }
+        Json::object(u)
+      } else {
+        Json::null()
+      }
+      {
+        "model": Json::string(id),
+        "name": Json::string(name),
+        "family": Json::string(family),
+        "maker": { "id": Json::string(maker) },
+        "runtimes": Json::array(rts.map(fn(r) { Json::string(r) })),
+        "ids": [Json::string(id)],
+        "availability": "here",
+        "usual": usual,
+        "usualText": Json::string(parts.join(" · ")),
+        "liked": Json::boolean(id == "sonnet-5-5-switch"),
+      }
+    }
+    let src : Source = {
+      ..base,
+      topic_read: fn(topic, params) {
+        @settings.fixture_followed()
+        let snap = base.topic(topic, params).get().snapshot()
+        if topic != "pick" { return snap }
+        let cur_ver = ver.get()
+        let on_cc = cur_rt.val == "claude"
+        let options : Array[Json] = [
+          make_opt("claude-fable-5-2", "Fable 5.2", "Fable", "anthropic", ["agy", "claude"]),
+          make_opt("sonnet-5-5-switch", "Sonnet 5.5 Extended", "Sonnet", "anthropic", ["agy", "claude"]),
+        ]
+        let draft : Json = {
+          "model": "claude-fable-5-2",
+          "runtime": Json::string(cur_rt.val),
+          "tui": Json::boolean(on_cc && cur_tui.val),
+          "fast": Json::boolean(on_cc && cur_fast.val),
+          "speed": Json::string(if on_cc && cur_fast.val { "fast" } else { "standard" }),
+        }
+        let v : Json = {
+          "options": Json::array(options),
+          "combos": [],
+          "liked": ["sonnet-5-5-switch"],
+          "makers": [{ "id": "anthropic", "title": "Anthropic", "count": 2 }],
+          "runtimeFixed": false,
+          "showRuntime": true,
+          "value": draft,
+          "valueOption": options[0],
+          "draft": draft,
+          "option": "claude-fable-5-2",
+          "runtimes": ["agy", "claude"],
+          "efforts": ["low", "high"],
+          "claudeModeAvailable": Json::boolean(on_cc),
+          "fastAvailable": Json::boolean(on_cc),
+          "fastPlan": false,
+          "contexts": [],
+          "contextNow": "",
+          "accounts": [{ "id": "p1", "name": "Account", "runtime": Json::string(cur_rt.val) }],
+          "who": @sf.t("web-main.model.selectAll"),
+          "autoNote": "",
+          "changed": false,
+          "was": [],
+          "becomes": [],
+          "modelText": "Fable 5.2",
+          "accountText": "",
+          "accountNote": "",
+          "accountWarn": false,
+          "saveText": "",
+        }
+        { value: Some(v), error: None, version: cur_ver }
+      },
+      call: fn(name, params, done) {
+        if name == "pick.save" {
+          match field(Some(params), "runtime") {
+            Some(String(r)) => { cur_rt.val = r; hand_rt.val = r }
+            _ => ()
+          }
+          match field(Some(params), "tui") {
+            Some(True) => { cur_tui.val = true; hand_tui.val = true }
+            Some(False) => { cur_tui.val = false; hand_tui.val = false }
+            _ => ()
+          }
+          match field(Some(params), "speed") {
+            Some(String("fast")) => { cur_fast.val = true; hand_fast.val = true }
+            Some(String("standard")) => { cur_fast.val = false; hand_fast.val = false }
+            _ =>
+              match field(Some(params), "fast") {
+                Some(True) => { cur_fast.val = true; hand_fast.val = true }
+                Some(False) => { cur_fast.val = false; hand_fast.val = false }
+                _ => ()
+              }
+          }
+          ver.set(ver.untracked() + 1)
+          done(Ok({ "saved": true }))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+    let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+    t.run_for(squeeze_opening)
+    let opened = t.get(@ui.Role::Dialog).rect
+    t.click(Button, label="Antigravity CLI")
+    t.run_for(squeeze_opening)
+    t.click(MenuItemRadio, label="Claude Code")
+    t.run_for(squeeze_opening)
+    t.click(Button, label="Print")
+    t.run_for(squeeze_opening)
+    t.click(MenuItemRadio, label="TUI")
+    t.run_for(squeeze_opening)
+    t.click(Radio, label="Fast")
+    t.run_for(squeeze_opening)
+    let after = t.get(@ui.Role::Dialog).rect
+    assert_true(
+      (after.0 - opened.0).abs() < 0.01 && (after.2 - opened.2).abs() < 0.01,
+      msg="agy->claude switch + TUI + Fast shifted panel: opened \{Repr(opened)}, after \{Repr(after)}",
+    )
+  }
+}

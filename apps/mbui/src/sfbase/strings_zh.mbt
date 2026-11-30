@@ -792,6 +792,7 @@ let zh : Map[String, String] = {
   "common.uploadConfirming": "等待 station 确认收到",
   "common.uploading": "正在上传",
   "core-logic.accounts.login.failed": "登录失败",
+  "core-logic.choose.speed.ultrafast_fallback": "标准（Ultrafast 不可用）",
   "core-logic.decisions.replied": "{name} 回复了",
   "core-logic.decisions.you": "你",
   "core-logic.format.ago.now": "刚刚",
