@@ -1,6 +1,7 @@
 // A copy taken back as the station did it in TypeScript before it was the MoonBit program's (station/mb src/replica
 // restore.mbt, src/replica/restore.ts `takeBackSoon`): the tests' only, what mb-replica.test.ts holds the program to,
 // and how the tests' own stations take a copy back.
+import { createHash } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -222,9 +223,11 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
             for (const path of attachedPaths({ attachments: p.attachments })) {
               const f = where.get(path) as { hash: string } | undefined;
               if (f === undefined) continue;
-              // (placed by a start before this one)
+              // (placed by a start before this one: verify content matches hash)
               if (existsSync(path)) { // sync: the tests' reference only
-                placed++;
+                const existingHash = createHash("sha256").update(readFileSync(path)).digest("hex");
+                if (existingHash === f.hash) placed++;
+                else missing++;
                 continue;
               }
               const from = join(files, f.hash);
@@ -233,8 +236,14 @@ export function build(db: string, dir: string, files: string, dataDir: string, n
                 continue;
               }
               mkdirSync(dirname(path), { recursive: true }); // sync: the tests' reference only
-              copyFileSync(from, `${path}.restoring`); // sync: the tests' reference only
-              renameSync(`${path}.restoring`, path); // sync: the tests' reference only
+              const actualHash = createHash("sha256").update(readFileSync(from)).digest("hex");
+              if (actualHash !== f.hash) {
+                missing++;
+                continue;
+              }
+              const tmp = `${path}.${Math.random().toString(16).slice(2, 10)}.restoring`;
+              copyFileSync(from, tmp); // sync: the tests' reference only
+              renameSync(tmp, path); // sync: the tests' reference only
               placed++;
             }
           }

@@ -1144,6 +1144,59 @@ pub fn has_nul(s : String) -> Bool {
   false
 }
 
+fn is_windows_device_name(name : String) -> Bool {
+  let b = name.to_bytes()
+  let mut end = b.length()
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 46 { // '.'
+      end = i
+      break
+    }
+  }
+  while end > 0 && (b[end - 1].to_int() & 0xFF) == 32 {
+    end = end - 1
+  }
+  if end < 3 || end > 4 {
+    return false
+  }
+  // Check CON, PRN, AUX, NUL, COM1..COM9, LPT1..LPT9
+  if end == 3 {
+    let c0 = b[0].to_int() & 0xFF
+    let c1 = b[1].to_int() & 0xFF
+    let c2 = b[2].to_int() & 0xFF
+    let u0 = if c0 >= 97 && c0 <= 122 { c0 - 32 } else { c0 }
+    let u1 = if c1 >= 97 && c1 <= 122 { c1 - 32 } else { c1 }
+    let u2 = if c2 >= 97 && c2 <= 122 { c2 - 32 } else { c2 }
+    return (u0 == 67 && u1 == 79 && u2 == 78) || // CON
+    (u0 == 80 && u1 == 82 && u2 == 78) || // PRN
+    (u0 == 65 && u1 == 85 && u2 == 88) || // AUX
+    (u0 == 78 && u1 == 85 && u2 == 76) // NUL
+  }
+  let c0 = b[0].to_int() & 0xFF
+  let c1 = b[1].to_int() & 0xFF
+  let c2 = b[2].to_int() & 0xFF
+  let c3 = b[3].to_int() & 0xFF
+  let u0 = if c0 >= 97 && c0 <= 122 { c0 - 32 } else { c0 }
+  let u1 = if c1 >= 97 && c1 <= 122 { c1 - 32 } else { c1 }
+  let u2 = if c2 >= 97 && c2 <= 122 { c2 - 32 } else { c2 }
+  let digit = c3 >= 49 && c3 <= 57 // '1'..'9'
+  digit && ((u0 == 67 && u1 == 79 && u2 == 77) || (u0 == 76 && u1 == 80 && u2 == 84))
+}
+
+fn is_hex12(s : String) -> Bool {
+  let b = s.to_bytes()
+  if b.length() != 12 {
+    return false
+  }
+  for i in 0..<12 {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
+}
+
 pub fn valid_single_filename(name : String) -> Bool {
   if name == "" || name == "." || name == ".." {
     return false
@@ -1151,11 +1204,11 @@ pub fn valid_single_filename(name : String) -> Bool {
   let b = name.to_bytes()
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
-    if c == 0 || c == 47 || c == 92 {
+    if c == 0 || c == 47 || c == 92 || c == 58 { // NUL, '/', '\\', ':'
       return false
     }
   }
-  true
+  !is_windows_device_name(name)
 }
 
 /// Shared security primitive: verify `path` is strictly under `root`, has no empty/`.`/`..`/NUL
@@ -1205,21 +1258,61 @@ pub fn Files::safe_place(self : Files, root : String, path : String) -> Result[S
   Ok(resolved_path)
 }
 
-/// Verify a restored attachment destination is strictly under `<data_dir>/sessions/...`,
-/// symlink-free in every parent component, and not a symlink itself.
-pub fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String) -> Result[String, String] {
-  let resolved = match self.safe_place(data_dir, path) {
-    Ok(p) => p
-    Err(e) => return Err(e)
+/// Pure lexical/shape check for a restored attachment path (no disk I/O):
+/// strictly `<data_dir>/sessions/<c>/<id>/workspace/uploads/<file>` or
+/// `<data_dir>/sessions/<c>/<id>/workspace/uploads/<station12>/<file>`, no `.`/`..`/NUL.
+pub fn Files::valid_restore_attachment_shape(self : Files, data_dir : String, path : String) -> Result[String, String] {
+  if has_nul(data_dir) || has_nul(path) {
+    return Err("unsafe path containing NUL byte")
   }
   let resolved_root = self.resolve(data_dir)
+  let resolved = self.resolve(path)
   let rel = match self.under_of(resolved_root, resolved) {
-    Some(r) => r
+    Some(r) => if r != "" { r } else { return Err("unsafe restored attachment path outside data dir: " + resolved) }
     None => return Err("unsafe restored attachment path outside data dir: " + resolved)
   }
   let parts = self.segments(rel)
-  if parts.length() < 3 || parts[0] != "sessions" {
-    return Err("unsafe restored attachment path outside sessions/: " + resolved)
+  for i in 0..<parts.length() {
+    let seg = parts[i]
+    if seg == "" || seg == "." || seg == ".." {
+      return Err("unsafe path segment in restored attachment: " + resolved)
+    }
+  }
+  let ok_shape = if parts.length() == 6 {
+    parts[0] == "sessions" &&
+    parts[1] != "" &&
+    parts[2] != "" &&
+    parts[3] == "workspace" &&
+    parts[4] == "uploads" &&
+    valid_single_filename(parts[5])
+  } else if parts.length() == 7 {
+    parts[0] == "sessions" &&
+    parts[1] != "" &&
+    parts[2] != "" &&
+    parts[3] == "workspace" &&
+    parts[4] == "uploads" &&
+    is_hex12(parts[5]) &&
+    valid_single_filename(parts[6])
+  } else {
+    false
+  }
+  if !ok_shape {
+    return Err("unsafe restored attachment path outside sessions/<c>/<id>/workspace/uploads/: " + resolved)
+  }
+  Ok(resolved)
+}
+
+/// Verify a restored attachment destination is strictly under `<data_dir>/sessions/<c>/<id>/workspace/uploads/<file>`
+/// (or `<data_dir>/sessions/<c>/<id>/workspace/uploads/<station12>/<file>`), symlink-free in every parent component,
+/// and not a symlink itself.
+pub fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String) -> Result[String, String] {
+  match self.valid_restore_attachment_shape(data_dir, path) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let resolved = match self.safe_place(data_dir, path) {
+    Ok(p) => p
+    Err(e) => return Err(e)
   }
   match self.lstat(resolved) {
     Some((kind, _, _, _)) => {
@@ -1233,6 +1326,24 @@ pub fn Files::safe_restore_attachment(self : Files, data_dir : String, path : St
     None => ()
   }
   Ok(resolved)
+}
+
+/// Extract the 2-level session room `<root>/sessions/<c>/<id>` from a resolved path under `data_dir`.
+pub fn Files::session_room_of_path(self : Files, data_dir : String, path : String) -> Option[String] {
+  let resolved_root = self.resolve(data_dir)
+  let resolved = self.resolve(path)
+  let sessions_root = self.join([resolved_root, "sessions"])
+  match self.under_of(sessions_root, resolved) {
+    Some(rel) => {
+      let parts = self.segments(rel)
+      if parts.length() >= 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+        Some(self.join([sessions_root, parts[0], parts[1]]))
+      } else {
+        None
+      }
+    }
+    None => None
+  }
 }
 
 /// Validate content-addressed blob `<from_dir>/<hash>`: `hash_ok(hash)`, regular file (no symlink),
@@ -1287,7 +1398,7 @@ pub fn Files::safe_symlink_target(
   Ok(())
 }
 
-/// Derive a carry session's allowed room directory under `<root>/sessions/...` from `s.room` / `s.workspace`.
+/// Derive a carry session's allowed exact 2-level room directory `<root>/sessions/<c>/<id>` from `s.room` / `s.workspace`.
 pub fn Files::session_room_from_meta(
   self : Files,
   root : String,
@@ -1300,7 +1411,12 @@ pub fn Files::session_room_from_meta(
   if raw_room != "" {
     let r = self.resolve(moved(self, raw_room, was, data))
     match self.under_of(sessions_root, r) {
-      Some(rel) => if rel != "" { return Some(r) }
+      Some(rel) => {
+        let parts = self.segments(rel)
+        if parts.length() == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+          return Some(self.join([sessions_root, parts[0], parts[1]]))
+        }
+      }
       None => ()
     }
   }
@@ -1309,10 +1425,8 @@ pub fn Files::session_room_from_meta(
     match self.under_of(sessions_root, w) {
       Some(rel) => {
         let parts = self.segments(rel)
-        if parts.length() >= 2 && parts[0] != "" && parts[1] != "" {
+        if parts.length() >= 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
           return Some(self.join([sessions_root, parts[0], parts[1]]))
-        } else if parts.length() == 1 && parts[0] != "" {
-          return Some(self.join([sessions_root, parts[0]]))
         }
       }
       None => ()

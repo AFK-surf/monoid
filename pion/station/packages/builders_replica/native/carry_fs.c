@@ -81,17 +81,61 @@ int32_t sfc_open(const char *path, int32_t append) {
     if (w == NULL) {
         return -1;
     }
-    int fd = _wopen(
+    DWORD access = (append == 1) ? FILE_APPEND_DATA : GENERIC_WRITE;
+    DWORD disp = (append == 2) ? CREATE_NEW : OPEN_ALWAYS;
+    HANDLE h = CreateFileW(
         w,
-        _O_WRONLY | _O_CREAT | _O_BINARY | (append ? _O_APPEND : _O_TRUNC),
-        _S_IREAD | _S_IWRITE);
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        disp,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
     free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(h);
+        return -1;
+    }
+    if (append == 0) {
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+            CloseHandle(h);
+            return -1;
+        }
+    }
+    int fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY | (append == 1 ? _O_APPEND : 0));
+    if (fd < 0) {
+        CloseHandle(h);
+        return -1;
+    }
     return (int32_t)fd;
 #else
-    return (int32_t)open(
-        path,
-        O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | (append ? O_APPEND : O_TRUNC),
-        0666);
+    int flags = O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    if (append == 2) {
+        flags |= O_EXCL;
+    } else if (append) {
+        flags |= O_APPEND;
+    }
+    int fd = open(path, flags, 0666);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    if (append == 0 && ftruncate(fd, 0) != 0) {
+        close(fd);
+        return -1;
+    }
+    return (int32_t)fd;
 #endif
 }
 
@@ -240,8 +284,6 @@ int32_t sfc_denied(const char *path, int32_t dir) {
     } else {
         int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
         if (fd >= 0) {
-            struct stat st;
-            (void)fstat(fd, &st);
             close(fd);
             return 0;
         }

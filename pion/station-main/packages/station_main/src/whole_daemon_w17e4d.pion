@@ -2154,7 +2154,7 @@ fn w17e4d_s3_item_stream_spec(
     RestoreFetchItem::ChatFile(h) =>
     Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
     RestoreFetchItem::TranscriptFile(h) =>
-    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), None))
+    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
     _ => None
   }
 }
@@ -2279,7 +2279,7 @@ fn w17e4d_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : Co
             }
             if job.kept_offset >= total_sz || chunk.length() == 0 {
               match (it, job.kept_hasher) {
-                (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
+                (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
                   if h.finalize_hex() != expected_h {
                     let _ = station_sys::unlink(part_p)
                     fail_copies_restore_job(ctx, st, "kept restore sha256 mismatch for " + expected_h, "error")
@@ -3719,8 +3719,9 @@ pub fn w17e4d_handle_role_done(
                   }
                 }
                 match (it, job.s3_hasher) {
-                  (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
+                  (RestoreFetchItem::ChatFile(expected_h), Some(h)) | (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
                     if h.finalize_hex() != expected_h {
+                      let _ = station_sys::unlink(part_p)
                       fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + expected_h, "error")
                       return true
                     }

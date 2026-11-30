@@ -2263,6 +2263,10 @@ fn Exporter::session_ws(
 }
 
 fn Exporter::hashed(self : Exporter, path : String) -> Result[Option[(String, Double)], String] {
+  match self.files.safe_place(self.data_dir, path) {
+    Ok(_) => ()
+    Err(_) => return Ok(None)
+  }
   match self.files.lstat(path) {
     Some(("file", _, _, _)) => ()
     _ => return Ok(None)

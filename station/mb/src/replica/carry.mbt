@@ -283,17 +283,61 @@ fn has_nul(s : String) -> Bool {
 }
 
 ///|
+fn is_windows_device_name(name : String) -> Bool {
+  let mut end = name.length()
+  for i in 0..<name.length() {
+    if name.unsafe_charcode_at(i) == '.' {
+      end = i
+      break
+    }
+  }
+  while end > 0 && name.unsafe_charcode_at(end - 1) == ' ' {
+    end -= 1
+  }
+  if end < 3 || end > 4 {
+    return false
+  }
+  let up = (c : Int) => if c >= 'a' && c <= 'z' { c - 32 } else { c }
+  let u0 = up(name.unsafe_charcode_at(0))
+  let u1 = up(name.unsafe_charcode_at(1))
+  let u2 = up(name.unsafe_charcode_at(2))
+  if end == 3 {
+    return (u0 == 'C' && u1 == 'O' && u2 == 'N') ||
+      (u0 == 'P' && u1 == 'R' && u2 == 'N') ||
+      (u0 == 'A' && u1 == 'U' && u2 == 'X') ||
+      (u0 == 'N' && u1 == 'U' && u2 == 'L')
+  }
+  let c3 = name.unsafe_charcode_at(3)
+  let digit = c3 >= '1' && c3 <= '9'
+  digit && ((u0 == 'C' && u1 == 'O' && u2 == 'M') || (u0 == 'L' && u1 == 'P' && u2 == 'T'))
+}
+
+///|
+fn is_hex12(s : String) -> Bool {
+  if s.length() != 12 {
+    return false
+  }
+  for i in 0..<12 {
+    let c = s.unsafe_charcode_at(i)
+    if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn valid_single_filename(name : String) -> Bool {
   if name == "" || name == "." || name == ".." {
     return false
   }
   for i in 0..<name.length() {
     let c = name.unsafe_charcode_at(i)
-    if c == 0 || c == '/' || c == '\\' {
+    if c == 0 || c == '/' || c == '\\' || c == ':' {
       return false
     }
   }
-  true
+  !is_windows_device_name(name)
 }
 
 ///|
@@ -340,16 +384,49 @@ fn Files::safe_place(self : Files, root : String, path : String) -> String raise
 }
 
 ///|
-fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String) -> String raise {
-  let resolved = self.safe_place(data_dir, path)
+fn Files::valid_restore_attachment_shape(self : Files, data_dir : String, path : String) -> String raise {
+  if has_nul(data_dir) || has_nul(path) {
+    fail("unsafe path containing NUL byte")
+  }
   let resolved_root = self.resolve(data_dir)
-  guard self.under_of(resolved_root, resolved) is Some(rel) else {
+  let resolved = self.resolve(path)
+  guard self.under_of(resolved_root, resolved) is Some(rel) && rel != "" else {
     fail("unsafe restored attachment path outside data dir: \{resolved}")
   }
   let parts = self.segments(rel)
-  if parts.length() < 3 || parts[0] != "sessions" {
-    fail("unsafe restored attachment path outside sessions/: \{resolved}")
+  for seg in parts {
+    if seg == "" || seg == "." || seg == ".." {
+      fail("unsafe path segment in restored attachment: \{resolved}")
+    }
   }
+  let ok_shape = if parts.length() == 6 {
+    parts[0] == "sessions" &&
+    parts[1] != "" &&
+    parts[2] != "" &&
+    parts[3] == "workspace" &&
+    parts[4] == "uploads" &&
+    valid_single_filename(parts[5])
+  } else if parts.length() == 7 {
+    parts[0] == "sessions" &&
+    parts[1] != "" &&
+    parts[2] != "" &&
+    parts[3] == "workspace" &&
+    parts[4] == "uploads" &&
+    is_hex12(parts[5]) &&
+    valid_single_filename(parts[6])
+  } else {
+    false
+  }
+  if !ok_shape {
+    fail("unsafe restored attachment path outside sessions/<c>/<id>/workspace/uploads/: \{resolved}")
+  }
+  resolved
+}
+
+///|
+fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String) -> String raise {
+  ignore(self.valid_restore_attachment_shape(data_dir, path))
+  let resolved = self.safe_place(data_dir, path)
   match self.lstat(resolved) {
     Some((kind, _, _, _)) => {
       if kind == "link" {
@@ -362,6 +439,24 @@ fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String
     None => ()
   }
   resolved
+}
+
+///|
+fn Files::session_room_of_path(self : Files, data_dir : String, path : String) -> String? {
+  let resolved_root = self.resolve(data_dir)
+  let resolved = self.resolve(path)
+  let sessions_root = self.join([resolved_root, "sessions"])
+  match self.under_of(sessions_root, resolved) {
+    Some(rel) => {
+      let parts = self.segments(rel)
+      if parts.length() >= 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+        Some(self.join([sessions_root, parts[0], parts[1]]))
+      } else {
+        None
+      }
+    }
+    None => None
+  }
 }
 
 ///|
@@ -413,18 +508,19 @@ fn Files::session_room_from_meta(self : Files, root : String, was : String, data
   let sessions_root = self.join([root, "sessions"])
   if raw_room != "" {
     let r = self.resolve(moved(self, raw_room, was, data))
-    if self.under_of(sessions_root, r) is Some(rel) && rel != "" {
-      return Some(r)
+    if self.under_of(sessions_root, r) is Some(rel) {
+      let parts = self.segments(rel)
+      if parts.length() == 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+        return Some(self.join([sessions_root, parts[0], parts[1]]))
+      }
     }
   }
   if raw_workspace != "" {
     let w = self.resolve(moved(self, raw_workspace, was, data))
     if self.under_of(sessions_root, w) is Some(rel) {
       let parts = self.segments(rel)
-      if parts.length() >= 2 && parts[0] != "" && parts[1] != "" {
+      if parts.length() >= 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
         return Some(self.join([sessions_root, parts[0], parts[1]]))
-      } else if parts.length() == 1 && parts[0] != "" {
-        return Some(self.join([sessions_root, parts[0]]))
       }
     }
   }
@@ -1653,17 +1749,7 @@ fn put_file(files : Files, blob : String, tmp : String) -> Unit raise {
     Some((kind, _, _, _)) => if kind != "file" { fail("unsafe carry blob is not a regular file: '\{blob}'") }
     None => fail("ENOENT: no such file or directory, lstat '\{blob}'")
   }
-  let links = nlink_ffi(c_path(blob))
-  if links < 0 {
-    fail("ENOENT: no such file or directory, lstat '\{blob}'")
-  }
-  if links == 1 {
-    match link_ffi(c_path(blob), c_path(tmp)) {
-      0 => return
-      1 => ()
-      _ => fail("cannot link '\{blob}' -> '\{tmp}'")
-    }
-  }
+  // Always copy (never hardlink) immutable CAS blobs to writable destinations.
   files.copy(blob, tmp)
 }
 
@@ -1686,7 +1772,7 @@ fn same_of(hash : String, size : Double, mtime : Double) -> String {
 fn Placing::fresh(self : Placing, path : String) -> Unit raise {
   self.ours.add(path)
   if self.made_out is Some(w) {
-    w.put(path + "\n")
+    w.put(@jsjson.stringify(Obj([("path", Str(path))])) + "\n")
   }
 }
 
@@ -1701,14 +1787,14 @@ fn Placing::away(self : Placing, path : String) -> Unit raise {
   self.files.rename(path, self.files.join([aside, name]))
   let w = Writer::open(self.files.join([aside, "list.txt"]), true)
   defer w.close()
-  w.put("\{path}\t\{name}\n")
+  w.put(@jsjson.stringify(Obj([("path", Str(path)), ("name", Str(name))])) + "\n")
   self.ours.add(path)
 }
 
 ///|
 fn Placing::now(self : Placing, path : String, same : String) -> Unit raise {
   if self.placed_out is Some(w) && self.known.get(path) != Some(same) {
-    w.put("\{path}\t\{same}\n")
+    w.put(@jsjson.stringify(Obj([("path", Str(path)), ("same", Str(same))])) + "\n")
   }
 }
 
@@ -1734,16 +1820,19 @@ pub fn carry_place(
   for at in [made, aside.map(a => files.join([a, "list.txt"]))] {
     if at is Some(p) && files.exists(p) {
       files.each_line(p, line => {
-        let cut = line.find("\t").unwrap_or(line.length())
-        ours.add(line.view(end_offset=cut).to_string())
+        if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) && text_of(get(v, "path")) is Some(lp) {
+          ours.add(lp)
+        }
       })
     }
   }
   let known : Map[String, String] = Map([])
   if placed is Some(p) && files.exists(p) {
     files.each_line(p, line => {
-      if line.find("\t") is Some(tab) && tab > 0 {
-        known[line.view(end_offset=tab).to_string()] = line.view(start_offset=tab + 1).to_string()
+      if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) &&
+        text_of(get(v, "path")) is Some(lp) &&
+        text_of(get(v, "same")) is Some(ls) {
+        known[lp] = ls
       }
     })
   }
@@ -1845,15 +1934,9 @@ pub fn carry_place(
       if link {
         let given_link = text_of(get(f, "link")).unwrap_or("")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
-        let boundary = if in_sessions {
-          match session_room {
-            Some(sr) => sr
-            None => root
-          }
-        } else {
-          root
+        if target == "" || has_nul(target) {
+          fail("unsafe empty or NUL symlink target")
         }
-        files.safe_symlink_target(target, safe_path, boundary)
         if there is Some((kind, _, _, _)) {
           if kind == "link" && files.read_link(safe_path) == target {
             kept += 1
@@ -1887,7 +1970,8 @@ pub fn carry_place(
       files.mkdir(files.dir_of(safe_path))
       let tmp = "\{safe_path}.\{files.random(4)}.carrying"
       put_file(files, blob, tmp)
-      ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(num(get(f, "mode"))) }))
+      let safe_mode = num(get(f, "mode")).to_int() & 0o777
+      ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(safe_mode.to_double()) }))
       if utimes_ffi(c_path(tmp), mtime / 1000.0) != 0 {
         fail("cannot set the times of '\{tmp}'")
       }

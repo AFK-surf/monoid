@@ -11,13 +11,14 @@
 // - a skill: put whole where this one has none of that name, through a directory beside it that is renamed into place,
 //   so a skill is never half there; one of the same name stays as it is here.
 // On the main thread, its files read and written by fs/promises: an agent home is a few files, not a room.
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { randomBytes } from "node:crypto";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
 import { cloneFile } from "../ops/clone.ts";
-import type { CarriedFile, CarriedHome } from "./carry.ts";
+import { type CarriedFile, type CarriedHome, safePlaceUnder, safeSingleFileIn, validSingleFilename } from "./carry.ts";
+import { HASH } from "./format.ts";
 import { type KeptRecord, canonical, newerRecord } from "../../../client/core-ts/src/preset-records.ts";
 
 /// What an agent home is made with (sessions/agent-home.ts `workspaceAgentHome`): as good as none.
@@ -41,10 +42,25 @@ export const memoryMark = (origin: string) => `<!-- the memory of station ${orig
 /// agent home of the workspace. `from`: the retired station's id, its name, and when (the station's clock, ms).
 export async function mergeAgentHome(to: string, home: CarriedHome, list: string, files: string, from: { origin: string; name: string; at: number }): Promise<HomeMerged> {
   const out: HomeMerged = { memory: "none", presets: 0, skills: [], skillsKept: [] };
+  // Validate `list` is a regular file strictly inside `files`.
+  const resolvedFiles = resolve(files);
+  const resolvedList = resolve(list);
+  const listRel = relative(resolvedFiles, resolvedList);
+  if (listRel === "" || listRel.startsWith("..") || isAbsolute(listRel) || listRel.includes(sep) || !validSingleFilename(listRel)) {
+    throw new Error(`unsafe agent home list path: ${list}`);
+  }
+  const listSt = await lstat(resolvedList).catch(() => null);
+  if (listSt === null || !listSt.isFile()) throw new Error(`unsafe agent home list is not a regular file: ${list}`);
+  const realFiles = await realpath(resolvedFiles).catch(() => resolvedFiles);
+  const realList = await realpath(resolvedList).catch(() => null);
+  if (realList === null || relative(realFiles, realList).startsWith("..") || isAbsolute(relative(realFiles, realList))) {
+    throw new Error(`unsafe agent home list escapes source dir: ${list}`);
+  }
+
   let memory: CarriedFile | null = null;
   let presets: CarriedFile | null = null;
   const skills = new Map<string, { rel: string; f: Extract<CarriedFile, { hash: string }> }[]>();
-  const lines = createInterface({ input: createReadStream(list), crlfDelay: Infinity });
+  const lines = createInterface({ input: createReadStream(resolvedList), crlfDelay: Infinity });
   try {
     for await (const line of lines) {
       if (line === "") continue;
@@ -54,13 +70,14 @@ export async function mergeAgentHome(to: string, home: CarriedHome, list: string
       } catch {
         continue;
       }
-      if (!("hash" in f)) continue;
+      if (!("hash" in f) || typeof f.hash !== "string" || !HASH.test(f.hash)) continue;
       const rel = relative(home.dir, f.path);
       if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
       const parts = rel.split(sep);
+      if (parts.some((seg) => seg === "" || seg === "." || seg === "..")) continue;
       if (rel === "MEMORY.md") memory = f;
       else if (rel === "presets.json") presets = f;
-      else if (parts[0] === "skills" && parts.length > 2 && !parts[1]!.startsWith(".")) {
+      else if (parts[0] === "skills" && parts.length > 2 && !parts[1]!.startsWith(".") && validSingleFilename(parts[1]!)) {
         const group = skills.get(parts[1]!) ?? [];
         group.push({ rel: parts.slice(2).join(sep), f });
         skills.set(parts[1]!, group);
@@ -69,52 +86,67 @@ export async function mergeAgentHome(to: string, home: CarriedHome, list: string
   } finally {
     lines.close();
   }
-  const blob = (f: { hash: string }) => join(files, f.hash);
+  const verifiedBlob = async (f: { hash: string }): Promise<string | null> => {
+    const p = await safeSingleFileIn(files, f.hash, true);
+    if (p === null) return null;
+    const h = createHash("sha256");
+    for await (const piece of createReadStream(p)) h.update(piece as Buffer);
+    if (h.digest("hex") !== f.hash) return null;
+    return p;
+  };
   const m = memory as CarriedFile | null;
-  if (m !== null && "hash" in m && (await there(blob(m)))) {
-    const theirs = (await readFile(blob(m), "utf8")).trim();
-    const path = join(to, "MEMORY.md");
-    const ours = await readFile(path, "utf8").catch(() => "");
-    const mark = memoryMark(from.origin);
-    if (theirs === "" || theirs === MADE_EMPTY || ours.includes(mark)) out.memory = "kept";
-    else if (ours.trim() === "" || ours.trim() === MADE_EMPTY) {
-      await writeWhole(path, `${theirs}\n\n${mark}\n`);
-      out.memory = "put";
-    } else {
-      const day = new Date(from.at).toISOString().slice(0, 10);
-      await writeWhole(path, `${ours.trimEnd()}\n\n## From station ${from.name || from.origin.slice(0, 12)} (retired into this one on ${day})\n\n${mark}\n\n${theirs}\n`);
-      out.memory = "appended";
+  if (m !== null && "hash" in m) {
+    const bp = await verifiedBlob(m);
+    if (bp !== null) {
+      const theirs = (await readFile(bp, "utf8")).trim();
+      const path = await safePlaceUnder(to, join(to, "MEMORY.md"));
+      const ours = await readFile(path, "utf8").catch(() => "");
+      const mark = memoryMark(from.origin);
+      if (theirs === "" || theirs === MADE_EMPTY || ours.includes(mark)) out.memory = "kept";
+      else if (ours.trim() === "" || ours.trim() === MADE_EMPTY) {
+        await writeWhole(path, `${theirs}\n\n${mark}\n`);
+        out.memory = "put";
+      } else {
+        const day = new Date(from.at).toISOString().slice(0, 10);
+        await writeWhole(path, `${ours.trimEnd()}\n\n## From station ${from.name || from.origin.slice(0, 12)} (retired into this one on ${day})\n\n${mark}\n\n${theirs}\n`);
+        out.memory = "appended";
+      }
     }
   }
   const p = presets as CarriedFile | null;
-  if (p !== null && "hash" in p && (await there(blob(p)))) {
-    const theirs = parsedFile(await readFile(blob(p), "utf8"));
-    const path = join(to, "presets.json");
-    const text = await readFile(path, "utf8").catch(() => null);
-    const ours = text === null ? { presets: [] as any[] } : parsedFile(text);
-    // (a presets.json here that does not read as one is left as it is: nothing of it is lost by a merge)
-    if (theirs !== null && ours !== null) {
-      const merged = mergePresets(ours, theirs);
-      if (merged.taken > 0) {
-        await writeWhole(path, `${JSON.stringify(merged.file, null, 2)}\n`);
-        out.presets = merged.taken;
+  if (p !== null && "hash" in p) {
+    const bp = await verifiedBlob(p);
+    if (bp !== null) {
+      const theirs = parsedFile(await readFile(bp, "utf8"));
+      const path = await safePlaceUnder(to, join(to, "presets.json"));
+      const text = await readFile(path, "utf8").catch(() => null);
+      const ours = text === null ? { presets: [] as any[] } : parsedFile(text);
+      // (a presets.json here that does not read as one is left as it is: nothing of it is lost by a merge)
+      if (theirs !== null && ours !== null) {
+        const merged = mergePresets(ours, theirs);
+        if (merged.taken > 0) {
+          await writeWhole(path, `${JSON.stringify(merged.file, null, 2)}\n`);
+          out.presets = merged.taken;
+        }
       }
     }
   }
   for (const [name, group] of [...skills].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const dir = join(to, "skills", name);
+    if (!validSingleFilename(name)) continue;
+    const dir = await safePlaceUnder(to, join(to, "skills", name));
     if (await there(dir)) {
       out.skillsKept.push(name);
       continue;
     }
-    const beside = join(to, "skills", `.carrying-${name}`);
+    const beside = await safePlaceUnder(to, join(to, "skills", `.carrying-${name}`));
     await rm(beside, { recursive: true, force: true });
     for (const { rel, f } of group) {
-      if (!(await there(blob(f)))) continue;
-      const path = join(beside, rel);
+      const bp = await verifiedBlob(f);
+      if (bp === null) continue;
+      const path = await safePlaceUnder(beside, join(beside, rel));
       await mkdir(dirname(path), { recursive: true });
-      await cloneFile(blob(f), path);
-      await chmod(path, f.mode).catch(() => {});
+      await cloneFile(bp, path);
+      await chmod(path, f.mode & 0o777).catch(() => {});
     }
     if (!(await there(beside))) continue;
     await rename(beside, dir);

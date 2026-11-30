@@ -39,7 +39,7 @@ import { usageNow } from "../read/usage.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
 import { STILLFAIL_SURFACE, comingWs, handedWs } from "../store/rows.ts";
-import { type CarriedJob, type CarryIndex, type Gathered, carriedPlace, cliKept, listFile } from "./carry.ts";
+import { type CarriedJob, type CarryIndex, type Gathered, carriedPlace, cliKept, listFile, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
 import { HASH, STATION, WORKSPACE } from "./format.ts";
 import type { Ask } from "./peers.ts";
 import { Gone, type Need, Said, UNANSWERED, sayOf } from "../move/module.ts";
@@ -1788,16 +1788,63 @@ export class Handover {
     return { ok: true, free: room.free, total: room.total ?? null, git, usage: true, rows: ROWS_BATCHED, projects: true, deferredFiles: true };
   }
 
+  /// Authorize session rooms for handover `i` from receiver-owned `i.keys` (and existing store rows when present).
+  #roomMatchesKey(key: string, room: string): boolean {
+    const existing = this.#d.store.getSession(key);
+    if (existing !== null) {
+      const expected = sessionRoomOfPath(this.#d.data, existing.workspace);
+      if (expected !== null) return expected === room;
+    }
+    const at = key.indexOf(":");
+    if (at <= 0) return false;
+    const connect = key.slice(0, at);
+    const rest = key.slice(at + 1);
+    const rel = relative(join(this.#d.data, "sessions"), room);
+    const parts = rel.split(sep);
+    if (parts.length !== 2 || parts[0] !== connect) return false;
+    if (connect === "chat" || connect === "ember") return parts[1] === rest;
+    return validSingleFilename(parts[1]!);
+  }
+
   async #place(i: In, carry: string): Promise<Json> {
     if (!HASH.test(carry)) throw new Refused(why("badRequest", { detail: "not a copy's name" }));
     const files = inFiles(this.#d.data, i.id);
-    const index = join(files, carry);
+    const index = await safeSingleFileIn(files, carry, true);
+    if (index === null) throw new Refused(why("badRequest", { detail: "missing or unsafe copy index" }));
+    const c = JSON.parse(await readFile(index, "utf8")) as CarryIndex;
+    const allowedKeys = new Set(i.keys);
+    const allowedRooms: string[] = [];
+    for (const s of c.sessions ?? []) {
+      if (typeof s.key !== "string" || !allowedKeys.has(s.key)) {
+        throw new Refused(why("badRequest", { detail: "session key not authorized for this handover" }));
+      }
+      if (typeof s.list !== "string" || !validSingleFilename(s.list)) {
+        throw new Refused(why("badRequest", { detail: "unsafe carry session list name" }));
+      }
+      const listPath = await safeSingleFileIn(files, s.list);
+      if (listPath !== null) {
+        const rawRoom = s.room ? moved(s.room, c.dataDir, this.#d.data) : "";
+        const rawWs = s.workspace ? moved(s.workspace, c.dataDir, this.#d.data) : "";
+        const derivedRoom = (rawRoom ? sessionRoomOfPath(this.#d.data, rawRoom) : null) ?? (rawWs ? sessionRoomOfPath(this.#d.data, rawWs) : null);
+        if (derivedRoom !== null) {
+          if (!this.#roomMatchesKey(s.key, derivedRoom)) {
+            throw new Refused(why("badRequest", { detail: "session room does not match authorized key" }));
+          }
+          allowedRooms.push(derivedRoom);
+        }
+      }
+    }
     // (what the first pass placed stays placed: the second looks only at what the lists say otherwise of)
     const placed = await this.#work.place(this.#d.data, index, files, inMade(this.#d.data, i.id), inAside(this.#d.data, i.id), join(dir(this.#d.data), "in", i.id, "placed.txt"), true);
-    const c = JSON.parse(await readFile(index, "utf8")) as CarryIndex;
     // (each worktree git makes for it kept, as the files it makes are: a drop takes it out again)
     const gits = inGits(this.#d.data, i.id);
-    if (c.gits.length > 0 && this.#d.git !== undefined) await rebuildGits(this.#d.data, this.#d.reposDir, c, files, this.#d.git, { clone: false, made: (m) => appendFile(gits, `${JSON.stringify(m)}\n`) });
+    if (c.gits.length > 0 && this.#d.git !== undefined) {
+      await rebuildGits(this.#d.data, this.#d.reposDir, c, files, this.#d.git, {
+        clone: false,
+        allowedRooms: allowedRooms.length > 0 ? allowedRooms : undefined,
+        made: (m) => appendFile(gits, `${JSON.stringify(m)}\n`),
+      });
+    }
     // (what it took and placed written out once, before the sender is told it is placed: its files came unflushed,
     // as a drive's flush a file was 70% of taking a small one, 2026-11-16; failing, the placing fails)
     await this.#flush?.(join(dir(this.#d.data), "in", i.id));
@@ -1816,12 +1863,15 @@ export class Handover {
   async #prune(i: In): Promise<Json> {
     if (i.carry === null) return { ok: true, removed: 0 };
     const files = inFiles(this.#d.data, i.id);
-    const index = JSON.parse(await readFile(join(files, i.carry), "utf8")) as CarryIndex;
+    const carryPath = await safeSingleFileIn(files, i.carry, true);
+    if (carryPath === null) throw new Refused(why("badRequest", { detail: "missing or unsafe copy index" }));
+    const index = JSON.parse(await readFile(carryPath, "utf8")) as CarryIndex;
     const named = new Set<string>();
     const mine = join(dir(this.#d.data), "in", i.id, "mine");
     await mkdir(join(mine, "lists"), { recursive: true });
     for (const s of index.sessions) {
-      const list = await readFile(join(files, s.list), "utf8").catch(() => "");
+      const listPath = await safeSingleFileIn(files, s.list);
+      const list = listPath === null ? "" : await readFile(listPath, "utf8").catch(() => "");
       const here: string[] = [];
       const roomHere = await realOfSoon(moved(s.workspace, index.dataDir, this.#d.data));
       for (const line of list.split("\n")) {
@@ -1868,12 +1918,18 @@ export class Handover {
         await prune(path);
       }
     }
-    // (what this hand-over placed of a CLI's conversation that the lists sent now no longer name: a line a file placed,
-    // `<path>\t<hash, size, time>`, read a line at a time, as a room's are as many)
+    // (what this hand-over placed of a CLI's conversation that the lists sent now no longer name: JSONL records)
     const placed = join(dir(this.#d.data), "in", i.id, "placed.txt");
     if (await stat(placed).then(() => true, () => false)) {
       for await (const line of createInterface({ input: createReadStream(placed), crlfDelay: Infinity })) {
-        const path = line.slice(0, line.indexOf("\t"));
+        if (line === "") continue;
+        let path = "";
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed !== null && typeof parsed === "object" && typeof parsed.path === "string") path = parsed.path;
+        } catch {
+          continue;
+        }
         if (path === "" || named.has(path) || !cli(path)) continue;
         named.add(path);
         await prune(path);
@@ -2219,7 +2275,17 @@ export class Handover {
     const list = join(aside, "list.txt");
     const had = await readFile(list, "utf8").catch(() => "");
     const made = await readFile(inMade(this.#d.data, i.id), "utf8").catch(() => "");
-    if (had.split("\n").some((l) => l.split("\t")[0] === path) || made.split("\n").includes(path)) {
+    const hasPath = (raw: string) =>
+      raw.split("\n").some((l) => {
+        if (l === "") return false;
+        try {
+          const v = JSON.parse(l);
+          return v !== null && typeof v === "object" && v.path === path;
+        } catch {
+          return false;
+        }
+      });
+    if (hasPath(had) || hasPath(made)) {
       await rm(path, { force: true });
       return true;
     }
@@ -2231,7 +2297,7 @@ export class Handover {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw e;
     }
-    await writeFile(list, `${path}\t${name}\n`, { flag: "a" });
+    await writeFile(list, `${JSON.stringify({ path, name })}\n`, { flag: "a" });
     return true;
   }
 
@@ -2302,16 +2368,57 @@ export class Handover {
       if (m.ref !== null) await this.#d.git(m.repo, ["update-ref", "-d", m.ref]).catch(() => {});
       await this.#emptied(m.dir);
     }
+    const checkRollbackPath = async (rawPath: string): Promise<string> => {
+      if (!carriedPlace(this.#d.data, rawPath)) throw new Error(`unsafe rollback path outside carried roots: ${rawPath}`);
+      const safe = await safePlaceUnder(this.#d.data, rawPath);
+      const room = sessionRoomOfPath(this.#d.data, safe);
+      if (room !== null && !i.keys.some((k) => this.#roomMatchesKey(k, room))) {
+        throw new Error(`unsafe rollback path outside authorized session rooms: ${safe}`);
+      }
+      return safe;
+    };
     const made = await readFile(inMade(this.#d.data, i.id), "utf8").catch(() => "");
-    for (const path of made.split("\n")) {
-      if (path === "") continue;
+    const madePaths: string[] = [];
+    for (const line of made.split("\n")) {
+      if (line === "") continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new Error("ambiguous or corrupt made.txt rollback log; stopping rollback to preserve state");
+      }
+      if (parsed === null || typeof parsed !== "object" || typeof parsed.path !== "string" || parsed.path === "") {
+        throw new Error("invalid made.txt rollback record; stopping rollback to preserve state");
+      }
+      madePaths.push(await checkRollbackPath(parsed.path));
+    }
+    const aside = inAside(this.#d.data, i.id);
+    const asideEntries: { path: string; name: string }[] = [];
+    for (const line of (await readFile(join(aside, "list.txt"), "utf8").catch(() => "")).split("\n")) {
+      if (line === "") continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        throw new Error("ambiguous or corrupt aside/list.txt rollback log; stopping rollback to preserve state");
+      }
+      if (
+        parsed === null ||
+        typeof parsed !== "object" ||
+        typeof parsed.path !== "string" ||
+        parsed.path === "" ||
+        typeof parsed.name !== "string" ||
+        !validSingleFilename(parsed.name)
+      ) {
+        throw new Error("invalid aside/list.txt rollback record; stopping rollback to preserve state");
+      }
+      asideEntries.push({ path: await checkRollbackPath(parsed.path), name: parsed.name });
+    }
+    for (const path of madePaths) {
       await rm(path, { force: true }).catch(() => {});
       await this.#emptied(dirname(path));
     }
-    const aside = inAside(this.#d.data, i.id);
-    for (const line of (await readFile(join(aside, "list.txt"), "utf8").catch(() => "")).split("\n")) {
-      const [path, name] = line.split("\t");
-      if (path === undefined || name === undefined || path === "") continue;
+    for (const { path, name } of asideEntries) {
       await rm(path, { recursive: true, force: true }).catch(() => {});
       await mkdir(dirname(path), { recursive: true }).catch(() => {});
       await rename(join(aside, name), path).catch(() => {});

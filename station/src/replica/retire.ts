@@ -49,7 +49,7 @@ import { clonesAt } from "../ops/clone.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { knownOf, localOf } from "../connects/remote.ts";
-import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, gatherSoon, placeSoon, previewSoon } from "./carry.ts";
+import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath } from "./carry.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { GEN, HASH, STATION, WORKSPACE } from "./format.ts";
 import { FolderPlace } from "./places.ts";
@@ -1552,7 +1552,8 @@ export class Retire {
   async #tookPlace(t: Taking): Promise<void> {
     const dir = this.#carried.dir(t.workspace, t.origin);
     const files = join(dir, "files");
-    const index = await readFile(join(files, t.carry), "utf8").then((x) => JSON.parse(x) as CarryIndex, () => null);
+    const carryPath = await safeSingleFileIn(files, t.carry, true);
+    const index = carryPath === null ? null : await readFile(carryPath, "utf8").then((x) => JSON.parse(x) as CarryIndex, () => null);
     const at = this.#d.fibers.now();
     // (gone from under it: the chats are in, but not what went along, and nothing here says what they had running)
     const lost = index === null ? "what went along with the chats (their index) was not on this station as it took them: no job of theirs was started again here, and no chat was told it moved" : null;
@@ -1560,9 +1561,14 @@ export class Retire {
     if (index !== null && !t.home) {
       const to = index.agent ? this.#d.agentHome?.(t.workspace) ?? null : null;
       if (to !== null && index.agent) {
-        const merged = await mergeAgentHome(to, index.agent, join(files, index.agent.list), files, { origin: t.origin, name: t.name, at })
-          .catch((e) => (log.warn("retire", "a retired station's agent home not merged here", { origin: t.origin, error: (e as Error).message }), null));
-        if (merged !== null) log.info("retire", "a retired station's agent home merged here", { origin: t.origin, ...merged });
+        const agentList = await safeSingleFileIn(files, index.agent.list);
+        if (agentList === null) {
+          log.warn("retire", "a retired station's agent home list path is unsafe or missing", { origin: t.origin, list: index.agent.list });
+        } else {
+          const merged = await mergeAgentHome(to, index.agent, agentList, files, { origin: t.origin, name: t.name, at })
+            .catch((e) => (log.warn("retire", "a retired station's agent home not merged here", { origin: t.origin, error: (e as Error).message }), null));
+          if (merged !== null) log.info("retire", "a retired station's agent home merged here", { origin: t.origin, ...merged });
+        }
       }
       t.home = true;
       await this.#saveTaking(t);
@@ -1761,7 +1767,7 @@ export class Retire {
 /// already). What a hand-over that fails takes out again (handover.ts), the repository itself staying.
 export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null };
 
-export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void> } = {}): Promise<{ made: number; failed: number }> {
+export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[] } = {}): Promise<{ made: number; failed: number }> {
   let made = 0;
   let failed = 0;
   const repos = new Map<string, string>();
@@ -1794,22 +1800,46 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
     repos.set(remote, dir);
     return dir;
   };
+  const allowedSet = opts.allowedRooms === undefined ? null : new Set(opts.allowedRooms.map((r) => resolve(r)));
   for (const g of carry.gits) {
-    const dir = resolve(moved(g.dir, carry.dataDir, dataDir));
+    // Strictly validate checkout dir, session room, commit hash, branch, and bundle BEFORE entering try/catch
+    // so invalid/out-of-bounds entries never reach the catch fallback `cloneFile`.
+    let dir: string;
+    let room: string;
+    let bundlePath: string | null = null;
     try {
-      if (!dir.startsWith(resolve(dataDir) + sep)) throw new Error("not under this station's data directory");
+      dir = await safePlaceUnder(dataDir, moved(g.dir, carry.dataDir, dataDir));
+      const r = sessionRoomOfPath(dataDir, dir);
+      if (r === null) throw new Error("checkout dir is not under a session room");
+      if (allowedSet !== null && !allowedSet.has(resolve(r))) throw new Error("checkout dir outside authorized handover rooms");
+      room = r;
+      if (typeof g.head !== "string" || !/^[0-9a-f]{40,64}$/i.test(g.head)) throw new Error("unsafe git head commit hash");
+      if (g.branch !== null && (typeof g.branch !== "string" || g.branch === "" || g.branch.startsWith("-") || g.branch.includes("..") || g.branch.includes("\0"))) {
+        throw new Error("unsafe git branch name");
+      }
+      if (g.bundle !== null) {
+        const bp = await safeSingleFileIn(from, g.bundle, true);
+        if (bp === null) throw new Error(`unsafe or missing git bundle hash: ${g.bundle}`);
+        bundlePath = bp;
+      }
+    } catch (e) {
+      failed++;
+      log.warn("retire", "refused unsafe carried git entry", { dir: g.dir, error: (e as Error).message });
+      continue;
+    }
+    try {
       if (await there(join(dir, ".git"))) {
         made++;
         continue;
       }
       const repo = await repoOf(g.remote);
       const ref = `refs/carried/${g.head}`;
-      const refBefore = g.bundle === null ? true : await git(repo, ["rev-parse", "-q", "--verify", ref]).then(() => true, () => false);
+      const refBefore = bundlePath === null ? true : await git(repo, ["rev-parse", "-q", "--verify", ref]).then(() => true, () => false);
       // (its remote fetched where the repository lacks what the worktree stands on: a bundle's prerequisites, its commit.
       // A clone here before its remote went on, as the repos module moved it, lacks what was pushed since)
       const fetchOrigin = () => git(repo, ["fetch", "-q", "--no-write-fetch-head", "origin"]);
-      const fromBundle = () => git(repo, ["fetch", "-q", join(from, g.bundle!), `+HEAD:${ref}`]);
-      if (g.bundle !== null) await fromBundle().catch(async () => (await fetchOrigin(), await fromBundle()));
+      const fromBundle = () => git(repo, ["fetch", "-q", bundlePath!, `+HEAD:${ref}`]);
+      if (bundlePath !== null) await fromBundle().catch(async () => (await fetchOrigin(), await fromBundle()));
       if (await git(repo, ["cat-file", "-e", `${g.head}^{commit}`]).then(() => false, () => true)) await fetchOrigin();
       const beside = `${dir}.git-carrying`;
       await rm(beside, { recursive: true, force: true });
@@ -1834,7 +1864,10 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
     } catch (e) {
       failed++;
       // (its commits no remote has stay beside it, as a bundle git takes back: `git fetch <it>`)
-      if (g.bundle !== null) await cloneFile(join(from, g.bundle), `${dir}.carried.bundle`).catch(() => {});
+      if (bundlePath !== null) {
+        const destBundle = await safePlaceUnder(room, `${dir}.carried.bundle`).catch(() => null);
+        if (destBundle !== null) await cloneFile(bundlePath, destBundle).catch(() => {});
+      }
       log.warn("retire", "a checkout not made again by git: its files are there", { dir, error: (e as Error).message });
     }
   }

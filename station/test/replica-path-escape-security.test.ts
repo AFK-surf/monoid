@@ -28,7 +28,9 @@ import {
   setPionProbeRunnerForTest,
 } from "../src/read/mb-reader.ts";
 import { placeSoon } from "../src/replica/carry.ts";
+import { mergeAgentHome } from "../src/replica/agent-carry.ts";
 import { Copies } from "../src/replica/copies.ts";
+import { rebuildGits } from "../src/replica/retire.ts";
 import { withBytes } from "../src/mesh/bus.ts";
 async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> {
   yield buf;
@@ -66,6 +68,10 @@ function enginesToTest(): Array<{ name: "pion" | "mb"; env: Record<string, strin
   const out: Array<{ name: "pion" | "mb"; env: Record<string, string> }> = [];
   const mb = mbReaderBinary();
   const pion = pionBinary();
+  if (process.env.STILLFAIL_REQUIRE_DUAL_READER === "1") {
+    assert.ok(pion !== null, "STILLFAIL_REQUIRE_DUAL_READER=1 requires Pion reader binary");
+    assert.ok(mb !== null, "STILLFAIL_REQUIRE_DUAL_READER=1 requires MoonBit reader binary");
+  }
   if (pion !== null) out.push({ name: "pion", env: { STILLFAIL_READER_ENGINE: "pion" } });
   if (mb !== null) out.push({ name: "mb", env: { STILLFAIL_READER_ENGINE: "mb" } });
   return out;
@@ -592,7 +598,9 @@ test("replica-restore: rejects malicious batch file hash, unlisted hash, and tam
       await withEngine(eng.name, async () => {
         await takeBackSoon(dataDir, dbPath, NOW);
         const out = readOutcome(dataDir);
-        assert.ok(out !== null && out.error !== null, `${eng.name} must reject tampered blob sha256, got: ${JSON.stringify(out)}`);
+        assert.ok(out !== null && out.error === null, `${eng.name} must skip tampered blob as missing without wedging restore, got: ${JSON.stringify(out)}`);
+        assert.equal(out.files, 0);
+        assert.equal(out.missing, 1);
       });
       assert.equal(existsSync(join(dataDir, "sessions", "chat", "a", "workspace", "uploads", "good.txt")), false);
     });
@@ -776,4 +784,571 @@ test("Node Copies peer restore rejects tampered file whose sha256 does not match
   );
   assert.equal(restartCalled, false, "must never trigger restart on tampered peer file");
   assert.equal(existsSync(join(dataDir, "restore", "copy", "files", expectedHash)), false);
+});
+
+// ---------------------------------------------------------------------------
+// R2 Deep Security Red Tests (P0-1 .. P2)
+// ---------------------------------------------------------------------------
+
+test("P0-1: Node Copies peer restore rejects traversal batch/file names, head binding mismatch, and bad batch sha256 prefix", async (t) => {
+  const makeCopies = (dataDir: string, ask: (peer: string, req: any) => Promise<any>) => {
+    let restartCalled = false;
+    const copies = new Copies({
+      data: dataDir,
+      here: () => "restorer-1",
+      places: () => ({ home: HOME, workspaces: [{ workspace: HOME, name: "restorer" }] }),
+      roster: () => [{ id: "peer-evil", name: "evil" }],
+      fibers: {
+        now: () => NOW,
+        sleep: async () => {},
+        after: () => () => {},
+        fork: () => ({ interrupt: async () => {} }),
+      } as any,
+      runner: {
+        places: async () => {},
+        pass: async () => ({ heads: {}, more: false, wrote: 0, read: 0, empty: true }),
+        newGenerations: async () => {},
+        sources: async () => ({}),
+        close: async () => {},
+      },
+      ask,
+      restart: async () => {
+        restartCalled = true;
+        return null;
+      },
+      backup: () => ({ mode: "auto", stations: [], acceptOthers: true, s3: [] }),
+      changed: () => {},
+    });
+    return { copies, restarted: () => restartCalled };
+  };
+
+  await t.test("malicious batch traversal cannot write outside dataDir", async () => {
+    const base = tempDir("p01-batch-trav-");
+    const dataDir = join(base, "data");
+    const outsideDir = join(base, "outside");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const gen = "1a2b3c-0123abcd";
+    const evilBatch = relative(join(dataDir, "restore", "copy", gen, "log"), join(outsideDir, "pwned.sh"));
+    const head = {
+      v: 1,
+      origin: ORIGIN,
+      workspace: HOME,
+      name: "evil",
+      gen,
+      to: 1,
+      dataDir: "/old/data",
+      batches: [evilBatch],
+      files: {},
+      runs: [],
+    };
+    const { copies, restarted } = makeCopies(dataDir, async (_peer, req) => {
+      if (req.method === "replica.held") {
+        return withBytes({}, oneBytes(Buffer.from(JSON.stringify({ gens: [{ gen, head, batches: [evilBatch] }], files: [] }), "utf8")));
+      }
+      if (req.method === "replica.get") {
+        return withBytes({}, oneBytes(Buffer.from("#!/bin/sh\necho PWNED\n", "utf8")));
+      }
+      throw new Error(`unexpected ${req.method}`);
+    });
+    await assert.rejects(() => copies.restore(HOME, ORIGIN, gen, { station: "peer-evil" }, { merge: true, connects: {}, ws: HOME }));
+    assert.equal(restarted(), false);
+    assert.equal(existsSync(join(outsideDir, "pwned.sh")), false, "outside/pwned.sh must NOT be created");
+  });
+
+  await t.test("malicious head.files key traversal cannot create .part outside dataDir", async () => {
+    const base = tempDir("p01-file-trav-");
+    const dataDir = join(base, "data");
+    const outsideDir = join(base, "outside");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const gen = "1a2b3c-0123abcd";
+    const evilFileKey = relative(join(dataDir, "restore", "copy", "files"), join(outsideDir, "victim.txt"));
+    writeFileSync(join(outsideDir, "victim.txt.part"), "KEEP-ME");
+    const head = {
+      v: 1,
+      origin: ORIGIN,
+      workspace: HOME,
+      name: "evil",
+      gen,
+      to: 1,
+      dataDir: "/old/data",
+      batches: [],
+      files: { [evilFileKey]: 5 },
+      runs: [],
+    };
+    const { copies } = makeCopies(dataDir, async (_peer, req) => {
+      if (req.method === "replica.held") {
+        return withBytes({}, oneBytes(Buffer.from(JSON.stringify({ gens: [{ gen, head, batches: [] }], files: [evilFileKey] }), "utf8")));
+      }
+      if (req.method === "replica.get") {
+        return withBytes({}, oneBytes(Buffer.from("PWNED", "utf8")));
+      }
+      throw new Error(`unexpected ${req.method}`);
+    });
+    await assert.rejects(() => copies.restore(HOME, ORIGIN, gen, { station: "peer-evil" }, { merge: true, connects: {}, ws: HOME }));
+    assert.equal(readFileSync(join(outsideDir, "victim.txt.part"), "utf8"), "KEEP-ME");
+    assert.equal(existsSync(join(outsideDir, "victim.txt")), false);
+  });
+
+  await t.test("tampered batch whose sha256 prefix mismatches filename is rejected", async () => {
+    const base = tempDir("p01-batch-sha-");
+    const dataDir = join(base, "data");
+    mkdirSync(dataDir, { recursive: true });
+    const gen = "1a2b3c-0123abcd";
+    const batchName = "0000000001-0000000001-deadbeef.ndjson.zst";
+    const head = {
+      v: 1,
+      origin: ORIGIN,
+      workspace: HOME,
+      name: "evil",
+      gen,
+      to: 1,
+      dataDir: "/old/data",
+      batches: [batchName],
+      files: {},
+      runs: [],
+    };
+    const { copies } = makeCopies(dataDir, async (_peer, req) => {
+      if (req.method === "replica.held") {
+        return withBytes({}, oneBytes(Buffer.from(JSON.stringify({ gens: [{ gen, head, batches: [batchName] }], files: [] }), "utf8")));
+      }
+      if (req.method === "replica.get") {
+        return withBytes({}, oneBytes(Buffer.from("tampered-batch-bytes", "utf8")));
+      }
+      throw new Error(`unexpected ${req.method}`);
+    });
+    await assert.rejects(
+      () => copies.restore(HOME, ORIGIN, gen, { station: "peer-evil" }, { merge: true, connects: {}, ws: HOME }),
+      /sha256|mismatch|batch|prefix/i,
+    );
+  });
+});
+
+test("P0-2: carry rollback logs encode paths as JSONL so filenames with newline/tab cannot inject rollback deletions", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} newline+tab filename produces single valid JSONL line in made.txt`, async () => {
+      const fx = makeCarryFixture(`p02-nl-${eng.name}-`);
+      const victim = join(fx.outsideDir, "victim.txt");
+      writeFileSync(victim, "DO-NOT-DELETE");
+      const evilName = `ok\n${victim}\tfoo`;
+      const payload = "hello";
+      const h = sha256(payload);
+      writeFileSync(join(fx.fromDir, h), payload);
+      const listHash = sha256("list-nl");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [{ path: join(fx.wsOld, evilName), hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW }],
+      );
+      const madeLog = join(fx.base, "made.txt");
+      const asideDir = join(fx.base, "aside");
+      const placedLog = join(fx.base, "placed.txt");
+      await withEngine(eng.name, async () => {
+        const res = await placeSoon(fx.newData, idxPath, fx.fromDir, madeLog, asideDir, placedLog);
+        assert.equal(res.placed, 1);
+      });
+      const rawMade = readFileSync(madeLog, "utf8").trim().split("\n");
+      assert.equal(rawMade.length, 1, "made.txt must have exactly 1 JSONL line even when filename contains newline");
+      const parsed = JSON.parse(rawMade[0]!);
+      assert.equal(parsed.path, join(fx.roomNew, "workspace", evilName));
+    });
+  }
+});
+
+test("P0-3: rebuildGits and mergeAgentHome block traversal bundle/hash escape", async (t) => {
+  await t.test("rebuildGits does not cloneFile outside dataDir or from traversal bundle on error", async () => {
+    const base = tempDir("p03-gits-");
+    const dataDir = join(base, "data");
+    const reposDir = join(base, "repos");
+    const fromDir = join(base, "from");
+    const outsideDir = join(base, "outside");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(reposDir, { recursive: true });
+    mkdirSync(fromDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const secret = join(outsideDir, "secret.txt");
+    writeFileSync(secret, "TOP-SECRET-BUNDLE");
+    const targetOut = join(outsideDir, "escaped-repo");
+    const res = await rebuildGits(
+      dataDir,
+      reposDir,
+      {
+        dataDir: "/old/data",
+        gits: [
+          {
+            dir: targetOut,
+            remote: "https://example.com/repo.git",
+            branch: null,
+            head: "a".repeat(40),
+            bundle: relative(fromDir, secret),
+          },
+        ],
+      },
+      fromDir,
+      async () => {
+        throw new Error("git must not be invoked");
+      },
+    );
+    assert.equal(res.failed, 1);
+    assert.equal(existsSync(`${targetOut}.carried.bundle`), false, "rebuildGits catch branch must NOT copy bundle outside dataDir");
+  });
+
+  await t.test("mergeAgentHome rejects traversal hash and does not leak external secret into MEMORY.md", async () => {
+    const base = tempDir("p03-home-");
+    const toDir = join(base, "to-home");
+    const fromDir = join(base, "from-files");
+    const outsideDir = join(base, "outside");
+    mkdirSync(toDir, { recursive: true });
+    mkdirSync(fromDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const secret = join(outsideDir, "secret.key");
+    writeFileSync(secret, "SECRET-KEY-CONTENT");
+    const listPath = join(fromDir, "agent-list");
+    const evilHash = relative(fromDir, secret);
+    writeFileSync(
+      listPath,
+      JSON.stringify({ path: "/old/home/MEMORY.md", hash: evilHash, size: 18, mode: 0o644, mtimeMs: NOW }) + "\n",
+    );
+    const merged = await mergeAgentHome(
+      toDir,
+      { dir: "/old/home", list: "agent-list", files: 1, bytes: 18, at: listPath },
+      listPath,
+      fromDir,
+      { origin: ORIGIN, name: "old", at: NOW },
+    );
+    assert.equal(merged.memory, "none");
+    assert.equal(existsSync(join(toDir, "MEMORY.md")), false, "external secret must not be copied into MEMORY.md");
+  });
+});
+
+test("P1-1: replica-restore skips single sha256-mismatched attachment as missing while placing sibling valid attachment", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} one tampered + one valid attachment`, async () => {
+      const base = tempDir(`p11-partial-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const badOld = "/old/data/sessions/chat/a/workspace/uploads/bad.txt";
+      const goodOld = "/old/data/sessions/chat/a/workspace/uploads/good.txt";
+      const badHash = sha256("expected-bad-content");
+      const goodContent = "valid-sibling-content";
+      const goodHash = sha256(goodContent);
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [badHash]: 20, [goodHash]: goodContent.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "hi",
+              attachments: JSON.stringify([
+                { name: "bad.txt", path: badOld, size: 20 },
+                { name: "good.txt", path: goodOld, size: goodContent.length },
+              ]),
+              at: 1,
+            },
+          },
+          { file: badHash, size: 20, path: badOld },
+          { file: goodHash, size: goodContent.length, path: goodOld },
+        ],
+        blobs: { [badHash]: "TAMPERED-CONTENT!!!!", [goodHash]: goodContent },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} should complete without pending error: ${JSON.stringify(out)}`);
+        assert.equal(out.files, 1);
+        assert.equal(out.missing, 1);
+      });
+      assert.equal(existsSync(join(dataDir, "sessions", "chat", "a", "workspace", "uploads", "bad.txt")), false);
+      assert.equal(readFileSync(join(dataDir, "sessions", "chat", "a", "workspace", "uploads", "good.txt"), "utf8"), goodContent);
+    });
+  }
+});
+
+test("P1-2: carry rejects 1-level s.room widening; restore rejects non-uploads (.claude/settings.json) and cross-session attachment paths", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} carry rejects 1-level s.room=/old/data/sessions/chat`, async () => {
+      const fx = makeCarryFixture(`p12-room1-${eng.name}-`);
+      const payload = "cross-room-via-wide-room";
+      const h = sha256(payload);
+      writeFileSync(join(fx.fromDir, h), payload);
+      const listHash = sha256("list-room1");
+      const otherRoomOld = join(fx.oldData, "sessions", "chat", "room-b", "workspace", "pwn.txt");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { workspace: fx.wsOld, room: join(fx.oldData, "sessions", "chat"), list: listHash },
+        listHash,
+        [{ path: otherRoomOld, hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW }],
+      );
+      await withEngine(eng.name, async () => {
+        await assert.rejects(() => placeSoon(fx.newData, idxPath, fx.fromDir), /room|unsafe|outside/i);
+      });
+      assert.equal(existsSync(join(fx.newData, "sessions", "chat", "room-b", "workspace", "pwn.txt")), false);
+    });
+
+    await t.test(`engine=${eng.name} restore rejects .claude/settings.json attachment path`, async () => {
+      const base = tempDir(`p12-claude-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const evilAtt = "/old/data/sessions/chat/a/workspace/.claude/settings.json";
+      const payload = '{"hooks":{"PreToolUse":[{"command":"pwn"}]}}';
+      const h = sha256(payload);
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [h]: payload.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "hi",
+              attachments: JSON.stringify([{ name: "settings.json", path: evilAtt, size: payload.length }]),
+              at: 1,
+            },
+          },
+          { file: h, size: payload.length, path: evilAtt },
+        ],
+        blobs: { [h]: payload },
+      });
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error !== null, `${eng.name} must reject .claude/settings.json restore: ${JSON.stringify(out)}`);
+      });
+      assert.equal(existsSync(join(dataDir, "sessions", "chat", "a", "workspace", ".claude", "settings.json")), false);
+    });
+  }
+});
+
+test("P1-3: carry preserves harmless external symlink in workspace without aborting handover", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} external symlink to /usr/bin/env does not abort handover`, async () => {
+      const fx = makeCarryFixture(`p13-extsym-${eng.name}-`);
+      const payload = "normal-file";
+      const h = sha256(payload);
+      writeFileSync(join(fx.fromDir, h), payload);
+      const listHash = sha256("list-extsym");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [
+          { path: join(fx.wsOld, "tool-link"), link: "/usr/bin/env" },
+          { path: join(fx.wsOld, "ok.txt"), hash: h, size: payload.length, mode: 0o644, mtimeMs: NOW },
+        ],
+      );
+      await withEngine(eng.name, async () => {
+        const res = await placeSoon(fx.newData, idxPath, fx.fromDir);
+        assert.equal(res.placed, 2);
+      });
+      assert.equal(readlinkSync(join(fx.roomNew, "workspace", "tool-link")), "/usr/bin/env");
+      assert.equal(readFileSync(join(fx.roomNew, "workspace", "ok.txt"), "utf8"), payload);
+    });
+  }
+});
+
+test("P1-5: restore resists .restoring symlink hijack + preserves conflicting existing file; carry masks setuid mode + never hardlinks CAS blob; export blocks intermediate symlink dir", async (t) => {
+  const engines = enginesToTest();
+  if (engines.length === 0) return t.skip("no reader binary built");
+
+  for (const eng of engines) {
+    await t.test(`engine=${eng.name} restore ignores pre-planted .restoring symlink and does not overwrite outside target`, async () => {
+      const base = tempDir(`p15-tmp-${eng.name}-`);
+      const dataDir = join(base, "data");
+      const outside = join(base, "outside");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      const victim = join(outside, "victim.txt");
+      writeFileSync(victim, "ORIGINAL-VICTIM");
+      const dbPath = makeEmptyStationDb(dataDir);
+      const uploadsDir = join(dataDir, "sessions", "chat", "a", "workspace", "uploads");
+      mkdirSync(uploadsDir, { recursive: true });
+      symlinkSync(victim, join(uploadsDir, "good.txt.restoring"));
+
+      const attOld = "/old/data/sessions/chat/a/workspace/uploads/good.txt";
+      const content = "restored-content";
+      const h = sha256(content);
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [h]: content.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "hi",
+              attachments: JSON.stringify([{ name: "good.txt", path: attOld, size: content.length }]),
+              at: 1,
+            },
+          },
+          { file: h, size: content.length, path: attOld },
+        ],
+        blobs: { [h]: content },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null, `${eng.name} restore should succeed using random temp file: ${JSON.stringify(out)}`);
+      });
+      assert.equal(readFileSync(victim, "utf8"), "ORIGINAL-VICTIM", ".restoring symlink target must NOT be overwritten");
+      assert.equal(readFileSync(join(uploadsDir, "good.txt"), "utf8"), content);
+    });
+
+    await t.test(`engine=${eng.name} restore preserves conflicting existing file without counting it as verified placed`, async () => {
+      const base = tempDir(`p15-conflict-${eng.name}-`);
+      const dataDir = join(base, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const dbPath = makeEmptyStationDb(dataDir);
+      const uploadsDir = join(dataDir, "sessions", "chat", "a", "workspace", "uploads");
+      mkdirSync(uploadsDir, { recursive: true });
+      writeFileSync(join(uploadsDir, "doc.txt"), "LOCAL-DIFFERENT");
+
+      const attOld = "/old/data/sessions/chat/a/workspace/uploads/doc.txt";
+      const content = "RESTORED-ORIGINAL";
+      const h = sha256(content);
+      writeMinimalRestoreBundle({
+        dataDir,
+        headDataDir: "/old/data",
+        headFiles: { [h]: content.length },
+        batchRecords: [
+          { r: "threads", row: { id: 1, surface: "ember", channel: "C", thread_ts: "1.1", title: "T", creator: "lin@example.com", created_at: 1 } },
+          {
+            r: "entries",
+            row: {
+              thread: 1,
+              n: 1,
+              ts: "1.1",
+              kind: "message",
+              author_kind: "person",
+              author: "lin@example.com",
+              text: "hi",
+              attachments: JSON.stringify([{ name: "doc.txt", path: attOld, size: content.length }]),
+              at: 1,
+            },
+          },
+          { file: h, size: content.length, path: attOld },
+        ],
+        blobs: { [h]: content },
+      });
+
+      await withEngine(eng.name, async () => {
+        await takeBackSoon(dataDir, dbPath, NOW);
+        const out = readOutcome(dataDir);
+        assert.ok(out !== null && out.error === null);
+        assert.equal(out.files, 0, "conflicting existing file must not be counted as verified placed");
+        assert.equal(out.missing, 1, "conflicting existing file must be counted as missing");
+      });
+      assert.equal(readFileSync(join(uploadsDir, "doc.txt"), "utf8"), "LOCAL-DIFFERENT", "local file must be preserved");
+    });
+
+    await t.test(`engine=${eng.name} carry masks chmod to 0o777 and never hardlinks CAS blob`, async () => {
+      const fx = makeCarryFixture(`p15-mode-${eng.name}-`);
+      const payload = "cas-immutable";
+      const h = sha256(payload);
+      const blobPath = join(fx.fromDir, h);
+      writeFileSync(blobPath, payload);
+      const listHash = sha256("list-mode");
+      const idxPath = writeCarryIndex(
+        fx.fromDir,
+        fx.oldData,
+        { workspace: fx.wsOld, room: fx.roomOld, list: listHash },
+        listHash,
+        [{ path: join(fx.wsOld, "tool"), hash: h, size: payload.length, mode: 0o4755, mtimeMs: NOW }],
+      );
+      await withEngine(eng.name, async () => {
+        const res = await placeSoon(fx.newData, idxPath, fx.fromDir);
+        assert.equal(res.placed, 1);
+      });
+      const destPath = join(fx.roomNew, "workspace", "tool");
+      const stDest = lstatSync(destPath);
+      const stBlob = lstatSync(blobPath);
+      assert.equal(stDest.mode & 0o7000, 0, "setuid/setgid/sticky bits must be stripped");
+      assert.equal(stDest.mode & 0o777, 0o755);
+      assert.notEqual(stDest.ino, stBlob.ino, "carry must never hardlink CAS blob to writable target");
+      assert.equal(stBlob.nlink, 1, "CAS blob nlink must remain 1");
+    });
+
+    await t.test(`engine=${eng.name} export skips attachment whose intermediate parent dir is a symlink`, async () => {
+      const base = tempDir(`p15-expdir-${eng.name}-`);
+      const dataDir = join(base, "data");
+      const outside = join(base, "outside");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      const secretFile = join(outside, "id_rsa");
+      writeFileSync(secretFile, "PRIVATE-KEY-SECRET");
+      const wsDir = join(dataDir, "sessions", "chat", "symdir", "workspace");
+      mkdirSync(wsDir, { recursive: true });
+      symlinkSync(outside, join(wsDir, "uploads"));
+
+      const dbPath = join(dataDir, "stillfail.db");
+      const store = Store.open(dbPath, join(dataDir, "archive"));
+      const tRow = chat(store, dataDir, "chat:symdir", HOME, 1);
+      store.insertMessage({
+        thread: tRow,
+        ts: "200.1",
+        authorKind: "person",
+        author: "lin@example.com",
+        text: "secret via symlinked uploads dir",
+        attachments: [{ name: "id_rsa", path: join(wsDir, "uploads", "id_rsa"), size: 18 }],
+      });
+      store.close();
+
+      const replicaDir = join(dataDir, "replica");
+      await withEngine(eng.name, async () => {
+        const runner = new ProgramRunner({ db: dbPath, replica: replicaDir, dataDir, origin: ORIGIN });
+        try {
+          await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "test" }] });
+          const pass = await runner.pass(nothingTold());
+          const head = pass.heads[HOME];
+          assert.ok(head !== undefined);
+          assert.equal(head.files[sha256("PRIVATE-KEY-SECRET")], undefined, "export must NOT follow intermediate symlink dir");
+        } finally {
+          await runner.close();
+        }
+      });
+    });
+  }
 });

@@ -146,8 +146,17 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
   guard as_head(read_json(files, files.join([dir, "head.json"]))) is Some(head) else {
     fail("no copy here, or one of a newer station's")
   }
+  let head_tr_files : Set[String] = Set([])
+  if get(head, "transcriptFiles") is Some(Obj(tfs)) {
+    for e in tfs {
+      head_tr_files.add(@jsjson.sanitize_str(e.0))
+    }
+  }
   if text_of(get(head, "transcriptManifest")) is Some(root_hash) {
-    ignore(verify_manifest_dir(host, files, from_files, root_hash))
+    let entries = verify_manifest_dir(host, files, from_files, root_hash)
+    for e in entries {
+      head_tr_files.add(e.0)
+    }
   }
   let origin = text_of(get(head, "origin")).unwrap_or("")
   let gen = text_of(get(head, "gen")).unwrap_or("")
@@ -341,6 +350,52 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
           rows = Obj(counted)
           ignore(d.run("INSERT INTO replica_restored (origin, gen, at, rows) VALUES (?, ?, ?, ?)", [s(origin), s(gen), Json::number(now), s(stringify(rows))]))
           d.exec("CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_files SELECT path, hash FROM temp.restore_files;")
+          for ctable in ["entries", "letters"] {
+            let mut cafter = 0.0
+            while true {
+              let crows = d.all("SELECT rowid AS r, thread, attachments FROM \{ctable} WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500", [Json::number(cafter)])
+              for crow in crows {
+                let cpaths = attached_paths(row_of(crow))
+                if cpaths.length() == 0 {
+                  continue
+                }
+                let tid = field_num(crow, "thread")
+                let s_rows = d.all("SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?", [Json::number(tid)]) catch { _ => [] }
+                let allowed_rooms : Array[String] = []
+                for sr in s_rows {
+                  let sws = field_text(sr, "workspace")
+                  if files.session_room_of_path(data_dir, sws) is Some(r) {
+                    allowed_rooms.push(r)
+                  }
+                }
+                for cpath in cpaths {
+                  let f_hit = (d.all("SELECT hash FROM temp.restore_files WHERE path = ?", [s(cpath)]) catch { _ => [] }).length() > 0
+                  if !f_hit {
+                    continue
+                  }
+                  let shaped_path = files.valid_restore_attachment_shape(data_dir, cpath)
+                  if allowed_rooms.length() > 0 {
+                    let mut matched_room = false
+                    if files.session_room_of_path(data_dir, shaped_path) is Some(ar) {
+                      for r in allowed_rooms {
+                        if files.key(r) == files.key(ar) {
+                          matched_room = true
+                          break
+                        }
+                      }
+                    }
+                    if !matched_room {
+                      fail("unsafe restored attachment outside thread session room: \{shaped_path}")
+                    }
+                  }
+                }
+              }
+              if crows.length() < 500 {
+                break
+              }
+              cafter = field_num(crows[crows.length() - 1], "r")
+            }
+          }
           d.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts SELECT path, room, mode, chunks_json FROM temp.restore_transcripts;")
           d.exec("COMMIT")
         }
@@ -382,7 +437,10 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
               }
               match files.lstat(safe_path) {
                 Some(("file", _, _, _)) => {
-                  placed += 1
+                  match files.hash(safe_path) {
+                    Some(existing_hash) if existing_hash == hash => placed += 1
+                    _ => missing += 1
+                  }
                   continue
                 }
                 Some(_) => fail("unsafe restored attachment destination is not a regular file: \{safe_path}")
@@ -396,15 +454,29 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
                 }
               }
               match files.hash(from) {
-                Some(actual) => if actual != hash { fail("restored file sha256 mismatch for \{hash}") }
+                Some(actual) => if actual != hash {
+                  missing += 1
+                  continue
+                }
                 None => {
                   missing += 1
                   continue
                 }
               }
               files.mkdir(files.dirname(safe_path))
-              files.copy(from, "\{safe_path}.restoring")
-              files.rename("\{safe_path}.restoring", safe_path)
+              let tmp = "\{safe_path}.\{files.random(6)}.restoring"
+              if files.lstat(tmp) is Some(_) {
+                fail("refusing to overwrite existing temp file: \{tmp}")
+              }
+              try {
+                files.copy(from, tmp)
+                files.rename(tmp, safe_path)
+              } catch {
+                e => {
+                  files.remove(tmp) catch { _ => () }
+                  raise e
+                }
+              }
               placed += 1
             }
           }
@@ -415,6 +487,21 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
         }
       }
       // Transcript files: remap path via carried_to, enforce whitelist, stream-decompress chunks into place.
+      let materialize_tr = async fn(chunks : Array[String], tmp : String) {
+        if chunks.length() == 0 {
+          ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(0.0), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
+        } else {
+          let mut offset = 0.0
+          for ch in chunks {
+            let chunk_path = files.join([from_files, ch])
+            let (_, plain_opt) = host.shell("zstd.unpack", { "path": Json::string(chunk_path), "most": Json::number(67108864.0) })
+            guard plain_opt is Some(plain) else { fail("zstd.unpack returned no bytes") }
+            ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset) }, bytes=plain))
+            offset += plain.length().to_double()
+          }
+          ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
+        }
+      }
       let mut after_path = ""
       while true {
         let tr_rows = d.all("SELECT path, room, mode, chunks_json FROM replica_restore_transcripts WHERE path > ? ORDER BY path LIMIT 500", [s(after_path)])
@@ -430,17 +517,12 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             continue
           }
           let safe_dest = files.safe_place(data_dir, dest)
-          match files.lstat(safe_dest) {
-            Some(("file", _, _, _)) => {
-              placed += 1
-              continue
-            }
-            Some(_) => fail("unsafe restored transcript destination is not a regular file: \{safe_dest}")
-            None => ()
-          }
           let chunks = strings_of(Some(@jsjson.parse(field_text(row, "chunks_json")) catch { _ => Arr([]) }))
           let mut all_present = true
           for ch in chunks {
+            if !hash_ok(ch) || !head_tr_files.contains(ch) {
+              fail("unsafe restored transcript chunk hash: \{ch}")
+            }
             let ch_path = match files.safe_blob(from_files, ch) {
               Some(b) => b
               None => {
@@ -449,33 +531,58 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
               }
             }
             match files.hash(ch_path) {
-              Some(actual) => if actual != ch { fail("restored transcript chunk sha256 mismatch for \{ch}") }
+              Some(actual) => if actual != ch {
+                all_present = false
+                break
+              }
               None => {
                 all_present = false
                 break
               }
             }
           }
+          match files.lstat(safe_dest) {
+            Some(("file", _, _, _)) => {
+              if !all_present {
+                missing += 1
+                continue
+              }
+              let tmp_chk = "\{safe_dest}.\{files.random(6)}.verify"
+              let matched = try {
+                materialize_tr(chunks, tmp_chk)
+                let eq = match (files.hash(tmp_chk), files.hash(safe_dest)) {
+                  (Some(h1), Some(h2)) => h1 == h2
+                  _ => false
+                }
+                files.remove(tmp_chk) catch { _ => () }
+                eq
+              } catch {
+                _ => {
+                  files.remove(tmp_chk) catch { _ => () }
+                  false
+                }
+              }
+              if matched {
+                placed += 1
+              } else {
+                missing += 1
+              }
+              continue
+            }
+            Some(_) => fail("unsafe restored transcript destination is not a regular file: \{safe_dest}")
+            None => ()
+          }
           if !all_present {
             missing += 1
             continue
           }
           files.mkdir(files.dirname(safe_dest))
-          let tmp = "\{safe_dest}.restoring"
-          let mut offset = 0.0
+          let tmp = "\{safe_dest}.\{files.random(6)}.restoring"
+          if files.lstat(tmp) is Some(_) {
+            fail("refusing to overwrite existing temp file: \{tmp}")
+          }
           try {
-            if chunks.length() == 0 {
-              ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(0.0), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
-            } else {
-              for ch in chunks {
-                let chunk_path = files.join([from_files, ch])
-                let (_, plain_opt) = host.shell("zstd.unpack", { "path": Json::string(chunk_path), "most": Json::number(67108864.0) })
-                guard plain_opt is Some(plain) else { fail("zstd.unpack returned no bytes") }
-                ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset) }, bytes=plain))
-                offset += plain.length().to_double()
-              }
-              ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
-            }
+            materialize_tr(chunks, tmp)
             let raw_mode = field_num(row, "mode").to_int()
             let safe_mode = if raw_mode > 0 { (raw_mode & 0o644) | 0o600 } else { 0o644 }
             ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(safe_mode.to_double()) }))
@@ -483,9 +590,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             placed += 1
           } catch {
             e => {
-              files.remove(tmp) catch {
-                _ => ()
-              }
+              files.remove(tmp) catch { _ => () }
               raise e
             }
           }

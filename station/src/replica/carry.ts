@@ -19,7 +19,9 @@
 // own on disk (a line each), and what goes along is an index of the lists (`CarryIndex`); the main thread reads the
 // index and streams the lists, and what goes between the two stations is a list's piece at a time (retire.ts).
 import { createHash } from "node:crypto";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { HASH } from "./format.ts";
 import { wall } from "../ops/fibers.ts";
 import { MbProcess, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, mbReaderBinary, pionBinary, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "../read/mb-reader.ts";
 import { type ReaderSelectConfig, resolveReaderEngine } from "../read/reader-select.ts";
@@ -72,6 +74,81 @@ export type Sized = SizedPlaces & { bytes: number; files: number; complete: bool
 export const SIZED_TRANSCRIPTS = 64;
 /// What a retirement of a workspace would take of its sessions here (retire.ts `preview`).
 export type Counted = { chats: number; archived: number; outside: number };
+
+/// Whether `name` is a safe single filename (no path separators, `:`, NUL, `.`, `..`, or Windows device names).
+const WIN_DEVICE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+export function validSingleFilename(name: string): boolean {
+  if (name === "" || name === "." || name === "..") return false;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c === 0 || c === 47 || c === 92 || c === 58) return false;
+  }
+  const base = name.split(".")[0]!.replace(/ +$/, "");
+  return !WIN_DEVICE.test(base);
+}
+
+/// Extract exact 2-level `<root>/sessions/<connect>/<id>` room for a path under `dataDir`, or null.
+export function sessionRoomOfPath(dataDir: string, path: string): string | null {
+  const root = resolve(dataDir);
+  const sessionsRoot = join(root, "sessions");
+  const rel = relative(sessionsRoot, resolve(path));
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const parts = rel.split(sep);
+  if (parts.length < 2 || !parts[0] || !parts[1] || parts[0] === "." || parts[0] === ".." || parts[1] === "." || parts[1] === "..") return null;
+  return join(sessionsRoot, parts[0], parts[1]);
+}
+
+/// Verify `path` is strictly under `root`, has no empty/`.`/`..`/NUL segments, no existing intermediate symlink,
+/// and its real parent stays within `realpath(root)`. Returns resolved path or throws.
+export async function safePlaceUnder(root: string, path: string): Promise<string> {
+  if (root.includes("\0") || path.includes("\0")) throw new Error("unsafe path containing NUL byte");
+  const resolvedRoot = resolve(root);
+  const resolvedPath = resolve(path);
+  const rel = relative(resolvedRoot, resolvedPath);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) throw new Error(`unsafe path outside root: ${resolvedPath}`);
+  const parts = rel.split(sep);
+  for (const seg of parts) {
+    if (seg === "" || seg === "." || seg === "..") throw new Error(`unsafe path segment in: ${resolvedPath}`);
+  }
+  let cur = resolvedRoot;
+  for (let i = 0; i < parts.length - 1; i++) {
+    cur = join(cur, parts[i]!);
+    const st = await lstat(cur).catch(() => null);
+    if (st === null) break;
+    if (st.isSymbolicLink()) throw new Error(`unsafe path: intermediate directory is a symlink: ${cur}`);
+    if (!st.isDirectory()) throw new Error(`unsafe path: intermediate component is not a directory: ${cur}`);
+  }
+  const realRoot = await realpath(resolvedRoot).catch(() => resolvedRoot);
+  let realParent = dirname(resolvedPath);
+  const tail: string[] = [];
+  for (let at = realParent; ; at = dirname(at)) {
+    const r = await realpath(at).catch(() => null);
+    if (r !== null) {
+      realParent = join(r, ...tail.reverse());
+      break;
+    }
+    if (dirname(at) === at) break;
+    tail.push(at.slice(dirname(at).length + 1));
+  }
+  const relReal = relative(realRoot, realParent);
+  if (relReal.startsWith("..") || isAbsolute(relReal)) throw new Error(`unsafe path: resolved parent escapes root: ${resolvedPath}`);
+  return resolvedPath;
+}
+
+/// Verify `<dir>/<name>` is a single regular file strictly inside `dir` (no traversal, no symlink).
+export async function safeSingleFileIn(dir: string, name: string, requireHash = false): Promise<string | null> {
+  if (requireHash ? !HASH.test(name) : !validSingleFilename(name)) return null;
+  const resolvedDir = resolve(dir);
+  const candidate = join(resolvedDir, name);
+  const st = await lstat(candidate).catch(() => null);
+  if (st === null || !st.isFile()) return null;
+  const realDir = await realpath(resolvedDir).catch(() => resolvedDir);
+  const realFile = await realpath(candidate).catch(() => null);
+  if (realFile === null) return null;
+  const rel = relative(realDir, realFile);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return candidate;
+}
 
 /// Whether `path` is one that goes along, or is put: under `dataDir`'s `sessions/` or a `transcripts*/` of it, or what
 /// an Antigravity CLI keeps of its conversations in a profile's home there (`cliKept`).

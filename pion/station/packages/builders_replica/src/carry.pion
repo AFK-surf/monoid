@@ -1337,18 +1337,7 @@ fn put_file(files : Files, blob : String, tmp : String) -> Result[Unit, String] 
     }
     None => return Err("ENOENT: no such file or directory, lstat '" + blob + "'")
   }
-  let links = c_nlink(blob)
-  if links < 0 {
-    return Err("ENOENT: no such file or directory, lstat '" + blob + "'")
-  }
-  if links == 1 {
-    let rc = c_link(blob, tmp)
-    if rc == 0 {
-      return Ok(())
-    } else if rc != 1 {
-      return Err("cannot link '" + blob + "' -> '" + tmp + "'")
-    }
-  }
+  // Always copy (never hardlink) immutable CAS blobs to writable destinations.
   files.copy(blob, tmp)
 }
 
@@ -1368,7 +1357,7 @@ pub fn same_of(hash : String, size : Double, mtime : Double) -> String {
 fn Placing::fresh(self : Placing, path : String) -> Result[Unit, String] {
   self.ours.set(path, true)
   match self.made_out {
-    Some(w) => w.put(path + "\n")
+    Some(w) => w.put(js_json::stringify(jval_obj([("path", jval_str(path))])) + "\n")
     None => Ok(())
   }
 }
@@ -1395,7 +1384,7 @@ fn Placing::away(self : Placing, path : String) -> Result[Unit, String] {
     Ok(wr) => wr
     Err(e) => return Err(e)
   }
-  let put_res = w.put(path + "\t" + name + "\n")
+  let put_res = w.put(js_json::stringify(jval_obj([("path", jval_str(path)), ("name", jval_str(name))])) + "\n")
   w.close()
   match put_res {
     Ok(()) => ()
@@ -1409,7 +1398,7 @@ fn Placing::now(self : Placing, path : String, same : String) -> Result[Unit, St
   match self.placed_out {
     Some(w) => {
       if !opt_str_is(self.known.get(path), same) {
-        return w.put(path + "\t" + same + "\n")
+        return w.put(js_json::stringify(jval_obj([("path", jval_str(path)), ("same", jval_str(same))])) + "\n")
       }
       Ok(())
     }
@@ -1447,11 +1436,15 @@ pub fn carry_place(
       Some(p) => {
         if files.exists(p) {
           match files.each_line(p, fn(line : String) -> Result[Unit, String] {
-            let cut = match str_find_byte(line, 9, 0) {
-              Some(t) => t
-              None => line.to_bytes().length()
+            match js_json::parse(line) {
+              Ok(v) => {
+                match text_of(jval_get(v, "path")) {
+                  Some(lp) => ours.set(lp, true)
+                  None => ()
+                }
+              }
+              Err(_) => ()
             }
-            ours.set(str_slice(line, 0, cut), true)
             Ok(())
           }) {
             Ok(()) => ()
@@ -1467,14 +1460,14 @@ pub fn carry_place(
     Some(p) => {
       if files.exists(p) {
         match files.each_line(p, fn(line : String) -> Result[Unit, String] {
-          match str_find_byte(line, 9, 0) {
-            Some(tab) => {
-              if tab > 0 {
-                let lb = line.to_bytes()
-                known.set(slice_bytes(lb, 0, tab), slice_bytes(lb, tab + 1, lb.length()))
+          match js_json::parse(line) {
+            Ok(v) => {
+              match (text_of(jval_get(v, "path")), text_of(jval_get(v, "same"))) {
+                (Some(lp), Some(ls)) => known.set(lp, ls)
+                _ => ()
               }
             }
-            None => ()
+            Err(_) => ()
           }
           Ok(())
         }) {
@@ -1625,17 +1618,8 @@ fn carry_place_body(
       if is_link {
         let given_link = text_or(jval_get(f, "link"), "")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
-        let boundary = if in_sessions {
-          match session_room {
-            Some(sr) => sr
-            None => root
-          }
-        } else {
-          root
-        }
-        match files.safe_symlink_target(target, safe_path, boundary) {
-          Ok(()) => ()
-          Err(e) => return Err(e)
+        if target == "" || has_nul(target) {
+          return Err("unsafe empty or NUL symlink target")
         }
         match there {
           Some((kind, _, _, _)) => {
@@ -1722,7 +1706,8 @@ fn carry_place_body(
         Ok(()) => ()
         Err(e) => return Err(e)
       }
-      match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(tmp)), ("mode", sql_db::double_to_json(num_of(jval_get(f, "mode"))))])) {
+      let safe_mode = num_of(jval_get(f, "mode")).to_int() & 511
+      match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(tmp)), ("mode", base_codec::json_int(safe_mode))])) {
         Ok(_) => ()
         Err(e) => return Err(e)
       }

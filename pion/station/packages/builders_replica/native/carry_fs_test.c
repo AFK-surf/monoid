@@ -251,7 +251,11 @@ int main(void) {
         REQUIRE(symlink(p_ext, p_sym_fnv) == 0);
         uint64_t h = 0;
         REQUIRE(sfc_file_fnv64(p_sym_fnv, &h) == -1);
+        // sfc_open must refuse FIFO without blocking and reject existing file on append=2 (O_EXCL).
         REQUIRE(mkfifo(p_fifo, 0600) == 0);
+        REQUIRE(sfc_open(p_fifo, 0) == -1);
+        REQUIRE(sfc_open(p_fifo, 1) == -1);
+        REQUIRE(sfc_open(p_ext, 2) == -1);
         REQUIRE(sfc_file_fnv64(p_fifo, &h) == -1);
         // sfc_denied must not block on FIFO and must not follow symlink to chmod 0000 file.
         REQUIRE(sfc_denied(p_fifo, 0) == 0);

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
-import { BATCH, GEN, HASH, STATION, WORKSPACE } from "./format.ts";
+import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead } from "./format.ts";
 import { type FolderPlace, type Held, type Place, nothingHeld } from "./places.ts";
 import { CHAT_MOST, type ChatReading, asChatCopy } from "./chat.ts";
 
@@ -46,11 +46,20 @@ export class PeerPlace implements Place {
     const bytes = bytesOf(got);
     if (bytes === null) return nothingHeld();
     const held = JSON.parse((await readBytes(bytes, MOST)).toString("utf8")) as Held;
+    const gens: Held["gens"] = [];
+    for (const g of Array.isArray(held?.gens) ? held.gens : []) {
+      if (g === null || typeof g !== "object" || typeof g.gen !== "string" || !GEN.test(g.gen)) continue;
+      const batches = Array.isArray(g.batches) ? g.batches.filter((b): b is string => typeof b === "string" && BATCH.test(b)) : [];
+      const rawHead = asHead(g.head);
+      const head = rawHead !== null && rawHead.workspace === ws && rawHead.origin === origin && rawHead.gen === g.gen ? rawHead : null;
+      gens.push({ gen: g.gen, batches, head });
+    }
+    const files = Array.isArray(held?.files) ? held.files.filter((f): f is string => typeof f === "string" && HASH.test(f)) : [];
     return {
-      gens: Array.isArray(held?.gens) ? held.gens : [],
-      files: Array.isArray(held?.files) ? held.files : [],
+      gens,
+      files,
       ...(held?.hasUnverifiedHead === true ? { hasUnverifiedHead: true } : {}),
-      ...(Array.isArray(held?.unverifiedGens) ? { unverifiedGens: held.unverifiedGens } : {}),
+      ...(Array.isArray(held?.unverifiedGens) ? { unverifiedGens: held.unverifiedGens.filter((g): g is string => typeof g === "string" && GEN.test(g)) } : {}),
     };
   }
 

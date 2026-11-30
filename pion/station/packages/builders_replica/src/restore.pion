@@ -212,10 +212,23 @@ fn restore_build(
     Some(h) => h
     None => return Err(RestoreError::Other("no copy here, or one of a newer station's"))
   }
+  let head_tr_files : Map[String, Bool] = Map::new()
+  match jval_get(head, "transcriptFiles") {
+    Some(js_json::JValue::Obj(tfs)) => {
+      for i in 0..<tfs.length() {
+        head_tr_files.set(js_json::sanitize_str(tfs[i].0), true)
+      }
+    }
+    _ => ()
+  }
   match text_of(jval_get(head, "transcriptManifest")) {
     Some(root_hash) => {
       match verify_manifest_dir(files, from_files, root_hash) {
-        Ok(_) => ()
+        Ok(entries) => {
+          for i in 0..<entries.length() {
+            head_tr_files.set(entries[i].0, true)
+          }
+        }
         Err(e) => return Err(RestoreError::Other(e))
       }
     }
@@ -228,7 +241,7 @@ fn restore_build(
     Ok(db) => db
     Err(e) => return Err(RestoreError::Other(e.message))
   }
-  let res = restore_build_in_db(files, d, db_path, dir, from_files, data_dir, now, merge, connects, ws, head, origin, gen, head_dir)
+  let res = restore_build_in_db(files, d, db_path, dir, from_files, data_dir, now, merge, connects, ws, head, origin, gen, head_dir, head_tr_files)
   d.close()
   res
 }
@@ -248,6 +261,7 @@ fn restore_build_in_db(
   origin : String,
   gen : String,
   head_dir : String,
+  head_tr_files : Map[String, Bool],
 ) -> Result[(js_json::JValue, Int, Int), RestoreError] {
   let head_files : Map[String, Bool] = Map::new()
   match jval_get(head, "files") {
@@ -636,6 +650,81 @@ fn restore_build_in_db(
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
         }
+        // Validate every attachment path referenced by restored message rows BEFORE committing the transaction:
+        // enforce strict uploads path shape and bind to the thread's session rooms when present.
+        let check_tables = ["entries", "letters"]
+        for cti in 0..<check_tables.length() {
+          let ctable = check_tables[cti]
+          let mut cafter = 0.0
+          while true {
+            let crows = match tx_db.all_ordered(
+              "SELECT rowid AS r, thread, attachments FROM " + ctable + " WHERE rowid > ? AND attachments IS NOT NULL AND attachments <> '[]' ORDER BY rowid LIMIT 500",
+              [sql_db::double_to_json(cafter)],
+            ) {
+              Ok(rs) => rs
+              Err(e) => return Err(RestoreError::Other(e.message))
+            }
+            for cri in 0..<crows.length() {
+              let crow_j = row_of_ordered(crows[cri])
+              let cpaths = attached_paths(crow_j)
+              if cpaths.length() == 0 {
+                continue
+              }
+              let tid = num_of(jval_get(crow_j, "thread"))
+              let s_rows = match tx_db.all(
+                "SELECT s.workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?",
+                [sql_db::double_to_json(tid)],
+              ) {
+                Ok(rs) => rs
+                Err(_) => []
+              }
+              let allowed_rooms : Array[String] = []
+              for sri in 0..<s_rows.length() {
+                let sws = field_text(s_rows[sri], "workspace")
+                match files.session_room_of_path(data_dir, sws) {
+                  Some(r) => allowed_rooms.push(r)
+                  None => ()
+                }
+              }
+              for cpi in 0..<cpaths.length() {
+                let cpath = cpaths[cpi]
+                let f_hit = match tx_db.all("SELECT hash FROM temp.restore_files WHERE path = ?", [base_codec::json_str(cpath)]) {
+                  Ok(rs) => rs.length() > 0
+                  Err(_) => false
+                }
+                if !f_hit {
+                  continue
+                }
+                let shaped_path = match files.valid_restore_attachment_shape(data_dir, cpath) {
+                  Ok(p) => p
+                  Err(e) => return Err(RestoreError::Other(e))
+                }
+                if allowed_rooms.length() > 0 {
+                  let att_room = files.session_room_of_path(data_dir, shaped_path)
+                  let mut matched_room = false
+                  match att_room {
+                    Some(ar) => {
+                      for ari in 0..<allowed_rooms.length() {
+                        if files.key(allowed_rooms[ari]) == files.key(ar) {
+                          matched_room = true
+                          break
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                  if !matched_room {
+                    return Err(RestoreError::Other("unsafe restored attachment outside thread session room: " + shaped_path))
+                  }
+                }
+              }
+            }
+            if crows.length() < 500 {
+              break
+            }
+            cafter = num_of(jval_get(row_of_ordered(crows[crows.length() - 1]), "r"))
+          }
+        }
         match tx_db.exec("CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID; INSERT OR REPLACE INTO replica_restore_transcripts SELECT path, room, mode, chunks_json FROM temp.restore_transcripts;") {
           Ok(()) => ()
           Err(e) => return Err(RestoreError::Other(e.message))
@@ -666,7 +755,7 @@ fn restore_build_in_db(
   }
   let named = named_files + named_tr
 
-  let place_res = place_restored_files(files, d, from_files, head_dir, data_dir, head_files, fn() -> Unit { placed = placed + 1 }, fn() -> Unit { missing = missing + 1 })
+  let place_res = place_restored_files(files, d, from_files, head_dir, data_dir, head_files, head_tr_files, fn() -> Unit { placed = placed + 1 }, fn() -> Unit { missing = missing + 1 })
   match place_res {
     Ok(()) => ()
     Err(msg) => {
@@ -698,6 +787,7 @@ fn place_restored_files(
   head_dir : String,
   data_dir : String,
   head_files : Map[String, Bool],
+  head_tr_files : Map[String, Bool],
   inc_placed : () -> Unit,
   inc_missing : () -> Unit,
 ) -> Result[Unit, String] {
@@ -735,7 +825,18 @@ fn place_restored_files(
           }
           match files.lstat(safe_path) {
             Some(("file", _, _, _)) => {
-              inc_placed()
+              // Only count existing file as verified placed when its SHA-256 matches `hash`;
+              // otherwise preserve local conflict without overwriting or misreporting verified restore.
+              match files.hash(safe_path) {
+                Ok(Some(existing_hash)) => {
+                  if existing_hash == hash {
+                    inc_placed()
+                  } else {
+                    inc_missing()
+                  }
+                }
+                _ => inc_missing()
+              }
               continue
             }
             Some(_) => return Err("unsafe restored attachment destination is not a regular file: " + safe_path)
@@ -752,7 +853,9 @@ fn place_restored_files(
           match files.hash(from) {
             Ok(Some(actual)) => {
               if actual != hash {
-                return Err("restored file sha256 mismatch for " + hash)
+                // Single-file hash mismatch: skip as missing rather than wedging the whole restore loop.
+                inc_missing()
+                continue
               }
             }
             Ok(None) => {
@@ -765,14 +868,28 @@ fn place_restored_files(
             Ok(()) => ()
             Err(e) => return Err(e)
           }
-          let tmp = safe_path + ".restoring"
+          let rand = match files.random(6) {
+            Ok(r) => r
+            Err(e) => return Err(e)
+          }
+          let tmp = safe_path + "." + rand + ".restoring"
+          match files.lstat(tmp) {
+            Some(_) => return Err("refusing to overwrite existing temp file: " + tmp)
+            None => ()
+          }
           match files.copy(from, tmp) {
             Ok(()) => ()
-            Err(e) => return Err(e)
+            Err(e) => {
+              let _ = files.remove(tmp)
+              return Err(e)
+            }
           }
           match files.rename(tmp, safe_path) {
             Ok(()) => ()
-            Err(e) => return Err(e)
+            Err(e) => {
+              let _ = files.remove(tmp)
+              return Err(e)
+            }
           }
           inc_placed()
         }
@@ -810,14 +927,6 @@ fn place_restored_files(
         Ok(p) => p
         Err(e) => return Err(e)
       }
-      match files.lstat(safe_dest) {
-        Some(("file", _, _, _)) => {
-          inc_placed()
-          continue
-        }
-        Some(_) => return Err("unsafe restored transcript destination is not a regular file: " + safe_dest)
-        None => ()
-      }
       let chunks_parsed = match js_json::parse(field_text(row, "chunks_json")) {
         Ok(v) => v
         Err(_) => jval_arr([])
@@ -826,6 +935,9 @@ fn place_restored_files(
       let mut all_present = true
       for ci in 0..<chunks.length() {
         let ch = chunks[ci]
+        if !hash_ok(ch) || !map_has(head_tr_files, ch) {
+          return Err("unsafe restored transcript chunk hash: " + ch)
+        }
         let ch_path = match files.safe_blob(from_files, ch) {
           Ok(Some(b)) => b
           Ok(None) => {
@@ -837,7 +949,8 @@ fn place_restored_files(
         match files.hash(ch_path) {
           Ok(Some(actual)) => {
             if actual != ch {
-              return Err("restored transcript chunk sha256 mismatch for " + ch)
+              all_present = false
+              break
             }
           }
           Ok(None) => {
@@ -847,6 +960,42 @@ fn place_restored_files(
           Err(e) => return Err(e)
         }
       }
+      match files.lstat(safe_dest) {
+        Some(("file", _, _, _)) => {
+          if !all_present {
+            inc_missing()
+            continue
+          }
+          // Verify existing transcript matches expected decompressed chunks before counting as placed.
+          let rand_chk = match files.random(6) {
+            Ok(r) => r
+            Err(e) => return Err(e)
+          }
+          let tmp_chk = safe_dest + "." + rand_chk + ".verify"
+          let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk) {
+            Ok(()) => {
+              let eq = match (files.hash(tmp_chk), files.hash(safe_dest)) {
+                (Ok(Some(h1)), Ok(Some(h2))) => h1 == h2
+                _ => false
+              }
+              let _ = files.remove(tmp_chk)
+              eq
+            }
+            Err(_) => {
+              let _ = files.remove(tmp_chk)
+              false
+            }
+          }
+          if matched {
+            inc_placed()
+          } else {
+            inc_missing()
+          }
+          continue
+        }
+        Some(_) => return Err("unsafe restored transcript destination is not a regular file: " + safe_dest)
+        None => ()
+      }
       if !all_present {
         inc_missing()
         continue
@@ -855,7 +1004,15 @@ fn place_restored_files(
         Ok(()) => ()
         Err(e) => return Err(e)
       }
-      let tmp = safe_dest + ".restoring"
+      let rand = match files.random(6) {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
+      let tmp = safe_dest + "." + rand + ".restoring"
+      match files.lstat(tmp) {
+        Some(_) => return Err("refusing to overwrite existing temp file: " + tmp)
+        None => ()
+      }
       match place_one_transcript(files, from_files, chunks, tmp, safe_dest, field_num(row, "mode").to_int()) {
         Ok(()) => inc_placed()
         Err(e) => {
@@ -871,13 +1028,11 @@ fn place_restored_files(
   Ok(())
 }
 
-fn place_one_transcript(
+fn materialize_transcript_to_tmp(
   files : Files,
   from_files : String,
   chunks : Array[String],
   tmp : String,
-  dest : String,
-  raw_mode : Int,
 ) -> Result[Unit, String] {
   let empty = Bytes::new(0)
   if chunks.length() == 0 {
@@ -888,8 +1043,8 @@ fn place_one_transcript(
       ("sync", base_codec::json_bool(true)),
     ])
     match files.client.shell_call_wait("fs.put", args, Some(empty)) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
     }
   } else {
     let mut offset = 0.0
@@ -921,9 +1076,23 @@ fn place_one_transcript(
       ("sync", base_codec::json_bool(true)),
     ])
     match files.client.shell_call_wait("fs.put", fin_args, Some(empty)) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
     }
+  }
+}
+
+fn place_one_transcript(
+  files : Files,
+  from_files : String,
+  chunks : Array[String],
+  tmp : String,
+  dest : String,
+  raw_mode : Int,
+) -> Result[Unit, String] {
+  match materialize_transcript_to_tmp(files, from_files, chunks, tmp) {
+    Ok(()) => ()
+    Err(e) => return Err(e)
   }
   let safe_mode = if raw_mode > 0 { (raw_mode & 420) | 384 } else { 420 } // (raw & 0o644) | 0o600 else 0o644
   match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(tmp)), ("mode", base_codec::json_int(safe_mode))])) {
