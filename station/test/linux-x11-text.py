@@ -87,11 +87,12 @@ class FakeClock:
 
 
 class FakeX11Server:
-    def __init__(self, spares, clock, per_keycode=4):
+    def __init__(self, spares, clock, per_keycode=4, xkb_normalize=False):
         self.first = 8
         self.last = 255
         self.per = per_keycode
         self.clock = clock
+        self.xkb_normalize = xkb_normalize
         self.spares = set(spares)
         self.keymap = {
             code: ([0] * per_keycode if code in self.spares else [0x0061, *([0] * (per_keycode - 1))])
@@ -107,13 +108,7 @@ class FakeX11Server:
         device = object.__new__(x11.X11Input)
         device.display = 1
         device.size = (800, 600)
-        device.now = self.clock.now
-        device.keys, device.buttons = set(), set()
-        device.wheel = {"x": 0.0, "y": 0.0}
-        device.spares, device.original = [], None
-        device.mapped, device.keysym_to_code = {}, {}
-        device.released_at = {}
-        device.text_pressed = None
+        device._init_state(self.clock.now)
 
         def display_keycodes(_disp, first_ptr, last_ptr):
             first_ptr._obj.value = self.first
@@ -132,6 +127,8 @@ class FakeX11Server:
         def change_mapping(_disp, first_code, per_code, syms, count):
             assert count == 1 and per_code == self.per
             row = [int(syms[i]) for i in range(per_code)]
+            if self.xkb_normalize and any(row) and len(row) >= 3 and row[2] == 0:
+                row[2] = row[0]  # Model XKB group replication seen on Xvfb (e.g. [sym, 0, sym, 0]).
             self.keymap[first_code] = row
             self.mapping_changes.append((self.clock.now(), first_code, row))
             return 0
@@ -167,8 +164,8 @@ class FakePipeline:
 
 
 class X11TextTests(unittest.TestCase):
-    def make_view(self, spares, clock):
-        server = FakeX11Server(spares, clock)
+    def make_view(self, spares, clock, xkb_normalize=True):
+        server = FakeX11Server(spares, clock, xkb_normalize=xkb_normalize)
         view = x11.X11()
         view.device = server.make_input()
         view.pipeline = FakePipeline()
@@ -274,6 +271,61 @@ class X11TextTests(unittest.TestCase):
         view, _server = self.make_view([], clock)
         with self.assertRaisesRegex(RuntimeError, "no spare key for text"):
             view.device.text_press(0x01004f60)
+
+    def test_zero_spares_reports_error_and_unblocks_subsequent_input(self):
+        clock = FakeClock()
+        view, server = self.make_view([], clock)
+        with patch.object(x11.GLib, "timeout_add", clock.timeout_add), \
+             patch.object(x11.GLib, "source_remove", clock.source_remove), \
+             patch.object(x11.core, "status") as status:
+            view.input({"t": "text", "text": "你"})
+            view.input({"t": "key", "keycode": 30, "kind": "down"})
+            clock.run_until(lambda: not view.typing and len(server.key_events) == 1)
+
+            status.assert_called_once()
+            self.assertEqual(status.call_args.args, ("error",))
+            self.assertIn("no spare key", status.call_args.kwargs["message"])
+            self.assertEqual([(c, d) for _t, c, d in server.key_events], [(38, 1)])
+
+    def test_external_keymap_change_is_preserved_on_reuse_and_restore(self):
+        clock = FakeClock()
+        view, server = self.make_view([248, 230, 222], clock)
+        external = [0xffbe, 0, 0, 0]
+        with patch.object(x11.GLib, "timeout_add", clock.timeout_add), \
+             patch.object(x11.GLib, "source_remove", clock.source_remove):
+            view.typing = True
+            view.type_text("你好")
+            clock.run_until(lambda: not view.typing)
+            self.assertEqual(server.keymap[248][0], 0x01004f60)
+            self.assertEqual(server.keymap[230][0], 0x0100597d)
+
+            # External client (e.g. setxkbmap) reassigns keycode 248 during the idle window while 230 stays ours.
+            server.keymap[248] = list(external)
+            view.typing = True
+            view.type_text("你")
+            clock.run_until(lambda: not view.typing)
+
+            # Reuse check detected the mismatch, moved "你" to 222, kept 230 tracked, and left 248 intact.
+            self.assertEqual(server.keymap[248], external)
+            self.assertEqual(server.keymap[230][0], 0x0100597d)
+            self.assertEqual(server.keymap[222][0], 0x01004f60)
+            pressed = [code for _t, code, down in server.key_events if down == 1]
+            self.assertEqual(pressed, [248, 230, 222])
+
+            # Idle restore clears BOTH 230 and 222 back to zeros without touching 248.
+            clock.run_until(lambda: not clock.timers)
+            self.assertEqual(server.keymap[230], [0, 0, 0, 0])
+            self.assertEqual(server.keymap[222], [0, 0, 0, 0])
+            self.assertEqual(server.keymap[248], external)
+
+            # Also verify restore_keys skips a slot overwritten right before idle restore fires.
+            external2 = [0xffbf, 0, 0, 0]
+            view.typing = True
+            view.type_text("好")
+            clock.run_until(lambda: not view.typing)
+            server.keymap[230] = list(external2)
+            clock.run_until(lambda: not clock.timers)
+            self.assertEqual(server.keymap[230], external2)
 
 
 if __name__ == "__main__":

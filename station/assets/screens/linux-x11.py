@@ -14,6 +14,8 @@ spec.loader.exec_module(core)
 GLib, Gst = core.GLib, core.Gst
 
 MAX_SPARE_KEYS = 32
+# Heuristic guards against asynchronous X11 MappingNotify handling: a target client stalled longer than
+# REUSE_COOLDOWN_S (only hit once all spares are full) or RESTORE_IDLE_MS could still read a newer mapping.
 REUSE_COOLDOWN_S = 0.3
 RESTORE_IDLE_MS = 1000
 
@@ -53,14 +55,17 @@ class X11Input:
             self.close_display(self.display)
             self.display = None
             raise RuntimeError("invalid X11 display size")
+        self._init_state(now)
+
+    def _init_state(self, now=time.monotonic):
         self.now = now
         self.keys, self.buttons = set(), set()
         self.wheel = {"x": 0.0, "y": 0.0}
         # Keep a pool of unused keycodes mapped across a text burst instead of overwriting one keycode every 40 ms:
         # X11 clients refresh their keymap asynchronously on MappingNotify, so reusing or clearing a keycode while
         # an earlier KeyPress is still queued makes them translate the earlier press with the new (or empty) keysym.
-        self.spares, self.original = [], None
-        self.mapped, self.keysym_to_code = {}, {}
+        self.spares = []
+        self.mapped, self.mapped_rows, self.keysym_to_code = {}, {}, {}
         self.released_at = {}
         self.text_pressed = None
 
@@ -98,63 +103,114 @@ class X11Input:
                 self.keys.add(code) if down else self.keys.discard(code)
         self.flush(self.display)
 
-    def reserve_keys(self):
-        if self.spares:
-            return
+    def _scan_spares(self):
         first, last, per = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
         self.display_keycodes(self.display, ctypes.byref(first), ctypes.byref(last))
         mapping = self.get_mapping(self.display, first.value, last.value - first.value + 1, ctypes.byref(per))
         if not mapping or per.value <= 0:
+            if mapping:
+                self.free(mapping)
             raise RuntimeError("cannot inspect the X11 keyboard map")
-        spares = []
+        spares = [slot for slot in self.mapped if slot not in self.keys]
+        seen = set(spares)
         try:
             for code in range(last.value, first.value - 1, -1):
-                if code in self.keys:
+                if len(spares) >= MAX_SPARE_KEYS:
+                    break
+                if code in seen or code in self.keys:
                     continue
                 current = [mapping[(code - first.value) * per.value + index] for index in range(per.value)]
                 if not any(current):
                     spares.append(code)
-                    if len(spares) >= MAX_SPARE_KEYS:
-                        break
+                    seen.add(code)
         finally:
             self.free(mapping)
-        if not spares:
-            raise RuntimeError("the X11 keyboard has no spare key for text")
         self.spares = spares
-        self.original = (ctypes.c_ulong * per.value)()
+
+    def reserve_keys(self):
+        if not self.spares:
+            self._scan_spares()
+        if not self.spares:
+            raise RuntimeError("the X11 keyboard has no spare key for text")
+
+    def _read_row(self, code):
+        per = ctypes.c_int()
+        mapping = self.get_mapping(self.display, code, 1, ctypes.byref(per))
+        if not mapping or per.value <= 0:
+            if mapping:
+                self.free(mapping)
+            return None
+        try:
+            return [int(mapping[index]) for index in range(per.value)]
+        finally:
+            self.free(mapping)
+
+    def _matches_slot(self, row, code):
+        expected = self.mapped_rows.get(code)
+        return row is not None and expected is not None and row == expected
+
+    def _drop_slot(self, code):
+        prev = self.mapped.pop(code, None)
+        self.mapped_rows.pop(code, None)
+        if prev is not None and self.keysym_to_code.get(prev) == code:
+            del self.keysym_to_code[prev]
+        if code in self.spares:
+            self.spares.remove(code)
 
     def text_press(self, keysym):
         if self.text_pressed is not None:
             self.text_release()
         self.reserve_keys()
         code = self.keysym_to_code.get(keysym)
+        reused = False
         if code is not None and code not in self.keys:
-            self.mapped[code] = self.mapped.pop(code)
-        else:
-            candidates = [slot for slot in self.spares if slot not in self.mapped and slot not in self.keys]
-            if candidates:
-                code = min(candidates, key=lambda slot: self.released_at.get(slot, float("-inf")))
-                evict = None
+            if self._matches_slot(self._read_row(code), code):
+                reused = True
             else:
-                evictable = [slot for slot in self.mapped if slot not in self.keys]
-                if not evictable:
-                    raise RuntimeError("the X11 keyboard has no spare key for text")
-                code = min(evictable, key=lambda slot: self.released_at.get(slot, float("-inf")))
-                evict = self.mapped[code]
-            released = self.released_at.get(code)
-            if released is not None:
-                wait_s = REUSE_COOLDOWN_S - (self.now() - released)
-                if wait_s > 0:
-                    return max(1, int(wait_s * 1000) + 1)
-            if evict is not None:
-                if self.keysym_to_code.get(evict) == code:
-                    del self.keysym_to_code[evict]
-                self.mapped.pop(code, None)
-            replacement = (ctypes.c_ulong * len(self.original))(keysym, *([0] * (len(self.original) - 1)))
-            self.change_mapping(self.display, code, len(replacement), replacement, 1)
-            self.mapped[code] = keysym
-            self.keysym_to_code[keysym] = code
-            self.sync(self.display, 0)
+                self._drop_slot(code)
+        if not reused:
+            rescanned = False
+            while True:
+                candidates = [slot for slot in self.spares if slot not in self.mapped and slot not in self.keys]
+                if candidates:
+                    code = min(candidates, key=lambda slot: self.released_at.get(slot, float("-inf")))
+                    evict = None
+                else:
+                    evictable = [slot for slot in self.mapped if slot not in self.keys]
+                    if not evictable:
+                        if not rescanned:
+                            rescanned = True
+                            self._scan_spares()
+                            continue
+                        raise RuntimeError("the X11 keyboard has no spare key for text")
+                    code = min(evictable, key=lambda slot: self.released_at.get(slot, float("-inf")))
+                    evict = self.mapped[code]
+                row = self._read_row(code)
+                still_ours = (row is not None and not any(row)) if evict is None else self._matches_slot(row, code)
+                if not still_ours:
+                    self._drop_slot(code)
+                    if not self.spares and not rescanned:
+                        rescanned = True
+                        self._scan_spares()
+                    continue
+                released = self.released_at.get(code)
+                if released is not None:
+                    wait_s = REUSE_COOLDOWN_S - (self.now() - released)
+                    if wait_s > 0:
+                        return max(1, int(wait_s * 1000) + 1)
+                if evict is not None:
+                    if self.keysym_to_code.get(evict) == code:
+                        del self.keysym_to_code[evict]
+                    self.mapped.pop(code, None)
+                    self.mapped_rows.pop(code, None)
+                replacement = (ctypes.c_ulong * len(row))(keysym, *([0] * (len(row) - 1)))
+                self.change_mapping(self.display, code, len(replacement), replacement, 1)
+                self.sync(self.display, 0)
+                # Read back the server-normalized row (XKB replicates groups/columns) so later ownership checks match.
+                self.mapped[code] = keysym
+                self.mapped_rows[code] = self._read_row(code)
+                self.keysym_to_code[keysym] = code
+                break
         self.key(self.display, code, 1, 0)
         self.text_pressed = code
         self.flush(self.display)
@@ -170,13 +226,19 @@ class X11Input:
 
     def restore_keys(self):
         if self.display and self.mapped:
+            restored = False
             for code in list(self.mapped):
-                self.change_mapping(self.display, code, len(self.original), self.original, 1)
-            self.sync(self.display, 0)
+                row = self._read_row(code)
+                if self._matches_slot(row, code):
+                    zeros = (ctypes.c_ulong * len(row))()
+                    self.change_mapping(self.display, code, len(row), zeros, 1)
+                    restored = True
+            if restored:
+                self.sync(self.display, 0)
         self.mapped.clear()
+        self.mapped_rows.clear()
         self.keysym_to_code.clear()
         self.spares = []
-        self.original = None
 
     def close(self):
         if not self.display:
@@ -249,7 +311,15 @@ class X11(core.Portal):
         char = text[index]
         codepoint = ord(char)
         keysym = {"\n": 0xff0d, "\r": 0xff0d, "\t": 0xff09}.get(char, codepoint if codepoint < 256 else 0x01000000 | codepoint)
-        wait_ms = self.device.text_press(keysym)
+        try:
+            wait_ms = self.device.text_press(keysym)
+        except Exception as error:
+            self.device.text_release()
+            self.typing = False
+            core.status("error", message=str(error))
+            self.schedule_restore()
+            self.drain_input()
+            return False
         if wait_ms:
             GLib.timeout_add(wait_ms, self.type_character, text, index)
             return False
