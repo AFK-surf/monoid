@@ -646,6 +646,16 @@ test("Announcements.take and publish skip SQLite writes when cached state is alr
     assert.equal(JSON.parse(kept.list(scope, allowed)[0]!.body).revision, 3);
     const bumped = kept.publish(scope, descriptor(1237), signer);
     assert.equal(JSON.parse(bumped.body).revision, 4);
+
+    // If another process/instance advances the DB revision during a handover (e.g. rev 4 -> rev 5
+    // with a different descriptor), republishing the cached descriptor must notice the newer DB
+    // revision and advance to rev 6 rather than returning stale rev 4.
+    const handoverPeer = new Announcements(blocker);
+    const peerRev = handoverPeer.publish(scope, descriptor(1238), signer);
+    assert.equal(JSON.parse(peerRev.body).revision, 5);
+    const restored = kept.publish(scope, descriptor(1237), signer);
+    assert.equal(JSON.parse(restored.body).revision, 6);
+    assert.deepEqual(JSON.parse(restored.body).descriptor, descriptor(1237));
   } finally {
     blocker.close();
     target.close();

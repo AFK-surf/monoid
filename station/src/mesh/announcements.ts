@@ -84,7 +84,13 @@ export class Announcements {
   publish(scope: string, descriptor: MeshDescriptor, signer: { id: string; sign(text: string): string }): Announcement {
     descriptorOf(descriptor, scope, signer.id);
     const cached = this.#cache.get(scope)?.get(signer.id);
-    if (cached && JSON.stringify(JSON.parse(cached.body).descriptor) === JSON.stringify(descriptor)) return { ...cached };
+    if (cached) {
+      const cachedBody = JSON.parse(cached.body);
+      if (JSON.stringify(cachedBody.descriptor) === JSON.stringify(descriptor)) {
+        const current = this.db.prepare("SELECT revision FROM mesh_announcements WHERE scope = ? AND node = ?").get(scope, signer.id);
+        if (current && Number(current.revision) === cachedBody.revision) return { ...cached };
+      }
+    }
     this.db.exec("BEGIN IMMEDIATE");
     let committed = false;
     try {
