@@ -41,11 +41,11 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 944
-pub let CATALOG_ZH_TW_COUNT : Int = 944
-pub let CATALOG_EN_COUNT : Int = 944
-pub let CATALOG_JA_COUNT : Int = 944
-pub let CATALOG_KO_COUNT : Int = 944
+pub let CATALOG_ZH_COUNT : Int = 952
+pub let CATALOG_ZH_TW_COUNT : Int = 952
+pub let CATALOG_EN_COUNT : Int = 952
+pub let CATALOG_JA_COUNT : Int = 952
+pub let CATALOG_KO_COUNT : Int = 952
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -789,6 +789,14 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.screenService.notAdmin" => Some(CatalogEntry::Plain("这台电脑上运行 station 的 Windows 账号不是管理员，无法安装系统服务"))
     "station.screenService.notAvailable" => Some(CatalogEntry::Plain("当前 station 版本不含系统屏幕服务组件，无法从这里开启"))
     "station.session.adoptedByAgent" => Some(CatalogEntry::Plain("已由「{from}」收归为子会话管理"))
+    "station.session.agyAlreadyInProfile" => Some(CatalogEntry::Plain("此 Profile 中已存在同 ID 的 Antigravity 对话。请直接打开原对话，或删除后再重新导入"))
+    "station.session.agyChanged" => Some(CatalogEntry::Plain("导入过程中 Antigravity 更新了此对话。请等待它停止写入后再重新导入"))
+    "station.session.agyEmpty" => Some(CatalogEntry::Plain("此 Antigravity 对话里没有用户消息可导入，请选择其他对话"))
+    "station.session.agyHomeOnly" => Some(CatalogEntry::Plain("请切换到此 station 所在的主工作区后再导入本机 Antigravity 对话"))
+    "station.session.agyInUse" => Some(CatalogEntry::Plain("此 Antigravity 对话已在其他工作区导入，请前往该工作区打开"))
+    "station.session.agySameLibrary" => Some(CatalogEntry::Plain("请选择与本机 Antigravity 目录隔离的 Profile 后再试"))
+    "station.session.agyUnreadable" => Some(CatalogEntry::Plain("无法读取此 Antigravity 对话。请先结束正在进行的回合、确认本地文件可读后再试"))
+    "station.session.agyUpdating" => Some(CatalogEntry::Plain("Antigravity 正在写入此对话。请等待当前回合结束后再重新导入"))
     "station.session.badContext" => Some(CatalogEntry::Plain("上下文上限必须是不少于 {least} 的整数 token 数，或 null 表示用满模型窗口"))
     "station.session.contextRuntimes" => Some(CatalogEntry::Plain("只有 Claude Code 和 Codex 能限制上下文长度"))
     "station.session.continued" => Some(CatalogEntry::Plain("继续本机 {runtime} 在 {cwd} 的会话 · [查看之前的对话]({link})"))
@@ -1739,6 +1747,14 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.screenService.notAdmin" => Some(CatalogEntry::Plain("這台電腦上執行 station 的 Windows 帳號不是管理員，無法安裝系統服務"))
     "station.screenService.notAvailable" => Some(CatalogEntry::Plain("目前 station 版本不含系統螢幕服務元件，無法從這裡開啟"))
     "station.session.adoptedByAgent" => Some(CatalogEntry::Plain("已由「{from}」收歸為子對話管理"))
+    "station.session.agyAlreadyInProfile" => Some(CatalogEntry::Plain("此 Profile 中已存在相同 ID 的 Antigravity 對話。請直接開啟原對話，或刪除後再重新匯入"))
+    "station.session.agyChanged" => Some(CatalogEntry::Plain("匯入過程中 Antigravity 更新了此對話。請等待它停止寫入後再重新匯入"))
+    "station.session.agyEmpty" => Some(CatalogEntry::Plain("此 Antigravity 對話裡沒有使用者訊息可匯入，請選擇其他對話"))
+    "station.session.agyHomeOnly" => Some(CatalogEntry::Plain("請切換至此 station 所在的主工作區後再匯入本機 Antigravity 對話"))
+    "station.session.agyInUse" => Some(CatalogEntry::Plain("此 Antigravity 對話已在其他工作區匯入，請前往該工作區開啟"))
+    "station.session.agySameLibrary" => Some(CatalogEntry::Plain("請選擇與本機 Antigravity 目錄隔離的 Profile 後再試"))
+    "station.session.agyUnreadable" => Some(CatalogEntry::Plain("無法讀取此 Antigravity 對話。請先結束正在進行的回合、確認本機檔案可讀後再試"))
+    "station.session.agyUpdating" => Some(CatalogEntry::Plain("Antigravity 正在寫入此對話。請等待目前回合結束後再重新匯入"))
     "station.session.badContext" => Some(CatalogEntry::Plain("上下文上限必須是不少於 {least} 的整數 token 數，或為 null 表示用滿模型視窗"))
     "station.session.contextRuntimes" => Some(CatalogEntry::Plain("只有 Claude Code 與 Codex 能限制上下文長度"))
     "station.session.continued" => Some(CatalogEntry::Plain("繼續本機 {runtime} 在 {cwd} 的工作階段 · [查看先前的對話]({link})"))
@@ -2689,6 +2705,14 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.screenService.notAdmin" => Some(CatalogEntry::Plain("The Windows account running this station isn't an administrator, so it can't install the system service"))
     "station.screenService.notAvailable" => Some(CatalogEntry::Plain("This station build doesn't include the screen service component, so this can't be changed from here"))
     "station.session.adoptedByAgent" => Some(CatalogEntry::Plain("Now led as a sub-chat by “{from}”"))
+    "station.session.agyAlreadyInProfile" => Some(CatalogEntry::Plain("This profile already has an Antigravity conversation with this ID. Open that chat or delete it before importing again"))
+    "station.session.agyChanged" => Some(CatalogEntry::Plain("Antigravity updated this conversation during import. Wait for it to go idle, then import it again"))
+    "station.session.agyEmpty" => Some(CatalogEntry::Plain("This Antigravity conversation has no user messages to import. Choose another conversation"))
+    "station.session.agyHomeOnly" => Some(CatalogEntry::Plain("Switch to this station's home workspace to import a local Antigravity conversation"))
+    "station.session.agyInUse" => Some(CatalogEntry::Plain("This Antigravity conversation is already open in another workspace. Open it there instead"))
+    "station.session.agySameLibrary" => Some(CatalogEntry::Plain("Choose an Antigravity profile whose home is separate from the machine's Antigravity library, then try again"))
+    "station.session.agyUnreadable" => Some(CatalogEntry::Plain("Could not read this Antigravity conversation. Finish any active turn, check that the files are readable, and try again"))
+    "station.session.agyUpdating" => Some(CatalogEntry::Plain("Antigravity is updating this conversation. Wait for the current turn to finish, then import it again"))
     "station.session.badContext" => Some(CatalogEntry::Plain("the most context is a whole number of tokens, {least} or more, or null for the model's whole window"))
     "station.session.contextRuntimes" => Some(CatalogEntry::Plain("Only Claude Code and Codex can be kept to less context"))
     "station.session.continued" => Some(CatalogEntry::Plain("Continues the local {runtime} session in {cwd} · [View earlier conversation]({link})"))
@@ -3639,6 +3663,14 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.screenService.notAdmin" => Some(CatalogEntry::Plain("この PC で station を実行している Windows アカウントは管理者ではないため、システムサービスをインストールできません"))
     "station.screenService.notAvailable" => Some(CatalogEntry::Plain("現在の station ビルドには画面サービスコンポーネントが含まれていないため、ここからは有効にできません"))
     "station.session.adoptedByAgent" => Some(CatalogEntry::Plain("「{from}」のサブチャットとして管理されるようになりました"))
+    "station.session.agyAlreadyInProfile" => Some(CatalogEntry::Plain("この Profile には同じ ID の Antigravity 会話がすでにあります。元のチャットを開くか、削除してから再度インポートしてください"))
+    "station.session.agyChanged" => Some(CatalogEntry::Plain("インポート中に Antigravity がこの会話を更新しました。書き込みが止まってから再度インポートしてください"))
+    "station.session.agyEmpty" => Some(CatalogEntry::Plain("この Antigravity 会話にはインポートできるユーザーメッセージがありません。別の会話を選んでください"))
+    "station.session.agyHomeOnly" => Some(CatalogEntry::Plain("ローカルの Antigravity 会話をインポートするには、この station のホームワークスペースに切り替えてください"))
+    "station.session.agyInUse" => Some(CatalogEntry::Plain("この Antigravity 会話は別のワークスペースでインポート済みです。そちらのワークスペースで開いてください"))
+    "station.session.agySameLibrary" => Some(CatalogEntry::Plain("ローカルの Antigravity ライブラリとは別のホームを持つ Profile を選んでやり直してください"))
+    "station.session.agyUnreadable" => Some(CatalogEntry::Plain("この Antigravity 会話を読み込めませんでした。進行中のターンを終え、ローカルファイルが読み取れるか確認してやり直してください"))
+    "station.session.agyUpdating" => Some(CatalogEntry::Plain("Antigravity がこの会話を更新中です。現在のターンが終わってから再度インポートしてください"))
     "station.session.badContext" => Some(CatalogEntry::Plain("コンテキスト上限には {least} 以上の整数トークン数、またはモデルの上限いっぱいを使う場合は null を指定してください"))
     "station.session.contextRuntimes" => Some(CatalogEntry::Plain("コンテキスト長を制限できるのは Claude Code と Codex のみです"))
     "station.session.continued" => Some(CatalogEntry::Plain("{cwd} のローカル {runtime} セッションを続行・[以前のチャットを表示]({link})"))
@@ -4589,6 +4621,14 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.screenService.notAdmin" => Some(CatalogEntry::Plain("이 컴퓨터에서 station을 실행하는 Windows 계정이 관리자가 아니므로 시스템 서비스를 설치할 수 없습니다"))
     "station.screenService.notAvailable" => Some(CatalogEntry::Plain("현재 station 빌드에 화면 서비스 구성 요소가 포함되어 있지 않아 여기서 변경할 수 없습니다"))
     "station.session.adoptedByAgent" => Some(CatalogEntry::Plain("이제 “{from}”의 하위 대화로 관리됩니다"))
+    "station.session.agyAlreadyInProfile" => Some(CatalogEntry::Plain("이 Profile에 같은 ID의 Antigravity 대화가 이미 있습니다. 기존 대화를 열거나 삭제한 뒤 다시 가져오세요"))
+    "station.session.agyChanged" => Some(CatalogEntry::Plain("가져오는 동안 Antigravity가 이 대화를 업데이트했습니다. 쓰기가 멈춘 뒤 다시 가져오세요"))
+    "station.session.agyEmpty" => Some(CatalogEntry::Plain("이 Antigravity 대화에는 가져올 사용자 메시지가 없습니다. 다른 대화를 선택하세요"))
+    "station.session.agyHomeOnly" => Some(CatalogEntry::Plain("로컬 Antigravity 대화를 가져오려면 이 station의 홈 워크스페이스로 전환하세요"))
+    "station.session.agyInUse" => Some(CatalogEntry::Plain("이 Antigravity 대화는 다른 워크스페이스에서 이미 가져왔습니다. 해당 워크스페이스에서 여세요"))
+    "station.session.agySameLibrary" => Some(CatalogEntry::Plain("로컬 Antigravity 라이브러리와 분리된 홈을 사용하는 Profile을 선택한 뒤 다시 시도하세요"))
+    "station.session.agyUnreadable" => Some(CatalogEntry::Plain("이 Antigravity 대화를 읽을 수 없습니다. 진행 중인 턴을 마치고 로컬 파일을 읽을 수 있는지 확인한 뒤 다시 시도하세요"))
+    "station.session.agyUpdating" => Some(CatalogEntry::Plain("Antigravity가 이 대화를 업데이트하고 있습니다. 현재 턴이 끝난 뒤 다시 가져오세요"))
     "station.session.badContext" => Some(CatalogEntry::Plain("컨텍스트 상한은 {least} 이상의 정수 토큰 수이거나 모델 전체 창을 뜻하는 null이어야 합니다"))
     "station.session.contextRuntimes" => Some(CatalogEntry::Plain("Claude Code와 Codex만 컨텍스트 길이를 제한할 수 있습니다"))
     "station.session.continued" => Some(CatalogEntry::Plain("{cwd}의 로컬 {runtime} 세션을 이어갑니다 · [이전 대화 보기]({link})"))

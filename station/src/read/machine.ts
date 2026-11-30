@@ -4,6 +4,7 @@
 // is test/reference/machine.ts. What is here runs on the station's thread, so it never reads the disk synchronously:
 // a transcript's path is found by a walk that yields (ops/walk.ts).
 import { opendir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { walkBounded } from "../ops/walk.ts";
 
@@ -22,7 +23,7 @@ export function roots(): Roots {
 /// Only the owner of the station's home workspace may browse the external Antigravity library.
 export function agyMachineRoot(viewer: { role: string; home?: boolean }): { agyRoot?: string } {
   return viewer.role === "owner" && viewer.home === true
-    ? { agyRoot: process.env.ANTIGRAVITY_GEMINI_DIR || join(process.env.HOME ?? ".", ".gemini") }
+    ? { agyRoot: process.env.ANTIGRAVITY_GEMINI_DIR || join(process.env.HOME || homedir(), ".gemini") }
     : {};
 }
 

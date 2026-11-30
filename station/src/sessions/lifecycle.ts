@@ -8,6 +8,7 @@ import { COPY as PRESET_COPY_FILE, NoPreset, type PresetCopy, keepCopy, presetRe
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { agyConversations } from "../agents/agy.ts";
 import { withAgyMachineFiles } from "./agy-machine.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
@@ -1500,15 +1501,26 @@ export async function deleteSession(hub: Hub, key: string) {
       const runtime = runtimeNamed(source.runtime);
       if (!runtime) continue;
       const found = (await transcriptPathsSoon(runtime, dataDir, homesFirst(profiles, source.profile), [source.id], places)).paths[0];
-      if (found === undefined) continue;
-      const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
-      if (parent === null || !within(parent, realData)) continue;
-      const logical = join(parent, basename(found));
-      exclusiveFiles.push(logical);
-      if (runtime === "claude") {
-        const subDir = join(parent, basename(found, ".jsonl"));
-        await jsonlFilesSoon(subDir, exclusiveFiles);
-        exclusiveDirs.push(subDir);
+      if (found !== undefined) {
+        const parent = await realpath(dirname(found)).catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : Promise.reject(error)));
+        if (parent !== null && within(parent, realData)) {
+          const logical = join(parent, basename(found));
+          exclusiveFiles.push(logical);
+          if (runtime === "claude") {
+            const subDir = join(parent, basename(found, ".jsonl"));
+            await jsonlFilesSoon(subDir, exclusiveFiles);
+            exclusiveDirs.push(subDir);
+          }
+        }
+      }
+      if (runtime === "agy" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(source.id)) {
+        for (const home of homesFirst(profiles, source.profile)) {
+          const convDir = await realpath(agyConversations(home)).catch(() => null);
+          if (convDir === null || !within(convDir, realData)) continue;
+          for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+            exclusiveFiles.push(join(convDir, `${source.id}.db${suffix}`));
+          }
+        }
       }
     }
   }
@@ -1598,7 +1610,7 @@ async function copyTranscript(roots: Roots, session: MachineSession, shared: str
 /// working directory. Each chat links to the conversation as it was at import.
 export async function continueMachineSession(hub: Hub, roots: Roots, found: MachineSession, createdBy: string, lang: Lang = stationLang(), ws: string | null = null): Promise<[string, ThreadRow]> {
   if (found.runtime !== "agy") return continueFound(hub, roots, found, createdBy, lang, ws);
-  if (ws !== null) throw new Error("Antigravity machine imports belong to the home workspace");
+  if (ws !== null) throw new Error(tr(lang, "station.session.agyHomeOnly"));
   const dir = sharedTranscripts(hub.config().dataDir, "agy");
   await mkdir(dir, { recursive: true });
   return withLock(dir, () => continueFound(hub, roots, found, createdBy, lang, ws));
@@ -1610,7 +1622,7 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
   // One it went on in (a runtime session left for a new one included).
   const going = store.sessionOfRuntime(runtime, found.id);
   if (going) {
-    if (runtime === "agy" && going.ws != null) throw new Error("This conversation is already in use");
+    if (runtime === "agy" && going.ws != null) throw new Error(tr(lang, "station.session.agyInUse"));
     const thread = store.homeChat(going.key) ?? (runtime === "agy" ? openChat(hub, going.key, createdBy, going.title) : null);
     if (thread) {
       if (going.archivedAt !== null) {
@@ -1688,7 +1700,7 @@ async function continueFound(hub: Hub, roots: Roots, found: MachineSession, crea
     return [key, thread];
   };
   if (runtime === "agy") {
-    return withAgyMachineFiles(found.id, found.path, profile.home, imported, () => store.sessionOfRuntime("agy", found.id) !== null);
+    return withAgyMachineFiles(found.id, found.path, profile.home, lang, imported, () => store.sessionOfRuntime("agy", found.id) !== null);
   }
   return imported(await copyTranscript(roots, found, sharedTranscripts(config.dataDir, runtime)));
 }

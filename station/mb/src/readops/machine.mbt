@@ -287,7 +287,17 @@ fn agy_files(host : @host.Host, sep : String, gemini : String?, wanted : String?
       let db = @nodepath.join(sep, [dir, name])
       let log = agy_log(sep, db)
       guard [db, log].iter().all(p => agy_realpath(host, p) == Some(p) && kind_of(host, p) == Some("file")) else { continue }
-      if stamp(host, db) is Some((at, size)) {
+      if stamp(host, db) is Some((db_at, size)) {
+        let mut at = db_at
+        let wal = db + "-wal"
+        if agy_realpath(host, wal) == Some(wal) && kind_of(host, wal) == Some("file") {
+          if stamp(host, wal) is Some((wal_at, _)) && wal_at > at {
+            at = wal_at
+          }
+        }
+        if stamp(host, log) is Some((log_at, _)) && log_at > at {
+          at = log_at
+        }
         files.push((db, at, size))
       }
     }

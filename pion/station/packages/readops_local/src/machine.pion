@@ -493,7 +493,27 @@ fn agy_files(client : builders_core::ShellClient, sep : String, gemini : Option[
       }
       if !plain { continue }
       match stamp(client, db) {
-        Ok(Some((at, size))) => files.push(FileCandidate::{ runtime: "agy", path: db, at: at, size: size })
+        Ok(Some((db_at, size))) => {
+          let mut at = db_at
+          let wal = db + "-wal"
+          if opt_str_is(agy_realpath(client, wal), wal) {
+            match readops_core::kind_of(client, wal) {
+              Ok(Some("file")) => match stamp(client, wal) {
+                Ok(Some((wal_at, _))) => if wal_at > at { at = wal_at }
+                Ok(None) => ()
+                Err(e) => return Err(e)
+              }
+              Ok(_) => ()
+              Err(e) => return Err(e)
+            }
+          }
+          match stamp(client, log) {
+            Ok(Some((log_at, _))) => if log_at > at { at = log_at }
+            Ok(None) => ()
+            Err(e) => return Err(e)
+          }
+          files.push(FileCandidate::{ runtime: "agy", path: db, at: at, size: size })
+        }
         Ok(None) => ()
         Err(e) => return Err(e)
       }

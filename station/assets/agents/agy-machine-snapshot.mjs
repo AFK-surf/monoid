@@ -6,6 +6,13 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { backup, DatabaseSync } from "node:sqlite";
 
+class SnapshotError extends Error {
+  constructor(code, detail) {
+    super(detail ?? code);
+    this.code = code;
+  }
+}
+
 const [source, databaseDir, transcript, id] = process.argv.slice(2);
 const root = dirname(dirname(source));
 const log = join(root, "brain", id, ".system_generated", "logs", "transcript.jsonl");
@@ -16,23 +23,23 @@ async function fingerprint(file, optional) {
     throw error;
   });
   if (!info) return null;
-  if (!info.isFile() || await realpath(file) !== file) throw new Error("Expected a regular file in the Antigravity library");
+  if (!info.isFile() || await realpath(file) !== file) throw new SnapshotError("invalid_file");
   return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
 }
 
 async function snapshot() {
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || basename(source) !== id + ".db") throw new Error("Invalid Antigravity conversation ID");
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || basename(source) !== id + ".db") throw new SnapshotError("invalid_id");
   const files = [source, log, source + "-wal", source + "-journal"];
   const stamps = () => Promise.all(files.map((file, i) => fingerprint(file, i >= 2)));
   const before = await stamps();
-  if (before[3]) throw new Error("Antigravity is updating this conversation. Finish the turn and import it again.");
+  if (before[3]) throw new SnapshotError("busy");
   const raw = join(databaseDir, "source.db");
   await copyFile(source, raw);
   if (before[2]) await copyFile(source + "-wal", raw + "-wal");
   const db = new DatabaseSync(raw);
   try {
     if (!db.prepare("SELECT 1 FROM trajectory_meta WHERE cascade_id = ? OR trajectory_id = ? LIMIT 1").get(id, id)
-      || db.prepare("PRAGMA quick_check(1)").get()?.quick_check !== "ok") throw new Error("Invalid Antigravity database");
+      || db.prepare("PRAGMA quick_check(1)").get()?.quick_check !== "ok") throw new SnapshotError("invalid_db");
     const native = join(databaseDir, "native.db");
     await backup(db, native);
     await chmod(native, 0o600);
@@ -68,14 +75,16 @@ async function snapshot() {
   } finally {
     await output.close();
   }
-  if (!users) throw new Error("Antigravity transcript has no user messages");
+  if (!users) throw new SnapshotError("empty");
   const after = await stamps();
-  if (before.some((stamp, i) => stamp !== after[i])) throw new Error("Antigravity updated this conversation during import. Finish the turn and import it again.");
+  if (before.some((stamp, i) => stamp !== after[i])) throw new SnapshotError("changed");
 }
 
 try {
   await snapshot();
 } catch (error) {
-  process.stderr.write((error instanceof Error ? error.message : "Cannot read Antigravity conversation") + "\n");
+  const code = error instanceof SnapshotError ? error.code : "unreadable";
+  const detail = error instanceof Error ? error.message : String(error);
+  process.stderr.write(JSON.stringify({ code, detail }) + "\n");
   process.exitCode = 1;
 }
