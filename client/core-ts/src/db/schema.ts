@@ -625,6 +625,14 @@ const chatTriggers = (): [string, string][] => [
 /// whose JSON was read here (`state`), the bytes of that JSON. Zero where nothing was to be derived.
 export type ChatColumnsMade = { rows: number; read: number; bytes: number };
 
+/// The columns ensureChatColumns makes `chat_session` and `chat_thread` cover (the first schema made them of their keys
+/// alone): of `chat_session` those `named` and `namedMany` read of a chat found by its session; of `chat_thread` those
+/// `thread` and `overlaid` read of one found by its thread (else `chat_named_id`, covering them too, is walked instead,
+/// of the station's rows).
+const SESSION_COVERS = ["archived", "id", "ord", "title", "thread", "mine", "archived_mark"];
+const THREAD_COVERS = ["archived", "ord", "id"];
+const covers = (sql: string | undefined, columns: string[]): boolean => sql !== undefined && columns.every((c) => new RegExp(`[(,]\\s*${c}\\s*[,)]`).test(sql));
+
 /// The columns of a chat's record that only this core can say (`state`, `watched`: through Derive) or that SQLite
 /// makes of its JSON (CHAT_COLUMNS), each row marked with the derivation it was made by (`made`, CHAT_MADE), and the
 /// chats each session takes part in (`chat_agent`). This core's writer puts them with every record (account.ts
@@ -642,7 +650,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const recentSql = snap.indexes.get("chat_recent");
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
-  const requiredIndexes = ["chat_project", "chat_archived_at", "chat_marks", "chat_client", "chat_agent_row", "chat_tag_window", "chat_tag_station", "chat_tag_row"];
+  const sessionSql = snap.indexes.get("chat_session");
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_archived_at", "chat_marks", "chat_client", "chat_agent_row", "chat_tag_window", "chat_tag_station", "chat_tag_row"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   if (
@@ -659,6 +668,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     /\bstation\b/.test(archiveSql) &&
     unmadeSql !== undefined &&
     unmadeSql.includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`) &&
+    covers(sessionSql, SESSION_COVERS) &&
+    covers(snap.indexes.get("chat_thread"), THREAD_COVERS) &&
     requiredIndexes.every((name) => snap.indexes.has(name)) &&
     legacyIndexes.every((name) => !snap.indexes.has(name)) &&
     triggers.every(([name, statement]) => {
@@ -715,6 +726,15 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     const unmadeWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_unmade'");
     if (unmadeWas.length > 0 && !String(unmadeWas[0]![0]).includes(`(${CHAT_MADE}, ${CHAT_MADE_ALT})`)) sql.exec("DROP INDEX chat_unmade");
     sql.exec("DROP INDEX IF EXISTS chat_made");
+    // (`chat_session` as the first schema made it, of (station, session) alone, and the primary key, of (station,
+    // archived, id) alone: a link's chat found by either (chat-reads.ts `named`, `namedMany`) read the table's row for
+    // its title, at the end of a row whose JSON goes on in overflow pages: 52–113 ms of a chat that leads hundreds opened
+    // on a phone, 2026-11-29. Made again covering what those reads name, and `chat_named_id` beside the primary key;
+    // `chat_thread` made again covering what reads by a thread name, so that they are not walked of `chat_named_id`)
+    const sessionWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_session'");
+    if (sessionWas.length > 0 && !covers(String(sessionWas[0]![0]), SESSION_COVERS)) sql.exec("DROP INDEX chat_session");
+    const threadWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_thread'");
+    if (threadWas.length > 0 && !covers(String(threadWas[0]![0]), THREAD_COVERS)) sql.exec("DROP INDEX chat_thread");
     sql.exec(`
       CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
@@ -726,6 +746,9 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       DROP INDEX IF EXISTS chat_marked;
       DROP INDEX IF EXISTS chat_running;
       DROP INDEX IF EXISTS chat_desk;
+      CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark);
+      CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);
+      CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL;
       CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;
       CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);

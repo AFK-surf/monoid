@@ -160,6 +160,18 @@ test("every_declared_read_of_the_chat_table_does_the_work_its_bound_says_in_sqli
       const p = shown(planOf(sql, CHAT_READS[key]));
       assert.match(p, /USING COVERING INDEX/, `${key} must use COVERING INDEX: ${p}`);
     }
+    // A link's chat, by its id and by its session, of the indexes alone: no row of the table (its title at the end of a
+    // row whose JSON goes on in overflow pages) read.
+    for (const key of ["named", "namedMany"] as const) {
+      const read = CHAT_READS[key] as ChatRead<J>;
+      const names = chatNames(read.sql);
+      const chat = planOf(sql, read).map(access).filter((a): a is Access => a !== null && names.has(a.of));
+      const p = shown(planOf(sql, read));
+      assert.equal(chat.length, 2, `${key}: by its id and by its session: ${p}`);
+      for (const a of chat) assert.ok(a.covering, `${key} reads rows of the table: ${a.step.detail}`);
+      assert.match(p, /COVERING INDEX chat_named_id \(station=\? AND archived=\? AND id=\?\)/, `${key} by its id: ${p}`);
+      assert.match(p, /COVERING INDEX chat_session \(station=\? AND session=\?\)/, `${key} by its session: ${p}`);
+    }
   } finally {
     runner.shutdown();
   }
