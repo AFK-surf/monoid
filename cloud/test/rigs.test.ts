@@ -3,6 +3,7 @@
 // (one from before them takes no rig for a station), a rig's the stations and whose it is.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../client/limits.ts";
 import { harness } from "./harness.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -406,6 +407,86 @@ test("a rig's owner uploads a custom station icon while unauthorized or invalid 
     const served = await h.fetch(`/v1/${listed[0]!.key}`);
     assert.equal(served.status, 200);
     assert.deepEqual(new Uint8Array(await served.arrayBuffer()), gif);
+  } finally {
+    await h.close();
+  }
+});
+
+test("full stations and rigs count against separate caps across enrollment, join, mode switch, and re-enroll", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const bob = h.as(await h.login("bob"));
+    const home = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
+    assert.equal((await alice("POST", `/v1/workspaces/${home}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
+
+    const directory = (await h.object("DIRECTORY", "primary")) as {
+      fillStations(workspace: string, n: number): Promise<void>;
+      fillRigs(workspace: string, n: number, by?: string): Promise<void>;
+    };
+    const issueStation = async () => {
+      const res = await alice("POST", `/v1/workspaces/${home}/enrollments`, { name: "s" });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    const issueRig = async (who: As = bob) => {
+      const res = await who("POST", `/v1/workspaces/${home}/rigs/enrollments`, { name: "r" });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+
+    // Enroll one real full station and one real rig (both owned by alice so she can test mode switches in both directions).
+    const fullOne = await key();
+    const rigOne = await key();
+    const tokFull1 = (await issueStation()).body.token as string;
+    assert.equal((await enroll(h, fullOne, tokFull1)).status, 200);
+    const tokRig1 = (await issueRig(alice)).body.token as string;
+    assert.equal((await enroll(h, rigOne, tokRig1, { rig: true })).status, 200);
+
+    // Issue spare tokens before reaching each cap to verify redemption also enforces the target cap.
+    const spareStationToken = (await issueStation()).body.token as string;
+    const spareStationReenrollToken = (await issueStation()).body.token as string;
+    const spareRigToken = (await issueRig()).body.token as string;
+    const spareRigJoinToken = (await issueRig()).body.token as string;
+    const spareRigReenrollToken = (await issueRig(alice)).body.token as string;
+
+    // Fill full stations to STATIONS_PER_WORKSPACE (1 real + 63 fillers = 64).
+    await directory.fillStations(home, STATIONS_PER_WORKSPACE - 1);
+    assert.deepEqual(await issueStation(), { status: 429, body: { error: "too_many_stations" } }, "full station cap blocks new full enrollment");
+    assert.deepEqual(await enroll(h, await key(), spareStationToken), { status: 429, body: { error: "too_many_stations" } }, "previously issued full token cannot bypass full cap");
+    assert.equal((await alice("PATCH", `/v1/workspaces/${home}/stations/${rigOne.id}`, { mode: "full" })).status, 429, "promoting a rig to full cannot bypass full cap");
+    assert.deepEqual(await enroll(h, rigOne, spareStationReenrollToken), { status: 429, body: { error: "too_many_stations" } }, "re-enrolling a rig as full cannot bypass full cap");
+    // Re-enrolling an existing full station as full stays allowed at the cap.
+    assert.equal((await enroll(h, fullOne, spareStationReenrollToken)).status, 200, "re-enrolling an existing full station in place succeeds at cap");
+
+    // Even with full stations at 64, enrolling rigs still succeeds!
+    const rigTwo = await key();
+    const rigTwoTok = await issueRig();
+    assert.equal(rigTwoTok.status, 200, "rig enrollment succeeds when full stations are at cap");
+    assert.equal((await enroll(h, rigTwo, rigTwoTok.body.token, { rig: true })).status, 200);
+
+    // Now free one full station slot so full stations = 63, and fill rigs to RIGS_PER_WORKSPACE (2 real + 254 fillers = 256).
+    const fillerStation = "0".padStart(64, "f");
+    assert.equal((await alice("DELETE", `/v1/workspaces/${home}/stations/${fillerStation}`)).status, 200);
+    await directory.fillRigs(home, RIGS_PER_WORKSPACE - 2, aliceTokens.subject);
+
+    assert.deepEqual(await issueRig(), { status: 429, body: { error: "too_many_rigs" } }, "rig cap blocks new rig enrollment");
+    assert.deepEqual(await enroll(h, await key(), spareRigToken, { rig: true }), { status: 429, body: { error: "too_many_rigs" } }, "previously issued rig token cannot bypass rig cap");
+    assert.deepEqual(await enroll(h, await key(), spareRigJoinToken, { rig: true }, true), { status: 429, body: { error: "too_many_rigs" } }, "joining as a rig stops at rig cap");
+    const demote = await alice("PATCH", `/v1/workspaces/${home}/stations/${fullOne.id}`, { mode: "tasks" });
+    assert.deepEqual([demote.status, await demote.json()], [429, { error: "too_many_rigs" }], "demoting a full station to tasks stops at rig cap");
+    assert.deepEqual(await enroll(h, fullOne, spareRigReenrollToken, { rig: true }), { status: 429, body: { error: "too_many_rigs" } }, "re-enrolling a full station as rig cannot bypass rig cap");
+    // Re-enrolling an existing rig as rig stays allowed at the cap.
+    assert.equal((await enroll(h, rigOne, spareRigReenrollToken, { rig: true })).status, 200, "re-enrolling an existing rig in place succeeds at cap");
+
+    // Even with rigs at 256, enrolling a full station still succeeds!
+    const fullTwo = await key();
+    const fullTwoTok = await issueStation();
+    assert.equal(fullTwoTok.status, 200, "full station enrollment succeeds when rigs are at cap");
+    assert.equal((await enroll(h, fullTwo, fullTwoTok.body.token)).status, 200);
+
+    // Admin workspace view reports both caps.
+    const adminWs = (((await (await h.as(aliceTokens, "admin")("GET", "/v1/admin/workspaces")).json()) as any).workspaces as any[]).find((w) => w.id === home);
+    assert.deepEqual([adminWs.station_seats, adminWs.rig_seats, adminWs.stations.length, adminWs.rigs.length], [STATIONS_PER_WORKSPACE, RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE, RIGS_PER_WORKSPACE]);
   } finally {
     await h.close();
   }

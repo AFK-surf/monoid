@@ -202,6 +202,8 @@ test("a_station_that_cannot_join_says_why_in_words", async () => {
     [[409, { error: "still.fail answered 409: {\"error\":\"locked_workspace\"}" }], "此 station 所在的 workspace 已开启安全模式，只能加入同样开启安全模式的 workspace"],
     [[409, { error: "still.fail answered 409: {\"error\":\"rig_enrollment\"}" }], "此登记码仅适用于只执行任务的 station，请重试"],
     [[409, { error: "still.fail answered 409: {\"error\":\"station_enrollment\"}" }], "此登记码仅适用于完整 station，请重试"],
+    [[429, { error: "still.fail answered 429: {\"error\":\"too_many_stations\"}" }], "此 workspace 的 station 数量已达上限"],
+    [[429, { error: "still.fail answered 429: {\"error\":\"too_many_rigs\"}" }], "此 workspace 的只执行任务 station 数量已达上限"],
     [[409, { error: "something else" }], "无法加入：something else"],
   ];
   for (const [said, words] of cases) {
