@@ -479,7 +479,7 @@ pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
           if is_timeout {
             return PeerAskOutcome::Transport("peer request timed out")
           }
-          return PeerAskOutcome::Refused("peer refused request")
+          return PeerAskOutcome::Transport("malformed peer error reply")
         }
       }
       let has_bytes = match base_codec::json_get(j, "bytes") {
@@ -499,6 +499,7 @@ pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
       match base_codec::json_get(j, "result") {
         Some(v) => PeerAskOutcome::Ok(v)
         None => match base_codec::json_get(j, "ok") {
+          Some(base_codec::Json::Bool(true)) => PeerAskOutcome::Ok(j)
           Some(v) => PeerAskOutcome::Ok(v)
           None => PeerAskOutcome::Ok(j)
         }

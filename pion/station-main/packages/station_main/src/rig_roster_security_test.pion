@@ -2008,33 +2008,44 @@ test "R6 RED: encode_peer_answer_timeout retries/retains outbox, bare null never
     _ => rsec_assert(false, "R6-1: legacy peer request timed out must return Transport")
   }
 
-  // 2. Non-string or empty `"error"` (without timeout: true) MUST return Refused (never Ok)
+  // 2. Empty string `"error"` -> Refused; non-string `"error"` (e.g. 123) -> Transport (malformed, never deletes outbox!)
   match parse_peer_ask_outcome("{\"error\":\"\"}") {
     PeerAskOutcome::Refused(_) => ()
     _ => rsec_assert(false, "R6-4: empty error string must return Refused")
   }
   match parse_peer_ask_outcome("{\"error\":123}") {
-    PeerAskOutcome::Refused(_) => ()
-    _ => rsec_assert(false, "R6-4: non-string error field must return Refused")
+    PeerAskOutcome::Transport(_) => ()
+    _ => rsec_assert(false, "R7: non-string error field must return Transport (malformed)")
   }
+  let (retry_malformed_err, _, out_malformed_err) = settle_outbound_reply("rig.added", true, false, "{\"error\":123}")
+  rsec_assert(retry_malformed_err && out_malformed_err is None, "R7: malformed non-string error triggers retry (Transport)")
 
-  // 3. Bare "null" (or primitive scalar) MUST NOT be treated as Ack deleting rig_outbox row
-  let (_, _, out_null) = settle_outbound_reply("rig.added", true, false, "null")
-  match out_null {
-    Some(o) => match peer_outcome_to_rig_outbox_result(o) {
-      RigOutboxSendResult::TransientError(_) => ()
-      _ => rsec_assert(false, "R6-2: bare null must map to TransientError, never Ack")
+  // 3. Strict Ack whitelist: ONLY `{"ok": true}` or `{"result": {"ok": true}}` (Obj with ok==true) maps to Ack;
+  //    `{}`, `{"result": {}}`, bare `"true"`, bare `"null"` ALL map to TransientError!
+  let non_ack_wires = ["null", "true", "{}", "{\"result\":{}}"]
+  for i in 0..<non_ack_wires.length() {
+    let w = non_ack_wires[i]
+    let (_, _, o_opt) = settle_outbound_reply("rig.added", true, false, w)
+    match o_opt {
+      Some(o) => match peer_outcome_to_rig_outbox_result(o) {
+        RigOutboxSendResult::TransientError(_) => ()
+        _ => rsec_assert(false, "R7: " + w + " must map to TransientError, never Ack")
+      }
+      None => ()
     }
-    None => ()
   }
-  // Explicit object confirmation `{"result":{"ok":true}}` maps to Ack
-  let (_, _, out_ok) = settle_outbound_reply("rig.added", true, false, "{\"result\":{\"ok\":true}}")
-  match out_ok {
-    Some(o) => match peer_outcome_to_rig_outbox_result(o) {
-      RigOutboxSendResult::Ack => ()
-      _ => rsec_assert(false, "R6-2: explicit {\"result\":{\"ok\":true}} must map to Ack")
+  let ack_wires = ["{\"ok\":true}", "{\"ok\":true,\"result\":{\"ok\":true}}", "{\"result\":{\"ok\":true}}"]
+  for i in 0..<ack_wires.length() {
+    let w = ack_wires[i]
+    let (retry_ok, _, o_opt) = settle_outbound_reply("rig.added", true, false, w)
+    rsec_assert(!retry_ok, "R7: " + w + " must not retry")
+    match o_opt {
+      Some(o) => match peer_outcome_to_rig_outbox_result(o) {
+        RigOutboxSendResult::Ack => ()
+        _ => rsec_assert(false, "R7: " + w + " must map to Ack")
+      }
+      None => rsec_assert(false, "R7: expected settled ok for " + w)
     }
-    None => rsec_assert(false, "expected settled ok")
   }
 
   // 4. End-to-end through `rig_outbox_flush_one_with`:

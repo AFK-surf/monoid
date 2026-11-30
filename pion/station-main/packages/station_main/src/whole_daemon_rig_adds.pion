@@ -36,16 +36,15 @@ pub enum RigOutboxSendResult {
 }
 
 /// Map structured transport `PeerAskOutcome` into `RigOutboxSendResult` without string guessing.
-/// Requires an explicit confirmation object (or `Bool(true)` from `{"ok": true}`) for `Ack`;
-/// bare `null` or unconfirmed scalar replies stay `TransientError` so outbox rows are never dropped prematurely.
+/// Strict whitelist: ONLY an explicit JSON object with `"ok": true` counts as `Ack`;
+/// `{}`, `{"result": {}}`, bare `true`, bare `null`, and malformed replies stay `TransientError`.
 pub fn peer_outcome_to_rig_outbox_result(outcome : PeerAskOutcome) -> RigOutboxSendResult {
   match outcome {
     PeerAskOutcome::Ok(j) => match j {
       base_codec::Json::Obj(_) => match base_codec::json_get(j, "ok") {
-        Some(base_codec::Json::Bool(false)) => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
-        _ => RigOutboxSendResult::Ack
+        Some(base_codec::Json::Bool(true)) => RigOutboxSendResult::Ack
+        _ => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
       }
-      base_codec::Json::Bool(true) => RigOutboxSendResult::Ack
       _ => RigOutboxSendResult::TransientError("unconfirmed rig outbox reply")
     }
     PeerAskOutcome::Refused(e) => RigOutboxSendResult::PermanentReject(e)
