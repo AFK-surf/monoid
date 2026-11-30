@@ -1066,6 +1066,9 @@ test("R2 adversarial: claimed slot without matching confirmed root (bare or wron
     assert.equal(b.prompts.length, promptsBefore);
 
     // (b) Bound `claimedRoot` to A's root, but stations only return Mallory's root -> MUST stay `outside`, 0 prompts.
+    // (A's root begun where the stations keep none: with Mallory's kept, A would be outside it and begin none,
+    // personal-lock.ts `beginBatch` `heardNone`)
+    cluster.chains.clear();
     const aChainRes = await a.runner.run(a.lock.beginBatch(ALICE, {
       ws: WS,
       devices: [{ id: b.mesh.id, key: bMeta.key, label: "iPad B", sign_key: bSigner.id }],
@@ -1963,6 +1966,31 @@ test("R5 state-machine fault injection: WAL persist-before-publish, mid-beforeSi
     await sB.ask("vault.setupPreview", {});
     await sB.core.inner.runner.run(new Vaults(sB.core.inner, "ws", null).preRegSetUp());
     assert.equal(preReg.size, 1);
+
+    // 0. The station keeping only a chain that does not hold as s1's (another person's): no lock known is not no lock.
+    // `vault.setup` begins no genesis (personal-lock.ts `beginBatch` `heardNone`), nothing sent, the person not asked.
+    const s2Key = makeEd(244);
+    const notS1 = signE(s2Key, {
+      v: 1,
+      ws: "person:s2",
+      seq: 0,
+      prev: null,
+      at: 1_795_890_000,
+      kind: "genesis",
+      body: { sub: "s2", device: { key: s2Key.id, id: meshOther.deviceId(), label: "s2's Mac", sign_key: s2Key.id } },
+    });
+    personChains.set(entryHash(notS1), [notS1]);
+    const prev0 = (await sA.ask("vault.setupPreview", {})) as { snapshotId: string; devices: { base: string; digest: string }[] };
+    const row0 = prev0.devices.find((d) => d.base === meshB.deviceId())!;
+    const asked0 = sA.host.secureAsked.length;
+    await assert.rejects(
+      sA.ask("vault.setup", { snapshotId: prev0.snapshotId, trustDevices: [{ base: row0.base, digest: row0.digest }] }),
+      (e: unknown) => (e as { code?: string }).code === "personal_unknown",
+    );
+    assert.equal(postPersonCount, 0, "no genesis sent");
+    assert.equal(sA.core.inner.adb.personal().tofuWal("s1"), null, "no WAL");
+    assert.equal(sA.host.secureAsked.length, asked0, "the person not asked");
+    personChains.delete(entryHash(notS1));
 
     // 1. Codex P1 #3 + UX ambiguity rule: same-name or unnamed device is marked ambiguous & unchecked by default;
     // fail local storage on WAL write -> first attempt AND in-process retry MUST send ZERO POST /lock/person!
@@ -6624,5 +6652,28 @@ test("TOFU R16 invariants: old-client rekey epoch mismatch detected & healed, la
   } finally {
     dropP2OnB = false;
     dev5.core.close();
+  }
+});
+
+test("beginBatch begins no genesis where not every station answered keeping none (one offline, another answering `[]`): personal_unknown, nobody asked", async () => {
+  const cluster = makeStationCluster();
+  const cloud = makeCloud();
+  const a = makeDevice("Mac A", 181, cluster, cloud);
+  try {
+    cluster.setAllAnswered(false);
+    const prompts = a.prompts.length;
+    await assert.rejects(
+      a.runner.run(a.lock.beginBatch(ALICE, { ws: WS, devices: [], certs: {}, reason: "on" })),
+      (e: unknown) => e instanceof CoreError && e.code === "personal_unknown",
+    );
+    assert.equal(cluster.chains.size, 0, "no genesis brought");
+    assert.equal(a.lock.tofuWal(ALICE), null);
+    assert.equal(a.prompts.length, prompts, "nobody asked");
+    // Every station answering, keeping none: begun.
+    cluster.setAllAnswered(true);
+    const done = await a.runner.run(a.lock.beginBatch(ALICE, { ws: WS, devices: [], certs: {}, reason: "on" }));
+    assert.equal(cluster.chains.has(done.root), true);
+  } finally {
+    a.runner.shutdown();
   }
 });

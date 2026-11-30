@@ -3,7 +3,7 @@
 // a signature for something else, a key off the lock, one past its time, or one taken back here.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { Adb } from "../src/adb.ts";
 import { CoreError, HostError } from "../src/error.ts";
 import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
@@ -1013,7 +1013,7 @@ test("a station serving a valid lock of another genesis, self-signed, leaves a d
     const signed = await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
     assert.equal(grantHolds(grantOf(signed), STATION, SUB, a.lock.chain(SUB)!.devices, NOW), 2_000_000_000);
     // (told only: the person may join it by the code a device on it shows)
-    assert.deepEqual(a.lock.elsewhere(SUB), forged);
+    assert.deepEqual(a.lock.elsewhere(SUB), [forged]);
   } finally {
     a.runner.shutdown();
     m.runner.shutdown();
@@ -1045,12 +1045,12 @@ test("a device on a lock begun second, the stations keeping the first beside it:
     await b.runner.run(b.lock.refresh(SUB));
     assert.equal(b.lock.standing(SUB), "member", "nothing changed by itself");
     assert.deepEqual(b.lock.entries(SUB), lockB);
-    assert.deepEqual(b.lock.elsewhere(SUB), lockA, "told of the first");
+    assert.deepEqual(b.lock.elsewhere(SUB), [lockA], "told of the first");
     assert.deepEqual(b.lock.elsewhereApprovers(SUB).map((d) => d.label), ["a"], "the devices to ask to join it: the first's");
     // a's device approves it, the code checked (views/pair.ts `approvedNow`): b's device joins A, and B is left.
     const bKey = await b.runner.run(b.lock.makeKey());
     const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
-    await b.runner.run(b.lock.joined(SUB, whole));
+    await b.runner.run(b.lock.joined(SUB, whole, true));
     assert.equal(b.lock.standing(SUB), "member");
     assert.equal(b.lock.root(SUB), entryHash(lockA[0]!));
     assert.equal(b.lock.elsewhere(SUB), null);
@@ -1094,7 +1094,7 @@ test("a lock of another genesis told of changes nothing of who approves on the o
     const forged = m.lock.entries(SUB);
     st.kept.set(JSON.stringify(forged[0]), forged);
     await a.runner.run(a.lock.refresh(SUB));
-    assert.deepEqual(a.lock.elsewhere(SUB), forged);
+    assert.deepEqual(a.lock.elsewhere(SUB), [forged]);
     assert.deepEqual(a.lock.approvers(SUB).map((d) => d.label), ["c"], "approvers() stays on the lock pinned");
     assert.deepEqual(a.lock.elsewhereApprovers(SUB).map((d) => d.label), ["m"]);
   } finally {
@@ -1139,5 +1139,104 @@ test("on the person's own act (beginQuietly's acted), a station that does not an
       other.runner.shutdown();
       p.runner.shutdown();
     }
+  }
+});
+
+/// Stations whose reads are answered as the test says, in the order they were asked: `answer(i, chains)` answers the
+/// i-th read; `scoped`, what a read of one station alone (`at`) answers, at once.
+function heldReads(scoped: Entry[][] | null = null) {
+  const asked: Deferred.Deferred<Entry[][] | null>[] = [];
+  const env = {
+    read: (_sub: string, at?: string) =>
+      at !== undefined
+        ? Effect.succeed(scoped)
+        : Effect.suspend(() => {
+            const d = Deferred.makeUnsafe<Entry[][] | null>();
+            asked.push(d);
+            return Deferred.await(d);
+          }),
+    bring: () => Effect.succeed(1),
+    answered: (_sub: string) => true,
+  };
+  return { asked, answer: (i: number, chains: Entry[][] | null) => Deferred.doneUnsafe(asked[i]!, Effect.succeed(chains)), at: { env } as unknown as ReturnType<typeof stations> };
+}
+
+/// A lock of another person's (s2): one that does not hold as SUB's.
+async function anotherPersons(): Promise<Entry[]> {
+  const o = device(cloud(), "o");
+  try {
+    await o.runner.run(o.lock.signGrant("s2", body(), "why"));
+    return o.lock.entries("s2");
+  } finally {
+    o.runner.shutdown();
+  }
+}
+
+test("two reads of all the stations landing out of order: what the older heard is not taken over the newer's", async () => {
+  const theirs = await anotherPersons();
+  const st = heldReads();
+  const p = device(cloud(), "p", st.at);
+  try {
+    // The older read will hear none; the newer, a chain that does not hold, lands first.
+    const older = p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    const newer = p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    assert.equal(st.asked.length, 2, "both asked");
+    st.answer(1, [theirs]);
+    await p.host.time.pass(10);
+    st.answer(0, []);
+    await p.runner.run(Effect.all([Fiber.join(older), Fiber.join(newer)]));
+    assert.equal(p.lock.heardNone(SUB), false);
+    assert.equal(p.lock.heardNone(SUB, true), false);
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a read of one station alone leaves what the last read of them all heard, its own station's answer or the cloud's", async () => {
+  const theirs = await anotherPersons();
+  for (const scoped of [null, [] as Entry[][]]) {
+    const st = heldReads(scoped);
+    const p = device(cloud(), "p", st.at);
+    try {
+      const all = p.runner.fork(p.lock.refresh(SUB));
+      await p.host.time.pass(10);
+      st.answer(0, [theirs]);
+      await p.runner.run(Fiber.join(all));
+      assert.equal(p.lock.heardNone(SUB, true), false, "a chain that does not hold is not none");
+      // Its own station alone, answering nothing (the cloud then, which keeps none) or keeping none.
+      await p.runner.run(p.lock.refresh(SUB, STATION));
+      assert.deepEqual([p.lock.heardNone(SUB), p.lock.heardNone(SUB, true)], [false, false], `as before (${JSON.stringify(scoped)})`);
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+});
+
+test("a join of the lock told of beside the one pinned, its answer lost on the way back: found where it was told, the cloud keeping none", async () => {
+  const stA = stations();
+  const stB = stations();
+  const a = device(cloud(), "a", stA);
+  const b = device(cloud(), "b", stB);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    await b.runner.run(b.lock.signGrant(SUB, body(), "why"));
+    const rootA = entryHash(a.lock.entries(SUB)[0]!);
+    // a's device puts b's on A (its answer lost on the way back); b's station keeps A as it is now beside B.
+    const bKey = await b.runner.run(b.lock.makeKey());
+    const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
+    stB.kept.set(JSON.stringify(whole[0]), whole);
+    const found = await b.runner.run(b.lock.recoverJoined(SUB, new Set([rootA]), undefined, true));
+    assert.deepEqual(found, whole);
+    assert.equal(b.lock.root(SUB), rootA);
+    assert.equal(b.lock.standing(SUB), "member");
+    // (asked to join it here: the one pinned before left behind)
+    await b.runner.run(b.lock.refresh(SUB));
+    assert.equal(b.lock.root(SUB), rootA);
+    assert.equal(b.lock.elsewhere(SUB), null);
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
   }
 });
