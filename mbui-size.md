@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [275dbd228](https://github.com/AFK-surf/monoid/commit/275dbd22885a66769108246da50af89694e340ad) fix(station-main): send Host on Pion S3 PUTs and s | 3.02 | 4.13 | 17.57 | 40 | 62.51 | 35.13 | 71.81 | 115.71 | 150.22 |
 | [6ad426c66](https://github.com/AFK-surf/monoid/commit/6ad426c66311f26871a8ef5ea1f088d42089c0af) feat(cloud,mesh,core,station): optimize relay quar | 3.02 | 4.13 | 17.57 | 40 | 62.51 | 35.13 | 71.81 | 115.71 | 150.22 |
 | [9c3d212db](https://github.com/AFK-surf/monoid/commit/9c3d212db8aec52a8eda4f3aa8956bb4441d982f) refactor(station-main): split daemon_core and whol | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
 | [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.71 | 150.22 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d6ba26829](https://github.com/AFK-surf/monoid/commit/d6ba2682902b26bfea415cac47377d54e9bbbece) fix(station): move chats on a machine's own login  | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [6b7323226](https://github.com/AFK-surf/monoid/commit/6b732322651787ad61ec675e6cda4f71186c71c9) fix(station): do not cache null grant adb servers  | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [c5ab1755b](https://github.com/AFK-surf/monoid/commit/c5ab1755bb48894d7f004532fe4b56eb24b2b9bc) fix(station): retry rig reads with short backoff a | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
-| [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [275dbd228](https://github.com/AFK-surf/monoid/commit/275dbd22885a66769108246da50af89694e340ad) fix(station-main): send Host on Pion S3 PUTs and s | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
 | [6ad426c66](https://github.com/AFK-surf/monoid/commit/6ad426c66311f26871a8ef5ea1f088d42089c0af) feat(cloud,mesh,core,station): optimize relay quar | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
 | [9c3d212db](https://github.com/AFK-surf/monoid/commit/9c3d212db8aec52a8eda4f3aa8956bb4441d982f) refactor(station-main): split daemon_core and whol | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
 | [5eae74ca8](https://github.com/AFK-surf/monoid/commit/5eae74ca8e70c51bc3363186863693dc8dafa864) ci(pion): keep pionc's CAS per job and gate on the | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d6ba26829](https://github.com/AFK-surf/monoid/commit/d6ba2682902b26bfea415cac47377d54e9bbbece) fix(station): move chats on a machine's own login  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
 | [6b7323226](https://github.com/AFK-surf/monoid/commit/6b732322651787ad61ec675e6cda4f71186c71c9) fix(station): do not cache null grant adb servers  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.11 |
 | [c5ab1755b](https://github.com/AFK-surf/monoid/commit/c5ab1755bb48894d7f004532fe4b56eb24b2b9bc) fix(station): retry rig reads with short backoff a | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.85 |
-| [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.15 |
