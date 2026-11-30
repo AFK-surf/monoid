@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0d39e70b0](https://github.com/AFK-surf/monoid/commit/0d39e70b0427a8cc7e897862c5b3111e93a1073e) feat(client,mbui): add built-in Bitwarden vault pr | 3.02 | 4.13 | 17.57 | 39.98 | 62.5 | 35.1 | 71.79 | 115.84 | 135.69 |
 | [4b29f5cfc](https://github.com/AFK-surf/monoid/commit/4b29f5cfc287e898af533aa1e44afe6222e3491f) fix(ui): create Metal inflight semaphore before ba | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.58 | 139.07 |
 | [5ae8d945f](https://github.com/AFK-surf/monoid/commit/5ae8d945f55c7dd138a9098fbc335832e250180c) fix(station): fix Linux/Windows FFmpeg H.264 probe | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
 | [653f465cb](https://github.com/AFK-surf/monoid/commit/653f465cb6097597700523ff064d1f1538baf69a) perf(station): eliminate temp B-tree sort in profi | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6e87c9717](https://github.com/AFK-surf/monoid/commit/6e87c971771b651f7b2c6f939f281fe301f40722) perf(mbui): virtualize Setting Memories list with  | 3 | 4.1 | 17.45 | 39.75 | 62.15 | 34.91 | 71.49 | 113.64 | 134.39 |
 | [d3aec6d74](https://github.com/AFK-surf/monoid/commit/d3aec6d740435d3db2e113582c1487e47e651771) fix(android): route external HTTP(S) links to inst | 3 | 4.1 | 17.43 | 39.72 | 62.07 | 34.9 | 71.44 | 113.44 | 137.8 |
 | [407e258c4](https://github.com/AFK-surf/monoid/commit/407e258c40f0da78ddba20421a29d455d508a99e) fix(ci): pass pion-reader and run pion-station sid | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.44 | 134.92 |
-| [1031627ba](https://github.com/AFK-surf/monoid/commit/1031627baadedd2f3a443b172b076679de1672ee) fix(helper): keep macOS permissions popup from cov | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.44 | 134.92 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0d39e70b0](https://github.com/AFK-surf/monoid/commit/0d39e70b0427a8cc7e897862c5b3111e93a1073e) feat(client,mbui): add built-in Bitwarden vault pr | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.89 |
 | [4b29f5cfc](https://github.com/AFK-surf/monoid/commit/4b29f5cfc287e898af533aa1e44afe6222e3491f) fix(ui): create Metal inflight semaphore before ba | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.92 |
 | [5ae8d945f](https://github.com/AFK-surf/monoid/commit/5ae8d945f55c7dd138a9098fbc335832e250180c) fix(station): fix Linux/Windows FFmpeg H.264 probe | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.07 |
 | [653f465cb](https://github.com/AFK-surf/monoid/commit/653f465cb6097597700523ff064d1f1538baf69a) perf(station): eliminate temp B-tree sort in profi | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [6e87c9717](https://github.com/AFK-surf/monoid/commit/6e87c971771b651f7b2c6f939f281fe301f40722) perf(mbui): virtualize Setting Memories list with  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.72 |
 | [d3aec6d74](https://github.com/AFK-surf/monoid/commit/d3aec6d740435d3db2e113582c1487e47e651771) fix(android): route external HTTP(S) links to inst | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.92 |
 | [407e258c4](https://github.com/AFK-surf/monoid/commit/407e258c40f0da78ddba20421a29d455d508a99e) fix(ci): pass pion-reader and run pion-station sid | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.38 |
-| [1031627ba](https://github.com/AFK-surf/monoid/commit/1031627baadedd2f3a443b172b076679de1672ee) fix(helper): keep macOS permissions popup from cov | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.95 |
