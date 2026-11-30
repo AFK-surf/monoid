@@ -1846,7 +1846,7 @@ fn dispatch_restart_op(
     }
   }
   if op == "network.station.cloud_origin" {
-    if !req.viewer.manages_station() {
+    if !req.viewer.manages_station() || !req.viewer.home {
       return Some(Err(station_api::ApiError::new(403, station_ops::tr(ops_lang, "station.cloudOrigin.managersOnly"))))
     }
     let target = match json_field_str(body, "origin") {

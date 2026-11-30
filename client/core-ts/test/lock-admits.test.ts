@@ -1308,4 +1308,13 @@ test("lock.switchToMonoid switches a moved workspace's safe-mode origin to monoi
   assert.equal(lockView(other.inner, "ws").legacyOrigin, undefined);
   const denied = await other.ask("lock.switchToMonoid", { workspace: "ws" });
   assert.equal(denied.error?.code, "lock_root_only");
+
+  // 5. Custom non-legacy origins are preserved alongside app.monoid.build (which moves first).
+  const custom = await setUp({ origins: ["https://custom.example", "https://app.still.fail"], rp_id: "app.still.fail" });
+  assert.equal(lockView(custom.inner, "ws").legacyOrigin, "https://app.still.fail");
+  const swCustom = await custom.ask("lock.switchToMonoid", { workspace: "ws" });
+  assert.equal(swCustom.error, undefined, swCustom.error?.message);
+  await custom.run(read(custom.inner, "ws"));
+  assert.deepEqual(inForceOf(custom.inner, "ws").settings?.origins, ["https://app.monoid.build", "https://custom.example"]);
+  assert.equal(lockView(custom.inner, "ws").legacyOrigin, undefined);
 });

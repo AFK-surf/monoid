@@ -267,9 +267,8 @@ pub fn dispatch_domain_route(
     return Some(call_with_json(host, "network.station.restart", r, []))
   }
   if head == "station" && m == "POST" && n == 2 && segs[1] == "cloud-origin" {
-    match require_manager(r, "only workspace owners and admins can change station cloud origin") {
-      Some(e) => return Some(RouteResult::err(e))
-      None => ()
+    if !r.viewer.manages_station() || !r.viewer.home {
+      return Some(RouteResult::err(ApiError::new(403, "only owners and admins of the station's home workspace can change station cloud origin")))
     }
     return Some(call_with_json(host, "network.station.cloud_origin", r, []))
   }

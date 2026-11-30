@@ -149,10 +149,10 @@ test("POST /station/cloud-origin switches legacy still.fail origins to monoid, e
     }));
     return new Cloud(dir);
   };
-  const req = (role: string, body: unknown): Request => ({
+  const req = (role: string, body: unknown, home?: boolean): Request => ({
     method: "POST", path: "/station/cloud-origin", query: [], headers: {}, lang: "zh",
     body: Buffer.from(typeof body === "string" ? body : JSON.stringify(body)),
-    viewer: { sub: "a", email: "lin@example.com", name: "Lin", role, workspace: "ws1", device: "d" },
+    viewer: { sub: "a", email: "lin@example.com", name: "Lin", role, workspace: "ws1", device: "d", ...(home === undefined ? {} : { home }) },
   });
 
   // 1. Legacy origins switch cleanly, persist to disk, and are idempotent on repeat.
@@ -163,6 +163,8 @@ test("POST /station/cloud-origin switches legacy still.fail origins to monoid, e
       let changed = 0;
       const route = routes({ config: new ConfigFile(dir), cloud, changed: () => changed++ }).find((r) => String(r.pattern).includes("cloud-origin"))!;
       assert.equal((await route.handle(req("member", { origin: MONOID_ORIGIN }), [])).status, 403);
+      assert.equal((await route.handle(req("admin", { origin: MONOID_ORIGIN }, false), [])).status, 403);
+      assert.equal((await route.handle(req("owner", { origin: MONOID_ORIGIN }, false), [])).status, 403);
       for (const bad of ["{not-json", {}, { origin: "https://evil.example" }, { origin: "https://app.still.fail" }]) {
         assert.equal((await route.handle(req("owner", bad), [])).status, 400);
       }
@@ -196,6 +198,26 @@ test("POST /station/cloud-origin switches legacy still.fail origins to monoid, e
       const route = routes({ config: new ConfigFile(dir), cloud }).find((r) => String(r.pattern).includes("cloud-origin"))!;
       assert.equal((await route.handle(req("owner", { origin: MONOID_ORIGIN }), [])).status, 409);
     } finally {
+      cloud.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 3. Disk write failure rolls back in-memory cloud.state.origin and notifies no listeners.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "cloud-origin-rollback-"));
+    const cloud = mkCloud(dir, { origin: "https://app.still.fail" });
+    let heard = 0;
+    const unlisten = cloud.listen(() => { heard++; });
+    try {
+      // Remove the mesh directory and place a regular file at `<dir>/mesh` so writePrivate fails deterministically even as root.
+      rmSync(join(dir, "mesh"), { recursive: true, force: true });
+      writeFileSync(join(dir, "mesh"), "blocker");
+      assert.throws(() => cloud.update((s) => { s.origin = MONOID_ORIGIN; }));
+      assert.equal(cloud.state?.origin, "https://app.still.fail");
+      assert.equal(heard, 0);
+    } finally {
+      unlisten();
       cloud.close();
       rmSync(dir, { recursive: true, force: true });
     }

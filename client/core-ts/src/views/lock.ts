@@ -4353,12 +4353,18 @@ function switchToMonoidMoved(inner: Inner, sub: string, ws: string): Effect.Effe
     const email = force.f.members.get(sub)?.email;
     if (st === undefined || email === undefined) return Effect.fail(new CoreError("forbidden", t("core-misc.lock.notAllowed")));
     if (legacyLockOrigin(st.origins) === null) return Effect.succeed(null);
+    const nextOrigins: string[] = [MONOID_ORIGIN];
+    for (const raw of st.origins) {
+      const norm = raw.replace(/\/+$/, "");
+      if (PUBLIC_ORIGINS[norm] === "https://app.still.fail" || norm === MONOID_ORIGIN) continue;
+      if (!nextOrigins.includes(raw)) nextOrigins.push(raw);
+    }
     const name = nameOf(inner, ws);
     return sayMoved(
       inner,
       sub,
       ws,
-      [{ kind: "open", origins: [MONOID_ORIGIN], rp_id: MONOID_RP_ID, cloud_keys: st.cloud_keys, email }],
+      [{ kind: "open", origins: nextOrigins, rp_id: MONOID_RP_ID, cloud_keys: st.cloud_keys, email }],
       { act: "switchToMonoid", name },
       t("core-misc.lock.reason.switchToMonoid"),
     );

@@ -536,8 +536,19 @@ test "transport regional entry eligibility and race: true over ShellMux" {
   let transport = CloudTransport::new(entry=Some(entry), race=true)
   assert_true(transport.eligible("https://app.still.fail/v1/stations/notify", Provider::Stillfail))
   assert_true(transport.eligible("wss://app.still.fail/v1/stations/connect", Provider::Stillfail))
+  assert_true(transport.eligible("https://app.monoid.build/v1/stations/notify", Provider::Stillfail))
+  assert_true(transport.eligible("wss://app.monoid.build/v1/stations/connect", Provider::Stillfail))
   assert_true(!transport.eligible("https://app.still.fail/v1/stations/notify", Provider::Comma))
+  assert_true(!transport.eligible("https://app.monoid.build/v1/stations/notify", Provider::Comma))
   assert_true(!transport.eligible("https://other.example/foo", Provider::Stillfail))
+  let monoid_cfg = match base_codec::json_parse("{\"cloudEntry\":{\"origin\":\"https://app.monoid.build\",\"host\":\"edge.example\",\"port\":24443}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  match parse_cloud_entry(monoid_cfg) {
+    Ok(Some(e)) => assert_true(e.origin == MONOID_ORIGIN)
+    _ => assert_true(false)
+  }
 
   let recorded_ops : Array[(String, String)] = []
   let mux = builders_core::ShellMux::new(

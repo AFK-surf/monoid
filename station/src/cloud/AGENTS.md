@@ -28,6 +28,6 @@
 
 ## Cloud TCP entries
 
-- `config.json` can name one `cloudEntry` (`{"origin":"https://app.still.fail","host":"entry.example","port":24443}`), supplied and updated by the owner with no discovery or health polling.
-- Only canonical still.fail cloud HTTP and the presence socket use it. Comma, custom origins, and third-party downloads keep direct routes. TLS, Host, signatures, and certificate checks keep the canonical origin.
+- `config.json` can name one `cloudEntry` (`{"origin":"https://app.still.fail","host":"entry.example","port":24443}` or `"https://app.monoid.build"`), supplied and updated by the owner with no discovery or health polling.
+- Only canonical still.fail / monoid cloud HTTP (`https://app.still.fail`, `https://app.monoid.build`) and the presence socket use it. Comma, custom origins, and third-party downloads keep direct routes. TLS, Host, signatures, and certificate checks keep the request's canonical origin.
 - `station/src/cloud/transport.ts` owns pending dials and the HTTP pool. A request cancellation never aborts a pool dial. Direct TLS gets 1 second before the entry starts, and both candidates share 10 seconds for HTTP and 20 seconds for presence Upgrade.

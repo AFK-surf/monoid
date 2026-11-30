@@ -127,6 +127,7 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every }: Pre
       continue;
     }
     const started = yield* Clock.currentTimeMillis;
+    const attemptOrigin = s.state?.origin;
     const plane = spec();
     // The socket, until it ends or the station stops answering (then it is closed: offline at the cloud).
     const notAnswering = { why: `station not answering; went offline at ${plane.name}`, code: null, held: false, reconnectNow: false };
@@ -147,7 +148,27 @@ export const presence = ({ cloud, key, up, spec, said, every = wall.every }: Pre
     // on this key waits the minute at once.
     if ((yield* Clock.currentTimeMillis) - started > 60_000) backoff = 1000;
     if (replaced.conflict) backoff = CONFLICT_BACKOFF_MS;
-    yield* Effect.sleep(backoff); // timer: a retry after a failure, with a backoff
+    const originChanged = Effect.callback<void>((resume) => {
+      if (s.state?.origin !== attemptOrigin) {
+        resume(Effect.void);
+        return Effect.void;
+      }
+      const unlisten = s.listen(() => {
+        if (s.state?.origin !== attemptOrigin) {
+          unlisten();
+          resume(Effect.void);
+        }
+      });
+      return Effect.sync(unlisten);
+    });
+    const waited = yield* Effect.raceFirst(
+      Effect.as(Effect.sleep(backoff), "slept" as const), // timer: a retry after a failure, with a backoff
+      Effect.as(originChanged, "origin" as const),
+    );
+    if (waited === "origin") {
+      backoff = 1000;
+      continue;
+    }
     backoff = Math.min(backoff * 2, 60_000);
   }
 });

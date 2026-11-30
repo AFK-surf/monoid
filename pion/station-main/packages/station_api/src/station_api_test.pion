@@ -1398,9 +1398,11 @@ test "station_cloud_origin_route_manager_gate" {
   }
   let api = AdminApi::new(host, SeenStore::empty(), "0.1.9000")
   let member = Viewer::member("m@example.com", "ws-1")
+  let joined_owner = Viewer::{ ..Viewer::owner("j@example.com", "ws-2"), home: false }
   let owner = Viewer::owner("a@example.com", "ws-1")
   let body = "{\"origin\":\"https://app.monoid.build\"}"
   assert(unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), member, 1000L)).status == 403)
+  assert(unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), joined_owner, 1000L)).status == 403)
   assert(called.length() == 0)
   let ok = unwrap_resp(api.handle_http(make_req("POST", "/station/cloud-origin", [], body), owner, 1000L))
   assert(ok.status == 200)

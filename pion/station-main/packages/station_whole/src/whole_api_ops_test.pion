@@ -528,14 +528,19 @@ test "wave17c2 redaction (agentEnv, copies.settings), workspace drive.roots.put,
 test "network.station.cloud_origin enforces manager and target, returns 501 unhooked, and invokes hook when wired" {
   let (_, _, api, _, _, hooks) = make_mem_whole_api_fixture()
   let home_owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let joined_admin = make_test_viewer("admin@example.com", "u-admin", "ws-joined", false, "admin")
   let member = make_test_viewer("member@example.com", "u-member", "ws-main", true, "member")
   let valid_body = base_codec::json_obj([("origin", base_codec::json_str("https://app.monoid.build"))])
   let bad_body = base_codec::json_obj([("origin", base_codec::json_str("https://evil.example"))])
 
-  // Non-manager -> 403
+  // Non-manager and joined-workspace manager -> 403
   match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", member), [], valid_body) {
     Err(e) => if e.status != 403 { panic("expected 403, got " + e.status.to_string()) }
     Ok(_) => panic("expected 403 for member")
+  }
+  match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", joined_admin), [], valid_body) {
+    Err(e) => if e.status != 403 { panic("expected 403, got " + e.status.to_string()) }
+    Ok(_) => panic("expected 403 for joined admin")
   }
   // Invalid origin -> 400
   match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", home_owner), [], bad_body) {

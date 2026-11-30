@@ -40,8 +40,8 @@ pub fn parse_cloud_entry(raw : base_codec::Json) -> Result[Option[CloudEntry], S
         }
         _ => return Err("cloudEntry needs origin https://app.still.fail, a host and a TCP port (1–65535); correct config.json")
       }
-      if origin != CLOUD_ORIGIN || host == "" || port < 1 || port > 65535 {
-        return Err("cloudEntry needs origin https://app.still.fail, a host and a TCP port (1–65535); correct config.json")
+      if (origin != CLOUD_ORIGIN && origin != MONOID_ORIGIN) || host == "" || port < 1 || port > 65535 {
+        return Err("cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1–65535); correct config.json")
       }
       Ok(Some(CloudEntry::{ origin: origin, host: host, port: port }))
     }
@@ -118,7 +118,7 @@ pub fn CloudTransport::complete_call(self : CloudTransport, call_id : Int64) -> 
   self.in_flight = next
 }
 
-/// Whether `url` is eligible to use the regional TCP `CloudEntry` (only canonical `stillfail` cloud).
+/// Whether `url` is eligible to use the regional TCP `CloudEntry` (canonical still.fail / monoid cloud).
 pub fn CloudTransport::eligible(self : CloudTransport, url : String, provider : Provider) -> Bool {
   if !provider_eq(provider, Provider::Stillfail) {
     return false
@@ -127,7 +127,10 @@ pub fn CloudTransport::eligible(self : CloudTransport, url : String, provider : 
     None => false
     Some(_) => {
       let orig = url_origin(url)
-      orig == CLOUD_ORIGIN || orig == "wss://app.still.fail"
+      orig == CLOUD_ORIGIN ||
+      orig == "wss://app.still.fail" ||
+      orig == MONOID_ORIGIN ||
+      orig == "wss://app.monoid.build"
     }
   }
 }
