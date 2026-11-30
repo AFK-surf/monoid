@@ -3514,7 +3514,7 @@ pub struct WholeSessionsHostBridge {
   /// `HostedProcess.n`. Keeps `runner_id` claimed until `exit` -> `done` -> `ended`/`closed` (or bounded grace).
   active_disposes : Map[Int, RunnerDispose]
   /// Bounded `TERM` -> `KILL` -> `done` -> `ended` deadlines for `active_disposes`, keyed by `HostedProcess.n`.
-  pending_dispose_timers : Map[Int, PendingHandshake]
+  pending_dispose_timers : Map[Int, DisposeTimer]
   registered_runners : Map[String, RegisteredRunnerMeta]
   /// Profile-scoped shared Codex hosts (`host_key = profile_id`), 1:1 with Node `codex.ts`.
   codex_hosts : Map[String, CodexSharedHost]
@@ -9036,9 +9036,9 @@ pub fn WholeSessionsHostBridge::unwind_handover(
       let _ = self.reclaim_idle_codex_hosts(now_ms=now_ms)
     }
     _ => {
-      // Retiring: every runner is the next station's now; no stop of this one may end it.
+      // Retiring: every live runner is the next station's now; flush only already-disposing runners with KILL+done.
       self.pending_stop_kills.clear()
-      self.clear_pending_disposes()
+      self.clear_pending_disposes(flush_disposing=true)
       self.phase = SessionsHostPhase::Stopped
     }
   }
@@ -9198,8 +9198,15 @@ pub fn WholeSessionsHostBridge::sweep_stop_kills(self : WholeSessionsHostBridge,
 /// Bounded wait after `KILL` for the child `exit` frame (`mb-agents.ts:671`).
 pub let RUNNER_DISPOSE_KILL_WAIT_MS : Int64 = 1000L
 
-/// Bounded fallback wait after `done` for the runner socket EOF (`ended`/`closed`).
-pub let RUNNER_DISPOSE_END_WAIT_MS : Int64 = 1000L
+/// Bounded fallback wait after `done` for the runner socket EOF (`ended`/`closed`), matching Node `mb-agents.ts:673`.
+pub let RUNNER_DISPOSE_END_WAIT_MS : Int64 = 10000L
+
+/// Monotonic deadline entry for `pending_dispose_timers`; receives the fire-time monotonic `now_ms` so follow-up
+/// stages (`KILL` wait, `end` wait) are measured from actual fire time even after a loop stall or sleep.
+pub struct DisposeTimer {
+  pub deadline_ms : Int64
+  pub on_timeout : (Int64) -> Unit
+}
 
 /// Async teardown state for one hosted runner process (`mb-agents.ts` `kill` + `own-process.ts` `dispose`).
 /// Keeps `runner_id` claimed in `claimed_runner_ids` and withholds the `dispose` reply until the child exits
@@ -9318,9 +9325,9 @@ fn WholeSessionsHostBridge::arm_dispose_end_wait(
   // timer: bounded wait for runner socket EOF (`ended`/`closed`) after `done` (`mb-agents.ts` `kill`)
   self.pending_dispose_timers.set(
     disp.proc_n,
-    PendingHandshake::{
+    DisposeTimer::{
       deadline_ms: now_ms + RUNNER_DISPOSE_END_WAIT_MS,
-      on_timeout: fn() -> Unit { self.finish_runner_dispose(disp) },
+      on_timeout: fn(_fire_now : Int64) -> Unit { self.finish_runner_dispose(disp) },
     },
   )
 }
@@ -9381,6 +9388,7 @@ pub fn WholeSessionsHostBridge::dispose_hosted_runner(
   disp.disposing = true
   disp.on_settled = Some(on_settled)
   if self.phase is SessionsHostPhase::Stopped {
+    // Once `Stopped` (e.g. `FailedRetire` / handover shutdown), never signal a runner the next station may own.
     self.finish_runner_dispose(disp)
     return
   }
@@ -9402,9 +9410,9 @@ pub fn WholeSessionsHostBridge::dispose_hosted_runner(
   // timer: a disposed process has KILL_GRACE_MS after TERM to exit before KILL (`mb-agents.ts` `kill`)
   self.pending_dispose_timers.set(
     disp.proc_n,
-    PendingHandshake::{
+    DisposeTimer::{
       deadline_ms: now_ms + station_drivers::KILL_GRACE_MS,
-      on_timeout: fn() -> Unit {
+      on_timeout: fn(fire_now : Int64) -> Unit {
         if disp.child_exited || disp.runner_ended || disp.settled {
           return
         }
@@ -9412,13 +9420,12 @@ pub fn WholeSessionsHostBridge::dispose_hosted_runner(
           self.finish_runner_dispose(disp)
           return
         }
-        let kill_at = now_ms + station_drivers::KILL_GRACE_MS
         // timer: bounded wait for exit after SIGKILL before sending done (`mb-agents.ts` `kill`)
         self.pending_dispose_timers.set(
           disp.proc_n,
-          PendingHandshake::{
-            deadline_ms: kill_at + RUNNER_DISPOSE_KILL_WAIT_MS,
-            on_timeout: fn() -> Unit {
+          DisposeTimer::{
+            deadline_ms: fire_now + RUNNER_DISPOSE_KILL_WAIT_MS,
+            on_timeout: fn(done_now : Int64) -> Unit {
               if disp.runner_ended || disp.settled {
                 return
               }
@@ -9429,7 +9436,7 @@ pub fn WholeSessionsHostBridge::dispose_hosted_runner(
                   return
                 }
               }
-              self.arm_dispose_end_wait(disp, kill_at + RUNNER_DISPOSE_KILL_WAIT_MS)
+              self.arm_dispose_end_wait(disp, done_now)
             },
           },
         )
@@ -9501,7 +9508,7 @@ pub fn WholeSessionsHostBridge::sweep_dispose_timers(self : WholeSessionsHostBri
     match self.pending_dispose_timers.get(keys[i]) {
       Some(dt) if now_ms >= dt.deadline_ms => {
         let _ = self.pending_dispose_timers.remove(keys[i])
-        (dt.on_timeout)()
+        (dt.on_timeout)(now_ms)
         ran = ran + 1
       }
       _ => ()
@@ -9510,15 +9517,35 @@ pub fn WholeSessionsHostBridge::sweep_dispose_timers(self : WholeSessionsHostBri
   ran
 }
 
-/// Drop all pending dispose deadlines and settle any awaiting dispose callbacks without sending signals (`Stopped`,
-/// `shutdown`, `trigger_fail_stop`, `FailedRetire`, `finalize_handover_after_worker_exit`).
-pub fn WholeSessionsHostBridge::clear_pending_disposes(self : WholeSessionsHostBridge) -> Unit {
+/// Drop all pending dispose deadlines and settle any awaiting dispose callbacks (`Stopped`, `shutdown`,
+/// `trigger_fail_stop`, `FailedRetire`, handover commit/finalize).
+/// When `flush_disposing == true` (while the worker is still connected), entries already explicitly `disposing`
+/// receive `KILL` (if the child has not exited yet) + `done` (if not posted yet) so a dying runner never lingers
+/// on disk to be re-adopted by a successor station; live (`!disposing`) entries are never signalled.
+pub fn WholeSessionsHostBridge::clear_pending_disposes(
+  self : WholeSessionsHostBridge,
+  flush_disposing : Bool = false,
+) -> Unit {
   self.pending_dispose_timers.clear()
   let keys = self.active_disposes.keys()
   let to_settle : Array[() -> Unit] = []
   for i in 0..<keys.length() {
     match self.active_disposes.get(keys[i]) {
       Some(disp) => {
+        if flush_disposing && disp.disposing && !disp.runner_ended && !disp.settled {
+          match self.bundle {
+            Some(b) => {
+              if !disp.child_exited {
+                let _ = b.agents.post_signal(disp.proc_n, RUNNER_SIGNAL_KILL)
+              }
+              if !disp.done_posted {
+                disp.done_posted = true
+                let _ = b.agents.post_done(disp.proc_n)
+              }
+            }
+            None => ()
+          }
+        }
         if !disp.settled {
           disp.settled = true
           match disp.on_settled {
@@ -9656,6 +9683,9 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
     Ok(_) => self.ho_encoded_json = Some(encoded_raw)
   }
   self.shutting_down = true
+  // Flush any pre-freeze in-flight `disposing` runners (`KILL` + `done`) while the worker is still connected so
+  // they unlink and exit cleanly instead of being falsely adopted by the successor station; live runners stay untouched.
+  self.clear_pending_disposes(flush_disposing=true)
   // Detach every frozen runner process once snapshots & size checks are committed, before closing worker stdin,
   // so shared Codex hosts are never detached early by an individual handle dispose during handover drain/abort.
   match self.bundle {
@@ -12022,6 +12052,7 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
   ready : Bool = true,
   keep : Int64 = 0L,
   self_pgid : Int = 0,
+  now_fn : Option[() -> Int64] = None,
 ) -> Result[Option[CodexSharedHost], station_sessions_host::RpcError] {
   if profile_id.length() == 0 {
     return Err(station_sessions_host::RpcError::simple("codex host needs a launch policy profile"))
@@ -12046,7 +12077,11 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
         }
         return Ok(Some(h))
       }
-      let _ = self.claimed_runner_ids.remove(h.runner_id)
+      let _ = self.pending_dispose_timers.remove(h.proc_n)
+      let _ = self.active_disposes.remove(h.proc_n)
+      if !self.runner_id_still_owned_by_other(h.runner_id, h.proc_n) {
+        let _ = self.claimed_runner_ids.remove(h.runner_id)
+      }
       if draining {
         let _ = self.codex_draining_hosts.remove(h.runner_id)
       } else {
@@ -12074,6 +12109,7 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
       draining=draining,
       fresh_init=false,
       self_pgid=self_pgid,
+      now_fn=now_fn,
     ) {
       Ok(h) => Ok(Some(h))
       Err(e) => Err(e)
@@ -12132,6 +12168,7 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host(
     next_id=next_id,
     ready=ready,
     keep=keep,
+    now_fn=Some(host_shim::now_ms),
   )
 }
 
@@ -12904,7 +12941,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
           }
           let exit_now = match now_fn {
             Some(f) => f()
-            None => wall_fn()
+            None => 0L
           }
           self.on_runner_dispose_exit(h.proc_n, exit_now)
         }
@@ -13488,7 +13525,7 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.remote_task_lanes.clear()
   self.pending_handshakes.clear()
   self.pending_stop_kills.clear()
-  self.clear_pending_disposes()
+  self.clear_pending_disposes(flush_disposing=true)
   // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!
   let self_pgid = station_sys::getpgrp()
   let all_runners : Map[String, RegisteredRunnerMeta] = Map::new()
