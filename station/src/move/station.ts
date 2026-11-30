@@ -63,6 +63,9 @@ export type MovesDeps = {
   jobs: { up(keys: string[] | null, ws?: string): (CarriedJob & { id: string })[]; stop(id: string, why: string): Promise<void>; start(job: CarriedJob): Promise<void> | void; stopNamed(session: string, name: string): Promise<void> };
   /// config.json's profiles as written; one's login moved to another station (share/index.ts `moveProfile`).
   profiles: () => Json[];
+  /// Whether this machine's own login of `runtime` is signed in (accounts/machine.ts); none: as its profile says (a
+  /// test's).
+  machineSignedIn?: (runtime: string) => boolean;
   moveProfile: (id: string, to: string) => Promise<unknown>;
   /// A login not shared that can be, shared as it moves and that share undone once it is back (accounts.ts; none: one
   /// not shared moves as it is, a test's).
@@ -273,6 +276,11 @@ export class Moves {
         },
         here: (a) => this.accountHere(a),
         present: (id) => d.profiles().some((p) => p?.id === id),
+        machineOf: (id) => {
+          const p = d.profiles().find((x) => x?.id === id);
+          return p?.machine === true && typeof p.runtime === "string" ? p.runtime : null;
+        },
+        machineHere: (runtime) => this.machineHere(runtime),
       },
       reposDir: d.reposDir, room: d.room, hasGit: d.hasGit, flush: d.flush, boot: d.boot, git: d.git, lackMost: d.lackMost, hashMost: d.hashMost, packMost: d.packMost, work: d.work, readers: d.readers, told: this.told, fail: d.fail, previous: d.previous, previousPid: d.previousPid,
       changed: () => d.changed?.(),
@@ -560,6 +568,13 @@ export class Moves {
     return [...out];
   }
 
+  /// This station's own login of `runtime` (a profile on this machine's login, signed in): its profile's id; null: none.
+  machineHere(runtime: string): string | null {
+    const p = this.#d.profiles().find((x) => x?.machine === true && x.runtime === runtime && typeof x.id === "string");
+    if (p === undefined || this.#d.machineSignedIn?.(runtime) === false) return null;
+    return p.id;
+  }
+
   /// The profile here of an account known so (handover.ts `AccountOf`; null: none).
   accountHere(a: AccountOf): string | null {
     for (const p of this.#d.profiles()) {
@@ -827,7 +842,13 @@ export class Moves {
             const pid = (out[id] = this.accountHere(a));
             if (pid !== null) hosts[id] = this.#d.profiles().find((p) => p?.id === pid)?.share?.borrowed !== true;
           }
-          return { here: out, hosts };
+          // (the asker's own machine logins, by their tool: this station's own login of it, which a chat on one goes on)
+          const machines: Record<string, string> = {};
+          for (const [id, runtime] of Object.entries((request.machines ?? {}) as Record<string, unknown>)) {
+            const pid = typeof runtime === "string" ? this.machineHere(runtime) : null;
+            if (pid !== null) machines[id] = pid;
+          }
+          return { here: out, hosts, machines };
         }
         case "move.back": {
           // (an item moved here from the station asking, moved back to it)
