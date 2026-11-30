@@ -79,6 +79,51 @@ pub fn is_acp_runtime(kind : station_drivers::RuntimeKind) -> Bool {
   }
 }
 
+/// `--sessions` worker hosting parameters for a runtime (single source of truth matching all 11 Node drivers' `hosting()`).
+pub struct RuntimeHostingSpec {
+  pub kind : String
+  pub flavor : Option[String]
+  pub kept : Bool
+}
+
+/// Maps every `RuntimeKind` to its exact `--sessions` `AgentsHost::new_process` hosting tuple `(kind, flavor, kept)`:
+/// - `claude` -> `("claude", None, false)` (`claude.ts:324`)
+/// - `codex` -> `("codex", None, false)` (`codex.ts`)
+/// - `dsh` -> `("dsh", None, false)` (`dsh.ts:217`)
+/// - `cursor` -> `("cursor", None, false)` (`cursor.ts:143`)
+/// - `copilot` -> `("cursor", None, false)` (`copilot.ts:178`)
+/// - `pi` -> `("pi", None, false)` (`pi.ts:147`)
+/// - `agy` -> `("acp", Some("agy"), true)` (`acp.ts:587`, `agy.ts:819`)
+/// - `grok` -> `("acp", Some("grok"), false)` (`acp.ts:587`, `grok.ts:115`)
+/// - `devin` -> `("acp", Some("devin"), true)` (`acp.ts:587`, `devin.ts:211`)
+/// - `hermes` -> `("acp", Some("hermes"), true)` (`acp.ts:587`, `hermes.ts:112`)
+/// - `kiro` -> `("acp", Some("kiro"), true)` (`acp.ts:587`, `kiro.ts:153`)
+pub fn hosting_for_runtime(kind : station_drivers::RuntimeKind) -> RuntimeHostingSpec {
+  match kind {
+    station_drivers::RuntimeKind::Claude => RuntimeHostingSpec::{ kind: "claude", flavor: None, kept: false }
+    station_drivers::RuntimeKind::Codex => RuntimeHostingSpec::{ kind: "codex", flavor: None, kept: false }
+    station_drivers::RuntimeKind::Dsh => RuntimeHostingSpec::{ kind: "dsh", flavor: None, kept: false }
+    station_drivers::RuntimeKind::Cursor => RuntimeHostingSpec::{ kind: "cursor", flavor: None, kept: false }
+    station_drivers::RuntimeKind::Copilot => RuntimeHostingSpec::{ kind: "cursor", flavor: None, kept: false }
+    station_drivers::RuntimeKind::Pi => RuntimeHostingSpec::{ kind: "pi", flavor: None, kept: false }
+    station_drivers::RuntimeKind::Agy => RuntimeHostingSpec::{ kind: "acp", flavor: Some("agy"), kept: true }
+    station_drivers::RuntimeKind::Grok => RuntimeHostingSpec::{ kind: "acp", flavor: Some("grok"), kept: false }
+    station_drivers::RuntimeKind::Devin => RuntimeHostingSpec::{ kind: "acp", flavor: Some("devin"), kept: true }
+    station_drivers::RuntimeKind::Hermes => RuntimeHostingSpec::{ kind: "acp", flavor: Some("hermes"), kept: true }
+    station_drivers::RuntimeKind::Kiro => RuntimeHostingSpec::{ kind: "acp", flavor: Some("kiro"), kept: true }
+  }
+}
+
+/// ACP steer injection mode (1:1 with Node `agy.ts:1327` `promptTakeover`, `devin.ts:345` `promptInto`,
+/// `hermes.ts`/`kiro.ts` unsupported -> `None`).
+pub fn acp_inject_takeover(kind : station_drivers::RuntimeKind) -> Option[Bool] {
+  match kind {
+    station_drivers::RuntimeKind::Agy => Some(true)
+    station_drivers::RuntimeKind::Devin => Some(false)
+    _ => None
+  }
+}
+
 fn is_claude_kind(kind : station_drivers::RuntimeKind) -> Bool {
   match kind {
     station_drivers::RuntimeKind::Claude => true
@@ -896,33 +941,334 @@ pub fn resolve_acp_mcp_servers(
   }
 }
 
-/// Builds ACP `initialize` JSON-RPC request frame (`station/src/agents/acp.ts`).
-pub fn build_acp_init_frame() -> String {
+/// Whether `kind` uses a single-stage `open` / `get_state` cold-open handshake (`dsh`, `cursor`, `copilot`, `pi`).
+pub fn is_open_handshake_runtime(kind : station_drivers::RuntimeKind) -> Bool {
+  match kind {
+    station_drivers::RuntimeKind::Dsh
+    | station_drivers::RuntimeKind::Cursor
+    | station_drivers::RuntimeKind::Copilot
+    | station_drivers::RuntimeKind::Pi => true
+    _ => false
+  }
+}
+
+/// Builds the cold-open handshake request frame for `dsh`, `cursor`, `copilot`, and `pi`:
+/// - `dsh` / `cursor` / `copilot`: `{"id":"open","op":"open", ...setup_json_fields}\n`
+/// - `pi`: `{"id":"open","type":"get_state"}\n` (`pi.ts:184`)
+pub fn build_direct_open_frame(
+  kind : station_drivers::RuntimeKind,
+  setup_json : Option[String],
+) -> Result[String, String] {
+  match kind {
+    station_drivers::RuntimeKind::Pi => Ok("{\"id\":\"open\",\"type\":\"get_state\"}\n")
+    station_drivers::RuntimeKind::Dsh
+    | station_drivers::RuntimeKind::Cursor
+    | station_drivers::RuntimeKind::Copilot => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str("open")),
+        ("op", base_codec::json_str("open")),
+      ]
+      match setup_json {
+        Some(raw) if raw.length() > 0 => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+            for i in 0..<entries.length() {
+              let (k, v) = entries[i]
+              if k != "id" && k != "op" {
+                fields.push((k, v))
+              }
+            }
+          }
+          _ => return Err("invalid setup_json for direct open handshake")
+        }
+        _ => ()
+      }
+      Ok(base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
+    }
+    _ => Err("runtime does not use direct open handshake")
+  }
+}
+
+/// Parses a stdout response line for `dsh`/`cursor`/`copilot` (`id=="open"`, `session`/`error`)
+/// or `pi` (`id=="open"`, `success`/`error`). Returns `None` for unrelated lines.
+pub fn parse_direct_open_response_line(
+  kind : station_drivers::RuntimeKind,
+  line : String,
+) -> Option[Result[String, String]] {
+  let trimmed = line.trim()
+  if !trimmed.starts_with("{") {
+    return None
+  }
+  let j = match base_codec::json_parse(trimmed) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return None
+  }
+  match base_codec::json_get(j, "id") {
+    Some(base_codec::Json::Str("open")) => ()
+    _ => return None
+  }
+  match base_codec::json_get(j, "error") {
+    Some(base_codec::Json::Null) | None => ()
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => return Some(Err(s))
+    Some(err_v) => {
+      let emsg = match base_codec::json_get(err_v, "message") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => base_codec::json_stringify(err_v)
+      }
+      return Some(Err(emsg))
+    }
+  }
+  match kind {
+    station_drivers::RuntimeKind::Pi => {
+      match base_codec::json_get(j, "success") {
+        Some(base_codec::Json::Bool(false)) => Some(Err("pi get_state failed"))
+        _ => Some(Ok(""))
+      }
+    }
+    station_drivers::RuntimeKind::Dsh
+    | station_drivers::RuntimeKind::Cursor
+    | station_drivers::RuntimeKind::Copilot => {
+      match base_codec::json_get(j, "session") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(Ok(s))
+        _ => Some(Err("runtime named no session"))
+      }
+    }
+    _ => None
+  }
+}
+
+/// Builds ACP `initialize` JSON-RPC request frame (`station/src/agents/acp.ts`), attaching `_meta`
+/// when `opening_meta_json` supplies one (e.g. Grok Build `_meta.rules`).
+pub fn build_acp_init_frame(
+  kind~ : station_drivers::RuntimeKind = station_drivers::RuntimeKind::Agy,
+  opening_meta_json~ : Option[String] = None,
+) -> String {
+  let params : Array[(String, base_codec::Json)] = [
+    ("protocolVersion", base_codec::json_int(1)),
+    (
+      "clientInfo",
+      base_codec::json_obj([
+        ("name", base_codec::json_str("still.fail")),
+        ("version", base_codec::json_str("1")),
+      ]),
+    ),
+    ("clientCapabilities", base_codec::json_obj([])),
+  ]
+  match (kind, opening_meta_json) {
+    (station_drivers::RuntimeKind::Grok, Some(raw)) if raw.length() > 0 => {
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+          params.push(("_meta", base_codec::Json::Obj(entries)))
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  station_drivers::acp_rpc_frame("init", "initialize", base_codec::json_obj(params)) + "\n"
+}
+
+/// Builds ACP `authenticate` JSON-RPC request frame for Devin (`devin.ts:243`).
+pub fn build_acp_authenticate_frame(api_key : String) -> String {
   station_drivers::acp_rpc_frame(
-    "init",
-    "initialize",
+    "auth",
+    "authenticate",
     base_codec::json_obj([
-      ("protocolVersion", base_codec::json_int(1)),
-      (
-        "clientInfo",
-        base_codec::json_obj([
-          ("name", base_codec::json_str("still.fail")),
-          ("version", base_codec::json_str("1")),
-        ]),
-      ),
-      ("clientCapabilities", base_codec::json_obj([])),
+      ("methodId", base_codec::json_str("devin-browser")),
+      ("_meta", base_codec::json_obj([("api_key", base_codec::json_str(api_key))])),
     ]),
   ) + "\n"
 }
 
-/// Builds ACP `session/new` or `session/load` request frame, attaching `_meta.antigravity.systemPrompt.append`
-/// for Antigravity (`agy`) cold opens.
+/// Builds ACP `session/set_config_option` JSON-RPC request frame (Devin `mode="bypass"`, Kiro `thought_level`).
+pub fn build_acp_set_config_option_frame(
+  req_id : String,
+  session_id : String,
+  config_id : String,
+  value : String,
+) -> String {
+  station_drivers::acp_rpc_frame(
+    req_id,
+    "session/set_config_option",
+    base_codec::json_obj([
+      ("sessionId", base_codec::json_str(session_id)),
+      ("configId", base_codec::json_str(config_id)),
+      ("value", base_codec::json_str(value)),
+    ]),
+  ) + "\n"
+}
+
+/// Reads Devin's profile API key from `<profile_home>/devin/data/devin/credentials.toml` (`devin.ts:46-54`).
+pub fn read_devin_api_key(profile_home : String, sep : String) -> Option[String] {
+  if profile_home.trim().length() == 0 {
+    return None
+  }
+  let cred_path = nodepath::join(sep, [profile_home, "devin", "data", "devin", "credentials.toml"])
+  let text = match station_sys::read_file_strict(cred_path) {
+    Ok(b) => b.to_string()
+    Err(_) => return None
+  }
+  let lines = text.split("\n")
+  for i in 0..<lines.length() {
+    let l = lines[i].trim()
+    if l.starts_with("windsurf_api_key") {
+      let eq = l.index_of("=")
+      if eq >= 0 {
+        let rhs = l.slice(eq + 1, l.length()).trim()
+        if rhs.length() >= 2 && rhs.starts_with("\"") && rhs.ends_with("\"") {
+          let key = rhs.slice(1, rhs.length() - 1)
+          if key.length() > 0 {
+            return Some(key)
+          }
+        }
+      }
+    }
+  }
+  None
+}
+
+/// Prepares runtime-specific pre-spawn directories and config/patch/instructions files on disk
+/// before launching `stillfail-runner` (1:1 with Node `dsh.ts`, `cursor.ts`, `copilot.ts`, `pi.ts`,
+/// `devin.ts`, `hermes.ts`, `kiro.ts`, `agy.ts`).
+pub fn prepare_runtime_prespawn_files(
+  kind : station_drivers::RuntimeKind,
+  spec : station_drivers::DriverLaunchSpec,
+  profile_home : String,
+  instructions : String,
+  sep : String,
+) -> Result[Unit, String] {
+  let ph = profile_home.trim()
+  if ph.length() > 0 {
+    let _ = station_sys::mkdir_p(ph)
+  }
+  match kind {
+    station_drivers::RuntimeKind::Dsh => {
+      if ph.length() > 0 {
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [ph, "dsh-sessions"]))
+      }
+      match spec.patch_yaml {
+        Some(yml) => {
+          let mut patch_path = ""
+          for i in 0..<spec.args.length() {
+            if spec.args[i] == "--patch" && i + 1 < spec.args.length() {
+              patch_path = spec.args[i + 1]
+              break
+            }
+          }
+          if patch_path.length() > 0 {
+            let _ = station_sys::mkdir_p(nodepath::dirname(sep, patch_path))
+            if !station_sys::write_file_atomic(patch_path, yml.to_bytes(), 384) {
+              return Err("failed to write dsh patch file")
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    station_drivers::RuntimeKind::Cursor => {
+      if ph.length() > 0 {
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [ph, "cursor", "sessions"]))
+      }
+      match spec.rules_dir {
+        Some(rdir) if rdir.length() > 0 => {
+          let _ = station_sys::mkdir_p(rdir)
+          if instructions.length() > 0 {
+            let _ = station_sys::write_file_atomic(
+              nodepath::join(sep, [rdir, "AGENTS.md"]),
+              instructions.to_bytes(),
+              384,
+            )
+          }
+        }
+        _ => ()
+      }
+    }
+    station_drivers::RuntimeKind::Copilot => {
+      if ph.length() > 0 {
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [ph, "copilot", "sessions"]))
+      }
+    }
+    station_drivers::RuntimeKind::Pi => {
+      match spec.opening_meta_json {
+        Some(raw) if raw.length() > 0 => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(j) => {
+            match base_codec::json_get(j, "sessionsDir") {
+              Some(base_codec::Json::Str(sd)) if sd.length() > 0 => {
+                let _ = station_sys::mkdir_p(sd)
+              }
+              _ => ()
+            }
+            match base_codec::json_get(j, "instructionsFile") {
+              Some(base_codec::Json::Str(ifile)) if ifile.length() > 0 && instructions.length() > 0 => {
+                let _ = station_sys::mkdir_p(nodepath::dirname(sep, ifile))
+                if !station_sys::write_file_atomic(ifile, instructions.to_bytes(), 384) {
+                  return Err("failed to write pi instructions file")
+                }
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    station_drivers::RuntimeKind::Devin => {
+      if ph.length() > 0 {
+        let dhome = nodepath::join(sep, [ph, "devin"])
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [dhome, "sessions", "store"]))
+        let cfg_path = nodepath::join(sep, [dhome, "config.json"])
+        let cfg_body = "{\"read_config_from\":{\"cursor\":false,\"windsurf\":false,\"claude\":false,\"opencode\":false,\"zed\":false,\"copilot\":false,\"cloud\":false},\"auto_update\":false,\"typewriter\":false}\n"
+        if !station_sys::write_file_atomic(cfg_path, cfg_body.to_bytes(), 384) {
+          return Err("failed to write devin config.json")
+        }
+      }
+      match spec.rules_dir {
+        Some(rdir) if rdir.length() > 0 => {
+          let _ = station_sys::mkdir_p(rdir)
+          if instructions.length() > 0 {
+            let _ = station_sys::write_file_atomic(
+              nodepath::join(sep, [rdir, "AGENTS.md"]),
+              instructions.to_bytes(),
+              384,
+            )
+          }
+        }
+        _ => ()
+      }
+    }
+    station_drivers::RuntimeKind::Agy => {
+      if ph.length() > 0 {
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [ph, "agy", "sessions"]))
+      }
+    }
+    station_drivers::RuntimeKind::Hermes => {
+      if ph.length() > 0 {
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [ph, "hermes", "sessions"]))
+      }
+    }
+    station_drivers::RuntimeKind::Kiro => {
+      if ph.length() > 0 {
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [ph, "kiro", "sessions"]))
+        let _ = station_sys::mkdir_p(nodepath::join(sep, [ph, "kiro", "data"]))
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+/// Builds ACP `session/new` or `session/load` request frame, attaching runtime-specific metadata:
+/// - `agy`: `_meta.antigravity.systemPrompt.append`
+/// - `grok`: `_meta` from `opening_meta_json`
+/// - `devin`: `additionalDirectories: [rules_dir]`
 pub fn build_acp_open_frame(
   kind : station_drivers::RuntimeKind,
   cwd : String,
   resume_sid : String,
   instructions : String,
   mcp_servers : base_codec::Json,
+  opening_meta_json~ : Option[String] = None,
+  rules_dir~ : Option[String] = None,
 ) -> String {
   let is_resume = resume_sid.length() > 0
   let method = if is_resume { "session/load" } else { "session/new" }
@@ -951,6 +1297,25 @@ pub fn build_acp_open_frame(
           ]),
         ),
       )
+    }
+    station_drivers::RuntimeKind::Grok => {
+      match opening_meta_json {
+        Some(raw) if raw.length() > 0 => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+            pfields.push(("_meta", base_codec::Json::Obj(entries)))
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    station_drivers::RuntimeKind::Devin => {
+      match rules_dir {
+        Some(rdir) if rdir.length() > 0 => {
+          pfields.push(("additionalDirectories", base_codec::json_arr([base_codec::json_str(rdir)])))
+        }
+        _ => ()
+      }
     }
     _ => ()
   }
@@ -1017,7 +1382,7 @@ pub fn parse_handshake_response_line(line : String, is_codex : Bool) -> Option[(
     Some(base_codec::Json::Str(s)) => s
     _ => return None
   }
-  if rpc_id != "init" && rpc_id != "open" {
+  if rpc_id != "init" && rpc_id != "auth" && rpc_id != "open" {
     return None
   }
   match base_codec::json_get(j, "error") {
@@ -1035,8 +1400,8 @@ pub fn parse_handshake_response_line(line : String, is_codex : Bool) -> Option[(
     }
     None => ()
   }
-  if rpc_id == "init" {
-    return Some(("init", Ok("")))
+  if rpc_id == "init" || rpc_id == "auth" {
+    return Some((rpc_id, Ok("")))
   }
   match base_codec::json_get(j, "result") {
     Some(res) => {
@@ -1335,6 +1700,109 @@ pub fn build_acp_permission_reply(
       ("result", base_codec::json_obj([("outcome", outcome)])),
     ]),
   ) + "\n"
+}
+
+/// Handles an incoming JSON-RPC request line from an ACP runtime (`station/src/agents/acp.ts:287-299`):
+/// - `session/request_permission` with non-null `id`: auto-grants `allow_once` (or `cancelled` if none offered).
+/// - Any other request with non-null `id` and `method`: replies with `-32601 <method> is not supported`.
+/// - Notifications (no `id`) and responses (no `method`): returns `None`.
+pub fn handle_acp_runtime_request_line(line : String) -> Option[String] {
+  let trimmed = line.trim()
+  if !trimmed.starts_with("{") {
+    return None
+  }
+  let j = match base_codec::json_parse(trimmed) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return None
+  }
+  let method = match base_codec::json_get(j, "method") {
+    Some(base_codec::Json::Str(m)) if m.length() > 0 => m
+    _ => return None
+  }
+  let raw_id = match base_codec::json_get(j, "id") {
+    Some(base_codec::Json::Null) | None => return None
+    Some(id_v) => id_v
+  }
+  if method == "session/request_permission" {
+    let mut chosen : Option[String] = None
+    match base_codec::json_get(j, "params") {
+      Some(p) => match base_codec::json_get(p, "options") {
+        Some(base_codec::Json::Arr(opts)) => {
+          for oi in 0..<opts.length() {
+            let opt = opts[oi]
+            match base_codec::json_get(opt, "kind") {
+              Some(base_codec::Json::Str("allow_once")) => {
+                match base_codec::json_get(opt, "optionId") {
+                  Some(base_codec::Json::Str(oid)) if oid.length() > 0 => {
+                    chosen = Some(oid)
+                    break
+                  }
+                  _ => ()
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    return Some(build_acp_permission_reply(raw_id, chosen))
+  }
+  Some(
+    base_codec::json_stringify(
+      base_codec::json_obj([
+        ("jsonrpc", base_codec::json_str("2.0")),
+        ("id", raw_id),
+        (
+          "error",
+          base_codec::json_obj([
+            ("code", base_codec::json_int(-32601)),
+            ("message", base_codec::json_str(method + " is not supported")),
+          ]),
+        ),
+      ]),
+    ) + "\n",
+  )
+}
+
+/// Computes the kept-transcript JSONL path `<profile_home>/<runtime>/sessions/<sid>.jsonl`
+/// matching Node `KeptTranscript` (`agy.ts:1061`, `devin.ts:262`, `hermes.ts:194`, `kiro.ts:223`)
+/// and `locate::transcript_dir`. Rejects empty or path-traversing session IDs.
+pub fn acp_kept_transcript_path(
+  profile_home : String,
+  runtime_str : String,
+  sid : String,
+  sep : String,
+) -> Option[String] {
+  let ph = profile_home.trim()
+  let rt = runtime_str.trim()
+  let s = sid.trim()
+  if ph.length() == 0 || rt.length() == 0 || s.length() == 0 {
+    return None
+  }
+  if path_has_parent_traversal(s) || s.contains("/") || s.contains("\\") {
+    return None
+  }
+  Some(nodepath::join(sep, [ph, rt, "sessions", s + ".jsonl"]))
+}
+
+/// Formats one kept-transcript JSONL line (`{ "time": wall_ms, ...line }`) matching `acp.ts:125`.
+pub fn format_acp_kept_transcript_line(line_obj : base_codec::Json, wall_ms : Int64) -> String {
+  let out : Array[(String, base_codec::Json)] = [("time", base_codec::json_int64(wall_ms))]
+  match line_obj {
+    base_codec::Json::Obj(entries) => {
+      for i in 0..<entries.length() {
+        let (k, v) = entries[i]
+        if k != "time" {
+          out.push((k, v))
+        }
+      }
+    }
+    _ => out.push(("line", line_obj))
+  }
+  base_codec::json_stringify(base_codec::json_obj(out)) + "\n"
 }
 
 /// Parsed usage counters from a runtime result frame.

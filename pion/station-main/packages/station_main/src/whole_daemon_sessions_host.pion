@@ -72,6 +72,48 @@ let SESSIONS_ADOPT_TIMEOUT_MS : Int64 = 5000L
 let SESSIONS_HANDOVER_SNAP_TIMEOUT_MS : Int64 = 4000L
 let SESSIONS_HANDOVER_EXIT_GRACE_MS : Int64 = 2000L
 let SESSIONS_RUNNER_SPAWN_TIMEOUT_MS : Int64 = 8000L
+/// Bounded async protocol handshake answer timeout for Codex/ACP (`initialize`, `session/new`, `session/load`,
+/// `thread/start`, `thread/resume`), matching Node `own-process.ts:35` `ANSWER_MS = 120_000`.
+pub let RUNTIME_HANDSHAKE_ANSWER_MS : Int64 = 120000L
+
+/// Single production entrypoint for `resolve_session_launch_policy` that always verifies any pre-existing
+/// legacy Node `row.workspace` (`<data>/sessions/chat/c-.../workspace`) against other workspaces in SQLite
+/// AND forwards `STILLFAIL_DRIVE_ROOTS` so no production call site can silently drop either policy input.
+fn resolve_launch_policy_for_session(
+  sdb : station_store::Store,
+  ops_fs : station_ops::OpsFs,
+  live_cfg : base_codec::Json,
+  row : station_store::SessionRow,
+  rt_kind : station_drivers::RuntimeKind,
+  home_ws : String,
+  data_dir : String,
+  sep : String,
+) -> Result[SessionLaunchPolicy, String] {
+  let sess_ws = match row.ws {
+    Some(w) if w.length() > 0 => w
+    _ => home_ws
+  }
+  let verified_legacy = verify_legacy_session_workspace(
+    Some(sdb),
+    ops_fs,
+    row.workspace,
+    data_dir,
+    sess_ws,
+    home_ws,
+    sep,
+  )
+  resolve_session_launch_policy(
+    live_cfg,
+    sys_realpath_checked,
+    row,
+    rt_kind,
+    home_ws,
+    data_dir,
+    sep,
+    env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
+    verified_legacy_ws=verified_legacy,
+  )
+}
 
 // ---------------------------------------------------------------------------
 // 1. Default-ON Runtime Gate (`STILLFAIL_PION_SESSIONS_HOST`, fail-fast on 0/false)
@@ -3071,11 +3113,15 @@ struct PendingHostedRunnerSpawn {
   runtime_kind : station_drivers::RuntimeKind
   runtime_str : String
   profile_id : String
+  profile_home : String
   cwd : String
   model : Option[String]
+  effort : Option[String]
   runtime_sid : String
   instructions : String
   handshake_params_json : Option[String]
+  opening_meta_json : Option[String]
+  rules_dir : Option[String]
   runners_dir : String
   runner_id : String
   child : station_sys::ChildProcess
@@ -4159,9 +4205,10 @@ fn build_actor_dispatch_ports(
           }
         }
         let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
-        let policy = match resolve_session_launch_policy(
+        let policy = match resolve_launch_policy_for_session(
+          sdb,
+          ctx.ops_fs,
           live_cfg,
-          sys_realpath_checked,
           row,
           rt_kind,
           st.core.config.home_workspace,
@@ -4218,6 +4265,7 @@ fn build_actor_dispatch_ports(
                   meta.socket,
                   register_meta=Some((meta.profile_id, meta.cwd, meta.pid, meta.runner_pid, meta.pgid, meta.runner_id, meta.started_at_ms)),
                   spawned_runner_os_start=if meta.created_by_self { meta.runner_os_start_ms } else { None },
+                  profile_home=policy.profile.home,
                 ) {
                   Ok(opened_j) => {
                     reply(Ok(opened_j))
@@ -4260,6 +4308,7 @@ fn build_actor_dispatch_ports(
                     rsid_reuse,
                     dr.socket,
                     register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
+                    profile_home=policy.profile.home,
                   ) {
                     Ok(opened_j) => {
                       reply(Ok(opened_j))
@@ -4426,6 +4475,13 @@ fn build_actor_dispatch_ports(
             return
           }
         }
+        match prepare_runtime_prespawn_files(rt_kind, spec, policy.profile.home, instr, bridge.sep) {
+          Ok(_) => ()
+          Err(e) => {
+            reply(Err(station_sessions_host::RpcError::simple("prepare_runtime_prespawn_files failed: " + e)))
+            return
+          }
+        }
         // Codex: one shared host per launch-policy profile (1:1 with Node `codex.ts:682, 922`), got the one way
         // recovery gets it too (`acquire_existing_codex_host`: memory first, then a live unclaimed disk runner); while
         // the profile's host is being created by another open, this one waits for that single spawn.
@@ -4545,6 +4601,25 @@ fn build_actor_dispatch_ports(
                 }
               }
             }
+            if rsid.length() == 0 {
+              match spec.opening_meta_json {
+                Some(raw_meta) if raw_meta.length() > 0 => match base_codec::json_parse(raw_meta) {
+                  base_codec::JsonParseResult::Ok(mj) => {
+                    let meta_sid = sh_json_str(mj, "sessionId")
+                    if meta_sid.length() > 0 {
+                      rsid = meta_sid
+                    }
+                  }
+                  _ => ()
+                }
+                _ => ()
+              }
+            }
+            let hs_params = if is_open_handshake_runtime(rt_kind) {
+              spec.setup_json
+            } else {
+              spec.mcp_config_json
+            }
             // timer: bounded async `stillfail-runner` ready handshake deadline (8s)
             bridge.pending_runner_spawns.set(
               ev_id,
@@ -4554,11 +4629,15 @@ fn build_actor_dispatch_ports(
                 runtime_kind: rt_kind,
                 runtime_str: row.runtime,
                 profile_id: policy.profile.id,
+                profile_home: policy.profile.home,
                 cwd: policy.cwd,
                 model: row.model,
+                effort: row.effort,
                 runtime_sid: rsid,
                 instructions: instr,
-                handshake_params_json: spec.mcp_config_json,
+                handshake_params_json: hs_params,
+                opening_meta_json: spec.opening_meta_json,
+                rules_dir: spec.rules_dir,
                 runners_dir: rdir,
                 runner_id: unique_rid,
                 child: child,
@@ -5086,9 +5165,10 @@ fn build_actor_dispatch_ports(
               match station_drivers::runtime_kind_from_str(row.runtime) {
                 Some(rt_kind) => {
                   let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
-                  match resolve_session_launch_policy(
+                  match resolve_launch_policy_for_session(
+                    sdb,
+                    ctx.ops_fs,
                     live_cfg,
-                    sys_realpath_checked,
                     row,
                     rt_kind,
                     st.core.config.home_workspace,
@@ -8274,9 +8354,10 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                   self.check_adopt_complete(ctx, st)
                   continue
                 }
-                Some(rk) => match resolve_session_launch_policy(
+                Some(rk) => match resolve_launch_policy_for_session(
+                  s,
+                  ctx.ops_fs,
                   live_cfg,
-                  sys_realpath_checked,
                   r,
                   rk,
                   st.core.config.home_workspace,
@@ -8425,6 +8506,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                     register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
                     init_turn=init_turn,
                     init_live=init_live,
+                    profile_home=policy.profile.home,
                   ) {
                     Ok(aj) => {
                       agent_arg = aj
@@ -8961,9 +9043,10 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
       Some(row) if row.archived_at is None => {
         match (station_drivers::runtime_kind_from_str(row.runtime), latest_turn_opt) {
           (Some(rt_kind), Some(turn_row)) => {
-            match resolve_session_launch_policy(
+            match resolve_launch_policy_for_session(
+              sdb,
+              ctx.ops_fs,
               live_cfg,
-              sys_realpath_checked,
               row,
               rt_kind,
               st.core.config.home_workspace,
@@ -9027,6 +9110,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
                         dr.socket,
                         register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
                         init_turn=init_turn,
+                        profile_home=policy.profile.home,
                       ) {
                         Ok(aj) => {
                           let proc_opt = match self.registered_runners.get(skey) {
@@ -10306,6 +10390,10 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   instructions_for_handshake : String = "",
   handshake_params_json : Option[String] = None,
   on_handshake_settled : Option[(Result[Unit, String]) -> Unit] = None,
+  profile_home : String = "",
+  opening_meta_json : Option[String] = None,
+  rules_dir : Option[String] = None,
+  effort : Option[String] = None,
 ) -> Result[base_codec::Json, station_sessions_host::RpcError] {
   let (b, actor) = match (self.bundle, self.actors_by_key.get(actor_key)) {
     (Some(bundle), Some(a)) => (bundle, a)
@@ -10320,6 +10408,8 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   let mut disposed = false
   let mut req_seq = 0
   let mut active_rsid = runtime_sid
+  let mut pending_acp_prompt_text : Option[String] = None
+  let hosting = hosting_for_runtime(runtime_kind)
   let mcp_port = st.mcp_srv.port()
   let mcp_url_opt = if mcp_port > 0 {
     Some("http://127.0.0.1:" + mcp_port.to_string() + "/mcp")
@@ -10336,11 +10426,14 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   }
   let is_codex = is_codex_runtime(runtime_kind)
   let is_acp = is_acp_runtime(runtime_kind)
-  let needs_handshake = fresh_open && (is_codex || is_acp)
-  let mut handshake_state : HandshakeState = if needs_handshake {
-    HandshakeState::WaitInit
-  } else {
+  let is_direct_open = is_open_handshake_runtime(runtime_kind)
+  let needs_handshake = fresh_open && (is_codex || is_acp || is_direct_open)
+  let mut handshake_state : HandshakeState = if !needs_handshake {
     HandshakeState::Ready
+  } else if is_direct_open {
+    HandshakeState::WaitOpen
+  } else {
+    HandshakeState::WaitInit
   }
   let mut handshake_settled = !needs_handshake
   let pending_prompts : Array[(String, Int, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
@@ -10351,6 +10444,19 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     let _ = host_shim::write_stderr_line(line)
   }
   let clear_stop = fn() -> Unit { self.runner_stop_clear(stop) }
+  let append_acp_kept = fn(line_obj : base_codec::Json) -> Unit {
+    if !hosting.kept {
+      return
+    }
+    match acp_kept_transcript_path(profile_home, runtime_str, active_rsid, self.sep) {
+      Some(tpath) => {
+        let _ = station_sys::mkdir_p(nodepath::dirname(self.sep, tpath))
+        let formatted = format_acp_kept_transcript_line(line_obj, host_shim::wall_ms())
+        let _ = append_file_bytes_os(tpath, formatted.to_bytes())
+      }
+      None => ()
+    }
+  }
   let persist_runtime_sid = fn(sid : String) -> Result[Unit, String] {
     if sid.length() == 0 {
       return Ok(())
@@ -10392,7 +10498,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       None => ()
     }
   }
-  let fail_handshake = fn(reason : String) -> Unit {
+  let fail_handshake = fn(reason : String, dispose_runner : Bool) -> Unit {
     match handshake_state {
       HandshakeState::Failed(_) => return
       _ => ()
@@ -10405,6 +10511,16 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     }
     pending_prompts.clear()
     notify_handshake_settled(Err(reason))
+    // Release the live runner process on handshake timeout/protocol error so failed opens never leak
+    // zombie runtime processes (1:1 with Node `acp.ts:649-652` `catch { await session.dispose(); throw error; }`).
+    if dispose_runner && !disposed && !self.handover_freezing && proc_n_ref[0] >= 0 {
+      disposed = true
+      stop.disposed = true
+      is_busy = false
+      clear_stop()
+      let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc_n_ref[0])
+      self.dispose_hosted_runner(proc_n_ref[0], tracked_runner_id, host_shim::now_ms(), fn() -> Unit { () })
+    }
   }
   let send_prompt_now = fn(
     text : String,
@@ -10412,7 +10528,18 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     done : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
   ) -> Bool {
     let line = encode_runtime_prompt(runtime_kind, text, active_rsid, p_seq, model=model)
-    if !b.agents.post_begin(proc_n_ref[0], false) || !b.agents.post_write(proc_n_ref[0], line) {
+    let begin_ok = if is_acp {
+      let owner = "prompt:" + p_seq.to_string()
+      pending_acp_prompt_text = Some(text)
+      let pfields : Array[(String, base_codec::Json)] = [("owner", base_codec::json_str(owner))]
+      if hosting.kept {
+        pfields.push(("text", base_codec::json_str(text)))
+      }
+      b.agents.post_acp_prompt(proc_n_ref[0], pfields)
+    } else {
+      b.agents.post_begin(proc_n_ref[0], false)
+    }
+    if !begin_ok || !b.agents.post_write(proc_n_ref[0], line) {
       done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on prompt")))
       return false
     }
@@ -10441,106 +10568,305 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       None => notify_handshake_settled(Ok(()))
     }
   }
+  let send_acp_open_stage = fn() -> Bool {
+    handshake_state = HandshakeState::WaitOpen
+    // timer: bounded async protocol handshake timeout for WaitOpen stage (120s)
+    self.pending_handshakes.set(
+      open_gen,
+      PendingHandshake::{
+        deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+        on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
+      },
+    )
+    match resolve_acp_mcp_servers(handshake_params_json, mcp_url_str, mcp_token_str) {
+      Ok(mcp_arr) => {
+        if active_rsid.length() > 0 {
+          if !b.agents.post_acp_session(proc_n_ref[0], [("id", base_codec::json_str(active_rsid))]) {
+            fail_handshake("agents.post_acp_session failed before session/load", true)
+            return false
+          }
+        }
+        let open_frame = build_acp_open_frame(
+          runtime_kind,
+          cwd_for_handshake,
+          active_rsid,
+          instructions_for_handshake,
+          mcp_arr,
+          opening_meta_json=opening_meta_json,
+          rules_dir=rules_dir,
+        )
+        if !b.agents.post_write(proc_n_ref[0], open_frame) {
+          fail_handshake("agents.post_write failed on acp open", true)
+          return false
+        }
+        true
+      }
+      Err(emsg) => {
+        fail_handshake(emsg, true)
+        false
+      }
+    }
+  }
   let cbs = station_sessions_host::HostedProcessCallbacks::{
     on_heard: fn(batch : station_sessions_host::HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
-      // Advance Codex / ACP cold-open handshake when waiting on `initialize` or `thread/start`/`session/new`.
+      // Advance cold-open handshake for Codex, ACP (5 runtimes), and direct-open runtimes (`dsh`/`cursor`/`copilot`/`pi`).
       match handshake_state {
         HandshakeState::WaitInit | HandshakeState::WaitOpen => {
-          for li in 0..<batch.lines.length() {
-            match parse_handshake_response_line(batch.lines[li].text, is_codex) {
-              Some(("init", Ok(_))) => match handshake_state {
-                HandshakeState::WaitInit => {
-                  handshake_state = HandshakeState::WaitOpen
-                  if is_codex {
-                    let params_str = match handshake_params_json {
-                      Some(s) if s.length() > 0 => s
-                      _ => ""
-                    }
-                    match build_codex_open_frames(params_str, active_rsid.length() > 0) {
-                      Ok(frames) => {
-                        let mut write_ok = true
-                        for fi in 0..<frames.length() {
-                          if !b.agents.post_write(proc_n_ref[0], frames[fi]) {
-                            write_ok = false
-                            break
-                          }
-                        }
-                        if !write_ok {
-                          fail_handshake("agents.post_write failed on codex open")
-                        }
-                      }
-                      Err(emsg) => fail_handshake(emsg)
-                    }
-                  } else {
-                    match resolve_acp_mcp_servers(handshake_params_json, mcp_url_str, mcp_token_str) {
-                      Ok(mcp_arr) => {
-                        let open_frame = build_acp_open_frame(
-                          runtime_kind,
-                          cwd_for_handshake,
-                          active_rsid,
-                          instructions_for_handshake,
-                          mcp_arr,
-                        )
-                        if !b.agents.post_write(proc_n_ref[0], open_frame) {
-                          fail_handshake("agents.post_write failed on acp open")
-                        }
-                      }
-                      Err(emsg) => fail_handshake(emsg)
-                    }
-                  }
-                }
-                _ => ()
-              }
-              Some(("open", Ok(assigned_sid))) => match handshake_state {
-                HandshakeState::WaitOpen => {
+          if is_direct_open {
+            for li in 0..<batch.lines.length() {
+              match parse_direct_open_response_line(runtime_kind, batch.lines[li].text) {
+                Some(Ok(assigned_sid)) => {
                   if assigned_sid.length() > 0 {
                     active_rsid = assigned_sid
-                    match persist_runtime_sid(assigned_sid) {
+                  }
+                  if active_rsid.length() > 0 {
+                    match persist_runtime_sid(active_rsid) {
                       Ok(_) => ()
                       Err(emsg) => {
-                        fail_handshake("persist runtime_session_id failed: " + emsg)
+                        fail_handshake("persist runtime_session_id failed: " + emsg, true)
                         break
                       }
                     }
                   }
-                  if is_codex && active_rsid.length() > 0 {
-                    // Register thread in `--sessions` worker via `codexThread` BEFORE `route`!
-                    let codex_live = match init_live {
-                      base_codec::Json::Obj(_) => init_live
-                      _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+                  complete_handshake()
+                  break
+                }
+                Some(Err(emsg)) => {
+                  fail_handshake(emsg, true)
+                  break
+                }
+                None => ()
+              }
+            }
+          } else {
+            for li in 0..<batch.lines.length() {
+              match parse_handshake_response_line(batch.lines[li].text, is_codex) {
+                Some(("init", Ok(_))) => match handshake_state {
+                  HandshakeState::WaitInit => {
+                    if is_codex {
+                      handshake_state = HandshakeState::WaitOpen
+                      // timer: bounded async protocol handshake timeout for WaitOpen stage (120s)
+                      self.pending_handshakes.set(
+                        open_gen,
+                        PendingHandshake::{
+                          deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+                          on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
+                        },
+                      )
+                      let params_str = match handshake_params_json {
+                        Some(s) if s.length() > 0 => s
+                        _ => ""
+                      }
+                      match build_codex_open_frames(params_str, active_rsid.length() > 0) {
+                        Ok(frames) => {
+                          let mut write_ok = true
+                          for fi in 0..<frames.length() {
+                            if !b.agents.post_write(proc_n_ref[0], frames[fi]) {
+                              write_ok = false
+                              break
+                            }
+                          }
+                          if !write_ok {
+                            fail_handshake("agents.post_write failed on codex open", true)
+                          }
+                        }
+                        Err(emsg) => fail_handshake(emsg, true)
+                      }
+                    } else {
+                      let devin_key_opt = match runtime_kind {
+                        station_drivers::RuntimeKind::Devin => read_devin_api_key(profile_home, self.sep)
+                        _ => None
+                      }
+                      match devin_key_opt {
+                        Some(api_key) => {
+                          // timer: bounded async protocol handshake timeout for Devin authenticate stage (120s)
+                          self.pending_handshakes.set(
+                            open_gen,
+                            PendingHandshake::{
+                              deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+                              on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
+                            },
+                          )
+                          if !b.agents.post_write(proc_n_ref[0], build_acp_authenticate_frame(api_key)) {
+                            fail_handshake("agents.post_write failed on devin authenticate", true)
+                            break
+                          }
+                        }
+                        None => {
+                          if !send_acp_open_stage() {
+                            break
+                          }
+                        }
+                      }
                     }
-                    if !b.agents.post_codex_thread(proc_n_ref[0], active_rsid, codex_live, routed=true) {
-                      fail_handshake("agents.post_codex_thread failed")
+                  }
+                  _ => ()
+                }
+                Some(("auth", Ok(_))) => match handshake_state {
+                  HandshakeState::WaitInit if is_acp => {
+                    if !send_acp_open_stage() {
                       break
                     }
-                    if !b.agents.post_route(proc_n_ref[0], true, Some(active_rsid)) {
-                      fail_handshake("agents.post_route failed for codex thread")
+                  }
+                  _ => ()
+                }
+                Some(("open", Ok(assigned_sid))) => match handshake_state {
+                  HandshakeState::WaitOpen => {
+                    let was_resumed = active_rsid.length() > 0
+                    if is_acp && !was_resumed && assigned_sid.length() == 0 {
+                      fail_handshake("acp runtime named no session", true)
                       break
                     }
-                  } else if is_acp && active_rsid.length() > 0 {
-                    match model {
-                      Some(m) if m.length() > 0 => {
-                        if !b.agents.post_write(proc_n_ref[0], build_acp_set_model_frame(active_rsid, m)) {
-                          fail_handshake("agents.post_write failed on acp set_model")
+                    if assigned_sid.length() > 0 {
+                      active_rsid = assigned_sid
+                      match persist_runtime_sid(assigned_sid) {
+                        Ok(_) => ()
+                        Err(emsg) => {
+                          fail_handshake("persist runtime_session_id failed: " + emsg, true)
                           break
                         }
                       }
-                      _ => ()
                     }
+                    if is_codex && active_rsid.length() > 0 {
+                      // Register thread in `--sessions` worker via `codexThread` BEFORE `route`!
+                      let codex_live = match init_live {
+                        base_codec::Json::Obj(_) => init_live
+                        _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
+                      }
+                      if !b.agents.post_codex_thread(proc_n_ref[0], active_rsid, codex_live, routed=true) {
+                        fail_handshake("agents.post_codex_thread failed", true)
+                        break
+                      }
+                      if !b.agents.post_route(proc_n_ref[0], true, Some(active_rsid)) {
+                        fail_handshake("agents.post_route failed for codex thread", true)
+                        break
+                      }
+                    } else if is_acp && active_rsid.length() > 0 {
+                      if !was_resumed {
+                        if !b.agents.post_acp_session(proc_n_ref[0], [("id", base_codec::json_str(active_rsid))]) {
+                          fail_handshake("agents.post_acp_session failed after session/new", true)
+                          break
+                        }
+                        append_acp_kept(
+                          base_codec::json_obj([
+                            ("type", base_codec::json_str("session")),
+                            ("id", base_codec::json_str(active_rsid)),
+                            ("cwd", base_codec::json_str(cwd_for_handshake)),
+                          ]),
+                        )
+                      }
+                      let opened_fields : Array[(String, base_codec::Json)] = if was_resumed {
+                        [("resumed", base_codec::json_bool(true))]
+                      } else {
+                        []
+                      }
+                      if !b.agents.post_acp_opened(proc_n_ref[0], opened_fields) {
+                        fail_handshake("agents.post_acp_opened failed", true)
+                        break
+                      }
+                      // Post-open ACP driver `ready()` hooks:
+                      // - `devin`: `session/set_config_option(mode="bypass")` (`devin.ts:248`)
+                      // - `agy` / `hermes` / `kiro`: `session/set_model` when model configured
+                      // - `kiro`: `session/set_config_option(thought_level=effort)` when effort configured (`kiro.ts:207`)
+                      match runtime_kind {
+                        station_drivers::RuntimeKind::Devin => {
+                          let mode_frame = build_acp_set_config_option_frame("config:mode", active_rsid, "mode", "bypass")
+                          if !b.agents.post_write(proc_n_ref[0], mode_frame) {
+                            fail_handshake("agents.post_write failed on devin set_config_option", true)
+                            break
+                          }
+                        }
+                        station_drivers::RuntimeKind::Agy
+                        | station_drivers::RuntimeKind::Hermes
+                        | station_drivers::RuntimeKind::Kiro => {
+                          match model {
+                            Some(m) if m.length() > 0 => {
+                              if !b.agents.post_write(proc_n_ref[0], build_acp_set_model_frame(active_rsid, m)) {
+                                fail_handshake("agents.post_write failed on acp set_model", true)
+                                break
+                              }
+                            }
+                            _ => ()
+                          }
+                          match (runtime_kind, effort) {
+                            (station_drivers::RuntimeKind::Kiro, Some(eff)) if eff.length() > 0 => {
+                              let eff_frame = build_acp_set_config_option_frame("config:thought_level", active_rsid, "thought_level", eff)
+                              if !b.agents.post_write(proc_n_ref[0], eff_frame) {
+                                fail_handshake("agents.post_write failed on kiro set_config_option", true)
+                                break
+                              }
+                            }
+                            _ => ()
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                    complete_handshake()
                   }
-                  complete_handshake()
+                  _ => ()
+                }
+                Some((_, Err(emsg))) => {
+                  fail_handshake(emsg, true)
+                  break
                 }
                 _ => ()
               }
-              Some((_, Err(emsg))) => {
-                fail_handshake(emsg)
-                break
-              }
-              _ => ()
             }
           }
         }
         _ => ()
+      }
+      // Handle ACP runtime-initiated JSON-RPC requests (`session/request_permission` -> allow_once,
+      // unknown method with id -> -32601) and `--sessions` ACP events (`kept`, `answered`, `loadReplay`).
+      if is_acp {
+        for li in 0..<batch.lines.length() {
+          match handle_acp_runtime_request_line(batch.lines[li].text) {
+            Some(reply_frame) => {
+              let _ = b.agents.post_write(proc_n_ref[0], reply_frame)
+            }
+            None => ()
+          }
+        }
+        let mut resend_load_replay = false
+        for ei in 0..<batch.events.length() {
+          let ev = batch.events[ei]
+          let ev_type = sh_json_str(ev, "type")
+          if ev_type == "kept" {
+            match base_codec::json_get(ev, "line") {
+              Some(line_j) => append_acp_kept(line_j)
+              None => ()
+            }
+          } else if ev_type == "answered" {
+            match base_codec::json_get(ev, "outcome") {
+              Some(base_codec::Json::Null) | None => ()
+              Some(_) => {
+                pending_acp_prompt_text = None
+              }
+            }
+          } else if ev_type == "loadReplay" {
+            resend_load_replay = true
+          }
+        }
+        if resend_load_replay && !disposed && is_busy {
+          match pending_acp_prompt_text {
+            Some(orig_text) => {
+              pending_acp_prompt_text = None
+              req_seq = req_seq + 1
+              let resend_owner = "prompt:" + req_seq.to_string()
+              let resend_line = encode_runtime_prompt(runtime_kind, orig_text, active_rsid, req_seq, model=model)
+              let _ = b.agents.post_acp_prompt(
+                proc_n_ref[0],
+                [
+                  ("owner", base_codec::json_str(resend_owner)),
+                  ("resend", base_codec::json_bool(true)),
+                ],
+              )
+              let _ = b.agents.post_write(proc_n_ref[0], resend_line)
+            }
+            None => ()
+          }
+        }
       }
       // For Codex, route per-thread batches directly to the owning actor and suppress immediate ACK
       // ONLY when every routed batch delivery returns `true` (Astra P1-4). On any `post_routed == false`,
@@ -10572,7 +10898,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     },
     on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String, done : () -> Unit) -> Unit {
       is_busy = false
-      fail_handshake("runner exited during handshake")
+      fail_handshake("runner exited during handshake", false)
       clear_stop()
       let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc_n_ref[0])
       self.on_runner_dispose_exit(proc_n_ref[0], host_shim::now_ms())
@@ -10580,7 +10906,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     },
     on_closed: fn(_stderr : String, done : () -> Unit) -> Unit {
       is_busy = false
-      fail_handshake("runner closed during handshake")
+      fail_handshake("runner closed during handshake", false)
       clear_stop()
       let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc_n_ref[0])
       self.on_runner_dispose_ended(proc_n_ref[0])
@@ -10602,7 +10928,16 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   } else {
     Some(station_sessions_host::make_actors_batch_router(b.actors, actor_key, open_gen))
   }
-  let proc = b.agents.new_process(socket, runtime_str, cbs, router=router_opt, turn=init_turn, live=init_live)
+  let proc = b.agents.new_process(
+    socket,
+    hosting.kind,
+    cbs,
+    router=router_opt,
+    flavor=hosting.flavor,
+    kept=hosting.kept,
+    turn=init_turn,
+    live=init_live,
+  )
   proc_n_ref[0] = proc.n
   if !b.agents.attach(proc) {
     return Err(station_sessions_host::RpcError::simple("agents.attach failed for " + actor_key))
@@ -10627,20 +10962,43 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     }
   } else {
     b.agents.set_route(proc, router_opt)
+    // Hot-adopted / reused already-open ACP runner: inform `--sessions` of session id and opened state
+    // (1:1 with Node `acp.ts:252-257` `attached()`).
+    if is_acp && !needs_handshake {
+      if active_rsid.length() > 0 {
+        let _ = b.agents.post_acp_session(proc.n, [("id", base_codec::json_str(active_rsid))])
+      }
+      let _ = b.agents.post_acp_opened(proc.n, [])
+    }
   }
   if needs_handshake {
-    let init_frame = if is_codex { build_codex_init_frame() } else { build_acp_init_frame() }
-    if !b.agents.post_write(proc.n, init_frame) {
-      let _ = self.active_disposes.remove(proc.n)
-      b.agents.forget(proc.n)
-      return Err(station_sessions_host::RpcError::simple("agents.post_write failed on handshake initialize"))
+    let init_frame_res : Result[String, String] = if is_direct_open {
+      build_direct_open_frame(runtime_kind, handshake_params_json)
+    } else if is_codex {
+      Ok(build_codex_init_frame())
+    } else {
+      Ok(build_acp_init_frame(kind=runtime_kind, opening_meta_json=opening_meta_json))
     }
-    // timer: bounded async protocol handshake timeout for Codex/ACP cold open (8s)
+    match init_frame_res {
+      Ok(init_frame) => {
+        if !b.agents.post_write(proc.n, init_frame) {
+          let _ = self.active_disposes.remove(proc.n)
+          b.agents.forget(proc.n)
+          return Err(station_sessions_host::RpcError::simple("agents.post_write failed on handshake initialize"))
+        }
+      }
+      Err(emsg) => {
+        let _ = self.active_disposes.remove(proc.n)
+        b.agents.forget(proc.n)
+        return Err(station_sessions_host::RpcError::simple(emsg))
+      }
+    }
+    // timer: bounded async protocol handshake timeout for cold open (120s, Node ANSWER_MS)
     self.pending_handshakes.set(
       open_gen,
       PendingHandshake::{
-        deadline_ms: host_shim::now_ms() + SESSIONS_RUNNER_SPAWN_TIMEOUT_MS,
-        on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out") },
+        deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+        on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
       },
     )
   }
@@ -10653,7 +11011,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       disposed = true
       stop.disposed = true
       is_busy = false
-      fail_handshake("actor closed")
+      fail_handshake("actor closed", false)
       clear_stop()
       if self.handover_freezing {
         let _ = self.pending_dispose_timers.remove(proc.n)
@@ -10703,6 +11061,49 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
           HandshakeState::Ready => ()
         }
         let text = sh_arg_str(margs, 0)
+        if is_acp {
+          match acp_inject_takeover(runtime_kind) {
+            Some(take_over) => {
+              let inject_id = "steer:" + req_seq.to_string()
+              let ifields : Array[(String, base_codec::Json)] = [
+                ("id", base_codec::json_str(inject_id)),
+                ("takeOver", base_codec::json_bool(take_over)),
+              ]
+              if hosting.kept {
+                ifields.push(("text", base_codec::json_str(text)))
+              }
+              let line = encode_runtime_steer(runtime_kind, text, active_rsid, req_seq)
+              if !b.agents.post_acp_inject(proc.n, ifields) || !b.agents.post_write(proc.n, line) {
+                done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on acp steer")))
+                return
+              }
+              done(Ok(base_codec::json_bool(true)))
+              return
+            }
+            None => match runtime_kind {
+              station_drivers::RuntimeKind::Grok => {
+                let line = station_drivers::acp_rpc_frame(
+                  "steer:" + req_seq.to_string(),
+                  "_x.ai/interject",
+                  base_codec::json_obj([
+                    ("sessionId", base_codec::json_str(active_rsid)),
+                    ("text", base_codec::json_str(text)),
+                  ]),
+                ) + "\n"
+                if !b.agents.post_write(proc.n, line) {
+                  done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on grok steer")))
+                  return
+                }
+                done(Ok(base_codec::json_bool(true)))
+                return
+              }
+              _ => {
+                done(Ok(base_codec::json_bool(false)))
+                return
+              }
+            }
+          }
+        }
         let line = encode_runtime_steer(runtime_kind, text, active_rsid, req_seq)
         if !b.agents.post_write(proc.n, line) {
           done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on steer")))
@@ -11021,6 +11422,10 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 instructions_for_handshake=sp.instructions,
                 handshake_params_json=sp.handshake_params_json,
                 on_handshake_settled=Some(on_hs_done),
+                profile_home=sp.profile_home,
+                opening_meta_json=sp.opening_meta_json,
+                rules_dir=sp.rules_dir,
+                effort=sp.effort,
               )
             }
             if opener_live {
@@ -13630,7 +14035,8 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
   }
   // Carry initial `keep` inside the `attach` frame itself (even when `keep == 0`), so the worker sets `h.keep`
   // BEFORE starting socket I/O and the very first runner ACK (e.g. from an early stderr line) always includes `"keep"`.
-  let proc = b.agents.new_process(socket, "codex", cbs, router=None, keep=Some(keep), turn=base_codec::json_null(), live=base_codec::json_null())
+  let codex_hosting = hosting_for_runtime(station_drivers::RuntimeKind::Codex)
+  let proc = b.agents.new_process(socket, codex_hosting.kind, cbs, router=None, flavor=codex_hosting.flavor, kept=codex_hosting.kept, keep=Some(keep), turn=base_codec::json_null(), live=base_codec::json_null())
   if !b.agents.attach(proc) {
     return Err(station_sessions_host::RpcError::simple("agents.attach failed for codex host " + host_key))
   }
@@ -13950,11 +14356,11 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
         Err(emsg) => fail_thread_open(emsg)
       }
     }
-    // timer: bounded async protocol handshake timeout for Codex thread open (8s)
+    // timer: bounded async protocol handshake timeout for Codex thread open (120s, Node ANSWER_MS)
     self.pending_handshakes.set(
       hs_key,
       PendingHandshake::{
-        deadline_ms: now_fn() + SESSIONS_RUNNER_SPAWN_TIMEOUT_MS,
+        deadline_ms: now_fn() + RUNTIME_HANDSHAKE_ANSWER_MS,
         on_timeout: fn() -> Unit { fail_thread_open("codex thread open timed out") },
       },
     )

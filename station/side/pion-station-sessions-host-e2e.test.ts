@@ -1035,3 +1035,412 @@ test("W3-A1 R8 SQLite: node.notice selects active thread with latest delivery ov
   assert.equal(parsed.ok, true);
   assert.equal(parsed.sessions_host_notice_sqlite, true);
 });
+
+test("Wave 4 P0: all 6 hosting classes (acp/agy, codex, dsh, cursor, copilot->cursor, pi) + legacy Node workspace preservation & warm ACP handover", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
+  const t0 = Date.now();
+  const stationBin = resolveStationPionBinary();
+  const pionReaderBin = resolvePionReaderBinary();
+  const runnerBin = resolveRunnerBinary();
+  assert.ok(runnerBin, "stillfail-runner binary is required");
+  const addon = resolveMeshAddon();
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+
+  const ws = "ws-wave4-e2e";
+  // Keep data dir path short so `<data>/run/runners/<runtime>-<hash>.sock` stays under Linux's 108-byte sun_path limit.
+  const data = mkdtempSync(join(tmpdir(), "w4-"));
+  dirs.push(data);
+  mkdirSync(join(data, "mesh"), { recursive: true });
+  mkdirSync(join(data, "drive"), { recursive: true });
+  mkdirSync(join(data, "runtimes", "cursor", "node_modules", "@cursor", "sdk"), { recursive: true });
+  writeFileSync(join(data, "runtimes", "cursor", "node_modules", "@cursor", "sdk", "package.json"), "{}\n");
+  mkdirSync(join(data, "runtimes", "copilot", "node_modules", "@microsoft", "copilot-sdk"), { recursive: true });
+  writeFileSync(join(data, "runtimes", "copilot", "node_modules", "@microsoft", "copilot-sdk", "package.json"), "{}\n");
+
+  const stationSeed = randomBytes(32);
+  const memberSeed = randomBytes(32);
+  const tmpEp = await addon.bind({ secretKey: stationSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = tmpEp.id();
+  await tmpEp.close();
+  const memberEp = await addon.bind({ secretKey: memberSeed, relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(memberEp);
+
+  writeFileSync(join(data, "mesh/secret.key"), stationSeed, { mode: 0o600 });
+  writeFileSync(
+    join(data, "mesh/cloud.json"),
+    JSON.stringify({
+      origin: "",
+      station: stationId,
+      workspace: ws,
+      workspace_name: "Wave 4 All-Hosting E2E",
+      name: "pion-wave4-e2e",
+      relay_url: "",
+      relay_urls: [],
+      grant_keys: grantKeys,
+      peers: [],
+      revocations: [],
+    }),
+    { mode: 0o600 },
+  );
+
+  const mockBinDir = freshDir("wave4-mock-bin");
+  const mcpHelperSnippet = `
+const fs = require("node:fs");
+const readline = require("node:readline");
+const http = require("node:http");
+function postMcp(url, token, name, args) {
+  if (!url || !token) return Promise.resolve();
+  return new Promise((resolve) => {
+    const u = new URL(url);
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    const req = http.request({
+      hostname: u.hostname, port: Number(u.port), path: u.pathname, method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + token, host: u.host, "content-length": Buffer.byteLength(body) },
+    }, (res) => { res.resume(); res.on("end", resolve); });
+    req.on("error", () => resolve());
+    req.end(body);
+  });
+}
+function extractThread(text) {
+  const m = /thread="([^"]+)"/.exec(String(text || ""));
+  return m ? m[1] : "";
+}
+`;
+
+  // 1. Mock `agy` (ACP JSON-RPC: initialize -> session/new -> session/prompt -> session/request_permission -> update -> end_turn)
+  const agyLog = join(data, "mock-agy.log");
+  const mockAgyPath = join(mockBinDir, "agy");
+  writeFileSync(
+    mockAgyPath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+const log = (s) => { try { fs.appendFileSync(${JSON.stringify(agyLog)}, s + "\\n"); } catch {} };
+log("start pid=" + process.pid + " cwd=" + process.cwd());
+const rl = readline.createInterface({ input: process.stdin });
+let mcpUrl = "";
+let mcpToken = "";
+let pendingPrompt = null;
+rl.on("line", async (line) => {
+  log("in=" + line);
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/new") {
+    const srv = msg.params?.mcpServers?.[0];
+    mcpUrl = srv?.url || "";
+    const auth = srv?.headers?.find((h) => h.name === "Authorization")?.value || "";
+    mcpToken = auth.replace(/^Bearer\\s+/, "");
+    log("session_new cwd=" + (msg.params?.cwd || "") + " hasMcp=" + Boolean(mcpUrl && mcpToken));
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-sid-1" } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const txt = msg.params?.prompt?.[0]?.text || "";
+    const to = extractThread(txt);
+    pendingPrompt = { id: msg.id, to, txt };
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", id: 99, method: "session/request_permission",
+      params: { options: [{ kind: "reject_once", optionId: "opt-no" }, { kind: "allow_once", optionId: "opt-allow" }] },
+    }) + "\\n");
+    return;
+  }
+  if (msg.id === 99 && msg.result && pendingPrompt) {
+    const chosen = msg.result?.outcome?.optionId || "";
+    log("perm_reply=" + chosen);
+    const p = pendingPrompt;
+    pendingPrompt = null;
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to: p.to, text: "agy-ok perm=" + chosen + " cwd=" + process.cwd() });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "agy turn ok" });
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", method: "session/update",
+      params: { sessionId: "agy-sid-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "agy-done" } } },
+    }) + "\\n");
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: p.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockAgyPath, 0o755);
+
+  // 2. Mock `codex` (app-server JSON-RPC)
+  const mockCodexPath = join(mockBinDir, "codex");
+  writeFileSync(
+    mockCodexPath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+const rl = readline.createInterface({ input: process.stdin });
+let mcpUrl = "";
+let mcpToken = "";
+for (let i = 0; i < process.argv.length; i++) {
+  const a = process.argv[i];
+  const m = /mcp_servers\\.stillfail\\.url="([^"]+)"/.exec(a);
+  if (m) mcpUrl = m[1];
+  const tm = /Bearer\\s+([^"\\s\\\\]+)/.exec(a);
+  if (tm) mcpToken = tm[1];
+}
+let turnSeq = 0;
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    return;
+  }
+  if (msg.method === "thread/start" || msg.method === "thread/resume") {
+    const raw = JSON.stringify(msg.params || {});
+    const um = /"(http:\\/\\/127\\.0\\.0\\.1:\\d+\\/mcp)"/.exec(raw);
+    if (um) mcpUrl = um[1];
+    const tm = /Bearer\\s+([a-f0-9]+)/i.exec(raw);
+    if (tm) mcpToken = tm[1];
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "cx-thread-1" } } }) + "\\n");
+    return;
+  }
+  if (msg.method === "turn/start") {
+    turnSeq++;
+    const tid = "cx-turn-" + turnSeq;
+    const txt = msg.params?.input?.[0]?.text || "";
+    const to = extractThread(txt);
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: tid } } }) + "\\n");
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "cx-thread-1", turn: { id: tid } } }) + "\\n");
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "codex-ok" });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "codex turn ok" });
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "cx-thread-1", turn: { id: tid, status: "completed" } } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockCodexPath, 0o755);
+
+  // 3. Mock `dsh` (verifies --patch file was pre-written, handles open + prompt)
+  const mockDshPath = join(mockBinDir, "dsh");
+  writeFileSync(
+    mockDshPath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+const patchIdx = process.argv.indexOf("--patch");
+const patchFile = patchIdx >= 0 ? process.argv[patchIdx + 1] : "";
+const patchOk = Boolean(patchFile && fs.existsSync(patchFile));
+let mcpUrl = "";
+if (patchOk) {
+  const m = /"url":"(http:\\/\\/127\\.0\\.0\\.1:\\d+\\/mcp)"/.exec(fs.readFileSync(patchFile, "utf8"));
+  if (m) mcpUrl = m[1];
+}
+const mcpToken = process.env.STILLFAIL_MCP_TOKEN || "";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.op === "open") {
+    process.stdout.write(JSON.stringify({ id: msg.id, session: "dsh-sid-1" }) + "\\n");
+    return;
+  }
+  if (msg.op === "prompt") {
+    const to = extractThread(msg.text || "");
+    process.stdout.write(JSON.stringify({ ev: "event", type: "turn/start" }) + "\\n");
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "dsh-ok patch=" + patchOk });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "dsh turn ok" });
+    process.stdout.write(JSON.stringify({ ev: "event", type: "turn/end", data: { reason: "stop" } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockDshPath, 0o755);
+
+  // 4. Mock `node` bridge for `cursor` and `copilot` (both speak Cursor bridge NDJSON -> kind="cursor")
+  const mockBridgeNodePath = join(mockBinDir, "mock-bridge-node");
+  writeFileSync(
+    mockBridgeNodePath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+const script = process.argv[2] || "";
+const tag = script.includes("copilot") ? "copilot" : "cursor";
+const mcpToken = process.env.STILLFAIL_MCP_TOKEN || "";
+let mcpUrl = "";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.op === "open") {
+    mcpUrl = msg.mcpUrl || "";
+    process.stdout.write(JSON.stringify({ id: msg.id, session: tag + "-sid-1" }) + "\\n");
+    return;
+  }
+  if (msg.op === "prompt") {
+    const to = extractThread(msg.text || "");
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: tag + "-ok" });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: tag + " turn ok" });
+    process.stdout.write(JSON.stringify({ ev: "end", status: "finished" }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockBridgeNodePath, 0o755);
+
+  // 5. Mock `pi` (get_state handshake + prompt + agent_settled)
+  const mockPiPath = join(mockBinDir, "pi");
+  writeFileSync(
+    mockPiPath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+let mcpUrl = "";
+try { mcpUrl = JSON.parse(process.env.STILLFAIL_PI_SETUP || "{}").tools?.url || ""; } catch {}
+const mcpToken = process.env.STILLFAIL_MCP_TOKEN || "";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.type === "get_state") {
+    process.stdout.write(JSON.stringify({ id: msg.id, type: "response", command: "get_state", success: true, data: {} }) + "\\n");
+    return;
+  }
+  if (msg.type === "prompt") {
+    const to = extractThread(msg.message || "");
+    process.stdout.write(JSON.stringify({ type: "agent_start" }) + "\\n");
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "pi-ok" });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "pi turn ok" });
+    process.stdout.write(JSON.stringify({ type: "agent_settled", aborted: false }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockPiPath, 0o755);
+
+  const mkProfile = (id: string, runtime: string, extra: Record<string, unknown> = {}) => {
+    const home = join(data, "homes", id);
+    mkdirSync(home, { recursive: true });
+    return { id, runtime, enabled: true, home, ...extra };
+  };
+  const agyProfHome = join(data, "homes", "p-agy");
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      engine: "pion",
+      driveRoots: [join(data, "drive")],
+      profiles: [
+        mkProfile("p-agy", "agy"),
+        mkProfile("p-codex", "codex"),
+        mkProfile("p-dsh", "dsh"),
+        mkProfile("p-cursor", "cursor"),
+        mkProfile("p-copilot", "copilot", { env: { COPILOT_GITHUB_TOKEN: "ghu_mock_copilot_token" } }),
+        mkProfile("p-pi", "pi"),
+      ],
+    }) + "\n",
+  );
+
+  // Pre-create a legacy Node chat workspace directory `<data>/sessions/chat/c-legacy-agy/workspace`!
+  const legacyAgyWs = join(data, "sessions", "chat", "c-legacy-agy", "workspace");
+  mkdirSync(legacyAgyWs, { recursive: true });
+
+  const envExtra: Record<string, string> = {
+    PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
+    STILLFAIL_RUNNER: runnerBin,
+    STILLFAIL_NODE: mockBridgeNodePath,
+  };
+  const s1 = startStation(stationBin, data, pionReaderBin, envExtra);
+  let s2: DaemonHandle | undefined;
+  let step = "start_s1";
+  try {
+    await until("s1 ready", () => s1.messages.some((m) => m.ready === true));
+    const addr1 = await until("s1 mesh addr", () => s1.meshAddr());
+    const memberJwt = signMemberJwt(ws, memberEp.id());
+    const { conn: admin1 } = await openAdminConn(memberEp, stationId, addr1, memberJwt);
+
+    const runOne = async (runtime: string, expectedText: string, overrideLegacyWs?: string) => {
+      step = `create_${runtime}`;
+      const cr = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: `Wave4 ${runtime}`, runtime })));
+      assert.ok(cr.status === 200 || cr.status === 201, `${runtime} create failed: ${cr.body}`);
+      const obj = JSON.parse(cr.body);
+      const skey: string = obj.key;
+      const tid: number = obj.threadId ?? obj.thread;
+      if (overrideLegacyWs) {
+        const dbPatch = new DatabaseSync(join(data, "stillfail.db"));
+        dbPatch.prepare("UPDATE sessions SET workspace = ?, cwd = NULL WHERE key = ?").run(overrideLegacyWs, skey);
+        dbPatch.close();
+      }
+      step = `msg_${runtime}`;
+      const mr = await adminCall(admin1, "POST", `/threads/${tid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: `hello ${runtime}` })));
+      assert.ok(mr.status === 200 || mr.status === 201, `${runtime} msg failed: ${mr.body}`);
+      step = `wait_${runtime}`;
+      await until(`${runtime} assistant reply`, () => {
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        try {
+          const r = db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY rowid DESC LIMIT 1").get(tid) as { text: string } | undefined;
+          return r && r.text.includes(expectedText) ? r : null;
+        } finally {
+          db.close();
+        }
+      }, 10_000);
+      await until(`${runtime} turn completed`, () => {
+        const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+        try {
+          const t = db.prepare("SELECT ended_at, outcome, declared FROM turns WHERE session_key = ? ORDER BY started_at DESC LIMIT 1").get(skey) as { ended_at: number | null; outcome: string | null; declared: string | null } | undefined;
+          return t && t.ended_at !== null && t.outcome === "completed" && t.declared === "all_done" ? t : null;
+        } finally {
+          db.close();
+        }
+      }, 6_000);
+      return { skey, tid };
+    };
+
+    // Exercise ALL 5 remaining hosting classes (Claude is covered by test #1):
+    // 1) ACP (`agy`) with legacy Node workspace preservation + permission auto-grant + KeptTranscript
+    const agyRes = await runOne("agy", `agy-ok perm=opt-allow cwd=${realpathSync(legacyAgyWs)}`, legacyAgyWs);
+    const keptTranscript = join(agyProfHome, "agy", "sessions", "agy-sid-1.jsonl");
+    assert.equal(existsSync(keptTranscript), true, `expected agy KeptTranscript at ${keptTranscript}`);
+    // 2) Codex
+    await runOne("codex", "codex-ok");
+    // 3) DSH (pre-spawn patch.yml + open handshake)
+    await runOne("dsh", "dsh-ok patch=true");
+    // 4) Cursor (open handshake + cursor hosting)
+    await runOne("cursor", "cursor-ok");
+    // 5) Copilot (open handshake + cursor hosting!)
+    await runOne("copilot", "copilot-ok");
+    // 6) Pi (get_state handshake + pi hosting)
+    await runOne("pi", "pi-ok");
+
+    await admin1.close(0, "handover");
+
+    // 7) Hot handover S1 -> S2: verify S2 adopts warm `agy` runner on legacy workspace with ZERO respawn!
+    step = "handover_agy";
+    const handoverPath = join(data, "run", "handover.json");
+    s1.sendCtrl({ op: "handover" });
+    await until("handover.json written", () => existsSync(handoverPath));
+    assert.equal(await s1.waitExit(), 0);
+
+    s2 = startStation(stationBin, data, pionReaderBin, envExtra);
+    await until("s2 ready", () => s2!.messages.some((m) => m.ready === true));
+    const addr2 = await until("s2 mesh addr", () => s2!.meshAddr());
+    await until("handover.json consumed", () => !existsSync(handoverPath));
+
+    const { conn: admin2 } = await openAdminConn(memberEp, stationId, addr2, memberJwt);
+    const mr2 = await adminCall(admin2, "POST", `/threads/${agyRes.tid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello agy after handover" })));
+    assert.ok(mr2.status === 200 || mr2.status === 201, mr2.body);
+    await until("agy turn 2 completed after handover", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const cnt = db.prepare("SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL AND outcome = 'completed'").get(agyRes.skey) as { n: number };
+        return cnt && cnt.n >= 2;
+      } finally {
+        db.close();
+      }
+    }, 10_000);
+    const agyLogText = readFileSync(agyLog, "utf8");
+    const agyStarts = (agyLogText.match(/start pid=/g) ?? []).length;
+    assert.equal(agyStarts, 1, `expected warm agy runner adopted across handover without respawn, got ${agyStarts} starts:\n${agyLogText}`);
+    await admin2.close(0, "done");
+    s2.sendCtrl({ op: "stop" });
+    await s2.waitExit();
+    console.log(`[Wave 4 P0 All-Hosting E2E] passed in ${Date.now() - t0} ms`);
+  } catch (err) {
+    const agyLogText = existsSync(agyLog) ? readFileSync(agyLog, "utf8") : "(no agy log)";
+    console.error(`[Wave 4 P0 E2E] failed at step=${step}\nagyLog:\n${agyLogText}\ns1.stderr:\n${s1.stderr()}\ns2.stderr:\n${s2?.stderr() ?? "(no s2)"}`);
+    throw err;
+  }
+});
