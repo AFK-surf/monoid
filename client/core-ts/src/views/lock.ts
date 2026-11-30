@@ -1418,7 +1418,7 @@ export function refusedAgain(inner: Inner, ws: string): void {
 function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }): CoreError | null {
   if (inner.provider.kind !== "stillfail") return null;
   const p = part(inner, ws);
-  heardRefused(inner, ws, told?.person);
+  heardRefused(inner, ws, told?.person, station);
   heardTail(inner, ws, told?.entries);
   heardOut(inner, ws, told?.out);
   heardOwnOnPage(inner, ws, told?.person);
@@ -1720,7 +1720,7 @@ export function offOwnLock(inner: Inner, ws: string): boolean {
   // to ask by what it held before, an admin; 2026-11-14, the side run of f6cfdf7af1, N: 「…或请其管理员…」 then
   // `lock.pair` "this device waits in no workspace" a moment before it knew).
   // (only until the person's lock here has heard of one: then it says, `standing` below)
-  const told = inner.adb.personal().standing(sub) === "none" ? (refusedChains.get(inner)?.get(sub) ?? []) : [];
+  const told = inner.adb.personal().standing(sub) === "none" ? [...(refusedChains.get(inner)?.get(sub)?.values() ?? [])].flat() : [];
   if (told.length > 0) {
     const me = inner.adb.personal().keyId(sub);
     if (!told.some((c) => me !== null && checkChain(c, sub)?.devices.has(me) === true)) return true;
@@ -2365,17 +2365,35 @@ export function tellStations(inner: Inner, sub: string, chain: Entry[]): void {
   }
 }
 
-/// The chains of each person's own lock the stations that refused this device told (`person`), the latest: what a
-/// device not let in anywhere knows of its person's lock with no cloud (who may let it in face to face).
-const refusedChains = new WeakMap<Inner, Map<string, Entry[][]>>();
-function heardRefused(inner: Inner, ws: string, person: unknown): void {
+/// The chains of each person's own lock the stations that refused this device told (`person`), the latest of each
+/// station's, by station: what a device not let in anywhere knows of its person's lock with no cloud (who may let it in
+/// face to face), and what a read of them all hears of each that refuses it (`personalStations`), its own word, never
+/// another station's.
+const refusedChains = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
+/// `station`: the one that refused: what it told is its word (`personalStations` `words`).
+function heardRefused(inner: Inner, ws: string, person: unknown, station: string): void {
   const sub = inner.workspaces.owner(ws);
   if (sub === null || !Array.isArray(person)) return;
   const chains = person.map((c) => arr(get(c, "entries")) as Entry[]).filter((c) => c.length > 0);
   let m = refusedChains.get(inner);
   if (!m) refusedChains.set(inner, (m = new Map()));
-  m.set(sub, chains);
+  let of = m.get(sub);
+  if (!of) m.set(sub, (of = new Map()));
+  of.set(station, chains);
+  said(inner, sub, `${ws}/${station}`, chains);
   inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains), { log: "Unhandled", message: "personal lock heard of a refusal" }));
+}
+
+/// What each station of a person's said last of their own lock this run, its own word, by its address (a station of
+/// several workspaces is asked in each): an answer to a read of it, or a refusal of this device telling the chains it
+/// keeps (one telling none says nothing). Per core.
+const wordsOf = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
+function said(inner: Inner, sub: string, address: string, chains: Entry[][]): void {
+  let m = wordsOf.get(inner);
+  if (m === undefined) wordsOf.set(inner, (m = new Map()));
+  let of = m.get(sub);
+  if (of === undefined) m.set(sub, (of = new Map()));
+  of.set(address, chains);
 }
 
 /// The last entries of the lock a station refusing this device told, as they go on from an entry of the lock held here
@@ -2531,6 +2549,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const asked = personStations(inner, sub).filter((at) => only === undefined || at.toString() === only);
       const heard = heardOf(sub);
       const answeredNow = new Set<string>();
+      /// Those that refused this device in this read: what each told last is its answer.
+      const refusedNow = new Set<string>();
       const m = personShownOf(inner);
       const last = m.last.get(sub) ?? new Map<string, Set<string>>();
       m.last.set(sub, last);
@@ -2554,6 +2574,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
         last.set(at.toString(), has);
         for (const h of has) shown.add(h);
+        said(inner, sub, at.toString(), arr(get(answer, "chains")).map((c) => arr(get(c, "entries")) as Entry[]));
       });
       const ask = (at: StationAddr) => {
         const noted = Effect.sync(() => {
@@ -2565,7 +2586,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           // back for it alone, is asked again now. Nothing else would ask it until a lock of theirs next moved.
           if (!before && answered(sub)) inner.runner.fork(ownLockFor(inner, at.workspace));
         });
-        return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer))), (e) => (e.code === "lock_unconfirmed" ? noted : Effect.void));
+        return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer))), (e) => (e.code === "lock_unconfirmed" ? Effect.andThen(Effect.sync(() => void refusedNow.add(at.station)), noted) : Effect.void));
       };
       return Effect.map(answersOf(inner, asked.map(ask), () => OTHERS_MS, asked.map(String)), (answers) => {
         if (only === undefined) {
@@ -2586,8 +2607,11 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         const ok = answers.filter((r) => r._tag === "Success");
         const refused = answers.some((r) => r._tag === "Failure" && r.failure.code === "lock_unconfirmed");
         // What the refusals told of it (this device not let in there yet), not the cloud's: alone where all refused, else
-        // beside what the others kept, so a chain told only in a refusal is taken now.
-        const told = refused ? refusedChains.get(inner)?.get(sub) : undefined;
+        // beside what the others kept, so a chain told only in a refusal is taken now. Each station's own, as it last
+        // told: one asked again only as the lock moves on (refused here at once) is not taken to say what another told.
+        const toldOf = refusedChains.get(inner)?.get(sub);
+        const theirs = [...refusedNow].flatMap((id) => toldOf?.get(id) ?? []);
+        const told = refused && theirs.length > 0 ? theirs : undefined;
         if (ok.length === 0) return told ?? null;
         const kept = ok.flatMap((r) => arr(get(r.success, "chains")).map((c) => arr(get(c, "entries")) as Entry[]));
         return told === undefined ? kept : [...kept, ...told];
@@ -2595,6 +2619,23 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     },
     answered,
     freshAnswered: (sub) => freshAnsweredOf.get(inner)?.get(sub) === true,
+    words: (sub) => {
+      const at = now(inner);
+      const required = new Set<string>();
+      // (of the workspaces this device reaches, as `personStations` asks them: one never asked says nothing)
+      for (const [ws, owner] of inner.workspaces.owned()) {
+        if (owner !== sub || !workspaceLinked(inner, ws)) continue;
+        for (const s of arr(get(view(inner, ws), "stations"))) {
+          if (typeof s?.id === "string" && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) required.add(s.id);
+        }
+      }
+      const said = new Map<string, Entry[][]>();
+      for (const [address, chains] of wordsOf.get(inner)?.get(sub) ?? []) {
+        const id = address.slice(address.lastIndexOf("/") + 1);
+        said.set(id, [...(said.get(id) ?? []), ...chains]);
+      }
+      return { required: [...required], said };
+    },
     bringBatch: (sub, chain, within) => {
       const asked = personStations(inner, sub);
       const answering = answersOf(
