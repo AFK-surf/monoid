@@ -874,7 +874,11 @@ test("a login a third station hosts and shares with both, a chat of this station
     assert.equal(ofShare(b, share)?.share.borrowed, true, "B borrows it too");
     const plan = await a.moves.scheduler.plan(WS, B);
     assert.deepEqual(plan.items.filter((x) => x.module === "accounts").map((x) => x.id), [], `no item for C's login (${how})`);
-    assert.deepEqual(plan.items.find((x) => x.id === one.key)?.needs.map((n) => n.id), [account], "the chat still names it as its need");
+    assert.deepEqual(plan.items.find((x) => x.id === one.key)?.needs.map((n) => n.id), [], `plan must not expose dangling need ${account} (${how})`);
+    const byKey = new Set(plan.items.map((x) => `${x.module} ${x.id}`));
+    for (const it of plan.items) {
+      for (const n of it.needs) assert.ok(byKey.has(`${n.module} ${n.id}`), `every need in plan must exist in plan.items: ${n.module} ${n.id}`);
+    }
     const hosted = structuredClone(shareOf(c!, "max"));
     const out = how === "all" ? await a.moves.scheduler.move(WS, B, { all: true }) : await a.moves.scheduler.move(WS, B, { module: "chats", item: one.key, withNeeds: true });
     await quiet();

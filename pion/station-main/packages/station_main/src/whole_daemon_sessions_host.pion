@@ -3537,6 +3537,13 @@ fn followed_job_end(read_exit : () -> Option[Int], leader_alive : () -> Bool) ->
   Some(read_exit())
 }
 
+struct PendingJobExit {
+  job_id : String
+  pgid : Int
+  code : Option[Int]
+  ran_ms : Int64
+}
+
 /// Encapsulates the mounted `station_sessions_host::SessionsHostBundle`, `ProcessWorkerTransport`,
 /// `LiveFsWatchHub`, async startup/handover state machine, bulk-pool hooks, and active tables.
 pub struct WholeSessionsHostBridge {
@@ -3602,6 +3609,8 @@ pub struct WholeSessionsHostBridge {
   job_procs_by_id : Map[String, HostedJobProc]
   /// Jobs an earlier station started, followed to their end (`node.follow`).
   followed_jobs : Map[String, FollowedJob]
+  /// Hosted job exits that occurred while `bundle` was detached (`None`); flushed once `bundle` attaches.
+  pending_job_exits : Array[PendingJobExit]
   mut followed_looked_ms : Int64
   mut next_job_ev_local : Int64
   pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
@@ -3720,6 +3729,7 @@ pub fn WholeSessionsHostBridge::new(
     job_procs_by_ev: Map::new(),
     job_procs_by_id: Map::new(),
     followed_jobs: Map::new(),
+    pending_job_exits: [],
     followed_looked_ms: 0L,
     next_job_ev_local: 1L,
     pending_runner_spawns: Map::new(),
@@ -5599,6 +5609,66 @@ fn job_record_to_row_json(j : station_jobs::JobRecord) -> base_codec::Json {
   ])
 }
 
+/// Builds `store.jobsUp` rows aligned 1:1 with Node's `JOBS_UP` (`station/src/store/rows.ts:841`)
+/// and `#jobs` relaunch Pass 1/Pass 2 (`sessions_jobs_live/src/jobs.pion:2607-2860`):
+/// includes `running` jobs (and normalized legacy `stopping`/`queued` rows) plus `exited` services
+/// with `port != null`, emitting full row JSON (`port`, `queued`, `startedAt`, `name`, `pgid`, etc.).
+pub fn build_jobs_up_rows(all : Array[station_jobs::JobRecord]) -> Array[base_codec::Json] {
+  let items : Array[base_codec::Json] = []
+  for i in 0..<all.length() {
+    let j = station_whole::normalize_job_for_sessions_host(all[i])
+    let st_s = job_state_to_str(j.state)
+    let include = st_s == "running" || (st_s == "exited" && j.port is Some(_))
+    if include {
+      let pgid_val = match j.pgid {
+        Some(p) => p
+        None => 0
+      }
+      let pgid_j = match j.pgid {
+        Some(p) => base_codec::json_int(p)
+        None => base_codec::json_null()
+      }
+      let port_j = match j.port {
+        Some(p) => base_codec::json_int(p)
+        None => base_codec::json_null()
+      }
+      let exit_j = match j.exit_code {
+        Some(c) => base_codec::json_int(c)
+        None => base_codec::json_null()
+      }
+      let ended_j = match j.ended_at {
+        Some(t) => base_codec::json_int64(t)
+        None => base_codec::json_null()
+      }
+      items.push(
+        base_codec::json_obj([
+          ("id", base_codec::json_str(j.id)),
+          ("sessionKey", base_codec::json_str(j.session)),
+          ("session", base_codec::json_str(j.session)),
+          ("name", base_codec::json_str(j.name)),
+          ("command", base_codec::json_str(j.command)),
+          ("cwd", base_codec::json_str(j.cwd)),
+          ("port", port_j),
+          ("state", base_codec::json_str(st_s)),
+          ("pid", base_codec::json_int(pgid_val)),
+          ("pgid", pgid_j),
+          ("exitCode", exit_j),
+          ("startedAt", base_codec::json_int64(j.started_at)),
+          ("endedAt", ended_j),
+          ("restarts", base_codec::json_int(j.restarts)),
+          ("log", base_codec::json_str(j.log_path)),
+          ("logPath", base_codec::json_str(j.log_path)),
+          ("watch", base_codec::json_bool(j.watch)),
+          ("queued", base_codec::json_bool(j.queued)),
+          ("screen", base_codec::json_bool(j.screen)),
+          ("small", base_codec::json_bool(j.small)),
+        ]),
+      )
+    }
+  }
+  items
+}
+
 fn build_jobs_host_ports(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -5645,6 +5715,7 @@ fn build_jobs_host_ports(
           None => ()
         }
         let _ = bridge.followed_jobs.remove(jid)
+        let _ = bridge.clear_pending_job_exit(jid)
         reply(Ok(base_codec::json_null()))
         return
       }
@@ -5657,26 +5728,7 @@ fn build_jobs_host_ports(
         return
       }
       if op == "jobsUp" {
-        let items : Array[base_codec::Json] = []
-        let all = st.core.agents.jobs.list(None)
-        for i in 0..<all.length() {
-          let j = all[i]
-          if job_state_to_str(j.state) == "running" {
-            let pgid_val = match j.pgid {
-              Some(p) => p
-              None => 0
-            }
-            items.push(
-              base_codec::json_obj([
-                ("id", base_codec::json_str(j.id)),
-                ("session", base_codec::json_str(j.session)),
-                ("pid", base_codec::json_int(pgid_val)),
-                ("pgid", base_codec::json_int(pgid_val)),
-                ("state", base_codec::json_str("running")),
-              ]),
-            )
-          }
-        }
+        let items = build_jobs_up_rows(st.core.agents.jobs.list(None))
         reply(Ok(base_codec::json_arr(items)))
         return
       }
@@ -5777,9 +5829,10 @@ fn build_jobs_host_ports(
       }
       // `#jobs` counts it running from here: look for its end in `on_tick`, also when it is gone
       // already (that end comes at the first look).
-      // `#jobs` alone follows it: the station's `JobManager` adopted it from SQLite too and would end it
-      // on its own (as `failed` on a non-zero code, with its own notice).
+      // `whole_daemon` passes `adopt_jobs=false` so `JobManager` never adopts or follows jobs;
+      // `unfollow` is kept solely as a defensive no-op.
       let _ = st.core.agents.jobs.unfollow(job_id)
+      let _ = bridge.clear_pending_job_exit(job_id)
       if pgid > 0 && !bridge.job_procs_by_id.contains(job_id) {
         bridge.followed_jobs.set(job_id, FollowedJob::{ pgid: pgid, started_at_ms: started_at, leader_start_ms: leader_start })
       }
@@ -5924,11 +5977,11 @@ fn build_jobs_host_ports(
       }
     },
     notify: fn(
-      _session : String,
-      _text : String,
+      session : String,
+      text : String,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      reply(Ok(base_codec::json_null()))
+      bridge.notify_session(ctx, st, session, text, reply)
     },
     pid_alive: fn(
       pid : Int,
@@ -6043,6 +6096,7 @@ fn build_jobs_host_ports(
           bridge.job_procs_by_ev.set(ev_id, jp)
           bridge.job_procs_by_id.set(job_id, jp)
           let _ = bridge.followed_jobs.remove(job_id)
+          let _ = bridge.clear_pending_job_exit(job_id)
           reply(Ok(base_codec::json_int(pgid)))
         }
         Err(e) => reply(Err(station_sessions_host::RpcError::simple("spawn job failed: " + e)))
@@ -6200,6 +6254,249 @@ pub fn bring_back_download_chunks_with(
   bring_back_download_step(ask_chunk, max_bytes, [], 0, 0L, done)
 }
 
+/// Unpack `RemoteHostPorts.node_call("ask", args)` matching `sessions_remote` `RemoteCtx::ask_k`
+/// (`[station, request]`, `workspace` inside `request.workspace`, fallback `default_ws`), while
+/// keeping backward compatibility with 3-arg `[station, ws, request]` when `args[1]` is a string.
+pub fn unpack_remote_node_ask_args(
+  args : Array[base_codec::Json],
+  default_ws : String,
+) -> (String, String, base_codec::Json) {
+  let peer_id = sh_arg_str(args, 0)
+  if args.length() >= 3 {
+    match args[1] {
+      base_codec::Json::Str(ws_arg) => {
+        let ws = if ws_arg.length() > 0 { ws_arg } else { default_ws }
+        return (peer_id, ws, args[2])
+      }
+      _ => ()
+    }
+  }
+  let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
+  let req_ws = sh_json_str(req, "workspace")
+  let ws = if req_ws.length() > 0 { req_ws } else { default_ws }
+  (peer_id, ws, req)
+}
+
+/// Build `node.cloudState` JSON aligned 1:1 with `mesh/cloud.json` expected by
+/// `sessions_remote/src/remote_source.pion` (`station`, `workspace`, `joined`, `removed_at`, `name`).
+pub fn remote_cloud_state_json(
+  station_id : String,
+  cs : station_cloud::CloudState,
+) -> base_codec::Json {
+  let station_val = if cs.station.length() > 0 { cs.station } else { station_id }
+  let removed_at_j = match cs.removed_at {
+    Some(ts) => base_codec::json_int64(ts)
+    None => base_codec::json_null()
+  }
+  let joined_arr : Array[base_codec::Json] = []
+  for i in 0..<cs.joined.length() {
+    let j = cs.joined[i]
+    joined_arr.push(
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(j.workspace)),
+        ("name", base_codec::json_str(j.name)),
+      ]),
+    )
+  }
+  base_codec::json_obj([
+    ("station", base_codec::json_str(station_val)),
+    ("stationId", base_codec::json_str(station_id)),
+    ("workspace", base_codec::json_str(cs.workspace)),
+    ("name", base_codec::json_str(cs.name)),
+    ("removed_at", removed_at_j),
+    ("joined", base_codec::json_arr(joined_arr)),
+  ])
+}
+
+/// Build `store.getSession` JSON for `#remote` (`remote_source.pion:1466,1500`):
+/// `ws` is the workspace ID (`String | null`) and `workspace` is the session workspace directory path.
+pub fn remote_session_row_json(row : station_store::SessionRow) -> base_codec::Json {
+  let ws_j = match row.ws {
+    Some(w) => base_codec::json_str(w)
+    None => base_codec::json_null()
+  }
+  base_codec::json_obj([
+    ("key", base_codec::json_str(row.key)),
+    ("workspace", base_codec::json_str(row.workspace)),
+    ("ws", ws_j),
+  ])
+}
+
+/// Resolve workspace for outbound `node.ask` when neither 3-arg `ws` nor `request.workspace` is set:
+/// search all `CloudRoster` memberships (home + joined peers and rigs) by `peer_id` before falling
+/// back to `default_ws` (1:1 with Node `bus.ask` `workspaceFor`).
+pub fn resolve_remote_ask_workspace(
+  roster : station_mesh::CloudRoster,
+  peer_id : String,
+  req_ws : String,
+  default_ws : String,
+) -> String {
+  if req_ws.length() > 0 {
+    return req_ws
+  }
+  if peer_id.length() > 0 {
+    for i in 0..<roster.memberships.length() {
+      let m = roster.memberships[i]
+      if station_mesh::CloudRoster::has_peer(m, peer_id) {
+        return m.workspace
+      }
+      for ri in 0..<m.rigs.length() {
+        if m.rigs[ri].id == peer_id {
+          return m.workspace
+        }
+      }
+      for ri in 0..<m.rigs_named.length() {
+        if m.rigs_named[ri].id == peer_id {
+          return m.workspace
+        }
+      }
+    }
+  }
+  default_ws
+}
+
+/// Local peer roster JSON for `node.ask("", { method: "peers", workspace })` (`remote_source.pion:1296`),
+/// reusing `station_mesh::roster_json` and appending `rigs` / `rigsWaiting` (1:1 with Node `peer.ts:434-440`).
+pub fn remote_local_peers_json_for_roster(
+  roster : station_mesh::CloudRoster,
+  req_ws : String,
+) -> base_codec::Json {
+  let ws_opt : Option[String] = if req_ws.length() > 0 { Some(req_ws) } else { None }
+  let base = station_mesh::roster_json(roster, ws_opt)
+  let listed_ws = sh_json_str(base, "workspace")
+  if listed_ws.length() == 0 {
+    return base
+  }
+  let m = match roster.membership(listed_ws) {
+    Some(mem) => mem
+    None => return base
+  }
+  let rigs_arr : Array[base_codec::Json] = []
+  for i in 0..<m.rigs.length() {
+    rigs_arr.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(m.rigs[i].id)),
+        ("name", base_codec::json_str(m.rigs[i].name)),
+      ]),
+    )
+  }
+  let waiting_arr : Array[base_codec::Json] = []
+  for i in 0..<m.rigs_named.length() {
+    let cand = m.rigs_named[i]
+    let mut admitted = false
+    for j in 0..<m.rigs.length() {
+      if m.rigs[j].id == cand.id {
+        admitted = true
+        break
+      }
+    }
+    if !admitted {
+      waiting_arr.push(
+        base_codec::json_obj([
+          ("id", base_codec::json_str(cand.id)),
+          ("name", base_codec::json_str(cand.name)),
+        ]),
+      )
+    }
+  }
+  if rigs_arr.length() == 0 && waiting_arr.length() == 0 {
+    return base
+  }
+  let fields : Array[(String, base_codec::Json)] = match base {
+    base_codec::Json::Obj(pairs) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for i in 0..<pairs.length() {
+        copy.push(pairs[i])
+      }
+      copy
+    }
+    _ => []
+  }
+  if rigs_arr.length() > 0 {
+    fields.push(("rigs", base_codec::json_arr(rigs_arr)))
+  }
+  if waiting_arr.length() > 0 {
+    fields.push(("rigsWaiting", base_codec::json_arr(waiting_arr)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// Core session-notification dispatcher shared by `JobsHostPorts.notify` and `RemoteHostPorts.node_call("notify")`
+/// (1:1 with Node `hub.notify(key, text)` in `station/src/sessions/hub.ts:2320-2324`).
+pub fn dispatch_session_notify_with(
+  closed : Bool,
+  session_key : String,
+  text : String,
+  lookup_runtime : (String) -> Result[Option[String], String],
+  deliver : (String, String, String) -> Result[Unit, station_sessions_host::RpcError],
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  if closed {
+    reply(Err(station_sessions_host::RpcError::actor_closed()))
+    return
+  }
+  if session_key.length() == 0 {
+    reply(Err(station_sessions_host::RpcError::simple("unknown session ")))
+    return
+  }
+  match lookup_runtime(session_key) {
+    Ok(Some(runtime)) => {
+      match deliver(session_key, runtime, text) {
+        Ok(_) => reply(Ok(base_codec::json_null()))
+        Err(e) => reply(Err(e))
+      }
+    }
+    Ok(None) => reply(Err(station_sessions_host::RpcError::simple("unknown session " + session_key)))
+    Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
+  }
+}
+
+/// Deliver a `via="station"` notice to `session_key`'s actor via `ActorsHost::actor_notify`.
+pub fn WholeSessionsHostBridge::notify_session(
+  self : WholeSessionsHostBridge,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  session_key : String,
+  text : String,
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  // Only gate on `fail_stopped` (not `db_writes_blocked`): `notify_session` only reads `get_session`
+  // and sends `actor_notify` to the `--sessions` worker, so handover windows must not drop remote
+  // task completion notices.
+  dispatch_session_notify_with(
+    self.fail_stopped,
+    session_key,
+    text,
+    fn(key : String) -> Result[Option[String], String] {
+      match st.core.store.require_open() {
+        Ok(sdb) => {
+          match sdb.get_session(key) {
+            Ok(Some(row)) => Ok(Some(row.runtime))
+            Ok(None) => Ok(None)
+            Err(e) => Err("get_session failed: " + e.message)
+          }
+        }
+        Err(e) => Err(e)
+      }
+    },
+    fn(key : String, runtime : String, msg : String) -> Result[Unit, station_sessions_host::RpcError] {
+      match (self.bundle, self.ensure_actor(ctx, st, key, runtime)) {
+        (Some(b), Some(actor)) => {
+          let _ = b.actors.actor_notify(actor, msg, fn(res : Result[base_codec::Json, String]) -> Unit {
+            match res {
+              Err(e) => ctx.log("[sessions-host] actor_notify failed for " + key + ": " + e)
+              Ok(_) => ()
+            }
+          })
+          Ok(())
+        }
+        _ => Err(station_sessions_host::RpcError::actor_closed())
+      }
+    },
+    reply,
+  )
+}
+
 fn build_remote_host_ports(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -6241,20 +6538,7 @@ fn build_remote_host_ports(
         match st.core.store.require_open() {
           Ok(sdb) => {
             match sdb.get_session(key) {
-              Ok(Some(row)) => {
-                let ws_str = match row.ws {
-                  Some(w) => w
-                  None => ""
-                }
-                reply(
-                  Ok(
-                    base_codec::json_obj([
-                      ("key", base_codec::json_str(row.key)),
-                      ("workspace", base_codec::json_str(ws_str)),
-                    ]),
-                  ),
-                )
-              }
+              Ok(Some(row)) => reply(Ok(remote_session_row_json(row)))
               _ => reply(Ok(base_codec::json_null()))
             }
           }
@@ -6400,14 +6684,19 @@ fn build_remote_host_ports(
       args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      if bridge.fail_stopped || bridge.db_writes_blocked {
+      if bridge.fail_stopped || (bridge.db_writes_blocked && op != "notify") {
         reply(Err(station_sessions_host::RpcError::actor_closed()))
         return
       }
       if op == "ask" {
-        let peer_id = sh_arg_str(args, 0)
-        let ws = sh_arg_str(args, 1, st.core.config.home_workspace)
-        let req = if args.length() > 2 { args[2] } else { base_codec::json_obj([]) }
+        let now_s = (host_shim::wall_ms() / 1000L).to_double()
+        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+        let (peer_id, explicit_ws, req) = unpack_remote_node_ask_args(args, "")
+        if peer_id.length() == 0 && sh_json_str(req, "method") == "peers" {
+          reply(Ok(remote_local_peers_json_for_roster(roster, sh_json_str(req, "workspace"))))
+          return
+        }
+        let ws = resolve_remote_ask_workspace(roster, peer_id, explicit_ws, st.core.config.home_workspace)
         let _ = ctx.ask_peer_rpc(peer_id, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
           match res {
             Ok(v) => reply(Ok(v))
@@ -6418,16 +6707,7 @@ fn build_remote_host_ports(
       }
       if op == "cloudState" {
         match ctx.cloud.state {
-          Some(cs) => {
-            reply(
-              Ok(
-                base_codec::json_obj([
-                  ("stationId", base_codec::json_str(ctx.station_key.id)),
-                  ("name", base_codec::json_str(cs.name)),
-                ]),
-              ),
-            )
-          }
+          Some(cs) => reply(Ok(remote_cloud_state_json(ctx.station_key.id, cs)))
           None => reply(Ok(base_codec::json_null()))
         }
         return
@@ -6478,8 +6758,15 @@ fn build_remote_host_ports(
         reply(Ok(base_codec::json_arr(arr)))
         return
       }
+      if op == "remoteSandboxes" {
+        reply(Ok(base_codec::json_arr([])))
+        return
+      }
       if op == "diskLow" {
-        let low = match station_ops::disk_space(bridge.data_dir) {
+        let dir_arg = sh_arg_str(args, 0, bridge.data_dir)
+        let check_dir = if dir_arg.length() > 0 { dir_arg } else { bridge.data_dir }
+        // Uses Pion's unified disk_low threshold: min(20 GiB, total / 10).
+        let low = match station_ops::disk_space(check_dir) {
           Some(ds) => ds.free < station_ops::disk_low(ds.total)
           None => false
         }
@@ -6709,8 +6996,14 @@ fn build_remote_host_ports(
         )
         return
       }
-      if op == "ensureIdentity" || op == "notify" {
+      if op == "ensureIdentity" {
         reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "notify" {
+        let session = sh_arg_str(args, 0)
+        let text = sh_arg_str(args, 1)
+        bridge.notify_session(ctx, st, session, text, reply)
         return
       }
       if op == "resolve" {
@@ -7497,7 +7790,13 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
     }
   }
 
-  let io = station_sessions_host::ProcIoPort::live(self.worker_ev_id, self.data_dir)
+  // Shutdown-only bounded wait (`pump_one` on monotonic clock, matching `managed_mcp.drain_kills_with_hub`:
+  // no busy-spin, bounded re-entrancy into `deferred_sys`).
+  let io = station_sessions_host::ProcIoPort::live(
+    self.worker_ev_id,
+    self.data_dir,
+    wait_step=Some(fn(ms : Int64) -> Unit { let _ = ctx.edge_hub.pump_one(ms) }),
+  )
   let transport = station_sessions_host::ProcessWorkerTransport::new(self.binary_path, self.data_dir, self.os, io)
   let live_hub = station_sessions_host::LiveFsWatchHub::new_with(
     SESSIONS_LIVE_WATCH_EV_BASE,
@@ -10820,34 +11119,161 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
   false
 }
 
-/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`).
+/// Removes any queued `pending_job_exits` entries for `job_id` (called on `store.jobEnded`,
+/// `node.spawn`, and `node.follow` so a stale exit is never flushed to a newer run of the same ID).
+pub fn WholeSessionsHostBridge::clear_pending_job_exit(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+) -> Int {
+  if self.pending_job_exits.length() == 0 {
+    return 0
+  }
+  let keep : Array[PendingJobExit] = []
+  let mut removed = 0
+  for i in 0..<self.pending_job_exits.length() {
+    let pe = self.pending_job_exits[i]
+    if pe.job_id == job_id {
+      removed = removed + 1
+    } else {
+      keep.push(pe)
+    }
+  }
+  if removed > 0 {
+    self.pending_job_exits.clear()
+    for i in 0..<keep.length() {
+      self.pending_job_exits.push(keep[i])
+    }
+  }
+  removed
+}
+
+/// Forwards an admin API job stop (`hub.job.stop` / `hub.session.jobs.delete`) to `#jobs`.
+pub fn WholeSessionsHostBridge::stop_job(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+) -> Result[Unit, String] {
+  match self.bundle {
+    Some(b) => {
+      if b.jobs.stop(job_id, fn(_r : Result[base_codec::Json, String]) -> Unit { () }) > 0 {
+        Ok(())
+      } else {
+        Err("sessions host jobs channel closed")
+      }
+    }
+    None => Err("sessions host not ready")
+  }
+}
+
+/// Injectable core of `end_hosted_job`: drops maps, invokes `close_child`, and either notifies
+/// `#jobs` (`exited`) or queues into `pending_job_exits` when `bundle` is detached / closed.
+pub fn WholeSessionsHostBridge::end_hosted_job_with(
+  self : WholeSessionsHostBridge,
+  jp : HostedJobProc,
+  code : Option[Int],
+  ran_ms : Int64,
+  close_child : (station_sys::ChildProcess) -> Bool,
+) -> Unit {
+  let _ = self.job_procs_by_ev.remove(jp.ev_id)
+  let _ = self.job_procs_by_id.remove(jp.job_id)
+  let _ = close_child(jp.child)
+  if !self.tell_job_exited(jp.job_id, jp.pgid, code, ran_ms) {
+    self.pending_job_exits.push(PendingJobExit::{
+      job_id: jp.job_id,
+      pgid: jp.pgid,
+      code: code,
+      ran_ms: ran_ms,
+    })
+  }
+}
+
+/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`), or queues the exit for retry
+/// if `self.bundle` is currently detached (`None`) or the jobs host is closed.
 fn WholeSessionsHostBridge::end_hosted_job(
   self : WholeSessionsHostBridge,
   jp : HostedJobProc,
   code : Option[Int],
   ran_ms : Int64,
 ) -> Unit {
-  let _ = self.job_procs_by_ev.remove(jp.ev_id)
-  let _ = self.job_procs_by_id.remove(jp.job_id)
-  let _ = jp.child.close()
-  self.tell_job_exited(jp.job_id, jp.pgid, code, ran_ms)
+  self.end_hosted_job_with(jp, code, ran_ms, fn(c : station_sys::ChildProcess) -> Bool { c.close() })
 }
 
+/// Dispatches `jobs.exited` when `self.bundle` is attached and the jobs host accepts the call
+/// (`call_id > 0`). Returns `false` when `bundle == None` or the jobs host / transport is closed.
 fn WholeSessionsHostBridge::tell_job_exited(
   self : WholeSessionsHostBridge,
   job_id : String,
   pgid : Int,
   code : Option[Int],
   ran_ms : Int64,
-) -> Unit {
+) -> Bool {
   match self.bundle {
     Some(b) => {
-      let _ = b.jobs.exited(job_id, Some(pgid), code, ran_ms, fn(_r : Result[base_codec::Json, String]) -> Unit {
+      b.jobs.exited(job_id, Some(pgid), code, ran_ms, fn(_r : Result[base_codec::Json, String]) -> Unit {
         ()
-      })
+      }) > 0
     }
-    None => ()
+    None => false
   }
+}
+
+/// Flushes queued hosted-job exits and polls `followed_jobs` ONLY when `has_bundle` is `true`.
+/// Entries are retained when `bundle == None` or when `tell_exited` returns `false` (jobs host
+/// closed), and `followed_looked_ms` is only advanced when a poll actually runs.
+pub fn WholeSessionsHostBridge::tick_followed_jobs_with(
+  self : WholeSessionsHostBridge,
+  has_bundle : Bool,
+  now_ms : Int64,
+  wall_ms : Int64,
+  read_exit : (String) -> Option[Int],
+  leader_alive : (FollowedJob) -> Bool,
+  tell_exited : (String, Int, Option[Int], Int64) -> Bool,
+) -> Int {
+  if !has_bundle {
+    return 0
+  }
+  let mut reported = 0
+  if self.pending_job_exits.length() > 0 {
+    let keep : Array[PendingJobExit] = []
+    for i in 0..<self.pending_job_exits.length() {
+      let pe = self.pending_job_exits[i]
+      if tell_exited(pe.job_id, pe.pgid, pe.code, pe.ran_ms) {
+        reported = reported + 1
+      } else {
+        keep.push(pe)
+      }
+    }
+    self.pending_job_exits.clear()
+    for i in 0..<keep.length() {
+      self.pending_job_exits.push(keep[i])
+    }
+  }
+  // timer: a followed leader is not this station's child, so its end has no event (`jobs.ts` `FOLLOW_LOOK_MS`).
+  if self.followed_jobs.length() == 0 || now_ms - self.followed_looked_ms < FOLLOWED_JOB_LOOK_MS {
+    return reported
+  }
+  self.followed_looked_ms = now_ms
+  let ids = self.followed_jobs.keys()
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    let fj = match self.followed_jobs.get(id) {
+      Some(f) => f
+      None => continue
+    }
+    let end = followed_job_end(fn() -> Option[Int] { read_exit(id) }, fn() -> Bool {
+      leader_alive(fj)
+    })
+    match end {
+      Some(code) => {
+        let ran = wall_ms - fj.started_at_ms
+        if tell_exited(id, fj.pgid, code, if ran < 0L { 0L } else { ran }) {
+          let _ = self.followed_jobs.remove(id)
+          reported = reported + 1
+        }
+      }
+      None => ()
+    }
+  }
+  reported
 }
 
 /// Ends piped jobs whose pipes stayed open past `HOSTED_JOB_DRAIN_MS` after their leader exited, and
@@ -10870,32 +11296,22 @@ fn WholeSessionsHostBridge::tick_jobs(
       None => ()
     }
   }
-  // timer: a followed leader is not this station's child, so its end has no event (`jobs.ts` `FOLLOW_LOOK_MS`).
-  if self.followed_jobs.length() == 0 || now_ms - self.followed_looked_ms < FOLLOWED_JOB_LOOK_MS {
-    return
-  }
-  self.followed_looked_ms = now_ms
-  let ids = self.followed_jobs.keys()
-  for i in 0..<ids.length() {
-    let id = ids[i]
-    let fj = match self.followed_jobs.get(id) {
-      Some(f) => f
-      None => continue
-    }
-    let end = followed_job_end(fn() -> Option[Int] { st.core.agents.jobs.read_exit_file(id) }, fn() -> Bool {
-      followed_leader_alive(fj, station_sys::proc_kill_is_esrch(station_sys::proc_kill(fj.pgid, 0, false)), station_sys::proc_start_time_ms(
-        fj.pgid,
-      ))
-    })
-    match end {
-      Some(code) => {
-        let _ = self.followed_jobs.remove(id)
-        let ran = wall_ms - fj.started_at_ms
-        self.tell_job_exited(id, fj.pgid, code, if ran < 0L { 0L } else { ran })
-      }
-      None => ()
-    }
-  }
+  let _ = self.tick_followed_jobs_with(
+    self.bundle is Some(_),
+    now_ms,
+    wall_ms,
+    fn(id : String) -> Option[Int] { st.core.agents.jobs.read_exit_file(id) },
+    fn(fj : FollowedJob) -> Bool {
+      followed_leader_alive(
+        fj,
+        station_sys::proc_kill_is_esrch(station_sys::proc_kill(fj.pgid, 0, false)),
+        station_sys::proc_start_time_ms(fj.pgid),
+      )
+    },
+    fn(id : String, pgid : Int, code : Option[Int], ran_ms : Int64) -> Bool {
+      self.tell_job_exited(id, pgid, code, ran_ms)
+    },
+  )
 }
 
 /// Drive async state machine deadlines, outbox pumping, worker timers, `/mcp` deadlines, and `RemoteBulkQueue`.
@@ -11391,7 +11807,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     return station_http::HandlerAction::Defer
   }
   if tool == "station_task" || tool == "station_file" {
-    let _ = b.remote.tool(sess_key, tool, args, fn(res : Result[base_codec::Json, String]) -> Unit {
+    let _ = b.remote.tool(tool, sess_key, args, fn(res : Result[base_codec::Json, String]) -> Unit {
       match res {
         Ok(v) => reply_tool(base_codec::json_stringify(v), false, 200)
         Err(e) => reply_tool(e, true, 200)
@@ -13858,6 +14274,16 @@ pub fn WholeSessionsHostBridge::shutdown(
     }
     None => ()
   }
+  // Always ensure the underlying worker transport is closed & reaped even if shutdown occurred
+  // before `bundle` was attached (`ProcessWorkerTransport::close` is idempotent).
+  match self.transport {
+    Some(t) => {
+      if !t.is_closed() {
+        t.close()
+      }
+    }
+    None => ()
+  }
   self.mcp_state_writes_by_conn.clear()
   // Always detach `#jobs` handles without killing process groups!
   let evs = self.job_procs_by_ev.keys()
@@ -13872,6 +14298,7 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.job_procs_by_ev.clear()
   self.job_procs_by_id.clear()
   self.followed_jobs.clear()
+  self.pending_job_exits.clear()
   self.actors_by_key.clear()
 }
 

@@ -1086,6 +1086,87 @@ pub fn WholeStore::flush_host_workload(self : WholeStore, up_to_ms : Int64) -> B
   false
 }
 
+/// Normalize a persisted SQLite `JobRecord` for passive `#jobs` catalog hydration, always returning
+/// a fresh copy without mutating `rec` in place:
+/// - `Stopping` with a live `pgid > 0` normalizes to `Running` so `#jobs` Pass 1 follows/ends it;
+///   `Stopping` with `pgid == None` (or `<= 0`) normalizes to `Stopped` so it is never mistakenly restarted.
+/// - `Queued` port services normalize to `Exited` (with `port`) for `#jobs` Pass 2; other `Queued`
+///   rows normalize to `Running` with `queued = true` for Pass 3 `start_next_k`.
+pub fn normalize_job_for_sessions_host(rec : station_jobs::JobRecord) -> station_jobs::JobRecord {
+  let is_remote = rec.session.starts_with("remote:") || rec.id.starts_with("remote_")
+  let (next_state, next_queued) = match rec.state {
+    station_jobs::JobState::Stopping => {
+      let has_pgid = match rec.pgid {
+        Some(pg) => pg > 0
+        None => false
+      }
+      if has_pgid {
+        (station_jobs::JobState::Running, rec.queued)
+      } else {
+        (station_jobs::JobState::Stopped, false)
+      }
+    }
+    station_jobs::JobState::Queued => {
+      if rec.port is Some(_) && !is_remote {
+        (station_jobs::JobState::Exited, false)
+      } else {
+        (station_jobs::JobState::Running, true)
+      }
+    }
+    other => (other, rec.queued)
+  }
+  station_jobs::JobRecord::{
+    id: rec.id,
+    session: rec.session,
+    name: rec.name,
+    command: rec.command,
+    cwd: rec.cwd,
+    port: rec.port,
+    token: rec.token,
+    state: next_state,
+    pgid: rec.pgid,
+    start_time_ms: rec.start_time_ms,
+    exit_code: rec.exit_code,
+    started_at: rec.started_at,
+    ended_at: rec.ended_at,
+    restarts: rec.restarts,
+    log_path: rec.log_path,
+    watch: rec.watch,
+    queued: next_queued,
+    screen: rec.screen,
+    small: rec.small,
+    ran_at: rec.ran_at,
+    notices: rec.notices,
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+}
+
+/// Hydrate persisted active jobs from SQLite `jobs` into `JobManager` as passive catalog records
+/// without adopting/following/reconciling their process lifecycles. Used in whole mode where
+/// `station_sessions_host` (`#jobs`) is the sole job lifecycle owner.
+pub fn WholeStore::load_active_jobs(
+  self : WholeStore,
+  jobs : station_jobs::JobManager,
+) -> Result[Int, String] {
+  let st = match self.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let running = match station_store::list_adoptable_jobs(st.db) {
+    Ok(rows) => rows
+    Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
+  }
+  let mut count = 0
+  for i in 0..<running.length() {
+    let jrec = normalize_job_for_sessions_host(job_record_from_store(running[i]))
+    if jobs.load_from_store(jrec) {
+      count = count + 1
+    }
+  }
+  Ok(count)
+}
+
 /// Adopt all running jobs persisted in SQLite `jobs` into `JobManager` on startup/restart.
 pub fn WholeStore::adopt_active_jobs(
   self : WholeStore,

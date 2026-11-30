@@ -1,6 +1,6 @@
 ---
 name: stillfail-chats
-description: Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy. Read it before using any of these.
+description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy. Read it before using any of these."
 ---
 
 # Other chats, agents and services
@@ -25,6 +25,7 @@ description: Work across chats and services: read another chat by its link, writ
 - slack_api and feishu_api call those APIs as your bot (a Feishu message still goes with chat_post; a still.fail chat's slack_api is the station's Slack bot). slack_api cannot write in another session's thread; a new thread it writes in becomes one of your conversations.
 - In a Feishu conversation, chat_post with `reply_to=<a message's ts>` posts under that message, in its thread (in a thread already, in that thread); without it the post goes where the conversation is (in a group outside thread mode, to the whole group). Choose for each post: answering one person or a side question belongs under their message; what the whole group needs to see goes to the group.
 - A Feishu group with no conversation of yours yet (one feishu_api `POST /open-apis/im/v1/chats` made, or one your bot is in): chat_post with `to="oc_…"` posts the first message there (files and a card too) and makes its thread one of your conversations; its answer names the `oc_…/…` address to use from then on.
+- A Feishu user you want to message directly (even if they have never chatted with the bot): chat_post with `to="ou_…"` (open_id) or `to="alice@example.com"` (resolved via `contact/v3/users/batch_get_id`). When the Feishu connect has `directThreads` on, the new DM thread joins your session; when `directThreads` is off (flat DM window), the message is recorded as a cross-session note without interrupting or taking over their DM, and if they reply their own DM session sees your message with a link back to your chat and replies via `session_send`.
 - People who tell you to stop following a thread (stop watching, 别跟了): say in a sentence that you leave it and a mention brings you back, then chat_leave it. Mentioned there again, read what was said meanwhile with chat_history.
 - Slack and Feishu show options and text cards. Feishu has no login cards: post the login's link alone there. In
   Slack, a login on this station that takes a pasted code or a device code goes as a login card with its link; any

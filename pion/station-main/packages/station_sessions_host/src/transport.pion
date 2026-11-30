@@ -316,6 +316,12 @@ pub struct WorkerTransport {
 // 3. `ProcessWorkerTransport` (Production & G3)
 // ---------------------------------------------------------------------------
 
+/// Bounded wait budgets when closing/killing the `--sessions` worker so it finishes closing
+/// `stillfail.db` (and WAL checkpoint) before the daemon exits.
+pub let WORKER_CLOSE_GRACE_MS : Int64 = 1000L
+pub let WORKER_CLOSE_KILL_WAIT_MS : Int64 = 500L
+pub let WORKER_CLOSE_POLL_STEP_MS : Int64 = 10L
+
 /// Low-level child-process I/O capability (production uses `station_sys`; unit tests inject fakes).
 pub struct ProcIoPort {
   pub spawn_proc : (String, Array[String]) -> Result[Int64, String]
@@ -326,10 +332,22 @@ pub struct ProcIoPort {
   pub close_stdin : (Int64) -> Bool
   pub kill_tree : (Int64) -> Int
   pub close_handle : (Int64) -> Bool
+  /// Returns `true` while the child process handle has not yet exited (`sts_proc_kill_handle(h, SIG_PROBE, 0) == 0`).
+  pub is_alive : (Int64) -> Bool
+  /// Bounded sleep / event-loop wait step (ms) used while waiting for the child to exit on shutdown.
+  pub wait_step : (Int64) -> Unit
   pub now_ms : () -> Int64
 }
 
-pub fn ProcIoPort::live(event_id : Int64, cwd : String = "") -> ProcIoPort {
+pub fn ProcIoPort::live(
+  event_id : Int64,
+  cwd : String = "",
+  wait_step : Option[(Int64) -> Unit] = None,
+) -> ProcIoPort {
+  let step_fn = match wait_step {
+    Some(f) => f
+    None => fn(ms : Int64) -> Unit { let _ = host_shim::wait(ms) }
+  }
   ProcIoPort::{
     spawn_proc: fn(program : String, args : Array[String]) -> Result[Int64, String] {
       let opts = station_sys::SpawnOptions::{
@@ -372,7 +390,12 @@ pub fn ProcIoPort::live(event_id : Int64, cwd : String = "") -> ProcIoPort {
       let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
       child.close()
     },
-    now_ms: host_shim::wall_ms,
+    is_alive: fn(handle : Int64) -> Bool {
+      let child = station_sys::ChildProcess::{ handle: handle, pid: 0 }
+      child.kill(station_sys::SIG_PROBE, false) == 0
+    },
+    wait_step: step_fn,
+    now_ms: host_shim::now_ms,
   }
 }
 
@@ -675,6 +698,25 @@ impl SessionsWorkerTransport for ProcessWorkerTransport {
     match self.handle {
       Some(h) => {
         let _ = (self.io.close_stdin)(h)
+        if !self.exited {
+          // Bounded graceful wait for `--sessions` worker to see stdin EOF, close `stillfail.db`,
+          // and exit before the daemon returns (prevents post-exit `SQLITE_BUSY` races).
+          // Shutdown-only bounded wait (`wait_step` uses monotonic clock + `EdgeMuxHub::pump_one`,
+          // matching `managed_mcp.drain_kills_with_hub`: no busy-spin, bounded re-entrancy).
+          // timer: bounded graceful wait for --sessions worker exit on shutdown (<= WORKER_CLOSE_GRACE_MS)
+          let grace_deadline = (self.io.now_ms)() + WORKER_CLOSE_GRACE_MS
+          while !self.exited && (self.io.is_alive)(h) && (self.io.now_ms)() < grace_deadline {
+            (self.io.wait_step)(WORKER_CLOSE_POLL_STEP_MS)
+          }
+          if !self.exited && (self.io.is_alive)(h) {
+            let _ = (self.io.kill_tree)(h)
+            // timer: bounded post-SIGKILL exit confirmation wait (<= WORKER_CLOSE_KILL_WAIT_MS)
+            let kill_deadline = (self.io.now_ms)() + WORKER_CLOSE_KILL_WAIT_MS
+            while !self.exited && (self.io.is_alive)(h) && (self.io.now_ms)() < kill_deadline {
+              (self.io.wait_step)(WORKER_CLOSE_POLL_STEP_MS)
+            }
+          }
+        }
         let _ = (self.io.close_handle)(h)
         self.handle = None
       }
@@ -688,6 +730,13 @@ impl SessionsWorkerTransport for ProcessWorkerTransport {
     match self.handle {
       Some(h) => {
         let _ = (self.io.kill_tree)(h)
+        if !self.exited {
+          // timer: bounded post-SIGKILL exit confirmation wait (<= WORKER_CLOSE_KILL_WAIT_MS)
+          let kill_deadline = (self.io.now_ms)() + WORKER_CLOSE_KILL_WAIT_MS
+          while !self.exited && (self.io.is_alive)(h) && (self.io.now_ms)() < kill_deadline {
+            (self.io.wait_step)(WORKER_CLOSE_POLL_STEP_MS)
+          }
+        }
         let _ = (self.io.close_handle)(h)
         self.handle = None
       }

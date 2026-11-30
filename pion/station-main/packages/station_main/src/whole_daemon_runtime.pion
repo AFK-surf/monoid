@@ -373,7 +373,7 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       if st.secret_runs.handle_sys_event(st.mcp_srv, st.mcp_cb, ctx.mux_role, ev_id, sev, host_shim::wall_ms()) {
         return
       }
-      let _ = st.core.agents.jobs.handle_sys_event(ev_id, sev, host_shim::wall_ms())
+      // Whole mode runs all jobs exclusively through `station_sessions_host` (`#jobs`, `EventDomain::SessionsJobs`).
     }
     None => ()
   }
@@ -525,8 +525,9 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       w17e4d_tick(ctx, st, now)
       replica_daemon_tick(ctx, st, now, wall)
       st.secret_runs.tick(st.mcp_srv, st.mcp_cb, ctx.mux_role, now, wall)
-      let _ = st.core.agents.jobs.poll_followed(wall)
-      if ctx.is_role_ready() && st.core.agents.config.mcp_port > 0 {
+      // Whole mode delegates all job lifecycle tracking (`poll_followed`, stops, restarts, and remote task
+      // queue draining) exclusively to `#jobs` + `#remote`; never spawn via legacy `JobManager::start`.
+      if st.core.manage_jobs && ctx.is_role_ready() && st.core.agents.config.mcp_port > 0 {
         let _ = st.core.remote.drain_queue(wall)
       }
       let _ = st.devices.tick_expiry(now, wall)

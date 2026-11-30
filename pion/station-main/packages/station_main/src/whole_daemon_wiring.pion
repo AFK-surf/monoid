@@ -777,6 +777,7 @@ pub fn wire_whole_core_runtime_hooks(
   core.api.hooks.on_session_retry = None
   core.api.hooks.on_session_compact = None
   core.api.hooks.on_session_evict = None
+  core.api.hooks.on_job_stop = None
   core.api.hooks.on_session_warm = None
   core.api.hooks.on_session_reassign = None
   core.api.hooks.on_session_cancel_retry = None

@@ -5771,30 +5771,53 @@ fn WholeAgents::build_domain_handlers(
                 let skills_dir = nodepath::join(sep, [ws_home, "skills"])
                 match station_sys::read_dir(skills_dir) {
                   Some(names) => {
-                    let hits : Array[base_codec::Json] = []
-                    let mut more = false
+                    let sub_tokens = station_api::skill_sub_tokens(words)
+                    let ex_words = station_api::skill_excerpt_words(words, sub_tokens)
+                    let scored : Array[(Int, String, String)] = []
                     for i in 0..<names.length() {
                       let sname = names[i]
                       if !is_safe_skill_component(sname) { continue }
                       match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
                         Some((text, _)) => {
-                          if station_api::has_all_terms(sname + " " + text, words) {
-                            if hits.length() >= limit {
-                              more = true
-                              break
-                            }
-                            let hj = base_codec::json_obj([
-                              ("kind", base_codec::json_str("skill")),
-                              ("title", base_codec::json_str(sname)),
-                              ("skill", base_codec::json_str(sname)),
-                              ("text", base_codec::json_str(station_api::make_excerpt(text, words))),
-                            ])
-                            hits.push(hj)
-                            flat_hits.push(hj)
+                          let desc = station_api::skill_front_description(text)
+                          let sc = station_api::skill_match_score(sname, desc, text, words, sub_tokens)
+                          if sc > 0 {
+                            scored.push((sc, sname, text))
                           }
                         }
                         None => ()
                       }
+                    }
+                    // Sort scored skills by score DESC, then skill name ASC.
+                    let mut si = 1
+                    while si < scored.length() {
+                      let cur = scored[si]
+                      let mut pos = si
+                      while pos > 0 {
+                        let prev = scored[pos - 1]
+                        if cur.0 > prev.0 || (cur.0 == prev.0 && cur.1 < prev.1) {
+                          scored[pos] = prev
+                          pos = pos - 1
+                        } else {
+                          break
+                        }
+                      }
+                      scored[pos] = cur
+                      si = si + 1
+                    }
+                    let hits : Array[base_codec::Json] = []
+                    let more = scored.length() > limit
+                    let take = if more { limit } else { scored.length() }
+                    for i in 0..<take {
+                      let (_, sname, text) = scored[i]
+                      let hj = base_codec::json_obj([
+                        ("kind", base_codec::json_str("skill")),
+                        ("title", base_codec::json_str(sname)),
+                        ("skill", base_codec::json_str(sname)),
+                        ("text", base_codec::json_str(station_api::make_excerpt(text, ex_words))),
+                      ])
+                      hits.push(hj)
+                      flat_hits.push(hj)
                     }
                     if hits.length() > 0 {
                       groups.push(base_codec::json_obj([("kind", base_codec::json_str("skill")), ("hits", base_codec::json_arr(hits)), ("more", base_codec::json_bool(more))]))
@@ -5864,11 +5887,21 @@ fn WholeAgents::build_domain_handlers(
       }
     }
 
-    // If `station` was omitted and remote workspace peers are wired, fan out asynchronously across all stations.
+    // If `station` was omitted and remote workspace peers are wired, fan out asynchronously across all stations
+    // for non-synced kinds (skills and memory are workspace-synced across stations).
     if search_station_arg.is_none() {
-      match mcp_handle_search_cross(self, session, caller_ws, q, kinds, limit, None, fn() { groups }) {
-        Some(r) => return r
-        None => ()
+      let remote_kinds : Array[String] = []
+      for ki in 0..<kinds.length() {
+        let k = kinds[ki]
+        if k != "skill" && k != "memory" {
+          remote_kinds.push(k)
+        }
+      }
+      if remote_kinds.length() > 0 {
+        match mcp_handle_search_cross(self, session, caller_ws, q, remote_kinds, limit, None, fn() { groups }) {
+          Some(r) => return r
+          None => ()
+        }
       }
     }
 

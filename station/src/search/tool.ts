@@ -16,6 +16,9 @@ const SHOWN = 5;
 const TEXT_CHARS = 200;
 
 const KINDS = ["chat", "message", "history", "job", "skill", "memory", "profile", "file"];
+/// Kinds kept level across every station of a workspace (`share/memory.ts`): searched on this station alone unless
+/// the caller names another station explicitly, avoiding duplicate hits and slow peer waits.
+const SYNCED_KINDS = new Set(["skill", "memory"]);
 
 export type SearchDeps = {
   search: Search;
@@ -117,7 +120,12 @@ export function searchTools(deps: SearchDeps): Tool[] {
           // In no workspace's mesh yet: this station alone.
         }
         if (!stations.some((s) => s.here)) stations.unshift({ id: "", name: "this station", here: true });
-        const chosen = only === "" ? stations : stations.filter((s) => s.id.toLowerCase() === only || s.name.toLowerCase() === only);
+        const remoteKinds = only === "" ? kinds.filter((k) => !SYNCED_KINDS.has(k)) : kinds;
+        const chosen = only !== ""
+          ? stations.filter((s) => s.id.toLowerCase() === only || s.name.toLowerCase() === only)
+          : remoteKinds.length === 0
+            ? stations.filter((s) => s.here)
+            : stations;
         if (chosen.length === 0) throw new Error(`no station ${JSON.stringify(args.station)} in this workspace`);
         const parts = await Promise.all(
           chosen.map(async (s) => {
@@ -127,7 +135,7 @@ export function searchTools(deps: SearchDeps): Tool[] {
                 const found = await deps.search.query(query, { ...place, scopes: ["write"] }, { kinds, limit });
                 return said(name, linked(found.groups, deps.link), s.id || s.name);
               }
-              const answer = await wall.within(WAIT_MS, deps.ask(s.id, { method: SEARCH, session, workspace: place.workspace, query, kinds, limit }), `did not answer within ${WAIT_MS / 1000} s`);
+              const answer = await wall.within(WAIT_MS, deps.ask(s.id, { method: SEARCH, session, workspace: place.workspace, query, kinds: remoteKinds, limit }), `did not answer within ${WAIT_MS / 1000} s`);
               return said(name, Array.isArray(answer?.groups) ? answer.groups : [], s.id);
             } catch (error) {
               return `## ${name}\nNot searched: ${(error as Error).message}`;

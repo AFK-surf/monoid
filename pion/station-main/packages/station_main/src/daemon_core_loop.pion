@@ -1272,7 +1272,7 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
             (hooks.on_stream_abort)(ctx, sid)
           }
           active_streams.remove(sid)
-          let err_b = station_mesh::encode_peer_answer_err("peer request timed out", st.v2_bytes)
+          let err_b = station_mesh::encode_peer_answer_timeout("peer request timed out", st.v2_bytes)
           call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
         } else {
           kept_streams.push(sid)
