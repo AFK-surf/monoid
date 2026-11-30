@@ -1159,8 +1159,8 @@ function main() {
   lines.push(`schema_version = 1`);
   lines.push(`monoid_source_commit = "${MONOID_SHA}"`);
   lines.push(`invar_lock_sha = "${INVAR_SHA}"`);
-  const mbt2pionSha = args['mbt2pion-sha'] || '469eaf61f6e45db87f86f474cca88866c2a3e6e8';
-  const mbt2pionSeedSha = args['mbt2pion-seed-sha'] || (mbt2pionSha === '469eaf61f6e45db87f86f474cca88866c2a3e6e8' ? mbt2pionSha : '');
+  const mbt2pionSha = args['mbt2pion-sha'] || 'a96c81116bda9c15eddba46ec0fd9cfbcaf9b118';
+  const mbt2pionSeedSha = args['mbt2pion-seed-sha'] || (mbt2pionSha === 'a96c81116bda9c15eddba46ec0fd9cfbcaf9b118' ? mbt2pionSha : '');
   lines.push(`mbt2pion_commit = "${mbt2pionSha}"`);
   if (mbt2pionSeedSha) {
     lines.push(`mbt2pion_seed_commit = "${mbt2pionSeedSha}"`);
