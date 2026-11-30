@@ -4972,11 +4972,7 @@ export class Views implements Owner {
     // let go under its post (`asked`), with its options; an agent's need where the chat's end says what it needs
     // (`stateAsk`), the reminder the viewer reads, else under the post that asks.
     view.asks = row !== undefined && view.archived !== true
-      ? decisions.undecided(row).filter((d) => {
-          if (u64(d.seq) === null || !open(d)) return false;
-          const cardThread = get(get(d, "message"), "thread");
-          return typeof cardThread !== "number" || cardThread === view.thread;
-        }).map((d) => decisions.askOf(row, d, view.me))
+      ? decisions.undecided(row).filter((d) => u64(d.seq) !== null && sameThread(d) && open(d)).map((d) => decisions.askOf(row, d, view.me))
       : [];
     for (const ask of view.asks) {
       if (!ask.card && view.stateLead === "need") {
