@@ -473,7 +473,7 @@ test("single-item move records asked in last even on turn-level refusal/error an
   changes = 0;
   await s.move("ws", "B", { all: true });
   assert.equal(s.last("ws")?.asked, undefined);
-  assert.ok(changes >= 2, `expected changed on start and end, got ${changes}`);
+  assert.ok(changes >= 1, `expected changed on end, got ${changes}`);
 });
 
 test("chatFailures keeps per-chat failures across other moves and restarts, clears immediately on retry before plan, and ignores all:true batch moves", async () => {
@@ -527,18 +527,22 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
   refuse = null;
 
   // 4) Persists across Scheduler restart.
+  let overviewChanges = 0;
   const s2 = new Scheduler({
     data,
     modules: [chats],
     now: () => now,
     changed: () => { changes++; },
+    overviewChanged: () => { overviewChanges++; },
   });
   assert.deepEqual(s2.chatFailures("ws"), [{ id: "c1", to: "B", error: "disk full on Cedar", at: 1000 }]);
 
-  // 5) Retrying c1 clears its old failure immediately when the turn starts (before plan finishes).
+  // 5) Retrying c1 clears its old failure immediately when the turn starts (before plan finishes),
+  // notifying overviewChanged without firing a premature move SSE changed() while current() is null.
   c1Fails = false;
   now = 4000;
   changes = 0;
+  overviewChanges = 0;
   let entered = false;
   const waitEntered = new Promise<void>((r) => { planEntered = () => { entered = true; r(); }; });
   let releasePlan!: () => void;
@@ -548,7 +552,8 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
   await waitEntered;
   assert.ok(entered);
   assert.deepEqual(s2.chatFailures("ws"), [], "old failure cleared before plan finishes");
-  assert.ok(changes >= 1, "changed notified when clearing old failure on retry start");
+  assert.equal(overviewChanges, 1, "overviewChanged notified when clearing old failure on retry start");
+  assert.equal(changes, 0, "changed() must not fire before current() is set");
   releasePlan = blockPlan!;
   blockPlan = null;
   planEntered = null;

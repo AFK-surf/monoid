@@ -42,6 +42,8 @@ export type SchedulerDeps = {
   data: string;
   modules: Module[];
   changed?: () => void;
+  /// Push only the `move` overview part (no `move` SSE) when a chat's stale failure card clears before a turn starts.
+  overviewChanged?: () => void;
   /// Progress of the item moving now.
   progress?: (item: Need, p: Progress) => void;
   /// Tells station `to` that `item` is there now: what is stopped there waiting for it goes on (`arrived`).
@@ -393,15 +395,15 @@ export class Scheduler {
     let letGo: (() => void) | null = null;
     const run = this.#turn.then(async () => {
       // Clear any previous failure card for this chat as soon as a retry turn starts (before refusal/plan/withNeeds).
+      // Notify only overview (never `changed` / `move` SSE) while `#current` is still null.
       if (asked?.module === "chats") {
-        if (await this.#clearChatFailures(ws, [asked.id])) this.#d.changed?.();
+        if (await this.#clearChatFailures(ws, [asked.id])) this.#d.overviewChanged?.();
       }
       const why = await this.#d.refusal?.(ws, station);
       if (why) throw new Said(why);
       // (held from its first item to its end: an update would cut it)
       letGo = this.#d.hold?.() ?? null;
       this.#d.turn?.(true, station);
-      this.#d.changed?.();
       await mkdir(dirname(turnFile(this.#d.data)), { recursive: true });
       await writeFile(turnFile(this.#d.data), JSON.stringify({ ws, how, station, by, ...(asked !== undefined ? { asked } : {}) }));
       try {

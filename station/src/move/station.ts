@@ -91,6 +91,7 @@ export type MovesDeps = {
   previous?: Promise<void>;
   previousPid?: number | null;
   changed?: () => void;
+  overviewChanged?: () => void;
   /// config.json as written, for the settings that move (settings.ts).
   config?: { raw(): Json; updateSoon(f: (raw: Json) => void): Promise<unknown> };
   /// This station's vault stores and the owners with secrets of a workspace here, the owners whose plain grants
@@ -367,7 +368,7 @@ export class Moves {
       this.settings,
     ];
     this.scheduler = new Scheduler({
-      data: d.data, modules: this.modules, changed: () => d.changed?.(), progress: () => d.changed?.(),
+      data: d.data, modules: this.modules, changed: () => d.changed?.(), overviewChanged: () => d.overviewChanged?.(), progress: () => d.changed?.(),
       tellArrived: async (to, item) => void (await this.#ask(to, { method: "move.arrived", item })),
       now: () => d.fibers.now(),
       refusal: (ws, station) => this.refusal(ws, station),

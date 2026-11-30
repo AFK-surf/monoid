@@ -962,7 +962,7 @@ fn chat_move_failed_node(
     })
     |> ignore
     card.show(fn() { detail() != "" }, at_once=true, fn(d) {
-      d.padding(By(fn() { (@sf.theme().items.mark + @ui.Space::S2.px(), @ui.Space::S1.px(), 0.0, 0.0) })) |> ignore
+      d.padding(By(fn() { (@sf.theme().items.mark + @ui.Space::S2.px(), @ui.Space::S1.px(), 6.0, @sf.dmax(0.0, (head(d) - meta_line(d)) / 2.0)) })) |> ignore
       @sf.words_node(d, detail, fn() { cache_cold_detail }) |> ignore
     })
   })

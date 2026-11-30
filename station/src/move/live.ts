@@ -100,6 +100,7 @@ export const MovesLive = Layer.effectDiscard(
       git: gitRun,
       hasGit: gitHere,
       changed: () => changed(),
+      overviewChanged: () => events.overviewSoon("move"),
       config: agents.config,
       keptSends: (threads) => admin.keptSends(threads),
       keepSends: (sends, ws) => admin.keepSends(sends, ws),
