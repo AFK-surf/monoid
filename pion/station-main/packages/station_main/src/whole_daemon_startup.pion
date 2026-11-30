@@ -1,0 +1,465 @@
+// Startup and configuration helpers for `run_whole_daemon` (`whole_daemon.pion`): engine and restore
+// checks, config file routing, `WholeRuntimeState`, `WholeCoreConfig`, read-thread sizing and the
+// macOS `no-keychain` stub.
+
+import "base_codec"
+import "nodepath"
+import "station_connects"
+import "station_drivers"
+import "station_http"
+import "station_mesh"
+import "station_ops"
+import "station_sys"
+import "station_whole"
+
+/// Strict 3-state result for read-only SQLite cross-station session dependency checks:
+/// `Unknown` (lock contention, busy timeout, I/O error, corrupt DB) MUST fail-safe and
+/// never be treated as `NoneFound`.
+pub enum DbDepCheck {
+  NoneFound
+  Found
+  Unknown(String)
+}
+
+/// Maps `DbDepCheck` into a fallback/refusal reason (`None` only for `NoneFound`).
+pub fn classify_db_dep_check(res : DbDepCheck) -> Option[String] {
+  match res {
+    DbDepCheck::NoneFound => None
+    DbDepCheck::Found => Some("db:remote-connect-sessions")
+    DbDepCheck::Unknown(reason) => Some(reason)
+  }
+}
+
+/// Returns `"restore:pending-ready-json"` when `<data>/restore/ready.json` exists.
+pub fn pending_restore_reason(ready_exists : Bool) -> Option[String] {
+  if ready_exists {
+    Some("restore:pending-ready-json")
+  } else {
+    None
+  }
+}
+
+/// ASCII case-insensitive strict-engine parser aligned 1:1 with Rust launcher `main.rs:339`
+/// (`STILLFAIL_STATION_ENGINE_STRICT`): returns `true` for trimmed `"1"` or `"true"` (any case).
+pub fn is_engine_strict_value(raw : String) -> Bool {
+  let t = raw.trim()
+  let b = t.to_bytes()
+  if b.length() == 1 && b[0] == (49).to_byte() {
+    return true
+  }
+  if b.length() != 4 {
+    return false
+  }
+  let lc = fn(ch : Byte) -> Int {
+    let c = ch.to_int() & 0xFF
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+  }
+  lc(b[0]) == 116 && lc(b[1]) == 114 && lc(b[2]) == 117 && lc(b[3]) == 101
+}
+
+/// Aligned with `station/native/launcher/src/main.rs:339` (`STILLFAIL_STATION_ENGINE_STRICT`):
+/// returns `true` for `"1"` or `"true"` (ASCII case-insensitive).
+pub fn is_engine_strict_env(raw_val : Option[String]) -> Bool {
+  match raw_val {
+    Some(s) => is_engine_strict_value(s)
+    None => false
+  }
+}
+
+/// Extract `--app <dir>` or `--app=<dir>` from daemon `argv[1..]`.
+pub fn extract_app_dir_from_argv(argv : Array[String]) -> Option[String] {
+  let mut i = 1
+  while i < argv.length() {
+    let a = argv[i]
+    if a == "--app" && i + 1 < argv.length() {
+      let v = argv[i + 1].trim()
+      if v.length() > 0 {
+        return Some(v)
+      }
+      i = i + 2
+    } else if a.starts_with("--app=") {
+      let v = a.slice(6, a.length()).trim()
+      if v.length() > 0 {
+        return Some(v)
+      }
+      i = i + 1
+    } else {
+      i = i + 1
+    }
+  }
+  None
+}
+
+fn hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else {
+    -1
+  }
+}
+
+fn percent_decode_segment(raw : String) -> String {
+  let b = raw.to_bytes()
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 37 && i + 2 < b.length() {
+      let hi = hex_nibble(b[i + 1].to_int() & 0xFF)
+      let lo = hex_nibble(b[i + 2].to_int() & 0xFF)
+      if hi >= 0 && lo >= 0 {
+        out.push(((hi << 4) | lo) as Byte)
+        i = i + 3
+        continue
+      }
+    }
+    out.push(b[i])
+    i = i + 1
+  }
+  let res = Bytes::new(out.length())
+  for j in 0..<out.length() {
+    res[j] = out[j]
+  }
+  res.to_string()
+}
+
+/// Extracts `<key>` from `POST /sessions/<key>/stop` (ignoring query string).
+pub fn extract_session_stop_key(method : String, raw_path : String) -> Option[String] {
+  if method != "POST" {
+    return None
+  }
+  let (path, _, _) = station_http::parse_request_target(raw_path)
+  if !path.starts_with("/sessions/") || !path.ends_with("/stop") {
+    return None
+  }
+  let pb = path.to_bytes()
+  if pb.length() <= 15 {
+    return None
+  }
+  let key_bytes = slice_bytes_local(pb, 10, pb.length() - 5)
+  let raw_key = bytes_to_str_local(key_bytes, key_bytes.length())
+  if raw_key.length() == 0 || raw_key.contains("/") {
+    return None
+  }
+  Some(percent_decode_segment(raw_key))
+}
+
+/// Route `EV_CONFIG_WATCH` `FsChange` events to `core.config_file.on_fs_event(kind, name)`
+/// so external edits to `config.json` hot-reload `agents.disabled_runtimes` in production.
+pub fn route_whole_config_fs_event(
+  core : station_whole::WholeCore,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+) -> Bool {
+  if ev_id != EV_CONFIG_WATCH {
+    return false
+  }
+  match (core.config_file, sev) {
+    (Some(cfg), station_sys::SysEvent::FsChange(kind, name)) => {
+      let _ = cfg.on_fs_event(kind, name)
+      true
+    }
+    _ => true
+  }
+}
+
+pub struct BgSidAllocator {
+  mut seq : Int64
+}
+
+pub fn BgSidAllocator::new() -> BgSidAllocator {
+  BgSidAllocator::{ seq: 0L }
+}
+
+pub fn BgSidAllocator::next(self : BgSidAllocator) -> Int64 {
+  self.seq = self.seq - 1L
+  self.seq
+}
+
+struct WholeRuntimeState {
+  copilot : CopilotDoorState
+  core : station_whole::WholeCore
+  replica : station_whole::ReplicaOsRuntime
+  replica_rpc : station_whole::ReplicaRpcState
+  replica_runner : ReplicaDaemonRunner
+  devices : station_whole::DevicesOsRuntime
+  terminals : station_whole::TerminalsOsRuntime
+  logins : station_whole::LoginsOsRuntime
+  accounts_logins : station_whole::AccountsLoginManager
+  quota_generations : Map[String, Int64]
+  quota_req_seq : Map[String, Int64]
+  quota_applied_seq : Map[String, Int64]
+  /// What is known of `claude setup-token` logins' allowances besides their quotas (the login generation each was told
+  /// of, probes due and on their way: `live_claude_token_quota`), the probes themselves (`[23 << 32, 24 << 32)`), and
+  /// the requests waiting on one, by profile.
+  claude_tokens : station_whole::ClaudeTokenQuotas
+  claude_probes : station_whole::ClaudeProbeRunner
+  claude_probe_waiters : Map[String, Array[Int64]]
+  claude_refresh_inflight : Map[String, Array[Int64]]
+  browser : station_whole::BrowserOsManager
+  dsb : station_whole::DeviceScreenBrowserRuntime
+  connects : station_whole::ConnectsOsRuntime
+  managed_mcp : station_whole::ManagedMcpRuntime
+  upkeep : AsyncUpkeepRunner
+  storage_upkeep : DaemonStorageUpkeep
+  connect_meta : Map[String, ConnectMeta]
+  remote_connects : Map[String, RemoteConnectRecord]
+  remote_connects_path : String
+  device_keys : station_vault::PreRegDeviceKeys
+  device_keys_path : String
+  comma_notifier : station_connects::PeerChangeNotifier
+  comma_index_states : Map[String, station_connects::CommaIndexSyncState]
+  comma_owner_activity : station_connects::CommaOwnerActivity
+  dns_streams : Map[Int64, Int64]
+  mut next_dns_ev_id : Int64
+  deferred_downloads : Map[String, DeferredDownloadFlight]
+  deferred_dl_by_id : Map[Int64, String]
+  mut next_deferred_dl_id : Int64
+  mut replica_before_store_ok : Bool
+  mcp_srv : station_http::HttpServer
+  mcp_cb : station_http::ServerCallbacks
+  mcp_pending : station_whole::McpPendingTable
+  remote_outbox : station_whole::RemoteTaskOutbox
+  serve : station_mesh::ServeEndpoint
+  admin_conns : Map[Int64, AdminConnState]
+  seen_members : Map[String, Map[String, Map[String, SeenMember]]]
+  admin_streams : Map[Int64, AdminStreamState]
+  proxy_streams : Map[Int64, ProxyStreamState]
+  proxy_by_sock : Map[Int64, Int64]
+  drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
+  rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
+  w17e4d : W17e4dRuntime
+  secret_runs : SecretRunManager
+  peer_inbound : PeerInboundState
+  memory_sync : WholeMemorySyncManager
+  mut carried_handover_failed : Option[String]
+  mut mcp_started : Bool
+  mut mcp_announced : Bool
+  mut handover_exported : Bool
+  mut becoming_rig : Bool
+  mut next_upkeep_ms : Int64
+  durable_joins : Map[Int64, DurableJoinTx]
+  durable_project_ops : Map[Int64, DurableProjectOp]
+  inflight_project_rpcs : Map[String, (Int64, Bool)]
+  ws_rename_owner : Map[String, Int64]
+  mut continuation_cursor_seq : Int64
+  mut continuation_next_tick_ms : Int64
+  mut next_durable_op_id : Int64
+  bg_sids : BgSidAllocator
+  station_marks : station_mesh::StationMarksStore
+  mut marks_write_seq : Int
+  sessions_host : WholeSessionsHostBridge
+}
+
+fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
+  self.bg_sids.next()
+}
+
+fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole::WholeCoreConfig {
+  let home_ws = match ctx.cloud.state {
+    Some(s) => if s.workspace.length() > 0 { s.workspace } else { "local" }
+    None => "local"
+  }
+  let allowed : Array[String] = []
+  let full_ms = ctx.cloud.full_memberships(now_secs)
+  for i in 0..<full_ms.length() {
+    let w = full_ms[i].workspace
+    if w.length() > 0 {
+      allowed.push(w)
+    }
+  }
+  let mut has_home = false
+  for i in 0..<allowed.length() {
+    if allowed[i] == home_ws {
+      has_home = true
+    }
+  }
+  if !has_home && home_ws.length() > 0 && ctx.cloud.rig_in(home_ws) is None {
+    allowed.push(home_ws)
+  }
+
+  let rig_ws : Array[String] = []
+  let mut rig_owner_email = ""
+  let mut rig_owner_name = ""
+  let mut rig_person = ""
+  let rig_ms = ctx.cloud.rig_memberships(now_secs)
+  for i in 0..<rig_ms.length() {
+    rig_ws.push(rig_ms[i].workspace)
+    match rig_ms[i].rig {
+      Some(r) => {
+        if rig_person.length() == 0 {
+          rig_owner_email = r.owner_email
+          rig_owner_name = r.owner_name
+          rig_person = r.person
+        }
+      }
+      None => ()
+    }
+  }
+
+  let home_drive_roots = parse_drive_roots_for_workspace(ctx.cfg_raw, home_ws, true)
+  let runner_bin = match station_sys::env_get("STILLFAIL_RUNNER") {
+    Some(p) => if p.trim().length() > 0 { p.trim() } else {
+      match ctx.args.app {
+        Some(a) => nodepath::join(ctx.sep, [a, "station", "stillfail-runner"])
+        None => ""
+      }
+    }
+    None => match ctx.args.app {
+      Some(a) => nodepath::join(ctx.sep, [a, "station", "stillfail-runner"])
+      None => ""
+    }
+  }
+  station_whole::WholeCoreConfig::{
+    station_id: ctx.station_key.id,
+    station_build: ctx.station_version,
+    data_dir: ctx.data,
+    drive_roots: home_drive_roots,
+    drive_protected: [ctx.data],
+    assets_dir: station_whole::resolve_assets_dir(
+      ctx.args.app,
+      ctx.data,
+      fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() },
+      sep=ctx.sep,
+    ),
+    runner_bin: runner_bin,
+    mcp_port: 0,
+    home_workspace: home_ws,
+    allowed_workspaces: allowed,
+    rig_workspaces: rig_ws,
+    rig_owner_email: rig_owner_email,
+    rig_owner_name: rig_owner_name,
+    rig_person_lock_id: rig_person,
+  }
+}
+
+/// Entrypoint for `stillfail-station-pion run --whole-daemon ...` (or `STILLFAIL_PION_WHOLE_DAEMON=1`).
+/// How many reads may wait for a read worker before more are answered busy.
+let READ_QUEUE_MOST : Int = 256
+/// How long a read may wait for a worker before it is answered without running.
+let READ_JOB_MS : Int64 = 30000L
+
+/// Interactive read workers: `STILLFAIL_READ_THREADS` (0 runs every read on the main loop), else the machine's cores
+/// less two, at least 2 and at most 4.
+fn read_threads_wanted() -> Int {
+  match station_sys::env_get("STILLFAIL_READ_THREADS") {
+    Some(v) => {
+      let mut n = 0
+      let mut ok = v.length() > 0
+      for i in 0..<v.length() {
+        let c = v.code_unit_at(i)
+        if c >= 48 && c <= 57 {
+          n = n * 10 + (c - 48)
+        } else {
+          ok = false
+        }
+      }
+      if ok {
+        return if n > 16 { 16 } else { n }
+      }
+    }
+    None => ()
+  }
+  let cpus = match base_codec::json_parse(station_sys::machine_stats_json()) {
+    base_codec::JsonParseResult::Ok(v) => match base_codec::json_get(v, "cpus") {
+      Some(base_codec::Json::Arr(cs)) => cs.length()
+      _ => 0
+    }
+    base_codec::JsonParseResult::Err(_) => 0
+  }
+  let n = cpus - 2
+  if n < 2 { 2 } else if n > 4 { 4 } else { n }
+}
+
+/// Pure dependency-injected helper for atomically ensuring the private macOS `no-keychain`
+/// `security` stub under `<data>/run/no-keychain/security` (0700 dir, 0755 executable script,
+/// aligned 1:1 with `station/src/agents/no-keychain.ts:30-43` without touching shared `/tmp`):
+/// - Skips rewriting when the file already exists with identical `NO_KEYCHAIN_STUB` content AND
+///   mode `0o755` (`493`).
+/// - Otherwise writes `<dir>/security.<pid>.tmp`, enforces `chmod 0755`, and atomically renames
+///   into `<dir>/security` (preventing concurrent readers from observing an `O_TRUNC` half-file
+///   and repairing drifted `0644` permissions).
+pub fn ensure_darwin_no_keychain_stub_with(
+  data_dir : String,
+  sep : String,
+  pid : Int,
+  mkdir_private : (String) -> Bool,
+  read_existing : (String) -> Option[(Bytes, Int)],
+  write_tmp : (String, Bytes, Int) -> Bool,
+  chmod_file : (String, Int) -> Bool,
+  rename_file : (String, String) -> Bool,
+  remove_file : (String) -> Unit,
+) -> Option[String] {
+  let nk_dir = station_whole::resolve_private_stub_dir(data_dir, sep)
+  let sec_path = nodepath::join(sep, [nk_dir, "security"])
+  let stub_bytes = station_drivers::NO_KEYCHAIN_STUB.to_bytes()
+  match read_existing(sec_path) {
+    Some((existing, mode)) => {
+      if existing.length() == stub_bytes.length()
+      && existing.to_string() == station_drivers::NO_KEYCHAIN_STUB
+      && (mode & 511) == 493
+      {
+        return Some(nk_dir)
+      }
+    }
+    None => ()
+  }
+  if !mkdir_private(nk_dir) {
+    return None
+  }
+  let tmp_path = nodepath::join(sep, [nk_dir, "security." + pid.to_string() + ".tmp"])
+  if !write_tmp(tmp_path, stub_bytes, 493) {
+    remove_file(tmp_path)
+    return None
+  }
+  if !chmod_file(tmp_path, 493) {
+    remove_file(tmp_path)
+    return None
+  }
+  if !rename_file(tmp_path, sec_path) {
+    remove_file(tmp_path)
+    return None
+  }
+  Some(nk_dir)
+}
+
+pub fn ensure_darwin_no_keychain_stub(
+  data_dir : String,
+  sep : String,
+  pid : Int,
+  ops_fs : station_ops::OpsFs,
+) -> Option[String] {
+  ensure_darwin_no_keychain_stub_with(
+    data_dir,
+    sep,
+    pid,
+    fn(d : String) -> Bool {
+      if !station_sys::mkdir_p(d) {
+        return false
+      }
+      let _ = station_sys::chmod(d, 448)
+      true
+    },
+    fn(p : String) -> Option[(Bytes, Int)] {
+      match (ops_fs.lstat)(p) {
+        Ok(meta) => {
+          match station_sys::read_file_strict(p) {
+            Ok(b) => Some((b, meta.mode))
+            Err(_) => None
+          }
+        }
+        Err(_) => None
+      }
+    },
+    fn(p : String, b : Bytes, m : Int) -> Bool { station_sys::write_file_mode(p, b, mode=m) },
+    station_sys::chmod,
+    station_sys::rename,
+    fn(p : String) -> Unit {
+      let _ = station_sys::unlink(p)
+    },
+  )
+}

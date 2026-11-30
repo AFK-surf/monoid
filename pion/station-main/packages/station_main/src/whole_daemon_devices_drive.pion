@@ -1,0 +1,493 @@
+// SQLite `devices` lookups, `device:` tunnels and per-workspace Drive roots for `run_whole_daemon`
+// (`whole_daemon.pion`).
+
+import "base_codec"
+import "builders_core"
+import "http1"
+import "nodepath"
+import "sql_db"
+import "station_api"
+import "station_devices"
+import "station_http"
+import "station_screens"
+import "station_sys"
+import "station_whole"
+
+fn devices_table_exists_sql(db : sql_db::Db) -> Bool {
+  match db.first("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='devices' LIMIT 1", []) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+fn count_registered_devices_sql(store : station_whole::WholeStore) -> Int {
+  match store.require_open() {
+    Err(_) => 0
+    Ok(st_db) => {
+      if !devices_table_exists_sql(st_db.db) {
+        return 0
+      }
+      match st_db.db.first("SELECT COUNT(*) AS c FROM devices", []) {
+        Ok(Some(row)) => match row.get("c") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int()
+          _ => 0
+        }
+        _ => 0
+      }
+    }
+  }
+}
+
+fn lookup_registered_device_sql(
+  store : station_whole::WholeStore,
+  ws : String,
+  dev_id : String,
+) -> Option[station_devices::KeptDevice] {
+  match store.require_open() {
+    Err(_) => None
+    Ok(st_db) => {
+      if !devices_table_exists_sql(st_db.db) {
+        return None
+      }
+      match st_db.db.first(
+        "SELECT body FROM devices WHERE id = ?1 AND ws = ?2 LIMIT 1",
+        [base_codec::json_str(dev_id), base_codec::json_str(ws)],
+      ) {
+        Ok(Some(row)) => match row.get("body") {
+          Some(base_codec::Json::Str(body_str)) => match base_codec::json_parse(body_str) {
+            base_codec::JsonParseResult::Ok(j) => {
+              let id = match base_codec::json_get(j, "id") {
+                Some(base_codec::Json::Str(s)) => s.trim()
+                _ => dev_id
+              }
+              let name = match base_codec::json_get(j, "name") {
+                Some(base_codec::Json::Str(s)) => s.trim()
+                _ => id
+              }
+              let kind_str = match base_codec::json_get(j, "kind") {
+                Some(base_codec::Json::Str(s)) => s.trim()
+                _ => ""
+              }
+              let target = match base_codec::json_get(j, "target") {
+                Some(base_codec::Json::Str(s)) => s.trim()
+                _ => ""
+              }
+              let baud = match base_codec::json_get(j, "baud") {
+                Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+                _ => None
+              }
+              let model = match base_codec::json_get(j, "model") {
+                Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+                _ => None
+              }
+              let protocols = match base_codec::json_get(j, "protocols") {
+                Some(base_codec::Json::Arr(xs)) => {
+                  let ps : Array[String] = []
+                  for pi in 0..<xs.length() {
+                    match xs[pi] {
+                      base_codec::Json::Str(s) => ps.push(s)
+                      _ => ()
+                    }
+                  }
+                  Some(ps)
+                }
+                _ => None
+              }
+              let paired = match base_codec::json_get(j, "paired") {
+                Some(base_codec::Json::Bool(b)) => Some(b)
+                _ => None
+              }
+              let owner_sub = match base_codec::json_get(j, "ownerSub") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => match base_codec::json_get(j, "owner") {
+                  Some(base_codec::Json::Obj(_)) => match base_codec::json_get(match base_codec::json_get(j, "owner") { Some(o) => o, None => base_codec::json_obj([]) }, "sub") {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  _ => ""
+                }
+              }
+              let owner_email = match base_codec::json_get(j, "ownerEmail") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => match base_codec::json_get(j, "owner") {
+                  Some(base_codec::Json::Obj(_)) => match base_codec::json_get(match base_codec::json_get(j, "owner") { Some(o) => o, None => base_codec::json_obj([]) }, "email") {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  _ => ""
+                }
+              }
+              let owner_name = match base_codec::json_get(j, "ownerName") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => match base_codec::json_get(j, "owner") {
+                  Some(base_codec::Json::Obj(_)) => match base_codec::json_get(match base_codec::json_get(j, "owner") { Some(o) => o, None => base_codec::json_obj([]) }, "name") {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  _ => ""
+                }
+              }
+              let at_secs = match base_codec::json_get(j, "at") {
+                Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                _ => 0L
+              }
+              match station_devices::parse_device_kind(kind_str) {
+                Some(kind) => Some(station_devices::KeptDevice::{
+                  ws: ws,
+                  device: station_devices::DeviceSpec::{
+                    id: id,
+                    name: name,
+                    kind: kind,
+                    target: target,
+                    baud: baud,
+                    model: model,
+                    protocols: protocols,
+                    paired: paired,
+                  },
+                  owner_sub: owner_sub,
+                  owner_email: owner_email,
+                  owner_name: owner_name,
+                  at_secs: at_secs,
+                })
+                None => None
+              }
+            }
+            _ => None
+          }
+          _ => None
+        }
+        _ => None
+      }
+    }
+  }
+}
+
+fn handle_device_tunnel(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  pstream : ProxyStreamState,
+  ws : String,
+  _session : String,
+  dev_id : String,
+  is_probe : Bool,
+  carry : Bytes,
+  own_ports : Map[Int, Bool],
+  send_refusal : (DaemonCtx, Int64, Int, String) -> Unit,
+) -> Unit {
+  pstream.ws = Some(ws)
+  if dev_id.length() == 0 {
+    send_refusal(ctx, pstream.sid, 404, "no such device on this station")
+    pstream.mode = ProxyStreamMode::Done
+    return
+  }
+  // Live SQLite `devices` table query (1:1 with `station/src/devices/registry.ts`).
+  // Any miss (missing or cross-workspace) returns unified 404 (zero existence oracle).
+  match lookup_registered_device_sql(st.core.store, ws, dev_id) {
+    None => {
+      send_refusal(ctx, pstream.sid, 404, "no such device on this station")
+      pstream.mode = ProxyStreamMode::Done
+    }
+    Some(kept) => {
+      let spec = kept.device
+      // Rig workspaces require explicit owner approval (fail-closed 403 here).
+      if ctx.cloud.rig_in(ws) is Some(_) {
+        send_refusal(ctx, pstream.sid, 403, "that machine refused: rig device requires owner approval")
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+      let (dial_ip, dial_port) : (String, Int) = match spec.kind {
+        station_devices::DeviceKind::Tcp => {
+          let hp = match station_devices::host_port(spec.target) {
+            Some(parsed) => parsed
+            None => {
+              send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: invalid target " + spec.target)
+              pstream.mode = ProxyStreamMode::Done
+              return
+            }
+          }
+          let reject_lo = own_ports.contains(hp.port)
+          match station_sys::resolve_host_for_tunnel(hp.host, reject_lo) {
+            station_sys::TunnelResolveResult::BlockedLoopback => {
+              send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
+              pstream.mode = ProxyStreamMode::Done
+              return
+            }
+            station_sys::TunnelResolveResult::NeedsAsyncDns => {
+              if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+                send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
+                pstream.mode = ProxyStreamMode::Done
+                return
+              }
+              let ev_id = st.next_dns_ev_id
+              st.next_dns_ev_id = st.next_dns_ev_id + 1L
+              pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, hp.host, hp.port, is_probe, carry, pstream.peer_ended)
+              st.dns_streams.set(ev_id, pstream.sid)
+              if !station_sys::resolve_host_for_tunnel_async(ev_id, hp.host, reject_lo) {
+                st.dns_streams.remove(ev_id)
+                send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to start dns worker for " + hp.host)
+                pstream.mode = ProxyStreamMode::Done
+              }
+              return
+            }
+            station_sys::TunnelResolveResult::Failed => {
+              send_refusal(ctx, pstream.sid, 502, "the device could not be reached there: failed to resolve " + hp.host)
+              pstream.mode = ProxyStreamMode::Done
+              return
+            }
+            station_sys::TunnelResolveResult::Allowed(ip) => (ip, hp.port)
+          }
+        }
+        station_devices::DeviceKind::Adb => {
+          let adb_port = 5037
+          if own_ports.contains(adb_port) {
+            send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
+            pstream.mode = ProxyStreamMode::Done
+            return
+          }
+          ("127.0.0.1", adb_port)
+        }
+        station_devices::DeviceKind::Serial
+        | station_devices::DeviceKind::AirPlay
+        | station_devices::DeviceKind::AndroidTv => {
+          // Honest 501 until full streaming device tunnel state machines are wired.
+          send_refusal(ctx, pstream.sid, 501, "device tunnel for this device kind is not yet implemented on Pion station")
+          pstream.mode = ProxyStreamMode::Done
+          return
+        }
+      }
+      if is_probe {
+        ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
+        ctx.finish_peer_http(pstream.sid)
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+      if carry.length() > WHOLE_MAX_PRE_CONNECT_BODY {
+        send_refusal(ctx, pstream.sid, 413, "pre-connect payload too large")
+        pstream.mode = ProxyStreamMode::Done
+        return
+      }
+      pstream.mode = ProxyStreamMode::OpeningTcp(dial_port, carry, pstream.peer_ended)
+      let dial_args = base_codec::json_obj([
+        ("host", base_codec::json_str(dial_ip)),
+        ("port", base_codec::json_int(dial_port)),
+        ("timeoutMs", base_codec::json_int(5000)),
+      ])
+      let _ = ctx.mux_role.call_async_raw(
+        builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
+        "tcp.dial",
+        base_codec::json_stringify(dial_args),
+        None,
+      )
+    }
+  }
+}
+
+fn str_in_arr(arr : Array[String], target : String) -> Bool {
+  for i in 0..<arr.length() {
+    if arr[i] == target {
+      return true
+    }
+  }
+  false
+}
+
+fn req_header_ci(headers : Array[http1::Header], name : String) -> Option[String] {
+  for i in 0..<headers.length() {
+    if station_http::ascii_eq_ci(headers[i].name, name) {
+      return Some(headers[i].value)
+    }
+  }
+  None
+}
+
+fn parse_str_arr_json(j_opt : Option[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match j_opt {
+    Some(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        match arr[i] {
+          base_codec::Json::Str(s) => {
+            let t = s.trim()
+            if t.length() > 0 {
+              out.push(t)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn is_abs_drive_root(p : String, is_win : Bool) -> Bool {
+  if p.length() == 0 {
+    return false
+  }
+  if !is_win {
+    return p.starts_with("/")
+  }
+  let c0 = p.code_unit_at(0)
+  if p.length() >= 2 && c0 == 92 && p.code_unit_at(1) == 92 {
+    return true
+  }
+  if p.length() >= 3 {
+    let is_alpha = (c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)
+    let c1 = p.code_unit_at(1)
+    let c2 = p.code_unit_at(2)
+    if is_alpha && c1 == 58 && (c2 == 47 || c2 == 92) {
+      return true
+    }
+  }
+  false
+}
+
+fn clean_abs_drive_roots_with_sep(raw : Array[String], sep : String) -> Array[String] {
+  let is_win = sep == "\\"
+  let out : Array[String] = []
+  for i in 0..<raw.length() {
+    let t = raw[i].trim()
+    if is_abs_drive_root(t, is_win) {
+      let norm = nodepath::join(sep, [t])
+      if is_abs_drive_root(norm, is_win) && !str_in_arr(out, norm) {
+        out.push(norm)
+      }
+    }
+  }
+  out
+}
+
+fn clean_abs_drive_roots(raw : Array[String]) -> Array[String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  clean_abs_drive_roots_with_sep(raw, sep)
+}
+
+/// Strictly resolve Drive roots for a single workspace (1:1 with `station/src/drive/drive.ts:104-107`):
+/// - Home workspace (`is_home == true`): `drive.roots` (or `driveRoots` / `STILLFAIL_DRIVE_ROOTS`).
+/// - Joined workspace (`is_home == false`): `drive.workspaces[ws]` ONLY.
+/// - Rejects relative paths, normalizes absolute paths, NEVER shares home roots with joined workspaces,
+///   and NEVER falls back to `$HOME`!
+/// Pure workspace-scoped Drive roots resolver (zero `station_sys` dependency so unit tests can
+/// exercise `resolve_session_launch_policy` directly).
+fn parse_drive_roots_for_workspace_pure(
+  cfg_raw : base_codec::Json,
+  ws : String,
+  is_home : Bool,
+  env_roots_opt : Option[String],
+  sep : String,
+) -> Array[String] {
+  if !is_home {
+    match base_codec::json_get(cfg_raw, "drive") {
+      Some(drv) => match base_codec::json_get(drv, "workspaces") {
+        Some(wss) => return clean_abs_drive_roots_with_sep(parse_str_arr_json(base_codec::json_get(wss, ws)), sep)
+        None => return []
+      }
+      None => return []
+    }
+  }
+  let out : Array[String] = []
+  match env_roots_opt {
+    Some(env_roots) => {
+      if env_roots.length() > 0 {
+        let parts = env_roots.split(",")
+        for i in 0..<parts.length() {
+          let p = parts[i].trim()
+          if p.length() > 0 {
+            out.push(p)
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  if out.length() > 0 {
+    return clean_abs_drive_roots_with_sep(out, sep)
+  }
+  let from_drive_roots = match base_codec::json_get(cfg_raw, "drive") {
+    Some(drv) => parse_str_arr_json(base_codec::json_get(drv, "roots"))
+    None => []
+  }
+  if from_drive_roots.length() > 0 {
+    return clean_abs_drive_roots_with_sep(from_drive_roots, sep)
+  }
+  clean_abs_drive_roots_with_sep(parse_str_arr_json(base_codec::json_get(cfg_raw, "driveRoots")), sep)
+}
+
+fn parse_drive_roots_for_workspace(
+  cfg_raw : base_codec::Json,
+  ws : String,
+  is_home : Bool,
+) -> Array[String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  parse_drive_roots_for_workspace_pure(cfg_raw, ws, is_home, station_sys::env_get("STILLFAIL_DRIVE_ROOTS"), sep)
+}
+
+fn drive_entry_json_local(e : station_screens::DriveEntry) -> base_codec::Json {
+  base_codec::json_obj([
+    ("name", base_codec::json_str(e.name)),
+    ("dir", base_codec::json_bool(e.dir)),
+    ("size", base_codec::json_int64(e.size)),
+    ("mtime", base_codec::json_int64(e.mtime)),
+    ("mime", base_codec::json_str(e.mime)),
+  ])
+}
+
+fn drive_code_name_local(c : station_screens::DriveCode) -> String {
+  match c {
+    station_screens::DriveCode::InvalidRequest => "invalid_request"
+    station_screens::DriveCode::NotARoot => "not_a_root"
+    station_screens::DriveCode::NotFound => "not_found"
+    station_screens::DriveCode::PathEscape => "path_escape"
+    station_screens::DriveCode::Protected => "protected"
+    station_screens::DriveCode::Permission => "permission"
+    station_screens::DriveCode::IsADirectory => "is_a_directory"
+    station_screens::DriveCode::NotADirectory => "not_a_directory"
+    station_screens::DriveCode::Exists => "exists"
+    station_screens::DriveCode::UploadLost => "upload_lost"
+    station_screens::DriveCode::NoTrash => "no_trash"
+    station_screens::DriveCode::TooLarge => "too_large"
+    station_screens::DriveCode::Io => "io"
+  }
+}
+
+fn drive_err_http_resp(e : station_screens::DriveError) -> station_http::HttpResponse {
+  let status = station_screens::drive_code_status(e.code)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("error", base_codec::json_str(e.message)),
+    ("code", base_codec::json_str(drive_code_name_local(e.code))),
+  ]
+  match e.have {
+    Some(h) => fields.push(("have", base_codec::json_int64(h)))
+    None => ()
+  }
+  station_api::json_status(status, base_codec::json_obj(fields))
+}
+
+fn resolve_drive_root_for_ws(
+  core : station_whole::WholeCore,
+  ws : String,
+  requested : Option[String],
+) -> Result[String, String] {
+  let allowed = match core.api.workspace_drive_roots.get(ws) {
+    Some(r) => r
+    None => []
+  }
+  if allowed.length() == 0 {
+    return Err("no drive roots authorized for workspace " + ws)
+  }
+  match requested {
+    Some(r) => {
+      if r.length() == 0 {
+        return Ok(allowed[0])
+      }
+      for i in 0..<allowed.length() {
+        if allowed[i] == r {
+          return Ok(r)
+        }
+      }
+      Err("drive root not authorized for workspace " + ws)
+    }
+    None => Ok(allowed[0])
+  }
+}

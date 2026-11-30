@@ -1,0 +1,850 @@
+// Tests for `whole_daemon_member_auth.pion`.
+
+import "base64"
+import "base_codec"
+import "crypto"
+import "form"
+import "station_api"
+import "station_cloud"
+import "station_ops"
+import "station_rules_bridge"
+
+fn test_wd_assert(cond : Bool, msg : String = "assertion failed") -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn test_wd_b64url(b : Bytes) -> String {
+  let std = base64::encode(b)
+  let sb = StringBuilder::new()
+  for i in 0..<std.length() {
+    let ch = std.code_unit_at(i)
+    if ch == 43 {
+      sb.write_byte(45 as Byte)
+    } else if ch == 47 {
+      sb.write_byte(95 as Byte)
+    } else if ch != 61 {
+      sb.write_byte(ch as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+fn test_wd_sign_entry(seed : Bytes, pub_hex : String, fields : Array[(String, form::Json)]) -> form::Json {
+  let key_id = "ed25519:" + pub_hex
+  let with_empty_sig : Array[(String, form::Json)] = []
+  for i in 0..<fields.length() {
+    with_empty_sig.push(fields[i])
+  }
+  with_empty_sig.push(("sig", form::Json::Obj([
+    ("key", form::Json::Str(key_id)),
+    ("alg", form::Json::Str("Ed25519")),
+    ("sig", form::Json::Str("")),
+  ])))
+  let h = match station_rules_bridge::entry_hash(form::Json::Obj(with_empty_sig)) {
+    Ok(v) => v
+    Err(_) => panic("entry_hash failed")
+  }
+  let msg = match station_rules_bridge::signed_bytes(h) {
+    Some(b) => b
+    None => panic("signed_bytes failed")
+  }
+  let sig = match crypto::ed25519_sign(seed, msg) {
+    Ok(b) => base_codec::hex_encode(b)
+    Err(_) => panic("ed25519_sign failed")
+  }
+  let out : Array[(String, form::Json)] = []
+  for i in 0..<fields.length() {
+    out.push(fields[i])
+  }
+  out.push(("sig", form::Json::Obj([
+    ("key", form::Json::Str(key_id)),
+    ("alg", form::Json::Str("Ed25519")),
+    ("sig", form::Json::Str(sig)),
+  ])))
+  form::Json::Obj(out)
+}
+
+fn test_wd_entry_hash(entry : form::Json) -> String {
+  match station_rules_bridge::entry_hash(entry) {
+    Ok(h) => h
+    Err(_) => panic("entry_hash failed")
+  }
+}
+
+fn test_wd_make_jwt(seed : Bytes, kid : String, claims : Array[(String, base_codec::Json)]) -> String {
+  let head = base_codec::json_stringify(base_codec::json_obj([
+    ("alg", base_codec::json_str("EdDSA")),
+    ("typ", base_codec::json_str("stillfail-member+jwt")),
+    ("kid", base_codec::json_str(kid)),
+  ]))
+  let body = base_codec::json_stringify(base_codec::json_obj(claims))
+  let h_b64 = test_wd_b64url(head.to_bytes())
+  let b_b64 = test_wd_b64url(body.to_bytes())
+  let input = (h_b64 + "." + b_b64).to_bytes()
+  let sig = match crypto::ed25519_sign(seed, input) {
+    Ok(b) => test_wd_b64url(b)
+    Err(_) => panic("jwt sign failed")
+  }
+  h_b64 + "." + b_b64 + "." + sig
+}
+
+fn test_wd_endpoint_proof(seed : Bytes, ws : String, _base_hex : String, endpoint : String) -> String {
+  let msg = station_rules_bridge::endpoint_bytes(ws, endpoint)
+  match crypto::ed25519_sign(seed, msg) {
+    Ok(b) => base_codec::hex_encode(b)
+    Err(_) => panic("endpoint proof sign failed")
+  }
+}
+
+fn test_wd_seed(b : Int) -> (Bytes, String, String) {
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = ((b + i) & 0xFF) as Byte
+  }
+  let pk = match crypto::ed25519_public_key(seed) {
+    Ok(p) => p
+    Err(_) => panic("pk")
+  }
+  let hex = base_codec::hex_encode(pk)
+  let b64 = test_wd_b64url(pk)
+  (seed, hex, b64)
+}
+
+test "P1-A & P2-A: non-head ws commit recovery rejects rotated key and renewal preserves endpoint proof" {
+  let ws = "ws_wd_r3"
+  let now_s = 1700000100.0
+  let (owner_seed, owner_pub, _) = test_wd_seed(11)
+  let (old_k_seed, _, old_k_b64) = test_wd_seed(22)
+  let (new_k_seed, _, new_k_b64) = test_wd_seed(33)
+  let (_, extra_dev_pub, _) = test_wd_seed(44)
+  let (_, endpoint_id, _) = test_wd_seed(55)
+  let owner_kid = "ed25519:" + owner_pub
+
+  let old_jwks_form = form::Json::Obj([
+    ("keys", form::Json::Arr([form::Json::Obj([
+      ("kty", form::Json::Str("OKP")), ("crv", form::Json::Str("Ed25519")),
+      ("kid", form::Json::Str("k-old")), ("x", form::Json::Str(old_k_b64)),
+    ])])),
+  ])
+  let new_jwks_form = form::Json::Obj([
+    ("keys", form::Json::Arr([form::Json::Obj([
+      ("kty", form::Json::Str("OKP")), ("crv", form::Json::Str("Ed25519")),
+      ("kid", form::Json::Str("k-new")), ("x", form::Json::Str(new_k_b64)),
+    ])])),
+  ])
+  let old_jwks_base = station_rules_bridge::form_to_base(old_jwks_form)
+
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let cs = station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: extra_dev_pub,
+    workspace: ws,
+    workspace_name: "WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "st1",
+    relay_url: "https://r.example",
+    relay_urls: ["https://r.example"],
+    stillfail_relays: None,
+    mesh_relays: None,
+    grant_keys: old_jwks_base,
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    full_pending: Map::new(),
+    rig_due: [],
+  }
+  test_wd_assert(station_cloud::write_state("/d", cs, fs) is Ok(_), "write_state failed")
+  let cloud = station_cloud::CloudStore::open("/d", fs)
+
+  // Build root person chain with 3 entries: [pgen, p_ws (commits rotated cloud_keys open body), p_tail (newer device.add)]
+  let pgen = test_wd_sign_entry(owner_seed, owner_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u1")),
+    ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("u1")),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str(owner_kid)), ("id", form::Json::Str(owner_pub)),
+        ("label", form::Json::Str("Owner Mac")), ("sign_key", form::Json::Str(owner_kid)),
+      ])),
+    ])),
+  ])
+  let root_hash = test_wd_entry_hash(pgen)
+  let ws_gen = test_wd_sign_entry(owner_seed, owner_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("u1")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", old_jwks_form),
+      ("members", form::Json::Arr([
+        form::Json::Obj([("sub", form::Json::Str("u1")), ("email", form::Json::Str("u1@x.test")), ("role", form::Json::Str("owner"))]),
+      ])),
+      ("devices", form::Json::Arr([
+        form::Json::Obj([
+          ("id", form::Json::Str(owner_pub)), ("sub", form::Json::Str("u1")),
+          ("kind", form::Json::Str("app")), ("label", form::Json::Str("Owner Mac")),
+          ("sign_key", form::Json::Str(owner_kid)),
+        ]),
+      ])),
+      ("stations", form::Json::Arr([
+        form::Json::Obj([("key", form::Json::Str(extra_dev_pub)), ("name", form::Json::Str("st1"))]),
+      ])),
+    ])),
+  ])
+  let ws_gen_h = test_wd_entry_hash(ws_gen)
+  let ws_mv = test_wd_sign_entry(owner_seed, owner_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(ws_gen_h)),
+    ("at", form::Json::Num(1700000010.0)), ("kind", form::Json::Str("moved")),
+    ("body", form::Json::Obj([("root", form::Json::Str(root_hash))])),
+  ])
+  match cloud.take_lock([ws_gen, ws_mv], Some(now_s)) {
+    Ok(n) => test_wd_assert(n == 2, "expected 2 lock entries taken")
+    Err(e) => panic("take_lock failed: " + e)
+  }
+  // Confirm station is in `waiting` state
+  match cloud.locked(now_s) {
+    Some(eff) => test_wd_assert(eff.waiting, "expected waiting lock")
+    None => panic("expected waiting lock")
+  }
+
+  let open_body = form::Json::Obj([
+    ("ws", form::Json::Str(ws)),
+    ("prev", form::Json::Null),
+    ("kind", form::Json::Str("open")),
+    ("email", form::Json::Str("u1@x.test")),
+    ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+    ("rp_id", form::Json::Str("app.still.fail")),
+    ("cloud_keys", new_jwks_form),
+    ("salt", form::Json::Str("0123456789abcdef0123456789abcdef")),
+  ])
+  let open_h = match station_rules_bridge::body_hash(open_body) {
+    Some(h) => h
+    None => panic("body_hash")
+  }
+  let tag = station_rules_bridge::ws_tag(ws, root_hash)
+  let p_ws = test_wd_sign_entry(owner_seed, owner_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u1")),
+    ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(root_hash)),
+    ("at", form::Json::Num(1700000020.0)), ("kind", form::Json::Str("ws")),
+    ("body", form::Json::Obj([("t", form::Json::Str(tag)), ("h", form::Json::Str(open_h))])),
+  ])
+  let p_ws_h = test_wd_entry_hash(p_ws)
+  // Add a newer entry AFTER p_ws so p_ws is NOT at the head of the person chain!
+  let p_tail = test_wd_sign_entry(owner_seed, owner_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u1")),
+    ("seq", form::Json::Num(2.0)), ("prev", form::Json::Str(p_ws_h)),
+    ("at", form::Json::Num(1700000030.0)), ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("id", form::Json::Str(extra_dev_pub)),
+      ("label", form::Json::Str("Phone")),
+      ("sign_key", form::Json::Str("ed25519:" + extra_dev_pub)),
+    ])),
+  ])
+
+  // Verify commits_to_body returns exact prefix [pgen, p_ws] (length 2, NOT 3) both on active chain and in `aside`!
+  let commits = commits_to_body([(root_hash, [pgen, p_ws, p_tail])], None, open_h)
+  test_wd_assert(commits.length() == 1 && commits[0].chain.length() == 2, "expected exact prefix len 2")
+  let aside_doc = form::Json::Obj([(root_hash, form::Json::Arr([p_ws]))])
+  let aside_commits = commits_to_body([(root_hash, [pgen])], Some(aside_doc), open_h)
+  test_wd_assert(aside_commits.length() == 1 && aside_commits[0].chain.length() == 2, "expected aside prefix len 2")
+  match station_rules_bridge::body_refusal(ws, open_body, commits) {
+    None => ()
+    Some(why) => panic("open_body refused: " + why)
+  }
+
+  let jwt_claims = [
+    ("iss", base_codec::json_str("stillfail-cloud")),
+    ("ws", base_codec::json_str(ws)),
+    ("sub", base_codec::json_str("u1")),
+    ("email", base_codec::json_str("u1@x.test")),
+    ("name", base_codec::json_str("U1")),
+    ("role", base_codec::json_str("owner")),
+    ("device", base_codec::json_str(endpoint_id)),
+    ("iat", base_codec::json_int64(1700000050L)),
+    ("exp", base_codec::json_int64(1700009999L)),
+    ("sid", base_codec::json_str("sid_1")),
+  ]
+  let old_jwt = test_wd_make_jwt(old_k_seed, "k-old", jwt_claims)
+  let new_jwt = test_wd_make_jwt(new_k_seed, "k-new", jwt_claims)
+  let ep_proof = test_wd_endpoint_proof(owner_seed, ws, owner_pub, endpoint_id)
+
+  let hello_old_bring = base_codec::json_obj([
+    ("credential", base_codec::json_str(old_jwt)),
+    ("lock", base_codec::json_obj([
+      ("device", base_codec::json_str(owner_pub)),
+      ("proof", base_codec::json_str(ep_proof)),
+      ("person", base_codec::json_arr([
+        station_rules_bridge::form_to_base(pgen),
+        station_rules_bridge::form_to_base(p_ws),
+        station_rules_bridge::form_to_base(p_tail),
+      ])),
+      ("bodies", base_codec::json_arr([station_rules_bridge::form_to_base(open_body)])),
+    ])),
+  ])
+
+  // R4 P1: Inject disk write failure on `bodies`: MUST fail closed — stay `waiting`, do NOT persist
+  // `lock.person`, and MUST NOT admit `old_jwt` using carried old keys!
+  let fail_fs = station_cloud::CloudFs::{
+    read_text: fs.read_text,
+    write_private_text: fn(p : String, data : String) -> Result[Unit, String] {
+      if p.contains("bodies") {
+        Err("ENOSPC")
+      } else {
+        (fs.write_private_text)(p, data)
+      }
+    },
+    remove_file: fs.remove_file,
+    rename_file: fs.rename_file,
+    mkdir_p: fs.mkdir_p,
+    exists: fs.exists,
+  }
+  let cloud_fail = station_cloud::CloudStore::open("/d", fail_fs)
+  match verify_member_credential(cloud_fail, hello_old_bring, endpoint_id, now_s) {
+    Err(refusal) => test_wd_assert(refusal.reason == "lock_station", "R4 P1: expected lock_station waiting refusal on body write failure, got " + refusal.reason)
+    Ok(_) => panic("R4 P1: must not admit old_jwt when take_bodies fails")
+  }
+  match cloud_fail.locked(now_s) {
+    Some(eff) => test_wd_assert(eff.waiting, "R4 P1: must remain waiting after body write failure")
+    None => panic("R4 P1: expected waiting lock")
+  }
+  test_wd_assert(cloud_fail.person_chains.length() == 0, "R4 P1: root person chain must not be persisted on body write failure")
+
+  // P1-A: Old-key hello carries root chain (with p_ws NOT at head) + rotated cloud_keys open_body.
+  // Station exits waiting, re-verifies against rotated cloud_keys -> MUST REJECT old_jwt!
+  match verify_member_credential(cloud, hello_old_bring, endpoint_id, now_s) {
+    Err(refusal) => test_wd_assert(refusal.error == "unknown credential key", "unexpected refusal: " + refusal.error)
+    Ok(_) => panic("P1-A: rotated-out old credential must be rejected; bodies=" + cloud.bodies().values().length().to_string() + " chains=" + cloud.person_chains.length().to_string() + " gkeys=" + base_codec::json_stringify(cloud.grant_keys(now_s)))
+  }
+  match cloud.locked(now_s) {
+    Some(eff) => test_wd_assert(!eff.waiting, "expected active non-waiting lock after recovery")
+    None => panic("expected active non-waiting lock after recovery")
+  }
+
+  // P2-A: Initial hello with new_jwt + endpoint proof succeeds; renewal WITHOUT `lock` field
+  // succeeds when passing `prior_lock`, fails without `prior_lock`, and rejects `old_jwt`!
+  let hello_new = base_codec::json_obj([
+    ("credential", base_codec::json_str(new_jwt)),
+    ("lock", base_codec::json_obj([
+      ("device", base_codec::json_str(owner_pub)),
+      ("proof", base_codec::json_str(ep_proof)),
+    ])),
+  ])
+  let vm1 = match verify_member_credential(cloud, hello_new, endpoint_id, now_s) {
+    Ok(v) => v
+    Err(r) => panic("P2-A: initial hello with endpoint proof failed: " + r.error)
+  }
+  let saved_lock = match (vm1.lock_base, vm1.lock_proof) {
+    (Some(b), Some(p)) => Some((b, p))
+    _ => panic("P2-A: expected saved lock_base/lock_proof")
+  }
+  let renew_no_lock = base_codec::json_obj([("credential", base_codec::json_str(new_jwt))])
+  test_wd_assert(verify_member_credential(cloud, renew_no_lock, endpoint_id, now_s, prior_lock=saved_lock) is Ok(_), "P2-A: renewal with saved_lock failed")
+  test_wd_assert(verify_member_credential(cloud, renew_no_lock, endpoint_id, now_s, prior_lock=None) is Err(_), "P2-A: renewal without proof must fail")
+  let renew_old_key = base_codec::json_obj([("credential", base_codec::json_str(old_jwt))])
+  match verify_member_credential(cloud, renew_old_key, endpoint_id, now_s, prior_lock=saved_lock) {
+    Err(r) => test_wd_assert(r.error == "unknown credential key", "P2-A: unexpected refusal: " + r.error)
+    Ok(_) => panic("P2-A: rotated-out key must be rejected on renewal")
+  }
+}
+
+test "R5: commits_to_body enforces CHAIN_MOST = 1024 boundary (1025-entry chain succeeds, 1026-entry chain stops before genesis)" {
+  let mk_entry = fn(seq : Int, prev : form::Json, kind : String, body : form::Json) -> form::Json {
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("person:u_bound")),
+      ("seq", form::Json::Num(seq.to_double())),
+      ("prev", prev),
+      ("at", form::Json::Num((1700000000 + seq).to_double())),
+      ("kind", form::Json::Str(kind)),
+      ("body", body),
+      ("sig", form::Json::Obj([("key", form::Json::Str("ed25519:00")), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str("00"))])),
+    ])
+  }
+  let target_h_1025 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let target_h_1026 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let entries : Array[form::Json] = []
+  let gen = mk_entry(0, form::Json::Null, "genesis", form::Json::Obj([("sub", form::Json::Str("u_bound"))]))
+  let root_h = test_wd_entry_hash(gen)
+  entries.push(gen)
+  let mut prev_h = root_h
+  // Build entries 1..=1025 (total 1026 entries):
+  // - index 1024 (1025th entry, chain length 1025) commits to target_h_1025 -> MUST succeed (len 1025)
+  // - index 1025 (1026th entry, chain length 1026) commits to target_h_1026 -> MUST stop before genesis (empty)
+  for seq in 1..<1026 {
+    let e = if seq == 1024 {
+      mk_entry(seq, form::Json::Str(prev_h), "ws", form::Json::Obj([("t", form::Json::Str("tag")), ("h", form::Json::Str(target_h_1025))]))
+    } else if seq == 1025 {
+      mk_entry(seq, form::Json::Str(prev_h), "ws", form::Json::Obj([("t", form::Json::Str("tag")), ("h", form::Json::Str(target_h_1026))]))
+    } else {
+      mk_entry(seq, form::Json::Str(prev_h), "device", form::Json::Obj([("id", form::Json::Str("d" + seq.to_string()))]))
+    }
+    prev_h = test_wd_entry_hash(e)
+    entries.push(e)
+  }
+  let ok_1025 = commits_to_body([(root_h, entries)], None, target_h_1025)
+  test_wd_assert(ok_1025.length() == 1 && ok_1025[0].chain.length() == 1025, "expected 1025-entry chain to succeed")
+  let rej_1026 = commits_to_body([(root_h, entries)], None, target_h_1026)
+  test_wd_assert(rej_1026.length() == 0, "expected 1026-entry chain to stop before genesis and return empty")
+}
+
+test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handover refusal, and auto-prune on upsert_and_save_person_chain" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let now = 1795890000L
+  let mfs = station_cloud::MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let cloud = station_cloud::CloudStore::open("/d", fs)
+  let dk = station_vault::PreRegDeviceKeys::new()
+
+  let mk_seed = fn(tag : Int) -> Bytes {
+    let b = Bytes::new(32)
+    for i in 0..<32 {
+      b[i] = ((tag * 37 + i * 13) % 256).to_byte()
+    }
+    b
+  }
+  let ed_pub_hex = fn(seed : Bytes) -> String {
+    match crypto::ed25519_public_key(seed) {
+      Ok(pk) => base_codec::hex_encode(pk)
+      Err(_) => panic("ed25519_public_key failed")
+    }
+  }
+  let x_pub_hex = fn(seed : Bytes) -> String {
+    match crypto::x25519_public_key(seed) {
+      Ok(pk) => base_codec::hex_encode(pk)
+      Err(_) => panic("x25519_public_key failed")
+    }
+  }
+  let ed_sign_hex = fn(seed : Bytes, msg : Bytes) -> String {
+    match crypto::ed25519_sign(seed, msg) {
+      Ok(sig) => base_codec::hex_encode(sig)
+      Err(_) => panic("ed25519_sign failed")
+    }
+  }
+  let base_s = mk_seed(61)
+  let key_s = mk_seed(62)
+  let sign_s = mk_seed(63)
+  let box_s = mk_seed(64)
+  let ep_s = mk_seed(65)
+  let base_hex = ed_pub_hex(base_s)
+  let key_id = "ed25519:" + ed_pub_hex(key_s)
+  let sign_id = "ed25519:" + ed_pub_hex(sign_s)
+  let box_pub = "x25519:" + x_pub_hex(box_s)
+  let ep_hex = ed_pub_hex(ep_s)
+  let ep_proof = ed_sign_hex(base_s, station_rules_bridge::endpoint_bytes(ws, ep_hex))
+  let tagged_sig = fn(seed : Bytes, tag : String, j : form::Json) -> String {
+    let txt = match form::canonical(j) {
+      Ok(s) => s
+      Err(e) => panic(e)
+    }
+    let h = station_rules_bridge::sha256_bytes(txt.to_bytes())
+    let tb = (tag + "\u{0}").to_bytes()
+    let msg = Bytes::new(tb.length() + h.length())
+    for i in 0..<tb.length() {
+      msg[i] = tb[i]
+    }
+    for i in 0..<h.length() {
+      msg[tb.length() + i] = h[i]
+    }
+    ed_sign_hex(seed, msg)
+  }
+  let at = now - 30L
+  let key_form = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+  ])
+  let bind_form = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook")),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let cert_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(at.to_double())),
+  ])
+  let box_cert = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(at.to_double())),
+    (
+      "sig",
+      form::Json::Obj([
+        ("key", form::Json::Str(sign_id)),
+        ("alg", form::Json::Str("Ed25519")),
+        ("sig", form::Json::Str(tagged_sig(sign_s, "stillfail-vault-box/1", cert_body))),
+      ]),
+    ),
+  ])
+  let rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook")),
+    ("at", form::Json::Num(at.to_double())),
+    ("key_sig", form::Json::Str(tagged_sig(key_s, station_vault::TAG_TOFU_KEY, key_form))),
+    ("sign_sig", form::Json::Str(tagged_sig(sign_s, station_vault::TAG_TOFU_SIGN, bind_form))),
+    ("base_sig", form::Json::Str(tagged_sig(base_s, station_vault::TAG_TOFU_BASE, bind_form))),
+    ("box_cert", box_cert),
+  ])
+  let body = form::json_stringify(rec).to_bytes()
+  let alice_v = station_api::Viewer::{
+    email: "alice@x.com",
+    sub: "alice",
+    name: "Alice",
+    workspace: ws,
+    home: true,
+    role: "owner",
+    device: Some(ep_hex),
+    lock_base: Some(base_hex),
+    lock_proof: Some(ep_proof),
+  }
+  let bob_v = station_api::Viewer::{
+    email: "bob@x.com",
+    sub: "bob",
+    name: "Bob",
+    workspace: ws,
+    home: true,
+    role: "owner",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+
+  // 8 KiB streaming cap helper applies to /lock/device-keys (with or without /admin/api prefix)
+  test_wd_assert(whole_http_body_limit("/lock/device-keys") == 8192L, "direct /lock/device-keys must cap at 8192")
+  test_wd_assert(whole_http_body_limit("/admin/api/lock/device-keys") == 8192L, "admin /lock/device-keys must cap at 8192")
+
+  // GET /lock/person advertises ONLY "device-keys" (never unimplemented logs/builds/carried/bind/rootout)
+  let (r_p0, _) = handle_whole_lock_person(cloud, dk, "GET", Bytes::new(0), alice_v, false, now_secs=now)
+  let p0_body = r_p0.body.to_string()
+  test_wd_assert(
+    r_p0.status == 200 && p0_body.contains("\"serves\":[\"device-keys\"]") && !p0_body.contains("\"logs\""),
+    "GET /lock/person must advertise only device-keys",
+  )
+
+  // POST /lock/person no longer returns 501 for keep:true or bodies; empty chain returns 409
+  let keep_body = form::json_stringify(form::Json::Obj([("keep", form::Json::Bool(true)), ("chain", form::Json::Arr([]))])).to_bytes()
+  let (r_keep, _) = handle_whole_lock_person(cloud, dk, "POST", keep_body, alice_v, false, now_secs=now)
+  test_wd_assert(r_keep.status == 409, "POST /lock/person with empty chain and keep:true must return 409 (not 501)")
+  let bodies_body = form::json_stringify(form::Json::Obj([("bodies", form::Json::Arr([form::Json::Obj([])])), ("chain", form::Json::Arr([]))])).to_bytes()
+  let (r_bodies, _) = handle_whole_lock_person(cloud, dk, "POST", bodies_body, alice_v, false, now_secs=now)
+  test_wd_assert(r_bodies.status == 409, "POST /lock/person with empty chain and bodies must return 409 (not 501)")
+
+  // Handover read-only refuses PUT with 403
+  let (r_ro, m_ro) = handle_whole_lock_device_keys(cloud, dk, "PUT", body, alice_v, now, true)
+  test_wd_assert(r_ro.status == 403 && !m_ro, "read-only handover must refuse PUT")
+
+  // Normal PUT stores record; GET returns it for alice only
+  let (r_put, m_put) = handle_whole_lock_device_keys(cloud, dk, "PUT", body, alice_v, now, false)
+  test_wd_assert(r_put.status == 200 && m_put, "valid PUT must return 200 and mutate")
+  let (r_ga, _) = handle_whole_lock_device_keys(cloud, dk, "GET", Bytes::new(0), alice_v, now, false)
+  test_wd_assert(r_ga.status == 200 && r_ga.body.to_string().contains(base_hex), "alice GET must include her record")
+  let (r_gb, _) = handle_whole_lock_device_keys(cloud, dk, "GET", Bytes::new(0), bob_v, now, false)
+  test_wd_assert(
+    r_gb.status == 200 && r_gb.body.to_string() == "{\"devices\":[],\"revoked\":[]}",
+    "bob GET must not see alice's record",
+  )
+
+  // DELETE persists revocation tombstone and rejects late PUT with at <= revokedAt (409)
+  let (r_del, m_del) = handle_whole_lock_device_keys(cloud, dk, "DELETE", Bytes::new(0), alice_v, now, false)
+  test_wd_assert(r_del.status == 200 && m_del, "DELETE must succeed and persist tombstone")
+  let (r_ga_del, _) = handle_whole_lock_device_keys(cloud, dk, "GET", Bytes::new(0), alice_v, now, false)
+  test_wd_assert(r_ga_del.body.to_string().contains("\"revoked\"") && r_ga_del.body.to_string().contains(base_hex), "GET after DELETE must expose tombstone")
+  let (r_late, _) = handle_whole_lock_device_keys(cloud, dk, "PUT", body, alice_v, now, false)
+  test_wd_assert(r_late.status == 409, "late PUT at <= revokedAt must be rejected with 409")
+
+  // Fresh PUT at now+1 supersedes tombstone
+  let fresh_at = now + 1L
+  let fresh_bind = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook Pro")),
+    ("at", form::Json::Num(fresh_at.to_double())),
+  ])
+  let fresh_cert_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(fresh_at.to_double())),
+  ])
+  let fresh_cert_sig = tagged_sig(sign_s, "stillfail-vault-box/1", fresh_cert_body)
+  let fresh_cert = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("device", form::Json::Str(base_hex)),
+    ("box", form::Json::Str(box_pub)),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("sig", form::Json::Obj([("key", form::Json::Str(sign_id)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(fresh_cert_sig))])),
+  ])
+  let fresh_rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("MacBook Pro")),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("key_sig", form::Json::Str(tagged_sig(key_s, station_vault::TAG_TOFU_KEY, key_form))),
+    ("sign_sig", form::Json::Str(tagged_sig(sign_s, station_vault::TAG_TOFU_SIGN, fresh_bind))),
+    ("base_sig", form::Json::Str(tagged_sig(base_s, station_vault::TAG_TOFU_BASE, fresh_bind))),
+    ("box_cert", fresh_cert),
+  ])
+  let (r_fresh, m_fresh) = handle_whole_lock_device_keys(cloud, dk, "PUT", form::json_stringify(fresh_rec).to_bytes(), alice_v, fresh_at, false)
+  test_wd_assert(r_fresh.status == 200 && m_fresh, "fresh PUT at > revokedAt must supersede tombstone")
+
+  // Device A commits a 2-entry TOFU batch via POST /lock/person -> persists, auto-prunes device_keys, and B reads it via GET /lock/person
+  let a_key_s = mk_seed(71)
+  let a_base_s = mk_seed(72)
+  let a_sign_s = mk_seed(73)
+  let a_key_hex = ed_pub_hex(a_key_s)
+  let a_key_id = "ed25519:" + a_key_hex
+  let a_base_hex = ed_pub_hex(a_base_s)
+  let a_sign_id = "ed25519:" + ed_pub_hex(a_sign_s)
+  let gen_s = test_wd_sign_entry(a_key_s, a_key_hex, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("kind", form::Json::Str("genesis")),
+    (
+      "body",
+      form::Json::Obj([
+        ("sub", form::Json::Str("alice")),
+        (
+          "device",
+          form::Json::Obj([
+            ("key", form::Json::Str(a_key_id)),
+            ("id", form::Json::Str(a_base_hex)),
+            ("label", form::Json::Str("Device A")),
+            ("sign_key", form::Json::Str(a_sign_id)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  let pin = test_wd_entry_hash(gen_s)
+  let dev_s = test_wd_sign_entry(a_key_s, a_key_hex, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(pin)),
+    ("at", form::Json::Num(fresh_at.to_double())),
+    ("kind", form::Json::Str("device")),
+    (
+      "body",
+      form::Json::Obj([
+        ("key", form::Json::Str(key_id)),
+        ("id", form::Json::Str(base_hex)),
+        ("label", form::Json::Str("MacBook Pro")),
+        ("sign_key", form::Json::Str(sign_id)),
+      ]),
+    ),
+  ])
+  let batch_body = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([gen_s, dev_s]))])).to_bytes()
+  let (r_post, cleared_dk) = handle_whole_lock_person(cloud, dk, "POST", batch_body, alice_v, false)
+  test_wd_assert(r_post.status == 200 && cleared_dk, "POST /lock/person batch must return 200 and auto-prune device_keys")
+  test_wd_assert(r_post.body.to_string().contains("\"length\":2") && r_post.body.to_string().contains(pin), "POST /lock/person must confirm genesis and length=2")
+  test_wd_assert(dk.of(ws, "alice", fresh_at).length() == 0, "pre-reg records must be cleared after POST /lock/person")
+  let (r_p1, _) = handle_whole_lock_person(cloud, dk, "GET", Bytes::new(0), alice_v, false)
+  test_wd_assert(r_p1.status == 200 && r_p1.body.to_string().contains(pin) && r_p1.body.to_string().contains(key_id), "GET /lock/person must return committed TOFU batch to device B")
+  let (r_after, _) = handle_whole_lock_device_keys(cloud, dk, "PUT", form::json_stringify(fresh_rec).to_bytes(), alice_v, fresh_at, false)
+  test_wd_assert(r_after.status == 409, "PUT must return 409 once personal chain exists")
+
+  // Durable wrapper rolls back mutated key and returns 500 if write_private fails on disk
+  let fail_fs = station_ops::OpsFs::{
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    write_bytes: fn(_p : String, _d : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] { Err(station_ops::FsErr::Other("disk full")) },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    remove: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    rotate_in_place_native: None,
+  }
+  let dk_fail = station_vault::PreRegDeviceKeys::new()
+  let cloud_fail = station_cloud::CloudStore::open("/d2", fs)
+  let r_fail = handle_whole_lock_device_keys_durable(
+    cloud_fail,
+    dk_fail,
+    fail_fs,
+    "/d2/mesh/device-keys.json",
+    1,
+    "/",
+    "PUT",
+    body,
+    alice_v,
+    now,
+    false,
+  )
+  test_wd_assert(r_fail.status == 500 && dk_fail.of(ws, "alice", now).length() == 0, "disk write failure must return 500 and leave committed device_keys untouched")
+
+  // At capacity (TOFU_PER_SUB_MAX tombstones), a failing DELETE on a new base must NOT evict another base's committed tombstone.
+  let dk_cap = station_vault::PreRegDeviceKeys::new()
+  let mut oldest_base = ""
+  let cap_n = station_vault::TOFU_PER_SUB_MAX
+  for idx in 0..<cap_n {
+    let ob = ed_pub_hex(mk_seed(200 + idx))
+    if idx == 0 {
+      oldest_base = ob
+    }
+    let _ = dk_cap.remove(ws, "alice", ob, now - 100L + idx.to_int64())
+  }
+  test_wd_assert(dk_cap.revoked_of(ws, "alice", now).length() == cap_n, "setup TOFU_PER_SUB_MAX committed tombstones")
+  let r_del_fail = handle_whole_lock_device_keys_durable(
+    cloud_fail, dk_cap, fail_fs, "/d2/mesh/device-keys.json", 42, "/", "DELETE", "".to_bytes(), alice_v, now, false,
+  )
+  test_wd_assert(r_del_fail.status == 500, "failed DELETE at capacity must return 500")
+  let mut oldest_still_there = false
+  let revs_after_fail = dk_cap.revoked_of(ws, "alice", now)
+  for ri in 0..<revs_after_fail.length() {
+    if revs_after_fail[ri].0 == oldest_base {
+      oldest_still_there = true
+    }
+  }
+  test_wd_assert(revs_after_fail.length() == cap_n && oldest_still_there, "failed DELETE at capacity must preserve every other base's committed tombstone")
+
+  // Per-sub root cap evicts oldest non-bound roots beyond PERSON_CHAINS_MAX_PER_SUB (4, matching Node CHAINS_A_PERSON)
+  for k in 0..<10 {
+    let ks = mk_seed(100 + k)
+    let khex = ed_pub_hex(ks)
+    let kid = "ed25519:" + khex
+    let g = test_wd_sign_entry(ks, khex, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("person:bob")),
+      ("seq", form::Json::Num(0.0)),
+      ("prev", form::Json::Null),
+      ("at", form::Json::Num((fresh_at + k.to_int64()).to_double())),
+      ("kind", form::Json::Str("genesis")),
+      (
+        "body",
+        form::Json::Obj([
+          ("sub", form::Json::Str("bob")),
+          (
+            "device",
+            form::Json::Obj([
+              ("key", form::Json::Str(kid)),
+              ("id", form::Json::Str(khex)),
+              ("label", form::Json::Str("Bob Dev")),
+              ("sign_key", form::Json::Str(kid)),
+            ]),
+          ),
+        ]),
+      ),
+    ])
+    let bbody = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([g]))])).to_bytes()
+    let (rb, _) = handle_whole_lock_person(cloud, dk, "POST", bbody, bob_v, false, now_secs=fresh_at)
+    test_wd_assert(rb.status == 200, "bob genesis post must succeed")
+  }
+  let mut bob_roots = 0
+  for i in 0..<cloud.person_chains.length() {
+    match whole_person_chain_sub(cloud.person_chains[i].1) {
+      Some(s) if s == "bob" => bob_roots = bob_roots + 1
+      _ => ()
+    }
+  }
+  test_wd_assert(bob_roots == PERSON_CHAINS_MAX_PER_SUB, "bob roots must be bounded to PERSON_CHAINS_MAX_PER_SUB")
+
+  // Codex P1 #2: Directory rewriting label on a validly signed pre-reg record MUST fail verification
+  let bad_label_rec = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("sub", form::Json::Str("alice")),
+    ("base", form::Json::Str(base_hex)),
+    ("key", form::Json::Str(key_id)),
+    ("sign_key", form::Json::Str(sign_id)),
+    ("box", form::Json::Str(box_pub)),
+    ("label", form::Json::Str("Spoofed Name")),
+    ("at", form::Json::Num(at.to_double())),
+    ("key_sig", form::Json::Str(tagged_sig(key_s, station_vault::TAG_TOFU_KEY, key_form))),
+    ("sign_sig", form::Json::Str(tagged_sig(sign_s, station_vault::TAG_TOFU_SIGN, bind_form))),
+    ("base_sig", form::Json::Str(tagged_sig(base_s, station_vault::TAG_TOFU_BASE, bind_form))),
+    ("box_cert", box_cert),
+  ])
+  match station_vault::verify_prereg_record(bad_label_rec, ws, "alice", base_hex, now) {
+    Err(_) => ()
+    Ok(_) => test_wd_assert(false, "tampered label must fail verify_prereg_record")
+  }
+
+  // Codex P2 #2: Failed device-keys disk persistence after personal chain save leaves committed store untouched (COW),
+  // and `reconcile_device_keys_with_person_chains` clears it atomically once disk writes succeed (startup/GET recovery).
+  let dk_cow = station_vault::PreRegDeviceKeys::new()
+  let (r_seed, _) = handle_whole_lock_device_keys(cloud_fail, dk_cow, "PUT", body, alice_v, now, false)
+  test_wd_assert(r_seed.status == 200 && dk_cow.of(ws, "alice", now).length() == 1, "seed dk_cow with alice record")
+  let (_, cleared_on_fail) = handle_whole_lock_person(
+    cloud,
+    dk_cow,
+    "POST",
+    form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([gen_s]))])).to_bytes(),
+    alice_v,
+    false,
+    now_secs=fresh_at,
+    on_device_keys_cleared=Some(fn(cand : station_vault::PreRegDeviceKeys) -> Bool {
+      match save_device_keys_file(fail_fs, "/d2/mesh/device-keys.json", cand, 42, "/") {
+        Ok(_) => true
+        Err(_) => false
+      }
+    }),
+  )
+  test_wd_assert(!cleared_on_fail && dk_cow.of(ws, "alice", now).length() == 1, "failed device-keys persist must NOT mutate committed dk_cow in memory")
+  let ok_fs = station_ops::OpsFs::{
+    read_bytes: fn(_p : String) -> Result[Bytes, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    write_bytes: fn(_p : String, _d : Bytes, _m : Int) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    stat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    lstat: fn(_p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    readlink: fn(_p : String) -> Result[String, station_ops::FsErr] { Err(station_ops::FsErr::NotFound) },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) },
+    mkdir_p: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    rename: fn(_a : String, _b : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    remove: fn(_p : String) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    truncate: fn(_p : String, _n : Int64) -> Result[Unit, station_ops::FsErr] { Ok(()) },
+    readdir: fn(_p : String) -> Result[Array[String], station_ops::FsErr] { Ok([]) },
+    rotate_in_place_native: None,
+  }
+  let reconciled = reconcile_device_keys_with_person_chains(cloud, dk_cow, ok_fs, "/d3/mesh/device-keys.json", 42, "/")
+  test_wd_assert(reconciled && dk_cow.of(ws, "alice", now).length() == 0, "reconcile_device_keys_with_person_chains must COW-clear stale records once disk is writable")
+}

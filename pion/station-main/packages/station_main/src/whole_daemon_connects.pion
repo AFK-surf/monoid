@@ -1,0 +1,1775 @@
+// External connects for `run_whole_daemon` (`whole_daemon.pion`): `remote-connects.json`,
+// `connect.event` / `connect.call` wire encoding and validation, inbound event handling, and loading
+// connects from `config.json`.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_connects"
+import "station_ops"
+import "station_store"
+import "station_sys"
+import "station_whole"
+
+struct ConnectMeta {
+  ws : String
+  config_surface : String
+  single : Bool
+  require_mention : Bool
+  runtime : String
+  profile : String
+  cwd : Option[String]
+  owner_email : Option[String]
+}
+
+struct RemoteConnectRecord {
+  station : String
+  described : base_codec::Json
+}
+
+fn load_remote_connects_file(
+  ops_fs : station_ops::OpsFs,
+  path : String,
+  out_map : Map[String, RemoteConnectRecord],
+  connect_meta : Map[String, ConnectMeta],
+  home_ws : String,
+) -> Unit {
+  match ops_fs.read_text(path) {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+        for i in 0..<entries.length() {
+          let (rid, entry_val) = entries[i]
+          let st_id = match base_codec::json_get(entry_val, "station") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          let desc_opt = base_codec::json_get(entry_val, "described")
+          match desc_opt {
+            Some(desc) => {
+              let kind = match base_codec::json_get(desc, "kind") {
+                Some(base_codec::Json::Str(k)) => k
+                _ => ""
+              }
+              if st_id.length() > 0 && kind.length() > 0 {
+                out_map.set(rid, RemoteConnectRecord::{ station: st_id, described: desc })
+                connect_meta.set(rid, connect_meta_from_described(rid, desc, home_ws))
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+}
+
+fn save_remote_connects_file(
+  ops_fs : station_ops::OpsFs,
+  path : String,
+  map : Map[String, RemoteConnectRecord],
+  pid : Int,
+  sep : String,
+) -> Unit {
+  let fields : Array[(String, base_codec::Json)] = []
+  let keys = map.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match map.get(k) {
+      Some(rec) => {
+        fields.push(
+          (
+            k,
+            base_codec::json_obj([
+              ("station", base_codec::json_str(rec.station)),
+              ("described", rec.described),
+            ]),
+          ),
+        )
+      }
+      None => ()
+    }
+  }
+  let body = base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
+  let _ = station_ops::write_private(ops_fs, path, body.to_bytes(), pid, 1, sep=sep)
+}
+
+/// Canonical external thread surface key shared by storage and `query_thread_moved_to`:
+/// Slack uses `slack:<team>` when `described.team` is present, otherwise `<kind>:<cid>`.
+pub fn surface_for_described(kind : String, described : base_codec::Json, cid : String) -> String {
+  let eff_kind = if kind.length() > 0 { kind } else { "slack" }
+  if eff_kind == "slack" {
+    let team = match base_codec::json_get(described, "team") {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    if team.length() > 0 { "slack:" + team } else { "slack:" + cid }
+  } else {
+    eff_kind + ":" + cid
+  }
+}
+
+fn connect_meta_from_described(
+  remote_id : String,
+  described : base_codec::Json,
+  fallback_ws : String,
+) -> ConnectMeta {
+  let get_s = fn(obj : base_codec::Json, k : String) -> String {
+    match base_codec::json_get(obj, k) {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+  }
+  let kind = {
+    let k = get_s(described, "kind")
+    if k.length() > 0 { k } else { "slack" }
+  }
+  let ws = {
+    let w = get_s(described, "workspace")
+    if w.length() > 0 { w } else { fallback_ws }
+  }
+  let surface = surface_for_described(kind, described, remote_id)
+  let single = get_s(described, "mode") == "single-session"
+  let require_mention = if !single {
+    true
+  } else {
+    match base_codec::json_get(described, "requireMention") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+  }
+  let bind_opt = base_codec::json_get(described, "bind")
+  let runtime = match bind_opt {
+    Some(b) => {
+      let r = get_s(b, "runtime")
+      if r.length() > 0 { r } else { "claude" }
+    }
+    None => "claude"
+  }
+  let profile = match bind_opt {
+    Some(b) => {
+      let p = get_s(b, "profile")
+      if p.length() > 0 { p } else { "default" }
+    }
+    None => "default"
+  }
+  // Security (P0-3, 1:1 with TS `station/src/connects/remote.ts::connectOf`):
+  // NEVER trust or read `bind.cwd` from a remote station's `described` payload!
+  ConnectMeta::{
+    ws: ws,
+    config_surface: surface,
+    single: single,
+    require_mention: require_mention,
+    runtime: runtime,
+    profile: profile,
+    cwd: None,
+    owner_email: None,
+  }
+}
+
+pub enum ConnectEventValidation {
+  Reject(String)
+  DeliverKept(String)
+  LearnAndDeliver(String, base_codec::Json)
+}
+
+/// Builds a `connect.call` outbound `post` RPC payload 1:1 with TS `station/src/connects/remote.ts`:
+/// - `op: "post"` (matching `answerCall` line 369: `request?.op`)
+/// - `args: [thread, message, [], card ?? null]` (matching `remote.ts` lines 257 & 397: 4-element tuple)
+pub fn build_connect_call_post_request(
+  ws : String,
+  raw_id : String,
+  raw_origin : String,
+  ch : String,
+  tts : String,
+  reply_to : Option[String],
+  text : String,
+  card : Option[base_codec::Json],
+) -> base_codec::Json {
+  let thread_j_fields : Array[(String, base_codec::Json)] = [
+    ("channel", base_codec::json_str(ch)),
+    ("threadTs", base_codec::json_str(tts)),
+  ]
+  match reply_to {
+    Some(rto) => thread_j_fields.push(("replyTo", base_codec::json_str(rto)))
+    None => ()
+  }
+  let call_args : Array[base_codec::Json] = [
+    base_codec::json_obj(thread_j_fields),
+    base_codec::json_str(text),
+    base_codec::json_arr([]),
+    match card {
+      Some(c) => c
+      None => base_codec::json_null()
+    },
+  ]
+  base_codec::json_obj([
+    ("method", base_codec::json_str("connect.call")),
+    ("workspace", base_codec::json_str(ws)),
+    (
+      "connect",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(raw_id)),
+        ("origin", base_codec::json_str(raw_origin)),
+      ]),
+    ),
+    ("op", base_codec::json_str("post")),
+    ("args", base_codec::json_arr(call_args)),
+  ])
+}
+
+/// Pure 1:1 validation for cross-station `connect.event` matching TS `station/src/connects/workspace.ts:348-375 taken()`:
+/// - Requires non-empty `connect.id` AND `connect.origin` (never falls back to `auth.remote_id`).
+/// - For `kept: true`: requires local connect matching `local_id` in the same `ws` (never mutates `remote_connects`).
+/// - For non-`kept`: requires `described` with string `kind`, non-empty `ws`, `described.workspace == ws`,
+///   and refuses if `local_id` already runs locally (`"that connect runs on this station"`).
+pub fn validate_connect_event(
+  req : base_codec::Json,
+  ws : String,
+  here_station : String,
+  has_local_connect : (String) -> Bool,
+  local_connect_ws : (String) -> Option[String],
+) -> ConnectEventValidation {
+  let conn_obj = match base_codec::json_get(req, "connect") {
+    Some(c) => c
+    None => return ConnectEventValidation::Reject("no such connect")
+  }
+  let cid_raw = match base_codec::json_get(conn_obj, "id") {
+    Some(base_codec::Json::Str(s)) => s.trim()
+    _ => ""
+  }
+  let origin_raw = match base_codec::json_get(conn_obj, "origin") {
+    Some(base_codec::Json::Str(s)) => s.trim()
+    _ => ""
+  }
+  if cid_raw.length() == 0 || origin_raw.length() == 0 || ws.length() == 0 {
+    return ConnectEventValidation::Reject("no such connect")
+  }
+  let local_id = if origin_raw == here_station {
+    cid_raw
+  } else {
+    cid_raw + "@" + origin_raw
+  }
+  let is_kept = match base_codec::json_get(req, "kept") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  if is_kept {
+    if !has_local_connect(local_id) {
+      return ConnectEventValidation::Reject("no such connect")
+    }
+    match local_connect_ws(local_id) {
+      Some(lws) => if lws != ws {
+        return ConnectEventValidation::Reject("no such connect")
+      }
+      None => return ConnectEventValidation::Reject("no such connect")
+    }
+    return ConnectEventValidation::DeliverKept(local_id)
+  }
+  let desc = match base_codec::json_get(req, "described") {
+    Some(d) => d
+    None => return ConnectEventValidation::Reject("no such connect")
+  }
+  let d_kind = match base_codec::json_get(desc, "kind") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let d_ws = match base_codec::json_get(desc, "workspace") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if d_kind.length() == 0 || d_ws != ws {
+    return ConnectEventValidation::Reject("no such connect")
+  }
+  if has_local_connect(local_id) {
+    return ConnectEventValidation::Reject("that connect runs on this station")
+  }
+  ConnectEventValidation::LearnAndDeliver(local_id, desc)
+}
+
+/// Parses a Comma `chatRef` (`"<thread>"` or `"<thread>@<station>"`, #9001).
+pub fn parse_comma_chat_ref(raw : String) -> Option[(Int64, Option[String])] {
+  let tr = raw.trim()
+  if tr.length() == 0 {
+    return None
+  }
+  let at = station_connects::str_index_of(tr, "@", 0)
+  if at > 0 {
+    let left = station_connects::str_slice(tr, 0, at)
+    let right = station_connects::str_slice(tr, at + 1, tr.to_bytes().length())
+    if right.length() == 0 {
+      return None
+    }
+    match base_codec::parse_int64_str(left) {
+      Some(tid) => if tid > 0L { Some((tid, Some(right))) } else { None }
+      None => None
+    }
+  } else {
+    match base_codec::parse_int64_str(tr) {
+      Some(tid) => if tid > 0L { Some((tid, None)) } else { None }
+      None => None
+    }
+  }
+}
+
+/// Parses a Slack interactive payload (button/card action or text submission) into an inbound
+/// `ChatEvent::Message` and dispatches it through `handle_connect_inbound_event`.
+fn handle_slack_interactive_payload(
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  connect_meta : Map[String, ConnectMeta],
+  connect_id : String,
+  envelope_id : String,
+  payload : base_codec::Json,
+  now_ms : Int64,
+  on_done : (Bool) -> Unit,
+  on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
+) -> Unit {
+  let get_s = fn(obj : base_codec::Json, k : String) -> String {
+    match base_codec::json_get(obj, k) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let ch = match base_codec::json_get(payload, "channel") {
+    Some(c) => get_s(c, "id")
+    None => get_s(payload, "channel_id")
+  }
+  let user = match base_codec::json_get(payload, "user") {
+    Some(u) => get_s(u, "id")
+    None => get_s(payload, "user_id")
+  }
+  let msg_obj = base_codec::json_get(payload, "message")
+  let container_obj = base_codec::json_get(payload, "container")
+  let mut tts = match msg_obj {
+    Some(m) => {
+      let t = get_s(m, "thread_ts")
+      if t.length() > 0 { t } else { get_s(m, "ts") }
+    }
+    None => ""
+  }
+  if tts.length() == 0 {
+    tts = match container_obj {
+      Some(c) => {
+        let t = get_s(c, "thread_ts")
+        if t.length() > 0 { t } else { get_s(c, "message_ts") }
+      }
+      None => ""
+    }
+  }
+  let mut choice = get_s(payload, "text")
+  let mut action_ts = ""
+  match base_codec::json_get(payload, "actions") {
+    Some(base_codec::Json::Arr(arr)) => {
+      if arr.length() > 0 {
+        let a0 = arr[0]
+        let v = get_s(a0, "value")
+        if v.length() > 0 {
+          choice = v
+        } else {
+          match base_codec::json_get(a0, "text") {
+            Some(tobj) => {
+              let tt = get_s(tobj, "text")
+              if tt.length() > 0 {
+                choice = tt
+              }
+            }
+            None => ()
+          }
+        }
+        action_ts = get_s(a0, "action_ts")
+      }
+    }
+    _ => ()
+  }
+  if ch.length() == 0 || tts.length() == 0 || choice.length() == 0 {
+    on_done(false)
+    return
+  }
+  let ts = if action_ts.length() > 0 {
+    "card-" + action_ts
+  } else if envelope_id.length() > 0 {
+    "card-" + envelope_id
+  } else {
+    "card-" + now_ms.to_string()
+  }
+  let ev = station_connects::ChatEvent::Message(
+    station_connects::InboundMessage::{
+      channel: ch,
+      thread_ts: tts,
+      ts: ts,
+      user: if user.length() > 0 { user } else { "slack-user" },
+      text: choice,
+      addressed: true,
+      files: [],
+      quoted: match msg_obj {
+        Some(m) => {
+          let mts = get_s(m, "ts")
+          if mts.length() > 0 { Some(mts) } else { None }
+        }
+        None => None
+      },
+    },
+  )
+  let _ = handle_connect_inbound_event(core, connects, connect_meta, connect_id, ev, now_ms, on_done=Some(on_done), on_moved_to=on_moved_to)
+}
+
+pub fn parse_wire_chat_event(ev : base_codec::Json) -> Option[station_connects::ChatEvent] {
+  let get_s = fn(obj : base_codec::Json, k : String) -> String {
+    match base_codec::json_get(obj, k) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let etype = get_s(ev, "type")
+  if etype == "changed" {
+    let ch = get_s(ev, "channel")
+    let tts = get_s(ev, "threadTs")
+    let ts = get_s(ev, "ts")
+    let text = get_s(ev, "text")
+    if ch.length() == 0 || tts.length() == 0 || ts.length() == 0 {
+      return None
+    }
+    return Some(station_connects::ChatEvent::Changed(ch, tts, ts, text))
+  }
+  if etype == "message" || etype == "ownNotice" {
+    let m = match base_codec::json_get(ev, "message") {
+      Some(v) => v
+      None => return None
+    }
+    let ch = get_s(m, "channel")
+    let tts = get_s(m, "threadTs")
+    let ts = get_s(m, "ts")
+    let user = get_s(m, "user")
+    let text = get_s(m, "text")
+    let addressed = match base_codec::json_get(m, "addressed") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let quoted = {
+      let q = get_s(m, "quoted")
+      if q.length() > 0 { Some(q) } else { None }
+    }
+    let files : Array[station_connects::InboundFile] = []
+    match base_codec::json_get(m, "files") {
+      Some(base_codec::Json::Arr(arr)) => {
+        for i in 0..<arr.length() {
+          let f = arr[i]
+          let fid = get_s(f, "id")
+          let fname = get_s(f, "name")
+          let fsize = match base_codec::json_get(f, "size") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int64()
+            _ => 0L
+          }
+          let furl = {
+            let u = get_s(f, "url")
+            if u.length() > 0 { Some(u) } else { None }
+          }
+          let fthumb = {
+            let u = get_s(f, "thumbUrl")
+            if u.length() > 0 { Some(u) } else { None }
+          }
+          let fwidth = match base_codec::json_get(f, "width") {
+            Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
+            _ => None
+          }
+          let fheight = match base_codec::json_get(f, "height") {
+            Some(base_codec::Json::Num(n, _)) => if n > 0.0 { Some(n.to_int64()) } else { None }
+            _ => None
+          }
+          if fid.length() > 0 || fname.length() > 0 {
+            files.push(
+              station_connects::InboundFile::{
+                id: fid,
+                name: fname,
+                size: fsize,
+                url: furl,
+                thumb_url: fthumb,
+                width: fwidth,
+                height: fheight,
+              },
+            )
+          }
+        }
+      }
+      _ => ()
+    }
+    if ch.length() == 0 || tts.length() == 0 || ts.length() == 0 {
+      return None
+    }
+    let msg = station_connects::InboundMessage::{
+      channel: ch,
+      thread_ts: tts,
+      ts: ts,
+      user: user,
+      text: text,
+      addressed: addressed,
+      files: files,
+      quoted: quoted,
+    }
+    if etype == "ownNotice" {
+      return Some(station_connects::ChatEvent::OwnNotice(msg))
+    }
+    return Some(station_connects::ChatEvent::Message(msg))
+  }
+  if etype == "stop" {
+    let ch = get_s(ev, "channel")
+    let tts = get_s(ev, "threadTs")
+    let ts = get_s(ev, "ts")
+    if ch.length() == 0 || tts.length() == 0 {
+      return None
+    }
+    return Some(station_connects::ChatEvent::Stop(ch, tts, ts, None))
+  }
+  None
+}
+
+/// Encodes a `ChatEvent` into the cross-station `connect.event` wire JSON format (inverse of `parse_wire_chat_event`).
+pub fn encode_wire_chat_event(ev : station_connects::ChatEvent) -> base_codec::Json {
+  let encode_msg = fn(m : station_connects::InboundMessage) -> base_codec::Json {
+    let files_j : Array[base_codec::Json] = []
+    for i in 0..<m.files.length() {
+      let f = m.files[i]
+      let ffields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(f.id)),
+        ("name", base_codec::json_str(f.name)),
+        ("size", base_codec::json_int64(f.size)),
+      ]
+      match f.url {
+        Some(u) => if u.length() > 0 { ffields.push(("url", base_codec::json_str(u))) }
+        None => ()
+      }
+      files_j.push(base_codec::json_obj(ffields))
+    }
+    let mfields : Array[(String, base_codec::Json)] = [
+      ("channel", base_codec::json_str(m.channel)),
+      ("threadTs", base_codec::json_str(m.thread_ts)),
+      ("ts", base_codec::json_str(m.ts)),
+      ("user", base_codec::json_str(m.user)),
+      ("text", base_codec::json_str(m.text)),
+      ("addressed", base_codec::json_bool(m.addressed)),
+      ("files", base_codec::json_arr(files_j)),
+    ]
+    match m.quoted {
+      Some(q) => if q.length() > 0 { mfields.push(("quoted", base_codec::json_str(q))) }
+      None => ()
+    }
+    base_codec::json_obj(mfields)
+  }
+  match ev {
+    station_connects::ChatEvent::Message(m) => base_codec::json_obj([
+      ("type", base_codec::json_str("message")),
+      ("message", encode_msg(m)),
+    ])
+    station_connects::ChatEvent::OwnNotice(m) => base_codec::json_obj([
+      ("type", base_codec::json_str("ownNotice")),
+      ("message", encode_msg(m)),
+    ])
+    station_connects::ChatEvent::Changed(ch, tts, ts, text) => base_codec::json_obj([
+      ("type", base_codec::json_str("changed")),
+      ("channel", base_codec::json_str(ch)),
+      ("threadTs", base_codec::json_str(tts)),
+      ("ts", base_codec::json_str(ts)),
+      ("text", base_codec::json_str(text)),
+    ])
+    station_connects::ChatEvent::Stop(ch, tts, ts, _) => base_codec::json_obj([
+      ("type", base_codec::json_str("stop")),
+      ("channel", base_codec::json_str(ch)),
+      ("threadTs", base_codec::json_str(tts)),
+      ("ts", base_codec::json_str(ts)),
+    ])
+    station_connects::ChatEvent::LoginCode(ch, tts, lid, code, _) => base_codec::json_obj([
+      ("type", base_codec::json_str("loginCode")),
+      ("channel", base_codec::json_str(ch)),
+      ("threadTs", base_codec::json_str(tts)),
+      ("loginId", base_codec::json_str(lid)),
+      ("code", base_codec::json_str(code)),
+    ])
+  }
+}
+
+/// Pure 1:1 predicate with TS `station/src/connects/workspace.ts` `askEvent`:
+/// retry an idempotent `connect.event` (`type != "loginCode"`) once when the peer closed its
+/// connection because its process stopped or handed over (`station stopping` / `PeerStopped`).
+pub fn should_retry_connect_event_on_peer_stopped(event_json : base_codec::Json, err : String) -> Bool {
+  let ev_type = match base_codec::json_get(event_json, "type") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if ev_type == "loginCode" {
+    return false
+  }
+  err.contains("station stopping") || err.contains("stopped or handed over") || err.contains("PeerStopped")
+}
+
+fn ask_connect_event_with_retry(
+  ctx : DaemonCtx,
+  target_station : String,
+  ws : String,
+  fwd_req : base_codec::Json,
+  ev_j : base_codec::Json,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  ctx.ask_peer_rpc(target_station, ws, fwd_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+    match res {
+      Ok(ans) => on_done(Ok(ans))
+      Err(e) => {
+        if should_retry_connect_event_on_peer_stopped(ev_j, e) {
+          ctx.log("[connects] connect.event to " + target_station + " met peer handover/stop; retrying once")
+          ctx.ask_peer_rpc(target_station, ws, fwd_req, on_done)
+        } else {
+          on_done(Err(e))
+        }
+      }
+    }
+  })
+}
+
+/// R8 P1-5: Shared `connect.event` peer RPC payload builder (1:1 with TS `knownOf(id, here)` and
+/// receiver `validate_connect_event`: `connect` is ALWAYS `{"id": connect_id, "origin": origin_station}`).
+pub fn encode_connect_event_rpc(
+  connect_id : String,
+  origin_station : String,
+  ws : String,
+  described : base_codec::Json,
+  event : base_codec::Json,
+) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")),
+    ("workspace", base_codec::json_str(ws)),
+    (
+      "connect",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(connect_id)),
+        ("origin", base_codec::json_str(origin_station)),
+      ]),
+    ),
+    ("described", described),
+    ("event", event),
+  ])
+}
+
+fn describe_connect_meta(connect_id : String, meta : ConnectMeta) -> base_codec::Json {
+  let parts = meta.config_surface.split(":")
+  let kind = if parts.length() > 0 && parts[0].length() > 0 { parts[0] } else { "slack" }
+  let team = if parts.length() > 1 && parts[1].length() > 0 { parts[1] } else { connect_id }
+  base_codec::json_obj([
+    ("kind", base_codec::json_str(kind)),
+    ("workspace", base_codec::json_str(meta.ws)),
+    ("team", base_codec::json_str(team)),
+    ("mode", base_codec::json_str(if meta.single { "single-session" } else { "threads" })),
+    ("requireMention", base_codec::json_bool(meta.require_mention)),
+    (
+      "bind",
+      base_codec::json_obj([
+        ("runtime", base_codec::json_str(meta.runtime)),
+        ("profile", base_codec::json_str(meta.profile)),
+      ]),
+    ),
+  ])
+}
+
+fn emit_thread_sse_event(
+  core : station_whole::WholeCore,
+  ws : String,
+  tid : Int64,
+  n : Int64,
+  kind : String,
+  author_kind : String,
+  author : String,
+  text : String,
+  now_ms : Int64,
+  ts~ : Option[String] = None,
+  target~ : Option[Int64] = None,
+  allow_null_ts~ : Bool = false,
+) -> Unit {
+  let eff_ts = match ts {
+    Some(ts_val) => ts_val
+    None => if allow_null_ts { "" } else { station_store::format_message_ts(now_ms, n) }
+  }
+  let fallback_j = station_whole::build_thread_entry_json(
+    tid,
+    n,
+    eff_ts,
+    author_kind,
+    author,
+    Some(text),
+    now_ms,
+    kind=kind,
+    target=target,
+    allow_null_ts=allow_null_ts,
+  )
+  let entry_j = match core.store.require_open() {
+    Ok(st) => station_whole::load_thread_entry_view(
+      st,
+      core.agents,
+      core.agents.config.data_dir,
+      tid,
+      n,
+      None,
+      fallback_j,
+    )
+    Err(_) => fallback_j
+  }
+  station_whole::emit_thread_message_sse(core.api.events, ws, tid, entry_j, now_ms)
+}
+
+/// Core Wave 17B-5 Hub delivery bridge: persists inbound external connect events
+/// (local Slack/Feishu/Comma/Group or cross-station `connect.event`) into SQLite
+/// `threads` / `entries` / `deliveries`, respects `left_at` and multi-edit history,
+/// and triggers `SessionHub` actor prompt delivery + live `"thread"` SSE push.
+fn session_belongs_to_ws(
+  sess_ws : Option[String],
+  target_ws : String,
+  home_ws : String,
+) -> Bool {
+  let eff = match sess_ws {
+    Some(w) => if w.length() > 0 { w } else { home_ws }
+    None => home_ws
+  }
+  eff == target_ws
+}
+
+fn handle_connect_inbound_event(
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  connect_meta : Map[String, ConnectMeta],
+  connect_id : String,
+  ev : station_connects::ChatEvent,
+  now_ms : Int64,
+  on_stop_session : (String) -> Unit = fn(_s : String) -> Unit { () },
+  on_login_code : (String, String) -> Unit = fn(_lid : String, _code : String) -> Unit { () },
+  on_done : Option[(Bool) -> Unit] = None,
+  on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
+) -> Bool {
+  let finish = fn(ok : Bool) -> Bool {
+    match on_done {
+      Some(cb) => cb(ok)
+      None => ()
+    }
+    ok
+  }
+  let meta = match connect_meta.get(connect_id) {
+    Some(m) => m
+    None => return finish(false)
+  }
+  let st_db = match core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return finish(false)
+  }
+  let (ch, tts) = match ev {
+    station_connects::ChatEvent::Message(m) => (m.channel, m.thread_ts)
+    station_connects::ChatEvent::OwnNotice(m) => (m.channel, m.thread_ts)
+    station_connects::ChatEvent::Changed(c, t, _, _) => (c, t)
+    station_connects::ChatEvent::Stop(c, t, _, _) => (c, t)
+    station_connects::ChatEvent::LoginCode(c, t, _, _, _) => (c, t)
+  }
+  // R9 P1-5: Query `query_thread_moved_to` FIRST (strictly SQL-filtered by `meta.ws`, matching
+  // both in-flight `s.ws = meta.ws` and completed `s.ws = 'handed:' || meta.ws` which
+  // `thread_visible_in_ws` intentionally hides from local lists!).
+  let moved_station_opt = query_thread_moved_to(
+    st_db,
+    meta.config_surface,
+    connect_id,
+    ch,
+    tts,
+    meta.ws,
+    core.config.home_workspace,
+  )
+  match (moved_station_opt, on_moved_to) {
+    (Some(target_station), Some(fwd_fn)) => {
+      let done_cb = match on_done {
+        Some(cb) => cb
+        None => fn(_ok : Bool) -> Unit { () }
+      }
+      fwd_fn(target_station, meta.ws, describe_connect_meta(connect_id, meta), encode_wire_chat_event(ev), done_cb)
+      return true
+    }
+    _ => ()
+  }
+  let existing_tid : Option[Int64] = match st_db.db.first(
+    "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3 LIMIT 1",
+    [
+      base_codec::json_str(meta.config_surface),
+      base_codec::json_str(ch),
+      base_codec::json_str(tts),
+    ],
+  ) {
+    Ok(Some(row)) => match row.get("id") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    _ => None
+  }
+  // Security (P0-1 / R9 P1-5): For local delivery, enforce workspace visibility BEFORE attachment
+  // download or message persistence so workspace A NEVER touches a thread owned by workspace B!
+  match existing_tid {
+    Some(id) => {
+      let vis = match station_whole::thread_visible_in_ws(st_db, id, meta.ws, core.config.home_workspace) {
+        Ok(b) => b
+        Err(_) => false
+      }
+      if !vis {
+        return finish(false)
+      }
+    }
+    None => ()
+  }
+  let routed_elsewhere = moved_station_opt is Some(_)
+  let ok = handle_connect_inbound_event_local(
+    core,
+    connects,
+    meta,
+    st_db,
+    connect_id,
+    ev,
+    now_ms,
+    routed_elsewhere,
+    existing_tid,
+    on_stop_session,
+    on_login_code,
+    on_thread_delivered=on_thread_delivered,
+  )
+  finish(ok)
+}
+
+fn handle_connect_inbound_event_local(
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  meta : ConnectMeta,
+  st_db : station_store::Store,
+  connect_id : String,
+  ev : station_connects::ChatEvent,
+  now_ms : Int64,
+  routed_elsewhere : Bool,
+  existing_tid : Option[Int64],
+  on_stop_session : (String) -> Unit,
+  on_login_code : (String, String) -> Unit,
+  on_thread_delivered : Option[(Int64) -> Unit] = None,
+) -> Bool {
+  match decide_connect_inbound(meta.single, meta.require_mention, routed_elsewhere, existing_tid is Some(_), ev) {
+    ConnectInboundDecision::IgnoreAndAck => true
+    ConnectInboundDecision::RefuseNoAck => false
+    ConnectInboundDecision::StopTurn => {
+      match existing_tid {
+        Some(tid) => {
+          match st_db.db.all(
+            "SELECT session FROM thread_sessions WHERE thread = ?1 AND left_at IS NULL",
+            [sql_db::int64_to_json(tid)],
+          ) {
+            Ok(rows) => {
+              for i in 0..<rows.length() {
+                let skey = match rows[i].get("session") {
+                  Some(base_codec::Json::Str(s)) => s
+                  _ => ""
+                }
+                if skey.length() > 0 {
+                  match st_db.get_session(skey) {
+                    Ok(Some(srow)) => {
+                      if session_belongs_to_ws(srow.ws, meta.ws, core.config.home_workspace) {
+                        on_stop_session(skey)
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+            }
+            Err(_) => ()
+          }
+          true
+        }
+        None => true
+      }
+    }
+    ConnectInboundDecision::HandleLoginCode => match ev {
+      station_connects::ChatEvent::LoginCode(_, _, login_id, code, _) => {
+        if login_id.length() > 0 && code.length() > 0 {
+          on_login_code(login_id, code)
+        }
+        true
+      }
+      _ => true
+    }
+    ConnectInboundDecision::PersistMessage => match ev {
+      station_connects::ChatEvent::Message(m) => {
+        if !connects.workspace.should_deliver_thread(connect_id, m.channel, m.thread_ts, m.addressed) {
+          return true
+        }
+        let sess_scope = if meta.single { m.channel } else { m.channel + "/" + m.thread_ts }
+        let default_skey = connect_id + ":" + sess_scope
+        // Security (P0-1): `threads.home` is a SESSION KEY (not a workspace ID!).
+        // Ensure/create the owning session FIRST when creating a new thread so `threads.home = default_skey`
+        // atomically resolves `COALESCE(h.ws, home_ws) == meta.ws` in `thread_visible_in_ws`!
+        let ensure_default_session = fn() -> Bool {
+          let exists_sess = match st_db.get_session(default_skey) {
+            Ok(Some(existing_row)) => {
+              if !session_belongs_to_ws(existing_row.ws, meta.ws, core.config.home_workspace) {
+                return false
+              }
+              true
+            }
+            Ok(None) => false
+            Err(_) => return false
+          }
+          if !exists_sess {
+            let tok = match station_sys::random_hex(32) {
+              Ok(h) => h
+              Err(_) => return false
+            }
+            let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+            match meta.cwd {
+              Some(c) => if path_has_parent_traversal(c) {
+                return false
+              }
+              None => ()
+            }
+            // R7 P0-1: Always use shared collision-free `server_session_workspace_dir(data_dir, ws, skey, sep)`.
+            let sess_ws_dir = station_whole::server_session_workspace_dir(core.config.data_dir, meta.ws, default_skey, sep)
+            let _ = station_sys::mkdir_p(sess_ws_dir)
+            let new_sess = station_store::NewSession::{
+              key: default_skey,
+              connect: connect_id,
+              sess_scope: sess_scope,
+              title: None,
+              created_by: Some(m.user),
+              created_by_sub: None,
+              runtime: meta.runtime,
+              profile: meta.profile,
+              model: None,
+              effort: None,
+              workspace: sess_ws_dir,
+              cwd: meta.cwd,
+              token: tok,
+              created_at: now_ms,
+              last_active_at: now_ms,
+              ws: Some(meta.ws),
+              told_notes: 0L,
+            }
+            match st_db.insert_session(new_sess) {
+              Ok(_) => {
+                core.agents.register_adopted_token(default_skey, tok)
+                let _ = core.agents.adopt_all_active_tokens_from_store(core.store)
+              }
+              Err(_) => return false
+            }
+          }
+          true
+        }
+        let tid = match existing_tid {
+          Some(id) => id
+          None => {
+            if !ensure_default_session() {
+              return false
+            }
+            match st_db.ensure_thread(
+              meta.config_surface,
+              m.channel,
+              m.thread_ts,
+              None,
+              Some(m.user),
+              now_ms,
+              home=Some(default_skey),
+            ) {
+              Ok(id) => id
+              Err(_) => return false
+            }
+          }
+        }
+        // Verify returned thread row genuinely belongs to `meta.ws` (protects against concurrent race).
+        let tid_vis = match station_whole::thread_visible_in_ws(st_db, tid, meta.ws, core.config.home_workspace) {
+          Ok(b) => b
+          Err(_) => false
+        }
+        if !tid_vis {
+          return false
+        }
+        let active_sessions : Array[String] = []
+        let mut had_left_session = false
+        match st_db.db.all(
+          "SELECT session, left_at FROM thread_sessions WHERE thread = ?1",
+          [sql_db::int64_to_json(tid)],
+        ) {
+          Ok(rows) => {
+            for i in 0..<rows.length() {
+              let skey = match rows[i].get("session") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              let is_left = match rows[i].get("left_at") {
+                Some(base_codec::Json::Null) | None => false
+                _ => true
+              }
+              if skey.length() > 0 {
+                match st_db.get_session(skey) {
+                  Ok(Some(srow)) => {
+                    if !session_belongs_to_ws(srow.ws, meta.ws, core.config.home_workspace) {
+                      return false
+                    }
+                  }
+                  _ => ()
+                }
+                if is_left {
+                  had_left_session = true
+                } else {
+                  active_sessions.push(skey)
+                }
+              }
+            }
+          }
+          Err(_) => return false
+        }
+        if active_sessions.length() == 0 && (!had_left_session || m.addressed) {
+          if !ensure_default_session() {
+            return false
+          }
+          match st_db.join_thread(tid, default_skey, connect_id, now_ms) {
+            Ok(_) => active_sessions.push(default_skey)
+            Err(_) => return false
+          }
+        }
+        let msg = station_store::NewMessage::{
+          thread: tid,
+          ts: Some(m.ts),
+          author_kind: "person",
+          author: m.user,
+          agent_identity: None,
+          text: Some(m.text),
+          attachments: None,
+          quotes: m.quoted,
+          declared: None,
+          client: None,
+          card: None,
+          options: None,
+          proposal: None,
+          at: now_ms,
+        }
+        match st_db.insert_message(msg, deliver_to=active_sessions) {
+          Ok((n, fresh)) => {
+            if fresh {
+              if m.files.length() > 0 {
+                let _ = st_db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+                  let mut ord = 0L
+                  for fi in 0..<m.files.length() {
+                    let f = m.files[fi]
+                    let is_secret = match f.url {
+                      Some(u) => u.starts_with("secret:")
+                      None => false
+                    }
+                    if is_secret {
+                      continue
+                    }
+                    let fid = if f.id.length() > 0 { f.id } else { "file-" + n.to_string() + "-" + fi.to_string() }
+                    let url_json = match f.url {
+                      Some(u) => base_codec::json_str(u)
+                      None => base_codec::json_null()
+                    }
+                    let thumb_json = match f.thumb_url {
+                      Some(u) => base_codec::json_str(u)
+                      None => base_codec::json_null()
+                    }
+                    let w_json = match f.width {
+                      Some(w) => if w > 0L { sql_db::int64_to_json(w) } else { base_codec::json_null() }
+                      None => base_codec::json_null()
+                    }
+                    let h_json = match f.height {
+                      Some(h) => if h > 0L { sql_db::int64_to_json(h) } else { base_codec::json_null() }
+                      None => base_codec::json_null()
+                    }
+                    let clean_part = fn(s : String) -> String {
+                      let b = s.to_bytes()
+                      let out = Bytes::new(b.length())
+                      for bi in 0..<b.length() {
+                        let c = b[bi].to_int()
+                        out[bi] = if c == 0x5c || c == 0x2f || c < 0x20 { b'_' } else { b[bi] }
+                      }
+                      out.to_string()
+                    }
+                    let stem = clean_part(fid)
+                    let safe_nm = clean_part(f.name)
+                    let upload_nm = (if stem.length() > 0 { stem } else { "file" }) + "-" + (if safe_nm.length() > 0 { safe_nm } else { "attachment" })
+                    match t.run(
+                      "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                      [
+                        sql_db::int64_to_json(tid),
+                        sql_db::int64_to_json(n),
+                        base_codec::json_str(fid),
+                        base_codec::json_str(f.name),
+                        sql_db::int64_to_json(f.size),
+                        url_json,
+                        sql_db::int64_to_json(ord),
+                        thumb_json,
+                        w_json,
+                        h_json,
+                        base_codec::json_str(upload_nm),
+                      ],
+                    ) {
+                      Ok(_) => ()
+                      Err(e) => return Err(e)
+                    }
+                    ord = ord + 1L
+                  }
+                  Ok(())
+                })
+              }
+              for si in 0..<active_sessions.length() {
+                let actor = core.agents.hub.ensure_actor(active_sessions[si], meta.runtime)
+                let _ = actor.submit_input(m.text, handed=[(tid, n, false)])
+              }
+              emit_thread_sse_event(core, meta.ws, tid, n, "message", "person", m.user, m.text, now_ms, ts=Some(m.ts))
+              match on_thread_delivered {
+                Some(cb) => cb(tid)
+                None => ()
+              }
+            }
+            true
+          }
+          Err(_) => false
+        }
+      }
+      _ => false
+    }
+    ConnectInboundDecision::PersistEdit => match ev {
+      station_connects::ChatEvent::Changed(_, _, target_ts, new_text) => {
+        let tid = match existing_tid {
+          Some(id) => id
+          None => return true
+        }
+        // 1:1 with TS `station/src/store/store.ts:3451-3469` (`#editMessage`): preserve
+        // original `author_kind`, `author`, `attachments`, and `quotes`, and skip no-op edits.
+        let target_row = match st_db.db.first(
+          "SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
+          [sql_db::int64_to_json(tid), base_codec::json_str(target_ts)],
+        ) {
+          Ok(Some(row)) => row
+          Ok(None) => return true
+          Err(_) => return false
+        }
+        let target_n = match target_row.get("n") {
+          Some(base_codec::Json::Num(v, _)) => v.to_int64()
+          _ => return true
+        }
+        let orig_ak = match target_row.get("author_kind") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => "person"
+        }
+        let orig_author = match target_row.get("author") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let orig_text = match target_row.get("text") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let orig_att = match target_row.get("attachments") {
+          Some(v) => v
+          None => base_codec::json_null()
+        }
+        let orig_quotes = match target_row.get("quotes") {
+          Some(v) => v
+          None => base_codec::json_null()
+        }
+        let (latest_text, latest_att) = match st_db.db.first(
+          "SELECT text, attachments FROM entries WHERE thread = ?1 AND target = ?2 AND n > ?2 AND kind = 'edit' ORDER BY n DESC LIMIT 1",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(target_n)],
+        ) {
+          Ok(Some(r)) => (
+            match r.get("text") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => orig_text
+            },
+            match r.get("attachments") {
+              Some(v) => v
+              None => orig_att
+            },
+          )
+          _ => (orig_text, orig_att)
+        }
+        if latest_text == new_text {
+          return true
+        }
+        let edit_res = st_db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+          let next_n = match t.first(
+            "SELECT COALESCE(MAX(n), 0) + 1 AS next_n FROM entries WHERE thread = ?1",
+            [sql_db::int64_to_json(tid)],
+          ) {
+            Ok(Some(r)) => match r.get("next_n") {
+              Some(base_codec::Json::Num(v, _)) => v.to_int64()
+              _ => 1L
+            }
+            Ok(None) => 1L
+            Err(e) => return Err(e)
+          }
+          match t.run(
+            "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, attachments, quotes, target, at) VALUES (?1, ?2, 'edit', NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            [
+              sql_db::int64_to_json(tid),
+              sql_db::int64_to_json(next_n),
+              base_codec::json_str(orig_ak),
+              base_codec::json_str(orig_author),
+              base_codec::json_str(new_text),
+              latest_att,
+              orig_quotes,
+              sql_db::int64_to_json(target_n),
+              sql_db::int64_to_json(now_ms),
+            ],
+          ) {
+            Ok(_) => Ok(next_n)
+            Err(e) => Err(e)
+          }
+        })
+        match edit_res {
+          Ok(en) => {
+            emit_thread_sse_event(core, meta.ws, tid, en, "edit", orig_ak, orig_author, new_text, now_ms, target=Some(target_n), allow_null_ts=true)
+            true
+          }
+          Err(_) => false
+        }
+      }
+      _ => false
+    }
+  }
+}
+
+fn handle_feishu_card_answer(
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  connect_meta : Map[String, ConnectMeta],
+  connect_id : String,
+  ans : station_connects::FeishuCardAnswer,
+  now_ms : Int64,
+  on_done : (Bool) -> Unit,
+  on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
+) -> Unit {
+  let tts = if ans.thread_ts.length() > 0 { ans.thread_ts } else { ans.message_id }
+  let ts = if ans.event_id.length() > 0 { "card-" + ans.event_id } else { "card-" + now_ms.to_string() }
+  let ev = station_connects::ChatEvent::Message(
+    station_connects::InboundMessage::{
+      channel: ans.chat_id,
+      thread_ts: tts,
+      ts: ts,
+      user: ans.user,
+      text: ans.choice,
+      addressed: true,
+      files: [],
+      quoted: if ans.message_id.length() > 0 { Some(ans.message_id) } else { None },
+    },
+  )
+  let _ = handle_connect_inbound_event(core, connects, connect_meta, connect_id, ev, now_ms, on_done=Some(on_done), on_moved_to=on_moved_to)
+}
+
+/// Local attachment chunk reader for Comma `task.read_file` & `comma.read_file`
+/// (1:1 with `station/src/comma/chats.ts` `routerReadFile`, `#9001`).
+fn router_read_file_local(
+  core : station_whole::WholeCore,
+  ws : String,
+  thread_id : Int64,
+  seq : Int64,
+  file_name : String,
+  offset : Int64,
+) -> Result[base_codec::Json, String] {
+  if thread_id <= 0L {
+    return Err("no such chat")
+  }
+  if seq <= 0L {
+    return Err("seq must be a positive integer")
+  }
+  if file_name.trim().length() == 0 {
+    return Err("file is required")
+  }
+  if offset < 0L {
+    return Err("offset must be a non-negative integer")
+  }
+  let st_db = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  match st_db.get_thread(thread_id) {
+    Ok(Some(_)) => ()
+    Ok(None) => return Err("no such chat of the workspace")
+    Err(e) => return Err(e.message)
+  }
+  let home_ws = core.config.home_workspace
+  let visible = match station_whole::thread_visible_in_ws(st_db, thread_id, ws, home_ws) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if !visible {
+    return Err("no such chat of the workspace")
+  }
+  let att_raw = match st_db.db.first(
+    "SELECT attachments FROM entries WHERE thread = ?1 AND ((n = ?2 AND kind = 'message') OR (target = ?2 AND kind = 'edit')) ORDER BY n DESC LIMIT 1",
+    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(seq)],
+  ) {
+    Ok(Some(row)) => match row.get("attachments") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+    }
+    _ => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  let parsed = match base_codec::json_parse(att_raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => arr
+    _ => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  let mut found_path = ""
+  for i in 0..<parsed.length() {
+    let item = parsed[i]
+    let nm = match base_codec::json_get(item, "name") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let pt = match base_codec::json_get(item, "path") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if nm == file_name && pt.length() > 0 {
+      found_path = pt
+      break
+    }
+  }
+  if found_path.length() == 0 {
+    return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  // Fail closed if `realpath` fails (never fall back to un-resolved `found_path`).
+  let norm_att = match station_sys::realpath(found_path) {
+    Some(rp) => rp
+    None => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))]))
+  }
+  let mut within_uploads = false
+  match st_db.db.all(
+    "SELECT s.workspace AS workspace FROM thread_sessions ts JOIN sessions s ON s.key = ts.session WHERE ts.thread = ?1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        match rows[i].get("workspace") {
+          Some(base_codec::Json::Str(wdir)) => {
+            if wdir.length() > 0 {
+              let raw_up = nodepath::join(sep, [wdir, "uploads"])
+              match station_sys::realpath(raw_up) {
+                Some(up_dir) => {
+                  if norm_att.starts_with(up_dir + sep) {
+                    within_uploads = true
+                    break
+                  }
+                }
+                None => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  if !within_uploads {
+    return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+  }
+  match station_sys::lstat_raw_err(norm_att) {
+    Ok(st_str) => {
+      if !st_str.starts_with("file|") {
+        return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
+      }
+    }
+    Err(_) => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))]))
+  }
+  match station_sys::read_range_meta(norm_att, offset, station_connects::COMMA_FILE_PART_BYTES.to_int64()) {
+    Err(_) => Ok(base_codec::json_obj([("missing", base_codec::json_str("no longer on its station"))]))
+    Ok((chunk, total_sz, _)) => {
+      if total_sz > station_connects::COMMA_READ_FILE_MAX_BYTES {
+        return Ok(base_codec::json_obj([("missing", base_codec::json_str("file too large"))]))
+      }
+      if offset > total_sz {
+        return Ok(base_codec::json_obj([("missing", base_codec::json_str("offset past end"))]))
+      }
+      Ok(
+        base_codec::json_obj([
+          ("name", base_codec::json_str(file_name)),
+          ("size", base_codec::json_int64(total_sz)),
+          ("offset", base_codec::json_int64(offset)),
+          ("data", base_codec::json_str(base_codec::base64_encode(chunk))),
+        ]),
+      )
+    }
+  }
+}
+
+/// Identify all enabled external platform connects in raw `config.json` (1:1 with Node
+/// `station/src/sessions/config.ts:174`: omitted `enabled` defaults to `true`, and any `kind`
+/// other than `"feishu"` / `"comma"` / `"group"` — including omitted, `null`, `"chat"`, `"Slack"`,
+/// or non-string — is treated as `"slack"`). Only `enabled: false` entries are ignored.
+pub fn enabled_external_connects_in_config(cfg_raw : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let items = match base_codec::json_get(cfg_raw, "connects") {
+    Some(base_codec::Json::Arr(arr)) => arr
+    _ => return out
+  }
+  for i in 0..<items.length() {
+    let it = items[i]
+    match it {
+      base_codec::Json::Obj(_) => ()
+      _ => continue
+    }
+    let enabled = match base_codec::json_get(it, "enabled") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+    if !enabled {
+      continue
+    }
+    let kind = match base_codec::json_get(it, "kind") {
+      Some(base_codec::Json::Str("feishu")) => "feishu"
+      Some(base_codec::Json::Str("comma")) => "comma"
+      Some(base_codec::Json::Str("group")) => "group"
+      _ => "slack"
+    }
+    let cid = match base_codec::json_get(it, "id") {
+      Some(base_codec::Json::Str(s)) => {
+        let t = s.trim()
+        if t.length() > 0 { t } else { "(unnamed)" }
+      }
+      _ => "(unnamed)"
+    }
+    out.push(kind + ":" + cid)
+  }
+  out
+}
+
+/// Pure classifier for `<data>/remote-connects.json`: returns `Some(reason)` whenever the file
+/// has any remote connect entries (`keys.length() > 0`) or is unreadable/corrupt (fail-safe).
+pub fn remote_connects_file_needs_node(
+  raw_opt : Option[String],
+  read_failed : Bool,
+) -> Option[String] {
+  if read_failed {
+    return Some("remote-connects.json(unreadable)")
+  }
+  match raw_opt {
+    None => None
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
+        if entries.length() > 0 {
+          Some("remote-connects:" + entries.length().to_string())
+        } else {
+          None
+        }
+      }
+      _ => Some("remote-connects.json(corrupt)")
+    }
+  }
+}
+
+pub enum ConnectInboundDecision {
+  IgnoreAndAck
+  RefuseNoAck
+  PersistMessage
+  PersistEdit
+  StopTurn
+  HandleLoginCode
+}
+
+/// Pure, side-effect-free inbound connect routing decision aligned 1:1 with
+/// `station/src/sessions/hub.ts:1179,1252-1274` and `station/src/sessions/config.ts:166,177`.
+pub fn decide_connect_inbound(
+  single : Bool,
+  require_mention : Bool,
+  routed_elsewhere : Bool,
+  existing_thread_exists : Bool,
+  event : station_connects::ChatEvent,
+) -> ConnectInboundDecision {
+  if routed_elsewhere {
+    return ConnectInboundDecision::RefuseNoAck
+  }
+  match event {
+    station_connects::ChatEvent::Message(m) => {
+      let wanted = m.addressed
+      || (if single { !require_mention || existing_thread_exists } else { existing_thread_exists })
+      if wanted {
+        ConnectInboundDecision::PersistMessage
+      } else {
+        ConnectInboundDecision::IgnoreAndAck
+      }
+    }
+    station_connects::ChatEvent::Changed(_, _, _, _) => {
+      if existing_thread_exists {
+        ConnectInboundDecision::PersistEdit
+      } else {
+        ConnectInboundDecision::IgnoreAndAck
+      }
+    }
+    // 1:1 with Node `hub.ts:1179` (`acceptOwnNotice`): never insert spurious `author_kind='notice'` rows.
+    station_connects::ChatEvent::OwnNotice(_) => ConnectInboundDecision::IgnoreAndAck
+    station_connects::ChatEvent::Stop(_, _, _, _) => {
+      if existing_thread_exists {
+        ConnectInboundDecision::StopTurn
+      } else {
+        ConnectInboundDecision::IgnoreAndAck
+      }
+    }
+    station_connects::ChatEvent::LoginCode(_, _, _, _, _) => ConnectInboundDecision::HandleLoginCode
+  }
+}
+
+fn load_connects_from_config(
+  cfg_raw : base_codec::Json,
+  connects : station_whole::ConnectsOsRuntime,
+  connect_meta : Map[String, ConnectMeta],
+  home_ws : String,
+) -> Unit {
+  let items = match base_codec::json_get(cfg_raw, "connects") {
+    Some(base_codec::Json::Arr(arr)) => arr
+    _ => return
+  }
+  let get_str = fn(obj : base_codec::Json, k : String) -> String {
+    match base_codec::json_get(obj, k) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let get_nested_str = fn(parent : base_codec::Json, sub_opt : Option[base_codec::Json], k : String) -> String {
+    match sub_opt {
+      Some(sub) => {
+        let s = get_str(sub, k)
+        if s.length() > 0 { return s }
+      }
+      None => ()
+    }
+    get_str(parent, k)
+  }
+  let env_slack_api = match station_sys::env_get("STILLFAIL_SLACK_API") {
+    Some(u) => if u.trim().length() > 0 { u.trim() } else { "" }
+    None => ""
+  }
+  for i in 0..<items.length() {
+    let it = items[i]
+    let enabled = match base_codec::json_get(it, "enabled") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+    if !enabled {
+      continue
+    }
+    let cid = get_str(it, "id")
+    if cid.length() == 0 {
+      continue
+    }
+    // Missing or null `kind` defaults to `"slack"` (1:1 with `station/src/slack/index.ts:53`).
+    let raw_kind = get_str(it, "kind")
+    let kind = if raw_kind.length() == 0 { "slack" } else { raw_kind }
+    let ws = {
+      let w = get_str(it, "workspace").trim()
+      if w.length() > 0 { w } else { home_ws }
+    }
+    // 1:1 with `station/src/sessions/config.ts:166,177`:
+    // `mode == "single-session"` honors `requireMention !== false`; `"multi-session"` always requires mention.
+    let single = get_str(it, "mode") == "single-session"
+    let require_mention = if !single {
+      true
+    } else {
+      match base_codec::json_get(it, "requireMention") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => true
+      }
+    }
+    let bind_opt = base_codec::json_get(it, "bind")
+    let runtime = {
+      let r = match bind_opt {
+        Some(b) => get_str(b, "runtime").trim()
+        None => ""
+      }
+      if r.length() > 0 { r } else { "claude" }
+    }
+    let profile = {
+      let p = match bind_opt {
+        Some(b) => get_str(b, "profile").trim()
+        None => ""
+      }
+      if p.length() > 0 { p } else { "default" }
+    }
+    let cwd_opt : Option[String] = match bind_opt {
+      Some(b) => {
+        let c = get_str(b, "cwd").trim()
+        if c.length() > 0 { Some(c) } else { None }
+      }
+      None => None
+    }
+    if kind == "slack" {
+      let sub = base_codec::json_get(it, "slack")
+      let team_id = match sub {
+        Some(s) => match base_codec::json_get(s, "team") {
+          Some(t) => get_str(t, "id").trim()
+          None => ""
+        }
+        None => ""
+      }
+      let cfg_surface = if team_id.length() > 0 { "slack:" + team_id } else { "slack:" + cid }
+      connect_meta.set(
+        cid,
+        ConnectMeta::{
+          ws: ws,
+          config_surface: cfg_surface,
+          single: single,
+          require_mention: require_mention,
+          runtime: runtime,
+          profile: profile,
+          cwd: cwd_opt,
+          owner_email: None,
+        },
+      )
+      let bot_tok = get_nested_str(it, sub, "botToken")
+      let app_tok = get_nested_str(it, sub, "appToken")
+      let cfg_base = get_nested_str(it, sub, "baseUrl")
+      let base_url = if cfg_base.length() > 0 {
+        cfg_base
+      } else if env_slack_api.length() > 0 {
+        env_slack_api
+      } else {
+        "https://slack.com/api"
+      }
+      if bot_tok.length() > 0 && app_tok.length() > 0 {
+        match connects.register_slack(cid, app_tok, bot_tok, base_url=base_url) {
+          Ok(_) => match connects.start_connect(cid) {
+            Ok(_) => {
+              // 1:1 with `station/src/slack/index.ts:173`: prefer runtime `auth.test` `team_id` over config `team.id` / `cid`.
+              match connects.slack_team_id(cid) {
+                Some(rt_tid) => {
+                  connect_meta.set(
+                    cid,
+                    ConnectMeta::{
+                      ws: ws,
+                      config_surface: "slack:" + rt_tid,
+                      single: single,
+                      require_mention: require_mention,
+                      runtime: runtime,
+                      profile: profile,
+                      cwd: cwd_opt,
+                      owner_email: None,
+                    },
+                  )
+                }
+                None => ()
+              }
+            }
+            Err(se) => {
+              let _ = host_shim::write_stderr_line("[whole] slack connect " + cid + " start failed: " + se)
+            }
+          }
+          Err(re) => {
+            let _ = host_shim::write_stderr_line("[whole] slack connect " + cid + " register failed: " + re)
+          }
+        }
+      }
+    } else if kind == "feishu" {
+      connect_meta.set(
+        cid,
+        ConnectMeta::{
+          ws: ws,
+          config_surface: "feishu:" + cid,
+          single: single,
+          require_mention: require_mention,
+          runtime: runtime,
+          profile: profile,
+          cwd: cwd_opt,
+          owner_email: None,
+        },
+      )
+      let sub = base_codec::json_get(it, "feishu")
+      let app_id = get_nested_str(it, sub, "appId")
+      let app_sec = get_nested_str(it, sub, "appSecret")
+      let dom_str = get_nested_str(it, sub, "domain")
+      let dom = if dom_str == "lark" {
+        station_connects::FeishuDomain::Lark
+      } else {
+        station_connects::FeishuDomain::Feishu
+      }
+      let cfg_base = get_nested_str(it, sub, "baseUrl")
+      let base_opt : Option[String] = if cfg_base.length() > 0 { Some(cfg_base) } else { None }
+      if app_id.length() > 0 && app_sec.length() > 0 {
+        match connects.register_feishu(cid, app_id, app_sec, domain=dom, base_url=base_opt) {
+          Ok(_) => {
+            let _ = connects.start_connect(cid)
+          }
+          Err(_) => ()
+        }
+      }
+    } else if kind == "comma" {
+      let created_by_email : Option[String] = match base_codec::json_get(it, "createdBy") {
+        Some(cb_obj) => station_connects::comma_valid_requester_email(get_str(cb_obj, "id"))
+        None => None
+      }
+      connect_meta.set(
+        cid,
+        ConnectMeta::{
+          ws: ws,
+          config_surface: "comma:" + cid,
+          single: single,
+          require_mention: require_mention,
+          runtime: runtime,
+          profile: profile,
+          cwd: cwd_opt,
+          owner_email: created_by_email,
+        },
+      )
+      let sub = base_codec::json_get(it, "comma")
+      let srv = get_nested_str(it, sub, "server")
+      let url = if srv.length() > 0 { srv } else { get_nested_str(it, sub, "url") }
+      let tok = get_nested_str(it, sub, "token")
+      let cname = get_nested_str(it, sub, "name")
+      let inst_id = get_nested_str(it, sub, "instanceId")
+      if url.length() > 0 && tok.length() > 0 {
+        connects.register_comma(
+          cid,
+          url,
+          tok,
+          if cname.length() > 0 { cname } else { cid },
+          if inst_id.length() > 0 { inst_id } else { cid },
+          workspace=if ws.length() > 0 { Some(ws) } else { None },
+        )
+        let _ = connects.start_connect(cid)
+      }
+    } else if kind == "group" {
+      connect_meta.set(
+        cid,
+        ConnectMeta::{
+          ws: ws,
+          config_surface: "group:" + cid,
+          single: single,
+          require_mention: require_mention,
+          runtime: runtime,
+          profile: profile,
+          cwd: cwd_opt,
+          owner_email: None,
+        },
+      )
+      let sub = base_codec::json_get(it, "group")
+      let srv = get_nested_str(it, sub, "server")
+      let origin = if srv.length() > 0 { srv } else { get_nested_str(it, sub, "origin") }
+      let key_hex = get_nested_str(it, sub, "key")
+      let secret = if key_hex.length() > 0 { key_hex } else { get_nested_str(it, sub, "secretHex") }
+      let member_id = get_nested_str(it, sub, "memberId")
+      let bot_name = {
+        let bn = get_nested_str(it, sub, "botName")
+        if bn.length() > 0 { bn } else { get_nested_str(it, sub, "name") }
+      }
+      if origin.length() > 0 && secret.length() > 0 && member_id.length() > 0 {
+        match connects.register_group(
+          cid,
+          origin,
+          secret,
+          member_id,
+          if bot_name.length() > 0 { bot_name } else { member_id },
+        ) {
+          Ok(_) => {
+            let _ = connects.start_connect(cid)
+          }
+          Err(_) => ()
+        }
+      }
+    }
+  }
+}

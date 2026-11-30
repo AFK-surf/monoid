@@ -1,0 +1,667 @@
+// `DaemonCtx` (the role-facing handle onto `run_daemon` state) and `DaemonRoleHooks` (the role
+// callbacks `rig_daemon` / `whole_daemon` plug into `run_daemon`).
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "nodepath"
+import "station_cloud"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_sys"
+import "station_whole"
+
+/// Explicit daemon shutdown reason so handover / fail-stop / takeover failure NEVER fall into
+/// normal-stop runner cleanup.
+pub enum ShutdownReason {
+  NormalStop
+  Handover
+  FailStop
+  TakeoverFailed
+}
+
+/// Handle passed to every role callback so roles interact with `daemon_core` without duplicating
+/// transport, launcher IPC, or handover state.
+/// Note: internal `mux_mesh` is intentionally private to `daemon_core` so role code cannot
+/// collide with core mesh tokens.
+pub struct DaemonCtx {
+  pub role_name : String
+  pub station_version : String
+  pub args : DaemonRunArgs
+  pub data : String
+  pub run_dir : String
+  pub sep : String
+  pub self_pid : Int
+  pub ops_fs : station_ops::OpsFs
+  pub shell_client : builders_core::ShellClient
+  pub config_file : station_ops::ConfigFile
+  pub mut cfg_raw : base_codec::Json
+  pub cloud : station_cloud::CloudStore
+  pub station_key : station_cloud::StationKey
+  pub ways_store : station_mesh::WaysStore
+  pub control : station_ops::LauncherChannel
+  pub edge_hub : station_whole::EdgeMuxHub
+  pub mux_door : builders_core::ShellMux
+  pub mux_role : builders_core::ShellMux
+  slot_role : MuxSlot
+  log_fn : (String) -> Unit
+  persist_ways_fn : () -> Result[Unit, String]
+  has_predecessor_fn : () -> Bool
+  is_stopping_fn : () -> Bool
+  is_handover_shutdown_fn : () -> Bool
+  shutdown_reason_fn : () -> ShutdownReason
+  is_role_ready_fn : () -> Bool
+  mark_role_ready_fn : () -> Unit
+  request_stop_fn : () -> Unit
+  fail_and_stop_fn : (String) -> Unit
+  fail_stop_with_code_fn : (Int, String) -> Unit
+  begin_async_handover_fn : () -> Unit
+  finish_async_handover_fn : (HandoverResult) -> Unit
+  carry_fn : (base_codec::Json) -> Unit
+  loopback_port_fn : () -> Int
+  shown_loopback_port_fn : () -> Int
+  announce_mcp_port_fn : (Int) -> Bool
+  enqueue_tell_fn : (String, String, base_codec::Json) -> Unit
+  ask_peer_rpc_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
+  ask_peer_rpc_v2_bytes_fn : (String, String, base_codec::Json, PeerBytesSource, (Int, Int64) -> Int64, Int64, (Result[base_codec::Json, String]) -> Unit) -> Int64
+  ask_peer_rpc_v2_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
+  ask_peer_rpc_with_bytes_fn : (String, String, base_codec::Json, Bytes, (Result[base_codec::Json, String]) -> Unit, Int64) -> Int64
+  cancel_peer_rpc_fn : (Int64) -> Bool
+  reply_peer_rpc_fn : (Int64, Bytes, Option[DaemonFileStreamPlan], Bool, Bool) -> Unit
+  unpack_zstd_fn : (Int64, Bytes, Int, (Result[Bytes, String]) -> Unit) -> Unit
+  write_peer_http_chunk_fn : (Int64, Bytes) -> Unit
+  finish_peer_http_fn : (Int64) -> Unit
+  close_peer_http_fn : (Int64) -> Unit
+  stream_conn_id_fn : (Int64) -> Int64
+  stream_index_fn : (Int64) -> Option[Int64]
+  mesh_sockets_fn : () -> Array[String]
+  peer_http_write_queued_bytes_fn : (Int64) -> Int
+  set_stream_idle_exempt_fn : (Int64, Bool) -> Unit
+  set_peer_http_read_paused_fn : (Int64, Bool) -> Unit
+  close_mesh_conn_fn : (Int64, Bool, Int, String) -> Unit
+  sync_rescue_trust_now_fn : () -> Unit
+  record_rescue_describe_fn : (String, String, String, base_codec::Json) -> Unit
+  resolve_rescue_target_fn : (String, String) -> Result[ResolvedRescueTarget, String]
+  dial_rescue_once_fn : (String, Array[String], Array[String], Array[String], Bytes, Int64, (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit) -> Int64
+  cancel_rescue_dial_fn : (Int64) -> Bool
+  fetch_url_once_fn : (String, Int64, (Result[(Int, Bytes), String]) -> Unit) -> Int64
+  cancel_fetch_once_fn : (Int64) -> Bool
+  emit_taking_fn : () -> Unit
+  current_health_fn : () -> station_ops::Health
+  current_front_and_online_fn : () -> (station_ops::FrontLink, Bool)
+  relay_load_fn : () -> Option[station_jobs::RelayLoad]
+}
+
+pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
+  (self.log_fn)(msg)
+}
+
+pub fn DaemonCtx::persist_ways(self : DaemonCtx) -> Result[Unit, String] {
+  (self.persist_ways_fn)()
+}
+
+pub fn DaemonCtx::sync_rescue_trust_now(self : DaemonCtx) -> Unit {
+  (self.sync_rescue_trust_now_fn)()
+}
+
+pub fn DaemonCtx::record_rescue_describe(
+  self : DaemonCtx,
+  peer_id : String,
+  name : String,
+  ws : String,
+  described : base_codec::Json,
+) -> Unit {
+  (self.record_rescue_describe_fn)(peer_id, name, ws, described)
+}
+
+pub fn DaemonCtx::resolve_rescue_target(
+  self : DaemonCtx,
+  peer_id : String,
+  ws : String,
+) -> Result[ResolvedRescueTarget, String] {
+  (self.resolve_rescue_target_fn)(peer_id, ws)
+}
+
+pub fn DaemonCtx::dial_rescue_once(
+  self : DaemonCtx,
+  rescue_node_id : String,
+  relays : Array[String],
+  disabled_relays : Array[String],
+  direct_addrs : Array[String],
+  wire_req : Bytes,
+  timeout_ms : Int64,
+  on_done : (Result[(station_cloud::RescueResponseHead, Bytes), String]) -> Unit,
+) -> Int64 {
+  (self.dial_rescue_once_fn)(rescue_node_id, relays, disabled_relays, direct_addrs, wire_req, timeout_ms, on_done)
+}
+
+pub fn DaemonCtx::cancel_rescue_dial(self : DaemonCtx, dial_id : Int64) -> Bool {
+  (self.cancel_rescue_dial_fn)(dial_id)
+}
+
+pub fn DaemonCtx::fetch_url_once(
+  self : DaemonCtx,
+  url : String,
+  timeout_ms : Int64,
+  on_done : (Result[(Int, Bytes), String]) -> Unit,
+) -> Int64 {
+  (self.fetch_url_once_fn)(url, timeout_ms, on_done)
+}
+
+pub fn DaemonCtx::cancel_fetch_once(self : DaemonCtx, fetch_id : Int64) -> Bool {
+  (self.cancel_fetch_once_fn)(fetch_id)
+}
+
+/// Renew the launcher `taking` deadline during slow handover steps (`before_store`, runner adoption).
+pub fn DaemonCtx::emit_taking(self : DaemonCtx) -> Unit {
+  (self.emit_taking_fn)()
+}
+
+/// Snapshot current process health (`front`, `presence_online`, `held_max_ms`, `open_fds`, `rss_bytes`).
+pub fn DaemonCtx::current_health(self : DaemonCtx) -> station_ops::Health {
+  (self.current_health_fn)()
+}
+
+/// Lightweight `(front, presence_online)` getter for `GET /status` (avoids `/proc/self/fd` & RSS syscalls).
+pub fn DaemonCtx::current_front_and_online(self : DaemonCtx) -> (station_ops::FrontLink, Bool) {
+  (self.current_front_and_online_fn)()
+}
+
+/// Return the latest measured relay home + RTT ping for `load` / `station_list` reporting.
+pub fn DaemonCtx::relay_load(self : DaemonCtx) -> Option[station_jobs::RelayLoad] {
+  (self.relay_load_fn)()
+}
+
+/// Decode a tagged `MUX_TAG_ROLE` `ShellDone` (`id * 4 + 3`) and step `self.mux_role`
+/// through the exact same production decode path as the main event loop.
+pub fn DaemonCtx::dispatch_role_shell_done(
+  self : DaemonCtx,
+  done : host_shim::ShellDone,
+  on_done : (builders_core::MuxToken, host_shim::ShellDone) -> Bool,
+) -> Bool {
+  let (orig_id, mux_tag) = decode_mux_id(done.id)
+  if mux_tag != MUX_TAG_ROLE {
+    return false
+  }
+  let unwrapped = host_shim::HostEvent::ShellDone(host_shim::ShellDone::{
+    id: orig_id,
+    error: done.error,
+    json: done.json,
+    bytes: done.bytes,
+  })
+  self.slot_role.next_ev = Some(unwrapped)
+  let mut handled = false
+  let _ = self.mux_role.step(
+    0L,
+    fn(_l : String) -> Unit {},
+    fn() -> Unit {},
+    fn(tok, d) {
+      if on_done(tok, d) {
+        handled = true
+      }
+    },
+  )
+  handled
+}
+
+/// True when a live previous `hub.json` process was detected at startup (mirrors TS `prior.pid !== null`).
+pub fn DaemonCtx::has_predecessor(self : DaemonCtx) -> Bool {
+  (self.has_predecessor_fn)()
+}
+
+/// True once shutdown or handover stop has been requested.
+pub fn DaemonCtx::is_stopping(self : DaemonCtx) -> Bool {
+  (self.is_stopping_fn)()
+}
+
+/// True when shutdown was initiated by a graceful `SIGUSR2` / launcher `handover` (never full stop).
+pub fn DaemonCtx::is_handover_shutdown(self : DaemonCtx) -> Bool {
+  (self.is_handover_shutdown_fn)()
+}
+
+/// Explicit shutdown reason distinguishing normal stop from handover, worker fail-stop, and takeover failure.
+pub fn DaemonCtx::shutdown_reason(self : DaemonCtx) -> ShutdownReason {
+  (self.shutdown_reason_fn)()
+}
+
+/// Return the bound loopback HTTP port (or 0 if not yet listening).
+pub fn DaemonCtx::loopback_port(self : DaemonCtx) -> Int {
+  (self.loopback_port_fn)()
+}
+
+/// Return the launcher-announced loopback HTTP port (or 0 if not yet listening).
+pub fn DaemonCtx::shown_loopback_port(self : DaemonCtx) -> Int {
+  (self.shown_loopback_port_fn)()
+}
+
+/// Exempt (or un-exempt) an active full-duplex stream from the generic 60s idle timeout
+/// (used for `stillfail/admin/1` authenticated control streams whose lifecycle is governed by `ServeEndpoint`).
+pub fn DaemonCtx::set_stream_idle_exempt(self : DaemonCtx, sid : Int64, exempt : Bool) -> Unit {
+  (self.set_stream_idle_exempt_fn)(sid, exempt)
+}
+
+/// Return the parent mesh connection ID for an active full-duplex stream (or -1 if unknown).
+pub fn DaemonCtx::stream_conn_id(self : DaemonCtx, sid : Int64) -> Int64 {
+  (self.stream_conn_id_fn)(sid)
+}
+
+/// Return the QUIC open index on its parent connection when provided by `front.sock` (`kbyte == 2`),
+/// where `Some(0L)` is guaranteed to be the first bidirectional stream (control stream).
+pub fn DaemonCtx::stream_index(self : DaemonCtx, sid : Int64) -> Option[Int64] {
+  (self.stream_index_fn)(sid)
+}
+
+/// Return the bound local mesh socket addresses (e.g. `["0.0.0.0:45123"]`).
+pub fn DaemonCtx::mesh_sockets(self : DaemonCtx) -> Array[String] {
+  (self.mesh_sockets_fn)()
+}
+
+/// Return the number of bytes currently queued for writing on a full-duplex stream.
+pub fn DaemonCtx::peer_http_write_queued_bytes(self : DaemonCtx, sid : Int64) -> Int {
+  (self.peer_http_write_queued_bytes_fn)(sid)
+}
+
+/// Close a mesh connection (direct iroh or `front.sock`) with an error code and reason.
+pub fn DaemonCtx::close_mesh_conn(
+  self : DaemonCtx,
+  conn_id : Int64,
+  is_front : Bool,
+  code : Int,
+  reason : String,
+) -> Unit {
+  (self.close_mesh_conn_fn)(conn_id, is_front, code, reason)
+}
+
+pub fn DaemonCtx::is_role_ready(self : DaemonCtx) -> Bool {
+  (self.is_role_ready_fn)()
+}
+
+/// Signal that the role has completed handover takeover (e.g. opened DB / adopted jobs / reloaded
+/// grants) and is ready to process queued `pending_handover_rpcs` in FIFO order.
+/// Refuses premature calls while `!handover_done` (predecessor has not exited yet).
+pub fn DaemonCtx::mark_role_ready(self : DaemonCtx) -> Unit {
+  (self.mark_role_ready_fn)()
+}
+
+pub fn DaemonCtx::request_stop(self : DaemonCtx) -> Unit {
+  (self.request_stop_fn)()
+}
+
+pub fn DaemonCtx::fail_and_stop(self : DaemonCtx, msg : String) -> Unit {
+  (self.fail_and_stop_fn)(msg)
+}
+
+/// Request immediate fail-stop exit with a specific process exit code (e.g. `70` for `--sessions`
+/// worker crash/stall per Contract Invariant 4), allowing clean shutdown before exiting.
+pub fn DaemonCtx::fail_stop_with_code(self : DaemonCtx, code : Int, msg : String) -> Unit {
+  (self.fail_stop_with_code_fn)(code, msg)
+}
+
+/// Defer handover completion to the normal main event loop (called inside `on_handover_start`).
+/// The daemon keeps pumping events without nested `pump_one` until `finish_async_handover` is called.
+pub fn DaemonCtx::begin_async_handover(self : DaemonCtx) -> Unit {
+  (self.begin_async_handover_fn)()
+}
+
+/// Complete a deferred async handover with `Ok(())` or `Err(msg)`, updating launcher control and stopping.
+pub fn DaemonCtx::finish_async_handover(self : DaemonCtx, res : Result[Unit, String]) -> Unit {
+  match res {
+    Ok(_) => (self.finish_async_handover_fn)(HandoverResult::Written)
+    Err(msg) => (self.finish_async_handover_fn)(HandoverResult::FailedRetire(msg))
+  }
+}
+
+/// Complete a deferred async handover with how it ended (`HandoverResult`): written, refused while serving on, or
+/// failed after the entrances already left (stop, keeping every runner for the next station).
+pub fn DaemonCtx::finish_async_handover_result(self : DaemonCtx, res : HandoverResult) -> Unit {
+  (self.finish_async_handover_fn)(res)
+}
+
+pub fn DaemonCtx::carry(self : DaemonCtx, v : base_codec::Json) -> Unit {
+  (self.carry_fn)(v)
+}
+
+/// Write `mcp.json` and report `control.serving("mcp", port)` to the launcher once
+/// `handover_done && role_ready && ready_sent`. Returns `false` if refused before takeover.
+pub fn DaemonCtx::announce_mcp_port(self : DaemonCtx, port : Int) -> Bool {
+  (self.announce_mcp_port_fn)(port)
+}
+
+/// Queue an outbound peer tell for delivery over direct iroh or `front.sock` with exponential backoff.
+pub fn DaemonCtx::enqueue_tell(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+) -> Unit {
+  (self.enqueue_tell_fn)(peer, ws, request)
+}
+
+/// Send an outbound peer RPC (`ask`) over direct iroh or `front.sock` and invoke `on_done` with
+/// the parsed `{ result }` (or legacy `{ ok }`) payload or explicit error (never silently drops failures).
+pub fn DaemonCtx::ask_peer_rpc(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Unit {
+  let _ = (self.ask_peer_rpc_fn)(peer, ws, request, on_done, 0L)
+}
+
+/// Send a cancellable outbound peer RPC (`ask`) returning a non-zero `ask_id` that can be
+/// cancelled via `cancel_peer_rpc` on client disconnect, timeout, or shutdown.
+/// When `timeout_ms > 0L`, the queued/in-flight RPC expires after `timeout_ms` even if the mesh is down.
+pub fn DaemonCtx::ask_peer_rpc_cancellable(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+  timeout_ms : Int64 = 0L,
+) -> Int64 {
+  (self.ask_peer_rpc_fn)(peer, ws, request, on_done, timeout_ms)
+}
+
+/// Send an outbound peer RPC with a binary body over `PEER_BYTES_ALPN` (`stillfail/station/2`),
+/// streaming `source` in 64 KiB paced slices without buffering large files in RAM.
+pub fn DaemonCtx::ask_peer_rpc_v2_bytes(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  source : PeerBytesSource,
+  pace_wait_fn : (Int, Int64) -> Int64,
+  timeout_ms : Int64,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+) -> Int64 {
+  (self.ask_peer_rpc_v2_bytes_fn)(peer, ws, request, source, pace_wait_fn, timeout_ms, on_done)
+}
+
+/// Send an outbound peer RPC (`ask`) over `PEER_BYTES_ALPN` (`stillfail/station/2`) expecting a v2 bytes reply
+/// (such as `outflow.read`).
+pub fn DaemonCtx::ask_peer_rpc_v2(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+  timeout_ms : Int64 = 0L,
+) -> Int64 {
+  (self.ask_peer_rpc_v2_fn)(peer, ws, request, on_done, timeout_ms)
+}
+
+/// Send an outbound peer RPC (`ask`) over `PEER_BYTES_ALPN` (`stillfail/station/2`) with trailing binary bytes
+/// (`bytes: true` v2 framing, e.g. `connect.call upload`).
+pub fn DaemonCtx::ask_peer_rpc_with_bytes(
+  self : DaemonCtx,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  body : Bytes,
+  on_done : (Result[base_codec::Json, String]) -> Unit,
+  timeout_ms : Int64 = 0L,
+) -> Int64 {
+  (self.ask_peer_rpc_with_bytes_fn)(peer, ws, request, body, on_done, timeout_ms)
+}
+
+/// Cancel an in-flight or queued peer RPC by `ask_id`, stopping mesh retries and suppressing callbacks.
+pub fn DaemonCtx::cancel_peer_rpc(self : DaemonCtx, ask_id : Int64) -> Bool {
+  (self.cancel_peer_rpc_fn)(ask_id)
+}
+
+fn find_first_newline_char(s : String) -> Int {
+  for i in 0..<s.length() {
+    if s[i] == 10 {
+      return i
+    }
+  }
+  -1
+}
+
+/// Parse a peer RPC reply line per Node `station/src/mesh/peer.ts:499-509` and Pion
+/// `station_mesh/src/peer.pion:231-244`: unpack `"result"` first (falling back to `"ok"` if present),
+/// return `Err(msg)` whenever `"error"` is a non-empty string, and when `"bytes": true` is present
+/// on the header line (v2 bytes reply such as `outflow.read`), parse the trailing JSON payload after `\n`.
+pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, String] {
+  let trimmed_all = reply_str.trim()
+  if trimmed_all.length() == 0 {
+    return Err("empty peer RPC reply")
+  }
+  let nl = find_first_newline_char(reply_str)
+  let head_str = if nl >= 0 { reply_str.slice(0, nl).trim() } else { trimmed_all }
+  match base_codec::json_parse(head_str) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "error") {
+        Some(base_codec::Json::Str(e)) => if e.length() > 0 { return Err(e) }
+        _ => ()
+      }
+      let has_bytes = match base_codec::json_get(j, "bytes") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => false
+      }
+      if has_bytes && nl >= 0 {
+        let tail_str = reply_str.slice(nl + 1, reply_str.length()).trim()
+        if tail_str.length() == 0 {
+          return Err("empty peer RPC bytes reply payload")
+        }
+        match base_codec::json_parse(tail_str) {
+          base_codec::JsonParseResult::Ok(body_j) => return Ok(body_j)
+          base_codec::JsonParseResult::Err(e) => return Err("invalid peer RPC bytes reply JSON: " + e)
+        }
+      }
+      match base_codec::json_get(j, "result") {
+        Some(v) => Ok(v)
+        None => match base_codec::json_get(j, "ok") {
+          Some(v) => Ok(v)
+          None => Ok(j)
+        }
+      }
+    }
+    base_codec::JsonParseResult::Err(e) => Err("invalid peer RPC reply JSON: " + e)
+  }
+}
+
+/// Write a reply (and optional streaming file download plan) back to an inbound peer RPC stream.
+pub fn DaemonCtx::reply_peer_rpc(
+  self : DaemonCtx,
+  sid : Int64,
+  reply_bytes : Bytes,
+  stream_plan : Option[DaemonFileStreamPlan],
+  v2_bytes : Bool,
+  is_front : Bool,
+) -> Unit {
+  (self.reply_peer_rpc_fn)(sid, reply_bytes, stream_plan, v2_bytes, is_front)
+}
+
+/// Offload zstd decompression to Tokio via internal `mux_mesh` and invoke `on_done` on completion.
+pub fn DaemonCtx::unpack_zstd_async(
+  self : DaemonCtx,
+  sid : Int64,
+  zbytes : Bytes,
+  max_raw : Int,
+  on_done : (Result[Bytes, String]) -> Unit,
+) -> Unit {
+  (self.unpack_zstd_fn)(sid, zbytes, max_raw, on_done)
+}
+
+/// Incrementally write a full-duplex chunk back on an active `PEER_HTTP_ALPN` stream
+/// (works transparently over both direct iroh streams and `front.sock` framed sockets).
+pub fn DaemonCtx::write_peer_http_chunk(self : DaemonCtx, sid : Int64, data : Bytes) -> Unit {
+  (self.write_peer_http_chunk_fn)(sid, data)
+}
+
+/// Half-close the local write direction of an active `PEER_HTTP_ALPN` stream (FIN / END frame)
+/// after all queued chunks flush, without forcibly aborting the peer's read direction.
+pub fn DaemonCtx::finish_peer_http(self : DaemonCtx, sid : Int64) -> Unit {
+  (self.finish_peer_http_fn)(sid)
+}
+
+/// Returns `true` when the outbound mesh write queue for `sid` has reached `PEER_HTTP_WRITE_HIGH_WATER`.
+pub fn DaemonCtx::is_peer_http_write_paused(self : DaemonCtx, sid : Int64) -> Bool {
+  (self.peer_http_write_queued_bytes_fn)(sid) >= PEER_HTTP_WRITE_HIGH_WATER
+}
+
+/// Pause or resume reading inbound chunks from a `PEER_HTTP_ALPN` / `ALPN` stream (both direct iroh
+/// and `front.sock`), applying natural QUIC/TCP backpressure when the local upstream is slow.
+pub fn DaemonCtx::set_peer_http_read_paused(self : DaemonCtx, sid : Int64, paused : Bool) -> Unit {
+  (self.set_peer_http_read_paused_fn)(sid, paused)
+}
+
+/// Immediately abort and clean up an active `PEER_HTTP_ALPN` stream (both directions).
+pub fn DaemonCtx::close_peer_http(self : DaemonCtx, sid : Int64) -> Unit {
+  (self.close_peer_http_fn)(sid)
+}
+
+/// Role plugin contract consumed by `run_daemon`.
+pub struct DaemonRoleHooks {
+  pub role_name : String
+  /// Whether this role admits outside-workspace peers via `station_mesh::route_incoming_peer`.
+  pub hears_outside : Bool
+  /// Whether this role serves `meshScopes.*` / `meshRelays.*` directory routes.
+  pub has_mesh_directory : Bool
+  /// Whether this role accepts full-duplex `PEER_HTTP_ALPN` streams (`rig_daemon` sets false).
+  pub accept_peer_http : Bool
+  /// Whether this role accepts member `stillfail/admin/1` (`ALPN`) connections (`rig_daemon` sets false).
+  pub accept_admin_alpn : Bool
+  /// Validate whether `<data>` matches this daemon role (runs before key load / loopback bind).
+  pub validate_mode : (String, station_ops::OpsFs, station_cloud::CloudStore, Double, String) -> Result[Unit, String]
+  /// Initialize role state BEFORE the handover barrier (runs immediately after `ConfigFile`,
+  /// `CloudStore`, and `StationKey` are ready). Exclusive SQLite primary-writer DB open and
+  /// state takeover MUST be deferred to `on_predecessor_gone` for roles that require single-writer
+  /// exclusivity (e.g. `whole_daemon`).
+  pub on_init : (DaemonCtx) -> Result[Unit, String]
+  /// Called once the previous `hub.json` process has exited (or immediately if none).
+  /// Roles must open exclusive primary-writer state here and call `ctx.mark_role_ready()` once
+  /// ready to release `pending_handover_rpcs`.
+  pub on_predecessor_gone : (DaemonCtx) -> Bool
+  /// Handle an authenticated inbound peer RPC (`sid`, `line`, `bin_opt`, `auth`, `v2_bytes`, `is_front`).
+  /// Only invoked after `daemon_core` verifies `auth` via `authenticate_peer_rpc` (fail-closed).
+  pub on_peer_rpc : (DaemonCtx, Int64, String, Option[Bytes], PeerAuthInfo, Bool, Bool) -> Unit
+  /// Inspect an authenticated `PEER_BYTES_ALPN` header line with `"bytes": true` to opt into
+  /// streaming upload or set the buffered binary cap (`sid`, `line`, `auth`, `v2_bytes`).
+  pub on_stream_start : (DaemonCtx, Int64, String, PeerAuthInfo, Bool) -> StreamStartAction
+  /// Deliver an incremental binary upload chunk for an active streaming upload (`sid`, `chunk`).
+  pub on_stream_chunk : (DaemonCtx, Int64, Bytes) -> Result[Unit, String]
+  /// Finalize an active streaming upload on EOF (`sid`, `remote_id`, `v2_bytes`, `is_front`).
+  pub on_stream_end : (DaemonCtx, Int64, String, Bool, Bool) -> Unit
+  /// Clean up role state if an active streaming upload aborts or times out before EOF.
+  pub on_stream_abort : (DaemonCtx, Int64) -> Unit
+  /// Full-duplex `PEER_HTTP_ALPN` stream opened (`sid`, `remote_id`, `alpn`, `is_front`),
+  /// invoked only after `CloudRoster` admission passes and handover barrier (`role_ready`) lifts.
+  pub on_peer_http_open : (DaemonCtx, Int64, String, String, Bool) -> Result[Unit, String]
+  /// Full-duplex `PEER_HTTP_ALPN` incremental data chunk (delivered immediately, never waiting for EOF).
+  pub on_peer_http_data : (DaemonCtx, Int64, Bytes) -> Result[Unit, String]
+  /// Full-duplex `PEER_HTTP_ALPN` peer write-half close (FIN); does not close local write side.
+  pub on_peer_http_end : (DaemonCtx, Int64) -> Unit
+  /// Full-duplex `PEER_HTTP_ALPN` / `ALPN` abnormal or normal close cleanup.
+  pub on_peer_http_close : (DaemonCtx, Int64) -> Unit
+  /// Full-duplex `PEER_HTTP_ALPN` / `ALPN` write-drain callback for backpressured streaming.
+  pub on_peer_http_writable : (DaemonCtx, Int64) -> Unit
+  /// Member `stillfail/admin/1` connection opened (`conn_id`, `remote_id`, `is_front`).
+  pub on_admin_conn_open : (DaemonCtx, Int64, String, Bool) -> Unit
+  /// Member `stillfail/admin/1` connection closed (`conn_id`).
+  pub on_admin_conn_close : (DaemonCtx, Int64) -> Unit
+  /// Single-line ALPN request dispatch for `comma/tools/1` and `stillfail/mesh-enrollment/1`.
+  pub on_alpn_line_rpc : Option[(DaemonCtx, Int64, String, String, String, Bool) -> Unit]
+  /// Notify role of a completed outbound tell reply (`method`, `ref_id`, `until_opt`).
+  pub on_outbound_reply : (DaemonCtx, String, String, Option[Int64]) -> Unit
+  /// Handle role-owned `HostEvent::Sys` events drained from the unified `EdgeMuxHub` (PTY/proc/watch).
+  pub on_sys_event : (DaemonCtx, Int64, station_sys::SysEvent) -> Unit
+  /// A read worker's doorbell (`station_pool`, an event id in `[POOL_EVENTS_FROM, POOL_EVENTS_TO)`).
+  pub on_pool_event : (Int64) -> Unit
+  /// Starts the role's worker threads in the daemon's scope (before the main loop).
+  pub start_threads : (Scope) -> Unit
+  /// Stops them once the main loop ended: cancels their work and closes their queues, so the scope can join.
+  pub stop_threads : () -> Unit
+  /// Handle role-owned `station_sys` events and `MUX_TAG_DOOR` / `MUX_TAG_ROLE` shell completions.
+  pub on_extra_host_event : (DaemonCtx, DaemonExtraEvent) -> Unit
+  /// Fast per-iteration hook (e.g. ticking `door_srv` and announcing its port).
+  pub on_loop_step : (DaemonCtx, Int64, Int64) -> Unit
+  /// Periodic 100ms tick (`now_ms`, `wall_ms`) for role timers, timeouts, and upkeep.
+  pub on_tick : (DaemonCtx, Int64, Int64) -> Unit
+  /// Notify role when `cloud.json` / presence roster changes (`wall_sec`, `wall_ms`, `connected`).
+  pub on_cloud_changed : (DaemonCtx, Int64, Int64, Bool) -> Unit
+  /// Called when the launcher delivers a `carried` payload from the predecessor (`control.on_carried`).
+  pub on_carried : (DaemonCtx, base_codec::Json) -> Unit
+  /// Called when the launcher requests a graceful handover (`control.on("handover")`).
+  /// Returning `Err(msg)` carries `handoverFailed` to the successor, reports failure, and marks handover failed.
+  pub on_handover_start : (DaemonCtx) -> Result[Unit, String]
+  /// Called during graceful shutdown before closing launcher control, `hub.json`, and `host_shim`.
+  pub on_shutdown : (DaemonCtx) -> Unit
+  /// Report role-owned live object count for `heap` diagnostics (core adds active conns/streams).
+  pub heap_objects_count : () -> Int64
+}
+
+fn parse_v2_header_has_bytes(line : String) -> Bool {
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "bytes") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    _ => false
+  }
+}
+
+/// Pure classification of `unlink` + `lstat_raw_err` for `CloudFs.remove_file`:
+/// only `unlink == true` or `ENOENT` (`-2`) is `Ok(())`; all other errors propagate as `Err(...)`.
+pub fn classify_unlink_result(unlinked : Bool, lstat_res : Result[String, Int], p : String) -> Result[Unit, String] {
+  if unlinked {
+    Ok(())
+  } else {
+    match lstat_res {
+      Err(-2) => Ok(())
+      Err(code) => Err("unlink failed (err=" + code.to_string() + "): " + p)
+      Ok(_) => Err("unlink failed: " + p)
+    }
+  }
+}
+
+/// Run a station daemon role using the shared transport and lifecycle core.
+fn make_daemon_cloud_fs(sep : String) -> station_cloud::CloudFs {
+  station_cloud::CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] {
+      match station_sys::read_file_strict(p) {
+        Ok(b) => Ok(Some(b.to_string()))
+        Err(station_sys::StrictReadErr::NotFound) => Ok(None)
+        Err(_) => Err("read_file_strict failed: " + p)
+      }
+    },
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
+      let dir = nodepath::dirname(sep, p)
+      if dir.length() > 0 && dir != "." && dir != p {
+        let _ = station_sys::mkdir_p(dir)
+      }
+      if station_sys::write_file_atomic(p, text.to_bytes(), 384) {
+        Ok(())
+      } else {
+        Err("write_file_atomic failed: " + p)
+      }
+    },
+    remove_file: fn(p : String) -> Result[Unit, String] {
+      if station_sys::unlink(p) {
+        Ok(())
+      } else {
+        classify_unlink_result(false, station_sys::lstat_raw_err(p), p)
+      }
+    },
+    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
+      if station_sys::rename(from, to) {
+        Ok(())
+      } else {
+        Err("rename failed: " + from)
+      }
+    },
+    mkdir_p: fn(p : String) -> Result[Unit, String] {
+      if station_sys::mkdir_p(p) {
+        Ok(())
+      } else {
+        Err("mkdir_p failed: " + p)
+      }
+    },
+    exists: fn(p : String) -> Bool {
+      station_sys::stat_raw(p) is Some(_)
+    },
+  }
+}
