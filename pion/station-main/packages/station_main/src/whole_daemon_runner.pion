@@ -448,11 +448,22 @@ pub fn should_check_legacy_session_workspace(
   is_path_within_root(trimmed, sessions_root, sep)
 }
 
+/// Maximum number of candidate other-workspace rows inspected by `verify_legacy_session_workspace`.
+/// Exceeding this cap fails closed (`None`) rather than truncating and risking a fail-open collision.
+pub let LEGACY_WS_VERIFY_MAX_ROWS : Int = 1000
+
+/// Pure cap check for `verify_legacy_session_workspace`: returns `false` (fail-closed) when the
+/// `LIMIT (cap + 1)` query hit the safety cap.
+pub fn legacy_ws_rows_within_cap(row_count : Int, cap~ : Int = LEGACY_WS_VERIFY_MAX_ROWS) -> Bool {
+  row_count <= cap
+}
+
 /// Verifies a pre-existing legacy `row.workspace` against other workspaces' sessions in SQLite
 /// using real `sys_realpath_checked` (`station_sys::realpath_err`).
 /// Short-circuits with ZERO SQL queries when `row_workspace` is empty, equals the modern hashed
-/// `server_session_workspace_dir`, or lies outside `<data>/sessions/`. Uses a bounded prefix query
-/// (`LIMIT 1000`) to avoid full-table scans and N*M `realpath` calls on unrelated external paths.
+/// `server_session_workspace_dir`, or lies outside `<data>/sessions/`. Pushes exact lexical path
+/// overlap (`=`, child, parent) plus non-modern `<data>/sessions/` candidates into SQL with
+/// `LIMIT 1001`, failing closed (`None`) if the safety cap is exceeded.
 pub fn verify_legacy_session_workspace(
   st_opt : Option[station_store::Store],
   ops_fs : station_ops::OpsFs,
@@ -470,19 +481,31 @@ pub fn verify_legacy_session_workspace(
   }
   let sessions_root = nodepath::join(sep, [data_dir, "sessions"])
   let sessions_prefix = if sessions_root.ends_with(sep) { sessions_root } else { sessions_root + sep }
+  let modern_prefix = sessions_prefix + "s-"
+  let trimmed_child_prefix = if trimmed.ends_with(sep) { trimmed } else { trimmed + sep }
   match st_opt {
     Some(st) => {
       match st.db.all(
-        "SELECT workspace FROM sessions WHERE workspace != '' AND COALESCE(NULLIF(ws, ''), ?1) != ?2 AND (workspace = ?3 OR substr(workspace, 1, ?4) = ?5) LIMIT 1000",
+        "SELECT workspace FROM sessions WHERE workspace != '' AND COALESCE(NULLIF(ws, ''), ?1) != ?2 AND (workspace = ?3 OR substr(workspace, 1, ?4) = ?5 OR (length(workspace) < ?6 AND substr(?3, 1, length(workspace) + 1) = workspace || ?7) OR (substr(workspace, 1, ?8) = ?9 AND substr(workspace, 1, ?10) != ?11)) LIMIT 1001",
         [
           base_codec::json_str(home_ws),
           base_codec::json_str(eff_ws),
           base_codec::json_str(trimmed),
+          base_codec::json_int(trimmed_child_prefix.length()),
+          base_codec::json_str(trimmed_child_prefix),
+          base_codec::json_int(trimmed.length()),
+          base_codec::json_str(sep),
           base_codec::json_int(sessions_prefix.length()),
           base_codec::json_str(sessions_prefix),
+          base_codec::json_int(modern_prefix.length()),
+          base_codec::json_str(modern_prefix),
         ],
       ) {
         Ok(rows) => {
+          if !legacy_ws_rows_within_cap(rows.length()) {
+            let _ = host_shim::write_stderr_line("[legacy-ws] fail-closed: candidate rows exceeded safety cap (" + rows.length().to_string() + ")")
+            return None
+          }
           let others : Array[String] = []
           for i in 0..<rows.length() {
             match rows[i].get("workspace") {
@@ -1798,28 +1821,65 @@ pub fn should_post_adopted_acp_opened(active_rsid : String) -> Bool {
   active_rsid.length() > 0
 }
 
-/// Computes the `HandoverDrainingSpawns` deadline aligned with the longest in-flight spawn or protocol
-/// handshake (120s/600s) plus a 2s margin so slow cold opens never prematurely abort handover at 8s.
+/// Clamps a handshake stage deadline against the overall open deadline (`handshake_started_ms + total_cap_ms`)
+/// so multi-stage handshakes (`WaitInit` + `auth` + `WaitOpen` + `WaitReady`) never exceed the actor's
+/// `OPEN_TIMEOUT_MS` budget.
+pub fn clamp_handshake_stage_deadline_ms(
+  now_ms : Int64,
+  stage_timeout_ms : Int64,
+  handshake_started_ms : Int64,
+  total_cap_ms : Int64,
+) -> Int64 {
+  let stage_dl = now_ms + stage_timeout_ms
+  let total_dl = handshake_started_ms + total_cap_ms
+  if stage_dl < total_dl { stage_dl } else { total_dl }
+}
+
+/// Pure predicate deciding whether a failed resumed open should fall back to a fresh open (`resumeLost`):
+/// NEVER retries when the actor was closed/removed, the open was cancelled, handover is freezing,
+/// the runner exited/closed unexpectedly, or the error is a non-session error (`is_non_session_open_error`).
+pub fn should_fallback_resume_to_fresh(
+  runtime_sid : String,
+  err_msg : String,
+  handover_freezing : Bool,
+  shutting_down : Bool,
+  actor_alive : Bool,
+) -> Bool {
+  if runtime_sid.trim().length() == 0 || handover_freezing || shutting_down || !actor_alive {
+    return false
+  }
+  let trimmed = err_msg.trim()
+  if trimmed == "actor closed"
+  || trimmed == "open cancelled"
+  || trimmed == "handover freezing"
+  || trimmed.contains("exited during handshake")
+  || trimmed.contains("closed during handshake") {
+    return false
+  }
+  !station_drivers::is_non_session_open_error(trimmed)
+}
+
+/// Resolves the effective model for ACP ready hooks (`options.model ?? profileModel(profile)`).
+pub fn resolve_effective_model(row_model : Option[String], profile_model : Option[String]) -> Option[String] {
+  match row_model {
+    Some(m) if m.trim().length() > 0 => Some(m.trim())
+    _ => match profile_model {
+      Some(pm) if pm.trim().length() > 0 => Some(pm.trim())
+      _ => None
+    }
+  }
+}
+
+/// Computes the `HandoverDrainingSpawns` deadline: in-flight protocol handshakes are immediately
+/// failed on handover freeze (the actor retries safely on the successor), so handover drain is
+/// strictly bounded to the short runner spawn window (`min_window_ms`, 8s) — well under launcher `times.take` (90s).
 pub fn compute_handover_drain_deadline_ms(
   now_ms : Int64,
   min_window_ms : Int64,
-  spawn_deadlines : Array[Int64],
-  handshake_deadlines : Array[Int64],
+  _spawn_deadlines : Array[Int64],
+  _handshake_deadlines : Array[Int64],
 ) -> Int64 {
-  let mut best = now_ms + min_window_ms
-  for i in 0..<spawn_deadlines.length() {
-    let cand = spawn_deadlines[i] + 2000L
-    if cand > best {
-      best = cand
-    }
-  }
-  for i in 0..<handshake_deadlines.length() {
-    let cand = handshake_deadlines[i] + 2000L
-    if cand > best {
-      best = cand
-    }
-  }
-  best
+  now_ms + min_window_ms
 }
 
 /// Parses a JSON-RPC response line for `"init"` or `"open"` handshake steps, returning

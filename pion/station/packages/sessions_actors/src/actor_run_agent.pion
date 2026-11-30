@@ -9,6 +9,11 @@ import "sessions_core"
 
 /// Deadline for `node.open` before it is given up (FB-34; `actor_run.mbt:2245`).
 pub let OPEN_TIMEOUT_MS : Double = 120000.0
+pub let HERMES_OPEN_TIMEOUT_MS : Double = 600000.0
+
+pub fn open_timeout_ms_for_runtime(runtime : String) -> Double {
+  if runtime == "hermes" { HERMES_OPEN_TIMEOUT_MS } else { OPEN_TIMEOUT_MS }
+}
 
 /// Maximum profiles tried in a chain of `auth_retry` / `open_over` attempts (FB-44; `actor_run.mbt:2319`).
 pub let AUTH_TRIED_MOST : Int = 16
@@ -294,7 +299,8 @@ pub fn ActorsGen::rpc_open_k(
   let epoch = self.gen.counters.epoch
   self.host.hub_asked.set(id, sessions_core::HubAskedEntry::{ epoch: epoch, deferred: d })
   a.opening_rpc = Some(id)
-  let timer_id = self.arm_open_timeout_timer(a, OPEN_TIMEOUT_MS, id)
+  let open_timeout = open_timeout_ms_for_runtime(a.runtime)
+  let timer_id = self.arm_open_timeout_timer(a, open_timeout, id)
   self.mirror(a)
   self.gen.counters.active = self.gen.counters.active - 1
   let full_args : Array[base_codec::Json] = []

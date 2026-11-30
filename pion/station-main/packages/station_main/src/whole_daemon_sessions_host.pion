@@ -3666,6 +3666,7 @@ pub struct WholeSessionsHostBridge {
   mut next_job_ev_local : Int64
   pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
   pending_handshakes : Map[Int, PendingHandshake]
+  pending_handshake_cancels : Map[Int, (String, Int, (String) -> Unit)]
   /// A stopped turn's process ending, by open generation (`own-process.ts` `#armStop` / `kill`): the `STOP_GRACE_MS`
   /// deadline of a first stop, then the `KILL_GRACE_MS` between `TERM` and `KILL`.
   pending_stop_kills : Map[Int, PendingHandshake]
@@ -3785,6 +3786,7 @@ pub fn WholeSessionsHostBridge::new(
     next_job_ev_local: 1L,
     pending_runner_spawns: Map::new(),
     pending_handshakes: Map::new(),
+    pending_handshake_cancels: Map::new(),
     pending_stop_kills: Map::new(),
     active_disposes: Map::new(),
     pending_dispose_timers: Map::new(),
@@ -4465,22 +4467,7 @@ fn build_actor_dispatch_ports(
           _ => ()
         }
         let skills_opt = resolve_session_skills_dir(policy.agent_home, comma_mem_opt, bridge.sep)
-        let clear_runtime_sid = fn() -> Unit {
-          match st.core.store.require_open() {
-            Ok(csdb) => {
-              let _ = csdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-                match txdb.run(
-                  "UPDATE sessions SET runtime_session_id = NULL WHERE key = ?1",
-                  [base_codec::json_str(actor_key)],
-                ) {
-                  Ok(_) => Ok(())
-                  Err(e) => Err(e)
-                }
-              })
-            }
-            Err(_) => ()
-          }
-        }
+        let effective_model = resolve_effective_model(row.model, policy.profile.model)
         let spawn_once = fn(
           resume_arg : Option[String],
           is_resume_lost : Bool,
@@ -4493,7 +4480,7 @@ fn build_actor_dispatch_ports(
             policy.cwd,
             instructions=instr,
             resume=resume_arg,
-            model=row.model,
+            model=effective_model,
             effort=row.effort,
           ) {
             Ok(s) => s
@@ -4515,11 +4502,20 @@ fn build_actor_dispatch_ports(
           ) {
             Ok(_) => ()
             Err(e) => {
-              if resume_arg is Some(_) && !station_drivers::is_non_session_open_error(e) {
+              let resume_str = match resume_arg {
+                Some(r) => r
+                None => ""
+              }
+              if should_fallback_resume_to_fresh(
+                resume_str,
+                e,
+                bridge.handover_freezing,
+                bridge.shutting_down,
+                bridge.actors_by_key.contains(actor_key),
+              ) {
                 match retry_fresh_opt {
                   Some(retry_fn) => {
                     ctx.log("[sessions-host] resume pre-spawn check failed (" + e + "); starting fresh session for " + actor_key)
-                    clear_runtime_sid()
                     retry_fn(e)
                     return
                   }
@@ -4686,7 +4682,7 @@ fn build_actor_dispatch_ports(
                   profile_id: policy.profile.id,
                   profile_home: policy.profile.home,
                   cwd: policy.cwd,
-                  model: row.model,
+                  model: effective_model,
                   effort: row.effort,
                   runtime_sid: rsid,
                   instructions: instr,
@@ -5311,6 +5307,9 @@ fn build_actor_dispatch_ports(
             _ => ()
           }
         }
+        // R3 P0: Also cancel any in-flight ACP / direct-open handshake matching `(actor_key, cancel_id)`,
+        // immediately disposing its runner so timeout/stop never leaves a duplicate or orphan runner!
+        let _ = bridge.cancel_pending_handshake(actor_key, cancel_id)
       } else if op == "chat.standsAt" {
         st.core.api.events.overview_changed("sessions_host")
       }
@@ -9419,6 +9418,56 @@ fn WholeSessionsHostBridge::check_adopt_complete(
 // 4.4 Pure Event-Loop Async `SIGUSR2` Handover State Machine
 // ---------------------------------------------------------------------------
 
+/// Cancels an in-flight protocol handshake matching `(actor_key, cancel_id)` (`node.cancelOpen`),
+/// removing it from `pending_handshakes` and immediately invoking its `on_cancel` hook (`fail_handshake(..., true)`).
+pub fn WholeSessionsHostBridge::cancel_pending_handshake(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+  cancel_id : Int,
+) -> Bool {
+  if cancel_id <= 0 {
+    return false
+  }
+  let mut cancelled = false
+  let keys = self.pending_handshake_cancels.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.pending_handshake_cancels.get(k) {
+      Some((akey, cid, on_cancel)) if akey == actor_key && should_cancel_pending_open(cid, cancel_id) => {
+        let _ = self.pending_handshake_cancels.remove(k)
+        let _ = self.pending_handshakes.remove(k)
+        on_cancel("open cancelled")
+        cancelled = true
+      }
+      _ => ()
+    }
+  }
+  cancelled
+}
+
+/// Immediately fails all in-flight protocol handshakes (used on handover freeze so handover never
+/// blocks up to 120s/600s past launcher `times.take`).
+pub fn WholeSessionsHostBridge::fail_all_pending_handshakes(
+  self : WholeSessionsHostBridge,
+  reason : String,
+) -> Int {
+  let mut count = 0
+  let keys = self.pending_handshake_cancels.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.pending_handshake_cancels.get(k) {
+      Some((_, _, on_cancel)) => {
+        let _ = self.pending_handshake_cancels.remove(k)
+        let _ = self.pending_handshakes.remove(k)
+        on_cancel(reason)
+        count = count + 1
+      }
+      None => ()
+    }
+  }
+  count
+}
+
 /// Begin async handover: STRICTLY requires `self.phase == SessionsHostPhase::Ready`
 /// (refuses premature handover during startup/adopt with `Err` so launcher rejects it and preserves
 /// predecessor snapshots!). Freezes new deliveries, requests real `actor_snapshot`, writes `0600`
@@ -9455,30 +9504,18 @@ pub fn WholeSessionsHostBridge::begin_async_handover(
   self.ho_frozen_agents.clear()
   self.ho_failed_err = None
   self.ho_worker_kill_sent = false
-  if self.pending_runner_spawns.length() > 0 || self.pending_handshakes.length() > 0 {
+  // R3 P1-3: Fail in-flight protocol handshakes immediately on handover freeze (their `node.open`
+  // replies are deferred, so actors retry safely on the successor) instead of blocking handover
+  // up to 602s past launcher `times.take` (90s)!
+  let _ = self.fail_all_pending_handshakes("handover freezing")
+  if self.pending_runner_spawns.length() > 0 {
     self.phase = SessionsHostPhase::HandoverDrainingSpawns
-    let sp_deadlines : Array[Int64] = []
-    let sp_keys = self.pending_runner_spawns.keys()
-    for si in 0..<sp_keys.length() {
-      match self.pending_runner_spawns.get(sp_keys[si]) {
-        Some(sp) => sp_deadlines.push(sp.deadline_ms)
-        None => ()
-      }
-    }
-    let hs_deadlines : Array[Int64] = []
-    let hs_keys = self.pending_handshakes.keys()
-    for hi in 0..<hs_keys.length() {
-      match self.pending_handshakes.get(hs_keys[hi]) {
-        Some(ph) => hs_deadlines.push(ph.deadline_ms)
-        None => ()
-      }
-    }
-    // timer: bounded async wait aligned with in-flight 120s/600s handshakes so slow cold opens do not abort handover at 8s
+    // timer: bounded async wait for in-flight runner spawns to settle (8s, well under launcher 90s take)
     self.ho_deadline_ms = compute_handover_drain_deadline_ms(
       host_shim::now_ms(),
       SESSIONS_RUNNER_SPAWN_TIMEOUT_MS,
-      sp_deadlines,
-      hs_deadlines,
+      [],
+      [],
     )
     return Ok(())
   }
@@ -10480,6 +10517,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   rules_dir : Option[String] = None,
   effort : Option[String] = None,
   hermes_home : Option[String] = None,
+  open_call_id : Int = 0,
 ) -> Result[base_codec::Json, station_sessions_host::RpcError] {
   let (b, actor) = match (self.bundle, self.actors_by_key.get(actor_key)) {
     (Some(bundle), Some(a)) => (bundle, a)
@@ -10529,6 +10567,15 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     HandshakeState::WaitInit
   }
   let mut handshake_settled = !needs_handshake
+  let handshake_started_ms = host_shim::now_ms()
+  let handshake_total_cap_ms = if is_direct_open {
+    RUNTIME_HANDSHAKE_ANSWER_MS
+  } else {
+    runtime_init_timeout_ms(runtime_kind)
+  }
+  let arm_hs_deadline = fn(stage_ms : Int64) -> Int64 {
+    clamp_handshake_stage_deadline_ms(host_shim::now_ms(), stage_ms, handshake_started_ms, handshake_total_cap_ms)
+  }
   let pending_prompts : Array[(String, Int, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
   let proc_n_ref : Array[Int] = [-1]
   // A stop of the running turn (`own-process.ts` `#stopAsked`), its grace and its process's ending.
@@ -10586,6 +10633,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     }
     handshake_settled = true
     let _ = self.pending_handshakes.remove(open_gen)
+    let _ = self.pending_handshake_cancels.remove(open_gen)
     match on_handshake_settled {
       Some(cb) => cb(res)
       None => ()
@@ -10687,11 +10735,11 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   }
   let send_acp_open_stage = fn() -> Bool {
     handshake_state = HandshakeState::WaitOpen
-    // timer: bounded async protocol handshake timeout for WaitOpen stage (120s)
+    // timer: bounded async protocol handshake timeout for WaitOpen stage (clamped to total open budget)
     self.pending_handshakes.set(
       open_gen,
       PendingHandshake::{
-        deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+        deadline_ms: arm_hs_deadline(RUNTIME_HANDSHAKE_ANSWER_MS),
         on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
       },
     )
@@ -10762,11 +10810,11 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                   HandshakeState::WaitInit => {
                     if is_codex {
                       handshake_state = HandshakeState::WaitOpen
-                      // timer: bounded async protocol handshake timeout for WaitOpen stage (120s)
+                      // timer: bounded async protocol handshake timeout for WaitOpen stage (clamped to total open budget)
                       self.pending_handshakes.set(
                         open_gen,
                         PendingHandshake::{
-                          deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+                          deadline_ms: arm_hs_deadline(RUNTIME_HANDSHAKE_ANSWER_MS),
                           on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
                         },
                       )
@@ -10805,11 +10853,11 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                       }
                       match devin_key_opt {
                         Some(api_key) => {
-                          // timer: bounded async protocol handshake timeout for Devin authenticate stage (120s)
+                          // timer: bounded async protocol handshake timeout for Devin authenticate stage (clamped to total open budget)
                           self.pending_handshakes.set(
                             open_gen,
                             PendingHandshake::{
-                              deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+                              deadline_ms: arm_hs_deadline(RUNTIME_HANDSHAKE_ANSWER_MS),
                               on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
                             },
                           )
@@ -10967,11 +11015,11 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                       if ready_frames.length() > 0 {
                         pending_ready_ids.clear()
                         handshake_state = HandshakeState::WaitReady
-                        // timer: bounded async protocol handshake timeout for WaitReady stage (120s)
+                        // timer: bounded async protocol handshake timeout for WaitReady stage (clamped to total open budget)
                         self.pending_handshakes.set(
                           open_gen,
                           PendingHandshake::{
-                            deadline_ms: host_shim::now_ms() + RUNTIME_HANDSHAKE_ANSWER_MS,
+                            deadline_ms: arm_hs_deadline(RUNTIME_HANDSHAKE_ANSWER_MS),
                             on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
                           },
                         )
@@ -11364,11 +11412,15 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     } else {
       runtime_init_timeout_ms(runtime_kind)
     }
+    self.pending_handshake_cancels.set(
+      open_gen,
+      (actor_key, open_call_id, fn(why : String) -> Unit { fail_handshake(why, true) }),
+    )
     // timer: bounded async protocol handshake timeout for cold open (600s Hermes initialize, 120s otherwise)
     self.pending_handshakes.set(
       open_gen,
       PendingHandshake::{
-        deadline_ms: host_shim::now_ms() + init_timeout_ms,
+        deadline_ms: arm_hs_deadline(init_timeout_ms),
         on_timeout: fn() -> Unit { fail_handshake("runtime handshake timed out", true) },
       },
     )
@@ -11761,27 +11813,16 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                     (sp.reply)(Ok(final_val))
                   }
                   Err(emsg) => {
-                    if sp.runtime_sid.length() > 0 &&
-                    !station_drivers::is_non_session_open_error(emsg) &&
-                    !self.handover_freezing &&
-                    !self.shutting_down {
+                    if should_fallback_resume_to_fresh(
+                      sp.runtime_sid,
+                      emsg,
+                      self.handover_freezing,
+                      self.shutting_down,
+                      self.actors_by_key.contains(sp.actor_key),
+                    ) {
                       match sp.retry_fresh {
                         Some(retry_fn) => {
                           ctx.log("[sessions-host] resume handshake failed (" + emsg + "); falling back to fresh open for " + sp.actor_key)
-                          match st.core.store.require_open() {
-                            Ok(csdb) => {
-                              let _ = csdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-                                match txdb.run(
-                                  "UPDATE sessions SET runtime_session_id = NULL WHERE key = ?1",
-                                  [base_codec::json_str(sp.actor_key)],
-                                ) {
-                                  Ok(_) => Ok(())
-                                  Err(e) => Err(e)
-                                }
-                              })
-                            }
-                            Err(_) => ()
-                          }
                           retry_fn(emsg)
                           return
                         }
@@ -11870,6 +11911,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 rules_dir=sp.rules_dir,
                 effort=sp.effort,
                 hermes_home=sp.hermes_home,
+                open_call_id=sp.open_call_id,
               )
             }
             if defer_reply {
@@ -15031,6 +15073,7 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.phase = SessionsHostPhase::Stopped
   self.remote_task_lanes.clear()
   self.pending_handshakes.clear()
+  self.pending_handshake_cancels.clear()
   self.pending_stop_kills.clear()
   self.clear_pending_disposes(flush_disposing=true)
   // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!

@@ -1823,11 +1823,11 @@ test "Wave 4 R2 P0-3: Hermes prompt and steer wrap text with hermes_prompt_text 
   r8_assert(!agy_p.contains("<stillfail-context>") && agy_p.contains("hello world"), "non-Hermes ACP prompt stays raw text")
 }
 
-test "Wave 4 R2 P1-1: compute_handover_drain_deadline_ms honors 120s/600s pending handshakes over 8s floor" {
+test "Wave 4 R2 P1-1: compute_handover_drain_deadline_ms stays bounded to 8s floor (R3 P1-3: handshakes fail fast on freeze)" {
   let now = 10000L
   r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [], []) == 18000L, "empty uses 8s floor")
-  r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [], [now + 120000L]) == now + 122000L, "120s handshake extends handover drain")
-  r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [now + 8000L], [now + 600000L]) == now + 602000L, "600s Hermes handshake extends handover drain")
+  r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [], [now + 120000L]) == 18000L, "120s handshake does not extend handover past 8s")
+  r8_assert(compute_handover_drain_deadline_ms(now, 8000L, [now + 8000L], [now + 600000L]) == 18000L, "600s Hermes handshake does not extend handover past 8s")
 }
 
 test "Wave 4 R2 P1-2: ACP usage extraction (Agy/Kiro/Devin), cutShort end line, and Hermes hermesHome header" {
@@ -1967,4 +1967,65 @@ test "Wave 4 R2 P1-6 & P2: ACP steer guard rejects idle/aborting and adopted acp
   r8_assert(can_acp_steer(false, true, false), "busy non-aborting steer allowed")
   r8_assert(!should_post_adopted_acp_opened(""), "adopted empty rsid must not post acpOpened")
   r8_assert(should_post_adopted_acp_opened("sid-99"), "adopted open rsid posts acpOpened")
+}
+
+test "Wave 4 R3 P1-3: handover drain never blocks for 602s (bounded to 8s spawn window) and fail_all_pending_handshakes drains immediately" {
+  let now = 10000L
+  let dl = compute_handover_drain_deadline_ms(now, 8000L, [], [now + 600000L])
+  r8_assert(dl <= now + 8000L, "handover drain must not block for 602s; got " + (dl - now).to_string() + "ms")
+  let bridge = WholeSessionsHostBridge::new("/tmp/r3-ho", "/", "linux", 100)
+  let cancelled : Array[String] = []
+  bridge.pending_handshake_cancels.set(1, ("chat:a", 11, fn(w : String) -> Unit { cancelled.push("a:" + w) }))
+  bridge.pending_handshake_cancels.set(2, ("chat:b", 22, fn(w : String) -> Unit { cancelled.push("b:" + w) }))
+  bridge.pending_handshakes.set(1, PendingHandshake::{ deadline_ms: now + 600000L, on_timeout: fn() -> Unit { () } })
+  bridge.pending_handshakes.set(2, PendingHandshake::{ deadline_ms: now + 120000L, on_timeout: fn() -> Unit { () } })
+  let n = bridge.fail_all_pending_handshakes("handover freezing")
+  r8_assert(n == 2, "fail_all_pending_handshakes fails both in-flight handshakes")
+  r8_assert(bridge.pending_handshakes.length() == 0 && bridge.pending_handshake_cancels.length() == 0, "all handshake maps drained")
+  r8_assert(cancelled.length() == 2 && cancelled[0].contains("handover freezing"), "cancel callbacks invoked with handover freezing")
+}
+
+test "Wave 4 R3 P0: cancel_pending_handshake cancels matching (actor_key, open_call_id) and clamp_handshake_stage_deadline_ms converges total budget" {
+  let bridge = WholeSessionsHostBridge::new("/tmp/r3-p0", "/", "linux", 100)
+  let fired : Array[String] = []
+  bridge.pending_handshake_cancels.set(10, ("chat:c-1", 42, fn(w : String) -> Unit { fired.push("c1-42:" + w) }))
+  bridge.pending_handshake_cancels.set(11, ("chat:c-1", 43, fn(w : String) -> Unit { fired.push("c1-43:" + w) }))
+  bridge.pending_handshake_cancels.set(12, ("chat:c-2", 42, fn(w : String) -> Unit { fired.push("c2-42:" + w) }))
+  bridge.pending_handshakes.set(10, PendingHandshake::{ deadline_ms: 99999L, on_timeout: fn() -> Unit { () } })
+  bridge.pending_handshakes.set(11, PendingHandshake::{ deadline_ms: 99999L, on_timeout: fn() -> Unit { () } })
+  bridge.pending_handshakes.set(12, PendingHandshake::{ deadline_ms: 99999L, on_timeout: fn() -> Unit { () } })
+  // Non-positive cancel_id cancels nothing
+  r8_assert(!bridge.cancel_pending_handshake("chat:c-1", 0), "non-positive cancel_id must be ignored")
+  // Exact (actor_key, open_call_id) cancels ONLY gen 10, leaving gen 11 and gen 12 intact
+  r8_assert(bridge.cancel_pending_handshake("chat:c-1", 42), "matching handshake cancelled")
+  r8_assert(fired.length() == 1 && fired[0] == "c1-42:open cancelled", "only matching handshake callback fired")
+  r8_assert(bridge.pending_handshakes.length() == 2 && bridge.pending_handshake_cancels.length() == 2, "non-matching handshakes untouched")
+  // Total open deadline convergence: multi-stage handshake never exceeds handshake_started_ms + total_cap_ms
+  r8_assert(clamp_handshake_stage_deadline_ms(90000L, 120000L, 10000L, 120000L) == 130000L, "clamped to start + 120s total cap")
+  r8_assert(clamp_handshake_stage_deadline_ms(10000L, 120000L, 10000L, 600000L) == 130000L, "stage deadline honored when below total cap")
+}
+
+test "Wave 4 R3 P1-1: should_fallback_resume_to_fresh blocks retry on actor closed, open cancelled, runner exit/close, and missing actor" {
+  // Genuine session/load failure on live actor -> fallback allowed
+  r8_assert(should_fallback_resume_to_fresh("sid-old", "session not found", false, false, true), "session not found falls back")
+  r8_assert(should_fallback_resume_to_fresh("sid-old", "no Devin session sid-old", false, false, true), "missing kept transcript falls back")
+  // Actor closed / open cancelled / handover / runner crash / missing actor -> MUST NOT fallback (no orphan runner, rsid preserved)
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "actor closed", false, false, true), "actor closed never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "open cancelled", false, false, true), "open cancelled never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "handover freezing", false, false, true), "handover freezing never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "runner exited during handshake", false, false, true), "runner exited never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "runner closed during handshake", false, false, true), "runner closed never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "session not found", false, false, false), "missing/closed actor never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "session not found", true, false, true), "handover_freezing never falls back")
+  r8_assert(!should_fallback_resume_to_fresh("sid-old", "Antigravity CLI could not load its model catalog: connection failed", false, false, true), "AgyNoCatalog never falls back")
+}
+
+test "Wave 4 R3 P1-2 & P2: legacy_ws_rows_within_cap fails closed at cap and resolve_effective_model falls back to profile.model" {
+  r8_assert(legacy_ws_rows_within_cap(0), "0 rows within cap")
+  r8_assert(legacy_ws_rows_within_cap(1000), "1000 rows within cap")
+  r8_assert(!legacy_ws_rows_within_cap(1001), "1001 rows fails closed (exceeded cap)")
+  r8_assert(resolve_effective_model(Some("gemini-4-neon"), Some("default-m")) == Some("gemini-4-neon"), "row.model takes precedence")
+  r8_assert(resolve_effective_model(None, Some("default-m")) == Some("default-m"), "profile.model fallback when row.model is None")
+  r8_assert(resolve_effective_model(Some("   "), Some("default-m")) == Some("default-m"), "profile.model fallback when row.model is blank")
+  r8_assert(resolve_effective_model(None, None) is None, "None when both absent")
 }
