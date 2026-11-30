@@ -9,17 +9,18 @@ pub(all) enum ScrollEdgeSide {
 }
 
 ///|
-/// Decorates an existing scroll-edge fill node `fill` in place (zero wrapper nodes, one binding) with
-/// `liquid_scroll_edge_glass(bg=bg())` while `active()` is true, and `None` when inactive (zero hidden glass).
+/// Decorate an active scroll edge in place. A Frosted edge with no title over it can use its faded ground.
 pub fn liquid_scroll_edge_fill_decorate(
   fill : @view.View,
   bg : () -> Int64,
   active? : () -> Bool = fn() { true },
+  ground_when_frosted? : Bool = false,
 ) -> @view.View {
   fill.glass(
     By(fn() {
       if active() {
-        Some(liquid_scroll_edge_glass(bg=bg(), pure=false))
+        let edge = liquid_scroll_edge_glass(bg=bg())
+        Some(if ground_when_frosted && @ui.glass_material() == Frosted { { ..edge, ground_only: true } } else { edge })
       } else {
         None
       }

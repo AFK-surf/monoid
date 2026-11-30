@@ -736,7 +736,7 @@ fn composer_foot_scrim_node(
         .points(Is(false))
         |> ignore
         band.box(fn(fill) {
-          @sf.scroll_edge_fill_decorate(fill, fill_ground, active=fn() { fill_active() && expanded(fill) })
+          @sf.scroll_edge_fill_decorate(fill, fill_ground, active=fn() { fill_active() && expanded(fill) }, bottom=true)
           .width_share(Is(1.0))
           .height_share(Is(1.0))
           .points(Is(false))
@@ -775,7 +775,7 @@ fn composer_foot_scrim_node(
       .points(Is(false))
       |> ignore
       band.box(fn(fill) {
-        @sf.scroll_edge_fill_decorate(fill, fill_ground, active=fill_active)
+        @sf.scroll_edge_fill_decorate(fill, fill_ground, active=fill_active, bottom=true)
         .width_share(Is(1.0))
         .height_share(Is(1.0))
         .points(Is(false))

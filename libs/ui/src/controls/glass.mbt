@@ -307,14 +307,16 @@ pub fn top_scroll_edge_by_node(
 }
 
 ///|
-/// Thin `@sf` progressive blur scroll-edge fill decorator delegating to `@glass.liquid_scroll_edge_fill_decorate`
-/// (zero wrapper nodes, one binding; emits `None` when `active()` is false).
+/// The composer can use a faded ground for its Frosted bottom edge on the measured Android host.
+/// The title keeps its progressive blur.
 pub fn scroll_edge_fill_decorate(
   fill : @view.View,
   ground : () -> Int64,
   active? : () -> Bool = fn() { true },
+  bottom? : Bool = false,
 ) -> @view.View {
-  @glass.liquid_scroll_edge_fill_decorate(fill, ground, active~)
+  let light = bottom && @hostapi.platform() == 2 && @ui.env("MBUI_LIGHT_GLASS") == "1"
+  @glass.liquid_scroll_edge_fill_decorate(fill, ground, active~, ground_when_frosted=light)
 }
 
 ///|

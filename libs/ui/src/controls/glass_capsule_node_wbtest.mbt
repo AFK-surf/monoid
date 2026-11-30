@@ -230,3 +230,36 @@ test "viewer_bar_node uses progressive scroll edge and floating adaptive liquid 
   assert_eq(t.drawn_glass().length(), 0)
   set_dark(None)
 }
+
+///|
+test "Frosted uses a faded composer ground only on the measured Android profile" {
+  for (platform, profile) in [(0, "1"), (1, "1"), (2, "0"), (2, "1"), (3, "1"), (4, "1"), (5, "1")] {
+    let t = @ui.Tester::new(fn(_) {  }, w=280.0, h=250.0, platform~, env=[("MBUI_LIGHT_GLASS", profile)])
+    @ui.set_view_app(fn(root) {
+      for i in 0..<2 {
+        root.box(fn(band) {
+          band.over(Is(true)).offset(Is((0.0, 80.0 * i.to_double())))
+          .width(Is(Some(200.0))).height(Is(Some(60.0)))
+          .fades(Is(if i == 0 { (0.0, 0.0, 0.0, 20.0) } else { (0.0, 20.0, 0.0, 0.0) })) |> ignore
+          band.box(fn(fill) {
+            fill.width_share(Is(1.0)).height_share(Is(1.0)) |> ignore
+            scroll_edge_fill_decorate(fill, fn() { 0x445566FFL }, bottom=i == 1) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }
+    })
+    for material in [@ui.GlassMaterial::Liquid, Frosted, Solid, Frosted] {
+      @ui.set_glass_material(material)
+      t.draw()
+      let surfaces = t.drawn_instances().filter(fn(a) { a[2] == 200.0 && a[3] == 60.0 })
+      let expected = match material {
+        Solid => [0, 0]
+        Frosted if platform == 2 && profile == "1" => [5, 0]
+        _ => [5, 5]
+      }
+      assert_eq(surfaces.map(fn(a) { a[5].to_int() }), expected)
+      assert_eq(surfaces[0][55], 20.0)
+      assert_eq(surfaces[1][53], 20.0)
+    }
+  }
+}

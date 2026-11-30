@@ -354,7 +354,9 @@ static const char *VS =
     "}\n";
 
 // (after its version, ONE_KIND: the kind of what the program draws, fixed (use_prog); -1 any, as the instance says)
-static const char *FS =
+// Keep the complete default source (and its program binary cache key) on every host.
+#define MB_FS_FINISH "  shade(p, fade_r);\n" "  o *= cover;\n" "}\n"
+static const char FS[] =
     "#version 300 es\n"
     "precision highp float;\n"
     "precision highp int;\n"
@@ -1805,9 +1807,43 @@ static const char *FS =
     "  cover *= fade_r;\n"
     "  if (cover <= 0.0) discard;\n"
     "#endif\n"
-    "  shade(p, fade_r);\n"
-    "  o *= cover;\n"
-    "}\n";
+    MB_FS_FINISH;
+
+#ifdef MB_LIGHT_GLASS
+// The tested Android profile adds one refracted sample for an ordinary tinted surface. Clear glass,
+// merged glass and native-view holes keep the full shader. Both paths use the same clip and fade.
+static const char light_liquid_finish[] =
+    "  if (v_color.a >= 0.305 && v_pad.w <= 0.0 && u_through < 0.5) {\n"
+    "    vec4 radii = max(max(v_rr.x, v_rr.y), max(v_rr.z, v_rr.w)) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "    float d = sd_liquid_single(p, v_rect, radii, v_pad.w);\n"
+    "    vec2 dx = dFdx(p), dy = dFdy(p);\n"
+    "    vec2 dd = vec2(dFdx(d), dFdy(d));\n"
+    "    float det = dx.x * dy.y - dx.y * dy.x;\n"
+    "    vec2 grad = abs(det) > 0.000001\n"
+    "      ? vec2(dy.y * dd.x - dx.y * dd.y, dx.x * dd.y - dy.x * dd.x) / det : vec2(0.0);\n"
+    "    vec2 normal = grad * inversesqrt(max(dot(grad, grad), 0.0001));\n"
+    "    float inset = max(-d, 0.0);\n"
+    "    float halfMinor = max(0.5 * min(v_rect.z, v_rect.w), 1.0);\n"
+    "    float bevel = min(max(v_c2.y, 1.0), 0.58 * halfMinor);\n"
+    "    float bend = 1.0 - smoothstep(0.0, bevel, inset);\n"
+    "    vec3 behind = backdrop(p - normal * (max(v_pad.y, 0.0) * 0.70 * bend * bend));\n"
+    "    vec3 body = mix(behind, v_color.rgb, 0.52 * v_color.a);\n"
+    "    float light = dot(normal, u_glight);\n"
+    "    float rim = (max(light, 0.0) * 0.30 - max(-light, 0.0) * 0.16) * (1.0 - smoothstep(0.3, 1.65, inset));\n"
+    "    float alpha = clamp(0.5 - d * u_scale, 0.0, 1.0) * v_c2.w;\n"
+    "    o = vec4(clamp(body + vec3(rim), 0.0, 1.0) * alpha, alpha) * cover;\n"
+    "    return;\n"
+    "  }\n"
+    MB_FS_FINISH;
+static char light_liquid_fs[sizeof FS - sizeof MB_FS_FINISH + sizeof light_liquid_finish];
+static pthread_once_t light_liquid_once = PTHREAD_ONCE_INIT;
+static void make_light_liquid_fs(void) {
+  size_t prefix = sizeof FS - sizeof MB_FS_FINISH;
+  memcpy(light_liquid_fs, FS, prefix);
+  memcpy(light_liquid_fs + prefix, light_liquid_finish, sizeof light_liquid_finish);
+}
+#endif
+#undef MB_FS_FINISH
 
 // glass's passes over its copy of what is under it
 // the flat pipeline: a ground's colour where it is covered whole, cut by straight clips alone (bands.h mb_pieces): what
@@ -2519,6 +2555,12 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
       break;
     case MB_PROG_LIQUID_SINGLE:
       s.tag = "liquid_single";
+#ifdef MB_LIGHT_GLASS
+      if (MB_LIGHT_GLASS) {
+        pthread_once(&light_liquid_once, make_light_liquid_fs);
+        s.fs_body = light_liquid_fs;
+      }
+#endif
       snprintf(fs_head, fs_head_n,
                "#version 300 es\n"
                "#define ONE_KIND 13\n"

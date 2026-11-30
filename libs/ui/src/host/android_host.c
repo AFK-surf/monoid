@@ -98,7 +98,12 @@ static JNIEnv *env_(void) {
   return env;
 }
 
+// Read the immutable build properties before either the app or shader compiler thread starts.
+static int light_glass;
 JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
+  char maker[PROP_VALUE_MAX], device[PROP_VALUE_MAX];
+  light_glass = __system_property_get("ro.product.manufacturer", maker) > 0 && !strcmp(maker, "Xiaomi") &&
+                __system_property_get("ro.product.device", device) > 0 && !strcmp(device, "umi");
   vm = v;
   JNIEnv *env = env_();
   host_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/mbui/Host"));
@@ -403,6 +408,7 @@ static int image_new(void) {
 #define MB_HOST_THREADS 1
 // the programs the GL thread has none of made ahead on a thread of their own (progs_ahead_start below)
 #define MB_PROGS_AHEAD 1
+#define MB_LIGHT_GLASS light_glass
 #include "gles_render.h"
 
 #ifdef MB_PROGS_AHEAD
@@ -1517,6 +1523,7 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
   if (n >= (int)sizeof k) n = sizeof k - 1;
   for (int i = 0; i < n; i++) k[i] = name[i] < 128 ? (char)name[i] : '?';
   k[n] = 0;
+  if (!strcmp(k, "MBUI_LIGHT_GLASS")) return moonbit_make_string(1, light_glass ? '1' : '0');
   const unsigned char *v = (const unsigned char *)getenv(k);
   char prop[PROP_VALUE_MAX];
   if (!v && strncmp(k, "MBUI_PROBE", 10) == 0) {
