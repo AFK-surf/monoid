@@ -402,6 +402,8 @@ struct View {
   double r[4] = {0, 0, 0, 0};                // its corners (top left, then round it)
   ComPtr<IDCompositionRectangleClip> round;  // its content cut to its rect, rounded (a corner over 0)
   bool shown = false, placed = false;
+  bool is_visible = true, suspended = false, suspending = false;
+  bool want_play = false, want_frames = false;
   bool loaded = false, failed = false, closed = false, told = false, loading = true;
   std::string html;    // a page's
   std::wstring start;  // a site's first path
@@ -452,6 +454,7 @@ struct View {
 };
 
 static std::map<int, View *> views;  // by id
+static std::map<int, bool> win_hidden;  // windows currently hidden or minimized, by wid
 static int next_vid;
 static long long next_z;  // the z the next view opened or raised takes: over all the others
 static ComPtr<ICoreWebView2Environment> env;
@@ -467,6 +470,11 @@ static View *find(int vid) {
   auto it = views.find(vid);
   return it == views.end() ? NULL : it->second;
 }
+
+static void run_scripts(View *v);
+static void apply_visibility(View *v);
+static void resume_view(View *v);
+static void maybe_suspend(View *v);
 
 // Its state for the app (host_native.mbt's set_outside, kind 2): 1 ready (a page loaded), -1 failed, 0 waiting on the
 // app now (a site's request): told between frames (mb_views_tell).
@@ -504,8 +512,11 @@ static void tell(View *v, int state) {
 static void fail(View *v, const char *why, HRESULT hr) {
   if ((v->kind != 1 && v->loaded) || v->closed || v->failed) return;
   v->failed = true;
+  v->want_play = false;
+  v->want_frames = false;
   vlog("view %d: failed: %s (0x%08lx)", v->vid, why, (unsigned long)hr);
   tell(v, -1);
+  apply_visibility(v);
 }
 
 static double scale_now(void) { return mb_app_scale(); }
@@ -551,6 +562,91 @@ static void moved_here(View *v) {
   v->wid = wid;
   stack(v);
   if (v->ctl) v->ctl->put_ParentWindow((HWND)mb_app_hwnd_now());
+}
+
+static bool win_is_visible(int wid) {
+  if (wid < 0) return false;
+  auto it = win_hidden.find(wid);
+  return it == win_hidden.end() || !it->second;
+}
+
+// Whether WebView2 should keep its controller visible: a view on screen in a visible window, one whose frame or
+// snapshot is being captured, or a media player that is still initializing, playing, or reading its frame table.
+static bool should_be_visible(const View *v) {
+  if (v->wid < 0) return false;
+  bool on_screen = v->shown && v->placed && win_is_visible(v->wid);
+  if (v->snapping || v->still_state == 1) return true;
+  if (v->kind == 1) return on_screen || v->playing != 0 || v->want_play || v->want_frames || (!v->ready && !v->failed);
+  return on_screen;
+}
+
+// Whether a hidden WebView2 controller is idle enough to suspend its renderer process (ICoreWebView2_3::TrySuspend).
+static bool can_suspend(const View *v) {
+  if (v->closed || !v->web || !v->ctl || should_be_visible(v)) return false;
+  if (!v->loaded || !v->told || v->loading || v->failed || v->snapping || v->still_state == 1) return false;
+  if (!v->scripts.empty() || !v->reqs.empty() || !v->reads.empty()) return false;
+  // Do not suspend a view that has not been placed yet while its window is still visible (it is about to appear).
+  if (!v->placed && win_is_visible(v->wid)) return false;
+  if (v->kind == 1 && (!v->ready || v->playing != 0 || v->want_play || v->want_frames)) return false;
+  return true;
+}
+
+static void resume_view(View *v) {
+  if (!v || v->closed || !v->web) return;
+  if (v->suspended) {
+    ComPtr<ICoreWebView2_3> w3;
+    if (SUCCEEDED(v->web.As(&w3))) w3->Resume();
+    v->suspended = false;
+  }
+  run_scripts(v);
+}
+
+static void maybe_suspend(View *v) {
+  if (!v || v->suspended || v->suspending || !can_suspend(v)) return;
+  ComPtr<ICoreWebView2_3> w3;
+  if (FAILED(v->web.As(&w3))) return;
+  v->suspending = true;
+  int vid = v->vid;
+  HRESULT hr = w3->TrySuspend(
+      Callback<ICoreWebView2TrySuspendCompletedHandler>([vid](HRESULT r, BOOL ok) -> HRESULT {
+        View *view = find(vid);
+        if (!view || view->closed) return S_OK;
+        view->suspending = false;
+        if (SUCCEEDED(r) && ok) {
+          view->suspended = true;
+          if (should_be_visible(view) || !can_suspend(view)) resume_view(view);
+        } else {
+          run_scripts(view);
+        }
+        return S_OK;
+      }).Get());
+  if (FAILED(hr)) v->suspending = false;
+}
+
+// Synchronize WebView2 controller visibility and renderer suspension with the view's and its window's current state.
+static void apply_visibility(View *v) {
+  if (!v || v->closed || !v->ctl) return;
+  bool vis = should_be_visible(v);
+  if (vis) {
+    resume_view(v);
+    if (!v->is_visible) {
+      v->ctl->put_IsVisible(TRUE);
+      v->is_visible = true;
+    }
+    return;
+  }
+  // A page waiting on kDrawn will draw no rAF frames while hidden: tell ready now so it does not stall.
+  if (v->kind == 2 && v->loaded && !v->told) tell(v, 1);
+  if (v->is_visible) {
+    v->ctl->put_IsVisible(FALSE);
+    v->is_visible = false;
+  }
+  if (!v->snap.empty()) {
+    v->snap.clear();
+    v->snap.shrink_to_fit();
+    v->snap_w = v->snap_h = 0;
+  }
+  maybe_suspend(v);
 }
 
 // Placed as it was last told: its box at the clip, the web view at its rect within it, hidden by an empty clip.
@@ -600,8 +696,7 @@ static void apply_place(View *v) {
     v->content->SetClip((IDCompositionClip *)NULL);
     v->round.Reset();
   }
-  // (a player's kept visible to its page, hidden by its clip: a page the browser takes for hidden may stop its video)
-  if (v->ctl) v->ctl->put_IsVisible(v->shown || v->kind == 1 ? TRUE : FALSE);
+  apply_visibility(v);
   mb_render_commit_with_frame();
   // (a stream's picture stretched to its rect, its pointer where it points in it: committed with the frame too)
   if (v->kind == 4) mb_stream_placed(v->sid, pw, ph, s);
@@ -641,11 +736,12 @@ static void decode_snap(View *v, IStream *st) {
 
 // The page's picture taken anew (asynchronous: the latest kept).
 static void refresh_snap(View *v) {
-  if (!v->loaded || !v->web || v->w <= 0 || v->h <= 0 || v->snapping) return;
+  if (!v->loaded || !v->web || !v->shown || !v->placed || v->w <= 0 || v->h <= 0 || v->snapping) return;
   ComPtr<IStream> st;
   if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) return;
   int vid = v->vid;
   v->snapping = true;
+  apply_visibility(v);
   HRESULT hr = v->web->CapturePreview(
       COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
       Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT r) -> HRESULT {
@@ -654,10 +750,14 @@ static void refresh_snap(View *v) {
         v->snapping = false;
         if (SUCCEEDED(r)) decode_snap(v, st.Get());
         else vlog("view %d: its picture not taken (0x%08lx)", vid, (unsigned long)r);
+        apply_visibility(v);
         mb_host_request_frame();
         return S_OK;
       }).Get());
-  if (FAILED(hr)) v->snapping = false;
+  if (FAILED(hr)) {
+    v->snapping = false;
+    apply_visibility(v);
+  }
 }
 
 // ---- requests of its own host ----
@@ -842,9 +942,12 @@ static void finish(View *v, Req *q, const std::wstring &error) {
 
 // What waits for the page runs, once it is there.
 static void run_scripts(View *v) {
-  if (!v->there || !v->web || v->closed) return;
-  for (auto &js : v->scripts) v->web->ExecuteScript(js.c_str(), NULL);
-  v->scripts.clear();
+  if (!v->there || !v->web || v->closed || v->scripts.empty()) return;
+  if (v->suspended) resume_view(v);
+  if (v->suspended || v->suspending) return;
+  std::vector<std::wstring> pending;
+  pending.swap(v->scripts);
+  for (auto &js : pending) v->web->ExecuteScript(js.c_str(), NULL);
 }
 
 static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
@@ -872,6 +975,7 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
   }
   if (!ok) a->put_Cancel(TRUE);
   else {
+    resume_view(v);
     v->loading = true;
     v->there = false;
   }
@@ -887,7 +991,7 @@ static const wchar_t *kDrawn = L"\x01mbui-drawn";
 // animation frame: its callback says so (kDrawn). At once where it does not show (put_IsVisible FALSE: it draws no
 // frames, and nothing of it is on the screen to wait for).
 static void tell_drawn(View *v) {
-  if (!v->shown || !v->placed || v->w <= 0 || v->h <= 0) {
+  if (!should_be_visible(v) || !v->placed || v->w <= 0 || v->h <= 0) {
     tell(v, 1);
     return;
   }
@@ -914,19 +1018,22 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
     // a player's page there: the player ready once it says it is (player_said)
     if (v->kind == 1) {
       v->loaded = true;
+      apply_visibility(v);
       return;
     }
     if (v->kind == 3) {
-      refresh_snap(v);
       tell(v, 1);
     }
-    if (v->loaded) return;
+    if (v->loaded) {
+      apply_visibility(v);
+      return;
+    }
     v->loaded = true;
     vlog("view %d: %s loaded", v->vid, v->kind == 3 ? "site page" : "page");
     stood(v);
     if (v->kind == 2) tell_drawn(v);
     else tell(v, 1);
-    refresh_snap(v);
+    apply_visibility(v);
     return;
   }
   // one it went from (a link cancelled, a new one begun) is not a failure
@@ -949,7 +1056,9 @@ static void player_said(View *v, const wchar_t *t) {
     const wchar_t *end = f ? wcschr(f + 5, L'"') : NULL;
     v->frames = f && end ? std::wstring(f + 5, end) : std::wstring();
     v->frames_said = true;
+    v->want_frames = false;
     vlog("view %d: frames read (%d characters)", v->vid, (int)v->frames.size());
+    apply_visibility(v);
     mb_host_request_frame();
     return;
   }
@@ -969,12 +1078,14 @@ static void player_said(View *v, const wchar_t *t) {
     v->still_state = v->still.empty() ? -1 : 2;
     vlog("view %d: frame %s", v->vid, v->still_state == 2 ? "grabbed" : "not grabbed");
     grabs.push_back({v->vid, v->still_state == 2 ? 1 : -1});
+    apply_visibility(v);
     mb_host_request_frame();
     return;
   }
   v->dur = jnum(t, L"d", -1);
   v->pos = jnum(t, L"p", 0);
   v->rate = jnum(t, L"r", 1);
+  int was_playing = v->playing;
   v->playing = (int)jnum(t, L"playing", 0);
   v->vw = (int)jnum(t, L"w", 0);
   v->vh = (int)jnum(t, L"h", 0);
@@ -984,6 +1095,7 @@ static void player_said(View *v, const wchar_t *t) {
   v->buffering = (int)jnum(t, L"buf", 0);
   v->ahead = jnum(t, L"ahead", 0);
   v->ended = (int)jnum(t, L"ended", 0);
+  if (v->ended || (was_playing && !v->playing)) v->want_play = false;
   int error = (int)jnum(t, L"err", 0);
   if (error > 0 && !v->failed) {
     // A source or decode error can mean an unsupported format or a damaged file. A read error is already marked.
@@ -995,6 +1107,7 @@ static void player_said(View *v, const wchar_t *t) {
     tell(v, 1);
   }
   stood(v);
+  apply_visibility(v);
 }
 
 static void made(View *v, ICoreWebView2CompositionController *cc) {
@@ -1072,6 +1185,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             } else if (got && v->kind == 2 && wcscmp(text, kDrawn) == 0) {
               vlog("view %d: page drawn", v->vid);
               tell(v, 1);
+              apply_visibility(v);
             } else if (got) {
               std::wstring e = L"{\"said\":";
               jstr(e, text);
@@ -1149,7 +1263,10 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
                             }).Get(),
                         &tok);
   if (v->placed && v->wid == mb_app_wid()) apply_place(v);
-  else mb_render_commit();
+  else {
+    apply_visibility(v);
+    mb_render_commit();
+  }
   std::wstring url = v->kind == 3   ? std::wstring(kSite) + (v->start.empty() ? L"/" : v->start)
                      : v->kind == 1 ? std::wstring(kPlayer) + L"/"
                                     : std::wstring(kPage) + L"/";
@@ -1320,7 +1437,6 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
       v->cy0 == cy0 && v->cx1 == cx1 && v->cy1 == cy1 && v->r[0] == r0 && v->r[1] == r1 && v->r[2] == r2 &&
       v->r[3] == r3)
     return;
-  bool resized = !v->placed || v->w != w || v->h != h;
   v->placed = true;
   v->shown = s;
   v->x = x; v->y = y; v->w = w; v->h = h;
@@ -1328,7 +1444,6 @@ extern "C" void mb_host_view_place(int32_t vid, double x, double y, double w, do
   v->r[0] = r0; v->r[1] = r1; v->r[2] = r2; v->r[3] = r3;
   moved_here(v);
   apply_place(v);
-  if (resized) refresh_snap(v);
 }
 
 extern "C" void mb_host_view_close(int32_t vid) {
@@ -1370,28 +1485,38 @@ static void grab_page(View *v) {
   if (!v->web || FAILED(CreateStreamOnHGlobal(NULL, TRUE, &st))) {
     v->still_state = -1;
     grabs.push_back({vid, -1});
+    apply_visibility(v);
     mb_host_request_frame();
     return;
   }
-  v->web->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
-                         Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT hr) -> HRESULT {
-                           View *v = find(vid);
-                           if (!v) return S_OK;
-                           STATSTG info = {};
-                           if (SUCCEEDED(hr) && SUCCEEDED(st->Stat(&info, STATFLAG_NONAME)) && info.cbSize.QuadPart > 0) {
-                             v->still.resize((size_t)info.cbSize.QuadPart);
-                             LARGE_INTEGER zero = {};
-                             st->Seek(zero, STREAM_SEEK_SET, NULL);
-                             ULONG got = 0;
-                             st->Read(v->still.data(), (ULONG)v->still.size(), &got);
-                             v->still.resize(got);
-                           }
-                           v->still_state = v->still.empty() ? -1 : 2;
-                           vlog("view %d: page %s", vid, v->still_state == 2 ? "grabbed" : "not grabbed");
-                           grabs.push_back({vid, v->still_state == 2 ? 1 : -1});
-                           mb_host_request_frame();
-                           return S_OK;
-                         }).Get());
+  apply_visibility(v);
+  HRESULT hr = v->web->CapturePreview(
+      COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, st.Get(),
+      Callback<ICoreWebView2CapturePreviewCompletedHandler>([vid, st](HRESULT r) -> HRESULT {
+        View *v = find(vid);
+        if (!v) return S_OK;
+        STATSTG info = {};
+        if (SUCCEEDED(r) && SUCCEEDED(st->Stat(&info, STATFLAG_NONAME)) && info.cbSize.QuadPart > 0) {
+          v->still.resize((size_t)info.cbSize.QuadPart);
+          LARGE_INTEGER zero = {};
+          st->Seek(zero, STREAM_SEEK_SET, NULL);
+          ULONG got = 0;
+          st->Read(v->still.data(), (ULONG)v->still.size(), &got);
+          v->still.resize(got);
+        }
+        v->still_state = v->still.empty() ? -1 : 2;
+        vlog("view %d: page %s", vid, v->still_state == 2 ? "grabbed" : "not grabbed");
+        grabs.push_back({vid, v->still_state == 2 ? 1 : -1});
+        apply_visibility(v);
+        mb_host_request_frame();
+        return S_OK;
+      }).Get());
+  if (FAILED(hr)) {
+    v->still_state = -1;
+    grabs.push_back({vid, -1});
+    apply_visibility(v);
+    mb_host_request_frame();
+  }
 }
 
 // What its page's script is told (a player's: mbuiPlayer), once it is there.
@@ -1405,8 +1530,16 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
   if (v && v->kind == 1) {
     wchar_t js[128];
     switch (op) {
-      case 1: page_script(v, L"mbuiPlayer.play()"); break;
-      case 2: page_script(v, L"mbuiPlayer.pause()"); break;
+      case 1:
+        v->want_play = true;
+        apply_visibility(v);
+        page_script(v, L"mbuiPlayer.play()");
+        break;
+      case 2:
+        v->want_play = false;
+        page_script(v, L"mbuiPlayer.pause()");
+        apply_visibility(v);
+        break;
       case 3: swprintf(js, 128, L"mbuiPlayer.seek(%.3f,false)", value); page_script(v, js); break;
       case 11: swprintf(js, 128, L"mbuiPlayer.seek(%.3f,true)", value); page_script(v, js); break;
       case 9: page_script(v, value > 0 ? L"mbuiPlayer.scrub(true)" : L"mbuiPlayer.scrub(false)"); break;
@@ -1414,11 +1547,16 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
       // how loud, 0 to 1 (NativeView::volume)
       case 10: swprintf(js, 128, L"mbuiPlayer.volume(%.4f)", value); page_script(v, js); break;
       // its frames' times, read by its page from the file's sample table (view_text 1 once said)
-      case 20: page_script(v, L"mbuiPlayer.frames()"); break;
+      case 20:
+        v->want_frames = true;
+        apply_visibility(v);
+        page_script(v, L"mbuiPlayer.frames()");
+        break;
       // a frame at `value` ms, grabbed (its page's second <video>): told as a grab
       case 21:
         v->still_state = 1;
         v->still.clear();
+        apply_visibility(v);
         swprintf(js, 128, L"mbuiPlayer.grab(%.3f)", value);
         page_script(v, js);
         break;
@@ -1427,6 +1565,7 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
       case 22:
         v->still_state = 1;
         v->still.clear();
+        apply_visibility(v);
         swprintf(js, 128, L"mbuiPlayer.shown(%.0f)", value);
         page_script(v, js);
         break;
@@ -1449,9 +1588,9 @@ extern "C" void mb_host_view_control(int32_t vid, int32_t op, double value) {
   if (v->kind != 3 || !v->web) return;
   BOOL can = FALSE;
   switch (op) {
-    case 5: if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) v->web->GoBack(); break;
-    case 6: if (SUCCEEDED(v->web->get_CanGoForward(&can)) && can) v->web->GoForward(); break;
-    case 7: v->web->Reload(); break;
+    case 5: resume_view(v); if (SUCCEEDED(v->web->get_CanGoBack(&can)) && can) v->web->GoBack(); break;
+    case 6: resume_view(v); if (SUCCEEDED(v->web->get_CanGoForward(&can)) && can) v->web->GoForward(); break;
+    case 7: resume_view(v); v->web->Reload(); break;
   }
 }
 
@@ -1519,6 +1658,7 @@ extern "C" void mb_host_view_read_answer(int32_t vid, int32_t req, moonbit_bytes
   v->reads.erase(it);
   player_answer(v, m);
   delete m;
+  if (v->reads.empty()) maybe_suspend(v);
 }
 // a player's frames' times (what 1), a page's grab: how it stands (what 2), the PNG
 extern "C" moonbit_string_t mb_host_view_text(int32_t vid, int32_t what) {
@@ -1633,6 +1773,7 @@ extern "C" void mb_host_view_site_end(int32_t vid, int32_t req, moonbit_string_t
   if (!v || !q) return;
   v->reqs.erase(req);
   finish(v, q, wstr(error));
+  if (v->reqs.empty()) maybe_suspend(v);
 }
 
 extern "C" moonbit_string_t mb_host_view_site_state(int32_t vid) {
@@ -1675,6 +1816,7 @@ extern "C" void mb_host_view_site_load(int32_t vid, moonbit_string_t path) {
     v->start = p;
     return;
   }
+  resume_view(v);
   std::wstring url = std::wstring(kSite) + p;
   v->web->Navigate(url.c_str());
 }
@@ -1870,23 +2012,33 @@ extern "C" void mb_views_draw_under(uint8_t *out, int w, int h, double scale) {
 // and hidden, its web view's window the first's, under no window's till the app closes it (as it lets go of what the
 // window showed) or another window's frames place it.
 extern "C" void mb_views_forget(int wid) {
+  win_hidden.erase(wid);
   IDCompositionVisual *under = (IDCompositionVisual *)mb_render_views_visual_of(wid);
   for (auto &kv : views) {
     View *v = kv.second;
     if (v->wid != wid) continue;
     if (under && v->box) under->RemoveVisual(v->box.Get());
-    if (v->ctl) {
-      v->ctl->put_IsVisible(FALSE);
-      v->ctl->put_ParentWindow((HWND)mb_app_hwnd());
-    }
+    if (v->ctl) v->ctl->put_ParentWindow((HWND)mb_app_hwnd());
     if (captured == v->vid) {
       captured = 0;
       ReleaseCapture();
     }
     if (hovered == v->vid) hovered = 0;
     v->wid = -1;
+    apply_visibility(v);
   }
   mb_render_commit();
+}
+
+extern "C" void mb_views_window_visible(int wid, int visible) {
+  if (wid < 0) return;
+  bool hidden = visible == 0;
+  auto it = win_hidden.find(wid);
+  bool was_hidden = it != win_hidden.end() && it->second;
+  if (was_hidden == hidden) return;
+  win_hidden[wid] = hidden;
+  for (auto &kv : views)
+    if (kv.second->wid == wid) apply_visibility(kv.second);
 }
 
 extern "C" int mb_views_stream_of(int vid) {
