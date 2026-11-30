@@ -1,0 +1,288 @@
+// Cryptographic primitives and wire types for third-party password-manager grants.
+// Kept separate from `station_vault` with its own signature tags and seal HKDF domain separation.
+// Canonical wire spec: see `station/src/passwords/crypto.ts`.
+
+import "base64"
+import "base_codec"
+import "crypto"
+import "form"
+import "sql_db"
+import "station_rules_bridge"
+
+pub let TAG_PASSWORD_GRANT : String = "stillfail-password-grant/1"
+pub let TAG_PASSWORD_DENY : String = "stillfail-password-deny/1"
+pub let PASSWORD_SEAL_INFO : String = "stillfail-password-seal/1"
+
+pub fn password_grant_context(ws : String, request : String) -> String {
+  "stillfail-password-grant/1\u{0}" + ws + "\u{0}" + request
+}
+
+fn ascii_lower(s : String) -> String {
+  let bs = s.to_bytes()
+  let out = Bytes::new(bs.length())
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    out[i] = if c >= 65 && c <= 90 { (c + 32) as Byte } else { bs[i] }
+  }
+  sql_db::decode_utf8_lossy_bytes(out)
+}
+
+pub fn host_allowed(host : String, patterns : Array[String]) -> Bool {
+  let mut h = ascii_lower(host)
+  if h.ends_with(".") {
+    h = h.slice(0, h.length() - 1)
+  }
+  for i in 0..<patterns.length() {
+    let p = patterns[i]
+    if p.starts_with("*.") {
+      let suffix = p.slice(1, p.length())
+      if h.ends_with(suffix) && h.length() > suffix.length() {
+        return true
+      }
+    } else if h == p {
+      return true
+    }
+  }
+  false
+}
+
+pub fn valid_host_pattern(h : String) -> Bool {
+  if h.length() == 0 || h != ascii_lower(h) {
+    return false
+  }
+  let bs = h.to_bytes()
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    if c <= 32 {
+      return false
+    }
+  }
+  true
+}
+
+pub fn box_public(priv_key : Bytes) -> Result[String, String] {
+  match crypto::x25519_public_key(priv_key) {
+    Ok(pub_bytes) => Ok("x25519:" + crypto::bytes_to_hex(pub_bytes))
+    Err(_) => Err("x25519 public key failed")
+  }
+}
+
+fn box_bytes(pub_key : String) -> Result[Bytes, String] {
+  if !pub_key.starts_with("x25519:") || pub_key.length() != 71 {
+    return Err("not an x25519 key")
+  }
+  match crypto::hex_to_bytes(pub_key.slice(7, pub_key.length())) {
+    Some(b) if b.length() == 32 => Ok(b)
+    _ => Err("not an x25519 key")
+  }
+}
+
+fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for i in 0..<b.length() {
+    out[a.length() + i] = b[i]
+  }
+  out
+}
+
+fn slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {
+  let out = Bytes::new(end - start)
+  for i in 0..<(end - start) {
+    out[i] = b[start + i]
+  }
+  out
+}
+
+fn password_seal_key(shared : Bytes, eph_pub : Bytes, to_pub : Bytes) -> Result[Bytes, String] {
+  let salt = concat_bytes(eph_pub, to_pub)
+  match crypto::hkdf_sha256(salt, shared, PASSWORD_SEAL_INFO.to_bytes(), 32) {
+    Ok(k) => Ok(k)
+    Err(_) => Err("hkdf failed")
+  }
+}
+
+/// Seal `plain` to `pub_key` (`x25519:<hex>`) under `context` using ephemeral private key `eph_priv`.
+pub fn seal_password_with(
+  pub_key : String,
+  plain : Bytes,
+  context : String,
+  eph_priv : Bytes,
+) -> Result[String, String] {
+  let to = match box_bytes(pub_key) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  let eph_pub = match crypto::x25519_public_key(eph_priv) {
+    Ok(b) => b
+    Err(_) => return Err("x25519 public key failed")
+  }
+  let shared = match crypto::x25519(eph_priv, to) {
+    Ok(b) => b
+    Err(_) => return Err("x25519 dh failed")
+  }
+  let key = match password_seal_key(shared, eph_pub, to) {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  let nonce = Bytes::new(12)
+  let ct_tag = match crypto::chacha20_poly1305_seal(key, nonce, context.to_bytes(), plain) {
+    Ok(c) => c
+    Err(_) => return Err("seal failed")
+  }
+  Ok(base64::url_encode_no_pad(concat_bytes(eph_pub, ct_tag)))
+}
+
+/// Open a sealed password-manager secret using `priv_key` and `context` AAD.
+pub fn open_password_seal(
+  priv_key : Bytes,
+  sealed_b64url : String,
+  context : String,
+) -> Result[Bytes, String] {
+  let rem = sealed_b64url.length() % 4
+  let padded = if rem == 2 {
+    sealed_b64url + "=="
+  } else if rem == 3 {
+    sealed_b64url + "="
+  } else {
+    sealed_b64url
+  }
+  let raw = match base64::url_decode(padded) {
+    Ok(b) => b
+    Err(_) => return Err("not a seal")
+  }
+  if raw.length() < 48 {
+    return Err("not a seal")
+  }
+  let eph_pub = slice_bytes(raw, 0, 32)
+  let ct_tag = slice_bytes(raw, 32, raw.length())
+  let my_pub = match crypto::x25519_public_key(priv_key) {
+    Ok(b) => b
+    Err(_) => return Err("x25519 public key failed")
+  }
+  let shared = match crypto::x25519(priv_key, eph_pub) {
+    Ok(b) => b
+    Err(_) => return Err("invalid seal key")
+  }
+  let key = match password_seal_key(shared, eph_pub, my_pub) {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  let nonce = Bytes::new(12)
+  match crypto::chacha20_poly1305_open(key, nonce, context.to_bytes(), ct_tag) {
+    Ok(plain) => Ok(plain)
+    Err(_) => Err("the grant's secret does not open")
+  }
+}
+
+fn strip_sig(o : form::Json) -> form::Json {
+  match o {
+    form::Json::Obj(entries) => {
+      let rest : Array[(String, form::Json)] = []
+      for i in 0..<entries.length() {
+        if entries[i].0 != "sig" {
+          rest.push(entries[i])
+        }
+      }
+      form::Json::Obj(rest)
+    }
+    _ => o
+  }
+}
+
+/// Verify `obj`'s `sig` over `"<tag>\0"` || `sha256(canonical(without_sig(obj)))`.
+pub fn password_record_signed_ok(
+  obj : form::Json,
+  tag : String,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Bool {
+  let sig = match form::json_field(Some(obj), "sig") {
+    Some(s) => s
+    None => return false
+  }
+  let text = match form::canonical(strip_sig(obj)) {
+    Ok(s) => s
+    Err(_) => return false
+  }
+  station_rules_bridge::record_sig_valid_with(sig, tag, text, verify_fn)
+}
+
+pub struct PasswordSecret {
+  pub kind : String
+  pub name : String
+  pub provider : String
+  pub value : String
+  pub username : Option[String]
+}
+
+fn obj_get(entries : Array[(String, base_codec::Json)], key : String) -> Option[base_codec::Json] {
+  for i in 0..<entries.length() {
+    if entries[i].0 == key {
+      return Some(entries[i].1)
+    }
+  }
+  None
+}
+
+pub fn is_valid_password_provider(p : String) -> Bool {
+  p == "typed" || p == "bitwarden" || p == "1password"
+}
+
+pub fn parse_password_secret(raw_bytes : Bytes) -> Result[PasswordSecret, String] {
+  let s = sql_db::decode_utf8_lossy_bytes(raw_bytes)
+  let j = match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return Err("invalid secret json")
+  }
+  let entries = match j {
+    base_codec::Json::Obj(m) => m
+    _ => return Err("secret must be an object")
+  }
+  let kind = match obj_get(entries, "kind") {
+    Some(base_codec::Json::Str(k)) => k
+    _ => return Err("missing kind")
+  }
+  if kind != "token" && kind != "login" && kind != "ssh_key" {
+    return Err("unsupported password kind")
+  }
+  let name = match obj_get(entries, "name") {
+    Some(base_codec::Json::Str(v)) if v.trim().length() > 0 => v
+    _ => return Err("missing name")
+  }
+  let provider = match obj_get(entries, "provider") {
+    Some(base_codec::Json::Str(v)) if is_valid_password_provider(v) => v
+    _ => return Err("unsupported or missing provider")
+  }
+  let fields = match obj_get(entries, "fields") {
+    Some(base_codec::Json::Obj(fm)) => fm
+    _ => return Err("missing fields")
+  }
+  let value_key = if kind == "ssh_key" {
+    "private_key"
+  } else if kind == "login" {
+    "password"
+  } else {
+    "value"
+  }
+  let value = match obj_get(fields, value_key) {
+    Some(base_codec::Json::Str(v)) if v.length() > 0 => v
+    _ => return Err("the grant's secret has no usable value")
+  }
+  let username = if kind == "login" {
+    match obj_get(fields, "username") {
+      Some(base_codec::Json::Str(u)) if u.length() > 0 => Some(u)
+      _ => None
+    }
+  } else {
+    None
+  }
+  Ok(PasswordSecret::{
+    kind: kind,
+    name: name,
+    provider: provider,
+    value: value,
+    username: username,
+  })
+}

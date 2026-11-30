@@ -1703,6 +1703,7 @@ pub fn WholeAgents::archive_session(
     let (sk, dropped_ids, ended_signins) = archived_entries[i]
     let _ = self.revoke_session_token(sk)
     purge_vault_mem_for_archived_session(whole_store, sk, dropped_ids)
+    archive_passwords_for_session(whole_store, sk, now_ms / 1000L)
     match self.on_session_archived_dsb {
       Some(f) => f(sk, ended_signins, now_ms)
       None => ()
@@ -1761,6 +1762,7 @@ pub fn WholeAgents::delete_session(
     Err(e) => return Err("delete_session failed: " + e.message)
   }
   let _ = self.revoke_session_token(key)
+  archive_passwords_for_session(whole_store, key, 0L)
   let _ = self.hub.actors.remove(key)
   let _ = self.session_runtimes.remove(key)
   if deleted {
@@ -7070,11 +7072,16 @@ fn WholeAgents::build_domain_handlers(
     None => base.browser
   }
 
+  let password_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
+    handle_password_mcp_tool(whole_store, session, tool, args, home_ws, now_ms, events_opt=eff_vault_deps.events)
+  }
+
   station_tools::DomainHandlers::{
     chat: chat_handler,
     job: job_handler,
     remote: remote_handler,
     secret: secret_handler,
+    password: password_handler,
     device: device_handler,
     screen: screen_handler,
     browser: browser_handler,

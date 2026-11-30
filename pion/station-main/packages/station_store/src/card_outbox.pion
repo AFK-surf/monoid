@@ -28,7 +28,7 @@ fn outbox_table_ddl(name : String) -> String {
   "CREATE TABLE IF NOT EXISTS " +
   name +
   "(thread INTEGER NOT NULL, ts TEXT NOT NULL, id INTEGER NOT NULL," +
-  " agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','rig','signin','vault'))," +
+  " agent TEXT NOT NULL, field TEXT NOT NULL CHECK(field IN ('adb','password','rig','signin','vault'))," +
   " close_card INTEGER NOT NULL CHECK(close_card IN (0,1)), outcome TEXT NOT NULL," +
   " PRIMARY KEY(thread, ts, id)) WITHOUT ROWID"
 }
@@ -48,7 +48,7 @@ fn ensure_card_outbox_done_in_tx(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
 }
 
 fn is_valid_card_field(field : String) -> Bool {
-  field == "adb" || field == "rig" || field == "signin" || field == "vault"
+  field == "adb" || field == "password" || field == "rig" || field == "signin" || field == "vault"
 }
 
 fn validate_outcome_json(outcome_json : String) -> Result[Unit, sql_db::SqlError] {
@@ -107,7 +107,7 @@ fn take_rig_outcomes_in_tx(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     Ok(None) => return Ok(())
     Err(e) => return Err(e)
   }
-  if str_contains(sql, "'rig'") {
+  if str_contains(sql, "'rig'") && str_contains(sql, "'password'") {
     return Ok(())
   }
   db.exec(

@@ -3080,6 +3080,16 @@ fn dispatch_vault_requests_and_plain_op(
     return Some(Ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
   }
 
+  // Third-party password-manager routes (`GET /passwords/requests`, `POST /passwords/grants`, `POST /passwords/denials`)
+  let pw_lock_fn = match hooks.lock_of {
+    Some(f) => f
+    None => fn(_w : String) -> Option[lock::LockState] { None }
+  }
+  match dispatch_passwords_op(op, req, body, whole_store, pw_lock_fn, events, hooks, port.enqueue_password_card_outcome, now_ms) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+
   // Wave 17D-1: All 11 encrypted & plain Vault approval decision routes
   match dispatch_vault_decisions_op(op, req, body, whole_store, auth_policy, events, hooks, port, now_ms) {
     Some(r) => return Some(r)
