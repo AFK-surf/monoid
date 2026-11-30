@@ -183,7 +183,22 @@ pub fn AdminApi::claim_async_idempotency(
   } else {
     "mem"
   }
-  let slot_key = viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + priv_tag + "\u{0}" + method_name + "\u{0}" + path + "\u{0}" + idem_key
+  let segs = split_segments(path)
+  let is_send_path = method_name == "POST" && segs.length() >= 3 && segs[0] == "threads" && segs[2] == "messages"
+  let scoped_key = if is_send_path {
+    viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + method_name + "\u{0}" + path + "\u{0}" + idem_key
+  } else {
+    viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + priv_tag + "\u{0}" + method_name + "\u{0}" + path + "\u{0}" + idem_key
+  }
+  let legacy_key = viewer.email + "\u{0}\u{0}POST\u{0}" + path + "\u{0}" + idem_key
+  let slot_key = if is_send_path {
+    match self.find_slot(legacy_key) {
+      Some(_) => legacy_key
+      None => scoped_key
+    }
+  } else {
+    scoped_key
+  }
   match self.find_slot(slot_key) {
     Some(slot) => {
       let replayed = station_http::HttpResponse::{

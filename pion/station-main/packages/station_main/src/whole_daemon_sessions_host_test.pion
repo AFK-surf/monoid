@@ -536,6 +536,9 @@ test "sessions_host R6: abort failure preserves is_busy, old runner proc_n exit 
       runner_pid: 2221,
       pgid: 2222,
       started_at_ms: 1700000000000L,
+      runner_os_start_ms: Some(1700000000000L),
+      child_os_start_ms: Some(1700000000000L),
+      pgid_os_start_ms: Some(1700000000000L),
       socket: "/tmp/r2.sock",
     },
   )
@@ -908,6 +911,9 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
       runner_pid: 3000,
       pgid: 3001,
       started_at_ms: 1000000L,
+      runner_os_start_ms: Some(1000500L),
+      child_os_start_ms: Some(1000500L),
+      pgid_os_start_ms: Some(1000500L),
       socket: "/tmp/r1.sock",
     },
   )
@@ -923,6 +929,9 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
       runner_pid: 4000,
       pgid: 4001,
       started_at_ms: 1000000L,
+      runner_os_start_ms: Some(1000500L),
+      child_os_start_ms: Some(1000500L),
+      pgid_os_start_ms: Some(1000500L),
       socket: "/tmp/r2.sock",
     },
   )
@@ -938,6 +947,9 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
       runner_pid: 9999,
       pgid: 9999,
       started_at_ms: 1000000L,
+      runner_os_start_ms: Some(1000500L),
+      child_os_start_ms: Some(1000500L),
+      pgid_os_start_ms: Some(1000500L),
       socket: "/tmp/r3.sock",
     },
   )
@@ -1150,6 +1162,9 @@ test "sessions_host W3-A2 R3: eval_node_words 27-key parity and Codex/ACP cold-o
     runner_pid: 1000,
     pgid: 1001,
     started_at_ms: 1700000000000L,
+    runner_os_start_ms: Some(1700000000000L),
+    child_os_start_ms: Some(1700000000000L),
+    pgid_os_start_ms: Some(1700000000000L),
     socket: "/tmp/cx.sock",
   }
   let cx_frozen = base_codec::json_obj([
@@ -1199,10 +1214,13 @@ test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid,
       runner_pid: 601,
       pgid: 400,
       started_at_ms: 100000L,
+      runner_os_start_ms: Some(100500L),
+      child_os_start_ms: Some(100500L),
+      pgid_os_start_ms: Some(100500L),
       socket: "/tmp/s1.sock",
     },
   )
-  // Case 2: runner_pid=602 is alive & same generation, but child pgid=702 was recycled (born much later: 900000L)!
+  // Case 2: runner_pid=602 is alive & same generation, but child pgid=702 was recycled (even within 60s window: 100501L != 100500L)!
   reg.set(
     "s-recycled-pgid",
     RegisteredRunnerMeta::{
@@ -1215,6 +1233,9 @@ test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid,
       runner_pid: 602,
       pgid: 702,
       started_at_ms: 100000L,
+      runner_os_start_ms: Some(100500L),
+      child_os_start_ms: Some(100500L),
+      pgid_os_start_ms: Some(100500L),
       socket: "/tmp/s2.sock",
     },
   )
@@ -1231,6 +1252,9 @@ test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid,
       runner_pid: 603,
       pgid: 703,
       started_at_ms: 100000L,
+      runner_os_start_ms: Some(100500L),
+      child_os_start_ms: Some(100500L),
+      pgid_os_start_ms: Some(100500L),
       socket: "/tmp/s3.sock",
     },
   )
@@ -1242,7 +1266,7 @@ test "w3-a2-r4: shutdown_runners_with fake signal backend (non-leader self_pgid,
     fn(_p : Int) -> Int { 0 },
     fn(p : Int) -> Option[Int64] {
       if p == 601 || p == 602 { Some(100500L) }
-      else if p == 702 { Some(900000L) }
+      else if p == 702 { Some(100501L) }
       else { None }
     },
     fn(p : Int, sig : Int, grp : Bool) -> Int {
@@ -1361,5 +1385,163 @@ test "w3-a2-r4: node.words modelLimitOf, silentProgress require/custom, filePut 
       }
     }
     _ => panic("failed to parse reassembled split UTF-8 line")
+  }
+}
+
+test "w3-a2-r5: CodexSharedHost multi-cwd sharing, exact OS birth, cancelOpen ID, post_routed fail, Ready turn_id, handover cap, filePut/Get" {
+  // 1. Astra P1-1: Two active Codex sessions on the SAME profile with DIFFERENT `cwd`s share ONE `CodexSharedHost`.
+  let shared_host = CodexSharedHost::{
+    host_key: "prof-shared",
+    profile_id: "prof-shared",
+    runner_id: "codex-prof-shared",
+    socket: "/tmp/codex-prof-shared.sock",
+    signature: "sig-v1",
+    proc_n: 42,
+    pid: 2001,
+    runner_pid: 2000,
+    pgid: 2001,
+    started_at_ms: 1700000000000L,
+    runner_os_start_ms: Some(1700000000100L),
+    child_os_start_ms: Some(1700000000105L),
+    pgid_os_start_ms: Some(1700000000105L),
+    next_id: 1,
+    ready: true,
+    draining: false,
+    keep: 4096L,
+    init_rpc_id: "1",
+    init_state: HandshakeState::Ready,
+    init_waiters: [],
+    threads: Map::new(),
+    threads_by_actor: Map::new(),
+    pending_thread_opens: Map::new(),
+    pending_turn_starts: Map::new(),
+  }
+  let id1 = shared_host.alloc_next_id()
+  let id2 = shared_host.alloc_next_id()
+  let id3 = shared_host.alloc_next_id()
+  sh_t_assert(id1 == 1 && id2 == 2 && id3 == 3 && shared_host.next_id == 4, "shared host next_id increments monotonically")
+  let e_a = CodexThreadEntry::{
+    actor_key: "chat:cx-a",
+    actor_instance_id: 11,
+    thread_id: "thr-a",
+    runtime_turn_id: Some("rt-turn-a"),
+    busy: true,
+    live: base_codec::json_obj([("open", base_codec::json_arr([base_codec::json_str("item-a")])), ("phase", base_codec::json_str("thinking"))]),
+    disposed: false,
+  }
+  let e_b = CodexThreadEntry::{
+    actor_key: "chat:cx-b",
+    actor_instance_id: 12,
+    thread_id: "thr-b",
+    runtime_turn_id: Some("rt-turn-b"),
+    busy: true,
+    live: base_codec::json_obj([("open", base_codec::json_arr([base_codec::json_str("item-b")])), ("phase", base_codec::json_str("tool"))]),
+    disposed: false,
+  }
+  shared_host.threads.set("thr-a", e_a)
+  shared_host.threads.set("thr-b", e_b)
+  shared_host.threads_by_actor.set("chat:cx-a", "thr-a")
+  shared_host.threads_by_actor.set("chat:cx-b", "thr-b")
+
+  let snap_a_in = base_codec::json_obj([
+    ("key", base_codec::json_str("chat:cx-a")),
+    ("runtime", base_codec::json_str("codex")),
+    ("agent", base_codec::json_int(1)),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("actor-turn-a"))])),
+  ])
+  let snap_b_in = base_codec::json_obj([
+    ("key", base_codec::json_str("chat:cx-b")),
+    ("runtime", base_codec::json_str("codex")),
+    ("agent", base_codec::json_int(2)),
+    ("turn", base_codec::json_obj([("id", base_codec::json_str("actor-turn-b"))])),
+  ])
+  let frozen_shared = base_codec::json_obj([
+    (
+      "threads",
+      base_codec::json_obj([
+        ("thr-a", base_codec::json_obj([("open", base_codec::json_arr([base_codec::json_str("f-a")])), ("phase", base_codec::json_str("thinking"))])),
+        ("thr-b", base_codec::json_obj([("open", base_codec::json_arr([base_codec::json_str("f-b")])), ("phase", base_codec::json_str("tool"))])),
+      ]),
+    ),
+  ])
+  let out_a = build_codex_handover_driver_snapshot(snap_a_in, shared_host, e_a, Some(frozen_shared))
+  let out_b = build_codex_handover_driver_snapshot(snap_b_in, shared_host, e_b, Some(frozen_shared))
+  let ag_a = match base_codec::json_get(out_a, "agent") {
+    Some(base_codec::Json::Obj(es)) => base_codec::Json::Obj(es)
+    _ => panic("expected agent object for cx-a")
+  }
+  let ag_b = match base_codec::json_get(out_b, "agent") {
+    Some(base_codec::Json::Obj(es)) => base_codec::Json::Obj(es)
+    _ => panic("expected agent object for cx-b")
+  }
+  let dec_a = decode_handover_driver_snapshot(ag_a, "codex")
+  let dec_b = decode_handover_driver_snapshot(ag_b, "codex")
+  sh_t_assert(dec_a.wanted_runner == "codex-prof-shared" && dec_b.wanted_runner == "codex-prof-shared", "both sessions export identical host.runner")
+  sh_t_assert(dec_a.codex_host_key == "prof-shared" && dec_b.codex_host_key == "prof-shared", "both sessions export identical host.key")
+  sh_t_assert(dec_a.codex_next_id == 4 && dec_b.codex_next_id == 4, "both sessions export real monotonic nextId=4")
+  sh_t_assert(dec_a.codex_keep == 4096L && dec_b.codex_keep == 4096L, "both sessions export real host.keep=4096")
+  sh_t_assert(dec_a.runtime_sid == "thr-a" && dec_b.runtime_sid == "thr-b", "each session preserves its own threadId")
+  sh_t_assert(dec_a.codex_turn_id == Some("rt-turn-a") && dec_b.codex_turn_id == Some("rt-turn-b"), "each session exports Codex runtime turnId, NOT station actor turn ID")
+  sh_t_assert(codex_runner_id_matches("codex-prof-shared", "prof-shared"), "exact codex runner id matches")
+  sh_t_assert(codex_runner_id_matches("codex-prof-shared.m1abc", "prof-shared"), "draining ts36 codex runner id matches")
+  sh_t_assert(!codex_runner_id_matches("codex-prof-shared-other", "prof-shared"), "unrelated codex profile rejected")
+
+  // 2. Astra P1-2: exact OS birth-time mismatch even 1ms inside 60s window -> rejected!
+  sh_t_assert(
+    !pid_matches_exact_os_start(602, Some(100500L), 500, 400, fn(_ : Int) -> Int { 0 }, fn(_ : Int) -> Option[Int64] { Some(100501L) }),
+    "1ms OS birth-time mismatch must be rejected",
+  )
+  sh_t_assert(
+    pid_matches_exact_os_start(602, Some(100500L), 500, 400, fn(_ : Int) -> Int { 0 }, fn(_ : Int) -> Option[Int64] { Some(100500L) }),
+    "exact OS birth-time match accepted",
+  )
+  let dr_wrong_prof = station_drivers::RunnerInfo::{
+    id: "claude-s1",
+    runner_pid: 100,
+    pid: 101,
+    pgid: 101,
+    started_at: 1000L,
+    program: "claude",
+    args: ["--settings", "/data/homes/prof-old/settings.json"],
+    socket: "/tmp/s1.sock",
+    keeps: true,
+    pty: false,
+    cwd: Some("/tmp/w"),
+  }
+  sh_t_assert(!disk_runner_matches_profile_args(dr_wrong_prof, "/homes/prof-new/"), "disk candidate from old profile rejected")
+  sh_t_assert(disk_runner_matches_profile_args(dr_wrong_prof, "/homes/prof-old/"), "disk candidate from matching profile accepted")
+
+  // 3. Astra P1-3: call-ID-scoped `node.cancelOpen` ignores stale cancel from earlier generation.
+  sh_t_assert(!should_cancel_pending_open(10, 9), "stale cancelOpen id=9 must NOT cancel open id=10")
+  sh_t_assert(should_cancel_pending_open(10, 10), "matching cancelOpen id=10 cancels open id=10")
+
+  // 4. Astra P1-4: Codex batch `post_routed == false` returns Err without advancing ACK.
+  let th_batches = [
+    base_codec::json_obj([("thread", base_codec::json_str("thr-a")), ("batch", base_codec::json_int(7))]),
+    base_codec::json_obj([("thread", base_codec::json_str("thr-b")), ("batch", base_codec::json_int(8))]),
+  ]
+  match dispatch_codex_thread_batches(th_batches, fn(tid : String, _bn : Int) -> Option[Bool] { Some(tid == "thr-a") }) {
+    Err(e) => sh_t_assert(e.contains("delivery failed"), "post_routed==false must return explicit error")
+    Ok(_) => panic("expected Err when any post_routed returns false")
+  }
+  match dispatch_codex_thread_batches(th_batches, fn(_tid : String, _bn : Int) -> Option[Bool] { Some(true) }) {
+    Ok(true) => ()
+    _ => panic("expected Ok(true) when all post_routed return true")
+  }
+
+  // 5. Astra P1-5: Ready barrier open-turn sweep reconciles exact `turn_id` + confirmed runner.
+  sh_t_assert(!should_skip_open_turn_sweep(Some("turn-old"), "turn-new", true), "mismatched turn_id must NOT skip recovery")
+  sh_t_assert(!should_skip_open_turn_sweep(Some("turn-new"), "turn-new", false), "unconfirmed runner must NOT skip recovery")
+  sh_t_assert(should_skip_open_turn_sweep(Some("turn-new"), "turn-new", true), "exact turn_id + confirmed runner skips recovery")
+
+  // 6. Astra P1-6: symmetric `HANDOVER_MAX_BYTES` size pre-check.
+  sh_t_assert(station_sessions_host::validate_handover_file_size("{\"sessions\":[]}") is Ok(_), "small handover passes size check")
+
+  // 7. Astra P2-2: `whole fileGet` early EOF returns explicit error instead of claiming `eof: true`.
+  match read_whole_file_chunks_with(100L, 0L, fn(off : Int64, _step : Int64) -> Result[Bytes, Int] {
+    if off == 0L { Ok("hello".to_bytes()) } else { Ok(Bytes::new(0)) }
+  }) {
+    Err(e) => sh_t_assert(e == "file truncated during whole read", "early EOF returns exact truncation error")
+    Ok(_) => panic("expected truncation error on early EOF")
   }
 }

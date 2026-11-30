@@ -323,7 +323,9 @@ async function adminRequest(
   if (bodyBuf && !hdrs.some(([k]) => k.toLowerCase() === "content-length")) {
     hdrs.push(["content-length", String(bodyBuf.length)]);
   }
-  await writeLine(stream, { method, path, headers: hdrs, body: bodyBuf !== undefined });
+  const hdrObj: Record<string, string> = {};
+  for (const [k, v] of hdrs) hdrObj[k] = v;
+  await writeLine(stream, { method, path, headers: hdrObj, body: bodyBuf !== undefined });
   if (bodyBuf) await stream.write(bodyBuf);
   await stream.finish();
   const reader = new Reader(stream, 65536);
@@ -792,15 +794,59 @@ exit 0
     .run("sess-bidi-1", "chat", "sess-bidi-1", "NodeToPionChat", "claude", "default", dir, randomBytes(32).toString("hex"), nowMs, nowMs, dir, "ws-bidi");
   dbBefore
     .prepare(
+      "INSERT OR REPLACE INTO sessions (key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, cwd, ws) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run("sess-idem-101", "chat", "sess-idem-101", "NodeToPionChat", "dsh", "no-such-profile", dir, randomBytes(32).toString("hex"), nowMs, nowMs, dir, "ws-bidi");
+  dbBefore
+    .prepare(
       "INSERT OR IGNORE INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     )
-    .run(101, "web", "CHAT", "101.000", "NodeToPionChat", nowMs);
+    .run(101, "chat", "CHAT", "101.000", "NodeToPionChat", nowMs);
   dbBefore
     .prepare(
       "INSERT OR IGNORE INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, ?, ?)",
     )
-    .run(101, "sess-bidi-1", "chat", nowMs);
+    .run(101, "sess-idem-101", "chat", nowMs);
+  dbBefore
+    .prepare(
+      "INSERT OR IGNORE INTO threads (id, surface, channel, thread_ts, title, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .run(102, "chat", "CHAT", "102.000", "NodeToPionRunnerChat", nowMs);
+  dbBefore
+    .prepare(
+      "INSERT OR IGNORE INTO thread_sessions (thread, session, connect, joined_at) VALUES (?, ?, ?, ?)",
+    )
+    .run(102, "sess-bidi-1", "chat", nowMs);
   dbBefore.close();
+
+  // Astra P1-7 (Node -> Pion cross-engine idempotency): send `POST /threads/101/messages` with
+  // `Idempotency-Key: cross-engine-k1` on Node BEFORE `SIGUSR2`, then replay the EXACT same key on Pion!
+  const clientEp = await bindClientEp(mesh);
+  const jwt = signMemberJwt({
+    ws: "ws-bidi",
+    device: clientEp.id(),
+    sub: "u-bidi",
+    email: "alice@example.com",
+    name: "Alice",
+    role: "owner",
+  });
+  const { conn: nodeConn1 } = await until("admin connect to Node before Node->Pion", () =>
+    openAdminConn(clientEp, stationId, `127.0.0.1:${udpPort}`, jwt),
+  );
+  const crossKey1 = "cross-engine-k1";
+  const postOnNode1 = await adminRequest(
+    nodeConn1,
+    "POST",
+    "/admin/api/threads/101/messages",
+    [
+      ["content-type", "application/json"],
+      ["idempotency-key", crossKey1],
+    ],
+    JSON.stringify({ text: "cross-engine-msg-node-to-pion" }),
+  );
+  assert.equal(postOnNode1.status, 200, postOnNode1.body.toString("utf8"));
+  const postOnNode1Json = JSON.parse(postOnNode1.body.toString("utf8"));
+  nodeConn1.close(0, "done-node-1");
 
   // --- Handover 1: Node -> Pion Whole (`SIGUSR2`) ---
   writeFileSync(join(dataDir, "config.json"), JSON.stringify({ engine: "pion", drive: { roots: [dir] } }));
@@ -825,17 +871,27 @@ exit 0
   // Release the live runner so Pion receives & commits post-handover UTF-8 output seamlessly!
   writeFileSync(gateFile, "go\n");
 
-  const clientEp = await bindClientEp(mesh);
-  const jwt = signMemberJwt({
-    ws: "ws-bidi",
-    device: clientEp.id(),
-    sub: "u-bidi",
-    email: "alice@example.com",
-    name: "Alice",
-    role: "owner",
-  });
   const { conn: pionConn } = await until("admin connect to Pion after Node->Pion", () =>
     openAdminConn(clientEp, stationId, `127.0.0.1:${udpPort}`, jwt),
+  );
+
+  // Replay `cross-engine-k1` on Pion AFTER Node -> Pion handover: must return identical response & 0 duplicate rows!
+  const replayOnPion = await adminRequest(
+    pionConn,
+    "POST",
+    "/threads/101/messages",
+    [
+      ["content-type", "application/json"],
+      ["idempotency-key", crossKey1],
+    ],
+    JSON.stringify({ text: "cross-engine-msg-node-to-pion" }),
+  );
+  assert.equal(replayOnPion.status, 200, replayOnPion.body.toString("utf8"));
+  const replayOnPionJson = JSON.parse(replayOnPion.body.toString("utf8"));
+  assert.equal(
+    replayOnPionJson.n ?? replayOnPionJson.id,
+    postOnNode1Json.n ?? postOnNode1Json.id,
+    `cross-engine Node->Pion idempotency replay mismatch: node=${JSON.stringify(postOnNode1Json)} pion=${JSON.stringify(replayOnPionJson)}\nlogs:\n${logs.join("").slice(-3000)}`,
   );
 
   // Verify `stillfail.db` chat/session data survived Node -> Pion lossless.
@@ -896,30 +952,21 @@ exit 0
   assert.ok(runnerOutAfter.includes("你好世界-after-node-to-pion"), `expected post-handover runner output, got ${JSON.stringify(runnerOutAfter)}`);
   assert.equal(runnerOutAfter.includes("pre-node-output"), false, `already-ACKed pre-handover output MUST NOT replay: ${JSON.stringify(runnerOutAfter)}`);
 
-  // Post a new message on Pion with an idempotency key and replay it to verify zero duplicate commit.
-  const bidiIdemKey = "idem-bidi-pion-1";
+  // Post a new message on Pion with `Idempotency-Key: cross-engine-k2`, then hand over Pion -> Node
+  // and replay the EXACT same key on Node (Astra P1-7 symmetric bidirectional idempotency!).
+  const crossKey2 = "cross-engine-k2";
   const postOnPion = await adminRequest(
     pionConn,
     "POST",
     "/threads/101/messages",
     [
       ["content-type", "application/json"],
-      ["idempotency-key", bidiIdemKey],
+      ["idempotency-key", crossKey2],
     ],
-    JSON.stringify({ text: "bidi-work-on-pion-1" }),
+    JSON.stringify({ text: "cross-engine-msg-pion-to-node" }),
   );
   assert.equal(postOnPion.status, 200, postOnPion.body.toString("utf8"));
-  const postOnPionDup = await adminRequest(
-    pionConn,
-    "POST",
-    "/threads/101/messages",
-    [
-      ["content-type", "application/json"],
-      ["idempotency-key", bidiIdemKey],
-    ],
-    JSON.stringify({ text: "bidi-work-on-pion-1" }),
-  );
-  assert.equal(postOnPionDup.status, 200, postOnPionDup.body.toString("utf8"));
+  const postOnPionJson = JSON.parse(postOnPion.body.toString("utf8"));
   pionConn.close(0, "done-pion");
 
   // --- Handover 2: Pion -> Node Rollback (`SIGUSR2`) ---
@@ -945,14 +992,43 @@ exit 0
   const hzAfter = await httpCall(portAfter, "GET", "/healthz");
   assert.equal(hzAfter.status, 200);
 
-  // Verify SQLite integrity & zero data loss after full Node -> Pion -> Node roundtrip.
+  // Replay `cross-engine-k2` on Node AFTER Pion -> Node handover: must return identical response & 0 duplicate rows!
+  const { conn: nodeConn2 } = await until("admin connect to Node after Pion->Node", () =>
+    openAdminConn(clientEp, stationId, `127.0.0.1:${udpPort}`, jwt),
+  );
+  const replayOnNode = await adminRequest(
+    nodeConn2,
+    "POST",
+    "/admin/api/threads/101/messages",
+    [
+      ["content-type", "application/json"],
+      ["idempotency-key", crossKey2],
+    ],
+    JSON.stringify({ text: "cross-engine-msg-pion-to-node" }),
+  );
+  assert.equal(replayOnNode.status, 200, replayOnNode.body.toString("utf8"));
+  const replayOnNodeJson = JSON.parse(replayOnNode.body.toString("utf8"));
+  assert.equal(
+    replayOnNodeJson.n ?? replayOnNodeJson.id,
+    postOnPionJson.n ?? postOnPionJson.id,
+    `cross-engine Pion->Node idempotency replay mismatch: pion=${JSON.stringify(postOnPionJson)} node=${JSON.stringify(replayOnNodeJson)}`,
+  );
+  nodeConn2.close(0, "done-node-2");
+
+  // Verify SQLite integrity & exact row count === 1 for BOTH cross-engine idempotent messages!
   const dbAfter = new DatabaseSync(join(dataDir, "stillfail.db"), { readOnly: true });
   const ic = dbAfter.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
+  const cnt1 = dbAfter
+    .prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = 101 AND text LIKE '%cross-engine-msg-node-to-pion%'")
+    .get() as { c: number };
+  const cnt2 = dbAfter
+    .prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = 101 AND text LIKE '%cross-engine-msg-pion-to-node%'")
+    .get() as { c: number };
+  assert.equal(cnt1.c, 1, `expected exactly 1 row for cross-engine-k1, got ${cnt1.c}`);
+  assert.equal(cnt2.c, 1, `expected exactly 1 row for cross-engine-k2, got ${cnt2.c}`);
   assert.equal(ic.integrity_check, "ok");
   const sessRow = dbAfter.prepare("SELECT title FROM sessions WHERE key = 'sess-bidi-1'").get() as { title: string } | undefined;
   assert.equal(sessRow?.title, "NodeToPionChat");
-  const pionMsgCount = dbAfter.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = 101 AND text = 'bidi-work-on-pion-1'").get() as { c: number };
-  assert.equal(pionMsgCount.c, 1, `expected post-handover message committed exactly once across roundtrip, got ${pionMsgCount.c}`);
   dbAfter.close();
 
   writeFileSync(exitGateFile, "bye\n");

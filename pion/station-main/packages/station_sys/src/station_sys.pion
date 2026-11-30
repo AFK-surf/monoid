@@ -92,6 +92,21 @@ extern "C" fn sts_write_at_under_nofollow(
   offset : Int64,
   sync : Int,
 ) -> Int
+extern "C" fn sts_write_at_put_under_nofollow(
+  root : Ptr,
+  rel : Ptr,
+  offset : Int64,
+  data : Ptr,
+  len : Int64,
+  create : Int,
+  has_at_least : Int,
+  at_least : Int64,
+  has_truncate : Int,
+  truncate_to : Int64,
+  do_sync : Int,
+  out_size : Ptr,
+  out_short : Ptr,
+) -> Int
 extern "C" fn sts_publish_noreplace_under_nofollow(root : Ptr, src_rel : Ptr, dst_rel : Ptr) -> Int
 extern "C" fn sts_publish_replace_under_nofollow(root : Ptr, src_rel : Ptr, dst_rel : Ptr) -> Int
 extern "C" fn sts_write_atomic_under_nofollow(root : Ptr, rel : Ptr, data : Ptr, len : Int64, mode : Int) -> Int
@@ -1501,6 +1516,58 @@ pub fn write_at_under_nofollow(
     return Err(rc)
   }
   Ok(())
+}
+
+/// Dirfd-anchored positioned write + optional create + gap check (`at_least`) + optional `ftruncate`
+/// + optional `fsync`, all performed on the SAME opened fd under a verified `O_DIRECTORY|O_NOFOLLOW` parent.
+pub fn write_at_put_under_nofollow(
+  root : String,
+  rel : String,
+  offset : Int64,
+  data : Bytes,
+  create : Bool,
+  at_least : Option[Int64],
+  truncate_to : Option[Int64],
+  sync : Bool,
+) -> Result[(Int64, Bool), Int] {
+  let out_size = ptr_alloc(8.to_int64())
+  let out_short = ptr_alloc(8.to_int64())
+  ptr_write_i64(out_size, 0.to_int64(), 0.to_int64())
+  ptr_write_i64(out_short, 0.to_int64(), 0.to_int64())
+  let (has_al, al_val) = match at_least {
+    Some(v) => (1, v)
+    None => (0, 0L)
+  }
+  let (has_tr, tr_val) = match truncate_to {
+    Some(v) => (1, v)
+    None => (0, 0L)
+  }
+  let rc = sts_write_at_put_under_nofollow(
+    root.as_cstr(),
+    rel.as_cstr(),
+    offset,
+    bytes_data_ptr(data),
+    data.length().to_int64(),
+    if create { 1 } else { 0 },
+    has_al,
+    al_val,
+    has_tr,
+    tr_val,
+    if sync { 1 } else { 0 },
+    out_size,
+    out_short,
+  )
+  let _ = root.length()
+  let _ = rel.length()
+  let _ = data.length()
+  let sz = ptr_read_i64(out_size, 0.to_int64())
+  let is_short = ptr_read_i32(out_short, 0.to_int64()) != 0
+  sts_free(out_size)
+  sts_free(out_short)
+  if rc != 0 {
+    return Err(rc)
+  }
+  Ok((sz, is_short))
 }
 
 /// Truly atomic no-replace publish under `root`: `linkat(0)` + `unlinkat` on POSIX,

@@ -5,6 +5,18 @@ import "base_codec"
 import "nodepath"
 import "station_sys"
 
+/// Symmetric maximum size for `<data>/run/handover.json` shared by both writer pre-check and reader cap (16 MiB).
+pub let HANDOVER_MAX_BYTES : Int64 = 16777216L
+
+/// Validate encoded `handover.json` payload size against `HANDOVER_MAX_BYTES` BEFORE stopping the predecessor worker.
+pub fn validate_handover_file_size(raw : String) -> Result[Unit, String] {
+  let n = raw.to_bytes().length().to_int64()
+  if n > HANDOVER_MAX_BYTES {
+    return Err("handover.json exceeds 16 MiB limit (" + n.to_string() + " bytes)")
+  }
+  Ok(())
+}
+
 /// Minimal filesystem capability for handover read/write/unlink (injectable in unit tests).
 /// `read_file` returns `Ok(None)` ONLY on `ENOENT` (`-2`), and `Err(msg)` on real I/O / permission errors
 /// so corrupt permissions or disk failures are NEVER silently treated as a missing handover file.
@@ -26,7 +38,7 @@ pub fn HandoverFs::live(sep : String = "/") -> HandoverFs {
       if dir.length() == 0 || base.length() == 0 || base == "." || base == ".." {
         return Err("invalid handover file path: " + path)
       }
-      match station_sys::read_file_under_nofollow_capped(dir, base, 16777216L) {
+      match station_sys::read_file_under_nofollow_capped(dir, base, HANDOVER_MAX_BYTES) {
         Ok(b) => Ok(Some(b.to_string()))
         Err(-2) => Ok(None)
         Err(-3) => Err("permission denied: " + path)
@@ -119,6 +131,10 @@ pub fn write_handover_file(
   let _ = (fs.mkdir_p)(run_dir)
   let path = handover_file_path(data_dir, fs.sep)
   let raw = encode_handover_json(file)
+  match validate_handover_file_size(raw) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
   match (fs.write_atomic)(path, raw) {
     Ok(_) => Ok(path)
     Err(e) => Err(e)

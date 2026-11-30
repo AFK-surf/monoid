@@ -708,6 +708,30 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
   None
 }
 
+/// Builds Codex app-server `initialize` JSON-RPC request frame with monotonic integer ID (`codex.ts`).
+pub fn build_codex_init_frame_with_id(req_id : Int) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(req_id)),
+      ("method", base_codec::json_str("initialize")),
+      (
+        "params",
+        base_codec::json_obj([
+          (
+            "clientInfo",
+            base_codec::json_obj([
+              ("name", base_codec::json_str("still.fail")),
+              ("title", base_codec::json_str("still.fail")),
+              ("version", base_codec::json_str("1")),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  ) + "\n"
+}
+
 /// Builds Codex app-server `initialize` JSON-RPC request frame.
 pub fn build_codex_init_frame() -> String {
   base_codec::json_stringify(
@@ -728,6 +752,100 @@ pub fn build_codex_init_frame() -> String {
           ),
         ]),
       ),
+    ]),
+  ) + "\n"
+}
+
+/// Builds Codex `thread/start` or `thread/resume` request frame with monotonic integer ID (`codex.ts`).
+pub fn build_codex_open_frame_with_id(
+  params_json : String,
+  is_resume : Bool,
+  req_id : Int,
+) -> Result[String, String] {
+  let parsed_params = match base_codec::json_parse(params_json) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => base_codec::Json::Obj(entries)
+    _ => return Err("invalid codex thread params JSON")
+  }
+  let method = if is_resume { "thread/resume" } else { "thread/start" }
+  Ok(
+    base_codec::json_stringify(
+      base_codec::json_obj([
+        ("jsonrpc", base_codec::json_str("2.0")),
+        ("id", base_codec::json_int(req_id)),
+        ("method", base_codec::json_str(method)),
+        ("params", parsed_params),
+      ]),
+    ) + "\n",
+  )
+}
+
+/// Encodes Codex `turn/start` with monotonic integer JSON-RPC ID (`codex.ts`).
+pub fn encode_codex_prompt_with_id(text : String, thread_id : String, req_id : Int) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(req_id)),
+      ("method", base_codec::json_str("turn/start")),
+      (
+        "params",
+        base_codec::json_obj([
+          ("threadId", base_codec::json_str(thread_id)),
+          (
+            "input",
+            base_codec::json_arr([
+              base_codec::json_obj([
+                ("type", base_codec::json_str("text")),
+                ("text", base_codec::json_str(text)),
+              ]),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  ) + "\n"
+}
+
+/// Encodes Codex `turn/steer` with monotonic integer JSON-RPC ID (`codex.ts`).
+pub fn encode_codex_steer_with_id(text : String, thread_id : String, turn_id : Option[String], req_id : Int) -> String {
+  let pfields : Array[(String, base_codec::Json)] = [
+    ("threadId", base_codec::json_str(thread_id)),
+    (
+      "input",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("type", base_codec::json_str("text")),
+          ("text", base_codec::json_str(text)),
+        ]),
+      ]),
+    ),
+  ]
+  match turn_id {
+    Some(tid) if tid.length() > 0 => pfields.push(("expectedTurnId", base_codec::json_str(tid)))
+    _ => ()
+  }
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(req_id)),
+      ("method", base_codec::json_str("turn/steer")),
+      ("params", base_codec::json_obj(pfields)),
+    ]),
+  ) + "\n"
+}
+
+/// Encodes Codex `turn/interrupt` with monotonic integer JSON-RPC ID (`codex.ts`).
+pub fn encode_codex_interrupt_with_id(thread_id : String, turn_id : Option[String], req_id : Int) -> String {
+  let pfields : Array[(String, base_codec::Json)] = [("threadId", base_codec::json_str(thread_id))]
+  match turn_id {
+    Some(tid) if tid.length() > 0 => pfields.push(("turnId", base_codec::json_str(tid)))
+    _ => ()
+  }
+  base_codec::json_stringify(
+    base_codec::json_obj([
+      ("jsonrpc", base_codec::json_str("2.0")),
+      ("id", base_codec::json_int(req_id)),
+      ("method", base_codec::json_str("turn/interrupt")),
+      ("params", base_codec::json_obj(pfields)),
     ]),
   ) + "\n"
 }

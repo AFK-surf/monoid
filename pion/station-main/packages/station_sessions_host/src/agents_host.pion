@@ -100,6 +100,8 @@ pub struct HostedProcess {
   pub mut frozen : Bool
   pub mut gone : Bool
   pub mut detaching : Bool
+  pub mut attach_confirmed : Bool
+  pub mut on_attached : Option[(Result[Unit, String]) -> Unit]
   pub mut router : Option[BatchRouter]
   pub callbacks : HostedProcessCallbacks
   /// Per-process FIFO serial async queue (`mb-agents.ts:484` `inTurn`).
@@ -254,6 +256,7 @@ pub fn AgentsHost::attach(self : AgentsHost, p : HostedProcess) -> Bool {
     ("turn", p.turn),
     ("live", p.live),
     ("kind", base_codec::json_str(p.kind)),
+    ("confirmAttach", base_codec::json_bool(true)),
   ]
   match p.flavor {
     Some(fl) => {
@@ -502,6 +505,8 @@ pub fn AgentsHost::new_process(
     frozen: false,
     gone: false,
     detaching: false,
+    attach_confirmed: false,
+    on_attached: None,
     router: effective_router,
     callbacks: callbacks,
     turn_queue: [],
@@ -706,6 +711,27 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
 
+  // 3b. `attached` (worker confirmed unix.open connection to runner socket)
+  match j_opt_int(said, "attached") {
+    Some(n) => {
+      match self.sessions.get(n) {
+        Some(p) => {
+          p.attach_confirmed = true
+          match p.on_attached {
+            Some(cb) => {
+              p.on_attached = None
+              cb(Ok(()))
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+      return
+    }
+    None => ()
+  }
+
   // Per-session frames serialized through `p.in_turn(...)` (`lines`, `exit`, `closed`, `left`, `ended`)
   // 4. `lines`
   match j_opt_int(said, "lines") {
@@ -770,7 +796,14 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
           routed: has_router,
         }
         (p.callbacks.on_heard)(heard, fn(already_handled : Bool, outcome : Option[base_codec::Json]) -> Unit {
-          if !already_handled && !p.gone {
+          let is_delivery_error = match outcome {
+            Some(base_codec::Json::Obj(oentries)) => match base_codec::json_get(base_codec::Json::Obj(oentries), "error") {
+              Some(base_codec::Json::Str(_)) => true
+              _ => false
+            }
+            _ => false
+          }
+          if !already_handled && !is_delivery_error && !p.gone {
             let mut routed_ok = false
             if p.kind != "codex" {
               match (batch_opt, p.router) {
@@ -803,6 +836,13 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
             None => ""
           }
           p.in_turn(fn(finish : () -> Unit) -> Unit {
+            match p.on_attached {
+              Some(cb) => {
+                p.on_attached = None
+                cb(Err("runner exited before attach"))
+              }
+              None => ()
+            }
             (p.callbacks.on_exit)(code, sig, stderr, finish)
           })
         }
@@ -822,6 +862,13 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
             None => ""
           }
           p.in_turn(fn(finish : () -> Unit) -> Unit {
+            match p.on_attached {
+              Some(cb) => {
+                p.on_attached = None
+                cb(Err("runner socket closed before attach"))
+              }
+              None => ()
+            }
             (p.callbacks.on_closed)(stderr, finish)
           })
         }

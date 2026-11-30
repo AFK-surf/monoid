@@ -43,6 +43,7 @@ import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
+import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees } from "../store/rows.ts";
 import { isNotice, markNotice } from "./chat.ts";
@@ -193,8 +194,8 @@ export const LENGTHS_GATHER_MS = 5_000;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
-/// What the hub hands to the next station: each actor's snapshot (handover.json).
-export type Handover = { sessions: Snapshot[] };
+/// What the hub hands to the next station: each actor's snapshot and kept idempotent sends (handover.json).
+export type Handover = { sessions: Snapshot[]; keptSends?: KeptSend[] };
 
 export type BilledFallback = { session: string; workspace: string | null; runtime: RuntimeKind; profile: Profile };
 
@@ -260,6 +261,9 @@ export type HubOptions = {
   onBilledFallback?: (info: BilledFallback) => void;
   /// Active OTLP traces batcher for internal spans (`agent.open`, `turn.run`).
   traces?: () => Traces | null;
+  /// Optional Admin API idempotency hooks for cross-engine handover (`handover.json` `keptSends`).
+  keptSends?: () => KeptSend[];
+  keepSends?: (sends: readonly KeptSend[]) => void;
 };
 
 /// The handover file, in the data directory.
@@ -307,7 +311,22 @@ export class Hub {
   readonly accounts: Accounts;
   /// The last profile access scopes seen by `profilesChanged`, kept apart from config.json's mutable objects.
   private profileScopes: Profile[] | null = null;
+  /// Idempotency hooks bound by `AdminApi.layer` once constructed; `pendingKeptSends` buffers any
+  /// `keptSends` read during `takeUp()` before `AdminApi` attaches.
+  #exportKeptSends: (() => KeptSend[]) | null = null;
+  #restoreKeptSends: ((sends: readonly KeptSend[]) => void) | null = null;
+  #pendingKeptSends: KeptSend[] = [];
   readonly clock: Clock.Clock;
+
+  attachKeptSends(exportFn: () => KeptSend[], restoreFn: (sends: readonly KeptSend[]) => void): void {
+    this.#exportKeptSends = exportFn;
+    this.#restoreKeptSends = restoreFn;
+    if (this.#pendingKeptSends.length > 0) {
+      const pending = this.#pendingKeptSends;
+      this.#pendingKeptSends = [];
+      restoreFn(pending);
+    }
+  }
   readonly places: Places;
   readonly machineRoots: () => Roots;
   /// Told when a session's runtime was not found on PATH as it started (the pages read it again).
@@ -987,11 +1006,12 @@ export class Hub {
     // The next station attaches to their runners once this file is there: every ack is in by then.
     await allLeft();
     this.stopTimers();
-    const handed: Handover = { sessions };
+    const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+    const handed: Handover = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
     const file = handoverFile(this.config().dataDir);
     await mkdir(join(file, ".."), { recursive: true });
     await writeFile(file, JSON.stringify(handed));
-    log.info("hub", "handed over", { sessions: sessions.length });
+    log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
     return handed;
   }
 
@@ -1022,6 +1042,11 @@ export class Hub {
         log.warn("hub", "the handover file does not read; sessions resume the usual way", { error: (error as Error).message });
       }
       await rm(file, { force: true });
+    }
+    if (Array.isArray(handed.keptSends) && handed.keptSends.length > 0) {
+      const restore = this.#restoreKeptSends ?? this.options.keepSends;
+      if (restore) restore(handed.keptSends);
+      else this.#pendingKeptSends.push(...handed.keptSends);
     }
     // Found before anything is taken up or started: what nobody takes up of these is ended, nothing started meanwhile.
     const before = (this.options.runners ? this.options.runners().map((id) => ({ id }) as RunnerInfo) : await liveRunners(this.config().dataDir, { strict: true })).filter((r) => !isTerminalRunner(r.id));

@@ -151,6 +151,7 @@ struct Hosted {
   /// Last 3 stderr lines as raw UTF-16 code units (preserving lone surrogates at 300-unit clip).
   stderr : Array[Array[Int]]
   mut routed : Bool
+  mut confirm_attach : Bool
 }
 
 struct CodexReplayState {
@@ -795,6 +796,7 @@ pub fn Agents::told(self : Agents, line : String) -> Unit {
       let inst = st.next_instance
       let h = hosted(n.to_int(), inst, turn, live, kind)
       h.routed = jval_is_true(said, "routed")
+      h.confirm_attach = jval_is_true(said, "confirmAttach")
       h.own = own_of(kind, said)
       if jval_is_true(said, "orphans") {
         h.codex.orphans = Some(Map::new())
@@ -1316,6 +1318,7 @@ fn hosted(
     retired: false,
     stderr: [],
     routed: false,
+    confirm_attach: false,
   }
 }
 
@@ -1503,6 +1506,9 @@ fn AgentsState::attach_k(
         }
       }
       h.conn = conn_id
+      if h.confirm_attach {
+        host.say("{\"attached\":" + n.to_string() + ",\"inst\":" + h.instance_id.to_string() + "}")
+      }
       let wf = start_writer_fiber(host, conn_id, h.outq)
 
       let carry = pieces::Pieces::new()

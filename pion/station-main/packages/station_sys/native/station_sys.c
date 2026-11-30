@@ -3498,6 +3498,101 @@ int32_t sts_write_at_under_nofollow(
     return 0;
 }
 
+int32_t sts_write_at_put_under_nofollow(
+    const char *root,
+    const char *rel,
+    int64_t offset,
+    const uint8_t *data,
+    int64_t len,
+    int32_t create,
+    int32_t has_at_least,
+    int64_t at_least,
+    int32_t has_truncate,
+    int64_t truncate_to,
+    int32_t do_sync,
+    int64_t *out_size,
+    int32_t *out_short) {
+    if (out_size != NULL) *out_size = 0;
+    if (out_short != NULL) *out_short = 0;
+    if (root == NULL || rel == NULL || offset < 0 || len < 0 ||
+        len > (int64_t)INT32_MAX || offset > INT64_MAX - len) return -6;
+    HANDLE parents[128];
+    size_t n_parents = 0;
+    char *full = sts_win_walk_lock_parents(root, rel, create ? 1 : 0, parents, 128, &n_parents);
+    if (full == NULL) return -5;
+    wchar_t *w = utf8_to_wide(full);
+    free(full);
+    if (w == NULL) {
+        sts_win_close_handles(parents, n_parents);
+        return -1;
+    }
+    HANDLE h = CreateFileW(
+        w, GENERIC_READ | GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, create ? OPEN_ALWAYS : OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        sts_win_close_handles(parents, n_parents);
+        return sts_win_map_error(err);
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    int valid = GetFileInformationByHandle(h, &info)
+        && (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0
+        && n_parents > 0
+        && sts_win_verify_leaf_under_parent(h, parents[n_parents - 1]);
+    sts_win_close_handles(parents, n_parents);
+    if (!valid) {
+        CloseHandle(h);
+        return -5;
+    }
+    LARGE_INTEGER cur_sz;
+    if (!GetFileSizeEx(h, &cur_sz)) {
+        CloseHandle(h);
+        return -1;
+    }
+    if (has_at_least && cur_sz.QuadPart < at_least) {
+        if (out_size != NULL) *out_size = (int64_t)cur_sz.QuadPart;
+        if (out_short != NULL) *out_short = 1;
+        CloseHandle(h);
+        return 0;
+    }
+    LARGE_INTEGER li;
+    li.QuadPart = offset;
+    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN)) {
+        CloseHandle(h);
+        return -1;
+    }
+    int64_t done = 0;
+    while (done < len) {
+        DWORD chunk = (DWORD)((len - done) > 0x7fffffffLL ? 0x7fffffffLL : (len - done));
+        DWORD wrote = 0;
+        if (!WriteFile(h, data + done, chunk, &wrote, NULL)) {
+            CloseHandle(h);
+            return -1;
+        }
+        done += (int64_t)wrote;
+    }
+    if (has_truncate && truncate_to >= 0) {
+        LARGE_INTEGER tli;
+        tli.QuadPart = truncate_to;
+        if (!SetFilePointerEx(h, tli, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+            CloseHandle(h);
+            return -1;
+        }
+    }
+    if (do_sync != 0 && !FlushFileBuffers(h)) {
+        CloseHandle(h);
+        return -1;
+    }
+    LARGE_INTEGER end_sz;
+    if (out_size != NULL) {
+        *out_size = GetFileSizeEx(h, &end_sz) ? (int64_t)end_sz.QuadPart : (offset + len);
+    }
+    CloseHandle(h);
+    return 0;
+}
+
 int32_t sts_publish_noreplace_under_nofollow(
     const char *root,
     const char *src_rel,
@@ -8687,6 +8782,102 @@ int32_t sts_write_at_under_nofollow(
             close(fd);
             return -1;
         }
+    }
+    return close(fd) == 0 ? 0 : -1;
+}
+
+int32_t sts_write_at_put_under_nofollow(
+    const char *root,
+    const char *rel,
+    int64_t offset,
+    const uint8_t *data,
+    int64_t len,
+    int32_t create,
+    int32_t has_at_least,
+    int64_t at_least,
+    int32_t has_truncate,
+    int64_t truncate_to,
+    int32_t do_sync,
+    int64_t *out_size,
+    int32_t *out_short) {
+    if (out_size != NULL) *out_size = 0;
+    if (out_short != NULL) *out_short = 0;
+    if (root == NULL || rel == NULL || offset < 0 || len < 0 ||
+        len > (int64_t)INT32_MAX || offset > INT64_MAX - len) return -6;
+    char leaf[512];
+    int dirfd = sts_open_dir_nofollow_walk(root, rel, create ? 1 : 0, leaf, sizeof(leaf));
+    if (dirfd < 0) return -5;
+    int flags = O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC | (create ? O_CREAT : 0);
+    int fd;
+    do {
+        fd = openat(dirfd, leaf, flags, (mode_t)0644);
+    } while (fd < 0 && errno == EINTR);
+    int saved_err = errno;
+    close(dirfd);
+    if (fd < 0) {
+        if (saved_err == ELOOP) return -5;
+        return sts_posix_map_errno(saved_err);
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int e = errno;
+        close(fd);
+        return sts_posix_map_errno(e);
+    }
+    if (S_ISDIR(st.st_mode)) {
+        close(fd);
+        return -4;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        return -5;
+    }
+    if (has_at_least && (int64_t)st.st_size < at_least) {
+        if (out_size != NULL) *out_size = (int64_t)st.st_size;
+        if (out_short != NULL) *out_short = 1;
+        close(fd);
+        return 0;
+    }
+    int64_t done = 0;
+    while (done < len) {
+        ssize_t w = pwrite(fd, data + done, (size_t)(len - done), (off_t)(offset + done));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            close(fd);
+            return sts_posix_map_errno(e);
+        }
+        if (w == 0) {
+            close(fd);
+            return -1;
+        }
+        done += (int64_t)w;
+    }
+    if (has_truncate && truncate_to >= 0) {
+        int trc;
+        do {
+            trc = ftruncate(fd, (off_t)truncate_to);
+        } while (trc < 0 && errno == EINTR);
+        if (trc != 0) {
+            int e = errno;
+            close(fd);
+            return sts_posix_map_errno(e);
+        }
+    }
+    if (do_sync != 0) {
+        int frc;
+        do {
+            frc = fsync(fd);
+        } while (frc < 0 && errno == EINTR);
+        if (frc != 0) {
+            int e = errno;
+            close(fd);
+            return sts_posix_map_errno(e);
+        }
+    }
+    if (out_size != NULL) {
+        struct stat end_st;
+        *out_size = (fstat(fd, &end_st) == 0) ? (int64_t)end_st.st_size : (offset + len);
     }
     return close(fd) == 0 ? 0 : -1;
 }

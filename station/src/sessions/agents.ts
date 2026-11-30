@@ -1326,7 +1326,9 @@ export const AgentsLive = (control: Control) =>
       );
       const self = Agents.of({ pageOf, pages, previousGone: previous, cardOutcomes, hub, jobs, remote, mcp, managedMcp, config, updates, accounts, sharing: sharing!, xshare, peers, forwards, overview: view, surfaces: (chats) => void surfaceChats.push(chats), connects: (more) => void moreConnects.push(more), receive: (connect, event) => receive(connect, event), route: (f) => void (receive = f), nameBook: (kind, book) => void nameBooks.set(kind, book), nameBooks, heldBy: (ws, kind, own) => connectHeld(ws, kind, own), connectHeld: (f) => void (connectHeld = f), connectKind: (kind, view) => void connectKinds.set(kind, view), connectKinds, retireConnects: null, connectsReady: connectsReady.promise, workspaceConnects: null, along: (a) => void along.push(a), taken: () => taken, bound, cloud, net, helperFiles, place: () => { const s = place(); return s ? { origin: s.origin, workspace: s.workspace, station: s.station, name: s.name } : null; } });
       // The admin API asks for the agents' side as a request comes (services.ts AgentsSide); its routes are a part.
-      (yield* AgentsSide).current = self;
+      const agentsSide = yield* AgentsSide;
+      agentsSide.current = self;
+      if (agentsSide.keptSends) hub.attachKeptSends(agentsSide.keptSends.exportFn, agentsSide.keptSends.restoreFn);
       // And what the mesh asks of it (services.ts MeshSide).
       meshSide.outside = xshare;
       meshSide.forwarded = (port) => forwards.forwarded(port);
