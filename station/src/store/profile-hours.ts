@@ -40,7 +40,10 @@ export const SPEED_QUARTER_HOURS = 8;
 /// The hours kept from `?` on, by each profile's range of the key (profile, hour) in order: the profiles taken first by
 /// a seek each (a loose scan of the key, however many older hours a profile keeps), then each one's hours from `?` on
 /// read as one range, rather than profile_quota_hours_hour's entries each looked up again in the WITHOUT ROWID table,
-/// apart, on a cold disk (store.ts profileHours; profile-hours-bounded.test.ts).
+/// apart, on a cold disk (store.ts profileHours; profile-hours-bounded.test.ts). Omit `ORDER BY` because the recursive
+/// CTE already yields distinct `profile` values strictly ascending and `CROSS JOIN` walks each profile's
+/// `PRIMARY KEY (profile, hour)` range forward; appending `ORDER BY` forced SQLite into a `TEMP B-TREE` that copied
+/// and spilled every row's `windows_json` on the main thread.
 export const QUOTA_HOURS_READ = `WITH RECURSIVE profiles(profile) AS (
     SELECT MIN(profile) FROM profile_quota_hours
     UNION ALL
@@ -48,8 +51,7 @@ export const QUOTA_HOURS_READ = `WITH RECURSIVE profiles(profile) AS (
   )
   SELECT q.profile, q.hour, q.at, q.windows_json
   FROM profiles p CROSS JOIN profile_quota_hours q
-  WHERE p.profile IS NOT NULL AND q.profile = p.profile AND q.hour >= ?
-  ORDER BY q.profile, q.hour`;
+  WHERE p.profile IS NOT NULL AND q.profile = p.profile AND q.hour >= ?`;
 /// One profile's hours kept from `?` on, by its key (profile, hour): at most PACE_HOURS + 1 rows, read again when an
 /// allowance of that profile alone is kept or it is deleted (accounts/index.ts paceView).
 export const QUOTA_HOURS_FOR_PROFILE_READ = `SELECT profile, hour, at, windows_json FROM profile_quota_hours

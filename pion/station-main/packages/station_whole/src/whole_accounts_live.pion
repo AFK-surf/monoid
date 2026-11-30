@@ -1818,6 +1818,87 @@ pub fn AccountsStorePort::production(store : WholeStore) -> AccountsStorePort {
   }
 }
 
+/// Loose-index-scan CTE matching Node `profile-hours.ts` `QUOTA_HOURS_READ`:
+/// omits `ORDER BY` so SQLite does not copy and spill `windows_json` into a `TEMP B-TREE`
+/// when the recursive CTE + `CROSS JOIN` already walks `PRIMARY KEY (profile, hour)` in order.
+let QUOTA_HOURS_READ_SQL : String =
+"WITH RECURSIVE profiles(profile) AS (" +
+"  SELECT MIN(profile) FROM profile_quota_hours " +
+"  UNION ALL " +
+"  SELECT (SELECT MIN(profile) FROM profile_quota_hours WHERE profile > p.profile) FROM profiles p WHERE p.profile IS NOT NULL" +
+") " +
+"SELECT q.profile, q.hour, q.at, q.windows_json " +
+"FROM profiles p CROSS JOIN profile_quota_hours q " +
+"WHERE p.profile IS NOT NULL AND q.profile = p.profile AND q.hour >= ?1"
+
+fn quota_row_gt(
+  a : (String, Int64, Int64, base_codec::Json),
+  b : (String, Int64, Int64, base_codec::Json),
+) -> Bool {
+  a.0 > b.0 || (a.0 == b.0 && a.1 > b.1)
+}
+
+fn sift_down_quota_rows(
+  rows : Array[(String, Int64, Int64, base_codec::Json)],
+  start : Int,
+  end_excl : Int,
+) -> Unit {
+  let mut root = start
+  while true {
+    let left = root * 2 + 1
+    if left >= end_excl {
+      break
+    }
+    let mut largest = root
+    if quota_row_gt(rows[left], rows[largest]) {
+      largest = left
+    }
+    let right = left + 1
+    if right < end_excl && quota_row_gt(rows[right], rows[largest]) {
+      largest = right
+    }
+    if largest == root {
+      break
+    }
+    let tmp = rows[root]
+    rows[root] = rows[largest]
+    rows[largest] = tmp
+    root = largest
+  }
+}
+
+fn sort_quota_rows_if_needed(
+  rows : Array[(String, Int64, Int64, base_codec::Json)],
+) -> Unit {
+  let n = rows.length()
+  if n <= 1 {
+    return
+  }
+  let mut ordered = true
+  for i in 1..<n {
+    if quota_row_gt(rows[i - 1], rows[i]) {
+      ordered = false
+      break
+    }
+  }
+  if ordered {
+    return
+  }
+  let mut start = n / 2 - 1
+  while start >= 0 {
+    sift_down_quota_rows(rows, start, n)
+    start = start - 1
+  }
+  let mut end_excl = n
+  while end_excl > 1 {
+    end_excl = end_excl - 1
+    let tmp = rows[0]
+    rows[0] = rows[end_excl]
+    rows[end_excl] = tmp
+    sift_down_quota_rows(rows, 0, end_excl)
+  }
+}
+
 fn read_pace_rows_sql(
   store : WholeStore,
   from_hour : Int64,
@@ -1830,17 +1911,8 @@ fn read_pace_rows_sql(
     Err(_) => (qout, sout, qspeed)
     Ok(st) => {
       let _ = ensure_profile_quota_hours_table(store)
-      // Loose-index-scan CTE matching Node `profile-hours.ts` `QUOTA_HOURS_READ`.
       match st.db.all(
-        "WITH RECURSIVE profiles(profile) AS (" +
-        "  SELECT MIN(profile) FROM profile_quota_hours " +
-        "  UNION ALL " +
-        "  SELECT (SELECT MIN(profile) FROM profile_quota_hours WHERE profile > p.profile) FROM profiles p WHERE p.profile IS NOT NULL" +
-        ") " +
-        "SELECT q.profile, q.hour, q.at, q.windows_json " +
-        "FROM profiles p CROSS JOIN profile_quota_hours q " +
-        "WHERE p.profile IS NOT NULL AND q.profile = p.profile AND q.hour >= ?1 " +
-        "ORDER BY q.profile, q.hour",
+        QUOTA_HOURS_READ_SQL,
         [base_codec::json_int64(from_hour)],
       ) {
         Ok(rows) => {
@@ -1859,6 +1931,7 @@ fn read_pace_rows_sql(
               qout.push((pid, hr, at_v, wins_j))
             }
           }
+          sort_quota_rows_if_needed(qout)
         }
         Err(_) => ()
       }

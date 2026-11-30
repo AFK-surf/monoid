@@ -766,3 +766,42 @@ test "tier models: the overview lists a Free subscription's tier models once eac
     panic("a Pro default must not show on a Free tier: " + ov)
   }
 }
+
+test "QUOTA_HOURS_READ_SQL avoids ORDER BY temp B-tree and sort_quota_rows_if_needed restores (profile, hour) order" {
+  if QUOTA_HOURS_READ_SQL.contains("ORDER BY") {
+    panic("QUOTA_HOURS_READ_SQL must omit ORDER BY to avoid SQLite TEMP B-TREE spill: " + QUOTA_HOURS_READ_SQL)
+  }
+  let empty = base_codec::json_arr([])
+  let rows : Array[(String, Int64, Int64, base_codec::Json)] = [
+    ("p9", 105L, 1L, empty),
+    ("p1", 103L, 2L, empty),
+    ("p9", 100L, 3L, empty),
+    ("p2", 104L, 4L, empty),
+    ("p1", 101L, 5L, empty),
+    ("p2", 101L, 6L, empty),
+  ]
+  sort_quota_rows_if_needed(rows)
+  let expected : Array[(String, Int64)] = [
+    ("p1", 101L),
+    ("p1", 103L),
+    ("p2", 101L),
+    ("p2", 104L),
+    ("p9", 100L),
+    ("p9", 105L),
+  ]
+  if rows.length() != expected.length() {
+    panic("unexpected sorted length")
+  }
+  for i in 0..<expected.length() {
+    if rows[i].0 != expected[i].0 || rows[i].1 != expected[i].1 {
+      panic("row " + i.to_string() + " mismatch: got (" + rows[i].0 + ", " + rows[i].1.to_string() + ")")
+    }
+  }
+  // Already-sorted fast path leaves order intact.
+  sort_quota_rows_if_needed(rows)
+  for i in 0..<expected.length() {
+    if rows[i].0 != expected[i].0 || rows[i].1 != expected[i].1 {
+      panic("fast-path row " + i.to_string() + " mismatch")
+    }
+  }
+}
