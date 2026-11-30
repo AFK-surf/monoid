@@ -6,13 +6,14 @@
 // their cause, none.
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { Jobs } from "../src/jobs/jobs.ts";
 import { Remote, written } from "../src/jobs/remote.ts";
 import { platform } from "../src/platform/index.ts";
-import { Store } from "../src/store/store.ts";
+import { MessageWriteBusy, Store } from "../src/store/store.ts";
 import { timeFiles, timeProcesses } from "../src/ops/file-waits.ts";
 import { WAITED_MS } from "../src/ops/waits.ts";
 import { takeQueries } from "../src/store/timed.ts";
@@ -128,10 +129,51 @@ test("a transcript growing: read and told, its length gathered, written with the
       await time.adjust(LENGTHS_GATHER_MS);
       await settle();
     });
-    // BEGIN, the two sessions' upserts, COMMIT.
+    // Non-blocking tryWrite: PRAGMA busy_timeout read, =0, one multi-row json_each upsert, restore.
     assert.deepEqual(writtenOnce, { files: 0, processes: 0, statements: STATEMENTS.lengthsWritten });
     assert.deepEqual(r.store.db.prepare("SELECT session, n FROM transcript_lengths ORDER BY session").all().map((row) => ({ ...row })), [{ session: "s0", n: 50 }, { session: "s1", n: 49 }]);
   } finally {
+    await r.close();
+  }
+});
+
+test("transcript length flushes yield immediately when another connection holds the write lock and retry on the next gather tick", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const locker = new DatabaseSync(r.store.db.location()!);
+  try {
+    // Seed initial lengths while unlocked.
+    r.hub.live.lengths!("s0", 1);
+    r.hub.live.lengths!("s1", 1);
+    // Hold the SQLite write lock from a second connection.
+    locker.exec("BEGIN IMMEDIATE");
+    assert.throws(
+      () => r.store.setTranscriptLengths(new Map([["s0", 10], ["s1", 20]]), true),
+      MessageWriteBusy,
+    );
+    // Queue updates + a brand-new session while locked; timer flush must yield without stalling on busy_timeout.
+    r.hub.live.lengths!("s0", 50);
+    r.hub.live.lengths!("s1", 49);
+    r.hub.live.lengths!("s2", 7);
+    await time.adjust(LENGTHS_GATHER_MS);
+    await settle();
+    // Nothing written while locked, and a newer update for s0 must supersede the deferred 50.
+    assert.deepEqual(
+      r.store.db.prepare("SELECT session, n FROM transcript_lengths ORDER BY session").all().map((row) => ({ ...row })),
+      [{ session: "s0", n: 1 }, { session: "s1", n: 1 }],
+    );
+    r.hub.live.lengths!("s0", 55);
+    // Release the external writer; the rescheduled gather tick persists all deferred lengths.
+    locker.exec("COMMIT");
+    await time.adjust(LENGTHS_GATHER_MS);
+    await settle();
+    assert.deepEqual(
+      r.store.db.prepare("SELECT session, n FROM transcript_lengths ORDER BY session").all().map((row) => ({ ...row })),
+      [{ session: "s0", n: 55 }, { session: "s1", n: 49 }, { session: "s2", n: 7 }],
+    );
+  } finally {
+    try { locker.exec("ROLLBACK"); } catch {}
+    locker.close();
     await r.close();
   }
 });

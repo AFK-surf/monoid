@@ -258,3 +258,10 @@ test "sort_strings_by_bytes sorts lexicographically by UTF-8 bytes in O(n log n)
   expect_u(items[5] == "中", "s5")
   expect_u(items[6] == "🚀", "s6")
 }
+
+test "should_flush_pending bounds both pending calls and pending file writes" {
+  expect_u(!should_flush_pending(0, 0), "empty")
+  expect_u(!should_flush_pending(WRITE_BATCH - 1, WRITE_BATCH - 1), "just below batch")
+  expect_u(should_flush_pending(WRITE_BATCH, 1), "calls reached batch")
+  expect_u(should_flush_pending(0, WRITE_BATCH), "zero-call file writes reached batch")
+}
