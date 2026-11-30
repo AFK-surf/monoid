@@ -549,7 +549,7 @@ fn first_frame_by(v : @view.View, id : String, name : String, size : Double, ope
     if n > 0 {
       pv_first_shown[id] = n
     } else {
-      pv_first_shown.remove(id)
+      pv_first_unshown(id)
     }
   })
   |> ignore
@@ -570,8 +570,8 @@ fn first_frame_by(v : @view.View, id : String, name : String, size : Double, ope
       return picture
     }
     f.view = Some(n)
-    v.at_moment(v.cause_at(), fn() { n.grab_frame(0.0) }) |> ignore
   }
+  pv_first_arm(v, id)
   // (its decoder's wait, as it stands: let go as another is set or it is settled)
   let stall : Ref[() -> Unit] = Ref(fn() {  })
   let waiting = fn() {
@@ -3501,7 +3501,7 @@ pub fn file_viewer_reset() -> Unit {
   pv_frames_used.clear()
   pv_frames_tick.val = 0
   pv_frames_gone.clear()
-  pv_first.clear()
+  pv_first_clear()
   pv_first_used.clear()
   pv_first_shown.clear()
   pv_first_n.val = 0
@@ -3704,4 +3704,45 @@ pub fn Viewer::reveal_saved(self : Viewer) -> Unit {
   if !reveal_here_ok(at, self.file.name) {
     forget_saved(self.saved_key(), at)
   }
+}
+
+///|
+/// The last thumbnail node showing `id` went away: if its first-frame grab has not settled yet, close its native player
+/// and drop the unfinished entry so the host does not leak a hidden player and a later mount grabs anew.
+fn pv_first_unshown(id : String) -> Unit {
+  pv_first_shown.remove(id)
+  if pv_first.get(id) is Some(f) && f.view is Some(view) {
+    f.view = None
+    view.close()
+    if f.picture == "" {
+      pv_first.remove(id)
+      pv_first_used.remove(id)
+    }
+  }
+}
+
+///|
+/// Arm a first-frame grab for `id` on `v` if its native player is still open and has not started grabbing yet.
+/// Arming per mounted node guarantees a second node still triggers the grab if the first unmounts before `at_moment`.
+fn pv_first_arm(v : @view.View, id : String) -> Unit {
+  if pv_first.get(id) is Some(f) && f.view is Some(n) && !n.grabbing() {
+    v.at_moment(v.cause_at(), fn() {
+      if pv_first.get(id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) && !n.grabbing() {
+        n.grab_frame(0.0)
+      }
+    })
+    |> ignore
+  }
+}
+
+///|
+/// Close any in-flight first-frame native players before clearing `pv_first` on reset.
+fn pv_first_clear() -> Unit {
+  for _, f in pv_first {
+    if f.view is Some(view) {
+      f.view = None
+      view.close()
+    }
+  }
+  pv_first.clear()
 }
