@@ -1195,6 +1195,13 @@ pub fn WholeCore::open_after_predecessor_gone(
   }
   match handover {
     Some(snap) => {
+      let _ = self.store.passwords.restore_requests_json(snap.password_requests)
+      match snap.carried_passwords {
+        Some(cp) => {
+          let _ = self.store.passwords.keeper.import_carried(cp)
+        }
+        None => ()
+      }
       match self.agents.adopt_sessions(self.store, snap.session_snapshots, runners, eff_now) {
         Ok(_) => ()
         Err(e) => return Err(e)
@@ -1650,6 +1657,8 @@ pub fn WholeCore::export_handover(
     active_job_ids.push(jobs_list[i].id)
   }
   let active_vault_ids = self.store.active_vault_grant_ids_at(eff_now / 1000L)
+  let pw_reqs = self.store.passwords.export_requests_json()
+  let carried_pw = Some(self.store.passwords.keeper.export_carried())
   Ok(WholeHandoverSnapshot::{
     version: HANDOVER_SNAPSHOT_VERSION,
     exported_at: eff_now,
@@ -1658,6 +1667,8 @@ pub fn WholeCore::export_handover(
     active_job_ids: active_job_ids,
     active_vault_grant_ids: active_vault_ids,
     handed_station_ids: handed_stations,
+    password_requests: pw_reqs,
+    carried_passwords: carried_pw,
   })
 }
 

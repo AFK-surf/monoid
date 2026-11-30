@@ -1,0 +1,83 @@
+// Wave A-5b Group 5 red-test-first test for `search_chat_threads_with` O(1) SQL queries.
+
+import "base_codec"
+import "sql_db"
+
+test "wave_a5b_g5_search_chat_threads_eliminates_n_plus_1_sql" {
+  let thread_rows : Array[Map[String, base_codec::Json]] = []
+  let member_rows : Array[Map[String, base_codec::Json]] = []
+  for i in 1..<21 {
+    let tid = i.to_int64()
+    let tr : Map[String, base_codec::Json] = Map::new()
+    tr.set("id", sql_db::int64_to_json(tid))
+    tr.set("surface", base_codec::json_str("chat"))
+    tr.set("channel", base_codec::json_str("CHAT"))
+    tr.set("thread_ts", base_codec::json_str("1700000000." + i.to_string()))
+    tr.set("title", base_codec::json_str("Alpha chat " + i.to_string()))
+    tr.set("created_by", base_codec::json_str("lin@example.com"))
+    tr.set("created_at", sql_db::int64_to_json(1700000000000L + tid))
+    tr.set("home", base_codec::json_str("sess-" + i.to_string()))
+    thread_rows.push(tr)
+
+    let mr : Map[String, base_codec::Json] = Map::new()
+    mr.set("thread", sql_db::int64_to_json(tid))
+    mr.set("session", base_codec::json_str("sess-" + i.to_string()))
+    mr.set("title", base_codec::json_str("Alpha session " + i.to_string()))
+    mr.set("model", base_codec::json_str("claude-opus-5-5"))
+    mr.set("created_by", base_codec::json_str("lin@example.com"))
+    member_rows.push(mr)
+  }
+
+  let mut sql_calls = 0
+  let filter = ChatListFilter::{
+    model: Some("opus"),
+    created_by: Some("lin@example.com"),
+    archived: Some(false),
+    project: None,
+    offset: 0,
+  }
+  let res = search_chat_threads_with(
+    Some("ws-1"),
+    Some("ws-1"),
+    "alpha",
+    filter,
+    10,
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      sql_calls = sql_calls + 1
+      if sql.starts_with("SELECT t.*") {
+        Ok(thread_rows)
+      } else if sql.contains("WHERE m.thread = ?1") {
+        // Legacy per-thread N+1 query path
+        let want_tid = if params.length() > 0 {
+          match params[0] {
+            base_codec::Json::Num(n, _) => n.to_int64()
+            _ => 0L
+          }
+        } else {
+          0L
+        }
+        let one : Array[Map[String, base_codec::Json]] = []
+        for j in 0..<member_rows.length() {
+          if row_i64(member_rows[j], "thread", 0L) == want_tid {
+            one.push(member_rows[j])
+          }
+        }
+        Ok(one)
+      } else {
+        // Batched query returns all member rows at once
+        Ok(member_rows)
+      }
+    },
+  )
+  match res {
+    Ok((matched, total)) => {
+      if total != 20 || matched.length() != 10 {
+        panic("expected 20 total / 10 matched, got " + total.to_string() + "/" + matched.length().to_string())
+      }
+    }
+    Err(e) => panic("search_chat_threads_with failed: " + e.message)
+  }
+  if sql_calls > 2 {
+    panic("N+1 SQL detected: expected <= 2 queries for 20 threads, got " + sql_calls.to_string())
+  }
+}

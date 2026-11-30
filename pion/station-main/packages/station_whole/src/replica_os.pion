@@ -1291,13 +1291,14 @@ pub fn ReplicaOsRuntime::open(
       for i in 0..<(raw.length() + 1) {
         if i == raw.length() || (raw[i].to_int() & 0xFF) == 10 {
           if i > start {
+            let is_truncated_tail = i == raw.length()
             let line = text.slice(start, i)
             match base_codec::json_parse(line) {
               base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "k") {
                 Some(base_codec::Json::Str(_)) => ()
-                _ => return Err("corrupt kept.jsonl entry (missing string key)")
+                _ => if !is_truncated_tail { return Err("corrupt kept.jsonl entry (missing string key)") }
               }
-              base_codec::JsonParseResult::Err(e) => return Err("corrupt kept.jsonl JSON: " + e)
+              base_codec::JsonParseResult::Err(e) => if !is_truncated_tail { return Err("corrupt kept.jsonl JSON: " + e) }
             }
           }
           start = i + 1

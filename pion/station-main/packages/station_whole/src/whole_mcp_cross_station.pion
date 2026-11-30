@@ -1161,23 +1161,63 @@ pub fn mcp_handle_chat_create(
     }
     None => ()
   }
-  let eff_runtime = match runtime_arg {
+  let mut eff_runtime = match runtime_arg {
     Some(rt) => rt
     None => if caller_row.runtime.length() > 0 { caller_row.runtime } else { "claude" }
   }
-  let model_opt = cs_trim_nonempty(args, "model")
-  let effort_opt = cs_trim_nonempty(args, "effort")
-  let speed_opt = cs_trim_nonempty(args, "speed")
+  let mut model_opt = cs_trim_nonempty(args, "model")
+  let mut effort_opt = cs_trim_nonempty(args, "effort")
+  let mut speed_opt = cs_trim_nonempty(args, "speed")
+  match cs_trim_nonempty(args, "preset") {
+    Some(preset_name) => {
+      let p_path = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "agent", "presets.json"])
+      let raw_opt = (agents.jobs.fs.read_file)(p_path)
+      let mut found_preset : Option[base_codec::Json] = None
+      match raw_opt {
+        Some(raw) => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+            for pi in 0..<items.length() {
+              let p = items[pi]
+              let pid = match cs_trim_nonempty(p, "id") { Some(s) => s, None => "" }
+              let pnm = match cs_trim_nonempty(p, "name") { Some(s) => s, None => "" }
+              if pid == preset_name || pnm == preset_name {
+                found_preset = Some(p)
+                break
+              }
+            }
+          }
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(pairs)) => {
+            for pi in 0..<pairs.length() {
+              let (pk, pv) = pairs[pi]
+              let pnm = match cs_trim_nonempty(pv, "name") { Some(s) => s, None => "" }
+              if pk == preset_name || pnm == preset_name {
+                found_preset = Some(pv)
+                break
+              }
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      match found_preset {
+        Some(pj) => {
+          match cs_trim_nonempty(pj, "runtime") { Some(rt) => eff_runtime = rt, None => () }
+          if model_opt is None { model_opt = cs_trim_nonempty(pj, "model") }
+          if effort_opt is None { effort_opt = cs_trim_nonempty(pj, "effort") }
+          if speed_opt is None { speed_opt = cs_trim_nonempty(pj, "speed") }
+        }
+        None => return station_tools::error_reply("unknown preset: " + preset_name)
+      }
+    }
+    None => ()
+  }
   match speed_opt {
     Some(sp) => {
       if sp != "standard" && sp != "fast" && sp != "ultrafast" {
         return station_tools::error_reply("speed must be standard, fast or ultrafast")
       }
     }
-    None => ()
-  }
-  match cs_trim_nonempty(args, "preset") {
-    Some(_) => return station_tools::error_reply("preset is not supported on this station yet")
     None => ()
   }
   let fast_opt = cs_bool(args, "fast")

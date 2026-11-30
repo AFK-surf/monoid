@@ -37,6 +37,12 @@ pub let VAULT_STORE_SCHEMA : String =
 "  body TEXT NOT NULL,\n" +
 "  PRIMARY KEY (ws, device)\n" +
 ");\n" +
+"CREATE TABLE IF NOT EXISTS vault_renewals (\n" +
+"  ws TEXT NOT NULL,\n" +
+"  item TEXT NOT NULL,\n" +
+"  body TEXT NOT NULL,\n" +
+"  PRIMARY KEY (ws, item)\n" +
+");\n" +
 "CREATE TABLE IF NOT EXISTS vault_member_lookup (\n" +
 "  ws TEXT NOT NULL,\n" +
 "  sub TEXT NOT NULL,\n" +
@@ -205,6 +211,7 @@ struct MemVaultData {
   boxes : Map[String, String]
   asks : Map[String, MemAskRow]
   joins : Map[String, MemJoinRow]
+  renewals : Map[String, String]
 }
 
 fn MemVaultData::new() -> MemVaultData {
@@ -215,6 +222,137 @@ fn MemVaultData::new() -> MemVaultData {
     boxes: Map::new(),
     asks: Map::new(),
     joins: Map::new(),
+    renewals: Map::new(),
+  }
+}
+
+pub struct VaultRenewal {
+  pub id : String
+  pub sealed : Array[base_codec::Json]
+  pub digest : String
+}
+
+/// Persist or replace the latest sealed cookie renewal for sign-in `item` (`secrets.ts` `#renewSealed`).
+pub fn VaultStore::save_renewal(
+  self : VaultStore,
+  ws : String,
+  item : String,
+  id : String,
+  sealed : Array[base_codec::Json],
+  digest : String,
+) -> Result[Unit, String] {
+  let body = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("sealed", base_codec::json_arr(sealed)),
+      ("digest", base_codec::json_str(digest)),
+    ]),
+  )
+  match self.mem {
+    Some(m) => {
+      m.renewals.set(mem_k2(ws, item), body)
+      self.ver = self.ver + 1L
+      Ok(())
+    }
+    None => match self.db {
+      Some(port) => match (port.run)(
+        "INSERT INTO vault_renewals (ws, item, body) VALUES (?, ?, ?) ON CONFLICT (ws, item) DO UPDATE SET body = excluded.body",
+        [base_codec::json_str(ws), base_codec::json_str(item), base_codec::json_str(body)],
+      ) {
+        Ok(_) => {
+          self.ver = self.ver + 1L
+          Ok(())
+        }
+        Err(e) => Err(e.message)
+      }
+      None => Err("vault store not initialized")
+    }
+  }
+}
+
+/// Read the latest pending renewal for sign-in `item` (`secrets.ts` `#renewalOf`).
+pub fn VaultStore::get_renewal(
+  self : VaultStore,
+  ws : String,
+  item : String,
+) -> Result[Option[VaultRenewal], String] {
+  let body_opt : Option[String] = match self.mem {
+    Some(m) => m.renewals.get(mem_k2(ws, item))
+    None => match self.db {
+      Some(port) => match (port.first)(
+        "SELECT body FROM vault_renewals WHERE ws = ? AND item = ?",
+        [base_codec::json_str(ws), base_codec::json_str(item)],
+      ) {
+        Ok(Some(r)) => row_str(r, "body")
+        Ok(None) => None
+        Err(e) => return Err(e.message)
+      }
+      None => return Err("vault store not initialized")
+    }
+  }
+  match body_opt {
+    None => Ok(None)
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let id = match base_codec::json_get(j, "id") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let digest = match base_codec::json_get(j, "digest") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        let sealed = match base_codec::json_get(j, "sealed") {
+          Some(base_codec::Json::Arr(a)) => a
+          _ => []
+        }
+        if id.length() == 0 {
+          Ok(None)
+        } else {
+          Ok(Some(VaultRenewal::{ id: id, sealed: sealed, digest: digest }))
+        }
+      }
+      base_codec::JsonParseResult::Err(e) => Err("corrupt vault_renewals JSON: " + e)
+    }
+  }
+}
+
+/// Clear a kept renewal iff both `renewal_id` and `cookies_digest` match (`secrets.ts` `#renewalGranted`).
+/// Returns `Ok(true)` if cleared, `Ok(false)` if left intact (e.g. older app granted old cookies).
+pub fn VaultStore::clear_renewal_if_matched(
+  self : VaultStore,
+  ws : String,
+  item : String,
+  renewal_id : String,
+  cookies_digest : String,
+) -> Result[Bool, String] {
+  let kept = match self.get_renewal(ws, item) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(false)
+    Err(e) => return Err(e)
+  }
+  if kept.id != renewal_id || kept.digest != cookies_digest {
+    return Ok(false)
+  }
+  match self.mem {
+    Some(m) => {
+      m.renewals.remove(mem_k2(ws, item))
+      self.ver = self.ver + 1L
+      Ok(true)
+    }
+    None => match self.db {
+      Some(port) => match (port.run)(
+        "DELETE FROM vault_renewals WHERE ws = ? AND item = ?",
+        [base_codec::json_str(ws), base_codec::json_str(item)],
+      ) {
+        Ok(_) => {
+          self.ver = self.ver + 1L
+          Ok(true)
+        }
+        Err(e) => Err(e.message)
+      }
+      None => Err("vault store not initialized")
+    }
   }
 }
 

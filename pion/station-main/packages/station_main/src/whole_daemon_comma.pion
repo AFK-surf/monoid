@@ -1357,73 +1357,13 @@ pub fn handle_tools_alpn_request(
   cfg_raw : base_codec::Json,
   remote_id : String,
   line : String,
+  tools_state : Option[CommaToolsState] = None,
 ) -> base_codec::Json {
-  let (op, req_ws, args) = match validate_tools_alpn_admission(cloud, cfg_raw, remote_id, line) {
-    Ok(v) => v
-    Err(err_j) => return err_j
+  let state = match tools_state {
+    Some(s) => s
+    None => CommaToolsState::new()
   }
-  if op == "session.status" {
-    let thread_raw = wdc_str(args, "thread")
-    let tid = match base_codec::parse_int64_str(thread_raw) {
-      Some(v) => v
-      None => wdc_i64(args, "thread", 0L)
-    }
-    if tid <= 0L {
-      return wdc_tools_err("not_found", "unknown thread")
-    }
-    let st = match core.store.require_open() {
-      Ok(s) => s
-      Err(e) => return wdc_tools_err("failed", e)
-    }
-    match station_whole::thread_visible_in_ws(st, tid, req_ws, core.config.home_workspace) {
-      Ok(true) => ()
-      _ => return wdc_tools_err("not_found", "unknown thread")
-    }
-    let mut state_str = "idle"
-    let mut summary_str = ""
-    match st.db.all(
-      "SELECT t.ended_at, t.declared, t.ending, t.detail FROM turns t JOIN thread_sessions m ON m.session = t.session WHERE m.thread = ?1 ORDER BY t.started_at DESC LIMIT 8",
-      [sql_db::int64_to_json(tid)],
-    ) {
-      Ok(rows) => {
-        for i in 0..<rows.length() {
-          match rows[i].get("ended_at") {
-            None | Some(base_codec::Json::Null) => {
-              state_str = "running"
-              break
-            }
-            _ => ()
-          }
-        }
-        if state_str != "running" && rows.length() > 0 {
-          let decl = match rows[0].get("declared") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let ending = match rows[0].get("ending") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let detail = match rows[0].get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let said = if decl.length() > 0 { decl } else { ending }
-          if said == "all_done" || said == "final" {
-            state_str = "all_done"
-          } else if said == "need_help" || said == "need_human" || said == "block" || said == "need_decision" {
-            state_str = "need_human"
-          } else if said == "waiting" {
-            state_str = "waiting"
-          }
-          summary_str = detail.trim()
-        }
-      }
-      Err(_) => ()
-    }
-    let res_fields : Array[(String, base_codec::Json)] = [
-      ("state", base_codec::json_str(state_str)),
-    ]
-    if summary_str.length() > 0 {
-      res_fields.push(("summary", base_codec::json_str(summary_str)))
-    }
-    return base_codec::json_obj([
-      ("ok", base_codec::json_bool(true)),
-      ("result", base_codec::json_obj(res_fields)),
-    ])
-  }
-  wdc_tools_err("unknown_op", "unknown op " + op)
+  handle_tools_alpn_request_with(cloud, cfg_raw, remote_id, line, state, os_comma_tools_host(core, cfg_raw))
 }
 
 /// Pure, testable `stillfail/mesh-enrollment/1` (`ENROLLMENT_ALPN`) request handler

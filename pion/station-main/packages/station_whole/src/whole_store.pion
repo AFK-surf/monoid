@@ -43,6 +43,8 @@ pub struct WholeHandoverSnapshot {
   pub active_job_ids : Array[String]
   pub active_vault_grant_ids : Array[String]
   pub handed_station_ids : Array[String]
+  pub password_requests : Array[base_codec::Json]
+  pub carried_passwords : Option[base_codec::Json]
 }
 
 pub fn WholeHandoverSnapshot::empty(exported_at : Int64) -> WholeHandoverSnapshot {
@@ -54,6 +56,8 @@ pub fn WholeHandoverSnapshot::empty(exported_at : Int64) -> WholeHandoverSnapsho
     active_job_ids: [],
     active_vault_grant_ids: [],
     handed_station_ids: [],
+    password_requests: [],
+    carried_passwords: None,
   }
 }
 
@@ -258,7 +262,7 @@ pub fn WholeHandoverSnapshot::to_json(self : WholeHandoverSnapshot) -> base_code
   for i in 0..<self.session_snapshots.length() {
     sess_arr.push(session_snap_to_json(self.session_snapshots[i]))
   }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("version", base_codec::json_int(self.version)),
     ("exportedAt", base_codec::json_int64(self.exported_at)),
     ("keptSends", base_codec::json_arr(ks_arr)),
@@ -266,7 +270,13 @@ pub fn WholeHandoverSnapshot::to_json(self : WholeHandoverSnapshot) -> base_code
     ("activeJobIds", json_str_array(self.active_job_ids)),
     ("activeVaultGrantIds", json_str_array(self.active_vault_grant_ids)),
     ("handedStationIds", json_str_array(self.handed_station_ids)),
-  ])
+    ("passwordRequests", base_codec::json_arr(self.password_requests)),
+  ]
+  match self.carried_passwords {
+    Some(cp) => fields.push(("carriedPasswords", cp))
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 /// Escape `%`, `_`, and `\` for SQL `LIKE ? ESCAPE '\'`, and lowercase ASCII letters.
@@ -471,6 +481,17 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     Ok(a) => a
     Err(e) => return Err(e)
   }
+  let password_requests : Array[base_codec::Json] = []
+  match base_codec::json_get(j, "passwordRequests") {
+    None => ()
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        password_requests.push(items[i])
+      }
+    }
+    Some(_) => return Err("invalid non-array passwordRequests in handover snapshot")
+  }
+  let carried_passwords = base_codec::json_get(j, "carriedPasswords")
   Ok(WholeHandoverSnapshot::{
     version: version,
     exported_at: exported_at,
@@ -479,6 +500,8 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     active_job_ids: active_job_ids,
     active_vault_grant_ids: active_vault_grant_ids,
     handed_station_ids: handed_station_ids,
+    password_requests: password_requests,
+    carried_passwords: carried_passwords,
   })
 }
 
@@ -667,6 +690,10 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
       let db_ref = st.db
       self.store = Some(st)
       self.vault_store = Some(vs)
+      self.passwords.on_persist = Some(fn(r : WholePasswordReq) -> Unit {
+        let _ = save_password_request_sql(db_ref, r)
+      })
+      let _ = self.passwords.load_requests_sql(db_ref)
       self.workload_db_hooks = Some(WorkloadDbHooks::{
         backfill_step: fn(lim : Int) -> Bool {
           match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {

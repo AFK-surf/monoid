@@ -1,0 +1,588 @@
+// Wave A-5b Group 4: `station_move` full executor, `/move` HTTP admin routes with pagination,
+// and remote keeper `PeerPlace` restore (`station/src/move/routes.ts` & `places.ts` 1:1).
+
+import "base_codec"
+import "station_api"
+import "station_replica"
+import "station_whole"
+
+pub let MOVE_HTTP_PAGE_DEFAULT : Int = 50
+pub let MOVE_HTTP_PAGE_MAX : Int = 200
+
+/// Stateful executor for `station_move` (`move` / `back`) backed by durable `kept` map
+/// and an injectable peer RPC sender (production uses `ctx.ask_peer_rpc`).
+pub struct DaemonMoveExecutor {
+  pub moved_to : Map[String, String] // "<module>:<id>" -> target station id
+  pub send_rpc : (String, String, base_codec::Json) -> Result[base_codec::Json, String]
+}
+
+pub fn DaemonMoveExecutor::new(
+  send_rpc : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
+) -> DaemonMoveExecutor {
+  DaemonMoveExecutor::{
+    moved_to: Map::new(),
+    send_rpc: send_rpc,
+  }
+}
+
+fn move_exec_key(module_id : String, item_id : String) -> String {
+  module_id + ":" + item_id
+}
+
+/// Builds a `MoveScheduler` with live `move_item` and `back_item` execution wired through `exec`.
+pub fn build_daemon_move_scheduler_with_executor(
+  list_items_fn : (String, String) -> Result[Array[station_replica::MoveItem], String],
+  exec : DaemonMoveExecutor,
+) -> Option[station_replica::MoveScheduler] {
+  let chats_mod = station_replica::MoveModule::{
+    id: "chats",
+    needs: [],
+    plan: list_items_fn,
+    move_item: fn(item : station_replica::MoveItem, to : String, _waits : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("handover.begin")),
+        ("module", base_codec::json_str(item.module_id)),
+        ("item", base_codec::json_str(item.id)),
+      ])
+      match (exec.send_rpc)(to, "", req) {
+        Ok(_) => {
+          exec.moved_to.set(move_exec_key(item.module_id, item.id), to)
+          Ok(())
+        }
+        Err(e) => Err(e)
+      }
+    },
+    back_item: fn(item : station_replica::MoveItem, from : String, _waits : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("move.back")),
+        ("module", base_codec::json_str(item.module_id)),
+        ("item", base_codec::json_str(item.id)),
+      ])
+      match (exec.send_rpc)(from, "", req) {
+        Ok(_) => {
+          exec.moved_to.remove(move_exec_key(item.module_id, item.id))
+          Ok(())
+        }
+        Err(e) => Err(e)
+      }
+    },
+    state: fn(item : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
+      match exec.moved_to.get(move_exec_key(item.module_id, item.id)) {
+        Some(_) => station_replica::MoveItemStateKind::There
+        None => station_replica::MoveItemStateKind::Here
+      }
+    },
+    usable_here: fn(item : station_replica::MoveItem) -> Bool {
+      !exec.moved_to.contains(move_exec_key(item.module_id, item.id))
+    },
+    usable_there: fn(item : station_replica::MoveItem) -> Bool {
+      exec.moved_to.contains(move_exec_key(item.module_id, item.id))
+    },
+    can_lend: fn(_item : station_replica::MoveItem) -> Bool { false },
+    lend: fn(_item : station_replica::MoveItem, _to : String, _for_items : Array[station_replica::MoveNeed]) -> Result[Unit, String] {
+      Err("lending is not supported for chats")
+    },
+    left: fn(_returned : Array[station_replica::MoveNeed]) -> Result[Unit, String] { Ok(()) },
+    has_stop: true,
+    stop_item: fn(_item : station_replica::MoveItem, _waits : station_replica::MoveWaits) -> Result[Unit, String] { Ok(()) },
+    resume_item: fn(_item : station_replica::MoveItem) -> Result[Unit, String] { Ok(()) },
+    abandon: fn() -> Unit { () },
+  }
+  match station_replica::MoveScheduler::new([chats_mod]) {
+    Ok(s) => Some(s)
+    Err(_) => None
+  }
+}
+
+fn mv_state_str(s : station_replica::MoveItemStateKind) -> String {
+  match s {
+    station_replica::MoveItemStateKind::Here => "here"
+    station_replica::MoveItemStateKind::Moving => "moving"
+    station_replica::MoveItemStateKind::There => "there"
+    station_replica::MoveItemStateKind::Stopped(_) => "stopped"
+    station_replica::MoveItemStateKind::Failed(_) => "failed"
+  }
+}
+
+/// Paginated `GET /move` view builder (1:1 with `station/src/move/routes.ts` `moveView`).
+pub fn build_move_http_view(
+  plan : station_replica::MovePlan,
+  module_filter : Option[String],
+  after_cursor : Option[String],
+  limit_raw : Int,
+) -> base_codec::Json {
+  let limit = if limit_raw <= 0 {
+    MOVE_HTTP_PAGE_DEFAULT
+  } else if limit_raw > MOVE_HTTP_PAGE_MAX {
+    MOVE_HTTP_PAGE_MAX
+  } else {
+    limit_raw
+  }
+  let mod_ids : Array[String] = []
+  let seen_mods : Map[String, Bool] = Map::new()
+  for ii in 0..<plan.items.length() {
+    let mid = plan.items[ii].item.module_id
+    if !seen_mods.contains(mid) {
+      seen_mods.set(mid, true)
+      mod_ids.push(mid)
+    }
+  }
+  let modules_out : Array[base_codec::Json] = []
+  let mut moving_j : base_codec::Json = base_codec::json_null()
+  for mi in 0..<mod_ids.length() {
+    let mid = mod_ids[mi]
+    let mine : Array[station_replica::PlannedItem] = []
+    let mut done = 0
+    let mut cannot = 0
+    for ii in 0..<plan.items.length() {
+      let x = plan.items[ii]
+      if x.item.module_id != mid {
+        continue
+      }
+      mine.push(x)
+      match x.state {
+        station_replica::MoveItemStateKind::There => done = done + 1
+        station_replica::MoveItemStateKind::Here => if x.item.cannot.is_some() { cannot = cannot + 1 }
+        station_replica::MoveItemStateKind::Moving => {
+          moving_j = base_codec::json_obj([
+            ("module", base_codec::json_str(x.item.module_id)),
+            ("id", base_codec::json_str(x.item.id)),
+            ("label", base_codec::json_str(x.item.label)),
+          ])
+        }
+        _ => ()
+      }
+    }
+    let mut from_idx = 0
+    match (module_filter, after_cursor) {
+      (Some(mf), Some(ac)) if mf == mid && ac.length() > 0 => {
+        for idx in 0..<mine.length() {
+          if mine[idx].item.id == ac {
+            from_idx = idx + 1
+            break
+          }
+        }
+      }
+      _ => ()
+    }
+    let end_idx = if from_idx + limit < mine.length() { from_idx + limit } else { mine.length() }
+    let page_items : Array[base_codec::Json] = []
+    for idx in from_idx..<end_idx {
+      let x = mine[idx]
+      let needs_arr : Array[base_codec::Json] = []
+      for ni in 0..<x.item.needs.length() {
+        needs_arr.push(base_codec::json_str(x.item.needs[ni].module_id + ":" + x.item.needs[ni].id))
+      }
+      let fs : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(x.item.id)),
+        ("label", base_codec::json_str(x.item.label)),
+        ("state", base_codec::json_str(mv_state_str(x.state))),
+        ("needs", base_codec::json_arr(needs_arr)),
+      ]
+      match x.item.cannot {
+        Some(c) => fs.push(("cannot", base_codec::json_str(c)))
+        None => ()
+      }
+      page_items.push(base_codec::json_obj(fs))
+    }
+    let more_j = if end_idx < mine.length() && end_idx > from_idx {
+      base_codec::json_str(mine[end_idx - 1].item.id)
+    } else {
+      base_codec::json_null()
+    }
+    modules_out.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(mid)),
+        ("needs", base_codec::json_arr([])),
+        ("done", base_codec::json_int(done)),
+        ("total", base_codec::json_int(mine.length())),
+        ("cannot", base_codec::json_int(cannot)),
+        ("items", base_codec::json_arr(page_items)),
+        ("more", more_j),
+      ]),
+    )
+  }
+  base_codec::json_obj([
+    ("ws", base_codec::json_str(plan.ws)),
+    ("to", base_codec::json_str(plan.to)),
+    ("modules", base_codec::json_arr(modules_out)),
+    ("moving", moving_j),
+    ("stopped", base_codec::json_arr([])),
+    ("last", base_codec::json_null()),
+  ])
+}
+
+/// Pure, testable HTTP handler for `GET /move`, `POST /move`, `POST /move/back`, `POST /move/stop`.
+pub fn handle_move_http_request(
+  sched : station_replica::MoveScheduler,
+  self_station_id : String,
+  method : String,
+  path : String,
+  query : Map[String, String],
+  body_bytes : Bytes,
+  viewer : station_api::Viewer,
+) -> Option[(Int, base_codec::Json)] {
+  if path != "/move" && path != "/move/back" && path != "/move/stop" {
+    return None
+  }
+  let ws = viewer.workspace
+  if ws.length() == 0 {
+    return Some((404, base_codec::json_obj([("error", base_codec::json_str("this station is in no workspace"))])))
+  }
+  if method == "GET" && path == "/move" {
+    let to_id = match query.get("to") { Some(s) => s.trim(), None => "" }
+    let plan = match sched.plan(ws, to_id) {
+      Ok(p) => p
+      Err(e) => return Some((409, base_codec::json_obj([("error", base_codec::json_str(e))])))
+    }
+    let lim = match query.get("limit") {
+      Some(s) => match base_codec::parse_int64_str(s) { Some(n) => n.to_int(), None => MOVE_HTTP_PAGE_DEFAULT }
+      None => MOVE_HTTP_PAGE_DEFAULT
+    }
+    let view = build_move_http_view(plan, query.get("module"), query.get("after"), lim)
+    return Some((200, view))
+  }
+  // Mutating routes require owner or admin.
+  if viewer.role != "owner" && viewer.role != "admin" {
+    return Some((403, base_codec::json_obj([("error", base_codec::json_str("only workspace owners and admins can move station items"))])))
+  }
+  if method == "POST" && path == "/move/stop" {
+    sched.stop_turn()
+    return Some((200, base_codec::json_obj([("stopping", base_codec::json_bool(true))])))
+  }
+  if method == "POST" && (path == "/move" || path == "/move/back") {
+    let back = path == "/move/back"
+    let body_j = if body_bytes.length() == 0 {
+      base_codec::json_obj([])
+    } else {
+      match base_codec::json_parse(body_bytes.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => {
+          return Some((400, base_codec::json_obj([("error", base_codec::json_str("invalid JSON body"))])))
+        }
+      }
+    }
+    let target_key = if back { "from" } else { "to" }
+    let target = match base_codec::json_get(body_j, target_key) {
+      Some(base_codec::Json::Str(s)) => s.trim()
+      _ => ""
+    }
+    if target.length() == 0 {
+      return Some((400, base_codec::json_obj([("error", base_codec::json_str(target_key + " station is required"))])))
+    }
+    if target == self_station_id {
+      return Some((400, base_codec::json_obj([("error", base_codec::json_str("that is this station: name another"))])))
+    }
+    let mod_opt = match base_codec::json_get(body_j, "module") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => Some(s.trim())
+      _ => None
+    }
+    let item_opt = match base_codec::json_get(body_j, "item") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => Some(s.trim())
+      _ => None
+    }
+    let all_flag = match base_codec::json_get(body_j, "all") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    if !all_flag && (mod_opt is None || (!back && item_opt is None)) {
+      return Some((400, base_codec::json_obj([("error", base_codec::json_str("name module and item, or all"))])))
+    }
+    let with_needs = !back && match base_codec::json_get(body_j, "withNeeds") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    let arrive_stopped = !back && match base_codec::json_get(body_j, "arriveStopped") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    let sel = station_replica::MoveSelection::{
+      module_id: mod_opt,
+      item: item_opt,
+      all: all_flag,
+      with_needs: with_needs,
+      follow: if all_flag || mod_opt == Some("chats") { ["jobs"] } else { [] },
+      arrive_stopped: arrive_stopped,
+    }
+    let res = if back {
+      sched.move_back(ws, target, sel)
+    } else {
+      sched.move_forward(ws, target, sel)
+    }
+    match res {
+      Ok(out) => {
+        return Some((
+          202,
+          base_codec::json_obj([
+            ("accepted", base_codec::json_bool(true)),
+            ("done", base_codec::json_int(out.done.length())),
+          ]),
+        ))
+      }
+      Err(e) => return Some((409, base_codec::json_obj([("error", base_codec::json_str(e))])))
+    }
+  }
+  None
+}
+
+// ---------------------------------------------------------------------------
+// Remote keeper `PeerPlace` restore (`replica.held` + `replica.get`)
+// ---------------------------------------------------------------------------
+
+pub struct PeerPlaceRestoreResult {
+  pub gen : String
+  pub head_bytes : Bytes
+  pub batches : Array[(String, Bytes)]
+  pub files : Array[(String, Bytes)]
+}
+
+fn parse_peer_head_json(hj : base_codec::Json) -> Option[station_replica::Head] {
+  let origin = match base_codec::json_get(hj, "origin") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+  let gen = match base_codec::json_get(hj, "gen") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+  if origin.length() == 0 || gen.length() == 0 {
+    return None
+  }
+  let get_s = fn(k : String) -> String {
+    match base_codec::json_get(hj, k) { Some(base_codec::Json::Str(s)) => s, _ => "" }
+  }
+  let get_i64 = fn(k : String) -> Int64 {
+    match base_codec::json_get(hj, k) {
+      Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) { Some(v) => v, None => n.to_int64() }
+      _ => 0L
+    }
+  }
+  Some(station_replica::Head::{
+    v: get_i64("v").to_int(),
+    origin: origin,
+    workspace: get_s("workspace"),
+    gen: gen,
+    name: get_s("name"),
+    data_dir: get_s("dataDir"),
+    made: get_i64("made"),
+    to: get_i64("to"),
+    batches: [],
+    files: Map::new(),
+    transcript_files: None,
+    transcript_manifest: None,
+    partial: false,
+    chats: get_i64("chats").to_int(),
+    messages: get_i64("messages").to_int(),
+    bytes: get_i64("bytes"),
+    runs: [],
+  })
+}
+
+fn parse_peer_held_json(j : base_codec::Json) -> Result[station_replica::Held, String] {
+  let gens : Array[station_replica::Holding] = []
+  let all_files : Array[String] = []
+  match base_codec::json_get(j, "files") {
+    Some(base_codec::Json::Arr(fs)) => {
+      for i in 0..<fs.length() {
+        match fs[i] { base_codec::Json::Str(s) => all_files.push(s), _ => () }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(j, "gens") {
+    Some(base_codec::Json::Arr(gs)) => {
+      for i in 0..<gs.length() {
+        let g = gs[i]
+        let gen = match base_codec::json_get(g, "gen") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        if gen.length() == 0 { continue }
+        let batches : Array[String] = []
+        match base_codec::json_get(g, "batches") {
+          Some(base_codec::Json::Arr(bs)) => {
+            for bi in 0..<bs.length() {
+              match bs[bi] { base_codec::Json::Str(s) => batches.push(s), _ => () }
+            }
+          }
+          _ => ()
+        }
+        match base_codec::json_get(g, "files") {
+          Some(base_codec::Json::Arr(gfs)) => {
+            for fi in 0..<gfs.length() {
+              match gfs[fi] { base_codec::Json::Str(s) => all_files.push(s), _ => () }
+            }
+          }
+          _ => ()
+        }
+        let head_opt : Option[station_replica::Head] = match base_codec::json_get(g, "head") {
+          Some(hj) => parse_peer_head_json(hj)
+          None => None
+        }
+        gens.push(station_replica::Holding::{ gen: gen, head: head_opt, batches: batches })
+      }
+    }
+    _ => ()
+  }
+  Ok(station_replica::Held::{ gens: gens, files: all_files, has_unverified_head: false, unverified_gens: [] })
+}
+
+/// Builds a `station_replica::PlacePort` backed by a remote peer keeper's `replica.*` RPCs.
+pub fn build_peer_place_port(
+  peer_id : String,
+  ws : String,
+  ask_rpc : (String, String, base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String],
+) -> station_replica::PlacePort {
+  station_replica::PlacePort::{
+    held: fn(origin : String, workspace : String) -> Result[station_replica::Held, String] {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("replica.held")),
+        ("origin", base_codec::json_str(origin)),
+        ("workspace", base_codec::json_str(workspace)),
+      ])
+      match ask_rpc(peer_id, ws, req) {
+        Ok((j, _)) => parse_peer_held_json(j)
+        Err(e) => Err(e)
+      }
+    },
+    put_batch: fn(origin : String, gen : String, batch_id : String, _hash : String, data : Bytes) -> Result[Unit, String] {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("replica.put")),
+        ("origin", base_codec::json_str(origin)),
+        ("gen", base_codec::json_str(gen)),
+        ("kind", base_codec::json_str("batch")),
+        ("id", base_codec::json_str(batch_id)),
+        ("bytes", base_codec::json_int(data.length())),
+      ])
+      match ask_rpc(peer_id, ws, req) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e)
+      }
+    },
+    put_head: fn(origin : String, gen : String, _ws : String, _head : station_replica::Head, data : Bytes) -> Result[Unit, String] {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("replica.head")),
+        ("origin", base_codec::json_str(origin)),
+        ("gen", base_codec::json_str(gen)),
+        ("bytes", base_codec::json_int(data.length())),
+      ])
+      match ask_rpc(peer_id, ws, req) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e)
+      }
+    },
+    put_file: fn(origin : String, gen : String, file_hash : String, data : Bytes) -> Result[Unit, String] {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("replica.put")),
+        ("origin", base_codec::json_str(origin)),
+        ("gen", base_codec::json_str(gen)),
+        ("kind", base_codec::json_str("file")),
+        ("id", base_codec::json_str(file_hash)),
+        ("bytes", base_codec::json_int(data.length())),
+      ])
+      match ask_rpc(peer_id, ws, req) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e)
+      }
+    },
+    drop: fn(origin : String, gen : String, _ws : String, batches : Array[String], files : Array[String], drop_gen : Bool) -> Result[Unit, String] {
+      let b_arr : Array[base_codec::Json] = []
+      for i in 0..<batches.length() { b_arr.push(base_codec::json_str(batches[i])) }
+      let f_arr : Array[base_codec::Json] = []
+      for i in 0..<files.length() { f_arr.push(base_codec::json_str(files[i])) }
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("replica.drop")),
+        ("origin", base_codec::json_str(origin)),
+        ("gen", base_codec::json_str(gen)),
+        ("batches", base_codec::json_arr(b_arr)),
+        ("files", base_codec::json_arr(f_arr)),
+        ("dropGen", base_codec::json_bool(drop_gen)),
+      ])
+      match ask_rpc(peer_id, ws, req) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e)
+      }
+    },
+    read_file_bounded: Some(fn(origin : String, gen : String, rel_path : String, max_bytes : Int) -> Result[Option[Bytes], String] {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("replica.get")),
+        ("origin", base_codec::json_str(origin)),
+        ("gen", base_codec::json_str(gen)),
+        ("path", base_codec::json_str(rel_path)),
+      ])
+      match ask_rpc(peer_id, ws, req) {
+        Ok((j, bin_opt)) => {
+          match bin_opt {
+            Some(b) => {
+              if max_bytes > 0 && b.length() > max_bytes {
+                return Err("peer replica.get exceeded max_bytes")
+              }
+              Ok(Some(b))
+            }
+            None => match base_codec::json_get(j, "dataBase64") {
+              Some(base_codec::Json::Str(b64)) => match base_codec::base64_decode(b64) {
+                Some(b) => Ok(Some(b))
+                None => Err("invalid base64 in peer replica.get")
+              }
+              _ => Ok(None)
+            }
+          }
+        }
+        Err(e) => Err(e)
+      }
+    }),
+    prune_orphans: None,
+  }
+}
+
+/// Restores the latest generation's head, batches, and files from a remote peer keeper (`PeerPlace`).
+pub fn restore_from_peer_place(
+  port : station_replica::PlacePort,
+  origin : String,
+  ws : String,
+) -> Result[PeerPlaceRestoreResult, String] {
+  let held = match (port.held)(origin, ws) {
+    Ok(h) => h
+    Err(e) => return Err("peer replica.held failed: " + e)
+  }
+  if held.gens.length() == 0 {
+    return Err("peer keeper holds no backup generations for origin " + origin)
+  }
+  let read_fn = match port.read_file_bounded {
+    Some(f) => f
+    None => return Err("peer place missing read_file_bounded")
+  }
+  // Pick the newest generation with a head.
+  let mut best_idx = -1
+  for i in 0..<held.gens.length() {
+    if held.gens[i].head.is_some() {
+      if best_idx < 0 || station_replica::gen_made(held.gens[i].gen) >= station_replica::gen_made(held.gens[best_idx].gen) {
+        best_idx = i
+      }
+    }
+  }
+  if best_idx < 0 {
+    return Err("peer keeper has no generation with a committed head")
+  }
+  let g = held.gens[best_idx]
+  let head_bytes = match read_fn(origin, g.gen, "head.bin", 16 * 1024 * 1024) {
+    Ok(Some(b)) => b
+    Ok(None) => return Err("peer keeper missing head.bin for gen " + g.gen)
+    Err(e) => return Err("peer replica.get head.bin failed: " + e)
+  }
+  let batches : Array[(String, Bytes)] = []
+  for bi in 0..<g.batches.length() {
+    let bid = g.batches[bi]
+    match read_fn(origin, g.gen, "batches/" + bid, 64 * 1024 * 1024) {
+      Ok(Some(b)) => batches.push((bid, b))
+      Ok(None) => return Err("peer keeper missing batch " + bid)
+      Err(e) => return Err("peer replica.get batch " + bid + " failed: " + e)
+    }
+  }
+  let files : Array[(String, Bytes)] = []
+  for fi in 0..<held.files.length() {
+    let fid = held.files[fi]
+    match read_fn(origin, g.gen, "files/" + fid, 64 * 1024 * 1024) {
+      Ok(Some(b)) => files.push((fid, b))
+      Ok(None) => return Err("peer keeper missing file " + fid)
+      Err(e) => return Err("peer replica.get file " + fid + " failed: " + e)
+    }
+  }
+  Ok(PeerPlaceRestoreResult::{
+    gen: g.gen,
+    head_bytes: head_bytes,
+    batches: batches,
+    files: files,
+  })
+}

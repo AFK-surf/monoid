@@ -1,0 +1,164 @@
+// Wave A-5b Group 5 tests for all 14 `comma/tools/1` operations (13 newly implemented + session.status).
+
+import "base_codec"
+import "station_cloud"
+import "station_sys"
+
+fn ct_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_comma_tools_test failed: " + msg)
+  }
+}
+
+fn ct_fake_host(
+  files : Map[String, Bytes],
+  symlinks : Map[String, String],
+  stdin_log : Array[(String, String)],
+  stopped_log : Array[String],
+  said_log : Array[(String, String, String)],
+) -> CommaToolsHost {
+  CommaToolsHost::{
+    home: "/home/lin",
+    sep: "/",
+    protect_roots: fn() -> Array[String] { ["/data/station", "/home/lin/.claude"] },
+    realpath_fn: fn(p : String) -> Option[String] {
+      match symlinks.get(p) {
+        Some(target) => Some(target)
+        None => Some(p)
+      }
+    },
+    read_range_fn: fn(path : String, offset : Int64, len : Int) -> Result[(Bytes, Int64), CommaToolError] {
+      match files.get(path) {
+        None => Err(CommaToolError::new("not_found", "ENOENT: " + path))
+        Some(b) => {
+          let off = offset.to_int()
+          let avail = if off < b.length() { b.length() - off } else { 0 }
+          let take = if len < avail { len } else { avail }
+          let out = Bytes::new(take)
+          for i in 0..<take {
+            out[i] = b[off + i]
+          }
+          Ok((out, b.length().to_int64()))
+        }
+      }
+    },
+    write_file_fn: fn(path : String, raw : Bytes, append : Bool) -> Result[Int64, CommaToolError] {
+      let next = if append {
+        match files.get(path) {
+          Some(prev) => {
+            let m = Bytes::new(prev.length() + raw.length())
+            for i in 0..<prev.length() { m[i] = prev[i] }
+            for i in 0..<raw.length() { m[prev.length() + i] = raw[i] }
+            m
+          }
+          None => raw
+        }
+      } else {
+        raw
+      }
+      files.set(path, next)
+      Ok(next.length().to_int64())
+    },
+    list_dir_fn: fn(_path : String) -> Result[Array[CommaToolDirEntry], CommaToolError] {
+      Ok([
+        CommaToolDirEntry::{ name: "z.txt", kind: "file", size: 2L, mtime_ms: 100L },
+        CommaToolDirEntry::{ name: "a.txt", kind: "file", size: 5L, mtime_ms: 200L },
+      ])
+    },
+    stat_path_fn: fn(path : String) -> Result[CommaToolFsStat, CommaToolError] {
+      match files.get(path) {
+        Some(b) => Ok(CommaToolFsStat::{ kind: "file", size: b.length().to_int64(), mtime_ms: 300L, mode: 420 })
+        None => Err(CommaToolError::new("not_found", "ENOENT"))
+      }
+    },
+    exec_fn: fn(cmd : String, cwd : String, _env : Array[(String, String)], _timeout_ms : Int) -> Result[CommaToolExecResult, CommaToolError] {
+      Ok(CommaToolExecResult::{ exit_code: Some(0), stdout: "ran:" + cmd + "@" + cwd, stderr: "", truncated: false, timed_out: false })
+    },
+    proc_start_fn: fn(_cmd : String, _cwd : String, _env : Array[(String, String)], _pid : String) -> Result[(Option[Int], Option[station_sys::ChildProcess]), CommaToolError] {
+      Ok((Some(4242), None))
+    },
+    proc_write_fn: fn(p : CommaToolKeptProc, data : Bytes) -> Result[Unit, CommaToolError] {
+      stdin_log.push((p.id, base_codec::base64_encode(data)))
+      Ok(())
+    },
+    proc_stop_fn: fn(p : CommaToolKeptProc) -> Result[Unit, CommaToolError] {
+      stopped_log.push(p.id)
+      Ok(())
+    },
+    probe_runtimes_fn: fn() -> Array[CommaToolRuntimeProbe] {
+      [CommaToolRuntimeProbe::{ kind: "claude", path: "/usr/bin/claude", version: "2.0.0", signed_in: true }]
+    },
+    session_start_fn: fn(_prompt : String, _title : Option[String], _rt : Option[String], _req : String, _ws : String) -> Result[(String, String), CommaToolError] {
+      Ok(("sess-new-1", "99"))
+    },
+    session_say_fn: fn(thread : String, text : String, requester : String, _ws : String) -> Result[Unit, CommaToolError] {
+      said_log.push((thread, text, requester))
+      Ok(())
+    },
+    session_status_fn: fn(thread : String, _ws : String) -> Result[(String, Option[String]), CommaToolError] {
+      if thread == "99" { Ok(("all_done", Some("finished"))) } else { Err(CommaToolError::new("not_found", "no chat")) }
+    },
+    now_ms_fn: fn() -> Int64 { 1700000000000L },
+  }
+}
+
+test "wave_a5b_g5_comma_tools_all_13_ops_and_protected_path_isolation" {
+  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
+  let cfg_full = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("full"))]))])
+  let state = CommaToolsState::new()
+  let files : Map[String, Bytes] = Map::new()
+  let symlinks : Map[String, String] = Map::new()
+  symlinks.set("/home/lin/escape", "/data/station/cloud.json")
+  let stdin_log : Array[(String, String)] = []
+  let stopped_log : Array[String] = []
+  let said_log : Array[(String, String, String)] = []
+  let host = ct_fake_host(files, symlinks, stdin_log, stopped_log, said_log)
+
+  let call = fn(op : String, args_json : String) -> String {
+    let req = "{\"op\":\"" + op + "\",\"context\":{\"workspace\":\"ws-1\",\"user_email\":\"lin@example.com\"},\"args\":" + args_json + "}"
+    base_codec::json_stringify(handle_tools_alpn_request_with(cloud, cfg_full, "gw-1", req, state, host))
+  }
+
+  // 1. exec
+  let r_exec = call("exec", "{\"command\":\"echo hi\"}")
+  ct_assert(r_exec.contains("\"ok\":true") && r_exec.contains("ran:echo hi@/home/lin"), "exec: " + r_exec)
+
+  // 2-5. fs.write, fs.read, fs.stat, fs.list + protected root & symlink refusal
+  let r_write = call("fs.write", "{\"path\":\"note.txt\",\"content_base64\":\"aGVsbG8=\"}")
+  ct_assert(r_write.contains("\"ok\":true") && r_write.contains("\"size\":5"), "fs.write: " + r_write)
+  let r_read = call("fs.read", "{\"path\":\"note.txt\",\"offset\":0,\"length\":10}")
+  ct_assert(r_read.contains("\"content_base64\":\"aGVsbG8=\"") && r_read.contains("\"eof\":true"), "fs.read: " + r_read)
+  let r_stat = call("fs.stat", "{\"path\":\"note.txt\"}")
+  ct_assert(r_stat.contains("\"type\":\"file\"") && r_stat.contains("\"size\":5"), "fs.stat: " + r_stat)
+  let r_list = call("fs.list", "{\"path\":\"/home/lin\"}")
+  ct_assert(r_list.contains("\"name\":\"a.txt\"") && r_list.contains("\"name\":\"z.txt\""), "fs.list: " + r_list)
+  let r_prot = call("fs.read", "{\"path\":\"/data/station/cloud.json\"}")
+  ct_assert(r_prot.contains("\"forbidden\""), "protected direct path must be refused: " + r_prot)
+  let r_sym = call("fs.read", "{\"path\":\"/home/lin/escape\"}")
+  ct_assert(r_sym.contains("\"forbidden\""), "protected symlink escape must be refused: " + r_sym)
+
+  // 6-10. process.start, process.write, process.tail, process.list, process.stop
+  let r_pstart = call("process.start", "{\"command\":\"cat\"}")
+  ct_assert(r_pstart.contains("\"process_id\":\"p1\""), "process.start: " + r_pstart)
+  let r_pwrite = call("process.write", "{\"process_id\":\"p1\",\"data_base64\":\"aGk=\"}")
+  ct_assert(r_pwrite.contains("\"ok\":true") && stdin_log.length() == 1, "process.write: " + r_pwrite)
+  state.append_output("p1", "pong".to_bytes())
+  let r_ptail = call("process.tail", "{\"process_id\":\"p1\",\"since\":0}")
+  ct_assert(r_ptail.contains("\"next\":4") && r_ptail.contains("\"exited\":false"), "process.tail: " + r_ptail)
+  let r_plist = call("process.list", "{}")
+  ct_assert(r_plist.contains("\"process_id\":\"p1\"") && r_plist.contains("\"pid\":4242"), "process.list: " + r_plist)
+  let r_pstop = call("process.stop", "{\"process_id\":\"p1\"}")
+  ct_assert(r_pstop.contains("\"process_id\":\"p1\"") && stopped_log.length() == 1, "process.stop: " + r_pstop)
+
+  // 11. runtime.probe
+  let r_probe = call("runtime.probe", "{}")
+  ct_assert(r_probe.contains("\"kind\":\"claude\"") && r_probe.contains("\"signed_in\":true"), "runtime.probe: " + r_probe)
+
+  // 12-14. session.start, session.say, session.status
+  let r_sstart = call("session.start", "{\"prompt\":\"fix bug\",\"title\":\"Bugfix\"}")
+  ct_assert(r_sstart.contains("\"session\":\"sess-new-1\"") && r_sstart.contains("\"thread\":\"99\""), "session.start: " + r_sstart)
+  let r_ssay = call("session.say", "{\"thread\":\"99\",\"text\":\"follow up\"}")
+  ct_assert(r_ssay.contains("\"ok\":true") && said_log.length() == 1, "session.say: " + r_ssay)
+  let r_sstat = call("session.status", "{\"thread\":\"99\"}")
+  ct_assert(r_sstat.contains("\"state\":\"all_done\"") && r_sstat.contains("\"summary\":\"finished\""), "session.status: " + r_sstat)
+}

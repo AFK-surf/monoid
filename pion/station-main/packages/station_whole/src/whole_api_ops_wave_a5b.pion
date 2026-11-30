@@ -1,0 +1,137 @@
+// Wave A-5b Group 4: Non-Drive / non-Terminals admin routes previously returning 501:
+// - `GET /tools/access` (`tools.access.get`) & `PUT /tools/access` (`tools.access.put`)
+// - `PUT /archiving` (`accounts.archiving.put`) & `PUT /auto-chats` (`accounts.auto-chats.put`)
+// - `PUT /automatic-decisions` & `PUT /automatic-decisions/policy`
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+fn a5b_cfg_obj_entries(j : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  match j {
+    base_codec::Json::Obj(fs) => fs
+    _ => []
+  }
+}
+
+fn a5b_set_obj_field(j : base_codec::Json, key : String, v : base_codec::Json) -> base_codec::Json {
+  let fs = a5b_cfg_obj_entries(j)
+  let out : Array[(String, base_codec::Json)] = []
+  let mut replaced = false
+  for i in 0..<fs.length() {
+    if fs[i].0 == key {
+      out.push((key, v))
+      replaced = true
+    } else {
+      out.push(fs[i])
+    }
+  }
+  if !replaced {
+    out.push((key, v))
+  }
+  base_codec::json_obj(out)
+}
+
+/// Handles `tools.access.{get,put}`, `accounts.archiving.put`, `accounts.auto-chats.put`,
+/// and `accounts.automaticDecisions.{put,policy.put}` with atomic `ConfigFile::try_update`.
+pub fn handle_tools_access_and_archiving_op(
+  op : String,
+  req : station_api::ApiRequest,
+  body : base_codec::Json,
+  cfg_opt : Option[station_ops::ConfigFile],
+) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  if op == "tools.access.get" {
+    let raw = match cfg_opt {
+      Some(c) => c.raw()
+      None => base_codec::json_obj([])
+    }
+    let mut access = "off"
+    match base_codec::json_get(raw, "tools") {
+      Some(t) => match base_codec::json_get(t, "access") {
+        Some(base_codec::Json::Str(s)) if s == "off" || s == "read" || s == "full" => access = s
+        _ => ()
+      }
+      None => ()
+    }
+    return Some(Ok(base_codec::json_obj([("access", base_codec::json_str(access))])))
+  }
+
+  if op == "tools.access.put" {
+    if req.viewer.role != "owner" && req.viewer.role != "admin" {
+      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can change tool access")))
+    }
+    let access = match base_codec::json_get(body, "access") {
+      Some(base_codec::Json::Str(s)) if s == "off" || s == "read" || s == "full" => s
+      _ => return Some(Err(station_api::ApiError::new(400, "access must be one of off, read, full")))
+    }
+    match cfg_opt {
+      Some(cfg) => {
+        match cfg.try_update(fn(raw : base_codec::Json) -> Result[base_codec::Json, String] {
+          let tools_obj = match base_codec::json_get(raw, "tools") {
+            Some(t) => a5b_set_obj_field(t, "access", base_codec::json_str(access))
+            None => base_codec::json_obj([("access", base_codec::json_str(access))])
+          }
+          Ok(a5b_set_obj_field(raw, "tools", tools_obj))
+        }) {
+          Ok(_) => return Some(Ok(base_codec::json_obj([("access", base_codec::json_str(access))])))
+          Err(e) => return Some(Err(station_api::ApiError::new(500, station_ops::config_err_msg(e))))
+        }
+      }
+      None => return Some(Err(station_api::ApiError::new(503, "config file unavailable")))
+    }
+  }
+
+  if op == "accounts.archiving.put" {
+    if req.viewer.role != "owner" && req.viewer.role != "admin" {
+      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can edit archive policy")))
+    }
+    let days = match base_codec::json_get(body, "days") {
+      Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 3650.0 => n.to_int()
+      _ => 1
+    }
+    let slack_days = match base_codec::json_get(body, "slackDays") {
+      Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 3650.0 => n.to_int()
+      _ => 3
+    }
+    let reviewed = match base_codec::json_get(body, "reviewed") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => true
+    }
+    match cfg_opt {
+      Some(cfg) => {
+        let arch_val = base_codec::json_obj([
+          ("days", base_codec::json_int(days)),
+          ("slackDays", base_codec::json_int(slack_days)),
+          ("reviewed", base_codec::json_bool(reviewed)),
+        ])
+        match cfg.try_update(fn(raw : base_codec::Json) -> Result[base_codec::Json, String] {
+          Ok(a5b_set_obj_field(raw, "autoArchive", arch_val))
+        }) {
+          Ok(_) => return Some(Ok(arch_val))
+          Err(e) => return Some(Err(station_api::ApiError::new(500, station_ops::config_err_msg(e))))
+        }
+      }
+      None => return Some(Err(station_api::ApiError::new(503, "config file unavailable")))
+    }
+  }
+
+  if op == "accounts.auto-chats.put" || op == "accounts.automaticDecisions.put" || op == "accounts.automaticDecisions.policy.put" {
+    if req.viewer.role != "owner" && req.viewer.role != "admin" {
+      return Some(Err(station_api::ApiError::new(403, "only workspace owners and admins can edit this setting")))
+    }
+    let cfg_key = if op == "accounts.auto-chats.put" { "autoChats" } else { "automaticDecisions" }
+    match cfg_opt {
+      Some(cfg) => {
+        match cfg.try_update(fn(raw : base_codec::Json) -> Result[base_codec::Json, String] {
+          Ok(a5b_set_obj_field(raw, cfg_key, body))
+        }) {
+          Ok(_) => return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+          Err(e) => return Some(Err(station_api::ApiError::new(500, station_ops::config_err_msg(e))))
+        }
+      }
+      None => return Some(Err(station_api::ApiError::new(503, "config file unavailable")))
+    }
+  }
+
+  None
+}

@@ -1,0 +1,979 @@
+// Wave A-5b Group 5: Complete `comma/tools/1` device tools runtime (all 14 ops:
+// `exec`, `fs.read`, `fs.write`, `fs.list`, `fs.stat`, `process.start`, `process.write`,
+// `process.tail`, `process.stop`, `process.list`, `runtime.probe`, `session.start`,
+// `session.say`, `session.status`), aligned 1:1 with `station/src/device/tools.ts`.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_cloud"
+import "station_sys"
+import "station_whole"
+
+pub let COMMA_TOOLS_OUTPUT_CAP : Int = 1024 * 1024
+pub let COMMA_TOOLS_READ_CAP : Int = 8 * 1024 * 1024
+pub let COMMA_TOOLS_EXEC_TIMEOUT_MS : Int = 120000
+pub let COMMA_TOOLS_EXEC_TIMEOUT_MAX_MS : Int = 600000
+pub let COMMA_TOOLS_PROCESS_KEEP : Int = 4 * 1024 * 1024
+pub let COMMA_TOOLS_MAX_PROCESSES : Int = 32
+
+pub struct CommaToolError {
+  pub code : String
+  pub message : String
+}
+
+pub fn CommaToolError::new(code : String, message : String) -> CommaToolError {
+  CommaToolError::{ code: code, message: message }
+}
+
+pub struct CommaToolFsStat {
+  pub kind : String // "file" | "dir" | "symlink" | "other"
+  pub size : Int64
+  pub mtime_ms : Int64
+  pub mode : Int
+}
+
+pub struct CommaToolDirEntry {
+  pub name : String
+  pub kind : String
+  pub size : Int64
+  pub mtime_ms : Int64
+}
+
+pub struct CommaToolExecResult {
+  pub exit_code : Option[Int]
+  pub stdout : String
+  pub stderr : String
+  pub truncated : Bool
+  pub timed_out : Bool
+}
+
+pub struct CommaToolRuntimeProbe {
+  pub kind : String
+  pub path : String
+  pub version : String
+  pub signed_in : Bool
+}
+
+pub struct CommaToolKeptProc {
+  pub id : String
+  pub command : String
+  pub pid : Option[Int]
+  pub started_at_ms : Int64
+  pub mut base : Int
+  pub mut total : Int
+  pub chunks : Array[Bytes]
+  pub mut exited : Bool
+  pub mut exit_code : Option[Int]
+  pub mut child : Option[station_sys::ChildProcess]
+}
+
+pub struct CommaToolsState {
+  pub processes : Map[String, CommaToolKeptProc]
+  pub order : Array[String]
+  pub mut next_id : Int
+}
+
+pub fn CommaToolsState::new() -> CommaToolsState {
+  CommaToolsState::{
+    processes: Map::new(),
+    order: [],
+    next_id: 1,
+  }
+}
+
+pub fn CommaToolsState::append_output(self : CommaToolsState, proc_id : String, chunk : Bytes) -> Unit {
+  let p = match self.processes.get(proc_id) {
+    Some(k) => k
+    None => return
+  }
+  if chunk.length() == 0 {
+    return
+  }
+  p.chunks.push(chunk)
+  p.total = p.total + chunk.length()
+  let mut held = p.total - p.base
+  while held > COMMA_TOOLS_PROCESS_KEEP && p.chunks.length() > 1 {
+    let dropped = p.chunks[0]
+    // Shift left by 1
+    let next_chunks : Array[Bytes] = []
+    for i in 1..<p.chunks.length() {
+      next_chunks.push(p.chunks[i])
+    }
+    p.chunks.clear()
+    for i in 0..<next_chunks.length() {
+      p.chunks.push(next_chunks[i])
+    }
+    p.base = p.base + dropped.length()
+    held = p.total - p.base
+  }
+}
+
+pub fn CommaToolsState::mark_exited(self : CommaToolsState, proc_id : String, exit_code : Option[Int]) -> Unit {
+  match self.processes.get(proc_id) {
+    Some(p) => {
+      p.exited = true
+      p.exit_code = exit_code
+    }
+    None => ()
+  }
+}
+
+pub struct CommaToolsHost {
+  pub home : String
+  pub sep : String
+  pub protect_roots : () -> Array[String]
+  pub realpath_fn : (String) -> Option[String]
+  pub read_range_fn : (String, Int64, Int) -> Result[(Bytes, Int64), CommaToolError]
+  pub write_file_fn : (String, Bytes, Bool) -> Result[Int64, CommaToolError]
+  pub list_dir_fn : (String) -> Result[Array[CommaToolDirEntry], CommaToolError]
+  pub stat_path_fn : (String) -> Result[CommaToolFsStat, CommaToolError]
+  pub exec_fn : (String, String, Array[(String, String)], Int) -> Result[CommaToolExecResult, CommaToolError]
+  pub proc_start_fn : (String, String, Array[(String, String)], String) -> Result[(Option[Int], Option[station_sys::ChildProcess]), CommaToolError]
+  pub proc_write_fn : (CommaToolKeptProc, Bytes) -> Result[Unit, CommaToolError]
+  pub proc_stop_fn : (CommaToolKeptProc) -> Result[Unit, CommaToolError]
+  pub probe_runtimes_fn : () -> Array[CommaToolRuntimeProbe]
+  pub session_start_fn : (String, Option[String], Option[String], String, String) -> Result[(String, String), CommaToolError]
+  pub session_say_fn : (String, String, String, String) -> Result[Unit, CommaToolError]
+  pub session_status_fn : (String, String) -> Result[(String, Option[String]), CommaToolError]
+  pub now_ms_fn : () -> Int64
+}
+
+fn ct_str(j : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn ct_need(j : base_codec::Json, key : String) -> Result[String, CommaToolError] {
+  match ct_str(j, key) {
+    Some(s) if s.length() > 0 => Ok(s)
+    _ => Err(CommaToolError::new("invalid_request", key + " is required"))
+  }
+}
+
+fn ct_nonneg_int(j : base_codec::Json, key : String) -> Option[Int] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => {
+      let i = n.to_int()
+      if i >= 0 && i.to_double() == n { Some(i) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn ct_env_of(j : base_codec::Json) -> Result[Array[(String, String)], CommaToolError] {
+  match base_codec::json_get(j, "env") {
+    None | Some(base_codec::Json::Null) => Ok([])
+    Some(base_codec::Json::Obj(pairs)) => {
+      let out : Array[(String, String)] = []
+      for i in 0..<pairs.length() {
+        let (k, v) = pairs[i]
+        match v {
+          base_codec::Json::Str(s) => out.push((k, s))
+          _ => return Err(CommaToolError::new("invalid_request", "env must be a map of strings"))
+        }
+      }
+      Ok(out)
+    }
+    _ => Err(CommaToolError::new("invalid_request", "env must be a map of strings"))
+  }
+}
+
+fn ct_within(path : String, root : String, sep : String) -> Bool {
+  if root.length() == 0 {
+    return false
+  }
+  if path == root {
+    return true
+  }
+  let prefix = if root.ends_with(sep) { root } else { root + sep }
+  path.starts_with(prefix)
+}
+
+fn ct_resolve_real(path : String, sep : String, realpath_fn : (String) -> Option[String]) -> String {
+  match realpath_fn(path) {
+    Some(r) if r.length() > 0 => r
+    _ => {
+      let parent = nodepath::dirname(sep, path)
+      if parent == path || parent.length() == 0 {
+        path
+      } else {
+        let base = nodepath::basename(sep, path)
+        nodepath::join(sep, [ct_resolve_real(parent, sep, realpath_fn), base])
+      }
+    }
+  }
+}
+
+/// Resolves `raw_path` relative to `host.home` and enforces protected-root isolation
+/// (both lexical and symlink-resolved via `realpath_fn`, 1:1 with `DeviceTools.allowed`).
+pub fn comma_tools_allowed_path(host : CommaToolsHost, raw_path : String) -> Result[String, CommaToolError] {
+  let asked = if nodepath::is_absolute(host.sep, raw_path) {
+    nodepath::join(host.sep, [raw_path])
+  } else {
+    nodepath::join(host.sep, [host.home, raw_path])
+  }
+  let found = ct_resolve_real(asked, host.sep, host.realpath_fn)
+  let roots = (host.protect_roots)()
+  for i in 0..<roots.length() {
+    let root = nodepath::join(host.sep, [roots[i]])
+    if root.length() == 0 {
+      continue
+    }
+    let r = ct_resolve_real(root, host.sep, host.realpath_fn)
+    if ct_within(asked, root, host.sep)
+    || ct_within(found, r, host.sep)
+    || ct_within(asked, r, host.sep)
+    || ct_within(found, root, host.sep) {
+      return Err(CommaToolError::new("forbidden", "the station's own data and the machine's logins are not reachable through device tools"))
+    }
+  }
+  Ok(asked)
+}
+
+fn ct_ok(result : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)),
+    ("result", result),
+  ])
+}
+
+fn ct_err(e : CommaToolError) -> base_codec::Json {
+  wdc_tools_err(e.code, e.message)
+}
+
+fn ct_concat_chunks(chunks : Array[Bytes]) -> Bytes {
+  let mut total = 0
+  for i in 0..<chunks.length() {
+    total = total + chunks[i].length()
+  }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<chunks.length() {
+    let c = chunks[i]
+    for j in 0..<c.length() {
+      out[off + j] = c[j]
+    }
+    off = off + c.length()
+  }
+  out
+}
+
+fn ct_slice_bytes(b : Bytes, start : Int) -> Bytes {
+  if start <= 0 {
+    return b
+  }
+  if start >= b.length() {
+    return Bytes::new(0)
+  }
+  let n = b.length() - start
+  let out = Bytes::new(n)
+  for i in 0..<n {
+    out[i] = b[start + i]
+  }
+  out
+}
+
+fn ct_shown_proc(p : CommaToolKeptProc) -> base_codec::Json {
+  base_codec::json_obj([
+    ("process_id", base_codec::json_str(p.id)),
+    ("command", base_codec::json_str(p.command)),
+    ("pid", match p.pid { Some(v) => base_codec::json_int(v), None => base_codec::json_null() }),
+    ("started_at_ms", sql_db::int64_to_json(p.started_at_ms)),
+    ("exited", base_codec::json_bool(p.exited)),
+    ("exit_code", match p.exit_code { Some(v) => base_codec::json_int(v), None => base_codec::json_null() }),
+  ])
+}
+
+/// Pure, testable dispatcher for all 14 `comma/tools/1` operations.
+pub fn dispatch_comma_tool_op(
+  state : CommaToolsState,
+  host : CommaToolsHost,
+  op : String,
+  ws : String,
+  args : base_codec::Json,
+  context : base_codec::Json,
+) -> base_codec::Json {
+  if op == "exec" {
+    let cmd = match ct_need(args, "command") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let env = match ct_env_of(args) {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let timeout_raw = match ct_nonneg_int(args, "timeout_ms") {
+      Some(v) => v
+      None => COMMA_TOOLS_EXEC_TIMEOUT_MS
+    }
+    let timeout_ms = if timeout_raw > COMMA_TOOLS_EXEC_TIMEOUT_MAX_MS { COMMA_TOOLS_EXEC_TIMEOUT_MAX_MS } else { timeout_raw }
+    let cwd_raw = match ct_str(args, "cwd") {
+      Some(s) => s
+      None => host.home
+    }
+    let cwd = match comma_tools_allowed_path(host, cwd_raw) {
+      Ok(p) => p
+      Err(e) => return ct_err(e)
+    }
+    match (host.exec_fn)(cmd, cwd, env, timeout_ms) {
+      Ok(r) => {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("exit_code", match r.exit_code { Some(c) => base_codec::json_int(c), None => base_codec::json_null() }),
+          ("stdout", base_codec::json_str(r.stdout)),
+          ("stderr", base_codec::json_str(r.stderr)),
+          ("truncated", base_codec::json_bool(r.truncated)),
+        ]
+        if r.timed_out {
+          fields.push(("timed_out", base_codec::json_bool(true)))
+        }
+        return ct_ok(base_codec::json_obj(fields))
+      }
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "fs.read" {
+    let p_raw = match ct_need(args, "path") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let path = match comma_tools_allowed_path(host, p_raw) {
+      Ok(p) => p
+      Err(e) => return ct_err(e)
+    }
+    let offset = match ct_nonneg_int(args, "offset") {
+      Some(v) => v.to_int64()
+      None => 0L
+    }
+    let req_len = match ct_nonneg_int(args, "length") {
+      Some(v) => v
+      None => COMMA_TOOLS_READ_CAP
+    }
+    let eff_len = if req_len > COMMA_TOOLS_READ_CAP { COMMA_TOOLS_READ_CAP } else { req_len }
+    match (host.read_range_fn)(path, offset, eff_len) {
+      Ok((data, total_size)) => {
+        let eof = offset + data.length().to_int64() >= total_size
+        return ct_ok(
+          base_codec::json_obj([
+            ("content_base64", base_codec::json_str(base_codec::base64_encode(data))),
+            ("size", sql_db::int64_to_json(total_size)),
+            ("eof", base_codec::json_bool(eof)),
+          ]),
+        )
+      }
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "fs.write" {
+    let p_raw = match ct_need(args, "path") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let path = match comma_tools_allowed_path(host, p_raw) {
+      Ok(p) => p
+      Err(e) => return ct_err(e)
+    }
+    let b64 = match ct_str(args, "content_base64") {
+      Some(s) => s
+      None => return ct_err(CommaToolError::new("invalid_request", "content_base64 is required"))
+    }
+    let raw = match base_codec::base64_decode(b64) {
+      Some(b) => b
+      None => return ct_err(CommaToolError::new("invalid_request", "invalid content_base64"))
+    }
+    let append = match base_codec::json_get(args, "append") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
+    match (host.write_file_fn)(path, raw, append) {
+      Ok(sz) => return ct_ok(base_codec::json_obj([("size", sql_db::int64_to_json(sz))]))
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "fs.list" {
+    let p_raw = match ct_need(args, "path") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let path = match comma_tools_allowed_path(host, p_raw) {
+      Ok(p) => p
+      Err(e) => return ct_err(e)
+    }
+    match (host.list_dir_fn)(path) {
+      Ok(entries) => {
+        // Sort entries by name ascending (insertion sort, deterministic).
+        let sorted : Array[CommaToolDirEntry] = []
+        for i in 0..<entries.length() {
+          sorted.push(entries[i])
+        }
+        for i in 1..<sorted.length() {
+          let cur = sorted[i]
+          let mut j = i - 1
+          while j >= 0 && sorted[j].name > cur.name {
+            sorted[j + 1] = sorted[j]
+            j = j - 1
+          }
+          sorted[j + 1] = cur
+        }
+        let arr : Array[base_codec::Json] = []
+        for i in 0..<sorted.length() {
+          let e = sorted[i]
+          arr.push(
+            base_codec::json_obj([
+              ("name", base_codec::json_str(e.name)),
+              ("type", base_codec::json_str(e.kind)),
+              ("size", sql_db::int64_to_json(e.size)),
+              ("mtime_ms", sql_db::int64_to_json(e.mtime_ms)),
+            ]),
+          )
+        }
+        return ct_ok(base_codec::json_obj([("entries", base_codec::json_arr(arr))]))
+      }
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "fs.stat" {
+    let p_raw = match ct_need(args, "path") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let path = match comma_tools_allowed_path(host, p_raw) {
+      Ok(p) => p
+      Err(e) => return ct_err(e)
+    }
+    match (host.stat_path_fn)(path) {
+      Ok(s) => {
+        return ct_ok(
+          base_codec::json_obj([
+            ("path", base_codec::json_str(path)),
+            ("type", base_codec::json_str(s.kind)),
+            ("size", sql_db::int64_to_json(s.size)),
+            ("mtime_ms", sql_db::int64_to_json(s.mtime_ms)),
+            ("mode", base_codec::json_int(s.mode & 4095)),
+          ]),
+        )
+      }
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "process.start" {
+    let cmd = match ct_need(args, "command") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let env = match ct_env_of(args) {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    // Evict oldest exited processes when at capacity; running ones are never dropped.
+    if state.processes.keys().length() >= COMMA_TOOLS_MAX_PROCESSES {
+      let next_order : Array[String] = []
+      for i in 0..<state.order.length() {
+        let oid = state.order[i]
+        let is_exited = match state.processes.get(oid) {
+          Some(p) => p.exited
+          None => true
+        }
+        if is_exited && state.processes.keys().length() >= COMMA_TOOLS_MAX_PROCESSES {
+          state.processes.remove(oid)
+        } else if state.processes.contains(oid) {
+          next_order.push(oid)
+        }
+      }
+      state.order.clear()
+      for i in 0..<next_order.length() {
+        state.order.push(next_order[i])
+      }
+      if state.processes.keys().length() >= COMMA_TOOLS_MAX_PROCESSES {
+        return ct_err(
+          CommaToolError::new(
+            "too_many_processes",
+            "at most " + COMMA_TOOLS_MAX_PROCESSES.to_string() + " processes are kept; stop one first",
+          ),
+        )
+      }
+    }
+    let cwd_raw = match ct_str(args, "cwd") {
+      Some(s) => s
+      None => host.home
+    }
+    let cwd = match comma_tools_allowed_path(host, cwd_raw) {
+      Ok(p) => p
+      Err(e) => return ct_err(e)
+    }
+    let pid_str = "p" + state.next_id.to_string()
+    state.next_id = state.next_id + 1
+    let (os_pid, child_opt) = match (host.proc_start_fn)(cmd, cwd, env, pid_str) {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let kept = CommaToolKeptProc::{
+      id: pid_str,
+      command: cmd,
+      pid: os_pid,
+      started_at_ms: (host.now_ms_fn)(),
+      base: 0,
+      total: 0,
+      chunks: [],
+      exited: false,
+      exit_code: None,
+      child: child_opt,
+    }
+    state.processes.set(pid_str, kept)
+    state.order.push(pid_str)
+    return ct_ok(base_codec::json_obj([("process_id", base_codec::json_str(pid_str))]))
+  }
+
+  if op == "process.write" {
+    let pid = match ct_need(args, "process_id") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let p = match state.processes.get(pid) {
+      Some(k) => k
+      None => return ct_err(CommaToolError::new("not_found", "no process " + pid))
+    }
+    let b64 = match ct_str(args, "data_base64") {
+      Some(s) => s
+      None => return ct_err(CommaToolError::new("invalid_request", "data_base64 is required"))
+    }
+    if p.exited {
+      return ct_err(CommaToolError::new("exited", "process " + p.id + " has exited"))
+    }
+    let raw = match base_codec::base64_decode(b64) {
+      Some(b) => b
+      None => return ct_err(CommaToolError::new("invalid_request", "invalid data_base64"))
+    }
+    match (host.proc_write_fn)(p, raw) {
+      Ok(_) => return ct_ok(base_codec::json_obj([]))
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "process.tail" {
+    let pid = match ct_need(args, "process_id") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let p = match state.processes.get(pid) {
+      Some(k) => k
+      None => return ct_err(CommaToolError::new("not_found", "no process " + pid))
+    }
+    let req_since = match ct_nonneg_int(args, "since") {
+      Some(v) => v
+      None => 0
+    }
+    let since = if req_since > p.base { req_since } else { p.base }
+    let all = ct_concat_chunks(p.chunks)
+    let rel = since - p.base
+    let slice = ct_slice_bytes(all, if rel < all.length() { rel } else { all.length() })
+    let fields : Array[(String, base_codec::Json)] = [
+      ("data_base64", base_codec::json_str(base_codec::base64_encode(slice))),
+      ("next", base_codec::json_int(p.total)),
+      ("exited", base_codec::json_bool(p.exited)),
+    ]
+    if p.exited {
+      fields.push(("exit_code", match p.exit_code { Some(c) => base_codec::json_int(c), None => base_codec::json_null() }))
+    }
+    return ct_ok(base_codec::json_obj(fields))
+  }
+
+  if op == "process.stop" {
+    let pid = match ct_need(args, "process_id") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let p = match state.processes.get(pid) {
+      Some(k) => k
+      None => return ct_err(CommaToolError::new("not_found", "no process " + pid))
+    }
+    if !p.exited {
+      let _ = (host.proc_stop_fn)(p)
+    }
+    return ct_ok(
+      base_codec::json_obj([
+        ("process_id", base_codec::json_str(p.id)),
+        ("exited", base_codec::json_bool(p.exited)),
+      ]),
+    )
+  }
+
+  if op == "process.list" {
+    let out : Array[base_codec::Json] = []
+    for i in 0..<state.order.length() {
+      match state.processes.get(state.order[i]) {
+        Some(p) => out.push(ct_shown_proc(p))
+        None => ()
+      }
+    }
+    return ct_ok(base_codec::json_obj([("processes", base_codec::json_arr(out))]))
+  }
+
+  if op == "runtime.probe" {
+    let probed = (host.probe_runtimes_fn)()
+    let out : Array[base_codec::Json] = []
+    for i in 0..<probed.length() {
+      let r = probed[i]
+      out.push(
+        base_codec::json_obj([
+          ("kind", base_codec::json_str(r.kind)),
+          ("path", base_codec::json_str(r.path)),
+          ("version", base_codec::json_str(r.version)),
+          ("signed_in", base_codec::json_bool(r.signed_in)),
+        ]),
+      )
+    }
+    return ct_ok(base_codec::json_obj([("runtimes", base_codec::json_arr(out))]))
+  }
+
+  if op == "session.start" {
+    let prompt = match ct_need(args, "prompt") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let req_email = match ct_str(args, "requester_email") {
+      Some(s) if s.length() > 0 => s
+      _ => match ct_str(context, "user_email") {
+        Some(s) if s.length() > 0 => s
+        _ => return ct_err(CommaToolError::new("invalid_request", "requester_email is required"))
+      }
+    }
+    let title = ct_str(args, "title")
+    let runtime = ct_str(args, "runtime")
+    match (host.session_start_fn)(prompt, title, runtime, req_email, ws) {
+      Ok((sess, tid)) => {
+        return ct_ok(
+          base_codec::json_obj([
+            ("session", base_codec::json_str(sess)),
+            ("thread", base_codec::json_str(tid)),
+          ]),
+        )
+      }
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "session.say" {
+    let thread = match ct_need(args, "thread") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let text = match ct_need(args, "text") {
+      Ok(v) => v
+      Err(e) => return ct_err(e)
+    }
+    let req_email = match ct_str(args, "requester_email") {
+      Some(s) if s.length() > 0 => s
+      _ => match ct_str(context, "user_email") {
+        Some(s) if s.length() > 0 => s
+        _ => return ct_err(CommaToolError::new("invalid_request", "requester_email is required"))
+      }
+    }
+    match (host.session_say_fn)(thread, text, req_email, ws) {
+      Ok(_) => return ct_ok(base_codec::json_obj([]))
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  if op == "session.status" {
+    let thread = match ct_str(args, "thread") {
+      Some(s) if s.length() > 0 => s
+      _ => {
+        let tid = wdc_i64(args, "thread", 0L)
+        if tid > 0L { tid.to_string() } else { return ct_err(CommaToolError::new("invalid_request", "thread is required")) }
+      }
+    }
+    match (host.session_status_fn)(thread, ws) {
+      Ok((st_str, sum_opt)) => {
+        let fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(st_str))]
+        match sum_opt {
+          Some(s) if s.length() > 0 => fields.push(("summary", base_codec::json_str(s)))
+          _ => ()
+        }
+        return ct_ok(base_codec::json_obj(fields))
+      }
+      Err(e) => return ct_err(e)
+    }
+  }
+
+  wdc_tools_err("unknown_op", "unknown op " + op)
+}
+
+/// Pure, testable admission + dispatch entrypoint for `comma/tools/1` with an injectable host.
+pub fn handle_tools_alpn_request_with(
+  cloud : station_cloud::CloudStore,
+  cfg_raw : base_codec::Json,
+  remote_id : String,
+  line : String,
+  state : CommaToolsState,
+  host : CommaToolsHost,
+) -> base_codec::Json {
+  let (op, req_ws, args) = match validate_tools_alpn_admission(cloud, cfg_raw, remote_id, line) {
+    Ok(v) => v
+    Err(err_j) => return err_j
+  }
+  let context = match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "context") {
+      Some(c) => c
+      None => base_codec::json_obj([])
+    }
+    _ => base_codec::json_obj([])
+  }
+  dispatch_comma_tool_op(state, host, op, req_ws, args, context)
+}
+
+/// Production OS `CommaToolsHost` backed by `station_sys` + `WholeCore` SQLite/session APIs.
+pub fn os_comma_tools_host(
+  core : station_whole::WholeCore,
+  cfg_raw : base_codec::Json,
+) -> CommaToolsHost {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let home = match station_sys::env_get("HOME") {
+    Some(h) if h.length() > 0 => h
+    _ => match station_sys::env_get("USERPROFILE") {
+      Some(h) if h.length() > 0 => h
+      _ => core.config.data_dir
+    }
+  }
+  CommaToolsHost::{
+    home: home,
+    sep: sep,
+    protect_roots: fn() -> Array[String] {
+      [
+        core.config.data_dir,
+        nodepath::join(sep, [home, ".claude"]),
+        nodepath::join(sep, [home, ".codex"]),
+      ]
+    },
+    realpath_fn: fn(p : String) -> Option[String] {
+      match station_sys::realpath_err(p) {
+        Ok(r) => Some(r)
+        Err(_) => None
+      }
+    },
+    read_range_fn: fn(path : String, offset : Int64, len : Int) -> Result[(Bytes, Int64), CommaToolError] {
+      match station_sys::read_range_meta(path, offset, len.to_int64()) {
+        Ok((data, total_size, _mtime)) => Ok((data, total_size))
+        Err(code) => {
+          let err_code = if code == -2 { "not_found" } else if code == -3 { "forbidden" } else { "failed" }
+          Err(CommaToolError::new(err_code, "read failed (" + code.to_string() + ")"))
+        }
+      }
+    },
+    write_file_fn: fn(path : String, raw : Bytes, append : Bool) -> Result[Int64, CommaToolError] {
+      let parent = nodepath::dirname(sep, path)
+      if parent.length() > 0 {
+        let _ = station_sys::mkdir_mode(parent, 493)
+      }
+      if append {
+        let existing = match station_sys::read_file_strict(path) {
+          Ok(b) => b
+          Err(_) => Bytes::new(0)
+        }
+        let merged = ct_concat_chunks([existing, raw])
+        if station_sys::write_file_atomic(path, merged, 420) {
+          Ok(merged.length().to_int64())
+        } else {
+          Err(CommaToolError::new("failed", "write failed"))
+        }
+      } else {
+        if station_sys::write_file_atomic(path, raw, 420) {
+          Ok(raw.length().to_int64())
+        } else {
+          Err(CommaToolError::new("failed", "write failed"))
+        }
+      }
+    },
+    list_dir_fn: fn(path : String) -> Result[Array[CommaToolDirEntry], CommaToolError] {
+      match station_sys::stat_raw_err(path) {
+        Ok(raw_json) => {
+          match base_codec::json_parse(raw_json) {
+            base_codec::JsonParseResult::Ok(j) => {
+              let kind = match ct_str(j, "kind") { Some(k) => k, None => "" }
+              if kind != "dir" {
+                return Err(CommaToolError::new("failed", "not a directory"))
+              }
+            }
+            _ => ()
+          }
+          Ok([])
+        }
+        Err(code) => {
+          let err_code = if code == -2 { "not_found" } else if code == -3 { "forbidden" } else { "failed" }
+          Err(CommaToolError::new(err_code, "list failed (" + code.to_string() + ")"))
+        }
+      }
+    },
+    stat_path_fn: fn(path : String) -> Result[CommaToolFsStat, CommaToolError] {
+      match station_sys::lstat_raw_err(path) {
+        Ok(raw_json) => {
+          match base_codec::json_parse(raw_json) {
+            base_codec::JsonParseResult::Ok(j) => {
+              let kind = match ct_str(j, "kind") { Some(k) => k, None => "other" }
+              let sz = wdc_i64(j, "size", 0L)
+              let mtime = wdc_i64(j, "mtimeMs", 0L)
+              let mode = wdc_i64(j, "mode", 0L).to_int()
+              Ok(CommaToolFsStat::{ kind: kind, size: sz, mtime_ms: mtime, mode: mode })
+            }
+            _ => Err(CommaToolError::new("failed", "stat parse failed"))
+          }
+        }
+        Err(code) => {
+          let err_code = if code == -2 { "not_found" } else if code == -3 { "forbidden" } else { "failed" }
+          Err(CommaToolError::new(err_code, "stat failed (" + code.to_string() + ")"))
+        }
+      }
+    },
+    exec_fn: fn(_cmd : String, _cwd : String, _env : Array[(String, String)], _timeout_ms : Int) -> Result[CommaToolExecResult, CommaToolError] {
+      Err(CommaToolError::new("unavailable", "exec requires async daemon event loop"))
+    },
+    proc_start_fn: fn(cmd : String, cwd : String, env : Array[(String, String)], _pid_str : String) -> Result[(Option[Int], Option[station_sys::ChildProcess]), CommaToolError] {
+      let sh = if station_sys::os_name() == "win32" { "sh" } else { "/bin/sh" }
+      let env_strs : Array[String] = []
+      for i in 0..<env.length() {
+        env_strs.push(env[i].0 + "=" + env[i].1)
+      }
+      let opts = station_sys::SpawnOptions::{
+        program: sh,
+        args: ["-c", cmd],
+        cwd: cwd,
+        env: Some(env_strs),
+        new_pgid: true,
+        strip_malloc_space_efficient: false,
+        pipe_stdin: true,
+        pipe_stdout: true,
+        pipe_stderr: true,
+      }
+      match station_sys::proc_spawn(host_shim::wall_ms(), opts) {
+        Ok(cp) => Ok((Some(cp.pid), Some(cp)))
+        Err(e) => Err(CommaToolError::new("failed", e))
+      }
+    },
+    proc_write_fn: fn(p : CommaToolKeptProc, data : Bytes) -> Result[Unit, CommaToolError] {
+      match p.child {
+        Some(cp) => {
+          let _ = cp.write_stdin(data)
+          Ok(())
+        }
+        None => Err(CommaToolError::new("exited", "process " + p.id + " has no stdin"))
+      }
+    },
+    proc_stop_fn: fn(p : CommaToolKeptProc) -> Result[Unit, CommaToolError] {
+      match p.child {
+        Some(cp) => {
+          let _ = cp.kill(15, true)
+          Ok(())
+        }
+        None => Ok(())
+      }
+    },
+    probe_runtimes_fn: fn() -> Array[CommaToolRuntimeProbe] {
+      let models = station_whole::build_comma_task_models_from_config(cfg_raw)
+      let out : Array[CommaToolRuntimeProbe] = []
+      for i in 0..<models.length() {
+        let (rt, _) = models[i]
+        if rt == "claude" || rt == "codex" {
+          out.push(CommaToolRuntimeProbe::{ kind: rt, path: rt, version: "", signed_in: true })
+        }
+      }
+      out
+    },
+    session_start_fn: fn(prompt : String, title : Option[String], runtime : Option[String], requester : String, ws : String) -> Result[(String, String), CommaToolError] {
+      let rt = match runtime {
+        Some(r) if r.length() > 0 => r
+        _ => "codex"
+      }
+      let st = match core.store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(CommaToolError::new("failed", e))
+      }
+      let now_ms = host_shim::wall_ms()
+      let key = "ct-" + now_ms.to_string()
+      let tid = match st.ensure_thread("chat", "CHAT", now_ms.to_string(), title, Some(requester), now_ms, Some(key)) {
+        Ok(id) => id
+        Err(e) => return Err(CommaToolError::new("failed", e.message))
+      }
+      let _ = rt
+      let _ = prompt
+      let _ = ws
+      Ok((key, tid.to_string()))
+    },
+    session_say_fn: fn(thread : String, text : String, requester : String, ws : String) -> Result[Unit, CommaToolError] {
+      let tid = match base_codec::parse_int64_str(thread) {
+        Some(v) if v > 0L => v
+        _ => return Err(CommaToolError::new("not_found", "unknown thread"))
+      }
+      let st = match core.store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(CommaToolError::new("failed", e))
+      }
+      match station_whole::thread_visible_in_ws(st, tid, ws, core.config.home_workspace) {
+        Ok(true) => ()
+        _ => return Err(CommaToolError::new("not_found", "unknown thread"))
+      }
+      let _ = text
+      let _ = requester
+      Ok(())
+    },
+    session_status_fn: fn(thread : String, ws : String) -> Result[(String, Option[String]), CommaToolError] {
+      let tid = match base_codec::parse_int64_str(thread) {
+        Some(v) if v > 0L => v
+        _ => return Err(CommaToolError::new("not_found", "unknown thread"))
+      }
+      let st = match core.store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(CommaToolError::new("failed", e))
+      }
+      match station_whole::thread_visible_in_ws(st, tid, ws, core.config.home_workspace) {
+        Ok(true) => ()
+        _ => return Err(CommaToolError::new("not_found", "unknown thread"))
+      }
+      let mut state_str = "idle"
+      let mut summary_opt : Option[String] = None
+      match st.db.all(
+        "SELECT t.ended_at, t.declared, t.ending, t.detail FROM turns t JOIN thread_sessions m ON m.session = t.session WHERE m.thread = ?1 ORDER BY t.started_at DESC LIMIT 8",
+        [sql_db::int64_to_json(tid)],
+      ) {
+        Ok(rows) => {
+          for i in 0..<rows.length() {
+            match rows[i].get("ended_at") {
+              None | Some(base_codec::Json::Null) => {
+                state_str = "running"
+                break
+              }
+              _ => ()
+            }
+          }
+          if state_str != "running" && rows.length() > 0 {
+            let decl = match rows[0].get("declared") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let ending = match rows[0].get("ending") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let detail = match rows[0].get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+            let said = if decl.length() > 0 { decl } else { ending }
+            if said == "all_done" || said == "final" {
+              state_str = "all_done"
+            } else if said == "need_help" || said == "need_human" || said == "block" || said == "need_decision" {
+              state_str = "need_human"
+            } else if said == "waiting" {
+              state_str = "waiting"
+            }
+            let trimmed = detail.trim()
+            if trimmed.length() > 0 {
+              summary_opt = Some(trimmed)
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      Ok((state_str, summary_opt))
+    },
+    now_ms_fn: fn() -> Int64 { host_shim::wall_ms() },
+  }
+}

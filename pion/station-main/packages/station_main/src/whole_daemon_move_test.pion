@@ -1,0 +1,173 @@
+// Wave A-5b Group 4 tests for `station_move` executor, `/move` HTTP routes + pagination,
+// and remote keeper `PeerPlace` restore.
+
+import "base_codec"
+import "station_api"
+import "station_replica"
+
+fn mv_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_move_test failed: " + msg)
+  }
+}
+
+test "wave_a5b_g4_station_move_executor_and_http_pagination" {
+  let rpc_log : Array[(String, String)] = []
+  let exec = DaemonMoveExecutor::new(fn(target : String, _ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = match base_codec::json_get(req, "method") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    rpc_log.push((target, m))
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  })
+  let items_fn = fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
+    let out : Array[station_replica::MoveItem] = []
+    for i in 1..<6 {
+      out.push(station_replica::MoveItem::{
+        module_id: "chats",
+        id: "chat-" + i.to_string(),
+        label: "Chat " + i.to_string(),
+        needs: [],
+        cannot: None,
+        again: false,
+        size: Some(1024L),
+        leaves: None,
+      })
+    }
+    Ok(out)
+  }
+  let sched = match build_daemon_move_scheduler_with_executor(items_fn, exec) {
+    Some(s) => s
+    None => panic("failed to build move scheduler")
+  }
+  let owner = station_api::Viewer::{
+    email: "lin@example.com",
+    sub: "sub-lin",
+    name: "Lin",
+    role: "owner",
+    workspace: "ws-1",
+    home: true,
+    device: Some("dev-1"),
+    lock_base: None,
+    lock_proof: None,
+  }
+  let member = station_api::Viewer::{
+    email: "bob@example.com",
+    sub: "sub-bob",
+    name: "Bob",
+    role: "member",
+    workspace: "ws-1",
+    home: true,
+    device: Some("dev-2"),
+    lock_base: None,
+    lock_proof: None,
+  }
+
+  // 1. GET /move pagination: limit=2 returns chat-1, chat-2 and more="chat-2".
+  let q1 : Map[String, String] = Map::new()
+  q1.set("to", "st-b")
+  q1.set("module", "chats")
+  q1.set("limit", "2")
+  match handle_move_http_request(sched, "st-a", "GET", "/move", q1, Bytes::new(0), owner) {
+    Some((200, j)) => {
+      let s = base_codec::json_stringify(j)
+      mv_assert(s.contains("\"total\":5") && s.contains("\"more\":\"chat-2\""), "page 1: " + s)
+    }
+    _ => mv_assert(false, "GET /move page 1 failed")
+  }
+  // 2. GET /move page 2 with after=chat-2 returns chat-3, chat-4 and more="chat-4".
+  let q2 : Map[String, String] = Map::new()
+  q2.set("to", "st-b")
+  q2.set("module", "chats")
+  q2.set("after", "chat-2")
+  q2.set("limit", "2")
+  match handle_move_http_request(sched, "st-a", "GET", "/move", q2, Bytes::new(0), owner) {
+    Some((200, j)) => {
+      let s = base_codec::json_stringify(j)
+      mv_assert(s.contains("\"id\":\"chat-3\"") && s.contains("\"more\":\"chat-4\""), "page 2: " + s)
+    }
+    _ => mv_assert(false, "GET /move page 2 failed")
+  }
+
+  // 3. Non-manager POST /move -> 403; self target -> 400.
+  match handle_move_http_request(sched, "st-a", "POST", "/move", Map::new(), "{\"to\":\"st-b\",\"module\":\"chats\",\"item\":\"chat-1\"}".to_bytes(), member) {
+    Some((403, _)) => ()
+    _ => mv_assert(false, "member POST /move must return 403")
+  }
+  match handle_move_http_request(sched, "st-a", "POST", "/move", Map::new(), "{\"to\":\"st-a\",\"module\":\"chats\",\"item\":\"chat-1\"}".to_bytes(), owner) {
+    Some((400, _)) => ()
+    _ => mv_assert(false, "self target POST /move must return 400")
+  }
+
+  // 4. Owner POST /move executes handover.begin -> 202, state transitions to "there".
+  match handle_move_http_request(sched, "st-a", "POST", "/move", Map::new(), "{\"to\":\"st-b\",\"module\":\"chats\",\"item\":\"chat-1\"}".to_bytes(), owner) {
+    Some((202, j)) => mv_assert(base_codec::json_stringify(j).contains("\"done\":1"), "POST /move result")
+    _ => mv_assert(false, "owner POST /move must return 202")
+  }
+  mv_assert(rpc_log.length() == 1 && rpc_log[0].0 == "st-b" && rpc_log[0].1 == "handover.begin", "expected handover.begin RPC")
+
+  // 5. Owner POST /move/back executes move.back -> 202.
+  match handle_move_http_request(sched, "st-a", "POST", "/move/back", Map::new(), "{\"from\":\"st-b\",\"module\":\"chats\",\"item\":\"chat-1\"}".to_bytes(), owner) {
+    Some((202, j)) => mv_assert(base_codec::json_stringify(j).contains("\"done\":1"), "POST /move/back result")
+    _ => mv_assert(false, "owner POST /move/back must return 202")
+  }
+  mv_assert(rpc_log.length() == 2 && rpc_log[1].1 == "move.back", "expected move.back RPC")
+
+  // 6. Owner POST /move/stop -> 200 { stopping: true }.
+  match handle_move_http_request(sched, "st-a", "POST", "/move/stop", Map::new(), Bytes::new(0), owner) {
+    Some((200, j)) => mv_assert(base_codec::json_stringify(j).contains("\"stopping\":true"), "POST /move/stop")
+    _ => mv_assert(false, "POST /move/stop must return 200")
+  }
+}
+
+test "wave_a5b_g4_remote_keeper_peer_place_restore" {
+  let held_json = base_codec::json_obj([
+    (
+      "gens",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("gen", base_codec::json_str("g-1700000000000")),
+          (
+            "head",
+            base_codec::json_obj([
+              ("v", base_codec::json_int(1)),
+              ("origin", base_codec::json_str("st-orig")),
+              ("workspace", base_codec::json_str("ws-1")),
+              ("gen", base_codec::json_str("g-1700000000000")),
+              ("name", base_codec::json_str("orig-box")),
+              ("dataDir", base_codec::json_str("/data")),
+              ("made", base_codec::json_int64(1700000000000L)),
+              ("to", base_codec::json_int64(5L)),
+              ("batches", base_codec::json_arr([])),
+              ("files", base_codec::json_obj([])),
+              ("chats", base_codec::json_int(1)),
+              ("messages", base_codec::json_int(5)),
+              ("bytes", base_codec::json_int64(100L)),
+              ("runs", base_codec::json_arr([])),
+            ]),
+          ),
+          ("batches", base_codec::json_arr([base_codec::json_str("b1.bin")])),
+          ("files", base_codec::json_arr([base_codec::json_str("f1.bin")])),
+        ]),
+      ]),
+    ),
+  ])
+  let port = build_peer_place_port("peer-keeper", "ws-1", fn(_peer : String, _ws : String, req : base_codec::Json) -> Result[(base_codec::Json, Option[Bytes]), String] {
+    let m = match base_codec::json_get(req, "method") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    if m == "replica.held" {
+      Ok((held_json, None))
+    } else if m == "replica.get" {
+      let p = match base_codec::json_get(req, "path") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      Ok((base_codec::json_obj([]), Some(("BLOB:" + p).to_bytes())))
+    } else {
+      Err("unexpected rpc " + m)
+    }
+  })
+  match restore_from_peer_place(port, "st-orig", "ws-1") {
+    Ok(res) => {
+      mv_assert(res.gen == "g-1700000000000", "gen mismatch")
+      mv_assert(res.head_bytes.to_string() == "BLOB:head.bin", "head_bytes mismatch")
+      mv_assert(res.batches.length() == 1 && res.batches[0].0 == "b1.bin", "batches mismatch")
+      mv_assert(res.files.length() == 1 && res.files[0].0 == "f1.bin", "files mismatch")
+    }
+    Err(e) => mv_assert(false, "restore_from_peer_place failed: " + e)
+  }
+}

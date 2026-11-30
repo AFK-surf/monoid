@@ -1363,12 +1363,37 @@ pub fn Store::search_chat_threads(
   filter : ChatListFilter,
   limit : Int,
 ) -> Result[(Array[ThreadRow], Int), sql_db::SqlError] {
+  search_chat_threads_with(
+    ws,
+    home_ws,
+    query,
+    filter,
+    limit,
+    fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      let res = self.db.all(sql, params)
+      match res {
+        Ok(rs) => self.tracker.record(sql, 0.to_int64(), rs.length(), "search_chat_threads")
+        Err(e) => self.tracker.record(sql, 0.to_int64(), 0, "search_chat_threads", failed=Some(e.message))
+      }
+      res
+    },
+  )
+}
+
+pub fn search_chat_threads_with(
+  ws : Option[String],
+  home_ws : Option[String],
+  query : String,
+  filter : ChatListFilter,
+  limit : Int,
+  query_all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
+) -> Result[(Array[ThreadRow], Int), sql_db::SqlError] {
   if limit <= 0 {
     return Ok(([], 0))
   }
   let offset = if filter.offset > 0 { filter.offset } else { 0 }
   let q_lower = jscase::lower(query)
-  let rows = match self.db.all(
+  let rows = match query_all(
     "SELECT t.*, CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = t.id AND m.n = s.said_n), '') END AS said_text," +
     " (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = t.id AND m.n = s.person_n) AS first_text" +
     " FROM threads t" +
@@ -1385,17 +1410,43 @@ pub fn Store::search_chat_threads(
     Ok(r) => r
     Err(e) => return Err(e)
   }
+  if rows.length() == 0 {
+    return Ok(([], 0))
+  }
+  let members_by_thread : Map[Int64, Array[Map[String, base_codec::Json]]] = Map::new()
+  let all_mrows = match query_all(
+    "SELECT m.thread, m.session, a.title, a.archived_at, a.model, a.created_by" +
+    " FROM thread_sessions m" +
+    " LEFT JOIN sessions a ON a.key = m.session" +
+    " WHERE m.thread IN (" +
+    "  SELECT t.id FROM threads t LEFT JOIN sessions h ON h.key = t.home" +
+    "  WHERE ?1 IS NULL OR CASE" +
+    "   WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1" +
+    "   WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m2 WHERE m2.thread = t.id) THEN ?2 = ?1" +
+    "   ELSE EXISTS (SELECT 1 FROM thread_sessions m2 LEFT JOIN sessions a2 ON a2.key = m2.session WHERE m2.thread = t.id AND COALESCE(a2.ws, ?2) = ?1) END" +
+    " )" +
+    " ORDER BY m.thread, m.joined_at, m.rowid",
+    [opt_str_to_json(ws), opt_str_to_json(home_ws)],
+  ) {
+    Ok(ms) => ms
+    Err(e) => return Err(e)
+  }
+  for mi in 0..<all_mrows.length() {
+    let mr = all_mrows[mi]
+    let mtid = row_i64(mr, "thread", 0.to_int64())
+    match members_by_thread.get(mtid) {
+      Some(arr) => arr.push(mr)
+      None => members_by_thread.set(mtid, [mr])
+    }
+  }
   let matched : Array[ThreadRow] = []
   let mut total = 0
   for i in 0..<rows.length() {
     let r = rows[i]
     let thread = decode_thread_row(r)
-    let mrows = match self.db.all(
-      "SELECT m.session, a.title, a.archived_at, a.model, a.created_by FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = ?1 ORDER BY m.joined_at, m.rowid",
-      [sql_db::int64_to_json(thread.id)],
-    ) {
-      Ok(ms) => ms
-      Err(e) => return Err(e)
+    let mrows = match members_by_thread.get(thread.id) {
+      Some(ms) => ms
+      None => []
     }
     let m_sessions : Array[String] = []
     let m_archived : Array[Bool] = []

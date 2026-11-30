@@ -31,6 +31,9 @@ fn WholeDaemonRuntime::handle_mcp_http(
   if req.path.starts_with("/copilot-api/") {
     return copilot_accept(ctx, core, mcp_srv, copilot_door, req)
   }
+  if req.path == "/peer" || req.path.starts_with("/peer/") {
+    return handle_daemon_mcp_peer_http(ctx, core, req)
+  }
   if req.path == "/mcp" || req.path.starts_with("/mcp/") {
     let req_body = req.body_text()
     let host_hdr = req.header("host")

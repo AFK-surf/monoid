@@ -1,0 +1,344 @@
+// Wave A-5b Group 2: External workspace (`xshare`) full read/write/file/describe admission
+// and inbox dispatch, aligned 1:1 with `station/src/xshare/index.ts:560-602`.
+
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_mesh"
+
+pub let XSHARE_IDLE_MS : Int64 = 21600000L // 6 hours (`station/src/store/rows.ts` `XSHARE_IDLE_MS`)
+
+pub struct XshareChatShareRow {
+  pub chat : String
+  pub to_workspaces : Array[String]
+  pub write : Bool
+  pub lapsed : Bool
+}
+
+pub enum XshareOutsideAuth {
+  DescribeReply(base_codec::Json)
+  AllowInbox(Bool) // true = write, false = read
+  Refused(String)
+}
+
+fn xs_str(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn xs_guests_of(state : base_codec::Json, peer_id : String, as_ws : String) -> Array[String] {
+  let out : Array[String] = []
+  let guests = match base_codec::json_get(state, "guests") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return out
+  }
+  for i in 0..<guests.length() {
+    let (ws, gval) = guests[i]
+    if as_ws.length() > 0 && ws != as_ws {
+      continue
+    }
+    match base_codec::json_get(gval, "stations") {
+      Some(base_codec::Json::Obj(sts)) => {
+        for j in 0..<sts.length() {
+          if sts[j].0 == peer_id {
+            out.push(ws)
+            break
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn xs_answers_active(state : base_codec::Json, to_session : String, peer_id : String, now_ms : Int64) -> Bool {
+  if to_session.length() == 0 || peer_id.length() == 0 {
+    return false
+  }
+  let mut listed = false
+  match base_codec::json_get(state, "replies") {
+    Some(base_codec::Json::Obj(rfs)) => {
+      for i in 0..<rfs.length() {
+        if rfs[i].0 == to_session {
+          match rfs[i].1 {
+            base_codec::Json::Arr(arr) => {
+              for j in 0..<arr.length() {
+                match arr[j] {
+                  base_codec::Json::Str(s) if s == peer_id => {
+                    listed = true
+                    break
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  if !listed {
+    return false
+  }
+  match base_codec::json_get(state, "answered") {
+    Some(base_codec::Json::Obj(afs)) => {
+      for i in 0..<afs.length() {
+        if afs[i].0 == to_session {
+          match base_codec::json_get(afs[i].1, peer_id) {
+            Some(base_codec::Json::Num(n, raw)) => {
+              let at = match base_codec::parse_int64_str(raw) {
+                Some(v) => v
+                None => n.to_int64()
+              }
+              return now_ms - at <= XSHARE_IDLE_MS
+            }
+            _ => return true
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  true
+}
+
+/// Extracts the chat/session key(s) touched by an incoming `session.*` request.
+pub fn xshare_touched_chats(req : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let push_unique = fn(v : String) -> Unit {
+    let t = v.trim()
+    if t.length() == 0 {
+      return
+    }
+    for i in 0..<out.length() {
+      if out[i] == t {
+        return
+      }
+    }
+    out.push(t)
+  }
+  push_unique(xs_str(req, "chat"))
+  push_unique(xs_str(req, "session"))
+  push_unique(xs_str(req, "to"))
+  out
+}
+
+fn xs_ws_in(ws : String, list : Array[String]) -> Bool {
+  for i in 0..<list.length() {
+    if list[i] == ws {
+      return true
+    }
+  }
+  false
+}
+
+/// Pure, testable outside-workspace authorization for `describe`, `session.read`, `session.file`,
+/// `session.message`, and `session.put` (1:1 with `station/src/xshare/index.ts:560-602`).
+pub fn xshare_authorize_outside_request(
+  state : base_codec::Json,
+  shares : Array[XshareChatShareRow],
+  peer_id : String,
+  req : base_codec::Json,
+  now_ms : Int64,
+  on_used : (String) -> Unit,
+) -> XshareOutsideAuth {
+  let method = xs_str(req, "method")
+  let to = xs_str(req, "to")
+  if (method == "session.message" || method == "session.put") && xs_answers_active(state, to, peer_id, now_ms) {
+    return XshareOutsideAuth::AllowInbox(true)
+  }
+  let as_ws = xs_str(req, "as")
+  let guests = xs_guests_of(state, peer_id, as_ws)
+  if guests.length() == 0 {
+    return XshareOutsideAuth::Refused("this station shares no chat with your workspace")
+  }
+  if method == "describe" {
+    return XshareOutsideAuth::DescribeReply(
+      base_codec::json_obj([
+        ("protocol", base_codec::json_int(1)),
+        ("outside", base_codec::json_bool(true)),
+        ("reads", base_codec::json_bool(true)),
+        ("messages", base_codec::json_bool(true)),
+        ("files", base_codec::json_bool(true)),
+      ]),
+    )
+  }
+  let is_read = method == "session.read" || method == "session.file"
+  let is_write = method == "session.message" || method == "session.put"
+  if !is_read && !is_write {
+    return XshareOutsideAuth::Refused(
+      method + " is not open to other workspaces: only reading and writing in the chats shared with them",
+    )
+  }
+  let touched = xshare_touched_chats(req)
+  let matched : Array[XshareChatShareRow] = []
+  let mut any_lapsed = false
+  for ti in 0..<touched.length() {
+    let c = touched[ti]
+    for si in 0..<shares.length() {
+      let sh = shares[si]
+      if sh.chat != c {
+        continue
+      }
+      let mut ws_match = false
+      for wi in 0..<sh.to_workspaces.length() {
+        if xs_ws_in(sh.to_workspaces[wi], guests) {
+          ws_match = true
+          break
+        }
+      }
+      if ws_match {
+        if sh.lapsed {
+          any_lapsed = true
+        } else {
+          matched.push(sh)
+        }
+      }
+    }
+  }
+  if matched.length() == 0 {
+    if any_lapsed {
+      return XshareOutsideAuth::Refused("that chat share has lapsed after being unused: share it again")
+    }
+    return XshareOutsideAuth::Refused("that chat is not shared with your workspace")
+  }
+  if is_write {
+    let mut can_write = false
+    for i in 0..<matched.length() {
+      if matched[i].write {
+        can_write = true
+        break
+      }
+    }
+    if !can_write {
+      return XshareOutsideAuth::Refused("that chat is shared with your workspace to read only: nothing can be sent to it")
+    }
+  }
+  for i in 0..<matched.length() {
+    on_used(matched[i].chat)
+  }
+  XshareOutsideAuth::AllowInbox(is_write)
+}
+
+fn load_xshare_chat_shares_sql(st : WholeRuntimeState, now_ms : Int64) -> Array[XshareChatShareRow] {
+  let out : Array[XshareChatShareRow] = []
+  let store = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return out
+  }
+  let rows = match store.db.all("SELECT chat, to_json, write, used_at FROM chat_shares LIMIT 1000", []) {
+    Ok(rs) => rs
+    Err(_) => return out
+  }
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let chat = match r.get("chat") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    if chat.length() == 0 {
+      continue
+    }
+    let write_flag = match r.get("write") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int() != 0
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let used_at = match r.get("used_at") {
+      Some(base_codec::Json::Num(n, raw)) => match base_codec::parse_int64_str(raw) {
+        Some(v) => v
+        None => n.to_int64()
+      }
+      _ => now_ms
+    }
+    let lapsed = used_at > 0L && now_ms - used_at > XSHARE_IDLE_MS
+    let to_ws : Array[String] = []
+    match r.get("to_json") {
+      Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => {
+          for j in 0..<arr.length() {
+            let ws_s = xs_str(arr[j], "workspace")
+            if ws_s.length() > 0 {
+              to_ws.push(ws_s)
+            }
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    out.push(XshareChatShareRow::{
+      chat: chat,
+      to_workspaces: to_ws,
+      write: write_flag,
+      lapsed: lapsed,
+    })
+  }
+  out
+}
+
+/// Production outside-workspace RPC entrypoint called from `whole_daemon_peer_rpc.pion`.
+pub fn handle_daemon_xshare_outside_rpc(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sid : Int64,
+  bin_opt : Option[Bytes],
+  auth : PeerAuthInfo,
+  v2_bytes : Bool,
+  is_front : Bool,
+) -> Unit {
+  let req = auth.env.request
+  let method = xs_str(req, "method")
+  let ws = auth.env.workspace
+  if method.starts_with("xshare.") {
+    match w17e4d_handle_xshare_peer_rpc(ctx, st, auth.remote_id, ws, req, true) {
+      XsharePeerRpcOutcome::Reply(res_j) => {
+        let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+        ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+      }
+      XsharePeerRpcOutcome::Refused(msg) => {
+        let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+        ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+      }
+      XsharePeerRpcOutcome::TransientUnavailable(_) => {
+        ctx.reply_peer_rpc(sid, Bytes::new(0), None, v2_bytes, is_front)
+      }
+    }
+    return
+  }
+  let state_j = match w17e4d_read_xshare_state_anchored(ctx.data, ctx.sep) {
+    Ok(s) => s
+    Err(_) => base_codec::json_obj([])
+  }
+  let now_ms = host_shim::wall_ms()
+  let shares = load_xshare_chat_shares_sql(st, now_ms)
+  let touch_used = fn(chat_key : String) -> Unit {
+    match st.core.store.require_open() {
+      Ok(store) => {
+        let _ = store.db.run(
+          "UPDATE chat_shares SET used_at = ?1 WHERE chat = ?2",
+          [sql_db::int64_to_json(now_ms), base_codec::json_str(chat_key)],
+        )
+      }
+      Err(_) => ()
+    }
+  }
+  match xshare_authorize_outside_request(state_j, shares, auth.remote_id, req, now_ms, touch_used) {
+    XshareOutsideAuth::DescribeReply(j) => {
+      let reply_b = station_mesh::encode_peer_answer_ok(j, false, v2_bytes)
+      ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+    }
+    XshareOutsideAuth::AllowInbox(_) => {
+      if !handle_daemon_peer_sessions_rpc(ctx, st, sid, auth, bin_opt, v2_bytes, is_front, now_ms) {
+        let err_b = station_mesh::encode_peer_answer_err("unsupported xshare session method: " + method, v2_bytes)
+        ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+      }
+    }
+    XshareOutsideAuth::Refused(msg) => {
+      let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+      ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+    }
+  }
+}

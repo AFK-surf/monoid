@@ -1,0 +1,89 @@
+// Wave A-5b Group 3 tests for `password_requests` SQLite schema, storage JSON, and handover
+// snapshot + `PasswordKeeper` carried boxes/grants round-trip.
+
+import "base_codec"
+import "station_passwords"
+
+test "wave_a5b_g3_handover_snapshot_carries_password_requests" {
+  let pw1 = WholePasswords::new()
+  let priv = Bytes::new(32)
+  for i in 0..<32 {
+    priv[i] = ((i + 7) & 0xFF) as Byte
+  }
+  let pub_b64 = match pw1.keeper.open_box("pw-req-1", priv) {
+    Ok(p) => p
+    Err(e) => panic("open_box failed: " + e)
+  }
+  let req = WholePasswordReq::{
+    id: "pw-req-1",
+    ws: "ws-1",
+    session: "sess-1",
+    chat: "Deploy prod",
+    owner: "lin@example.com",
+    query: "stripe-api",
+    uri: Some("https://dashboard.stripe.com"),
+    kind: Some("api_key"),
+    reason: "deploy webhook",
+    command: Some("curl https://api.stripe.com"),
+    mode: "env",
+    hosts: ["api.stripe.com"],
+    env_var: Some("STRIPE_KEY"),
+    timeout_kind: Some("idle"),
+    timeout_seconds: Some(3600L),
+    box_pub: pub_b64,
+    at: 1700000000L,
+    thread_id: Some(42L),
+    card_n: Some(3L),
+    card_ts: Some("1700000000.000003"),
+    status: "pending",
+    decided_at: None,
+    matched_provider: None,
+    matched_name: None,
+    matched_kind: None,
+    last_command: None,
+    uses: [(1700000010L, "curl", Some("api.stripe.com"))],
+  }
+  pw1.requests.set(req.id, req)
+
+  let snap = WholeHandoverSnapshot::{
+    version: HANDOVER_SNAPSHOT_VERSION,
+    exported_at: 1700000050000L,
+    kept_sends: [],
+    session_snapshots: [],
+    active_job_ids: [],
+    active_vault_grant_ids: [],
+    handed_station_ids: [],
+    password_requests: pw1.export_requests_json(),
+    carried_passwords: Some(pw1.keeper.export_carried()),
+  }
+  let raw = base_codec::json_stringify(snap.to_json())
+  if !raw.contains("\"passwordRequests\"") || !raw.contains("\"carriedPasswords\"") {
+    panic("WholeHandoverSnapshot::to_json must include passwordRequests and carriedPasswords: " + raw)
+  }
+  let parsed = match WholeHandoverSnapshot::from_json(raw) {
+    Ok(s) => s
+    Err(e) => panic("from_json failed: " + e)
+  }
+  let pw2 = WholePasswords::new()
+  let n_reqs = pw2.restore_requests_json(parsed.password_requests)
+  if n_reqs != 1 {
+    panic("expected 1 restored password request, got " + n_reqs.to_string())
+  }
+  match pw2.requests.get("pw-req-1") {
+    Some(r2) => {
+      if r2.owner != "lin@example.com" || r2.query != "stripe-api" || r2.uses.length() != 1 {
+        panic("restored password request fields mismatch")
+      }
+    }
+    None => panic("missing restored pw-req-1")
+  }
+  match parsed.carried_passwords {
+    Some(cp) => {
+      let n_carried = pw2.keeper.import_carried(cp)
+      if n_carried != 1 || !pw2.keeper.has_box("pw-req-1") {
+        panic("carried password box must survive handover")
+      }
+    }
+    None => panic("missing carried_passwords in parsed snapshot")
+  }
+}

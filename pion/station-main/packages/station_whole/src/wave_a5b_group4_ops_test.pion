@@ -1,0 +1,62 @@
+// Wave A-5b Group 4 tests for remaining non-Drive/non-Terminals 501 admin routes
+// (`tools.access.get`, `tools.access.put`, `accounts.archiving.put`, `accounts.auto-chats.put`).
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+test "wave_a5b_g4_tools_access_and_archiving_admin_routes_work" {
+  let mem = station_ops::MemFs::new()
+  let _ = mem.put_text("/cfg/config.json", "{\"tools\":{\"access\":\"off\"}}")
+  let cfg_file = match station_ops::ConfigFile::open(mem.ops(), "/cfg/config.json") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let owner = make_test_viewer("lin@example.com", "sub-lin", "ws-1", true, "owner")
+  let req_get = make_test_api_req_as("GET", "/tools/access", owner)
+  let get_res = handle_tools_access_and_archiving_op(
+    "tools.access.get",
+    req_get,
+    base_codec::json_obj([]),
+    Some(cfg_file),
+  )
+  match get_res {
+    Some(Ok(j)) => {
+      if !base_codec::json_stringify(j).contains("\"access\":\"off\"") {
+        panic("expected access=off, got: " + base_codec::json_stringify(j))
+      }
+    }
+    _ => panic("tools.access.get must succeed")
+  }
+  let req_put = make_test_api_req_as("PUT", "/tools/access", owner)
+  let put_res = handle_tools_access_and_archiving_op(
+    "tools.access.put",
+    req_put,
+    base_codec::json_obj([("access", base_codec::json_str("read"))]),
+    Some(cfg_file),
+  )
+  match put_res {
+    Some(Ok(j)) => {
+      if !base_codec::json_stringify(j).contains("\"access\":\"read\"") {
+        panic("expected access=read, got: " + base_codec::json_stringify(j))
+      }
+    }
+    _ => panic("tools.access.put must succeed")
+  }
+  let req_arch = make_test_api_req_as("PUT", "/archiving", owner)
+  let arch_res = handle_tools_access_and_archiving_op(
+    "accounts.archiving.put",
+    req_arch,
+    base_codec::json_obj([("days", base_codec::json_int(7)), ("slackDays", base_codec::json_int(14))]),
+    Some(cfg_file),
+  )
+  match arch_res {
+    Some(Ok(j)) => {
+      let s = base_codec::json_stringify(j)
+      if !s.contains("\"days\":7") || !s.contains("\"slackDays\":14") {
+        panic("expected updated archiving policy, got: " + s)
+      }
+    }
+    _ => panic("accounts.archiving.put must succeed")
+  }
+}

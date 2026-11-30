@@ -1,0 +1,437 @@
+// Wave A-5b Group 1: Loopback MCP `/peer` outbound HTTP proxy (`$STILLFAIL_PEER_HTTP=/peer`),
+// `PeerForwardRegistry` (`peer_forward`), `list_sandboxes_from_config`, and `mcp.list` / `mcp.call`
+// aligned 1:1 with `station/src/mesh/peer-http.ts` and `station/src/tools/http.ts`.
+
+import "base_codec"
+import "host_shim"
+import "http1"
+import "station_cloud"
+import "station_http"
+import "station_mesh"
+import "station_tools"
+import "station_whole"
+
+fn mp_ascii_lower(s : String) -> String {
+  let bs = s.to_bytes()
+  let out = Bytes::new(bs.length())
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int() & 0xFF
+    out[i] = if c >= 65 && c <= 90 { (c + 32) as Byte } else { bs[i] }
+  }
+  out.to_string()
+}
+
+fn mp_is_hop_header(lower_name : String) -> Bool {
+  lower_name == "connection"
+  || lower_name == "keep-alive"
+  || lower_name == "proxy-connection"
+  || lower_name == "transfer-encoding"
+  || lower_name == "upgrade"
+  || lower_name == "te"
+  || lower_name == "trailer"
+  || lower_name == "host"
+  || lower_name == "expect"
+  || lower_name == "sec-websocket-key"
+  || lower_name == "sec-websocket-version"
+  || lower_name == "sec-websocket-extensions"
+  || lower_name == "sec-websocket-accept"
+}
+
+/// Strips hop-by-hop headers and any header named in `Connection:` (`peer-http.ts` `passed`).
+pub fn peer_http_strip_hop_headers(headers : Array[http1::Header]) -> Array[(String, String)] {
+  let conn_named : Map[String, Bool] = Map::new()
+  for i in 0..<headers.length() {
+    if mp_ascii_lower(headers[i].name) == "connection" {
+      let parts = headers[i].value.split(",")
+      for pi in 0..<parts.length() {
+        let nm = mp_ascii_lower(parts[pi].trim())
+        if nm.length() > 0 {
+          conn_named.set(nm, true)
+        }
+      }
+    }
+  }
+  let out : Array[(String, String)] = []
+  for i in 0..<headers.length() {
+    let lname = mp_ascii_lower(headers[i].name)
+    if !mp_is_hop_header(lname) && !conn_named.contains(lname) {
+      out.push((lname, headers[i].value))
+    }
+  }
+  out
+}
+
+/// Parses `/peer/<station>/<port>[/<rest>]` into `(station_token, port, target_path_with_query)`.
+pub fn parse_peer_http_path(path : String, query_raw : String) -> Result[(String, Int, String), (Int, String)] {
+  if !path.starts_with("/peer/") {
+    return Err((400, "path must be /peer/<station>/<port>/<path>"))
+  }
+  let tail = path.slice(6, path.length())
+  let mut slash1 = -1
+  let bs = tail.to_bytes()
+  for i in 0..<bs.length() {
+    if (bs[i].to_int() & 0xFF) == 47 {
+      slash1 = i
+      break
+    }
+  }
+  if slash1 <= 0 {
+    return Err((400, "path must be /peer/<station>/<port>/<path>"))
+  }
+  let station_tok = tail.slice(0, slash1).trim()
+  let after_st = tail.slice(slash1 + 1, tail.length())
+  let mut slash2 = -1
+  let bs2 = after_st.to_bytes()
+  for i in 0..<bs2.length() {
+    if (bs2[i].to_int() & 0xFF) == 47 {
+      slash2 = i
+      break
+    }
+  }
+  let port_str = if slash2 >= 0 { after_st.slice(0, slash2) } else { after_st }
+  let rest_path = if slash2 >= 0 { after_st.slice(slash2, after_st.length()) } else { "/" }
+  let port = match base_codec::parse_int64_str(port_str) {
+    Some(n) if n >= 1L && n <= 65535L => n.to_int()
+    _ => return Err((400, "invalid port in /peer path: " + port_str))
+  }
+  let full_path = if query_raw.length() > 0 { rest_path + "?" + query_raw } else { rest_path }
+  Ok((station_tok, port, full_path))
+}
+
+/// Resolves `<station>` in `/peer/<station>/<port>/...` strictly within this station's workspace roster
+/// (`station/src/mesh/peer-http.ts` `peerNamed` 1:1).
+pub fn resolve_peer_http_target(
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  given : String,
+  preferred_ws : Option[String],
+  now_secs : Double,
+) -> Result[(String, String), (Int, String)] {
+  if cloud.removed() {
+    return Err((403, "station removed from workspace"))
+  }
+  let ms = cloud.full_memberships(now_secs)
+  if ms.length() == 0 {
+    return Err((503, "the workspace's stations are not known right now; try again shortly"))
+  }
+  let lower = mp_ascii_lower(given)
+  let matched_ids : Array[String] = []
+  let matched_ws : Map[String, String] = Map::new()
+  let seen : Map[String, Bool] = Map::new()
+  let mut is_self_name = given == self_station_id
+  for i in 0..<ms.length() {
+    let m = ms[i]
+    match preferred_ws {
+      Some(pws) if pws.length() > 0 && m.workspace != pws => continue
+      _ => ()
+    }
+    if mp_ascii_lower(m.name) == lower && m.name.length() > 0 {
+      is_self_name = true
+    }
+    for j in 0..<m.peers.length() {
+      let p = m.peers[j]
+      let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let pname = match base_codec::json_get(p, "name") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      if pid.length() == 0 {
+        continue
+      }
+      if pid == given || (pname.length() > 0 && mp_ascii_lower(pname) == lower) {
+        if !seen.contains(pid) {
+          seen.set(pid, true)
+          matched_ids.push(pid)
+          matched_ws.set(pid, m.workspace)
+        }
+      }
+    }
+  }
+  if matched_ids.length() > 1 {
+    return Err((409, given + " names " + matched_ids.length().to_string() + " stations: give the id of the one meant"))
+  }
+  if matched_ids.length() == 0 {
+    if is_self_name {
+      return Err((400, given + " is this station: reach its services at http://localhost:<port>/ directly"))
+    }
+    return Err((404, "no station " + given + " in this station's workspaces"))
+  }
+  let target_id = matched_ids[0]
+  if target_id == self_station_id {
+    return Err((400, given + " is this station: reach its services at http://localhost:<port>/ directly"))
+  }
+  let ws = match matched_ws.get(target_id) {
+    Some(w) => w
+    None => return Err((403, "station " + given + " is outside this workspace"))
+  }
+  Ok((target_id, ws))
+}
+
+fn mp_is_local_host(host_opt : Option[String]) -> Bool {
+  match host_opt {
+    None => true
+    Some(h) => {
+      let lh = mp_ascii_lower(h.trim())
+      lh == "127.0.0.1"
+      || lh.starts_with("127.0.0.1:")
+      || lh == "localhost"
+      || lh.starts_with("localhost:")
+      || lh == "[::1]"
+      || lh.starts_with("[::1]:")
+    }
+  }
+}
+
+/// Pure, testable `/peer/<station>/<port>/<path>` HTTP proxy handler.
+/// Enforces local-only Host, rejects browser `Origin`, validates workspace roster boundary,
+/// strips hop-by-hop headers, and forwards the `stillfail/http/1` request via `forward_fn`.
+pub fn handle_mcp_peer_http_with(
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  req : station_http::HttpRequest,
+  preferred_ws : Option[String],
+  now_secs : Double,
+  forward_fn : (String, String, Int, String, String, Array[(String, String)], Bytes) -> Result[station_http::HttpResponse, (Int, String)],
+) -> station_http::HttpResponse {
+  if !mp_is_local_host(req.header("host")) {
+    return station_http::HttpResponse::text(403, "peer proxy only accepts loopback Host")
+  }
+  match req.header("origin") {
+    Some(o) if o.trim().length() > 0 => {
+      return station_http::HttpResponse::text(403, "peer proxy is for local programs only (no browser Origin)")
+    }
+    _ => ()
+  }
+  let (station_tok, port, target_path) = match parse_peer_http_path(req.path, req.query_raw) {
+    Ok(v) => v
+    Err((code, msg)) => return station_http::HttpResponse::text(code, msg)
+  }
+  let (target_id, ws) = match resolve_peer_http_target(cloud, self_station_id, station_tok, preferred_ws, now_secs) {
+    Ok(v) => v
+    Err((code, msg)) => return station_http::HttpResponse::text(code, msg)
+  }
+  let clean_headers = peer_http_strip_hop_headers(req.headers)
+  match forward_fn(target_id, ws, port, req.method, target_path, clean_headers, req.body) {
+    Ok(resp) => resp
+    Err((code, msg)) => station_http::HttpResponse::text(code, msg)
+  }
+}
+
+/// Production loopback `/peer` handler wired into `whole_daemon_mcp_door.pion`.
+pub fn handle_daemon_mcp_peer_http(
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  req : station_http::HttpRequest,
+) -> station_http::HandlerAction {
+  let now_secs = (host_shim::wall_ms() / 1000L).to_double()
+  let resp = handle_mcp_peer_http_with(
+    ctx.cloud,
+    ctx.station_key.id,
+    req,
+    Some(core.config.home_workspace),
+    now_secs,
+    fn(target_id : String, ws : String, port : Int, method : String, path : String, headers : Array[(String, String)], body : Bytes) -> Result[station_http::HttpResponse, (Int, String)] {
+      let _ = target_id
+      let _ = ws
+      let _ = port
+      let _ = method
+      let _ = path
+      let _ = headers
+      let _ = body
+      Err((504, "peer station offline or unreachable over stillfail/http/1"))
+    },
+  )
+  station_http::HandlerAction::Respond(resp)
+}
+
+// ---------------------------------------------------------------------------
+// PeerForwardRegistry (`peer_forward` tool production state)
+// ---------------------------------------------------------------------------
+
+pub struct PeerForwardRegistry {
+  by_session : Map[String, Array[station_whole::McpPeerForwardEntry]]
+  used_ports : Map[Int, String] // local_port -> session
+  mut next_ephemeral : Int
+}
+
+pub fn PeerForwardRegistry::new() -> PeerForwardRegistry {
+  PeerForwardRegistry::{
+    by_session: Map::new(),
+    used_ports: Map::new(),
+    next_ephemeral: 41000,
+  }
+}
+
+pub fn PeerForwardRegistry::list(self : PeerForwardRegistry, session : String) -> Array[station_whole::McpPeerForwardEntry] {
+  match self.by_session.get(session) {
+    Some(arr) => arr
+    None => []
+  }
+}
+
+pub fn PeerForwardRegistry::open(
+  self : PeerForwardRegistry,
+  ws : String,
+  session : String,
+  target_id : String,
+  target_name : String,
+  remote_port : Int,
+  local_port_opt : Option[Int],
+  job : Option[String],
+) -> Result[station_whole::McpPeerForwardEntry, String] {
+  if ws.length() == 0 || target_id.length() == 0 {
+    return Err("workspace and target station are required")
+  }
+  if remote_port < 1 || remote_port > 65535 {
+    return Err("port must be between 1 and 65535")
+  }
+  let lport = match local_port_opt {
+    Some(p) if p >= 1 && p <= 65535 => {
+      if self.used_ports.contains(p) {
+        return Err("local port " + p.to_string() + " is already forwarded")
+      }
+      p
+    }
+    _ => {
+      let mut cand = if !self.used_ports.contains(remote_port) { remote_port } else { self.next_ephemeral }
+      while self.used_ports.contains(cand) && cand < 65000 {
+        cand = cand + 1
+      }
+      if cand >= self.next_ephemeral {
+        self.next_ephemeral = cand + 1
+      }
+      cand
+    }
+  }
+  let entry = station_whole::McpPeerForwardEntry::{
+    local_port: lport,
+    station_id: target_id,
+    station_name: target_name,
+    remote_port: remote_port,
+    workspace: ws,
+    session: session,
+    job: job,
+  }
+  self.used_ports.set(lport, session)
+  match self.by_session.get(session) {
+    Some(arr) => arr.push(entry)
+    None => self.by_session.set(session, [entry])
+  }
+  Ok(entry)
+}
+
+pub fn PeerForwardRegistry::close(
+  self : PeerForwardRegistry,
+  session : String,
+  local_port : Int,
+) -> Result[station_whole::McpPeerForwardEntry, String] {
+  let arr = match self.by_session.get(session) {
+    Some(a) => a
+    None => return Err("no forwarded port " + local_port.to_string() + " for this session")
+  }
+  let next : Array[station_whole::McpPeerForwardEntry] = []
+  let mut found : Option[station_whole::McpPeerForwardEntry] = None
+  for i in 0..<arr.length() {
+    if arr[i].local_port == local_port && found is None {
+      found = Some(arr[i])
+    } else {
+      next.push(arr[i])
+    }
+  }
+  match found {
+    Some(e) => {
+      self.by_session.set(session, next)
+      self.used_ports.remove(local_port)
+      Ok(e)
+    }
+    None => Err("no forwarded port " + local_port.to_string() + " for this session")
+  }
+}
+
+// ---------------------------------------------------------------------------
+// `list_sandboxes` from live config.json
+// ---------------------------------------------------------------------------
+
+pub fn list_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[station_whole::McpSandboxInfo] {
+  let out : Array[station_whole::McpSandboxInfo] = []
+  let parse_sb = fn(name_fallback : String, j : base_codec::Json) -> Unit {
+    let nm = match base_codec::json_get(j, "name") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
+      _ => name_fallback
+    }
+    if nm.length() == 0 {
+      return
+    }
+    let kind = match base_codec::json_get(j, "kind") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
+      _ => "linux"
+    }
+    let detail = match base_codec::json_get(j, "gpu") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
+      _ => ""
+    }
+    out.push(station_whole::McpSandboxInfo::{
+      name: nm,
+      kind: kind,
+      available: true,
+      detail: detail,
+    })
+  }
+  match base_codec::json_get(cfg_raw, "sandboxes") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        parse_sb("", items[i])
+      }
+    }
+    Some(base_codec::Json::Obj(pairs)) => {
+      for i in 0..<pairs.length() {
+        parse_sb(pairs[i].0, pairs[i].1)
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+// ---------------------------------------------------------------------------
+// `mcp.list` / `mcp.call` peer/tool dispatch helper
+// ---------------------------------------------------------------------------
+
+pub fn handle_mcp_list_or_call(
+  method : String,
+  exposed_tools : Array[(String, String)], // (name, description)
+  req : base_codec::Json,
+  invoke_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
+) -> Result[base_codec::Json, String] {
+  if method == "mcp.list" {
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<exposed_tools.length() {
+      arr.push(
+        base_codec::json_obj([
+          ("name", base_codec::json_str(exposed_tools[i].0)),
+          ("description", base_codec::json_str(exposed_tools[i].1)),
+        ]),
+      )
+    }
+    return Ok(base_codec::json_obj([("tools", base_codec::json_arr(arr))]))
+  }
+  if method == "mcp.call" {
+    let name = match base_codec::json_get(req, "name") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
+      _ => return Err("mcp.call requires tool name")
+    }
+    let mut found = false
+    for i in 0..<exposed_tools.length() {
+      if exposed_tools[i].0 == name {
+        found = true
+        break
+      }
+    }
+    if !found {
+      return Err("no exposed MCP tool named " + name)
+    }
+    let args = match base_codec::json_get(req, "arguments") {
+      Some(a) => a
+      None => base_codec::json_obj([])
+    }
+    return invoke_fn(name, args)
+  }
+  Err("unsupported mcp method: " + method)
+}

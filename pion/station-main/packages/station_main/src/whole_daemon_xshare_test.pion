@@ -1,0 +1,109 @@
+// Wave A-5b Group 2 red-test-first tests for `xshare` external workspace read/write/file/describe.
+
+import "base_codec"
+
+fn xs_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_xshare_test failed: " + msg)
+  }
+}
+
+test "wave_a5b_g2_xshare_outside_allows_authorized_session_read_file_message_put_and_refuses_unauthorized" {
+  // Build an xshare state where `peer-guest` belongs to guest workspace `ws-ext`.
+  let state = base_codec::json_obj([
+    (
+      "guests",
+      base_codec::json_obj([
+        (
+          "ws-ext",
+          base_codec::json_obj([
+            ("name", base_codec::json_str("External")),
+            ("stations", base_codec::json_obj([("peer-guest", base_codec::json_str("ext-box"))])),
+          ]),
+        ),
+      ]),
+    ),
+    ("replies", base_codec::json_obj([("sess-replier", base_codec::json_arr([base_codec::json_str("peer-reply")]))])),
+    ("answered", base_codec::json_obj([("sess-replier", base_codec::json_obj([("peer-reply", base_codec::json_int64(1700000000000L))]))])),
+  ])
+  let shares : Array[XshareChatShareRow] = [
+    XshareChatShareRow::{
+      chat: "chat-rw",
+      to_workspaces: ["ws-ext"],
+      write: true,
+      lapsed: false,
+    },
+    XshareChatShareRow::{
+      chat: "chat-ro",
+      to_workspaces: ["ws-ext"],
+      write: false,
+      lapsed: false,
+    },
+  ]
+  let now_ms = 1700000001000L
+  let touched_used : Array[String] = []
+
+  // 1. Authorized `describe` returns outside capabilities (`reads/messages/files: true`).
+  match xshare_authorize_outside_request(state, shares, "peer-guest", base_codec::json_obj([("method", base_codec::json_str("describe"))]), now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::DescribeReply(j) => {
+      let s = base_codec::json_stringify(j)
+      xs_assert(s.contains("\"outside\":true") && s.contains("\"reads\":true") && s.contains("\"messages\":true") && s.contains("\"files\":true"), "describe reply: " + s)
+    }
+    _ => xs_assert(false, "expected DescribeReply for authorized guest")
+  }
+
+  // 2. Authorized `session.read` and `session.file` on read-only share succeed.
+  let req_read = base_codec::json_obj([("method", base_codec::json_str("session.read")), ("chat", base_codec::json_str("chat-ro")), ("as", base_codec::json_str("ws-ext"))])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_read, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(_) => ()
+    _ => xs_assert(false, "authorized session.read on chat-ro must be allowed")
+  }
+  let req_file = base_codec::json_obj([("method", base_codec::json_str("session.file")), ("chat", base_codec::json_str("chat-ro")), ("as", base_codec::json_str("ws-ext"))])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_file, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(_) => ()
+    _ => xs_assert(false, "authorized session.file on chat-ro must be allowed")
+  }
+
+  // 3. `session.message` / `session.put` on read-only share MUST be refused!
+  let req_msg_ro = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("to", base_codec::json_str("chat-ro")), ("as", base_codec::json_str("ws-ext"))])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_msg_ro, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("read only"), "expected read-only refusal, got: " + msg)
+    _ => xs_assert(false, "write on read-only share must be refused")
+  }
+
+  // 4. `session.message` and `session.put` on read-write share succeed.
+  let req_msg_rw = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("to", base_codec::json_str("chat-rw")), ("as", base_codec::json_str("ws-ext"))])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_msg_rw, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(_) => ()
+    _ => xs_assert(false, "authorized session.message on chat-rw must be allowed")
+  }
+  let req_put_rw = base_codec::json_obj([("method", base_codec::json_str("session.put")), ("to", base_codec::json_str("chat-rw")), ("as", base_codec::json_str("ws-ext"))])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_put_rw, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(_) => ()
+    _ => xs_assert(false, "authorized session.put on chat-rw must be allowed")
+  }
+
+  // 5. Reply-back permission (`replies` + `answered` within 6h) allows `session.message` / `session.put`.
+  let req_reply = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("to", base_codec::json_str("sess-replier"))])
+  match xshare_authorize_outside_request(state, shares, "peer-reply", req_reply, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(_) => ()
+    _ => xs_assert(false, "active reply-back peer must be allowed to send session.message")
+  }
+
+  // 6. Unauthorized peer or unshared chat or disallowed method MUST be refused!
+  match xshare_authorize_outside_request(state, shares, "peer-evil", req_read, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("shares no chat"), "evil peer refusal: " + msg)
+    _ => xs_assert(false, "unauthorized peer must be refused")
+  }
+  let req_unshared = base_codec::json_obj([("method", base_codec::json_str("session.read")), ("chat", base_codec::json_str("chat-secret")), ("as", base_codec::json_str("ws-ext"))])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_unshared, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("not shared"), "unshared chat refusal: " + msg)
+    _ => xs_assert(false, "unshared chat must be refused")
+  }
+  let req_bad_method = base_codec::json_obj([("method", base_codec::json_str("task.start")), ("as", base_codec::json_str("ws-ext"))])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_bad_method, now_ms, fn(c) { touched_used.push(c) }) {
+    XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("not open to other workspaces"), "bad method refusal: " + msg)
+    _ => xs_assert(false, "non-xshare method must be refused")
+  }
+  xs_assert(touched_used.length() == 4, "expected 4 used-share touches, got " + touched_used.length().to_string())
+}

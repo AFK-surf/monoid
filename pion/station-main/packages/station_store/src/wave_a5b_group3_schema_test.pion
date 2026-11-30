@@ -1,0 +1,17 @@
+// Wave A-5b Group 3 red-test-first schema tests for `password_requests` and `vault_renewals`.
+
+test "wave_a5b_g3_schema_includes_password_requests_and_vault_renewals" {
+  let ddl = core_schema_ddl()
+  if !str_contains(ddl, "CREATE TABLE IF NOT EXISTS password_requests") {
+    panic("core_schema_ddl missing password_requests table")
+  }
+  if !str_contains(ddl, "password_requests_by_ws_owner") {
+    panic("core_schema_ddl missing password_requests_by_ws_owner index")
+  }
+  if !str_contains(ddl, "password_requests_by_session") {
+    panic("core_schema_ddl missing password_requests_by_session index")
+  }
+  if !str_contains(ddl, "CREATE TABLE IF NOT EXISTS vault_renewals") {
+    panic("core_schema_ddl missing vault_renewals table")
+  }
+}

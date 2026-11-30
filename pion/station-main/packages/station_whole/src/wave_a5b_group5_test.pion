@@ -1,0 +1,50 @@
+// Wave A-5b Group 5 red-test-first regression tests:
+// 1. `kept.jsonl` truncated trailing line tolerance (crash recovery) + complete corrupt line fail-closed
+// 2. Thread search N+1 SQL elimination is verified in `station_store/src/station_store_test.pion`
+
+import "base_codec"
+import "station_ops"
+
+fn g5_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wave_a5b_group5_test failed: " + msg)
+  }
+}
+
+test "wave_a5b_g5_kept_jsonl_tolerates_truncated_trailing_line" {
+  let mem = station_ops::MemFs::new()
+  mem.put_dir("/rep/ledger")
+  // Two valid lines followed by a crash-truncated trailing line (no trailing newline).
+  let truncated = "{\"k\":\"chat-1\",\"v\":{\"to\":\"st-b\"}}\n{\"k\":\"chat-2\",\"v\":{\"to\":\"st-c\"}}\n{\"k\":\"chat-3\",\"v\":{\"to\":"
+  let _ = mem.put_text("/rep/ledger/kept.jsonl", truncated)
+
+  let rt = match ReplicaOsRuntime::open(mem.ops(), "/rep/ledger") {
+    Ok(r) => r
+    Err(e) => {
+      g5_assert(false, "truncated trailing line without newline must be tolerated, got Err: " + e)
+      panic("unreachable")
+    }
+  }
+  g5_assert(rt.kept_log.has("chat-1"), "chat-1 must be recovered")
+  g5_assert(rt.kept_log.has("chat-2"), "chat-2 must be recovered")
+  g5_assert(!rt.kept_log.has("chat-3"), "truncated chat-3 must be ignored")
+  g5_assert(rt.kept_log.should_compact(), "truncated tail must flag compaction")
+
+  // Compaction persists clean JSONL without the truncated tail.
+  g5_assert(rt.persist_kept_log().is_ok(), "persist_kept_log must succeed")
+  let rt2 = match ReplicaOsRuntime::open(mem.ops(), "/rep/ledger") {
+    Ok(r) => r
+    Err(e) => {
+      g5_assert(false, "re-open after compaction failed: " + e)
+      panic("unreachable")
+    }
+  }
+  g5_assert(rt2.kept_log.has("chat-1") && rt2.kept_log.has("chat-2"), "compacted entries preserved")
+  g5_assert(!rt2.kept_log.should_compact(), "compacted file needs no further compaction")
+
+  // Complete corrupt line (terminated by newline) MUST still fail closed.
+  let mem_bad = station_ops::MemFs::new()
+  mem_bad.put_dir("/rep-bad/ledger")
+  let _ = mem_bad.put_text("/rep-bad/ledger/kept.jsonl", "{\"k\":\"ok\",\"v\":1}\n{corrupt-complete-line\n")
+  g5_assert(ReplicaOsRuntime::open(mem_bad.ops(), "/rep-bad/ledger") is Err(_), "complete corrupt line must fail closed")
+}

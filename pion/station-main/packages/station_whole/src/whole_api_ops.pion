@@ -3334,6 +3334,12 @@ pub fn dispatch_extra_call_op(
     }
   }
 
+  // 10b. Wave A-5b non-Drive/non-Terminals admin routes (`tools.access.*`, `accounts.archiving.put`, `auto-chats`, `automaticDecisions`).
+  match handle_tools_access_and_archiving_op(op, req, body, cfg_opt) {
+    Some(r) => return Some(r)
+    None => ()
+  }
+
   // 11. All remaining unimplemented ops: honest 501 Not Implemented (ZERO fake 200 stubs)
   Some(Err(err_not_implemented(op)))
 }

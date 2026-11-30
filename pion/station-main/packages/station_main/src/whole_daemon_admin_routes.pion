@@ -271,6 +271,49 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     None => ()
   }
 
+  // Wave A-5b Group 4: `/move`, `/move/back`, `/move/stop` HTTP admin routes with pagination.
+  if norm_path == "/move" || norm_path == "/move/back" || norm_path == "/move/stop" {
+    match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+      Some(old_resp) => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+      None => ()
+    }
+    match peer_id {
+      station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+        let sched_opt = match st.core.agents.remote_system_port {
+          Some(p) => p.move_scheduler
+          None => None
+        }
+        match sched_opt {
+          Some(sched) => {
+            let qmap : Map[String, String] = Map::new()
+            match norm_query.get("to") { Some(s) => qmap.set("to", s), None => () }
+            match norm_query.get("module") { Some(s) => qmap.set("module", s), None => () }
+            match norm_query.get("after") { Some(s) => qmap.set("after", s), None => () }
+            match norm_query.get("limit") { Some(s) => qmap.set("limit", s), None => () }
+            match handle_move_http_request(sched, ctx.station_key.id, head.method, norm_path, qmap, body, v) {
+              Some((code, res_j)) => {
+                self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(code, base_codec::json_stringify(res_j)))
+                astream.mode = AdminStreamMode::Done
+                return
+              }
+              None => ()
+            }
+          }
+          None => ()
+        }
+      }
+      _ => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+    }
+  }
+
   // P1-4: Direct authenticated `POST /sessions/<key>/stop` interception (avoids whole_api.pion 501).
   match extract_session_stop_key(head.method, norm_path) {
     Some(stop_skey) => {

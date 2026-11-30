@@ -1,0 +1,42 @@
+// Wave A-5b Group 3 tests for `vault_renewals` schema and renewal lifecycle in `station_vault`.
+
+import "base_codec"
+
+test "wave_a5b_g3_vault_store_schema_has_vault_renewals" {
+  if !VAULT_STORE_SCHEMA.contains("CREATE TABLE IF NOT EXISTS vault_renewals") {
+    panic("VAULT_STORE_SCHEMA missing vault_renewals table")
+  }
+  let store = VaultStore::in_memory()
+  // 1. Save a sealed cookie renewal and read it back.
+  let sealed = [base_codec::json_obj([("device", base_codec::json_str("dev-1")), ("ct", base_codec::json_str("abc"))])]
+  match store.save_renewal("ws-1", "item-login-1", "n_01TEST", sealed, "sha256:aaa") {
+    Ok(_) => ()
+    Err(e) => panic("save_renewal failed: " + e)
+  }
+  match store.get_renewal("ws-1", "item-login-1") {
+    Ok(Some(r)) => {
+      if r.id != "n_01TEST" || r.digest != "sha256:aaa" || r.sealed.length() != 1 {
+        panic("unexpected renewal read back")
+      }
+    }
+    _ => panic("expected saved renewal")
+  }
+  // 2. Grant with mismatched cookies digest (older app) leaves renewal intact.
+  match store.clear_renewal_if_matched("ws-1", "item-login-1", "n_01TEST", "sha256:old") {
+    Ok(false) => ()
+    _ => panic("mismatched digest must not clear renewal")
+  }
+  match store.get_renewal("ws-1", "item-login-1") {
+    Ok(Some(_)) => ()
+    _ => panic("renewal must remain after mismatched grant")
+  }
+  // 3. Grant with matching renewal_id + digest clears the renewal row.
+  match store.clear_renewal_if_matched("ws-1", "item-login-1", "n_01TEST", "sha256:aaa") {
+    Ok(true) => ()
+    _ => panic("matching renewal_id + digest must clear renewal")
+  }
+  match store.get_renewal("ws-1", "item-login-1") {
+    Ok(None) => ()
+    _ => panic("renewal must be gone after matched clear")
+  }
+}
