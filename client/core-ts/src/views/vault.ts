@@ -639,13 +639,39 @@ const canManage = (lock: Checked, v: Vault, sub: string): boolean =>
     ? v.members.includes(sub) && isWorkspaceAdmin(lock, sub)
     : v.owner === sub;
 
+/// Authoritative cloud workspace member subs from `view(inner, ws).members`, or null when the view has none loaded.
+function cloudMemberSubs(inner: Inner, ws: string): Set<string> | null {
+  const subs = new Set<string>();
+  for (const m of arr(get(view(inner, ws), "members"))) {
+    const mSub = str(get(m, "sub"));
+    if (mSub !== null && mSub !== "") subs.add(mSub);
+  }
+  return subs.size > 0 ? subs : null;
+}
+
+/// Member subs referenced by active (non-deleted) vaults already held in `ws`, kept so existing vaults still verify.
+function activeVaultSubs(h: Held): Set<string> {
+  const subs = new Set<string>();
+  for (const v of Object.values(h.vaults)) {
+    if (v.deleted) continue;
+    if (v.owner !== "") subs.add(v.owner);
+    for (const m of v.members) if (m !== "") subs.add(m);
+  }
+  return subs;
+}
+
 /// Teammates' personal chains and workspace member roles for non-safe-mode lock folding: starts from station-synced
 /// `memberRoles` and overlays authoritative cloud workspace `members` roles; never includes `sub`'s own chain.
+/// When cloud workspace members are loaded, excludes cached chains/roles from other workspaces unless referenced by an
+/// active vault already held here.
 function personalExtras(inner: Inner, ws: string, sub: string): { memberChains: Record<string, readonly Entry[]>; memberRoles: Record<string, string> } {
   const h = held(inner, ws);
+  const cloudSubs = cloudMemberSubs(inner, ws);
+  const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
+  const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
   const memberRoles: Record<string, string> = {};
   for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
-    if (typeof mRole === "string" && mRole !== "") memberRoles[mSub] = mRole;
+    if (typeof mRole === "string" && mRole !== "" && allowed(mSub)) memberRoles[mSub] = mRole;
   }
   for (const m of arr(get(view(inner, ws), "members"))) {
     const mSub = str(get(m, "sub"));
@@ -654,7 +680,7 @@ function personalExtras(inner: Inner, ws: string, sub: string): { memberChains: 
   }
   const memberChains: Record<string, readonly Entry[]> = {};
   for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
-    if (mSub !== sub && Array.isArray(mChain) && mChain.length > 0) memberChains[mSub] = mChain;
+    if (mSub !== sub && Array.isArray(mChain) && mChain.length > 0 && allowed(mSub)) memberChains[mSub] = mChain;
   }
   return { memberChains, memberRoles };
 }
@@ -1453,20 +1479,34 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     for (const v of [...(plainItems !== null ? [PLAIN] : []), ...(list ?? []).map((v) => v.id)]) yield* readUses(inner, address, v);
     yield* readCrossUses(inner, address);
     // Merge teammates' personal chains and roles before computing `fit`, so their BoxCerts and workspace vaults are
-    // verified on the very first station read.
-    if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0) {
+    // verified on the very first station read. Prune cached entries outside this workspace when cloud members are known.
+    const cloudSubs = cloudMemberSubs(inner, ws);
+    if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null) {
       change(inner, ws, (h) => {
-        if (Object.keys(incomingChains).length > 0) {
+        const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
+        const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
+        if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
           const allBoxes = [...Object.values(h.boxes), ...boxes];
-          const nextChains: Record<string, Entry[]> = { ...(h.memberChains ?? {}) };
+          const nextChains: Record<string, Entry[]> = {};
+          for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
+            if (allowed(mSub)) nextChains[mSub] = mChain;
+          }
           for (const [mSub, mChain] of Object.entries(incomingChains)) {
+            if (!allowed(mSub)) continue;
             const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, allBoxes);
             if (chosen !== null) nextChains[mSub] = chosen;
           }
           h.memberChains = nextChains;
         }
-        if (Object.keys(incomingRoles).length > 0) {
-          h.memberRoles = { ...(h.memberRoles ?? {}), ...incomingRoles };
+        if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
+          const nextRoles: Record<string, string> = {};
+          for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
+            if (allowed(mSub)) nextRoles[mSub] = mRole;
+          }
+          for (const [mSub, mRole] of Object.entries(incomingRoles)) {
+            if (allowed(mSub)) nextRoles[mSub] = mRole;
+          }
+          h.memberRoles = nextRoles;
         }
       });
     }
@@ -1730,19 +1770,35 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
             if (typeof mRole === "string" && mRole !== "") incomingRoles[mSub] = mRole;
           }
         }
-        if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0) {
+        const cloudSubs = cloudMemberSubs(inner, ws);
+        if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null) {
           cap.commit(() => {
             change(inner, ws, (h) => {
-              if (Object.keys(incomingChains).length > 0) {
+              const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
+              const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
+              if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
                 const allBoxes = [...Object.values(h.boxes), ...refreshedBoxes];
-                const nextChains: Record<string, Entry[]> = { ...(h.memberChains ?? {}) };
+                const nextChains: Record<string, Entry[]> = {};
+                for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
+                  if (allowed(mSub)) nextChains[mSub] = mChain;
+                }
                 for (const [mSub, mChain] of Object.entries(incomingChains)) {
+                  if (!allowed(mSub)) continue;
                   const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, allBoxes);
                   if (chosen !== null) nextChains[mSub] = chosen;
                 }
                 h.memberChains = nextChains;
               }
-              if (Object.keys(incomingRoles).length > 0) h.memberRoles = { ...(h.memberRoles ?? {}), ...incomingRoles };
+              if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
+                const nextRoles: Record<string, string> = {};
+                for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
+                  if (allowed(mSub)) nextRoles[mSub] = mRole;
+                }
+                for (const [mSub, mRole] of Object.entries(incomingRoles)) {
+                  if (allowed(mSub)) nextRoles[mSub] = mRole;
+                }
+                h.memberRoles = nextRoles;
+              }
             });
           });
           fit = fits(inner, ws);
@@ -6370,7 +6426,8 @@ export class Vaults {
           }
           if (!seen.has(who.sub)) memberSubs.unshift(who.sub);
         } else {
-          memberSubs = [...lock.members.keys()].filter((m) => m !== "");
+          const cloudSubs = safeMode(inner, self.ws) ? null : cloudMemberSubs(inner, self.ws);
+          memberSubs = [...lock.members.keys()].filter((m) => m !== "" && (cloudSubs === null || cloudSubs.has(m)));
           if (!memberSubs.includes(who.sub)) memberSubs.unshift(who.sub);
         }
         to = allCerts.filter((c) => memberSubs.includes(c.sub));
