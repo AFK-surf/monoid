@@ -1,6 +1,10 @@
 /* Pure-Pion native trace/emit file I/O for `pion/app/packages/sfreplay`
  * (`apps/mbui/src/sfreplay/trace_files.c` parity, zero MoonBit headers). */
 
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
