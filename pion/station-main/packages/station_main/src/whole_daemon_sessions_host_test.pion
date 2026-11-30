@@ -1909,3 +1909,224 @@ test "Wave 4 R2: build_jobs_up_rows matches JOBS_UP (exited+port, running, stopp
   sh_t_assert(bridge.pending_job_exits.length() == 1 && bridge.pending_job_exits[0].job_id == "job_keep", "only unrelated pending exit remains")
   sh_t_assert(bridge.stop_job("job_keep") is Err(_), "stop_job returns Err when bundle == None")
 }
+
+test "sessions_host: node.ask 2-arg unpacking (with & without request.workspace) and 3-arg compat" {
+  // Standard 2-arg `[station, request]` with `request.workspace` (matching `RemoteCtx::ask_k`)
+  let push_req = base_codec::json_obj([
+    ("method", base_codec::json_str("task.changed")),
+    ("workspace", base_codec::json_str("ws-explicit")),
+    ("ref", base_codec::json_str("deadbeef")),
+  ])
+  let (peer1, ws1, req1) = unpack_remote_node_ask_args(
+    [base_codec::json_str("peer-abc"), push_req],
+    "ws-home",
+  )
+  sh_t_assert(peer1 == "peer-abc", "2-arg peer_id")
+  sh_t_assert(ws1 == "ws-explicit", "2-arg workspace extracted from request.workspace")
+  sh_t_assert(sh_json_str(req1, "method") == "task.changed", "2-arg preserves request.method")
+  sh_t_assert(sh_json_str(req1, "ref") == "deadbeef", "2-arg preserves request.ref")
+
+  // Standard 2-arg `[station, request]` without `request.workspace` -> fallback to `home_workspace`
+  let describe_req = base_codec::json_obj([("method", base_codec::json_str("describe"))])
+  let (peer2, ws2, req2) = unpack_remote_node_ask_args(
+    [base_codec::json_str("peer-xyz"), describe_req],
+    "ws-home",
+  )
+  sh_t_assert(peer2 == "peer-xyz", "2-arg default ws peer_id")
+  sh_t_assert(ws2 == "ws-home", "2-arg without request.workspace falls back to home_workspace")
+  sh_t_assert(sh_json_str(req2, "method") == "describe", "2-arg default ws preserves request")
+
+  // Backward-compatible 3-arg `[station, ws, request]` when `args[1]` is String
+  let (peer3, ws3, req3) = unpack_remote_node_ask_args(
+    [base_codec::json_str("peer-3"), base_codec::json_str("ws-3"), describe_req],
+    "ws-home",
+  )
+  sh_t_assert(peer3 == "peer-3", "3-arg peer_id")
+  sh_t_assert(ws3 == "ws-3", "3-arg explicit ws")
+  sh_t_assert(sh_json_str(req3, "method") == "describe", "3-arg preserves request")
+
+  // 3-arg with empty ws string falls back to home_workspace
+  let (_, ws4, _) = unpack_remote_node_ask_args(
+    [base_codec::json_str("peer-4"), base_codec::json_str(""), describe_req],
+    "ws-home",
+  )
+  sh_t_assert(ws4 == "ws-home", "3-arg empty ws falls back to home_workspace")
+}
+
+test "sessions_host: node.notify delivers actor_notify to target session instead of dropping" {
+  let sent_lines : Array[String] = []
+  let tr = station_sessions_host::WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      sent_lines.push(line)
+      true
+    },
+    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = station_sessions_host::ActorsHost::new(tr, fn() -> Int64 { 1000L })
+  let mut delivered_key = ""
+  let mut delivered_rt = ""
+  let mut delivered_msg = ""
+  let mut got_ok = false
+
+  dispatch_session_notify_with(
+    false,
+    "sess-target-1",
+    "Remote task build-1 finished (exit 0).",
+    fn(key : String) -> Result[Option[String], String] {
+      if key == "sess-target-1" { Ok(Some("codex")) } else { Ok(None) }
+    },
+    fn(key : String, runtime : String, msg : String) -> Result[Unit, station_sessions_host::RpcError] {
+      delivered_key = key
+      delivered_rt = runtime
+      delivered_msg = msg
+      let actor = actors.create_actor(key, runtime, station_sessions_host::ActorDispatchPorts::noop())
+      let _ = actors.actor_notify(actor, msg, fn(_r : Result[base_codec::Json, String]) -> Unit { () })
+      Ok(())
+    },
+    fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+      match res {
+        Ok(base_codec::Json::Null) => { got_ok = true }
+        _ => ()
+      }
+    },
+  )
+
+  sh_t_assert(got_ok, "notify replies Ok(null) after dispatching actor_notify")
+  sh_t_assert(delivered_key == "sess-target-1", "delivered to target session")
+  sh_t_assert(delivered_rt == "codex", "used session runtime from store")
+  sh_t_assert(delivered_msg == "Remote task build-1 finished (exit 0).", "delivered exact notice text")
+  let sb = StringBuilder::new()
+  for i in 0..<sent_lines.length() {
+    sb.write_string(sent_lines[i])
+    sb.write_string("\n")
+  }
+  let sent = sb.to_string()
+  sh_t_assert(sent.contains("\"method\":\"notify\""), "worker wire received actor notify call: " + sent)
+  sh_t_assert(sent.contains("\"actor\":\"sess-target-1\""), "worker wire targeted sess-target-1: " + sent)
+  sh_t_assert(sent.contains("Remote task build-1 finished (exit 0)."), "worker wire carried notice text: " + sent)
+
+  // Unknown session must fail explicitly (matching Node `hub.notify`), not silently succeed
+  let mut unknown_err = ""
+  dispatch_session_notify_with(
+    false,
+    "sess-missing",
+    "hello",
+    fn(_key : String) -> Result[Option[String], String] { Ok(None) },
+    fn(_k : String, _r : String, _m : String) -> Result[Unit, station_sessions_host::RpcError] { Ok(()) },
+    fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+      match res {
+        Err(e) => { unknown_err = e.message }
+        Ok(_) => ()
+      }
+    },
+  )
+  sh_t_assert(unknown_err == "unknown session sess-missing", "unknown session rejected: " + unknown_err)
+
+  // Closed host returns actor_closed
+  let mut closed_err = ""
+  dispatch_session_notify_with(
+    true,
+    "sess-target-1",
+    "hello",
+    fn(_key : String) -> Result[Option[String], String] { Ok(Some("claude")) },
+    fn(_k : String, _r : String, _m : String) -> Result[Unit, station_sessions_host::RpcError] { Ok(()) },
+    fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+      match res {
+        Err(e) => { closed_err = e.message }
+        Ok(_) => ()
+      }
+    },
+  )
+  sh_t_assert(closed_err.length() > 0, "closed host rejects notify")
+}
+
+test "sessions_host: remote cloudState and store.getSession expose exact fields expected by sessions_remote" {
+  let cs = station_cloud::CloudState::{
+    provider: None,
+    origin: "https://app.still.fail",
+    station: "st-home-1",
+    workspace: "ws-home-1",
+    workspace_name: "Home WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "tokyo-mac",
+    relay_url: "",
+    relay_urls: [],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([]),
+    peers: [base_codec::json_obj([("id", base_codec::json_str("peer-1")), ("name", base_codec::json_str("pvg-1"))])],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [
+      station_cloud::Joined::{
+        workspace: "ws-joined-2",
+        workspace_name: "Joined WS",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "tokyo-mac",
+        peers: [],
+        revocations: [],
+        locked: false,
+        rigs: None,
+        ways: None,
+        rig: None,
+      },
+    ],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  }
+  let cs_j = remote_cloud_state_json("st-key-fallback", cs)
+  sh_t_assert(sh_json_str(cs_j, "station") == "st-home-1", "cloudState.station")
+  sh_t_assert(sh_json_str(cs_j, "stationId") == "st-key-fallback", "cloudState.stationId compat")
+  sh_t_assert(sh_json_str(cs_j, "workspace") == "ws-home-1", "cloudState.workspace")
+  sh_t_assert(sh_json_str(cs_j, "name") == "tokyo-mac", "cloudState.name")
+  sh_t_assert(base_codec::json_get(cs_j, "removed_at") is Some(base_codec::Json::Null), "cloudState.removed_at null")
+  match base_codec::json_get(cs_j, "joined") {
+    Some(base_codec::Json::Arr(j_arr)) => {
+      sh_t_assert(j_arr.length() == 1, "cloudState.joined length")
+      sh_t_assert(sh_json_str(j_arr[0], "workspace") == "ws-joined-2", "cloudState.joined[0].workspace")
+    }
+    _ => sh_t_assert(false, "cloudState.joined must be array")
+  }
+
+  let row = station_store::SessionRow::{
+    key: "c-abc",
+    connect: "chat",
+    sess_scope: "chat",
+    title: None,
+    created_by: None,
+    runtime: "claude",
+    profile: "",
+    model: None,
+    effort: None,
+    workspace: "/data/sessions/chat/c-abc/workspace",
+    cwd: None,
+    token: "tok",
+    running: false,
+    created_at: 1L,
+    last_active_at: 1L,
+    archived_at: None,
+    archived_by: None,
+    shown_at: None,
+    ws: Some("ws-home-1"),
+    conv: None,
+  }
+  let row_j = remote_session_row_json(row)
+  sh_t_assert(sh_json_str(row_j, "key") == "c-abc", "getSession.key")
+  sh_t_assert(sh_json_str(row_j, "workspace") == "/data/sessions/chat/c-abc/workspace", "getSession.workspace is dir path")
+  sh_t_assert(sh_json_str(row_j, "ws") == "ws-home-1", "getSession.ws is workspace ID")
+}

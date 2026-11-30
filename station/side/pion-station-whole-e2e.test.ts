@@ -34,7 +34,7 @@ import { zstdCompressSync } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { type Entry, apply as lockApply, endpointBytes, entryHash, genesis as lockGenesis, signedBytes } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint } from "../src/mesh/native.ts";
-import { PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
 import { PEER_HTTP_ALPN } from "../src/mesh/peer-http.ts";
 import { ALPN as ADMIN_ALPN } from "../src/mesh/serve.ts";
 import { Reader, writeLine } from "../src/mesh/wire.ts";
@@ -340,6 +340,7 @@ function seedWholeDataDir(
   ws = "ws-whole-e2e",
   grantKeys: Record<string, unknown> = {},
   origin = "",
+  peerIps: string[] = [],
 ) {
   mkdirSync(join(data, "mesh"), { recursive: true });
   mkdirSync(driveRoot, { recursive: true });
@@ -353,7 +354,7 @@ function seedWholeDataDir(
     relay_url: "",
     relay_urls: [],
     grant_keys: grantKeys,
-    peers: [{ id: peerId, name: "peer-station" }],
+    peers: [{ id: peerId, name: "peer-station", ...(peerIps.length > 0 ? { ips: peerIps } : {}) }],
     revocations: [],
   };
   writeFileSync(join(data, "mesh/cloud.json"), JSON.stringify(cloudObj), { mode: 0o600 });
@@ -361,6 +362,50 @@ function seedWholeDataDir(
     join(data, "config.json"),
     JSON.stringify({ engine: "pion", driveRoots: [driveRoot] }) + "\n",
   );
+}
+
+function startWholeInboundTellCollector(
+  ep: Endpoint,
+): Array<{ workspace: string; request: any }> {
+  const received: Array<{ workspace: string; request: any }> = [];
+  (async () => {
+    for (;;) {
+      let accepted: any;
+      try {
+        accepted = await ep.accept();
+      } catch {
+        break;
+      }
+      if (!accepted) break;
+      const conn = accepted.conn ?? accepted;
+      (async () => {
+        try {
+          for (let stream = await conn.acceptBi(); stream; stream = await conn.acceptBi()) {
+            const s = stream;
+            (async () => {
+              try {
+                const chunks: Buffer[] = [];
+                for (;;) {
+                  const c = await s.read();
+                  if (c === null) break;
+                  chunks.push(c);
+                }
+                const line = Buffer.concat(chunks).toString("utf8").trim();
+                if (line) {
+                  try {
+                    received.push(JSON.parse(line));
+                  } catch {}
+                }
+                await s.write(Buffer.from(JSON.stringify({ result: { ok: true } }) + "\n"));
+                await s.finish();
+              } catch {}
+            })();
+          }
+        } catch {}
+      })();
+    }
+  })();
+  return received;
 }
 
 interface WholeHandle {
@@ -4402,14 +4447,17 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
 
   const stationSeed = randomBytes(32);
   const peerSeed = randomBytes(32);
-  const epPeer = await mesh.bind({ secretKey: peerSeed, alpns: [PEER_BYTES_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const epPeer = await mesh.bind({ secretKey: peerSeed, alpns: [PEER_ALPN, PEER_BYTES_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   endpoints.push(epPeer);
+  const peerSockets = epPeer.sockets().filter((s: string) => s.startsWith("127.0.0.1:"));
+  assert.ok(peerSockets.length > 0, "epPeer must have a loopback socket");
+  const tellsPeer = startWholeInboundTellCollector(epPeer);
   const epTmp = await mesh.bind({ secretKey: stationSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const stationId = epTmp.id();
   await epTmp.close();
 
   const ws = "ws-w17f1-e2e";
-  seedWholeDataDir(data, stationSeed, stationId, epPeer.id(), drive, ws);
+  seedWholeDataDir(data, stationSeed, stationId, epPeer.id(), drive, ws, {}, "", peerSockets);
 
   const wd = startWholeDaemon(bin, data, {}, ["--app", appDir]);
   await until("w17f1 daemon ready", () => wd.messages.find((m) => m.ready === true));
@@ -4483,6 +4531,17 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
   }, 10_000);
   assert.equal(doneGet.job.exitCode, 0, JSON.stringify(doneGet));
   assert.equal(doneGet.push, true, JSON.stringify(doneGet));
+
+  // Verify the Pion station actively pushed `task.changed` back to `epPeer` via `#remote` `node.ask`
+  // with full `{ method: "task.changed", workspace, ref }` payload (never `{}`).
+  const pushedChange = await until("w17f1 outbound task.changed push to initiator peer", () =>
+    tellsPeer.find((t) => t.request?.method === "task.changed" && t.request?.ref === pushRef),
+    10_000,
+  );
+  assert.equal(pushedChange.workspace, ws, JSON.stringify(pushedChange));
+  assert.equal(pushedChange.request.method, "task.changed", JSON.stringify(pushedChange));
+  assert.equal(pushedChange.request.ref, pushRef, JSON.stringify(pushedChange));
+  assert.equal(pushedChange.request.workspace, ws, JSON.stringify(pushedChange));
 
   const logRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key, lines: 20 })).result;
   assert.ok(String(logRes.log ?? "").includes("w17f1-hello-log"), `unexpected log: ${JSON.stringify(logRes)}`);
