@@ -710,13 +710,13 @@ jobs:
       - if: steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
-          path: apps/mbui/out/core-target*/native/shell-apple
-          key: shell-apple-target-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+          path: apps/mbui/out/core-target*/native/shell-apple-ios-arm64
+          key: shell-apple-target-v2-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
           # (or from a Cargo.lock before it: cargo builds again only the crates it changed, the rest as they were.
           # Keyed by the lock alone, a lock's change built all from nothing, 331 s of the macOS app's, bef99112's iroh)
           restore-keys: |
-            shell-apple-target-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-
-            shell-apple-target-ios-arm64-
+            shell-apple-target-v2-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-
+            shell-apple-target-v2-ios-arm64-
       # (a build cut short by its own limit, before the job's, still keeps what it compiled: main's store saved over what
       # was restored, nothing taken out, so the next run goes on from there, as the Linux jobs' do. Cut at the job's five
       # minutes it kept nothing: main's ten pushes up to c64dfaa7 (2026-11-16, libs/ui changed) each compiled from
@@ -778,11 +778,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       # (main's, when it built the shell here)
-      - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('apps/mbui/out/core-target*/native/shell-apple/**/libstillfail_shell.a') != ''
+      - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('apps/mbui/out/core-target*/native/shell-apple-ios-arm64/**/libstillfail_shell.a') != ''
         uses: actions/cache/save@v4
         with:
-          path: apps/mbui/out/core-target*/native/shell-apple
-          key: shell-apple-target-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+          path: apps/mbui/out/core-target*/native/shell-apple-ios-arm64
+          key: shell-apple-target-v2-ios-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
       - name: The cache's key, by what it holds
         if: always() && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
         run: |
