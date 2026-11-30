@@ -40,6 +40,7 @@ import { namedLocalPaths, prepare } from "./local-links.ts";
 import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
 import { copyAttachment } from "./attachment-copy.ts";
+import { chatOf, header, keptOut, sender } from "./messages.ts";
 
 type Json = any;
 
@@ -348,7 +349,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     if (Object.keys(args).some((k) => k !== "to" && k !== "withdraw")) throw new Error("withdraw uses only to and withdraw; post updates and record your ending separately");
     const ts = typeof args.withdraw === "string" && args.withdraw.trim() !== "" ? args.withdraw : null;
     if (ts === null) throw new Error("withdraw must be your question's message ts");
-    if (feishuChatId(args.to) !== null) throw new Error(WITHDRAW_BEGUN);
+    if (feishuTargetOf(args.to) !== null) throw new Error(WITHDRAW_BEGUN);
     const thread = target(hub, key, args.to);
     // A vault request's card closed alone would leave the request waiting in its owner's 密钥: it is withdrawn whole.
     const vault = (store.cardAt(thread.thread.id, ts) as { vault?: { request?: unknown } } | null)?.vault;
@@ -361,7 +362,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   if (args.title !== undefined && args.text === undefined && args.files === undefined) {
     if (Object.keys(args).some((k) => k !== "to" && k !== "title")) throw new Error("titling alone uses only to and title; post updates and record your ending separately");
     if (typeof args.title !== "string" || cleanTitle(args.title) === "") throw new Error("title is empty");
-    if (feishuChatId(args.to) !== null) throw new Error("cannot set title before starting the Feishu conversation: give text or files with chat_post");
+    if (feishuTargetOf(args.to) !== null) throw new Error("cannot set title before starting the Feishu conversation: give text or files with chat_post");
     const thread = target(hub, key, args.to);
     if (store.manuallyArchived(thread.thread.id)) throw new Error(`${threadAddress(thread.thread.channel, thread.thread.threadTs)} was archived by hand: it takes no messages until someone restores it`);
     return nameChat(hub, thread.thread, args.title).trim() || "The chat already has that title.";
@@ -390,10 +391,10 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   if (kind === null && args.about !== undefined && args.about !== null) throw new Error("about goes with kind: the message the state this post records is about");
   if (text === "" && paths.length === 0) throw new Error("text is empty");
   const replyTo = typeof args.reply_to === "string" && args.reply_to.trim() !== "" ? args.reply_to.trim() : null;
-  // A Feishu chat with no conversation yet (one its bot made, or is in): this post begins one, the session's from now on.
-  const feishuChat = feishuChatId(args.to);
-  if (feishuChat !== null && aboutTs(args) !== null) throw new Error("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)");
-  const existing = feishuChat === null ? target(hub, key, args.to) : null;
+  // A Feishu chat (oc_…) or direct user target (ou_… open_id or email) with no conversation yet.
+  const feishuTarget = feishuTargetOf(args.to);
+  if (feishuTarget !== null && aboutTs(args) !== null) throw new Error("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)");
+  const existing = feishuTarget === null ? target(hub, key, args.to) : null;
   if (existing !== null && store.manuallyArchived(existing.thread.id)) throw new Error(`${threadAddress(existing.thread.channel, existing.thread.threadTs)} was archived by hand: it takes no messages until someone restores it`);
   const connect = existing?.connect ?? feishuConnectOf(hub, key);
   const surface = existing?.thread.surface ?? hub.surface(connect);
@@ -480,19 +481,73 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
   const opening = existing !== null && card === null && files.length === 0 && replyTo === null ? await intoOpening(hub, key, chat, existing.thread, text, checkQuestionTurn) : null;
   let n: number;
   let thread: SessionThread;
+  let joinedNew = false;
   if (opening !== null) {
     thread = existing!;
     [posted, n] = opening;
   } else if (existing === null) {
     checkQuestionTurn();
     const title = cleanTitle(typeof args.title === "string" ? args.title : "");
-    const begun = await chat.begin!(feishuChat!, text, title || undefined, files, shown);
-    if (paths.length > 0) text = placeFigures(text, files);
-    const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, key);
-    store.joinThread(row.id, key, connect);
-    thread = { thread: row, connect };
-    posted = begun.ts;
-    [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    const begun = await chat.begin!(feishuTarget!, text, title || undefined, files, shown);
+    if (begun.joined === false) {
+      const existingRow = store.threadAt(surface, begun.thread.channel, begun.thread.threadTs);
+      const members = existingRow ? store.threadSessions(existingRow.id).filter((m) => m.connect === connect && m.leftAt === null) : [];
+      if (members.some((m) => m.session === key)) {
+        if (paths.length > 0) text = placeFigures(text, files);
+        thread = { thread: existingRow!, connect };
+        posted = begun.ts;
+        [n] = store.insertMessage({ thread: existingRow!.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+      } else {
+        const row = existingRow ?? store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, null);
+        const letterFiles = paths.length > 0 && members.length > 0
+          ? await keep(await attach(hub, key, paths, members[0]!.session), thumbsDir(hub.config().dataDir))
+          : files;
+        const postedText = paths.length > 0 ? placeFigures(text, letterFiles) : text;
+        const [fromTitle, fromLink] = sender(hub, key);
+        const said = `${header(surface, fromTitle, fromLink)}\n\n${postedText}`;
+        store.insertLetter({ thread: row.id, ts: begun.ts, authorKind: "agent", author: key, text: said, attachments: letterFiles, letter: { way: "in", title: fromTitle, link: fromLink } });
+        const [theirTitle, theirLink] = members.length > 0 ? chatOf(hub, row.home ?? members[0]!.session, begun.thread.channel) : [feishuTarget!, null];
+        keptOut(hub, key, theirTitle, theirLink, postedText);
+        const actor = guarded ? questionActor : actorOf(hub, key);
+        if (guarded) {
+          if (actor && questionTurn !== null && hub.actors.get(key) === actor) await actor.postedForTurn(questionTurn);
+        } else await actor?.postedNow();
+        if (kind === null) await actor?.goesOn();
+        if (wait) await actor?.waitFor(wait.words, wait.watch);
+        else if (!guarded && need !== null) await actor?.need(need);
+        let recorded = true;
+        let stateError: string | null = null;
+        if (kind !== null) {
+          if (guarded) {
+            if (actor && questionTurn !== null && checkingDefault) {
+              try {
+                const threadsOf = () => store.sessionThreads(key).map((t) => t.thread.id);
+                recorded = await recordPendingForTurn(hub, key, actor, questionTurn, kind, need, null, false, threadsOf, false);
+              } catch (error) { recorded = false; stateError = (error as Error).message; }
+            }
+          } else if (actor) {
+            await actor.about(null);
+            recorded = await actor.declare(kind);
+          }
+        }
+        const place = members.length > 0
+          ? `Feishu DM ${begun.thread.channel} (ts ${begun.ts}; cross-session note in ${members.map((m) => m.session).join(", ")}, replies come via session_send)`
+          : `Feishu DM ${begun.thread.channel} (ts ${begun.ts}; cross-session note, replies start their own DM session and come via session_send)`;
+        return kind !== null ? recorded
+          ? `Posted to ${place}, and recorded state ${stateSaid(kind, wait?.watch === true)}.`
+          : stateError !== null ? `Posted to ${place}, but its state was not recorded: ${stateError}.`
+            : `Posted to ${place}, but its turn ended before its state was recorded.`
+          : `Posted to ${place}.`;
+      }
+    } else {
+      if (paths.length > 0) text = placeFigures(text, files);
+      const row = store.openThread(surface, begun.thread.channel, begun.thread.threadTs, null, key);
+      store.joinThread(row.id, key, connect);
+      thread = { thread: row, connect };
+      posted = begun.ts;
+      joinedNew = true;
+      [n] = store.insertMessage({ thread: row.id, ts: posted, authorKind: "agent", author: key, text, attachments: files, declared, card, agentIdentity: identity });
+    }
   } else {
     thread = existing;
     const here = { channel: thread.thread.channel, threadTs: thread.thread.threadTs, ...(replyTo !== null ? { replyTo } : {}) };
@@ -560,7 +615,7 @@ export async function chatPost(hub: Hub, key: string, args: Args, held: Held = {
     }
   }
   const titled = typeof args.title === "string" ? nameChat(hub, thread.thread, args.title) : "";
-  const place = threadAddress(thread.thread.channel, thread.thread.threadTs) + (opening !== null ? ` (added to the station's first message there, ts ${posted})` : existing === null ? " (now one of your conversations)" : "");
+  const place = threadAddress(thread.thread.channel, thread.thread.threadTs) + (opening !== null ? ` (added to the station's first message there, ts ${posted})` : joinedNew ? " (now one of your conversations)" : "");
   const crossed = unreadBefore(hub, key, thread.thread.id, n);
   return kind !== null ? recorded
     ? `Posted to ${place}, and recorded state ${stateSaid(kind, wait?.watch === true)}.${crossed}${titled}${offered}`
@@ -914,6 +969,18 @@ export function feishuChatId(to: Json): string | null {
   const chat = to.trim().replace(/\/$/, "");
   return /^oc_[A-Za-z0-9]+$/.test(chat) ? chat : null;
 }
+
+/// The Feishu user a chat_post's `to` names for a proactive direct message (`ou_…` open_id or email); null for anything
+/// else (including CHANNEL/THREAD_TS, which always contains `/`).
+export function feishuDirectTarget(to: Json): string | null {
+  if (typeof to !== "string") return null;
+  const s = to.trim();
+  if (/^ou_[A-Za-z0-9]+$/.test(s)) return s;
+  if (/^[^\s/@]+@[^\s/@]+\.[^\s/@]+$/.test(s)) return s.toLowerCase();
+  return null;
+}
+
+const feishuTargetOf = (to: Json): string | null => feishuChatId(to) ?? feishuDirectTarget(to);
 
 /// The Feishu connect a session begins a conversation through: its own; else the one of a recent conversation of it;
 /// else the station's Feishu bot in its workspace (with several, the one bound to its profile, its runtime and model,

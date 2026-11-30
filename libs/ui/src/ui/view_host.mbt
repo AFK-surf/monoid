@@ -317,9 +317,11 @@ priv struct ViewBlock {
   ground_n : Int
   /// whether its edge is drawn after what it holds (as an old view's box's border over what it holds): its ground then
   /// inside the edge, the edge its own instance (`ring_at`, among its ground's: moved, turned, faded and cut as the
-  /// rest of it is as it is composed, then held till what it holds is drawn: view_paint's rings); -1 none
+  /// rest of it is as it is composed, then held till what it holds is drawn: view_paint's rings); -1 none. `ring_n`
+  /// instances from it, a dashed edge's (View::edge_dashed) one a dash's band
   edge_after : Bool
   ring_at : Int
+  ring_n : Int
   /// its words' instances (from, to; none: 0, 0) cut to its own box as it is composed, within what the frame cuts it by:
   /// one line cut short whose ellipsis has not the room either (what is not cut keeps its own way out of its box, a
   /// ring's, a shadow's), and how big the box is
@@ -1739,22 +1741,43 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what the tree changed taken, whoever brought it to its moment, before anything of it is painted: by this frame's
   // bringing, or by an input's finding things meanwhile, Tree::bring_to, with nothing told after: what is painted is
   // what it is now)
-  view_changes_taken(tree) |> ignore
+  let tree_changed = view_changes_taken(tree)
   // (what of it scrolled since it was last painted (Tree::take_scrolled): its drawing not compared with the one before,
   // as an old view's list scrolled is not (scroll_paint_uncompared))
-  if tree.take_scrolled() {
+  let any_scrolled = tree.take_scrolled()
+  if any_scrolled {
     scroll_paint_uncompared.val = true
   }
   // (each that scrolled drawn anew where it shows, all of it: told to what works out what a host draws again, h_present)
   let scrolled = tree.take_scrolled_nodes()
   dr.targets_said = true
   // (what is composed of content made before kept in the atlas, before anything this frame places a glyph)
+  let glyphs_stale_before = glyphs_lost.val || (self.scale / words_zoom.val) != glyphs_held_sc.val
   view_glyphs_held(tree, self.scale / words_zoom.val)
   // (what changes how the tree is drawn from here on counted past what its rows are kept as now: Ctx::ride_kept_for)
   let paint_rev = tree.drawn_rev_taken()
   let n0 = self.ninst
   // (what is drawn off where it is laid out drawn off by whole pixels of this frame's: View::drawn_off)
   tree.set_pixel_grid(self.scale)
+  if paint_phase.val == 1 && !shooting.val && !rec_whole.val && dr.mode == 0 && paint_ahead_able() {
+    // Runs on structural/scroll/scale/glyph-move/layout-ahead changes; purely clock-driven motion (`moved_place`,
+    // flights, sliding transitions) is intentionally left to mid-paint `view_rephase`/`emit_text` so steady-state
+    // redraws skip the O(N) tree walk.
+    let need_prescan = tree_changed ||
+      any_scrolled ||
+      !scrolled.is_empty() ||
+      glyphs_stale_before ||
+      paint_ahead_need_scan.val ||
+      view_blocks.count == 0 ||
+      self.scale != paint_ahead_last_scale.val ||
+      glyph_moves.val != paint_ahead_last_moves.val
+    if need_prescan {
+      paint_ahead_need_scan.val = false
+      paint_ahead_last_scale.val = self.scale
+      paint_ahead_last_moves.val = glyph_moves.val
+      self.view_paint_ahead_visible(tree)
+    }
+  }
   old_cuts.clear()
   // (the nodes whose clips are pushed now, the innermost last: each popped as what is drawn next is no longer in it)
   let clipping : Array[@view.NodeId] = []
@@ -1767,6 +1790,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let glass_open : Array[Int] = []
   // (foreground optical lens nodes currently open: (node id, kind==8 header instance index))
   let lens_open : Array[(@view.NodeId, Int)] = []
+  // (an instance taken out from before a lens's header: the header one back with it, as view_ring_take moves what it
+  // heads)
+  let lens_back = fn(k : Int) {
+    for j in 0..<lens_open.length() {
+      let (lid, hdr) = lens_open[j]
+      if hdr > k {
+        lens_open[j] = (lid, hdr - 1)
+      }
+    }
+  }
   let mut nav_scope_gen = 0
   let nav_scope_stack : Array[(@view.NodeId, Int)] = []
   // (what was open and holds not `next` (none: the end) closed, the innermost first: a clip popped, an edge drawn)
@@ -2412,12 +2445,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         glass_paint.ink_r = dmax(dmin(gw, gh) / 2.0, 1.0)
         glass_paint.ink_bare = true
       }
-      _ =>
-        if glass_paint.ink_r > 0.0 && c.ground != 0L && (c.ground & 0xFFL) >= 0xC0L {
+      // (an opaque ground, its own colour or a glass drawn as its ground alone (Glass::ground), inks what it holds
+      // as its own)
+      made => {
+        let ground = match made {
+          Some(gl) if gl.ground_only && gl.strength > 0.001 => gl.solid
+          _ => c.ground
+        }
+        if glass_paint.ink_r > 0.0 && ground != 0L && (ground & 0xFFL) >= 0xC0L {
           ink_stack.push((c.id, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
           glass_paint.ink_r = 0.0
           glass_paint.ink_bare = false
         }
+      }
     }
     let ring_at = if c.hosted && c.bones != 0L {
       // (an old view hosted in its bones: its box a bone, as an old view's view of another app is, bones.mbt)
@@ -2732,10 +2772,17 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
       let (held, by) = self.view_ring_take(outer_ring_at)
       rings.push((c.id, held, by))
+      lens_back(outer_ring_at)
     }
-    if ring_at >= 0 && ring_at < self.ninst {
-      let (held, by) = self.view_ring_take(ring_at)
-      rings.push((c.id, held, by))
+    // (each of its edge's instances, from the first: a dashed edge's dashes, each taken where the one before it was)
+    if ring_at >= 0 {
+      for _ in 0..<view_ring_n(c.id) {
+        if ring_at < self.ninst {
+          let (held, by) = self.view_ring_take(ring_at)
+          rings.push((c.id, held, by))
+          lens_back(ring_at)
+        }
+      }
     }
     match nav_veil {
       Some((vx, vy, vw, vh, ink)) => {
@@ -3243,6 +3290,16 @@ fn Ctx::emit_outer_ring(self : Ctx, c : @view.Content, x : Double, y : Double, a
   at
 }
 
+///|
+/// How many instances node `id`'s edge drawn after what it holds is (its block's `ring_n`; one where it has no block).
+fn view_ring_n(id : @view.NodeId) -> Int {
+  match view_blocks.get(id) {
+    Some(b) => if b.ring_n > 1 { b.ring_n } else { 1 }
+    None => 1
+  }
+}
+
+///|
 fn Ctx::view_ring_take(self : Ctx, k : Int) -> (FixedArray[Double], (Int, (Double, Double), @view.NodeId?, Int)) {
   let held = FixedArray::make(inst_size, 0.0)
   self.inst.blit_to(held, len=inst_size, src_offset=k * inst_size)
@@ -3381,11 +3438,14 @@ fn glyphs_held_drawn() -> Unit {
   let sc = glyphs_held_sc.val
   tree.each_drawn_laid_or_past(
     fn(c, _x, _y, a, _s, _ux, _uy) {
-      if c.id.at == 0 || a <= 0.002 || c.hosted {
+      if c.id.at == 0 || a <= 0.002 {
         return false
       }
+      // (an old view hosted in the tree, kept as a row is (island_rides), drawn again from what it kept while it reads
+      // as it did (island_still), glyphs and all: its glyphs said drawn from as a row's are, the frame a frame of the
+      // atlas's whether it is built or painted alone)
       match ride_kept.get(c.id) {
-        Some(k) if tree.drawn_rev(c.id) <= k.rev => {
+        Some(k) if (if c.hosted { island_still(c.id, g().build_no) } else { tree.drawn_rev(c.id) <= k.rev }) => {
           for g in k.kept {
             glyphs_still(g, sc) |> ignore
           }
@@ -3393,13 +3453,16 @@ fn glyphs_held_drawn() -> Unit {
         }
         _ => ()
       }
+      if c.hosted {
+        return false
+      }
       match view_blocks.get(c.id) {
         Some(b) => glyphs_still(b.kept, sc) |> ignore
         None => ()
       }
       false
     },
-    draws=fn(c) { view_blocks.contains(c.id) },
+    draws=fn(c) { view_blocks.contains(c.id) || ride_kept.contains(c.id) },
   )
 }
 
@@ -3530,7 +3593,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     _ => None
   }
   match eff_glass {
-    Some(gl) if solid => {
+    Some(gl) if solid || gl.ground_only => {
       if blur > 0.0 {
         self.push_inst(0.0, dy, c.w, c.h, c.radius, 2.0, 0.0, blur, cast, 1.0, 0.0, 0.0, 0.0, 0.0)
         each()
@@ -3594,19 +3657,39 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
   // (where its edge is drawn after what it holds: its ground stops at the edge's inside, the edge's band left clear, as
   // an old view's box with a border over what it holds draws its ground (scene.mbt's border_over))
   let mut ring_at = -1
+  let mut ring_n = 0
   // (a clear edge too, as a border of no colour: its band left clear, its ring drawn with no colour)
   if ew > 0.0 && edge_after {
+    // (dashed, as an old view's box's `dashed` border over what it holds is (scene.mbt's line_over): its ground whole
+    // under its dashes, their gaps showing it, and they in their own colour; each band of them its own instance, all
+    // held till what it holds is drawn)
+    let dashed = edged && tree.edge_dashed_of(c.id)
     if (ground_c & 0xFFL) != 0L {
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, ew, 0L, 1.0)
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, if dashed { 0.0 } else { ew }, 0L, 1.0)
       notched()
       each()
     }
     ring_at = self.ninst - start
-    // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
-    let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
-    self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
-    notched()
-    each()
+    if dashed {
+      // (one radius for all its dashes: the largest of its corners', as scene.mbt's line_over draws them round a ground
+      // with corners of its own; never each() on them, whose last slot it would take for a corner)
+      let r = match c.corners {
+        Some((tl, tr, br, bl)) => dmax(dmax(tl, tr), dmax(br, bl))
+        None => c.radius
+      }
+      self.emit_dashes(0.0, 0.0, c.w, c.h, r, ew, ec, 1.0)
+    } else {
+      // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
+      let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
+      notched()
+      each()
+    }
+    ring_n = self.ninst - start - ring_at
+    if ring_n <= 0 {
+      ring_at = -1
+      ring_n = 0
+    }
   } else if edged && tree.edge_dashed_of(c.id) {
     // (its edge as dashes round its ground, as an old view's box's `dashed` border: its ground filled alone, then them)
     if (ground_c & 0xFFL) != 0L {
@@ -3986,6 +4069,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     ground_n,
     edge_after,
     ring_at,
+    ring_n,
     cut,
     w: c.w,
     h: c.h,
@@ -4012,6 +4096,226 @@ fn rephased(b : ViewBlock, gl : UnplacedGlyph, key : Int, sc : Double, zoom : Do
   b.inst[off + 14] = g.gw * (sc / zoom)
   b.inst[off + 15] = g.gh * (sc / zoom)
   Some(g)
+}
+
+///|
+/// Count of `view_paint_ahead_visible` runs (used by tests to verify steady-state frames skip the O(N) tree walk).
+// kept across runs: inspected by wbtests
+let paint_ahead_scans : Ref[Int] = Ref(0)
+
+///|
+/// Windows-only frame-start pre-scan (`paint_ahead_able()`): before painting node 0, collects every uncached visible
+/// phased glyph key inside active ancestor clips (matching `view_paint` culling with no overscan band) across cached
+/// rephase + uncached plain/rich text blocks, including small <4-glyph badges/timestamps, and flushes them in one
+/// reverse-order paint-priority batch (`paint_ahead_prio_bit`). Subtrees with fractional horizontal scroll offsets
+/// (`!ride_whole(ox, sc)`) are skipped so grouped GPU-offset lists never get wrong-phase prewarms; idle/steady-state
+/// redraws skip this pass entirely via `need_prescan`.
+fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
+  paint_ahead_scans.val = paint_ahead_scans.val + 1
+  let sc = self.scale
+  let zoom = words_zoom.val
+  let ck0 = clip_top()
+  let root_x0 = dmax(0.0, clip_stack[ck0])
+  let root_y0 = dmax(0.0, clip_stack[ck0 + 1])
+  let root_x1 = dmin(self.window_w, clip_stack[ck0 + 2])
+  let root_y1 = dmin(self.window_h, clip_stack[ck0 + 3])
+  if root_x1 <= root_x0 || root_y1 <= root_y0 {
+    return
+  }
+  let carried_x = glyphs_carried[0]
+  if !paint_ahead_buf.is_empty() {
+    paint_ahead_buf.clear()
+  }
+  let clips : Array[(@view.NodeId, Double, Double, Double, Double)] = []
+  tree.each_drawn_laid_or_past(fn(c, x, y, a, s, ux, _uy) {
+    if paint_ahead_buf.length() >= glyphs_ahead_most {
+      return true
+    }
+    while clips.length() > 0 && !tree.holds_in_order(clips[clips.length() - 1].0, c.id) {
+      clips.pop() |> ignore
+    }
+    if c.id.at == 0 || c.hosted {
+      return false
+    }
+    if a <= 0.002 {
+      return true
+    }
+    // Skip subtrees whose horizontal scroll offset is non-integer in device pixels: grouped GPU lists draw children
+    // without applying `ox` to `ux` (`offsets=false`), whereas flat lists apply it (`offsets=true`); letting mid-paint
+    // `view_rephase`/`emit_text` handle them guarantees exact phase without 4-phase fanout.
+    match tree.scroll_off_of(c.id, self.clock) {
+      Some((ox, _oy)) if !ride_whole(ox, sc) => return true
+      _ => ()
+    }
+    let (cx0, cy0, cx1, cy1) = if clips.length() > 0 {
+      let top = clips[clips.length() - 1]
+      (top.1, top.2, top.3, top.4)
+    } else {
+      (root_x0, root_y0, root_x1, root_y1)
+    }
+    let w_drawn = c.w * s
+    let h_drawn = c.h * s
+    // Push ancestor clip before checking/returning on this node so children respect container clipping identically to
+    // `view_paint` (an empty intersection skips the whole clipped subtree in O(1)).
+    let grown_cut = tree.grown_cut_of(c.id)
+    if c.clips || c.clips_self || grown_cut > 0.0 {
+      let (way, ch) = if c.clips_self || grown_cut > 0.0 {
+        (if c.clips_self { c.clips_way } else { 1 }, dmax(0.0, c.h - grown_cut) * s)
+      } else {
+        (c.clips_way, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s)
+      }
+      let (cbx, cby, cbw, cbh) = clip_way_box(way, x, y, w_drawn, ch)
+      let mut nx0 = dmax(cx0, cbx)
+      let ny0 = dmax(cy0, cby)
+      let mut nx1 = dmin(cx1, cbx + cbw)
+      let ny1 = dmin(cy1, cby + cbh)
+      if c.clips && !c.clips_self {
+        match tree.cut_across_of(c.id) {
+          Some((from, to)) => {
+            let f0 = dclamp(from, 0.0, c.w)
+            let f1 = dclamp(to, 0.0, c.w)
+            nx0 = dmax(nx0, x + f0 * s)
+            nx1 = dmin(nx1, x + dmax(f0, f1) * s)
+          }
+          None => ()
+        }
+      }
+      if nx1 <= nx0 || ny1 <= ny0 {
+        return true
+      }
+      clips.push((c.id, nx0, ny0, nx1, ny1))
+    }
+    if c.bones != 0L || (c.words == "" && c.words_drawn is None && c.runs.is_empty()) {
+      return false
+    }
+    if x > cx1 || y > cy1 || x + w_drawn < cx0 || y + h_drawn < cy0 {
+      return false
+    }
+    if c.halo.0 > 0.0 || tree.glyphs_of(c.id) is Some(_) {
+      return false
+    }
+    let origin_x = ux - carried_x
+    match view_blocks.get(c.id) {
+      Some(b) if b.scale == sc => {
+        if b.glyphs.is_empty() || ride_whole(origin_x - b.ux, sc) {
+          return false
+        }
+        let gn = b.glyphs.length()
+        let has_kept = b.kept.length() == gn
+        for i in 0..<gn {
+          if paint_ahead_buf.length() >= glyphs_ahead_most {
+            break
+          }
+          let gl = b.glyphs[i]
+          let key = glyph_sub_at(gl.key, origin_x + gl.x, sc, gl.z)
+          if has_kept && key == b.kept[i].0 {
+            continue
+          }
+          paint_ahead_push(key)
+        }
+        return false
+      }
+      _ => ()
+    }
+    let words_scale = tree.words_scale_of(c.id)
+    if c.words != "" && !c.runs.is_empty() {
+      let (r, lay, _over) = view_runs_laid(
+        c.runs,
+        c.words_look,
+        c.runs_look,
+        c.w,
+        words_scale,
+        kept=c.words_breaks,
+        tabular=c.words_tabular,
+      )
+      let center_in = if c.words_center { c.w } else { -1.0 }
+      let zoomed = rich_zoomed_keys(r, lay)
+      let rn = lay.starts.length()
+      for i in 0..<rn {
+        if paint_ahead_buf.length() >= glyphs_ahead_most {
+          break
+        }
+        let key = lay.keys[i]
+        if key < 0 {
+          continue
+        }
+        let l = lay.line_of[i]
+        let top = y + lay.line_y[l] * s
+        if top > cy1 || top + lay.line_h[l] * s < cy0 {
+          continue
+        }
+        let dx = if center_in >= 0.0 && l < lay.line_w.length() {
+          dmax((center_in - lay.line_w[l]) / 2.0, 0.0)
+        } else {
+          0.0
+        }
+        let (base_key, z) = match zoomed {
+          Some(big) if big[i] >= 0 => (big[i], zoom)
+          _ => (key, 1.0)
+        }
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + lay.xs[i] + lay.pre[i], sc, z))
+      }
+    } else if c.words_drawn.unwrap_or(c.words) != "" {
+      let shown = c.words_drawn.unwrap_or(c.words)
+      let k = c.words_look
+      let (size, line, style, spacing) = (
+        view_sp(words_scale, k.size),
+        view_line(words_scale, k),
+        view_words_style(tabular=c.words_tabular),
+        view_spacing(words_scale, k),
+      )
+      let words = view_words_set(shown, k, c.words_breaks)
+      let tl = layout_words(
+        words,
+        size,
+        k.weight,
+        if k.wrap { c.w } else { 1.0e9 },
+        k.wrap,
+        balance=k.balance,
+        line~,
+        style~,
+        spacing~,
+        max_lines=k.max_lines,
+      )
+      let tl = if !k.wrap && tl.w > c.w + 0.5 {
+        ellipsized(words, tl, c.w, fn(ws, keep_tabular) {
+          layout_text(ws, size, k.weight, 1.0e9, false, line~, style~, spacing~, keep_tabular~)
+        })
+      } else {
+        tl
+      }
+      let s_shaped = tl.shaped
+      let zoomed = zoomed_keys(tl.text, s_shaped, size, k.weight, style, spacing)
+      let (keys, z) = match zoomed {
+        Some(big) => (big, zoom)
+        None => (s_shaped.keys, 1.0)
+      }
+      let center_in = if c.words_center { c.w } else { -1.0 }
+      let n = s_shaped.starts.length()
+      for i in 0..<n {
+        if paint_ahead_buf.length() >= glyphs_ahead_most {
+          break
+        }
+        let base_key = keys[i]
+        if base_key < 0 {
+          continue
+        }
+        let ln = tl.line_of[i]
+        let top = y + ln.to_double() * tl.line_h * s
+        if top > cy1 || top + tl.line_h * s < cy0 {
+          continue
+        }
+        let dx = if center_in >= 0.0 && ln < tl.line_w.length() {
+          dmax((center_in - tl.line_w[ln]) / 2.0, 0.0)
+        } else {
+          0.0
+        }
+        paint_ahead_push(glyph_sub_at(base_key, origin_x + dx + tl.pen_x(i), sc, z))
+      }
+    }
+    false
+  })
+  paint_ahead_flush(min_batch=1)
 }
 
 ///|

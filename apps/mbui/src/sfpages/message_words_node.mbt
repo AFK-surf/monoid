@@ -114,10 +114,10 @@ let bubble_plain_words : @ui.Style = @ui.css("p=S0")
 let bubble_embedded_words : @ui.Style = @ui.css("px=S2 pt=SPx pb=S0_5")
 
 ///|
-/// The viewer's words in their neutral liquid glass bubble in `v`: symmetric 18pt Apple G² smooth corners,
+/// The viewer's words in their neutral opaque bubble in `v`: symmetric 18pt Apple G² smooth corners,
 /// integrated C-hook tail when `tail()` is true, as wide as the composer sets its words at most (mine_most_of the
 /// pane's width, as it changes). When `embed_quote()` or `embed_file()` is `Some`, renders that single plain-text
-/// non-pin quote or single non-media file as a compact recessed slot inside the same liquid glass bubble.
+/// non-pin quote or single non-media file as a compact recessed slot inside the same bubble.
 /// Sent from here a moment ago (`flies_from`: where its words stood in the composer's field), it flies from there with
 /// the rest of what was sent (`fly`: SentFly's, its words' part "words").
 fn mine_bubble_node(
@@ -166,7 +166,7 @@ fn mine_bubble_node(
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     if !embedded_at_start {
       b.padding(Is((bubble_side, bubble_top, bubble_side, bubble_top))) |> ignore
-      @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, max_w=bubble_max_w) |> ignore
+      @glass.neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
       // (sent from here a moment ago: plain text bubble flies as one from the composer field)
       match flies_from {
         Some((x, y)) => {
@@ -184,16 +184,16 @@ fn mine_bubble_node(
     } else if !outbox_at_start {
       b.padding(Is((6.0, 6.0, 6.0, 6.0))).gap(Is(5.0)) |> ignore
       if may_fly {
-        @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, strength=fly_strength, max_w=bubble_max_w) |> ignore
+        @glass.neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength, max_w=bubble_max_w) |> ignore
       } else {
-        @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, max_w=bubble_max_w) |> ignore
+        @glass.neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
       }
     } else {
       @sf.style_node(b, fn() {
         let pad = if has_embedded() { bubble_embedded_pad } else { bubble }
         pad.then(@ui.style(max_w=Fixed(mine_most_of((here.width)()))))
       })
-      @glass.liquid_neutral_bubble_decorate(b, outgoing=true, tail, sharing=true, strength=fly_strength) |> ignore
+      @glass.neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength) |> ignore
     }
     // (on the page's way to a wider column (a side panel sliding out), laid out as wide as where it goes, as long as it
     // is wider than it may be at the width the column is drawn at: drawn in from the column's right by as much, its words'

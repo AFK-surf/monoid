@@ -1,0 +1,1445 @@
+// `DaemonLoop` direct mesh completions (`daemon_core_loop.pion`): `iroh.bind`, the `mux_mesh` token dispatch and the
+// `MESH_TOK_*`, v2 bytes, rescue and presence WebSocket `ShellMux` completions.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "mesh_door"
+import "mesh_wire"
+import "nodepath"
+import "station_cloud"
+import "station_http"
+import "station_mesh"
+
+fn DaemonLoop::start_mesh_bind(self : DaemonLoop) -> Unit {
+  let sep = self.sep
+  let ops_fs = self.ops_fs
+  let self_pid = self.self_pid
+  let station_key = self.station_key
+  let front_sock_opt = self.front_sock_opt
+  let mux_mesh = self.mux_mesh
+  let discovery = self.discovery
+  let dht = self.dht
+  let bind_addr = self.bind_addr
+  let cong = self.cong
+  if self.mesh_bound || self.mesh_binding {
+    return
+  }
+  self.mesh_binding = true
+  match front_sock_opt {
+    Some(fsock) => {
+      let dir = nodepath::dirname(sep, fsock)
+      self.front_streams_path = nodepath::join(sep, [dir, "mesh-" + self_pid.to_string() + "-1.sock"])
+      let _ = (ops_fs.remove)(self.front_streams_path)
+      let _ = mux_mesh.call_async_raw(
+        builders_core::MuxToken::Tagged(0, FRONT_TOK_LISTEN, 0L),
+        "unix.listen",
+        base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(self.front_streams_path))])),
+        None,
+      )
+    }
+    None => {
+      let br = self.current_bind_relays()
+      self.bound_relays = br
+      let bind_env = mesh_door::direct_iroh_bind(
+        station_key.seed,
+        build_bind_alpns(),
+        br,
+        discovery,
+        dht,
+        cong,
+        bind_addr=bind_addr,
+      )
+      call_envelope(mux_mesh, 0, MESH_TOK_BIND, 0L, bind_env)
+    }
+  }
+}
+
+fn DaemonLoop::on_mesh_tagged_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  if kind == MESH_TOK_BIND {
+    self.on_mesh_bind_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_ACCEPT {
+    self.on_mesh_accept_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_ACCEPT_BI {
+    self.on_mesh_accept_bi_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_READ {
+    self.on_mesh_read_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_ZSTD_UNPACK {
+    self.on_mesh_zstd_unpack_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_WRITE {
+    self.on_mesh_write_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_HTTP_WRITE {
+    self.on_mesh_http_write_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_HTTP_FINISH {
+    self.on_mesh_http_finish_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_OUT_CONNECT {
+    self.on_mesh_out_connect_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_OUT_OPEN_BI {
+    self.on_mesh_out_open_bi_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_OUT_WRITE {
+    self.on_mesh_out_write_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_OUT_FINISH {
+    self.on_mesh_out_finish_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_OUT_READ {
+    self.on_mesh_out_read_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_LISTEN {
+    self.on_front_listen_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_OPEN {
+    self.on_front_open_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_CTRL_READ {
+    self.on_front_ctrl_read_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_STREAM_ACCEPT {
+    self.on_front_stream_accept_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_STREAM_READ {
+    self.on_front_stream_read_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_OUT_WRITE {
+    self.on_front_out_write_done(owner_id, kind, tag, d)
+  } else if kind == V2_BYTES_TOK_CONNECT {
+    self.on_v2_bytes_connect_done(owner_id, kind, tag, d)
+  } else if kind == V2_BYTES_TOK_OPEN_BI {
+    self.on_v2_bytes_open_bi_done(owner_id, kind, tag, d)
+  } else if kind == V2_BYTES_TOK_WRITE || kind == V2_BYTES_TOK_FRONT_WRITE {
+    self.on_v2_bytes_write_done(owner_id, kind, tag, d)
+  } else if kind == V2_BYTES_TOK_FINISH {
+    self.on_v2_bytes_finish_done(owner_id, kind, tag, d)
+  } else if kind == V2_BYTES_TOK_READ {
+    self.on_v2_bytes_read_done(owner_id, kind, tag, d)
+  } else if kind == RESCUE_TOK_CONNECT {
+    self.on_rescue_connect_done(owner_id, kind, tag, d)
+  } else if kind == RESCUE_TOK_OPEN_BI {
+    self.on_rescue_open_bi_done(owner_id, kind, tag, d)
+  } else if kind == RESCUE_TOK_WRITE {
+    self.on_rescue_write_done(owner_id, kind, tag, d)
+  } else if kind == RESCUE_TOK_FINISH {
+    self.on_rescue_finish_done(owner_id, kind, tag, d)
+  } else if kind == RESCUE_TOK_READ {
+    self.on_rescue_read_done(owner_id, kind, tag, d)
+  } else if kind == RESCUE_TOK_FRONT_WRITE {
+    self.on_rescue_front_write_done(owner_id, kind, tag, d)
+  } else if kind == RESCUE_TOK_FETCH {
+    self.on_rescue_fetch_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_HTTP_WRITE {
+    self.on_front_http_write_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_HTTP_FINISH {
+    self.on_front_http_finish_done(owner_id, kind, tag, d)
+  } else if kind == FRONT_TOK_STREAM_WRITE {
+    self.on_front_stream_write_done(owner_id, kind, tag, d)
+  } else if kind == station_http::CLIENT_TOK_WS_OPEN {
+    self.on_presence_ws_open_done(owner_id, kind, tag, d)
+  } else if kind == station_http::CLIENT_TOK_WS_NEXT {
+    self.on_presence_ws_next_done(owner_id, kind, tag, d)
+  }
+}
+
+fn DaemonLoop::on_mesh_bind_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let control = self.control
+  let shell_client = self.shell_client
+  let cloud = self.cloud
+  let station_key = self.station_key
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  self.mesh_binding = false
+  let ep_opt : Option[Int64] = match builders_core::decode_shell_done(d) {
+    Ok((Some(base_codec::Json::Num(n, _)), _)) => Some(n.to_int64())
+    Ok((Some(v), _)) => {
+      match base_codec::json_get(v, "id") {
+        Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+        _ => {
+          self.log("mesh bind returned unexpected json: " + d.json)
+          None
+        }
+      }
+    }
+    Err(e) => {
+      self.log("mesh bind failed: " + e.message)
+      None
+    }
+    _ => None
+  }
+  match ep_opt {
+    Some(ep) => {
+      self.mesh_ep_id = Some(ep)
+      self.mesh_bound = true
+      let id_arg = base_codec::json_obj([("id", base_codec::json_int64(ep))])
+      // sync: read bound local iroh sockets once after bind
+      let sockets_str = match shell_client.shell_sync_json("iroh.sockets", id_arg) {
+        Ok(sv) => {
+          self.mesh_sockets = parse_sockets_json(sv)
+          base_codec::json_stringify(sv)
+        }
+        Err(_) => "[]"
+      }
+      self.log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str)
+      if self.bound_relays.length() > 0 {
+        self.direct_send_keep(ep, self.bound_relays)
+        let init_entries = cloud.relay_entries(self.bound_relays)
+        self.bound_relay_entries = init_entries
+        if init_entries.length() > 0 {
+          self.direct_send_relay_entries(ep, init_entries)
+        }
+      }
+      call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT, ep, mesh_door::direct_iroh_accept(ep))
+    }
+    None => {
+      if self.mesh_bind_retries < 20 && !self.stopping {
+        self.mesh_bind_retries = self.mesh_bind_retries + 1
+        // timer: mesh bind retry backoff after handover
+        self.next_mesh_bind_ms = host_shim::now_ms() + 250L
+      } else {
+        let msg = "mesh bind failed permanently"
+        self.log(msg)
+        let _ = control.failed(msg)
+        self.stopping = true
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_mesh_accept_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let shell_client = self.shell_client
+  let cloud = self.cloud
+  let active_conns = self.active_conns
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  match builders_core::decode_shell_done(d) {
+    Ok((Some(v), _)) => {
+      let is_end = match base_codec::json_get(v, "en" + "d") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
+      if is_end {
+        return
+      }
+      match self.mesh_ep_id {
+        Some(ep) => {
+          if !self.stopping {
+            call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT, ep, mesh_door::direct_iroh_accept(ep))
+          }
+        }
+        None => ()
+      }
+      let cid = match base_codec::json_get(v, "id") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => -1L
+      }
+      let alpn_hex = match base_codec::json_get(v, "alpn") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let alpn = match base_codec::hex_decode(alpn_hex) {
+        Some(b) => bytes_to_str_local(b, b.length())
+        None => alpn_hex
+      }
+      if cid >= 0L {
+        if active_conns.length() >= MAX_ACTIVE_CONNS {
+          call_envelope(mux_mesh, 0, MESH_TOK_CONN_CLOSE, cid, mesh_door::direct_conn_close(cid, 2, "too many connections"))
+          return
+        }
+        // sync: read peer Ed25519 id from in-memory iroh connection handle
+        let remote_id = match shell_client.shell_sync_json(
+          "conn.remoteId",
+          base_codec::json_obj([("id", base_codec::json_int64(cid))]),
+        ) {
+          Ok(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        if alpn == station_mesh::ALPN {
+          if hooks.accept_admin_alpn {
+            active_conns.set(cid, ActivePeerConn::{ id: cid, remote_id: remote_id, alpn: alpn })
+            (hooks.on_admin_conn_open)(ctx, cid, remote_id, false)
+            call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT_BI, cid, mesh_door::direct_conn_accept_bi(cid))
+          } else {
+            call_envelope(mux_mesh, 0, MESH_TOK_CONN_CLOSE, cid, mesh_door::direct_conn_close(cid, 1, "unsupported alpn on " + hooks.role_name))
+          }
+        } else if alpn == station_mesh::PEER_HTTP_ALPN {
+          let now_s = (host_shim::wall_ms() / 1000L).to_double()
+          let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+          match authorize_peer_http_conn(roster, remote_id, hooks.accept_peer_http, role_name=hooks.role_name) {
+            Ok(_) => {
+              active_conns.set(cid, ActivePeerConn::{ id: cid, remote_id: remote_id, alpn: alpn })
+              call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT_BI, cid, mesh_door::direct_conn_accept_bi(cid))
+            }
+            Err((code, why)) => {
+              call_envelope(mux_mesh, 0, MESH_TOK_CONN_CLOSE, cid, mesh_door::direct_conn_close(cid, code, why))
+            }
+          }
+        } else {
+          let alpn_ok = alpn == station_mesh::PEER_ALPN
+          || alpn == station_mesh::PEER_BYTES_ALPN
+          if alpn_ok {
+            active_conns.set(cid, ActivePeerConn::{ id: cid, remote_id: remote_id, alpn: alpn })
+            call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT_BI, cid, mesh_door::direct_conn_accept_bi(cid))
+          } else {
+            call_envelope(mux_mesh, 0, MESH_TOK_CONN_CLOSE, cid, mesh_door::direct_conn_close(cid, 1, "unsupported alpn on " + hooks.role_name))
+          }
+        }
+      }
+    }
+    Err(_) => {
+      if !self.stopping && self.mesh_ep_id is Some(_) {
+        // timer: iroh.accept error retry backoff
+        self.next_accept_retry_ms = host_shim::now_ms() + 200L
+      }
+    }
+    _ => ()
+  }
+}
+
+fn DaemonLoop::on_mesh_accept_bi_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_conns = self.active_conns
+  let active_streams = self.active_streams
+  let stream_ids_list = self.stream_ids_list
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let cid = tag
+  match active_conns.get(cid) {
+    Some(conn) => {
+      match builders_core::decode_shell_done(d) {
+        Ok((Some(v), _)) => {
+          let is_end = match base_codec::json_get(v, "en" + "d") {
+            Some(base_codec::Json::Bool(true)) => true
+            _ => false
+          }
+          if is_end {
+            if conn.alpn == station_mesh::ALPN {
+              (hooks.on_admin_conn_close)(ctx, cid)
+            }
+            active_conns.remove(cid)
+            return
+          }
+          if !self.stopping {
+            call_envelope(mux_mesh, 0, MESH_TOK_ACCEPT_BI, cid, mesh_door::direct_conn_accept_bi(cid))
+          }
+          let sid = match v {
+            base_codec::Json::Num(n, _) => n.to_int64()
+            _ => match base_codec::json_get(v, "id") {
+              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+              _ => -1L
+            }
+          }
+          if sid >= 0L {
+            if conn.alpn == station_mesh::PEER_HTTP_ALPN || conn.alpn == station_mesh::ALPN {
+              if self.open_peer_http_stream(sid, cid, conn.remote_id, conn.alpn, false, None) {
+                call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+              }
+              return
+            }
+            if active_streams.length() >= MAX_ACTIVE_STREAMS {
+              let err_b = station_mesh::encode_peer_answer_err("too many streams", conn.alpn == station_mesh::PEER_BYTES_ALPN)
+              call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
+              return
+            }
+            let now_s = host_shim::now_ms()
+            active_streams.set(sid, ActivePeerStream::{
+              stream_id: sid,
+              conn_id: cid,
+              remote_id: conn.remote_id,
+              alpn: conn.alpn,
+              v2_bytes: conn.alpn == station_mesh::PEER_BYTES_ALPN,
+              opened_at: now_s,
+              last_activity_ms: now_s,
+              header_line: None,
+              expect_binary: false,
+              max_binary_buf: DEFAULT_MAX_BINARY_BUF,
+              rx_buf: Bytes::new(0),
+              streaming_active: false,
+            })
+            stream_ids_list.push(sid)
+            call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+          }
+        }
+        Err(_) => {
+          if conn.alpn == station_mesh::ALPN {
+            (hooks.on_admin_conn_close)(ctx, cid)
+          }
+          active_conns.remove(cid)
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_mesh_read_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_streams = self.active_streams
+  let active_peer_http_streams = self.active_peer_http_streams
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let sid = tag
+  if active_peer_http_streams.contains(sid) {
+    match builders_core::decode_shell_done(d) {
+      Ok((_, Some(chunk))) => {
+        if chunk.length() > 0 {
+          if self.deliver_peer_http_data(sid, chunk) {
+            match active_peer_http_streams.get(sid) {
+              Some(pst) => {
+                if pst.read_paused {
+                  pst.read_in_flight = false
+                } else {
+                  pst.read_in_flight = true
+                  call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+                }
+              }
+              None => ()
+            }
+          }
+        } else {
+          self.deliver_peer_http_end(sid)
+        }
+      }
+      Ok((_, None)) => {
+        self.deliver_peer_http_end(sid)
+      }
+      Err(_) => {
+        self.close_peer_http_internal(sid, true)
+      }
+    }
+    return
+  }
+  match active_streams.get(sid) {
+    Some(st) => {
+      match builders_core::decode_shell_done(d) {
+        Ok((_, Some(chunk))) => {
+          if chunk.length() > 0 {
+            st.last_activity_ms = host_shim::now_ms()
+            if st.streaming_active {
+              match (hooks.on_stream_chunk)(ctx, sid, chunk) {
+                Ok(_) => call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+                Err(e) => {
+                  (hooks.on_stream_abort)(ctx, sid)
+                  active_streams.remove(sid)
+                  let err_b = station_mesh::encode_peer_answer_err(e, st.v2_bytes)
+                  call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
+                }
+              }
+              return
+            }
+            let max_buf = if st.expect_binary {
+              st.max_binary_buf
+            } else {
+              mesh_wire::MAX_PEER_MESSAGE
+            }
+            if st.rx_buf.length() + chunk.length() > max_buf {
+              active_streams.remove(sid)
+              let err_b = station_mesh::encode_peer_answer_err("peer request too large", st.v2_bytes)
+              call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
+              return
+            }
+            st.rx_buf = concat_bytes_local(st.rx_buf, chunk)
+            if st.v2_bytes && st.header_line is None {
+              let nl = find_newline_byte(st.rx_buf)
+              if nl >= 0 {
+                let line = bytes_to_str_local(st.rx_buf, nl)
+                let tail = slice_bytes_local(st.rx_buf, nl + 1, st.rx_buf.length())
+                if parse_v2_header_has_bytes(line) {
+                  st.header_line = Some(line)
+                  st.expect_binary = true
+                  match self.authenticate_and_start_stream(sid, line, st.remote_id, st.alpn, st.v2_bytes) {
+                    StreamStartAction::Streaming => {
+                      st.streaming_active = true
+                      st.rx_buf = Bytes::new(0)
+                      match (hooks.on_stream_chunk)(ctx, sid, tail) {
+                        Ok(_) => call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+                        Err(e) => {
+                          (hooks.on_stream_abort)(ctx, sid)
+                          active_streams.remove(sid)
+                          let err_b = station_mesh::encode_peer_answer_err(e, st.v2_bytes)
+                          call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
+                        }
+                      }
+                    }
+                    StreamStartAction::Reject(e) => {
+                      active_streams.remove(sid)
+                      let err_b = station_mesh::encode_peer_answer_err(e, st.v2_bytes)
+                      call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
+                    }
+                    StreamStartAction::BufferBinary(max_b) => {
+                      st.max_binary_buf = max_b
+                      st.rx_buf = tail
+                      call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+                    }
+                  }
+                } else {
+                  active_streams.remove(sid)
+                  self.dispatch_peer_rpc_stream(sid, line, None, st.remote_id, st.alpn, st.v2_bytes, false)
+                }
+              } else {
+                call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+              }
+            } else if (st.alpn == station_mesh::TOOLS_ALPN || st.alpn == station_mesh::ENROLLMENT_ALPN) && st.header_line is None {
+              let nl = find_newline_byte(st.rx_buf)
+              if nl >= 0 {
+                let line = bytes_to_str_local(st.rx_buf, nl)
+                active_streams.remove(sid)
+                self.dispatch_peer_rpc_stream(sid, line, None, st.remote_id, st.alpn, false, false)
+              } else {
+                call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+              }
+            } else {
+              call_envelope(mux_mesh, 0, MESH_TOK_READ, sid, mesh_door::direct_istream_read(sid))
+            }
+          } else {
+            active_streams.remove(sid)
+            if st.streaming_active {
+              (hooks.on_stream_end)(ctx, sid, st.remote_id, st.v2_bytes, false)
+            } else {
+              let (line, bin_opt) = match st.header_line {
+                Some(hl) => (hl, Some(st.rx_buf))
+                None => (bytes_to_str_local(st.rx_buf, st.rx_buf.length()), None)
+              }
+              self.dispatch_peer_rpc_stream(sid, line, bin_opt, st.remote_id, st.alpn, st.v2_bytes, false)
+            }
+          }
+        }
+        Ok((_, None)) => {
+          active_streams.remove(sid)
+          if st.streaming_active {
+            (hooks.on_stream_end)(ctx, sid, st.remote_id, st.v2_bytes, false)
+          } else {
+            let (line, bin_opt) = match st.header_line {
+              Some(hl) => (hl, Some(st.rx_buf))
+              None => (bytes_to_str_local(st.rx_buf, st.rx_buf.length()), None)
+            }
+            self.dispatch_peer_rpc_stream(sid, line, bin_opt, st.remote_id, st.alpn, st.v2_bytes, false)
+          }
+        }
+        Err(_) => {
+          if st.streaming_active {
+            (hooks.on_stream_abort)(ctx, sid)
+          }
+          active_streams.remove(sid)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_mesh_zstd_unpack_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let pending_zstd_tasks = self.pending_zstd_tasks
+  let sid = tag
+  match pending_zstd_tasks.get(sid) {
+    Some(task) => {
+      pending_zstd_tasks.remove(sid)
+      match builders_core::decode_shell_done(d) {
+        Ok((_, Some(plain))) => (task.on_done)(Ok(plain))
+        Err(e) => (task.on_done)(Err("zstd unpack failed: " + e.message))
+        _ => (task.on_done)(Err("zstd unpack returned no bytes"))
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_mesh_write_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let pending_file_streams = self.pending_file_streams
+  let mux_mesh = self.mux_mesh
+  let sid = tag
+  match builders_core::decode_shell_done(d) {
+    Err(_) => {
+      match pending_file_streams.get(sid) {
+        Some(pf) => close_pending_file_stream(pf)
+        None => ()
+      }
+      pending_file_streams.remove(sid)
+    }
+    Ok(_) => {
+      match pending_file_streams.get(sid) {
+        Some(pf) => {
+          if pf.cur_offset < pf.plan.size {
+            match read_pending_file_chunk(pf) {
+              Some(chunk) => {
+                if chunk.length() > 0 {
+                  pf.cur_offset = pf.cur_offset + chunk.length().to_int64()
+                  call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, chunk))
+                } else {
+                  close_pending_file_stream(pf)
+                  pending_file_streams.remove(sid)
+                  call_envelope(mux_mesh, 0, MESH_TOK_FINISH, sid, mesh_door::direct_istream_reset(sid, 1))
+                }
+              }
+              None => {
+                close_pending_file_stream(pf)
+                pending_file_streams.remove(sid)
+                call_envelope(mux_mesh, 0, MESH_TOK_FINISH, sid, mesh_door::direct_istream_reset(sid, 1))
+              }
+            }
+          } else {
+            close_pending_file_stream(pf)
+            pending_file_streams.remove(sid)
+            call_envelope(mux_mesh, 0, MESH_TOK_FINISH, sid, mesh_door::direct_istream_finish(sid))
+          }
+        }
+        None => {
+          call_envelope(mux_mesh, 0, MESH_TOK_FINISH, sid, mesh_door::direct_istream_finish(sid))
+        }
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_mesh_http_write_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let sid = tag
+  match builders_core::decode_shell_done(d) {
+    Err(_) => self.close_peer_http_internal(sid, true)
+    Ok(_) => {
+      match active_peer_http_streams.get(sid) {
+        Some(st) => {
+          if st.closed {
+            return
+          }
+          if st.write_queue.length() > 0 {
+            let next_chunk = st.write_queue[0]
+            let rem : Array[Bytes] = []
+            for qi in 1..<st.write_queue.length() {
+              rem.push(st.write_queue[qi])
+            }
+            st.write_queue = rem
+            st.write_queue_bytes = st.write_queue_bytes - next_chunk.length()
+            if st.write_queue_bytes < 0 {
+              st.write_queue_bytes = 0
+            }
+            call_envelope(mux_mesh, 0, MESH_TOK_HTTP_WRITE, sid, mesh_door::direct_istream_write(sid, next_chunk))
+            if st.write_queue_bytes <= PEER_HTTP_WRITE_LOW_WATER && !st.local_finished && !st.closed {
+              (hooks.on_peer_http_writable)(ctx, sid)
+            }
+          } else {
+            st.write_in_flight = false
+            st.write_queue_bytes = 0
+            if st.finish_pending {
+              st.finish_pending = false
+              call_envelope(mux_mesh, 0, MESH_TOK_HTTP_FINISH, sid, mesh_door::direct_istream_finish(sid))
+            } else if !st.local_finished && !st.closed {
+              (hooks.on_peer_http_writable)(ctx, sid)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_mesh_http_finish_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let sid = tag
+  match active_peer_http_streams.get(sid) {
+    Some(st) => {
+      st.local_finish_sent = true
+      self.complete_peer_http_stream_if_both_ended(sid)
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_mesh_out_connect_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let shell_client = self.shell_client
+  let active_outbounds = self.active_outbounds
+  let peer_out_pool = self.peer_out_pool
+  let mux_mesh = self.mux_mesh
+  let dial_id = tag
+  let mut dial_ok_cid = -1L
+  match builders_core::decode_shell_done(d) {
+    Ok((Some(v), _)) => {
+      dial_ok_cid = match v {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => match base_codec::json_get(v, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => -1L
+        }
+      }
+    }
+    _ => ()
+  }
+  if dial_ok_cid >= 0L {
+    // sync: read negotiated ALPN from in-memory iroh connection handle
+    let alpn_hex = match shell_client.shell_sync_json(
+      "conn.alpn",
+      base_codec::json_obj([("id", base_codec::json_int64(dial_ok_cid))]),
+    ) {
+      Ok(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_ALPN)
+    match peer_out_pool.on_dial_succeeded(
+      dial_id,
+      dial_ok_cid,
+      alpn,
+      host_shim::now_ms(),
+      fn(woid : Int64) -> Bool {
+        match active_outbounds.get(woid) {
+          Some(ob) => !ob.cancelled
+          None => false
+        }
+      },
+    ) {
+      DialSuccessOutcome::CloseTooLate => {
+        call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, dial_ok_cid, mesh_door::direct_conn_close(dial_ok_cid, 0, "too late"))
+      }
+      DialSuccessOutcome::Pooled(pooled, waiters, evicted_opt) => {
+        match evicted_opt {
+          Some(old_cid) => {
+            call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, old_cid, mesh_door::direct_conn_close(old_cid, 0, "replaced"))
+          }
+          None => ()
+        }
+        for wi in 0..<waiters.length() {
+          let woid = waiters[wi]
+          match active_outbounds.get(woid) {
+            Some(ob) => {
+              if !ob.cancelled {
+                ob.conn_id = Some(pooled.conn_id)
+                ob.alpn = pooled.alpn
+                call_envelope(mux_mesh, 0, MESH_TOK_OUT_OPEN_BI, woid, mesh_door::direct_conn_open_bi(pooled.conn_id))
+              } else {
+                active_outbounds.remove(woid)
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+  } else {
+    let waiters = peer_out_pool.on_dial_failed(dial_id)
+    for wi in 0..<waiters.length() {
+      let woid = waiters[wi]
+      match active_outbounds.get(woid) {
+        Some(ob) => {
+          active_outbounds.remove(woid)
+          self.requeue_outbound(ob)
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_outbounds = self.active_outbounds
+  let mux_mesh = self.mux_mesh
+  let oid = tag
+  match active_outbounds.get(oid) {
+    Some(ob) => {
+      match builders_core::decode_shell_done(d) {
+        Ok((Some(v), _)) => {
+          let sid = match v {
+            base_codec::Json::Num(n, _) => n.to_int64()
+            _ => match base_codec::json_get(v, "id") {
+              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+              _ => -1L
+            }
+          }
+          if sid >= 0L {
+            if ob.cancelled {
+              call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+              active_outbounds.remove(oid)
+            } else {
+              ob.stream_id = Some(sid)
+              ob.sent = true
+              let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn)
+              call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, wire_payload))
+            }
+          } else {
+            match ob.conn_id {
+              Some(cid) => self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "openBi failed")
+              None => ()
+            }
+            active_outbounds.remove(oid)
+            self.requeue_outbound(ob)
+          }
+        }
+        _ => {
+          match ob.conn_id {
+            Some(cid) => self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "openBi failed")
+            None => ()
+          }
+          active_outbounds.remove(oid)
+          self.requeue_outbound(ob)
+        }
+      }
+    }
+    None => {
+      // Late `openBi` arrived after timeout/cancel evicted `oid`: reset stream immediately so QUIC MAX_STREAMS never leaks!
+      match builders_core::decode_shell_done(d) {
+        Ok((Some(v), _)) => {
+          let sid = match v {
+            base_codec::Json::Num(n, _) => n.to_int64()
+            _ => match base_codec::json_get(v, "id") {
+              Some(base_codec::Json::Num(n, _)) => n.to_int64()
+              _ => -1L
+            }
+          }
+          if sid >= 0L {
+            call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_mesh_out_write_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_outbounds = self.active_outbounds
+  let mux_mesh = self.mux_mesh
+  let oid = tag
+  match active_outbounds.get(oid) {
+    Some(ob) => {
+      if ob.cancelled {
+        match ob.stream_id {
+          Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+          None => ()
+        }
+        active_outbounds.remove(oid)
+        return
+      }
+      match builders_core::decode_shell_done(d) {
+        Ok(_) => {
+          match ob.stream_id {
+            Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_FINISH, oid, mesh_door::direct_istream_finish(sid))
+            None => {
+              active_outbounds.remove(oid)
+              self.requeue_outbound(ob)
+            }
+          }
+        }
+        Err(_) => {
+          match ob.conn_id {
+            Some(cid) => self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "write failed")
+            None => ()
+          }
+          active_outbounds.remove(oid)
+          self.requeue_outbound(ob)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_mesh_out_finish_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_outbounds = self.active_outbounds
+  let mux_mesh = self.mux_mesh
+  let oid = tag
+  match active_outbounds.get(oid) {
+    Some(ob) => {
+      if ob.cancelled {
+        match ob.stream_id {
+          Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+          None => ()
+        }
+        active_outbounds.remove(oid)
+        return
+      }
+      match builders_core::decode_shell_done(d) {
+        Ok(_) => {
+          match ob.stream_id {
+            Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_READ, oid, mesh_door::direct_istream_read(sid))
+            None => {
+              active_outbounds.remove(oid)
+            }
+          }
+        }
+        Err(_) => {
+          match ob.conn_id {
+            Some(cid) => self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "finish failed")
+            None => ()
+          }
+          active_outbounds.remove(oid)
+          self.requeue_outbound(ob)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_mesh_out_read_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let active_outbounds = self.active_outbounds
+  let peer_out_pool = self.peer_out_pool
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let oid = tag
+  match active_outbounds.get(oid) {
+    Some(ob) => {
+      if ob.cancelled {
+        match ob.stream_id {
+          Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+          None => ()
+        }
+        active_outbounds.remove(oid)
+        return
+      }
+      let mut done_read = false
+      let mut read_err = false
+      match builders_core::decode_shell_done(d) {
+        Ok((_, Some(reply_b))) => {
+          if reply_b.length() > 0 {
+            let max_reply = if ob.use_v2_bytes { 8 * 1024 * 1024 } else { mesh_wire::MAX_PEER_MESSAGE }
+            if ob.reply_buf.length() + reply_b.length() <= max_reply {
+              ob.reply_buf = concat_bytes_local(ob.reply_buf, reply_b)
+            }
+            match ob.stream_id {
+              Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_READ, oid, mesh_door::direct_istream_read(sid))
+              None => done_read = true
+            }
+          } else {
+            done_read = true
+          }
+        }
+        Ok((_, None)) => done_read = true
+        Err(_) => {
+          done_read = true
+          read_err = true
+        }
+      }
+      if done_read {
+        let reply_str = bytes_to_str_local(ob.reply_buf, ob.reply_buf.length())
+        let (should_retry, until_opt) = if read_err {
+          (true, None)
+        } else if (ob.method == "share.copilotLease" || ob.method == "share.lend") && ob.on_ask_done.is_some() {
+          (false, None)
+        } else {
+          parse_tell_reply(reply_str)
+        }
+        if !should_retry {
+          (hooks.on_outbound_reply)(ctx, ob.method, ob.ref_id, until_opt)
+          match ob.on_ask_done {
+            Some(cb) => if ob.method == "share.copilotLease" { cb(copilot_mesh_reply(reply_str)) } else { cb(self.parse_ask_reply(reply_str)) }
+            None => ()
+          }
+        }
+        match ob.conn_id {
+          Some(cid) => {
+            if read_err {
+              self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "read error")
+            } else {
+              peer_out_pool.touch_conn(ob.pool_key, cid, host_shim::now_ms())
+            }
+          }
+          None => ()
+        }
+        active_outbounds.remove(oid)
+        if should_retry {
+          self.requeue_outbound(ob)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_v2_bytes_connect_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let v2_bytes_uploads = self.v2_bytes_uploads
+  let uid = tag
+  let mut dial_cid = -1L
+  let mut err_str = "v2 bytes connect failed"
+  match builders_core::decode_shell_done(d) {
+    Ok((Some(v), _)) => {
+      dial_cid = match v {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => match base_codec::json_get(v, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => -1L
+        }
+      }
+    }
+    Err(e) => err_str = "v2 bytes connect failed: " + e.message
+    _ => ()
+  }
+  match v2_bytes_uploads.get(uid) {
+    Some(u) => {
+      if dial_cid >= 0L {
+        u.conn_id = Some(dial_cid)
+        call_envelope(mux_mesh, 0, V2_BYTES_TOK_OPEN_BI, uid, mesh_door::direct_conn_open_bi(dial_cid))
+      } else {
+        self.finish_v2_bytes_err(uid, err_str)
+      }
+    }
+    None => if dial_cid >= 0L {
+      call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, dial_cid, mesh_door::direct_conn_close(dial_cid, 0, "too late"))
+    }
+  }
+}
+
+fn DaemonLoop::on_v2_bytes_open_bi_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let v2_bytes_uploads = self.v2_bytes_uploads
+  let uid = tag
+  let mut sid = -1L
+  let mut err_str = "v2 bytes openBi failed"
+  match builders_core::decode_shell_done(d) {
+    Ok((Some(v), _)) => {
+      sid = match v {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => match base_codec::json_get(v, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => -1L
+        }
+      }
+    }
+    Err(e) => err_str = "v2 bytes openBi failed: " + e.message
+    _ => ()
+  }
+  match v2_bytes_uploads.get(uid) {
+    Some(u) => {
+      if sid >= 0L {
+        u.stream_id = Some(sid)
+        self.pump_v2_bytes_write(uid, u, host_shim::now_ms())
+      } else {
+        self.finish_v2_bytes_err(uid, err_str)
+      }
+    }
+    None => if sid >= 0L {
+      call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+    }
+  }
+}
+
+fn DaemonLoop::on_v2_bytes_write_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let v2_bytes_uploads = self.v2_bytes_uploads
+  let uid = tag
+  match v2_bytes_uploads.get(uid) {
+    Some(u) => match builders_core::decode_shell_done(d) {
+      Err(e) => self.finish_v2_bytes_err(uid, "v2 bytes write failed: " + e.message)
+      Ok(_) => if !u.eof_sent {
+        let now_t = host_shim::now_ms()
+        if now_t < u.next_send_ms {
+          u.waiting_pace = true
+        } else {
+          self.pump_v2_bytes_write(uid, u, now_t)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_v2_bytes_finish_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let v2_bytes_uploads = self.v2_bytes_uploads
+  let uid = tag
+  match v2_bytes_uploads.get(uid) {
+    Some(u) => match builders_core::decode_shell_done(d) {
+      Err(e) => self.finish_v2_bytes_err(uid, "v2 bytes finish failed: " + e.message)
+      Ok(_) => match u.stream_id {
+        Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_READ, uid, mesh_door::direct_istream_read(sid))
+        None => self.finish_v2_bytes_err(uid, "v2 bytes stream missing after finish")
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_v2_bytes_read_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let v2_bytes_uploads = self.v2_bytes_uploads
+  let uid = tag
+  match v2_bytes_uploads.get(uid) {
+    Some(u) => match builders_core::decode_shell_done(d) {
+      Ok((_, Some(chunk))) => {
+        if chunk.length() == 0 {
+          self.finish_v2_bytes_reply(uid, u.reply_buf)
+        } else if u.reply_buf.length() + chunk.length() > mesh_wire::MAX_PEER_MESSAGE {
+          self.finish_v2_bytes_err(uid, "v2 bytes reply exceeded max size")
+        } else {
+          u.reply_buf = concat_bytes_local(u.reply_buf, chunk)
+          match u.stream_id {
+            Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_READ, uid, mesh_door::direct_istream_read(sid))
+            None => self.finish_v2_bytes_reply(uid, u.reply_buf)
+          }
+        }
+      }
+      Ok((_, None)) => self.finish_v2_bytes_reply(uid, u.reply_buf)
+      Err(e) => self.finish_v2_bytes_err(uid, "v2 bytes read failed: " + e.message)
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_rescue_connect_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let shell_client = self.shell_client
+  let mux_mesh = self.mux_mesh
+  let rescue_dials = self.rescue_dials
+  let did = tag
+  let mut dial_cid = -1L
+  let mut err_str = "rescue connect failed"
+  match builders_core::decode_shell_done(d) {
+    Ok((Some(v), _)) => {
+      dial_cid = match v {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => match base_codec::json_get(v, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => -1L
+        }
+      }
+    }
+    Err(e) => err_str = "rescue connect failed: " + e.message
+    _ => ()
+  }
+  match rescue_dials.get(did) {
+    Some(rd) => {
+      rd.direct_connect_call_id = 0L
+      if dial_cid >= 0L {
+        verify_direct_rescue_before_open_bi(
+          rd.rescue_node_id,
+          dial_cid,
+          fn(cid : Int64) -> Result[base_codec::Json, String] {
+            // sync: read peer Ed25519 id from in-memory iroh connection handle (`run_iroh_sync`)
+            match shell_client.shell_sync_json(
+              "conn.remoteId",
+              base_codec::json_obj([("id", base_codec::json_int64(cid))]),
+            ) {
+              Ok(v) => Ok(v)
+              Err(e) => Err(e.message)
+            }
+          },
+          fn(cid : Int64) -> Unit {
+            rd.conn_id = Some(cid)
+            call_envelope(mux_mesh, 0, RESCUE_TOK_OPEN_BI, did, mesh_door::direct_conn_open_bi(cid))
+          },
+          fn(cid : Int64, code : Int, reason : String, err_msg : String) -> Unit {
+            rd.conn_id = None
+            call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, cid, mesh_door::direct_conn_close(cid, code, reason))
+            self.finish_rescue_dial_err(did, err_msg)
+          },
+        )
+      } else {
+        self.finish_rescue_dial_err(did, err_str)
+      }
+    }
+    None => {
+      if dial_cid >= 0L {
+        call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, dial_cid, mesh_door::direct_conn_close(dial_cid, 0, "too late"))
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_rescue_open_bi_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let rescue_dials = self.rescue_dials
+  let did = tag
+  let mut sid = -1L
+  let mut err_str = "rescue openBi failed"
+  match builders_core::decode_shell_done(d) {
+    Ok((Some(v), _)) => {
+      sid = match v {
+        base_codec::Json::Num(n, _) => n.to_int64()
+        _ => match base_codec::json_get(v, "id") {
+          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+          _ => -1L
+        }
+      }
+    }
+    Err(e) => err_str = "rescue openBi failed: " + e.message
+    _ => ()
+  }
+  match rescue_dials.get(did) {
+    Some(rd) => {
+      if sid >= 0L {
+        rd.stream_id = Some(sid)
+        call_envelope(mux_mesh, 0, RESCUE_TOK_WRITE, did, mesh_door::direct_istream_write(sid, rd.wire_req))
+      } else {
+        self.finish_rescue_dial_err(did, err_str)
+      }
+    }
+    None => {
+      if sid >= 0L {
+        call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_rescue_write_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let rescue_dials = self.rescue_dials
+  let did = tag
+  match rescue_dials.get(did) {
+    Some(rd) => {
+      match builders_core::decode_shell_done(d) {
+        Ok(_) => {
+          match rd.stream_id {
+            Some(sid) => call_envelope(mux_mesh, 0, RESCUE_TOK_FINISH, did, mesh_door::direct_istream_finish(sid))
+            None => self.finish_rescue_dial_err(did, "rescue stream missing after write")
+          }
+        }
+        Err(e) => self.finish_rescue_dial_err(did, "rescue write failed: " + e.message)
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_rescue_finish_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let rescue_dials = self.rescue_dials
+  let did = tag
+  match rescue_dials.get(did) {
+    Some(rd) => {
+      match builders_core::decode_shell_done(d) {
+        Ok(_) => {
+          match rd.stream_id {
+            Some(sid) => call_envelope(mux_mesh, 0, RESCUE_TOK_READ, did, mesh_door::direct_istream_read(sid))
+            None => self.finish_rescue_dial_err(did, "rescue stream missing after finish")
+          }
+        }
+        Err(e) => self.finish_rescue_dial_err(did, "rescue finish failed: " + e.message)
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_rescue_read_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let mux_mesh = self.mux_mesh
+  let rescue_dials = self.rescue_dials
+  let did = tag
+  match rescue_dials.get(did) {
+    Some(rd) => {
+      match builders_core::decode_shell_done(d) {
+        Ok((_, Some(chunk))) => {
+          if chunk.length() > 0 {
+            if rd.reply_len + chunk.length() > RESCUE_MAX_RESPONSE_BYTES {
+              self.finish_rescue_dial_err(did, "rescue response exceeded max size")
+              return
+            }
+            rd.append_reply_chunk(chunk)
+            if rd.expected_total is None {
+              match station_cloud::probe_rescue_response_len(rd.flatten_reply()) {
+                Err(e) => {
+                  self.finish_rescue_dial_err(did, e)
+                  return
+                }
+                Ok(Some(total)) => rd.expected_total = Some(total)
+                Ok(None) => ()
+              }
+            }
+            match rd.expected_total {
+              Some(total) => {
+                if rd.reply_len >= total {
+                  let flat = rd.flatten_reply()
+                  self.finish_rescue_dial_raw(did, slice_bytes_local(flat, 0, total))
+                  return
+                }
+              }
+              None => ()
+            }
+            match rd.stream_id {
+              Some(sid) => call_envelope(mux_mesh, 0, RESCUE_TOK_READ, did, mesh_door::direct_istream_read(sid))
+              None => self.finish_rescue_dial_raw(did, rd.flatten_reply())
+            }
+          } else {
+            self.finish_rescue_dial_raw(did, rd.flatten_reply())
+          }
+        }
+        Ok((_, None)) => self.finish_rescue_dial_raw(did, rd.flatten_reply())
+        Err(e) => self.finish_rescue_dial_err(did, "rescue read failed: " + e.message)
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_rescue_front_write_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let did = tag
+  match builders_core::decode_shell_done(d) {
+    Err(e) => self.finish_rescue_dial_err(did, "rescue front write failed: " + e.message)
+    Ok(_) => ()
+  }
+}
+
+fn DaemonLoop::on_rescue_fetch_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let rescue_fetches = self.rescue_fetches
+  let fid = tag
+  match rescue_fetches.get(fid) {
+    Some((_, on_done)) => {
+      rescue_fetches.remove(fid)
+      match station_http::decode_fetch_done(d) {
+        Ok(resp) => on_done(Ok((resp.status, resp.body)))
+        Err(e) => on_done(Err("rescue fetch failed: " + e.message))
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::on_presence_ws_open_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let cloud = self.cloud
+  let presence = self.presence
+  let ws_client = self.ws_client
+  let ws_guard = self.ws_guard
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let now_o = host_shim::now_ms()
+  let w_ms = host_shim::wall_ms()
+  let w_s = w_ms / 1000L
+  match station_http::decode_ws_open_done(d) {
+    Ok(wid) => {
+      if !ws_guard.on_open_ok(wid) {
+        // Stale open invalidated by `cloud.json` reload mid-connect: close immediately and allow fresh open.
+        let _ = ws_client.close_async(wid)
+        self.next_ws_connect_ms = now_o
+      } else {
+        self.lapse_due_ms = 0L
+        presence.on_open(wid, w_s)
+        self.write_presence_status_if_changed()
+        self.write_health_if_allowed()
+        // timer: presence WebSocket keepalive ping
+        self.next_ws_ping_ms = now_o + station_cloud::PING_MS
+        let _ = ws_client.recv_async(wid)
+      }
+    }
+    Err(he) => {
+      if !ws_guard.on_open_err() {
+        // Stale open failed after reload invalidated it; retry immediately on current config.
+        self.next_ws_connect_ms = now_o
+      } else {
+        let phase = match parse_ws_http_status(he.message) {
+          Some(status) => presence.on_http_error(status, w_s, now_o)
+          None => presence.on_close(None, he.message, w_s, now_o)
+        }
+        self.write_presence_status_if_changed()
+        if cloud.removed() {
+          cloud.peers_current = false
+          self.lapse_due_ms = 0L
+          self.sync_rescue_trust_now()
+        } else {
+          self.schedule_presence_lapse(now_o)
+        }
+        (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+        match phase {
+          station_cloud::PresencePhase::Removed => ()
+          station_cloud::PresencePhase::BackingOff(ms) => {
+            // timer: presence reconnect backoff
+            self.next_ws_connect_ms = now_o + ms
+          }
+          _ => {
+            // timer: presence reconnect backoff
+            self.next_ws_connect_ms = now_o + 3000L
+          }
+        }
+      }
+    }
+  }
+}
+
+fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let cloud = self.cloud
+  let presence = self.presence
+  let ws_client = self.ws_client
+  let ws_guard = self.ws_guard
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  if !ws_guard.is_current_handle(owner_id) {
+    // Residual event from an already-replaced socket: ensure closed and never touch live state.
+    let _ = ws_client.close_async(owner_id)
+  } else {
+    match station_http::decode_ws_next_done(d) {
+      Ok(station_http::WsClientEvent::Text(txt)) => {
+        let w_ms = host_shim::wall_ms()
+        let w_s = w_ms / 1000L
+        let res = presence.on_text_frame(txt, w_s)
+        if cloud.reached {
+          self.lapse_due_ms = 0L
+        }
+        self.write_presence_status_if_changed()
+        match res.cloud_said {
+          Some(station_cloud::CloudSaid::Release) => {
+            self.log("presence cloud_said: release available")
+          }
+          Some(station_cloud::CloudSaid::Models(etag_opt)) => {
+            let tag = match etag_opt { Some(e) => e; None => "" }
+            self.log("presence cloud_said: models updated" + (if tag.length() > 0 { " (" + tag + ")" } else { "" }))
+          }
+          None => ()
+        }
+        if cloud.peers_current {
+          self.peer_ips = extract_peer_ips(cloud, w_s.to_double())
+        }
+        self.sync_mesh_relays()
+        if cloud.removed() {
+          self.sync_rescue_trust_now()
+        } else {
+          self.schedule_rescue_trust_sync()
+        }
+        for oi in 0..<res.outbound.length() {
+          let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
+        }
+        (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
+        let _ = ws_client.recv_async(owner_id)
+      }
+      Ok(station_http::WsClientEvent::Closed(code_opt, why)) => {
+        let _ = ws_guard.clear_if_current(owner_id)
+        let _ = ws_client.close_async(owner_id)
+        let now_c = host_shim::now_ms()
+        let w_ms = host_shim::wall_ms()
+        let w_s = w_ms / 1000L
+        let phase = presence.on_close(code_opt, why, w_s, now_c)
+        self.write_presence_status_if_changed()
+        if cloud.removed() {
+          cloud.peers_current = false
+          self.lapse_due_ms = 0L
+          self.sync_rescue_trust_now()
+        } else {
+          self.schedule_presence_lapse(now_c)
+        }
+        (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+        match phase {
+          station_cloud::PresencePhase::Removed => ()
+          station_cloud::PresencePhase::BackingOff(ms) => {
+            // timer: presence reconnect backoff
+            self.next_ws_connect_ms = now_c + ms
+          }
+          _ => {
+            // timer: presence reconnect backoff
+            self.next_ws_connect_ms = now_c + 3000L
+          }
+        }
+      }
+      Ok(_) => {
+        let _ = ws_client.recv_async(owner_id)
+      }
+      Err(he) => {
+        let _ = ws_guard.clear_if_current(owner_id)
+        let _ = ws_client.close_async(owner_id)
+        let now_c = host_shim::now_ms()
+        let w_ms = host_shim::wall_ms()
+        let w_s = w_ms / 1000L
+        let phase = presence.on_close(None, he.message, w_s, now_c)
+        self.write_presence_status_if_changed()
+        if cloud.removed() {
+          cloud.peers_current = false
+          self.lapse_due_ms = 0L
+          self.sync_rescue_trust_now()
+        } else {
+          self.schedule_presence_lapse(now_c)
+        }
+        (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+        match phase {
+          station_cloud::PresencePhase::Removed => ()
+          station_cloud::PresencePhase::BackingOff(ms) => {
+            // timer: presence reconnect backoff
+            self.next_ws_connect_ms = now_c + ms
+          }
+          _ => {
+            // timer: presence reconnect backoff
+            self.next_ws_connect_ms = now_c + 3000L
+          }
+        }
+      }
+    }
+  }
+}

@@ -52,7 +52,7 @@ import { copilotToken, NOT_SIGNED_IN, SCRUBBED } from "../agents/copilot.ts";
 import type { Clock } from "effect";
 import type { Env, MachineToken } from "../agents/machine-logins.ts";
 import { codexAuthFile } from "../agents/machine-logins.ts";
-import { CONSOLE_FILE, ProfileLoginOver, RenewRefused } from "../accounts/console.ts";
+import { CONSOLE_FILE, ProfileLoginOver, RenewRefused, ShareNotLent } from "../accounts/console.ts";
 import { authFile as cursorAuthFile } from "../accounts/cursor.ts";
 import { KIMI_FILE, KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
 import { devinAccountFile, grokAuthFile } from "../accounts/profiles.ts";
@@ -61,6 +61,7 @@ import { DEFAULT_SERVICES, defaultServiceShareRefusal, serviceOf, type ServiceRe
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
 import { LEND_BOUND_MS } from "../accounts/oauth.ts";
 import { devinData } from "../agents/devin.ts";
+import { kiroAccountFile, kiroData } from "../agents/kiro.ts";
 import { kimiSignedIn, machineProxy } from "../agents/profiles.ts";
 import type { Cloud } from "../cloud/state.ts";
 import { Refused } from "../mesh/bus.ts";
@@ -158,6 +159,8 @@ export type SharingDeps = {
   status: (profileId: string, recheck?: boolean, restricted?: string) => Promise<{ check: Json; quota: Json }>;
   /// A borrowed profile's host said its login is over (LOGIN_OVER): its check here says to sign in again at once.
   loginExpired?: (id: string) => void;
+  /// Called when a borrowed profile could not be lent by its host and no cached token remains.
+  borrowUnavailable?: (id: string) => void;
   /// Something the overview shows changed.
   changed: () => void;
   /// A host that had not answered answers again: what is borrowed from it is checked again.
@@ -282,6 +285,7 @@ export function signInFiles(p: Json, services: ServiceRegistry = DEFAULT_SERVICE
     else if (r === "cursor") out.push(cursorAuthFile(""));
     else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
     else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
+    else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
   }
   // (an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one to Kimi: accounts/console.ts, kimi.ts)
   if (kind === "opencode-go" && p.access.login === true) out.push(CONSOLE_FILE);
@@ -380,6 +384,8 @@ export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   if (p?.access?.kind === "subscription" && p.runtime === "cursor") return "a Cursor account cannot be shared with other stations yet";
   // Nor Devin's.
   if (p?.access?.kind === "subscription" && p.runtime === "devin") return "a Devin account cannot be shared with other stations yet";
+  // Nor Kiro's.
+  if (p?.access?.kind === "subscription" && p.runtime === "kiro") return "a Kiro account cannot be shared with other stations yet";
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
   if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return "a Kimi Code sign-in cannot be shared with other stations yet";
   return null;
@@ -2323,13 +2329,23 @@ export class Sharing {
     this.ensureSlotRenewTimer();
   }
 
+  /// Whether a borrowed profile's host station failed to answer a recent share request and is retrying.
+  isHostUnreachable(profile: Json): boolean {
+    return this.unreachable.has(this.hostOf(profile));
+  }
+
   /// Atomically claims a concurrency slot on `profile`'s host station before starting a turn on a borrowed profile.
   async claimBorrowedSlot(profile: Json, session: string, force = false): Promise<SlotClaimResult> {
     const host = this.hostOf(profile);
     const shareId = String(profile.share.id);
     if (this.slotUnsupportedHosts.has(host)) return { ok: true, fallback: true };
+    if (this.unreachable.has(host)) {
+      this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
+      return { ok: true, fallback: true };
+    }
     try {
       const got = await this.deps.ask(host, null, { method: "share.slotClaim", id: shareId, session, ...(force ? { force: true } : {}) });
+      this.unreachable.delete(host);
       this.applyBorrowedSlotSnapshot(shareId, got?.otherActive, got?.cap);
       if (typeof got?.slotEpoch === "string") this.noteHostSlotEpoch(host, got.slotEpoch);
       if (got?.ok === false && got?.capped === true) {
@@ -2346,6 +2362,9 @@ export class Sharing {
         this.slotUnsupportedHosts.add(host);
         return { ok: true, fallback: true };
       }
+      this.unreachable.set(host, this.time.now());
+      this.scheduleRetry();
+      this.deps.changed();
       log.warn("share", "host did not answer concurrency slot claim; falling back to local cap", { profile: profile.id, error: (e as Error).message });
       this.setBorrowedHeldSlot(session, { host, shareId, profileId: String(profile.id) });
       return { ok: true, fallback: true };
@@ -2467,7 +2486,7 @@ export class Sharing {
         return kept;
       }
       log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
-      throw new Said(tr(stationLang(), "station.share.notLent"));
+      throw this.notLent(profile);
     }
   }
 
@@ -2496,7 +2515,7 @@ export class Sharing {
         return kept;
       }
       log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
-      throw new Said(tr(stationLang(), "station.share.notLent"));
+      throw this.notLent(profile);
     }
     const auth = {
       auth_mode: "chatgpt",
@@ -2535,9 +2554,9 @@ export class Sharing {
         return until;
       }
       log.warn("share", "the host did not lend it", { profile: profile.id, error: (e as Error).message });
-      throw new Said(tr(stationLang(), "station.share.notLent"));
+      throw this.notLent(profile);
     }
-    if (got?.runtime !== "agy" || typeof got?.token?.access_token !== "string") throw new Said(tr(stationLang(), "station.share.notLent"));
+    if (got?.runtime !== "agy" || typeof got?.token?.access_token !== "string") throw this.notLent(profile);
     await writePrivateSoon(file, agyLentFile(got));
     if (typeof got.email === "string" && got.email !== "") await writePrivateSoon(agyAccountFile(this.home(profile)), `${JSON.stringify({ email: got.email })}\n`);
     return Number(got.expiresAt ?? 0);
@@ -2553,6 +2572,14 @@ export class Sharing {
     this.deps.changed();
     log.warn("share", "the host's login of a borrowed profile is over", { profile: profile.id, error: (e as Error).message });
     return new ProfileLoginOver(profile.id, tr(stationLang(), "station.quota.signInExpired"));
+  }
+
+  /// A borrowed profile's host did not lend a sign-in (and no usable cached one remains): mark it unavailable now so
+  /// a session that could not start on it goes on on another profile without revoking the login.
+  private notLent(profile: Json): Error {
+    const id = String(profile.id);
+    this.deps.borrowUnavailable?.(id);
+    return new ShareNotLent(id, tr(stationLang(), "station.share.notLent"));
   }
 
   /// A borrowed profile's check and allowance, as its host has them; `recheck`: its login asked of its provider again

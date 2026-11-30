@@ -17,6 +17,7 @@ import { claudeOAuthToken, claudeToken as tokenOf } from "./oauth.ts";
 import { CONSOLE, RenewRefused } from "./console.ts";
 import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./cursor.ts";
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
+import { kiroAccountFile, kiroData, kiroHome, kiroListedModels, kiroWhoami } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
@@ -149,6 +150,8 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
   if (runtime === "cursor") return ["subscription", "env"];
   // Devin: a Devin account signed in to, or its own variables (WINDSURF_API_KEY).
   if (runtime === "devin") return ["subscription", "env"];
+  // Kiro: a Kiro account signed in to, or its own variables (KIRO_API_KEY).
+  if (runtime === "kiro") return ["subscription", "env"];
   return ["subscription", "opencode-go", "api-provider", "env"];
 }
 
@@ -184,6 +187,7 @@ export const loginCommand = (runtime: Runtime | undefined, home: string, machine
   : runtime === "grok" ? `GROK_HOME=${join(home, "grok")} grok login --device-auth`
   : runtime === "devin" ? `XDG_DATA_HOME=${devinData(home)} devin auth login --force-manual-token-flow`
   : runtime === "agy" ? `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=${agyHome(home)} agy`
+  : runtime === "kiro" ? `XDG_DATA_HOME=${kiroData(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow`
   : runtime === "copilot" ? ""
   : "";
 
@@ -459,6 +463,35 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     const result = check("ok", [t("station.profile.signedIn"), email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), null);
     if (plan !== null) result.plan = plan;
     return result;
+  }
+  if (o.kind === "subscription" && o.runtime === "kiro") {
+    const env: Env = {
+      ...o.env,
+      KIRO_HOME: kiroHome(o.home),
+      XDG_DATA_HOME: kiroData(o.home),
+      KIRO_DATA_DIR: join(kiroData(o.home), "kiro-cli"),
+      KIRO_NO_AUTO_UPDATE: "1",
+      KIRO_DISABLE_TELEMETRY: "1",
+    };
+    const who = await statusOf("kiro-cli", ["whoami", "--format", "json"], env);
+    const text = `${who.stdout}${who.stderr}`;
+    const parsed = kiroWhoami(who.stdout);
+    if (!parsed.loggedIn) {
+      if (who.code === 0 || /not logged in|not authenticated|sign in/i.test(text)) return check("login", t("station.profile.signedOut"), null);
+      throw new Error(`Command failed: kiro-cli whoami --format json\n${text.trim()}`);
+    }
+    if (parsed.email !== null) {
+      try {
+        await mkdir(kiroHome(o.home), { recursive: true });
+        await writeFile(kiroAccountFile(o.home), `${JSON.stringify({ email: parsed.email })}\n`);
+      } catch {}
+    }
+    let models: string[] = [];
+    try {
+      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], env);
+      if (listed.code === 0) models = kiroListedModels(JSON.parse(listed.stdout));
+    } catch {}
+    return check("ok", [t("station.profile.signedIn"), parsed.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models.length > 0 ? models : null);
   }
   return check("unknown", t("station.profile.envUnchecked"), null);
 }

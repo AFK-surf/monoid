@@ -1,0 +1,1160 @@
+// `WholeDaemonRuntime` startup (`whole_daemon_runtime.pion`): pre-handover `on_init` wiring of `WholeCore`, its
+// edge OS adapters, connects and `/mcp`, and the post-predecessor takeover in `on_predecessor_gone`.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "nodepath"
+import "station_api"
+import "station_browser"
+import "station_cloud"
+import "station_connects"
+import "station_http"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_sys"
+import "station_whole"
+
+fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Result[Unit, String] {
+  let now_secs = (host_shim::wall_ms() / 1000L).to_double()
+  let cfg = build_whole_core_config(ctx, now_secs)
+  let verify_fn = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
+  let thumb_port = Some(station_whole::os_thumb_port(ctx.shell_client))
+
+  // Pre-handover init ONLY: SQLite MUST NOT be opened until `on_predecessor_gone`!
+  let core = station_whole::WholeCore::init_pre_handover(
+    cfg,
+    thumb_port=thumb_port,
+    verify_fn=verify_fn,
+    config_file_override=Some(ctx.config_file),
+  )
+  core.load_sampler = Some(
+    station_whole::CachedLoadSampler::new_live(
+      ctx.data,
+      relay_fn=Some(fn() -> Option[station_jobs::RelayLoad] { ctx.relay_load() }),
+    ),
+  )
+  core.api.health_status_fn = Some(fn() -> station_api::HealthStatus {
+    let (front, online) = ctx.current_front_and_online()
+    station_api::HealthStatus::{
+      front: station_ops::front_link_str(front),
+      presence_online: online,
+    }
+  })
+  wire_whole_remote_callbacks(ctx, core)
+  // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
+  match core.config_file {
+    Some(cfg_file) => {
+      let _ = cfg_file.watch(EV_CONFIG_WATCH)
+    }
+    None => ()
+  }
+  // Strict per-workspace Drive root isolation (`drive.roots` for home, `drive.workspaces[ws]` for joined; NEVER `$HOME`).
+  for wi in 0..<cfg.allowed_workspaces.length() {
+    let ws = cfg.allowed_workspaces[wi]
+    let ws_roots = parse_drive_roots_for_workspace(ctx.cfg_raw, ws, ws == cfg.home_workspace)
+    core.api.set_workspace_drive_roots(ws, ws_roots)
+  }
+
+  // Mount all 4 Wave 16C edge OS adapters onto the single `ctx.edge_hub` event pump.
+  let replica_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])
+  let replica = match station_whole::ReplicaOsRuntime::open(ctx.ops_fs, replica_dir) {
+    Ok(r) => r
+    Err(e) => return Err("failed to open ReplicaOsRuntime: " + e)
+  }
+  let devices = station_whole::DevicesOsRuntime::new()
+  let terminals = station_whole::TerminalsOsRuntime::new(ctx.data)
+  let logins = station_whole::LoginsOsRuntime::new(None)
+  let hold_hub = station_browser::AgentHoldHubPort::{
+    people_views: fn(_sid : String) -> Array[station_browser::ScreenWatcherView] { [] },
+    has_taken_view: fn(_sid : String) -> Bool { false },
+    yield_to_agent: fn(_sid : String, _agent : String) -> Int { 0 },
+    join_agent: fn(_sid : String, _agent : String) -> Int { 0 },
+    leave_agent: fn(_sid : String, _tok : Int) -> Unit {},
+  }
+  let browser = station_whole::BrowserOsManager::new(
+    ctx.edge_hub,
+    hold_hub,
+    fn(s : String) -> String { s },
+    fn(_cid : String) -> Option[String] { None },
+  )
+  let connect_meta : Map[String, ConnectMeta] = Map::new()
+  let remote_connects : Map[String, RemoteConnectRecord] = Map::new()
+  let remote_connects_path = nodepath::join(ctx.sep, [ctx.data, "remote-connects.json"])
+  let device_keys = station_vault::PreRegDeviceKeys::new()
+  let device_keys_path = nodepath::join(ctx.sep, [station_cloud::mesh_dir(ctx.data, sep=ctx.sep), "device-keys.json"])
+  let connect_bridge = station_whole::ConnectMuxBridge::with_hub(ctx.edge_hub, ctx.ops_fs)
+  let connects_cell : Array[Option[station_whole::ConnectsOsRuntime]] = [None]
+  let make_local_moved_fwd = fn(connect_id : String) -> (String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit {
+    fn(target_station : String, ws : String, desc : base_codec::Json, ev_j : base_codec::Json, on_done : (Bool) -> Unit) -> Unit {
+      if target_station.length() == 0 || target_station == ctx.station_key.id {
+        on_done(false)
+        return
+      }
+      let fwd_req = encode_connect_event_rpc(connect_id, ctx.station_key.id, ws, desc, ev_j)
+      ask_connect_event_with_retry(ctx, target_station, ws, fwd_req, ev_j, fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Ok(_) => on_done(true)
+          Err(e) => {
+            ctx.log("[connects] local movedTo forward to " + target_station + " failed: " + e)
+            on_done(false)
+          }
+        }
+      })
+    }
+  }
+  let connect_cbs = station_whole::ConnectsCallbacks::{
+    on_event: fn(
+      connect_id : String,
+      _platform : station_connects::ConnectPlatform,
+      ev : station_connects::ChatEvent,
+      on_done : (Bool) -> Unit,
+    ) -> Unit {
+      let now_w = host_shim::wall_ms()
+      match self.state_opt {
+        Some(st) => {
+          let _ = st.comma_owner_activity.record_local(None, now_w)
+          comma_mark_index_dirty(st)
+        }
+        None => ()
+      }
+      match connects_cell[0] {
+        Some(crt) => {
+          let _ = handle_connect_inbound_event(
+            core,
+            crt,
+            connect_meta,
+            connect_id,
+            ev,
+            now_w,
+            on_stop_session=fn(skey : String) -> Unit {
+              match self.state_opt {
+                Some(st) => {
+                  let _ = st.sessions_host.stop_session(ctx, st, skey)
+                }
+                None => ()
+              }
+            },
+            on_login_code=fn(lid : String, code : String) -> Unit {
+              let _ = logins.send_input(lid, Some(code), None)
+            },
+            on_done=Some(on_done),
+            on_moved_to=Some(make_local_moved_fwd(connect_id)),
+            on_thread_delivered=Some(fn(tid : Int64) -> Unit {
+              match self.state_opt {
+                Some(st) => st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                None => ()
+              }
+            }),
+          )
+        }
+        None => on_done(false)
+      }
+    },
+    on_card_answer: fn(cid : String, ans : station_connects::FeishuCardAnswer, on_done : (Bool) -> Unit) -> Unit {
+      let now_w = host_shim::wall_ms()
+      match self.state_opt {
+        Some(st) => {
+          let _ = st.comma_owner_activity.record_local(None, now_w)
+          comma_mark_index_dirty(st)
+        }
+        None => ()
+      }
+      match connects_cell[0] {
+        Some(crt) => handle_feishu_card_answer(
+          core,
+          crt,
+          connect_meta,
+          cid,
+          ans,
+          now_w,
+          on_done,
+          on_moved_to=Some(make_local_moved_fwd(cid)),
+        )
+        None => on_done(false)
+      }
+    },
+    on_interactive: fn(cid : String, eid : String, payload : base_codec::Json, on_done : (Bool) -> Unit) -> Unit {
+      let now_w = host_shim::wall_ms()
+      match self.state_opt {
+        Some(st) => {
+          let _ = st.comma_owner_activity.record_local(None, now_w)
+          comma_mark_index_dirty(st)
+        }
+        None => ()
+      }
+      match connects_cell[0] {
+        Some(crt) => handle_slack_interactive_payload(
+          core,
+          crt,
+          connect_meta,
+          cid,
+          eid,
+          payload,
+          now_w,
+          on_done,
+          on_moved_to=Some(make_local_moved_fwd(cid)),
+        )
+        None => on_done(false)
+      }
+    },
+    on_disconnect: fn(_cid : String, _reason : String) -> Unit {},
+  }
+  let connects = station_whole::ConnectsOsRuntime::new(
+    connect_bridge,
+    ctx.station_key.id,
+    connect_cbs,
+  )
+  connects.set_feishu_threads_dir(ctx.data)
+  // P0-1: Mirror WholeCore's read-only handover barrier into ConnectsOsRuntime and flush Comma sync on takeover.
+  connects.set_read_only_handover(core.api.read_only_handover)
+  core.on_read_only_handover_change = Some(fn(on : Bool) -> Unit {
+    connects.set_read_only_handover(on)
+    if !on {
+      match self.state_opt {
+        Some(st) => comma_flush_after_handover(ctx, st, host_shim::wall_ms())
+        None => ()
+      }
+    }
+  })
+  // P1-1: Purge any orphaned staged uploads from previous crashes on startup.
+  purge_stale_connect_uploads(ctx.data, ctx.sep)
+  connects_cell[0] = Some(connects)
+  let comma_notifier = station_connects::PeerChangeNotifier::new()
+  connects.set_on_comma_connected(fn(cid : String) -> Unit {
+    let now_w = host_shim::wall_ms()
+    match self.state_opt {
+      Some(st) => comma_on_connected_sync(ctx, st, cid, now_w)
+      None => {
+        if !connects.read_only_handover {
+          connects.comma_on_fresh_event(cid)
+          let _ = connects.comma_on_build_result(cid, 0, false, now_w)
+        }
+      }
+    }
+  })
+  connects.set_on_comma_index_reply(fn(cid : String, method : String, res : Result[base_codec::Json, String]) -> Unit {
+    match self.state_opt {
+      Some(st) => comma_on_index_reply(ctx, st, cid, method, res, host_shim::wall_ms())
+      None => ()
+    }
+  })
+  connects.set_on_comma_task_read(fn(cid : String, req : station_connects::CommaReadReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_task_read(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
+  connects.set_on_comma_task_say(fn(cid : String, req : station_connects::CommaSayReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_task_say(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
+  connects.set_on_comma_read_file_async(fn(cid : String, req : station_connects::CommaReadFileReq, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    match self.state_opt {
+      Some(st) => dispatch_comma_task_read_file(ctx, st, cid, req, on_done)
+      None => on_done(Err("station state not ready"))
+    }
+  })
+  connects.set_on_comma_read_file(fn(cid : String, req : station_connects::CommaReadFileReq) -> Result[base_codec::Json, String] {
+    let ws = match connect_meta.get(cid) {
+      Some(m) => m.ws
+      None => core.config.home_workspace
+    }
+    match parse_comma_chat_ref(req.task) {
+      Some((tid, Some(remote_station))) => {
+        if remote_station != ctx.station_key.id {
+          let fwd = base_codec::json_obj([
+            ("method", base_codec::json_str(station_connects::COMMA_PEER_READ_FILE)),
+            ("workspace", base_codec::json_str(ws)),
+            (
+              "readFile",
+              base_codec::json_obj([
+                ("thread", base_codec::json_int64(tid)),
+                ("seq", base_codec::json_int64(req.seq)),
+                ("file", base_codec::json_str(req.file)),
+                ("offset", base_codec::json_int64(req.offset)),
+              ]),
+            ),
+          ])
+          ctx.enqueue_tell(remote_station, ws, fwd)
+          Err("remote station " + remote_station + " read_file dispatched")
+        } else {
+          router_read_file_local(core, ws, tid, req.seq, req.file, req.offset)
+        }
+      }
+      Some((tid, None)) => router_read_file_local(core, ws, tid, req.seq, req.file, req.offset)
+      None => Err("no such chat")
+    }
+  })
+  ctx.edge_hub.set_router(fn(tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
+    connects.handle_mux_reply(tok, done)
+  })
+  core.agents.on_external_post = Some(fn(req : station_whole::ExternalPostRequest) -> Result[Option[String], String] {
+    let cid = req.connect_id
+    if cid.length() == 0 {
+      if req.files.length() > 0 {
+        return Err("no platform connector bound to thread " + req.thread_id.to_string())
+      }
+      return Ok(None)
+    }
+    if connects.has_connect(cid) {
+      let outbound_files : Array[station_connects::OutboundFile] = []
+      for fi in 0..<req.files.length() {
+        let att = req.files[fi]
+        let raw = match (core.agents.jobs.fs.read_bytes)(att.path) {
+          Some(b) => b
+          None => return Err("failed to read attachment: " + att.name)
+        }
+        outbound_files.push(
+          station_connects::OutboundFile::{
+            name: att.name,
+            mime: station_whole::guess_mime_for_filename(att.name),
+            bytes: raw,
+          },
+        )
+      }
+      let tref = station_connects::ThreadRef::new(req.channel, req.thread_ts, reply_to=req.reply_to)
+      match connects.send_message(
+        cid,
+        tref,
+        req.text,
+        files=outbound_files,
+        post_key=req.post_key,
+        card=req.card,
+        await_comma_post=true,
+      ) {
+        Ok(ts_out) => Ok(if ts_out.length() > 0 { Some(ts_out) } else { None })
+        Err(e) => Err(e)
+      }
+    } else {
+      match remote_connects.get(cid) {
+        Some(rec) => {
+          // Remote connects are handled asynchronously via `on_external_post_async` with `HandlerAction::Defer`.
+          // Never return fake `Ok(None)` synchronously if invoked outside a deferrable MCP request.
+          Err("remote connect " + cid + " on " + rec.station + " requires async deferred delivery")
+        }
+        None => {
+          if req.files.length() > 0 {
+            Err("connect " + cid + " is not running on this station")
+          } else {
+            Ok(None)
+          }
+        }
+      }
+    }
+  })
+  core.agents.on_platform_download = Some(fn(req : station_whole::PlatformDownloadRequest) -> Result[Bytes, String] {
+    if req.connect_id.length() == 0 || !connects.has_connect(req.connect_id) {
+      return Err("platform download unavailable for " + req.file_id)
+    }
+    connects.download_file(
+      req.connect_id,
+      station_connects::InboundFile::{
+        id: req.file_id,
+        name: req.name,
+        size: req.size,
+        url: req.url,
+        thumb_url: None,
+        width: None,
+        height: None,
+      },
+    )
+  })
+  let collect_ws_connect_meta = fn(caller_ws : String, want_kind : String) -> (Array[String], Map[String, String], Map[String, String]) {
+    let live_cfg = live_config_raw(core, ctx.cfg_raw)
+    let ws_override : Map[String, String] = Map::new()
+    let keys = connect_meta.keys()
+    for ki in 0..<keys.length() {
+      let cid = keys[ki]
+      match connect_meta.get(cid) {
+        Some(m) => ws_override.set(cid, m.ws)
+        None => ()
+      }
+    }
+    station_whole::collect_ws_connect_meta_from_config(live_cfg, ws_override, core.config.home_workspace, caller_ws, want_kind)
+  }
+  core.agents.this_station_id = ctx.station_key.id
+  core.agents.this_station_name = match ctx.cloud.state {
+    Some(cs) => cs.name.trim()
+    None => ""
+  }
+  core.agents.chat_link_fn = Some(fn(ws : String, session_key : String) -> String {
+    if ctx.station_key.id.length() == 0 || ws.length() == 0 || session_key.length() == 0 {
+      return ""
+    }
+    let raw_origin = match ctx.cloud.state {
+      Some(cs) => cs.origin.trim()
+      None => ""
+    }
+    let origin = if raw_origin.length() > 0 {
+      if raw_origin.ends_with("/") { raw_origin.slice(0, raw_origin.length() - 1) } else { raw_origin }
+    } else {
+      "https://app.still.fail"
+    }
+    origin +
+    "/o/" +
+    station_whole::ps_percent_encode_segment(ws) +
+    "/" +
+    station_whole::ps_percent_encode_segment(ctx.station_key.id) +
+    "/" +
+    station_whole::ps_percent_encode_segment(session_key)
+  })
+  core.agents.agent_home_override = Some(
+    station_whole::resolve_agent_home_ops(
+      ctx.ops_fs,
+      ctx.data,
+      ctx.sep,
+      config_path_override=match core.config_file { Some(cf) => Some(cf.path), None => None },
+    ),
+  )
+  core.agents.on_clear_remote_mirror = Some(fn(peer_station : String, ws : String, child_session : String) -> Unit {
+    if peer_station.length() == 0 || ws.length() == 0 || child_session.length() == 0 {
+      return
+    }
+    match verify_peer_in_full_memberships(ctx, ws, peer_station, allow_rig=false) {
+      Ok(_) => {
+        let req = base_codec::json_obj([
+          ("method", base_codec::json_str("session.configure")),
+          ("workspace", base_codec::json_str(ws)),
+          ("leadMirror", base_codec::json_obj([("child", base_codec::json_str(child_session))])),
+        ])
+        let _ = ctx.ask_peer_rpc_cancellable(
+          peer_station,
+          ws,
+          req,
+          fn(_res : Result[base_codec::Json, String]) -> Unit { () },
+          timeout_ms=15000L,
+        )
+      }
+      Err(_) => ()
+    }
+  })
+  core.agents.on_resolve_slack_connect = Some(fn(
+    caller_ws : String,
+    via : Option[String],
+    bot : Option[String],
+    runtime_opt : Option[String],
+  ) -> Result[(String, String), String] {
+    let (allowed, bot_names, bound_runtimes) = collect_ws_connect_meta(caller_ws, "slack")
+    match connects.resolve_slack_connect(allowed, via, bot, runtime_opt, bot_names, bound_runtimes) {
+      Ok(cid) => {
+        let surf = match connect_meta.get(cid) {
+          Some(m) if m.config_surface.length() > 0 => m.config_surface
+          _ => "slack:" + cid
+        }
+        Ok((cid, surf))
+      }
+      Err(e) => Err(e)
+    }
+  })
+  core.agents.on_slack_api = Some(fn(
+    _caller_ws : String,
+    _session : String,
+    connect_id : String,
+    method : String,
+    params : base_codec::Json,
+    _save_files : Bool,
+  ) -> Result[String, String] {
+    match connects.call_slack_api(connect_id, method, params) {
+      Ok(j) => Ok(base_codec::json_stringify(j))
+      Err(e) => Err(e)
+    }
+  })
+  core.agents.on_feishu_api = Some(fn(
+    caller_ws : String,
+    _session : String,
+    verb : String,
+    clean_path : String,
+    raw_query : String,
+    params : base_codec::Json,
+    via : Option[String],
+  ) -> Result[String, String] {
+    let (allowed, _, _) = collect_ws_connect_meta(caller_ws, "feishu")
+    match connects.call_feishu_api(allowed, via, verb, clean_path, raw_query, params) {
+      Ok(j) => Ok(base_codec::json_stringify(j))
+      Err(e) => Err(e)
+    }
+  })
+  core.agents.comma_memory_managed_fn = Some(fn(skey : String) -> Bool {
+    connects.comma_task_memory(skey).is_some()
+  })
+  if core.config.assets_dir.length() > 0 {
+    core.agents.assets_dir_override = Some(core.config.assets_dir)
+  }
+  core.agents.profiles_json_fn = Some(fn() -> Array[base_codec::Json] {
+    match base_codec::json_get(ctx.cfg_raw, "profiles") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+  })
+  let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
+  let replica_bs_cell : Array[Bool] = [false]
+  core.api.edge_status_fn = Some(fn() -> base_codec::Json {
+    base_codec::json_obj([
+      (
+        "replica",
+        base_codec::json_obj([
+          ("ready", base_codec::json_bool(true)),
+          ("beforeStoreCalled", base_codec::json_bool(replica_bs_cell[0])),
+          ("inFlightMoves", base_codec::json_int(replica.in_flight_moves.length())),
+        ]),
+      ),
+      (
+        "devices",
+        base_codec::json_obj([
+          ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
+          ("terminals", base_codec::json_int(terminals.live_count())),
+          ("logins", base_codec::json_int(logins.live_count())),
+          ("pendingKills", base_codec::json_int(devices.pending_kill_count() + terminals.pending_kill_count() + logins.pending_kill_count())),
+        ]),
+      ),
+      (
+        "browser",
+        base_codec::json_obj([
+          ("running", base_codec::json_int(browser.running_count())),
+          ("pendingKills", base_codec::json_int(browser.pending_kill_count())),
+        ]),
+      ),
+      (
+        "connects",
+        base_codec::json_obj([
+          ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
+          ("total", base_codec::json_int(connects.connector_count())),
+          ("running", base_codec::json_int(connects.running_count())),
+          ("remote", base_codec::json_int(remote_connects.length())),
+          ("stopped", base_codec::json_bool(connects.is_stopped())),
+        ]),
+      ),
+      (
+        "mux",
+        base_codec::json_obj([
+          ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
+          ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
+          ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
+          ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
+        ]),
+      ),
+    ])
+  })
+
+  // Wave 17E-4A: Non-blocking Managed MCP runtime (stdio via station_sys + HTTP/SSE via ctx.mux_role).
+  let managed_mcp_io = station_whole::ManagedMcpIo::production(ctx.mux_role, ctx.edge_hub)
+  let managed_mcp = station_whole::ManagedMcpRuntime::new(managed_mcp_io)
+  managed_mcp.io.on_deferred_mcp_reply = fn(conn_id : Int, status : Int, body : String) -> Unit {
+    match self.state_opt {
+      Some(st) => {
+        let _ = st.mcp_srv.respond_with_callbacks(
+          conn_id,
+          station_http::HandlerAction::Respond(station_http::HttpResponse::json(status, body)),
+          st.mcp_cb,
+        )
+      }
+      None => ()
+    }
+  }
+  managed_mcp.io.on_deferred_mcp_cancel = fn(conn_id : Int) -> Unit {
+    match self.state_opt {
+      Some(st) => st.mcp_srv.cancel_deferred(conn_id, st.mcp_cb)
+      None => ()
+    }
+  }
+
+  // Prepare the MCP HTTP server (handlers still fail closed with 503 if `!core.ready`); binding
+  // `mcp_fd`/`127.0.0.1:0` and emitting `control.serving("mcp")` are deferred to `on_predecessor_gone`
+  // + `on_loop_step` after `open_after_predecessor_gone` succeeds.
+  let copilot_door = CopilotDoorState::new()
+  let mcp_pending = station_whole::McpPendingTable::new()
+  let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
+  let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
+  let mcp_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
+  mcp_srv.set_conn_closed_hook(
+    Some(fn(cid : Int) -> Unit {
+      on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
+      match self.state_opt {
+        Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
+        None => ()
+      }
+    }),
+  )
+  let secret_runs = SecretRunManager::new(ctx.data, ctx.sep)
+  secret_runs.attach_store(core.store)
+  let sr_store = core.store
+  secret_runs.check_active_override = Some(
+    fn(sess : String, gid : String, now_sec : Int64) -> Bool {
+      if gid.starts_with("p_") {
+        station_whole::password_is_grant_active_live(sr_store, sess, gid, now_sec)
+      } else {
+        station_whole::vault_is_grant_active_live(sr_store, sess, gid, now_sec)
+      }
+    },
+  )
+  secret_runs.on_use_override = Some(
+    fn(sess : String, gid : String, detail : String, now_sec : Int64) -> Unit {
+      if gid.starts_with("p_") {
+        station_whole::password_record_use(sr_store, sess, gid, detail, now_sec)
+      } else {
+        station_whole::vault_renew_and_audit_use(sr_store, sess, gid, detail, now_sec)
+      }
+    },
+  )
+  secret_runs.on_run_end_override = Some(
+    fn(gid : String) -> Unit {
+      if gid.starts_with("p_") {
+        sr_store.passwords.keeper.finish_once(gid)
+      }
+    },
+  )
+  let mcp_cb_cell : Array[Option[station_http::ServerCallbacks]] = [None]
+  let mcp_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
+    self.handle_mcp_http(ctx, core, connects, copilot_door, managed_mcp, mcp_defer_capture, mcp_pending, mcp_srv, remote_connects, secret_runs, req)
+  })
+
+  // Defer `mcp_srv` bind & `control.serving("mcp", port)` until `on_predecessor_gone` succeeds
+  // (after SQLite primary store open, handover restore, and `ctx.mark_role_ready()`), matching
+  // Node `station/src/sessions/agents.ts` and `rig_daemon.pion` so the Rust launcher never marks
+  // `has taken over` before primary takeover succeeds.
+  mcp_cb_cell[0] = Some(mcp_cb)
+  let now0 = host_shim::now_ms()
+  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
+  let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
+  if station_sys::os_name() == "darwin" {
+    accounts_logins.file_creds_stub_dir = ensure_darwin_no_keychain_stub(
+      ctx.data,
+      ctx.sep,
+      ctx.self_pid,
+      ctx.ops_fs,
+    )
+  }
+  let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp))
+  let move_sched = build_daemon_move_scheduler(core)
+  wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox)
+  let marks_raw_opt : Option[String] = match ctx.ops_fs.read_text(nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])) {
+    Ok(text) => Some(text)
+    Err(_) => None
+  }
+  let station_marks = station_mesh::load_station_marks_from_json(ctx.station_key.id, marks_raw_opt)
+  let upkeep = AsyncUpkeepRunner::new(ctx.data, ctx.sep, core.agents.jobs.fs, now0)
+  let storage_upkeep = DaemonStorageUpkeep::new(
+    ctx.data,
+    host_shim::pid(),
+    core.agents.jobs.fs,
+    station_jobs::sys_dedicated_cache_ports(),
+    now0,
+  )
+  let st_made = WholeRuntimeState::{
+    copilot: copilot_door,
+    core: core,
+    replica: replica,
+    replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),
+    replica_runner: ReplicaDaemonRunner::new(),
+    devices: devices,
+    terminals: terminals,
+    logins: logins,
+    accounts_logins: accounts_logins,
+    quota_generations: Map::new(),
+    quota_req_seq: Map::new(),
+    quota_applied_seq: Map::new(),
+    claude_tokens: station_whole::ClaudeTokenQuotas::new(),
+    claude_probes: station_whole::ClaudeProbeRunner::production(),
+    claude_probe_waiters: Map::new(),
+    claude_refresh_inflight: Map::new(),
+    browser: browser,
+    dsb: dsb,
+    connects: connects,
+    managed_mcp: managed_mcp,
+    upkeep: upkeep,
+    storage_upkeep: storage_upkeep,
+    connect_meta: connect_meta,
+    remote_connects: remote_connects,
+    remote_connects_path: remote_connects_path,
+    device_keys: device_keys,
+    device_keys_path: device_keys_path,
+    comma_notifier: comma_notifier,
+    comma_index_states: Map::new(),
+    comma_owner_activity: station_connects::CommaOwnerActivity::new(),
+    dns_streams: Map::new(),
+    next_dns_ev_id: 30064771072L, // 7 << 32 (disjoint from jobs/browser/terminals/logins/adb/restore)
+    deferred_downloads: Map::new(),
+    deferred_dl_by_id: Map::new(),
+    next_deferred_dl_id: 1L,
+    replica_before_store_ok: false,
+    mcp_srv: mcp_srv,
+    mcp_cb: mcp_cb,
+    mcp_pending: mcp_pending,
+    remote_outbox: remote_outbox,
+    serve: station_mesh::ServeEndpoint::new(),
+    admin_conns: Map::new(),
+    seen_members: seen_members,
+    admin_streams: Map::new(),
+    proxy_streams: Map::new(),
+    proxy_by_sock: Map::new(),
+    drive_rpc_puts: Map::new(),
+    rig_put_streams: Map::new(),
+    w17e4d: W17e4dRuntime::new(),
+    secret_runs: secret_runs,
+    peer_inbound: PeerInboundState::new(),
+    memory_sync: WholeMemorySyncManager::production(),
+    carried_handover_failed: None,
+    mcp_started: false,
+    mcp_announced: false,
+    handover_exported: false,
+    becoming_rig: false,
+    // timer: periodic jobs and remote upkeep (10m)
+    next_upkeep_ms: now0 + WHOLE_UPKEEP_EVERY_MS,
+    durable_joins: Map::new(),
+    durable_project_ops: Map::new(),
+    inflight_project_rpcs: Map::new(),
+    ws_rename_owner: Map::new(),
+    continuation_cursor_seq: 0L,
+    continuation_next_tick_ms: 0L,
+    next_durable_op_id: 1L,
+    bg_sids: BgSidAllocator::new(),
+    station_marks: station_marks,
+    marks_write_seq: 0,
+    sessions_host: WholeSessionsHostBridge::new(
+      ctx.data,
+      ctx.sep,
+      station_sys::os_name(),
+      ctx.self_pid,
+    ),
+  }
+  st_made.core.api.hooks.on_session_retry = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
+    st_made.sessions_host.retry_session(ctx, st_made, key, tid, seq)
+  })
+  st_made.core.api.hooks.on_session_compact = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
+    st_made.sessions_host.compact_session(ctx, st_made, key)
+  })
+  st_made.core.api.hooks.on_session_evict = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
+    st_made.sessions_host.evict_session(ctx, st_made, key)
+  })
+  st_made.core.api.hooks.on_job_stop = Some(fn(job_id : String) -> Result[Unit, String] {
+    st_made.sessions_host.stop_job(job_id)
+  })
+  st_made.core.api.hooks.on_session_warm = Some(fn(key : String) -> Result[Unit, station_api::ApiError] {
+    st_made.sessions_host.warm_session(ctx, st_made, key)
+  })
+  st_made.core.api.hooks.on_session_reassign = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
+    st_made.sessions_host.reassign_session(ctx, st_made, key, tid, seq)
+  })
+  st_made.core.api.hooks.on_session_cancel_retry = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
+    st_made.sessions_host.cancel_retry_session(ctx, st_made, key, tid, seq)
+  })
+  st_made.core.api.hooks.on_session_clear = Some(fn(key : String, read_back : Bool) -> Result[Unit, station_api::ApiError] {
+    st_made.sessions_host.clear_session(ctx, st_made, key, read_back)
+  })
+  st_made.core.api.hooks.on_sessions_resume_interrupted = Some(fn(_viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
+    st_made.sessions_host.resume_interrupted_sessions(ctx, st_made, keys)
+  })
+  st_made.core.api.hooks.on_sessions_dismiss_interrupted = Some(fn(_viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
+    st_made.sessions_host.dismiss_interrupted_sessions(ctx, st_made, keys)
+  })
+  // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
+  // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
+  // order, cancelling remaining uploads on failure, and returning immediate JSON on sync errors.
+  core.agents.on_external_post_async = Some(fn(
+    req : station_whole::ExternalPostRequest,
+    finalize_cb : (Result[Option[String], String]) -> station_tools::ToolReply,
+  ) -> Bool {
+    let cid = req.connect_id
+    if cid.length() == 0 || connects.has_connect(cid) {
+      return false
+    }
+    let rec = match remote_connects.get(cid) {
+      Some(r) => r
+      None => return false
+    }
+    let at_idx = station_connects::str_index_of(cid, "@", 0)
+    let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
+    let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+    let ws_for = match connect_meta.get(cid) {
+      Some(m) => m.ws
+      None => core.config.home_workspace
+    }
+    dispatch_remote_external_post_deferred(
+      mcp_defer_capture,
+      req,
+      rec.station,
+      ws_for,
+      raw_id,
+      raw_origin,
+      core.agents.jobs.fs.read_bytes,
+      fn(peer, ws, rpc_req, on_done) { ctx.ask_peer_rpc(peer, ws, rpc_req, on_done) },
+      fn(peer, ws, rpc_req, body, on_done) { ctx.ask_peer_rpc_with_bytes(peer, ws, rpc_req, body, on_done) },
+      fn(aid) { ctx.cancel_peer_rpc(aid) },
+      fn(conn_id, body) {
+        if mcp_srv.has_live_conn(conn_id) {
+          let _ = mcp_srv.respond_with_callbacks(
+            conn_id,
+            station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)),
+            mcp_cb,
+          )
+        }
+      },
+      finalize_cb,
+    )
+  })
+  core.api.hooks.resolved_update_channel = Some(fn() -> String {
+    resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
+  })
+  core.api.hooks.on_updates_wait_changed = Some(fn(check_after : Bool) -> Unit {
+    w17e4d_trigger_wait_feed_check(ctx, st_made, check_after)
+  })
+  core.api.hooks.on_copies_restore = Some(fn(
+    ws : String,
+    origin : String,
+    gen : String,
+    from_kind : String,
+    from_id : String,
+  ) -> Result[base_codec::Json, station_api::ApiError] {
+    start_copies_restore_job(ctx, st_made, ws, origin, gen, from_kind, from_id)
+  })
+  core.api.hooks.copies_restoring_json = Some(fn(ws : String) -> Option[base_codec::Json] {
+    w17e4d_copies_overview_json(ctx, st_made, ws)
+  })
+  core.api.hooks.on_xshare_reconcile = Some(fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
+    w17e4d_reconcile_xshare_host(ctx, st_made, own_ws, host_st, target_ws)
+  })
+  w17e4d_follow_started_on_boot(ctx, st_made)
+  replica_daemon_wire_hooks(ctx, st_made)
+  self.state_opt = Some(st_made)
+  Ok(())
+}
+
+fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Bool {
+  let read_opened = self.read_opened
+  match self.state_opt {
+    Some(st) => {
+      // If the predecessor reported handover snapshot failure via launcher `carried`,
+      // abort takeover immediately so `Slot::Current` emits `{"failed": ...}` and the
+      // launcher writes `handoff-failed` (never falsely claiming `has taken over`!).
+      match st.carried_handover_failed {
+        Some(err_msg) => {
+          let msg = "handover snapshot failed on predecessor: " + err_msg
+          ctx.log(msg)
+          ctx.fail_and_stop(msg)
+          return false
+        }
+        None => ()
+      }
+      let ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_HANDOVER_FILE])
+      let mut snap_opt : Option[station_whole::WholeHandoverSnapshot] = None
+      // Parse legacy `whole-handover.json` if present (OFF->ON upgrade) so `WholeCore`
+      // restores `keptSends` + `activeJobIds`; `sessions_host` unlinks it after migration.
+      match ctx.ops_fs.read_text(ho_path) {
+        Ok(raw) => {
+          match station_whole::WholeHandoverSnapshot::from_json(raw) {
+            Ok(s) => {
+              snap_opt = Some(s)
+            }
+            Err(e) => {
+              // Snapshot exists on disk but is corrupt/unparseable: KEEP the file AND fail takeover!
+              let msg = "handover snapshot parse failed (preserving " + ho_path + "): " + e
+              ctx.log(msg)
+              ctx.fail_and_stop(msg)
+              return false
+            }
+          }
+        }
+        Err(station_ops::FsErr::NotFound) => ()
+        Err(fe) => {
+          // Snapshot exists on disk but could not be read: KEEP the file AND fail takeover!
+          let msg = "handover snapshot read failed (preserving " + ho_path + "): " + station_ops::fs_err_msg(fe)
+          ctx.log(msg)
+          ctx.fail_and_stop(msg)
+          return false
+        }
+      }
+      // PR #9161 P2: Clean stale `<data>/tmp/tar-extract-*.bin` ONLY AFTER predecessor is gone
+      // via dirfd-relative `O_DIRECTORY|O_NOFOLLOW` + `unlinkat` (zero parent-symlink escape).
+      let _ = station_sys::cleanup_stale_tar_extracts_dir(
+        nodepath::join(ctx.sep, [ctx.data, "tmp"]),
+        host_shim::wall_ms(),
+        0L,
+      )
+      let live_runners = discover_live_runners(ctx.ops_fs, ctx.data, ctx.sep)
+      let w_now = host_shim::wall_ms()
+      let home_ws = st.core.config.home_workspace
+      let before_store_fn = fn(dir : String) -> Result[Unit, String] {
+        let ready_path = nodepath::join(ctx.sep, [dir, "restore", "ready.json"])
+        if station_sys::lstat_raw(ready_path) is Some(_) {
+          let self_argv = host_shim::args()
+          let argv0 = if self_argv.length() > 0 { self_argv[0] } else { "" }
+          let self_exe = match resolve_self_executable_with(
+            argv0,
+            match station_sys::getcwd() { Some(c) => c; None => "" },
+            station_sys::env_get("PATH"),
+            ctx.sep,
+            station_sys::os_name(),
+            station_sys::realpath,
+            station_sys::is_executable,
+          ) {
+            Some(p) => p
+            None => argv0
+          }
+          if self_exe.length() == 0 {
+            let _ = host_shim::write_stderr_line("[whole] replica restore skipped: cannot determine self executable")
+          } else {
+            let db_path = nodepath::join(ctx.sep, [dir, "stillfail.db"])
+            // Disjoint high event_id (6 << 32) for one-shot `--internal-replica-restore` helper.
+            let restore_ev_id : Int64 = 25769803776L
+            let spawn_opts = station_sys::SpawnOptions::{
+              program: self_exe,
+              args: [
+                "--internal-replica-restore",
+                "--db",
+                db_path,
+                "--data",
+                dir,
+                "--now",
+                w_now.to_string(),
+                "--sep",
+                ctx.sep,
+              ],
+              env: None,
+              cwd: dir,
+              new_pgid: false,
+              strip_malloc_space_efficient: false,
+              pipe_stdin: false,
+              pipe_stdout: false,
+              pipe_stderr: true,
+            }
+            match station_sys::proc_spawn(restore_ev_id, spawn_opts) {
+              Err(se) => {
+                // 1:1 with Node `station/src/main.ts:240`: log spawn failure and fail-open into startup.
+                let _ = host_shim::write_stderr_line("[whole] failed to spawn --internal-replica-restore: " + se + "; continuing startup")
+              }
+              Ok(child) => {
+                let mut exit_code : Option[Int] = None
+                let err_sb = StringBuilder::new()
+                let mut err_bytes = 0
+                let err_cap = 16384
+                let prev_router = ctx.edge_hub.get_sys_router()
+                ctx.edge_hub.set_sys_router(fn(eid : Int64, payload : Bytes) -> Bool {
+                  if eid != restore_ev_id {
+                    return false
+                  }
+                  match station_sys::decode_sys_event(payload) {
+                    Some(station_sys::SysEvent::ProcStderr(b)) => {
+                      if err_bytes < err_cap {
+                        let s = b.to_string()
+                        let rem = err_cap - err_bytes
+                        if s.to_bytes().length() <= rem {
+                          err_sb.write_string(s)
+                          err_bytes = err_bytes + s.to_bytes().length()
+                        } else {
+                          err_sb.write_string(station_connects::str_slice(s, 0, rem))
+                          err_bytes = err_cap
+                        }
+                      }
+                    }
+                    Some(station_sys::SysEvent::ProcExit(es)) => exit_code = Some(es.code)
+                    _ => ()
+                  }
+                  true
+                })
+                // timer: bounded replica restore helper deadline (120s)
+                let restore_start_ms = host_shim::now_ms()
+                let deadline = restore_start_ms + 120000L
+                // timer: periodic launcher taking renewal during restore (25s < 90s take_by)
+                let mut next_taking_ms = restore_start_ms + 25000L
+                while exit_code is None && host_shim::now_ms() < deadline {
+                  let _ = ctx.edge_hub.pump_one(50L)
+                  let now_r = host_shim::now_ms()
+                  if now_r >= next_taking_ms {
+                    ctx.emit_taking()
+                    // timer: periodic launcher taking renewal during restore (25s)
+                    next_taking_ms = now_r + 25000L
+                  }
+                }
+                ctx.emit_taking()
+                ctx.edge_hub.restore_sys_router(prev_router)
+                match exit_code {
+                  Some(0) => {
+                    let _ = child.close()
+                  }
+                  Some(rc) => {
+                    let _ = child.close()
+                    let detail = err_sb.to_string().trim()
+                    // 1:1 with Node `station/src/main.ts:238-240`: log restore error and fail-open into
+                    // normal startup so a corrupt/failed restore never bricks the station in a boot loop.
+                    let _ = host_shim::write_stderr_line(
+                      "[whole] replica restore helper exited " + rc.to_string()
+                      + (if detail.length() > 0 { ": " + detail } else { "" }),
+                    )
+                  }
+                  None => {
+                    let _ = child.kill(station_sys::SIG_KILL, false)
+                    let _ = child.close()
+                    let _ = host_shim::write_stderr_line("[whole] replica restore helper timed out after 120s; continuing startup")
+                  }
+                }
+              }
+            }
+          }
+        }
+        match st.replica.before_store(home_ws, ctx.station_key.id, "station_store", "primary", w_now) {
+          Ok(_) => {
+            st.replica_before_store_ok = true
+            Ok(())
+          }
+          Err(e) => Err(e)
+        }
+      }
+      match st.core.open_after_predecessor_gone(
+        true,
+        before_store_fn,
+        handover=snap_opt,
+        runners=live_runners,
+        wait_ms=5000,
+        now_ms=w_now,
+        adopt_jobs=false,
+      ) {
+        Ok(_) => {
+          let _ = read_opened.fetch_add(1)
+          match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
+            Ok(_) => ()
+            Err(e) => {
+              ctx.log("[sessions-host] startup failed: " + e)
+              ctx.fail_and_stop(e)
+              return false
+            }
+          }
+          ctx.sync_rescue_trust_now()
+          st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
+          recover_pending_workspace_join(ctx, st)
+          run_pending_project_rename_continuations(ctx, st)
+          w17e4d_on_predecessor_gone(ctx, st)
+          // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
+          st.remote_outbox.load_pending_closes(
+            host_shim::now_ms(),
+            now_wall_ms=host_shim::wall_ms(),
+            is_session_archived=Some(fn(sk : String) -> Bool {
+              match st.core.store.require_open() {
+                Ok(sdb) => match sdb.get_session(sk) {
+                  Ok(Some(r)) => r.archived_at is Some(_)
+                  _ => false
+                }
+                Err(_) => false
+              }
+            }),
+          )
+          // Load persisted cross-station `remote-connects.json` and start all enabled local external
+          // connects (Slack / Feishu / Comma / Group) directly onto `WholeCore` `Hub`!
+          load_remote_connects_file(
+            ctx.ops_fs,
+            st.remote_connects_path,
+            st.remote_connects,
+            st.connect_meta,
+            home_ws,
+          )
+          match ctx.ops_fs.read_text(st.device_keys_path) {
+            Ok(raw) => {
+              st.device_keys.load_json_text(raw)
+              let _ = reconcile_device_keys_with_person_chains(
+                ctx.cloud,
+                st.device_keys,
+                ctx.ops_fs,
+                st.device_keys_path,
+                ctx.self_pid,
+                ctx.sep,
+              )
+            }
+            Err(_) => ()
+          }
+          load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
+          let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
+          // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.
+          let bs_ok = st.replica_before_store_ok
+          st.core.api.edge_status_fn = Some(fn() -> base_codec::Json {
+            base_codec::json_obj([
+              (
+                "replica",
+                base_codec::json_obj([
+                  ("ready", base_codec::json_bool(true)),
+                  ("beforeStoreCalled", base_codec::json_bool(bs_ok)),
+                  ("inFlightMoves", base_codec::json_int(st.replica.in_flight_moves.length())),
+                ]),
+              ),
+              (
+                "devices",
+                base_codec::json_obj([
+                  ("registered", base_codec::json_int(count_registered_devices_sql(st.core.store))),
+                  ("terminals", base_codec::json_int(st.terminals.live_count())),
+                  ("logins", base_codec::json_int(st.logins.live_count())),
+                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.terminals.pending_kill_count() + st.logins.pending_kill_count())),
+                ]),
+              ),
+              (
+                "browser",
+                base_codec::json_obj([
+                  ("running", base_codec::json_int(st.browser.running_count())),
+                  ("pendingKills", base_codec::json_int(st.browser.pending_kill_count())),
+                ]),
+              ),
+              (
+                "connects",
+                base_codec::json_obj([
+                  ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
+                  ("total", base_codec::json_int(st.connects.connector_count())),
+                  ("running", base_codec::json_int(st.connects.running_count())),
+                  ("remote", base_codec::json_int(st.remote_connects.length())),
+                  ("stopped", base_codec::json_bool(st.connects.is_stopped())),
+                ]),
+              ),
+              ("sessionsHost", st.sessions_host.status_json()),
+              (
+                "mux",
+                base_codec::json_obj([
+                  ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
+                  ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
+                  ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
+                  ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
+                ]),
+              ),
+            ])
+          })
+          let adopt_wall_ms = host_shim::wall_ms()
+          let adopt_now_ms = host_shim::now_ms()
+          ctx.emit_taking()
+          let _ = st.core.release_job_notices()
+          st.memory_sync.start(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), adopt_now_ms, adopt_wall_ms)
+          // R14 Invariant 2: Do NOT single-scan prune `draining_stopping_ids` at startup;
+          // `LiveRunnerManager::tick()` safely sweeps dead exact `instance_id`s via OS liveness
+          // checks and expires `Spawning` `"rid:<id>@<before_ms>"` markers after 30s while
+          // catching late-ready runners during that window.
+          // Start `mcp_srv` now; `on_loop_step` populates `mcp_port`/`notify_url`, calls
+          // `ctx.mark_role_ready()` (flushing queued handover RPCs and `stillfail/http/1`
+          // streams only once `mcp_srv.port() > 0`), and announces `control.serving("mcp", port)`.
+          if !st.mcp_started {
+            st.mcp_started = true
+            let mut mcp_fd_used = false
+            match ctx.args.launcher.fds {
+              Some(fds) => {
+                if fds.mcp >= 0 {
+                  st.mcp_srv.listen_fd(fds.mcp)
+                  mcp_fd_used = true
+                }
+              }
+              None => ()
+            }
+            if !mcp_fd_used {
+              st.mcp_srv.listen_loopback(0)
+            }
+          }
+          true
+        }
+        Err(e) => {
+          let msg = "whole_daemon failed to open primary store after predecessor exit: " + e
+          ctx.fail_and_stop(msg)
+          false
+        }
+      }
+    }
+    None => false
+  }
+}

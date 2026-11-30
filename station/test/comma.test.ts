@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
-import { commaConnects, commaLine } from "../src/comma/index.ts";
+import { commaEntry } from "../src/api/routes/comma.ts";
+import { commaDisplayName, commaProductFromFrame, commaTeamLabel } from "../src/comma/identity.ts";
+import { commaConnects, commaLine, makeComma } from "../src/comma/index.ts";
 import { type CommaWorkspaceMeta, CommaSurface, OwnerActivity, connectUrl, questionOf, workspaceMetaOf } from "../src/comma/surface.ts";
 import { CommaTasks, threadTsOf } from "../src/comma/tasks.ts";
 import { Rig, settle } from "./hub-fakes.ts";
@@ -25,6 +27,7 @@ class FakeComma {
   socket: WebSocket | null = null;
   auth = "";
   frames: Json[] = [];
+  connectedFrame: Json = { type: "connected", connector_run_id: "run_1", device_id: "dev_1" };
   asked: Json[] = [];
   answer: (request: Json) => Json = () => ({});
   private replies = new Map<string, Json>();
@@ -46,7 +49,7 @@ class FakeComma {
           } else if (f.type === "response" || f.type === "error") this.replies.set(f.id, f);
           this.tell();
         });
-        ws.send(JSON.stringify({ type: "connected", connector_run_id: "run_1", device_id: "dev_1" }));
+        ws.send(JSON.stringify(this.connectedFrame));
         this.tell();
       });
     });
@@ -622,6 +625,94 @@ test("Comma memory takeover: validTaskMemory, persistence in CommaTasks, capabil
     assert.equal(seenKinds.length, 1);
     assert.ok(!seenKinds[0]!.includes("memory") && !seenKinds[0]!.includes("skill"));
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("comma identity distinguishes CFT vs personal Comma from connected frame, persists to config, and resets on line replace", async () => {
+  assert.equal(commaProductFromFrame({ type: "connected", product: "cft", owner_user_id: null }), "cft");
+  assert.equal(commaProductFromFrame({ type: "connected", product: "comma", owner_user_id: "usr_1" }), "personal");
+  // Backwards compatibility before Salix sends `product`: infer from `owner_user_id`.
+  assert.equal(commaProductFromFrame({ type: "connected", owner_user_id: null }), "cft");
+  assert.equal(commaProductFromFrame({ type: "connected", owner_user_id: "usr_lin" }), "personal");
+  assert.equal(commaProductFromFrame({ type: "connected" }), null);
+
+  assert.equal(commaDisplayName("cft"), "Comma for Teams");
+  assert.equal(commaDisplayName("personal"), "Personal Comma");
+  assert.equal(commaDisplayName(null), "Comma");
+
+  assert.equal(commaTeamLabel("cft", "Acme Org", "Core Swarm"), "Acme Org / Core Swarm");
+  assert.equal(commaTeamLabel("cft", "Acme Org", "Acme Org"), "Acme Org");
+  assert.equal(commaTeamLabel("cft", null, "Core Swarm"), "Core Swarm");
+  assert.equal(commaTeamLabel("personal", "Lin's Workspace", "Default"), "Lin's Workspace");
+  assert.equal(commaTeamLabel("personal", "Comma", "Default"), null);
+
+  // Editing unrelated fields preserves learned metadata; replacing server or token clears it.
+  const kept = commaEntry({ server: "https://salix.example" }, { server: "https://salix.example", token: "tok_12345678", product: "cft", tenantName: "Acme Org", groupName: "Core Swarm" });
+  assert.equal(kept.product, "cft");
+  assert.equal(kept.tenantName, "Acme Org");
+  const replaced = commaEntry({ token: "tok_87654321" }, { server: "https://salix.example", token: "tok_12345678", product: "cft", tenantName: "Acme Org", groupName: "Core Swarm" });
+  assert.equal(replaced.product, undefined);
+  assert.equal(replaced.tenantName, undefined);
+  assert.equal(replaced.groupName, undefined);
+
+  // Live connection learns CFT metadata from `connected`, exposes it via `shown()`, and persists it into config.json.
+  const dir = mkdtempSync(join(tmpdir(), "comma-product-"));
+  const fake = await FakeComma.start();
+  fake.connectedFrame = {
+    type: "connected",
+    connector_run_id: "run_cft",
+    device_id: "dev_cft",
+    owner_user_id: null,
+    product: "cft",
+    tenant_name: "Acme Org",
+    group_name: "Core Swarm",
+  };
+  let rawConfig: Json = {
+    connects: [{ id: "comma", kind: "comma", enabled: true, comma: { server: fake.base, token: "salix_conn_abcdefgh" } }],
+  };
+  const listeners = new Set<(raw: Json) => void>();
+  const config: any = {
+    raw: () => rawConfig,
+    listen: (cb: (raw: Json) => void) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    updateSoon: async (fn: (raw: Json) => void) => {
+      fn(rawConfig);
+      for (const cb of listeners) cb(rawConfig);
+    },
+    written: async () => {},
+  };
+  const store: any = { liveSessions: () => [], notify: () => {} };
+  const comma = makeComma({
+    data: dir,
+    store,
+    config,
+    receive: async () => {},
+    bound: () => true,
+    scope: () => {
+      throw new Error("not used");
+    },
+    empty: { stats: null as any, tasks: null as any, start: () => {} },
+    home: () => null,
+    within: () => false,
+    scopeVersion: () => 0,
+    onScopeChange: () => () => {},
+    previousExited: Promise.resolve(),
+  });
+  try {
+    await comma.reconcile();
+    await fake.until("connected persisted", () => rawConfig.connects[0].comma.product === "cft");
+    assert.equal(rawConfig.connects[0].comma.tenantName, "Acme Org");
+    assert.equal(rawConfig.connects[0].comma.groupName, "Core Swarm");
+    const shown = comma.shown(rawConfig.connects[0]);
+    assert.equal(shown.name, "Comma for Teams");
+    assert.equal(shown.team, "Acme Org / Core Swarm");
+    assert.equal((shown.comma as any).product, "cft");
+  } finally {
+    await comma.close();
+    await fake.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

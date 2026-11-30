@@ -881,9 +881,25 @@ export function connect(c: J): J {
   const words = modeWords(kind);
   const single = mode === "single-session";
   const feishu = kind === "feishu";
+  const comma = kind === "comma" ? get(o, "comma") : null;
+  const commaProduct =
+    kind === "comma"
+      ? (str(get(comma, "product")) ??
+        (str(o.name) === "Comma for Teams" ? "cft" : str(o.name) === "Personal Comma" ? "personal" : null))
+      : null;
+  const commaName =
+    commaProduct === "cft"
+      ? t("web-pages.connect.comma.cft")
+      : commaProduct === "personal"
+        ? t("web-pages.connect.comma.personal")
+        : null;
+  const commaServer = kind === "comma" ? str(get(comma, "server")) : null;
+  const commaHostMatch = commaServer !== undefined && commaServer !== null ? /^https?:\/\/([^/?#]+)/i.exec(commaServer.trim()) : null;
+  const commaHost = commaHostMatch !== null && commaHostMatch[1] !== "" ? commaHostMatch[1]! : null;
   const way = !single && feishu && get(o.feishu, "threads") === true ? words.threads : words.multi;
   return {
     ...o,
+    ...(commaName !== null ? { name: commaName } : {}),
     statusText: text,
     presence,
     modeText,
@@ -893,7 +909,17 @@ export function connect(c: J): J {
     modeSentence: single
       ? words.single.description + t(o.requireMention === false ? "web-pages.connect.everyMessageSentence" : "web-pages.connect.mentionOnlySentence")
       : way.description,
-    placeText: str(o.team) ?? (feishu ? (str(get(o.feishu, "domain")) === "lark" ? "Lark" : t("web-pages.connect.feishu.name")) : kind === "comma" ? "Comma" : kind === "group" ? t("web-pages.connect.group.name") : "Slack"),
+    placeText:
+      str(o.team) ??
+      (feishu
+        ? str(get(o.feishu, "domain")) === "lark"
+          ? "Lark"
+          : t("web-pages.connect.feishu.name")
+        : kind === "comma"
+          ? (commaHost ?? commaName ?? "Comma")
+          : kind === "group"
+            ? t("web-pages.connect.group.name")
+            : "Slack"),
     runtimeText: format.runtimeLabel(runtime),
     runText: `${format.runtimeLabel(runtime)} · ${label}`,
     modelName: bm ? model.name(bm) : null,
@@ -1166,7 +1192,7 @@ function withoutPart(line: string, part: string): string {
 }
 
 /// Who a runtime's subscription signs in to.
-const SIGN_IN: Record<string, string> = { claude: "Claude", codex: "ChatGPT", grok: "Grok", cursor: "Cursor", devin: "Devin", agy: "Google" };
+const SIGN_IN: Record<string, string> = { claude: "Claude", codex: "ChatGPT", grok: "Grok", cursor: "Cursor", devin: "Devin", agy: "Google", kiro: "Kiro" };
 
 /// A kind of account in words.
 function accessLabel(kind: string): string {

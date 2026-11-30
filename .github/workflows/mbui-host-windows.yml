@@ -17,6 +17,7 @@ on:
       - "libs/ui/src/host/raw_premul.h"
       - "libs/ui/scripts/raw_premul_test.c"
       - "libs/ui/scripts/win_image_test.cpp"
+      - "libs/ui/scripts/win_player_test.cpp"
       - "libs/ui/src/host/glass_damage.h"
       - "libs/ui/src/host/win.h"
       - "libs/ui/src/host/log_files.h"
@@ -149,6 +150,11 @@ jobs:
           mkdir -p out/text
           cl.exe -nologo -EHsc -W3 -WX -D_CRT_SECURE_NO_WARNINGS -Isrc/host scripts/win_text_test.cpp -Foout/text/ -Feout/text/win_text_test.exe -link dwrite.lib d2d1.lib windowscodecs.lib user32.lib ole32.lib
           out/text/win_text_test.exe
+      - name: "Native Media Foundation player: MP4 frame table, streaming cache, playback, and frame grab without WebView2 (src/host/win_player.h)"
+        run: |
+          mkdir -p out/win_player
+          cl.exe -nologo -EHsc -W3 -WX -D_CRT_SECURE_NO_WARNINGS -Isrc/host scripts/win_player_test.cpp -Foout/win_player/ -Feout/win_player/win_player_test.exe -link mfplat.lib mfreadwrite.lib mfuuid.lib d3d11.lib dwmapi.lib dxgi.lib windowscodecs.lib ole32.lib oleaut32.lib user32.lib
+          out/win_player/win_player_test.exe
 
   kitdemo:
     runs-on: windows-latest
@@ -267,9 +273,9 @@ jobs:
       - name: "PDFs: test/host/pdfcheck.pdf's two pages read and drawn by Windows' own (Windows.Data.Pdf)"
         if: success() || failure()
         run: scripts/host_contract.sh windows pdf
-      - name: "The player: test/host/playcheck.mp4 read through the app, played to its end, a frame grabbed (WebView2's <video>)"
+      - name: "The player: test/host/playcheck.mp4 read through the app, played to its end, a frame grabbed (Media Foundation, no WebView2)"
         if: success() || failure()
-        run: scripts/host_contract.sh windows play
+        run: MBUI_WEBVIEW2_DIR='C:\no-webview2-here' scripts/host_contract.sh windows play
       - uses: actions/upload-artifact@v4
         if: always()
         continue-on-error: true

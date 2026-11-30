@@ -5,11 +5,57 @@
 // language asked (`words`), so that none is kept here.
 
 ///|
-/// A connect's place on its platform, what that place is called and the names book it is in (slack-known.ts `Team`).
+/// A connect's place on its platform, what that place is called, the names book it is in, and for a personal Comma
+/// connect the owner's email (`createdBy.id`) so Tasks opened by their Comma agent appear in their `mine` list
+/// (slack-known.ts `Team`).
 priv struct Place {
   id : String
   name : String
   book : String
+  owner : String
+}
+
+///|
+fn valid_owner_email(raw : String) -> String {
+  let email = @jscase.lower(@jscase.trim(raw))
+  if email == "" || email.length() > 200 {
+    return ""
+  }
+  let mut at = -1
+  let mut i = 0
+  for ch in email {
+    let cp = ch.to_int()
+    if @jscase.is_space(cp) {
+      return ""
+    }
+    if cp == 0x40 {
+      if at >= 0 {
+        return ""
+      }
+      at = i
+    }
+    i += 1
+  }
+  if at <= 0 || at >= i - 1 {
+    return ""
+  }
+  email
+}
+
+///|
+fn personal_comma_owner_email(c : @jsjson.JValue) -> String {
+  let text = (v : @jsjson.JValue?) => match v {
+    Some(Str(s)) => Some(@jsjson.sanitize_str(s))
+    _ => None
+  }
+  match text(jget(jget(Some(c), "comma"), "product")) {
+    Some("personal") | Some("comma") =>
+      match text(jget(jget(Some(c), "createdBy"), "id")) {
+        Some(raw) => valid_owner_email(raw)
+        None => ""
+      }
+    _ => ""
+  }
 }
 
 ///|
@@ -98,11 +144,11 @@ fn Known::places(self : Known) -> Map[String, Place] raise {
   for e in entries_of(Some(remote)) {
     let d = jget(Some(e.1), "described")
     match text(jget(d, "kind")) {
-      Some("feishu") => out[e.0] = { id: e.0, name: text(jget(jget(d, "identity"), "team")).unwrap_or(""), book: "feishu" }
+      Some("feishu") => out[e.0] = { id: e.0, name: text(jget(jget(d, "identity"), "team")).unwrap_or(""), book: "feishu", owner: "" }
       Some("slack") =>
         match text(jget(d, "team")) {
           Some(t) if t != "" =>
-            out[e.0] = { id: t, name: text(jget(jget(d, "identity"), "team")).unwrap_or(""), book: "slack" }
+            out[e.0] = { id: t, name: text(jget(jget(d, "identity"), "team")).unwrap_or(""), book: "slack", owner: "" }
           _ => ()
         }
       _ => ()
@@ -114,13 +160,13 @@ fn Known::places(self : Known) -> Map[String, Place] raise {
       guard text(jget(Some(c), "id")) is Some(id) else { continue }
       match text(jget(Some(c), "kind")) {
         Some("feishu") =>
-          out[id] = { id, name: text(jget(jget(jget(Some(c), "feishu"), "tenant"), "name")).unwrap_or(""), book: "feishu" }
-        Some("comma") => out[id] = { id, name: "", book: "comma" }
-        Some("group") => out[id] = { id, name: "", book: "group" }
+          out[id] = { id, name: text(jget(jget(jget(Some(c), "feishu"), "tenant"), "name")).unwrap_or(""), book: "feishu", owner: "" }
+        Some("comma") => out[id] = { id, name: "", book: "comma", owner: personal_comma_owner_email(c) }
+        Some("group") => out[id] = { id, name: "", book: "group", owner: "" }
         _ => {
           let team = jget(jget(Some(c), "slack"), "team")
           match text(jget(team, "id")) {
-            Some(t) if t != "" => out[id] = { id: t, name: text(jget(team, "name")).unwrap_or(""), book: "slack" }
+            Some(t) if t != "" => out[id] = { id: t, name: text(jget(team, "name")).unwrap_or(""), book: "slack", owner: "" }
             _ => ()
           }
         }
@@ -198,6 +244,15 @@ fn Known::place(self : Known, connect : String) -> Place? raise {
         Some(at) if at > 0 => places.get(connect.view(end_offset=at).to_owned())
         _ => None
       }
+  }
+}
+
+///|
+/// Personal Comma connect owner's normalized email for `connect`, or "" when not a personal Comma connect.
+fn Known::personal_comma_owner(self : Known, connect : String) -> String raise {
+  match self.place(connect) {
+    Some(p) => p.owner
+    None => ""
   }
 }
 

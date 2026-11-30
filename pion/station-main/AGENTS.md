@@ -174,14 +174,33 @@ The `stillfail-station-pion` entrypoint.
 
 #### `daemon_core`: transport and lifecycle
 
-`packages/station_main/src/daemon_core.pion` holds the constants and `run_daemon`. Its helpers are split by concern into `packages/station_main/src/daemon_core_mux.pion` (front client, `ShellMux` tags, run args), `packages/station_main/src/daemon_core_peer_wire.pion` (peer state, outbound tell queue, frame codecs), `packages/station_main/src/daemon_core_lifecycle.pion` (readiness gates, presence guard, handover RPC queue, peer admission) and `packages/station_main/src/daemon_core_ctx.pion` (`DaemonCtx`, `DaemonRoleHooks`).
+`packages/station_main/src/daemon_core.pion` holds the constants and `run_daemon`, which builds `DaemonLoop` and wires `DaemonCtx` and the launcher callbacks onto its methods. `DaemonLoop` methods are split by concern:
+
+- `packages/station_main/src/daemon_core_loop.pion`: the state, ways and rescue trust, health, presence and probes, handover takeover, and the main loop's per-iteration steps;
+- `packages/station_main/src/daemon_core_outbound.pion`: outbound tells and asks, rescue dials, v2 bytes uploads, fetches;
+- `packages/station_main/src/daemon_core_peer_http.pion`: peer RPC replies, `PEER_HTTP_ALPN` streams, admitted RPC and stream dispatch;
+- `packages/station_main/src/daemon_core_front.pion` and `packages/station_main/src/daemon_core_front_ctrl.pion`: the shared mesh front;
+- `packages/station_main/src/daemon_core_mesh_done.pion`: direct mesh, rescue, v2 bytes and presence WebSocket completions.
+
+Its helpers are split by concern into `packages/station_main/src/daemon_core_mux.pion` (front client, `ShellMux` tags, run args), `packages/station_main/src/daemon_core_peer_wire.pion` (peer state, outbound tell queue, frame codecs), `packages/station_main/src/daemon_core_lifecycle.pion` (readiness gates, presence guard, handover RPC queue, peer admission) and `packages/station_main/src/daemon_core_ctx.pion` (`DaemonCtx`, `DaemonRoleHooks`).
 
 - One process-wide `station_whole::EdgeMuxHub::from_host()` is the only `host_shim::wait` owner. It drives `mux_loopback`/`mux_door`/`mux_mesh`/`mux_role` through `edge_hub.as_mux_transport()` and is exposed as `edge_hub` on `DaemonCtx`.
 - Each loop drains `edge_hub.drain_deferred_sys()` into `DaemonRoleHooks::on_sys_event`, so `ShellMux` never swallows `HostEvent::Sys`.
+- `DaemonLoop` and `WholeDaemonRuntime` never hold a closure field. Callbacks capture the struct and call its methods, because Pion RC does not collect a struct -> closure -> struct cycle.
 
 #### `whole_daemon`: the full station
 
-`packages/station_main/src/whole_daemon.pion` holds the constants and `run_whole_daemon`. Its helpers are split by concern into `packages/station_main/src/whole_daemon_admin_proxy.pion`, `packages/station_main/src/whole_daemon_connects.pion`, `packages/station_main/src/whole_daemon_member_auth.pion`, `packages/station_main/src/whole_daemon_devices_drive.pion`, `packages/station_main/src/whole_daemon_startup.pion`, `packages/station_main/src/whole_daemon_live_runners.pion` and `packages/station_main/src/whole_daemon_mesh_directory.pion`.
+`packages/station_main/src/whole_daemon.pion` holds the constants and `run_whole_daemon`, which builds `WholeDaemonRuntime` and hands its methods to `run_daemon` as `DaemonRoleHooks`. `WholeDaemonRuntime` methods are split by concern:
+
+- `packages/station_main/src/whole_daemon_runtime.pion`: the state, threads, system events, ticks, cloud changes, handover and shutdown;
+- `packages/station_main/src/whole_daemon_init.pion`: `on_init` and `on_predecessor_gone`;
+- `packages/station_main/src/whole_daemon_peer_rpc.pion`: peer RPCs and peer RPC streams;
+- `packages/station_main/src/whole_daemon_admin_door.pion` and `packages/station_main/src/whole_daemon_admin_routes.pion`: the `stillfail/admin/1` door and its request routing;
+- `packages/station_main/src/whole_daemon_mcp_door.pion`: the loopback `/mcp` door;
+- `packages/station_main/src/whole_daemon_port_forward.pion`: the `stillfail/http/1` port forward;
+- `packages/station_main/src/whole_daemon_role_done.pion`: `mux_role` completions.
+
+Its helpers are split by concern into `packages/station_main/src/whole_daemon_admin_proxy.pion`, `packages/station_main/src/whole_daemon_connects.pion`, `packages/station_main/src/whole_daemon_member_auth.pion`, `packages/station_main/src/whole_daemon_devices_drive.pion`, `packages/station_main/src/whole_daemon_startup.pion`, `packages/station_main/src/whole_daemon_live_runners.pion` and `packages/station_main/src/whole_daemon_mesh_directory.pion`.
 
 It mounts `station_whole::WholeCore` and the 4 edge OS adapters:
 
@@ -202,6 +221,9 @@ Event-id bases stay disjoint: `1<<32..11<<32`, `14<<32` (`[14<<32, 15<<32)` for 
 
 Further whole-daemon guarantees:
 
+- `#jobs` processes (`node.spawn`) run under `station_jobs::lasting_job_args`, so the job's shell appends to its log and writes its exit file. Never pipe a POSIX job's output through the station: the pipe thread and the waiter thread race, and output after `ProcExit` is lost. Piped jobs (Windows) end after `ProcExit` and both pipe EOFs, or 2 s after `ProcExit` when a descendant keeps a pipe open.
+- `#jobs` is the sole job lifecycle owner in `whole_daemon`: `WholeCore::open_after_predecessor_gone` is called with `adopt_jobs=false` (hydrating persisted rows into the catalog passively without `JobManager` adopting, following, finalizing, signaling, or restarting them, and `WholeDaemonRuntime` never runs `JobManager::poll_followed`/`handle_sys_event`). Across a restart (`node.follow`), the bridge checks once a second for a followed job's exit file or leader gone, preserving both `followed_jobs` and hosted job exit notices whenever `bundle` is detached (`None`) and reporting `exited` once `bundle` is attached.
+- On shutdown, `ProcessWorkerTransport::close` / `WholeSessionsHostBridge::shutdown` and `replica_daemon_shutdown` wait boundedly for the spawned `--sessions` and replica child processes to exit (escalating to `SIGKILL` after grace) before closing handles, so `stillfail.db` / `export.db` file handles are released before the daemon exits while leaving lasting `#jobs` detached and preserving handover runner semantics.
 - Pre-handover SQLite write barrier. After takeover the `mcpFd`/loopback bind is deferred and the MCP port is announced only when `can_announce_mcp_port` (`handover_done && role_ready && ready_sent`); `/mcp` still answers 503 before ready as defense in depth.
 - In `on_cloud_changed`, live `PEER_HTTP_ALPN` peer revocation tears active tunnels down with `CLOSE_REMOVED` (`4004`).
 - `stillfail/http/1` (`PEER_HTTP_ALPN`) station-to-station local port forward:

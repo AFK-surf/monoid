@@ -59,6 +59,7 @@ pub fn runtime_package(kind : RuntimeKind) -> String {
     RuntimeKind::Agy => "agy"
     RuntimeKind::Pi => "@mariozechner/pi-coding-agent"
     RuntimeKind::Copilot => "@microsoft/copilot-sdk"
+    RuntimeKind::Kiro => "kiro-cli"
   }
 }
 
@@ -286,6 +287,12 @@ pub fn how_to_uninstall(kind : RuntimeKind, found : FoundCommand, host : Uninsta
   if runtime_kind_eq(kind, RuntimeKind::Agy) {
     return UninstallPlan::Unable(UninstallUnable::{
       key: "station.updates.uninstallAgy",
+      args: [("path", real_path)],
+    })
+  }
+  if runtime_kind_eq(kind, RuntimeKind::Kiro) {
+    return UninstallPlan::Unable(UninstallUnable::{
+      key: "station.updates.uninstallKiro",
       args: [("path", real_path)],
     })
   }

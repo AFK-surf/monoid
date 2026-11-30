@@ -21,7 +21,7 @@ type Json = any;
 
 /// How a profile is doing: its last check and allowance (camelCase JSON), the
 /// account whose allowance it uses when known, and whether a turn ran into that allowance since it was last read.
-export type ProfileHealth = { check?: Json | null; quota?: Json | null; account?: string | null; spent?: boolean };
+export type ProfileHealth = { check?: Json | null; quota?: Json | null; account?: string | null; spent?: boolean; hostUnreachable?: boolean };
 
 export type PoolSignals = {
   health(id: string): ProfileHealth;
@@ -210,24 +210,34 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
   // None can run now: prefer one that at least signs in, as Accounts.runOn does. Otherwise repick can choose an
   // unreachable profile for its stale headroom, only for runOn to move straight back to the spent account.
   const signedIn = serving.filter((i) => signsIn(rank[i]![1]));
-  const healthy = (list: number[]) => list.filter((i) => !quotaUnavailable(rank[i]![1]));
+  const reachable = (list: number[]) => list.filter((i) => rank[i]![1].hostUnreachable !== true);
+  const healthy = (list: number[]) => list.filter((i) => !quotaUnavailable(rank[i]![1]) && rank[i]![1].hostUnreachable !== true);
   const uncapped = (list: number[]) => list.filter((i) => !isSessionCapped(rank[i]![0], capOf(rank[i]![0]), activeOf(rank[i]![0].id)));
   const paidHealthy = healthy(paid);
   const paidHealthyUncapped = uncapped(paidHealthy);
+  const paidReachable = reachable(paid);
+  const paidReachableUncapped = uncapped(paidReachable);
   const paidUncapped = uncapped(paid);
   const fitHealthy = healthy(fit);
+  const fitReachable = reachable(fit);
   const signedInHealthy = healthy(signedIn);
+  const signedInReachable = reachable(signedIn);
   // None signs in either: still one that runs its model, so the failure shows in the session. Within each tier, prefer
-  // profiles whose quota read succeeded over unavailable ones before falling back to a lower tier, and prefer uncapped
-  // subscriptions (all legacy accounts + capped accounts below their active-session limit) over capped ones.
+  // profiles whose host is reachable and whose quota read succeeded over degraded ones before falling back to a lower
+  // tier, and prefer uncapped subscriptions (all legacy accounts + capped accounts below their active-session limit)
+  // over capped ones.
   const pool =
     paidHealthyUncapped.length > 0 ? paidHealthyUncapped
+    : paidReachableUncapped.length > 0 ? paidReachableUncapped
     : paidUncapped.length > 0 ? paidUncapped
     : paidHealthy.length > 0 ? paidHealthy
+    : paidReachable.length > 0 ? paidReachable
     : paid.length > 0 ? paid
     : fitHealthy.length > 0 ? fitHealthy
+    : fitReachable.length > 0 ? fitReachable
     : fit.length > 0 ? fit
     : signedInHealthy.length > 0 ? signedInHealthy
+    : signedInReachable.length > 0 ? signedInReachable
     : signedIn.length > 0 ? signedIn
     : serving;
   const urgencies = new Map(
@@ -276,7 +286,7 @@ export function fallbackEfforts(runtime: string): string[] {
   // Grok Build's models offer these (grok.ts); a model's own list comes with it.
   if (runtime === "grok") return ["low", "medium", "high", "xhigh"];
   // Cursor's models say their effort in the model's own name (id[reasoning=…], agents/cursor.ts): none apart.
-  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy") return [];
+  if (runtime === "cursor" || runtime === "hermes" || runtime === "agy" || runtime === "kiro") return [];
   // Devin's are its models' thinking levels (agents/devin.ts); a model's own list comes with it.
   if (runtime === "devin") return ["low", "medium", "high", "xhigh", "max"];
   // Pi's thinking levels (agents/pi.ts): it clamps one to what the model offers.

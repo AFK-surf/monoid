@@ -5,9 +5,11 @@ import { ConfigFile } from "./ops/config.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { loadKey } from "./cloud/key.ts";
-import { Cloud, joinedLockPath, joinedPendingPath, lockPath, pendingLockPath, readLock, readState, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
+import { Cloud, bodiesPath, joinedLockPath, joinedPendingPath, lockPath, meshDir, pendingLockPath, readLock, readState, writeState, type CloudState, type RigSelf } from "./cloud/state.ts";
+import { LockBodies } from "./cloud/lock-bodies.ts";
+import { PersonChains } from "./mesh/person-chains.ts";
 import { nowSecs, writePrivate } from "./ops/files.ts";
-import { entryHash, shortCode } from "../../shared/lock.ts";
+import { entryHash, shortCode, state4Moved } from "../../shared/lock.ts";
 import { rmSync } from "node:fs";
 import { type Provider, specOf } from "./cloud/provider.ts";
 import { stationLang, tr } from "./ops/i18n.ts";
@@ -265,8 +267,17 @@ export function lockCommand(data: string, what: "status" | "reset", workspace?: 
   const lock = readLock(data);
   if (lock === null) return unpinned(data, say);
   if (lock.state === null) return say("station.cli.lock.broken");
-  const s = lock.state;
-  const status = say("station.cli.lock.status", { seq: s.seq, hash: s.head.slice(0, 16), members: s.members.size, devices: s.devices.size, stations: s.stations.size });
+  let s = lock.state;
+  if (s.moved !== undefined) {
+    const logs = new PersonChains(join(meshDir(data), "person-chains.json")).every();
+    const bodies = [...new LockBodies(bodiesPath(data, s.ws)).all().values()];
+    const moved = state4Moved(s.ws, lock.entries, logs.map(([, es]) => es), bodies, nowSecs());
+    if (moved.on === "off") return unpinned(data, say);
+    if (moved.on === "on") s = moved.state;
+  } else if (s.disabled) {
+    return unpinned(data, say);
+  }
+  const status = say("station.cli.lock.status", { seq: lock.state.seq, hash: lock.state.head.slice(0, 16), members: s.members.size, devices: s.devices.size, stations: s.stations.size });
   // (the entries kept off the chain it goes by: cloud/log-keep.ts)
   const aside = lock.aside?.length ?? 0;
   return aside === 0 ? status : `${status}${say("station.cli.lock.aside", { n: aside })}`;

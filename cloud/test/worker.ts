@@ -3,7 +3,7 @@ import worker, { Account as ProductionAccount, Directory as ProductionDirectory,
 import { probeLines, relaySamples, seedConsole, SEED_RELAYS } from "./console-seed.ts";
 import { clock, signToken, nowSeconds, reply, readJson } from "../src/auth";
 import { sockets, type Delivery } from "../src/directory";
-import { forgetEdgeChangelog } from "../src/changelog";
+import { forgetEdgeChangelog, serveChangelog } from "../src/changelog";
 import { NOTES_HEADER, noted } from "../src/tracing";
 import type { Env } from "../src/env";
 import type { MailMessage } from "../src/mail";
@@ -177,9 +177,50 @@ export class Directory extends ProductionDirectory {
   failTo(...targets: string[]) {
     this.#failing = new Set(targets);
   }
+  #holdingTarget: string | null = null;
+  #lateSend = new LateOpening();
+  #sentWaiting = new Map<string, ((said: { live: boolean }) => void)[]>();
+  #sentResults = new Map<string, { live: boolean }>();
+  holdSend(target: string) {
+    this.#holdingTarget = target;
+    this.#lateSend.hold();
+  }
+  sendHeld() {
+    return this.#lateSend.held();
+  }
+  letSend() {
+    this.#holdingTarget = null;
+    this.#lateSend.go();
+  }
+  watchSend(target: string) {
+    this.#sentResults.delete(target);
+  }
+  sent(target: string): Promise<{ live: boolean }> {
+    const got = this.#sentResults.get(target);
+    if (got) {
+      this.#sentResults.delete(target);
+      return Promise.resolve(got);
+    }
+    return new Promise<{ live: boolean }>((resolve) => {
+      const list = this.#sentWaiting.get(target) ?? [];
+      list.push(resolve);
+      this.#sentWaiting.set(target, list);
+    });
+  }
   override send(kind: "account" | "station", key: string, body: Delivery) {
-    if (this.#failing.has(`${kind} ${key}`)) return Promise.reject(new Error("network down (test)"));
-    return super.send(kind, key, body);
+    const target = `${kind} ${key}`;
+    if (this.#failing.has(target)) return Promise.reject(new Error("network down (test)"));
+    const answer = super.send(kind, key, body).then((said) => {
+      const waiters = this.#sentWaiting.get(target);
+      if (waiters?.length) {
+        this.#sentWaiting.delete(target);
+        for (const w of waiters) w(said);
+      } else {
+        this.#sentResults.set(target, said);
+      }
+      return said;
+    });
+    return this.#holdingTarget === target ? this.#lateSend.through(answer) : answer;
   }
   /** How many socket openings the Directory has noted (an account's `seen`, a station's `stationConnected`). */
   openings(): number {
@@ -643,6 +684,27 @@ function withDynamicFailingBucket(env: Env): Env {
 const statusLosing = new Losing();
 let changelogStats = { calls: 0, notModified: 0, full: 0 };
 
+/**
+ * What the Worker left running after its answers (`waitUntil`: what this place keeps of the changelog, spans), for a
+ * test to wait on (`/__test/cold-changelog`), never a while: Miniflare answers before it is done.
+ */
+const after = new Set<Promise<unknown>>();
+function waitedOn(ctx: ExecutionContext): ExecutionContext {
+  return new Proxy(ctx, {
+    get(target, key) {
+      if (key !== "waitUntil") return Reflect.get(target, key, target);
+      return (promise: Promise<unknown>) => {
+        const tracked = promise.finally(() => after.delete(tracked));
+        after.add(tracked);
+        target.waitUntil(tracked);
+      };
+    },
+  });
+}
+async function waited(): Promise<void> {
+  while (after.size) await Promise.allSettled([...after]);
+}
+
 export class ServiceStatus extends ProductionServiceStatus {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, withDynamicFailingBucket(env));
@@ -684,6 +746,7 @@ export class ServiceStatus extends ProductionServiceStatus {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     env = withFailingBucket(withTestMail(env));
+    ctx = waitedOn(ctx);
     const path = new URL(request.url).pathname;
     if (path === "/__test/bucket") {
       // The next calls of the releases bucket fail, as many of each method as said; answers those asked since last set.
@@ -698,8 +761,42 @@ export default {
       return reply({ armed: Number(times ?? 0) });
     }
     if (path === "/__test/cold-changelog") {
-      // A request answered by an isolate that has not kept the changelog (what this place keeps stays).
+      // A request answered by an isolate that has not kept the changelog (what this place keeps stays, once put).
+      await waited();
       forgetEdgeChangelog();
+      return reply({ ok: true });
+    }
+    if (path === "/__test/serve-changelog") {
+      // serveChangelog called as the API's route calls it, its `waitUntil` held here and what this place keeps held
+      // until it has answered: { status, etag, notes (its span's, not taken off as index.ts does), waits, puts while
+      // answering, then the puts once let go with their cache-control }.
+      const { headers, cold } = (await readJson(request)) as { headers?: Record<string, string>; cold?: boolean };
+      if (cold) forgetEdgeChangelog();
+      const cache = (globalThis as unknown as { caches: { default: Cache } }).caches.default;
+      const put = cache.put;
+      const puts: { url: string; cacheControl: string | null }[] = [];
+      let letGo!: () => void;
+      const gate = new Promise<void>((resolve) => (letGo = resolve));
+      cache.put = async (key: RequestInfo | URL, value: Response) => {
+        puts.push({ url: String(key instanceof Request ? key.url : key), cacheControl: value.headers.get("cache-control") });
+        await gate;
+        return put.call(cache, key, value);
+      };
+      try {
+        const waits: Promise<unknown>[] = [];
+        const answer = await serveChangelog(new Request(`${new URL(request.url).origin}/v1/changelog`, { headers }), env, { waitUntil: (promise) => void waits.push(promise) });
+        const answered = { status: answer.status, etag: answer.headers.get("etag"), cacheControl: answer.headers.get("cache-control"), notes: JSON.parse(answer.headers.get(NOTES_HEADER) ?? "null"), waits: waits.length, putsWhileAnswering: puts.length };
+        await answer.body?.cancel();
+        letGo();
+        await Promise.all(waits);
+        return reply({ ...answered, puts });
+      } finally {
+        letGo();
+        cache.put = put;
+      }
+    }
+    if (path === "/__test/waited") {
+      await waited();
       return reply({ ok: true });
     }
     if (path === "/__test/changelog-stats") {

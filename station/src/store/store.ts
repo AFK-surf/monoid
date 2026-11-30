@@ -4198,6 +4198,32 @@ export class Store {
     });
   }
 
+  /// Queues any incoming (`way: "in"`) letters already recorded on `thread` that `sessions` have not yet received
+  /// (for example proactive flat-DM notes inserted before the recipient replied), without waking actors on its own.
+  deliverUndeliveredIncomingLetters(thread: number, sessions: string[], limit = 20): number {
+    if (sessions.length === 0) return 0;
+    return this.#with((changes) => {
+      let queued = 0;
+      const incoming = this.#all(
+        "SELECT n FROM letters WHERE thread = ? AND json_extract(letter, '$.way') = 'in' ORDER BY n DESC LIMIT ?",
+        thread,
+        limit,
+      ).map((r) => r.n as number).reverse();
+      if (incoming.length === 0) return 0;
+      for (const s of sessions) {
+        let addedForSession = false;
+        for (const n of incoming) {
+          if (this.#run("INSERT OR IGNORE INTO letter_deliveries (thread, n, session) VALUES (?, ?, ?)", thread, n, s) > 0) {
+            queued++;
+            addedForSession = true;
+          }
+        }
+        if (addedForSession) changes.push({ type: "session", key: s });
+      }
+      return queued;
+    });
+  }
+
   // ── deliveries ──
 
   /// Hands a message to sessions. Those that did not have it yet.

@@ -20,6 +20,7 @@ import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
+import { kiroAccountFile } from "../agents/kiro.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { createHash, randomBytes } from "node:crypto";
@@ -36,7 +37,7 @@ import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, hubConfig, type HubConfig, type Profile } from "../sessions/config.ts";
-import { type Capability, discover as discoverDecisions, fingerprint, resolvedModel } from "../sessions/decision.ts";
+import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
 import { hashPaceV2, paceView, paceViewV2, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
@@ -170,6 +171,8 @@ export type AccountsDeps = {
   agy?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<AgyCatalog> } | undefined;
   /// Copilot's SDK lists every model its GitHub account may use (agents/copilot.ts).
   copilot?: () => { models(profile: Profile): Promise<string[]> } | undefined;
+  /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
+  kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
@@ -213,6 +216,8 @@ export type AccountsDeps = {
     quotaReset?(profile: Profile, key: string): Promise<void>;
     /// A borrowed Claude subscription's token, lent by its host (to use one of its resets with).
     lendClaude?(profile: Profile, rejected?: string): Promise<MachineToken>;
+    /// Whether a borrowed profile's host station did not answer a recent share request.
+    isHostUnreachable?(profile: Profile): boolean;
     /// A sign-in changed here: its copies on other stations are told (`profileId`: a profile signed in anew).
     loginUpdated?(profileId?: string): void;
     /// A hosted profile's availability changed (restricted or recovered, FB-68): copies on other stations are told.
@@ -331,6 +336,7 @@ export class Accounts {
   private readonly codexAccounts = new Map<string, { home: string; account: string | null }>();
   private readonly codexAccountReads = new Map<string, { home: string; read: Promise<void> }>();
   private borrowedUnreachableSince = new Map<string, number>();
+  private borrowFailed = new Set<string>();
   /// What each profile's home said when last read (`HomeSays`), by profile, with what it was read for: the overview is
   /// made again at each change for each viewer, and read every profile's files on the thread each time (a few dozen
   /// calls; seconds on a machine short of memory). Read again off the thread as it is made, at most every
@@ -547,7 +553,13 @@ export class Accounts {
   health(id: string): ProfileHealth {
     const profile = this.profile(id);
     const account = profile?.runtime === "codex" && accessKind(profile) === "subscription" ? this.codexAccount(profile) : null;
-    return { check: this.checks.get(id) ?? null, quota: this.quotas.get(id) ?? null, ...(account === null ? {} : { account: `codex:${account}` }) };
+    const hostUnreachable = profile !== undefined && borrowed(profile) && this.deps.shared?.isHostUnreachable?.(profile) === true;
+    return {
+      check: this.checks.get(id) ?? null,
+      quota: this.quotas.get(id) ?? null,
+      ...(account === null ? {} : { account: `codex:${account}` }),
+      ...(hostUnreachable ? { hostUnreachable: true } : {}),
+    };
   }
 
   /// Which Codex account `profile` is signed in to, as last read; read again off the thread for the next ask (a login
@@ -1297,6 +1309,7 @@ export class Accounts {
       if (p.runtime === "cursor") return tr(lang, "station.profile.cursorSubscription");
       if (p.runtime === "devin") return tr(lang, "station.profile.devinSubscription");
       if (p.runtime === "agy") return tr(lang, "station.profile.agySubscription");
+      if (p.runtime === "kiro") return tr(lang, "station.profile.kiroSubscription");
       return profileId;
     };
     const name = signedIn
@@ -1551,15 +1564,40 @@ export class Accounts {
     this.background.spawn(() => this.checkEach(ids, stationLang()).catch(() => undefined));
   }
 
+  /// What profile `id` can decide with: what was found for the same key, endpoint and models (`fingerprint`) is kept,
+  /// and probed again only when a manager asks (`rediscover`), the profile changed, it was signed out, or the provider
+  /// now lists other models among those a discovery tries (`sameModelList`). Each probe is a billed completion on the profile's own key (up to 8
+  /// models), and checks run on every start, catalog change and recheck: probing on each billed an idle key every day
+  /// (beta updates restart a station some 50 times a day).
+  private async decisionOf(profile: Profile, check: ProfileCheck, rediscover: boolean): Promise<Capability> {
+    const before = this.checks.get(profile.id);
+    const kept = before?.decision;
+    // (a Codex profile's key and address are in its files: read before its fingerprint is taken, as `discover` does)
+    await profileFilesRead(profile);
+    const keep =
+      !rediscover &&
+      check.state !== "login" &&
+      check.state !== "failed" &&
+      isObject(kept) &&
+      typeof kept.state === "string" &&
+      // (one from before `reason` may be a sign-out's: found again once)
+      typeof kept.reason === "string" &&
+      kept.reason !== "signed_out" &&
+      kept.fingerprint === fingerprint(profile) &&
+      // (a list not read this time says nothing; one read says what can be tried)
+      (!Array.isArray(check.models) || sameModelList(check.models, before?.models));
+    return keep ? kept! : this.discoverFn(profile, check);
+  }
+
   /// Checks the profiles, four at a time; throws the first refusal once all are done.
-  private async checkEach(ids: readonly string[], lang: Lang) {
+  private async checkEach(ids: readonly string[], lang: Lang, rediscover = false) {
     const errors: unknown[] = [];
     let next = 0;
     const worker = async () => {
       while (next < ids.length) {
         const id = ids[next++]!;
         try {
-          await this.check(id, lang);
+          await this.check(id, lang, false, false, rediscover);
         } catch (e) {
           errors.push(e);
         }
@@ -1634,8 +1672,39 @@ export class Accounts {
 
   /// A borrowed profile's host said its login is over (share/index.ts LOGIN_OVER): the host tells its own managers.
   markLoginExpired(id: string) {
+    this.borrowFailed.delete(id);
     const profile = this.profile(id);
     this.revoke(id, profile !== undefined && !borrowed(profile));
+  }
+
+  /// A borrowed profile's host could not lend a sign-in (share/index.ts `notLent`): mark it unavailable right away
+  /// (bypassing the background `BORROWED_HOST_STANDS_MS` grace window) so sessions fail over to another profile without
+  /// revoking the login or alerting managers. Cleared once the host answers again.
+  markBorrowUnavailable(id: string) {
+    const profile = this.profile(id);
+    if (!profile || !borrowed(profile)) return;
+    const order = this.checkOrder(id);
+    this.checkKept(id, order);
+    this.borrowFailed.add(id);
+    this.borrowedUnreachableSince.set(id, this.background.now() - BORROWED_HOST_STANDS_MS);
+    const host = this.deps.shared?.hostName?.(profile) ?? "";
+    const previous = this.checks.get(id);
+    const check: ProfileCheck = {
+      state: "failed",
+      detail: tr(stationLang(), "station.share.hostOffline", { host }),
+      models: null,
+      checkedAt: 0,
+    };
+    if (previous !== undefined && previous.models !== null) {
+      check.models = previous.models;
+      if (previous.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
+      if (previous.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
+      if (previous.codexUltrafastModels !== undefined) check.codexUltrafastModels = previous.codexUltrafastModels;
+      if (previous.fusion !== undefined) check.fusion = previous.fusion;
+      if (previous.modelsPlan !== undefined) check.modelsPlan = previous.modelsPlan;
+    }
+    if (previous?.codexRevoked) check.codexRevoked = true;
+    this.keepCheck(id, check);
   }
 
   /// Marks a profile blocked after a turn hit a provider account-restriction error (e.g. Anthropic Verification
@@ -1668,6 +1737,9 @@ export class Accounts {
   async recheckProfile(id: string, force = false, reason?: string): Promise<void> {
     const profile = this.profile(id);
     if (!profile || profile.enabled === false) return;
+    if (borrowed(profile) && this.borrowFailed.has(id) && this.checks.get(id)?.state === "failed" && !(typeof reason === "string" && accountRestricted(reason))) {
+      return;
+    }
     if (typeof reason === "string" && accountRestricted(reason)) {
       if (this.quotas.get(id)?.state === "blocked" && this.quotas.get(id)?.restricted === true) return;
       if (borrowed(profile) && this.deps.shared) {
@@ -1765,7 +1837,8 @@ export class Accounts {
   /// POST /profiles/:id/check: asks the provider or runtime whether the profile works, its models, its reasoning levels
   /// (Codex) and what it can decide with.
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
-  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false): Promise<ProfileCheck> {
+  /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
+  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
@@ -1867,7 +1940,31 @@ export class Accounts {
         }
       }
     }
-    if (kind !== "service") check.decision = await this.discoverFn(profile, check);
+    // (A subscription's models are listed by its CLI already (profiles.ts): its session is asked all the same, as only
+    // it says the models' effort levels.)
+    if (profile.runtime === "kiro" && (check.state === "ok" || check.state === "unknown") && this.deps.kiro?.()) {
+      try {
+        const kiro = this.deps.kiro()!;
+        const catalog = kiro.catalog ? await kiro.catalog(profile) : check.models === null ? { models: await kiro.models(profile) } : null;
+        if (catalog !== null && catalog.models.length > 0) {
+          if (check.models === null) check.models = catalog.models;
+          if (catalog.efforts !== undefined) check.modelEfforts = { kiro: catalog.efforts };
+          if (catalog.defaults !== undefined && Object.keys(catalog.defaults).length > 0) check.modelEffortDefaults = { kiro: catalog.defaults };
+          if (check.state === "unknown") {
+            check.state = "ok";
+            check.detail = tr(lang, "station.profile.works", { n: check.models.length });
+          }
+        }
+      } catch (e) {
+        // (its session not opened this time: the levels its models were found to offer stay)
+        const previous = this.checks.get(id);
+        if (check.state === "unknown") check.models = previous?.models ?? null;
+        if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
+        if (previous?.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
+        log.warn("accounts", "could not list Kiro models", { profile: id, error: (e as Error).message });
+      }
+    }
+    if (kind !== "service") check.decision = await this.decisionOf(profile, check, rediscover);
     // A profile edited during the probe does not inherit the previous account's capabilities.
     const now = this.profile(id);
     if (!now || fingerprint(now) !== fingerprint(profile)) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
@@ -1920,6 +2017,7 @@ export class Accounts {
       if (this.checkStale(profile.id, order)) return older();
       this.checkKept(profile.id, order);
       this.borrowedUnreachableSince.delete(profile.id);
+      this.borrowFailed.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
       const local = this.checks.get(profile.id);
@@ -2538,10 +2636,10 @@ export class Accounts {
     return queued;
   }
 
-  /// POST /automatic-decisions/refresh: every profile checked again (four at a time).
+  /// POST /automatic-decisions/refresh: every profile checked again (four at a time), its decision models probed anew.
   async refreshDecisionModels(viewer: Viewer, lang: Lang = stationLang()) {
     if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyRefresh"));
-    await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang);
+    await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang, true);
   }
 
   // ── what the overview shows of the accounts ──
@@ -3112,6 +3210,7 @@ function accountFiles(runtime: Runtime, home: string): AccountFile[] {
   if (runtime === "cursor") return [{ path: cursorAuthFile(home), email: (text) => cursorIn(text)?.email ?? null }];
   if (runtime === "devin") return [{ path: devinAccountFile(home), email: devinNotedIn }];
   if (runtime === "agy") return [{ path: agyToken(home), email: agyEmailIn }, { path: agyAccountFile(home), email: devinNotedIn }];
+  if (runtime === "kiro") return [{ path: kiroAccountFile(home), email: devinNotedIn }];
   if (runtime === "codex") {
     const email = (text: string) => {
       const claims = codexClaimsIn(text);
@@ -3184,4 +3283,13 @@ function sameModels(a: readonly string[] | null, b: readonly string[] | null): b
   if (a === b) return true;
   if (a === null || b === null || a.length !== b.length) return false;
   return a.every((m, i) => m === b[i]);
+}
+
+/// Whether two checks list the same models `discover` would try first, in any order: an aggregator listing hundreds of
+/// models changes some of them most days, which is no cause to probe again.
+function sameModelList(a: readonly string[], b: readonly string[] | null | undefined): boolean {
+  if (!Array.isArray(b)) return false;
+  const tried = (list: readonly string[]) => new Set([...new Set(list)].sort(byDecisionPriority).slice(0, DECISION_TRIED));
+  const [x, y] = [tried(a), tried(b)];
+  return x.size === y.size && [...x].every((m) => y.has(m));
 }

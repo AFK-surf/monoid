@@ -266,6 +266,32 @@ test "readops_core: places_from_jvals keeps remote lone-surrogate keys distinct 
   }
 }
 
+test "readops_core: places_from_jvals extracts owner email only for personal Comma connects" {
+  let own = match js_json::parse(
+    "{\"connects\":[{\"id\":\"comma@st1\",\"kind\":\"comma\",\"createdBy\":{\"id\":\"  Alice@Example.com \"},\"comma\":{\"product\":\"personal\"}},{\"id\":\"comma-cft\",\"kind\":\"comma\",\"createdBy\":{\"id\":\"admin@example.com\"},\"comma\":{\"product\":\"cft\"}},{\"id\":\"comma-legacy\",\"kind\":\"comma\",\"createdBy\":{\"id\":\"legacy@example.com\"},\"comma\":{}},{\"id\":\"comma-bad\",\"kind\":\"comma\",\"createdBy\":{\"id\":\"not-an-email\"},\"comma\":{\"product\":\"personal\"}}]}",
+  ) {
+    Ok(v) => v
+    Err(_) => js_json::JValue::Null
+  }
+  let m = places_from_jvals(js_json::JValue::Obj([]), own)
+  match m.get("comma@st1") {
+    Some(p) => assert(p.book == "comma" && p.owner == "alice@example.com")
+    None => assert(false)
+  }
+  match m.get("comma-cft") {
+    Some(p) => assert(p.book == "comma" && p.owner == "")
+    None => assert(false)
+  }
+  match m.get("comma-legacy") {
+    Some(p) => assert(p.book == "comma" && p.owner == "")
+    None => assert(false)
+  }
+  match m.get("comma-bad") {
+    Some(p) => assert(p.book == "comma" && p.owner == "")
+    None => assert(false)
+  }
+}
+
 test "readops_core: join_path Windows drive check uses UTF-16 code unit positions" {
   assert(join_path("\\", "C:\\base", "D:\\sub") == "D:\\sub")
   assert(join_path("\\", "C:\\base", "D:/sub") == "D:/sub")

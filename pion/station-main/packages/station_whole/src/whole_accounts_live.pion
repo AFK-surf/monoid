@@ -2654,6 +2654,25 @@ pub fn parse_login_output(job : ProfileLoginJob, output : String) -> Bool {
       }
       false
     }
+    Some("kiro") => {
+      let mut found_url : Option[String] = None
+      for i in 0..<urls.length() {
+        let u = urls[i]
+        if (u.contains("awsapps.com/") || u.contains("kiro.dev/")) && u.contains("device") {
+          found_url = Some(u)
+          break
+        }
+      }
+      match (found_url, login_device_code(output)) {
+        (Some(u), Some(code)) => {
+          job.url = Some(u)
+          job.user_code = Some(code)
+          job.state = "needs_approval"
+          true
+        }
+        _ => false
+      }
+    }
     _ => {
       let site = if job.runtime == Some("grok") { "https://accounts.x.ai/" } else { "https://auth.openai.com/" }
       let mut found_url : Option[String] = None
@@ -2841,6 +2860,12 @@ fn profile_credentials_fingerprint_fs(runtime : String, home_dir : String, sep :
     let p2 = nodepath::join(sep, [home_dir, "grok", "credentials.json"])
     match station_sys::read_file_strict_capped(p2, 262144L) {
       Ok(b) if b.length() > 2 => Some(crypto::sha256_hex(b))
+      _ => None
+    }
+  } else if runtime == "kiro" {
+    let p1 = nodepath::join(sep, [home_dir, "kiro", "data", "kiro-cli", "data.sqlite3"])
+    match station_sys::read_file_strict_capped(p1, 1048576L) {
+      Ok(b) if b.length() > 0 => Some(crypto::sha256_hex(b))
       _ => None
     }
   } else {
@@ -3070,6 +3095,8 @@ fn login_command_for_runtime(
     (cmd, args)
   } else if runtime == "grok" {
     ("grok", ["login", "--device-auth"])
+  } else if runtime == "kiro" {
+    ("kiro-cli", ["login", "--use-device-flow"])
   } else {
     ("codex", ["login", "--device-auth"])
   }
@@ -3096,6 +3123,10 @@ fn login_is_scrubbed_env_key(key : String) -> Bool {
     "AGY_ADC_AUTH",
     "AGY_ACCOUNT",
     "ANTIGRAVITY_GEMINI_DIR",
+    "KIRO_HOME",
+    "KIRO_DATA_DIR",
+    "KIRO_API_KEY",
+    "KIRO_MODEL",
   ]
   for i in 0..<scrubbed.length() {
     if key == scrubbed[i] {
@@ -3195,6 +3226,14 @@ pub fn login_build_env(
   } else if runtime == "grok" {
     out.push("GROK_HOME=" + nodepath::join(sep, [home_dir, "grok"]))
     out.push("GROK_DISABLE_AUTOUPDATER=1")
+  } else if runtime == "kiro" {
+    let khome = nodepath::join(sep, [home_dir, "kiro"])
+    let kdata = nodepath::join(sep, [khome, "data"])
+    out.push("KIRO_HOME=" + khome)
+    out.push("XDG_DATA_HOME=" + kdata)
+    out.push("KIRO_DATA_DIR=" + nodepath::join(sep, [kdata, "kiro-cli"]))
+    out.push("KIRO_NO_AUTO_UPDATE=1")
+    out.push("KIRO_DISABLE_TELEMETRY=1")
   } else {
     out.push("CODEX_HOME=" + home_dir)
   }
@@ -3218,6 +3257,10 @@ pub fn AccountsLoginManager::start(
   let _ = (self.backend.mkdir_p)(home_dir)
   if runtime == "grok" {
     let _ = (self.backend.mkdir_p)(nodepath::join(sep, [home_dir, "grok"]))
+  } else if runtime == "kiro" {
+    let khome = nodepath::join(sep, [home_dir, "kiro"])
+    let _ = (self.backend.mkdir_p)(khome)
+    let _ = (self.backend.mkdir_p)(nodepath::join(sep, [khome, "data"]))
   }
   let before_fp = (self.backend.cred_fingerprint)(runtime, home_dir, sep)
   self.run_seq = self.run_seq + 1L

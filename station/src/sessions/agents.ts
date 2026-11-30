@@ -26,6 +26,7 @@ import { type RuntimeKind, runtimeKind } from "../agents/runtime.ts";
 import { DevinDriver } from "../agents/devin.ts";
 import { copilotDoor } from "../share/copilot-door.ts";
 import { CopilotDriver } from "../agents/copilot.ts";
+import { KiroDriver } from "../agents/kiro.ts";
 import { Jobs, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
@@ -290,6 +291,7 @@ export const AgentsLive = (control: Control) =>
       const copilot = new CopilotDriver({ data, lend: (p, rejected) => sharing!.lendCopilot(p, rejected) });
       const hermes = new HermesDriver({ data });
       const agy = new AgyDriver({ data, lent: { borrowed: (p) => borrowed(p), write: (p) => sharing!.lendAgy(p) } });
+      const kiro = new KiroDriver({ data });
       // What the station before this one left, taken up (`start`): until then the codex app-servers its runners keep are
       // the sessions' that ran on them (agents/codex.ts `takenUp`).
       const takenUp = Promise.withResolvers<void>();
@@ -366,6 +368,7 @@ export const AgentsLive = (control: Control) =>
           hermes,
           agy,
           new PiDriver({ data }),
+          kiro,
         ],
         mcpUrl: () => door?.url ?? "",
         toolsHeard: (session) => mcp.heard(session),
@@ -771,12 +774,12 @@ export const AgentsLive = (control: Control) =>
       let loginLost: ((lost: LoginLost) => void) | null = null;
       let loginBack: ((id: string) => void) | null = null;
       const accounts: Accounts = makeAccounts({
-        data, store, config, hub, reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
+        data, store, config, hub, reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
         workspaces: () => hub.workspaces(),
         claudeVersion: () => updates.get().find((v) => v.id === "claude")?.version ?? null,
         loginLost: (lost) => loginLost?.(lost),
         loginBack: (id) => loginBack?.(id),
-        shared: { status: (p, recheck, restricted) => sharing!.status(p, recheck === true, restricted), lendCodex: (p, rejected) => sharing!.lendCodex(p, rejected), lendAgy: (p, rejected) => sharing!.lendAgy(p, rejected), lendClaude: (p, rejected) => sharing!.lendClaude(p, rejected), quotaReset: (p, key) => sharing!.quotaReset(p.id, key), loginUpdated: (id) => { sharing?.loginUpdated(id); }, statusUpdated: (id) => { sharing?.statusUpdated(id); }, view: (p, ws) => sharing?.profileView(p, ws) ?? null, hostName },
+        shared: { status: (p, recheck, restricted) => sharing!.status(p, recheck === true, restricted), lendCodex: (p, rejected) => sharing!.lendCodex(p, rejected), lendAgy: (p, rejected) => sharing!.lendAgy(p, rejected), lendClaude: (p, rejected) => sharing!.lendClaude(p, rejected), isHostUnreachable: (p) => sharing?.isHostUnreachable(p) === true, quotaReset: (p, key) => sharing!.quotaReset(p.id, key), loginUpdated: (id) => { sharing?.loginUpdated(id); }, statusUpdated: (id) => { sharing?.statusUpdated(id); }, view: (p, ws) => sharing?.profileView(p, ws) ?? null, hostName },
       });
       read = () => accounts.settings();
       accounts.start();
@@ -800,6 +803,7 @@ export const AgentsLive = (control: Control) =>
         agyRenew: (home) => agyRenew(home),
         status: async (id, recheck, restricted) => { const h = await accounts.lentHealth(id, recheck === true, restricted); return { check: h.check ?? null, quota: h.quota ?? null }; },
         loginExpired: (id) => accounts.markLoginExpired(id),
+        borrowUnavailable: (id) => accounts.markBorrowUnavailable(id),
         changed: () => events.overviewSoon("sharing"),
         recheck: () => accounts.recheckBorrowed(),
         profileAdded: (id) => accounts.sharedAdded(id),

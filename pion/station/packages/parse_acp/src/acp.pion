@@ -537,6 +537,33 @@ pub fn agy_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
   }
 }
 
+/// kiro.ts: Kiro CLI names an MCP tool `Running: @<server>/<tool>`.
+pub fn kiro_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
+  if !live_wire::is_str(live_wire::field(update, "sessionUpdate"), "tool_call") {
+    return update
+  }
+  match (update, live_wire::str_u16(live_wire::field(update, "title"))) {
+    (Some(u), Some(title)) => {
+      let prefix = js_json::utf16_units("Running: @stillfail/")
+      if live_wire::u16_has_prefix(title, prefix) {
+        let rest = u16_slice(title, prefix.length(), title.length())
+        let renamed = u16_concat(js_json::utf16_units("mcp__stillfail__"), rest)
+        return Some(with_field(u, "title", live_wire::jstr_u16(renamed)))
+      }
+      update
+    }
+    _ => update
+  }
+}
+
+/// kiro.ts `KiroSession.heard`: whether a notification of Kiro CLI's says its config options changed
+/// (`config_option_update`: its model, its effort), which Node reads.
+pub fn kiro_tunes(message : Option[js_json::JValue]) -> Bool {
+  let update = live_wire::field(live_wire::field(message, "params"), "update")
+  live_wire::is_str(live_wire::field(message, "method"), "session/update") &&
+  live_wire::is_str(live_wire::field(update, "sessionUpdate"), "config_option_update")
+}
+
 /// hermes.ts `hermesUpdate`: Hermes' title is `<tool>: <its input>`, scoped MCP tool renamed.
 pub fn hermes_update(update : Option[js_json::JValue]) -> Option[js_json::JValue] {
   if !live_wire::is_str(live_wire::field(update, "sessionUpdate"), "tool_call") {
@@ -618,7 +645,7 @@ pub fn notice_failure(said : String) -> Option[String] {
   if lower.starts_with("⚠ verification required") {
     return Some("auth")
   }
-  if lower.starts_with("⚠ individual quota reached") {
+  if lower.starts_with("⚠ individual quota reached") || lower.starts_with("⚠ third-party quota reached") {
     return Some(classify("agy", last))
   }
   if u[0] != 0x26A0 || text.contains("\n") {
@@ -1066,6 +1093,8 @@ fn Session::normalized(self : Session, update : Option[js_json::JValue]) -> Opti
     agy_update(update)
   } else if self.flavor == "hermes" {
     hermes_update(update)
+  } else if self.flavor == "kiro" {
+    kiro_update(update)
   } else {
     update
   }
@@ -1090,7 +1119,7 @@ pub fn Session::line_with(
   let meth = live_wire::field(m, "method")
   if live_wire::is_str(meth, "session/update") {
     self.update_with(live_wire::field(m, "params"), now, events, fmt_num)
-    return Said::{ events: events, node: false }
+    return Said::{ events: events, node: self.flavor == "kiro" && kiro_tunes(m) }
   }
   match meth {
     Some(_) => {

@@ -314,3 +314,91 @@ test "p0-g2: R2 adversarial checks — read-only handover 503 on marks.*, 64-bit
     Ok(_) => panic("unhooked regenerate-title must return 501")
   }
 }
+
+test "Wave 4 R3: dispatch_extra_call_op hub.session.jobs.delete skips terminal oneshot jobs and hub.job.stop returns 503 when sessions host unavailable" {
+  let seen = station_api::SeenStore::{
+    session_exists: fn(k : String) -> Bool { k == "s-main" },
+    session_ws: fn(k : String) -> Option[Option[String]] {
+      if k == "s-main" { Some(Some("ws-main")) } else { None }
+    },
+    thread_exists: fn(_tid : Int) -> Bool { false },
+    thread_sessions: fn(_tid : Int) -> Array[String] { [] },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
+  let (_, agents, api, _, _, hooks) = make_mem_whole_api_fixture(seen_store_override=Some(seen))
+  hooks.read_only_handover_cell[0] = false
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+
+  let mk_job = fn(id : String, state : station_jobs::JobState, port : Option[Int], ended_at : Option[Int64]) -> station_jobs::JobRecord {
+    station_jobs::JobRecord::{
+      id: id,
+      session: "s-main",
+      name: id,
+      command: "echo " + id,
+      cwd: "/tmp",
+      port: port,
+      token: "tok-" + id,
+      state: state,
+      pgid: Some(9001),
+      start_time_ms: Some(1000L),
+      exit_code: if ended_at is Some(_) { Some(0) } else { None },
+      started_at: 1000L,
+      ended_at: ended_at,
+      restarts: 0,
+      log_path: "/tmp/" + id + ".log",
+      watch: false,
+      queued: false,
+      screen: false,
+      small: false,
+      ran_at: Some(1000L),
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+  }
+  let oneshot_exited = mk_job("j-oneshot-done", station_jobs::JobState::Exited, None, Some(2500L))
+  let running_job = mk_job("j-running", station_jobs::JobState::Running, None, None)
+  let exited_svc = mk_job("j-svc-exited", station_jobs::JobState::Exited, Some(8080), Some(2600L))
+  marks_test_assert(agents.jobs.load_from_store(oneshot_exited), "load oneshot_exited")
+  marks_test_assert(agents.jobs.load_from_store(running_job), "load running_job")
+  marks_test_assert(agents.jobs.load_from_store(exited_svc), "load exited_svc")
+
+  let stopped_ids : Array[String] = []
+  hooks.on_job_stop = Some(fn(id : String) -> Result[Unit, String] {
+    stopped_ids.push(id)
+    Ok(())
+  })
+
+  // 1. hub.session.jobs.delete must stop ONLY running_job and exited_svc, never oneshot_exited.
+  match (api.admin.host.call)("hub.session.jobs.delete", make_test_api_req_as("DELETE", "/sessions/s-main/jobs", owner), ["s-main"], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"stopped\":2"), "stopped count == 2")
+    Err(e) => panic("hub.session.jobs.delete failed: " + e.message)
+  }
+  marks_test_assert(stopped_ids.length() == 2, "on_job_stop called twice")
+  let has_run = (stopped_ids[0] == "j-running" && stopped_ids[1] == "j-svc-exited") ||
+  (stopped_ids[0] == "j-svc-exited" && stopped_ids[1] == "j-running")
+  marks_test_assert(has_run, "only running and exited+port stopped")
+  marks_test_assert(
+    station_jobs::job_state_to_str(oneshot_exited.state) == "exited" && oneshot_exited.ended_at == Some(2500L),
+    "oneshot exited job untouched",
+  )
+
+  // 2. hub.job.stop forwards via on_job_stop and returns 200.
+  match (api.admin.host.call)("hub.job.stop", make_test_api_req_as("POST", "/jobs/j-running/stop", owner), ["j-running"], base_codec::json_obj([])) {
+    Ok(res) => marks_test_assert(base_codec::json_stringify(res).contains("\"stopped\":true"), "hub.job.stop returned stopped:true")
+    Err(e) => panic("hub.job.stop failed: " + e.message)
+  }
+  marks_test_assert(stopped_ids.length() == 3 && stopped_ids[2] == "j-running", "hub.job.stop forwarded to on_job_stop")
+
+  // 3. When sessions host is unavailable, hub.job.stop returns 503 (not 404); unknown job stays 404.
+  hooks.on_job_stop = Some(fn(_id : String) -> Result[Unit, String] { Err("sessions host not ready") })
+  match (api.admin.host.call)("hub.job.stop", make_test_api_req_as("POST", "/jobs/j-running/stop", owner), ["j-running"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 503, "sessions host not ready must return 503, got " + e.status.to_string())
+    Ok(_) => panic("expected 503 when sessions host not ready")
+  }
+  match (api.admin.host.call)("hub.job.stop", make_test_api_req_as("POST", "/jobs/j-missing/stop", owner), ["j-missing"], base_codec::json_obj([])) {
+    Err(e) => marks_test_assert(e.status == 404, "missing job must return 404, got " + e.status.to_string())
+    Ok(_) => panic("expected 404 for missing job")
+  }
+}

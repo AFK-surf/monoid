@@ -34,7 +34,7 @@ import { zstdCompressSync } from "node:zlib";
 import { WebSocketServer } from "ws";
 import { type Entry, apply as lockApply, endpointBytes, entryHash, genesis as lockGenesis, signedBytes } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint } from "../src/mesh/native.ts";
-import { PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
 import { PEER_HTTP_ALPN } from "../src/mesh/peer-http.ts";
 import { ALPN as ADMIN_ALPN } from "../src/mesh/serve.ts";
 import { Reader, writeLine } from "../src/mesh/wire.ts";
@@ -340,6 +340,7 @@ function seedWholeDataDir(
   ws = "ws-whole-e2e",
   grantKeys: Record<string, unknown> = {},
   origin = "",
+  peerIps: string[] = [],
 ) {
   mkdirSync(join(data, "mesh"), { recursive: true });
   mkdirSync(driveRoot, { recursive: true });
@@ -353,7 +354,7 @@ function seedWholeDataDir(
     relay_url: "",
     relay_urls: [],
     grant_keys: grantKeys,
-    peers: [{ id: peerId, name: "peer-station" }],
+    peers: [{ id: peerId, name: "peer-station", ...(peerIps.length > 0 ? { ips: peerIps } : {}) }],
     revocations: [],
   };
   writeFileSync(join(data, "mesh/cloud.json"), JSON.stringify(cloudObj), { mode: 0o600 });
@@ -361,6 +362,54 @@ function seedWholeDataDir(
     join(data, "config.json"),
     JSON.stringify({ engine: "pion", driveRoots: [driveRoot] }) + "\n",
   );
+}
+
+function startWholeInboundTellCollector(
+  ep: Endpoint,
+  replyFor?: (msg: { workspace: string; request: any }) => Record<string, unknown>,
+): Array<{ workspace: string; request: any }> {
+  const received: Array<{ workspace: string; request: any }> = [];
+  (async () => {
+    for (;;) {
+      let accepted: any;
+      try {
+        accepted = await ep.accept();
+      } catch {
+        break;
+      }
+      if (!accepted) break;
+      const conn = accepted.conn ?? accepted;
+      (async () => {
+        try {
+          for (let stream = await conn.acceptBi(); stream; stream = await conn.acceptBi()) {
+            const s = stream;
+            (async () => {
+              try {
+                const chunks: Buffer[] = [];
+                for (;;) {
+                  const c = await s.read();
+                  if (c === null) break;
+                  chunks.push(c);
+                }
+                const line = Buffer.concat(chunks).toString("utf8").trim();
+                let replyObj: Record<string, unknown> = { result: { ok: true } };
+                if (line) {
+                  try {
+                    const parsed = JSON.parse(line);
+                    received.push(parsed);
+                    if (replyFor) replyObj = replyFor(parsed);
+                  } catch {}
+                }
+                await s.write(Buffer.from(JSON.stringify(replyObj) + "\n"));
+                await s.finish();
+              } catch {}
+            })();
+          }
+        } catch {}
+      })();
+    }
+  })();
+  return received;
 }
 
 interface WholeHandle {
@@ -4402,14 +4451,17 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
 
   const stationSeed = randomBytes(32);
   const peerSeed = randomBytes(32);
-  const epPeer = await mesh.bind({ secretKey: peerSeed, alpns: [PEER_BYTES_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const epPeer = await mesh.bind({ secretKey: peerSeed, alpns: [PEER_ALPN, PEER_BYTES_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   endpoints.push(epPeer);
+  const peerSockets = epPeer.sockets().filter((s: string) => s.startsWith("127.0.0.1:"));
+  assert.ok(peerSockets.length > 0, "epPeer must have a loopback socket");
+  const tellsPeer = startWholeInboundTellCollector(epPeer);
   const epTmp = await mesh.bind({ secretKey: stationSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
   const stationId = epTmp.id();
   await epTmp.close();
 
   const ws = "ws-w17f1-e2e";
-  seedWholeDataDir(data, stationSeed, stationId, epPeer.id(), drive, ws);
+  seedWholeDataDir(data, stationSeed, stationId, epPeer.id(), drive, ws, {}, "", peerSockets);
 
   const wd = startWholeDaemon(bin, data, {}, ["--app", appDir]);
   await until("w17f1 daemon ready", () => wd.messages.find((m) => m.ready === true));
@@ -4484,8 +4536,39 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
   assert.equal(doneGet.job.exitCode, 0, JSON.stringify(doneGet));
   assert.equal(doneGet.push, true, JSON.stringify(doneGet));
 
+  // Verify the Pion station actively pushed `task.changed` back to `epPeer` via `#remote` `node.ask`
+  // with full `{ method: "task.changed", workspace, ref }` payload (never `{}`).
+  const pushedChange = await until("w17f1 outbound task.changed push to initiator peer", () =>
+    tellsPeer.find((t) => t.request?.method === "task.changed" && t.request?.ref === pushRef),
+    10_000,
+  );
+  assert.equal(pushedChange.workspace, ws, JSON.stringify(pushedChange));
+  assert.equal(pushedChange.request.method, "task.changed", JSON.stringify(pushedChange));
+  assert.equal(pushedChange.request.ref, pushRef, JSON.stringify(pushedChange));
+  assert.equal(pushedChange.request.workspace, ws, JSON.stringify(pushedChange));
+
   const logRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key, lines: 20 })).result;
   assert.ok(String(logRes.log ?? "").includes("w17f1-hello-log"), `unexpected log: ${JSON.stringify(logRes)}`);
+
+  // The job's own shell appends its output to the log and writes its exit file (`lasting_job_args`): output on both
+  // streams, written across a pause before a non-zero exit, is all in the log once the task reads as ended.
+  const exitKey = "task-w17f1-exit3";
+  const exitPrep = (await peerRpc(epPeer, stationId, addr, ws, {
+    method: "task.prepare",
+    session: sess,
+    key: exitKey,
+    spec: { name: "w17f1-exit3", command: "echo g5-out-a; sleep 0.1; echo g5-err-b >&2; exit 3" },
+  })).result;
+  assert.equal(exitPrep.prepared, true, JSON.stringify(exitPrep));
+  await peerRpc(epPeer, stationId, addr, ws, { method: "task.start", session: sess, key: exitKey });
+  const exitDone = await until("w17f1 exit-3 task ended", async () => {
+    const g = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.get", session: sess, key: exitKey })).result;
+    return g?.job?.state === "exited" ? g : null;
+  }, 10_000);
+  assert.equal(exitDone.job.exitCode, 3, JSON.stringify(exitDone));
+  const exitLog = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.log", session: sess, key: exitKey, lines: 20 })).result;
+  assert.equal(exitLog.log, "g5-out-a\ng5-err-b\n", JSON.stringify(exitLog));
+  assert.equal(readFileSync(join(data, "jobs/exit", exitDone.job.id), "utf8"), "3");
 
   const listRes = (await peerRpc(epPeer, stationId, addr, ws, { method: "task.list", session: sess })).result;
   assert.ok(Array.isArray(listRes.tasks) && listRes.tasks.some((t: any) => t.key === key), JSON.stringify(listRes));
@@ -4584,6 +4667,109 @@ test("W17F-1 real binary: inbound full-station Peer RPC describe (real version+l
   const sizeAfter = (await peerRpc(epPeer, stationId, addr, ws, { method: "session.size", session: sess })).result;
   assert.equal(sizeAfter.present, false, JSON.stringify(sizeAfter));
 
+  wd.sendCtrl({ op: "stop" });
+  assert.equal(await wd.waitExit(), 0, wd.stderr());
+});
+
+test("W17F-1b real binary: Pion station as initiator calls /mcp station_task via #remote -> epPeer", { skip: process.platform === "win32" }, async () => {
+  const bin = resolvePionBinary();
+  const mesh = resolveMeshAddon();
+  const base = freshDir("w17f1b");
+  const data = join(base, "data");
+  const drive = join(base, "drive");
+  const stationSeed = randomBytes(32);
+  const peerSeed = randomBytes(32);
+  const memberSeed = randomBytes(32);
+
+  const epPeer = await mesh.bind({ secretKey: peerSeed, alpns: [PEER_ALPN, PEER_BYTES_ALPN], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const epMember = await mesh.bind({ secretKey: memberSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  endpoints.push(epPeer, epMember);
+  const peerSockets = epPeer.sockets().filter((s: string) => s.startsWith("127.0.0.1:"));
+  assert.ok(peerSockets.length > 0, "epPeer must have a loopback socket");
+
+  const peerReceived = startWholeInboundTellCollector(epPeer, (msg) => {
+    if (msg.request?.method === "task.prepare") {
+      return { result: { prepared: true, key: msg.request.key } };
+    }
+    return { result: { ok: true } };
+  });
+
+  const epTmp = await mesh.bind({ secretKey: stationSeed, alpns: [], relayUrls: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const stationId = epTmp.id();
+  await epTmp.close();
+
+  const ws = "ws-w17f1b-e2e";
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  seedWholeDataDir(data, stationSeed, stationId, epPeer.id(), drive, ws, grantKeys, "", peerSockets);
+
+  const wd = startWholeDaemon(bin, data);
+  await until("w17f1b daemon ready", () => wd.messages.find((m) => m.ready === true));
+  const mcpMsg = await until("w17f1b mcp port", () => wd.messages.find((m) => m.serving === "mcp" && Number(m.port) > 0));
+  const mcpPort = Number(mcpMsg.port);
+  const meshAddr = await until("w17f1b mesh bound", () => wd.meshAddr());
+
+  const jwtOwner = signMemberJwt({ ws, device: epMember.id(), sub: "u-owner", email: "owner@example.com", name: "Owner", role: "owner" });
+  const { conn, helloReply } = await openAdminConn(epMember, stationId, meshAddr, jwtOwner);
+  assert.equal(helloReply?.ok, true, JSON.stringify(helloReply));
+
+  const sessResp = await adminCall(
+    conn,
+    "POST",
+    "/sessions",
+    { "content-type": "application/json" },
+    Buffer.from(JSON.stringify({ title: "W17F1B Initiator E2E", runtime: "claude" })),
+  );
+  assert.equal(sessResp.status, 200, `POST /sessions failed: ${sessResp.body.toString()}`);
+  const sessJson = JSON.parse(sessResp.body.toString());
+  const sessionKey = String(sessJson.key ?? sessJson.session ?? "");
+  assert.ok(sessionKey.length > 0, `missing session key: ${sessResp.body.toString()}`);
+
+  const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+  const tokenRow = db.prepare("SELECT token FROM sessions WHERE key = ?").get(sessionKey) as { token: string } | undefined;
+  db.close();
+  assert.ok(tokenRow?.token, "missing session MCP token");
+
+  // Call `/mcp` `station_task` naming `peer-station` by display name: exercises
+  // `handle_deferred_mcp_tool` -> `b.remote.tool(tool, sess_key, args)` -> `store.getSession`
+  // -> `node.cloudState` -> `node.ask("", { method: "peers" })` -> `node.ask(epPeer.id(), { method: "task.prepare", ... })`.
+  const mcpRes = await httpCall(
+    mcpPort,
+    "POST",
+    "/mcp",
+    {
+      "content-type": "application/json",
+      authorization: `Bearer ${tokenRow.token}`,
+    },
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "station_task",
+        arguments: {
+          station: "peer-station",
+          action: "prepare",
+          key: "init-task-1",
+          name: "init-smoke",
+          command: "echo init-ok",
+        },
+      },
+    }),
+  );
+  assert.equal(mcpRes.status, 200, `MCP station_task HTTP ${mcpRes.status}: ${mcpRes.body.toString()}`);
+  const mcpParsed = JSON.parse(mcpRes.body.toString());
+  assert.notEqual(mcpParsed.result?.isError, true, `MCP station_task returned error: ${mcpRes.body.toString()}`);
+  const toolOut = JSON.parse(String(mcpParsed.result?.content?.[0]?.text ?? "{}"));
+  assert.equal(toolOut.prepared, true, JSON.stringify(toolOut));
+  assert.equal(toolOut.key, "init-task-1", JSON.stringify(toolOut));
+
+  const sentPrepare = peerReceived.find((m) => m.request?.method === "task.prepare" && m.request?.key === "init-task-1");
+  assert.ok(sentPrepare, `epPeer must receive outbound task.prepare; got: ${JSON.stringify(peerReceived)}`);
+  assert.equal(sentPrepare.workspace, ws, JSON.stringify(sentPrepare));
+  assert.equal(sentPrepare.request.session, sessionKey, JSON.stringify(sentPrepare));
+  assert.equal(sentPrepare.request.spec?.command, "echo init-ok", JSON.stringify(sentPrepare));
+
+  await conn.close(0, "done");
   wd.sendCtrl({ op: "stop" });
   assert.equal(await wd.waitExit(), 0, wd.stderr());
 });

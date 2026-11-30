@@ -359,6 +359,7 @@ pub fn skills_runtime_label(runtime : String) -> String {
     "hermes" => "Hermes"
     "dsh" => "DSH"
     "pi" => "Pi"
+    "kiro" => "Kiro"
     _ => ""
   }
 }

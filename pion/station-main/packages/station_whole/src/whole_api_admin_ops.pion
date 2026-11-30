@@ -1146,7 +1146,7 @@ fn redact_connect_json(c : base_codec::Json) -> base_codec::Json {
                     base_codec::Json::Str(s) if s.length() > 0 => cout.push(("has_token", base_codec::json_bool(true)))
                     _ => ()
                   }
-                } else if ck == "endpoint" || ck == "botName" {
+                } else if ck == "endpoint" || ck == "server" || ck == "botName" || ck == "product" || ck == "tenantName" || ck == "groupName" {
                   cout.push((ck, cv))
                 }
               }

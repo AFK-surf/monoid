@@ -1,0 +1,532 @@
+// `DaemonLoop` inbound peer streams (`daemon_core_loop.pion`): peer RPC replies and file streams, zstd unpacking,
+// `PEER_HTTP_ALPN` streams, authenticated peer RPC/stream dispatch, handover RPC flush and `ways.json` persistence.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "mesh_door"
+import "nodepath"
+import "station_mesh"
+import "station_ops"
+import "station_sys"
+
+fn DaemonLoop::write_peer_reply_to_stream(self : DaemonLoop, sid : Int64, reply_bytes : Bytes, stream_plan : Option[DaemonFileStreamPlan], v2_bytes : Bool, is_front : Bool) -> Unit {
+  let pending_file_streams = self.pending_file_streams
+  let mux_mesh = self.mux_mesh
+  match stream_plan {
+    Some(plan) => {
+      let ro_opt = match plan.ro_file {
+        Some(rf) => Some(rf)
+        None => match station_sys::file_open_ro_under_nofollow(plan.root, plan.rel) {
+          Ok(rf) => Some(rf)
+          Err(_) => None
+        }
+      }
+      pending_file_streams.set(
+        sid,
+        PendingFileStream::{
+          plan: plan,
+          ro_file: ro_opt,
+          cur_offset: plan.offset,
+          v2_bytes: v2_bytes,
+          is_front: is_front,
+        },
+      )
+    }
+    None => ()
+  }
+  if is_front {
+    let framed = front_encode_frames(reply_bytes)
+    let out = match stream_plan {
+      Some(_) => framed
+      None => concat_bytes_local(framed, front_encode_end_frame())
+    }
+    let _ = mux_mesh.call_async_raw(
+      builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_WRITE, sid),
+      "tcp.write",
+      base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+      Some(out),
+    )
+  } else {
+    call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, reply_bytes))
+  }
+}
+
+fn DaemonLoop::unpack_zstd_async(self : DaemonLoop, sid : Int64, zbytes : Bytes, max_raw : Int, on_done : (Result[Bytes, String]) -> Unit) -> Unit {
+  let pending_zstd_tasks = self.pending_zstd_tasks
+  let mux_mesh = self.mux_mesh
+  pending_zstd_tasks.set(sid, PendingZstdTask::{ on_done: on_done })
+  let _ = mux_mesh.call_async_raw(
+    builders_core::MuxToken::Tagged(0, MESH_TOK_ZSTD_UNPACK, sid),
+    "zstd.unpack",
+    base_codec::json_stringify(base_codec::json_obj([("most", base_codec::json_int(max_raw))])),
+    Some(zbytes),
+  )
+}
+
+fn DaemonLoop::complete_peer_http_stream_if_both_ended(self : DaemonLoop, sid : Int64) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let front_streams = self.front_streams
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  match active_peer_http_streams.get(sid) {
+    Some(st) => {
+      if !st.closed && st.peer_ended && st.local_finished && st.local_finish_sent && !st.write_in_flight && !st.finish_pending {
+        st.closed = true
+        active_peer_http_streams.remove(sid)
+        if st.is_front {
+          front_streams.remove(sid)
+          let _ = mux_mesh.call_async_raw(
+            builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sid),
+            "tcp.close",
+            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+            None,
+          )
+        }
+        if st.opened_delivered {
+          match self.ctx_opt {
+            Some(c) => (hooks.on_peer_http_close)(c, sid)
+            None => ()
+          }
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::close_peer_http_internal(self : DaemonLoop, sid : Int64, notify : Bool) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let front_streams = self.front_streams
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  match active_peer_http_streams.get(sid) {
+    Some(st) => {
+      active_peer_http_streams.remove(sid)
+      if st.closed {
+        return
+      }
+      st.closed = true
+      st.write_queue.clear()
+      st.write_queue_bytes = 0
+      st.early_chunks.clear()
+      if st.is_front {
+        front_streams.remove(sid)
+        let _ = mux_mesh.call_async_raw(
+          builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sid),
+          "tcp.close",
+          base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+          None,
+        )
+      } else {
+        call_envelope(mux_mesh, 0, MESH_TOK_HTTP_RESET, sid, mesh_door::direct_istream_reset(sid, 0))
+      }
+      if notify && st.opened_delivered {
+        match self.ctx_opt {
+          Some(c) => (hooks.on_peer_http_close)(c, sid)
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::write_peer_http_chunk_impl(self : DaemonLoop, sid : Int64, data : Bytes) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let mux_mesh = self.mux_mesh
+  if data.length() == 0 {
+    return
+  }
+  match active_peer_http_streams.get(sid) {
+    Some(st) => {
+      if st.closed || st.local_finished {
+        return
+      }
+      st.last_activity_ms = host_shim::now_ms()
+      if st.write_in_flight {
+        if st.write_queue_bytes + data.length() > PEER_HTTP_WRITE_HARD_CAP {
+          self.close_peer_http_internal(sid, true)
+          return
+        }
+        st.write_queue.push(data)
+        st.write_queue_bytes = st.write_queue_bytes + data.length()
+      } else {
+        st.write_in_flight = true
+        if st.is_front {
+          let framed = front_encode_frames(data)
+          let _ = mux_mesh.call_async_raw(
+            builders_core::MuxToken::Tagged(0, FRONT_TOK_HTTP_WRITE, sid),
+            "tcp.write",
+            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+            Some(framed),
+          )
+        } else {
+          call_envelope(mux_mesh, 0, MESH_TOK_HTTP_WRITE, sid, mesh_door::direct_istream_write(sid, data))
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::finish_peer_http_impl(self : DaemonLoop, sid : Int64) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let mux_mesh = self.mux_mesh
+  match active_peer_http_streams.get(sid) {
+    Some(st) => {
+      if st.closed || st.local_finished {
+        return
+      }
+      st.local_finished = true
+      st.last_activity_ms = host_shim::now_ms()
+      if st.write_in_flight {
+        st.finish_pending = true
+      } else if st.is_front {
+        let _ = mux_mesh.call_async_raw(
+          builders_core::MuxToken::Tagged(0, FRONT_TOK_HTTP_FINISH, sid),
+          "tcp.write",
+          base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+          Some(front_encode_end_frame()),
+        )
+      } else {
+        call_envelope(mux_mesh, 0, MESH_TOK_HTTP_FINISH, sid, mesh_door::direct_istream_finish(sid))
+      }
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::open_peer_http_stream(self : DaemonLoop, sid : Int64, conn_id : Int64, remote_id : String, alpn : String, is_front : Bool, stream_index : Option[Int64]) -> Bool {
+  let cloud = self.cloud
+  let active_peer_http_streams = self.active_peer_http_streams
+  let pending_peer_http_open_ids = self.pending_peer_http_open_ids
+  let front_streams = self.front_streams
+  let mux_mesh = self.mux_mesh
+  let hooks = self.hooks
+  if active_peer_http_streams.contains(sid) {
+    return true
+  }
+  if active_peer_http_streams.length() >= MAX_ACTIVE_PEER_HTTP_STREAMS {
+    if is_front {
+      front_streams.remove(sid)
+      let _ = mux_mesh.call_async_raw(
+        builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sid),
+        "tcp.close",
+        base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+        None,
+      )
+    } else {
+      call_envelope(mux_mesh, 0, MESH_TOK_HTTP_RESET, sid, mesh_door::direct_istream_reset(sid, 2))
+    }
+    return false
+  }
+  if alpn == station_mesh::ALPN {
+    if !hooks.accept_admin_alpn {
+      if is_front {
+        front_streams.remove(sid)
+        let _ = mux_mesh.call_async_raw(
+          builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sid),
+          "tcp.close",
+          base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+          None,
+        )
+      } else {
+        call_envelope(mux_mesh, 0, MESH_TOK_HTTP_RESET, sid, mesh_door::direct_istream_reset(sid, 1))
+      }
+      return false
+    }
+  } else {
+    let now_s = (host_shim::wall_ms() / 1000L).to_double()
+    let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+    match authorize_peer_http_conn(roster, remote_id, hooks.accept_peer_http, role_name=hooks.role_name) {
+      Err(_) => {
+        if is_front {
+          front_streams.remove(sid)
+          let _ = mux_mesh.call_async_raw(
+            builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sid),
+            "tcp.close",
+            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sid))])),
+            None,
+          )
+        } else {
+          call_envelope(mux_mesh, 0, MESH_TOK_HTTP_RESET, sid, mesh_door::direct_istream_reset(sid, 3))
+        }
+        return false
+      }
+      Ok(_) => ()
+    }
+  }
+  let now_m = host_shim::now_ms()
+  let st = ActivePeerHttpStream::{
+    stream_id: sid,
+    conn_id: conn_id,
+    stream_index: stream_index,
+    remote_id: remote_id,
+    alpn: alpn,
+    is_front: is_front,
+    opened_at: now_m,
+    last_activity_ms: now_m,
+    opened_delivered: false,
+    early_chunks: [],
+    early_bytes: 0,
+    early_ended: false,
+    peer_ended: false,
+    local_finished: false,
+    local_finish_sent: false,
+    closed: false,
+    write_queue: [],
+    write_queue_bytes: 0,
+    write_in_flight: false,
+    finish_pending: false,
+    idle_exempt: false,
+    read_paused: false,
+    read_in_flight: true,
+  }
+  active_peer_http_streams.set(sid, st)
+  if self.role_ready {
+    match self.ctx_opt {
+      Some(c) => {
+        st.opened_delivered = true
+        match (hooks.on_peer_http_open)(c, sid, remote_id, alpn, is_front) {
+          Ok(_) => true
+          Err(_) => {
+            self.close_peer_http_internal(sid, false)
+            false
+          }
+        }
+      }
+      None => false
+    }
+  } else {
+    pending_peer_http_open_ids.push(sid)
+    true
+  }
+}
+
+fn DaemonLoop::deliver_peer_http_data(self : DaemonLoop, sid : Int64, chunk : Bytes) -> Bool {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let hooks = self.hooks
+  if chunk.length() == 0 {
+    return true
+  }
+  match active_peer_http_streams.get(sid) {
+    Some(st) => {
+      if st.closed {
+        return false
+      }
+      st.last_activity_ms = host_shim::now_ms()
+      if !st.opened_delivered {
+        if st.early_bytes + chunk.length() > MAX_EARLY_PEER_HTTP_BYTES {
+          self.close_peer_http_internal(sid, false)
+          return false
+        }
+        st.early_chunks.push(chunk)
+        st.early_bytes = st.early_bytes + chunk.length()
+        return true
+      }
+      match self.ctx_opt {
+        Some(c) => {
+          match (hooks.on_peer_http_data)(c, sid, chunk) {
+            Ok(_) => !st.closed
+            Err(_) => {
+              self.close_peer_http_internal(sid, true)
+              false
+            }
+          }
+        }
+        None => false
+      }
+    }
+    None => false
+  }
+}
+
+fn DaemonLoop::deliver_peer_http_end(self : DaemonLoop, sid : Int64) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let hooks = self.hooks
+  match active_peer_http_streams.get(sid) {
+    Some(st) => {
+      if st.closed || st.peer_ended {
+        return
+      }
+      st.peer_ended = true
+      st.last_activity_ms = host_shim::now_ms()
+      if !st.opened_delivered {
+        st.early_ended = true
+        return
+      }
+      match self.ctx_opt {
+        Some(c) => (hooks.on_peer_http_end)(c, sid)
+        None => ()
+      }
+      self.complete_peer_http_stream_if_both_ended(sid)
+    }
+    None => ()
+  }
+}
+
+fn DaemonLoop::flush_pending_peer_http_streams(self : DaemonLoop) -> Unit {
+  let active_peer_http_streams = self.active_peer_http_streams
+  let pending_peer_http_open_ids = self.pending_peer_http_open_ids
+  let hooks = self.hooks
+  if pending_peer_http_open_ids.length() == 0 {
+    return
+  }
+  let ids : Array[Int64] = []
+  for i in 0..<pending_peer_http_open_ids.length() {
+    ids.push(pending_peer_http_open_ids[i])
+  }
+  pending_peer_http_open_ids.clear()
+  for i in 0..<ids.length() {
+    let sid = ids[i]
+    match active_peer_http_streams.get(sid) {
+      Some(st) => {
+        if st.closed || st.opened_delivered {
+          continue
+        }
+        match self.ctx_opt {
+          Some(c) => {
+            st.opened_delivered = true
+            match (hooks.on_peer_http_open)(c, sid, st.remote_id, st.alpn, st.is_front) {
+              Err(_) => {
+                self.close_peer_http_internal(sid, false)
+                continue
+              }
+              Ok(_) => ()
+            }
+            let chunks : Array[Bytes] = []
+            for ci in 0..<st.early_chunks.length() {
+              chunks.push(st.early_chunks[ci])
+            }
+            st.early_chunks.clear()
+            st.early_bytes = 0
+            let mut ok = true
+            for ci in 0..<chunks.length() {
+              if st.closed {
+                ok = false
+                break
+              }
+              match (hooks.on_peer_http_data)(c, sid, chunks[ci]) {
+                Ok(_) => ()
+                Err(_) => {
+                  self.close_peer_http_internal(sid, true)
+                  ok = false
+                  break
+                }
+              }
+            }
+            if ok && !st.closed && st.early_ended {
+              (hooks.on_peer_http_end)(c, sid)
+              self.complete_peer_http_stream_if_both_ended(sid)
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+// Centralized fail-closed peer admission before invoking `hooks.on_peer_rpc`.
+
+fn DaemonLoop::authenticate_and_dispatch_peer_rpc(self : DaemonLoop, sid : Int64, line : String, bin_opt : Option[Bytes], remote_id : String, alpn : String, v2_bytes : Bool, is_front : Bool) -> Unit {
+  let cloud = self.cloud
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let now_s = (host_shim::wall_ms() / 1000L).to_double()
+  let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+  match parse_and_authenticate_peer_line(
+    line,
+    remote_id,
+    alpn,
+    roster,
+    hears_outside=hooks.hears_outside,
+    has_mesh_directory=hooks.has_mesh_directory,
+  ) {
+    Err(msg) => {
+      let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+      self.write_peer_reply_to_stream(sid, err_b, None, v2_bytes, is_front)
+    }
+    Ok(auth) => {
+      match self.ctx_opt {
+        Some(ctx) => (hooks.on_peer_rpc)(ctx, sid, line, bin_opt, auth, v2_bytes, is_front)
+        None => ()
+      }
+    }
+  }
+}
+
+// Centralized fail-closed peer admission before activating binary streaming upload (`hooks.on_stream_start`).
+
+fn DaemonLoop::authenticate_and_start_stream(self : DaemonLoop, sid : Int64, line : String, remote_id : String, alpn : String, v2_bytes : Bool) -> StreamStartAction {
+  let cloud = self.cloud
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let now_s = (host_shim::wall_ms() / 1000L).to_double()
+  let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+  match parse_and_authenticate_peer_line(
+    line,
+    remote_id,
+    alpn,
+    roster,
+    hears_outside=hooks.hears_outside,
+    has_mesh_directory=hooks.has_mesh_directory,
+  ) {
+    Err(msg) => StreamStartAction::Reject(msg)
+    Ok(auth) => {
+      match self.ctx_opt {
+        Some(ctx) => (hooks.on_stream_start)(ctx, sid, line, auth, v2_bytes)
+        None => StreamStartAction::Reject("daemon not initialized")
+      }
+    }
+  }
+}
+
+fn DaemonLoop::flush_pending_handover_rpcs(self : DaemonLoop) -> Unit {
+  let pending_handover_rpcs = self.pending_handover_rpcs
+  let hooks = self.hooks
+  replay_handover_rpcs(
+    pending_handover_rpcs,
+    host_shim::now_ms,
+    fn(item : PendingHandoverRpc) -> Unit {
+      self.authenticate_and_dispatch_peer_rpc(
+        item.sid,
+        item.line,
+        item.bin_opt,
+        item.remote_id,
+        item.alpn,
+        item.v2_bytes,
+        item.is_front,
+      )
+    },
+    fn(item : PendingHandoverRpc) -> Unit {
+      let err_b = station_mesh::encode_peer_answer_err(hooks.role_name + " handover timed out", item.v2_bytes)
+      self.write_peer_reply_to_stream(item.sid, err_b, None, item.v2_bytes, item.is_front)
+    },
+  )
+}
+
+fn DaemonLoop::persist_ways_impl(self : DaemonLoop) -> Result[Unit, String] {
+  let sep = self.sep
+  let data = self.data
+  let ops_fs = self.ops_fs
+  let self_pid = self.self_pid
+  let ways_store = self.ways_store
+  self.ways_write_seq = self.ways_write_seq + 1
+  let ways_path = nodepath::join(sep, [data, "mesh", "ways.json"])
+  let body = base_codec::json_stringify(ways_store.to_json())
+  match station_ops::write_private(ops_fs, ways_path, body.to_bytes(), self_pid, self.ways_write_seq, sep=sep) {
+    Ok(_) => {
+      self.sync_mesh_relays()
+      self.schedule_rescue_trust_sync()
+      Ok(())
+    }
+    Err(e) => {
+      let msg = station_ops::fs_err_msg(e)
+      self.log("ways.json not written: " + msg)
+      Err("ways.json not written: " + msg)
+    }
+  }
+}

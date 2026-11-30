@@ -13,6 +13,9 @@
 // - Peer keeper uploads stream over `PEER_BYTES_ALPN` (`stillfail/station/2`) in 64 KiB paced slices
 //   via `ctx.ask_peer_rpc_v2_bytes` with explicit timeout and rendezvous fallback to next keeper.
 // - Inbound `replica.*` & `retire.*` peer RPCs authenticate against `CloudStore::full_memberships(now)`.
+// - An S3/R2 target's holdings (`places.ts` `Known`) are listed (`list-type=2`, paged by `continuation-token`,
+//   `station_replica::S3KnownListing`) at start, after a failure and when the target changes, so a restarted
+//   station sends only the batches and files the bucket lacks; a listing that fails sends everything (fail-safe).
 
 import "base_codec"
 import "builders_core"
@@ -32,6 +35,10 @@ pub let REPLICA_RUNNER_EVENT_END : Int64 = 18L << 32
 pub let REPLICA_TOK_S3_PUT_OPEN : Int = 5400
 pub let REPLICA_TOK_S3_PUT_READ : Int = 5401
 pub let REPLICA_TOK_S3_PUT_WRITE : Int = 5402
+pub let REPLICA_TOK_S3_LIST_OPEN : Int = 5403
+pub let REPLICA_TOK_S3_LIST_READ : Int = 5404
+/// Longest an S3 `ListObjectsV2` page may take (open and each read stall).
+pub let REPLICA_S3_LIST_TIMEOUT_MS : Int64 = 60000L
 pub let REPLICA_S3_FRAME_BYTES : Int = 65536
 
 pub let REPLICA_GATHER_MS : Int64 = 1000L
@@ -304,6 +311,28 @@ fn replica_plan_is_cancelled(is_cancelled : Option[() -> Bool]) -> Bool {
   }
 }
 
+/// Whether the target holds file `h`: sent by this station (`file:<h>`), or listed there (`ftag:<fileTag>`, an S3
+/// target's `Known`; `file_tag` maps a hash to its tag). A listed one is kept as `file:<h>` so the partial head names
+/// it and the next plan needs no tag.
+pub fn replica_file_held(
+  uploaded_objects : Map[String, Bool],
+  h : String,
+  file_tag : Option[(String) -> String],
+) -> Bool {
+  if uploaded_objects.contains("file:" + h) {
+    return true
+  }
+  match file_tag {
+    Some(tag_of) => if uploaded_objects.contains("ftag:" + tag_of(h)) {
+      uploaded_objects.set("file:" + h, true)
+      true
+    } else {
+      false
+    }
+    None => false
+  }
+}
+
 /// Build the ordered list of objects to upload for `head`:
 /// 1. Chat attachment files (`head.files`) + batches (`<gen>/log/<b>`)
 /// 2. If `include_transcripts == true` and there are pending transcript chunks (from inline
@@ -316,6 +345,7 @@ pub fn replica_plan_upload_items_with_manifest(
   include_transcripts : Bool,
   read_manifest_obj : Option[(String, Int) -> Result[Option[Bytes], String]] = None,
   is_cancelled : Option[() -> Bool] = None,
+  file_tag : Option[(String) -> String] = None,
 ) -> Result[(Array[ReplicaUploadItem], Option[Map[String, Int64]]), String] {
   if replica_plan_is_cancelled(is_cancelled) {
     return Err("cancelled")
@@ -327,7 +357,7 @@ pub fn replica_plan_upload_items_with_manifest(
       return Err("cancelled")
     }
     let h = fkeys[i]
-    if !uploaded_objects.contains("file:" + h) {
+    if !replica_file_held(uploaded_objects, h, file_tag) {
       out.push(ReplicaUploadItem::FileObj(h))
     }
   }
@@ -352,7 +382,7 @@ pub fn replica_plan_upload_items_with_manifest(
                 return Err("cancelled")
               }
               let ch = ckeys[i]
-              if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
+              if !seen_tr.contains(ch) && !replica_file_held(uploaded_objects, ch, file_tag) {
                 seen_tr.set(ch, true)
                 pending_tr.push(ch)
               }
@@ -373,7 +403,7 @@ pub fn replica_plan_upload_items_with_manifest(
             return Err("cancelled")
           }
           let ch = tkeys[i]
-          if !uploaded_objects.contains("file:" + ch) && !seen_tr.contains(ch) {
+          if !seen_tr.contains(ch) && !replica_file_held(uploaded_objects, ch, file_tag) {
             seen_tr.set(ch, true)
             pending_tr.push(ch)
           }
@@ -531,6 +561,16 @@ pub struct ReplicaTargetSyncState {
   pub mut planning_job_id : Option[Int64]
   pub mut planning_head_key : String
   pub mut planning_deadline_ms : Int64
+  /// `places.ts` `Known` for an S3 target: the target it was listed for (`s3_known_fingerprint`), whether its
+  /// listing is in `uploaded_objects` (`ftag:<fileTag>` for files, `batch:<gen>/<batch>` for batches), how many file
+  /// tags it put there, and the retry state of a failed listing. `known_epoch` drops a listing begun before a reset.
+  pub mut known_fp : String
+  pub mut known_listed : Bool
+  pub mut known_tags : Int
+  pub mut known_list_tries : Int
+  pub mut known_next_list_ms : Int64
+  pub mut known_epoch : Int64
+  pub mut known_last_error : Option[String]
 }
 
 pub fn ReplicaTargetSyncState::new(target_key : String) -> ReplicaTargetSyncState {
@@ -550,6 +590,13 @@ pub fn ReplicaTargetSyncState::new(target_key : String) -> ReplicaTargetSyncStat
     planning_job_id: None,
     planning_head_key: "",
     planning_deadline_ms: 0L,
+    known_fp: "",
+    known_listed: false,
+    known_tags: 0,
+    known_list_tries: 0,
+    known_next_list_ms: 0L,
+    known_epoch: 0L,
+    known_last_error: None,
   }
 }
 
@@ -1047,6 +1094,14 @@ pub fn ReplicaBulkWorker::run_with(
     }
     _ => ()
   }
+  // An S3 target's listed files (`ftag:<fileTag>` in `uploaded`) are matched by the tag its key gives a hash.
+  let file_tag : Option[(String) -> String] = match base_codec::json_get(req_j, "fileTagKey") {
+    Some(base_codec::Json::Str(hex)) => match w17e4d_hex_to_bytes32(hex) {
+      Some(tag_key) => Some(fn(h : String) -> String { station_replica::s3_file_tag(tag_key, h) })
+      None => return station_pool::Done::failed(job.id, "invalid fileTagKey in replica plan args")
+    }
+    _ => None
+  }
   if job.cancelled() {
     return station_pool::Done::failed(job.id, "cancelled")
   }
@@ -1057,6 +1112,7 @@ pub fn ReplicaBulkWorker::run_with(
     include_transcripts,
     read_manifest_obj=Some(read_manifest_obj),
     is_cancelled=cancel_check,
+    file_tag=file_tag,
   ) {
     Ok(pair) => pair
     Err(e) => return station_pool::Done::failed(job.id, e)
@@ -1147,6 +1203,23 @@ struct ActiveS3UploadJob {
   mut deadline_ms : Int64
 }
 
+/// One S3 target's `ListObjectsV2` walk (`places.ts` `Known` at start / after failure), a page at a time over
+/// `stream.open`, the target held busy meanwhile.
+struct ActiveS3ListJob {
+  job_id : Int64
+  ws : String
+  target_key : String
+  target : station_replica::NormalizedS3Target
+  enc_key : Bytes
+  epoch : Int64
+  listing : station_replica::S3KnownListing
+  mut token : Option[String]
+  mut stream_id : Option[Int]
+  body : Array[Bytes]
+  mut body_len : Int
+  mut deadline_ms : Int64
+}
+
 struct ActivePeerUploadJob {
   ws : String
   origin : String
@@ -1211,6 +1284,7 @@ pub struct ReplicaDaemonRunner {
   mut bulk_submit : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]]
   mut bulk_forget : Option[(Int64) -> Unit]
   active_s3_jobs : Map[Int64, ActiveS3UploadJob]
+  active_s3_lists : Map[Int64, ActiveS3ListJob]
   active_peer_jobs : Map[String, ActivePeerUploadJob]
   chat_reads_running : Array[PendingChatReadJob]
   chat_reads_queued : Array[PendingChatReadJob]
@@ -1257,6 +1331,7 @@ pub fn ReplicaDaemonRunner::new() -> ReplicaDaemonRunner {
     bulk_submit: None,
     bulk_forget: None,
     active_s3_jobs: Map::new(),
+    active_s3_lists: Map::new(),
     active_peer_jobs: Map::new(),
     chat_reads_running: [],
     chat_reads_queued: [],
@@ -1322,6 +1397,178 @@ pub fn ReplicaDaemonRunner::record_uploaded_object(
   }
 }
 
+/// Make `(ws, target_key)`'s `Known` stand for the target `fp` (`station_replica::s3_known_fingerprint`). Another
+/// target under the same id (endpoint, bucket, prefix, region, style, access key or encryption key changed) holds
+/// none of what this one was sent: forget it all and level it anew. Left as is while a level is under way (its
+/// uploads were for the old target): the next free tick resets it.
+pub fn ReplicaDaemonRunner::s3_known_prepare(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  target_key : String,
+  fp : String,
+) -> Unit {
+  let full_k = ws + "\u{0000}" + target_key
+  let ts = match self.targets.get(full_k) {
+    Some(existing) => existing
+    None => {
+      let created = ReplicaTargetSyncState::new(target_key)
+      self.targets.set(full_k, created)
+      created
+    }
+  }
+  if ts.busy || ts.known_fp == fp {
+    return
+  }
+  ts.known_fp = fp
+  ts.known_epoch = ts.known_epoch + 1L
+  ts.known_listed = false
+  ts.known_tags = 0
+  ts.known_list_tries = 0
+  ts.known_next_list_ms = 0L
+  ts.known_last_error = None
+  ts.uploaded_objects.clear()
+  ts.uploaded_delta.clear()
+  ts.worker_synced = false
+  ts.last_head_key = ""
+  ts.tries = 0
+  ts.next_retry_ms = 0L
+}
+
+/// Whether a claimed S3 target is to be listed before it is levelled: not listed since start, a failure or a
+/// change of target, and no failed listing waiting out its backoff.
+pub fn ReplicaDaemonRunner::s3_known_wants_list(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  target_key : String,
+  now_ms : Int64,
+) -> Bool {
+  if !target_key.starts_with("s3:") {
+    return false
+  }
+  match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(ts) => !ts.known_listed && (ts.known_next_list_ms == 0L || now_ms >= ts.known_next_list_ms)
+    None => false
+  }
+}
+
+/// The listing epoch of `(ws, target_key)`, carried by a listing so one begun before a reset is dropped.
+pub fn ReplicaDaemonRunner::s3_known_epoch(self : ReplicaDaemonRunner, ws : String, target_key : String) -> Int64 {
+  match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(ts) => ts.known_epoch
+    None => -1L
+  }
+}
+
+/// Take a whole listing into `Known`: each listed file as `ftag:<fileTag>`, each batch as `batch:<gen>/<batch>`,
+/// added to what this station already sent (and to the worker's delta). `false` when the listing is stale.
+pub fn ReplicaDaemonRunner::s3_known_apply(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  target_key : String,
+  epoch : Int64,
+  listing : station_replica::S3KnownListing,
+) -> Bool {
+  let ts = match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(t) => t
+    None => return false
+  }
+  if ts.known_epoch != epoch {
+    return false
+  }
+  // A whole listing is what the bucket holds now (`places.ts` builds `Known` anew from `held`): what this station
+  // remembers sending, but the bucket no longer has (removed from outside), is sent again. A capped listing saw only
+  // part of the bucket, so it only adds to what is known.
+  if !listing.capped {
+    ts.uploaded_objects.clear()
+    ts.uploaded_delta.clear()
+    ts.worker_synced = false
+    ts.known_tags = 0
+  }
+  for i in 0..<listing.file_tags.length() {
+    let k = "ftag:" + listing.file_tags[i]
+    if !ts.uploaded_objects.contains(k) {
+      ts.uploaded_objects.set(k, true)
+      ts.uploaded_delta.push(k)
+      ts.known_tags = ts.known_tags + 1
+    }
+  }
+  for i in 0..<listing.batches.length() {
+    let k = "batch:" + listing.batches[i]
+    if !ts.uploaded_objects.contains(k) {
+      ts.uploaded_objects.set(k, true)
+      ts.uploaded_delta.push(k)
+    }
+  }
+  ts.known_listed = true
+  ts.known_list_tries = 0
+  ts.known_next_list_ms = 0L
+  ts.known_last_error = None
+  true
+}
+
+/// A listing that failed (refused, cut off, timed out, not a `ListBucketResult`) gives nothing held: the level goes
+/// on sending what this station has not itself sent, and the listing is asked again after its backoff.
+pub fn ReplicaDaemonRunner::s3_known_list_failed(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  target_key : String,
+  epoch : Int64,
+  err : String,
+  now_ms : Int64,
+) -> Unit {
+  match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(ts) => if ts.known_epoch == epoch {
+      ts.known_list_tries = ts.known_list_tries + 1
+      ts.known_next_list_ms = now_ms + replica_retry_backoff_ms(ts.known_list_tries)
+      ts.known_last_error = Some(err)
+    }
+    None => ()
+  }
+}
+
+/// Let `(ws, target_key)` go without a level and without an error or backoff: a handover (`read_only_handover`,
+/// `becoming_rig`) began while it was listed or planned. Its listing, if under way, is asked again by the station
+/// that levels it next.
+pub fn ReplicaDaemonRunner::release_target_for_handover(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  target_key : String,
+  forget_listing : Bool,
+) -> Unit {
+  match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(ts) => {
+      ts.busy = false
+      if forget_listing {
+        ts.known_listed = false
+      }
+    }
+    None => ()
+  }
+}
+
+/// An S3 request of a level failed: the bucket is asked what it holds again before the next level (`places.ts`
+/// `Known`: listed at start, after a failure, on a handover), so a PUT that landed while its answer was lost is not
+/// sent twice.
+pub fn ReplicaDaemonRunner::s3_known_after_failure(self : ReplicaDaemonRunner, ws : String, target_key : String) -> Unit {
+  match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(ts) => ts.known_listed = false
+    None => ()
+  }
+}
+
+/// The key the bulk worker tags hashes with for `(ws, target_key)`'s listed files, when there are any.
+pub fn ReplicaDaemonRunner::s3_known_file_tag_key(
+  self : ReplicaDaemonRunner,
+  ws : String,
+  target_key : String,
+  enc_key_hex : String,
+) -> Option[String] {
+  match self.targets.get(ws + "\u{0000}" + target_key) {
+    Some(ts) if ts.known_tags > 0 => Some(enc_key_hex)
+    _ => None
+  }
+}
+
 /// Return the cached serialized JSON for `(ws, head_key)`, serializing at most once per head
 /// instead of re-stringifying for every target or retry.
 pub fn ReplicaDaemonRunner::head_json_str_for(
@@ -1350,6 +1597,7 @@ pub fn ReplicaDaemonRunner::build_plan_upload_args(
   head : station_replica::Head,
   head_json_raw : String,
   include_transcripts : Bool,
+  file_tag_key : Option[String] = None,
 ) -> String {
   let full_k = ws + "\u{0000}" + target_key
   let mut uploaded_reset = false
@@ -1397,6 +1645,13 @@ pub fn ReplicaDaemonRunner::build_plan_upload_args(
   sb.write_string(base_codec::json_stringify(base_codec::json_arr(uploaded_arr)))
   sb.write_string(",\"sources\":")
   sb.write_string(base_codec::json_stringify(base_codec::json_obj(sources_fields)))
+  match file_tag_key {
+    Some(k) => {
+      sb.write_string(",\"fileTagKey\":")
+      sb.write_string(base_codec::json_stringify(base_codec::json_str(k)))
+    }
+    None => ()
+  }
   sb.write_string("}")
   sb.to_string()
 }
@@ -1415,6 +1670,7 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
   now_ms : Int64,
   on_plan_ready : (Result[ReplicaPlannedQueue, String]) -> Unit,
   fallback_run : Option[(station_pool::Job) -> station_pool::Done] = None,
+  file_tag_key : Option[String] = None,
 ) -> Bool {
   let full_k = ws + "\u{0000}" + target_key
   let ts = match self.targets.get(full_k) {
@@ -1433,7 +1689,7 @@ pub fn ReplicaDaemonRunner::submit_target_plan(
   let expected_epoch = ts.plan_epoch
   ts.planning_head_key = head_key
   ts.planning_deadline_ms = now_ms + REPLICA_PLAN_TIMEOUT_MS
-  let args = self.build_plan_upload_args(ws, target_key, head, head_json_raw, include_transcripts)
+  let args = self.build_plan_upload_args(ws, target_key, head, head_json_raw, include_transcripts, file_tag_key=file_tag_key)
   let handle_done = fn(d : station_pool::Done) -> Unit {
     match self.targets.get(full_k) {
       Some(cur) => {
@@ -2598,17 +2854,46 @@ pub fn parse_s3_put_url_target(url : String) -> Result[(Bool, String, Int, Strin
   Ok((is_tls, host, port, path_q))
 }
 
+/// The authority (`host[:port]`) of an `http(s)://` URL, exactly as written: the `Host` that SigV4 signed
+/// (`station_replica::sign_s3_request` signs `host` but, like `fetch`, leaves it out of the headers it returns).
+pub fn s3_url_authority(url : String) -> String {
+  let rest = if url.starts_with("https://") {
+    url.slice(8, url.length())
+  } else if url.starts_with("http://") {
+    url.slice(7, url.length())
+  } else {
+    url
+  }
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 {
+      return rest.slice(0, i)
+    }
+  }
+  rest
+}
+
 /// Build an HTTP/1.1 PUT request head for streaming S3 uploads with deterministic `Content-Length`.
-pub fn build_s3_put_http1_head(path_q : String, headers : Map[String, String], content_len : Int64) -> Bytes {
+/// `host` is the signed authority (`s3_url_authority(signed.url)`): HTTP/1.1 requires `Host`, and SigV4 lists it
+/// in `SignedHeaders`, so a request without it is refused (`400`) by every S3 endpoint and Node's own server.
+pub fn build_s3_put_http1_head(
+  path_q : String,
+  host : String,
+  headers : Map[String, String],
+  content_len : Int64,
+) -> Bytes {
   let sb = StringBuilder::new()
   sb.write_string("PUT ")
   sb.write_string(path_q)
   sb.write_string(" HTTP/1.1\r\n")
+  sb.write_string("host: ")
+  sb.write_string(host)
+  sb.write_string("\r\n")
   let ks = station_replica::sort_strings(headers.keys())
   for i in 0..<ks.length() {
     let k = ks[i]
     let lo = replica_ascii_lower(k)
-    if lo == "content-length" || lo == "connection" {
+    if lo == "content-length" || lo == "connection" || lo == "host" {
       continue
     }
     match headers.get(k) {
@@ -2685,6 +2970,7 @@ fn close_s3_job_resources(ctx : DaemonCtx, job : ActiveS3UploadJob) -> Unit {
 fn fail_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : ActiveS3UploadJob, err : String, now_ms : Int64) -> Unit {
   close_s3_job_resources(ctx, job)
   st.replica_runner.active_s3_jobs.remove(job.job_id)
+  st.replica_runner.s3_known_after_failure(job.ws, "s3:" + job.target.id)
   st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, err, now_ms)
 }
 
@@ -2944,7 +3230,7 @@ fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
       return
     }
   }
-  let http_head = build_s3_put_http1_head(path_q, signed.headers, sealed_len)
+  let http_head = build_s3_put_http1_head(path_q, s3_url_authority(signed.url), signed.headers, sealed_len)
   job.in_flight_http = true
   job.deadline_ms = now_ms + REPLICA_S3_UPLOAD_TIMEOUT_MS
   if is_tls {
@@ -3121,6 +3407,343 @@ fn step_active_peer_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job_key 
   )
 }
 
+// ---------------------------------------------------------------------------
+// S3 `Known`: `ListObjectsV2` of a target's holdings (`s3.ts` `listPrefix` / `held`)
+// ---------------------------------------------------------------------------
+
+/// The signed `GET /?list-type=2&prefix=<base>[&continuation-token=<t>]` of one page (`s3.ts` `#fetch("GET", "",
+/// query)`): its URL and headers, `host` first, as signed (path-style or virtual-hosted, a custom port kept), since
+/// SigV4 lists `host` in `SignedHeaders` and the shell's client would otherwise drop a default port from it.
+pub fn replica_s3_list_request(
+  target : station_replica::NormalizedS3Target,
+  base : String,
+  token : Option[String],
+  wall_ms : Int64,
+) -> (String, Array[(String, String)]) {
+  let signed = station_replica::sign_s3_request(
+    target,
+    "GET",
+    "",
+    station_replica::s3_known_list_query(base, token),
+    Bytes::new(0),
+    Map::new(),
+    wall_ms,
+  )
+  let pairs : Array[(String, String)] = [("host", s3_url_authority(signed.url))]
+  let ks = station_replica::sort_strings(signed.headers.keys())
+  for i in 0..<ks.length() {
+    if replica_ascii_lower(ks[i]) == "host" {
+      continue
+    }
+    match signed.headers.get(ks[i]) {
+      Some(v) => pairs.push((ks[i], v))
+      None => ()
+    }
+  }
+  (signed.url, pairs)
+}
+
+fn request_s3_known_page(ctx : DaemonCtx, job : ActiveS3ListJob, now_ms : Int64) -> Unit {
+  let (url, pairs) = replica_s3_list_request(job.target, job.listing.base, job.token, host_shim::wall_ms())
+  job.stream_id = None
+  job.body.clear()
+  job.body_len = 0
+  job.deadline_ms = now_ms + REPLICA_S3_LIST_TIMEOUT_MS
+  let _ = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_LIST_OPEN, job.job_id),
+    "stream.open",
+    live_build_stream_open_args("GET", url, pairs, REPLICA_S3_LIST_TIMEOUT_MS),
+    None,
+  )
+}
+
+fn read_s3_known_page(ctx : DaemonCtx, job : ActiveS3ListJob, stream_id : Int, now_ms : Int64) -> Unit {
+  job.deadline_ms = now_ms + REPLICA_S3_LIST_TIMEOUT_MS
+  let _ = ctx.mux_role.call_async_raw(
+    builders_core::MuxToken::Tagged(0, REPLICA_TOK_S3_LIST_READ, job.job_id),
+    "stream.read",
+    base_codec::json_stringify(base_codec::json_obj([
+      ("id", base_codec::json_int(stream_id)),
+      ("stallMs", base_codec::json_int(REPLICA_S3_LIST_TIMEOUT_MS.to_int())),
+    ])),
+    None,
+  )
+}
+
+fn close_s3_known_stream(ctx : DaemonCtx, job : ActiveS3ListJob) -> Unit {
+  match job.stream_id {
+    Some(id) => {
+      let _ = ctx.edge_hub.call_async_discard("stream.close", "{\"id\":" + id.to_string() + "}", None)
+      job.stream_id = None
+    }
+    None => ()
+  }
+  job.body.clear()
+  job.body_len = 0
+}
+
+/// Begin listing a claimed S3 target (busy until the level that follows ends).
+fn start_s3_known_list(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  target_key : String,
+  target : station_replica::NormalizedS3Target,
+  enc_key : Bytes,
+  now_ms : Int64,
+) -> Unit {
+  let base = station_replica::s3_known_base(target.prefix, enc_key, ws, ctx.station_key.id)
+  let job = ActiveS3ListJob::{
+    job_id: st.replica_runner.alloc_job_id(),
+    ws: ws,
+    target_key: target_key,
+    target: target,
+    enc_key: enc_key,
+    epoch: st.replica_runner.s3_known_epoch(ws, target_key),
+    listing: station_replica::S3KnownListing::new(base),
+    token: None,
+    stream_id: None,
+    body: [],
+    body_len: 0,
+    deadline_ms: now_ms + REPLICA_S3_LIST_TIMEOUT_MS,
+  }
+  st.replica_runner.active_s3_lists.set(job.job_id, job)
+  request_s3_known_page(ctx, job, now_ms)
+}
+
+/// What a listing does after a page (or a failure): stop for a handover, ask the next page, or end.
+pub enum ReplicaS3ListNext {
+  Halt
+  Page(String)
+  Done
+  Failed(String)
+}
+
+/// The next step of a listing. A handover (`read_only_handover`, `becoming_rig`) stops it before anything else:
+/// no next page and no level, so no new S3 request starts while the next station may write the same bucket.
+pub fn replica_s3_list_next(read_only : Bool, page : Result[Option[String], String]) -> ReplicaS3ListNext {
+  if read_only {
+    return ReplicaS3ListNext::Halt
+  }
+  match page {
+    Err(e) => ReplicaS3ListNext::Failed(e)
+    Ok(Some(t)) => ReplicaS3ListNext::Page(t)
+    Ok(None) => ReplicaS3ListNext::Done
+  }
+}
+
+/// Whether a planned or planning S3 level may start its uploads: not while a handover is under way.
+pub fn replica_s3_level_may_start(read_only : Bool) -> Bool {
+  !read_only
+}
+
+/// Stop a listing for a handover: close its stream, forget it, and let the target go without error or backoff.
+fn halt_s3_known_list(ctx : DaemonCtx, st : WholeRuntimeState, job : ActiveS3ListJob) -> Unit {
+  close_s3_known_stream(ctx, job)
+  st.replica_runner.active_s3_lists.remove(job.job_id)
+  st.replica_runner.release_target_for_handover(job.ws, job.target_key, true)
+}
+
+/// The listing ended, whole or not: take what it found (or nothing), then level the target.
+fn finish_s3_known_list(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  job : ActiveS3ListJob,
+  failure : Option[String],
+  now_ms : Int64,
+) -> Unit {
+  if replica_s3_list_next(replica_is_read_only(st), Ok(None)) is ReplicaS3ListNext::Halt {
+    halt_s3_known_list(ctx, st, job)
+    return
+  }
+  close_s3_known_stream(ctx, job)
+  st.replica_runner.active_s3_lists.remove(job.job_id)
+  match failure {
+    Some(err) => st.replica_runner.s3_known_list_failed(job.ws, job.target_key, job.epoch, err, now_ms)
+    None => {
+      let _ = st.replica_runner.s3_known_apply(job.ws, job.target_key, job.epoch, job.listing)
+    }
+  }
+  submit_s3_target_plan(ctx, st, job.ws, job.target_key, job.target, job.enc_key, now_ms)
+}
+
+fn handle_s3_known_list_done(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  kind : Int,
+  job_id : Int64,
+  d : host_shim::ShellDone,
+) -> Unit {
+  let job = match st.replica_runner.active_s3_lists.get(job_id) {
+    Some(j) => j
+    None => {
+      if kind == REPLICA_TOK_S3_LIST_OPEN {
+        close_orphaned_async_stream_open(ctx, d)
+      }
+      return
+    }
+  }
+  let now_ms = host_shim::now_ms()
+  if replica_is_read_only(st) {
+    // (an opened stream is closed with the job)
+    if kind == REPLICA_TOK_S3_LIST_OPEN {
+      match station_http::decode_stream_open_done(d) {
+        Ok(head) => job.stream_id = Some(head.id)
+        Err(_) => ()
+      }
+    }
+    halt_s3_known_list(ctx, st, job)
+    return
+  }
+  if kind == REPLICA_TOK_S3_LIST_OPEN {
+    match station_http::decode_stream_open_done(d) {
+      Err(e) => finish_s3_known_list(ctx, st, job, Some("S3 ListObjectsV2 failed: " + e.message), now_ms)
+      Ok(head) => {
+        job.stream_id = Some(head.id)
+        if head.status < 200 || head.status >= 300 {
+          finish_s3_known_list(ctx, st, job, Some("S3 ListObjectsV2 HTTP " + head.status.to_string()), now_ms)
+        } else {
+          read_s3_known_page(ctx, job, head.id, now_ms)
+        }
+      }
+    }
+    return
+  }
+  match station_http::decode_stream_read_done(d) {
+    Err(e) => finish_s3_known_list(ctx, st, job, Some("S3 ListObjectsV2 read failed: " + e.message), now_ms)
+    Ok(station_http::StreamChunk::Data(data)) => {
+      if job.body_len + data.length() > station_replica::S3_KNOWN_MAX_PAGE_BYTES {
+        finish_s3_known_list(ctx, st, job, Some("S3 ListObjectsV2 page too large"), now_ms)
+        return
+      }
+      if data.length() > 0 {
+        job.body.push(data)
+        job.body_len = job.body_len + data.length()
+      }
+      match job.stream_id {
+        Some(id) => read_s3_known_page(ctx, job, id, now_ms)
+        None => finish_s3_known_list(ctx, st, job, Some("S3 ListObjectsV2 stream closed"), now_ms)
+      }
+    }
+    Ok(station_http::StreamChunk::End) => {
+      let xml = replica_concat_list_body(job.body, job.body_len).to_string()
+      close_s3_known_stream(ctx, job)
+      match replica_s3_list_next(replica_is_read_only(st), job.listing.take_page(xml)) {
+        ReplicaS3ListNext::Halt => halt_s3_known_list(ctx, st, job)
+        ReplicaS3ListNext::Failed(e) => finish_s3_known_list(ctx, st, job, Some(e), now_ms)
+        ReplicaS3ListNext::Page(next) => {
+          job.token = Some(next)
+          request_s3_known_page(ctx, job, now_ms)
+        }
+        ReplicaS3ListNext::Done => finish_s3_known_list(ctx, st, job, None, now_ms)
+      }
+    }
+  }
+}
+
+fn replica_concat_list_body(parts : Array[Bytes], total : Int) -> Bytes {
+  if parts.length() == 1 {
+    return parts[0]
+  }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    for j in 0..<p.length() {
+      out[off + j] = p[j]
+    }
+    off = off + p.length()
+  }
+  out
+}
+
+/// Plan and send `ws`'s newest head to a claimed S3 target (the planning on the bulk worker, with the target's
+/// listed files when it has any).
+fn submit_s3_target_plan(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  tkey : String,
+  target : station_replica::NormalizedS3Target,
+  enc_key : Bytes,
+  now_ms : Int64,
+) -> Unit {
+  if !replica_s3_level_may_start(replica_is_read_only(st)) {
+    st.replica_runner.release_target_for_handover(ws, tkey, false)
+    return
+  }
+  let head = match st.replica_runner.latest_heads.get(ws) {
+    Some(h) => h
+    None => {
+      st.replica_runner.complete_target_err(ws, tkey, "no replica head to send", now_ms)
+      return
+    }
+  }
+  let head_key = replica_head_identity_key(head)
+  let head_json_raw = st.replica_runner.head_json_str_for(ws, head_key, head)
+  let ws_c = ws
+  let tkey_c = tkey
+  let head_key_c = head_key
+  let target_c = target
+  let enc_key_c = enc_key
+  let submitted = st.replica_runner.submit_target_plan(
+    ws,
+    tkey,
+    head,
+    head_key,
+    head_json_raw,
+    target.include_transcripts,
+    now_ms,
+    fn(plan_res : Result[ReplicaPlannedQueue, String]) -> Unit {
+      let cb_now = host_shim::now_ms()
+      if !replica_s3_level_may_start(replica_is_read_only(st)) {
+        // (a handover began while the plan was made: no PUT starts beside the next station)
+        st.replica_runner.release_target_for_handover(ws_c, tkey_c, false)
+        return
+      }
+      match plan_res {
+        Err(e) => st.replica_runner.complete_target_err(ws_c, tkey_c, e, cb_now)
+        Ok(plan) => {
+          let jid = st.replica_runner.alloc_job_id()
+          let job = ActiveS3UploadJob::{
+            job_id: jid,
+            ws: ws_c,
+            origin: ctx.station_key.id,
+            target: target_c,
+            enc_key: enc_key_c,
+            head_key: head_key_c,
+            plan: plan,
+            current_item: None,
+            in_flight_http: false,
+            sock_id: None,
+            ro_file: None,
+            mem_bytes: None,
+            plain_len: 0L,
+            offset: 0L,
+            sealer: None,
+            pending_frames: [],
+            sending_done: false,
+            resp_buf: Bytes::new(0),
+            http_status: 0,
+            waiting_pace: false,
+            pace_not_before_ms: cb_now,
+            deadline_ms: cb_now + REPLICA_S3_UPLOAD_TIMEOUT_MS,
+          }
+          st.replica_runner.active_s3_jobs.set(jid, job)
+          step_active_s3_upload_job(ctx, st, job, cb_now)
+        }
+      }
+    },
+    fallback_run=Some(fn(j : station_pool::Job) -> station_pool::Done {
+      ReplicaBulkWorker::new(ctx.data, ctx.sep).run(j)
+    }),
+    file_tag_key=st.replica_runner.s3_known_file_tag_key(ws, tkey, target.encryption_key),
+  )
+  if !submitted {
+    st.replica_runner.complete_target_err(ws, tkey, "replica bulk pool busy", now_ms)
+  }
+}
+
 fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, wall_ms : Int64) -> Unit {
   if replica_is_read_only(st) {
     return
@@ -3163,10 +3786,11 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       }
     }
 
-    // 1. S3 targets (planning offloaded to `station_pool` bulk worker)
+    // 1. S3 targets (listed once for `Known`, then planned on the `station_pool` bulk worker)
     for si in 0..<cfg.s3.length() {
       let target = cfg.s3[si]
       let tkey = "s3:" + target.id
+      st.replica_runner.s3_known_prepare(ws, tkey, station_replica::s3_known_fingerprint(target))
       if !st.replica_runner.try_claim_target(ws, tkey, head_key, false, now_ms) {
         continue
       }
@@ -3177,62 +3801,11 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
           continue
         }
       }
-      let head_json_raw = st.replica_runner.head_json_str_for(ws, head_key, head)
-      let ws_c = ws
-      let tkey_c = tkey
-      let head_key_c = head_key
-      let target_c = target
-      let enc_key_c = enc_key
-      let submitted = st.replica_runner.submit_target_plan(
-        ws,
-        tkey,
-        head,
-        head_key,
-        head_json_raw,
-        target.include_transcripts,
-        now_ms,
-        fn(plan_res : Result[ReplicaPlannedQueue, String]) -> Unit {
-          let cb_now = host_shim::now_ms()
-          match plan_res {
-            Err(e) => st.replica_runner.complete_target_err(ws_c, tkey_c, e, cb_now)
-            Ok(plan) => {
-              let jid = st.replica_runner.alloc_job_id()
-              let job = ActiveS3UploadJob::{
-                job_id: jid,
-                ws: ws_c,
-                origin: ctx.station_key.id,
-                target: target_c,
-                enc_key: enc_key_c,
-                head_key: head_key_c,
-                plan: plan,
-                current_item: None,
-                in_flight_http: false,
-                sock_id: None,
-                ro_file: None,
-                mem_bytes: None,
-                plain_len: 0L,
-                offset: 0L,
-                sealer: None,
-                pending_frames: [],
-                sending_done: false,
-                resp_buf: Bytes::new(0),
-                http_status: 0,
-                waiting_pace: false,
-                pace_not_before_ms: cb_now,
-                deadline_ms: cb_now + REPLICA_S3_UPLOAD_TIMEOUT_MS,
-              }
-              st.replica_runner.active_s3_jobs.set(jid, job)
-              step_active_s3_upload_job(ctx, st, job, cb_now)
-            }
-          }
-        },
-        fallback_run=Some(fn(j : station_pool::Job) -> station_pool::Done {
-          ReplicaBulkWorker::new(ctx.data, ctx.sep).run(j)
-        }),
-      )
-      if !submitted {
-        st.replica_runner.complete_target_err(ws, tkey, "replica bulk pool busy", now_ms)
+      if st.replica_runner.s3_known_wants_list(ws, tkey, now_ms) {
+        start_s3_known_list(ctx, st, ws, tkey, target, enc_key, now_ms)
+        continue
       }
+      submit_s3_target_plan(ctx, st, ws, tkey, target, enc_key, now_ms)
     }
 
     // 2. Peer keeper targets (with rendezvous fallback on offline peers; planning offloaded to bulk worker)
@@ -3354,6 +3927,17 @@ pub fn replica_daemon_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int
         pump_active_s3_upload_frame(ctx, st, job, now_ms)
       } else if !job.in_flight_http && now_ms >= job.pace_not_before_ms {
         step_active_s3_upload_job(ctx, st, job, now_ms)
+      }
+      None => ()
+    }
+  }
+
+  // 2b. A target listing that stopped answering gives nothing held; its level goes on (`places.ts` `Known`).
+  let list_ids = st.replica_runner.active_s3_lists.keys()
+  for i in 0..<list_ids.length() {
+    match st.replica_runner.active_s3_lists.get(list_ids[i]) {
+      Some(job) => if now_ms >= job.deadline_ms {
+        finish_s3_known_list(ctx, st, job, Some("S3 ListObjectsV2 timed out"), now_ms)
       }
       None => ()
     }
@@ -3553,6 +4137,10 @@ pub fn replica_daemon_handle_role_done(
   job_id : Int64,
   d : host_shim::ShellDone,
 ) -> Bool {
+  if kind == REPLICA_TOK_S3_LIST_OPEN || kind == REPLICA_TOK_S3_LIST_READ {
+    handle_s3_known_list_done(ctx, st, kind, job_id, d)
+    return true
+  }
   if kind != REPLICA_TOK_S3_PUT_OPEN && kind != REPLICA_TOK_S3_PUT_READ && kind != REPLICA_TOK_S3_PUT_WRITE {
     return false
   }
@@ -3621,6 +4209,7 @@ pub fn replica_daemon_handle_role_done(
           step_active_s3_upload_job(ctx, st, job, now_ms)
         } else {
           st.replica_runner.active_s3_jobs.remove(job_id)
+          st.replica_runner.s3_known_after_failure(job.ws, "s3:" + job.target.id)
           st.replica_runner.complete_target_err(job.ws, "s3:" + job.target.id, "S3 PUT HTTP " + status.to_string(), now_ms)
         }
       }
@@ -3865,6 +4454,45 @@ pub fn replica_daemon_wire_hooks(ctx : DaemonCtx, st : WholeRuntimeState) -> Uni
   })
 }
 
+let REPLICA_EXPORT_CLOSE_GRACE_MS : Int64 = 800L
+let REPLICA_PROC_KILL_WAIT_MS : Int64 = 500L
+let REPLICA_PROC_POLL_STEP_MS : Int64 = 10L
+
+/// Bounded wait for a spawned child process to exit, escalating to `SIGKILL` after `grace_ms`
+/// when `grace_ms > 0`, before closing its handle so SQLite/export file handles are released.
+/// Shutdown-only bounded wait (monotonic clock + `ctx.edge_hub.pump_one`, matching
+/// `managed_mcp.drain_kills_with_hub`: no busy-spin, bounded re-entrancy into `deferred_sys`).
+pub fn reap_child_proc_with(
+  is_alive : () -> Bool,
+  kill_hard : () -> Unit,
+  close_handle : () -> Unit,
+  now_ms : () -> Int64,
+  wait_step : (Int64) -> Unit,
+  grace_ms : Int64,
+  kill_wait_ms : Int64 = REPLICA_PROC_KILL_WAIT_MS,
+  poll_step_ms : Int64 = REPLICA_PROC_POLL_STEP_MS,
+) -> Bool {
+  if grace_ms > 0L {
+    // timer: bounded graceful wait for replica child exit on shutdown
+    let grace_deadline = now_ms() + grace_ms
+    while is_alive() && now_ms() < grace_deadline {
+      wait_step(poll_step_ms)
+    }
+  }
+  let mut killed = false
+  if is_alive() {
+    kill_hard()
+    killed = true
+    // timer: bounded post-SIGKILL exit confirmation wait for replica child
+    let kill_deadline = now_ms() + kill_wait_ms
+    while is_alive() && now_ms() < kill_deadline {
+      wait_step(poll_step_ms)
+    }
+  }
+  close_handle()
+  killed
+}
+
 pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   st.replica_runner.clear_bulk_submit()
   st.replica_runner.export_line_accum.reset()
@@ -3877,20 +4505,49 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
         ("now", base_codec::json_int64(host_shim::wall_ms())),
       ])
       let _ = p.write_stdin((base_codec::json_stringify(msg) + "\n").to_bytes())
-      let _ = p.kill(15, false)
-      let _ = p.close()
+      let _ = p.close_stdin()
+      let _ = p.kill(station_sys::SIG_TERM, false)
+      let _ = reap_child_proc_with(
+        fn() -> Bool { p.kill(station_sys::SIG_PROBE, false) == 0 },
+        fn() -> Unit { let _ = p.kill(station_sys::SIG_KILL, false) },
+        fn() -> Unit { let _ = p.close() },
+        host_shim::now_ms,
+        fn(ms : Int64) -> Unit { let _ = ctx.edge_hub.pump_one(ms) },
+        REPLICA_EXPORT_CLOSE_GRACE_MS,
+      )
       st.replica_runner.export_proc = None
       st.replica_runner.export_ev_id = 0L
     }
     None => ()
   }
+  let kill_procs : Array[station_sys::ChildProcess] = []
   for i in 0..<st.replica_runner.chat_reads_running.length() {
     match st.replica_runner.chat_reads_running[i].proc {
       Some(p) => {
-        let _ = p.kill(9, false)
-        let _ = p.close()
+        let _ = p.kill(station_sys::SIG_KILL, false)
+        kill_procs.push(p)
       }
       None => ()
+    }
+  }
+  if kill_procs.length() > 0 {
+    // timer: bounded post-SIGKILL exit confirmation wait for replica chat_read children
+    let kill_deadline = host_shim::now_ms() + REPLICA_PROC_KILL_WAIT_MS
+    while host_shim::now_ms() < kill_deadline {
+      let mut any_alive = false
+      for i in 0..<kill_procs.length() {
+        if kill_procs[i].kill(station_sys::SIG_PROBE, false) == 0 {
+          any_alive = true
+          break
+        }
+      }
+      if !any_alive {
+        break
+      }
+      let _ = ctx.edge_hub.pump_one(REPLICA_PROC_POLL_STEP_MS)
+    }
+    for i in 0..<kill_procs.length() {
+      let _ = kill_procs[i].close()
     }
   }
   st.replica_runner.chat_reads_running.clear()
@@ -3903,5 +4560,13 @@ pub fn replica_daemon_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit 
     }
   }
   st.replica_runner.active_s3_jobs.clear()
+  let list_ids = st.replica_runner.active_s3_lists.keys()
+  for i in 0..<list_ids.length() {
+    match st.replica_runner.active_s3_lists.get(list_ids[i]) {
+      Some(j) => close_s3_known_stream(ctx, j)
+      None => ()
+    }
+  }
+  st.replica_runner.active_s3_lists.clear()
   st.replica_runner.active_peer_jobs.clear()
 }

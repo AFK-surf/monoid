@@ -1,0 +1,716 @@
+// `WholeDaemonRuntime` loopback `/mcp` HTTP door (`whole_daemon_runtime.pion`): agent MCP, runner, Copilot and
+// managed MCP requests served on `mcp_srv`.
+
+import "base_codec"
+import "host_shim"
+import "http1"
+import "sql_db"
+import "station_api"
+import "station_connects"
+import "station_http"
+import "station_store"
+import "station_whole"
+
+fn WholeDaemonRuntime::handle_mcp_http(
+  self : WholeDaemonRuntime,
+  ctx : DaemonCtx,
+  core : station_whole::WholeCore,
+  connects : station_whole::ConnectsOsRuntime,
+  copilot_door : CopilotDoorState,
+  managed_mcp : station_whole::ManagedMcpRuntime,
+  mcp_defer_capture : station_whole::DeferredMcpCapture,
+  mcp_pending : station_whole::McpPendingTable,
+  mcp_srv : station_http::HttpServer,
+  remote_connects : Map[String, RemoteConnectRecord],
+  secret_runs : SecretRunManager,
+  req : station_http::HttpRequest,
+) -> station_http::HandlerAction {
+  if req.method == "GET" && req.path == "/healthz" {
+    return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok"))
+  }
+  if req.path.starts_with("/copilot-api/") {
+    return copilot_accept(ctx, core, mcp_srv, copilot_door, req)
+  }
+  if req.path == "/mcp" || req.path.starts_with("/mcp/") {
+    let req_body = req.body_text()
+    let host_hdr = req.header("host")
+    let origin_hdr = req.header("origin")
+    let auth_hdr = req.header("authorization")
+    // Wave 17E-4A: Non-blocking deferred dispatch for exposed managed MCP `tools/call`
+    // strictly AFTER ready + local-origin + Bearer auth + call-guard checks.
+    if core.ready && req.method == "POST" && req.path == "/mcp" {
+      if station_tools::check_local_origin(host_hdr, origin_hdr, [core.agents.config.mcp_port]).is_none() {
+        let bearer = station_tools::extract_bearer_token(auth_hdr)
+        let auth_sess = if bearer.length() > 0 { core.agents.resolve_token_ct(bearer) } else { None }
+        match auth_sess {
+          Some(session_key) => match base_codec::json_parse(req_body) {
+            base_codec::JsonParseResult::Ok(j) => {
+              let mname = match base_codec::json_get(j, "method") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              if mname == "tools/call" {
+                match (base_codec::json_get(j, "id"), base_codec::json_get(j, "params")) {
+                  (Some(rpc_id_v), Some(p)) => {
+                    let mut tname = match base_codec::json_get(p, "name") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => ""
+                    }
+                    let mut targs = match base_codec::json_get(p, "arguments") {
+                      Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
+                      _ => base_codec::json_obj([])
+                    }
+                    // Support `station_tool` indirect forwarding to exposed managed MCP tools.
+                    if tname == station_tools::INDIRECT_TOOL {
+                      match (base_codec::json_get(targs, "name"), base_codec::json_get(targs, "arguments")) {
+                        (Some(base_codec::Json::Str(inner_name)), Some(base_codec::Json::Obj(inner_args))) => {
+                          if managed_mcp.lookup_exposed_tool(inner_name).is_some() {
+                            tname = inner_name
+                            targs = base_codec::json_obj(inner_args)
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                    match managed_mcp.lookup_exposed_decl(tname) {
+                      Some(decl) => {
+                        let coerced_args = station_tools::typed_args(targs, decl.input_schema)
+                        let call_ctx = station_tools::CallContext::{
+                          session: session_key,
+                          unbound_reason: if core.agents.bound_to_workspace { None } else { Some(station_tools::UNBOUND_REFUSAL) },
+                        }
+                        match station_tools::check_call_guard(call_ctx, tname, true, coerced_args) {
+                          Some(refusal) => {
+                            let err_rpc = base_codec::json_obj([
+                              ("jsonrpc", base_codec::json_str("2.0")),
+                              ("id", rpc_id_v),
+                              ("result", base_codec::json_obj([
+                                ("isError", base_codec::json_bool(true)),
+                                ("content", base_codec::json_arr([
+                                  base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(refusal))]),
+                                ])),
+                              ])),
+                            ])
+                            return station_http::HandlerAction::Respond(
+                              station_http::HttpResponse::json(200, base_codec::json_stringify(err_rpc)),
+                            )
+                          }
+                          None => ()
+                        }
+                        let prev_h = core.agents.mcp.heard(session_key)
+                        core.agents.mcp.heard_by.set(session_key, prev_h + 1)
+                        match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None) {
+                          Ok(_) => return station_http::HandlerAction::Defer
+                          Err(err_reply) => {
+                            let c_arr : Array[base_codec::Json] = []
+                            for ci in 0..<err_reply.content.length() {
+                              c_arr.push(station_tools::content_item_to_json(err_reply.content[ci]))
+                            }
+                            let err_rpc = base_codec::json_obj([
+                              ("jsonrpc", base_codec::json_str("2.0")),
+                              ("id", rpc_id_v),
+                              ("result", base_codec::json_obj([
+                                ("isError", base_codec::json_bool(true)),
+                                ("content", base_codec::json_arr(c_arr)),
+                              ])),
+                            ])
+                            return station_http::HandlerAction::Respond(
+                              station_http::HttpResponse::json(200, base_codec::json_stringify(err_rpc)),
+                            )
+                          }
+                        }
+                      }
+                      None => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+    // Inspect `tools/call` for `chat_post` / `chat_state` so we can validate Feishu `reply_to`
+    // strictly AFTER ready + local-origin + Bearer auth (no unauthenticated probing oracle),
+    // and apply `#9052` Feishu status-card gating on turn state transitions.
+    let mut post_reply_to_opt : Option[String] = None
+    let mut post_kind_opt : Option[String] = None
+    let mut post_for_opt : Option[String] = None
+    let mut rpc_id_opt : Option[base_codec::Json] = None
+    let mut is_chat_post = false
+    let mut is_chat_state = false
+    let mut is_chat_create = false
+    let mut post_to_raw = ""
+    match base_codec::json_parse(req_body) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let mname = match base_codec::json_get(j, "method") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        if mname == "tools/call" {
+          rpc_id_opt = base_codec::json_get(j, "id")
+          match base_codec::json_get(j, "params") {
+            Some(p) => {
+              let tname = match base_codec::json_get(p, "name") {
+                Some(base_codec::Json::Str(s)) => s
+                _ => ""
+              }
+              if tname == "chat_create" {
+                is_chat_create = true
+              }
+              if tname == "chat_post" || tname == "chat_state" {
+                is_chat_post = tname == "chat_post"
+                is_chat_state = tname == "chat_state"
+                match base_codec::json_get(p, "arguments") {
+                  Some(a) => {
+                    match base_codec::json_get(a, "to") {
+                      Some(base_codec::Json::Str(s)) => post_to_raw = s.trim()
+                      _ => ()
+                    }
+                    match base_codec::json_get(a, "kind") {
+                      Some(base_codec::Json::Str(s)) => post_kind_opt = Some(s)
+                      _ => ()
+                    }
+                    match base_codec::json_get(a, "for") {
+                      Some(base_codec::Json::Str(s)) => post_for_opt = Some(s)
+                      _ => ()
+                    }
+                    match base_codec::json_get(a, "reply_to") {
+                      Some(base_codec::Json::Str(s)) => {
+                        let tr = s.trim()
+                        if tr.length() > 0 {
+                          post_reply_to_opt = Some(tr)
+                        }
+                      }
+                      _ => ()
+                    }
+                  }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    // Validate Feishu `reply_to` (#9045) ONLY AFTER `core.ready`, local-origin check, and
+    // Bearer token authentication so unauthenticated callers cannot probe thread/message ts.
+    if is_chat_post && core.ready {
+      match post_reply_to_opt {
+        Some(rt_ts) => {
+          let origin_ok = match origin_hdr {
+            Some(o) => o.trim().length() == 0
+            None => match host_hdr {
+              Some(h) => {
+                let hl = jscase::lower(h.trim())
+                hl == "127.0.0.1"
+                || hl.starts_with("127.0.0.1:")
+                || hl == "localhost"
+                || hl.starts_with("localhost:")
+                || hl == "[::1]"
+                || hl.starts_with("[::1]:")
+              }
+              None => true
+            }
+          }
+          let caller_sess_opt : Option[String] = if origin_ok {
+            match auth_hdr {
+              Some(ah) => {
+                let tr = ah.trim()
+                if tr.starts_with("Bearer ") || tr.starts_with("bearer ") {
+                  let tok = station_connects::str_slice(tr, 7, tr.to_bytes().length()).trim()
+                  core.agents.resolve_token_ct(tok)
+                } else {
+                  None
+                }
+              }
+              None => None
+            }
+          } else {
+            None
+          }
+          match caller_sess_opt {
+            Some(caller_sess) => match core.store.require_open() {
+              Ok(st_db) => {
+                let mut surf = ""
+                let mut exists_msg = false
+                let slash = station_connects::str_index_of(post_to_raw, "/", 0)
+                if slash > 0 {
+                  let ch = station_connects::str_slice(post_to_raw, 0, slash)
+                  let tts = station_connects::str_slice(post_to_raw, slash + 1, post_to_raw.to_bytes().length())
+                  // Align with TS `conversations.ts:105-110`: allow pointing to any existing Feishu
+                  // thread visible in the authenticated session's workspace (not only threads already joined).
+                  let caller_ws = match st_db.get_session(caller_sess) {
+                    Ok(Some(srow)) => match srow.ws {
+                      Some(w) => if w.length() > 0 { w } else { core.config.home_workspace }
+                      None => core.config.home_workspace
+                    }
+                    _ => core.config.home_workspace
+                  }
+                  match st_db.db.all(
+                    "SELECT id, surface FROM threads WHERE channel = ?1 AND thread_ts = ?2 ORDER BY CASE WHEN surface LIKE 'feishu:%' THEN 0 ELSE 1 END, id ASC LIMIT 10",
+                    [base_codec::json_str(ch), base_codec::json_str(tts)],
+                  ) {
+                    Ok(rows) => {
+                      for ri in 0..<rows.length() {
+                        let row = rows[ri]
+                        let tid = match row.get("id") {
+                          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                          _ => 0L
+                        }
+                        if tid <= 0L {
+                          continue
+                        }
+                        let vis = match station_whole::thread_visible_in_ws(
+                          st_db,
+                          tid,
+                          caller_ws,
+                          core.config.home_workspace,
+                        ) {
+                          Ok(v) => v
+                          Err(_) => false
+                        }
+                        if !vis {
+                          continue
+                        }
+                        surf = match row.get("surface") {
+                          Some(base_codec::Json::Str(s)) => s
+                          _ => ""
+                        }
+                        match st_db.db.first(
+                          "SELECT 1 AS ok FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
+                          [sql_db::int64_to_json(tid), base_codec::json_str(rt_ts)],
+                        ) {
+                          Ok(Some(_)) => exists_msg = true
+                          _ => ()
+                        }
+                        break
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+                match station_connects::feishu_validate_reply_to(surf, post_to_raw, rt_ts, exists_msg) {
+                  Ok(_) => ()
+                  Err(verr) => {
+                    let err_rpc = base_codec::json_obj([
+                      ("jsonrpc", base_codec::json_str("2.0")),
+                      (
+                        "id",
+                        match rpc_id_opt {
+                          Some(id_v) => id_v
+                          None => base_codec::json_null()
+                        },
+                      ),
+                      (
+                        "result",
+                        base_codec::json_obj([
+                          ("isError", base_codec::json_bool(true)),
+                          (
+                            "content",
+                            base_codec::json_arr([
+                              base_codec::json_obj([
+                                ("type", base_codec::json_str("text")),
+                                ("text", base_codec::json_str(verr)),
+                              ]),
+                            ]),
+                          ),
+                        ]),
+                      ),
+                    ])
+                    return station_http::HandlerAction::Respond(
+                      station_http::HttpResponse::json(200, base_codec::json_stringify(err_rpc)),
+                    )
+                  }
+                }
+              }
+              Err(_) => ()
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    // Unified `/mcp` gate (Wave 17E-1 + Wave 17E-2A): EVERY request (including `secret_run`,
+    // remote/system deferred calls, and `station_tool` forwarding) goes through
+    // `WholeCore::handle_mcp_http_or_defer` -> `McpServer::handle_or_defer`, guaranteeing identical
+    // HTTP method/path, `check_local_origin`, Bearer auth, notification 202 (no `id` -> no exec,
+    // no grant spend), `bump_heard`, `station_tool` unwrap, schema coercion, and `UNBOUND_REFUSAL`!
+    mcp_defer_capture.reset_for_request(req.conn_id, extract_mcp_rpc_id(req_body))
+    let this_station_name = match ctx.cloud.state {
+      Some(cs) => cs.name.trim()
+      None => ""
+    }
+    let mut mresp_opt : Option[station_whole::McpHttpResponse] = None
+    let deferred_mcp_tools = [
+      "secret_run",
+      "password_run",
+      "chat_state",
+      "job_start",
+      "job_list",
+      "job_log",
+      "job_stop",
+      "station_task",
+      "station_file",
+    ]
+    match core.handle_mcp_http_or_defer(
+      req.method,
+      req.path,
+      host_hdr,
+      origin_hdr,
+      auth_hdr,
+      req_body,
+      host_shim::wall_ms(),
+      deferred_mcp_tools,
+      station_name=this_station_name,
+    ) {
+      station_whole::McpHttpOrDefer::DeferredCall(sr_sess, sr_tool, sr_args, sr_rpc_id, ended_meta) => {
+        if sr_tool != "secret_run" && sr_tool != "password_run" {
+          match self.state_opt {
+            Some(st) => {
+              if !st.sessions_host.is_active() {
+                return station_http::HandlerAction::Respond(
+                  station_http::HttpResponse::json(503, "{\"error\":\"sessions host not ready or handing over\"}"),
+                )
+              }
+              return st.sessions_host.handle_deferred_mcp_tool(
+                ctx,
+                st,
+                req.conn_id,
+                sr_sess,
+                sr_tool,
+                sr_args,
+                sr_rpc_id,
+                ended_meta,
+              )
+            }
+            None => {
+              return station_http::HandlerAction::Respond(
+                station_http::HttpResponse::json(503, "{\"error\":\"sessions host not ready\"}"),
+              )
+            }
+          }
+        }
+        let now_m = host_shim::now_ms()
+        let wall_m = host_shim::wall_ms()
+        let prep_res = if sr_tool == "password_run" {
+          station_whole::prepare_password_run(
+            core.store,
+            sr_sess,
+            core.config.home_workspace,
+            sr_args,
+            wall_m,
+          )
+        } else {
+          station_whole::prepare_secret_run(
+            core.store,
+            sr_sess,
+            core.config.home_workspace,
+            core.config.station_id,
+            sr_args,
+            wall_m,
+            this_station_name=this_station_name,
+          )
+        }
+        match prep_res {
+          Ok(prep) => {
+            match secret_runs.start_run(ctx.mux_role, req.conn_id, sr_rpc_id, ended_meta, prep, now_m, wall_m) {
+              Ok(_) => return station_http::HandlerAction::Defer
+              Err(e) => {
+                // Settle the one-shot password grant on any pre-spawn failure (SSH key parse,
+                // private dir creation, base64/file write, etc.) so it is never left in-flight!
+                if sr_tool == "password_run" {
+                  core.store.passwords.keeper.finish_once(prep.grant_id)
+                }
+                let err_json = encode_mcp_tool_rpc_result(sr_rpc_id, e, true, ended_meta=ended_meta)
+                return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, err_json))
+              }
+            }
+          }
+          Err(e) => {
+            let err_json = encode_mcp_tool_rpc_result(sr_rpc_id, e, true, ended_meta=ended_meta)
+            return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, err_json))
+          }
+        }
+      }
+      station_whole::McpHttpOrDefer::Immediate(r) => {
+        match mcp_defer_capture.take_custom_immediate_body() {
+          Some(imm_body) => {
+            let _ = mcp_defer_capture.take_custom_deferred()
+            return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, imm_body))
+          }
+          None => ()
+        }
+        if mcp_defer_capture.take_custom_deferred() {
+          return station_http::HandlerAction::Defer
+        }
+        match mcp_defer_capture.take_pending() {
+          Some(intent) => {
+            mcp_pending.enqueue_start(intent)
+            return station_http::HandlerAction::Defer
+          }
+          None => mresp_opt = Some(r)
+        }
+      }
+    }
+    let mresp = match mresp_opt {
+      Some(r) => r
+      None => return station_http::HandlerAction::Respond(station_http::HttpResponse::json(500, "{\"error\":\"missing mcp response\"}"))
+    }
+    // Drain outbound Vault approval cards queued on non-`chat` surfaces (Slack/Feishu/Comma/Group)
+    // ONLY when the MCP call succeeded (HTTP 200 and not `isError`), using the exact committed target!
+    if core.store.pending_vault_connect_posts.length() > 0 {
+      let vposts : Array[station_whole::PendingVaultConnectPost] = []
+      for vi in 0..<core.store.pending_vault_connect_posts.length() {
+        vposts.push(core.store.pending_vault_connect_posts[vi])
+      }
+      core.store.pending_vault_connect_posts.clear()
+      let mcp_ok = mresp.status == 200 && match base_codec::json_parse(mresp.body) {
+        base_codec::JsonParseResult::Ok(rj) => match base_codec::json_get(rj, "result") {
+          Some(res_obj) => match base_codec::json_get(res_obj, "isError") {
+            Some(base_codec::Json::Bool(true)) => false
+            _ => true
+          }
+          None => false
+        }
+        _ => false
+      }
+      if mcp_ok {
+        for vi in 0..<vposts.length() {
+          let vp = vposts[vi]
+          let cid = vp.connect_id
+          if cid.length() > 0 {
+            if connects.has_connect(cid) {
+              let tref = station_connects::ThreadRef::new(vp.channel, vp.thread_ts, reply_to=None)
+              let pkey = vp.thread_id.to_string() + ":" + vp.n_seq.to_string()
+              match connects.send_message(cid, tref, vp.text, post_key=pkey, card=vp.card) {
+                Ok(_) => ()
+                Err(err_msg) => ctx.log("[vault.connect] post for " + vp.req_id + " via " + cid + " failed: " + err_msg)
+              }
+            } else {
+              match remote_connects.get(cid) {
+                Some(rec) => {
+                  let at_idx = station_connects::str_index_of(cid, "@", 0)
+                  let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
+                  let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+                  let ws_for = if vp.ws.length() > 0 { vp.ws } else { core.config.home_workspace }
+                  let call_req = build_connect_call_post_request(
+                    ws_for,
+                    raw_id,
+                    raw_origin,
+                    vp.channel,
+                    vp.thread_ts,
+                    None,
+                    vp.text,
+                    vp.card,
+                  )
+                  ctx.ask_peer_rpc(
+                    rec.station,
+                    ws_for,
+                    call_req,
+                    fn(res : Result[base_codec::Json, String]) -> Unit {
+                      match res {
+                        Ok(_) => ()
+                        Err(err_msg) => ctx.log("[vault.connect.call] remote post for " + vp.req_id + " to " + rec.station + " failed: " + err_msg)
+                      }
+                    },
+                  )
+                }
+                None => ctx.log("[vault.connect] unknown connect " + cid + " for request " + vp.req_id)
+              }
+            }
+          }
+        }
+      }
+    }
+    // Notify sessions-host on successful `/mcp` `chat_post` or `chat_create`.
+    if (is_chat_post || is_chat_create) && mresp.status == 200 {
+      match self.state_opt {
+        Some(st) => {
+          match base_codec::json_parse(mresp.body) {
+            base_codec::JsonParseResult::Ok(rj) => {
+              let is_err = match base_codec::json_get(rj, "result") {
+                Some(res_obj) => match base_codec::json_get(res_obj, "isError") {
+                  Some(base_codec::Json::Bool(true)) => true
+                  _ => false
+                }
+                None => true
+              }
+              if !is_err {
+                match base_codec::json_get(rj, "result") {
+                  Some(res_obj) => match base_codec::json_get(res_obj, "content") {
+                    Some(base_codec::Json::Arr(carr)) if carr.length() > 0 => {
+                      let ctxt = match base_codec::json_get(carr[0], "text") {
+                        Some(base_codec::Json::Str(s)) => s
+                        _ => ""
+                      }
+                      match base_codec::json_parse(ctxt) {
+                        base_codec::JsonParseResult::Ok(pj) => {
+                          let tid = match base_codec::json_get(pj, "thread") {
+                            Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                            _ => 0L
+                          }
+                          if tid > 0L {
+                            st.sessions_host.notify_thread_delivered(ctx, st, tid)
+                            st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
+                          }
+                          if is_chat_create {
+                            let skey = match base_codec::json_get(pj, "key") {
+                              Some(base_codec::Json::Str(s)) => s
+                              _ => ""
+                            }
+                            if skey.length() > 0 {
+                              st.sessions_host.notify_session_message(ctx, st, skey)
+                              st.replica_runner.record_session(skey, host_shim::now_ms())
+                            }
+                          }
+                        }
+                        _ => ()
+                      }
+                    }
+                    _ => ()
+                  }
+                  None => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    // Apply `#9052` Feishu status-card gating on successful `chat_post` / `chat_state`
+    // (outbound posts, files, and cards are delivered synchronously via `on_external_post`
+    // inside `chat_post` before SQLite commit).
+    if (is_chat_post || is_chat_state) && mresp.status == 200 && post_kind_opt is Some(_) {
+      match base_codec::json_parse(mresp.body) {
+        base_codec::JsonParseResult::Ok(rj) => {
+          let is_err = match base_codec::json_get(rj, "result") {
+            Some(res_obj) => match base_codec::json_get(res_obj, "isError") {
+              Some(base_codec::Json::Bool(true)) => true
+              _ => false
+            }
+            None => true
+          }
+          if !is_err {
+            match base_codec::json_get(rj, "result") {
+              Some(res_obj) => match base_codec::json_get(res_obj, "content") {
+                Some(base_codec::Json::Arr(carr)) => {
+                  if carr.length() > 0 {
+                    let ctxt = match base_codec::json_get(carr[0], "text") {
+                      Some(base_codec::Json::Str(s)) => s
+                      _ => ""
+                    }
+                    match base_codec::json_parse(ctxt) {
+                      base_codec::JsonParseResult::Ok(pj) => {
+                        let tid = match base_codec::json_get(pj, "thread") {
+                          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                          _ => 0L
+                        }
+                        if tid > 0L {
+                          match core.store.require_open() {
+                            Ok(st_db) => {
+                              match st_db.db.first(
+                                "SELECT t.surface AS surf, t.channel AS ch, t.thread_ts AS tts, ts.connect AS cid FROM threads t JOIN thread_sessions ts ON ts.thread = t.id WHERE t.id = ?1 AND ts.left_at IS NULL LIMIT 1",
+                                [sql_db::int64_to_json(tid)],
+                              ) {
+                                Ok(Some(row)) => {
+                                  let surf = match row.get("surf") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                                  let ch = match row.get("ch") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                                  let tts = match row.get("tts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                                  let cid = match row.get("cid") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                                  if cid.length() > 0 && surf.starts_with("feishu:") && connects.has_connect(cid) {
+                                    match post_kind_opt {
+                                      Some("waiting") => {
+                                        let st_txt = match post_for_opt {
+                                          Some(f) => f
+                                          None => ""
+                                        }
+                                        let _ = connects.feishu_apply_status_line(cid, ch + "/" + tts, st_txt, false)
+                                      }
+                                      Some("all_done") | Some("need_human") => {
+                                        let _ = connects.feishu_apply_status_line(cid, ch + "/" + tts, "", true)
+                                      }
+                                      _ => ()
+                                    }
+                                  }
+                                }
+                                _ => ()
+                              }
+                            }
+                            Err(_) => ()
+                          }
+                        }
+                      }
+                      _ => ()
+                    }
+                  }
+                }
+                _ => ()
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    let resp = station_http::HttpResponse::{
+      status: mresp.status,
+      reason: station_http::status_reason(mresp.status),
+      headers: [http1::Header::new("Content-Type", mresp.content_type)],
+      body: mresp.body.to_bytes(),
+      chunked: false,
+      close_after: false,
+    }
+    return station_http::HandlerAction::Respond(resp)
+  }
+  if req.method == "POST" && (req.path == "/job-notify" || req.path == "/jobs/notify") {
+    if !core.ready {
+      return station_http::HandlerAction::Respond(
+        station_api::json_error(503, "station is not ready"),
+      )
+    }
+    let auth = match req.header("authorization") {
+      Some(a) => a
+      None => ""
+    }
+    let now_w = host_shim::wall_ms()
+    let rep = core.agents.jobs.handle_notify(auth, req.body, now_w)
+    if rep.status == 200 {
+      let tok = if auth.starts_with("Bearer ") { auth.slice(7, auth.length()) } else { "" }
+      match (core.agents.jobs.token_to_job.get(tok), core.store.require_open()) {
+        (Some(jid), Ok(st_db)) => {
+          let _ = station_store::add_job_notice(st_db.db, jid, now_w, req.body_text().trim())
+        }
+        _ => ()
+      }
+    }
+    return station_http::HandlerAction::Respond(
+      station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)),
+    )
+  }
+  if req.method == "POST" && req.path == "/jobs/screen" {
+    if !core.ready {
+      return station_http::HandlerAction::Respond(
+        station_api::json_error(503, "station is not ready"),
+      )
+    }
+    let auth = match req.header("authorization") {
+      Some(a) => a
+      None => ""
+    }
+    let rep = core.agents.jobs.handle_screen(auth, req.body_text(), host_shim::wall_ms())
+    return station_http::HandlerAction::Respond(
+      station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)),
+    )
+  }
+  station_http::HandlerAction::Respond(station_http::HttpResponse::text(404, "not found"))
+}

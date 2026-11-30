@@ -685,3 +685,29 @@ test "adaptive liquid glass encodes negative slot 23 on translucent borderless k
   assert_true(rects[3][22] > 0.0)
   assert_true(rects[3][23] >= 0.0)
 }
+
+///|
+test "a glass drawn as its ground alone (Glass::ground) in adaptive liquid glass pauses adaptive ink as an opaque ground does" {
+  let t = @ui.Tester::tree(fn(root) {
+    root.box(fn(gl) {
+      gl
+      .width(Is(Some(160.0)))
+      .height(Is(Some(44.0)))
+      .radius(Is(22.0))
+      .glass(Is(Some(@ui.Glass::liquid(adaptive=true))))
+      |> ignore
+      gl.box(fn(lbl) { lbl.words(Is("Hi")) |> ignore }) |> ignore
+      gl.box(fn(bub) {
+        bub.width(Is(Some(60.0))).height(Is(Some(32.0))).radius(Is(16.0)).glass(Is(Some(@ui.Glass::ground(solid=0xEAE8E4FFL))))
+        |> ignore
+        bub.box(fn(w) { w.words(Is("Go")) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // ("Hi": 2 adaptive glyphs; "Go" on the opaque ground: plain)
+  assert_eq(t.adaptive_glyphs(), 2)
+  assert_eq(t.drawn_glass().length(), 1)
+}

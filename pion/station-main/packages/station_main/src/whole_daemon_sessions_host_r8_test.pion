@@ -630,6 +630,8 @@ test "w3-a2-r11: disposing one WaitInit codex handle never tears down shared hos
   }
   let handle_a = r8_int(open_a, "handle")
   let handle_b = r8_int(open_b, "handle")
+  r8_assert(sh_json_str(open_a, "profile") == "prof-wait", "node.open returns profile for codex handle A")
+  r8_assert(sh_json_str(open_b, "profile") == "prof-wait", "node.open returns profile for codex handle B")
   r8_assert(host.mounted_generations.length() == 2, "both WaitInit handles tracked in mounted_generations")
   r8_assert(host.threads.length() == 0 && host.pending_thread_opens.length() == 0, "neither has thread_id or open RPC yet")
   // Dispose A while host is still in WaitInit: shared host MUST NOT be torn down because B is still mounted!
@@ -690,14 +692,26 @@ test "w3-a2-r11: disposing one WaitInit codex handle never tears down shared hos
     },
   )
   r8_assert(settled_b == ["ok"] && persisted_b == ["thr-b"], "sibling B settled ok and persisted thr-b")
-  // Now dispose B (the last handle): shared host tears down cleanly and codex_open_generations is empty.
+  // Now dispose B (the last handle): shared host sends TERM, keeps runner_id claimed until exit -> done -> ended.
+  let b_disposed : Array[Bool] = [false]
   match actor_b.agents.get(handle_b) {
-    Some(sess_b) => (sess_b.dispose)(fn(_r) -> Unit { () })
+    Some(sess_b) => (sess_b.dispose)(fn(_r) -> Unit { b_disposed[0] = true })
     None => panic("missing handle_b")
   }
-  r8_assert(!bridge.codex_hosts.contains("prof-wait"), "host torn down once last handle disposed")
-  r8_assert(r6_count(wire.lines, "\"done\":") == 1, "done sent once last handle disposed")
+  r8_assert(!bridge.codex_hosts.contains("prof-wait"), "host unregistered once last handle disposed")
+  r8_assert(!b_disposed[0], "dispose waits for runner exit+ended before resolving")
+  r8_assert(bridge.claimed_runner_ids.contains("codex-prof-wait"), "runner_id stays claimed while dying")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + host.proc_n.to_string() + ",\"name\":\"TERM\"}") == 1, "TERM sent on dispose")
+  r8_assert(r6_count(wire.lines, "\"done\":") == 0, "done withheld until child exits")
   r8_assert(bridge.codex_open_generations.length() == 0, "codex_open_generations cleaned up with zero leaks")
+  // Child exits -> worker sends exit -> host posts done; runner exits -> worker sends ended -> dispose resolves.
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("exit", base_codec::json_int(host.proc_n))]), body: None })
+  r8_assert(r6_count(wire.lines, "{\"done\":" + host.proc_n.to_string() + "}") == 1, "done sent after exit")
+  r8_assert(!b_disposed[0] && bridge.claimed_runner_ids.contains("codex-prof-wait"), "still waiting on ended")
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("ended", base_codec::json_int(host.proc_n))]), body: None })
+  r8_assert(b_disposed[0], "dispose resolved on ended")
+  r8_assert(!bridge.claimed_runner_ids.contains("codex-prof-wait"), "runner_id unclaimed on ended")
+  r8_assert(!b.agents.sessions.contains(host.proc_n), "host forgotten on ended")
 }
 
 test "w3-a2-r11: codex host attach carries initial keep (0 and 4096) atomically and quarantine syncs keep before route(false)" {
@@ -965,4 +979,482 @@ test "w3-a2-r12: failed !fresh_open codex mount leaves zero residual threads, th
   r8_assert(!host.turn_from.contains("thr-fail-2"), "no residual host.turn_from on route fail")
   r8_assert(!bridge.codex_actor_host.contains("chat:cx-fail-2"), "no residual codex_actor_host on route fail")
   r8_assert(host.mounted_generations.length() == 0 && bridge.codex_open_generations.length() == 0, "zero generation leaks on route fail")
+}
+
+test "w3-d: a shared codex host left idle by a dispose during handover_freezing is stopped when the handover unwinds to Ready; a host still mounted lives on" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let actor_a = r6_actor(bridge, b, "chat:cx-idle-a")
+  let _actor_c = r6_actor(bridge, b, "chat:cx-busy-c")
+  let host_p = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-idle",
+    "prof-idle",
+    "codex-prof-idle",
+    "/tmp/w3d-idle.sock",
+    4351,
+    4350,
+    4351,
+    1700000000000L,
+    fresh_init=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  let host_q = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-busy",
+    "prof-busy",
+    "codex-prof-busy",
+    "/tmp/w3d-busy.sock",
+    4361,
+    4360,
+    4361,
+    1700000000000L,
+    fresh_init=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  let open_a = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host_p,
+    "chat:cx-idle-a",
+    "",
+    fresh_open=true,
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  let _open_c = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host_q,
+    "chat:cx-busy-c",
+    "",
+    fresh_open=true,
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  r8_assert(bridge.claimed_runner_ids.contains("codex-prof-idle"), "idle host's runner claimed")
+  bridge.handover_freezing = true
+  bridge.ho_retiring = false
+  bridge.ho_actors_closed = false
+  bridge.phase = SessionsHostPhase::HandoverCollecting
+  // A, the last handle on profile `prof-idle`, closes during the freeze: `dispose` leaves the host to the coordinator.
+  match actor_a.agents.get(r8_int(open_a, "handle")) {
+    Some(sess_a) => (sess_a.dispose)(fn(_r) -> Unit { () })
+    None => panic("missing handle_a")
+  }
+  r8_assert(codex_host_is_idle(host_p), "profile prof-idle's host has nothing left on it")
+  r8_assert(bridge.codex_hosts.contains("prof-idle"), "freeze keeps the idle host registered")
+  r8_assert(r6_count(wire.lines, "\"done\":") == 0, "no done sent during the freeze")
+  // Another profile times out: the handover unwinds and serves on.
+  let unwound = bridge.unwind_handover("actor snapshots timed out")
+  r8_assert(unwound is HandoverResult::AbortedKeepServing(_), "handover aborted, serving on")
+  r8_assert(bridge.phase is SessionsHostPhase::Ready && !bridge.handover_freezing, "back in Ready")
+  r8_assert(!bridge.codex_hosts.contains("prof-idle"), "idle host unregistered on unwind")
+  let sig_p = "{\"signal\":" + host_p.proc_n.to_string() + ",\"name\":\"TERM\"}"
+  let done_p = "{\"done\":" + host_p.proc_n.to_string() + "}"
+  r8_assert(r6_count(wire.lines, sig_p) == 1, "idle host told TERM once (runner signal name)")
+  r8_assert(r6_count(wire.lines, done_p) == 0, "done waits for child exit")
+  r8_assert(bridge.claimed_runner_ids.contains("codex-prof-idle"), "idle host's runner stays claimed until ended")
+  r8_assert(r6_count(wire.lines, "SIGTERM") == 0, "no signal name the runner refuses")
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("exit", base_codec::json_int(host_p.proc_n))]), body: None })
+  r8_assert(r6_count(wire.lines, done_p) == 1, "idle host done once after exit")
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("ended", base_codec::json_int(host_p.proc_n))]), body: None })
+  r8_assert(!bridge.claimed_runner_ids.contains("codex-prof-idle"), "idle host's runner unclaimed on ended")
+  r8_assert(!b.agents.sessions.contains(host_p.proc_n), "idle host forgotten on ended")
+  // Profile `prof-busy` still has C mounted: its host lives on untouched.
+  r8_assert(bridge.codex_hosts.contains("prof-busy") && host_q.mounted_generations.length() == 1, "busy host kept")
+  r8_assert(bridge.claimed_runner_ids.contains("codex-prof-busy"), "busy host's runner stays claimed")
+  r8_assert(b.agents.sessions.contains(host_q.proc_n), "busy host still attached")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + host_q.proc_n.to_string() + "}") == 0, "busy host not done")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + host_q.proc_n.to_string() + ",") == 0, "busy host never signalled")
+  // A second unwind (nothing idle left) stops nothing more.
+  r8_assert(bridge.reclaim_idle_codex_hosts() == 0, "nothing left to reclaim")
+}
+
+test "w3-d: an idle draining codex host is reclaimed on unwind; a retiring unwind (Stopped) reclaims nothing" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let host_d = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-drain",
+    "prof-drain",
+    "codex-prof-drain",
+    "/tmp/w3d-drain.sock",
+    4371,
+    4370,
+    4371,
+    1700000000000L,
+    draining=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  r8_assert(bridge.codex_draining_hosts.contains("codex-prof-drain"), "draining host registered by runner")
+  // Retiring: the next station takes the processes; nothing is stopped here.
+  bridge.handover_freezing = true
+  bridge.ho_retiring = true
+  let retired = bridge.unwind_handover("launcher already handed the entrances over")
+  r8_assert(retired is HandoverResult::FailedRetire(_), "retiring unwind fails over")
+  r8_assert(bridge.codex_draining_hosts.contains("codex-prof-drain"), "retiring unwind leaves the host to the next station")
+  r8_assert(r6_count(wire.lines, "\"done\":") == 0, "nothing done on a retiring unwind")
+  // Serving on: the idle draining host is stopped.
+  bridge.handover_freezing = true
+  bridge.ho_retiring = false
+  bridge.ho_actors_closed = false
+  let unwound = bridge.unwind_handover("actor snapshots timed out")
+  r8_assert(unwound is HandoverResult::AbortedKeepServing(_), "serving on")
+  r8_assert(!bridge.codex_draining_hosts.contains("codex-prof-drain"), "idle draining host unregistered")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + host_d.proc_n.to_string() + ",\"name\":\"TERM\"}") == 1, "idle draining host told TERM")
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("exit", base_codec::json_int(host_d.proc_n))]), body: None })
+  r8_assert(r6_count(wire.lines, "{\"done\":" + host_d.proc_n.to_string() + "}") == 1, "idle draining host done once after exit")
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("ended", base_codec::json_int(host_d.proc_n))]), body: None })
+  r8_assert(!b.agents.sessions.contains(host_d.proc_n), "idle draining host forgotten on ended")
+}
+
+test "w3-d: runner signal names are the runner's own and a stop never ends a resident runner by itself" {
+  // `station/native/runner/src/main.rs` accepts exactly `TERM`, `KILL`, `INT`.
+  r8_assert(RUNNER_SIGNAL_TERM == "TERM" && RUNNER_SIGNAL_KILL == "KILL" && RUNNER_SIGNAL_INT == "INT", "runner names")
+  // Codex app-server: interrupt only, whatever was asked before.
+  r8_assert(plan_runner_abort(true, false, true, true) is RunnerAbortPlan::InterruptOnly, "codex first stop")
+  r8_assert(plan_runner_abort(true, true, true, true) is RunnerAbortPlan::InterruptOnly, "codex second stop")
+  // First stop of an own-process runtime: its own cancel, no signal; INT only without a protocol cancel.
+  r8_assert(plan_runner_abort(false, false, true, true) is RunnerAbortPlan::CancelAndArm(false), "claude/acp/pi first stop")
+  r8_assert(plan_runner_abort(false, false, true, false) is RunnerAbortPlan::CancelAndArm(true), "no protocol cancel: INT")
+  // Asked again while that turn still runs: end the process; once it ended, a new stop is a first stop again.
+  r8_assert(plan_runner_abort(false, true, true, true) is RunnerAbortPlan::EndProcess, "second stop ends the process")
+  r8_assert(plan_runner_abort(false, false, false, true) is RunnerAbortPlan::CancelAndArm(false), "no running turn: no kill")
+  // The grace and the TERM->KILL gap are Node's.
+  r8_assert(station_drivers::STOP_GRACE_MS == 30000L && station_drivers::KILL_GRACE_MS == 5000L, "Node graces")
+}
+
+test "w3-d R2: a first stop keeps the turn busy and signals nothing; a second stop of that turn sends TERM and arms KILL" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let stop = RunnerStop::new(41)
+  let turn : Array[Option[String]] = [Some("turn-1")]
+  let cur = fn() -> Option[String] { turn[0] }
+  let cancel = "{\"type\":\"control_request\",\"request_id\":\"int-1\",\"request\":{\"subtype\":\"interrupt\"}}\n"
+  // First stop: aborting + cancel, no signal, busy unchanged, grace armed.
+  match bridge.abort_hosted_runner(stop, 7, false, cancel, true, "claude chat:s1", cur, 1000L) {
+    Ok(busy) => r8_assert(busy, "first stop keeps the turn busy")
+    Err(e) => panic(e)
+  }
+  r8_assert(r6_count(wire.lines, "{\"aborting\":7}") == 1, "program told aborting")
+  r8_assert(r6_count(wire.lines, "\"write\":7") == 1, "runtime's own cancel written")
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "first stop signals nothing")
+  match bridge.pending_stop_kills.get(41) {
+    Some(sk) => r8_assert(sk.deadline_ms == 1000L + station_drivers::STOP_GRACE_MS, "STOP_GRACE_MS armed")
+    None => panic("grace not armed")
+  }
+  r8_assert(bridge.sweep_stop_kills(1000L + station_drivers::STOP_GRACE_MS - 1L) == 0, "grace not yet over")
+  // Second stop while that turn still runs: TERM now, KILL after KILL_GRACE_MS.
+  match bridge.abort_hosted_runner(stop, 7, false, cancel, true, "claude chat:s1", cur, 2000L) {
+    Ok(busy) => r8_assert(busy, "second stop keeps busy")
+    Err(e) => panic(e)
+  }
+  r8_assert(r6_count(wire.lines, "{\"signal\":7,\"name\":\"TERM\"}") == 1, "second stop sends TERM")
+  match bridge.pending_stop_kills.get(41) {
+    Some(sk) => r8_assert(sk.deadline_ms == 2000L + station_drivers::KILL_GRACE_MS, "KILL_GRACE_MS armed")
+    None => panic("KILL not armed")
+  }
+  // A third stop does not signal again.
+  let _ = bridge.abort_hosted_runner(stop, 7, false, cancel, true, "claude chat:s1", cur, 2500L)
+  r8_assert(r6_count(wire.lines, "\"name\":\"TERM\"") == 1, "TERM sent once")
+  r8_assert(bridge.sweep_stop_kills(2000L + station_drivers::KILL_GRACE_MS) == 1, "KILL grace ran out")
+  r8_assert(r6_count(wire.lines, "{\"signal\":7,\"name\":\"KILL\"}") == 1, "KILL after grace")
+  r8_assert(bridge.pending_stop_kills.length() == 0, "nothing left pending")
+  r8_assert(r6_count(wire.lines, "SIGTERM") == 0, "no name the runner refuses")
+}
+
+test "w3-d R2: a stop's grace ends the process only while that same turn runs; codex is interrupt-only" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let stop = RunnerStop::new(42)
+  let turn : Array[Option[String]] = [Some("turn-a")]
+  let cur = fn() -> Option[String] { turn[0] }
+  let _ = bridge.abort_hosted_runner(stop, 8, false, "cancel\n", true, "pi chat:s2", cur, 0L)
+  // The turn ended and a new one started before the grace ran out: no kill.
+  turn[0] = Some("turn-b")
+  r8_assert(bridge.sweep_stop_kills(station_drivers::STOP_GRACE_MS) == 1, "grace ran")
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "new turn never killed")
+  // A stop of the new turn is a first stop again.
+  let _ = bridge.abort_hosted_runner(stop, 8, false, "cancel\n", true, "pi chat:s2", cur, 100L)
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "first stop of the new turn signals nothing")
+  r8_assert(bridge.sweep_stop_kills(100L + station_drivers::STOP_GRACE_MS) == 1, "its grace ran out")
+  r8_assert(r6_count(wire.lines, "{\"signal\":8,\"name\":\"TERM\"}") == 1, "turn that did not stop: TERM")
+  // Codex: interrupt only, twice, no signal, no grace.
+  let cstop = RunnerStop::new(43)
+  let _ = bridge.abort_hosted_runner(cstop, 9, true, "interrupt\n", true, "codex chat:s3", cur, 0L)
+  let _ = bridge.abort_hosted_runner(cstop, 9, true, "interrupt\n", true, "codex chat:s3", cur, 1L)
+  r8_assert(r6_count(wire.lines, "{\"signal\":9") == 0 && !bridge.pending_stop_kills.contains(43), "codex never signalled")
+  r8_assert(r6_count(wire.lines, "{\"write\":9") == 2, "codex interrupted on each stop")
+  // No protocol cancel: INT on first stop.
+  let istop = RunnerStop::new(44)
+  let _ = bridge.abort_hosted_runner(istop, 10, false, "", true, "x chat:s4", cur, 0L)
+  r8_assert(r6_count(wire.lines, "{\"signal\":10,\"name\":\"INT\"}") == 1, "INT without a protocol cancel")
+}
+
+test "w3-d R2: no stop deadline runs during a freeze or once Stopped; FailedRetire and fail-stop paths drop them" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let stop = RunnerStop::new(51)
+  let cur = fn() -> Option[String] { Some("turn-x") }
+  let _ = bridge.abort_hosted_runner(stop, 11, false, "cancel\n", true, "claude chat:r", cur, 0L)
+  r8_assert(bridge.pending_stop_kills.contains(51), "grace armed")
+  bridge.handover_freezing = true
+  r8_assert(bridge.sweep_stop_kills(station_drivers::STOP_GRACE_MS * 2L) == 0, "frozen: nothing runs")
+  // Second stop during the freeze: never ends a process held for the next station.
+  r8_assert(!bridge.end_hosted_runner(stop, 11, "asked to stop again", "claude chat:r", 1L), "no kill while frozen")
+  // The handover fails over (retiring): every deadline is dropped.
+  bridge.ho_retiring = true
+  let res = bridge.unwind_handover("launcher already handed over")
+  r8_assert(res is HandoverResult::FailedRetire(_), "retiring unwind")
+  r8_assert(bridge.pending_stop_kills.length() == 0, "FailedRetire drops every stop deadline")
+  // Stopped: even a fresh deadline never runs, and no process is ended.
+  bridge.pending_stop_kills.set(52, PendingHandshake::{ deadline_ms: 0L, on_timeout: fn() -> Unit { panic("ran after Stopped") } })
+  r8_assert(bridge.sweep_stop_kills(station_drivers::STOP_GRACE_MS * 3L) == 0, "Stopped: nothing runs")
+  r8_assert(!bridge.end_hosted_runner(RunnerStop::new(53), 11, "x", "claude chat:r", 1L), "Stopped: no kill")
+  r8_assert(r6_count(wire.lines, "\"signal\":") == 0, "no signal at all")
+  // The stop being over (process left/ended, handle closed) drops its deadline.
+  bridge.pending_stop_kills.clear()
+  bridge.phase = SessionsHostPhase::Ready
+  bridge.handover_freezing = false
+  let s2 = RunnerStop::new(54)
+  let _ = bridge.abort_hosted_runner(s2, 12, false, "cancel\n", true, "claude chat:r2", cur, 0L)
+  r8_assert(bridge.pending_stop_kills.contains(54), "armed")
+  bridge.runner_stop_clear(s2)
+  r8_assert(!bridge.pending_stop_kills.contains(54) && s2.turn is None, "cleared on left/ended/exit/dispose")
+}
+
+test "dispose awaits exit -> done -> ended while holding claimed_runner_ids (prevents node.open re-adoption race)" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let proc = b.agents.new_process("/tmp/disp-1.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  r8_assert(b.agents.attach(proc), "attach proc")
+  let rid = "claude-disp-1"
+  bridge.claimed_runner_ids.set(rid, true)
+  let _ = bridge.track_runner_dispose(proc.n, rid)
+  let settled : Array[Int] = [0]
+  bridge.dispose_hosted_runner(proc.n, rid, 1000L, fn() -> Unit { settled[0] = settled[0] + 1 })
+  // Immediately after dispose: TERM sent, done NOT sent, runner_id STILL claimed, callback NOT yet invoked.
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + proc.n.to_string() + ",\"name\":\"TERM\"}") == 1, "TERM sent")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + proc.n.to_string() + "}") == 0, "done withheld before exit")
+  r8_assert(bridge.claimed_runner_ids.contains(rid), "runner_id stays claimed during teardown")
+  r8_assert(b.agents.sessions.contains(proc.n), "proc stays attached until ended")
+  r8_assert(settled[0] == 0, "dispose callback withheld until ended")
+  // Child exits -> host sends done, still holding claimed_runner_ids until runner socket closes (`ended`).
+  bridge.on_runner_dispose_exit(proc.n, 1050L)
+  r8_assert(r6_count(wire.lines, "{\"done\":" + proc.n.to_string() + "}") == 1, "done posted on exit")
+  r8_assert(bridge.claimed_runner_ids.contains(rid), "runner_id still claimed until ended")
+  r8_assert(settled[0] == 0, "dispose callback still withheld until ended")
+  // Runner unlinks .sock/.json and exits -> worker emits `ended` -> claim released, proc forgotten, callback fired once.
+  bridge.on_runner_dispose_ended(proc.n)
+  r8_assert(!bridge.claimed_runner_ids.contains(rid), "runner_id released on ended")
+  r8_assert(!b.agents.sessions.contains(proc.n), "proc forgotten on ended")
+  r8_assert(settled[0] == 1, "dispose callback fired exactly once")
+  r8_assert(bridge.active_disposes.length() == 0 && bridge.pending_dispose_timers.length() == 0, "no leaked dispose state")
+  // Duplicate ended or dispose after ended is a safe no-op / resolves immediately.
+  bridge.on_runner_dispose_ended(proc.n)
+  bridge.dispose_hosted_runner(proc.n, rid, 1100L, fn() -> Unit { settled[0] = settled[0] + 1 })
+  r8_assert(settled[0] == 2, "post-ended dispose resolves immediately")
+}
+
+test "dispose escalates TERM -> KILL -> done -> bounded end fallback when child ignores signals" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let proc = b.agents.new_process("/tmp/disp-stuck.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  r8_assert(b.agents.attach(proc), "attach stuck proc")
+  let rid = "claude-disp-stuck"
+  bridge.claimed_runner_ids.set(rid, true)
+  let _ = bridge.track_runner_dispose(proc.n, rid)
+  let settled : Array[Int] = [0]
+  bridge.dispose_hosted_runner(proc.n, rid, 2000L, fn() -> Unit { settled[0] = settled[0] + 1 })
+  r8_assert(r6_count(wire.lines, "\"name\":\"TERM\"") == 1, "TERM sent")
+  // Before KILL_GRACE_MS: no KILL yet.
+  r8_assert(bridge.sweep_dispose_timers(2000L + station_drivers::KILL_GRACE_MS - 1L) == 0, "not due before KILL_GRACE_MS")
+  r8_assert(r6_count(wire.lines, "\"name\":\"KILL\"") == 0, "no KILL yet")
+  // At KILL_GRACE_MS: escalates to KILL.
+  let kill_at = 2000L + station_drivers::KILL_GRACE_MS
+  r8_assert(bridge.sweep_dispose_timers(kill_at) == 1, "KILL grace fired")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + proc.n.to_string() + ",\"name\":\"KILL\"}") == 1, "KILL sent")
+  r8_assert(r6_count(wire.lines, "\"done\":") == 0 && settled[0] == 0, "still waiting after KILL")
+  // At KILL + RUNNER_DISPOSE_KILL_WAIT_MS: posts done even if exit never arrived.
+  let done_at = kill_at + RUNNER_DISPOSE_KILL_WAIT_MS
+  r8_assert(bridge.sweep_dispose_timers(done_at) == 1, "post-KILL wait fired")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + proc.n.to_string() + "}") == 1, "done sent on fallback")
+  r8_assert(settled[0] == 0 && bridge.claimed_runner_ids.contains(rid), "still waiting bounded end fallback")
+  // At done + RUNNER_DISPOSE_END_WAIT_MS: settles fail-open so actor never deadlocks.
+  let end_at = done_at + RUNNER_DISPOSE_END_WAIT_MS
+  r8_assert(bridge.sweep_dispose_timers(end_at) == 1, "end fallback fired")
+  r8_assert(settled[0] == 1, "settled on bounded fallback")
+  r8_assert(!bridge.claimed_runner_ids.contains(rid) && !b.agents.sessions.contains(proc.n), "fully cleaned up")
+  r8_assert(bridge.active_disposes.length() == 0 && bridge.pending_dispose_timers.length() == 0, "tables empty")
+}
+
+test "dispose after natural exit skips TERM/double-done; ownership guard protects newer proc_n; clear_pending_disposes settles on Stopped" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  // 1. Natural exit fires BEFORE dispose -> sends done right away; dispose arriving before ended waits without TERM or 2nd done.
+  let p1 = b.agents.new_process("/tmp/disp-nat.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  r8_assert(b.agents.attach(p1), "attach p1")
+  bridge.claimed_runner_ids.set("claude-nat", true)
+  let _ = bridge.track_runner_dispose(p1.n, "claude-nat")
+  bridge.on_runner_dispose_exit(p1.n, 100L)
+  r8_assert(r6_count(wire.lines, "{\"done\":" + p1.n.to_string() + "}") == 1, "natural exit posts done")
+  r8_assert(bridge.claimed_runner_ids.contains("claude-nat"), "claim held until ended")
+  let s1 : Array[Int] = [0]
+  bridge.dispose_hosted_runner(p1.n, "claude-nat", 110L, fn() -> Unit { s1[0] = s1[0] + 1 })
+  r8_assert(r6_count(wire.lines, "\"name\":\"TERM\"") == 0, "no TERM after child already exited")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + p1.n.to_string() + "}") == 1, "no duplicate done")
+  r8_assert(s1[0] == 0, "waits for ended")
+  bridge.on_runner_dispose_ended(p1.n)
+  r8_assert(s1[0] == 1 && !bridge.claimed_runner_ids.contains("claude-nat"), "settled and unclaimed on ended")
+  // 2. Newer proc_n sharing the same runner_id: old proc_n's ended MUST NOT unclaim the newer proc_n!
+  let p_old = b.agents.new_process("/tmp/disp-dup.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let p_new = b.agents.new_process("/tmp/disp-dup.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  r8_assert(b.agents.attach(p_old) && b.agents.attach(p_new), "attach dup pair")
+  bridge.claimed_runner_ids.set("claude-dup", true)
+  let _ = bridge.track_runner_dispose(p_old.n, "claude-dup")
+  let _ = bridge.track_runner_dispose(p_new.n, "claude-dup")
+  bridge.on_runner_dispose_ended(p_old.n)
+  r8_assert(bridge.claimed_runner_ids.contains("claude-dup"), "newer proc_n keeps runner_id claimed")
+  bridge.on_runner_dispose_ended(p_new.n)
+  r8_assert(!bridge.claimed_runner_ids.contains("claude-dup"), "released once last proc_n ends")
+  // 3. clear_pending_disposes on Stopped settles callback without sending signals.
+  let p3 = b.agents.new_process("/tmp/disp-stop.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  r8_assert(b.agents.attach(p3), "attach p3")
+  let _ = bridge.track_runner_dispose(p3.n, "claude-stop")
+  let s3 : Array[Int] = [0]
+  bridge.dispose_hosted_runner(p3.n, "claude-stop", 500L, fn() -> Unit { s3[0] = s3[0] + 1 })
+  bridge.phase = SessionsHostPhase::Stopped
+  bridge.clear_pending_disposes()
+  r8_assert(s3[0] == 1, "clear_pending_disposes settles awaiting callback")
+  r8_assert(bridge.active_disposes.length() == 0 && bridge.pending_dispose_timers.length() == 0, "cleared on Stopped")
+}
+
+test "dispose R2: clear_pending_disposes(flush_disposing=true) sends KILL+done only to disposing runners, never live ones" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let p_live = b.agents.new_process("/tmp/disp-live.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let p_dying = b.agents.new_process("/tmp/disp-dying.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let p_exited = b.agents.new_process("/tmp/disp-exited.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  r8_assert(b.agents.attach(p_live) && b.agents.attach(p_dying) && b.agents.attach(p_exited), "attach trio")
+  let _ = bridge.track_runner_dispose(p_live.n, "claude-live")
+  let _ = bridge.track_runner_dispose(p_dying.n, "claude-dying")
+  let _ = bridge.track_runner_dispose(p_exited.n, "claude-exited")
+  let settled : Array[Int] = [0]
+  // p_dying is mid-dispose (TERM sent, no exit yet); p_exited already had child_exited+done_posted; p_live is NOT disposing.
+  bridge.dispose_hosted_runner(p_dying.n, "claude-dying", 1000L, fn() -> Unit { settled[0] = settled[0] + 1 })
+  bridge.on_runner_dispose_exit(p_exited.n, 1000L)
+  bridge.dispose_hosted_runner(p_exited.n, "claude-exited", 1010L, fn() -> Unit { settled[0] = settled[0] + 1 })
+  bridge.clear_pending_disposes(flush_disposing=true)
+  r8_assert(settled[0] == 2, "both disposing callbacks settled")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + p_dying.n.to_string() + ",\"name\":\"KILL\"}") == 1, "dying runner got KILL")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + p_dying.n.to_string() + "}") == 1, "dying runner got done")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + p_exited.n.to_string() + ",\"name\":\"KILL\"}") == 0, "already-exited runner skips KILL")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + p_exited.n.to_string() + "}") == 1, "already-exited runner gets no duplicate done")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + p_live.n.to_string() + ",") == 0, "live runner gets ZERO signals")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + p_live.n.to_string() + "}") == 0, "live runner gets ZERO done")
+}
+
+test "dispose R2: acquire_existing_codex_host_with uses monotonic now_fn (never wall clock) and evicts dead host active_disposes" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let mono : Array[Int64] = [5000L]
+  let huge_wall = fn() -> Int64 { 1796000000000L }
+  let host1 = match bridge.acquire_existing_codex_host_with(
+    "prof-mono",
+    "",
+    fn() -> Array[station_drivers::RunnerInfo] { [r6_runner("codex-prof-mono")] },
+    fn(_h : CodexSharedHost) -> Bool { true },
+    r6_select,
+    r6_birth,
+    huge_wall,
+    now_fn=Some(fn() -> Int64 { mono[0] }),
+  ) {
+    Ok(Some(h)) => h
+    _ => panic("expected disk adopt host1")
+  }
+  // Trigger exit frame without ended: deadline MUST be armed on monotonic 5000L + RUNNER_DISPOSE_END_WAIT_MS, NOT 1.79e12!
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("exit", base_codec::json_int(host1.proc_n))]), body: None })
+  r8_assert(r6_count(wire.lines, "{\"done\":" + host1.proc_n.to_string() + "}") == 1, "done sent on exit")
+  r8_assert(bridge.claimed_runner_ids.contains("codex-prof-mono"), "still claimed before end wait")
+  r8_assert(bridge.sweep_dispose_timers(5000L + RUNNER_DISPOSE_END_WAIT_MS - 1L) == 0, "not due 1ms early")
+  r8_assert(bridge.sweep_dispose_timers(5000L + RUNNER_DISPOSE_END_WAIT_MS) == 1, "settled on monotonic deadline")
+  r8_assert(!bridge.claimed_runner_ids.contains("codex-prof-mono"), "claim released on monotonic fallback")
+  // Now test P2-4: host2 is registered, then reported dead by alive_fn -> acquire evicts host2's active_disposes too
+  // so host3 reusing the same runner_id releases claimed_runner_ids cleanly on ended!
+  let host2 = match bridge.acquire_existing_codex_host_with(
+    "prof-mono",
+    "",
+    fn() -> Array[station_drivers::RunnerInfo] { [r6_runner("codex-prof-mono")] },
+    fn(_h : CodexSharedHost) -> Bool { true },
+    r6_select,
+    r6_birth,
+    huge_wall,
+    now_fn=Some(fn() -> Int64 { mono[0] }),
+  ) {
+    Ok(Some(h)) => h
+    _ => panic("expected host2")
+  }
+  let host3 = match bridge.acquire_existing_codex_host_with(
+    "prof-mono",
+    "",
+    fn() -> Array[station_drivers::RunnerInfo] { [r6_runner("codex-prof-mono")] },
+    fn(_h : CodexSharedHost) -> Bool { false },
+    r6_select,
+    r6_birth,
+    huge_wall,
+    now_fn=Some(fn() -> Int64 { mono[0] }),
+  ) {
+    Ok(Some(h)) => h
+    _ => panic("expected host3 after dead host2 eviction")
+  }
+  r8_assert(!bridge.active_disposes.contains(host2.proc_n), "dead host2 evicted from active_disposes")
+  r8_assert(host3.proc_n != host2.proc_n && bridge.claimed_runner_ids.contains("codex-prof-mono"), "host3 owns claim")
+  b.agents.on_frame(station_sessions_host::SaidFrame::{ head: base_codec::json_obj([("ended", base_codec::json_int(host3.proc_n))]), body: None })
+  r8_assert(!bridge.claimed_runner_ids.contains("codex-prof-mono"), "host3 ended releases claim with no stale host2 pin")
+}
+
+test "dispose R2: delayed sweep after clock pause measures KILL and end waits from fire-time now_ms and sweeps during handover_freezing" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  bridge.phase = SessionsHostPhase::Ready
+  let proc = b.agents.new_process("/tmp/disp-pause.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  r8_assert(b.agents.attach(proc), "attach proc")
+  bridge.claimed_runner_ids.set("claude-pause", true)
+  let _ = bridge.track_runner_dispose(proc.n, "claude-pause")
+  let settled : Array[Int] = [0]
+  bridge.dispose_hosted_runner(proc.n, "claude-pause", 1000L, fn() -> Unit { settled[0] = settled[0] + 1 })
+  // Enter handover_freezing while dispose is already in-flight, and simulate a 20s loop pause!
+  bridge.handover_freezing = true
+  let kill_fire = 1000L + station_drivers::KILL_GRACE_MS + 20000L
+  r8_assert(bridge.sweep_dispose_timers(kill_fire) == 1, "KILL fires during handover_freezing")
+  // Post-KILL wait MUST be measured from kill_fire, not stale 1000L + KILL_GRACE_MS!
+  r8_assert(bridge.sweep_dispose_timers(kill_fire + RUNNER_DISPOSE_KILL_WAIT_MS - 1L) == 0, "post-KILL wait measured from fire time")
+  let done_fire = kill_fire + RUNNER_DISPOSE_KILL_WAIT_MS + 5000L
+  r8_assert(bridge.sweep_dispose_timers(done_fire) == 1, "done fires at done_fire")
+  // End wait MUST be measured from done_fire!
+  r8_assert(bridge.sweep_dispose_timers(done_fire + RUNNER_DISPOSE_END_WAIT_MS - 1L) == 0, "end wait measured from done_fire")
+  r8_assert(bridge.sweep_dispose_timers(done_fire + RUNNER_DISPOSE_END_WAIT_MS) == 1, "settles at done_fire + RUNNER_DISPOSE_END_WAIT_MS")
+  r8_assert(settled[0] == 1 && !bridge.claimed_runner_ids.contains("claude-pause"), "settled cleanly during freeze")
 }

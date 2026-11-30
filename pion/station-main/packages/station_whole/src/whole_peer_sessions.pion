@@ -1804,7 +1804,7 @@ pub fn ps_pick_profile_for_session_create(
   let signals = station_drivers::PoolSignals::{
     now_ms: now_ms,
     health_fn: fn(_id : String) -> station_drivers::ProfileHealth {
-      station_drivers::ProfileHealth::{ check: None, quota: None, spent: false }
+      station_drivers::ProfileHealth::{ check: None, quota: None, spent: false, host_unreachable: false }
     },
     load_fn: fn(_id : String) -> Int { 0 },
     local_active_fn: fn(_id : String) -> Int { 0 },

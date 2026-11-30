@@ -1837,6 +1837,7 @@ test "subscription overage credits keep 100% window usable after included subscr
       checked_at: 100L,
     }),
     spent: false,
+    host_unreachable: false,
   }
   expect(profile_usable(over_health, 1000L), "100% window with usable overage credits is usable")
   let copilot_health = ProfileHealth::{
@@ -2043,4 +2044,63 @@ test "quota_has_headroom, quota_can_return_to_paid, and spent_cleared_by_quota g
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w95], 2000L, None), 3000L, cooldown), "newer 95% poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w100_past], 2000L, None), 6000L, cooldown), "past resets_at with newer poll clears spent")
   expect(spent_cleared_by_quota(spent_at, q_of("ok", [w99], 2000L, None), spent_at + cooldown + 1L, cooldown), "cooldown expiry clears spent")
+}
+
+test "pick_profile prefers reachable host over host_unreachable and falls back when all hosts are unreachable" {
+  let down = Profile::{
+    ..Profile::default("host-down", Some(RuntimeKind::Claude), "/tmp/down"),
+    access_kind: AccessKind::Subscription,
+    models: ["claude-opus-5-5"],
+    borrowed: true,
+    share_host: Some("st-down"),
+  }
+  let up = Profile::{
+    ..Profile::default("host-up", Some(RuntimeKind::Claude), "/tmp/up"),
+    access_kind: AccessKind::Subscription,
+    models: ["claude-opus-5-5"],
+    borrowed: true,
+    share_host: Some("st-up"),
+  }
+  let w0 = QuotaWindow::{ label: "5h", used_percent: 0, resets_at: None, minutes: Some(300), model_scope: None }
+  let w50 = QuotaWindow::{ label: "5h", used_percent: 50, resets_at: None, minutes: Some(300), model_scope: None }
+  let h_down = ProfileHealth::{ ..ProfileHealth::ok([w0]), host_unreachable: true }
+  let h_up = ProfileHealth::ok([w50])
+  let signals_prefer = PoolSignals::{
+    health_fn: fn(id : String) -> ProfileHealth { if id == "host-down" { h_down } else { h_up } },
+    load_fn: fn(_id : String) -> Int { 0 },
+    local_active_fn: fn(_id : String) -> Int { 0 },
+    remote_active_fn: fn(_id : String) -> Int { 0 },
+    last_picked_fn: fn(_id : String) -> Int64 { 0L },
+    now_ms: 1000L,
+    max_sessions_fn: fn(_id : String) -> Option[Int] { None },
+  }
+  match pick_profile([down, up], Some("claude-opus-5-5"), signals_prefer, true) {
+    Ok(chosen) => expect(chosen.id == "host-up", "skips host_unreachable profile in favor of reachable host")
+    Err(e) => expect(false, "unexpected error: " + e)
+  }
+
+  let h_up_unavail = ProfileHealth::{
+    check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
+    quota: Some(ProfileQuota::{ state: "unavailable", windows: [], scoped: [], resets: [], credits: None, extra_usage: None, detail: None, checked_at: 0L }),
+    spent: false,
+    host_unreachable: false,
+  }
+  let signals_reach = PoolSignals::{
+    ..signals_prefer,
+    health_fn: fn(id : String) -> ProfileHealth { if id == "host-down" { h_down } else { h_up_unavail } },
+  }
+  match pick_profile([down, up], Some("claude-opus-5-5"), signals_reach, true) {
+    Ok(chosen) => expect(chosen.id == "host-up", "reachable host with unavailable quota still beats host_unreachable")
+    Err(e) => expect(false, "unexpected error: " + e)
+  }
+
+  let h_up_down = ProfileHealth::{ ..h_up, host_unreachable: true }
+  let signals_all_down = PoolSignals::{
+    ..signals_prefer,
+    health_fn: fn(id : String) -> ProfileHealth { if id == "host-down" { h_down } else { h_up_down } },
+  }
+  match pick_profile([down, up], Some("claude-opus-5-5"), signals_all_down, true) {
+    Ok(chosen) => expect(chosen.id == "host-down", "falls back when all profiles are host_unreachable")
+    Err(e) => expect(false, "unexpected error: " + e)
+  }
 }

@@ -1220,3 +1220,52 @@ test("colab CU credits balance keeps CU suffix with formatted decimal", () => {
   const dollar = p.times({ state: "ok", windows: [], credits: { balance: "12.5" } }, c) as Record<string, unknown>;
   assert.equal(dollar.creditsText, t("core-views.present.credits.balance", { balance: "12.5" }));
 });
+
+test("present.connect distinguishes Comma for Teams and personal Comma in both zh and en", () => {
+  const base = {
+    id: "comma",
+    kind: "comma",
+    mode: "multi-session",
+    enabled: true,
+    requireMention: true,
+    bind: { runtime: "claude", model: "claude-opus-5-5" },
+    connection: { state: "connected" },
+  };
+  const cft = p.connect({
+    ...base,
+    name: "Comma for Teams",
+    team: "Acme Org / Core Swarm",
+    comma: { server: "https://salix.comma.surf", token: "••••1234", product: "cft", tenantName: "Acme Org", groupName: "Core Swarm" },
+  }) as Record<string, unknown>;
+  assert.equal(cft.name, "Comma for Teams");
+  assert.equal(cft.team, "Acme Org / Core Swarm");
+  assert.equal(cft.placeText, "Acme Org / Core Swarm");
+
+  const cftNoTeam = p.connect({
+    ...base,
+    name: "Comma for Teams",
+    team: null,
+    comma: { server: "https://salix-staging.comma.surf", token: "••••1234", product: "cft" },
+  }) as Record<string, unknown>;
+  assert.equal(cftNoTeam.name, "Comma for Teams");
+  assert.equal(cftNoTeam.placeText, "salix-staging.comma.surf");
+
+  const personal = p.connect({
+    ...base,
+    name: "Personal Comma",
+    team: "Lin's Workspace",
+    comma: { server: "https://salix.comma.surf", token: "••••5678", product: "personal", tenantName: "Lin's Workspace" },
+  }) as Record<string, unknown>;
+  assert.equal(personal.name, t("web-pages.connect.comma.personal"));
+  assert.equal(personal.team, "Lin's Workspace");
+  assert.equal(personal.placeText, "Lin's Workspace");
+
+  const unknown = p.connect({
+    ...base,
+    name: "Comma",
+    team: null,
+    comma: { server: "https://salix.comma.surf", token: "••••9999" },
+  }) as Record<string, unknown>;
+  assert.equal(unknown.name, "Comma");
+  assert.equal(unknown.placeText, "salix.comma.surf");
+});

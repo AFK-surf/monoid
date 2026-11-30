@@ -210,6 +210,7 @@ test("bound before the one that began said its key: it says it there all the sam
     // Begun here with B on it, and the workspace's lock bound to it before this device's key was said there (as when
     // the entry that binds is taken first, and the one saying the key refused for it): written as the cloud keeps it.
     s.st.answered.value = true;
+    await s.run(s.personal.refresh(SUB));
     assert.equal(await s.run(s.personal.beginQuietly(SUB)), true);
     assert.deepEqual(idsOn(s.personal.entries(SUB)), [ME, B].sort());
     s.put(s.A, "person", { sub: SUB, person: s.personal.root(SUB) });
@@ -561,6 +562,9 @@ test("the person's stations answered: not while one seen within 31 days has not;
     assert.deepEqual(d.lock.entries(SUB), []);
     assert.equal(d.lock.mayBeginQuietly(SUB), true, "no key made");
     st.answered.value = true;
+    // (begun on a read made once they all answered, as `ownLockFor` reads first: personal-lock.ts `heardNone`)
+    assert.equal(await d.runner.run(d.lock.beginQuietly(SUB)), false);
+    await d.runner.run(d.lock.refresh(SUB));
     assert.equal(await d.runner.run(d.lock.beginQuietly(SUB)), true);
     assert.deepEqual(d.host.secureAsked, []);
   } finally {

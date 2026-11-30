@@ -187,9 +187,9 @@ test "drivers_os_uuid_v4_ts_parity_and_all_11_runtimes" {
   assert(!opts_win.is_root)
   assert(opts_win.node_exec == "node")
 
-  // All 10 CLI coding-agent runtimes + 11th ACP runtime.
+  // All 11 CLI coding-agent runtimes + shared ACP runtime.
   let runtimes = all_supported_runtimes()
-  assert(runtimes.length() == 10)
+  assert(runtimes.length() == 11)
   for i in 0..<runtimes.length() {
     let rt = runtimes[i]
     let prof = station_drivers::Profile::default("prof-" + i.to_string(), Some(rt), "/tmp/home")

@@ -1,0 +1,661 @@
+// `DaemonLoop` front control socket reads (`FRONT_TOK_CTRL_READ`, `daemon_core_loop.pion`): typed front events for
+// connections, streams, outbound dials and front-side `PEER_HTTP_ALPN` traffic.
+
+import "base_codec"
+import "builders_core"
+import "front_wire"
+import "host_shim"
+import "mesh_door"
+import "station_mesh"
+
+fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Unit {
+  let cloud = self.cloud
+  let station_key = self.station_key
+  let active_outbounds = self.active_outbounds
+  let peer_out_pool = self.peer_out_pool
+  let front_ask_kind = self.front_ask_kind
+  let front_ask_oid = self.front_ask_oid
+  let front_conns = self.front_conns
+  let front_streams = self.front_streams
+  let pending_front_by_conn = self.pending_front_by_conn
+  let front_out_by_stream = self.front_out_by_stream
+  let front_early_out_socks = self.front_early_out_socks
+  let front_cancelled_out_streams = self.front_cancelled_out_streams
+  let mux_mesh = self.mux_mesh
+  let rescue_dials = self.rescue_dials
+  let v2_bytes_uploads = self.v2_bytes_uploads
+  let v2_bytes_by_front_stream = self.v2_bytes_by_front_stream
+  let v2_bytes_by_front_sock = self.v2_bytes_by_front_sock
+  let hooks = self.hooks
+  let ctx = self.ctx()
+  let cid = tag
+  match builders_core::decode_shell_done(d) {
+    Ok((_, Some(chunk))) => {
+      if chunk.length() > 0 {
+        self.front_ctrl_rx = concat_bytes_local(self.front_ctrl_rx, chunk)
+        while true {
+          let nl = find_newline_byte(self.front_ctrl_rx)
+          if nl < 0 {
+            break
+          }
+          let line = bytes_to_str_local(self.front_ctrl_rx, nl)
+          self.front_ctrl_rx = slice_bytes_local(self.front_ctrl_rx, nl + 1, self.front_ctrl_rx.length())
+          match self.front_ctrl.on_line(line) {
+            mesh_door::FrontReply::Ok(req_id, ok_val) => {
+              let k = match front_ask_kind.get(req_id) {
+                Some(s) => s
+                None => ""
+              }
+              front_ask_kind.remove(req_id)
+              let oid = match front_ask_oid.get(req_id) {
+                Some(n) => n
+                None => 0L
+              }
+              front_ask_oid.remove(req_id)
+              if k == "bind" {
+                self.mesh_binding = false
+                self.mesh_bound = true
+                let sockets_str = match base_codec::json_get(ok_val, "sockets") {
+                  Some(sv) => {
+                    self.mesh_sockets = parse_sockets_json(sv)
+                    base_codec::json_stringify(sv)
+                  }
+                  None => "[]"
+                }
+                self.log("mesh listening " + hooks.role_name + "=" + station_key.id + " sockets=" + sockets_str + " via=front")
+                let keep_relays = self.current_bind_relays()
+                self.bound_relays = keep_relays
+                let _ = self.front_send_ask(build_front_keep_ask(keep_relays), "keep", 0L)
+                let init_entries = cloud.relay_entries(keep_relays)
+                self.bound_relay_entries = init_entries
+                if init_entries.length() > 0 {
+                  let _ = self.front_send_ask(build_front_set_relay_entries_ask(init_entries), "relay_sync", 0L)
+                }
+                let _ = self.front_send_ask(front_wire::accept_ask(), "accept", 0L)
+              } else if k == "accept" {
+                let is_end = match base_codec::json_get(ok_val, "en" + "d") {
+                  Some(base_codec::Json::Bool(true)) => true
+                  _ => false
+                }
+                if !is_end {
+                  if !self.stopping {
+                    let _ = self.front_send_ask(front_wire::accept_ask(), "accept", 0L)
+                  }
+                  let fconn = match base_codec::json_get(ok_val, "conn") {
+                    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                    _ => -1L
+                  }
+                  let remote_id = match base_codec::json_get(ok_val, "remote") {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  let alpn_hex = match base_codec::json_get(ok_val, "alpn") {
+                    Some(base_codec::Json::Str(s)) => s
+                    _ => ""
+                  }
+                  let alpn = match base_codec::hex_decode(alpn_hex) {
+                    Some(b) => bytes_to_str_local(b, b.length())
+                    None => alpn_hex
+                  }
+                  if fconn >= 0L {
+                    let mut close_reason_opt : Option[(Int, String)] = None
+                    if front_conns.length() >= MAX_ACTIVE_CONNS {
+                      close_reason_opt = Some((2, "too many connections"))
+                    } else if alpn == station_mesh::ALPN {
+                      if !hooks.accept_admin_alpn {
+                        close_reason_opt = Some((1, "unsupported alpn on " + hooks.role_name))
+                      }
+                    } else if alpn == station_mesh::PEER_HTTP_ALPN {
+                      let now_s = (host_shim::wall_ms() / 1000L).to_double()
+                      let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+                      match authorize_peer_http_conn(roster, remote_id, hooks.accept_peer_http, role_name=hooks.role_name) {
+                        Ok(_) => ()
+                        Err(cr) => close_reason_opt = Some(cr)
+                      }
+                    } else if alpn != station_mesh::PEER_ALPN && alpn != station_mesh::PEER_BYTES_ALPN {
+                      close_reason_opt = Some((1, "unsupported alpn on " + hooks.role_name))
+                    }
+                    match close_reason_opt {
+                      Some((close_code, close_why)) => {
+                        let _ = self.front_send_ask(
+                          front_wire::conn_close_int(fconn, close_code, close_why),
+                          "out_close",
+                          0L,
+                        )
+                        match pending_front_by_conn.get(fconn) {
+                          Some(sids) => {
+                            pending_front_by_conn.remove(fconn)
+                            for si in 0..<sids.length() {
+                              front_streams.remove(sids[si])
+                              let _ = mux_mesh.call_async_raw(
+                                builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sids[si]),
+                                "tcp.close",
+                                base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sids[si]))])),
+                                None,
+                              )
+                            }
+                          }
+                          None => ()
+                        }
+                      }
+                      None => {
+                        front_conns.set(fconn, ActivePeerConn::{ id: fconn, remote_id: remote_id, alpn: alpn })
+                        if alpn == station_mesh::ALPN {
+                          (hooks.on_admin_conn_open)(ctx, fconn, remote_id, true)
+                        }
+                        let _ = self.front_send_ask(
+                          front_wire::conn_closed_ask(base_codec::json_int64(fconn)),
+                          "conn_closed",
+                          fconn,
+                        )
+                        // Flush any streams that arrived on `streams.sock` BEFORE this `accept` reply.
+                        match pending_front_by_conn.get(fconn) {
+                          Some(sids) => {
+                            pending_front_by_conn.remove(fconn)
+                            if alpn == station_mesh::PEER_HTTP_ALPN || alpn == station_mesh::ALPN {
+                              for si in 0..<sids.length() {
+                                let psock = sids[si]
+                                match front_streams.get(psock) {
+                                  Some(pfs) => {
+                                    pfs.awaiting_accept = false
+                                    pfs.last_activity_ms = host_shim::now_ms()
+                                    if self.open_peer_http_stream(psock, fconn, remote_id, alpn, true, pfs.stream_index) {
+                                      let mut still_ok = true
+                                      if pfs.payload_buf.length() > 0 {
+                                        let initial = pfs.payload_buf
+                                        pfs.payload_buf = Bytes::new(0)
+                                        still_ok = self.deliver_peer_http_data(psock, initial)
+                                      }
+                                      if still_ok {
+                                        if pfs.pending_eof {
+                                          self.deliver_peer_http_end(psock)
+                                        } else {
+                                          let _ = mux_mesh.call_async_raw(
+                                            builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_READ, psock),
+                                            "tcp.read",
+                                            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(psock))])),
+                                            None,
+                                          )
+                                        }
+                                      }
+                                    }
+                                  }
+                                  None => ()
+                                }
+                              }
+                            } else {
+                              let v2_bytes = alpn == station_mesh::PEER_BYTES_ALPN
+                              for si in 0..<sids.length() {
+                                let psock = sids[si]
+                                match front_streams.get(psock) {
+                                  Some(pfs) => {
+                                    pfs.awaiting_accept = false
+                                    pfs.last_activity_ms = host_shim::now_ms()
+                                    if pfs.pending_eof {
+                                      pfs.rpc_dispatched = true
+                                      front_streams.remove(psock)
+                                      let (line, bin_opt) = if v2_bytes {
+                                        let nl = find_newline_byte(pfs.payload_buf)
+                                        if nl >= 0 {
+                                          let ln = bytes_to_str_local(pfs.payload_buf, nl)
+                                          let tl = slice_bytes_local(pfs.payload_buf, nl + 1, pfs.payload_buf.length())
+                                          if parse_v2_header_has_bytes(ln) { (ln, Some(tl)) } else { (ln, None) }
+                                        } else {
+                                          (bytes_to_str_local(pfs.payload_buf, pfs.payload_buf.length()), None)
+                                        }
+                                      } else {
+                                        (bytes_to_str_local(pfs.payload_buf, pfs.payload_buf.length()), None)
+                                      }
+                                      self.dispatch_peer_rpc_stream(psock, line, bin_opt, remote_id, alpn, v2_bytes, true)
+                                    } else {
+                                      let mut dispatched_now = false
+                                      if v2_bytes && pfs.rpc_header_line is None {
+                                        let nl = find_newline_byte(pfs.payload_buf)
+                                        if nl >= 0 {
+                                          let ln = bytes_to_str_local(pfs.payload_buf, nl)
+                                          let tl = slice_bytes_local(pfs.payload_buf, nl + 1, pfs.payload_buf.length())
+                                          if parse_v2_header_has_bytes(ln) {
+                                            pfs.rpc_header_line = Some(ln)
+                                            pfs.rpc_expect_binary = true
+                                            match self.authenticate_and_start_stream(psock, ln, remote_id, alpn, v2_bytes) {
+                                              StreamStartAction::Streaming => {
+                                                pfs.streaming_active = true
+                                                pfs.payload_buf = Bytes::new(0)
+                                                match (hooks.on_stream_chunk)(ctx, psock, tl) {
+                                                  Ok(_) => ()
+                                                  Err(e) => {
+                                                    (hooks.on_stream_abort)(ctx, psock)
+                                                    pfs.rpc_dispatched = true
+                                                    dispatched_now = true
+                                                    front_streams.remove(psock)
+                                                    let err_b = station_mesh::encode_peer_answer_err(e, v2_bytes)
+                                                    self.write_peer_reply_to_stream(psock, err_b, None, v2_bytes, true)
+                                                  }
+                                                }
+                                              }
+                                              StreamStartAction::Reject(e) => {
+                                                pfs.rpc_dispatched = true
+                                                dispatched_now = true
+                                                front_streams.remove(psock)
+                                                let err_b = station_mesh::encode_peer_answer_err(e, v2_bytes)
+                                                self.write_peer_reply_to_stream(psock, err_b, None, v2_bytes, true)
+                                              }
+                                              StreamStartAction::BufferBinary(max_b) => {
+                                                pfs.max_binary_buf = max_b
+                                                pfs.payload_buf = tl
+                                              }
+                                            }
+                                          } else {
+                                            pfs.rpc_dispatched = true
+                                            dispatched_now = true
+                                            front_streams.remove(psock)
+                                            self.dispatch_peer_rpc_stream(psock, ln, None, remote_id, alpn, v2_bytes, true)
+                                          }
+                                        }
+                                      }
+                                      if !dispatched_now {
+                                        let _ = mux_mesh.call_async_raw(
+                                          builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_READ, psock),
+                                          "tcp.read",
+                                          base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(psock))])),
+                                          None,
+                                        )
+                                      }
+                                    }
+                                  }
+                                  None => ()
+                                }
+                              }
+                            }
+                          }
+                          None => ()
+                        }
+                      }
+                    }
+                  }
+                }
+              } else if k == "conn_closed" && oid > 0L {
+                match front_conns.get(oid) {
+                  Some(fc) => {
+                    if fc.alpn == station_mesh::ALPN {
+                      (hooks.on_admin_conn_close)(ctx, oid)
+                    }
+                  }
+                  None => ()
+                }
+                front_conns.remove(oid)
+                match pending_front_by_conn.get(oid) {
+                  Some(sids) => {
+                    pending_front_by_conn.remove(oid)
+                    for si in 0..<sids.length() {
+                      match front_streams.get(sids[si]) {
+                        Some(fs) => if fs.streaming_active { (hooks.on_stream_abort)(ctx, sids[si]) }
+                        None => ()
+                      }
+                      front_streams.remove(sids[si])
+                      let _ = mux_mesh.call_async_raw(
+                        builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sids[si]),
+                        "tcp.close",
+                        base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sids[si]))])),
+                        None,
+                      )
+                    }
+                  }
+                  None => ()
+                }
+              } else if k == "out_pool_closed" && oid > 0L {
+                let _ = peer_out_pool.evict_conn_by_id(oid)
+              } else if k == "out_connect" && oid > 0L {
+                let dial_id = oid
+                let fconn = match base_codec::json_get(ok_val, "conn") {
+                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                  _ => -1L
+                }
+                let alpn_hex = match base_codec::json_get(ok_val, "alpn") {
+                  Some(base_codec::Json::Str(s)) => s
+                  _ => ""
+                }
+                let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_ALPN)
+                if fconn >= 0L {
+                  match peer_out_pool.on_dial_succeeded(
+                    dial_id,
+                    fconn,
+                    alpn,
+                    host_shim::now_ms(),
+                    fn(woid : Int64) -> Bool {
+                      match active_outbounds.get(woid) {
+                        Some(ob) => !ob.cancelled
+                        None => false
+                      }
+                    },
+                  ) {
+                    DialSuccessOutcome::CloseTooLate => {
+                      let _ = self.front_send_ask(
+                        front_wire::conn_close_int(fconn, 0, "too late"),
+                        "out_close",
+                        0L,
+                      )
+                    }
+                    DialSuccessOutcome::Pooled(pooled, waiters, evicted_opt) => {
+                      match evicted_opt {
+                        Some(old_fconn) => {
+                          let _ = self.front_send_ask(
+                            front_wire::conn_close_int(old_fconn, 0, "replaced"),
+                            "out_close",
+                            0L,
+                          )
+                        }
+                        None => ()
+                      }
+                      let _ = self.front_send_ask(
+                        front_wire::conn_closed_ask(base_codec::json_int64(fconn)),
+                        "out_pool_closed",
+                        fconn,
+                      )
+                      for wi in 0..<waiters.length() {
+                        let woid = waiters[wi]
+                        match active_outbounds.get(woid) {
+                          Some(ob) => {
+                            if !ob.cancelled {
+                              ob.conn_id = Some(fconn)
+                              ob.alpn = pooled.alpn
+                              let _ = self.front_send_ask(
+                                front_wire::open_bi_ask(base_codec::json_int64(fconn)),
+                                "out_open",
+                                woid,
+                              )
+                            } else {
+                              active_outbounds.remove(woid)
+                            }
+                          }
+                          None => ()
+                        }
+                      }
+                    }
+                  }
+                } else {
+                  let waiters = peer_out_pool.on_dial_failed(dial_id)
+                  for wi in 0..<waiters.length() {
+                    let woid = waiters[wi]
+                    match active_outbounds.get(woid) {
+                      Some(ob) => {
+                        active_outbounds.remove(woid)
+                        self.requeue_outbound(ob)
+                      }
+                      None => ()
+                    }
+                  }
+                }
+              } else if k == "out_open" && oid > 0L {
+                match active_outbounds.get(oid) {
+                  Some(ob) => {
+                    let fsid = match ok_val {
+                      base_codec::Json::Num(n, _) => n.to_int64()
+                      _ => match base_codec::json_get(ok_val, "stream") {
+                        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                        _ => match base_codec::json_get(ok_val, "id") {
+                          Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                          _ => -1L
+                        }
+                      }
+                    }
+                    if fsid >= 0L {
+                      if ob.cancelled {
+                        self.front_close_cancelled_outbound(oid, ob, Some(fsid), None)
+                      } else {
+                        ob.stream_id = Some(fsid)
+                        match front_early_out_socks.get(fsid) {
+                          Some((early_sock, _)) => {
+                            front_early_out_socks.remove(fsid)
+                            self.front_send_or_cancel_outbound(oid, ob, fsid, early_sock)
+                          }
+                          None => front_out_by_stream.set(fsid, oid)
+                        }
+                      }
+                    } else {
+                      match ob.conn_id {
+                        Some(fconn) => self.evict_and_close_pooled_conn(ob.pool_key, fconn, true, "openBi failed")
+                        None => ()
+                      }
+                      active_outbounds.remove(oid)
+                      self.requeue_outbound(ob)
+                    }
+                  }
+                  None => ()
+                }
+              } else if k == "v2b_connect" && oid > 0L {
+                let fconn = match base_codec::json_get(ok_val, "conn") {
+                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                  _ => -1L
+                }
+                match v2_bytes_uploads.get(oid) {
+                  Some(u) => {
+                    if fconn >= 0L {
+                      u.conn_id = Some(fconn)
+                      let _ = self.front_send_ask(front_wire::open_bi_ask(base_codec::json_int64(fconn)), "v2b_open", oid)
+                    } else {
+                      self.finish_v2_bytes_err(oid, "v2 bytes connect returned invalid connection")
+                    }
+                  }
+                  None => {
+                    if fconn >= 0L {
+                      let _ = self.front_send_ask(
+                        front_wire::conn_close_int(fconn, 0, "v2 bytes abandoned"),
+                        "v2b_close",
+                        0L,
+                      )
+                    }
+                  }
+                }
+              } else if k == "v2b_open" && oid > 0L {
+                let fsid = match ok_val {
+                  base_codec::Json::Num(n, _) => n.to_int64()
+                  _ => match base_codec::json_get(ok_val, "stream") {
+                    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                    _ => -1L
+                  }
+                }
+                match v2_bytes_uploads.get(oid) {
+                  Some(u) => {
+                    if fsid >= 0L {
+                      u.stream_id = Some(fsid)
+                      match front_early_out_socks.get(fsid) {
+                        Some((early_sock, _)) => {
+                          front_early_out_socks.remove(fsid)
+                          u.sock_id = Some(early_sock)
+                          v2_bytes_by_front_sock.set(early_sock, oid)
+                          self.pump_v2_bytes_write(oid, u, host_shim::now_ms())
+                        }
+                        None => v2_bytes_by_front_stream.set(fsid, oid)
+                      }
+                    } else {
+                      self.finish_v2_bytes_err(oid, "v2 bytes openBi returned invalid stream")
+                    }
+                  }
+                  None => ()
+                }
+              } else if k == "rescue_connect" && oid > 0L {
+                let fconn = match base_codec::json_get(ok_val, "conn") {
+                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                  _ => -1L
+                }
+                match rescue_dials.get(oid) {
+                  Some(rd) => {
+                    rd.front_connect_req_id = 0L
+                    if fconn >= 0L {
+                      match verify_front_rescue_connect_reply(rd.rescue_node_id, ok_val) {
+                        Ok(()) => {
+                          rd.conn_id = Some(fconn)
+                          let _ = self.front_send_ask(
+                            front_wire::open_bi_ask(base_codec::json_int64(fconn)),
+                            "rescue_open",
+                            oid,
+                          )
+                        }
+                        Err(msg) => {
+                          let _ = self.front_send_ask(
+                            front_wire::conn_close_int(fconn, 403, "rescue-id-mismatch"),
+                            "rescue_close",
+                            0L,
+                          )
+                          self.finish_rescue_dial_err(oid, msg)
+                        }
+                      }
+                    } else {
+                      self.finish_rescue_dial_err(oid, "rescue connect returned invalid connection")
+                    }
+                  }
+                  None => {
+                    if fconn >= 0L {
+                      let _ = self.front_send_ask(
+                        front_wire::conn_close_int(fconn, 0, "too late"),
+                        "rescue_close",
+                        0L,
+                      )
+                    }
+                  }
+                }
+              } else if k == "rescue_open" && oid > 0L {
+                let fsid = match ok_val {
+                  base_codec::Json::Num(n, _) => n.to_int64()
+                  _ => match base_codec::json_get(ok_val, "stream") {
+                    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                    _ => match base_codec::json_get(ok_val, "id") {
+                      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+                      _ => -1L
+                    }
+                  }
+                }
+                match rescue_dials.get(oid) {
+                  Some(rd) => {
+                    if fsid >= 0L {
+                      rd.stream_id = Some(fsid)
+                      match front_early_out_socks.get(fsid) {
+                        Some((early_sock, _)) => {
+                          front_early_out_socks.remove(fsid)
+                          self.front_write_rescue_request(oid, rd, early_sock)
+                        }
+                        None => rescue_dials.bind_front_stream(fsid, oid)
+                      }
+                    } else {
+                      self.finish_rescue_dial_err(oid, "rescue openBi returned invalid stream")
+                    }
+                  }
+                  None => {
+                    if fsid >= 0L {
+                      match front_early_out_socks.get(fsid) {
+                        Some((early_sock, _)) => {
+                          front_early_out_socks.remove(fsid)
+                          front_streams.remove(early_sock)
+                          self.front_close_sock(early_sock)
+                        }
+                        None => front_cancelled_out_streams.set(fsid, host_shim::now_ms())
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            mesh_door::FrontReply::Err(req_id, msg) => {
+              let k = match front_ask_kind.get(req_id) {
+                Some(s) => s
+                None => ""
+              }
+              front_ask_kind.remove(req_id)
+              let oid = match front_ask_oid.get(req_id) {
+                Some(n) => n
+                None => 0L
+              }
+              front_ask_oid.remove(req_id)
+              if k == "bind" {
+                self.mesh_binding = false
+                self.log("front bind error: " + msg)
+              } else if k == "conn_closed" && oid > 0L {
+                match front_conns.get(oid) {
+                  Some(fc) => {
+                    if fc.alpn == station_mesh::ALPN {
+                      (hooks.on_admin_conn_close)(ctx, oid)
+                    }
+                  }
+                  None => ()
+                }
+                front_conns.remove(oid)
+                match pending_front_by_conn.get(oid) {
+                  Some(sids) => {
+                    pending_front_by_conn.remove(oid)
+                    for si in 0..<sids.length() {
+                      match front_streams.get(sids[si]) {
+                        Some(fs) => if fs.streaming_active { (hooks.on_stream_abort)(ctx, sids[si]) }
+                        None => ()
+                      }
+                      front_streams.remove(sids[si])
+                      let _ = mux_mesh.call_async_raw(
+                        builders_core::MuxToken::Tagged(0, FRONT_TOK_STREAM_END, sids[si]),
+                        "tcp.close",
+                        base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sids[si]))])),
+                        None,
+                      )
+                    }
+                  }
+                  None => ()
+                }
+              } else if k == "out_pool_closed" && oid > 0L {
+                let _ = peer_out_pool.evict_conn_by_id(oid)
+              } else if k == "out_connect" && oid > 0L {
+                let waiters = peer_out_pool.on_dial_failed(oid)
+                for wi in 0..<waiters.length() {
+                  let woid = waiters[wi]
+                  match active_outbounds.get(woid) {
+                    Some(ob) => {
+                      active_outbounds.remove(woid)
+                      self.requeue_outbound(ob)
+                    }
+                    None => ()
+                  }
+                }
+              } else if k == "out_open" && oid > 0L {
+                match active_outbounds.get(oid) {
+                  Some(ob) => {
+                    match ob.conn_id {
+                      Some(fconn) => self.evict_and_close_pooled_conn(ob.pool_key, fconn, true, "openBi failed")
+                      None => ()
+                    }
+                    active_outbounds.remove(oid)
+                    self.requeue_outbound(ob)
+                  }
+                  None => ()
+                }
+              } else if k == "v2b_connect" && oid > 0L {
+                self.finish_v2_bytes_err(oid, "v2 bytes connect failed: " + msg)
+              } else if k == "v2b_open" && oid > 0L {
+                self.finish_v2_bytes_err(oid, "v2 bytes openBi failed: " + msg)
+              } else if k == "rescue_connect" && oid > 0L {
+                match rescue_dials.get(oid) {
+                  Some(rd) => rd.front_connect_req_id = 0L
+                  None => ()
+                }
+                self.finish_rescue_dial_err(oid, "rescue connect failed: " + msg)
+              } else if k == "rescue_open" && oid > 0L {
+                self.finish_rescue_dial_err(oid, "rescue openBi failed: " + msg)
+              }
+            }
+            _ => ()
+          }
+        }
+        if !self.stopping {
+          let _ = mux_mesh.call_async_raw(
+            builders_core::MuxToken::Tagged(0, FRONT_TOK_CTRL_READ, cid),
+            "tcp.read",
+            base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(cid))])),
+            None,
+          )
+        }
+      } else {
+        self.reset_front_connection()
+      }
+    }
+    _ => {
+      self.reset_front_connection()
+    }
+  }
+}

@@ -186,7 +186,7 @@ struct EditorState {
   mut caret : Int
   mut anchor : Int
   mut marked : String
-  mut msel_a : Int
+  mut marked_caret : Int
   /// Android's: the handle under the caret is shown (a tap put the caret there, nothing typed since), and where its
   /// tip was drawn last (in the window; `handle_on` false: not drawn)
   mut handle : Bool

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_STALL_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
@@ -376,6 +376,9 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
   // Its spent quota after the turn's own words (2026-11-24): a spent account, not the agent's last words.
   assert.equal(noticeFailure("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 56m33s."), "rate_limit");
   assert.equal(noticeFailure("All 7 lines are still running.\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h46m59s.\n"), "rate_limit");
+  // FB-91: third-party model quota reached (single line or after partial output).
+  assert.equal(noticeFailure("⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s."), "rate_limit");
+  assert.equal(noticeFailure("Checked the build log.\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.\n"), "rate_limit");
 });
 
 // FB-80: `agy acp` stuck in a request upstream (46 minutes on streamGenerateContent at 0% CPU) never read 停止, and its
@@ -1138,6 +1141,31 @@ test("agy 1.5.14, no licence to be had for the project: back to how to pay, Pay 
     assert.deepEqual([file.project_id, file.region, file.auth_method, file.user_tier], ["my-project", "global", "gcp", undefined]);
   } finally {
     await logins.close();
+  }
+});
+
+test("agy 1.5.14, stale Subscriptions redraws during billing switch or Pay As You Go project prompt do not consume Pay As You Go's region or fail sign-in", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
+  for (const mode of ["region", "all"] as const) {
+    const id = `p14-stale-${mode}`;
+    const { home, env, keys } = agy14(id, { FAKE_AGY_STALE_REDRAW: mode });
+    const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
+    const wait = async (state: LoginState) => until(() => logins.get(id)?.state === state);
+    try {
+      await logins.start({ id, runtime: "agy", home, enterprise: true }, "en");
+      await wait("needs_code");
+      await logins.submitCode(id, "4/0Ab-paygo14-stale", "en");
+      await wait("needs_project");
+      await logins.submitCode(id, "my-project", "en");
+      await wait("done");
+      assert.deepEqual(keys().slice(3), [
+        ["billing14", false], ["project-sub", false], ["region", false], ["assign", "esc"], ["project-sub", "esc"],
+        ["billing14", true], ["project-pay", false], ["region", false],
+      ]);
+      const file = JSON.parse(readFileSync(agyToken(home), "utf8"));
+      assert.deepEqual([file.project_id, file.region, file.auth_method, file.user_tier], ["my-project", "global", "gcp", undefined]);
+    } finally {
+      await logins.close();
+    }
   }
 });
 
@@ -2580,6 +2608,34 @@ test("agy is given the skills that fit beside the station's tools: the session's
     const bytes = given.reduce((n, name) => n + agySkillBytes(readFileSync(join(ws, ".agent", "skills", name, "SKILL.md"), "utf8"), join(ws, ".agent", "skills", name, "SKILL.md")), 0);
     assert.ok(given.length > 10 && given.length < 149, `${given.length} given`);
     assert.ok(bytes <= AGY_SKILL_BUDGET, `${bytes} bytes`);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+    rmSync(shared, { recursive: true, force: true });
+  }
+});
+
+test("refreshAgySkillLinks relinks materialized .agent/skills hard links after atomic rename and prunes removed skills", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "agy-refresh-ws-"));
+  const shared = mkdtempSync(join(tmpdir(), "agy-refresh-shared-"));
+  try {
+    mkdirSync(join(shared, "alpha"), { recursive: true });
+    mkdirSync(join(shared, "beta"), { recursive: true });
+    writeFileSync(join(shared, "alpha", "SKILL.md"), "---\nname: alpha\ndescription: v1\n---\nold body\n");
+    writeFileSync(join(shared, "beta", "SKILL.md"), "---\nname: beta\ndescription: keep\n---\n");
+    await agySkills(ws, shared);
+
+    const alphaDst = join(ws, ".agent", "skills", "alpha", "SKILL.md");
+    assert.equal(readFileSync(alphaDst, "utf8"), "---\nname: alpha\ndescription: v1\n---\nold body\n");
+
+    // Atomic rename creates a new inode, leaving the session's hard link pointing at the old version until refreshed.
+    writeFileSync(join(shared, "alpha", "SKILL.md.tmp"), "---\nname: alpha\ndescription: v2\n---\nnew body\n");
+    renameSync(join(shared, "alpha", "SKILL.md.tmp"), join(shared, "alpha", "SKILL.md"));
+    rmSync(join(shared, "beta"), { recursive: true, force: true });
+
+    await refreshAgySkillLinks(ws, shared);
+    assert.equal(readFileSync(alphaDst, "utf8"), "---\nname: alpha\ndescription: v2\n---\nnew body\n");
+    assert.equal(statSync(alphaDst).ino, statSync(join(shared, "alpha", "SKILL.md")).ino);
+    assert.equal(existsSync(join(ws, ".agent", "skills", "beta")), false);
   } finally {
     rmSync(ws, { recursive: true, force: true });
     rmSync(shared, { recursive: true, force: true });

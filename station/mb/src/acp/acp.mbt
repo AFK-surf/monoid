@@ -305,6 +305,25 @@ pub fn agy_update(update : J?) -> J? {
 }
 
 ///|
+/// kiro.ts: Kiro CLI names an MCP tool `Running: @<server>/<tool>`, named here mcp__<server>__<tool>.
+pub fn kiro_update(update : J?) -> J? {
+  guard is_str(field(update, "sessionUpdate"), "tool_call") && field(update, "title") is Some(Str(title)) else { return update }
+  let prefix = "Running: @stillfail/"
+  if title.has_prefix(prefix) {
+    return Some(with_field(update.unwrap(), "title", Str("mcp__stillfail__" + title.unsafe_substring(start=prefix.length(), end=title.length()))))
+  }
+  update
+}
+
+///|
+/// kiro.ts `KiroSession.heard`: whether a notification of Kiro CLI's says its config options changed
+/// (`config_option_update`: its model, its effort), which Node reads.
+pub fn kiro_tunes(message : J?) -> Bool {
+  is_str(field(message, "method"), "session/update") &&
+  is_str(field(field(field(message, "params"), "update"), "sessionUpdate"), "config_option_update")
+}
+
+///|
 /// hermes.ts `hermesUpdate`: Hermes' title is `<tool>: <its input>`, named by the tool alone, an editor's scoped name of
 /// the station's tools (mcp__editor_stillfail_<8 hex>__) as theirs.
 pub fn hermes_update(update : J?) -> J? {
@@ -382,7 +401,8 @@ pub fn notice_failure(said : String) -> String? {
   if lower.has_prefix("\u{26a0} verification required") {
     return Some("auth")
   }
-  if lower.has_prefix("\u{26a0} individual quota reached") {
+  if lower.has_prefix("\u{26a0} individual quota reached") ||
+    lower.has_prefix("\u{26a0} third-party quota reached") {
     // (agy.ts `AGY_QUOTA_REACHED`: its spent quota, even after the turn's own text)
     return Some(classify("agy", last))
   }
@@ -517,7 +537,7 @@ fn has_turn_usage(answer : J?) -> Bool {
 ///|
 /// A session as the program reads its process (acp.ts `AcpSession`).
 pub(all) struct Session {
-  /// which runtime: "agy", "grok", "devin" or "hermes"
+  /// which runtime: "agy", "grok", "devin", "hermes" or "kiro"
   flavor : String
   /// the station keeps its transcript (acp.ts `KeptTranscript`: Antigravity CLI's, Devin's, Hermes')
   kept : Bool
@@ -693,6 +713,7 @@ fn Session::normalized(self : Session, update : J?) -> J? {
   match self.flavor {
     "agy" => agy_update(update)
     "hermes" => hermes_update(update)
+    "kiro" => kiro_update(update)
     _ => update
   }
 }
@@ -718,7 +739,7 @@ pub fn Session::line(self : Session, message : J, now : () -> Double) -> Said {
   let meth = field(m, "method")
   if is_str(meth, "session/update") {
     self.update(field(m, "params"), now, events)
-    return { events, node: false }
+    return { events, node: self.flavor == "kiro" && kiro_tunes(m) }
   }
   if meth is Some(_) {
     // (a permission asked or another request of its own: Node answers it)

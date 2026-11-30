@@ -9,13 +9,14 @@ import { type ConnectsOptions, makeConnects } from "../connects/connects.ts";
 import { NAMES_FILE } from "../connects/keys.ts";
 import type { NameBook } from "../connects/names.ts";
 import { log } from "../ops/log.ts";
+import { type CommaPeerInfo, type CommaProduct, commaDisplayName, commaPeerFromConfig, commaTeamLabel } from "./identity.ts";
 import { type CommaChats, type CommaIndexes, type CommaWorkspaceMeta, CommaSurface } from "./surface.ts";
 import { CommaTasks } from "./tasks.ts";
 
 type Json = any;
 
 /// A Comma connect as config.json has it, as far as its connection goes.
-export type CommaConnect = { id: string; enabled: boolean; server: string; token: string; workspace?: string | null; ownerEmail?: string | null };
+export type CommaConnect = { id: string; enabled: boolean; server: string; token: string; workspace?: string | null; ownerEmail?: string | null; product?: CommaProduct | null; tenantName?: string | null; groupName?: string | null };
 type ScopedConnect = CommaConnect & { scope: string | null; scopeVersion: number; resolvedOwnerEmail: string | null };
 
 const nonEmpty = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -28,14 +29,20 @@ const ownerEmailOf = (v: unknown): string | null => {
 export function commaConnects(raw: Json): CommaConnect[] {
   return (Array.isArray(raw?.connects) ? raw.connects : [])
     .filter((c: Json) => c?.kind === "comma")
-    .map((c: Json): CommaConnect => ({
-      id: String(c?.id ?? ""),
-      enabled: c?.enabled !== false,
-      server: nonEmpty(c?.comma?.server) ?? "",
-      token: nonEmpty(c?.comma?.token) ?? "",
-      workspace: nonEmpty(c?.workspace),
-      ownerEmail: ownerEmailOf(c?.createdBy?.id),
-    }));
+    .map((c: Json): CommaConnect => {
+      const peer = commaPeerFromConfig(c?.comma);
+      return {
+        id: String(c?.id ?? ""),
+        enabled: c?.enabled !== false,
+        server: nonEmpty(c?.comma?.server) ?? "",
+        token: nonEmpty(c?.comma?.token) ?? "",
+        workspace: nonEmpty(c?.workspace),
+        ownerEmail: ownerEmailOf(c?.createdBy?.id),
+        product: peer.product,
+        tenantName: peer.tenantName,
+        groupName: peer.groupName,
+      };
+    });
 }
 
 /// The line Comma's still.fail plugin shows, `comma <server> <token>`, as its server (an https or http origin, also
@@ -137,6 +144,7 @@ export function makeComma(options: CommaOptions) {
         onOwnerActiveChange: isIn ? options.onOwnerActiveChange : undefined,
         stationId: options.stationId });
     });
+  let livePeerOf = (_id: string): CommaPeerInfo | null => null;
   const connects = makeConnects<ScopedConnect>(options, {
     kind: "comma",
     names: NAMES_FILE.comma,
@@ -149,8 +157,29 @@ export function makeComma(options: CommaOptions) {
     // A workspace or owner edit changes what this connection sends or is allowed to see, even if its token is unchanged.
     credentials: (c) => (c.server === "" || c.token === "" ? null : JSON.stringify([c.server, c.token, c.workspace ?? null, c.scope, c.scopeVersion, c.resolvedOwnerEmail])),
     create: (c, book) => create(c, book, tasks),
-    seen: () => null,
+    seen: (c) => {
+      const live = livePeerOf(c.id);
+      if (live === null) return null;
+      const switched = live.product !== null && c.product !== null && c.product !== undefined && live.product !== c.product;
+      const product = live.product ?? c.product ?? null;
+      const tenantName = live.tenantName ?? (switched ? null : (c.tenantName ?? null));
+      const groupName = live.groupName ?? (switched ? null : (c.groupName ?? null));
+      if (product === (c.product ?? null) && tenantName === (c.tenantName ?? null) && groupName === (c.groupName ?? null)) return null;
+      return (entry) => {
+        entry.comma = entry.comma !== null && typeof entry.comma === "object" ? entry.comma : {};
+        if (product !== null) entry.comma.product = product;
+        else delete entry.comma.product;
+        if (tenantName !== null) entry.comma.tenantName = tenantName;
+        else delete entry.comma.tenantName;
+        if (groupName !== null) entry.comma.groupName = groupName;
+        else delete entry.comma.groupName;
+      };
+    },
   });
+  livePeerOf = (id: string) => {
+    const surface = connects.chat(id) as { commaInfo?: () => CommaPeerInfo } | undefined;
+    return typeof surface?.commaInfo === "function" ? surface.commaInfo() : null;
+  };
   // Reconcile with a new snapshot even when the connection's configured token did not change.
   const stopWorkspaces = options.onScopeChange(() => {
     void connects.reconcile().catch((error) => log.warn("comma", "connects not brought in line with the workspace", { error: (error as Error).message }));
@@ -163,7 +192,24 @@ export function makeComma(options: CommaOptions) {
     /// What the overview says of a Comma connect besides what all connects say.
     shown: (raw: Json): Record<string, unknown> => {
       const c = raw?.comma ?? {};
-      return { name: "Comma", team: null, botImage: null, comma: { server: nonEmpty(c.server) ?? "", token: maskToken(nonEmpty(c.token) ?? "") } };
+      const kept = commaPeerFromConfig(c);
+      const live = livePeerOf(String(raw?.id ?? ""));
+      const switched = live?.product !== null && live?.product !== undefined && kept.product !== null && live.product !== kept.product;
+      const product = live?.product ?? kept.product;
+      const tenantName = live?.tenantName ?? (switched ? null : kept.tenantName);
+      const groupName = live?.groupName ?? (switched ? null : kept.groupName);
+      return {
+        name: commaDisplayName(product),
+        team: commaTeamLabel(product, tenantName, groupName),
+        botImage: null,
+        comma: {
+          server: nonEmpty(c.server) ?? "",
+          token: maskToken(nonEmpty(c.token) ?? ""),
+          ...(product !== null ? { product } : {}),
+          ...(tenantName !== null ? { tenantName } : {}),
+          ...(groupName !== null ? { groupName } : {}),
+        },
+      };
     },
   };
 }

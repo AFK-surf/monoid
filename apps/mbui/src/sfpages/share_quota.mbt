@@ -128,6 +128,7 @@ fn share_group_tab_label(key : String, title : String) -> String {
     "agy" => "Google"
     "colab" => "Google Colab"
     "copilot" => "GitHub Copilot"
+    "kiro" => "Kiro"
     _ => {
       for suffix in [" 订阅", "订阅", " subscriptions", " Subscriptions", " subscription", " Subscription"] {
         if title.has_suffix(suffix) {
