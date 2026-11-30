@@ -206,6 +206,9 @@ priv struct TextCache {
   // whether this frame had a glyph with no room in the atlas, the last frame that started the atlases over for one, and
   // whether a whole atlas was too little for what is on the screen (none_short)
   mut short : Bool
+  // whether this frame asked the atlas for a place at all (a frame of its looks alone asks none: it tells nothing of
+  // whether what is on the screen fits)
+  mut placing : Bool
   mut started_over : Int
   mut too_much : Bool
   buf : FixedArray[Double]
@@ -234,6 +237,7 @@ let text_cache : TextCache = {
   frame: 0,
   thinned: -1,
   short: false,
+  placing: false,
   started_over: -1,
   too_much: false,
   buf: FixedArray::make(4 * 8192, 0.0),
@@ -302,9 +306,15 @@ fn text_arrive() -> Unit {
 /// would stay).
 fn none_short() -> Unit {
   let short = text_cache.short
+  let placing = text_cache.placing
   text_cache.short = false
+  text_cache.placing = false
   if !short {
-    text_cache.too_much = false
+    // (what is on the screen fits only where the frame placed something: one that placed nothing, of its looks
+    // alone, leaves it as it was)
+    if placing {
+      text_cache.too_much = false
+    }
   } else if text_cache.started_over == text_cache.frame - 1 {
     text_cache.too_much = true
   } else if !text_cache.too_much {
@@ -312,6 +322,11 @@ fn none_short() -> Unit {
     glyphs_forget()
     // (the same numbers may come out of other pixels, as where the generation moves on)
     presented.forget()
+    // (and the frame built whole, what it keeps of its nodes looked through again: a still screen otherwise painted
+    // alone or of its looks alone, its glyphs drawn from where the atlas held them before it started over)
+    if watch_said.val == "" {
+      watch_said.val = "the atlas started over for a glyph it had no room for"
+    }
   }
 }
 
@@ -2590,6 +2605,7 @@ fn glyph_miss(key : Int, sc : Double) -> Glyph {
     text_cache.glyphs[key] = no_glyph
     return no_glyph
   }
+  text_cache.placing = true
   match a.place(key, w, h, fn(k) {
     text_cache.glyphs.remove(k)
     glyphs_lost.val = true
