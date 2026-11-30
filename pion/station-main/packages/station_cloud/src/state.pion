@@ -1111,6 +1111,10 @@ pub struct PersonChainsDoc {
   pub chains : Array[(String, Array[form::Json])]
   pub heard : Option[form::Json]
   pub aside : Option[form::Json]
+  /// Room granted past `PERSON_CHAINS_A_PERSON` by person (`{"<sub>": n}`, `lock reset --person`).
+  pub room : Option[form::Json]
+  /// The requests granted (their ids, the latest 256), so none is granted twice.
+  pub granted : Option[form::Json]
 }
 
 /// Read persisted personal lock chains + `heard` + `aside` from `<data>/mesh/person-chains.json`.
@@ -1120,7 +1124,7 @@ pub fn read_person_chains_doc(
   fs : CloudFs,
   sep : String = "/",
 ) -> PersonChainsDoc {
-  let empty = PersonChainsDoc::{ chains: [], heard: None, aside: None }
+  let empty = PersonChainsDoc::{ chains: [], heard: None, aside: None, room: None, granted: None }
   let text = match (fs.read_text)(person_chains_path(data, sep=sep)) {
     Ok(Some(t)) => t
     _ => return empty
@@ -1166,7 +1170,23 @@ pub fn read_person_chains_doc(
   } else {
     None
   }
-  PersonChainsDoc::{ chains: out, heard: heard, aside: aside }
+  let room : Option[form::Json] = if has_chains_wrapper {
+    match form::json_field(Some(parsed), "room") {
+      Some(form::Json::Obj(m)) => Some(form::Json::Obj(m))
+      _ => None
+    }
+  } else {
+    None
+  }
+  let granted : Option[form::Json] = if has_chains_wrapper {
+    match form::json_field(Some(parsed), "granted") {
+      Some(form::Json::Arr(xs)) => Some(form::Json::Arr(xs))
+      _ => None
+    }
+  } else {
+    None
+  }
+  PersonChainsDoc::{ chains: out, heard: heard, aside: aside, room: room, granted: granted }
 }
 
 /// Read persisted personal lock chains from `<data>/mesh/person-chains.json`.
@@ -1204,6 +1224,14 @@ pub fn write_person_chains_doc(
   }
   match doc.aside {
     Some(a) => root_fields.push(("aside", a))
+    None => ()
+  }
+  match doc.room {
+    Some(r) => root_fields.push(("room", r))
+    None => ()
+  }
+  match doc.granted {
+    Some(g) => root_fields.push(("granted", g))
     None => ()
   }
   let body = form::json_stringify(form::Json::Obj(root_fields))
@@ -1358,6 +1386,8 @@ pub struct CloudStore {
   pub mut person_chains : Array[(String, Array[form::Json])]
   pub mut person_chains_heard : Option[form::Json]
   pub mut person_chains_aside : Option[form::Json]
+  pub mut person_chains_room : Option[form::Json]
+  pub mut person_chains_granted : Option[form::Json]
   mut lock_bodies : Map[String, LockBodies]
   mut in_force_cache : Map[String, InForceCacheEntry]
   pub mut skipped_rig_ws : Array[String]
@@ -1410,7 +1440,7 @@ pub fn CloudStore::open(
   }
   let lock = read_lock(data, fs, ws=None, sep=sep, verify_fn=verify_fn)
   let pdoc = read_person_chains_doc(data, fs, sep=sep)
-  CloudStore::{
+  let store = CloudStore::{
     data: data,
     sep: sep,
     fs: fs,
@@ -1430,6 +1460,8 @@ pub fn CloudStore::open(
     person_chains: pdoc.chains,
     person_chains_heard: pdoc.heard,
     person_chains_aside: pdoc.aside,
+    person_chains_room: pdoc.room,
+    person_chains_granted: pdoc.granted,
     lock_bodies: Map::new(),
     in_force_cache: Map::new(),
     skipped_rig_ws: [],
@@ -1437,6 +1469,7 @@ pub fn CloudStore::open(
     last_cloud_raw: initial_cloud_raw,
     last_lock_raw: initial_lock_raw,
   }
+  store
 }
 
 /// Reload ONLY `cloud.json` from disk if its raw content changed since the last load or `save_state`.
@@ -1666,6 +1699,32 @@ pub fn CloudStore::set_person_chains(self : CloudStore, chains : Array[(String, 
   self.person_chains = chains
 }
 
+/// Where `stillfail lock reset --person` asks the station to set persons' chains aside (`{"subs": [...]}`), beside
+/// `person-chains.json` (1:1 with `person-chains.ts` `resetsPath`).
+pub fn person_resets_path(data : String, sep : String = "/") -> String {
+  nodepath::join(sep, [mesh_dir(data, sep=sep), "person-reset.json"])
+}
+
+/// What a reset request asks (1:1 with `person-chains.ts` `resetsOf`): room for one more of each `sub`, once an `id`.
+pub fn person_resets_of(text : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  match form::parse_json(text) {
+    Ok(j) => match form::json_field(Some(j), "asks") {
+      Some(form::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match (form::json_field(Some(xs[i]), "sub"), form::json_field(Some(xs[i]), "id")) {
+            (Some(form::Json::Str(sub)), Some(form::Json::Str(id))) => if sub.length() > 0 && id.length() > 0 { out.push((sub, id)) }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    Err(_) => ()
+  }
+  out
+}
+
 /// Look up a person's own lock chain by its genesis hash (`personChainsOf(cloud).kept(genesis)`).
 pub fn CloudStore::person_chain_by_genesis(
   self : CloudStore,
@@ -1699,6 +1758,120 @@ fn sort_str_array(xs : Array[String]) -> Array[String] {
     i = i + 1
   }
   out
+}
+
+fn person_granted_has(g : Option[form::Json], id : String) -> Bool {
+  match g {
+    Some(form::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          form::Json::Str(x) => if x == id { return true }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn person_granted_with(g : Option[form::Json], ids : Array[String]) -> Option[form::Json] {
+  let all : Array[form::Json] = []
+  match g {
+    Some(form::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        all.push(xs[i])
+      }
+    }
+    _ => ()
+  }
+  for i in 0..<ids.length() {
+    all.push(form::Json::Str(ids[i]))
+  }
+  let from = if all.length() > 256 { all.length() - 256 } else { 0 }
+  let kept : Array[form::Json] = []
+  for i in from..<all.length() {
+    kept.push(all[i])
+  }
+  Some(form::Json::Arr(kept))
+}
+
+/// The room `sub` has past `PERSON_CHAINS_A_PERSON` here (1:1 with `person-chains.ts` `roomOf`).
+pub fn CloudStore::person_room_of(self : CloudStore, sub : String) -> Int {
+  match form::json_field(self.person_chains_room, sub) {
+    Some(form::Json::Num(n)) => if n > 0.0 { n.to_int() } else { 0 }
+    _ => 0
+  }
+}
+
+/// `sub`'s room set to `n` (none where 0).
+pub fn CloudStore::set_person_room(self : CloudStore, sub : String, n : Int) -> Unit {
+  let out : Array[(String, form::Json)] = []
+  match self.person_chains_room {
+    Some(form::Json::Obj(fields)) => {
+      for i in 0..<fields.length() {
+        if fields[i].0 != sub {
+          out.push(fields[i])
+        }
+      }
+    }
+    _ => ()
+  }
+  if n > 0 {
+    out.push((sub, form::Json::Num(n.to_double())))
+  }
+  self.person_chains_room = if out.length() == 0 { None } else { Some(form::Json::Obj(out)) }
+}
+
+/// The room `stillfail lock reset --person` asked for at the machine, granted (1:1 with `person-chains.ts`
+/// `applyResets`): the request taken by rename, so none is taken twice nor one written meanwhile lost; the room kept
+/// with the chains, written by this process alone. Run by the daemon (at its start and as the mesh directory's watch
+/// tells it was written), never by a command at the machine. How much room it granted.
+pub fn CloudStore::apply_person_resets(self : CloudStore) -> Int {
+  let at = person_resets_path(self.data, sep=self.sep)
+  let taking = at + ".taking"
+  let mut n = 0
+  // (one left taking by a run cut short first, then the one asked now: never one renamed over the other)
+  for pass in 0..<2 {
+    if pass == 1 {
+      if !(self.fs.exists)(at) {
+        return n
+      }
+      match (self.fs.rename_file)(at, taking) {
+        Ok(_) => ()
+        Err(_) => return n
+      }
+    }
+    let text = match (self.fs.read_text)(taking) {
+      Ok(Some(t)) => t
+      _ => continue
+    }
+    let asks = person_resets_of(text)
+    let ids : Array[String] = []
+    let prev_room = self.person_chains_room
+    let prev_granted = self.person_chains_granted
+    for i in 0..<asks.length() {
+      let (sub, id) = asks[i]
+      if !person_granted_has(prev_granted, id) {
+        self.set_person_room(sub, self.person_room_of(sub) + 1)
+        ids.push(id)
+      }
+    }
+    if ids.length() > 0 {
+      self.person_chains_granted = person_granted_with(prev_granted, ids)
+      match self.save_person_chains() {
+        Ok(_) => n = n + ids.length()
+        Err(_) => {
+          // (not written: not granted, the request kept to take again)
+          self.person_chains_room = prev_room
+          self.person_chains_granted = prev_granted
+          return n
+        }
+      }
+    }
+    let _ = (self.fs.remove_file)(taking)
+  }
+  n
 }
 
 /// Compute the canonical SHA-256 state word for a moved workspace's effective `LockState`
@@ -1874,6 +2047,8 @@ pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String]
       chains: self.person_chains,
       heard: self.person_chains_heard,
       aside: self.person_chains_aside,
+      room: self.person_chains_room,
+      granted: self.person_chains_granted,
     },
     self.fs,
     sep=self.sep,

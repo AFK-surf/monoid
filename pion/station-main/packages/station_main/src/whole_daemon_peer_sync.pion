@@ -11,7 +11,12 @@ import "station_mesh"
 import "station_ops"
 import "station_rules_bridge"
 
-let PERSON_CHAINS_A_PERSON : Int = 4
+/// At most this many chains of one person kept here (1:1 with `person-chains.ts` `CHAINS_A_PERSON`): past it a new one
+/// is refused (`PERSON_FULL`), never one kept let go for it, as anyone with a member credential can sign a genesis.
+pub let PERSON_CHAINS_A_PERSON : Int = 8
+/// The refusal of a chain of a person past `PERSON_CHAINS_A_PERSON` (1:1 with `person-chains.ts` `PERSON_FULL`), told
+/// to the device with `code` `person_full`.
+pub let PERSON_FULL : String = "this station keeps as many locks of this person's as it keeps; its owner can grant room for one more with `stillfail lock reset --person`"
 let PERSON_CHAIN_MOST : Int = 1024
 let PERSON_AT_ODDS : String = "this device brought a lock at odds with the one its person has here"
 let MESH_EXCHANGE_PAGE_MAX : Int = 16
@@ -289,6 +294,76 @@ fn rebuild_person_json_map(
   }
 }
 
+fn person_chain_kept(chains : Array[(String, Array[form::Json])], genesis : String) -> Bool {
+  for i in 0..<chains.length() {
+    if chains[i].0 == genesis {
+      return true
+    }
+  }
+  false
+}
+
+/// Whether the log of `genesis` is one a workspace's state is made of where it was heard, or in `ws` it is brought in, or
+/// the one the lock `ws` keeps binds person `sub` by, moved or not (1:1 with `person-chains.ts` `boundIn`).
+fn person_needed_here(cloud : station_cloud::CloudStore, genesis : String, sub : String, ws : String, now_secs : Double) -> Bool {
+  let cache : Map[String, Map[String, Bool]] = Map::new()
+  if person_genesis_needed_anywhere_cached(cloud, genesis, now_secs, cache) {
+    return true
+  }
+  if ws.length() == 0 {
+    return false
+  }
+  if workspace_needed_person_geneses(cloud, ws, now_secs).contains(genesis) {
+    return true
+  }
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  person_bound_in(cloud, ws_opt, genesis, sub, now_secs)
+}
+
+/// How many chains of `sub`'s kept here count against `PERSON_CHAINS_A_PERSON`: none a workspace's state is made of,
+/// nor one a workspace's lock binds the person by, moved or not (the home's, or one where it was heard; 1:1 with
+/// `person-chains.ts` `#countable`).
+fn person_countable(cloud : station_cloud::CloudStore, sub : String, now_secs : Double) -> Int {
+  let cache : Map[String, Map[String, Bool]] = Map::new()
+  let mut n = 0
+  for i in 0..<cloud.person_chains.length() {
+    let (g, es) = cloud.person_chains[i]
+    match person_sub_of_entries(es) {
+      Some(s2) => if s2 == sub && !person_genesis_needed_anywhere_cached(cloud, g, now_secs, cache) && !person_bound_anywhere(cloud, g, sub, now_secs) { n = n + 1 }
+      None => ()
+    }
+  }
+  n
+}
+
+fn person_bound_in(cloud : station_cloud::CloudStore, ws_opt : Option[String], genesis : String, sub : String, now_secs : Double) -> Bool {
+  match cloud.locked(now_secs, ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(s) => match s.persons.get(sub) {
+        Some(bound) => bound == genesis
+        None => false
+      }
+      None => false
+    }
+    None => false
+  }
+}
+
+fn person_bound_anywhere(cloud : station_cloud::CloudStore, genesis : String, sub : String, now_secs : Double) -> Bool {
+  if person_bound_in(cloud, None, genesis, sub, now_secs) {
+    return true
+  }
+  let ws_list = person_heard_set_for(cloud.person_chains_heard, genesis)
+  for i in 0..<ws_list.length() {
+    let w = ws_list[i]
+    let ws_opt : Option[String] = if cloud.is_home(Some(w)) { None } else { Some(w) }
+    if person_bound_in(cloud, ws_opt, genesis, sub, now_secs) {
+      return true
+    }
+  }
+  false
+}
+
 fn store_person_chain_and_save(
   cloud : station_cloud::CloudStore,
   genesis : String,
@@ -296,8 +371,26 @@ fn store_person_chain_and_save(
   ws : String,
   changed : Bool,
   now_secs : Double,
+  uncapped : Bool = false,
+  spend_room : Bool = true,
 ) -> Result[Unit, String] {
   let prev_chains = cloud.person_chains
+  // A chain of a genesis not kept here, of a person with as many kept as it keeps: refused, never one kept let go for it
+  // (a log a workspace's state is made of, heard there or brought in it, not counted), unless room was granted
+  // (`lock reset --person`), which it uses as it is kept, from a device or a peer alike.
+  let prev_room = cloud.person_chains_room
+  if changed && !uncapped && !person_chain_kept(prev_chains, genesis) {
+    match person_sub_of_entries(kept.entries) {
+      Some(sub) => if !person_needed_here(cloud, genesis, sub, ws, now_secs) && person_countable(cloud, sub, now_secs) >= PERSON_CHAINS_A_PERSON {
+        let room = cloud.person_room_of(sub)
+        if room == 0 || !spend_room {
+          return Err(PERSON_FULL)
+        }
+        cloud.set_person_room(sub, room - 1)
+      }
+      None => ()
+    }
+  }
   let prev_heard = cloud.person_chains_heard
   let prev_aside = cloud.person_chains_aside
 
@@ -375,60 +468,10 @@ fn store_person_chain_and_save(
     }
   }
 
-  // Apply before eviction check so `person_genesis_needed_anywhere` sees the new `heard`.
+  // Applied, then written: rolled back where the write fails.
   cloud.set_person_chains(next_chains)
   cloud.person_chains_heard = rebuild_person_json_map(next_heard_entries)
   cloud.person_chains_aside = rebuild_person_json_map(next_aside_entries)
-
-  // Enforce `CHAINS_A_PERSON = 4` eviction per person, preserving chains needed by moved workspaces.
-  if changed {
-    match person_sub_of_entries(kept.entries) {
-      Some(sub) => {
-        let needs_cache : Map[String, Map[String, Bool]] = Map::new()
-        let evictable : Array[String] = []
-        for i in 0..<cloud.person_chains.length() {
-          let (g, es) = cloud.person_chains[i]
-          match person_sub_of_entries(es) {
-            Some(s2) => {
-              if s2 == sub && !person_genesis_needed_anywhere_cached(cloud, g, now_secs, needs_cache) {
-                evictable.push(g)
-              }
-            }
-            None => ()
-          }
-        }
-        if evictable.length() > PERSON_CHAINS_A_PERSON {
-          let drop_count = evictable.length() - PERSON_CHAINS_A_PERSON
-          let drop_set : Map[String, Bool] = Map::new()
-          for di in 0..<drop_count {
-            drop_set.set(evictable[di], true)
-          }
-          let kept_c : Array[(String, Array[form::Json])] = []
-          for i in 0..<cloud.person_chains.length() {
-            if !drop_set.contains(cloud.person_chains[i].0) {
-              kept_c.push(cloud.person_chains[i])
-            }
-          }
-          let kept_h : Array[(String, form::Json)] = []
-          for i in 0..<next_heard_entries.length() {
-            if !drop_set.contains(next_heard_entries[i].0) {
-              kept_h.push(next_heard_entries[i])
-            }
-          }
-          let kept_a : Array[(String, form::Json)] = []
-          for i in 0..<next_aside_entries.length() {
-            if !drop_set.contains(next_aside_entries[i].0) {
-              kept_a.push(next_aside_entries[i])
-            }
-          }
-          cloud.set_person_chains(kept_c)
-          cloud.person_chains_heard = rebuild_person_json_map(kept_h)
-          cloud.person_chains_aside = rebuild_person_json_map(kept_a)
-        }
-      }
-      None => ()
-    }
-  }
 
   match cloud.save_person_chains() {
     Ok(_) => {
@@ -441,6 +484,7 @@ fn store_person_chain_and_save(
       cloud.set_person_chains(prev_chains)
       cloud.person_chains_heard = prev_heard
       cloud.person_chains_aside = prev_aside
+      cloud.person_chains_room = prev_room
       Err("failed to persist personal lock chains: " + e)
     }
   }

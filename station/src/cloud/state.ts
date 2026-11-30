@@ -179,6 +179,12 @@ export function personChainsOf(cloud: Cloud): PersonChains {
   let c = personChains.get(cloud);
   if (c === undefined) {
     personChains.set(cloud, (c = new PersonChains(cloud.data === undefined ? null : join(meshDir(cloud.data), "person-chains.json"))));
+    // (a Cloud made without its constructor, as tests make one, binds nobody)
+    // (`ws` null or the home workspace: the home's lock)
+    c.boundIn = (ws, genesis, sub) => typeof cloud.locked === "function" && cloud.locked(ws === null || ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis;
+    // (room asked at the machine while the station was not running: granted as it starts, by the station alone, which
+    // watches the mesh directory: never a command's Cloud, whose writes the station's would undo)
+    if (cloud.watching?.() === true) void c.applyResets();
     c.watch((genesis) => {
       const kept = c!.kept(genesis);
       const sub = kept ? personSubOf(kept) : null;
@@ -610,6 +616,8 @@ export class Cloud {
       this.watcher = watch(meshDir(data), { persistent: false }, (_, name) => {
         if (name === "cloud.json" && !this.writing) this.reload();
         if (name === "lock.json" && !this.writing) this.reloadLock();
+        // `lock reset --person`: room for a person's chain asked at the machine, granted by this process (`applyResets`)
+        if (name === null || name === "person-reset.json") void personChains.get(this)?.applyResets();
       });
       // The watch failing later (macOS turning it down: EMFILE) ends it, not the station.
       this.watcher.on("error", (error) => {
@@ -631,6 +639,11 @@ export class Cloud {
     } catch {
       // No mesh directory yet: `enroll` makes it, and the station is started anew after.
     }
+  }
+
+  /// Whether this is the station's own Cloud, watching the mesh directory (a command's at the machine is not).
+  watching(): boolean {
+    return this.watcher !== undefined;
   }
 
   close() {
