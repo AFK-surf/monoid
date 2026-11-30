@@ -120,3 +120,51 @@ test "plugins: Liquid Glass Bitwarden approval card renders cleanly and triggers
   )
   assert_eq(t.audit(), [])
 }
+
+///|
+test "plugins: a password card without Bitwarden set up offers typing it in, approved as provider typed" {
+  let calls : Array[(String, Json)] = []
+  let base = @sffixture.fixture("chat-bitwarden-disabled")
+  let src : @sfbase.Source = {
+    ..base,
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      reply(Ok(Json::object({})))
+    },
+  }
+  new_run()
+  let t = @ui.Tester::new(
+    fn(c) { @sfapp.view(c, src) },
+    tree=@sfapp.app_tree(src),
+    w=390.0,
+    h=844.0,
+    platform=2,
+    env=[("MBUI_LOCALE", "zh")],
+  )
+  t.draw()
+  @sfapp.open_fixture_over("chat-bitwarden-disabled", src)
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let said = fn() { t.words().map(fn(w) { w.0 }).join(" | ") }
+  assert_true(t.find("从 Bitwarden 取用") is None, msg="no Bitwarden kicker without the plugin, got: " + said())
+  assert_true(t.find("启用 Bitwarden 插件") is None, msg="not sent to a plugin they do not use")
+  assert_true(t.find("需要一个凭据") is Some(_), msg="a source-neutral kicker, got: " + said())
+  t.tap_text("手动填入")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="使用") is Some(_), msg="typed-in foot, got: " + said())
+  t.tap_text("密码或令牌，仅本次使用")
+  t.type_text("ghp_typed")
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label="使用")
+  t.run_for(@ui.move_most_ms)
+  let approved = calls.filter(fn(c) { c.0 == "password.approve" })
+  assert_eq(approved.length(), 1)
+  match approved[0].1 {
+    Object(o) => {
+      assert_eq(o.get("provider"), Some(Json::string("typed")))
+      assert_eq(o.get("value"), Some(Json::string("ghp_typed")))
+    }
+    _ => fail("approve params")
+  }
+  assert_eq(t.audit(), [])
+}
