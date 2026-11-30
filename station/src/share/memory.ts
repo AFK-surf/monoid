@@ -165,8 +165,9 @@ export class MemorySync {
   readonly #lookCompleted = new Map<string, number>();
   /// Clean `#mend` signature per workspace when `asides` returned empty, avoiding repeated full-skill blob reads.
   readonly #mendedClean = new Map<string, string>();
-  /// Workspaces with a queued `#again` scan waiting to enter `#lane`, avoiding duplicate back-to-back rescans.
-  readonly #pendingAgain = new Set<string>();
+  /// Workspaces with a queued `#again` scan waiting to enter `#lane`, mapped to the latest `#lookTicket` observed when
+  /// `#again` was requested so coalesced calls never skip a scan after a mid-look edit.
+  readonly #pendingAgain = new Map<string, number>();
   readonly #levelAt = new Map<string, string>();
   readonly #going = new Set<string>();
   readonly #retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
@@ -848,10 +849,11 @@ export class MemorySync {
 
   /// `ws`'s files looked at again, then its stations brought level.
   #again(ws: string): void {
-    if (this.#pendingAgain.has(ws)) return;
-    this.#pendingAgain.add(ws);
-    const needAfter = this.#lookTicket;
+    const queued = this.#pendingAgain.has(ws);
+    this.#pendingAgain.set(ws, this.#lookTicket);
+    if (queued) return;
     void this.#lane(ws, () => {
+      const needAfter = this.#pendingAgain.get(ws) ?? this.#lookTicket;
       this.#pendingAgain.delete(ws);
       return this.#lookFresh(ws, needAfter);
     }).then(() => this.#lookAll(), (e) => log.warn("memory", "the memory's files not read", { workspace: ws, error: (e as Error).message }));

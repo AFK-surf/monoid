@@ -541,3 +541,91 @@ test("inbound memory.put propagates to a third live peer and still delegates rev
     await w.done();
   }
 });
+
+test("coalesced #again updates its look ticket so an edit made during an in-flight look is never missed", async () => {
+  const data = mkdtempSync(join(tmpdir(), "memory-again-race-"));
+  const home = join(data, "agent");
+  mkdirSync(join(home, "skills/s1"), { recursive: true });
+  const cloud = Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+    peersCurrent: true,
+    lock: null,
+    get state() {
+      return {
+        station: A,
+        name: "ccvm",
+        workspace: "w",
+        workspace_name: "w",
+        peers: [{ id: A, name: "ccvm" }, { id: B, name: "Studio" }],
+        revocations: [],
+        joined: [],
+      } as any;
+    },
+    listen() {
+      return () => {};
+    },
+  })) as Cloud;
+
+  const h = (t: string) => createHash("sha256").update(t).digest("hex");
+  const putReq = (text: string, at: number, prev: string[]) => ({
+    method: "memory.put",
+    files: { "MEMORY.md": { hash: h(text), at, by: B, prev, size: text.length, mode: 0o644 } },
+    blobs: { [h(text)]: Buffer.from(text).toString("base64") },
+  });
+
+  let projectChangeCount = 0;
+  let p1: Promise<any> | null = null;
+  let p2: Promise<any> | null = null;
+  const sync = new MemorySync({
+    data,
+    cloud,
+    agentHome: () => home,
+    still: true,
+    watch: () => ({ close() {}, on() {} }),
+    ask: async () => ({}),
+    onProjectsChanged: () => {
+      projectChangeCount++;
+      if (projectChangeCount === 1) {
+        // p0 is finishing #look (ticket 2, completed still 1). Queue p1 (memory.get) and p2 (memory.put) ahead of the
+        // #again #1 that p0's #write will queue next, then dirty MEMORY.md so p0's #write triggers #again #1 with ticket 2.
+        p1 = sync.handle(B, { method: "memory.get" }, "w");
+        p2 = sync.handle(B, putReq("- remote-p2\n", 200, []), "w");
+        writeFileSync(join(home, "MEMORY.md"), "- local-during-p0\n");
+        writeFileSync(join(home, "PROJECTS.jsonl"), "{\"name\":\"p1\",\"note\":\"e2\"}\n");
+      } else if (projectChangeCount === 2) {
+        // p1 has already scanned skills/s1 (ticket 3) while #again #1 is still queued behind p2 with ticket 2.
+        // Write Edit 2 to skills/s1 and dirty MEMORY.md so p2's #write triggers #again #2 at ticket 3.
+        writeFileSync(join(home, "skills/s1/SKILL.md"), "---\nname: s1\n---\n- edit-2-mid-look\n");
+        writeFileSync(join(home, "MEMORY.md"), "- local-during-p1\n");
+      }
+    },
+  });
+
+  try {
+    writeFileSync(join(home, "MEMORY.md"), "- v0\n");
+    writeFileSync(join(home, "PROJECTS.jsonl"), "{\"name\":\"p1\"}\n");
+    writeFileSync(join(home, "skills/s1/SKILL.md"), "---\nname: s1\n---\n- s0\n");
+    await sync.handle(B, { method: "memory.get" }, "w");
+    assert.equal(projectChangeCount, 0);
+
+    // Edit 1 on PROJECTS.jsonl so p0's #look fires onProjectsChanged #1.
+    writeFileSync(join(home, "PROJECTS.jsonl"), "{\"name\":\"p1\",\"note\":\"e1\"}\n");
+    const p0 = sync.handle(B, putReq("- remote-p0\n", 100, [h("- v0\n")]), "w");
+    await p0;
+    assert.ok(p1 && p2, "onProjectsChanged #1 must have queued p1 and p2");
+    await Promise.all([p1, p2]);
+    await sync.written();
+    assert.equal(projectChangeCount, 2);
+
+    // Inspect persisted ws.json directly (without triggering another memory.get scan):
+    // #again must have re-scanned at ticket 4 and recorded edit-2-mid-look.
+    const kept = JSON.parse(readFileSync(join(data, "share", "memory", "w.json"), "utf8"));
+    assert.equal(
+      kept.files["skills/s1/SKILL.md"]?.hash,
+      h("---\nname: s1\n---\n- edit-2-mid-look\n"),
+      "edit made during an in-flight look must be picked up by the coalesced #again scan",
+    );
+  } finally {
+    await sync.stop();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
