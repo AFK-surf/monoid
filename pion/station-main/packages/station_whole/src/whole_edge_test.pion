@@ -2111,3 +2111,344 @@ test "Wave A-2 P0/P1-4: ConnectsOsRuntime::start_connect_async and fetch_async n
   edge_assert(rt.is_connect_running("cm-async"))
   rt.stop()
 }
+
+test "Wave A-2 R2 P1-1: EdgeMuxHub::buffer_deferred_sys retains Signal/Pty/Udp/Dns/Fsync/Ctrl tags on overflow" {
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, _op : String, _args : String, _bin : Option[Bytes]) -> Unit { () },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr, max_deferred_sys=2)
+  let tags : Array[(Int64, Int)] = [
+    (1L, 20), // Ctrl
+    (2L, 30), // Signal
+    (3L, 42), // PtyExit
+    (4L, 50), // Udp
+    (5L, 60), // DnsResolved
+    (6L, 61), // FsyncDone
+  ]
+  for i in 0..<tags.length() {
+    let (eid, tag) = tags[i]
+    let b = Bytes::new(2)
+    b[0] = tag.to_byte()
+    b[1] = 0.to_byte()
+    hub.deliver_host_event(host_shim::HostEvent::Sys(eid, b))
+  }
+  let fs = Bytes::new(2)
+  fs[0] = 1.to_byte()
+  fs[1] = 0.to_byte()
+  for fi in 0..<5 {
+    hub.deliver_host_event(host_shim::HostEvent::Sys(100L + fi.to_int64(), fs))
+  }
+  let kept : Array[Int64] = []
+  let _ = hub.drain_deferred_sys(fn(eid : Int64, _p : Bytes) -> Bool {
+    if eid >= 1L && eid <= 6L {
+      kept.push(eid)
+    }
+    true
+  })
+  if kept.length() != 6 {
+    panic("P1-1 FAIL: non-droppable SysEvent tags dropped on overflow, kept=" + kept.length().to_string() + "/6")
+  }
+}
+
+test "Wave A-2 R2 P0-1+P1-4: start_connect_async Slack runs auth.test then connections.open with zero wait" {
+  let mut wait_calls = 0
+  let queue : Array[host_shim::HostEvent] = []
+  let mut next_sid = 10
+  let stream_bodies : Map[Int, String] = Map::new()
+  let stream_done : Map[Int, Bool] = Map::new()
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        let sid = next_sid
+        next_sid = next_sid + 1
+        let body = if args.contains("auth.test") {
+          "{\"ok\":true,\"team_id\":\"T999\",\"user_id\":\"U_BOT9\",\"bot_id\":\"B_BOT9\",\"user\":\"monoid_bot\"}"
+        } else {
+          "{\"ok\":true,\"url\":\"wss://slack.test/socket\"}"
+        }
+        stream_bodies.set(sid, body)
+        stream_done.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if stream_done.get(sid) == Some(false) {
+          stream_done.set(sid, true)
+          let b = match stream_bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      } else if op == "ws.open" {
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":77}", bytes: None }))
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] {
+      wait_calls = wait_calls + 1
+      None
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  edge_assert(rt.register_slack("sl-async", "xapp-1-test", "xoxb-test", base_url="https://slack.test/api") is Ok(_))
+  edge_assert(rt.start_connect_async("sl-async") is Ok(_))
+  while queue.length() > 0 {
+    let ev = queue[0]
+    let rest : Array[host_shim::HostEvent] = []
+    for i in 1..<queue.length() { rest.push(queue[i]) }
+    queue.clear()
+    for i in 0..<rest.length() { queue.push(rest[i]) }
+    hub.deliver_host_event(ev)
+  }
+  edge_assert(wait_calls == 0)
+  edge_assert(rt.is_connect_running("sl-async"))
+  match rt.bot_identity("sl-async") {
+    Some((tid, uid, bid, bname)) => {
+      edge_assert(tid == "T999" && uid == "U_BOT9" && bid == "B_BOT9" && bname == "monoid_bot")
+    }
+    None => panic("P1-4 FAIL: start_connect_async did not populate bot_identity from auth.test")
+  }
+  rt.stop()
+}
+
+test "Wave A-2 R2 P1-6: save_comma_tasks preserves disabled connect keys in comma-tasks.json" {
+  let mem = station_ops::MemFs::new()
+  let path = "/data/comma-tasks.json"
+  let initial = "{\"cm-disabled\":{\"t/old\":{\"task\":\"t/old\",\"threadTs\":\"1.000001\",\"start\":{\"requester\":\"lin@example.com\"},\"fetched\":5,\"answered\":5}}}"
+  let _ = (mem.ops().write_bytes)(path, initial.to_bytes(), 384)
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, _op : String, _args : String, _bin : Option[Bytes]) -> Unit { () },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, mem.ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  rt.set_comma_tasks_path(path)
+  rt.register_comma("cm-active", "https://comma.example.com", "tok", "box", "inst-1")
+  rt.save_comma_tasks()
+  let after = match mem.ops().read_text(path) {
+    Ok(s) => s
+    Err(_) => panic("comma-tasks.json missing")
+  }
+  if !after.contains("cm-disabled") || !after.contains("t/old") {
+    panic("P1-6 FAIL: save_comma_tasks wiped disabled connect entry: " + after)
+  }
+  rt.stop()
+}
+
+test "Wave A-2 R2 P1-8+P2-1: find_notice_in_history requires own bot/app sender and fetch_history parses Feishu content" {
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut nsid = 100
+  let queue : Array[host_shim::HostEvent] = []
+  let now_ref : Array[Int64] = [1000L]
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("conversations.replies") {
+          "{\"ok\":true,\"messages\":[{\"ts\":\"1700.1\",\"user\":\"U_HUMAN\",\"text\":\"marker-123\\u2063\"},{\"ts\":\"1700.2\",\"user\":\"U_BOT\",\"text\":\"[still.fail] marker-123\\u2063\"}]}"
+        } else if args.contains("tenant_access_token") {
+          "{\"code\":0,\"tenant_access_token\":\"t-tok\",\"expire\":7200}"
+        } else {
+          "{\"code\":0,\"data\":{\"has_more\":false,\"items\":[{\"message_id\":\"om_1\",\"thread_id\":\"omt_1\",\"sender\":{\"id\":\"ou_human\",\"sender_type\":\"user\"},\"body\":{\"content\":\"{\\\"text\\\":\\\"hello feishu\\\"}\"}}]}}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { now_ref[0] },
+    wall_ms: fn() -> Int64 { now_ref[0] },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] {
+      if queue.length() == 0 {
+        now_ref[0] = now_ref[0] + 100L
+        return None
+      }
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      Some(ev)
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  edge_assert(rt.register_slack("sl-n", "xapp-1-test", "xoxb-test", base_url="https://slack.test/api") is Ok(_))
+  match rt.connectors.get("sl-n") {
+    Some(ConnectorEntry::Slack(s)) => { s.bot_user_id = "U_BOT" }
+    _ => ()
+  }
+  match rt.find_notice_in_history("sl-n", station_connects::ThreadRef::new("C1", "1700.0"), "", "marker-123", 0L, None, 1) {
+    Ok((Some(ts), _, _)) => {
+      if ts != "1700.2" {
+        panic("P1-8 FAIL: matched human spoof message ts=" + ts + " instead of own bot notice 1700.2")
+      }
+    }
+    _ => panic("P1-8 FAIL: expected own bot notice 1700.2")
+  }
+  edge_assert(rt.register_feishu("fs-n", "cli_a", "sec_a", base_url=Some("https://feishu.test")) is Ok(_))
+  match rt.fetch_history("fs-n", station_connects::ThreadRef::new("oc_1", "omt_1"), "", 10) {
+    Ok(msgs) => {
+      edge_assert(msgs.length() == 1)
+      let txt = match base_codec::json_get(msgs[0], "text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      if txt != "hello feishu" {
+        panic("P2-1 FAIL: Feishu fetch_history did not parse JSON body.content, got: " + txt)
+      }
+      let tts = match base_codec::json_get(msgs[0], "threadTs") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      if tts != "omt_1" {
+        panic("P2-1 FAIL: fetch_history missing threadTs, got: " + tts)
+      }
+    }
+    Err(e) => panic("fetch_history failed: " + e)
+  }
+  rt.stop()
+}
+
+test "Wave A-2 R2 P0-1: async connect.call ops and update_working_async complete with zero transport.wait" {
+  let mut wait_calls = 0
+  let queue : Array[host_shim::HostEvent] = []
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut nsid = 200
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("conversations.list") {
+          "{\"ok\":true,\"channels\":[{\"id\":\"C1\",\"name\":\"general\"}]}"
+        } else if args.contains("conversations.members") {
+          "{\"ok\":true,\"members\":[\"U1\"]}"
+        } else if args.contains("users.info") {
+          "{\"ok\":true,\"user\":{\"profile\":{\"email\":\"lin@example.com\"}}}"
+        } else if args.contains("users.lookupByEmail") {
+          "{\"ok\":true,\"user\":{\"id\":\"U1\"}}"
+        } else if args.contains("conversations.replies") {
+          "{\"ok\":true,\"messages\":[{\"ts\":\"1700.9\",\"user\":\"U_BOT\",\"text\":\"notice-tag\\u2063\"}]}"
+        } else if args.contains("chat.postMessage") {
+          "{\"ok\":true,\"ts\":\"1700.55\"}"
+        } else {
+          "{\"ok\":true}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 5000L },
+    wall_ms: fn() -> Int64 { 5000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] {
+      wait_calls = wait_calls + 1
+      None
+    },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  edge_assert(rt.register_slack("sl-ops", "xapp-1-test", "xoxb-test", base_url="https://slack.test/api") is Ok(_))
+  match rt.connectors.get("sl-ops") {
+    Some(ConnectorEntry::Slack(s)) => { s.bot_user_id = "U_BOT" }
+    _ => ()
+  }
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  let done_count : Array[Int] = [0]
+  rt.list_places_async("sl-ops", fn(r) {
+    match r { Ok(xs) if xs.length() == 1 => done_count[0] = done_count[0] + 1; _ => panic("places failed") }
+  })
+  rt.list_people_in_async("sl-ops", "C1", fn(r) {
+    match r { Ok(xs) if xs.length() == 1 => done_count[0] = done_count[0] + 1; _ => panic("peopleIn failed") }
+  })
+  rt.lookup_user_email_async("sl-ops", "U1", fn(r) {
+    match r { Ok(Some(em)) if em == "lin@example.com" => done_count[0] = done_count[0] + 1; _ => panic("userEmail failed") }
+  })
+  rt.lookup_user_of_async("sl-ops", "lin@example.com", fn(r) {
+    match r { Ok(Some(u)) if u == "U1" => done_count[0] = done_count[0] + 1; _ => panic("userOf failed") }
+  })
+  rt.fetch_history_async("sl-ops", station_connects::ThreadRef::new("C1", "1700.0"), "", 10, fn(r) {
+    match r { Ok(xs) if xs.length() == 1 => done_count[0] = done_count[0] + 1; _ => panic("history failed") }
+  })
+  rt.find_notice_in_history_async("sl-ops", station_connects::ThreadRef::new("C1", "1700.0"), "", "notice-tag", 0L, None, 1, fn(r) {
+    match r { Ok((Some(ts), _, true)) if ts == "1700.9" => done_count[0] = done_count[0] + 1; _ => panic("findNotice failed") }
+  })
+  rt.begin_thread_async("sl-ops", "C1", "hello", "", fn(r) {
+    match r { Ok((_, _, ts)) if ts == "1700.55" => done_count[0] = done_count[0] + 1; _ => panic("begin failed") }
+  })
+  rt.update_working_async("sl-ops", station_connects::ThreadRef::new("C1", "1700.0"), Some("1700.1"), "Thinking...", None, 5000L, fn(r) {
+    match r { Ok(()) => done_count[0] = done_count[0] + 1; _ => panic("working failed") }
+  })
+  drain()
+  edge_assert(wait_calls == 0)
+  edge_assert(done_count[0] == 8)
+  rt.stop()
+}

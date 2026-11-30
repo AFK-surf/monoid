@@ -638,10 +638,14 @@ pub fn slack_to_event(
 // Slack Socket Mode Connector (at-least-once explicit ACK + resumable post)
 // ---------------------------------------------------------------------------
 
+pub let SLACK_STATUS_THROTTLE_MS : Int64 = 2000.to_int64()
+pub let SLACK_STATUS_STALE_MS : Int64 = 1800000.to_int64()
+
 pub struct SlackThreadStatus {
   pub mut legacy : Bool
   pub mut reaction_only : Bool
   pub mut reacted : Option[String]
+  pub mut last_sent_ms : Int64
 }
 
 fn slack_no_status_error(err : String) -> Bool {
@@ -660,6 +664,7 @@ pub struct SlackConnector {
   pub mut team_id : String
   pub mut bot_user_id : String
   pub mut bot_id : String
+  pub mut bot_name : String
   pub mut ws_handle : Option[Int64]
   pub mut machine : SocketMachine
   pub mut dedupe : InboundDedupe
@@ -673,7 +678,7 @@ pub struct SlackConnector {
   mut user_cache_order : Array[String]
   mut channel_cache : Map[String, String]
   mut channel_cache_order : Array[String]
-  mut thread_status : Map[String, SlackThreadStatus]
+  pub mut thread_status : Map[String, SlackThreadStatus]
 }
 
 pub fn SlackConnector::new(
@@ -695,6 +700,7 @@ pub fn SlackConnector::new(
       team_id: "",
       bot_user_id: "",
       bot_id: "",
+      bot_name: "",
       ws_handle: None,
       machine: SocketMachine::new("slack", ReconnectPolicy::new(ping_ms, stale_ms)),
       dedupe: InboundDedupe::new(),
@@ -999,7 +1005,7 @@ pub enum SlackPostOutcome {
 /// parts (`blocks: [{"type":"markdown","text":...}]`), completes upload and
 /// resolves `sharedTs` from `files[0].shares` / `files.info`. On 429, records
 /// throttle backoff and returns `RateLimited(wait_ms)` with `progress` intact.
-fn slack_card_blocks(card : base_codec::Json, thread : ThreadRef) -> Array[base_codec::Json] {
+pub fn slack_card_blocks(card : base_codec::Json, thread : ThreadRef) -> Array[base_codec::Json] {
   let blocks : Array[base_codec::Json] = []
   let ctype = json_str_field(card, "type")
   if ctype == "options" {
@@ -1909,9 +1915,26 @@ pub fn SlackConnector::lookup_channel_name(
   }
 }
 
+/// Prunes stale `thread_status` entries older than 30 minutes (`SLACK_STATUS_STALE_MS`).
+pub fn SlackConnector::prune_stale_thread_status(self : SlackConnector, now_ms : Int64) -> Unit {
+  let keys = self.thread_status.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.thread_status.get(k) {
+      Some(st) => {
+        if st.last_sent_ms > 0L && now_ms - st.last_sent_ms > SLACK_STATUS_STALE_MS {
+          self.thread_status.remove(k)
+        }
+      }
+      None => ()
+    }
+  }
+}
+
 /// Updates Slack "working / processing" status for a thread, 1:1 with Node `station/src/slack/status.ts`:
 /// tries `agents.sessions.setStatus`, falls back to `assistant.threads.setStatus`, and finally
 /// falls back to an `eyes` reaction (`reactions.add` / `reactions.remove`) on `message_ts`.
+/// Enforces a 2-second throttle on non-empty status updates and cleans up state on clear.
 pub fn SlackConnector::update_working(
   self : SlackConnector,
   transport : ConnectTransport,
@@ -1919,15 +1942,23 @@ pub fn SlackConnector::update_working(
   message_ts : Option[String],
   status : String,
 ) -> Result[Unit, String] {
+  let now = (transport.now_ms)()
   let key = thread.channel + "\u{0000}" + thread.thread_ts
   let st = match self.thread_status.get(key) {
     Some(s) => s
     None => {
-      let s = SlackThreadStatus::{ legacy: false, reaction_only: false, reacted: None }
+      if status == "" {
+        return Ok(())
+      }
+      let s = SlackThreadStatus::{ legacy: false, reaction_only: false, reacted: None, last_sent_ms: 0L }
       self.thread_status.set(key, s)
       s
     }
   }
+  if status != "" && st.last_sent_ms > 0L && now - st.last_sent_ms < SLACK_STATUS_THROTTLE_MS {
+    return Ok(())
+  }
+  st.last_sent_ms = now
   if !st.reaction_only {
     if !st.legacy {
       let agent_status = if status == "" { "active" } else { "processing" }
@@ -1941,7 +1972,12 @@ pub fn SlackConnector::update_working(
         ),
       )
       match parse_slack_api_response("agents.sessions.setStatus", resp) {
-        SlackApiOutcome::Ok(_) => return Ok(())
+        SlackApiOutcome::Ok(_) => {
+          if status == "" && st.reacted is None {
+            self.thread_status.remove(key)
+          }
+          return Ok(())
+        }
         SlackApiOutcome::ApiError(said) => {
           if !slack_no_status_error(said) && !said.contains("not_authorized") && !said.contains("feature_disabled") {
             return Ok(())
@@ -1966,6 +2002,9 @@ pub fn SlackConnector::update_working(
       SlackApiOutcome::Ok(_) => {
         if status == "" {
           st.legacy = false
+          if st.reacted is None {
+            self.thread_status.remove(key)
+          }
         }
         return Ok(())
       }
@@ -2016,6 +2055,7 @@ pub fn SlackConnector::update_working(
       }
       None => ()
     }
+    self.thread_status.remove(key)
   }
   Ok(())
 }

@@ -191,15 +191,154 @@ fn run_smoke_sys() -> Int {
                 None => { r10_ok = false; r10_step = "connect_threads returned None" }
               }
             }
-            // Wave A-2 P1-6: `turns` schema (`session_key`, `outcome`) query for `session.status`
+            // Wave A-2 R2 P0-3+P2-4: Real-SQLite production `handle_tools_alpn_request` (`session.status`),
+            // `handle_feishu_card_answer`/`handle_slack_interactive_payload` `on_thread_delivered` wake-up,
+            // and `handle_connect_inbound_event` `stationGone` `connect_threads` cleanup.
             if r10_ok {
-              let _ = vst.db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, detail, declared) VALUES('t-a2-1', 's-moved', 'user', 2000, NULL, NULL, NULL, NULL)", [])
-              match vst.db.all(
-                "SELECT t.session_key, t.ended_at, t.declared, t.outcome, t.detail FROM turns t JOIN (SELECT t2.session_key, MAX(t2.started_at) AS max_started FROM turns t2 JOIN thread_sessions m ON m.session = t2.session_key WHERE m.thread = ?1 AND m.left_at IS NULL GROUP BY t2.session_key) latest ON latest.session_key = t.session_key AND latest.max_started = t.started_at ORDER BY t.started_at DESC",
-                [sql_db::int64_to_json(101L)],
-              ) {
-                Ok(rows) => if rows.length() != 1 { r10_ok = false; r10_step = "turns session.status expected 1 row" }
-                Err(e) => { r10_ok = false; r10_step = "turns session.status SQL failed: " + e.message }
+              let wa2_dir = vroot + "/wa2-prod"
+              let _ = station_sys::mkdir_p(wa2_dir)
+              let wa2_cfg = station_whole::WholeCoreConfig::{
+                data_dir: wa2_dir,
+                station_id: "st-wa2",
+                station_build: "0.1.0",
+                home_workspace: "ws-home",
+                allowed_workspaces: ["ws-home"],
+                mcp_port: 0,
+                drive_roots: [],
+                drive_protected: [],
+                assets_dir: "",
+                runner_bin: "",
+                rig_workspaces: [],
+                rig_owner_email: "",
+                rig_owner_name: "",
+                rig_person_lock_id: "",
+              }
+              let wa2_core = station_whole::WholeCore::init_pre_handover(wa2_cfg)
+              match wa2_core.open_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, adopt_jobs=false) {
+                Err(e) => {
+                  r10_ok = false
+                  r10_step = "wa2_core open failed: " + e
+                }
+                Ok(_) => {
+                  match wa2_core.store.require_open() {
+                    Ok(wst) => {
+                      let _ = wst.db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES('s-wa2', 'chat', 's-wa2', 'claude', 'default', '/tmp', 'tok-wa2', 1000, 1000, 'ws-home')", [])
+                      let _ = wst.db.run("INSERT INTO threads(id, surface, channel, thread_ts, home, created_at) VALUES(501, 'stillfail', 'CHAT', '501.0', 's-wa2', 1000)", [])
+                      let _ = wst.db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(501, 's-wa2', 'chat', 1000, 1500)", [])
+                      let _ = wst.db.run("INSERT INTO turns(id, session_key, kind, started_at, ended_at, outcome, detail, declared, need) VALUES('t-wa2-1', 's-wa2', 'user', 2000, NULL, NULL, NULL, NULL, NULL)", [])
+                      let c_mem = station_cloud::MemCloudFs::new()
+                      let c_json = "{\"origin\":\"https://cloud.test\",\"provider\":\"comma\",\"station\":\"st-wa2\",\"workspace\":\"ws-home\",\"workspace_name\":\"Home\",\"name\":\"wa2\",\"email\":\"lin@example.com\",\"token\":\"tok\",\"relay_url\":\"https://r1.example.com\",\"relay_urls\":[\"https://r1.example.com\"],\"grant_keys\":{},\"revocations\":[],\"peers\":[],\"gateway_keys\":[\"gw-1\"]}"
+                      let _ = (c_mem.as_fs().write_private_text)("/data/mesh/cloud.json", c_json)
+                      let cloud_wa2 = station_cloud::CloudStore::open("/data", c_mem.as_fs())
+                      let tools_cfg = base_codec::json_obj([("tools", base_codec::json_obj([("access", base_codec::json_str("read"))]))])
+                      let req_line = "{\"op\":\"session.status\",\"context\":{\"workspace\":\"ws-home\"},\"args\":{\"thread\":\"501\"}}"
+                      let ans1 = handle_tools_alpn_request(cloud_wa2, wa2_core, tools_cfg, "gw-1", req_line)
+                      let st1 = match base_codec::json_get(ans1, "result") {
+                        Some(r) => match base_codec::json_get(r, "state") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                        None => ""
+                      }
+                      if st1 != "running" {
+                        r10_ok = false
+                        r10_step = "handle_tools_alpn_request expected running, got: " + base_codec::json_stringify(ans1)
+                      }
+                      // End turn with declared=need_human + need fallback (even though session has left_at=1500!)
+                      if r10_ok {
+                        let _ = wst.db.run("UPDATE turns SET ended_at = 2500, declared = 'need_human', need = 'need approval' WHERE id = 't-wa2-1'", [])
+                        let ans2 = handle_tools_alpn_request(cloud_wa2, wa2_core, tools_cfg, "gw-1", req_line)
+                        let st2 = match base_codec::json_get(ans2, "result") {
+                          Some(r) => match base_codec::json_get(r, "state") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                          None => ""
+                        }
+                        let sum2 = match base_codec::json_get(ans2, "result") {
+                          Some(r) => match base_codec::json_get(r, "summary") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                          None => ""
+                        }
+                        if st2 != "need_human" || sum2 != "need approval" {
+                          r10_ok = false
+                          r10_step = "handle_tools_alpn_request expected need_human/need approval, got: " + base_codec::json_stringify(ans2)
+                        }
+                      }
+                      // Test card answer wake-up (`on_thread_delivered`) + `stationGone` `connect_threads` cleanup
+                      if r10_ok {
+                        let noop_tr = builders_core::MuxTransport::{
+                          call_async: fn(_id : Int64, _op : String, _args : String, _bin : Option[Bytes]) -> Unit { () },
+                          call_sync: fn(_op : String, _args : String) -> String { "{}" },
+                          write_stdout_line: fn(_s : String) -> Bool { true },
+                          write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+                          now_ms: fn() -> Int64 { 3000L },
+                          wall_ms: fn() -> Int64 { 3000L },
+                          wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+                        }
+                        let c_hub = station_whole::EdgeMuxHub::from_transport(noop_tr)
+                        let c_bridge = station_whole::ConnectMuxBridge::with_hub(c_hub, station_ops::MemFs::new().ops())
+                        let c_rt = station_whole::ConnectsOsRuntime::new(c_bridge, "st-wa2", station_whole::ConnectsCallbacks::noop())
+                        let c_meta : Map[String, ConnectMeta] = Map::new()
+                        c_meta.set("fs-card", ConnectMeta::basic("ws-home", "feishu:fs-card", false, true, "claude", "default"))
+                        let woke : Array[Int64] = []
+                        let ans_fs = station_connects::FeishuCardAnswer::{
+                          event_id: "ev-card-1",
+                          chat_id: "oc_card1",
+                          thread_ts: "om_card1",
+                          message_id: "om_card1",
+                          user: "ou_lin",
+                          choice: "Approve",
+                        }
+                        handle_feishu_card_answer(
+                          wa2_core,
+                          c_rt,
+                          c_meta,
+                          "fs-card",
+                          ans_fs,
+                          3000L,
+                          fn(_ok) { () },
+                          on_thread_delivered=Some(fn(tid) { woke.push(tid) }),
+                        )
+                        if woke.length() != 1 || woke[0] <= 0L {
+                          r10_ok = false
+                          r10_step = "handle_feishu_card_answer did not invoke on_thread_delivered"
+                        }
+                        // P1-5: `connect_threads` pointing to a station missing from ws_roster -> DELETE + stationGone + local delivery
+                        if r10_ok {
+                          let _ = wst.db.run("INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) VALUES('fs-card', 'oc_gone', 'om_gone', 'st-departed')", [])
+                          let notices : Array[String] = []
+                          let roster_now = [station_connects::StationCandidate::{ id: "st-wa2", running_turns: 0, inflight_count: 0, cpu_share: None, load_avg_1m: None, cpus: 2, mem_free_ratio: 0.9, accept_auto_chats: true, tasks_only: false }]
+                          let ev_gone = station_connects::ChatEvent::Message(station_connects::InboundMessage::{
+                            channel: "oc_gone",
+                            thread_ts: "om_gone",
+                            ts: "om_gone_2",
+                            user: "ou_lin",
+                            text: "hello after gone",
+                            addressed: true,
+                            files: [],
+                            quoted: None,
+                          })
+                          let _ = handle_connect_inbound_event(
+                            wa2_core,
+                            c_rt,
+                            c_meta,
+                            "fs-card",
+                            ev_gone,
+                            3100L,
+                            ws_roster=roster_now,
+                            on_route_notice=Some(fn(_c, _ch, _t, r) { notices.push(r) }),
+                            on_thread_delivered=Some(fn(tid) { woke.push(tid) }),
+                          )
+                          let still_pinned = query_thread_moved_to(wst, "feishu:fs-card", "fs-card", "oc_gone", "om_gone", "ws-home", "ws-home")
+                          if still_pinned is Some(_) || notices.length() != 1 || !notices[0].starts_with("stationGone:") || woke.length() != 2 {
+                            r10_ok = false
+                            r10_step = "P1-5 stationGone did not clear connect_threads / deliver locally"
+                          }
+                        }
+                        c_rt.stop()
+                      }
+                    }
+                    Err(e) => {
+                      r10_ok = false
+                      r10_step = "wa2_core store unavailable: " + e
+                    }
+                  }
+                  wa2_core.shutdown()
+                }
               }
             }
           }

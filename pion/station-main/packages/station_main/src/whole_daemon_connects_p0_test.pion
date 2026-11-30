@@ -194,3 +194,238 @@ test "Wave A-2 P1-5: sanitize_connect does not hardcode requireMention=true" {
     _ => panic("P1-5 FAIL: sanitize_connect missing session")
   }
 }
+
+test "Wave A-2 R2 P0-1: load_connects_from_config starts connects via start_connect_async with zero transport.wait" {
+  let mut wait_calls = 0
+  let now_ref : Array[Int64] = [1000L]
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(_id : Int64, _op : String, _args : String, _bin : Option[Bytes]) -> Unit { () },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { now_ref[0] },
+    wall_ms: fn() -> Int64 { now_ref[0] },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] {
+      wait_calls = wait_calls + 1
+      now_ref[0] = now_ref[0] + 60000L
+      None
+    },
+  }
+  let hub = station_whole::EdgeMuxHub::from_transport(tr)
+  let bridge = station_whole::ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = station_whole::ConnectsOsRuntime::new(bridge, "st-self", station_whole::ConnectsCallbacks::noop())
+  let meta : Map[String, ConnectMeta] = Map::new()
+  let cfg = base_codec::json_obj([
+    (
+      "connects",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("cm-boot")),
+          ("kind", base_codec::json_str("comma")),
+          ("server", base_codec::json_str("https://comma.test")),
+          ("token", base_codec::json_str("tok-1")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-boot")),
+          ("kind", base_codec::json_str("slack")),
+          ("appToken", base_codec::json_str("xapp-1-boot")),
+          ("botToken", base_codec::json_str("xoxb-boot")),
+        ]),
+        base_codec::json_obj([
+          ("id", base_codec::json_str("fs-boot")),
+          ("kind", base_codec::json_str("feishu")),
+          ("appId", base_codec::json_str("cli_boot")),
+          ("appSecret", base_codec::json_str("sec_boot")),
+        ]),
+      ]),
+    ),
+  ])
+  load_connects_from_config_with(cfg, rt, meta, "ws-home")
+  if wait_calls != 0 {
+    panic("P0-1 FAIL: load_connects_from_config_with blocked main loop with transport.wait calls=" + wait_calls.to_string())
+  }
+  assert_true(rt.has_connect("cm-boot") && rt.has_connect("sl-boot") && rt.has_connect("fs-boot"), "all connects registered")
+  rt.stop()
+}
+
+test "Wave A-2 R2 P1-4: sync_connect_meta_identity populates real botUserId/botId/botName into describe_connect_meta" {
+  let queue : Array[host_shim::HostEvent] = []
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut nsid = 10
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" {
+        let sid = nsid
+        nsid = nsid + 1
+        let body = if args.contains("auth.test") {
+          "{\"ok\":true,\"team_id\":\"T_REAL\",\"user_id\":\"U_REAL\",\"bot_id\":\"B_REAL\",\"user\":\"real_bot\"}"
+        } else {
+          "{\"ok\":true,\"url\":\"wss://slack.test/ws\"}"
+        }
+        bodies.set(sid, body)
+        done_m.set(sid, false)
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      } else if op == "ws.open" {
+        queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"id\":55}", bytes: None }))
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 1000L },
+    wall_ms: fn() -> Int64 { 1000L },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = station_whole::EdgeMuxHub::from_transport(tr)
+  let bridge = station_whole::ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = station_whole::ConnectsOsRuntime::new(bridge, "st-self", station_whole::ConnectsCallbacks::noop())
+  let meta : Map[String, ConnectMeta] = Map::new()
+  let cfg = base_codec::json_obj([
+    (
+      "connects",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("sl-id")),
+          ("kind", base_codec::json_str("slack")),
+          ("appToken", base_codec::json_str("xapp-1-id")),
+          ("botToken", base_codec::json_str("xoxb-id")),
+        ]),
+      ]),
+    ),
+  ])
+  load_connects_from_config_with(cfg, rt, meta, "ws-home")
+  while queue.length() > 0 {
+    let ev = queue[0]
+    let rest : Array[host_shim::HostEvent] = []
+    for i in 1..<queue.length() { rest.push(queue[i]) }
+    queue.clear()
+    for i in 0..<rest.length() { queue.push(rest[i]) }
+    hub.deliver_host_event(ev)
+  }
+  sync_connect_meta_identity(rt, meta)
+  let m = match meta.get("sl-id") { Some(v) => v, None => panic("missing meta") }
+  let desc = describe_connect_meta("sl-id", m)
+  assert_str_eq(match base_codec::json_get(desc, "botUserId") { Some(base_codec::Json::Str(s)) => s, _ => "" }, "U_REAL")
+  assert_str_eq(match base_codec::json_get(desc, "botId") { Some(base_codec::Json::Str(s)) => s, _ => "" }, "B_REAL")
+  assert_str_eq(match base_codec::json_get(desc, "botName") { Some(base_codec::Json::Str(s)) => s, _ => "" }, "real_bot")
+  rt.stop()
+}
+
+test "Wave A-2 R2 P1-2: select_feishu_connect_for_direct enforces full feishuConnectOf priority" {
+  let meta : Map[String, ConnectMeta] = Map::new()
+  meta.set("fs-1", ConnectMeta::{ ..ConnectMeta::basic("ws-1", "feishu:fs-1", false, true, "claude", "prof-a"), model: Some("claude-opus-5-5") })
+  meta.set("fs-2", ConnectMeta::{ ..ConnectMeta::basic("ws-1", "feishu:fs-2", false, true, "codex", "prof-b"), model: Some("gpt-6.2") })
+  let online = fn(_cid : String) -> Bool { true }
+  // 1. Session's own connect wins
+  match select_feishu_connect_for_direct("ws-1", meta, online, "fs-2", "fs-1", "claude", "prof-a", None) {
+    Ok(cid) => assert_str_eq(cid, "fs-2")
+    Err(e) => panic("expected fs-2: " + e)
+  }
+  // 2. Recent Feishu thread wins when session connect is not Feishu
+  match select_feishu_connect_for_direct("ws-1", meta, online, "chat", "fs-1", "codex", "prof-b", None) {
+    Ok(cid) => assert_str_eq(cid, "fs-1")
+    Err(e) => panic("expected fs-1: " + e)
+  }
+  // 3. Unique profile match
+  match select_feishu_connect_for_direct("ws-1", meta, online, "", "", "codex", "prof-a", None) {
+    Ok(cid) => assert_str_eq(cid, "fs-1")
+    Err(e) => panic("expected prof-a match fs-1: " + e)
+  }
+  // 4. Unique runtime match
+  match select_feishu_connect_for_direct("ws-1", meta, online, "", "", "codex", "unknown", None) {
+    Ok(cid) => assert_str_eq(cid, "fs-2")
+    Err(e) => panic("expected runtime match fs-2: " + e)
+  }
+  // 5. Ambiguous bots -> explicit error listing both
+  match select_feishu_connect_for_direct("ws-1", meta, online, "", "", "other", "unknown", None) {
+    Ok(cid) => panic("expected ambiguity error, got " + cid)
+    Err(e) => assert_true(e.contains("fs-1") && e.contains("fs-2"), "error must list ambiguous bots: " + e)
+  }
+}
+
+test "Wave A-2 R2 P1-3+P2-3+P2-9: bare_station_id, build_station_candidates_for_connect, LATEST_TOLD_NOTE, effective_bind_profile" {
+  assert_str_eq(bare_station_id("ws-1/st-alpha"), "st-alpha")
+  assert_str_eq(bare_station_id("st-beta"), "st-beta")
+  let roster : Array[station_connects::StationCandidate] = [
+    station_connects::StationCandidate::{ id: "ws-1/st-ok", running_turns: 0, inflight_count: 0, cpu_share: Some(0.1), load_avg_1m: Some(0.2), cpus: 4, mem_free_ratio: 0.8, accept_auto_chats: true, tasks_only: false },
+    station_connects::StationCandidate::{ id: "st-tasks", running_turns: 0, inflight_count: 0, cpu_share: Some(0.0), load_avg_1m: Some(0.0), cpus: 8, mem_free_ratio: 0.9, accept_auto_chats: true, tasks_only: true },
+    station_connects::StationCandidate::{ id: "st-noauto", running_turns: 0, inflight_count: 0, cpu_share: Some(0.0), load_avg_1m: Some(0.0), cpus: 8, mem_free_ratio: 0.9, accept_auto_chats: false, tasks_only: false },
+  ]
+  let auto_meta = ConnectMeta::{ ..ConnectMeta::basic("ws-1", "slack:T1", false, true, "claude", "default"), auto_station: true }
+  let cands = build_station_candidates_for_connect(auto_meta, roster)
+  assert_true(cands.length() == 1 && cands[0].id == "st-ok", "auto_station must filter out tasks_only and !accept_auto_chats")
+  assert_true(LATEST_TOLD_NOTE == 201L, "LATEST_TOLD_NOTE must match Node migrations.ts (201)")
+  assert_str_eq(effective_bind_profile("explicit-prof", ["list-0", "list-1"]), "explicit-prof")
+  assert_str_eq(effective_bind_profile("", ["list-0", "list-1"]), "list-0")
+}
+
+test "Wave A-2 R2 P2-2: build_overview_with_counts returns non-empty overview.connects with live connection.state" {
+  let mem = station_ops::MemFs::new()
+  let _ = (mem.ops().mkdir_p)("/data")
+  let cfg_path = "/data/config.json"
+  let cfg_txt = "{\"connects\":[{\"id\":\"sl-ov\",\"kind\":\"slack\",\"mode\":\"single-session\",\"requireMention\":false,\"bind\":{\"runtime\":\"claude\",\"profile\":\"p1\"}}]}"
+  assert_true(mem.ops().write_text(cfg_path, cfg_txt, 384) is Ok(_), "write config.json")
+  let cf = match station_ops::ConfigFile::open(mem.ops(), "/data") {
+    Ok(c) => c
+    Err(_) => panic("ConfigFile::open failed")
+  }
+  let viewer = station_api::Viewer::{
+    workspace: "ws-home",
+    role: "owner",
+    home: true,
+    email: "lin@example.com",
+    sub: "sub-1",
+    name: "Lin",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let states : Map[String, String] = Map::new()
+  states.set("sl-ov", "connected")
+  let ov = station_whole::build_overview_with_counts(
+    "st-1",
+    "ws-home",
+    [],
+    Some(cf),
+    [],
+    0,
+    0,
+    0,
+    viewer,
+    station_api::Lang::En,
+    connect_states=states,
+  )
+  match base_codec::json_get(ov, "connects") {
+    Some(base_codec::Json::Arr(arr)) => {
+      assert_true(arr.length() == 1, "expected 1 connect in overview.connects")
+      match base_codec::json_get(arr[0], "requireMention") {
+        Some(base_codec::Json::Bool(false)) => ()
+        _ => panic("P2-2 FAIL: overview.connects[0].requireMention should be false")
+      }
+      match base_codec::json_get(arr[0], "connection") {
+        Some(conn_j) => match base_codec::json_get(conn_j, "state") {
+          Some(base_codec::Json::Str(s)) => assert_str_eq(s, "connected")
+          _ => panic("P2-2 FAIL: missing connection.state")
+        }
+        None => panic("P2-2 FAIL: missing connection object")
+      }
+    }
+    _ => panic("P2-2 FAIL: overview.connects missing")
+  }
+}

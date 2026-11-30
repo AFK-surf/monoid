@@ -583,31 +583,8 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           ctx.enqueue_tell(p_id, disp.workspace, ch_req)
         }
       }
-      // Sync runtime `auth.test` `team_id` into `connect_meta` if populated after reconnect.
-      let cm_keys = st.connect_meta.keys()
-      for cmi in 0..<cm_keys.length() {
-        let cid = cm_keys[cmi]
-        match st.connects.slack_team_id(cid) {
-          Some(rt_tid) => {
-            let want = "slack:" + rt_tid
-            match st.connect_meta.get(cid) {
-              Some(m) => {
-                if m.config_surface != want {
-                  st.connect_meta.set(
-                    cid,
-                    ConnectMeta::{
-                      ..m,
-                      config_surface: want,
-                    },
-                  )
-                }
-              }
-              None => ()
-            }
-          }
-          None => ()
-        }
-      }
+      // P1-4: Sync runtime `auth.test` `team_id` / `bot_user_id` / `bot_id` / `bot_name` into `connect_meta`.
+      sync_connect_meta_identity(st.connects, st.connect_meta)
       let _ = ctx.edge_hub.drain_deferred_done(fn(tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Bool {
         st.connects.handle_mux_reply(tok, d)
       })

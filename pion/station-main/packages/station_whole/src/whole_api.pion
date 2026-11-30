@@ -438,6 +438,7 @@ pub fn build_overview_with_counts(
   path_sep : String = "/",
   connect_session_counts : Map[String, Int] = Map::new(),
   connect_bindings : Map[String, String] = Map::new(),
+  connect_states : Map[String, String] = Map::new(),
 ) -> base_codec::Json {
   let raw_cfg = read_config_raw(cfg_opt)
   let raw_profiles = read_profiles_array(raw_cfg)
@@ -780,7 +781,14 @@ pub fn build_overview_with_counts(
       starts_on: starts_on_opt,
       starts_on_stations: starts_on_stations_opt,
       starts_on_auto: starts_on_auto,
-      connection_state: if !cenabled { "disabled" } else { "starting" },
+      connection_state: if !cenabled {
+        "disabled"
+      } else {
+        match connect_states.get(cid) {
+          Some(st_s) if st_s.length() > 0 => st_s
+          _ => "starting"
+        }
+      },
     })
   }
   let base_in = station_api::OverviewInput::minimal()
@@ -919,6 +927,10 @@ fn build_whole_overview(
     }
     Err(_) => ()
   }
+  let live_connect_states = match hooks.connect_states_fn {
+    Some(f) => f()
+    None => Map::new()
+  }
   let base_ov = build_overview_with_counts(
     station_id_str,
     home_ws_str,
@@ -942,6 +954,7 @@ fn build_whole_overview(
     path_sep=path_sep,
     connect_session_counts=connect_session_counts,
     connect_bindings=connect_bindings,
+    connect_states=live_connect_states,
   )
   let ov_out = match hooks.copies_restoring_json {
     Some(f) => match f(viewer.workspace) {

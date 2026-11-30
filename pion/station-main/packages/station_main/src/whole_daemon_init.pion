@@ -121,6 +121,48 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       }
       match connects_cell[0] {
         Some(crt) => {
+          let ws_roster : Array[station_connects::StationCandidate] = []
+          match connect_meta.get(connect_id) {
+            Some(cm) => {
+              let ms = ctx.cloud.full_memberships(now_w.to_double() / 1000.0)
+              for mi in 0..<ms.length() {
+                if ms[mi].workspace != cm.ws {
+                  continue
+                }
+                ws_roster.push(station_connects::StationCandidate::{
+                  id: ctx.station_key.id,
+                  running_turns: 0,
+                  inflight_count: 0,
+                  cpu_share: None,
+                  load_avg_1m: None,
+                  cpus: 1,
+                  mem_free_ratio: 1.0,
+                  accept_auto_chats: true,
+                  tasks_only: false,
+                })
+                for pi in 0..<ms[mi].peers.length() {
+                  let p = ms[mi].peers[pi]
+                  let pid = match base_codec::json_get(p, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let tasks_only = match base_codec::json_get(p, "tasksOnly") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+                  let accept_auto = match base_codec::json_get(p, "acceptAutoChats") { Some(base_codec::Json::Bool(b)) => b, _ => true }
+                  if pid.length() > 0 && pid != ctx.station_key.id {
+                    ws_roster.push(station_connects::StationCandidate::{
+                      id: pid,
+                      running_turns: 0,
+                      inflight_count: 0,
+                      cpu_share: None,
+                      load_avg_1m: None,
+                      cpus: 1,
+                      mem_free_ratio: 1.0,
+                      accept_auto_chats: accept_auto,
+                      tasks_only: tasks_only,
+                    })
+                  }
+                }
+              }
+            }
+            None => ()
+          }
           let _ = handle_connect_inbound_event(
             core,
             crt,
@@ -146,6 +188,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
                 Some(st) => st.sessions_host.notify_thread_delivered(ctx, st, tid)
                 None => ()
               }
+            }),
+            ws_roster=ws_roster,
+            on_route_notice=Some(fn(cid_n : String, ch_n : String, tts_n : String, reason : String) -> Unit {
+              ctx.log("[connects] route notice (" + cid_n + " " + ch_n + "/" + tts_n + "): " + reason)
             }),
           )
         }
@@ -379,7 +425,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     text : String,
     files : Array[station_whole::AttachmentItem],
     card : Option[base_codec::Json],
-  ) -> Result[(String, String, String), String] {
+  ) -> Result[(String, String, String, String), String] {
     let mut feishu_cid = ""
     let cm_keys = connect_meta.keys()
     for i in 0..<cm_keys.length() {
@@ -411,7 +457,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         None => return Err("failed to read attachment: " + att.name)
       }
     }
-    connects.begin_thread(feishu_cid, target, text, "", files=outbound_files, card=card)
+    match connects.begin_thread(feishu_cid, target, text, "", files=outbound_files, card=card) {
+      Ok((ch, tts, ts)) => Ok((feishu_cid, ch, tts, ts))
+      Err(e) => Err(e)
+    }
   })
   let collect_ws_connect_meta = fn(caller_ws : String, want_kind : String) -> (Array[String], Map[String, String], Map[String, String]) {
     let live_cfg = live_config_raw(core, ctx.cfg_raw)
@@ -846,6 +895,115 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       },
       finalize_cb,
     )
+  })
+  core.api.hooks.connect_states_fn = Some(fn() -> Map[String, String] {
+    connects.all_status_strings()
+  })
+  core.agents.on_direct_post_async = Some(fn(
+    dreq : station_whole::DirectPostRequest,
+    finalize_cb : (Result[(String, String, String, String), String]) -> station_tools::ToolReply,
+  ) -> Bool {
+    let conn_id = mcp_defer_capture.cur_conn_id
+    if conn_id < 0 || dreq.files.length() > 0 {
+      return false
+    }
+    let rpc_id = match mcp_defer_capture.cur_rpc_id {
+      Some(id) => id
+      None => base_codec::json_null()
+    }
+    let mut sess_connect = ""
+    let mut sess_rt = ""
+    let mut sess_prof = ""
+    let mut sess_mod : Option[String] = None
+    let mut recent_feishu = ""
+    match core.store.require_open() {
+      Ok(st_db) => {
+        match st_db.get_session(dreq.session) {
+          Ok(Some(sr)) => {
+            sess_connect = sr.connect
+            sess_rt = sr.runtime
+            sess_prof = sr.profile
+            sess_mod = sr.model
+          }
+          _ => ()
+        }
+        match st_db.db.first(
+          "SELECT ts.connect AS connect FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL AND t.surface LIKE 'feishu:%' ORDER BY ts.joined_at DESC LIMIT 1",
+          [base_codec::json_str(dreq.session)],
+        ) {
+          Ok(Some(r)) => match r.get("connect") {
+            Some(base_codec::Json::Str(s)) => recent_feishu = s
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+    let feishu_cid = match select_feishu_connect_for_direct(
+      dreq.caller_ws,
+      connect_meta,
+      fn(cid : String) -> Bool { connects.has_connect(cid) },
+      sess_connect,
+      recent_feishu,
+      sess_rt,
+      sess_prof,
+      sess_mod,
+    ) {
+      Ok(cid) => cid
+      Err(e) => {
+        let reply = finalize_cb(Err(e))
+        let mut txt = ""
+        if reply.content.length() > 0 {
+          match reply.content[0] {
+            station_tools::ContentItem::Text(s) => txt = s
+            _ => ()
+          }
+        }
+        mcp_defer_capture.set_custom_immediate_body(encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error))
+        return true
+      }
+    }
+    let in_handler : Array[Bool] = [true]
+    mcp_defer_capture.mark_custom_deferred()
+    connects.begin_thread_async(
+      feishu_cid,
+      dreq.target,
+      dreq.text,
+      "",
+      fn(res : Result[(String, String, String), String]) -> Unit {
+        let mapped = match res {
+          Ok((ch, tts, ts)) => Ok((feishu_cid, ch, tts, ts))
+          Err(e) => Err(e)
+        }
+        let reply = finalize_cb(mapped)
+        let mut txt = ""
+        if reply.content.length() > 0 {
+          match reply.content[0] {
+            station_tools::ContentItem::Text(s) => txt = s
+            _ => ()
+          }
+        }
+        let ended_meta : Option[base_codec::Json] = if reply.ends_turn {
+          Some(base_codec::json_obj([("claude/endTurn", base_codec::json_bool(true))]))
+        } else {
+          None
+        }
+        let body = encode_mcp_tool_rpc_result(rpc_id, txt, reply.is_error, ended_meta=ended_meta)
+        if in_handler[0] {
+          mcp_defer_capture.set_custom_immediate_body(body)
+        } else if mcp_srv.has_live_conn(conn_id) {
+          let _ = mcp_srv.respond_with_callbacks(
+            conn_id,
+            station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)),
+            mcp_cb,
+          )
+        }
+      },
+      card=dreq.card,
+    )
+    in_handler[0] = false
+    true
   })
   core.api.hooks.resolved_update_channel = Some(fn() -> String {
     resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)

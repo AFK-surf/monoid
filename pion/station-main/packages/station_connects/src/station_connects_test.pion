@@ -2017,22 +2017,87 @@ test "Wave A-2 P1-6: CommaConnector persists tasks to comma-tasks.json across re
     now_ms: fn() -> Int64 { 1700000000000L },
   }
   c1.ws_handle = Some(1L)
-  let saved : Array[String] = []
-  c1.on_tasks_changed = Some(fn(_cid : String) -> Unit {
-    saved.push(base_codec::json_stringify(base_codec::json_obj([("cm-p16", c1.export_tasks_json())])))
-  })
   let invite = "{\"id\":\"r1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/persist-1\",\"answered\":2,\"start\":{\"requester\":\"lin@example.com\",\"title\":\"Persist\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}}}"
   let _ = c1.handle_frame(tr, WsFrame::Text(invite))
-  debug_assert(saved.length() == 1, "on_tasks_changed fired on task.invite")
+  debug_assert(c1.tasks_dirty, "tasks_dirty must be set on task.invite (zero RC cycle)")
+  let persisted = base_codec::json_stringify(base_codec::json_obj([("cm-p16", c1.export_tasks_json())]))
   // Simulate restart with fresh CommaConnector loading persisted comma-tasks.json
   let c2 = CommaConnector::new("cm-p16", "https://comma.example.com", "tok", "box", "inst-1")
-  c2.load_tasks_json(saved[0])
+  c2.load_tasks_json(persisted)
   c2.ws_handle = Some(2L)
   sent.clear()
   let put = "{\"id\":\"r2\",\"type\":\"request\",\"method\":\"task.put\",\"params\":{\"task\":\"t/persist-1\",\"through\":3,\"messages\":[]}}"
-  let _ = c2.handle_frame(tr, WsFrame::Text(put))
-  let reply = if sent.length() > 0 { sent[0] } else { "" }
-  if reply.contains("\"gone\":true") || reply.contains("\"unknown\":true") {
-    panic("P1-6 FAIL: task became gone after restart (no comma-tasks.json persistence): " + reply)
+  match c2.handle_frame(tr, WsFrame::Text(put)) {
+    CommaStep::TaskPut(batch) => {
+      c2.commit_put(tr, batch)
+    }
+    _ => panic("P1-6 FAIL: expected CommaStep::TaskPut after restart")
   }
+  debug_assert(sent.length() == 1, "commit_put must send one response")
+  let reply = sent[0]
+  debug_assert(reply.contains("\"through\":3"), "reply must acknowledge through:3, got: " + reply)
+  debug_assert(!reply.contains("\"gone\":true") && !reply.contains("\"unknown\":true"), "task must not be gone")
+}
+
+test "Wave A-2 R2 P1-6: load_tasks_json does not contaminate new connect with other connect keys and preserves start fields" {
+  let c1 = CommaConnector::new("cm-a", "https://comma.example.com", "tok", "box", "inst-1")
+  let tr = ConnectTransport::{
+    fetch: fn(_req : HttpRequest) -> HttpResponse { HttpResponse::fail("unused") },
+    ws_open: fn(_req : WsOpenRequest) -> Result[Int64, String] { Ok(1L) },
+    ws_next: fn(_h : Int64) -> Result[Option[WsFrame], String] { Ok(None) },
+    ws_send: fn(_h : Int64, _f : WsFrame) -> Result[Unit, String] { Ok(()) },
+    ws_ping: fn(_h : Int64) -> Result[Unit, String] { Ok(()) },
+    ws_close: fn(_h : Int64) -> Unit { () },
+    now_ms: fn() -> Int64 { 1700000000000L },
+  }
+  c1.ws_handle = Some(1L)
+  let invite = "{\"id\":\"r1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/full-1\",\"answered\":2,\"start\":{\"requester\":\"lin@example.com\",\"title\":\"Release check\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"links\":[{\"url\":\"https://example.com\"}]}}}"
+  let _ = c1.handle_frame(tr, WsFrame::Text(invite))
+  let full_json = base_codec::json_stringify(base_codec::json_obj([("cm-a", c1.export_tasks_json())]))
+  debug_assert(full_json.contains("\"title\":\"Release check\""), "export_tasks_json must preserve start.title")
+  debug_assert(full_json.contains("\"runtime\":\"claude\""), "export_tasks_json must preserve start.runtime")
+  debug_assert(full_json.contains("\"model\":\"claude-opus-5-5\""), "export_tasks_json must preserve start.model")
+  debug_assert(full_json.contains("\"links\""), "export_tasks_json must preserve start.links")
+
+  // A brand-new connect cm-b loading cm-a's comma-tasks.json MUST NOT import cm-a's keys!
+  let c_other = CommaConnector::new("cm-b", "https://comma.example.com", "tok", "box", "inst-2")
+  c_other.load_tasks_json(full_json)
+  debug_assert(c_other.tasks.length() == 0, "P1-6 FAIL: cm-b contaminated with cm-a tasks: count=" + c_other.tasks.length().to_string())
+}
+
+test "Wave A-2 R2 P1-7: SlackConnector::update_working throttles within 2s and cleans up on clear" {
+  let s = match SlackConnector::new("xapp-1-test", "xoxb-test", base_url="https://slack.test/api") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let calls : Array[String] = []
+  let now_ref : Array[Int64] = [10000L]
+  let tr = ConnectTransport::{
+    fetch: fn(req : HttpRequest) -> HttpResponse {
+      calls.push(req.url)
+      HttpResponse::ok(200, "{\"ok\":true}".to_bytes(), [])
+    },
+    ws_open: fn(_req : WsOpenRequest) -> Result[Int64, String] { Ok(1L) },
+    ws_next: fn(_h : Int64) -> Result[Option[WsFrame], String] { Ok(None) },
+    ws_send: fn(_h : Int64, _f : WsFrame) -> Result[Unit, String] { Ok(()) },
+    ws_ping: fn(_h : Int64) -> Result[Unit, String] { Ok(()) },
+    ws_close: fn(_h : Int64) -> Unit { () },
+    now_ms: fn() -> Int64 { now_ref[0] },
+  }
+  let tref = ThreadRef::new("C1", "1700.1")
+  let _ = s.update_working(tr, tref, Some("1700.2"), "Thinking...")
+  debug_assert(calls.length() == 1, "first update_working should send")
+  // 500ms later: MUST be throttled (< 2000ms)
+  now_ref[0] = 10500L
+  let _ = s.update_working(tr, tref, Some("1700.2"), "Still thinking...")
+  debug_assert(calls.length() == 1, "P1-7 FAIL: second update_working within 2s was not throttled, calls=" + calls.length().to_string())
+  // 2500ms after first: allowed
+  now_ref[0] = 12500L
+  let _ = s.update_working(tr, tref, Some("1700.2"), "Running tests...")
+  debug_assert(calls.length() == 2, "update_working after 2s should send")
+  // Empty status clears immediately (never throttled) and cleans up thread_status
+  now_ref[0] = 12600L
+  let _ = s.update_working(tr, tref, Some("1700.2"), "")
+  debug_assert(calls.length() == 3, "clear status must send immediately")
+  debug_assert(s.thread_status.length() == 0, "P1-7 FAIL: thread_status not cleaned up on clear")
 }

@@ -1319,7 +1319,7 @@ pub fn handle_connect_call_full(
     }
   }
 
-  if op == "beg" + "in" {
+  if op == WIRE_OP_BEGIN {
     if args.length() < 2 {
       return Err("connect.call begin requires channel and message")
     }
@@ -1465,6 +1465,322 @@ pub fn handle_connect_call_full(
   }
 
   Err("unsupported connect.call op: " + op)
+}
+
+/// Non-blocking `connect.call` production dispatcher (P0-1): routes `begin`, `history`, `places`,
+/// `peopleIn`, `userEmail`, `userOf`, `findNoticeInHistory`, `working`, and `download` through
+/// `ConnectsOsRuntime::*_async` (zero main-loop `await_call` / `transport.wait`), delegating
+/// remaining fast/local ops to `handle_connect_call_full`.
+pub fn handle_connect_call_async(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  req : base_codec::Json,
+  bin_opt : Option[Bytes],
+  v2_bytes : Bool,
+  now_ms : Int64,
+  peer : String,
+  on_reply : (Result[(base_codec::Json, Option[Bytes]), String]) -> Unit,
+) -> Unit {
+  let here = ctx.station_key.id
+  let (_, _, local_id) = match pi_parse_known_connect(req, here) {
+    Some(k) => k
+    None => {
+      on_reply(Err("no such connect"))
+      return
+    }
+  }
+  if !st.connects.has_connect(local_id) {
+    on_reply(Err("connect " + local_id + " does not run on this station"))
+    return
+  }
+  match st.connect_meta.get(local_id) {
+    Some(m) => if m.ws != ws {
+      on_reply(Err("connect workspace mismatch"))
+      return
+    }
+    None => {
+      on_reply(Err("connect workspace mismatch"))
+      return
+    }
+  }
+  let op = wdc_str(req, "op")
+  let args = match base_codec::json_get(req, "args") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => []
+  }
+  let ro_blocked = (st.connects.read_only_handover || st.core.api.read_only_handover)
+  && op != "download"
+  && op != "person"
+  && op != "channel"
+  && op != "userName"
+  && op != "userEmail"
+  && op != "userOf"
+  && op != "channelName"
+  && op != "places"
+  && op != "peopleIn"
+  && op != "history"
+  && op != "findNoticeInHistory"
+  if ro_blocked {
+    on_reply(Err("read-only handover active: external platform writes forbidden"))
+    return
+  }
+
+  if op == "download" {
+    if args.length() < 1 {
+      on_reply(Err("connect.call download requires file"))
+      return
+    }
+    let fobj = args[0]
+    let file = station_connects::InboundFile::{
+      id: wdc_str(fobj, "id"),
+      name: wdc_str(fobj, "name"),
+      size: wdc_i64(fobj, "size", 0L),
+      url: wdc_opt_str(fobj, "url"),
+      thumb_url: wdc_opt_str(fobj, "thumbUrl"),
+      width: None,
+      height: None,
+    }
+    st.connects.download_file_async(local_id, file, fn(res) {
+      match res {
+        Err(e) => on_reply(Err(e))
+        Ok(raw_bytes) => {
+          if v2_bytes {
+            on_reply(Ok((base_codec::json_obj([("size", base_codec::json_int(raw_bytes.length()))]), Some(raw_bytes))))
+          } else {
+            on_reply(
+              Ok(
+                (
+                  base_codec::json_obj([
+                    ("result", base_codec::json_obj([("data", base_codec::json_str(base_codec::base64_encode(raw_bytes)))])),
+                  ]),
+                  None,
+                ),
+              ),
+            )
+          }
+        }
+      }
+    })
+    return
+  }
+
+  if op == "working" {
+    if args.length() < 3 {
+      on_reply(Err("connect.call working requires thread, messageTs, and status"))
+      return
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let msg_ts = match args[1] { base_codec::Json::Str(s) if s.length() > 0 => Some(s), _ => None }
+    let status = match args[2] { base_codec::Json::Str(s) => s, _ => "" }
+    let page_url = if args.length() >= 4 {
+      match args[3] { base_codec::Json::Str(s) if s.length() > 0 => Some(s), _ => None }
+    } else {
+      None
+    }
+    st.connects.update_working_async(local_id, station_connects::ThreadRef::new(ch, tts), msg_ts, status, page_url, now_ms, fn(res) {
+      match res {
+        Ok(()) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_bool(true))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
+  if op == "userEmail" {
+    let uid = if args.length() >= 1 { match args[0] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+    st.connects.lookup_user_email_async(local_id, uid, fn(res) {
+      match res {
+        Ok(Some(em)) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_str(em))]), None)))
+        Ok(None) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None)))
+        Err(e) => if wdc_lookup_is_fatal(e) { on_reply(Err(e)) } else { on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None))) }
+      }
+    })
+    return
+  }
+
+  if op == "userOf" {
+    let email = if args.length() >= 1 { match args[0] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+    st.connects.lookup_user_of_async(local_id, email, fn(res) {
+      match res {
+        Ok(Some(u)) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_str(u))]), None)))
+        Ok(None) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None)))
+        Err(e) => if wdc_lookup_is_fatal(e) { on_reply(Err(e)) } else { on_reply(Ok((base_codec::json_obj([("result", base_codec::json_null())]), None))) }
+      }
+    })
+    return
+  }
+
+  if op == "places" {
+    st.connects.list_places_async(local_id, fn(res) {
+      match res {
+        Ok(items) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_arr(items))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
+  if op == "peopleIn" {
+    if args.length() < 1 {
+      on_reply(Err("connect.call peopleIn requires channel"))
+      return
+    }
+    let ch = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+    if ch.length() == 0 {
+      on_reply(Err("channel is required"))
+      return
+    }
+    st.connects.list_people_in_async(local_id, ch, fn(res) {
+      match res {
+        Ok(items) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_arr(items))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
+  if op == "history" {
+    if args.length() < 1 {
+      on_reply(Err("connect.call history requires thread"))
+      return
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let before = if args.length() >= 2 { match args[1] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+    let limit = if args.length() >= 3 { match args[2] { base_codec::Json::Num(n, _) => n.to_int(), _ => 50 } } else { 50 }
+    st.connects.fetch_history_async(local_id, station_connects::ThreadRef::new(ch, tts), before, limit, fn(res) {
+      match res {
+        Ok(msgs) => on_reply(Ok((base_codec::json_obj([("result", base_codec::json_arr(msgs))]), None)))
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
+  if op == "findNoticeInHistory" {
+    if args.length() < 2 {
+      on_reply(Err("connect.call findNoticeInHistory requires thread and opts"))
+      return
+    }
+    let ch = wdc_str(args[0], "channel")
+    let tts = wdc_str(args[0], "threadTs")
+    let opts = args[1]
+    let proposal_id = wdc_str(opts, "proposalId")
+    let marker = wdc_str(opts, "marker")
+    let since_sec = wdc_i64(opts, "sinceSec", 0L)
+    let cursor = wdc_opt_str(opts, "cursor")
+    let max_pages = wdc_i64(opts, "maxPages", 1L).to_int()
+    st.connects.find_notice_in_history_async(local_id, station_connects::ThreadRef::new(ch, tts), proposal_id, marker, since_sec, cursor, max_pages, fn(res) {
+      match res {
+        Ok((ts_opt, next_cur, done_b)) => {
+          on_reply(
+            Ok(
+              (
+                base_codec::json_obj([
+                  (
+                    "result",
+                    base_codec::json_obj([
+                      ("ts", match ts_opt { Some(t) => base_codec::json_str(t), None => base_codec::json_null() }),
+                      ("cursor", match next_cur { Some(c) => base_codec::json_str(c), None => base_codec::json_null() }),
+                      ("done", base_codec::json_bool(done_b)),
+                    ]),
+                  ),
+                ]),
+                None,
+              ),
+            ),
+          )
+        }
+        Err(e) => on_reply(Err(e))
+      }
+    })
+    return
+  }
+
+  if op == WIRE_OP_BEGIN {
+    let has_files = if args.length() >= 4 {
+      match args[3] {
+        base_codec::Json::Arr(a) => a.length() > 0
+        _ => false
+      }
+    } else {
+      false
+    }
+    if !has_files {
+      if args.length() < 2 {
+        on_reply(Err("connect.call begin requires channel and message"))
+        return
+      }
+      let ch = match args[0] { base_codec::Json::Str(s) => s, _ => "" }
+      let text = match args[1] { base_codec::Json::Str(s) => s, _ => "" }
+      let title = if args.length() >= 3 { match args[2] { base_codec::Json::Str(s) => s, _ => "" } } else { "" }
+      if ch.length() == 0 {
+        on_reply(Err("channel is required"))
+        return
+      }
+      let card_opt : Option[base_codec::Json] = if args.length() >= 5 {
+        match args[4] { base_codec::Json::Null => None, c => Some(c) }
+      } else {
+        None
+      }
+      st.connects.begin_thread_async(local_id, ch, text, title, fn(res) {
+        match res {
+          Err(e) => on_reply(Err(e))
+          Ok((res_ch, res_tts, res_ts)) => {
+            if peer.length() > 0 && peer != "self" && peer != here {
+              let is_routed = match st.connect_meta.get(local_id) {
+                Some(m) => !m.single && (m.config_surface.starts_with("slack:") || m.config_surface.starts_with("feishu:"))
+                None => false
+              }
+              if is_routed {
+                match st.core.store.require_open() {
+                  Ok(st_db) => {
+                    let _ = st_db.db.run(
+                      "INSERT OR REPLACE INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4)",
+                      [
+                        base_codec::json_str(local_id),
+                        base_codec::json_str(res_ch),
+                        base_codec::json_str(res_tts),
+                        base_codec::json_str(peer),
+                      ],
+                    )
+                  }
+                  Err(_) => ()
+                }
+              }
+            }
+            on_reply(
+              Ok(
+                (
+                  base_codec::json_obj([
+                    (
+                      "result",
+                      base_codec::json_obj([
+                        ("ts", base_codec::json_str(res_ts)),
+                        (
+                          "thread",
+                          base_codec::json_obj([
+                            ("channel", base_codec::json_str(res_ch)),
+                            ("threadTs", base_codec::json_str(res_tts)),
+                          ]),
+                        ),
+                      ]),
+                    ),
+                  ]),
+                  None,
+                ),
+              ),
+            )
+          }
+        }
+      }, card=card_opt)
+      return
+    }
+  }
+
+  on_reply(handle_connect_call_full(ctx, st, ws, req, bin_opt, v2_bytes, now_ms, peer=peer))
 }
 
 /// True when a `connect.call` metadata lookup error means the connect itself is missing, stopped,
@@ -1640,10 +1956,11 @@ pub fn handle_tools_alpn_request(
     }
     let mut state_str = "idle"
     let mut summary_str = ""
-    // P1-6: Use real `turns` schema columns (`session_key`, `outcome`), query latest turn per
-    // active member session (no cross-session `LIMIT 8` truncation), and never swallow SQL errors.
+    // P1-6 + P2-4: Use real `turns` schema columns (`session_key`, `outcome`, `need`, `detail`),
+    // include sessions that have since left (`thread_sessions` without `left_at IS NULL`), and
+    // never swallow SQL errors.
     match st.db.all(
-      "SELECT t.session_key, t.ended_at, t.declared, t.outcome, t.detail FROM turns t JOIN (SELECT t2.session_key, MAX(t2.started_at) AS max_started FROM turns t2 JOIN thread_sessions m ON m.session = t2.session_key WHERE m.thread = ?1 AND m.left_at IS NULL GROUP BY t2.session_key) latest ON latest.session_key = t.session_key AND latest.max_started = t.started_at ORDER BY t.started_at DESC",
+      "SELECT t.session_key, t.ended_at, t.declared, t.outcome, t.detail, t.need FROM turns t JOIN (SELECT t2.session_key, MAX(t2.started_at) AS max_started FROM turns t2 JOIN thread_sessions m ON m.session = t2.session_key WHERE m.thread = ?1 GROUP BY t2.session_key) latest ON latest.session_key = t.session_key AND latest.max_started = t.started_at ORDER BY t.started_at DESC",
       [sql_db::int64_to_json(tid)],
     ) {
       Ok(rows) => {
@@ -1659,7 +1976,8 @@ pub fn handle_tools_alpn_request(
         if state_str != "running" && rows.length() > 0 {
           let decl = match rows[0].get("declared") { Some(base_codec::Json::Str(s)) => s, _ => "" }
           let outcome = match rows[0].get("outcome") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-          let detail = match rows[0].get("detail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let detail = match rows[0].get("detail") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+          let need_txt = match rows[0].get("need") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
           let said = if decl.length() > 0 { decl } else { outcome }
           if said == "all_done" || said == "final" {
             state_str = "all_done"
@@ -1667,8 +1985,10 @@ pub fn handle_tools_alpn_request(
             state_str = "need_human"
           } else if said == "waiting" {
             state_str = "waiting"
+          } else if said == "failed" || said == "error" || said == "aborted" {
+            state_str = "failed"
           }
-          summary_str = detail.trim()
+          summary_str = if detail.length() > 0 { detail } else { need_txt }
         }
       }
       Err(e) => return wdc_tools_err("failed", "session.status query failed: " + e.message)

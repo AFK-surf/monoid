@@ -76,6 +76,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_links_preview : Option[(String) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_feedback_report : Option[(station_api::ApiRequest, Int, Int) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_replica_mark : Option[(String, base_codec::Json) -> Unit]
+  pub mut connect_states_fn : Option[() -> Map[String, String]]
   pub mut read_only_handover_cell : Array[Bool]
 }
 
@@ -126,6 +127,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_links_preview: None,
     on_feedback_report: None,
     on_replica_mark: None,
+    connect_states_fn: None,
     read_only_handover_cell: [true],
   }
 }

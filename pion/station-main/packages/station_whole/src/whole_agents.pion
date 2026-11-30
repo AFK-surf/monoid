@@ -342,6 +342,16 @@ pub struct PlatformDownloadRequest {
 
 /// Full-station agents subsystem: `SessionHub`, `DriversRuntime`, `McpServer`, `JobManager`,
 /// and per-session CSPRNG Bearer token table.
+pub struct DirectPostRequest {
+  pub session : String
+  pub caller_ws : String
+  pub target : String
+  pub text : String
+  pub files : Array[AttachmentItem]
+  pub card : Option[base_codec::Json]
+  pub kind : Option[String]
+}
+
 pub struct WholeAgents {
   pub config : WholeAgentsConfig
   pub hub : station_sessions::SessionHub
@@ -382,8 +392,10 @@ pub struct WholeAgents {
   pub mut on_thread_deleted : Option[(Int64, Option[String]) -> Unit]
   pub mut on_external_post : Option[(ExternalPostRequest) -> Result[Option[String], String]]
   pub mut on_external_post_async : Option[(ExternalPostRequest, (Result[Option[String], String]) -> station_tools::ToolReply) -> Bool]
-  /// Proactive Feishu direct target (`oc_...` / `ou_...` / email) handler: `(ws, to, text, files, card) -> Result[(channel, thread_ts, ts), String]`.
-  pub mut on_direct_post : Option[(String, String, String, Array[AttachmentItem], Option[base_codec::Json]) -> Result[(String, String, String), String]]
+  /// Proactive Feishu direct target (`oc_...` / `ou_...` / email) sync handler: `(ws, to, text, files, card) -> Result[(connect_id, channel, thread_ts, ts), String]`.
+  pub mut on_direct_post : Option[(String, String, String, Array[AttachmentItem], Option[base_codec::Json]) -> Result[(String, String, String, String), String]]
+  /// Proactive Feishu direct target async deferred handler (zero main-loop blocking).
+  pub mut on_direct_post_async : Option[(DirectPostRequest, (Result[(String, String, String, String), String]) -> station_tools::ToolReply) -> Bool]
   pub mut on_platform_download : Option[(PlatformDownloadRequest) -> Result[Bytes, String]]
   pub mut on_resolve_slack_connect : Option[(String, Option[String], Option[String], Option[String]) -> Result[(String, String), String]]
   pub mut on_slack_api : Option[(String, String, String, String, base_codec::Json, Bool) -> Result[String, String]]
@@ -478,6 +490,7 @@ pub fn WholeAgents::new_with_deps(
     on_external_post: None,
     on_external_post_async: None,
     on_direct_post: None,
+    on_direct_post_async: None,
     on_platform_download: None,
     on_resolve_slack_connect: None,
     on_slack_api: None,
@@ -3800,23 +3813,146 @@ fn WholeAgents::build_domain_handlers(
         Some(to_raw) => {
           let to_trimmed = to_raw.trim()
           if !to_trimmed.contains("/") && (to_trimmed.starts_with("oc_") || station_connects::feishu_is_direct_target(to_trimmed)) {
-            match self.on_direct_post {
-              Some(direct_cb) => {
-                match direct_cb(caller_ws, to_trimmed, text, [], card_val_opt) {
-                  Ok((res_ch, res_tts, res_ts)) => {
-                    return station_tools::text_reply(
-                      base_codec::json_stringify(
-                        base_codec::json_obj([
-                          ("ok", base_codec::json_bool(true)),
-                          ("to", base_codec::json_str(res_ch + "/" + res_tts)),
-                          ("ts", base_codec::json_str(res_ts)),
-                        ]),
-                      ),
-                    )
+            // 1:1 with Node `conversations.ts:396`: `about` cannot be used when opening a new Feishu chat.
+            if about_ts_opt is Some(_) {
+              return station_tools::error_reply("about cannot be used when starting a new Feishu chat")
+            }
+            // Enforce `runnerAssignee` guard on new Feishu direct target cards too.
+            match card_val_opt {
+              Some(card_j) => match mcp_arg_str(card_j, "assignee") {
+                Some(assignee_raw) => {
+                  let assignee = jscase::lower(assignee_raw.trim())
+                  if assignee.length() > 0 {
+                    let mut is_runner_acct = false
+                    match self.profiles_json_fn {
+                      Some(pfn) => {
+                        let profs = pfn()
+                        for pi in 0..<profs.length() {
+                          let p = profs[pi]
+                          match mcp_arg_str(p, "name") {
+                            Some(pn) if jscase::lower(pn.trim()) == assignee => is_runner_acct = true
+                            _ => ()
+                          }
+                          match mcp_arg_str(p, "email") {
+                            Some(pe) if jscase::lower(pe.trim()) == assignee => is_runner_acct = true
+                            _ => ()
+                          }
+                        }
+                      }
+                      None => ()
+                    }
+                    if is_runner_acct {
+                      return station_tools::error_reply(
+                        "card.assignee " + assignee + " is an account agents run on here, not a person in this chat.",
+                      )
+                    }
                   }
-                  Err(e) => return station_tools::error_reply(e)
+                }
+                None => ()
+              }
+              None => ()
+            }
+            let direct_files : Array[AttachmentItem] = []
+            match base_codec::json_get(eff_args, "files") {
+              Some(base_codec::Json::Arr(xs)) => {
+                for fi in 0..<xs.length() {
+                  match xs[fi] {
+                    base_codec::Json::Str(fp) => {
+                      let trp = fp.trim()
+                      if trp.length() > 0 {
+                        let base_nm = nodepath::basename("/", trp)
+                        direct_files.push(AttachmentItem::{
+                          name: if base_nm.length() > 0 { base_nm } else { "file" },
+                          path: trp,
+                          size: 0L,
+                          width: None,
+                          height: None,
+                          thumbhash: None,
+                          duration: None,
+                          frames: None,
+                        })
+                      }
+                    }
+                    _ => ()
+                  }
                 }
               }
+              _ => ()
+            }
+            if text.trim().length() == 0 && direct_files.length() == 0 && card_val_opt is None {
+              return station_tools::error_reply("text is empty")
+            }
+            let finalize_direct_post = fn(res : Result[(String, String, String, String), String]) -> station_tools::ToolReply {
+              match res {
+                Err(e) => return station_tools::error_reply(e)
+                Ok((res_cid, res_ch, res_tts, res_ts)) => {
+                  let surf = "feishu:" + res_cid
+                  let new_tid = match st.ensure_thread(surf, res_ch, res_tts, None, None, now_ms, home=Some(session)) {
+                    Ok(id) => id
+                    Err(e) => return station_tools::error_reply("direct Feishu ensure_thread failed: " + e.message)
+                  }
+                  let _ = st.join_thread(new_tid, session, res_cid, now_ms)
+                  let msg_rec = station_store::NewMessage::{
+                    thread: new_tid,
+                    ts: Some(res_ts),
+                    author_kind: "agent",
+                    author: session,
+                    agent_identity: None,
+                    text: Some(text),
+                    attachments: None,
+                    quotes: None,
+                    declared: kind_opt,
+                    client: None,
+                    card: card_json_opt,
+                    options: None,
+                    proposal: None,
+                    at: now_ms,
+                  }
+                  let _ = st.insert_message(msg_rec)
+                  let ends = match parsed_decl {
+                    Some(d) => {
+                      let rt = match self.session_runtimes.get(session) { Some(r) => r, None => "claude" }
+                      let actor = self.hub.ensure_actor(session, rt)
+                      actor.record_post(d)
+                      true
+                    }
+                    None => false
+                  }
+                  let payload = base_codec::json_stringify(
+                    base_codec::json_obj([
+                      ("ok", base_codec::json_bool(true)),
+                      ("to", base_codec::json_str(res_ch + "/" + res_tts)),
+                      ("ts", base_codec::json_str(res_ts)),
+                      ("thread", sql_db::int64_to_json(new_tid)),
+                    ]),
+                  )
+                  if ends {
+                    station_tools::text_reply_ending_turn(payload)
+                  } else {
+                    station_tools::text_reply(payload)
+                  }
+                }
+              }
+            }
+            let dreq = DirectPostRequest::{
+              session: session,
+              caller_ws: caller_ws,
+              target: to_trimmed,
+              text: text,
+              files: direct_files,
+              card: card_val_opt,
+              kind: kind_opt,
+            }
+            match self.on_direct_post_async {
+              Some(async_cb) => {
+                if async_cb(dreq, finalize_direct_post) {
+                  return station_tools::text_reply("{}")
+                }
+              }
+              None => ()
+            }
+            match self.on_direct_post {
+              Some(direct_cb) => return finalize_direct_post(direct_cb(caller_ws, to_trimmed, text, direct_files, card_val_opt))
               None => return station_tools::error_reply("direct Feishu post unavailable: no Feishu connector configured")
             }
           }

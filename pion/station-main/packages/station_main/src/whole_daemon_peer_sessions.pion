@@ -987,15 +987,27 @@ fn handle_connect_peer_rpc(
     return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
   }
   if method == "connect.take" {
-    // 1:1 with Node `station/src/connects/workspace.ts` `take`: persist connect entry into `config.json`,
-    // register & start the connector, and return `{ok: true}`.
+    // 1:1 with Node `station/src/connects/workspace.ts:940-964` (`take`):
+    // 1) Resolve `local_id = localOf(known, here)` (`id` or `id@origin`)
+    // 2) Reject collision with `"that connect runs on this station already"`
+    // 3) Strip `workspace` when `ws == home_workspace`, set `id: local_id`, persist into `config.json`
+    // 4) Persist `req.threads` (excluding `station == here`) into `connect_threads`
+    // 5) Remove from `remote_connects` & broadcast `connect.moved` to workspace peers
+    // 6) Persist `req.awaiting` to `<data>/replica/awaiting.json`
+    // 7) Start the taken connect asynchronously via `load_connects_from_config`.
     let entry_j = match base_codec::json_get(req, "entry") {
-      Some(e) => e
-      None => return Some(Err("connect.take requires entry"))
+      Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+      _ => return Some(Err("connect.take requires entry object"))
     }
-    let cid = pi_str(entry_j, "id")
-    if cid.length() == 0 {
-      return Some(Err("connect.take entry missing id"))
+    let (raw_id, raw_origin, local_id) = match pi_parse_known_connect(req, here) {
+      Some(k) => k
+      None => {
+        let eid = pi_str(entry_j, "id")
+        if eid.length() == 0 {
+          return Some(Err("connect.take entry missing id"))
+        }
+        (eid, here, eid)
+      }
     }
     let entry_ws = {
       let w = pi_str(entry_j, "workspace")
@@ -1004,9 +1016,49 @@ fn handle_connect_peer_rpc(
     if entry_ws != ws {
       return Some(Err("connect workspace mismatch"))
     }
-    if st.connects.has_connect(cid) {
-      return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+    // Collision guard: NEVER return fake `{ok: true}` if already running or configured locally!
+    if st.connects.has_connect(local_id) {
+      return Some(Err("that connect runs on this station already"))
     }
+    let live_raw = live_config_raw(st.core, ctx.cfg_raw)
+    match base_codec::json_get(live_raw, "connects") {
+      Some(base_codec::Json::Arr(arr)) => {
+        for i in 0..<arr.length() {
+          if pi_str(arr[i], "id") == local_id {
+            return Some(Err("that connect runs on this station already"))
+          }
+        }
+      }
+      _ => ()
+    }
+    // Build normalized entry: set `id = local_id`, omit `workspace` when `ws == home_workspace`.
+    let norm_fields : Array[(String, base_codec::Json)] = []
+    match entry_j {
+      base_codec::Json::Obj(fs) => {
+        for i in 0..<fs.length() {
+          let (k, v) = fs[i]
+          if k == "id" {
+            continue
+          }
+          if k == "workspace" && ws == st.core.config.home_workspace {
+            continue
+          }
+          norm_fields.push((k, v))
+        }
+      }
+      _ => ()
+    }
+    norm_fields.push(("id", base_codec::json_str(local_id)))
+    if ws != st.core.config.home_workspace {
+      let mut has_ws = false
+      for i in 0..<norm_fields.length() {
+        if norm_fields[i].0 == "workspace" { has_ws = true; break }
+      }
+      if !has_ws {
+        norm_fields.push(("workspace", base_codec::json_str(ws)))
+      }
+    }
+    let norm_entry = base_codec::json_obj(norm_fields)
     match st.core.config_file {
       Some(cf) => {
         match cf.update(fn(cur_raw : base_codec::Json) -> base_codec::Json {
@@ -1014,7 +1066,7 @@ fn handle_connect_peer_rpc(
             Some(base_codec::Json::Arr(arr)) => {
               let out : Array[base_codec::Json] = []
               for i in 0..<arr.length() {
-                if pi_str(arr[i], "id") != cid {
+                if pi_str(arr[i], "id") != local_id {
                   out.push(arr[i])
                 }
               }
@@ -1022,7 +1074,7 @@ fn handle_connect_peer_rpc(
             }
             _ => []
           }
-          cur_connects.push(entry_j)
+          cur_connects.push(norm_entry)
           let next_fields : Array[(String, base_codec::Json)] = []
           match cur_raw {
             base_codec::Json::Obj(fs) => {
@@ -1038,11 +1090,49 @@ fn handle_connect_peer_rpc(
           base_codec::json_obj(next_fields)
         }) {
           Ok(_) => {
-            let one_cfg = base_codec::json_obj([("connects", base_codec::json_arr([entry_j]))])
+            // Persist `req.threads` into `connect_threads` (skipping `station == here`).
+            match base_codec::json_get(req, "threads") {
+              Some(base_codec::Json::Arr(tarr)) => {
+                match st.core.store.require_open() {
+                  Ok(st_db) => {
+                    for ti in 0..<tarr.length() {
+                      let tch = pi_str(tarr[ti], "channel")
+                      let ttts = pi_str(tarr[ti], "threadTs")
+                      let tst = bare_station_id(pi_str(tarr[ti], "station"))
+                      if tch.length() > 0 && ttts.length() > 0 && tst.length() > 0 && tst != here {
+                        let _ = st_db.db.run(
+                          "INSERT OR REPLACE INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4)",
+                          [
+                            base_codec::json_str(local_id),
+                            base_codec::json_str(tch),
+                            base_codec::json_str(ttts),
+                            base_codec::json_str(tst),
+                          ],
+                        )
+                      }
+                    }
+                  }
+                  Err(_) => ()
+                }
+              }
+              _ => ()
+            }
+            // Persist `req.awaiting` (if non-empty) to `<data>/replica/awaiting.json`.
+            match base_codec::json_get(req, "awaiting") {
+              Some(base_codec::Json::Arr(aarr)) if aarr.length() > 0 => {
+                let aw_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])
+                let _ = station_sys::mkdir_p(aw_dir)
+                let aw_path = nodepath::join(ctx.sep, [aw_dir, "awaiting.json"])
+                let _ = station_sys::write_file_atomic(aw_path, base_codec::json_stringify(base_codec::json_arr(aarr)).to_bytes())
+              }
+              _ => ()
+            }
+            // Start the taken connect asynchronously via `load_connects_from_config`.
+            let one_cfg = base_codec::json_obj([("connects", base_codec::json_arr([norm_entry]))])
             load_connects_from_config(one_cfg, st.connects, st.connect_meta, st.core.config.home_workspace)
-            // Remove from remote_connects if previously learned as remote.
-            if st.remote_connects.contains(cid) {
-              st.remote_connects.remove(cid)
+            // Remove from `remote_connects` if previously learned as remote.
+            if st.remote_connects.contains(local_id) {
+              st.remote_connects.remove(local_id)
               save_remote_connects_file(
                 st.connects.bridge.fs,
                 nodepath::join(ctx.sep, [ctx.data, "remote-connects.json"]),
@@ -1050,6 +1140,32 @@ fn handle_connect_peer_rpc(
                 host_shim::pid(),
                 ctx.sep,
               )
+            }
+            // Broadcast `connect.moved` to all other workspace peers.
+            let moved_msg = base_codec::json_obj([
+              ("method", base_codec::json_str("connect.moved")),
+              ("workspace", base_codec::json_str(ws)),
+              (
+                "connect",
+                base_codec::json_obj([
+                  ("id", base_codec::json_str(raw_id)),
+                  ("origin", base_codec::json_str(raw_origin)),
+                ]),
+              ),
+              ("station", base_codec::json_str(here)),
+            ])
+            let now_secs = host_shim::wall_ms().to_double() / 1000.0
+            let ms = ctx.cloud.full_memberships(now_secs)
+            for mi in 0..<ms.length() {
+              if ms[mi].workspace != ws {
+                continue
+              }
+              for pi in 0..<ms[mi].peers.length() {
+                let pid = pi_str(ms[mi].peers[pi], "id")
+                if pid.length() > 0 && pid != here {
+                  ctx.enqueue_tell(pid, ws, moved_msg)
+                }
+              }
             }
             return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
           }
@@ -1459,10 +1575,22 @@ pub fn handle_daemon_peer_sessions_rpc(
 
   // 3. `connect.*` (`connect.holds`, `connect.moved`, `connect.call`, `connect.list`, `connect.take`, `connect.bots`, `connect.route`)
   if method == "connect.call" {
-    match handle_connect_call_full(ctx, st, ws, req, bin_opt, v2_bytes, now_w, peer=peer) {
-      Ok((ans, opt_bin)) => pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
-      Err(msg) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
-    }
+    handle_connect_call_async(
+      ctx,
+      st,
+      ws,
+      req,
+      bin_opt,
+      v2_bytes,
+      now_w,
+      peer,
+      fn(res : Result[(base_codec::Json, Option[Bytes]), String]) -> Unit {
+        match res {
+          Ok((ans, opt_bin)) => pi_reply_ok(ctx, sid, ans, opt_bin, v2_bytes, is_front)
+          Err(msg) => pi_reply_err(ctx, sid, msg, v2_bytes, is_front)
+        }
+      },
+    )
     return true
   }
   match handle_connect_peer_rpc(ctx, st, peer, ws, method, req) {
