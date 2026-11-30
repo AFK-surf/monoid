@@ -1426,3 +1426,67 @@ test "alternating normal and disposal-3 frames with 1.5x frame budget still publ
   assert_eq(image_data.get(m.keys[7]), Some(gif_frame_encoded(w, h, eager.frames[7])))
   forget_image("mem:alt-disp3")
 }
+
+///|
+/// GIF `key` shown fading in (an old view's picture, else a node of the window's tree's), streaming: the alpha each
+/// frame past the first is drawn at as its turn begins, over two laps.
+fn frames_faded_in(old : Bool, key : String) -> Array[(Int, Double)] raise {
+  let data = many_ways_gif()
+  let shown = Ref(false)
+  let t = if old {
+    Tester::new(
+      fn(c) {
+        if shown.val {
+          c.image(key, w=Px(40.0), h=Px(30.0)) |> ignore
+        }
+      },
+      w=100.0,
+      h=100.0,
+    )
+  } else {
+    let t = Tester::new(fn(_c) {  }, w=100.0, h=100.0)
+    set_view_app(fn(root) {
+      root.box(fn(n) {
+        n.width(Is(Some(40.0))).height(Is(Some(30.0))).image(Is(Some((key, "", 4096)))) |> ignore
+      })
+      |> ignore
+    })
+    t
+  }
+  gif_moving_budget.val = 50
+  add_image(key, data)
+  t.draw()
+  let m = moving_images.get(key).unwrap()
+  shown.val = true
+  t.draw()
+  t.run_for(image_fade_ms)
+  let out = []
+  for _ in 0..<2 {
+    for k in 1..<m.keys.length() {
+      // (a moment into its turn: decoded a turn ahead, but fading in from then were it to fade)
+      run_to_frame(t, m, k, 0.0)
+      let from = m.ends[k - 1]
+      let length = m.ends[m.ends.length() - 1]
+      let at = t.time() - (t.time() / length).floor() * length
+      t.run_for(from + 1.0 - at + (if at > from + 1.0 { length } else { 0.0 }))
+      assert_eq(frames_drawn(t, key, m.keys.length()), [k])
+      for i in t.drawn_images() {
+        out.push((k, i[8]))
+      }
+      g().trim_images()
+    }
+  }
+  forget_image(key)
+  out
+}
+
+///|
+test "a GIF's frames past its first are drawn whole as each turn comes, never fading in over nothing" {
+  for old in [true, false] {
+    let faded = frames_faded_in(old, if old { "mem:fade-old" } else { "mem:fade-tree" })
+    assert_eq(faded.length(), 10, msg="old=\{old}")
+    for f in faded {
+      assert_eq(f.1, 1.0, msg="old=\{old}: frame \{f.0} drawn at \{f.1}")
+    }
+  }
+}

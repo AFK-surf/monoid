@@ -950,9 +950,10 @@ fn Ctx::paint_image(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
         matte=n.matte,
         frame=if n.matte { Some((n.x, n.y, n.fw, n.fh)) } else { None },
       )
-    None =>
+    None => {
+      let shown = self.moving_src(n)
       self.draw_image(
-        self.moving_src(n),
+        shown,
         n.x,
         n.y,
         n.fw,
@@ -960,10 +961,11 @@ fn Ctx::paint_image(self : Ctx, i : Int, n : Node, alpha : Double) -> Unit {
         n.fit,
         n.radius,
         alpha,
-        fade=n.fade,
+        fade=n.fade && moving_fades(n.text, shown),
         ground=n.bg,
         matte=n.matte,
       )
+    }
   }
   // (its corners each its own, where it was drawn: its ground's, its picture's)
   for k = before; k < self.ninst; k = k + 1 {
@@ -1085,6 +1087,18 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
       }
     }
     None => src
+  }
+}
+
+///|
+/// Whether `shown`, what moving_key gave for `src`, fades in as it is decoded: a GIF's first frame (or the GIF itself)
+/// does, as any picture; its later frames do not, since each is decoded just before its turn and shows for less than
+/// image_fade_ms, so fading it in over nothing (the frame before it is not drawn under it) shows every frame washed
+/// out.
+fn moving_fades(src : String, shown : String) -> Bool {
+  match moving_images.get(src) {
+    Some(m) => shown == src || shown == m.keys[0]
+    None => true
   }
 }
 
