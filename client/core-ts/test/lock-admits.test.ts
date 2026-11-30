@@ -516,10 +516,22 @@ test("a device with no log of its person's where the chain moved: one begun as i
   assert.deepEqual(w.r.host.secureAsked.slice(before), [], "nobody asked");
 });
 
-// (from 2026-11-14 to 2026-11-30 it began one all the same: a station that did not answer may keep the person's lock,
-// and one begun then is a second, which the stations do not go by: personal-lock.ts `heardNone`)
-test("a device with no log of its person's where the chain moved, a station of theirs seen lately not answering: no log begun, nobody asked, told what to do", async () => {
+// (before 2026-11-14 it waited for the station, told so in words the owner refused: kept out of the workspace on a
+// machine the person may not be able to turn on, where before a move they got in)
+test("a device with no log of its person's where the chain moved, a station of theirs seen lately not answering: its log begun as it asks, nobody asked, not held out", async () => {
   const w = await setUp({ own: "none", quiet: "C" });
+  const before = w.asked();
+  const log = await w.run(ownLogFor(w.inner, ["ws"]));
+  assert.equal(log.error, undefined, log.error?.message);
+  assert.equal((log.ok as Entry[] | null)?.[0]?.kind, "genesis", "a log begun");
+  assert.equal(w.inner.adb.personal().standing("s1"), "member", "this device on it");
+  assert.deepEqual(w.r.host.secureAsked.slice(before), [], "nobody asked");
+});
+
+test("a device with no log of its person's where the chain moved, a station of theirs answering with only a chain that does not hold: no log begun, nobody asked, told what to do", async () => {
+  const w = await setUp({ own: "none" });
+  // (another person's lock: it does not hold as s1's, personal-lock.ts `heardNone`'s `acted`)
+  w.st.own = w.xena.chain as unknown as Entry[];
   const before = w.asked();
   const log = await w.run(ownLogFor(w.inner, ["ws"]));
   assert.equal(log.error?.code, "personal_unknown");

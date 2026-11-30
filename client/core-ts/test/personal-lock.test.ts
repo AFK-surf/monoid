@@ -1046,7 +1046,7 @@ test("a device on a lock begun second, the stations keeping the first beside it:
     assert.equal(b.lock.standing(SUB), "member", "nothing changed by itself");
     assert.deepEqual(b.lock.entries(SUB), lockB);
     assert.deepEqual(b.lock.elsewhere(SUB), lockA, "told of the first");
-    assert.deepEqual(b.lock.approvers(SUB).map((d) => d.label), ["a"], "the devices to ask: the first's");
+    assert.deepEqual(b.lock.elsewhereApprovers(SUB).map((d) => d.label), ["a"], "the devices to ask to join it: the first's");
     // a's device approves it, the code checked (views/pair.ts `approvedNow`): b's device joins A, and B is left.
     const bKey = await b.runner.run(b.lock.makeKey());
     const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "b" }, "why"));
@@ -1076,5 +1076,68 @@ test("a lock forgotten is never taken again: a read that still finds it gives th
   } finally {
     a.runner.shutdown();
     b.runner.shutdown();
+  }
+});
+
+test("a lock of another genesis told of changes nothing of who approves on the one pinned: approvers() as before, its own devices for the join alone", async () => {
+  const st = stations();
+  const a = device(cloud(), "a", st);
+  const c = device(cloud(), "c", st);
+  const m = device(cloud(), "m");
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const cKey = await c.runner.run(c.lock.makeKey());
+    await a.runner.run(a.lock.addDevice(SUB, { key: cKey, id: c.id, label: "c" }, "why"));
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.deepEqual(a.lock.approvers(SUB).map((d) => d.label), ["c"]);
+    await m.runner.run(m.lock.signGrant(SUB, body(), "why"));
+    const forged = m.lock.entries(SUB);
+    st.kept.set(JSON.stringify(forged[0]), forged);
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.deepEqual(a.lock.elsewhere(SUB), forged);
+    assert.deepEqual(a.lock.approvers(SUB).map((d) => d.label), ["c"], "approvers() stays on the lock pinned");
+    assert.deepEqual(a.lock.elsewhereApprovers(SUB).map((d) => d.label), ["m"]);
+  } finally {
+    a.runner.shutdown();
+    c.runner.shutdown();
+    m.runner.shutdown();
+  }
+});
+
+test("on the person's own act (beginQuietly's acted), a station that does not answer holds nobody out; one answering with a chain that does not hold still does", async () => {
+  // (2026-11-14: one of two stations asleep, the other keeping none: begun as the person asks, nobody asked)
+  {
+    const stX = stations();
+    const stY = stations();
+    const p = device(cloud(), "p", both(stX, stY));
+    try {
+      stX.say.up = false;
+      await p.runner.run(p.lock.refresh(SUB));
+      assert.equal(p.lock.heardNone(SUB), false, "not every station answered");
+      assert.equal(await p.runner.run(p.lock.beginQuietly(SUB, true)), true);
+      assert.equal(p.lock.standing(SUB), "member");
+      assert.equal(p.asks.n, 0, "nobody asked");
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+  // One answering with only a chain that does not hold (another person's): nothing begun.
+  {
+    const st = stations();
+    const other = device(cloud(), "o");
+    const p = device(cloud(), "p", st);
+    try {
+      await other.runner.run(other.lock.signGrant("s2", body(), "why"));
+      const theirs = other.lock.entries("s2");
+      st.kept.set(JSON.stringify(theirs[0]), theirs);
+      await p.runner.run(p.lock.refresh(SUB));
+      assert.equal(await p.runner.run(p.lock.beginQuietly(SUB, true)), false);
+      assert.equal(p.lock.standing(SUB), "none");
+      assert.deepEqual(p.lock.entries(SUB), []);
+      assert.equal(st.kept.size, 1, "nothing brought");
+    } finally {
+      other.runner.shutdown();
+      p.runner.shutdown();
+    }
   }
 });

@@ -920,12 +920,14 @@ export function ownLogFor(inner: Inner, workspaces: readonly string[]): Effect.E
       // (none begun for one the chain as it moved names with an app of their own and binds to no log: their own device
       // puts this one on the log it begins as it approves it, `carriedUnbound`, never an owner or admin)
       if (moved.every((ws) => carriedUnbound(inner, ws, sub))) return null;
-      // (none known only where every station of theirs that may keep it answered keeping none, `heardNone`: one
-      // offline, or keeping only chains that do not hold, is not no lock, and one begun then would be a second)
-      if (!personal.heardNone(sub)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
+      // (none known only where the stations that answered keep none of it, `heardNone`'s `acted`: one keeping only
+      // chains that do not hold is not no lock, and one begun then would be a second)
+      if (!personal.heardNone(sub, true)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
       // Begun on the person's act (they asked to be let in): with nobody asked where this device made no key of its own
-      // before (`beginQuietly`'s `acted`), else the person asked once in this device's own words, never the approver's
-      // (the locks' end to end after #6102: a newcomer's first app was asked 「批准你的新设备」).
+      // before (`beginQuietly`'s `acted`: the read just made found none kept, every station it reached saying so; a
+      // station that did not answer holds nobody out of the workspace, as it did not before a move: the lead,
+      // 2026-11-14, after the owner refused a wait said in words), else the person asked once in this device's own
+      // words, never the approver's (the locks' end to end after #6102: a newcomer's first app was asked 「批准你的新设备」).
       if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true)))) yield* personal.begin(sub, t("core-misc.personal.reason.open"));
     }
     if (personal.standing(sub) !== "member") return null;
@@ -1586,6 +1588,14 @@ function rootsSaid(raw: unknown): Record<string, string> | null {
   return Object.keys(roots).length > 0 ? roots : null;
 }
 
+/// Whom this device asks to let it into `sub`'s own lock: on one already, the devices of the one its stations keep
+/// beside it (personal-lock.ts `elsewhere`: joining that leaves the one pinned, `joined`); else those of the lock it
+/// would join (`approvers`).
+function joinApprovers(inner: Inner, sub: string) {
+  const personal = inner.adb.personal();
+  return personal.standing(sub) === "member" && personal.elsewhere(sub) !== null ? personal.elsewhereApprovers(sub) : personal.approvers(sub);
+}
+
 /// `adb.personalJoin`: this device asks the devices on its person's own locks to show one code, for all of `subs`.
 export function personalBegin(inner: Inner, subs: string[]): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
@@ -1602,8 +1612,8 @@ export function personalBegin(inner: Inner, subs: string[]): Effect.Effect<unkno
     const y = trying(inner, subs.map(personOf));
     // (whom it dials, by person: the page that waits names them, views/lock.ts lockView's `pair`; 2026-11-17, a new app
     // whose other devices were all lost listed none, nothing on it saying which it had asked)
-    y.approvers = new Map(subs.map((sub) => [personOf(sub), [...new Set(personal.approvers(sub).map((d) => d.id))]]));
-    const trusted = [...new Set(subs.flatMap((sub) => personal.approvers(sub).map((d) => d.id)))];
+    y.approvers = new Map(subs.map((sub) => [personOf(sub), [...new Set(joinApprovers(inner, sub).map((d) => d.id))]]));
+    const trusted = [...new Set(subs.flatMap((sub) => joinApprovers(inner, sub).map((d) => d.id)))];
     // (through the relays of their workspaces too, as `begin` dials: a device of theirs may be reached by those alone)
     const wsRelays = [...inner.workspaces.owned()].filter(([, owner]) => subs.includes(owner)).flatMap(([ws]) => inner.cloudSync.workspaceRelays(ws));
     const relays = [...new Set([...(inner.cloudSync.relays ?? []), ...wsRelays])];
@@ -1634,7 +1644,7 @@ export const personalPairState = (inner: Inner, sub: string): J => {
   if (at === null) return null;
   // Which of the person's devices show the code, by name: where to look. Only those that showed it for this person's
   // lock (`workspaces`: another account's signed in here may be met on the same device, whose lock it is not on).
-  const known = new Map(inner.adb.personal().approvers(sub).map((d) => [d.id, deviceText({ kind: "app", label: d.label })]));
+  const known = new Map(joinApprovers(inner, sub).map((d) => [d.id, deviceText({ kind: "app", label: d.label })]));
   const person = personOf(sub);
   return { ...at, showing: [...(y?.met.values() ?? [])].filter((m) => m.workspaces.includes(person)).map((m) => known.get(m.id) ?? "").filter((n) => n !== "") };
 };

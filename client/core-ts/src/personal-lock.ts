@@ -461,8 +461,10 @@ export class PersonalLock {
   readonly #candidateCache = new Map<string, (Omit<TofuCandidate, "allStationsAnswered" | "multipleCandidates"> & { chain: Entry[] }) | null>();
   /// Whether all recent stations answered during the latest fresh read for `sub`.
   readonly #freshAnswered = new Map<string, boolean>();
-  /// The people whose last read (`refresh`) heard they have no lock (`heardNone`).
+  /// The people whose last read (`refresh`) heard they have no lock (`heardNone`): every station of theirs answering
+  /// (`#heardNone`), or those that answered (`#keptNone`, for an act of theirs), keeping none of it.
   readonly #heardNone = new Set<string>();
+  readonly #keptNone = new Set<string>();
   /// Of each person's lock pinned here, a lock of another genesis their stations keep beside it (`#heard`), told only:
   /// this device's standing stays as it is (`elsewhere`).
   readonly #elsewhere = new Map<string, Entry[]>();
@@ -665,6 +667,7 @@ export class PersonalLock {
         bound === undefined ? work : Effect.flatMap(bound.wait(Effect.result(work)), (r): Effect.Effect<A | typeof LATE, CoreError> => (r === undefined ? Effect.succeed(LATE) : r._tag === "Success" ? Effect.succeed(r.success) : Effect.fail(r.failure)));
       const stations = env.stations;
       this.#heardNone.delete(sub);
+      this.#keptNone.delete(sub);
       const kept = stations === undefined ? false : yield* step(Effect.gen({ self: this }, function* () {
         const chains = yield* stations.read(sub, at);
         if (chains !== null) {
@@ -678,8 +681,10 @@ export class PersonalLock {
           // (2026-11-30: a new phone read `{chains: []}` while the person's desktop had begun their lock, and began a
           // second one as its vault was turned on). The cloud's word is not asked for it: any station but the one
           // read, and the cloud, may withhold a lock (the root AGENTS.md, Lock threat model).
-          const none = chains.every((c) => c.length === 0 || this.#isLeft(sub, c));
-          if (none && at === undefined && this.#freshAnswered.get(sub) === true && (this.#pinned.get(sub)?.length ?? 0) === 0) {
+          const none = chains.every((c) => c.length === 0 || this.#isLeft(sub, c)) && (this.#pinned.get(sub)?.length ?? 0) === 0;
+          // (for an act of the person's own, those that answered keeping none is enough: `beginQuietly`'s `acted`)
+          if (none) this.#keptNone.add(sub);
+          if (none && at === undefined && this.#freshAnswered.get(sub) === true) {
             this.#heardNone.add(sub);
             // (one seen before, gone from them all: reset there, `stillfail lock reset`)
             if (this.#seen.delete(sub)) this.#env.changed();
@@ -694,16 +699,22 @@ export class PersonalLock {
         const entries = Array.isArray(said?.entries) ? said.entries : [];
         if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
         yield* this.#heard(sub, entries);
-        if ((entries.length === 0 || this.#isLeft(sub, entries)) && (this.#pinned.get(sub)?.length ?? 0) === 0) this.#heardNone.add(sub);
+        if ((entries.length === 0 || this.#isLeft(sub, entries)) && (this.#pinned.get(sub)?.length ?? 0) === 0) {
+          this.#heardNone.add(sub);
+          this.#keptNone.add(sub);
+        }
       }));
     });
   }
 
   /// Whether the last read of `sub`'s lock (`refresh`) heard they have none: every station of theirs that may keep it
   /// answered, none keeping any of it (where none answered at all, older stations only, the cloud's word as before).
-  /// Not knowing is not none: a lock begun for an act of theirs is begun only then.
-  heardNone(sub: string): boolean {
-    return this.#heardNone.has(sub) && this.standing(sub) === "none";
+  /// Not knowing is not none: a lock is begun only then. `acted`: for the person's own act on their own devices
+  /// (`beginQuietly`'s `acted`, views/pair.ts `ownLogFor`), those that answered keeping none of it is enough, as a
+  /// station that did not answer holds nobody out (the lead, 2026-11-14); one keeping only chains that do not hold is
+  /// still not none.
+  heardNone(sub: string, acted = false): boolean {
+    return (acted ? this.#keptNone : this.#heardNone).has(sub) && this.standing(sub) === "none";
   }
 
   /// A lock of another genesis the person's stations keep beside the one pinned here (`#heard`), none such: null. It
@@ -1914,12 +1925,14 @@ export class PersonalLock {
   /// the devices approved in workspaces' locks (`#addApproved`). Whether it began.
   ///
   /// `acted`: begun on the person's own act (a newcomer's app asking to be let in where the chain moved, views/pair.ts
-  /// `ownLogFor`), its read of their lock just made and found none (`heardNone`: every station of theirs that may keep
-  /// it answered keeping none, as `begin` and `open` begin a lock on with an ask). `answered` stays for what nobody asked
-  /// for (`ownLockFor`).
+  /// `ownLogFor`), its read of their lock just made and found none: not waited for every station's answer
+  /// (`heardNone`'s `acted`: every station it reached keeping none, and none a chain that does not hold); waiting for a
+  /// station that did not answer kept them out of the workspace on a machine they may not be able to turn on, where
+  /// before a move they got in (the lead, 2026-11-14, after the owner refused a wait said in words). `answered` stays
+  /// for what nobody asked for (`ownLockFor`).
   beginQuietly(sub: string, acted = false): Effect.Effect<boolean, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      if (!this.mayBeginQuietly(sub) || !this.heardNone(sub) || (!acted && this.#env.stations?.answered?.(sub) !== true)) return false;
+      if (!this.mayBeginQuietly(sub) || !this.heardNone(sub, acted) || (!acted && this.#env.stations?.answered?.(sub) !== true)) return false;
       const { id: key, seed } = yield* this.#madeKey(null);
       if (seed === null) return false;
       const id = yield* this.#env.device();
@@ -2538,12 +2551,19 @@ export class PersonalLock {
     return subs.filter((s) => this.standing(s) === "outside");
   }
 
-  /// Who may let this device in: the devices on the lock the cloud has, as it says; on one the stations keep beside
-  /// the one pinned here (`elsewhere`), its devices.
+  /// Who may let this device in: the devices on the lock the cloud has, as it says.
   approvers(sub: string): Device[] {
-    const entries = this.#seen.get(sub) ?? this.#elsewhere.get(sub) ?? this.#pinned.get(sub) ?? [];
+    const entries = this.#seen.get(sub) ?? this.#pinned.get(sub) ?? [];
     const myKey = this.#keyOf(sub);
     return [...(checkChain(entries, sub)?.devices.values() ?? [])].filter((d) => d.key !== myKey);
+  }
+
+  /// Who may let this device into the lock its stations keep beside the one pinned (`elsewhere`): its devices, for the
+  /// join alone (views/pair.ts `personalBegin`); none such, none.
+  elsewhereApprovers(sub: string): Device[] {
+    const entries = this.elsewhere(sub);
+    const myKey = this.#keyOf(sub);
+    return entries === null ? [] : [...(checkChain([...entries], sub)?.devices.values() ?? [])].filter((d) => d.key !== myKey);
   }
 
   /// An act's statements left pending (`say`'s `{pending}`, its `id`) whose part past the lock then failed (the cloud's
