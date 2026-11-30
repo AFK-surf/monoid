@@ -82,22 +82,22 @@ video,canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block
 video{object-fit:fill;background:#000}canvas{visibility:hidden;pointer-events:none}
 </style><video id=v preload=auto playsinline disablepictureinpicture disableremoteplayback></video><canvas id=k></canvas><script>
 const v=document.getElementById('v'),k=document.getElementById('k');
-let want=false,scrubbing=false,pending=null,wantMs=-1,shownAt=-1,lastAsked=-1,dir=0,lastEv='',stallTimer=null,stallLogged=false;
+let want=false,scrubbing=false,pending=null,wantMs=-1,shownAt=-1,lastAsked=-1,dir=0,lastEv='',waitLogged=false,stalledLogged=false;
 const post=o=>window.chrome.webview.postMessage(JSON.stringify(o));
 const doSeek=(ms,near)=>{if(near&&v.fastSeek)v.fastSeek(ms/1000);else v.currentTime=ms/1000};
-const logStall=()=>{stallTimer=null;if(!want||v.paused||v.ended||v.readyState>=3)return;stallLogged=true;
-const b=v.buffered,rs=[];for(let i=0;i<b.length;i++)rs.push(b.start(i).toFixed(2)+'-'+b.end(i).toFixed(2));
+const logDiag=tag=>{const b=v.buffered,rs=[];for(let i=0;i<b.length;i++)rs.push(b.start(i).toFixed(2)+'-'+b.end(i).toFixed(2));
 const q=v.getVideoPlaybackQuality?v.getVideoPlaybackQuality():null;
 const dec=q?q.totalVideoFrames+'/'+q.droppedVideoFrames:'-';
-post({t:'l',m:'stall ct='+v.currentTime.toFixed(3)+' d='+(isFinite(v.duration)?v.duration.toFixed(3):'-')+
+post({t:'l',m:tag+' ct='+v.currentTime.toFixed(3)+' d='+(isFinite(v.duration)?v.duration.toFixed(3):'-')+
 ' rs='+v.readyState+' ns='+v.networkState+' sk='+(v.seeking?1:0)+' want='+(want?1:0)+
 ' pau='+(v.paused?1:0)+' end='+(v.ended?1:0)+' sz='+v.videoWidth+'x'+v.videoHeight+
 ' ev='+lastEv+' buf=['+rs.join(',')+'] dec='+dec})};
 const say=at=>{const b=v.buffered,t=shownAt>=0?shownAt/1000:typeof at==='number'?at:v.currentTime;let ahead=0;
 for(let i=0;i<b.length;i++)if(b.start(i)<=t+0.05&&b.end(i)>ahead)ahead=b.end(i);
 const buf=want&&!v.paused&&!v.ended&&v.readyState<3?1:0;
-if(typeof setTimeout==='function'){if(buf){if(!stallTimer&&!stallLogged)stallTimer=setTimeout(logStall,3000)}
-else{stallLogged=false;if(stallTimer){clearTimeout(stallTimer);stallTimer=null}}}
+if(!buf){waitLogged=false;stalledLogged=false}
+else if(lastEv==='waiting'&&!waitLogged){waitLogged=true;logDiag('waiting')}
+else if(lastEv==='stalled'&&!stalledLogged){stalledLogged=true;logDiag('stalled')}
 const msg={t:'s',d:isFinite(v.duration)?v.duration*1000:-1,p:t*1000,r:v.playbackRate,
 playing:!v.paused&&!v.ended?1:0,w:v.videoWidth,h:v.videoHeight,drawn:v.readyState>=2?1:0,
 buf,ahead:ahead*1000,ended:v.ended?1:0,ready:v.readyState>=1?1:0,err:v.error?v.error.code:0};
@@ -473,6 +473,7 @@ struct View {
   double dur = -1, pos = 0, rate = 1, ahead = 0;
   int playing = 0, vw = 0, vh = 0, drawn = 0, buffering = 0, ended = 0, ready = 0;
   int player_failure = -1;  // -1 other, -4 unsupported or damaged
+  ULONGLONG buf_since = 0;  // GetTickCount64 when buffering last turned on (0: not buffering)
   // how it stands (mb_host_view_info) as the app was last told (stood)
   double stood_said[10] = {0};
   int stood_state = 0;
@@ -1036,9 +1037,19 @@ static void player_said(View *v, const wchar_t *t) {
   // (once a frame has shown it stays so, as the other hosts' players do: a seek drops the <video>'s readyState to
   // HAVE_METADATA till it gets there, and read as not shown the app put the still it opened on over the picture)
   if (jnum(t, L"drawn", 0) > 0) v->drawn = 1;
+  int was_buf = v->buffering;
   v->buffering = (int)jnum(t, L"buf", 0);
   v->ahead = jnum(t, L"ahead", 0);
   v->ended = (int)jnum(t, L"ended", 0);
+  if (!was_buf && v->buffering) {
+    v->buf_since = GetTickCount64();
+  } else if (was_buf && !v->buffering && v->buf_since) {
+    ULONGLONG dt = GetTickCount64() - v->buf_since;
+    v->buf_since = 0;
+    if (dt >= 2000)
+      vlog("view %d: player buffered for %llu ms (pos=%.0f ms, drawn=%d, playing=%d, ended=%d)", v->vid,
+           (unsigned long long)dt, v->pos, v->drawn, v->playing, v->ended);
+  }
   int error = (int)jnum(t, L"err", 0);
   if (error > 0 && !v->failed) {
     std::wstring emsg = jstr_get(t, L"emsg");
@@ -1439,6 +1450,11 @@ extern "C" void mb_host_view_close(int32_t vid) {
     ReleaseCapture();
   }
   if (hovered == vid) hovered = 0;
+  if (v->kind == 1 && v->buffering && v->buf_since) {
+    ULONGLONG dt = GetTickCount64() - v->buf_since;
+    vlog("view %d: closed while buffering for %llu ms (pos=%.0f ms, ahead=%.0f ms, given=%.0f/%.0f, drawn=%d)", vid,
+         (unsigned long long)dt, v->pos, v->ahead, v->given, v->total, v->drawn);
+  }
   vlog("view %d: closed", vid);
   delete v;
 }

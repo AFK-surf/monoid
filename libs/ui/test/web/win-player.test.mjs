@@ -21,20 +21,7 @@ function page(file) {
     removeAttribute() {}, load() {}, getContext: () => ({ setTransform() {}, drawImage() {} }),
   });
   const v = element();
-  let time = 0, now = 0, nextTimer = 1;
-  const timers = new Map();
-  const setTimeout = (fn, ms) => { const id = nextTimer++; timers.set(id, { at: now + ms, fn }); return id; };
-  const clearTimeout = (id) => { timers.delete(id); };
-  const advance = (ms) => {
-    now += ms;
-    while (true) {
-      let due = null;
-      for (const [id, t] of timers) if (t.at <= now && (!due || t.at < due.t.at)) due = { id, t };
-      if (!due) break;
-      timers.delete(due.id);
-      due.t.fn();
-    }
-  };
+  let time = 0;
   Object.assign(v, { paused: true, ended: false, readyState: 4, networkState: 1, seeking: false, buffered: { length: 0 }, duration: 2,
     playbackRate: 1, videoWidth: 64, videoHeight: 36, error: null, seeks: 0, play: () => Promise.resolve(), pause() {} });
   Object.defineProperty(v, 'currentTime', { get: () => time, set(t) { time = t; v.seeking = true; v.seeks++; } });
@@ -51,12 +38,12 @@ function page(file) {
   };
   const win = { document: { getElementById: (id) => (id === 'v' ? v : k), createElement: element }, fetch,
     chrome: { webview: { postMessage: (m) => said.push(JSON.parse(m)) } }, innerWidth: 64, innerHeight: 36,
-    devicePixelRatio: 1, requestAnimationFrame() {}, setTimeout, clearTimeout, isFinite, Math, JSON, Promise, Map, Uint8Array, DataView,
+    devicePixelRatio: 1, requestAnimationFrame() {}, isFinite, Math, JSON, Promise, Map, Uint8Array, DataView,
     String, Number, Array, Infinity };
   win.window = win;
   const ctx = vm.createContext(win);
   for (const s of scripts) vm.runInContext(s, ctx);
-  return { P: win.mbuiPlayer, v, said, advance };
+  return { P: win.mbuiPlayer, v, said };
 }
 
 const framesOf = async (file) => {
@@ -108,8 +95,8 @@ test('a finger\'s seeks, exact or near, wait for the one going: the last asked t
   assert.equal(v.currentTime, 0.5);
 });
 
-test('a player stuck buffering logs its diagnostic state once after 3 s, and cancels if playback recovers', () => {
-  const { P, v, said, advance } = page('');
+test('a player entering waiting or stalled while buffering logs its diagnostic state once per episode', () => {
+  const { P, v, said } = page('');
   v.paused = false;
   v.readyState = 1;
   v.networkState = 1;
@@ -118,26 +105,21 @@ test('a player stuck buffering logs its diagnostic state once after 3 s, and can
   P.seek(1269, false);
   P.play();
   v.emit('waiting');
-  advance(2999);
-  assert.equal(said.filter((m) => m.t === 'l').length, 0);
-  advance(1);
-  const logs = said.filter((m) => m.t === 'l');
+  v.emit('waiting');
+  let logs = said.filter((m) => m.t === 'l');
   assert.equal(logs.length, 1);
-  assert.match(logs[0].m, /^stall ct=1\.269 d=2\.000 rs=1 ns=1 sk=1 want=1 pau=0 end=0 sz=64x36 ev=waiting buf=\[0\.00-3\.10\] dec=77\/2$/);
-  // repeated events during the same stall do not spam another log
+  assert.match(logs[0].m, /^waiting ct=1\.269 d=2\.000 rs=1 ns=1 sk=1 want=1 pau=0 end=0 sz=64x36 ev=waiting buf=\[0\.00-3\.10\] dec=77\/2$/);
   v.emit('stalled');
-  advance(5000);
-  assert.equal(said.filter((m) => m.t === 'l').length, 1);
-  // recovering before 3 s on a later stall cancels the timer
+  v.emit('stalled');
+  logs = said.filter((m) => m.t === 'l');
+  assert.equal(logs.length, 2);
+  assert.match(logs[1].m, /^stalled ct=1\.269 .* ev=stalled /);
+  // after recovery, a new buffering episode logs again
   v.readyState = 4;
   v.emit('canplay');
   v.readyState = 1;
   v.emit('waiting');
-  advance(1500);
-  v.readyState = 3;
-  v.emit('canplay');
-  advance(5000);
-  assert.equal(said.filter((m) => m.t === 'l').length, 1);
+  assert.equal(said.filter((m) => m.t === 'l').length, 3);
 });
 
 test('a rejected play() promise and a media error message are reported to the host', async () => {
