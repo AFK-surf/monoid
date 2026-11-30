@@ -20,7 +20,7 @@ import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
 import { expandDevinFusion } from "../agents/devin.ts";
-import { kiroAccountFile } from "../agents/kiro.ts";
+import { type KiroMethod, kiroAccountFile, kiroMethodNoted, noteKiroAccount } from "../agents/kiro.ts";
 import { accountRestricted, RUNTIME_KINDS, runtimeKind, runtimeLabel } from "../agents/runtime.ts";
 import type { Clock } from "effect";
 import { createHash, randomBytes } from "node:crypto";
@@ -229,8 +229,11 @@ export type AccountsDeps = {
 
 /// A sign-in with no profile yet: its runtime, its home while signing in, who started it, what it made.
 /// `access`: an OpenCode Go profile signed in to the OpenCode Console, or a Kimi Code one to Kimi (absent: the runtime's
-/// subscription).
-type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; home: string; by: Viewer; created: string | null; error: string | null };
+/// subscription). `kiro`: how a Kiro one signs in.
+type Pending = { runtime?: Runtime; service?: string; access?: "opencode-go" | "kimi-code" | "agy-enterprise"; kiro?: KiroMethod; home: string; by: Viewer; created: string | null; error: string | null };
+
+/// `login.new`'s `access` for each way a Kiro account is signed in to.
+const KIRO_ACCESS: Record<string, KiroMethod> = { "kiro-google": "google", "kiro-github": "github", "kiro-builder-id": "builder-id" };
 
 const isObject = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const manages = managesStation;
@@ -589,6 +592,13 @@ export class Accounts {
   async codexAccountsRead(): Promise<void> {
     const codex = this.profiles().filter((p) => p.runtime === "codex" && accessKind(p) === "subscription");
     await Promise.all(codex.map((p) => this.codexAccountRead(p, true)));
+  }
+
+  /// Puts back any Kiro sign-in left set aside by a station that ended mid-sign-in, skipping any profile whose
+  /// sign-in is under way.
+  async restoreKiroSignIns(): Promise<void> {
+    const kiro = this.profiles().filter((p) => p.runtime === "kiro" && accessKind(p) === "subscription" && !borrowed(p));
+    await Promise.all(kiro.map((p) => this.logins.restoreKiro(p.home)));
   }
 
   /// How a profile is doing, told to a station borrowing it: its allowance asked again first when older than a round
@@ -1082,13 +1092,16 @@ export class Accounts {
       email = EMAIL_RE.test(candidate) ? candidate : null;
     }
     if (profile.runtime === undefined) throw new Refusal(400, tr(lang, "station.admin.loginSubscriptionOnly"));
+    // A Kiro account signs in again the way it is signed in (as its check noted: another way is another account).
+    if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
     return this.logins.start({ id, runtime: profile.runtime, home: profile.home, ...(email ? { email } : {}) }, lang);
   }
 
   /// POST /logins: signing a subscription in before there is a profile; the profile is made once it succeeds.
   /// `access: "opencode-go"`: an OpenCode Go profile signed in to the OpenCode Console instead (no runtime given);
   /// `access: "kimi-code"`: a Kimi Code profile signed in to Kimi; `access: "agy-enterprise"`: an Antigravity CLI one
-  /// signed in to a company's Google account.
+  /// signed in to a company's Google account; `access: "kiro-google"`, `"kiro-github"`, `"kiro-builder-id"`: a Kiro one
+  /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID).
   async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<{ id: string; job: LoginJob }> {
     const id = `login-${randomBytes(4).toString("hex")}`;
     const home = join(this.deps.data, "homes", id);
@@ -1113,6 +1126,12 @@ export class Accounts {
       this.pending.set(id, { runtime: "agy", access: "agy-enterprise", home, by: viewer, created: null, error: null });
       log.info("accounts", "company Google sign-in for a new profile started", { login: id, by: viewer.email });
       return { id, job: await this.logins.start({ id, runtime: "agy", home, enterprise: true }, lang) };
+    }
+    const kiro = typeof input.access === "string" ? KIRO_ACCESS[input.access] : undefined;
+    if (kiro !== undefined) {
+      this.pending.set(id, { runtime: "kiro", kiro, home, by: viewer, created: null, error: null });
+      log.info("accounts", "Kiro sign-in for a new profile started", { login: id, method: kiro, by: viewer.email });
+      return { id, job: await this.logins.start({ id, runtime: "kiro", home, kiro }, lang) };
     }
     const runtime = runtimeOf(input.runtime);
     if (!runtime) throw new Refusal(400, `unknown runtime ${text(input.runtime)}`);
@@ -1301,6 +1320,8 @@ export class Accounts {
       await rm(target, { recursive: true, force: true });
       return;
     }
+    // How a Kiro account was signed in to, noted in its home for signing in again the same way.
+    if (p.runtime === "kiro" && p.kiro !== undefined) await noteKiroAccount(target, { method: p.kiro }).catch(() => {});
     const enterprise = p.access === "agy-enterprise";
     const subscriptionName = () => {
       if (p.runtime === "claude") return tr(lang, "station.profile.claudeSubscription");
@@ -1854,6 +1875,7 @@ export class Accounts {
     const kimiLogin = kimi ? await readKimi(profile.home) : null;
     const key = kimi ? (kimiLogin?.access ?? "") : String((profile.access as Json)?.key ?? "").trim();
     const signedOut = kimi && (kimiLogin?.refresh ?? "") === "";
+    if (profile.runtime === "kiro" && kind === "subscription" && !borrowed(profile)) await this.logins.restoreKiro(profile.home);
     const check = await this.checkFn(
       { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: profileVia(profile), service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
       lang,

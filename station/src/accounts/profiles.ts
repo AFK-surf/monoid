@@ -17,7 +17,7 @@ import { claudeOAuthToken, claudeToken as tokenOf } from "./oauth.ts";
 import { CONSOLE, RenewRefused } from "./console.ts";
 import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./cursor.ts";
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
-import { kiroAccountFile, kiroData, kiroHome, kiroListedModels, kiroWhoami } from "../agents/kiro.ts";
+import { kiroData, kiroHome, kiroListedModels, kiroWhoami, noteKiroAccount } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
@@ -465,6 +465,8 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     return result;
   }
   if (o.kind === "subscription" && o.runtime === "kiro") {
+    // (macOS: kiro-cli 3.7.1 reads `$HOME/Library/Application Support/kiro-cli/` whatever XDG_DATA_HOME and
+    // KIRO_DATA_DIR say, so profiles there are not yet kept apart)
     const env: Env = {
       ...o.env,
       KIRO_HOME: kiroHome(o.home),
@@ -480,11 +482,9 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       if (who.code === 0 || /not logged in|not authenticated|sign in/i.test(text)) return check("login", t("station.profile.signedOut"), null);
       throw new Error(`Command failed: kiro-cli whoami --format json\n${text.trim()}`);
     }
-    if (parsed.email !== null) {
-      try {
-        await mkdir(kiroHome(o.home), { recursive: true });
-        await writeFile(kiroAccountFile(o.home), `${JSON.stringify({ email: parsed.email })}\n`);
-      } catch {}
+    // Whose account it is and how it is signed in, noted for naming it and for signing in again the same way.
+    if (parsed.email !== null || parsed.method !== null) {
+      await noteKiroAccount(o.home, { ...(parsed.email !== null ? { email: parsed.email } : {}), ...(parsed.method !== null ? { method: parsed.method } : {}) }).catch(() => {});
     }
     let models: string[] = [];
     try {

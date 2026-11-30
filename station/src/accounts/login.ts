@@ -23,6 +23,17 @@
 //   account writes the file first with only its token, then fetches its licences: the first is chosen; with none, it
 //   asks how to pay (Pay As You Go chosen) and for a Google Cloud project, which the person gives (`needs_project`,
 //   taken as a code is).
+// - Kiro: `kiro-cli login --use-device-flow`, in a terminal of its own as Devin's: only there does it ask how to sign
+//   in (Builder ID, Google, GitHub, Your Organization, in that order; with no terminal it asks nothing and signs in to
+//   AWS Builder ID, and its `--social` is not followed with a device code). The station answers with the way asked for
+//   (`kiro`: arrows down to it, then Enter), reads back which it took (`Select login method · Use with …`) and ends
+//   the sign-in where that is another: the same email signed in another way is another account. It then prints a link
+//   (app.kiro.dev with `login_provider=` for Google and GitHub, view.awsapps.com for Builder ID) and a one-time code,
+//   and finishes by itself, as Codex's; a link of another way than asked for is never shown. GitHub's was not tried:
+//   taken to be Google's with its own name. Signed in already, it only says so and ends: its sign-in
+//   (<home>/kiro/data/kiro-cli/data.sqlite3) is set aside before it starts, put back unless the sign-in is done, and
+//   removed once it is (never `kiro-cli logout`, which could end the account's sign-in elsewhere). One left set aside by
+//   a station that ended mid-sign-in is put back on start, check and session open whenever no sign-in is under way.
 // - OpenCode Go (`startConsole`): no command; the station asks the OpenCode Console for a code itself (console.ts) and
 //   keeps asking until it is approved, then leaves the tokens in the profile's home. The page shows it as Codex's.
 // - Kimi Code (`startKimi`): the same with Kimi's device grant (kimi.ts).
@@ -35,8 +46,8 @@
 import type { Clock } from "effect";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { access, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { fileCredentialsSoon } from "../agents/no-keychain.ts";
 import { CONSOLE, type ConsoleLogin, type Device, type DeviceAnswer, deviceToken, startDevice, type Token, whoIs, writeConsole } from "./console.ts";
 import { KIMI_AUTH, kimiDeviceToken, newDeviceId, readKimi, startKimiDevice, writeKimi } from "./kimi.ts";
@@ -44,7 +55,7 @@ import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, wr
 import { copilotDeviceToken, startCopilotDevice, writeCopilotToken } from "./copilot.ts";
 import { cleanEnv } from "../agents/runtime.ts";
 import { devinData } from "../agents/devin.ts";
-import { kiroData, kiroHome } from "../agents/kiro.ts";
+import { type KiroMethod, kiroData, kiroHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -100,8 +111,23 @@ export type LoginCommands = { claude: string; codex: string; grok?: string; devi
 /// How often the Antigravity CLI's sign-in file is looked for once its code went in, and for how long.
 const AGY_POLL_MS = 500;
 const AGY_WAIT_MS = 90_000;
-/// Between the arrow down and Enter in its menus.
+/// Between the arrow down and Enter in its menus (and between the keys of Kiro's).
 const AGY_KEY_GAP_MS = 50;
+/// What `kiro-cli login` asks first in a terminal, and how it then says which way it took (2.25.0, 3.7.1).
+const KIRO_ASKS = "Select login method";
+/// What it says, ending at once, where its data already holds a sign-in.
+const KIRO_SIGNED_IN = "Already logged in";
+/// How far down its menu each way is, and what its link says of each.
+const KIRO_DOWN: Record<KiroMethod, number> = { "builder-id": 0, google: 1, github: 2 };
+const KIRO_NAMES: Record<KiroMethod, string> = { "builder-id": "AWS Builder ID", google: "Google", github: "GitHub" };
+/// Its sign-in, in its data (`<XDG_DATA_HOME>/kiro-cli`): the database and what SQLite keeps beside it.
+const KIRO_SIGN_IN = ["data.sqlite3", "data.sqlite3-wal", "data.sqlite3-shm"];
+/// How long its command is given to end once told to, before it is ended outright.
+const KIRO_END_MS = 5_000;
+/// The name each is set aside under while it signs in again.
+const kiroAside = (name: string) => `${name}.before-sign-in`;
+/// Normalized Kiro sign-in data directory for a profile home (shared key for `kiroFiles` and `kiroSigningIn`).
+const kiroDataDir = (home: string) => resolve(kiroData(home), "kiro-cli");
 /// What the Antigravity CLI says when a company's sign-in fails after its code or project went in (1.5.9).
 /// (Its own errors say `[Auth Error]`.)
 const AGY_FAILURES = ["[Auth Error]", "Couldn't sign in", "Failed to select license", "Failed to save GCP settings", "Permission denied"];
@@ -125,8 +151,9 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// What a sign-in is for: a profile's id, the runtime it signs in to, its home, and (for Claude) the account email to
 /// pre-populate on the authorize page when known.
 /// `enterprise`: an Antigravity CLI sign-in to a company's Google account (Google Workspace, Gemini Enterprise, Google
-/// Cloud) rather than a person's.
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean };
+/// Cloud) rather than a person's. `kiro`: how a Kiro sign-in signs in (absent: AWS Builder ID, what its command
+/// chose by itself before the way could be chosen).
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod };
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
 /// the pages it opens to.
@@ -146,6 +173,7 @@ type Running = {
   home?: string;
   chose?: boolean;
   agy?: AgySteps;
+  kiro?: KiroSteps;
   said?: string;
   validateCode?: (rawCode: string, lang: Lang) => string;
   onCode?: (code: string, lang: Lang) => Promise<void>;
@@ -181,8 +209,15 @@ type AgySteps = {
   terminal: boolean;
 };
 
+/// A Kiro sign-in: the way asked for, where its sign-in is kept (`data`), and the setting aside of the one there
+/// (`aside`, once begun: its end puts it back or removes it after).
+type KiroSteps = { method: KiroMethod; data: string; aside?: Promise<void> };
+
 export class LoginManager {
   private jobs = new Map<string, Running>();
+  /// What is under way on each Kiro data directory's sign-in (set aside, put back, removed): one after another, a
+  /// sign-in started as another ends never crossing it.
+  private kiroFiles = new Map<string, Promise<void>>();
   private finished = new Map<string, LoginJob>();
   private listeners = new Set<(profile: string) => void>();
   private runs = 0;
@@ -329,6 +364,7 @@ export class LoginManager {
     const terminal =
       profile.runtime === "devin" ? await platform.terminalSoon(this.commands.devin ?? "devin", ["auth", "login", "--force-manual-token-flow"], DEVIN_COLS, DEVIN_ROWS)
       : profile.runtime === "agy" ? await platform.terminalSoon(this.commands.agy ?? "agy", [], DEVIN_COLS, DEVIN_ROWS)
+      : profile.runtime === "kiro" ? await platform.terminalSoon(this.commands.kiro ?? "kiro-cli", ["login", "--use-device-flow"], DEVIN_COLS, DEVIN_ROWS)
       : null;
     this.cancel(profile.id);
     this.finished.delete(profile.id);
@@ -358,13 +394,17 @@ export class LoginManager {
       dirs.push(env.GROK_HOME);
       [command, args] = [this.commands.grok ?? "grok", ["login", "--device-auth"]];
     } else if (profile.runtime === "kiro") {
+      // (macOS: kiro-cli 3.7.1 reads `$HOME/Library/Application Support/kiro-cli/` whatever these two say, so a
+      // profile's sign-in is not yet kept apart there)
       env.KIRO_HOME = kiroHome(profile.home);
       env.XDG_DATA_HOME = kiroData(profile.home);
       env.KIRO_DATA_DIR = join(env.XDG_DATA_HOME, "kiro-cli");
       env.KIRO_NO_AUTO_UPDATE = "1";
       env.KIRO_DISABLE_TELEMETRY = "1";
-      dirs.push(env.KIRO_HOME, env.XDG_DATA_HOME);
-      [command, args] = [this.commands.kiro ?? "kiro-cli", ["login", "--use-device-flow"]];
+      dirs.push(env.KIRO_HOME, env.XDG_DATA_HOME, env.KIRO_DATA_DIR);
+      pathCommand = this.commands.kiro ?? "kiro-cli";
+      if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.kiroNoTerminal"));
+      [command, args] = terminal;
     } else if (profile.runtime === "devin") {
       env.XDG_DATA_HOME = devinData(profile.home);
       dirs.push(env.XDG_DATA_HOME);
@@ -393,6 +433,7 @@ export class LoginManager {
     // The shell lookup can take time. Record the sign-in first so cancelling or replacing it stops this start too.
     const running: Running = {
       run, job, child: null, raw: "", output: "", exited: true, opened, lang, home: profile.home,
+      ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: kiroDataDir(profile.home) } } : {}),
       ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
     };
@@ -410,6 +451,14 @@ export class LoginManager {
       return { ...job, state: "failed", error };
     }
     if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
+    // Kiro's sign-in there already is set aside: with it in place the command only says it is signed in. (Ended
+    // meanwhile, its end puts it back.)
+    if (running.kiro) {
+      const { data } = running.kiro;
+      running.kiro.aside = this.kiroFile(data, () => kiroSetAside(data));
+      await running.kiro.aside;
+      if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
+    }
     const dropStage = () => (stage !== null ? rm(stage, { recursive: true, force: true }).catch(() => {}) : Promise.resolve());
     if (stage !== null) {
       // Those an earlier sign-in of this profile left (the station ended under it, or another manager's) go first; never
@@ -820,6 +869,64 @@ export class LoginManager {
     void look();
   }
 
+  /// Keys typed one after another, a moment between them: a menu reads an arrow and Enter apart.
+  private keys(profile: string, running: Running, keys: string[]) {
+    const [first, ...rest] = keys;
+    if (first === undefined) return;
+    running.child?.stdin?.write(first);
+    if (rest.length === 0) return;
+    const run = running.run;
+    this.background.after(AGY_KEY_GAP_MS, () => {
+      if (this.jobs.get(profile)?.run === run) this.keys(profile, running, rest);
+    });
+  }
+
+  /// Whether a Kiro sign-in for `data` is currently under way.
+  private kiroSigningIn(data: string): boolean {
+    for (const running of this.jobs.values()) {
+      if (running.kiro?.data === data) return true;
+    }
+    return false;
+  }
+
+  /// Puts a Kiro sign-in left set aside by a station that ended mid-sign-in back where it was, through the same
+  /// per-directory queue as sign-ins (`kiroFiles`); skipped while a sign-in of that data directory is under way.
+  restoreKiro(home: string): Promise<void> {
+    const data = kiroDataDir(home);
+    if (this.kiroSigningIn(data)) return Promise.resolve();
+    return this.kiroFile(data, async () => {
+      if (this.kiroSigningIn(data)) return;
+      await kiroPutBack(data);
+    });
+  }
+
+  /// One thing after another on a Kiro data directory's sign-in (`kiroFiles`); what fails is logged, not thrown.
+  private kiroFile(data: string, work: () => Promise<void>): Promise<void> {
+    const next = (this.kiroFiles.get(data) ?? Promise.resolve()).then(work).catch((e) => log.warn("login", "a Kiro sign-in's files could not be moved", { data, error: (e as Error).message }));
+    this.kiroFiles.set(data, next);
+    void next.then(() => {
+      if (this.kiroFiles.get(data) === next) this.kiroFiles.delete(data);
+    });
+    return next;
+  }
+
+  /// What `kiro-cli login` asks, answered (`output`): how to sign in, once, with the way asked for; what it then says
+  /// it took, or the link it gives, being another way's ends the sign-in (it would sign in to another account), as
+  /// does its saying it is signed in already.
+  private kiroAnswer(profile: string, running: Running) {
+    const { method } = running.kiro!;
+    if (running.job.state !== "starting") return;
+    if (running.output.includes(KIRO_SIGNED_IN)) return this.finish(profile, "failed", tr(running.lang, "station.login.kiroAlreadySignedIn"));
+    const took = kiroChose(running.output) ?? kiroLinked(running.output);
+    if (took !== null && took !== method) {
+      return this.finish(profile, "failed", tr(running.lang, "station.login.kiroWrongMethod", { asked: KIRO_NAMES[method], took: took === "other" ? "?" : KIRO_NAMES[took] }));
+    }
+    if (!running.chose && running.output.includes(KIRO_ASKS)) {
+      running.chose = true;
+      this.keys(profile, running, [...Array<string>(KIRO_DOWN[method]).fill("\u001b[B"), "\r"]);
+    }
+  }
+
   /// What the Antigravity CLI asks, answered (`output`): how to sign in, and for a company's account the way into
   /// Google Cloud; once its code went in, how to pay (`AgySteps`), its licence (the first), the project (asked of the
   /// person) and its region (the first, global); what it says of a failure ends the sign-in at once, saying it.
@@ -957,6 +1064,7 @@ export class LoginManager {
   /// Stops every sign-in and what waits on them.
   async close() {
     this.stopAll();
+    await Promise.all([...this.kiroFiles.values()]);
     await this.background.close();
   }
 
@@ -972,13 +1080,17 @@ export class LoginManager {
       this.agyAnswer(profile, running, chunk);
       if (this.jobs.get(profile) !== running) return;
     }
+    if (running.kiro) {
+      this.kiroAnswer(profile, running);
+      if (this.jobs.get(profile) !== running) return;
+    }
     if (running.said !== undefined && running.job.state === "verifying") {
       const said = [...(running.said + chunk)];
       running.said = said.slice(Math.max(0, said.length - 4000)).join("");
       // It waits on for Enter and another code: ended here, saying what to paste.
       if (stripAnsi(running.said).toLowerCase().includes(CLAUDE_CODE_REFUSED)) return this.finish(profile, "failed", tr(running.lang, "station.login.claudeIncompleteCode"));
     }
-    if (parse(running.job, running.output)) this.emit(profile);
+    if (parse(running.job, running.output, running.kiro?.method)) this.emit(profile);
   }
 
   private failRun(profile: string, run: number, error: string) {
@@ -991,18 +1103,33 @@ export class LoginManager {
     this.jobs.delete(profile);
     running.cancelTimer();
     running.stop?.();
+    // (a command still running is waited for before its files are touched: `gone`)
+    const gone = !running.exited && running.child ? new Promise<void>((done) => running.child!.once("close", () => done())) : Promise.resolve();
     if (!running.exited && running.child) {
       const child = running.child;
       // The Antigravity CLI does not end by itself once signed in, in a terminal of its own: the processes between
       // (macOS: a shell, `cat`, script) end with it, all of them found first, as they would be left behind.
-      if (running.job.runtime === "agy" && child.pid !== undefined) {
+      // Kiro's command itself, those between left to end after it: its files are put back once all are gone, and
+      // Linux's `script`, told to end, first gives its command two seconds.
+      if ((running.job.runtime === "agy" || running.kiro !== undefined) && child.pid !== undefined) {
         const pid = child.pid;
+        const below = running.kiro !== undefined;
         void platform.descendants(pid).then((pids) => {
-          for (const p of [pid, ...pids]) {
+          for (const p of below && pids.length > 0 ? pids : [pid, ...pids]) {
             try {
               process.kill(p, "SIGTERM");
             } catch {}
           }
+          if (!below) return;
+          // One that does not end when told to is ended outright: its files wait on it.
+          const stop = this.background.after(KIRO_END_MS, () => { // timer: a deadline for a command told to end
+            for (const p of [pid, ...pids]) {
+              try {
+                process.kill(p, "SIGKILL");
+              } catch {}
+            }
+          });
+          void gone.then(stop);
         });
       } else {
         try {
@@ -1011,6 +1138,16 @@ export class LoginManager {
       }
     }
     if (running.opened) void rm(running.opened, { force: true }).catch(() => {});
+    // Kiro's sign-in set aside as it started: removed once another took its place, put back on any other end, once
+    // its command is gone (one still closing its database would take the log put back beside it for its own, and
+    // remove it).
+    if (running.kiro?.aside !== undefined) {
+      const { data } = running.kiro;
+      void this.kiroFile(data, async () => {
+        await gone;
+        await (state === "done" && (await kiroSignedIn(data)) ? kiroDropAside(data) : kiroPutBack(data));
+      });
+    }
     this.pages?.close(pageKey(profile));
     this.finished.set(profile, { ...running.job, state, error });
     log.info("login", "login ended", { profile, state, error });
@@ -1038,8 +1175,63 @@ export class LoginManager {
   }
 }
 
-/// Reads where to sign in from what the command said so far. Whether the job changed.
-export function parse(job: LoginJob, output: string): boolean {
+/// Whether a Kiro sign-in is in its data directory.
+const kiroSignedIn = (data: string) => access(join(data, KIRO_SIGN_IN[0]!)).then(() => true, () => false);
+const kiroHeld = (data: string) => access(join(data, kiroAside(KIRO_SIGN_IN[0]!))).then(() => true, () => false);
+
+/// Sets the Kiro sign-in in `data` aside. One still set aside (the station ended under a sign-in) is put back first:
+/// that sign-in never came to be done.
+export async function kiroSetAside(data: string): Promise<void> {
+  await kiroPutBack(data);
+  for (const name of KIRO_SIGN_IN) await rename(join(data, name), join(data, kiroAside(name))).catch(missing);
+}
+
+/// Puts the sign-in set aside back where it was, in place of whatever the sign-in given up left there (all of it: a
+/// log left beside another database would be read into it). Nothing set aside: what is there stays.
+export async function kiroPutBack(data: string): Promise<void> {
+  if (!(await kiroHeld(data))) return;
+  for (const name of KIRO_SIGN_IN) await rm(join(data, name), { force: true });
+  for (const name of KIRO_SIGN_IN) await rename(join(data, kiroAside(name)), join(data, name)).catch(missing);
+}
+
+/// Removes the sign-in set aside: another took its place.
+export async function kiroDropAside(data: string): Promise<void> {
+  for (const name of KIRO_SIGN_IN) await rm(join(data, kiroAside(name)), { force: true });
+}
+
+const missing = (e: unknown) => {
+  if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+};
+
+/// Which way `kiro-cli login` says it took (`Select login method · Use with Google`, the line whole); "other" for one
+/// not offered here; null while it has not said.
+export function kiroChose(output: string): KiroMethod | "other" | null {
+  const said = [...output.matchAll(/Select login method\s*·\s*Use with ([^\r\n]*)[\r\n]/g)].at(-1)?.[1]?.toLowerCase();
+  if (said === undefined) return null;
+  return said.includes("google") ? "google" : said.includes("github") ? "github" : said.includes("builder id") ? "builder-id" : "other";
+}
+
+/// Which way the sign-in link `kiro-cli login` gave is for (a link read whole: something follows it); null with none.
+export function kiroLinked(output: string): KiroMethod | "other" | null {
+  const words = output.split(/\s+/);
+  // (the last word may still be coming)
+  if (!/\s$/.test(output)) words.pop();
+  const url = words.filter((w) => w.includes("https://")).map((w) => w.slice(w.indexOf("https://"))).find((u) => (u.includes("awsapps.com/") || u.includes("kiro.dev/")) && u.includes("device"));
+  if (url === undefined) return null;
+  return (["builder-id", "google", "github"] as const).find((m) => kiroLink(m, url)) ?? "other";
+}
+
+/// Whether `url` is where `kiro-cli login` sends a sign-in of this way: AWS's device page for Builder ID, Kiro's with
+/// the provider named for Google and GitHub.
+function kiroLink(method: KiroMethod, url: string): boolean {
+  if (!url.includes("device")) return false;
+  if (method === "builder-id") return url.includes("awsapps.com/");
+  return url.includes("kiro.dev/") && new RegExp(`[?&]login_provider=${method}(&|#|$)`, "i").test(url);
+}
+
+/// Reads where to sign in from what the command said so far. Whether the job changed. `kiro`: the way a Kiro sign-in
+/// was asked to sign in (a link of another way is not taken).
+export function parse(job: LoginJob, output: string, kiro: KiroMethod = "builder-id"): boolean {
   if (job.state !== "starting") return false;
   const urls = output
     .split(/\s+/)
@@ -1067,7 +1259,7 @@ export function parse(job: LoginJob, output: string): boolean {
       return true;
     }
   } else if (job.runtime === "kiro") {
-    const url = urls.find((u) => (u.includes("awsapps.com/") || u.includes("kiro.dev/")) && u.includes("device"));
+    const url = urls.find((u) => kiroLink(kiro, u));
     const code = deviceCode(output);
     if (url !== undefined && code !== null) {
       job.url = url;
