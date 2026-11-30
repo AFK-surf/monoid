@@ -1064,20 +1064,30 @@ struct WinShapePiece {
   int keys[WIN_PIECE_MAX_LEN];
 };
 
+#define WIN_PROBE_MONO       1u
+#define WIN_PROBE_PIECE      2u
+#define WIN_PROBE_HAN        4u
+#define WIN_PROBE_CJK_PUNCT  8u
+
 struct WinShapeFont {
   double size;
   int weight;
   int style;
   int fg;
-  bool probed;
+  uint32_t shape_calls;
+  uint8_t probed_mask;
   bool mono_ascii_ok;
   bool piece_ok;
   bool han_ok;
   bool cjk_punct_ok;
   float space_adv;
   float ascii_adv[95];
+  // Isolated reference widths recorded once during piece probe and reused by the lazy Han/CJK-punct probes.
+  float iso_w[24];
   int *bmp_pages[256];
   float *han_adv_pages[WIN_HAN_PAGES];
+  // Worst-case piece cache footprint: WIN_PIECE_SETS(256) * 2 ways * ~360B * WIN_SHAPE_FONTS_MOST(32) ≈ 5.9 MiB
+  // (allocated lazily only for proportional fonts that pass piece_ok and shape >= 2 safe strings).
   WinShapePiece *pieces;
 };
 
@@ -1279,167 +1289,174 @@ static bool dw_single_width(WCHAR ch, double size, int weight, int style,
   return true;
 }
 
-static void win_shape_font_probe(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
-  sf->probed = true;
-  if (!dw_single_width(L' ', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &sf->space_adv)) return;
+// Isolated characters measured in one newline-separated DirectWrite layout during piece probe (indices 0..20 = ASCII
+// letters/digits/punctuation for space + Han adjacency probes; indices 21..23 = 中, 国, 一).
+static const WCHAR kIsoChars[24] = {
+    L'A', L'T', L'V', L'W', L'Y', L'L', L'f', L'r', L'y', L',', L'.', L'-',
+    L'\'', L'"', L'0', L':', L';', L'!', L'?', L'(', L')', 0x4E2D, 0x56FD, 0x4E00,
+};
 
-  // 1. Monospace ASCII probe: check all 95 printable ASCII chars 0x20..0x7E have uniform advance and no
-  //    kerning/ligatures on common pairs. Stores exact FLOAT width per char for 0-ULP DirectWrite parity.
+static void win_shape_probe_mono(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_MONO;
+  // 1-call fast reject for proportional fonts ('i' != 'W' or != ' ').
+  static const WCHAR kQuick[3] = {L'i', L'W', L' '};
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(kQuick, 3, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || n != 3 ||
+      (*cm_buf)[0].length != 1 || (*cm_buf)[1].length != 1 || (*cm_buf)[2].length != 1 ||
+      (*cm_buf)[0].width < 0.0f || (*cm_buf)[0].width != (*cm_buf)[1].width ||
+      (*cm_buf)[1].width != (*cm_buf)[2].width) {
+    return;
+  }
   WCHAR ascii95[95];
   for (int i = 0; i < 95; i++) ascii95[i] = (WCHAR)(0x20 + i);
+  if (!dw_cluster_metrics(ascii95, 95, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || n != 95) return;
+  float w0 = (*cm_buf)[0].width;
+  if (w0 < 0.0f) return;
+  for (int i = 0; i < 95; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width < 0.0f ||
+        fabsf((*cm_buf)[i].width - w0) > 1e-5f) {
+      return;
+    }
+    sf->ascii_adv[i] = (*cm_buf)[i].width;
+  }
+  static const WCHAR kMonoProbe[] =
+      L"AV To Wa fi fl ff ffi ffl -> != === <= >= :: /* // && || => <-> == !== =~ 0123456789";
+  int plen = (int)(sizeof kMonoProbe / sizeof kMonoProbe[0]) - 1;
+  if (!dw_cluster_metrics(kMonoProbe, plen, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != plen) {
+    return;
+  }
+  for (int i = 0; i < plen; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline ||
+        (*cm_buf)[i].width != sf->ascii_adv[kMonoProbe[i] - 0x20]) {
+      return;
+    }
+  }
+  sf->space_adv = w0;
+  sf->mono_ascii_ok = true;
+}
+
+static void win_shape_probe_piece(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_PIECE;
+  float w_a_solo = 0.0f;
+  if (!dw_single_width(L' ', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &sf->space_adv)) return;
+  if (!dw_single_width(L'A', sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_a_solo)) return;
+
+  // Measure all 24 isolated reference characters in a single newline-separated DirectWrite layout (each char sits on
+  // its own line, verified against solo 'A' at index 0).
+  WCHAR iso_buf[48];
+  int ipos = 0;
+  for (int i = 0; i < 24; i++) {
+    if (i > 0) iso_buf[ipos++] = L'\n';
+    iso_buf[ipos++] = kIsoChars[i];
+  }
   UINT32 n = 0;
-  if (dw_cluster_metrics(ascii95, 95, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) && n == 95) {
-    bool all_single = true;
-    bool uniform = true;
-    float w0 = (*cm_buf)[0].width;
-    if (w0 != sf->space_adv || w0 < 0.0f) uniform = false;
-    for (int i = 0; i < 95; i++) {
-      if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width < 0.0f) {
-        all_single = false;
-        break;
-      }
-      sf->ascii_adv[i] = (*cm_buf)[i].width;
-      if (fabsf((*cm_buf)[i].width - w0) > 1e-5f) uniform = false;
-    }
-    if (all_single && uniform) {
-      static const WCHAR kMonoProbe[] =
-          L"AV To Wa fi fl ff ffi ffl -> != === <= >= :: /* // && || => <-> == !== =~ 0123456789";
-      int plen = (int)(sizeof kMonoProbe / sizeof kMonoProbe[0]) - 1;
-      if (dw_cluster_metrics(kMonoProbe, plen, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) &&
-          (int)n == plen) {
-        bool ok = true;
-        for (int i = 0; i < plen; i++) {
-          if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline ||
-              (*cm_buf)[i].width != sf->ascii_adv[kMonoProbe[i] - 0x20]) {
-            ok = false;
-            break;
-          }
-        }
-        sf->mono_ascii_ok = ok;
-      }
-    }
+  if (!dw_cluster_metrics(iso_buf, ipos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != ipos) return;
+  for (int i = 0; i < 24; i++) {
+    int ci = i * 2;
+    if ((*cm_buf)[ci].length != 1 || (*cm_buf)[ci].isNewline || (*cm_buf)[ci].width < 0.0f) return;
+    if (i > 0 && ((*cm_buf)[ci - 1].length != 1 || !(*cm_buf)[ci - 1].isNewline)) return;
+    sf->iso_w[i] = (*cm_buf)[ci].width;
   }
+  if (sf->iso_w[0] != w_a_solo) return;
 
-  // 2. Space isolation probe: verify ' ' does not kern on either side with high-risk ASCII letters/punctuation,
-  //    adjacent spaces, or standalone '\n'.
-  static const WCHAR kSpaceChars[] = L"ATVWYLfry,.-'\"";
-  const int n_sc = (int)(sizeof kSpaceChars / sizeof kSpaceChars[0]) - 1;
-  float sc_w[16];
-  bool sc_ok = true;
-  for (int i = 0; i < n_sc; i++) {
-    if (!dw_single_width(kSpaceChars[i], sf->size, sf->weight, sf->style, cm_buf, cm_cap, &sc_w[i])) {
-      sc_ok = false;
-      break;
+  // Verify ' ' does not kern on either side with all 21 ASCII letters, digits, and punctuation marks.
+  WCHAR sp_buf[64];
+  int spos = 0;
+  for (int i = 0; i < 21; i++) {
+    sp_buf[spos++] = L' ';
+    sp_buf[spos++] = kIsoChars[i];
+    sp_buf[spos++] = L' ';
+  }
+  if (!dw_cluster_metrics(sp_buf, spos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != spos) return;
+  for (int i = 0; i < 21; i++) {
+    int b = i * 3;
+    if ((*cm_buf)[b].length != 1 || (*cm_buf)[b].width != sf->space_adv ||
+        (*cm_buf)[b + 1].length != 1 || (*cm_buf)[b + 1].width != sf->iso_w[i] ||
+        (*cm_buf)[b + 2].length != 1 || (*cm_buf)[b + 2].width != sf->space_adv) {
+      return;
     }
   }
-  if (sc_ok) {
-    WCHAR sp_buf[64];
-    int pos = 0;
-    for (int i = 0; i < n_sc; i++) {
-      sp_buf[pos++] = L' ';
-      sp_buf[pos++] = kSpaceChars[i];
-      sp_buf[pos++] = L' ';
-    }
-    if (dw_cluster_metrics(sp_buf, pos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) && (int)n == pos) {
-      for (int i = 0; i < n_sc; i++) {
-        int b = i * 3;
-        if ((*cm_buf)[b].length != 1 || (*cm_buf)[b].width != sf->space_adv ||
-            (*cm_buf)[b + 1].length != 1 || (*cm_buf)[b + 1].width != sc_w[i] ||
-            (*cm_buf)[b + 2].length != 1 || (*cm_buf)[b + 2].width != sf->space_adv) {
-          sc_ok = false;
-          break;
-        }
-      }
-    } else {
-      sc_ok = false;
-    }
-  }
-  if (sc_ok) {
-    static const WCHAR kNlProbe[] = L"A\nT";
-    if (!dw_cluster_metrics(kNlProbe, 3, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || n != 3 ||
-        (*cm_buf)[0].length != 1 || (*cm_buf)[0].width != sc_w[0] ||
-        (*cm_buf)[1].length != 1 || !(*cm_buf)[1].isNewline ||
-        (*cm_buf)[2].length != 1 || (*cm_buf)[2].width != sc_w[1]) {
-      sc_ok = false;
-    }
-  }
-  sf->piece_ok = sc_ok;
+  sf->piece_ok = true;
+}
+
+static void win_shape_probe_han(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_HAN;
   if (!sf->piece_ok) return;
-
-  // 3. Han additivity probe: verify Han (0x4E00..0x9FFF) has exact additive advances next to Han, space, and ASCII.
-  float w_zh = 0.0f, w_gu = 0.0f, w_yi = 0.0f;
-  if (dw_single_width(0x4E2D, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_zh) &&
-      dw_single_width(0x56FD, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_gu) &&
-      dw_single_width(0x4E00, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_yi)) {
-    static const WCHAR kHanProbe[] = {
-        0x4E2D, 0x56FD, 0x4E00, 0x4E2D, L' ', 0x4E2D, L' ', L'A', 0x4E2D, L' ', 0x4E2D, L'A',
-        L' ', L'T', 0x4E2D, L' ', 0x4E2D, L'T', L' ', L',', 0x4E2D, L' ', 0x4E2D, L',',
-        L' ', L'.', 0x4E2D, L' ', 0x4E2D, L'.', L' ', L'-', 0x4E2D, L' ', 0x4E2D, L'-',
-    };
-    const float han_exp[] = {
-        w_zh, w_gu, w_yi, w_zh, sf->space_adv, w_zh, sf->space_adv, sc_w[0], w_zh, sf->space_adv, w_zh, sc_w[0],
-        sf->space_adv, sc_w[1], w_zh, sf->space_adv, w_zh, sc_w[1], sf->space_adv, sc_w[9], w_zh, sf->space_adv, w_zh, sc_w[9],
-        sf->space_adv, sc_w[10], w_zh, sf->space_adv, w_zh, sc_w[10], sf->space_adv, sc_w[11], w_zh, sf->space_adv, w_zh, sc_w[11],
-    };
-    const int nhp = (int)(sizeof kHanProbe / sizeof kHanProbe[0]);
-    if (dw_cluster_metrics(kHanProbe, nhp, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) && (int)n == nhp) {
-      bool hok = true;
-      for (int i = 0; i < nhp; i++) {
-        if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width != han_exp[i]) {
-          hok = false;
-          break;
-        }
-      }
-      if (hok) {
-        sf->han_ok = true;
-        han_adv_put(sf, 0x4E2D, w_zh);
-        han_adv_put(sf, 0x56FD, w_gu);
-        han_adv_put(sf, 0x4E00, w_yi);
-      }
-    }
+  float w_zh = sf->iso_w[21], w_gu = sf->iso_w[22], w_yi = sf->iso_w[23];
+  // Verify Han additivity against Han, space, letters, digits, and ASCII punctuation (: ; ! ? ( ) " ' , . -) on both sides.
+  static const int kAdjIdx[] = {0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+  const int nadj = (int)(sizeof kAdjIdx / sizeof kAdjIdx[0]);
+  WCHAR hbuf[128];
+  float hexp[128];
+  int pos = 0;
+  hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+  hbuf[pos] = 0x56FD; hexp[pos++] = w_gu;
+  hbuf[pos] = 0x4E00; hexp[pos++] = w_yi;
+  hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+  hbuf[pos] = L' ';   hexp[pos++] = sf->space_adv;
+  hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+  for (int i = 0; i < nadj; i++) {
+    int idx = kAdjIdx[i];
+    WCHAR ch = kIsoChars[idx];
+    float cw = sf->iso_w[idx];
+    hbuf[pos] = L' ';   hexp[pos++] = sf->space_adv;
+    hbuf[pos] = ch;     hexp[pos++] = cw;
+    hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+    hbuf[pos] = L' ';   hexp[pos++] = sf->space_adv;
+    hbuf[pos] = 0x4E2D; hexp[pos++] = w_zh;
+    hbuf[pos] = ch;     hexp[pos++] = cw;
   }
-
-  // 4. CJK / UI typographic punctuation isolation probe against Han and space (adjacent CJK punct pairs stay
-  //    together in a single piece so OpenType chws/pwid and punct_solid remain 100% intact).
-  if (sf->han_ok) {
-    static const WCHAR kPunctProbe[] = {
-        0xFF0C, 0x3002, 0xFF08, 0xFF09, 0xFF1A, 0xFF01, 0xFF1F, 0x3001,
-        0x00B7, 0x2014, 0x2026, 0x201C, 0x201D,
-    };
-    const int npp = (int)(sizeof kPunctProbe / sizeof kPunctProbe[0]);
-    float pw[16];
-    bool pok = true;
-    for (int i = 0; i < npp; i++) {
-      if (!dw_single_width(kPunctProbe[i], sf->size, sf->weight, sf->style, cm_buf, cm_cap, &pw[i])) {
-        pok = false;
-        break;
-      }
-    }
-    if (pok) {
-      WCHAR pbuf[128];
-      float pexp[128];
-      int pos = 0;
-      for (int i = 0; i < npp; i++) {
-        pbuf[pos] = 0x4E2D; pexp[pos++] = w_zh;
-        pbuf[pos] = kPunctProbe[i]; pexp[pos++] = pw[i];
-        pbuf[pos] = 0x4E2D; pexp[pos++] = w_zh;
-        pbuf[pos] = L' '; pexp[pos++] = sf->space_adv;
-        pbuf[pos] = kPunctProbe[i]; pexp[pos++] = pw[i];
-        pbuf[pos] = L' '; pexp[pos++] = sf->space_adv;
-      }
-      if (dw_cluster_metrics(pbuf, pos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) && (int)n == pos) {
-        for (int i = 0; i < pos; i++) {
-          if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width != pexp[i]) {
-            pok = false;
-            break;
-          }
-        }
-      } else {
-        pok = false;
-      }
-    }
-    sf->cjk_punct_ok = pok;
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(hbuf, pos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != pos) return;
+  for (int i = 0; i < pos; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width != hexp[i]) return;
   }
+  sf->han_ok = true;
+  han_adv_put(sf, 0x4E2D, w_zh);
+  han_adv_put(sf, 0x56FD, w_gu);
+  han_adv_put(sf, 0x4E00, w_yi);
+}
+
+static void win_shape_probe_cjk_punct(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
+  sf->probed_mask |= WIN_PROBE_CJK_PUNCT;
+  if (!sf->piece_ok || !sf->han_ok) return;
+  static const WCHAR kPunctProbe[] = {
+      0xFF0C, 0x3002, 0xFF08, 0xFF09, 0xFF1A, 0xFF01, 0xFF1F, 0x3001,
+      0x00B7, 0x2014, 0x2026, 0x201C, 0x201D,
+  };
+  const int npp = (int)(sizeof kPunctProbe / sizeof kPunctProbe[0]);
+  WCHAR iso_p[32];
+  int ipos = 0;
+  for (int i = 0; i < npp; i++) {
+    if (i > 0) iso_p[ipos++] = L'\n';
+    iso_p[ipos++] = kPunctProbe[i];
+  }
+  UINT32 n = 0;
+  if (!dw_cluster_metrics(iso_p, ipos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != ipos) return;
+  float pw[16];
+  for (int i = 0; i < npp; i++) {
+    int ci = i * 2;
+    if ((*cm_buf)[ci].length != 1 || (*cm_buf)[ci].isNewline || (*cm_buf)[ci].width < 0.0f) return;
+    if (i > 0 && ((*cm_buf)[ci - 1].length != 1 || !(*cm_buf)[ci - 1].isNewline)) return;
+    pw[i] = (*cm_buf)[ci].width;
+  }
+  float w_zh = sf->iso_w[21];
+  WCHAR pbuf[128];
+  float pexp[128];
+  int pos = 0;
+  for (int i = 0; i < npp; i++) {
+    pbuf[pos] = 0x4E2D;         pexp[pos++] = w_zh;
+    pbuf[pos] = kPunctProbe[i]; pexp[pos++] = pw[i];
+    pbuf[pos] = 0x4E2D;         pexp[pos++] = w_zh;
+    pbuf[pos] = L' ';           pexp[pos++] = sf->space_adv;
+    pbuf[pos] = kPunctProbe[i]; pexp[pos++] = pw[i];
+    pbuf[pos] = L' ';           pexp[pos++] = sf->space_adv;
+  }
+  if (!dw_cluster_metrics(pbuf, pos, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &n) || (int)n != pos) return;
+  for (int i = 0; i < pos; i++) {
+    if ((*cm_buf)[i].length != 1 || (*cm_buf)[i].isNewline || (*cm_buf)[i].width != pexp[i]) return;
+  }
+  sf->cjk_punct_ok = true;
 }
 
 static bool han_adv_fill(WinShapeFont *sf, WCHAR ch, DWRITE_CLUSTER_METRICS **cm_buf, UINT32 *cm_cap) {
@@ -1517,21 +1534,25 @@ static void win_shape_populate_from_out(WinShapeFont *sf, const WCHAR *s, int32_
       expect_pos += cl;
       ci_end++;
     }
-    int32_t tok_len = tok_end - tok_start;
-    int32_t n_cl = ci_end - ci;
-    if (clean && expect_pos == tok_end && tok_len > 0 && tok_len <= WIN_PIECE_MAX_LEN &&
-        n_cl > 0 && n_cl <= WIN_PIECE_MAX_LEN) {
-      uint32_t h = 0;
-      WinShapePiece *slot = piece_cache_slot(sf, s + tok_start, tok_len, &h);
-      if (slot) {
-        slot->hash = h;
-        slot->len = (uint8_t)tok_len;
-        slot->n_cl = (uint8_t)n_cl;
-        memcpy(slot->chars, s + tok_start, (size_t)tok_len * sizeof(WCHAR));
-        for (int32_t j = 0; j < n_cl; j++) {
-          slot->clen[j] = (uint8_t)(int)out[(ci + j) * 4 + 1];
-          slot->adv[j] = (float)out[(ci + j) * 4 + 2];
-          slot->keys[j] = (int)out[(ci + j) * 4 + 3];
+    if (!clean) {
+      while (ci_end < k && (int32_t)out[ci_end * 4] < tok_end) ci_end++;
+    } else {
+      int32_t tok_len = tok_end - tok_start;
+      int32_t n_cl = ci_end - ci;
+      if (expect_pos == tok_end && tok_len > 0 && tok_len <= WIN_PIECE_MAX_LEN &&
+          n_cl > 0 && n_cl <= WIN_PIECE_MAX_LEN) {
+        uint32_t h = 0;
+        WinShapePiece *slot = piece_cache_slot(sf, s + tok_start, tok_len, &h);
+        if (slot) {
+          slot->hash = h;
+          slot->len = (uint8_t)tok_len;
+          slot->n_cl = (uint8_t)n_cl;
+          memcpy(slot->chars, s + tok_start, (size_t)tok_len * sizeof(WCHAR));
+          for (int32_t j = 0; j < n_cl; j++) {
+            slot->clen[j] = (uint8_t)(int)out[(ci + j) * 4 + 1];
+            slot->adv[j] = (float)out[(ci + j) * 4 + 2];
+            slot->keys[j] = (int)out[(ci + j) * 4 + 3];
+          }
         }
       }
     }
@@ -1548,28 +1569,42 @@ extern "C" int32_t mb_host_shape(moonbit_string_t text, double size, int32_t wei
   WinShapeFont *sf = win_shape_font_get(size, weight, style);
   static DWRITE_CLUSTER_METRICS *cm;
   static UINT32 cm_cap;
-  if (sf && !sf->probed) win_shape_font_probe(sf, &cm, &cm_cap);
 
-  bool all_ascii_nl = true;
-  bool all_piece_safe = sf != NULL && sf->piece_ok;
+  // Classify string BEFORE running any probes so complex/RTL/emoji strings and 1-shot cold font sizes pay 0 probe cost.
+  bool has_han = false, has_cjk_punct = false, has_other = false;
   int punct_solid_n = 0;
   for (int32_t i = 0; i < len; i++) {
     WCHAR c = s[i];
     if ((c >= 0x20 && c <= 0x7E) || c == '\n') continue;
-    all_ascii_nl = false;
-    if (all_piece_safe) {
-      if (is_han_bmp(c)) {
-        if (!sf->han_ok) all_piece_safe = false;
-      } else if (is_safe_cjk_punct(c)) {
-        if (!sf->cjk_punct_ok) all_piece_safe = false;
-        if (punct_kind(c) != 0) punct_solid_n++;
-      } else {
-        all_piece_safe = false;
-      }
-    } else if (punct_kind(c) != 0) {
-      punct_solid_n++;
+    if (is_han_bmp(c)) {
+      has_han = true;
+    } else if (is_safe_cjk_punct(c)) {
+      has_cjk_punct = true;
+      if (punct_kind(c) != 0) punct_solid_n++;
+    } else {
+      has_other = true;
+      if (punct_kind(c) != 0) punct_solid_n++;
     }
   }
+  bool all_ascii_nl = !has_han && !has_cjk_punct && !has_other;
+
+  if (sf) {
+    sf->shape_calls++;
+    if (all_ascii_nl && !(sf->probed_mask & WIN_PROBE_MONO) && (len >= 4 || sf->shape_calls >= 2)) {
+      win_shape_probe_mono(sf, &cm, &cm_cap);
+    }
+    if (!has_other && !sf->mono_ascii_ok && sf->shape_calls >= 2) {
+      if (!(sf->probed_mask & WIN_PROBE_PIECE)) win_shape_probe_piece(sf, &cm, &cm_cap);
+      if (has_han && sf->piece_ok && !(sf->probed_mask & WIN_PROBE_HAN)) win_shape_probe_han(sf, &cm, &cm_cap);
+      if (has_cjk_punct && sf->piece_ok && !(sf->probed_mask & WIN_PROBE_CJK_PUNCT)) {
+        if (!(sf->probed_mask & WIN_PROBE_HAN)) win_shape_probe_han(sf, &cm, &cm_cap);
+        if (sf->han_ok) win_shape_probe_cjk_punct(sf, &cm, &cm_cap);
+      }
+    }
+  }
+
+  bool all_piece_safe = sf != NULL && !has_other && sf->piece_ok &&
+                        (!has_han || sf->han_ok) && (!has_cjk_punct || sf->cjk_punct_ok);
 
   // Fast path 1: verified monospace ASCII (+ '\n'), 0 DirectWrite calls on both cold and warm strings.
   if (all_ascii_nl && sf && sf->mono_ascii_ok) {

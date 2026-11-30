@@ -1391,14 +1391,15 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
 }
 
 ///|
-test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in reverse order, batches tiny blocks, excludes offscreen, and is silent when cached" {
+test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in reverse order, batches tiny blocks, respects clips, and skips steady-state scans" {
   let look = { ..@view.words_plain, size: 15.0, line: 22.0, wrap: false }
   let asked : Array[Int] = []
   fake_ahead.val = Some(asked)
   let t = Tester::new(fn(_c) {  }, w=320.0, h=120.0, scale=2.0, platform=3)
+  let scans_before = paint_ahead_scans.val
   set_view_app(fn(root) {
     root.box(fn(p) {
-      p.width(Is(Some(320.0))).height(Is(Some(400.0))).shrink(Is(0.0)) |> ignore
+      p.width(Is(Some(320.0))).height(Is(Some(120.0))).clip() |> ignore
       // 3 visible tiny (< 4 glyph) blocks + 1 visible rich block (no fixed height so layout measures all of them).
       p.box(fn(v) { v.width(Is(Some(320.0))).shrink(Is(0.0)).words(Is("甲乙"), look~) |> ignore }) |> ignore
       p.box(fn(v) { v.width(Is(Some(320.0))).shrink(Is(0.0)).words(Is("丙丁"), look~) |> ignore }) |> ignore
@@ -1411,13 +1412,14 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
         |> ignore
       })
       |> ignore
-      // Spacer pushing the next block far below the 120pt viewport (y >= 260 > 120 + 32).
-      p.box(fn(v) { v.height(Is(Some(180.0))).shrink(Is(0.0)) |> ignore }) |> ignore
+      // Spacer pushing the clipped block below the 120pt clip box (both into the old 32px overscan band and beyond).
+      p.box(fn(v) { v.height(Is(Some(40.0))).shrink(Is(0.0)) |> ignore }) |> ignore
       p.box(fn(v) { v.width(Is(Some(320.0))).shrink(Is(0.0)).words(Is("屏外隐藏文字不会被提权"), look~) |> ignore }) |> ignore
     })
     |> ignore
   })
   t.draw()
+  assert_eq(paint_ahead_scans.val, scans_before + 1, msg="expected exactly 1 frame-start prescan on first frame")
   let layout_keys : Array[Int] = []
   let paint_keys : Array[Int] = []
   let seen_paint : Map[Int, Bool] = Map([])
@@ -1430,11 +1432,11 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
       layout_keys.push(k)
     }
   }
-  // Layout dispatched BOTH visible (10) + offscreen (10) = 20 glyphs without paint_ahead_prio_bit.
-  assert_true(layout_keys.length() >= 18, msg="expected layout to dispatch visible + offscreen glyphs, got \{layout_keys.length()}")
+  // Layout dispatched BOTH visible (10) + clipped offscreen (11) = 21 glyphs without paint_ahead_prio_bit.
+  assert_true(layout_keys.length() >= 18, msg="expected layout to dispatch visible + clipped glyphs, got \{layout_keys.length()}")
   // Frame-start view_paint_ahead_visible promoted ONLY the 10 visible glyphs (including the 3 tiny 2-glyph blocks)
-  // in ONE reverse-order paint-priority batch, excluding the 10 offscreen glyphs.
-  assert_eq(paint_keys.length(), 10, msg="expected exactly 10 visible glyphs promoted (excluding offscreen), got \{paint_keys.length()}")
+  // in ONE reverse-order paint-priority batch, excluding the 11 clipped glyphs (even within 32px below clip).
+  assert_eq(paint_keys.length(), 10, msg="expected exactly 10 visible glyphs promoted (excluding clipped), got \{paint_keys.length()}")
   // Verify reverse paint order: last visible glyph ("癸") was dispatched BEFORE first visible glyph ("甲").
   let k_first = shape("甲", 15.0, 400).keys[0]
   let k_last = shape("癸", 15.0, 700).keys[0]
@@ -1450,9 +1452,62 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
     }
   }
   assert_true(idx_last >= 0 && idx_first >= 0 && idx_last < idx_first, msg="expected reverse paint order (last \{idx_last} before first \{idx_first})")
-  // Steady-state cached frame must emit ZERO dispatches.
+  // Steady-state cached frame must emit ZERO dispatches AND skip the O(N) prescan entirely.
+  let scans_after_first = paint_ahead_scans.val
   asked.clear()
   t.draw()
   fake_ahead.val = None
   assert_eq(asked.length(), 0, msg="expected zero dispatches on steady-state cached frame, got \{asked.length()}")
+  assert_eq(paint_ahead_scans.val, scans_after_first, msg="expected steady-state frame to skip view_paint_ahead_visible")
+}
+
+///|
+test "Windows view_paint_ahead_visible skips fractional horizontal scroll subtrees to prevent wrong-phase fanout" {
+  let look = { ..@view.words_plain, size: 15.3, line: 22.0, wrap: false }
+  let h_scroll = @view.Scroll::across()
+  let ping = @signals.signal(0)
+  let t = Tester::new(fn(_c) {  }, w=320.0, h=140.0, scale=2.0, platform=3)
+  t.check_looks(false)
+  set_view_app(fn(root) {
+    root.box(fn(p) {
+      p.width(Is(Some(320.0))).height(Is(Some(140.0))) |> ignore
+      // Sibling ground changes on frame 2 to force `need_prescan == true` while horizontal scroll stays at 0.3px.
+      p.box(fn(dot) {
+        dot
+        .width(Is(Some(10.0)))
+        .height(Is(Some(10.0)))
+        .ground(By(fn() { if ping.get() == 0 { 0x112233FFL } else { 0x445566FFL } }))
+        |> ignore
+      })
+      |> ignore
+      p.box(fn(h) {
+        h
+        .width(Is(Some(300.0)))
+        .height(Is(Some(80.0)))
+        .scrolls(h_scroll, fn(held) {
+          held.row(Is(true)) |> ignore
+          held.box(fn(r) {
+            r.width(Is(Some(500.0))).shrink(Is(0.0)).words(Is("横向分组滚动非整像素偏移测试abcdefg"), look~) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  // Scroll to a fractional device-pixel offset (0.3px at scale=2.0 -> 0.15pt) and draw frame 1.
+  h_scroll.put(0.3 / 2.0)
+  t.draw()
+  // Frame 2: trigger a sibling redraw so `tree_changed == true` (runs `view_paint_ahead_visible`); must emit ZERO
+  // wrong-phase dispatches for the horizontally scrolled subtree.
+  let asked : Array[Int] = []
+  fake_ahead.val = Some(asked)
+  let scans_before = paint_ahead_scans.val
+  ping.set(1)
+  t.draw()
+  fake_ahead.val = None
+  assert_eq(paint_ahead_scans.val, scans_before + 1, msg="expected prescan to run when sibling changed")
+  assert_eq(asked.length(), 0, msg="expected zero dispatches on frame 2 for fractional horizontal scroll, got \{asked.length()}")
 }

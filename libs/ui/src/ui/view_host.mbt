@@ -1739,16 +1739,18 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what the tree changed taken, whoever brought it to its moment, before anything of it is painted: by this frame's
   // bringing, or by an input's finding things meanwhile, Tree::bring_to, with nothing told after: what is painted is
   // what it is now)
-  view_changes_taken(tree) |> ignore
+  let tree_changed = view_changes_taken(tree)
   // (what of it scrolled since it was last painted (Tree::take_scrolled): its drawing not compared with the one before,
   // as an old view's list scrolled is not (scroll_paint_uncompared))
-  if tree.take_scrolled() {
+  let any_scrolled = tree.take_scrolled()
+  if any_scrolled {
     scroll_paint_uncompared.val = true
   }
   // (each that scrolled drawn anew where it shows, all of it: told to what works out what a host draws again, h_present)
   let scrolled = tree.take_scrolled_nodes()
   dr.targets_said = true
   // (what is composed of content made before kept in the atlas, before anything this frame places a glyph)
+  let glyphs_stale_before = glyphs_lost.val || (self.scale / words_zoom.val) != glyphs_held_sc.val
   view_glyphs_held(tree, self.scale / words_zoom.val)
   // (what changes how the tree is drawn from here on counted past what its rows are kept as now: Ctx::ride_kept_for)
   let paint_rev = tree.drawn_rev_taken()
@@ -1756,7 +1758,20 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what is drawn off where it is laid out drawn off by whole pixels of this frame's: View::drawn_off)
   tree.set_pixel_grid(self.scale)
   if paint_phase.val == 1 && !shooting.val && !rec_whole.val && dr.mode == 0 && paint_ahead_able() {
-    self.view_paint_ahead_visible(tree)
+    let need_prescan = tree_changed ||
+      any_scrolled ||
+      !scrolled.is_empty() ||
+      glyphs_stale_before ||
+      paint_ahead_need_scan.val ||
+      view_blocks.is_empty() ||
+      self.scale != paint_ahead_last_scale.val ||
+      glyph_moves.val != paint_ahead_last_moves.val
+    if need_prescan {
+      paint_ahead_need_scan.val = false
+      paint_ahead_last_scale.val = self.scale
+      paint_ahead_last_moves.val = glyph_moves.val
+      self.view_paint_ahead_visible(tree)
+    }
   }
   old_cuts.clear()
   // (the nodes whose clips are pushed now, the innermost last: each popped as what is drawn next is no longer in it)
@@ -4025,23 +4040,40 @@ fn rephased(b : ViewBlock, gl : UnplacedGlyph, key : Int, sc : Double, zoom : Do
 }
 
 ///|
+/// Count of `view_paint_ahead_visible` runs (used by tests to verify steady-state frames skip the O(N) tree walk).
+// kept across runs: inspected by wbtests
+let paint_ahead_scans : Ref[Int] = Ref(0)
+
+///|
 /// Windows-only frame-start pre-scan (`paint_ahead_able()`): before painting node 0, collects every uncached visible
-/// phased glyph key across viewport text blocks (cached rephase + uncached plain/rich blocks, including small <4-glyph
-/// badges/timestamps) and flushes them in a single reverse-order paint-priority batch (`paint_ahead_prio_bit`) so
-/// background workers immediately enter active-paint mode and rasterize visible glyphs from the bottom up while the UI
-/// thread paints top-down. Steady-state cached frames hit `view_blocks` in O(1) and emit zero dispatches.
+/// phased glyph key inside active ancestor clips (matching `view_paint` culling with no overscan band) across cached
+/// rephase + uncached plain/rich text blocks, including small <4-glyph badges/timestamps, and flushes them in one
+/// reverse-order paint-priority batch (`paint_ahead_prio_bit`). Subtrees with fractional horizontal scroll offsets
+/// (`!ride_whole(ox, sc)`) are skipped so grouped GPU-offset lists never get wrong-phase prewarms; idle/steady-state
+/// redraws skip this pass entirely via `need_prescan`.
 fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
+  paint_ahead_scans.val = paint_ahead_scans.val + 1
   let sc = self.scale
   let zoom = words_zoom.val
-  let win_w = self.window_w
-  let win_h = self.window_h
+  let ck0 = clip_top()
+  let root_x0 = dmax(0.0, clip_stack[ck0])
+  let root_y0 = dmax(0.0, clip_stack[ck0 + 1])
+  let root_x1 = dmin(self.window_w, clip_stack[ck0 + 2])
+  let root_y1 = dmin(self.window_h, clip_stack[ck0 + 3])
+  if root_x1 <= root_x0 || root_y1 <= root_y0 {
+    return
+  }
   let carried_x = glyphs_carried[0]
   if !paint_ahead_buf.is_empty() {
     paint_ahead_buf.clear()
   }
+  let clips : Array[(@view.NodeId, Double, Double, Double, Double)] = []
   tree.each_drawn_laid_or_past(fn(c, x, y, a, s, ux, _uy) {
     if paint_ahead_buf.length() >= glyphs_ahead_most {
       return true
+    }
+    while clips.length() > 0 && !tree.holds_in_order(clips[clips.length() - 1].0, c.id) {
+      clips.pop() |> ignore
     }
     if c.id.at == 0 || c.hosted {
       return false
@@ -4049,12 +4081,37 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
     if a <= 0.002 {
       return true
     }
-    if c.bones != 0L || (c.words == "" && c.words_drawn is None && c.runs.is_empty()) {
-      return false
+    // Skip subtrees whose horizontal scroll offset is non-integer in device pixels: grouped GPU lists draw children
+    // without applying `ox` to `ux` (`offsets=false`), whereas flat lists apply it (`offsets=true`); letting mid-paint
+    // `view_rephase`/`emit_text` handle them guarantees exact phase without 4-phase fanout.
+    match tree.scroll_off_of(c.id, self.clock) {
+      Some((ox, _oy)) if !ride_whole(ox, sc) => return true
+      _ => ()
+    }
+    let (cx0, cy0, cx1, cy1) = if clips.length() > 0 {
+      let top = clips[clips.length() - 1]
+      (top.1, top.2, top.3, top.4)
+    } else {
+      (root_x0, root_y0, root_x1, root_y1)
     }
     let w_drawn = c.w * s
     let h_drawn = c.h * s
-    if x + w_drawn < -32.0 || x > win_w + 32.0 || y + h_drawn < -32.0 || y > win_h + 32.0 {
+    // Push ancestor clip before checking/returning on this node so children respect container clipping identically to
+    // `view_paint` (an empty intersection skips the whole clipped subtree in O(1)).
+    if c.clip || c.clips_self {
+      let nx0 = dmax(cx0, x)
+      let ny0 = dmax(cy0, y)
+      let nx1 = dmin(cx1, x + w_drawn)
+      let ny1 = dmin(cy1, y + h_drawn)
+      if nx1 <= nx0 || ny1 <= ny0 {
+        return true
+      }
+      clips.push((c.id, nx0, ny0, nx1, ny1))
+    }
+    if c.bones != 0L || (c.words == "" && c.words_drawn is None && c.runs.is_empty()) {
+      return false
+    }
+    if x > cx1 || y > cy1 || x + w_drawn < cx0 || y + h_drawn < cy0 {
       return false
     }
     if c.halo.0 > 0.0 || tree.glyphs_of(c.id) is Some(_) {
@@ -4107,7 +4164,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
         }
         let l = lay.line_of[i]
         let top = y + lay.line_y[l] * s
-        if top > win_h + 32.0 || top + lay.line_h[l] * s < -32.0 {
+        if top > cy1 || top + lay.line_h[l] * s < cy0 {
           continue
         }
         let dx = if center_in >= 0.0 && l < lay.line_w.length() {
@@ -4168,7 +4225,7 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
         }
         let ln = tl.line_of[i]
         let top = y + ln.to_double() * tl.line_h * s
-        if top > win_h + 32.0 || top + tl.line_h * s < -32.0 {
+        if top > cy1 || top + tl.line_h * s < cy0 {
           continue
         }
         let dx = if center_in >= 0.0 && ln < tl.line_w.length() {

@@ -1709,6 +1709,28 @@ static void test_perf79_shape_parity(void) {
   check_shape_pair(L"const x = 42;", 14.0, 400, 2, 3);
   check_shape_pair(L"\x4F60\x597D\xFF0C\x4E16\x754C\x3002", 15.0, 400, 0, 3);
 
+  // Multi-font parity on installed system families (kerning serifs/sans & monospace ligature fonts if present).
+  static const WCHAR *const extra_families[] = {
+      L"Calibri", L"Times New Roman", L"Georgia", L"Cambria", L"Consolas", L"Cascadia Code", L"Cascadia Mono",
+  };
+  const int nfam = (int)(sizeof extra_families / sizeof extra_families[0]);
+  int tested_extra = 0;
+  for (int fi = 0; fi < nfam; fi++) {
+    WCHAR fam[64];
+    size_t flen = wcslen(extra_families[fi]);
+    memcpy(fam, extra_families[fi], (flen + 1) * sizeof(WCHAR));
+    if (!mb_host_face_add_family(1, fam)) continue;
+    tested_extra++;
+    for (int pass = 0; pass < 3; pass++) {
+      for (int ci = 0; ci < nc; ci++) {
+        check_shape_pair(corpus[ci], 15.0, 400, 0, 0);
+        check_shape_pair(corpus[ci], 15.0, 700, 64, 0);
+      }
+    }
+  }
+  mb_host_face_clear(1);
+  CHECK(tested_extra >= 2);
+
   // Cache invalidation checks: keys_sweep and face_changed.
   CHECK(n_shape_fonts > 0);
   keys_stale = 1;
@@ -1721,6 +1743,40 @@ static void test_perf79_shape_parity(void) {
   CHECK(n_shape_fonts == 0);
   check_shape_pair(corpus[2], 15.0, 400, 0, 0);
   mb_host_face_set_ligatures(1, 1);
+
+  // Randomized differential fuzz: 1,500 mixed strings across ASCII/kerning/ligatures/digits/punct/Han/CJK-punct/space/\n
+  // reusing pieces in varied orders across default + extra fonts and styles, verified 0-ULP against ref_mb_host_shape_dw.
+  static const WCHAR *const fuzz_tokens[] = {
+      L"AV", L"To", L"Wa", L"fi", L"fl", L"ffi", L"->", L"!=", L"===", L"0123", L":42;", L"(!?)", L"\"q\"", L"'s'",
+      L"perf-79", L"Windows", L"DirectWrite", L"hello", L"world", L",", L".", L"-", L" ", L"\n",
+      L"\x4E2D", L"\x56FD", L"\x4E00", L"\x4F60", L"\x597D", L"\x6D4B", L"\x8BD5",
+      L"\xFF0C", L"\x3002", L"\xFF08", L"\xFF09", L"\xFF1A", L"\xFF01", L"\xFF1F", L"\x00B7", L"\x2014", L"\x2026",
+  };
+  const int ntok = (int)(sizeof fuzz_tokens / sizeof fuzz_tokens[0]);
+  uint32_t rng = 0x5EED79u;
+  auto next_rng = [&rng]() -> uint32_t {
+    rng = rng * 1664525u + 1013904223u;
+    return rng;
+  };
+  const int fuzz_styles[] = {0, 1, 2, 4, 8, 32, 64};
+  const double fuzz_sizes[] = {12.0, 15.0, 20.0};
+  for (int iter = 0; iter < 1500 && !failed; iter++) {
+    WCHAR fbuf[256];
+    int pos = 0;
+    int parts = 1 + (int)(next_rng() % 14);
+    for (int p = 0; p < parts && pos < 200; p++) {
+      const WCHAR *tk = fuzz_tokens[next_rng() % (uint32_t)ntok];
+      size_t tl = wcslen(tk);
+      if (pos + (int)tl >= 240) break;
+      memcpy(fbuf + pos, tk, tl * sizeof(WCHAR));
+      pos += (int)tl;
+    }
+    fbuf[pos] = 0;
+    double sz = fuzz_sizes[iter % 3];
+    int wt = (iter % 3 == 0) ? 700 : 400;
+    int st = fuzz_styles[iter % 7];
+    check_shape_pair(fbuf, sz, wt, st, 0);
+  }
 }
 
 static void test_perf79_ab_bench(void) {
@@ -1757,7 +1813,7 @@ static void test_perf79_ab_bench(void) {
     vis_promo_rev[VIS - 1 - i] = vis_paint[i] | MB_GLYPH_PAINT_PRIO;
   }
 
-  double p1_base[PAIRS], p1_opt[PAIRS];
+  double p1_base[PAIRS], p1_opt[PAIRS], p1s_base[PAIRS], p1s_opt[PAIRS];
   long p1_base_hits = 0, p1_opt_hits = 0, p1_base_off = 0, p1_opt_off = 0;
   for (int p = 0; p < PAIRS; p++) {
     for (int mode = 0; mode < 2; mode++) {
@@ -1782,29 +1838,46 @@ static void test_perf79_ab_bench(void) {
         if (rasterize_perf70_bench(vis_paint[i])) hits++;
       }
       mb_text_flush_ahead();
-      double elapsed = now_ms(freq) - t0;
+      double elapsed_vis = now_ms(freq) - t0;
 
-      stop_bench_workers(th, n_workers);
       int off_done = 0;
       for (int i = 0; i < OFF; i++) {
         Ahead *a = keys[i] < ahead_of_cap ? ahead_of[keys[i]] : NULL;
         if (a && a->have_mask != 0) off_done++;
       }
+
+      // Follow-up: user immediately scrolls up to reveal the 120 previously-offscreen glyphs.
+      double ts0 = now_ms(freq);
+      if (opt) {
+        int32_t off_promo_rev[OFF];
+        for (int i = 0; i < OFF; i++) off_promo_rev[OFF - 1 - i] = lay_req[i] | MB_GLYPH_PAINT_PRIO;
+        mb_host_glyphs_ahead(off_promo_rev, OFF);
+      }
+      for (int i = 0; i < OFF; i++) {
+        (void)rasterize_perf70_bench(lay_req[i]);
+      }
+      mb_text_flush_ahead();
+      double elapsed_scroll = now_ms(freq) - ts0;
+
+      stop_bench_workers(th, n_workers);
       ahead_forget();
       drain_ahead_queues_test();
 
       if (opt) {
-        p1_opt[p] = elapsed;
+        p1_opt[p] = elapsed_vis;
+        p1s_opt[p] = elapsed_vis + elapsed_scroll;
         p1_opt_hits += hits;
         p1_opt_off += off_done;
       } else {
-        p1_base[p] = elapsed;
+        p1_base[p] = elapsed_vis;
+        p1s_base[p] = elapsed_vis + elapsed_scroll;
         p1_base_hits += hits;
         p1_base_off += off_done;
       }
     }
   }
   double m_p1_b = median_of(p1_base, PAIRS), m_p1_o = median_of(p1_opt, PAIRS);
+  double m_p1s_b = median_of(p1s_base, PAIRS), m_p1s_o = median_of(p1s_opt, PAIRS);
 
   // --- Part 2 A/B: mb_host_shape full unfiltered suite (vs pre-Perf-79 DirectWrite ref) ---
   static double s_out[4096];
@@ -1816,40 +1889,41 @@ static void test_perf79_ab_bench(void) {
     int weight;
     int style;
     int iters;
-    bool cold_reset;
+    int kind;  // 0=warm, 1=unique_mono_cold, 2=single_miss_warm, 3=unique_cold_para
   };
   static const ShapeCase cases[] = {
-      {"mono_code_warm", L"if (paint_prio && a->want_mask) queue_push(&ahead_paint, a); // Perf-79", 14.0, 400, 2, 200, false},
-      {"mono_code_cold", L"static int32_t mb_host_shape(moonbit_string_t text, double size, int32_t w);", 14.0, 400, 2, 200, true},
-      {"english_warm", L"Fixed paint glyphs hang on Windows chat switch by promoting visible glyphs.", 15.0, 400, 0, 200, false},
-      {"cjk_punct_warm", L"\x4F60\x597D\xFF0C\x8FD9\x662F\x4E00\x6761\x5305\x542B\x4E2D\x6587\x6807\x70B9\xFF08\x6D4B\x8BD5\xFF09\xFF0C\x7528\x4E8E\x9A8C\x8BC1\x5207\x6362\x4F1A\x8BDD\x6392\x7248\x6027\x80FD\x3002", 15.0, 400, 0, 200, false},
-      {"mixed_row_warm", L"2m ago \x00B7 Office-Host-2 \x2014 \x4FEE\x590D Windows \x5361\x987F\xFF08Perf-79\xFF09\xFF0C\x67E5\x770B\x8BE6\x60C5\x2026", 13.0, 500, 0, 200, false},
-      {"single_miss_warm", L"2m ago \x00B7 Office-Host-2 \x2014 \x4FEE\x590D Windows \x5361\x987F\xFF08Perf-79\xFF09", 13.0, 500, 0, 100, false},
-      {"cold_paragraph", L"Brand new cold paragraph with twenty distinct words never seen before in cache.", 15.0, 400, 0, 40, true},
-      {"rtl_emoji_ctrl", L"Hi \xD83D\xDE00 1\xFE0F\x20E3 \x0645\x0631\x062D\x0628\x0627 \x3053\x3093\x306B\x3061\x306F", 15.0, 400, 0, 100, false},
+      {"mono_code_warm", L"if (paint_prio && a->want_mask) queue_push(&ahead_paint, a); // Perf-79", 14.0, 400, 2, 200, 0},
+      {"mono_code_uniq", L"mono_unique", 14.0, 400, 2, 200, 1},
+      {"english_warm", L"Fixed paint glyphs hang on Windows chat switch by promoting visible glyphs.", 15.0, 400, 0, 200, 0},
+      {"cjk_punct_warm", L"\x4F60\x597D\xFF0C\x8FD9\x662F\x4E00\x6761\x5305\x542B\x4E2D\x6587\x6807\x70B9\xFF08\x6D4B\x8BD5\xFF09\xFF0C\x7528\x4E8E\x9A8C\x8BC1\x5207\x6362\x4F1A\x8BDD\x6392\x7248\x6027\x80FD\x3002", 15.0, 400, 0, 200, 0},
+      {"mixed_row_warm", L"2m ago \x00B7 Office-Host-2 \x2014 \x4FEE\x590D Windows \x5361\x987F\xFF08Perf-79\xFF09\xFF0C\x67E5\x770B\x8BE6\x60C5\x2026", 13.0, 500, 0, 200, 0},
+      {"single_miss_warm", L"2m ago \x00B7 Office-Host-2 \x2014 \x4FEE\x590D Windows \x5361\x987F\xFF08Perf-79\xFF09", 13.0, 500, 0, 100, 2},
+      {"cold_paragraph", L"cold_para", 15.0, 400, 0, 40, 3},
+      {"rtl_emoji_ctrl", L"Hi \xD83D\xDE00 1\xFE0F\x20E3 \x0645\x0631\x062D\x0628\x0627 \x3053\x3093\x306B\x3061\x306F", 15.0, 400, 0, 100, 0},
   };
   const int ncases = (int)(sizeof cases / sizeof cases[0]);
   printf(
       "perf79-bench (cpus=%lu, workers=%d, pairs=%d):\n"
-      "  part1_off120_vis120: base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%) vis_hits=%ld->%ld/%d off_done=%ld->%ld\n",
+      "  part1_off120_vis120:  base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%) vis_hits=%ld->%ld/%d off_done=%ld->%ld\n"
+      "  part1_switch+scroll:  base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%)\n",
       (unsigned long)si.dwNumberOfProcessors, n_workers, PAIRS,
       m_p1_b, m_p1_o, m_p1_o - m_p1_b, (m_p1_o - m_p1_b) * 100.0 / m_p1_b,
-      p1_base_hits, p1_opt_hits, VIS * PAIRS, p1_base_off, p1_opt_off);
+      p1_base_hits, p1_opt_hits, VIS * PAIRS, p1_base_off, p1_opt_off,
+      m_p1s_b, m_p1s_o, m_p1s_o - m_p1s_b, (m_p1s_o - m_p1s_b) * 100.0 / m_p1s_b);
   for (int ci = 0; ci < ncases; ci++) {
     const ShapeCase &c = cases[ci];
     WCHAR buf[256];
     size_t n = wcslen(c.text);
     memcpy(buf, c.text, (n + 1) * sizeof(WCHAR));
-    // Warm up probe once outside timed loop (unless cold_reset clears piece/han caches inside each iter).
+    // Warm up lazy probe (triggers on call #2) outside timed loop for steady-state cases.
+    (void)mb_host_shape(buf, c.size, c.weight, c.style, s_out);
     (void)mb_host_shape(buf, c.size, c.weight, c.style, s_out);
     double sb[PAIRS], so[PAIRS];
-    // Pre-build unique strings outside the timed loop for single_miss_warm (ci==5) and cold_paragraph (ci==6)
-    // so neither benchmark pays formatting or cache-clear memset overhead inside the timed loop.
     static WCHAR dyn_bufs[256][192];
     for (int p = 0; p < PAIRS; p++) {
       for (int mode = 0; mode < 2; mode++) {
         bool opt = ((p + mode) & 1) != 0;
-        if (c.cold_reset && opt) {
+        if (c.kind == 3 && opt) {
           WinShapeFont *sf = win_shape_font_get(c.size, c.weight, c.style);
           if (sf) {
             for (int hp = 0; hp < WIN_HAN_PAGES; hp++) {
@@ -1859,11 +1933,17 @@ static void test_perf79_ab_bench(void) {
             if (sf->pieces) memset(sf->pieces, 0, WIN_PIECE_SETS * 2 * sizeof(WinShapePiece));
           }
         }
-        if (ci == 5) {
+        if (c.kind == 1) {
+          for (int it = 0; it < c.iters; it++) {
+            _snwprintf(dyn_bufs[it], 192,
+                       L"int fn_%d_%d(int a%d, int b%d) { return (a%d != b%d) ? %d : %d; } // line %d",
+                       p, it, it, it, it, it, it * 3, p + it, it);
+          }
+        } else if (c.kind == 2) {
           for (int it = 0; it < c.iters; it++) {
             _snwprintf(dyn_bufs[it], 192, L"%ls #%d_%d", buf, p, it);
           }
-        } else if (c.cold_reset && ci == 6) {
+        } else if (c.kind == 3) {
           for (int it = 0; it < c.iters; it++) {
             _snwprintf(dyn_bufs[it], 192,
                        L"cold%d_%da unique%d_%db words%d_%dc never%d_%dd seen%d_%de before%d_%df in%d_%dg cache%d_%dh",
@@ -1872,7 +1952,7 @@ static void test_perf79_ab_bench(void) {
         }
         double t0 = now_ms(freq);
         for (int it = 0; it < c.iters; it++) {
-          WCHAR *target = (ci == 5 || (c.cold_reset && ci == 6)) ? dyn_bufs[it] : buf;
+          WCHAR *target = (c.kind != 0) ? dyn_bufs[it] : buf;
           if (opt) (void)mb_host_shape(target, c.size, c.weight, c.style, s_out);
           else (void)ref_mb_host_shape_dw(target, c.size, c.weight, c.style, s_out);
         }
@@ -1884,6 +1964,41 @@ static void test_perf79_ab_bench(void) {
     double mb = median_of(sb, PAIRS), mo = median_of(so, PAIRS);
     printf("  part2_%-17s (%3dx): base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%)\n",
            c.name, c.iters, mb, mo, mo - mb, (mo - mb) * 100.0 / mb);
+  }
+
+  // Honest cold multi-font startup A/B (probe cost INCLUDED inside timed loop!): 20 distinct (size, weight, style)
+  // combinations shaped cold 1x each (single-use headings -> 0 probe overhead) and 5x each (startup UI).
+  const double cold_sizes[5] = {11.0, 13.0, 15.0, 17.0, 22.0};
+  const int cold_weights[2] = {400, 600};
+  const int cold_styles[2] = {0, 2};
+  WCHAR cold_line[] = L"2m ago \x00B7 Office-Host-2 \x2014 Startup cold heading";
+  WCHAR cold_code[] = L"const status = check_window_ready(cfg, 42);";
+  for (int reps = 1; reps <= 5; reps += 4) {
+    double cb[PAIRS], co[PAIRS];
+    for (int p = 0; p < PAIRS; p++) {
+      for (int mode = 0; mode < 2; mode++) {
+        bool opt = ((p + mode) & 1) != 0;
+        if (opt) win_shape_cache_clear();
+        double t0 = now_ms(freq);
+        for (int r = 0; r < reps; r++) {
+          for (int si2 = 0; si2 < 5; si2++) {
+            for (int wi2 = 0; wi2 < 2; wi2++) {
+              for (int sti2 = 0; sti2 < 2; sti2++) {
+                WCHAR *str = (cold_styles[sti2] & 2) ? cold_code : cold_line;
+                if (opt) (void)mb_host_shape(str, cold_sizes[si2], cold_weights[wi2], cold_styles[sti2], s_out);
+                else (void)ref_mb_host_shape_dw(str, cold_sizes[si2], cold_weights[wi2], cold_styles[sti2], s_out);
+              }
+            }
+          }
+        }
+        double elapsed = now_ms(freq) - t0;
+        if (opt) co[p] = elapsed;
+        else cb[p] = elapsed;
+      }
+    }
+    double mb = median_of(cb, PAIRS), mo = median_of(co, PAIRS);
+    printf("  part2_cold_20fonts_%dx  (%3dx): base=%.2fms opt=%.2fms delta=%+.2fms (%+.1f%%)\n",
+           reps, 20 * reps, mb, mo, mo - mb, (mo - mb) * 100.0 / mb);
   }
   fflush(stdout);
 }

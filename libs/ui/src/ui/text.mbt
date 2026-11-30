@@ -337,6 +337,7 @@ fn glyphs_forget() -> Unit {
     glyphs_ahead_laid_bases.clear()
   }
   paint_ahead_clear()
+  paint_ahead_reset_scan()
   text_cache.atlas = None
   text_cache.colour_atlas = None
 }
@@ -2236,6 +2237,21 @@ fn paint_ahead_able() -> Bool {
 }
 
 ///|
+/// Whether the next Windows `view_paint` should run its frame-start visible text pre-scan (`view_paint_ahead_visible`),
+/// set when layout/prewarm dispatches new glyphs or caches are cleared so idle/steady-state redraws skip the O(N) walk.
+// kept across runs: reset in glyphs_forget
+let paint_ahead_need_scan : Ref[Bool] = Ref(true)
+
+///|
+/// Last `self.scale` and `glyph_moves.val` seen by `view_paint_ahead_visible`.
+// kept across runs: reset in glyphs_forget
+let paint_ahead_last_scale : Ref[Double] = Ref(0.0)
+
+///|
+// kept across runs: reset in glyphs_forget
+let paint_ahead_last_moves : Ref[Int] = Ref(-1)
+
+///|
 fn paint_ahead_clear() -> Unit {
   if !paint_ahead_asked.is_empty() {
     paint_ahead_asked.clear()
@@ -2243,6 +2259,13 @@ fn paint_ahead_clear() -> Unit {
   if !paint_ahead_buf.is_empty() {
     paint_ahead_buf.clear()
   }
+}
+
+///|
+fn paint_ahead_reset_scan() -> Unit {
+  paint_ahead_need_scan.val = true
+  paint_ahead_last_scale.val = 0.0
+  paint_ahead_last_moves.val = -1
 }
 
 ///|
@@ -2294,6 +2317,7 @@ fn glyphs_laid_flush() -> Unit {
   }
   laid.clear()
   if n > 0 {
+    paint_ahead_need_scan.val = true
     h_glyphs_ahead(keys, n)
   }
 }
@@ -2347,6 +2371,7 @@ fn glyphs_ahead() -> Unit {
     glyphs_ahead_laid_bases.clear()
   }
   if n > 0 {
+    paint_ahead_need_scan.val = true
     h_glyphs_ahead(keys, n)
   }
 }
