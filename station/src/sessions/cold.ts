@@ -151,6 +151,8 @@ export class ColdRooms implements ColdStorage {
   private readonly readers: (() => ReaderSelectConfig) | undefined;
   private readonly packed: PackedProgram | undefined;
   private readonly packing = new Map<string, Set<AbortController>>();
+  private packBusy = false;
+  private readonly packQueue: (() => void)[] = [];
   private readonly packWorkspace: typeof archive.packWorkspaceIf;
   /// Archived sessions whose workspace a lock kept from being packed: not asked again (`needsPack`) until `until`.
   private readonly busyRetry = new Map<string, { until: number; attempts: number }>();
@@ -432,12 +434,47 @@ export class ColdRooms implements ColdStorage {
     return room !== null && (await access(join(room, "cold")).then(() => true, () => false)) && (await archive.holdsMore(room));
   }
 
+  private acquirePackSlot(signal: AbortSignal): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    if (!this.packBusy) {
+      this.packBusy = true;
+      return Promise.resolve(true);
+    }
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const grant = () => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(true);
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        const idx = this.packQueue.indexOf(grant);
+        if (idx !== -1) this.packQueue.splice(idx, 1);
+        resolve(false);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.packQueue.push(grant);
+    });
+  }
+
+  private releasePackSlot(): void {
+    const next = this.packQueue.shift();
+    if (next) next();
+    else this.packBusy = false;
+  }
+
   async pack(key: string): Promise<void> {
     const ac = new AbortController();
     let active = this.packing.get(key);
     if (!active) this.packing.set(key, (active = new Set()));
     active.add(ac);
+    let acquired = false;
     try {
+      acquired = await this.acquirePackSlot(ac.signal);
+      if (!acquired || ac.signal.aborted) return;
       await this.findRoom(key);
       if (ac.signal.aborted) return;
       const room = this.archiveRoom(key);
@@ -531,6 +568,7 @@ export class ColdRooms implements ColdStorage {
         await writeFile(join(room, "cold"), "workspace and history may be compressed\n");
       });
     } finally {
+      if (acquired) this.releasePackSlot();
       active.delete(ac);
       if (active.size === 0) this.packing.delete(key);
     }

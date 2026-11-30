@@ -1177,6 +1177,12 @@ export const UNREAD_HOLDS_MS = 7 * 86_400_000;
 /// or Feishu starter (`slack:…`, `<station>:ou_…`) never reads here, and what they have not read keeps nothing.
 export const readsHere = (starter: string): boolean => !starter.includes(":");
 
+/// Maximum idle conversations/chats auto-archived in a single timer pass (`startAutoArchiveTimer`). Keeps large
+/// backlogs (e.g. after a rule change or turning auto-archive on) from flooding the main thread with thousands of
+/// synchronous SQLite writes in one tick; remaining eligible items follow after `AUTO_ARCHIVE_CONTINUE_MS`.
+export const AUTO_ARCHIVE_PER_PASS = 8;
+export const AUTO_ARCHIVE_CONTINUE_MS = 5_000;
+
 /// Archives what has idled past autoArchiveMs (counted from its last activity, or from being shown again by hand) and is
 /// done: nothing running or waiting to be heard, no background job or service of its own still up (a watch above all),
 /// not stopped at a block for someone, nothing its chat's starter has not read (`readsHere`, for `UNREAD_HOLDS_MS`), and no single-session connect feeding
@@ -1189,7 +1195,7 @@ export const readsHere = (starter: string): boolean => !starter.includes(":");
 /// however many it joined.
 export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: number) => void, prepareBindings?: () => void,
   prepareJobs?: (session: string) => void, prepareMarks?: () => void, prepareLast?: (thread: number) => void,
-  look?: ArchiveLook): number | null {
+  look?: ArchiveLook, limit = Infinity): number | null {
   const { store } = hub;
   const { autoArchiveMs: after, slackArchiveMs, autoArchiveReviewed, autoArchiveKeep, automaticDecisions } = hub.config();
   if (after <= 0 && slackArchiveMs <= 0) return null;
@@ -1281,6 +1287,8 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     if (threads.some((t) => f.kept!.includes(t.thread.id) || unread(t.thread, () => [s.lastActiveAt, s.shownAt]))) continue;
     lookPassed.set(s.key, { row: s, convMembers: f.convMembers });
   }
+  let archived = 0;
+  let more = false;
   const archivedLook = new Set<string>();
   for (const [k, item] of lookPassed) {
     const anchor = item.row.conv ?? k;
@@ -1288,8 +1296,10 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     archivedLook.add(anchor);
     const members = item.convMembers ?? store.membersOf(anchor);
     if (members.length > 0 && members.every((m) => lookPassed.has(m))) {
+      if (archived >= limit) { more = true; break; }
       log.info("hub", "archiving an idle session", { session: anchor });
       archiveBy(hub, anchor, true, AUTO, lookPassed.get(anchor)?.row, members);
+      archived++;
     }
   }
   const livePassed = new Map<string, SessionRow>();
@@ -1318,27 +1328,37 @@ export function autoArchive(hub: Hub, now: number, prepareUnread?: (thread: numb
     archivedLive.add(anchor);
     const members = store.membersOf(anchor);
     if (members.length > 0 && members.every((m) => livePassed.has(m))) {
+      if (archived >= limit) { more = true; break; }
       log.info("hub", "archiving an idle session", { session: anchor });
       archiveBy(hub, anchor, true, AUTO, livePassed.get(anchor));
+      archived++;
     }
   }
-  for (const t of own) {
-    // (A reader's look gives those idle long enough and not kept alone.)
-    let said: { known: boolean; at: number | null } | null = null;
-    if (look === undefined) {
-      if (kept(t.id)) continue;
-      said = store.lastMessageAtForArchive(t.id);
-      if (!said.known) { prepareLast?.(t.id); continue; }
-      if (!idle([t.createdAt, said.at, t.shownAt])) continue;
+  if (!more) {
+    for (const t of own) {
+      // (A reader's look gives those idle long enough and not kept alone.)
+      let said: { known: boolean; at: number | null } | null = null;
+      if (look === undefined) {
+        if (kept(t.id)) continue;
+        said = store.lastMessageAtForArchive(t.id);
+        if (!said.known) { prepareLast?.(t.id); continue; }
+        if (!idle([t.createdAt, said.at, t.shownAt])) continue;
+      }
+      const quietSince = () => {
+        said ??= store.lastMessageAtForArchive(t.id);
+        return said.known ? [t.createdAt, said.at, t.shownAt] : null;
+      };
+      if (unread(t, quietSince) || !recommended(t.id)) continue;
+      if (store.threadSessions(t.id).some((m) => pinned(m.session) || busy(m.session))) continue;
+      if (archived >= limit) { more = true; break; }
+      log.info("hub", "archiving an idle chat", { thread: t.id });
+      store.setThreadHidden(t.id, true, AUTO);
+      archived++;
     }
-    const quietSince = () => {
-      said ??= store.lastMessageAtForArchive(t.id);
-      return said.known ? [t.createdAt, said.at, t.shownAt] : null;
-    };
-    if (unread(t, quietSince) || !recommended(t.id)) continue;
-    if (store.threadSessions(t.id).some((m) => pinned(m.session) || busy(m.session))) continue;
-    log.info("hub", "archiving an idle chat", { thread: t.id });
-    store.setThreadHidden(t.id, true, AUTO);
+  }
+  if (more) {
+    const soon = now + AUTO_ARCHIVE_CONTINUE_MS;
+    next = next === null || soon < next ? soon : next;
   }
   return next;
 }
@@ -1388,11 +1408,11 @@ export function startAutoArchiveTimer(hub: Hub, time: { after(ms: number, run: (
     let missingMarks = false;
     try {
       next = autoArchive(hub, hub.now(), (thread) => missing.add(thread), () => { missingBindings = true; }, (session) => missingJobs.add(session),
-        () => { missingMarks = true; }, (thread) => missingLast.add(thread), look);
+        () => { missingMarks = true; }, (thread) => missingLast.add(thread), look, AUTO_ARCHIVE_PER_PASS);
     } catch (error) {
       log.warn("hub", "auto-archiving failed", { error: (error as Error).message });
     }
-    schedule(Math.min(600_000, next === null ? Infinity : next - hub.now()));
+    schedule(Math.min(600_000, next === null ? Infinity : Math.max(0, next - hub.now())));
     if (!preparingLast && missingLast.size && readers.prepareArchiveLast) {
       preparingLast = true;
       void readers.prepareArchiveLast([...missingLast], cancel.signal).then(() => {
