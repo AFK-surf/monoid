@@ -510,15 +510,16 @@ test "sessions_host R5: resume launch spec, jobsEnds object map, job_notices sch
 }
 
 test "sessions_host R6: abort failure preserves is_busy, old runner proc_n exit does not clear successor, bringBack declared size check" {
-  // 1. `apply_abort_result` preserves `is_busy` on failure and clears only on cancel/signal success.
+  // 1. `apply_abort_result` fails when neither cancel nor signal went out, and never clears `is_busy` (a stop keeps the
+  // turn busy until it ends, `own-process.ts` `abort`, so a second stop still reaches the session).
   sh_t_assert(apply_abort_result(true, false, false, false) is Err(_), "all-failed abort must return Err")
   sh_t_assert(apply_abort_result(true, true, false, false) is Err(_), "abort with neither write nor signal must return Err")
   match apply_abort_result(true, true, true, false) {
-    Ok(next_busy) => sh_t_assert(!next_busy, "successful cancel write clears is_busy")
+    Ok(next_busy) => sh_t_assert(next_busy, "successful cancel write keeps is_busy")
     Err(e) => panic("expected Ok on write_ok=true: " + e)
   }
   match apply_abort_result(true, false, false, true) {
-    Ok(next_busy) => sh_t_assert(!next_busy, "successful signal clears is_busy")
+    Ok(next_busy) => sh_t_assert(next_busy, "successful signal keeps is_busy")
     Err(e) => panic("expected Ok on sig_ok=true: " + e)
   }
 

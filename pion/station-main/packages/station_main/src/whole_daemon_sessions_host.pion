@@ -1817,8 +1817,44 @@ pub fn eval_node_words(
   Err("no words named " + name)
 }
 
-/// Pure abort outcome helper: clears `is_busy` ONLY when cancel write or signal delivery succeeded;
-/// preserves `is_busy` when returning `Err`!
+/// The signal names `stillfail-runner` accepts on a `signal` frame (`station/native/runner/src/main.rs`): any other
+/// name (`"SIGTERM"`) is refused there and nothing is delivered.
+pub let RUNNER_SIGNAL_TERM : String = "TERM"
+pub let RUNNER_SIGNAL_KILL : String = "KILL"
+pub let RUNNER_SIGNAL_INT : String = "INT"
+
+/// What stopping a hosted (non-shared) runner's running turn does, 1:1 with Node (`own-process.ts` `abort`,
+/// `codex.ts` `abort`). A stop never ends a resident runner by itself: the runtime is asked its own way, and only
+/// a turn that has not ended within `STOP_GRACE_MS`, or a second stop while the first is still asked, ends the
+/// process (`TERM`, then `KILL` after `KILL_GRACE_MS`).
+pub enum RunnerAbortPlan {
+  /// Codex app-server: `turn/interrupt` only; its process serves every thread of the profile and is never signalled.
+  InterruptOnly
+  /// First stop: the runtime's own cancel (`INT` only for a runtime with no protocol cancel), then the grace.
+  CancelAndArm(Bool)
+  /// Asked to stop again while the first stop still holds a running turn: end the process now.
+  EndProcess
+}
+
+pub fn plan_runner_abort(is_codex : Bool, stop_asked : Bool, turn_running : Bool, has_cancel_line : Bool) -> RunnerAbortPlan {
+  if is_codex {
+    return RunnerAbortPlan::InterruptOnly
+  }
+  if stop_asked && turn_running {
+    return RunnerAbortPlan::EndProcess
+  }
+  RunnerAbortPlan::CancelAndArm(!has_cancel_line)
+}
+
+/// Whether a shared Codex host has nothing left on it: no handle mounted, no thread, no thread open in flight — the
+/// condition on which `dispose` of its last handle stops it.
+pub fn codex_host_is_idle(host : CodexSharedHost) -> Bool {
+  host.mounted_generations.length() == 0 && host.threads.length() == 0 && host.pending_thread_opens.length() == 0
+}
+
+/// Pure abort outcome helper: `Err` when neither the cancel write nor a signal went out; otherwise `is_busy` as it
+/// was. A stop never clears the turn's busy (`own-process.ts` `abort` keeps it until the turn or process ends), so a
+/// second stop still reaches the session (the worker drops a stop for an agent that is not busy).
 pub fn apply_abort_result(
   is_busy : Bool,
   ab_ok : Bool,
@@ -1831,8 +1867,7 @@ pub fn apply_abort_result(
   if !write_ok && !sig_ok {
     return Err("agents.abort failed to signal or write cancel")
   }
-  let _ = is_busy
-  Ok(false)
+  Ok(is_busy)
 }
 
 /// Verify downloaded byte length against `task.files` declared size (`< 0` means unspecified).
@@ -3472,6 +3507,9 @@ pub struct WholeSessionsHostBridge {
   mut next_job_ev_local : Int64
   pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
   pending_handshakes : Map[Int, PendingHandshake]
+  /// A stopped turn's process ending, by open generation (`own-process.ts` `#armStop` / `kill`): the `STOP_GRACE_MS`
+  /// deadline of a first stop, then the `KILL_GRACE_MS` between `TERM` and `KILL`.
+  pending_stop_kills : Map[Int, PendingHandshake]
   registered_runners : Map[String, RegisteredRunnerMeta]
   /// Profile-scoped shared Codex hosts (`host_key = profile_id`), 1:1 with Node `codex.ts`.
   codex_hosts : Map[String, CodexSharedHost]
@@ -3580,6 +3618,7 @@ pub fn WholeSessionsHostBridge::new(
     next_job_ev_local: 1L,
     pending_runner_spawns: Map::new(),
     pending_handshakes: Map::new(),
+    pending_stop_kills: Map::new(),
     registered_runners: Map::new(),
     codex_hosts: Map::new(),
     codex_draining_hosts: Map::new(),
@@ -7386,6 +7425,7 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
     self.fail_stopped = true
     self.db_writes_blocked = true
     self.phase = SessionsHostPhase::Stopped
+    self.pending_stop_kills.clear()
     let cids = self.mcp_state_writes_by_conn.keys()
     for i in 0..<cids.length() {
       let cid = cids[i]
@@ -8979,10 +9019,219 @@ pub fn WholeSessionsHostBridge::unwind_handover(self : WholeSessionsHostBridge, 
         None => ()
       }
       self.phase = SessionsHostPhase::Ready
+      // A handle closed during the freeze left its shared Codex host to the coordinator (`dispose` never stops one
+      // while `handover_freezing`); serving on, nothing else will: stop every host left with nothing on it.
+      let _ = self.reclaim_idle_codex_hosts()
     }
-    _ => self.phase = SessionsHostPhase::Stopped
+    _ => {
+      // Retiring: every runner is the next station's now; no stop of this one may end it.
+      self.pending_stop_kills.clear()
+      self.phase = SessionsHostPhase::Stopped
+    }
   }
   result
+}
+
+/// One hosted runner handle's stop of its running turn (`own-process.ts` `#stopAsked`, `#stopDeadline`, `kill`):
+/// the turn it was asked of, whether its process is being ended, and whether the handle is gone. Its deadlines live
+/// in `WholeSessionsHostBridge::pending_stop_kills` under `key` (the handle's open generation).
+pub struct RunnerStop {
+  pub key : Int
+  pub mut turn : Option[String]
+  pub mut killing : Bool
+  pub mut disposed : Bool
+  /// Where ending its process is told (the station's stderr in production).
+  pub mut log : (String) -> Unit
+}
+
+pub fn RunnerStop::new(key : Int) -> RunnerStop {
+  RunnerStop::{ key: key, turn: None, killing: false, disposed: false, log: fn(_l : String) -> Unit { () } }
+}
+
+/// Whether the turn the stop was asked of is still the actor's running turn.
+pub fn RunnerStop::holds(self : RunnerStop, current_turn : Option[String]) -> Bool {
+  match self.turn {
+    Some(t) => current_turn == Some(t)
+    None => false
+  }
+}
+
+/// The stop is over (the process went, or the handle closed): no deadline of it stays.
+pub fn WholeSessionsHostBridge::runner_stop_clear(self : WholeSessionsHostBridge, stop : RunnerStop) -> Unit {
+  stop.turn = None
+  let _ = self.pending_stop_kills.remove(stop.key)
+}
+
+/// `own-process.ts` `endProcess` / `mb-agents.ts` `kill`: `TERM`, then `KILL` once `KILL_GRACE_MS` passed without
+/// its exit. Never while a handover holds the process for the next station (`handed()`), nor once stopped.
+pub fn WholeSessionsHostBridge::end_hosted_runner(
+  self : WholeSessionsHostBridge,
+  stop : RunnerStop,
+  proc_n : Int,
+  why : String,
+  label : String,
+  now_ms : Int64,
+) -> Bool {
+  if stop.disposed || stop.killing || proc_n < 0 || self.handover_freezing || self.phase is SessionsHostPhase::Stopped {
+    return false
+  }
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return false
+  }
+  stop.killing = true
+  let _ = self.pending_stop_kills.remove(stop.key)
+  (stop.log)("[sessions-host] ending a process (" + label + "): " + why)
+  if !b.agents.post_signal(proc_n, RUNNER_SIGNAL_TERM) {
+    return false
+  }
+  // timer: a killed process has KILL_GRACE_MS after TERM to exit before KILL (`mb-agents.ts` `kill`)
+  self.pending_stop_kills.set(
+    stop.key,
+    PendingHandshake::{
+      deadline_ms: now_ms + station_drivers::KILL_GRACE_MS,
+      on_timeout: fn() -> Unit {
+        if !stop.disposed {
+          let _ = b.agents.post_signal(proc_n, RUNNER_SIGNAL_KILL)
+        }
+      },
+    },
+  )
+  true
+}
+
+/// A hosted runner handle's `abort` (`plan_runner_abort`). Answers the handle's busy, unchanged: a stop never clears
+/// it (the worker drops a stop for an agent that is not busy, so a second stop must still reach here).
+pub fn WholeSessionsHostBridge::abort_hosted_runner(
+  self : WholeSessionsHostBridge,
+  stop : RunnerStop,
+  proc_n : Int,
+  is_codex : Bool,
+  cancel_line : String,
+  is_busy : Bool,
+  label : String,
+  current_turn : () -> Option[String],
+  now_ms : Int64,
+) -> Result[Bool, String] {
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return Err("sessions worker gone")
+  }
+  let turn_now = current_turn()
+  match plan_runner_abort(is_codex, stop.holds(turn_now), turn_now is Some(_), cancel_line.length() > 0) {
+    RunnerAbortPlan::EndProcess => {
+      let _ = self.end_hosted_runner(stop, proc_n, "asked to stop again", label, now_ms)
+      Ok(is_busy)
+    }
+    RunnerAbortPlan::InterruptOnly => {
+      let write_ok = cancel_line.length() > 0 && b.agents.post_write(proc_n, cancel_line)
+      apply_abort_result(is_busy, false, write_ok, false)
+    }
+    RunnerAbortPlan::CancelAndArm(signal_int) => {
+      let ab_ok = b.agents.post_aborting(proc_n)
+      let write_ok = cancel_line.length() > 0 && b.agents.post_write(proc_n, cancel_line)
+      let sig_ok = signal_int && b.agents.post_signal(proc_n, RUNNER_SIGNAL_INT)
+      let res = apply_abort_result(is_busy, ab_ok, write_ok, sig_ok)
+      match (res, turn_now) {
+        (Ok(_), Some(tid)) => {
+          stop.turn = Some(tid)
+          // timer: a turn asked to stop has STOP_GRACE_MS to end before its process is ended (`own-process.ts`)
+          self.pending_stop_kills.set(
+            stop.key,
+            PendingHandshake::{
+              deadline_ms: now_ms + station_drivers::STOP_GRACE_MS,
+              on_timeout: fn() -> Unit {
+                if stop.holds(current_turn()) {
+                  let _ = self.end_hosted_runner(
+                    stop,
+                    proc_n,
+                    "its turn did not stop within " + (station_drivers::STOP_GRACE_MS / 1000L).to_string() + " s",
+                    label,
+                    now_ms + station_drivers::STOP_GRACE_MS,
+                  )
+                }
+              },
+            },
+          )
+        }
+        _ => ()
+      }
+      res
+    }
+  }
+}
+
+/// Run the stop deadlines (`pending_stop_kills`) that are due. Never while a handover holds the processes or once
+/// `Stopped` (a `FailedRetire` leaves every runner to the next station). Returns how many ran.
+pub fn WholeSessionsHostBridge::sweep_stop_kills(self : WholeSessionsHostBridge, now_ms : Int64) -> Int {
+  if self.handover_freezing || self.phase is SessionsHostPhase::Stopped {
+    return 0
+  }
+  let mut ran = 0
+  let keys = self.pending_stop_kills.keys()
+  for i in 0..<keys.length() {
+    match self.pending_stop_kills.get(keys[i]) {
+      Some(sk) if now_ms >= sk.deadline_ms => {
+        let _ = self.pending_stop_kills.remove(keys[i])
+        (sk.on_timeout)()
+        ran = ran + 1
+      }
+      _ => ()
+    }
+  }
+  ran
+}
+
+/// Stop every shared Codex host (`codex_hosts`, `codex_draining_hosts`) with nothing left on it
+/// (`codex_host_is_idle`) exactly as `dispose` of its last handle does: unclaimed, unregistered, `TERM`, `done`,
+/// forgotten. Returns how many were stopped.
+pub fn WholeSessionsHostBridge::reclaim_idle_codex_hosts(self : WholeSessionsHostBridge) -> Int {
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return 0
+  }
+  let idle : Array[CodexSharedHost] = []
+  let seen_procs : Map[Int, Bool] = Map::new()
+  let hkeys = self.codex_hosts.keys()
+  for i in 0..<hkeys.length() {
+    match self.codex_hosts.get(hkeys[i]) {
+      Some(h) if codex_host_is_idle(h) && !seen_procs.contains(h.proc_n) => {
+        seen_procs.set(h.proc_n, true)
+        idle.push(h)
+      }
+      _ => ()
+    }
+  }
+  let dkeys = self.codex_draining_hosts.keys()
+  for i in 0..<dkeys.length() {
+    match self.codex_draining_hosts.get(dkeys[i]) {
+      Some(h) if codex_host_is_idle(h) && !seen_procs.contains(h.proc_n) => {
+        seen_procs.set(h.proc_n, true)
+        idle.push(h)
+      }
+      _ => ()
+    }
+  }
+  for i in 0..<idle.length() {
+    let host = idle[i]
+    let _ = self.claimed_runner_ids.remove(host.runner_id)
+    match self.codex_draining_hosts.get(host.runner_id) {
+      Some(cur) if cur.proc_n == host.proc_n => {
+        let _ = self.codex_draining_hosts.remove(host.runner_id)
+      }
+      _ => ()
+    }
+    match self.codex_hosts.get(host.host_key) {
+      Some(cur) if cur.proc_n == host.proc_n => {
+        let _ = self.codex_hosts.remove(host.host_key)
+      }
+      _ => ()
+    }
+    let _ = b.agents.post_signal(host.proc_n, RUNNER_SIGNAL_TERM)
+    let _ = b.agents.post_done(host.proc_n)
+    b.agents.forget(host.proc_n)
+  }
+  idle.length()
 }
 
 /// Pure guard deciding whether `finalize_handover_after_worker_exit` is allowed to write
@@ -9099,6 +9348,8 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
 ) -> Unit {
+  // The runners are handed to the next station whatever this ends in: no stop of this one may end them.
+  self.pending_stop_kills.clear()
   if !can_finalize_handover_write(self.ho_worker_exited_confirmed) {
     self.handover_freezing = false
     self.phase = SessionsHostPhase::Stopped
@@ -9231,6 +9482,12 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   let mut handshake_settled = !needs_handshake
   let pending_prompts : Array[(String, Int, (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit)] = []
   let proc_n_ref : Array[Int] = [-1]
+  // A stop of the running turn (`own-process.ts` `#stopAsked`), its grace and its process's ending.
+  let stop = RunnerStop::new(open_gen)
+  stop.log = fn(line : String) -> Unit {
+    let _ = host_shim::write_stderr_line(line)
+  }
+  let clear_stop = fn() -> Unit { self.runner_stop_clear(stop) }
   let persist_runtime_sid = fn(sid : String) -> Result[Unit, String] {
     if sid.length() == 0 {
       return Ok(())
@@ -9453,6 +9710,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String, done : () -> Unit) -> Unit {
       is_busy = false
       fail_handshake("runner exited during handshake")
+      clear_stop()
       match self.registered_runners.get(actor_key) {
         Some(rm) if rm.proc_n == proc_n_ref[0] => {
           let _ = self.claimed_runner_ids.remove(rm.runner_id)
@@ -9465,6 +9723,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     on_closed: fn(_stderr : String, done : () -> Unit) -> Unit {
       is_busy = false
       fail_handshake("runner closed during handshake")
+      clear_stop()
       match self.registered_runners.get(actor_key) {
         Some(rm) if rm.proc_n == proc_n_ref[0] => {
           let _ = self.claimed_runner_ids.remove(rm.runner_id)
@@ -9474,8 +9733,14 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc_n_ref[0])
       done()
     },
-    on_left: fn() -> Unit { is_busy = false },
-    on_ended: fn() -> Unit { is_busy = false },
+    on_left: fn() -> Unit {
+      is_busy = false
+      clear_stop()
+    },
+    on_ended: fn() -> Unit {
+      is_busy = false
+      clear_stop()
+    },
   }
   let router_opt = if is_codex {
     None
@@ -9527,8 +9792,10 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     can_compact: fn() -> Bool { !disposed },
     dispose: fn(done : (Result[Unit, station_sessions_host::RpcError]) -> Unit) -> Unit {
       disposed = true
+      stop.disposed = true
       is_busy = false
       fail_handshake("actor closed")
+      clear_stop()
       if self.handover_freezing {
         b.agents.detach_process(proc)
       } else {
@@ -9539,7 +9806,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
           _ => ()
         }
         let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc.n)
-        let _ = b.agents.post_signal(proc.n, "SIGTERM")
+        let _ = b.agents.post_signal(proc.n, RUNNER_SIGNAL_TERM)
         let _ = b.agents.post_done(proc.n)
         b.agents.forget(proc.n)
       }
@@ -9592,15 +9859,18 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
         return
       }
       if method == "abort" {
-        let ab_ok = b.agents.post_aborting(proc.n)
         let cancel_line = encode_runtime_cancel(runtime_kind, active_rsid, req_seq)
-        let write_ok = if cancel_line.length() > 0 {
-          b.agents.post_write(proc.n, cancel_line)
-        } else {
-          false
-        }
-        let sig_ok = b.agents.post_signal(proc.n, "SIGTERM")
-        match apply_abort_result(is_busy, ab_ok, write_ok, sig_ok) {
+        match
+        self.abort_hosted_runner(
+          stop,
+          proc.n,
+          is_codex,
+          cancel_line,
+          is_busy,
+          runtime_str + " " + actor_key,
+          fn() -> Option[String] { actor.current_turn_id() },
+          host_shim::now_ms(),
+        ) {
           Ok(next_busy) => {
             is_busy = next_busy
             done(Ok(base_codec::json_bool(true)))
@@ -10162,9 +10432,10 @@ pub fn WholeSessionsHostBridge::on_tick(
     }
     _ => ()
   }
-  // Never kill in-flight spawns/handshakes while `handover_freezing == true`: during `HandoverDrainingSpawns`,
+  // Never kill in-flight spawns/handshakes or end a stopped turn's process while `handover_freezing == true` or once
+  // `Stopped` (a `FailedRetire` leaves every runner to the next station): during `HandoverDrainingSpawns`,
   // expiry cleanly aborts the handover above while preserving owned resources!
-  if !self.handover_freezing {
+  if !self.handover_freezing && !(self.phase is SessionsHostPhase::Stopped) {
     // Sweep timed-out Codex/ACP protocol handshakes cleanly.
     let hs_keys = self.pending_handshakes.keys()
     for hi in 0..<hs_keys.length() {
@@ -10177,6 +10448,8 @@ pub fn WholeSessionsHostBridge::on_tick(
         _ => ()
       }
     }
+    // A stopped turn's grace, or a killed process's KILL grace, ran out.
+    let _ = self.sweep_stop_kills(now_ms)
     // Sweep timed-out async `stillfail-runner` spawns cleanly.
     let sp_evs = self.pending_runner_spawns.keys()
     for si in 0..<sp_evs.length() {
@@ -12692,7 +12965,7 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
               _ => ()
             }
           }
-          let _ = b.agents.post_signal(host.proc_n, "SIGTERM")
+          let _ = b.agents.post_signal(host.proc_n, RUNNER_SIGNAL_TERM)
           let _ = b.agents.post_done(host.proc_n)
           b.agents.forget(host.proc_n)
         }
@@ -12752,7 +13025,7 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
           done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex interrupt")))
           return
         }
-        entry.busy = false
+        // (busy until the turn ends, `codex.ts` `abort`: a second stop interrupts again)
         done(Ok(base_codec::json_bool(true)))
         return
       }
@@ -12830,6 +13103,7 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.phase = SessionsHostPhase::Stopped
   self.remote_task_lanes.clear()
   self.pending_handshakes.clear()
+  self.pending_stop_kills.clear()
   // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!
   let self_pgid = station_sys::getpgrp()
   let all_runners : Map[String, RegisteredRunnerMeta] = Map::new()

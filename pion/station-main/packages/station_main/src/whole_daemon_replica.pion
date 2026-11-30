@@ -2598,17 +2598,46 @@ pub fn parse_s3_put_url_target(url : String) -> Result[(Bool, String, Int, Strin
   Ok((is_tls, host, port, path_q))
 }
 
+/// The authority (`host[:port]`) of an `http(s)://` URL, exactly as written: the `Host` that SigV4 signed
+/// (`station_replica::sign_s3_request` signs `host` but, like `fetch`, leaves it out of the headers it returns).
+pub fn s3_url_authority(url : String) -> String {
+  let rest = if url.starts_with("https://") {
+    url.slice(8, url.length())
+  } else if url.starts_with("http://") {
+    url.slice(7, url.length())
+  } else {
+    url
+  }
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 {
+      return rest.slice(0, i)
+    }
+  }
+  rest
+}
+
 /// Build an HTTP/1.1 PUT request head for streaming S3 uploads with deterministic `Content-Length`.
-pub fn build_s3_put_http1_head(path_q : String, headers : Map[String, String], content_len : Int64) -> Bytes {
+/// `host` is the signed authority (`s3_url_authority(signed.url)`): HTTP/1.1 requires `Host`, and SigV4 lists it
+/// in `SignedHeaders`, so a request without it is refused (`400`) by every S3 endpoint and Node's own server.
+pub fn build_s3_put_http1_head(
+  path_q : String,
+  host : String,
+  headers : Map[String, String],
+  content_len : Int64,
+) -> Bytes {
   let sb = StringBuilder::new()
   sb.write_string("PUT ")
   sb.write_string(path_q)
   sb.write_string(" HTTP/1.1\r\n")
+  sb.write_string("host: ")
+  sb.write_string(host)
+  sb.write_string("\r\n")
   let ks = station_replica::sort_strings(headers.keys())
   for i in 0..<ks.length() {
     let k = ks[i]
     let lo = replica_ascii_lower(k)
-    if lo == "content-length" || lo == "connection" {
+    if lo == "content-length" || lo == "connection" || lo == "host" {
       continue
     }
     match headers.get(k) {
@@ -2944,7 +2973,7 @@ fn step_active_s3_upload_job(ctx : DaemonCtx, st : WholeRuntimeState, job : Acti
       return
     }
   }
-  let http_head = build_s3_put_http1_head(path_q, signed.headers, sealed_len)
+  let http_head = build_s3_put_http1_head(path_q, s3_url_authority(signed.url), signed.headers, sealed_len)
   job.in_flight_http = true
   job.deadline_ms = now_ms + REPLICA_S3_UPLOAD_TIMEOUT_MS
   if is_tls {
