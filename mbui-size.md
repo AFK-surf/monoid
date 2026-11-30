@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d9cf76a8e](https://github.com/AFK-surf/monoid/commit/d9cf76a8ede71fb1b99af30e650c71a5626e7407) fix(cloud,station,pion): harden safe-mode multi-wo | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 134.52 |
 | [9a5186c35](https://github.com/AFK-surf/monoid/commit/9a5186c3582f8b9baeb44a602fda257b1d5212fb) fix(ui,mbui): fix Windows WebView2 leaks and backg | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.84 | 134.52 |
 | [c698989bb](https://github.com/AFK-surf/monoid/commit/c698989bb484d9a5a18bade4f652214246d8e2d9) feat(cloud,core,web): split full station and rig c | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.77 | 144.26 |
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.89 | 135.54 |
 | [33f5d3923](https://github.com/AFK-surf/monoid/commit/33f5d392358ff7e0c351b2cfa45ea63c762d3b03) fix(core,station): eliminate openJobs thundering h | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.72 | 137.48 |
 | [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.64 | 141.32 |
-| [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d9cf76a8e](https://github.com/AFK-surf/monoid/commit/d9cf76a8ede71fb1b99af30e650c71a5626e7407) fix(cloud,station,pion): harden safe-mode multi-wo | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.92 |
 | [9a5186c35](https://github.com/AFK-surf/monoid/commit/9a5186c3582f8b9baeb44a602fda257b1d5212fb) fix(ui,mbui): fix Windows WebView2 leaks and backg | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.46 |
 | [c698989bb](https://github.com/AFK-surf/monoid/commit/c698989bb484d9a5a18bade4f652214246d8e2d9) feat(cloud,core,web): split full station and rig c | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.85 |
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [41c4f77d7](https://github.com/AFK-surf/monoid/commit/41c4f77d78b703c3e92e7a54af36cd58159a7bed) feat(pion-ui,mbui): upgrade invar@c0a819c7 + pion@ | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.97 |
 | [33f5d3923](https://github.com/AFK-surf/monoid/commit/33f5d392358ff7e0c351b2cfa45ea63c762d3b03) fix(core,station): eliminate openJobs thundering h | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.95 |
 | [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.98 |
-| [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
