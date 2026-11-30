@@ -302,14 +302,14 @@ pub fn vault_foot_node(
       p.width_share(Is(1.0)) |> ignore
       let (_, kind, user) = at
       p.box(fn(b) {
-        @sf.style_node(b, fn() { if foot { ask_typed.then(@sf.over_foot_reach(@sf.button_height())) } else { ask_typed } })
+        @sf.style_node(b, fn() { ask_typed })
         if user {
           @sf.input_node(
             b,
             field_of("/username"),
             placeholder=tr("android-settings.vault.ask.typed.username"),
             disabled=under,
-            solid=true,
+            solid=foot,
             card_words=foot,
             edited=fn(_) { keep("/username") },
           )
@@ -350,7 +350,7 @@ pub fn vault_foot_node(
           })
           |> ignore
         } else if kind == "ssh_key" {
-          @sf.textarea_node(b, field_of("/secret"), rows=4, placeholder=words, solid=true, card_words=foot, edited=fn(_) {
+          @sf.textarea_node(b, field_of("/secret"), rows=4, placeholder=words, solid=foot, card_words=foot, edited=fn(_) {
             keep("/secret")
           })
           |> ignore
@@ -361,7 +361,7 @@ pub fn vault_foot_node(
             placeholder=words,
             secret=true,
             disabled=under,
-            solid=true,
+            solid=foot,
             card_words=foot,
             edited=fn(_) { keep("/secret") },
             // (Enter as 存入, where it may be pressed)
@@ -475,19 +475,23 @@ pub fn vault_foot_node(
     }
   }
   let deny = fn(p : @view.View) {
-    @sf.button_node(
-      p,
-      fn() { tr(if remove() { "android-settings.vault.act.dontRemove" } else if describe() { "android-settings.vault.act.dontChange" } else if save() { "android-settings.vault.act.dontSave" } else { "android-settings.vault.act.deny" }) },
-      fn() {
-        let r = @signals.untracked(request)
-        act(false, "vault.deny", tr("android-settings.vault.act.denyWhat"), obj([("workspace", str(@signals.untracked(ws))), ("request", str(r))]))
-      },
-      tone=Ghost,
-      busy=fn() { busy(false) },
-      disabled=under,
-      card_words=foot,
-    )
-    |> ignore
+    // When `foot` is true (Credential Pass card), the dismiss `×` lives in the card's top-right
+    // corner to avoid accidental-tap pressure beside the primary action button.
+    if !foot {
+      @sf.button_node(
+        p,
+        fn() { tr(if remove() { "android-settings.vault.act.dontRemove" } else if describe() { "android-settings.vault.act.dontChange" } else if save() { "android-settings.vault.act.dontSave" } else { "android-settings.vault.act.deny" }) },
+        fn() {
+          let r = @signals.untracked(request)
+          act(false, "vault.deny", tr("android-settings.vault.act.denyWhat"), obj([("workspace", str(@signals.untracked(ws))), ("request", str(r))]))
+        },
+        tone=Ghost,
+        busy=fn() { busy(false) },
+        disabled=under,
+        card_words=false,
+      )
+      |> ignore
+    }
   }
   let acts = fn(at : @view.View, grouped : Bool) {
     at.pick(
@@ -529,20 +533,14 @@ pub fn vault_foot_node(
         None => ()
       }
     }
-    if foot && !beside {
-      // (in the card's foot corners: an ask's buttons)
-      @sf.ask_buttons_node(at, body) |> ignore
-      return
-    }
     at.box(fn(f) {
       @sf.style_node(f, fn() {
-        if foot && (timed() || can_pick_browse()) {
-          // (how long, chosen in 授权时限, or browse scope picker, across from the buttons in the card's foot end corner, concentric with it)
-          @sf.ask_foot_chosen_end()
-        } else if foot {
-          @sf.ask_foot.then(@sf.foot_reach(@sf.button_height()))
+        if foot && beside && extra is None {
+          @sf.ask_tray_chosen_end()
+        } else if beside {
+          @sf.ask_foot.then(@ui.css("w=Full justify=JBetween"))
         } else {
-          @sf.ask_foot
+          @sf.ask_foot.then(@ui.css("w=Full"))
         }
       }, in_row=beside)
       // (each line over the one before it, the first at the foot: ask_buttons_node's)
@@ -564,7 +562,7 @@ pub fn vault_foot_node(
         foot_row(r, true)
         r.box(fn(w) {
           w.box(fn(o) {
-            @sf.style_node(o, fn() { if foot { ask_over.then(@sf.over_foot_reach(@sf.button_height())) } else { ask_over } })
+            @sf.style_node(o, fn() { ask_over })
             choice(o)
           })
           |> ignore
@@ -714,12 +712,69 @@ fn vault_asked_notes_text(ask : Asked, request : String) -> String {
 ///|
 /// What is asked in `v` (vault_asked's, as nodes), as `ask()` says it now: its title, the agent's reason, the command
 /// (one line of it; `full_command`: all of it, a history's), how it is given, and only what is out of the ordinary.
-fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, request? : () -> String = fn() { "" }) -> Unit {
+fn vault_asked_node(
+  v : @view.View,
+  ask : () -> Asked,
+  full_command : Bool,
+  request? : () -> String = fn() { "" },
+  dismiss? : (@view.View) -> Unit,
+) -> Unit {
   v.box(fn(w) {
     @sf.style_node(w, fn() { @sf.ask_what })
-    // (one the person signs in to a service for: its mark, what it connects and the item's name, in place of the title)
-    w.show(fn() { ask().oauth != "" }, fn(s) { vault_oauth_head_node(s, ask) })
-    w.show(fn() { ask().oauth == "" }, fn(s) { vault_runs_node(s, fn() { vault_title_runs(ask()) }, @sf.ask_title) |> ignore })
+    if !full_command {
+      // Top credential identity zone inside `vault_pass_card_node`: horizontal `card_pad` (24pt)
+      // matches `card_words=true` inside the concentric foot so every text line aligns to 24.0pt.
+      w.padding(Is((@sf.card_pad, 18.0, @sf.card_pad, 12.0))) |> ignore
+    }
+    w.box(fn(head) {
+      @sf.style_node(head, fn() { vault_head_wrap }, in_row=true)
+      head.box(fn(title_col) {
+        @sf.style_node(title_col, fn() { vault_head_title })
+        // (one the person signs in to a service for: its mark, what it connects and the item's name, in place of the title)
+        title_col.pick(fn() { ask().oauth != "" }, fn(s, is_oauth) {
+          if is_oauth {
+            vault_oauth_head_node(s, ask)
+          } else if @signals.untracked(fn() { ask().save_kind != "" && !ask().describe && !ask().remove && !ask().browse }) {
+            // Two-tier credential hero for save/typed cards: quiet kicker (`存入 Token`) + 16pt Semibold hero (`OpenCode Go`).
+            @sf.style_node(s, fn() { @sf.ask_what })
+            @sf.words_node(
+              s,
+              fn() {
+                let a = ask()
+                fill("android-settings.vault.ask.save", [("kind", tr("android-settings.vault.ask.kind." + a.save_kind)), ("name", "")])
+                .trim(chars=" ")
+                .to_owned()
+              },
+              fn() { @sf.ask_note },
+            )
+            |> ignore
+            vault_runs_node(
+              s,
+              fn() {
+                let a = ask()
+                let t = @sf.theme()
+                let runs = [@ui.span(a.name, weight=600, color=t.p.text)]
+                let sub = if a.username != "" { a.username } else { a.filename }
+                if sub != "" {
+                  runs.push(@ui.span("  " + sub, color=t.p.muted))
+                }
+                runs
+              },
+              vault_pass_hero,
+            )
+            |> ignore
+          } else {
+            vault_runs_node(s, fn() { vault_title_runs(ask()) }, @sf.ask_title) |> ignore
+          }
+        })
+      })
+      |> ignore
+      match dismiss {
+        Some(render_x) => render_x(head)
+        None => ()
+      }
+    })
+    |> ignore
     w.show(fn() { vault_asked_notes_text(ask(), request()) != "" }, fn(s) {
       @sf.words_node(s, fn() { vault_asked_notes_text(ask(), request()) }, fn() { @sf.ask_note }) |> ignore
     })
@@ -729,15 +784,23 @@ fn vault_asked_node(v : @view.View, ask : () -> Asked, full_command : Bool, requ
       vault_runs_node(s, fn() { [@ui.span(ask().command, mono=true)] }, if full_command { @sf.ask_note } else { ask_command })
       |> ignore
     })
-    // (one to rename: what changes, a part each, in place of how it is given)
+    // (one to rename: crisp hairline-separated receipt items directly on the credential card)
     w.show(fn() { ask().renames() }, fn(p) {
-      @sf.style_node(p, fn() { ask_describe_part })
+      @sf.style_node(p, fn() { vault_describe_section })
+      p.box(fn(sep) {
+        sep.width_share(Is(1.0)).height(Is(Some(0.5))).margin(Is((0.0, 6.0, 0.0, 6.0))).ground(By(fn() { @sf.rule_color() })) |> ignore
+      })
+      |> ignore
       @sf.words_node(p, fn() { tr("android-settings.vault.ask.describe.nameLabel") }, fn() { @sf.ask_note }) |> ignore
       vault_runs_node(p, fn() { describe_name_lines(ask())[0] }, ask_describe_words) |> ignore
       vault_runs_node(p, fn() { describe_name_lines(ask())[1] }, ask_describe_words) |> ignore
     })
     w.show(fn() { ask().reabouts() }, fn(p) {
-      @sf.style_node(p, fn() { ask_describe_part })
+      @sf.style_node(p, fn() { vault_describe_section })
+      p.box(fn(sep) {
+        sep.width_share(Is(1.0)).height(Is(Some(0.5))).margin(Is((0.0, 6.0, 0.0, 6.0))).ground(By(fn() { @sf.rule_color() })) |> ignore
+      })
+      |> ignore
       @sf.words_node(p, fn() { tr("android-settings.vault.ask.describe.aboutLabel") }, fn() { @sf.ask_note }) |> ignore
       // (as it was where it said one, then as it would be)
       p.show(fn() { ask().was_about != "" }, fn(w) { vault_runs_node(w, fn() { describe_about_lines(ask())[0] }, ask_describe_words) |> ignore })
@@ -844,6 +907,138 @@ let vault_oauth_glyph : Double = 14.0
 let vault_oauth_give_words : @ui.TextStyle = @ui.text_style(size=Caption, leading=L5, color=Fg, w=Full)
 
 ///|
+/// Top-right concentric `×` dismiss button on a Credential Pass card (28×28 circle at 12pt from
+/// top and right edges, concentric with `card_corner = 26pt`), spinning while `vault.deny` is in
+/// flight.
+fn vault_top_deny_node(
+  v : @view.View,
+  core : Core,
+  ws : () -> String,
+  request : () -> String,
+  ask : () -> Asked,
+  can_deny : () -> Bool,
+) -> Unit {
+  let pending = fn() { vault_pending.get(request()) }
+  let on = fn() { [("workspace", ws()), ("request", request())] }
+  let busy = fn() { pending() == Some(false) || is_doing(core, ["vault.deny"], on()) }
+  let under = fn() { pending() is Some(_) || is_doing(core, ["vault.approve", "vault.deny"], on()) }
+  let label = fn() {
+    let a = ask()
+    tr(if a.remove { "android-settings.vault.act.dontRemove" } else if a.describe { "android-settings.vault.act.dontChange" } else if a.writes() { "android-settings.vault.act.dontSave" } else { "android-settings.vault.act.deny" })
+  }
+  let press = fn() {
+    if core.read_only != "" {
+      (core.say)(core.read_only)
+      return
+    }
+    let r = @signals.untracked(request)
+    vault_pending[r] = false
+    (core.call)(
+      "vault.deny",
+      obj([("workspace", str(@signals.untracked(ws))), ("request", str(r))]),
+      fn(res) {
+        vault_pending.remove(r)
+        match res {
+          Err(e) =>
+            (core.say)(fill("android-misc.act.failed", [("what", tr("android-settings.vault.act.denyWhat")), ("error", error_text(e))]))
+          Ok(_) => {
+            vault_typed.remove(r + "/secret")
+            vault_typed.remove(r + "/username")
+            vault_files.remove(r)
+            vault_target_picked.remove(r)
+            vault_browse_picked.remove(r)
+          }
+        }
+      },
+    )
+  }
+  v.show(can_deny, fn(s) {
+    @sf.action_box_node(s, label, fn(_) { press() }, disabled=under, fn(b) {
+      @sf.style_node(b, fn() { if @sf.lit_node(b) && !under() { vault_dismiss_lit } else { vault_dismiss_style } }, in_row=true)
+      b.pick(busy, fn(m, spins) {
+        if spins {
+          @sf.spinner_node(m, size=14.0) |> ignore
+        } else {
+          @sf.icon_node(m, "close", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
+        }
+      })
+    })
+    |> ignore
+  })
+}
+
+///|
+/// Header row of a Credential Pass card: title column on the left + optional top-right concentric `×`.
+// kept across runs: an immutable style
+let vault_head_wrap : @ui.Style = @ui.css("row w=Full gap=S2 align=AStart")
+
+///|
+/// Title column inside `vault_head_wrap`.
+// kept across runs: an immutable style
+let vault_head_title : @ui.Style = @ui.style(w=@sf.grow)
+
+///|
+/// Top-right concentric `×` (28×28 at 12pt from top and right of the 26pt card corner;
+/// top padding of `vault_asked_node` is 18pt, right padding is `card_pad = 24pt`).
+let vault_dismiss_side : Double = 28.0
+
+///|
+let vault_dismiss_mt : Double = @ui.capsule_in(@sf.card_corner, vault_dismiss_side) - 18.0
+
+///|
+let vault_dismiss_mr : Double = @ui.capsule_in(@sf.card_corner, vault_dismiss_side) - @sf.card_pad
+
+///|
+// kept across runs: an immutable style
+let vault_dismiss_style : @ui.Style = @ui.css("w=S7 h=S7 radius=Full align=ACenter justify=JCenter hovered{bg=Hover}").then(
+  @ui.style(mt=@sf.room_of(vault_dismiss_mt), mr=@sf.room_of(vault_dismiss_mr)),
+)
+
+///|
+// kept across runs: an immutable style
+let vault_dismiss_lit : @ui.Style = vault_dismiss_style.then(@ui.css("bg=Hover"))
+
+///|
+/// 16pt Semibold hero name on a credential pass card (`OpenCode Go`).
+// kept across runs: an immutable style
+let vault_pass_hero : @ui.TextStyle = @ui.text_style(size=Title, leading=L6, color=Fg, weight=Semibold, w=Full)
+
+///|
+/// Hairline-separated section for `describe` name/about changes on the credential card.
+// kept across runs: an immutable style
+let vault_describe_section : @ui.Style = @ui.css("w=Full gap=S0_5")
+
+///|
+/// Two-zone iOS 27 Liquid Glass Credential Pass card shell backed by `@sf.ask_glass_card_node`.
+fn vault_pass_card_node(parent : @view.View, body : (@view.View) -> Unit) -> Unit {
+  @sf.ask_glass_card_node(parent, body) |> ignore
+}
+
+///|
+/// Unified-glass foot container: full-bleed 0.5pt hairline divider over the single continuous iOS 27
+/// Liquid Glass slab (no second background tint), keeping concentric bottom-corner padding
+/// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment.
+fn vault_pass_tray_node(parent : @view.View, body : (@view.View) -> Unit) -> Unit {
+  parent.width_share(Is(1.0)).gap(Is(0.0)) |> ignore
+  parent.box(fn(sep) {
+    sep.width_share(Is(1.0)).height(Is(Some(0.5))).ground(By(fn() { @sf.rule_color() })) |> ignore
+  })
+  |> ignore
+  parent.box(fn(tray) {
+    tray
+    .width_share(Is(1.0))
+    .padding(By(fn() {
+      let p = @sf.card_foot_in(@sf.button_height())
+      (p, 10.0, p, p)
+    }))
+    .gap(Is(10.0))
+    |> ignore
+    body(tray)
+  })
+  |> ignore
+}
+
+///|
 /// Request `request()` in workspace `ws()` as its card in `v` (vault_card's, as nodes), as its message says it now:
 /// what is asked, and its answer at its foot as the card says it (`answer()`: card_answer), answered in place once
 /// `ended()` says how it went (status, scope).
@@ -856,38 +1051,48 @@ pub fn vault_card_node(
   answer : () -> Answer,
   ended : () -> (String, String)?,
 ) -> Unit {
-  @sf.ask_card_node(v, fn(k) {
-    vault_asked_node(k, ask, false, request~)
+  let can_deny = fn() {
+    ended() is None && (answer() is (Approve(_) | SetUp | Empty | NoKey))
+  }
+  vault_pass_card_node(v, fn(k) {
+    vault_asked_node(
+      k,
+      ask,
+      false,
+      request~,
+      dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) },
+    )
     answered_in_place_node(
       k,
       fn() { ended().map(fn(e) { (e.0 == "granted", vault_outcome_words(ask(), e.0, e.1)) }) },
       fn(a) {
-        vault_foot_node(
-          a,
-          core,
-          ws,
-          request,
-          fn() { Some(answer()) },
-          fn() { ask().writes() },
-          fn() { ask().typed_in() },
-          fn() { (ask().timeout_kind, ask().timeout_seconds) },
-          foot=true,
-          describe=fn() { ask().describe },
-          remove=fn() { ask().remove },
-          browse=fn() { ask().browse },
-          targets=fn() { ask().save_targets },
-        )
+        vault_pass_tray_node(a, fn(tray) {
+          vault_foot_node(
+            tray,
+            core,
+            ws,
+            request,
+            fn() { Some(answer()) },
+            fn() { ask().writes() },
+            fn() { ask().typed_in() },
+            fn() { (ask().timeout_kind, ask().timeout_seconds) },
+            foot=true,
+            describe=fn() { ask().describe },
+            remove=fn() { ask().remove },
+            browse=fn() { ask().browse },
+            targets=fn() { ask().save_targets },
+          )
+        })
       },
     )
   })
-  |> ignore
 }
 
 ///|
 /// What is asked as its card alone in `v`, no answer at its foot (vault_ask_words', as nodes: where nothing is
 /// answered).
 pub fn vault_ask_words_node(v : @view.View, ask : () -> Asked) -> Unit {
-  @sf.ask_card_node(v, fn(k) { vault_asked_node(k, ask, false) }) |> ignore
+  vault_pass_card_node(v, fn(k) { vault_asked_node(k, ask, false) })
 }
 
 ///|
@@ -929,24 +1134,32 @@ pub fn vault_request_node(
   let said = fn() { said_now.get() }
   // (in its card's foot corners where it is answered here: vault_card's `foot`)
   let foot = @signals.untracked(said) is Some((Approve(_) | SetUp | Empty, _, _))
-  @sf.ask_card_node(v, fn(k) {
-    vault_asked_node(k, ask, false, request~)
-    vault_foot_node(
+  let can_deny = fn() { foot && said() is Some((Approve(_) | SetUp | Empty, _, _)) }
+  vault_pass_card_node(v, fn(k) {
+    vault_asked_node(
       k,
-      core,
-      ws,
-      request,
-      fn() { said().map(fn(s) { s.0 }) },
-      fn() { said().map(fn(s) { s.1 }).unwrap_or(false) },
-      fn() { said().bind(fn(s) { s.2 }) },
-      fn() { (ask().timeout_kind, ask().timeout_seconds) },
-      foot~,
-      describe=fn() { ask().describe },
-      remove=fn() { ask().remove },
-      browse=fn() { ask().browse },
-      targets=fn() { vault_save_targets(core, ws()) },
-      extra?,
+      ask,
+      false,
+      request~,
+      dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) },
     )
+    vault_pass_tray_node(k, fn(tray) {
+      vault_foot_node(
+        tray,
+        core,
+        ws,
+        request,
+        fn() { said().map(fn(s) { s.0 }) },
+        fn() { said().map(fn(s) { s.1 }).unwrap_or(false) },
+        fn() { said().bind(fn(s) { s.2 }) },
+        fn() { (ask().timeout_kind, ask().timeout_seconds) },
+        foot~,
+        describe=fn() { ask().describe },
+        remove=fn() { ask().remove },
+        browse=fn() { ask().browse },
+        targets=fn() { vault_save_targets(core, ws()) },
+        extra?,
+      )
+    })
   })
-  |> ignore
 }

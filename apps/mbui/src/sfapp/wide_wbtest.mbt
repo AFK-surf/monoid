@@ -2903,9 +2903,10 @@ test "wide: 密钥's waiting request is its card as in its chat (Vault.tsx Reque
   let t = wide_tester(calls)
   app.nav.replace(Setting(@settings.Route::Vault))
   t.run_for(@ui.move_most_ms)
-  for w in ["使用 GitHub token", "git push origin main", "允许", "拒绝", "本对话内", "打开对话"] {
+  for w in ["使用 GitHub token", "git push origin main", "允许", "本对话内", "打开对话"] {
     assert_true(t.find(w) is Some(_), msg=w)
   }
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="拒绝")
   // no more numbered rows of grants
   assert_true(t.find("仅本次") is None)
   t.tap_text("允许")

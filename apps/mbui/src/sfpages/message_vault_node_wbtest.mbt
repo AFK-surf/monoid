@@ -513,13 +513,18 @@ fn vault_corner_rects(
 ) -> ((Double, Double, Double, Double), (Double, Double, Double, Double), (Double, Double, Double, Double)) {
   let a = t.query(Button, label="允许").unwrap().rect
   let k = t.query(Button, label=how_long).unwrap().rect
-  let holds = fn(r : (Double, Double, Double, Double, Int64), b : (Double, Double, Double, Double)) {
-    r.0 <= b.0 + 0.5 && r.1 <= b.1 + 0.5 && r.0 + r.2 >= b.0 + b.2 - 0.5 && r.1 + r.3 >= b.1 + b.3 - 0.5
+  let holds = fn(x : Double, y : Double, w : Double, h : Double, b : (Double, Double, Double, Double)) {
+    x <= b.0 + 0.5 && y <= b.1 + 0.5 && x + w >= b.0 + b.2 - 0.5 && y + h >= b.1 + b.3 - 0.5
   }
   let mut card = (0.0, 0.0, 1.0e9, 1.0e9)
   for r in t.drawn_rects() {
-    if holds(r, a) && holds(r, k) && r.2 * r.3 < card.2 * card.3 {
+    if holds(r.0, r.1, r.2, r.3, a) && holds(r.0, r.1, r.2, r.3, k) && r.2 * r.3 < card.2 * card.3 {
       card = (r.0, r.1, r.2, r.3)
+    }
+  }
+  for g in t.drawn_glass() {
+    if holds(g.0, g.1, g.2, g.3, a) && holds(g.0, g.1, g.2, g.3, k) && g.2 * g.3 < card.2 * card.3 {
+      card = (g.0, g.1, g.2, g.3)
     }
   }
   (card, a, k)
@@ -532,7 +537,7 @@ test "a vault item's request for a time asked, made once as nodes: how long acro
   let cases = vault_card_cases()
   let minutes = vault_card_post(vault_use(more={ "timeoutKind": "idle", "timeoutSeconds": 259140 }))
   for asked in [(cases[3].1, "闲置 36 小时后失效"), (minutes, "闲置 4319 分钟后失效")] {
-    for case in [(760.0, 1.0), (390.0, 1.0), (320.0, 1.3)] {
+    for case in [(760.0, 1.0), (390.0, 1.0), (260.0, 1.3)] {
       let (w, scale) = case
       let at = "\{asked.1} at \{w}, \{scale}"
       let t = card_new(w, vault_src(None), fn() { asked.0 })

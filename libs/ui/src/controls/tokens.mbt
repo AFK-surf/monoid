@@ -2383,6 +2383,11 @@ pub let login_card_most : @ui.Len = Fixed(560.0)
 pub let ask_card_room : @ui.Style = @ui.css("w=Cut min_w=Within(320) max_w=Fixed(560)")
 
 ///|
+/// Compact desktop width for standard/typed credential pass cards (320 to 380, never wider than the room).
+// kept across runs: a value (no field of it changes)
+pub let ask_card_room_compact : @ui.Style = @ui.css("w=Cut min_w=Within(320) max_w=Fixed(380)")
+
+///|
 /// The same as wide as it may be whatever it says (560, never wider than the room): one whose words change as it is
 /// answered (a file picked on it) and is not to change its width with them.
 // kept across runs: a value (no field of it changes)
