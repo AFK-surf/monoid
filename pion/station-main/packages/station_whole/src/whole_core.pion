@@ -1168,7 +1168,7 @@ pub fn WholeCore::open_after_predecessor_gone(
     wait_ms=wait_ms,
     now_ms=eff_now,
   ) {
-    Ok(_) => ()
+    Ok(_) => self.store.seed_host_workload(eff_now)
     Err(e) => return Err(e)
   }
   match handover {

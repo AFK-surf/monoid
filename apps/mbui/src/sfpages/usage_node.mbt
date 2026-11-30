@@ -1132,6 +1132,9 @@ fn usage_workload_node(
             r1,
             conc_sum,
             fn(b) {
+              if flag(conc_sum(), "empty") {
+                return "—"
+              }
               let sers = strings(wl(), "series")
               let s0 = sers.get(0).unwrap_or("Agent")
               let s1 = sers.get(1).unwrap_or("Job")
@@ -1146,6 +1149,9 @@ fn usage_workload_node(
               }
             },
             fn(b) {
+              if flag(conc_sum(), "empty") {
+                return "—"
+              }
               let a = wl_one_dec(number(Some(b), "agent") / 1000.0)
               let j = wl_one_dec(number(Some(b), "job") / 1000.0)
               let t = wl_one_dec(number(Some(b), "task") / 1000.0)

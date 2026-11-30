@@ -381,13 +381,13 @@ let wl_metric_h : Double = 44.0
 
 ///|
 fn wl_scale_w_of(page_w : Double) -> Double {
-  let is_en = @sf.t("core-views.usage.workload.avg") == "Avg"
+  let wide_unit = @sf.t("core-views.usage.workload.cores", args=[("n", "10")]).iter().count() >= 5
   if page_w < 380.0 {
-    if is_en { 50.0 } else { 42.0 }
-  } else if is_en {
-    52.0
+    if wide_unit { 56.0 } else { 48.0 }
+  } else if wide_unit {
+    58.0
   } else {
-    42.0
+    48.0
   }
 }
 
