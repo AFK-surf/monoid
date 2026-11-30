@@ -51,6 +51,8 @@ pub(all) struct Glass {
   droplet_role : Int
   // integrated message-bubble SDF tail: 0 none, 1 trailing bottom-right, -1 leading bottom-left
   tail : Int
+  // drawn as its solid ground whatever the window's glass (Glass::ground): no frost, bending or capture
+  ground_only : Bool
 }
 
 ///|
@@ -94,7 +96,15 @@ pub fn Glass::frosted(
     break_gap: 0.0,
     droplet_role: 0,
     tail,
+    ground_only: false,
   }
+}
+
+///|
+/// A surface of glass's shape (its corners, its tail) drawn as its `solid` ground alone, whatever the window's glass
+/// material: nothing under it frosted, bent or captured, as glass made solid is drawn (MBUI_GLASS=solid).
+pub fn Glass::ground(solid~ : Int64, strength? : Double = 1.0, tail? : Int = 0) -> Glass {
+  { ..Glass::frosted(blur=0.0, tint=solid, solid~, strength~, tail~), ground_only: true }
 }
 
 ///|
@@ -155,6 +165,7 @@ pub fn Glass::liquid(
     break_gap,
     droplet_role,
     tail,
+    ground_only: false,
   }
 }
 

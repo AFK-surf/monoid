@@ -44,7 +44,7 @@ test "words sent with Enter fly from the field as with the send button" {
 }
 
 ///|
-test "sent liquid glass bubble (kind==6) animates x and alpha across flight and lands cleanly" {
+test "sent opaque bubble (kind==0 with tail) animates x and alpha across flight and lands cleanly" {
   new_run()
   let src = fixture("chat")
   open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
@@ -58,10 +58,10 @@ test "sent liquid glass bubble (kind==6) animates x and alpha across flight and 
   let bottom_outgoing_bubble = fn(insts : Array[Array[Double]]) -> (Double, Double, Double)? {
     let mut best : (Double, Double, Double)? = None
     for inst in insts {
-      if inst.length() > 23 && inst[5] == 6.0 && inst[23] == -1.0 {
+      if inst.length() > 23 && inst[5] == 0.0 && inst[4] == 18.0 && inst[23] == -1.0 {
         match best {
-          None => best = Some((inst[0], inst[1], inst[15]))
-          Some((_, by, _)) => if inst[1] > by { best = Some((inst[0], inst[1], inst[15])) }
+          None => best = Some((inst[0], inst[1], inst[11]))
+          Some((_, by, _)) => if inst[1] > by { best = Some((inst[0], inst[1], inst[11])) }
         }
       }
     }
@@ -91,18 +91,18 @@ test "sent liquid glass bubble (kind==6) animates x and alpha across flight and 
   let landed_b = find_new_bubble(t.drawn_instances())
   // Words travel smoothly across flight (never stuck at origin)
   assert_true(early_w < mid_w && mid_w < landed_w, msg="words must advance across flight: \{early_w} -> \{mid_w} -> \{landed_w}")
-  // Early takeoff: bare flight has not materialized kind==6 bubble yet (no solid ghost at t=0.15)
+  // Early takeoff: bare flight has not materialized the bubble yet (no solid ghost at t=0.15)
   match early_b {
-    Some((_, ea)) => assert_true(ea < 0.05, msg="early kind==6 bubble must not show opaque ghost: \{ea}")
+    Some((_, ea)) => assert_true(ea < 0.05, msg="early bubble must not show opaque ghost: \{ea}")
     None => ()
   }
-  // Mid flight (t=0.78): kind==6 bubble fades in smoothly at destination; landed: reaches full alpha=1.0
+  // Mid flight (t=0.78): bubble fades in smoothly at destination; landed: reaches full alpha=1.0
   guard (mid_b, landed_b) is (Some((mx, ma)), Some((lx, la))) else {
-    @halt.saying("missing kind==6 bubble in mid/landed flight: mid=\{Repr(mid_b)} landed=\{Repr(landed_b)}")
+    @halt.saying("missing bubble in mid/landed flight: mid=\{Repr(mid_b)} landed=\{Repr(landed_b)}")
   }
   assert_true((mx - lx).abs() < 4.0, msg="bare flight bubble must materialize at destination x: \{mx} vs \{lx}")
-  assert_true(ma > 0.05 && ma < 0.99, msg="mid kind==6 bubble alpha must ramp smoothly, got \{ma}")
-  assert_true(la >= 0.99, msg="landed kind==6 bubble alpha must reach 1.0, got \{la}")
+  assert_true(ma > 0.05 && ma < 0.99, msg="mid bubble alpha must ramp smoothly, got \{ma}")
+  assert_true(la >= 0.99, msg="landed bubble alpha must reach 1.0, got \{la}")
 }
 
 ///|

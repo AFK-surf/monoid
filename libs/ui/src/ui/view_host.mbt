@@ -3530,7 +3530,7 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
     _ => None
   }
   match eff_glass {
-    Some(gl) if solid => {
+    Some(gl) if solid || gl.ground_only => {
       if blur > 0.0 {
         self.push_inst(0.0, dy, c.w, c.h, c.radius, 2.0, 0.0, blur, cast, 1.0, 0.0, 0.0, 0.0, 0.0)
         each()

@@ -263,7 +263,7 @@ test "the viewer's words in their bubble at the column's end, as wide as the com
   let now = @signals.signal(760.0)
   let t = said_new_row(760.0, fn() { said_msg(mine=true, long=true) }, width_now=now)
   t.run_for(@ui.move_most_ms)
-  // (its ground: the neutral liquid glass bubble round its words, or solid rect when MBUI_GLASS=solid)
+  // (its ground: the neutral opaque bubble round its words, a solid rect)
   let bubble_of = fn(t : @ui.Tester) {
     let (wx, wy, _, _) = t.rect_of("安装包签名已经核对完了，发布说明在").unwrap()
     let glass_hit = t
@@ -594,29 +594,29 @@ test "what is sent from here flies as long as it is far up to flight_desk_ms, af
 }
 
 ///|
-test "mine_said_node pure text emits neutral liquid glass with tail when unfollowed and no tail when followed" {
+test "mine_said_node pure text emits an opaque neutral bubble with tail when unfollowed and no tail when followed" {
   for followed in [false, true] {
     let t = said_new_row(760.0, fn() { said_msg(mine=true, followed~) })
     t.run_for(@ui.move_most_ms)
-    let liq = t.drawn_instances().filter(fn(a) { a.length() > 39 && a[5] == 6.0 })
-    assert_eq(liq.length(), 1, msg="followed=\{followed}: expected 1 liquid glass bubble")
-    assert_eq(liq[0][23], if followed { 0.0 } else { -1.0 }, msg="followed=\{followed}: tail slot 23")
-    assert_eq((liq[0][36], liq[0][37], liq[0][38], liq[0][39]), (18.0, 18.0, 18.0, 18.0))
+    assert_eq(t.drawn_glass().length(), 0, msg="followed=\{followed}: no glass")
+    let liq = mine_grounds(t)
+    assert_eq(liq.length(), 1, msg="followed=\{followed}: expected 1 opaque bubble")
+    assert_eq(liq[0].4, if followed { 0.0 } else { -1.0 }, msg="followed=\{followed}: tail slot 23")
     let faults = said_audit(t, 0)
     assert_true(faults.is_empty(), msg="followed=\{followed}: " + faults.join(" | "))
   }
 }
 
 ///|
-test "mine_said_node embeds single plain-text non-pin quote inside unified liquid glass bubble with inline quote style" {
+test "mine_said_node embeds single plain-text non-pin quote inside unified bubble with inline quote style" {
   let m : Message = {
     ..said_msg(mine=true),
     quotes: [{ author: "Ana", text: "先把签名核对一遍", comment: "", ts: "ts2", role: "person", file: "" }],
   }
   let t = said_new_row(760.0, fn() { m })
   t.run_for(@ui.move_most_ms)
-  let liq = t.drawn_glass().filter(fn(g) { g.4 == 6 })
-  assert_eq(liq.length(), 1, msg="must emit single liquid glass bubble with zero nested glass")
+  let liq = mine_grounds(t)
+  assert_eq(liq.length(), 1, msg="must emit single opaque bubble")
   let b = liq[0]
   let (qx, qy, _, qh) = t.rect_of("Ana：先把签名核对一遍").unwrap()
   let (wx, wy, _, _) = t.rect_of("好，就这么办").unwrap()
@@ -627,12 +627,12 @@ test "mine_said_node embeds single plain-text non-pin quote inside unified liqui
 }
 
 ///|
-test "mine_said_node embeds single non-media file inside unified liquid glass bubble" {
+test "mine_said_node embeds single non-media file inside unified bubble" {
   let m = said_with_files(true, ["report.pdf"])
   let t = said_new_row(760.0, fn() { m })
   t.run_for(@ui.move_most_ms)
-  let liq = t.drawn_glass().filter(fn(g) { g.4 == 6 })
-  assert_eq(liq.length(), 1, msg="must emit single liquid glass bubble with zero nested glass")
+  let liq = mine_grounds(t)
+  assert_eq(liq.length(), 1, msg="must emit single opaque bubble")
   let b = liq[0]
   let (fx, fy, _, _) = t.rect_of("report").unwrap()
   let (wx, wy, _, _) = t.rect_of("好，就这么办").unwrap()
@@ -647,7 +647,7 @@ test "mine_said_node keeps non-eligible attachments and quotes outside the bubbl
   let two_files = said_with_files(true, ["notes.pdf", "release.zip"])
   let t1 = said_new_row(760.0, fn() { two_files })
   t1.run_for(@ui.move_most_ms)
-  let b1 = t1.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let b1 = mine_grounds(t1)[0]
   let (_, fy1, _, fh1) = t1.rect_of("notes").unwrap()
   assert_true(fy1 + fh1 <= b1.1 + 1.0, msg="two files must stay above bubble: \{Repr((fy1, fh1, b1))}")
   assert_true(said_audit(t1, 0).is_empty())
@@ -662,7 +662,7 @@ test "mine_said_node keeps non-eligible attachments and quotes outside the bubbl
   }
   let t2 = said_new_row(760.0, fn() { two_quotes })
   t2.run_for(@ui.move_most_ms)
-  let b2 = t2.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let b2 = mine_grounds(t2)[0]
   let (_, qy2, _, qh2) = t2.rect_of("第一条引用").unwrap()
   assert_true(qy2 + qh2 <= b2.1 + 1.0, msg="two quotes must stay above bubble")
   assert_true(said_audit(t2, 0).is_empty())
@@ -674,15 +674,15 @@ test "mine_said_node keeps non-eligible attachments and quotes outside the bubbl
   }
   let t3 = said_new_row(760.0, fn() { pin_quote })
   t3.run_for(@ui.move_most_ms)
-  let b3 = t3.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let b3 = mine_grounds(t3)[0]
   let (_, qy3, _, qh3) = t3.rect_of("第一行").unwrap()
   assert_true(qy3 + qh3 <= b3.1 + 1.0, msg="pin quote must stay above bubble")
 
-  // 4. textless single file -> no liquid bubble emitted
+  // 4. textless single file -> no bubble emitted
   let textless : Message = { ..said_with_files(true, ["report.pdf"]), text: "", words: None }
   let t4 = said_new_row(760.0, fn() { textless })
   t4.run_for(@ui.move_most_ms)
-  assert_eq(t4.drawn_glass().filter(fn(g) { g.4 == 6 }).length(), 0)
+  assert_eq(mine_grounds(t4).length(), 0)
   assert_true(said_audit(t4, 0).is_empty())
 
   // 5. single file + pin quote (non-empty quotes) -> file stays outside bubble (P2-11)
@@ -692,7 +692,7 @@ test "mine_said_node keeps non-eligible attachments and quotes outside the bubbl
   }
   let t5 = said_new_row(760.0, fn() { file_and_pin })
   t5.run_for(@ui.move_most_ms)
-  let b5 = t5.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let b5 = mine_grounds(t5)[0]
   let (_, fy5, _, fh5) = t5.rect_of("report").unwrap()
   assert_true(fy5 + fh5 <= b5.1 + 1.0, msg="file with external quote must stay outside bubble")
 }
@@ -719,19 +719,25 @@ test "mine_said_node embedded quote and file resize cleanly from 760 to 390" {
 }
 
 ///|
-test "mine_said_node degrades cleanly under MBUI_GLASS=solid with tail preserved" {
+test "mine_said_node bubble stays one tailed opaque rect on every glass material and under MBUI_GLASS=solid" {
   let t = said_new_row(760.0, fn() { said_msg(mine=true) })
   t.run_for(@ui.move_most_ms)
+  let at_rest = mine_grounds(t)
+  for named in [("frosted", @ui.GlassMaterial::Frosted), ("solid", Solid)] {
+    @ui.set_glass_material(named.1)
+    t.draw()
+    assert_eq(t.drawn_glass().length(), 0, msg="\{named.0}: no glass")
+    assert_eq(mine_grounds(t), at_rest, msg="\{named.0}: the same bubble as on liquid glass")
+  }
+  @ui.set_glass_material(Liquid)
   @ui.set_glass_solid(Some(true))
   t.draw()
-  assert_eq(t.drawn_glass().filter(fn(g) { g.4 == 6 }).length(), 0)
-  let solid_tails = t.drawn_instances().filter(fn(a) {
-    a.length() > 23 && a[5] == 0.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0
-  })
-  assert_eq(solid_tails.length(), 1, msg="solid fallback must preserve outgoing tail slot 23 == -1.0")
+  assert_eq(mine_grounds(t), at_rest, msg="MBUI_GLASS=solid: the same bubble")
+  assert_eq(at_rest.length(), 1)
+  assert_eq(at_rest[0].4, -1.0, msg="outgoing tail slot 23 == -1.0")
   let faults = said_audit(t, 0)
-  assert_true(faults.is_empty(), msg=faults.join(" | "))
   @ui.set_glass_solid(None)
+  assert_true(faults.is_empty(), msg=faults.join(" | "))
 }
 
 ///|
@@ -758,7 +764,7 @@ test "mine_said_node single outbox upload transitions to attachment without bubb
     |> ignore
   })
   t.run_for(@ui.move_most_ms)
-  let b_before = t.drawn_glass().filter(fn(g) { g.4 == 6 })
+  let b_before = mine_grounds(t)
   assert_eq(b_before.length(), 1, msg="uploading outbox must emit 1 bubble")
   let locs_before = t.locate("report")
   assert_eq(locs_before.length(), 1, msg="uploading file must appear once (embedded inside bubble)")
@@ -766,7 +772,7 @@ test "mine_said_node single outbox upload transitions to attachment without bubb
   assert_true(ry0 >= b_before[0].1 && ry0 + rh0 <= b_before[0].1 + b_before[0].3, msg="uploading card must sit inside bubble")
   uploading.set(false)
   t.run_for(@ui.move_most_ms)
-  let b_after = t.drawn_glass().filter(fn(g) { g.4 == 6 })
+  let b_after = mine_grounds(t)
   assert_eq(b_after.length(), 1, msg="settled message must emit 1 bubble")
   let locs_after = t.locate("report")
   assert_eq(locs_after.length(), 1, msg="settled file must appear once (no duplicate card)")
@@ -803,7 +809,25 @@ test "mine_said_node keeps single file external via pic.file in share/publish pi
   })
   t.run_for(@ui.move_most_ms)
   assert_true(pic_file_called.val, msg="publish/share mode must route single file through pic.file callback")
-  let b = t.drawn_glass().filter(fn(g) { g.4 == 6 })[0]
+  let b = mine_grounds(t)[0]
   let (_, fy, _, fh) = t.rect_of("report").unwrap()
   assert_true(fy + fh <= b.1 + 1.0, msg="publish/share mode single file must stay external above bubble")
+}
+
+///|
+/// The viewer's bubbles drawn (x, y, w, h, tail slot 23): opaque rects 18 round in the neutral bubble's colour.
+fn mine_grounds(t : @ui.Tester) -> Array[(Double, Double, Double, Double, Double)] {
+  let ground = @glass.neutral_bubble_glass(outgoing=true).solid
+  let insts = t.drawn_instances()
+  t
+  .drawn_rects()
+  .filter(fn(r) { r.4 == ground })
+  .filter_map(fn(r) {
+    insts
+    .iter()
+    .find_first(fn(a) {
+      a.length() > 23 && a[5] == 0.0 && a[4] == 18.0 && a[0] == r.0 && a[1] == r.1 && a[2] == r.2 && a[3] == r.3
+    })
+    .map(fn(a) { (a[0], a[1], a[2], a[3], a[23]) })
+  })
 }
