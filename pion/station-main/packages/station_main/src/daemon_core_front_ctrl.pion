@@ -107,7 +107,7 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                       }
                     } else if alpn == station_mesh::PEER_HTTP_ALPN {
                       let now_s = (host_shim::wall_ms() / 1000L).to_double()
-                      let roster = build_cloud_roster(cloud, now_s, cloud.peers_current)
+                      let roster = build_cloud_roster(cloud, now_s, cloud.peers_current, rig_adds=Some(self.rig_adds))
                       match authorize_peer_http_conn(roster, remote_id, hooks.accept_peer_http, role_name=hooks.role_name) {
                         Ok(_) => ()
                         Err(cr) => close_reason_opt = Some(cr)

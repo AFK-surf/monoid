@@ -6323,8 +6323,8 @@ pub fn remote_session_row_json(row : station_store::SessionRow) -> base_codec::J
 }
 
 /// Resolve workspace for outbound `node.ask` when neither 3-arg `ws` nor `request.workspace` is set:
-/// search all `CloudRoster` memberships (home + joined peers and rigs) by `peer_id` before falling
-/// back to `default_ws` (1:1 with Node `bus.ask` `workspaceFor`).
+/// search all `CloudRoster` memberships (home + joined admitted peers and vouched rigs) by `peer_id`
+/// before falling back to `default_ws`. Unvouched rigs in `rigs_named` are NEVER resolved here.
 pub fn resolve_remote_ask_workspace(
   roster : station_mesh::CloudRoster,
   peer_id : String,
@@ -6340,14 +6340,11 @@ pub fn resolve_remote_ask_workspace(
       if station_mesh::CloudRoster::has_peer(m, peer_id) {
         return m.workspace
       }
-      for ri in 0..<m.rigs.length() {
-        if m.rigs[ri].id == peer_id {
-          return m.workspace
-        }
-      }
-      for ri in 0..<m.rigs_named.length() {
-        if m.rigs_named[ri].id == peer_id {
-          return m.workspace
+      if !m.is_rig_here {
+        for ri in 0..<m.rigs.length() {
+          if m.rigs[ri].id == peer_id {
+            return m.workspace
+          }
         }
       }
     }
@@ -6355,8 +6352,38 @@ pub fn resolve_remote_ask_workspace(
   default_ws
 }
 
+/// Fail-closed outbound authorization for `#remote` `node.ask` / `sync_put` (1:1 with Node `peer.ts:443-450`):
+/// unvouched rigs in security mode are refused for every method except `rig.proof` with explicit workspace
+/// and strictly without attached body bytes.
+pub fn authorize_remote_ask(
+  roster : station_mesh::CloudRoster,
+  peer_id : String,
+  explicit_ws : String,
+  method : String,
+  has_bytes : Bool = false,
+) -> Result[String, String] {
+  let ws_opt : Option[String] = if explicit_ws.length() > 0 { Some(explicit_ws) } else { None }
+  station_mesh::outbound_workspace_for(roster, peer_id, ws_opt, method, has_bytes=has_bytes)
+}
+
+fn rig_info_to_json(r : station_mesh::RigInfo) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(r.id)),
+    ("name", base_codec::json_str(r.name)),
+    ("owner", base_codec::json_str(r.owner)),
+    ("owner_email", base_codec::json_str(r.owner_email)),
+    ("owner_name", base_codec::json_str(r.owner_name)),
+  ]
+  match r.version {
+    Some(v) => fields.push(("version", base_codec::json_str(v)))
+    None => ()
+  }
+  base_codec::json_obj(fields)
+}
+
 /// Local peer roster JSON for `node.ask("", { method: "peers", workspace })` (`remote_source.pion:1296`),
-/// reusing `station_mesh::roster_json` and appending `rigs` / `rigsWaiting` (1:1 with Node `peer.ts:434-440`).
+/// reusing `station_mesh::roster_json` and appending full `Rig` metadata for `rigs` / `rigsWaiting`
+/// (1:1 with Node `peer.ts:434-440`).
 pub fn remote_local_peers_json_for_roster(
   roster : station_mesh::CloudRoster,
   req_ws : String,
@@ -6373,12 +6400,7 @@ pub fn remote_local_peers_json_for_roster(
   }
   let rigs_arr : Array[base_codec::Json] = []
   for i in 0..<m.rigs.length() {
-    rigs_arr.push(
-      base_codec::json_obj([
-        ("id", base_codec::json_str(m.rigs[i].id)),
-        ("name", base_codec::json_str(m.rigs[i].name)),
-      ]),
-    )
+    rigs_arr.push(rig_info_to_json(m.rigs[i]))
   }
   let waiting_arr : Array[base_codec::Json] = []
   for i in 0..<m.rigs_named.length() {
@@ -6391,12 +6413,7 @@ pub fn remote_local_peers_json_for_roster(
       }
     }
     if !admitted {
-      waiting_arr.push(
-        base_codec::json_obj([
-          ("id", base_codec::json_str(cand.id)),
-          ("name", base_codec::json_str(cand.name)),
-        ]),
-      )
+      waiting_arr.push(rig_info_to_json(cand))
     }
   }
   if rigs_arr.length() == 0 && waiting_arr.length() == 0 {
@@ -6690,13 +6707,20 @@ fn build_remote_host_ports(
       }
       if op == "ask" {
         let now_s = (host_shim::wall_ms() / 1000L).to_double()
-        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
         let (peer_id, explicit_ws, req) = unpack_remote_node_ask_args(args, "")
-        if peer_id.length() == 0 && sh_json_str(req, "method") == "peers" {
+        let req_method = sh_json_str(req, "method")
+        if peer_id.length() == 0 && req_method == "peers" {
           reply(Ok(remote_local_peers_json_for_roster(roster, sh_json_str(req, "workspace"))))
           return
         }
-        let ws = resolve_remote_ask_workspace(roster, peer_id, explicit_ws, st.core.config.home_workspace)
+        let ws = match authorize_remote_ask(roster, peer_id, explicit_ws, req_method) {
+          Ok(w) => w
+          Err(e) => {
+            reply(Err(station_sessions_host::RpcError::simple(e)))
+            return
+          }
+        }
         let _ = ctx.ask_peer_rpc(peer_id, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
           match res {
             Ok(v) => reply(Ok(v))
@@ -7248,7 +7272,20 @@ fn build_remote_host_ports(
       send_bytes : Bool,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      let ws = sh_json_str(req, "workspace", st.core.config.home_workspace)
+      let req_method = sh_json_str(req, "method")
+      if req_method != "sync.put" {
+        reply(Err(station_sessions_host::RpcError::simple("sync_put only accepts sync.put requests")))
+        return
+      }
+      let now_s = (host_shim::wall_ms() / 1000L).to_double()
+      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+      let ws = match authorize_remote_ask(roster, station, sh_json_str(req, "workspace"), "sync.put", has_bytes=send_bytes) {
+        Ok(w) => w
+        Err(e) => {
+          reply(Err(station_sessions_host::RpcError::simple(e)))
+          return
+        }
+      }
       if send_bytes && file_path.length() > 0 {
         let run_dir = nodepath::dirname(bridge.sep, bridge.landing_root)
         let run_prefix = run_dir + bridge.sep
@@ -11995,7 +12032,7 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
       Err(e) => return Err(e)
       Ok(_) => ()
     }
-    if !live_cloud_peer_admitted(ctx.cloud, c_ws, c_peer, c_method, now_secs) {
+    if !live_cloud_peer_admitted(ctx.cloud, c_ws, c_peer, c_method, now_secs, rig_adds=Some(ctx.rig_adds)) {
       return Err("peer not admitted for workspace")
     }
     if c_method == "task.prepare" {

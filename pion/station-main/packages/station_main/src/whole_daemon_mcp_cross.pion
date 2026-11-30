@@ -18,6 +18,7 @@ import "sql_db"
 import "station_cloud"
 import "station_http"
 import "station_jobs"
+import "station_mesh"
 import "station_sys"
 import "station_tools"
 import "station_whole"
@@ -44,8 +45,8 @@ pub fn is_no_retry_after_send_method(method : String) -> Bool {
 // 1. Workspace Membership Verification (`CloudStore::full_memberships`)
 // ---------------------------------------------------------------------------
 
-/// Verify `peer_id` belongs to `caller_ws` using `CloudStore::full_memberships(now_secs)`.
-/// Never sends an RPC to an unverified URL/ID outside `caller_ws`.
+/// Verify `peer_id` belongs to `caller_ws` using `build_cloud_roster(..., rig_adds=Some(ctx.rig_adds))`.
+/// Never sends an RPC to an unverified URL/ID outside `caller_ws` or to an unvouched rig in security mode.
 pub fn verify_peer_in_full_memberships(
   ctx : DaemonCtx,
   caller_ws : String,
@@ -56,33 +57,28 @@ pub fn verify_peer_in_full_memberships(
     return Err("workspace and target station are required")
   }
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
-  let mems = ctx.cloud.full_memberships(now_secs)
-  for i in 0..<mems.length() {
-    let m = mems[i]
-    if m.workspace != caller_ws {
-      continue
-    }
-    for pi in 0..<m.peers.length() {
-      let pj = m.peers[pi]
-      let pid = dm_json_str(pj, "id")
-      if pid == peer_id {
-        let pname = dm_json_str(pj, "name")
-        return Ok(if pname.length() > 0 { pname } else { pid })
+  let roster = build_cloud_roster(ctx.cloud, now_secs, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+  match roster.membership(caller_ws) {
+    Some(m) => {
+      if m.is_rig_here {
+        return Err("access denied: station " + peer_id + " is not in workspace " + caller_ws)
       }
-    }
-    if allow_rig {
-      match m.rigs {
-        Some(rigs) => {
-          for ri in 0..<rigs.length() {
-            if rigs[ri].id == peer_id {
-              let rname = rigs[ri].name
-              return Ok(if rname.length() > 0 { rname } else { peer_id })
-            }
+      for pi in 0..<m.peers.length() {
+        let p = m.peers[pi]
+        if p.id == peer_id {
+          return Ok(if p.name.length() > 0 { p.name } else { p.id })
+        }
+      }
+      if allow_rig {
+        for ri in 0..<m.rigs.length() {
+          let r = m.rigs[ri]
+          if r.id == peer_id {
+            return Ok(if r.name.length() > 0 { r.name } else { r.id })
           }
         }
-        None => ()
       }
     }
+    None => ()
   }
   Err("access denied: station " + peer_id + " is not in workspace " + caller_ws)
 }
