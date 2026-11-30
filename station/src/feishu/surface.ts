@@ -482,18 +482,67 @@ export class FeishuSurface extends ConnectedSurface {
     return `${app}/client/chat/open?openChatId=${encodeURIComponent(thread.channel)}`;
   }
 
-  /// A new message in the chat, as the agent's words are (rich text, or a question's card), its files after it: in a topic
-  /// group a topic of its own; elsewhere the chat's conversation from now on, as a new one asked for in it begins
-  /// (「会话怎么分」), or in thread mode a thread of its own. Every file is uploaded before anything is sent, as `post`'s.
-  async begin(chat: string, message: string, _title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string }> {
+  /// Resolves an email address to a Feishu `open_id` for proactive DMs, surfacing scope or lookup errors clearly.
+  private async resolveDirectOpenId(target: string): Promise<string> {
+    if (/^ou_[A-Za-z0-9]+$/.test(target)) return target;
+    const email = target.trim().toLowerCase();
+    const cached = await this.userOf(email);
+    if (cached !== null) return cached;
+    let d: Json;
+    try {
+      d = (await this.client.api("POST", "/open-apis/contact/v3/users/batch_get_id", { emails: [email] }, { user_id_type: "open_id" }))?.data ?? {};
+    } catch (error) {
+      throw new Error(`cannot look up Feishu user by email ${email}: ${(error as Error).message} (enable contact:user.id:readonly or pass their ou_… open_id directly)`);
+    }
+    const found = (Array.isArray(d.user_list) ? d.user_list : []).find((u: any) => text(u?.email).toLowerCase() === email);
+    const id = text(found?.user_id);
+    if (id === "") throw new Error(`no Feishu user found for email ${email}`);
+    return id;
+  }
+
+  /// A new message in the chat (by `oc_…` chat_id) or a proactive direct message (by `ou_…` open_id or email), as the
+  /// agent's words are (rich text, or a question's card), its files after it: in a topic group a topic of its own; in a
+  /// direct chat with `directThreads` on, a thread of its own (`joined: true`); in a flat direct chat (`directThreads`
+  /// off), inserted without clobbering any active conversation (`joined: false`, handled as a cross-session note). Every
+  /// file is uploaded before anything is sent, as `post`'s.
+  async begin(chat: string, message: string, _title?: string, files: Attachment[] = [], card?: Json | null): Promise<{ thread: ThreadRef; ts: string; joined?: boolean }> {
     const lang = stationLang();
     const question = card && (card.type === "options" || card.type === "text") ? card : null;
+    const direct = !/^oc_[A-Za-z0-9]+$/.test(chat);
+    if (direct && question !== null && !this.directThreads) {
+      throw new Error("cannot attach an interactive card when messaging a Feishu user by open_id/email while directThreads is off (their reply goes to their own DM session); ask in plain text or turn on directThreads");
+    }
+    const openId = direct ? await this.resolveDirectOpenId(chat) : null;
     // (a question's buttons name the thread they answer in, known once its message is: changed to it then)
     const sends: [string, string][] = question ? [["interactive", inline(questionCard(message, question, "", lang))]] : textPosts(message).map((p) => ["post", p]);
     if (sends.length === 0 && files.length === 0) throw new Error("nothing to post");
     const uploaded = await this.upload(files);
-    const { topics, p2p } = await this.chatInfo(chat);
     const all = [...sends, ...uploaded];
+    if (direct) {
+      const first = (await this.client.api("POST", "/open-apis/im/v1/messages", { receive_id: openId!, msg_type: all[0]![0], content: all[0]![1] }, { receive_id_type: "open_id" }))?.data ?? {};
+      const id = text(first.message_id);
+      if (id === "") throw new Error("feishu gave no message_id");
+      let chatId = text(first.chat_id);
+      if (chatId === "") chatId = text((await this.client.api("GET", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`))?.data?.items?.[0]?.chat_id);
+      if (chatId === "") throw new Error("feishu gave no chat_id");
+      this.chats.set(chatId, { name: null, topics: false, p2p: true });
+      if (this.directThreads) {
+        this.threads.heardTopic(this.connect, id, id);
+        const thread: ThreadRef = { channel: chatId, threadTs: id };
+        if (question) {
+          this.ask(id, message, question, thread.threadTs);
+          if (question.type === "options") await this.client.api("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`, { content: inline(questionCard(message, question, thread.threadTs, lang)) });
+        }
+        for (const [msgType, content] of all.slice(1)) await this.send(thread, msgType, content);
+        return { thread, ts: id, joined: true };
+      }
+      const current = this.threads.current(this.connect, chatId);
+      if (current === null) this.threads.begin(this.connect, chatId, id);
+      const thread: ThreadRef = { channel: chatId, threadTs: current ?? id };
+      for (const [msgType, content] of all.slice(1)) await this.send(thread, msgType, content);
+      return { thread, ts: id, joined: false };
+    }
+    const { topics, p2p } = await this.chatInfo(chat);
     const first = (await this.client.api("POST", "/open-apis/im/v1/messages", { receive_id: chat, msg_type: all[0]![0], content: all[0]![1] }, { receive_id_type: "chat_id" }))?.data ?? {};
     const id = text(first.message_id);
     if (id === "") throw new Error("feishu gave no message_id");
