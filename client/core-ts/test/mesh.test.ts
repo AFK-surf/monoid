@@ -6086,6 +6086,265 @@ sim("single_offline_station_does_not_mark_healthy_main_endpoint_stuck_or_trigger
   }
 });
 
+sim("rebind_discards_candidate_if_old_main_recovers_while_bind_is_in_flight", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const st1 = await s.stationOn(relay, []);
+  const st2 = await s.stationOn(relay, []);
+  const st3 = await s.stationOn(relay, []);
+  const lines: string[] = [];
+  s.host.recorder = { on: () => true, line: (l) => lines.push(l) };
+
+  const baseIroh = s.iroh;
+  let mainBinds = 0;
+  let candidateClosed = false;
+  const secondBindEntered = Deferred.makeUnsafe<void>();
+  const releaseSecondBind = Deferred.makeUnsafe<void>();
+  const st2Connecting = Deferred.makeUnsafe<void>();
+  const releaseSt2Connect = Deferred.makeUnsafe<void>();
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.gen(function* () {
+        const isMain = o.relayOnly !== true;
+        const idx = isMain ? ++mainBinds : 0;
+        if (isMain && idx === 2) {
+          Deferred.doneUnsafe(secondBindEntered, Effect.void);
+          yield* Deferred.await(releaseSecondBind);
+        }
+        const ep = yield* baseIroh.bind(o);
+        return {
+          ...ep,
+          close: () =>
+            Effect.andThen(
+              Effect.sync(() => {
+                if (isMain && idx === 2) candidateClosed = true;
+              }),
+              ep.close(),
+            ),
+          connect: (addr, alpn, extra) => {
+            if (isMain && idx === 1 && addr.id === st1.id()) return Effect.never;
+            if (isMain && idx === 1 && addr.id === st2.id()) {
+              Deferred.doneUnsafe(st2Connecting, Effect.void);
+              return Effect.andThen(Deferred.await(releaseSt2Connect), ep.connect(addr, alpn, extra));
+            }
+            return ep.connect(addr, alpn, extra);
+          },
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [relay]));
+  try {
+    // Start st1 (stalls on ep1) and st2 (delayed on ep1, started BEFORE #stuck/rebind).
+    const d1 = s.runner.fork(mesh.link(st1.id(), grants("ok", { n: 0 })));
+    await s.time.pass(2_000);
+    const d2 = s.runner.fork(mesh.link(st2.id(), grants("ok", { n: 0 })));
+    await s.run(Deferred.await(st2Connecting), 5_000);
+
+    // st1 times out unanswered first -> marks ep1 #stuck while d2 is still connecting on ep1.
+    const err1 = await s.run(Fiber.join(d1), 20_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err1 !== null);
+
+    // st3 sees #stuck && !#anyOpen() -> starts #rebind(false), paused while candidate ep2 is binding.
+    const d3 = s.runner.fork(mesh.link(st3.id(), grants("ok", { n: 0 })));
+    await s.run(Deferred.await(secondBindEntered), 5_000);
+
+    // While candidate ep2 is still binding, d2 completes on ep1 -> #anyOpen() becomes true!
+    Deferred.doneUnsafe(releaseSt2Connect, Effect.void);
+    const live2 = await s.run(Fiber.join(d2), 10_000);
+    assert.equal(live2.pinned, null);
+
+    // Release candidate ep2 bind: #rebind(false) must discard ep2 and keep live2 on ep1 intact.
+    Deferred.doneUnsafe(releaseSecondBind, Effect.void);
+    const live3 = await s.run(Fiber.join(d3), 20_000);
+    assert.equal(live3.pinned, null);
+    assert.equal(candidateClosed, true, "candidate endpoint must be closed when old main recovered mid-bind");
+    assert.equal(live2.closed(), null, "live link on old main endpoint must stay open");
+    assert.equal((await request(s, live2, head("/admin/api/overview"))).status, 200);
+    assert.ok(lines.some((l) => l.includes("discarded candidate")), lines.join("\n"));
+  } finally {
+    Deferred.doneUnsafe(releaseSt2Connect, Effect.void);
+    Deferred.doneUnsafe(releaseSecondBind, Effect.void);
+    s.host.recorder = undefined;
+    await close(s, st1, mesh);
+    await st2.close();
+    await st3.close();
+  }
+});
+
+sim("prepare_timeout_and_stale_endpoint_timeout_do_not_mark_healthy_main_endpoint_stuck", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const st1 = await s.stationOn(relay, []);
+  const st2 = await s.stationOn(relay, []);
+
+  // Case 1: timeout spent inside env.prepare must not mark the main endpoint #stuck or trigger rebind.
+  const baseIroh = s.iroh;
+  let mainBinds1 = 0;
+  let stallPrepare = true;
+  const wrapped1: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        if (o.relayOnly !== true) mainBinds1++;
+        return ep;
+      }),
+  };
+  const mesh1 = await s.run(
+    Mesh.make(
+      {
+        ...env(s),
+        iroh: wrapped1,
+        prepare: () => (stallPrepare ? Effect.never : Effect.succeed(undefined)),
+      },
+      [relay],
+    ),
+  );
+  try {
+    const err = await s.run(mesh1.link(st1.id(), grants("ok", { n: 0 })), 30_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err !== null);
+    stallPrepare = false;
+    const ok = await s.run(mesh1.link(st2.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(ok.pinned, null);
+    assert.equal(mainBinds1, 1, "timeout inside prepare must not mark main endpoint stuck or rebind");
+  } finally {
+    await s.run(mesh1.close());
+  }
+
+  // Case 2: a stale OpeningTimeout on an older endpoint after relook() must not mark the new endpoint #stuck.
+  let mainBinds2 = 0;
+  const ep1Connecting = Deferred.makeUnsafe<void>();
+  const wrapped2: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        const isMain = o.relayOnly !== true;
+        const idx = isMain ? ++mainBinds2 : 0;
+        return {
+          ...ep,
+          connect: (addr, alpn, extra) =>
+            isMain && idx === 1
+              ? Effect.andThen(Effect.sync(() => void Deferred.doneUnsafe(ep1Connecting, Effect.void)), Effect.never)
+              : ep.connect(addr, alpn, extra),
+        };
+      }),
+  };
+  const mesh2 = await s.run(Mesh.make({ ...env(s), iroh: wrapped2 }, [relay]));
+  try {
+    const stale = s.runner.fork(mesh2.link(st1.id(), grants("ok", { n: 0 })));
+    await s.run(Deferred.await(ep1Connecting), 5_000);
+    // Rebind to ep2 while stale dial on ep1 is still pending, then let stale dial time out on ep1.
+    mesh2.relook();
+    await s.until(() => mainBinds2 === 2, 5_000);
+    await s.time.pass(CONNECT_TIMEOUT_MS + 1_000);
+    await s.run(Effect.result(Fiber.join(stale)), 5_000);
+
+    // Dialing on ep2 must succeed without a spurious 3rd rebind.
+    const ok = await s.run(mesh2.link(st2.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(ok.pinned, null);
+    assert.equal(mainBinds2, 2, "stale timeout from old endpoint must not mark rebound endpoint stuck");
+  } finally {
+    await close(s, st1, mesh2);
+    await st2.close();
+  }
+});
+
+sim("repeated_wakes_coalesce_pending_pinned_networkChange_and_skip_removed_endpoints", async (s) => {
+  const a = s.relay("https://a.relay.test/");
+  const st1 = await s.stationOn(a, []);
+  const st2 = await s.stationOn(a, []);
+
+  const baseIroh = s.iroh;
+  const pinnedEntered = Deferred.makeUnsafe<void>();
+  const releasePinned = Deferred.makeUnsafe<void>();
+  let heldNetChanges = 0;
+  let holdNextPinned = true;
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.gen(function* () {
+        const isHeld = o.relayOnly === true && holdNextPinned;
+        if (isHeld) {
+          holdNextPinned = false;
+          Deferred.doneUnsafe(pinnedEntered, Effect.void);
+          yield* Deferred.await(releasePinned);
+        }
+        const ep = yield* baseIroh.bind(o);
+        return {
+          ...ep,
+          networkChange: () =>
+            Effect.andThen(
+              Effect.sync(() => {
+                if (isHeld) heldNetChanges++;
+              }),
+              ep.networkChange(),
+            ),
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [a]));
+  try {
+    // Start a pinned dial whose bind is held while 3 network wakes fire in a row.
+    const d1 = s.runner.fork(mesh.link(st1.id(), grants("ok", { n: 0 }), undefined, [DIRECT]));
+    await s.run(Deferred.await(pinnedEntered), 5_000);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+
+    // Release pinned bind: coalesced waiter notifies ep.networkChange() at most once, not 3x.
+    Deferred.doneUnsafe(releasePinned, Effect.void);
+    await s.run(Fiber.join(d1), 20_000);
+    await s.time.pass(50);
+    assert.equal(heldNetChanges, 1, `expected 1 coalesced networkChange for pending pinned bind, got ${heldNetChanges}`);
+
+    // Now test a removed pinned endpoint: hold bind, close mesh (clears #pinned), then release bind -> 0 networkChanges.
+    let removedNetChanges = 0;
+    const pinnedEntered2 = Deferred.makeUnsafe<void>();
+    const releasePinned2 = Deferred.makeUnsafe<void>();
+    const wrappedIroh2: Iroh = {
+      bind: (o) =>
+        Effect.gen(function* () {
+          const isPinned = o.relayOnly === true;
+          if (isPinned) {
+            Deferred.doneUnsafe(pinnedEntered2, Effect.void);
+            yield* Deferred.await(releasePinned2);
+          }
+          const ep = yield* baseIroh.bind(o);
+          return {
+            ...ep,
+            networkChange: () =>
+              Effect.andThen(
+                Effect.sync(() => {
+                  if (isPinned) removedNetChanges++;
+                }),
+                ep.networkChange(),
+              ),
+          };
+        }),
+    };
+    const mesh2 = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh2 }, [a]));
+    const d2 = s.runner.fork(mesh2.link(st2.id(), grants("ok", { n: 0 }), undefined, [DIRECT]));
+    await s.run(Deferred.await(pinnedEntered2), 5_000);
+    s.wakes.wake(network(s.host));
+    await s.time.pass(10);
+    const closing = s.runner.fork(mesh2.close());
+    await s.time.pass(10);
+    Deferred.doneUnsafe(releasePinned2, Effect.void);
+    await s.run(Fiber.join(closing), 5_000);
+    await s.run(Effect.result(Fiber.join(d2)), 5_000);
+    assert.equal(removedNetChanges, 0, "removed/closed pinned endpoint must not receive networkChange");
+  } finally {
+    Deferred.doneUnsafe(releasePinned, Effect.void);
+    await close(s, st1, mesh);
+    await st2.close();
+  }
+});
+
 suite("mesh", { concurrency: true }, () => {
   for (const [name, options, body] of tests) register(name, options, body);
 });
