@@ -6313,14 +6313,103 @@ pub fn remote_session_row_json(row : station_store::SessionRow) -> base_codec::J
   ])
 }
 
-/// Local peer roster JSON for `node.ask("", { method: "peers", workspace })` (`remote_source.pion:1296`).
-pub fn remote_local_peers_json(cs : station_cloud::CloudState) -> base_codec::Json {
-  base_codec::json_obj([
-    ("stations", base_codec::json_arr(cs.peers)),
-    ("rigs", base_codec::json_arr([])),
-    ("unprotected", base_codec::json_arr([])),
-    ("rigsWaiting", base_codec::json_arr([])),
-  ])
+/// Resolve workspace for outbound `node.ask` when neither 3-arg `ws` nor `request.workspace` is set:
+/// search all `CloudRoster` memberships (home + joined peers and rigs) by `peer_id` before falling
+/// back to `default_ws` (1:1 with Node `bus.ask` `workspaceFor`).
+pub fn resolve_remote_ask_workspace(
+  roster : station_mesh::CloudRoster,
+  peer_id : String,
+  req_ws : String,
+  default_ws : String,
+) -> String {
+  if req_ws.length() > 0 {
+    return req_ws
+  }
+  if peer_id.length() > 0 {
+    for i in 0..<roster.memberships.length() {
+      let m = roster.memberships[i]
+      if station_mesh::CloudRoster::has_peer(m, peer_id) {
+        return m.workspace
+      }
+      for ri in 0..<m.rigs.length() {
+        if m.rigs[ri].id == peer_id {
+          return m.workspace
+        }
+      }
+      for ri in 0..<m.rigs_named.length() {
+        if m.rigs_named[ri].id == peer_id {
+          return m.workspace
+        }
+      }
+    }
+  }
+  default_ws
+}
+
+/// Local peer roster JSON for `node.ask("", { method: "peers", workspace })` (`remote_source.pion:1296`),
+/// reusing `station_mesh::roster_json` and appending `rigs` / `rigsWaiting` (1:1 with Node `peer.ts:434-440`).
+pub fn remote_local_peers_json_for_roster(
+  roster : station_mesh::CloudRoster,
+  req_ws : String,
+) -> base_codec::Json {
+  let ws_opt : Option[String] = if req_ws.length() > 0 { Some(req_ws) } else { None }
+  let base = station_mesh::roster_json(roster, ws_opt)
+  let listed_ws = sh_json_str(base, "workspace")
+  if listed_ws.length() == 0 {
+    return base
+  }
+  let m = match roster.membership(listed_ws) {
+    Some(mem) => mem
+    None => return base
+  }
+  let rigs_arr : Array[base_codec::Json] = []
+  for i in 0..<m.rigs.length() {
+    rigs_arr.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(m.rigs[i].id)),
+        ("name", base_codec::json_str(m.rigs[i].name)),
+      ]),
+    )
+  }
+  let waiting_arr : Array[base_codec::Json] = []
+  for i in 0..<m.rigs_named.length() {
+    let cand = m.rigs_named[i]
+    let mut admitted = false
+    for j in 0..<m.rigs.length() {
+      if m.rigs[j].id == cand.id {
+        admitted = true
+        break
+      }
+    }
+    if !admitted {
+      waiting_arr.push(
+        base_codec::json_obj([
+          ("id", base_codec::json_str(cand.id)),
+          ("name", base_codec::json_str(cand.name)),
+        ]),
+      )
+    }
+  }
+  if rigs_arr.length() == 0 && waiting_arr.length() == 0 {
+    return base
+  }
+  let fields : Array[(String, base_codec::Json)] = match base {
+    base_codec::Json::Obj(pairs) => {
+      let copy : Array[(String, base_codec::Json)] = []
+      for i in 0..<pairs.length() {
+        copy.push(pairs[i])
+      }
+      copy
+    }
+    _ => []
+  }
+  if rigs_arr.length() > 0 {
+    fields.push(("rigs", base_codec::json_arr(rigs_arr)))
+  }
+  if waiting_arr.length() > 0 {
+    fields.push(("rigsWaiting", base_codec::json_arr(waiting_arr)))
+  }
+  base_codec::json_obj(fields)
 }
 
 /// Core session-notification dispatcher shared by `JobsHostPorts.notify` and `RemoteHostPorts.node_call("notify")`
@@ -6362,8 +6451,11 @@ pub fn WholeSessionsHostBridge::notify_session(
   text : String,
   reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
 ) -> Unit {
+  // Only gate on `fail_stopped` (not `db_writes_blocked`): `notify_session` only reads `get_session`
+  // and sends `actor_notify` to the `--sessions` worker, so handover windows must not drop remote
+  // task completion notices.
   dispatch_session_notify_with(
-    self.fail_stopped || self.db_writes_blocked,
+    self.fail_stopped,
     session_key,
     text,
     fn(key : String) -> Result[Option[String], String] {
@@ -6583,29 +6675,19 @@ fn build_remote_host_ports(
       args : Array[base_codec::Json],
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      if bridge.fail_stopped || bridge.db_writes_blocked {
+      if bridge.fail_stopped || (bridge.db_writes_blocked && op != "notify") {
         reply(Err(station_sessions_host::RpcError::actor_closed()))
         return
       }
       if op == "ask" {
-        let (peer_id, ws, req) = unpack_remote_node_ask_args(args, st.core.config.home_workspace)
+        let now_s = (host_shim::wall_ms() / 1000L).to_double()
+        let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+        let (peer_id, explicit_ws, req) = unpack_remote_node_ask_args(args, "")
         if peer_id.length() == 0 && sh_json_str(req, "method") == "peers" {
-          match ctx.cloud.state {
-            Some(cs) => reply(Ok(remote_local_peers_json(cs)))
-            None =>
-            reply(
-              Ok(
-                base_codec::json_obj([
-                  ("stations", base_codec::json_arr([])),
-                  ("rigs", base_codec::json_arr([])),
-                  ("unprotected", base_codec::json_arr([])),
-                  ("rigsWaiting", base_codec::json_arr([])),
-                ]),
-              ),
-            )
-          }
+          reply(Ok(remote_local_peers_json_for_roster(roster, sh_json_str(req, "workspace"))))
           return
         }
+        let ws = resolve_remote_ask_workspace(roster, peer_id, explicit_ws, st.core.config.home_workspace)
         let _ = ctx.ask_peer_rpc(peer_id, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
           match res {
             Ok(v) => reply(Ok(v))
@@ -6674,6 +6756,7 @@ fn build_remote_host_ports(
       if op == "diskLow" {
         let dir_arg = sh_arg_str(args, 0, bridge.data_dir)
         let check_dir = if dir_arg.length() > 0 { dir_arg } else { bridge.data_dir }
+        // Uses Pion's unified disk_low threshold: min(20 GiB, total / 10).
         let low = match station_ops::disk_space(check_dir) {
           Some(ds) => ds.free < station_ops::disk_low(ds.total)
           None => false
@@ -11715,7 +11798,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     return station_http::HandlerAction::Defer
   }
   if tool == "station_task" || tool == "station_file" {
-    let _ = b.remote.tool(sess_key, tool, args, fn(res : Result[base_codec::Json, String]) -> Unit {
+    let _ = b.remote.tool(tool, sess_key, args, fn(res : Result[base_codec::Json, String]) -> Unit {
       match res {
         Ok(v) => reply_tool(base_codec::json_stringify(v), false, 200)
         Err(e) => reply_tool(e, true, 200)

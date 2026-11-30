@@ -2029,6 +2029,7 @@ test "sessions_host: node.notify delivers actor_notify to target session instead
 
   // Closed host returns actor_closed
   let mut closed_err = ""
+  let mut closed_flag = false
   dispatch_session_notify_with(
     true,
     "sess-target-1",
@@ -2037,12 +2038,15 @@ test "sessions_host: node.notify delivers actor_notify to target session instead
     fn(_k : String, _r : String, _m : String) -> Result[Unit, station_sessions_host::RpcError] { Ok(()) },
     fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
       match res {
-        Err(e) => { closed_err = e.message }
+        Err(e) => {
+          closed_err = e.message
+          closed_flag = e.actor_closed
+        }
         Ok(_) => ()
       }
     },
   )
-  sh_t_assert(closed_err.length() > 0, "closed host rejects notify")
+  sh_t_assert(closed_flag && closed_err == "actor closed", "closed host returns actor_closed: " + closed_err)
 }
 
 test "sessions_host: remote cloudState and store.getSession expose exact fields expected by sessions_remote" {
@@ -2129,4 +2133,140 @@ test "sessions_host: remote cloudState and store.getSession expose exact fields 
   sh_t_assert(sh_json_str(row_j, "key") == "c-abc", "getSession.key")
   sh_t_assert(sh_json_str(row_j, "workspace") == "/data/sessions/chat/c-abc/workspace", "getSession.workspace is dir path")
   sh_t_assert(sh_json_str(row_j, "ws") == "ws-home-1", "getSession.ws is workspace ID")
+}
+
+test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_workspace cover home, joined, unknown, unprotected, rigs, rigsWaiting" {
+  let roster = station_mesh::CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: "st-self",
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      station_mesh::WorkspaceMembership::{
+        workspace: "ws-home",
+        name: "home-station",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [station_mesh::PeerInfo::{ id: "peer-home-1", name: "pvg-1" }],
+        unprotected: [station_mesh::PeerInfo::{ id: "peer-unp-1", name: "old-box" }],
+        rigs: [station_mesh::RigInfo::{ id: "rig-admitted", name: "gpu-rig", workspace: "ws-home" }],
+        rigs_named: [
+          station_mesh::RigInfo::{ id: "rig-admitted", name: "gpu-rig", workspace: "ws-home" },
+          station_mesh::RigInfo::{ id: "rig-waiting", name: "pending-rig", workspace: "ws-home" },
+        ],
+      },
+      station_mesh::WorkspaceMembership::{
+        workspace: "ws-joined",
+        name: "home-station",
+        home: false,
+        is_rig_here: false,
+        waiting: false,
+        peers: [station_mesh::PeerInfo::{ id: "peer-joined-1", name: "tokyo-2" }],
+        unprotected: [],
+        rigs: [station_mesh::RigInfo::{ id: "rig-joined-1", name: "joined-rig", workspace: "ws-joined" }],
+        rigs_named: [station_mesh::RigInfo::{ id: "rig-joined-1", name: "joined-rig", workspace: "ws-joined" }],
+      },
+    ],
+    moved_offered: Map::new(),
+  }
+
+  // Empty workspace resolves home membership with stations, unprotected, rigs, rigsWaiting, current
+  let home_j = remote_local_peers_json_for_roster(roster, "")
+  sh_t_assert(sh_json_str(home_j, "workspace") == "ws-home", "empty ws resolves home workspace")
+  sh_t_assert(sh_json_bool(home_j, "current"), "current == true")
+  match base_codec::json_get(home_j, "stations") {
+    Some(base_codec::Json::Arr(a)) => {
+      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "peer-home-1", "home stations")
+    }
+    _ => sh_t_assert(false, "home stations array")
+  }
+  match base_codec::json_get(home_j, "unprotected") {
+    Some(base_codec::Json::Arr(a)) => {
+      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "peer-unp-1", "home unprotected")
+    }
+    _ => sh_t_assert(false, "home unprotected array")
+  }
+  match base_codec::json_get(home_j, "rigs") {
+    Some(base_codec::Json::Arr(a)) => {
+      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-admitted", "home admitted rigs")
+    }
+    _ => sh_t_assert(false, "home rigs array")
+  }
+  match base_codec::json_get(home_j, "rigsWaiting") {
+    Some(base_codec::Json::Arr(a)) => {
+      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-waiting", "home rigsWaiting excludes admitted rigs")
+    }
+    _ => sh_t_assert(false, "home rigsWaiting array")
+  }
+
+  // Joined workspace returns joined peers and joined rigs without home stations
+  let joined_j = remote_local_peers_json_for_roster(roster, "ws-joined")
+  sh_t_assert(sh_json_str(joined_j, "workspace") == "ws-joined", "joined workspace")
+  match base_codec::json_get(joined_j, "stations") {
+    Some(base_codec::Json::Arr(a)) => {
+      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "peer-joined-1", "joined stations")
+    }
+    _ => sh_t_assert(false, "joined stations array")
+  }
+  match base_codec::json_get(joined_j, "rigs") {
+    Some(base_codec::Json::Arr(a)) => {
+      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-joined-1", "joined rigs")
+    }
+    _ => sh_t_assert(false, "joined rigs array")
+  }
+  sh_t_assert(base_codec::json_get(joined_j, "rigsWaiting") is None, "joined has no rigsWaiting")
+
+  // Unknown workspace returns empty workspace + empty stations
+  let unk_j = remote_local_peers_json_for_roster(roster, "ws-unknown")
+  sh_t_assert(sh_json_str(unk_j, "workspace") == "", "unknown workspace returns empty workspace")
+  match base_codec::json_get(unk_j, "stations") {
+    Some(base_codec::Json::Arr(a)) => sh_t_assert(a.length() == 0, "unknown workspace has 0 stations")
+    _ => sh_t_assert(false, "unknown workspace stations array")
+  }
+
+  // P2-1: resolve_remote_ask_workspace searches home + joined memberships when request.workspace is absent
+  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-joined-1", "ws-override", "ws-home") == "ws-override", "explicit ws wins")
+  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-home-1", "", "ws-home") == "ws-home", "home peer resolves ws-home")
+  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-joined-1", "", "ws-home") == "ws-joined", "joined peer resolves ws-joined")
+  sh_t_assert(resolve_remote_ask_workspace(roster, "rig-joined-1", "", "ws-home") == "ws-joined", "joined rig resolves ws-joined")
+  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-missing", "", "ws-home") == "ws-home", "unknown peer falls back to default_ws")
+}
+
+test "sessions_host: RemoteHost::tool sends (tool_name, session, args) in exact wire order" {
+  let sent_lines : Array[String] = []
+  let tr = station_sessions_host::WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      sent_lines.push(line)
+      true
+    },
+    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = station_sessions_host::ActorsHost::new(tr, fn() -> Int64 { 1000L })
+  let remote = station_sessions_host::RemoteHost::new(
+    actors,
+    station_sessions_host::RemoteHostPorts::noop(),
+    station_sessions_host::PlacesPort::noop(),
+    station_sessions_host::RemoteBulkQueue::new(),
+  )
+  let _ = remote.register()
+  let _ = remote.tool(
+    "station_task",
+    "sess-initiator-1",
+    base_codec::json_obj([("action", base_codec::json_str("prepare")), ("station", base_codec::json_str("peer-1")), ("key", base_codec::json_str("k1"))]),
+    fn(_r : Result[base_codec::Json, String]) -> Unit { () },
+  )
+  let sb = StringBuilder::new()
+  for i in 0..<sent_lines.length() {
+    sb.write_string(sent_lines[i])
+    sb.write_string("\n")
+  }
+  let sent = sb.to_string()
+  sh_t_assert(sent.contains("\"method\":\"tool\""), "wire calls tool method: " + sent)
+  sh_t_assert(sent.contains("\"args\":[\"station_task\",\"sess-initiator-1\","), "wire passes [tool_name, session, args] in exact order: " + sent)
 }
