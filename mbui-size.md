@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
 | [e4d4b386c](https://github.com/AFK-surf/monoid/commit/e4d4b386cd6749402966a7077b3617bcd9817b88) feat(comma): distinguish Comma for Teams and Perso | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
 | [c4706ef57](https://github.com/AFK-surf/monoid/commit/c4706ef5703a72e24a1ec55fbdde94e1e178003a) fix(core,station): honor moved lock off state in r | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.17 | 71.91 | 116 | 151.78 |
 | [ad234f691](https://github.com/AFK-surf/monoid/commit/ad234f6915f733f888be5f9844d0386a35273568) fix(station-main): return profile on node.open and | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a30a609da](https://github.com/AFK-surf/monoid/commit/a30a609daa1ada21b696991da6296d2004dc5aa1) feat(pion/app): land Wave 4A sfreplay/sfkept/sfapp | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [e73302dd5](https://github.com/AFK-surf/monoid/commit/e73302dd5daecb9e22a18ed10314e81f121a8917) fix(station): let unread stop holding idle chats a | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
-| [0d8e6bb69](https://github.com/AFK-surf/monoid/commit/0d8e6bb695e267a8b033c430acf721ae5dcf61f9) fix(mbui): keep model picker width stable across p | 3 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.18 | 138.83 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [f4186c461](https://github.com/AFK-surf/monoid/commit/f4186c4612be4bce0fb266b7eeae3d58f86e5dd6) fix(station): ignore stale agy 1.5.14 redraws duri | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
 | [e4d4b386c](https://github.com/AFK-surf/monoid/commit/e4d4b386cd6749402966a7077b3617bcd9817b88) feat(comma): distinguish Comma for Teams and Perso | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
 | [c4706ef57](https://github.com/AFK-surf/monoid/commit/c4706ef5703a72e24a1ec55fbdde94e1e178003a) fix(core,station): honor moved lock off state in r | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
 | [ad234f691](https://github.com/AFK-surf/monoid/commit/ad234f6915f733f888be5f9844d0386a35273568) fix(station-main): return profile on node.open and | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a30a609da](https://github.com/AFK-surf/monoid/commit/a30a609daa1ada21b696991da6296d2004dc5aa1) feat(pion/app): land Wave 4A sfreplay/sfkept/sfapp | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.85 |
 | [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.75 |
 | [e73302dd5](https://github.com/AFK-surf/monoid/commit/e73302dd5daecb9e22a18ed10314e81f121a8917) fix(station): let unread stop holding idle chats a | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.72 |
-| [0d8e6bb69](https://github.com/AFK-surf/monoid/commit/0d8e6bb695e267a8b033c430acf721ae5dcf61f9) fix(mbui): keep model picker width stable across p | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.02 |
