@@ -131,6 +131,30 @@ pub fn escape_xml(s : String) -> String {
   sb.to_string()
 }
 
+/// Writes a numeric character reference's code point as UTF-8 (`String.fromCodePoint` in `s3.ts` `unescapeXml`).
+/// NUL, surrogates and anything past U+10FFFF are left as written.
+fn write_xml_code_point(sb : StringBuilder, cp : Int) -> Bool {
+  if cp <= 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+    return false
+  }
+  if cp < 0x80 {
+    sb.write_byte(cp.to_byte())
+  } else if cp < 0x800 {
+    sb.write_byte((0xC0 | (cp >> 6)).to_byte())
+    sb.write_byte((0x80 | (cp & 0x3F)).to_byte())
+  } else if cp < 0x10000 {
+    sb.write_byte((0xE0 | (cp >> 12)).to_byte())
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+    sb.write_byte((0x80 | (cp & 0x3F)).to_byte())
+  } else {
+    sb.write_byte((0xF0 | (cp >> 18)).to_byte())
+    sb.write_byte((0x80 | ((cp >> 12) & 0x3F)).to_byte())
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)).to_byte())
+    sb.write_byte((0x80 | (cp & 0x3F)).to_byte())
+  }
+  true
+}
+
 pub fn unescape_xml(s : String) -> String {
   let sb = StringBuilder::new()
   let n = s.length()
@@ -138,7 +162,8 @@ pub fn unescape_xml(s : String) -> String {
   while i < n {
     if s.code_unit_at(i) == 38 {
       let mut semi = -1
-      let lim = if i + 12 < n { i + 12 } else { n }
+      // (`&#x10FFFF;` and `&#1114111;` are the longest code points; leading zeros allowed up to 32 bytes)
+      let lim = if i + 34 < n { i + 34 } else { n }
       for j in (i + 1)..<lim {
         if s.code_unit_at(j) == 59 {
           semi = j
@@ -182,10 +207,11 @@ pub fn unescape_xml(s : String) -> String {
               ok = false
               0
             }
-            cp = (cp << 4) | d
+            if cp <= 0x10FFFF {
+              cp = (cp << 4) | d
+            }
           }
-          if ok && cp > 0 && cp < 0x80 {
-            sb.write_byte(cp.to_byte())
+          if ok && write_xml_code_point(sb, cp) {
             i = semi + 1
             continue
           }
@@ -195,13 +221,14 @@ pub fn unescape_xml(s : String) -> String {
           for k in 1..<ent.length() {
             let c = ent.code_unit_at(k)
             if c >= 48 && c <= 57 {
-              cp = cp * 10 + (c - 48)
+              if cp <= 0x10FFFF {
+                cp = cp * 10 + (c - 48)
+              }
             } else {
               ok = false
             }
           }
-          if ok && cp > 0 && cp < 0x80 {
-            sb.write_byte(cp.to_byte())
+          if ok && write_xml_code_point(sb, cp) {
             i = semi + 1
             continue
           }
@@ -262,6 +289,11 @@ fn match_xml_tag_at(xml : String, pos : Int, tag : String, is_close : Bool) -> I
     let mut gt = after
     while gt < n && xml.code_unit_at(gt) != 62 {
       gt = gt + 1
+    }
+    // (`<Key />` is an empty element with no closing tag: taking it as an opening one would read up to the next
+    // `</Key>`, past other elements)
+    if gt < n && gt > after && xml.code_unit_at(gt - 1) == 47 {
+      return -1
     }
     if gt < n { gt + 1 } else { -1 }
   }

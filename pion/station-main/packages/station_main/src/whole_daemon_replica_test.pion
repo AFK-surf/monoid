@@ -50,6 +50,10 @@ test "whole_daemon_replica: disjoint event_id and MuxToken ranges" {
   wdr_assert(REPLICA_RUNNER_EVENT_BASE > UPDATES_RESTORE_EVENT_END, "disjoint from w17e4d")
   wdr_assert(REPLICA_RUNNER_EVENT_END <= PEER_VAULT_EV_BASE, "disjoint from peer_vault")
   wdr_assert(REPLICA_TOK_S3_PUT_OPEN == 5400 && REPLICA_TOK_S3_PUT_READ == 5401, "disjoint MuxToken 5400..5401")
+  wdr_assert(
+    REPLICA_TOK_S3_PUT_WRITE == 5402 && REPLICA_TOK_S3_LIST_OPEN == 5403 && REPLICA_TOK_S3_LIST_READ == 5404,
+    "S3 list tokens stay inside 5400..5409",
+  )
 }
 
 test "whole_daemon_replica: backup runner config, debounce, single-flight, backoff, pace, and read_only_handover" {
@@ -1197,4 +1201,411 @@ test "whole_daemon_replica: R1 regressions (P1 sources self-contained, P2-1 inli
   let delta_us = pion_clock_monotonic_us() - t_delta0
   wdr_assert(delta_args.contains("\"uploadedReset\":false"), "P2-2: steady-state uses incremental delta")
   wdr_assert(delta_us < 25000L, "P2-2: steady-state 20k-uploaded delta args must be < 25ms, got " + delta_us.to_string() + "us")
+}
+
+// ---------------------------------------------------------------------------
+// W3-E: S3 `Known` (`places.ts`): `list-type=2` holdings, dedup after restart, fail-safe
+// ---------------------------------------------------------------------------
+
+let wdr_known_key_hex : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+fn wdr_known_target(endpoint : String, path_style : Bool, prefix : String) -> station_replica::NormalizedS3Target {
+  station_replica::NormalizedS3Target::{
+    id: "backup",
+    name: "Backup",
+    endpoint: endpoint,
+    region: "us-east-1",
+    bucket: "copies",
+    prefix: prefix,
+    force_path_style: path_style,
+    access_key_id: "AKIDEXAMPLE",
+    secret_access_key: "example-secret",
+    encryption_key: wdr_known_key_hex,
+    include_transcripts: true,
+  }
+}
+
+fn wdr_zeros(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string("0")
+  }
+  sb.to_string()
+}
+
+fn wdr_header(pairs : Array[(String, String)], name : String) -> Option[String] {
+  for i in 0..<pairs.length() {
+    if pairs[i].0 == name {
+      return Some(pairs[i].1)
+    }
+  }
+  None
+}
+
+fn wdr_contains(hay : String, needle : String) -> Bool {
+  let n = needle.length()
+  if n == 0 {
+    return true
+  }
+  let mut i = 0
+  while i + n <= hay.length() {
+    if hay.slice(i, i + n) == needle {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+/// The keys of every item a plan sends, as they land in the bucket (`replica_s3_key_and_aad` under the prefix).
+fn wdr_bucket_keys_of(
+  q : ReplicaPlannedQueue,
+  enc_key : Bytes,
+  ws : String,
+  origin : String,
+  prefix : String,
+) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match q.next_item() {
+      Some(pi) => {
+        let (rel, _, _) = replica_s3_key_and_aad(enc_key, ws, origin, pi.item)
+        out.push(if prefix == "" { rel } else { prefix + "/" + rel })
+      }
+      None => break
+    }
+  }
+  out
+}
+
+fn wdr_item_keys(q : ReplicaPlannedQueue) -> Array[String] {
+  let out : Array[String] = []
+  while true {
+    match q.next_item() {
+      Some(pi) => out.push(replica_upload_item_key(pi.item))
+      None => break
+    }
+  }
+  out
+}
+
+fn wdr_list_xml(keys : Array[String], next : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">")
+  for i in 0..<keys.length() {
+    sb.write_string("<Contents><Key>" + station_replica::escape_xml(keys[i]) + "</Key></Contents>")
+  }
+  if next == "" {
+    sb.write_string("<IsTruncated>false</IsTruncated>")
+  } else {
+    sb.write_string("<IsTruncated>true</IsTruncated><NextContinuationToken>" + station_replica::escape_xml(next) + "</NextContinuationToken>")
+  }
+  sb.write_string("</ListBucketResult>")
+  sb.to_string()
+}
+
+test "whole_daemon_replica: W3-E list-type=2 request signs Host for path-style, virtual-hosted and custom ports" {
+  let wall = 1767225600000L
+  // Path-style, custom port (MinIO / the G4 gate's local S3), with a continuation token needing URL encoding.
+  let t1 = wdr_known_target("http://127.0.0.1:9000", true, "pfx")
+  let (url1, h1) = replica_s3_list_request(t1, "pfx/w/o/", Some("a+b/c=&d"), wall)
+  wdr_assert(url1.starts_with("http://127.0.0.1:9000/copies?"), "path-style URL keeps the bucket and port: " + url1)
+  wdr_assert(wdr_contains(url1, "list-type=2"), "list-type=2 in URL")
+  wdr_assert(wdr_contains(url1, "prefix=pfx%2Fw%2Fo%2F"), "prefix RFC 3986 encoded: " + url1)
+  wdr_assert(wdr_contains(url1, "continuation-token=a%2Bb%2Fc%3D%26d"), "token RFC 3986 encoded: " + url1)
+  wdr_assert(h1.length() > 0 && h1[0].0 == "host" && h1[0].1 == "127.0.0.1:9000", "host first, with the custom port")
+  let auth1 = match wdr_header(h1, "authorization") {
+    Some(a) => a
+    None => panic("no authorization")
+  }
+  wdr_assert(wdr_contains(auth1, "SignedHeaders=host;x-amz-content-sha256;x-amz-date"), "host is signed: " + auth1)
+  wdr_assert(wdr_header(h1, "x-amz-content-sha256") == Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"), "GET signs the empty payload")
+  let mut hosts = 0
+  for i in 0..<h1.length() {
+    if replica_ascii_lower(h1[i].0) == "host" {
+      hosts = hosts + 1
+    }
+  }
+  wdr_assert(hosts == 1, "exactly one Host header")
+  // The same request signed again at the same time is byte-identical (deterministic SigV4).
+  let (url1b, h1b) = replica_s3_list_request(t1, "pfx/w/o/", Some("a+b/c=&d"), wall)
+  wdr_assert(url1 == url1b && wdr_header(h1b, "authorization") == Some(auth1), "deterministic signature")
+
+  // Virtual-hosted style: Host is `<bucket>.<endpoint host>`, path `/`, explicit TLS port kept.
+  let t2 = wdr_known_target("https://minio.example.test:8443", false, "")
+  let (url2, h2) = replica_s3_list_request(t2, "w/o/", None, wall)
+  wdr_assert(url2.starts_with("https://copies.minio.example.test:8443/?"), "vhost URL: " + url2)
+  wdr_assert(h2[0] == ("host", "copies.minio.example.test:8443"), "vhost Host keeps the port")
+  wdr_assert(!wdr_contains(url2, "continuation-token"), "first page has no token")
+  let t3 = wdr_known_target("https://s3.example.test", false, "")
+  let (_, h3) = replica_s3_list_request(t3, "w/o/", None, wall)
+  wdr_assert(h3[0] == ("host", "copies.s3.example.test"), "vhost Host without a port")
+}
+
+test "whole_daemon_replica: W3-E Known state: list once, fail-safe failures, relist after failure, reset on target change" {
+  let ws = "ws_known"
+  let tk = "s3:backup"
+  let fp_a = station_replica::s3_known_fingerprint(wdr_known_target("https://s3.example.test", true, "a"))
+  let fp_b = station_replica::s3_known_fingerprint(wdr_known_target("https://s3.example.test", true, "b"))
+  let r = ReplicaDaemonRunner::new()
+  r.s3_known_prepare(ws, tk, fp_a)
+  wdr_assert(r.s3_known_wants_list(ws, tk, 0L), "a fresh (restarted) station lists first")
+  let e1 = r.s3_known_epoch(ws, tk)
+  let tag = "ab" + wdr_zeros(62)
+  let listing = station_replica::S3KnownListing::new("w/o/")
+  listing.file_tags.push(tag)
+  listing.batches.push("1700000000000-01234567/0000000001-0000000001-01234567.ndjson.zst")
+  wdr_assert(r.s3_known_apply(ws, tk, e1, listing), "listing taken")
+  let ts = match r.targets.get(ws + "\u{0000}" + tk) {
+    Some(t) => t
+    None => panic("no target state")
+  }
+  wdr_assert(ts.uploaded_objects.contains("ftag:" + tag), "listed file kept by tag")
+  wdr_assert(ts.uploaded_objects.contains("batch:1700000000000-01234567/0000000001-0000000001-01234567.ndjson.zst"), "listed batch kept")
+  wdr_assert(ts.known_tags == 1 && ts.uploaded_delta.length() == 2, "delta carries the listing to the worker")
+  wdr_assert(!r.s3_known_wants_list(ws, tk, 0L), "listed once: no second listing")
+  wdr_assert(r.s3_known_file_tag_key(ws, tk, wdr_known_key_hex) == Some(wdr_known_key_hex), "worker gets the tag key")
+  // Applying the same listing again adds nothing.
+  wdr_assert(r.s3_known_apply(ws, tk, e1, listing) && ts.known_tags == 1 && ts.uploaded_delta.length() == 2, "idempotent")
+
+  // An upload failure asks the place again (`places.ts`: listing at start, failure, handover); a peer's does not.
+  wdr_assert(r.try_claim_target(ws, tk, "h1", false, 0L), "claim")
+  r.complete_target_err(ws, tk, "replica bulk pool busy", 500L)
+  wdr_assert(!r.s3_known_wants_list(ws, tk, 500L), "a level that never reached S3 lists nothing again")
+  wdr_assert(r.try_claim_target(ws, tk, "h1", false, 500L + replica_retry_backoff_ms(1)), "claim after backoff")
+  r.s3_known_after_failure(ws, tk)
+  r.complete_target_err(ws, tk, "S3 PUT HTTP 500", 1000L)
+  wdr_assert(r.s3_known_wants_list(ws, tk, 1000L), "relist after a failed S3 request")
+  wdr_assert(ts.uploaded_objects.contains("ftag:" + tag), "what was known stays known across the relist")
+  wdr_assert(r.try_claim_target(ws, "peer:p", "h1", false, 0L), "claim peer")
+  r.s3_known_after_failure(ws, "peer:p")
+  r.complete_target_err(ws, "peer:p", "timeout", 1000L)
+  wdr_assert(!r.s3_known_wants_list(ws, "peer:p", 1000L), "peers keep no S3 listing")
+
+  // A failed listing marks nothing held and waits out its backoff before asking again.
+  let e2 = r.s3_known_epoch(ws, tk)
+  r.s3_known_list_failed(ws, tk, e2, "S3 ListObjectsV2 HTTP 403", 2000L)
+  wdr_assert(!r.s3_known_wants_list(ws, tk, 2000L), "backoff after a failed listing")
+  wdr_assert(r.s3_known_wants_list(ws, tk, 2000L + replica_retry_backoff_ms(1)), "listed again after the backoff")
+  wdr_assert(ts.known_last_error == Some("S3 ListObjectsV2 HTTP 403"), "listing error kept")
+  wdr_assert(ts.uploaded_delta.length() == 2 && ts.known_tags == 1, "a failed listing adds nothing")
+
+  // The target changes under the same id (another prefix): everything known of it, sent or listed, is forgotten.
+  wdr_assert(r.try_claim_target(ws, tk, "h2", false, 3000L + replica_retry_backoff_ms(5)), "claim again")
+  r.record_uploaded_object(ws, tk, "file:" + "cd" + wdr_zeros(62))
+  r.s3_known_prepare(ws, tk, fp_b)
+  wdr_assert(ts.uploaded_objects.contains("file:" + "cd" + wdr_zeros(62)), "no reset while a level is under way")
+  r.complete_target_ok(ws, tk, "h2", 4000L)
+  wdr_assert(!r.try_claim_target(ws, tk, "h2", false, 4000L), "sent head not sent again")
+  r.s3_known_prepare(ws, tk, fp_b)
+  wdr_assert(ts.uploaded_objects.length() == 0 && ts.uploaded_delta.length() == 0 && ts.known_tags == 0, "reset on target change")
+  wdr_assert(!ts.worker_synced, "worker resynced from nothing")
+  wdr_assert(r.s3_known_wants_list(ws, tk, 4000L), "the new target is listed")
+  wdr_assert(r.try_claim_target(ws, tk, "h2", false, 4000L), "the same head is sent to the new target")
+  // A listing begun for the old target is dropped.
+  wdr_assert(!r.s3_known_apply(ws, tk, e1, listing), "stale listing epoch refused")
+  wdr_assert(ts.uploaded_objects.length() == 0, "stale listing adds nothing")
+  r.s3_known_list_failed(ws, tk, e1, "old", 5000L)
+  wdr_assert(ts.known_list_tries == 0, "stale failure ignored")
+  // Same target again: nothing reset.
+  r.complete_target_ok(ws, tk, "h2", 5000L)
+  r.record_uploaded_object(ws, tk, "batch:x/y")
+  r.s3_known_prepare(ws, tk, fp_b)
+  wdr_assert(ts.uploaded_objects.contains("batch:x/y"), "same fingerprint keeps Known")
+}
+
+test "whole_daemon_replica: W3-E restarted station skips listed batches and files, fail-safe without a listing" {
+  let ws = "ws_restart"
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let gen = "1700000000000-01234567"
+  let batch = "0000000001-0000000001-01234567.ndjson.zst"
+  let attach_h = "1111111111111111111111111111111111111111111111111111111111111111"
+  let tr_h = "2222222222222222222222222222222222222222222222222222222222222222"
+  let tr2_h = "3333333333333333333333333333333333333333333333333333333333333333"
+  let head = wdr_make_head(ws, origin, gen, 1000L, batch, attach_h, tr_h)
+  match head.transcript_files {
+    Some(tf) => tf.set(tr2_h, 64L)
+    None => ()
+  }
+  let hk = replica_head_identity_key(head)
+  let prefix = "stillfail"
+  let tk = "s3:backup"
+  let target = wdr_known_target("http://127.0.0.1:9000", true, prefix)
+  let fp = station_replica::s3_known_fingerprint(target)
+  let enc_key = wdr_hex_to_bytes(wdr_known_key_hex)
+  let attach_path = "/data/sessions/s1/attach/doc.pdf"
+  let stat_f = fn(_p : String) -> Option[Int64] { Some(100L) }
+  let read_m_none = fn(_h : String, _max : Int) -> Result[Option[Bytes], String] { Ok(None) }
+  let run_plan = fn(r : ReplicaDaemonRunner, tag_key : Option[String]) -> ReplicaPlannedQueue {
+    let raw = r.head_json_str_for(ws, hk, head)
+    let args = r.build_plan_upload_args(ws, tk, head, raw, true, file_tag_key=tag_key)
+    let done = ReplicaBulkWorker::new("/data", "/").run_with(
+      station_pool::Job::{ id: 1L, op: "plan_upload", args: args, deadline_ms: 0L, cancel: AtomicInt::new(0) },
+      read_m_none,
+      stat_f,
+    )
+    if !done.ok {
+      panic("plan failed: " + done.body)
+    }
+    match ReplicaPlannedQueue::from_wire(done.body) {
+      Ok(q) => q
+      Err(e) => panic("decode: " + e)
+    }
+  }
+
+  // 1. First run: nothing listed (empty bucket), everything is sent.
+  let first = ReplicaDaemonRunner::new()
+  first.resolved_sources.set(attach_h, attach_path)
+  first.s3_known_prepare(ws, tk, fp)
+  let empty = station_replica::S3KnownListing::new(station_replica::s3_known_base(prefix, enc_key, ws, origin))
+  wdr_assert(empty.take_page(wdr_list_xml([], "")) == Ok(None), "empty bucket lists whole")
+  wdr_assert(first.s3_known_apply(ws, tk, first.s3_known_epoch(ws, tk), empty), "empty listing taken")
+  let q1 = run_plan(first, first.s3_known_file_tag_key(ws, tk, wdr_known_key_hex))
+  let sent_keys = wdr_bucket_keys_of(q1, enc_key, ws, origin, prefix)
+  // file, batch, partial head, 2 transcripts, head
+  wdr_assert(sent_keys.length() == 6, "first run sends everything: " + sent_keys.length().to_string())
+
+  // 2. The station restarts: a fresh runner lists the bucket (two pages, keys as the first run PUT them).
+  let second = ReplicaDaemonRunner::new()
+  second.resolved_sources.set(attach_h, attach_path)
+  second.s3_known_prepare(ws, tk, fp)
+  wdr_assert(second.s3_known_wants_list(ws, tk, 0L), "restart lists")
+  let listing = station_replica::S3KnownListing::new(station_replica::s3_known_base(prefix, enc_key, ws, origin))
+  let half = sent_keys.length() / 2
+  let page_a : Array[String] = []
+  let page_b : Array[String] = []
+  for i in 0..<sent_keys.length() {
+    if i < half { page_a.push(sent_keys[i]) } else { page_b.push(sent_keys[i]) }
+  }
+  wdr_assert(listing.take_page(wdr_list_xml(page_a, "tok/1+=&")) == Ok(Some("tok/1+=&")), "page 1 continues")
+  wdr_assert(listing.take_page(wdr_list_xml(page_b, "")) == Ok(None), "page 2 ends")
+  wdr_assert(listing.file_tags.length() == 3 && listing.batches.length() == 1, "3 files + 1 batch listed (heads not)")
+  wdr_assert(second.s3_known_apply(ws, tk, second.s3_known_epoch(ws, tk), listing), "listing taken")
+  let q2 = run_plan(second, second.s3_known_file_tag_key(ws, tk, wdr_known_key_hex))
+  wdr_assert(q2.partial_head_bytes is None, "nothing lacking: no partial head")
+  let items2 = wdr_item_keys(q2)
+  wdr_assert(items2 == ["head:" + gen], "restart sends only the head, no batch or file again: " + items2.length().to_string())
+
+  // 3. Some transcripts lacking: only those go, after a partial head naming the listed ones.
+  let third = ReplicaDaemonRunner::new()
+  third.resolved_sources.set(attach_h, attach_path)
+  third.s3_known_prepare(ws, tk, fp)
+  let partial_listing = station_replica::S3KnownListing::new(station_replica::s3_known_base(prefix, enc_key, ws, origin))
+  let tr2_key = prefix + "/" + station_replica::s3_ws_tag(enc_key, ws) + "/" + station_replica::s3_origin_tag(enc_key, origin) +
+  "/files/" + station_replica::s3_file_tag(enc_key, tr2_h) + ".enc"
+  let without_tr2 : Array[String] = []
+  for i in 0..<sent_keys.length() {
+    if sent_keys[i] != tr2_key {
+      without_tr2.push(sent_keys[i])
+    }
+  }
+  wdr_assert(without_tr2.length() == 5, "one transcript missing from the bucket")
+  let _ = partial_listing.take_page(wdr_list_xml(without_tr2, ""))
+  let _ = third.s3_known_apply(ws, tk, third.s3_known_epoch(ws, tk), partial_listing)
+  let q3 = run_plan(third, third.s3_known_file_tag_key(ws, tk, wdr_known_key_hex))
+  let ph = match q3.partial_head_bytes {
+    Some(b) => b.to_string()
+    None => panic("partial head expected while a transcript is lacking")
+  }
+  wdr_assert(wdr_contains(ph, tr_h) && !wdr_contains(ph, tr2_h), "partial head names the listed transcript only")
+  let items3 = wdr_item_keys(q3)
+  wdr_assert(items3 == ["partial_head:" + gen, "file:" + tr2_h, "head:" + gen], "only the lacking transcript goes")
+
+  // 4. Fail-safe: a failed listing (nothing applied), or a peer target, sends everything again.
+  let fourth = ReplicaDaemonRunner::new()
+  fourth.resolved_sources.set(attach_h, attach_path)
+  fourth.s3_known_prepare(ws, tk, fp)
+  fourth.s3_known_list_failed(ws, tk, fourth.s3_known_epoch(ws, tk), "S3 ListObjectsV2 answered no ListBucketResult", 0L)
+  wdr_assert(fourth.s3_known_file_tag_key(ws, tk, wdr_known_key_hex) is None, "no tag key without listed files")
+  wdr_assert(wdr_item_keys(run_plan(fourth, None)).length() == 6, "failed listing: everything is sent")
+
+  // 5. A listing under another encryption key's tags marks nothing held (tags are keyed).
+  let fifth = ReplicaDaemonRunner::new()
+  fifth.resolved_sources.set(attach_h, attach_path)
+  fifth.s3_known_prepare(ws, tk, fp)
+  let other_key = wdr_hex_to_bytes("f" + wdr_known_key_hex.slice(1, 64))
+  let foreign = station_replica::S3KnownListing::new(station_replica::s3_known_base(prefix, enc_key, ws, origin))
+  let ftags : Array[String] = []
+  let fhs = [attach_h, tr_h, tr2_h]
+  for fi in 0..<fhs.length() {
+    let h = fhs[fi]
+    ftags.push(prefix + "/" + station_replica::s3_ws_tag(enc_key, ws) + "/" + station_replica::s3_origin_tag(enc_key, origin) +
+      "/files/" + station_replica::s3_file_tag(other_key, h) + ".enc")
+  }
+  let _ = foreign.take_page(wdr_list_xml(ftags, ""))
+  wdr_assert(foreign.file_tags.length() == 3, "foreign tags are hash-shaped")
+  let _ = fifth.s3_known_apply(ws, tk, fifth.s3_known_epoch(ws, tk), foreign)
+  let items5 = wdr_item_keys(run_plan(fifth, fifth.s3_known_file_tag_key(ws, tk, wdr_known_key_hex)))
+  wdr_assert(items5.length() == 6, "no file skipped on a tag of another key")
+
+  // 6. A malformed tag key fails the plan (retried) rather than skipping anything.
+  let sixth = ReplicaDaemonRunner::new()
+  let raw6 = sixth.head_json_str_for(ws, hk, head)
+  let args6 = sixth.build_plan_upload_args(ws, tk, head, raw6, true, file_tag_key=Some("zz"))
+  let done6 = ReplicaBulkWorker::new("/data", "/").run_with(
+    station_pool::Job::{ id: 6L, op: "plan_upload", args: args6, deadline_ms: 0L, cancel: AtomicInt::new(0) },
+    read_m_none,
+    stat_f,
+  )
+  wdr_assert(!done6.ok, "invalid fileTagKey fails the plan")
+}
+
+test "whole_daemon_replica: W3-E R2 a whole relisting replaces Known, a capped one adds, handover releases" {
+  let ws = "ws_relist"
+  let tk = "s3:backup"
+  let fp = station_replica::s3_known_fingerprint(wdr_known_target("https://s3.example.test", true, "a"))
+  let r = ReplicaDaemonRunner::new()
+  r.s3_known_prepare(ws, tk, fp)
+  let ts = match r.targets.get(ws + "\u{0000}" + tk) {
+    Some(t) => t
+    None => panic("no target state")
+  }
+  let tag_a = "aa" + wdr_zeros(62)
+  let tag_b = "bb" + wdr_zeros(62)
+  let first = station_replica::S3KnownListing::new("w/o/")
+  first.file_tags.push(tag_a)
+  first.batches.push("g-00000001/b1")
+  wdr_assert(r.s3_known_apply(ws, tk, r.s3_known_epoch(ws, tk), first), "first listing")
+  r.record_uploaded_object(ws, tk, "file:" + "cc" + wdr_zeros(62))
+  ts.worker_synced = true
+
+  // The bucket was cleaned from outside: a whole relisting (after a failure) shows only tag_b.
+  r.s3_known_after_failure(ws, tk)
+  wdr_assert(r.s3_known_wants_list(ws, tk, 0L), "relist wanted")
+  let whole = station_replica::S3KnownListing::new("w/o/")
+  whole.file_tags.push(tag_b)
+  wdr_assert(!whole.capped, "whole listing")
+  wdr_assert(r.s3_known_apply(ws, tk, r.s3_known_epoch(ws, tk), whole), "whole relisting")
+  wdr_assert(!ts.uploaded_objects.contains("ftag:" + tag_a), "a file gone from the bucket is no longer held")
+  wdr_assert(!ts.uploaded_objects.contains("batch:g-00000001/b1"), "a batch gone from the bucket is no longer held")
+  wdr_assert(!ts.uploaded_objects.contains("file:" + "cc" + wdr_zeros(62)), "what this run sent but the bucket lost goes again")
+  wdr_assert(ts.uploaded_objects.contains("ftag:" + tag_b) && ts.uploaded_objects.length() == 1, "Known is the bucket now")
+  wdr_assert(!ts.worker_synced && ts.known_tags == 1, "worker resynced from the new Known")
+
+  // A capped relisting saw part of the bucket only: it adds, never drops.
+  r.s3_known_after_failure(ws, tk)
+  let capped = station_replica::S3KnownListing::new("w/o/")
+  capped.file_tags.push(tag_a)
+  capped.capped = true
+  wdr_assert(r.s3_known_apply(ws, tk, r.s3_known_epoch(ws, tk), capped), "capped relisting")
+  wdr_assert(ts.uploaded_objects.contains("ftag:" + tag_a) && ts.uploaded_objects.contains("ftag:" + tag_b), "capped keeps the union")
+  wdr_assert(ts.known_tags == 2, "two tags known")
+
+  // A handover during a listing lets the target go: no error, no backoff, listed again later.
+  wdr_assert(r.try_claim_target(ws, tk, "h9", false, 0L), "claim")
+  r.release_target_for_handover(ws, tk, true)
+  wdr_assert(!ts.busy && !ts.known_listed, "released, listing forgotten")
+  wdr_assert(ts.last_error is None && ts.tries == 0 && ts.next_retry_ms == 0L, "no error or backoff for a handover")
+  wdr_assert(r.try_claim_target(ws, tk, "h9", false, 0L), "claimable again at once")
+  r.release_target_for_handover(ws, tk, false)
+  wdr_assert(!ts.busy && !ts.known_listed, "plan release keeps listing state")
+
+  // Steps: a handover halts a listing whatever its page said; else pages go on or end.
+  wdr_assert(replica_s3_list_next(true, Ok(Some("t"))) is ReplicaS3ListNext::Halt, "halt instead of the next page")
+  wdr_assert(replica_s3_list_next(true, Ok(None)) is ReplicaS3ListNext::Halt, "halt instead of the level")
+  wdr_assert(replica_s3_list_next(true, Err("x")) is ReplicaS3ListNext::Halt, "halt instead of a failure")
+  wdr_assert(replica_s3_list_next(false, Ok(Some("t"))) is ReplicaS3ListNext::Page(_), "next page")
+  wdr_assert(replica_s3_list_next(false, Ok(None)) is ReplicaS3ListNext::Done, "done")
+  wdr_assert(replica_s3_list_next(false, Err("x")) is ReplicaS3ListNext::Failed(_), "failed")
+  wdr_assert(!replica_s3_level_may_start(true) && replica_s3_level_may_start(false), "no level starts in a handover")
 }
