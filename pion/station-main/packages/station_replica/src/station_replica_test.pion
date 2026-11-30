@@ -2124,3 +2124,70 @@ test "W2-C': sort_strings O(N log N) sorts 20,000 64-byte SHA256 hashes determin
     assert(str_cmp(sorted[i - 1], sorted[i]) <= 0)
   }
 }
+
+test "MoveScheduler::plan prunes dangling needs omitted by owning module and stop_turn records stopped_by" {
+  let accounts_mod = MoveModule::{
+    id: "accounts",
+    needs: [],
+    plan: fn(_ws, _to) { Ok([]) },
+    move_item: fn(_it, _to, _sf) { Ok(()) },
+    back_item: fn(_it, _from, _sf) { Ok(()) },
+    state: fn(_it) { MoveItemStateKind::Here },
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_ns) { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let chats_mod = MoveModule::{
+    id: "chats",
+    needs: ["accounts"],
+    plan: fn(_ws, _to) {
+      Ok([
+        MoveItem::{
+          module_id: "chats",
+          id: "c1",
+          label: "Chat 1",
+          needs: [MoveNeed::{ module_id: "accounts", id: "share:third-party" }],
+          cannot: None,
+          again: false,
+          size: None,
+          leaves: None,
+        },
+      ])
+    },
+    move_item: fn(_it, _to, _sf) { Ok(()) },
+    back_item: fn(_it, _from, _sf) { Ok(()) },
+    state: fn(_it) { MoveItemStateKind::Here },
+    usable_here: fn(_it) { false },
+    usable_there: fn(_it) { false },
+    can_lend: fn(_it) { false },
+    lend: fn(_it, _to, _fw) { Ok(()) },
+    left: fn(_ns) { Ok(()) },
+    has_stop: true,
+    stop_item: fn(_it, _w) { Ok(()) },
+    resume_item: fn(_it) { Ok(()) },
+    abandon: fn() { () },
+  }
+  let sched = match MoveScheduler::new([accounts_mod, chats_mod]) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let plan = match sched.plan("ws1", "st2") {
+    Ok(p) => p
+    Err(e) => panic(e)
+  }
+  assert(plan.items.length() == 1)
+  assert(plan.items[0].item.id == "c1")
+  assert(plan.items[0].item.needs.length() == 0)
+  sched.stop_turn(Some("owner@example.com"))
+  assert(sched.stopping)
+  match sched.stopped_by {
+    Some(by) => assert(by == "owner@example.com")
+    None => assert(false)
+  }
+}

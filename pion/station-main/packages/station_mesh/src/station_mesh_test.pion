@@ -1088,3 +1088,12 @@ test "peer_error_may_have_run distinguishes post-write ambiguous errors from pre
   assert(!peer_error_may_have_run(PeerError::NoBytes("chunks only"), true))
   assert(!peer_error_may_have_run(PeerError::NotReady("mesh not ready"), true))
 }
+
+test "encode_peer_answer_timeout marks transport read timeout separately from business refusals" {
+  let v2 = encode_peer_answer_timeout("peer request timed out", true).to_string()
+  assert(v2.contains("\"error\":\"peer request timed out\""))
+  assert(v2.contains("\"timeout\":true"))
+  let v1 = encode_peer_answer_timeout("peer request timed out", false).to_string()
+  assert(v1.contains("\"error\":\"peer request timed out\""))
+  assert(v1.contains("\"timeout\":true"))
+}
