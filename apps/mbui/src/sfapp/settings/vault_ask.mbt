@@ -122,12 +122,6 @@ fn describe_about_lines(ask : Asked) -> Array[Array[@ui.Run]] {
 let ask_describe_words : @ui.TextStyle = @ui.text_style(size=Ui, leading=L5, color=Fg, w=Full)
 
 ///|
-/// A part of what renaming changes, apart from what is over it by room alone (no ground of its own: the card's one edge
-/// for all its words): what it is (名称, 说明), quiet, over its lines.
-// kept across runs: a value (no field of it changes)
-let ask_describe_part : @ui.Style = @ui.css("w=Full gap=S0_5 pt=S3")
-
-///|
 /// A secret to keep that the person types in here (`save.typed`: the agent has none): its kind, and the account the
 /// agent named (empty: a login's is asked for too).
 #derive(Eq)

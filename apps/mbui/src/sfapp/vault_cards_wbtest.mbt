@@ -202,9 +202,10 @@ test "a request's card is whole with its post: its answer the core's with it, no
   }
   let t = ask_card(src)
   t.draw()
-  for w in ["使用 GitHub token", "允许", "拒绝", "本对话内"] {
+  for w in ["使用 GitHub token", "允许", "本对话内"] {
     assert_true(t.find(w) is Some(_), msg=w)
   }
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="top-right dismiss button 拒绝")
   assert_true(!asked.contains("vaults"), msg="the vaults topic asked: \{Repr(asked)}")
 }
 
@@ -215,9 +216,10 @@ test "a request to use a secret: its title and command, 允许 for the chat (the
   let src = vault_src(["r1"], true, calls)
   let t = ask_card(src)
   t.draw()
-  for w in ["使用 GitHub token", "gh run rerun 1846 --failed", "允许", "拒绝", "本对话内"] {
+  for w in ["使用 GitHub token", "gh run rerun 1846 --failed", "允许", "本对话内"] {
     assert_true(t.find(w) is Some(_), msg=w)
   }
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="top-right dismiss button 拒绝")
   // nothing out of the ordinary: no risk said
   assert_true(t.find("可读取明文") is None)
   t.tap_text("允许")
@@ -257,9 +259,10 @@ test "a request to keep a secret: 存入 or 不存, kept as once; its kind and a
   let src = vault_src(["r1"], true, calls, save=true)
   let t = ask_card(src, save=true)
   t.draw()
-  for w in ["存入密码 测试服务登录", "demo-user", "存入", "不存"] {
+  for w in ["存入密码", "测试服务登录", "demo-user", "存入"] {
     assert_true(t.find(w) is Some(_), msg=w)
   }
+  assert_true(t.query(Button, label="不存") is Some(_), msg="top-right dismiss button 不存")
   assert_true(t.find("本对话内") is None)
   // (the button: the last words with 存入 in them, the title says it too)
   let (x, y) = t.find_last("存入").unwrap()
@@ -275,9 +278,10 @@ test "a secret the person types in: its field over 存入, which waits for somet
   let src = vault_src(["r1"], true, calls, save=true)
   let t = ask_card(src, typed="token")
   t.draw()
-  for w in ["存入Token OpenCode Go", "粘贴 Token", "不存"] {
+  for w in ["存入Token", "OpenCode Go", "粘贴 Token"] {
     assert_true(t.find(w) is Some(_), msg=w)
   }
+  assert_true(t.query(Button, label="不存") is Some(_), msg="top-right dismiss button 不存")
   // (the button: the last words with 存入 in them, the title says it too)
   let (x, y) = t.find_last("存入").unwrap()
   t.tap(x, y)
@@ -301,7 +305,8 @@ test "a file the person picks: 选择文件 over 存入, which waits for one; pi
   let src = vault_src(["r1"], true, calls, save=true)
   let t = ask_card(src, typed="file")
   t.draw()
-  assert_true(t.find("存入文件 OpenCode Go") is Some(_))
+  assert_true(t.find("存入文件") is Some(_))
+  assert_true(t.find("OpenCode Go") is Some(_))
   let (x, y) = t.find_last("存入").unwrap()
   t.tap(x, y)
   t.draw()
@@ -704,9 +709,10 @@ test "a request to rename an item: what changes a part each, 确认修改 writes
   open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   t.run_for(@ui.move_most_ms)
-  for w in ["修改密钥的名称与说明", "名称", "说明", "确认修改", "保持不变"] {
+  for w in ["修改密钥的名称与说明", "名称", "说明", "确认修改"] {
     assert_true(vt_seen(t, w) is Some(_), msg="\{w}: \{Repr(t.words().filter(fn(x) { x.5 > 0.0 }).map(fn(x) { x.0 }))}")
   }
+  assert_true(t.query(Button, label="保持不变") is Some(_), msg="top-right dismiss button 保持不变")
   // (what it would be told apart from what it was: under 名字, over 说明)
   guard vt_seen(t, "名称") is Some(n) && vt_seen(t, "说明") is Some(a) else { fail("parts") }
   assert_true(n.1 < a.1, msg="名称 over 说明")
@@ -737,9 +743,10 @@ test "a request to delete an item: 删除密钥 and its name, 删除 deletes it"
   open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
   t.run_for(@ui.move_most_ms)
-  for w in ["删除密钥 办公室 Mac 主机管理员登录", "删除", "保留"] {
+  for w in ["删除密钥 办公室 Mac 主机管理员登录", "删除"] {
     assert_true(vt_seen(t, w) is Some(_), msg="\{w}: \{Repr(t.words().filter(fn(x) { x.5 > 0.0 }).map(fn(x) { x.0 }))}")
   }
+  assert_true(t.query(Button, label="保留") is Some(_), msg="top-right dismiss button 保留")
   assert_true(vt_seen(t, "允许") is None, msg="a use's answer in its place")
   let card_faults = t.audit().filter(fn(f) { f.contains("删除") || f.contains("保留") || f.contains("办公室") })
   assert_eq(card_faults, [])
@@ -926,9 +933,10 @@ test "cross-workspace browse card renders pending, empty, granted, and denied st
   let calls : Array[String] = []
   let t = browse_ask_card(vault_src(["r-browse"], true, calls), hint="个人", workspaces=2, items=3)
   t.draw()
-  for w in ["查看 个人 等工作区的个人密钥列表", "仅共享名称与说明给本对话，不含明文；使用仍需逐次批准", "已选 2 个工作区，共 3 条个人密钥", "允许查看", "拒绝", "选择范围"] {
+  for w in ["查看 个人 等工作区的个人密钥列表", "仅共享名称与说明给本对话，不含明文；使用仍需逐次批准", "已选 2 个工作区，共 3 条个人密钥", "允许查看", "选择范围"] {
     assert_true(t.find(w) is Some(_), msg="pending: " + w)
   }
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="pending top-right dismiss button 拒绝")
   t.tap_text("允许查看")
   t.draw()
   assert_eq(vt_vault_calls(calls), ["vault.approve {\"workspace\":\"ws1\",\"request\":\"r-browse\",\"scope\":\"once\"}"])
@@ -941,7 +949,7 @@ test "cross-workspace browse card renders pending, empty, granted, and denied st
   assert_true(te.find("其它工作区暂无可共享的个人密钥") is Some(_))
   assert_true(te.find("允许查看") is None)
   assert_true(te.find("选择范围") is None)
-  te.tap_text("拒绝")
+  te.click(Button, label="拒绝")
   te.draw()
   assert_eq(vt_vault_calls(empty_calls), ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r-browse\"}"])
 
@@ -1057,11 +1065,11 @@ test "a secret_save request on an untrusted device (noKey) guides to Vault autho
   t.draw()
   assert_true(t.find("这台设备未获授权") is Some(_))
   assert_true(t.find("前往授权") is Some(_))
-  assert_true(t.find("不存") is Some(_))
+  assert_true(t.query(Button, label="不存") is Some(_), msg="top-right dismiss button 不存")
   assert_true(t.find("开启密钥库") is None)
   let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt") })
   assert_true(faults.is_empty(), msg="save noKey audit: " + faults.join(" | "))
-  t.tap_text("不存")
+  t.click(Button, label="不存")
   t.draw()
   assert_eq(calls, ["vault.deny {\"workspace\":\"ws1\",\"request\":\"r1\"}"])
   t.tap_text("前往授权")

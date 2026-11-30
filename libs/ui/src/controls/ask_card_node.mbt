@@ -27,6 +27,31 @@ pub fn ask_card_node(
 }
 
 ///|
+/// A single-layer iOS 27 Liquid Glass approval card shell in `parent`: optical liquid glass
+/// (`glass_menu()`) with outside elevation shadow (`glass_control_shadow()`), clipped to `card_corner`,
+/// and a crisp 0.5pt hairline fallback under `MBUI_GLASS=solid`. `body` lays out its own inner zones.
+#callsite(autofill(loc))
+pub fn ask_glass_card_node(
+  parent : @view.View,
+  body : (@view.View) -> Unit,
+  loc~ : SourceLoc,
+) -> @view.View {
+  parent.box(made_for=loc, fn(k) {
+    @glass.liquid_panel_surface_decorate(
+      k,
+      radius=card_corner,
+      solid=fn() { theme().p.card },
+      shadow=glass_control_shadow,
+      solid_edge=fn() { (0.5, alpha(theme().p.text, 0.14)) },
+      clips=true,
+    )
+    |> ignore
+    corner_card_node(k, fn() { card_corner }, inset=fn() { card_pad })
+    body(k)
+  })
+}
+
+///|
 /// An ask's `title` and under it the one line the answer turns on (`note`; none while it says none), 12 and quiet, in
 /// `parent` (ask_words', as nodes), as they say it now. The node.
 #callsite(autofill(loc))
@@ -100,6 +125,14 @@ pub fn foot_chooser_node(
 /// between them. Said of a line in a row (style_node's `in_row`: what holds it, as wide as the card's words).
 pub fn ask_foot_chosen_end() -> @ui.Style {
   ask_foot.then(foot_reach(button_height(), end=chooser_h)).then(ask_foot_across)
+}
+
+///|
+/// Same as `ask_foot_chosen_end`, for a card whose foot tray already has `card_foot_in(button_height())`
+/// concentric padding: adds only the right inset difference so the trailing `foot_chooser_node` stays concentric.
+pub fn ask_tray_chosen_end() -> @ui.Style {
+  let end_in = card_foot_in(chooser_h) - card_foot_in(button_height())
+  ask_foot.then(ask_foot_across).then(@ui.style(pr=room_of(end_in)))
 }
 
 ///|
