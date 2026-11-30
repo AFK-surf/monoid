@@ -188,6 +188,9 @@ async function asBefore(chains: PersonChains, call: PeerCall, peer: string, ws: 
   }
 }
 
+/// Maximum concurrent person-log/body sync RPCs fanned out to tasks-only rigs in moved workspaces.
+export const RIG_SYNC_CONCURRENCY = 8;
+
 /// Whenever a chain kept here moves, a body comes, or a roster comes, each station of each workspace this one is in is brought level
 /// with it in the logs heard there; one that could not be (offline, the line between them down) is tried again,
 /// sooner at first, until it is.
@@ -196,13 +199,16 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
   // and how many it keeps); one being brought level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
   const going = new Set<string>();
+  const goingRigs = new Set<string>();
   const retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
   let stopped = false;
-  const bring = (peer: string, ws: string, heads: string) => {
+  const bring = (peer: string, ws: string, heads: string, isRig = false) => {
     const key = `${ws}|${peer}`;
     const retry = retries.get(key);
     if (level.get(key) === heads || going.has(key) || (retry !== undefined && !retry.due)) return;
+    if (isRig && goingRigs.size >= RIG_SYNC_CONCURRENCY) return;
     going.add(key);
+    if (isRig) goingRigs.add(key);
     personSyncWith(chains, call, peer, ws).then(() => bodiesSyncWith(cloud, call, peer, ws)).then(
       () => {
         // (what it had heard as this began: what it took meanwhile brings it again)
@@ -222,6 +228,7 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
       },
     ).finally(() => {
       going.delete(key);
+      goingRigs.delete(key);
       if (!stopped) look();
     });
   };
@@ -237,7 +244,7 @@ export function followPersons(cloud: Cloud, chains: PersonChains, call: PeerCall
       // its state is made of, which no station of the roster brings it otherwise; lock-sync.ts brings it the chain).
       // (signed for as `givenTo` reads it: `rigs` filters by that only while the lock is on, and a moved workspace
       // turned off reads none)
-      if (cloud.chain(w)?.state?.moved !== undefined) for (const r of cloud.rigsNamed(m.workspace)) if (cloud.rigVouched?.(m.workspace, r) === true) bring(r.id, m.workspace, heads);
+      if (cloud.chain(w)?.state?.moved !== undefined) for (const r of cloud.rigsNamed(m.workspace)) if (cloud.rigVouched?.(m.workspace, r) === true) bring(r.id, m.workspace, heads, true);
     }
   };
   look();

@@ -137,6 +137,22 @@ export const GETS_MAX = 200;
 /// unanswered: not as offline, which it does not know (2026-11-14: one up and updating itself, asked by a station whose
 /// relay was at 8 s, was listed offline and its person told so).
 export const LIST_WAIT_MS = 2000;
+/// Maximum concurrent `describe` RPCs fanned out to tasks-only rigs during `station_list` / sandbox discovery.
+export const LIST_RIG_CONCURRENCY = 16;
+
+async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
 /// station_list {station} waits this long for the one station asked before it says it did not answer.
 export const LIST_ALONE_WAIT_MS = 10_000;
 /// A station asked how busy it is (`describe`'s `load`) says it does not know when measuring takes longer than this.
@@ -1111,19 +1127,22 @@ export class Remote {
       return [];
     }
     const own = this.ownId();
-    const peers = [roster?.stations, roster?.rigs].flatMap((list) => (Array.isArray(list) ? list : []));
+    const fullPeers = Array.isArray(roster?.stations) ? (roster.stations as Json[]) : [];
+    const rigPeers = Array.isArray(roster?.rigs) ? (roster.rigs as Json[]) : [];
     const found: RemoteSandboxEntry[] = [];
-    await Promise.all(
-      peers.map(async (entry: Json) => {
-        const id = text(entry, "id");
-        if (id === "" || id === own) return;
-        const got = await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
-        if (got !== null && "ok" in got) {
-          this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);
-          found.push(...this.advertisedSandboxes(id, text(entry, "name") || id, got.ok));
-        }
-      }),
-    );
+    const probe = async (entry: Json) => {
+      const id = text(entry, "id");
+      if (id === "" || id === own) return;
+      const got = await this.bounded(this.ask(id, { method: "describe", workspace }), LIST_WAIT_MS);
+      if (got !== null && "ok" in got) {
+        this.recordRescueFromDescribe(id, text(entry, "name") || id, workspace, got.ok);
+        found.push(...this.advertisedSandboxes(id, text(entry, "name") || id, got.ok));
+      }
+    };
+    await Promise.all([
+      Promise.all(fullPeers.map(probe)),
+      mapBounded(rigPeers, LIST_RIG_CONCURRENCY, probe),
+    ]);
     this.remoteSandboxesCache.set(workspace, { at: this.store.now(), entries: found });
     return found;
   }
@@ -1154,11 +1173,13 @@ export class Remote {
       }),
     );
     // Its stations that only run tasks (rigs: rigs/module.ts says whose each is and who may use it) after the whole
-    // ones, in the same list, `mode: "tasks"`: asked the same way, at once.
+    // ones, in the same list, `mode: "tasks"`: probed with bounded concurrency so large rig rosters do not flood dials.
     const rigs = Array.isArray(roster?.rigs) ? (roster.rigs as Json[]) : [];
     const said = this.rigs;
-    const listedRigs = rigs.length === 0 || said === null ? [] : await Promise.all(
-      rigs.map(async (rig: Json) => {
+    const listedRigs = rigs.length === 0 || said === null ? [] : await mapBounded(
+      rigs,
+      LIST_RIG_CONCURRENCY,
+      async (rig: Json) => {
         const entry = { id: text(rig, "id"), name: text(rig, "name") };
         const got = await this.bounded(this.ask(entry.id, { method: "describe", workspace }), LIST_WAIT_MS);
         const described = got !== null && "ok" in got ? got.ok : null;
@@ -1166,7 +1187,7 @@ export class Remote {
           remoteSandboxes.push(...this.advertisedSandboxes(entry.id, entry.name || entry.id, described));
         }
         return { ...entry, ...(await said(workspace, session, rig, described)), ...heard(got, field(rig, "version")) };
-      }),
+      },
     );
     this.remoteSandboxesCache.set(workspace, { at: this.store.now(), entries: remoteSandboxes });
     // Its sandboxes too (agents/sandbox.ts), by `sandbox:<name>`: nothing to ask, they are this station's;

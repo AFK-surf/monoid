@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../client/limits.ts";
 import { harness } from "./harness.ts";
+import { signer } from "./lock-signer.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 type As = ReturnType<Harness["as"]>;
@@ -487,6 +488,82 @@ test("full stations and rigs count against separate caps across enrollment, join
     // Admin workspace view reports both caps.
     const adminWs = (((await (await h.as(aliceTokens, "admin")("GET", "/v1/admin/workspaces")).json()) as any).workspaces as any[]).find((w) => w.id === home);
     assert.deepEqual([adminWs.station_seats, adminWs.rig_seats, adminWs.stations.length, adminWs.rigs.length], [STATIONS_PER_WORKSPACE, RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE, RIGS_PER_WORKSPACE]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("setStationMode refuses demoting a locked home workspace when the successor full workspace is unlocked", async () => {
+  const h = await harness();
+  try {
+    const alice = h.as(await h.login("alice"));
+    const wsA = ((await (await alice("POST", "/v1/workspaces", { name: "LockedHome" })).json()) as any).id as string;
+    const wsB = ((await (await alice("POST", "/v1/workspaces", { name: "UnlockedJoined" })).json()) as any).id as string;
+
+    const keeper = await key(), multi = await key();
+    for (const [ws, st, name] of [[wsA, keeper, "keeper"], [wsA, multi, "multi-a"]] as const) {
+      const tok = ((await (await alice("POST", `/v1/workspaces/${ws}/enrollments`, { name })).json()) as any).token as string;
+      assert.equal((await enroll(h, st, tok)).status, 200);
+    }
+    // Join wsB while wsA is still unlocked, then turn on wsA's lock.
+    const joinTok = ((await (await alice("POST", `/v1/workspaces/${wsB}/enrollments`, { name: "multi-b" })).json()) as any).token as string;
+    assert.equal((await enroll(h, multi, joinTok, {}, true)).status, 200);
+    assert.equal((await alice("POST", `/v1/workspaces/${wsA}/lock`, { entries: [await signer("alice").genesis(wsA)] })).status, 200);
+
+    // Demoting wsA (locked home) to tasks would promote wsB (unlocked) to home -> refused with 409 locked_workspace.
+    const refused = await alice("PATCH", `/v1/workspaces/${wsA}/stations/${multi.id}`, { mode: "tasks" });
+    assert.deepEqual([refused.status, await refused.json()], [409, { error: "locked_workspace" }]);
+
+    // Once wsB is also locked, demoting wsA succeeds and promotes wsB to home.
+    assert.equal((await alice("POST", `/v1/workspaces/${wsB}/lock`, { entries: [await signer("alice").genesis(wsB)] })).status, 200);
+    assert.equal((await alice("PATCH", `/v1/workspaces/${wsA}/stations/${multi.id}`, { mode: "tasks" })).status, 200);
+    const conn = await connect(h, multi);
+    const frame = await conn.state();
+    assert.equal(frame.workspace, wsB);
+    assert.equal(frame.workspaces?.find((w: any) => w.workspace === wsA)?.rig?.owner !== undefined, true);
+  } finally {
+    await h.close();
+  }
+});
+
+test("rig enroll, rename, and remove notify full stations without broadcasting no-op state frames to unrelated rigs", async () => {
+  const h = await harness();
+  try {
+    const alice = h.as(await h.login("alice"));
+    const home = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
+
+    const full = await key(), rigA = await key(), rigB = await key();
+    const fullTok = ((await (await alice("POST", `/v1/workspaces/${home}/enrollments`, { name: "host" })).json()) as any).token as string;
+    assert.equal((await enroll(h, full, fullTok)).status, 200);
+    const rigATok = ((await (await alice("POST", `/v1/workspaces/${home}/rigs/enrollments`, { name: "rig-a" })).json()) as any).token as string;
+    assert.equal((await enroll(h, rigA, rigATok, { rig: true })).status, 200);
+
+    const fullConn = await connect(h, full);
+    const rigAConn = await connect(h, rigA);
+    assert.ok(await fullConn.state());
+    assert.ok(await rigAConn.state());
+
+    // Enrolling rigB notifies full station, NOT unrelated rigA.
+    const rigBTok = ((await (await alice("POST", `/v1/workspaces/${home}/rigs/enrollments`, { name: "rig-b" })).json()) as any).token as string;
+    assert.equal((await enroll(h, rigB, rigBTok, { rig: true })).status, 200);
+    const fullAfterAdd = await fullConn.state();
+    assert.deepEqual(fullAfterAdd.rigs.map((r: any) => r.id), [rigA.id, rigB.id]);
+    assert.equal(await rigAConn.state(), undefined, "unrelated rigA gets no state frame when rigB enrolls");
+
+    const rigBConn = await connect(h, rigB);
+    assert.ok(await rigBConn.state());
+
+    // Renaming rigB notifies full station and rigB itself, NOT unrelated rigA.
+    assert.equal((await alice("PATCH", `/v1/workspaces/${home}/stations/${rigB.id}`, { name: "rig-b-new" })).status, 200);
+    assert.equal((await fullConn.state()).rigs.find((r: any) => r.id === rigB.id)?.name, "rig-b-new");
+    assert.equal((await rigBConn.state()).name, "rig-b-new");
+    assert.equal(await rigAConn.state(), undefined, "unrelated rigA gets no state frame when rigB renames");
+
+    // Removing rigB notifies full station and disconnects rigB, NOT unrelated rigA.
+    assert.equal((await alice("DELETE", `/v1/workspaces/${home}/stations/${rigB.id}`)).status, 200);
+    assert.deepEqual((await fullConn.state()).rigs.map((r: any) => r.id), [rigA.id]);
+    assert.equal(await rigBConn.closed, 4004);
+    assert.equal(await rigAConn.state(), undefined, "unrelated rigA gets no state frame when rigB is removed");
   } finally {
     await h.close();
   }

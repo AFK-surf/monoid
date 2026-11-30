@@ -744,6 +744,7 @@ pub fn apply_frame(
     let cleared_rig_ws : Array[String] = []
     let skipped_rig_ws : Array[String] = []
     let mut committed_home_roster = false
+    let mut wrong_home = false
     match store.state {
       Some(st) => {
         // Save existing local RigSelf per workspace
@@ -762,7 +763,7 @@ pub fn apply_frame(
           }
           wi = wi + 1
         }
-        let wrong_home = locked && match body_ws {
+        wrong_home = locked && match body_ws {
           Some(w) => w != st.workspace && !took
           None => false
         }
@@ -772,13 +773,15 @@ pub fn apply_frame(
             None => ()
           }
         }
-        match base_codec::json_get(body, "workspace_name") {
-          Some(base_codec::Json::Str(v)) => st.workspace_name = v
-          _ => ()
-        }
-        match base_codec::json_get(body, "name") {
-          Some(base_codec::Json::Str(v)) => st.name = v
-          _ => ()
+        if !wrong_home {
+          match base_codec::json_get(body, "workspace_name") {
+            Some(base_codec::Json::Str(v)) => st.workspace_name = v
+            _ => ()
+          }
+          match base_codec::json_get(body, "name") {
+            Some(base_codec::Json::Str(v)) => st.name = v
+            _ => ()
+          }
         }
         if !locked {
           match base_codec::json_get(body, "origin") {
@@ -803,14 +806,18 @@ pub fn apply_frame(
           Some(base_codec::Json::Arr(_)) => st.stillfail_relays = Some(json_str_array(base_codec::json_get(body, "stillfail_relays")))
           _ => st.stillfail_relays = None
         }
-        st.ways = parse_ways_said(base_codec::json_get(body, "ways"))
+        if !wrong_home {
+          st.ways = parse_ways_said(base_codec::json_get(body, "ways"))
+        }
         match base_codec::json_get(body, "grant_keys") {
           Some(base_codec::Json::Obj(fs)) => st.grant_keys = base_codec::json_obj(fs)
           _ => ()
         }
-        match parse_revocations_all_valid(base_codec::json_get(body, "revocations")) {
-          Some(revs) => st.revocations = revs
-          None => ()
+        if !wrong_home {
+          match parse_revocations_all_valid(base_codec::json_get(body, "revocations")) {
+            Some(revs) => st.revocations = revs
+            None => ()
+          }
         }
         // Prune expired rig_pending / rig_due / full_pending
         let rp_keys = st.rig_pending.keys()
@@ -853,7 +860,7 @@ pub fn apply_frame(
             while lwi < wss.length() {
               match base_codec::json_get(wss[lwi], "workspace") {
                 Some(base_codec::Json::Str(jws)) => {
-                  if jws != "" {
+                  if jws != "" && (!wrong_home || jws != st.workspace) {
                     listed_by_ws.set(jws, listed_rig_of(base_codec::json_get(wss[lwi], "rig")))
                     raw_rigs_by_ws.set(jws, parse_rigs(base_codec::json_get(wss[lwi], "rigs")))
                   }
@@ -968,7 +975,7 @@ pub fn apply_frame(
         )
         committed_home_roster = true
         // Mode transitions per workspace BEFORE assigning `rigs` (1:1 with `checkMode` in `presence.ts`)
-        if st.workspace != "" && listed_by_ws.contains(st.workspace) {
+        if !wrong_home && st.workspace != "" && listed_by_ws.contains(st.workspace) {
           let listed_rig = match listed_by_ws.get(st.workspace) {
             Some(v) => v
             None => None
@@ -1046,13 +1053,15 @@ pub fn apply_frame(
           cji = cji + 1
         }
         // Assign `rigs` per workspace AFTER mode transitions so `rig -> full` keeps this frame's `rigs`
-        let home_rigs = match raw_rigs_by_ws.get(st.workspace) {
-          Some(rs) => rs
-          None => parse_rigs(base_codec::json_get(body, "rigs"))
-        }
-        st.rigs = match st.rig {
-          None => home_rigs
-          Some(_) => []
+        if !wrong_home {
+          let home_rigs = match raw_rigs_by_ws.get(st.workspace) {
+            Some(rs) => rs
+            None => parse_rigs(base_codec::json_get(body, "rigs"))
+          }
+          st.rigs = match st.rig {
+            None => home_rigs
+            Some(_) => []
+          }
         }
         let mut rji = 0
         while rji < st.joined.length() {
@@ -1102,7 +1111,9 @@ pub fn apply_frame(
     if cleared_rig_ws.length() > 0 && store.rig_memberships(now_f).length() == 0 {
       let _ = (store.fs.remove_file)(rig_grants_path(store.data, sep=store.sep))
     }
-    sync_lock(store, base_codec::json_get(body, "lock"), None, now_f, out)
+    if !wrong_home {
+      sync_lock(store, base_codec::json_get(body, "lock"), None, now_f, out)
+    }
     match base_codec::json_get(body, "workspaces") {
       Some(base_codec::Json::Arr(wss)) => {
         let mut wi = 0

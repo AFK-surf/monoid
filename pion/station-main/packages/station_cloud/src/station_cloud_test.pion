@@ -2146,3 +2146,88 @@ test "FB-85: personal_vault_lock preserves sign_key for same-sub duplicate devic
     None => assert_true(false)
   }
 }
+
+test "apply_frame with wrong_home preserves home metadata, skips rig_due, and skips foreign lock sync" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let mut st = sample_cloud_state("ws_locked_a")
+  st.workspace_name = "LockedA"
+  st.name = "host-a"
+  st.ways = Some(WaysSaid::{ relays: ["https://own.example"], off: [] })
+  st.revocations = [Revocation::{ kind: "sub", id: "old-rev", at: 1700000000L }]
+  st.rigs = [Rig::{ id: test_station3_pub, name: "rig-a", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", version: None }]
+  st.rig_pending.set(
+    "ws_locked_a",
+    RigPendingEntry::{
+      rig: RigSelf::{ owner: "alice", owner_email: "alice@example.com", owner_name: "Alice", person: test_owner_pub },
+      at: 1700000100L,
+    },
+  )
+  let _ = write_state("/d", st, fs)
+  let gen_a = make_genesis_entry("ws_locked_a")
+  let gen_a_h = hash_of_entry(gen_a)
+  let _ = (fs.write_private_text)(
+    lock_path("/d"),
+    form::json_stringify(form::Json::Obj([("entries", form::Json::Arr([gen_a]))])),
+  )
+  let store = CloudStore::open("/d", fs)
+  let frame = base_codec::json_obj([
+    ("type", base_codec::json_str("state")),
+    ("workspace", base_codec::json_str("ws_unlocked_b")),
+    ("workspace_name", base_codec::json_str("UnlockedB")),
+    ("name", base_codec::json_str("host-b")),
+    ("origin", base_codec::json_str("https://evil.example")),
+    ("relay_url", base_codec::json_str("https://relay.example")),
+    ("relay_urls", base_codec::json_arr([base_codec::json_str("https://relay.example")])),
+    ("peers", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(test_station2_pub))])])),
+    ("revocations", base_codec::json_arr([
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("sub")),
+        ("id", base_codec::json_str("foreign-rev")),
+        ("at", base_codec::json_int(1700000100)),
+      ]),
+    ])),
+    ("ways", base_codec::json_obj([
+      ("relays", base_codec::json_arr([base_codec::json_str("https://foreign.example")])),
+      ("off", base_codec::json_arr([])),
+    ])),
+    ("rigs", base_codec::json_arr([])),
+    ("lock", base_codec::json_obj([
+      ("seq", base_codec::json_int(5)),
+      ("hash", base_codec::json_str(test_station2_pub)),
+      ("genesis", base_codec::json_str(test_station3_pub)),
+    ])),
+    ("workspaces", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws_locked_a")),
+        ("workspace_name", base_codec::json_str("LockedA")),
+        ("name", base_codec::json_str("host-a")),
+        ("peers", base_codec::json_arr([])),
+        ("revocations", base_codec::json_arr([])),
+        ("rig", base_codec::json_obj([("owner", base_codec::json_str("alice"))])),
+        ("lock", base_codec::json_obj([
+          ("seq", base_codec::json_int(0)),
+          ("hash", base_codec::json_str(gen_a_h)),
+          ("genesis", base_codec::json_str(gen_a_h)),
+        ])),
+      ]),
+    ])),
+  ])
+  let res = apply_frame(store, frame, 1700000105L)
+  match store.state {
+    Some(cur) => {
+      assert_true(cur.workspace == "ws_locked_a")
+      assert_true(cur.workspace_name == "LockedA")
+      assert_true(cur.name == "host-a")
+      assert_true(cur.revocations.length() == 1 && cur.revocations[0].id == "old-rev")
+      assert_true(cur.rigs.length() == 1 && cur.rigs[0].id == test_station3_pub)
+      assert_true(cur.rig_due.length() == 0)
+      match cur.ways {
+        Some(w) => assert_true(w.relays.length() == 1 && w.relays[0] == "https://own.example")
+        None => assert_true(false)
+      }
+    }
+    None => assert_true(false)
+  }
+  assert_true(res.outbound.length() == 0)
+}

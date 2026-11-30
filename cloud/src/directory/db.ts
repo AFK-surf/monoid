@@ -44,6 +44,11 @@ export class DirectoryDb {
     return this.rows("SELECT station FROM station_members WHERE workspace = ?", workspace).map((r) => r.station as string);
   }
 
+  /** Only the full stations in a workspace (excluding tasks-only rigs, whose state frames carry no `rigs` list). */
+  fullStationsIn(workspace: string): string[] {
+    return this.rows("SELECT station FROM station_members WHERE workspace = ? AND rig IS NULL", workspace).map((r) => r.station as string);
+  }
+
   /** The workspaces a station is in, its home first: the earliest full workspace, or earliest rig workspace if rig-only. */
   memberships(station: string): string[] {
     return this.rows("SELECT workspace FROM station_members WHERE station = ? ORDER BY (rig IS NOT NULL), enrolled_at, rowid", station).map((r) => r.workspace as string);
@@ -119,7 +124,7 @@ export interface DirectoryHost {
   setMayCreate(sub: string, on: boolean): { sub: string; may_create: boolean };
   inviteCodes(): InviteCodeView[];
   keepCounts(force?: boolean): void;
-  changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null): ChangedView | null;
+  changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full"): ChangedView | null;
   view(sub: string, id: string, kept?: ChangedView | null): WorkspaceView;
   removeWorkspace(id: string): void;
   standard(sub: string): boolean;

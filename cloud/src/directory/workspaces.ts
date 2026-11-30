@@ -22,8 +22,9 @@ export class DirectoryWorkspaces {
    * A workspace changed: its members (and `also`) are told, with `workspaces`
    * too when what their lists show changed (a name, a role, a count).
    */
-  changed(workspace: string, list: boolean, also: Iterable<string> = [], only: "lock" | "requests" | null = null): ChangedView | null {
-    for (const station of this.#db.stationsIn(workspace)) this.#host.sendState(station);
+  changed(workspace: string, list: boolean, also: Iterable<string> = [], only: "lock" | "requests" | null = null, stations: "all" | "full" = "all"): ChangedView | null {
+    const targets = stations === "full" ? this.#db.fullStationsIn(workspace) : this.#db.stationsIn(workspace);
+    for (const station of targets) this.#host.sendState(station);
     // (its lock moving on, or its requests to be let in, are nothing the console lists)
     if (only === null) this.#host.adminChanged("workspaces");
     if (only !== null) {
