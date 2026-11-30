@@ -1445,7 +1445,7 @@ fn may_be_bidi_cu(c : Int) -> Bool {
 }
 
 ///|
-/// Whether UTF-16 code unit `c` may satisfy `joining(text, i)` (exact superset covering BMP joining scripts plus
+/// Whether UTF-16 code unit `c` may satisfy `joining(text, i)` (superset covering BMP joining scripts plus
 /// SMP high surrogates 0xD803 for U+10D00..U+10D3F and 0xD804 for U+11000..U+111FF).
 fn may_be_joining_cu(c : Int) -> Bool {
   if c < 0x0600 {
@@ -1592,6 +1592,231 @@ fn Shaped::breaks(self : Shaped, text : String) -> Array[Int] {
   }
   self.brk = brk
   brk
+}
+
+///|
+/// Whether offset `pos` in `text` is unconditionally a UAX #29 extended grapheme cluster boundary independent of
+/// surrounding context (start/end of string or an adjacent `(is_unit_char, is_unit_char)` pair).
+fn is_unconditional_gb(text : String, pos : Int) -> Bool {
+  let n = text.length()
+  if pos <= 0 || pos >= n {
+    pos == 0 || pos == n
+  } else {
+    is_unit_char(text.unsafe_get(pos - 1).to_int()) &&
+    is_unit_char(text.unsafe_get(pos).to_int())
+  }
+}
+
+///|
+/// Append host cluster slice `out[ci..cj)` as a single shaped cluster, compacting `shift`/`trail`/`lead` and
+/// re-interning multi-piece clusters through `key_for`.
+fn emit_merged_cluster(
+  text : String,
+  out : FixedArray[Double],
+  ci : Int,
+  cj : Int,
+  all_cjk : Bool,
+  has_cjk_flags : Bool,
+  out_cjk : Array[Bool],
+  shift : Array[Double],
+  trail : Array[Double],
+  lead : Array[Double],
+  starts : Array[Int],
+  lens : Array[Int],
+  adv : Array[Double],
+  keys : Array[Int],
+  cu : Array[Int],
+  cjk_flags : Array[Bool],
+  key_for : (String, Bool) -> Int,
+) -> Unit {
+  let text_len = text.length()
+  let cst = out[ci * 4].to_int()
+  let is_c = all_cjk || (has_cjk_flags && out_cjk[ci])
+  let dst = starts.length()
+  if !shift.is_empty() {
+    shift[dst] = shift[ci]
+  }
+  if dst < trail.length() {
+    trail[dst] = sparse_at(trail, cj - 1)
+  }
+  if dst < lead.length() {
+    lead[dst] = sparse_at(lead, ci)
+  }
+  let k0 = out[ci * 4 + 3].to_int()
+  if cj - ci >= 2 {
+    let cend = out[(cj - 1) * 4].to_int() + out[(cj - 1) * 4 + 1].to_int()
+    let mut a = 0.0
+    let mut drawn = false
+    for k in ci..<cj {
+      a = a + out[k * 4 + 2]
+      drawn = drawn || out[k * 4 + 3] != -1.0
+    }
+    starts.push(cst)
+    lens.push(cend - cst)
+    adv.push(a)
+    keys.push(
+      if k0 == -2 {
+        -2
+      } else if drawn && !is_nl(text.at(cst).to_int()) {
+        key_for(text.unsafe_substring(start=cst, end=cend), is_c)
+      } else {
+        k0
+      },
+    )
+  } else {
+    starts.push(cst)
+    lens.push(out[ci * 4 + 1].to_int())
+    adv.push(out[ci * 4 + 2])
+    keys.push(k0)
+  }
+  cu.push(if cst < text_len { text.at(cst).to_int() } else { 0 })
+  if has_cjk_flags {
+    cjk_flags.push(is_c)
+  }
+}
+
+///|
+/// Merge host clusters in `out[0..m)` to UAX #29 extended grapheme boundaries when `text` has no joining scripts
+/// (`!simple && !has_joining`). Emits isolated standalone clusters in O(1), runs `@text.graphemes` only on minimal
+/// contiguous non-unit spans bounded on both sides by unconditional UAX #29 boundaries (avoiding whole-string
+/// `FixedArray` allocation and per-cluster `joining()` calls), and caches a single lazy full-text boundary table if
+/// host output has gaps, overlaps, or an unverified non-zero start.
+fn merge_non_joining_clusters(
+  text : String,
+  out : FixedArray[Double],
+  m : Int,
+  all_cjk : Bool,
+  has_cjk_flags : Bool,
+  out_cjk : Array[Bool],
+  shift : Array[Double],
+  trail : Array[Double],
+  lead : Array[Double],
+  starts : Array[Int],
+  lens : Array[Int],
+  adv : Array[Double],
+  keys : Array[Int],
+  cu : Array[Int],
+  cjk_flags : Array[Bool],
+  key_for : (String, Bool) -> Int,
+) -> Unit {
+  let text_len = text.length()
+  let mut full_boundary : FixedArray[Bool]? = None
+  let get_full_boundary = fn() -> FixedArray[Bool] {
+    match full_boundary {
+      Some(b) => b
+      None => {
+        let gb = if m > 1 { Some(@text.graphemes(text)) } else { None }
+        let b = FixedArray::make(text_len + 1, m <= 1)
+        match gb {
+          Some(g) =>
+            for pos in g {
+              b[pos] = true
+            }
+          None => ()
+        }
+        full_boundary = Some(b)
+        b
+      }
+    }
+  }
+  let mut i = 0
+  while i < m {
+    let st = out[i * 4].to_int()
+    let ln = out[i * 4 + 1].to_int()
+    let end = st + ln
+    let isolated_after = if i + 1 == m {
+      true
+    } else {
+      let next_st = out[(i + 1) * 4].to_int()
+      next_st == end &&
+      next_st > 0 &&
+      next_st < text_len &&
+      is_unit_char(text.unsafe_get(next_st - 1).to_int()) &&
+      is_unit_char(text.unsafe_get(next_st).to_int())
+    }
+    if isolated_after {
+      emit_merged_cluster(
+        text, out, i, i + 1, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+        starts, lens, adv, keys, cu, cjk_flags, key_for,
+      )
+      i = i + 1
+      continue
+    }
+    // Find minimal span [i..span_end_c) ending at m or a verified (is_unit_char, is_unit_char) boundary.
+    let mut span_end_c = i + 1
+    let mut prev_end = end
+    let mut mono_span = st >= 0 && ln >= 0 && end <= text_len && is_unconditional_gb(text, st)
+    while span_end_c < m {
+      let cur_st = out[span_end_c * 4].to_int()
+      let cur_ln = out[span_end_c * 4 + 1].to_int()
+      if cur_st == prev_end &&
+        cur_st > 0 &&
+        cur_st < text_len &&
+        is_unit_char(text.unsafe_get(cur_st - 1).to_int()) &&
+        is_unit_char(text.unsafe_get(cur_st).to_int()) {
+        break
+      }
+      if cur_st != prev_end || cur_ln < 0 || cur_st + cur_ln > text_len {
+        mono_span = false
+      }
+      prev_end = cur_st + cur_ln
+      span_end_c = span_end_c + 1
+    }
+    let span_a = st
+    let span_b = prev_end
+    if mono_span && span_a < span_b && is_unconditional_gb(text, span_b) {
+      let sub = if span_a == 0 && span_b == text_len {
+        text
+      } else {
+        text.unsafe_substring(start=span_a, end=span_b)
+      }
+      let gbs = @text.graphemes(sub)
+      let mut gp = 0
+      let mut ci = i
+      while ci < span_end_c {
+        let mut cj = ci + 1
+        while cj < span_end_c {
+          let sj = out[cj * 4].to_int()
+          while gp < gbs.length() && span_a + gbs[gp] < sj {
+            gp = gp + 1
+          }
+          if gp < gbs.length() && span_a + gbs[gp] == sj {
+            break
+          }
+          cj = cj + 1
+        }
+        emit_merged_cluster(
+          text, out, ci, cj, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+          starts, lens, adv, keys, cu, cjk_flags, key_for,
+        )
+        ci = cj
+      }
+    } else {
+      let boundary = get_full_boundary()
+      let mut ci = i
+      while ci < span_end_c {
+        let mut cj = ci + 1
+        while cj < span_end_c && !boundary[out[cj * 4].to_int()] {
+          cj = cj + 1
+        }
+        emit_merged_cluster(
+          text, out, ci, cj, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+          starts, lens, adv, keys, cu, cjk_flags, key_for,
+        )
+        ci = cj
+      }
+    }
+    i = span_end_c
+  }
+  if !shift.is_empty() {
+    shift.truncate(starts.length())
+  }
+  if trail.length() > starts.length() {
+    trail.truncate(starts.length())
+  }
+  if lead.length() > starts.length() {
+    lead.truncate(starts.length())
+  }
 }
 
 ///|
@@ -1905,205 +2130,10 @@ fn shape(
           }
         }
       } else if !has_joining {
-        // Non-simple text without joining scripts (e.g. messages with emoji, accents, or rare symbols): emit safe
-        // standalone unit clusters directly in O(1), and run @text.graphemes only on minimal non-unit spans bounded
-        // on both sides by unconditional (is_unit_char, is_unit_char) UAX #29 boundaries (zero whole-string
-        // FixedArray allocation and zero per-cluster joining() calls).
-        let text_len = text.length()
-        let mut i = 0
-        while i < m {
-          let st = out[i * 4].to_int()
-          let ln = out[i * 4 + 1].to_int()
-          let end = st + ln
-          let isolated_after = if i + 1 == m {
-            true
-          } else {
-            let next_st = out[(i + 1) * 4].to_int()
-            next_st == end &&
-            next_st > 0 &&
-            next_st < text_len &&
-            is_unit_char(text.unsafe_get(next_st - 1).to_int()) &&
-            is_unit_char(text.unsafe_get(next_st).to_int())
-          }
-          if isolated_after {
-            let dst = starts.length()
-            if !shift.is_empty() {
-              shift[dst] = shift[i]
-            }
-            if dst < trail.length() {
-              trail[dst] = sparse_at(trail, i)
-            }
-            if dst < lead.length() {
-              lead[dst] = sparse_at(lead, i)
-            }
-            starts.push(st)
-            lens.push(ln)
-            adv.push(out[i * 4 + 2])
-            keys.push(out[i * 4 + 3].to_int())
-            cu.push(if st < text_len { text.at(st).to_int() } else { 0 })
-            if has_cjk_flags {
-              cjk_flags.push(out_cjk[i])
-            }
-            i = i + 1
-            continue
-          }
-          // Find minimal span [i..span_end_c) ending at m or a verified (is_unit_char, is_unit_char) boundary.
-          let mut span_end_c = i + 1
-          let mut prev_end = end
-          let mut mono_span = st >= 0 && end >= st && end <= text_len
-          while span_end_c < m {
-            let cur_st = out[span_end_c * 4].to_int()
-            let cur_ln = out[span_end_c * 4 + 1].to_int()
-            if cur_st == prev_end &&
-              cur_st > 0 &&
-              cur_st < text_len &&
-              is_unit_char(text.unsafe_get(cur_st - 1).to_int()) &&
-              is_unit_char(text.unsafe_get(cur_st).to_int()) {
-              break
-            }
-            if cur_st < prev_end || cur_ln < 0 || cur_st + cur_ln > text_len {
-              mono_span = false
-            }
-            prev_end = cur_st + cur_ln
-            span_end_c = span_end_c + 1
-          }
-          let span_a = st
-          let span_b = prev_end
-          if mono_span && span_a < span_b {
-            let sub = if span_a == 0 && span_b == text_len {
-              text
-            } else {
-              text.unsafe_substring(start=span_a, end=span_b)
-            }
-            let gbs = @text.graphemes(sub)
-            let mut gp = 0
-            let mut ci = i
-            while ci < span_end_c {
-              let cst = out[ci * 4].to_int()
-              let is_c = all_cjk || (has_cjk_flags && out_cjk[ci])
-              let mut cj = ci + 1
-              while cj < span_end_c {
-                let sj = out[cj * 4].to_int()
-                while gp < gbs.length() && span_a + gbs[gp] < sj {
-                  gp = gp + 1
-                }
-                if gp < gbs.length() && span_a + gbs[gp] == sj {
-                  break
-                }
-                cj = cj + 1
-              }
-              let dst = starts.length()
-              if !shift.is_empty() {
-                shift[dst] = shift[ci]
-              }
-              if dst < trail.length() {
-                trail[dst] = sparse_at(trail, cj - 1)
-              }
-              if dst < lead.length() {
-                lead[dst] = sparse_at(lead, ci)
-              }
-              let k0 = out[ci * 4 + 3].to_int()
-              if cj - ci >= 2 {
-                let cend = out[(cj - 1) * 4].to_int() + out[(cj - 1) * 4 + 1].to_int()
-                let mut a = 0.0
-                let mut drawn = false
-                for k in ci..<cj {
-                  a = a + out[k * 4 + 2]
-                  drawn = drawn || out[k * 4 + 3] != -1.0
-                }
-                starts.push(cst)
-                lens.push(cend - cst)
-                adv.push(a)
-                keys.push(
-                  if k0 == -2 {
-                    -2
-                  } else if drawn && !is_nl(text.at(cst).to_int()) {
-                    key_for(text.unsafe_substring(start=cst, end=cend), is_c)
-                  } else {
-                    k0
-                  },
-                )
-              } else {
-                starts.push(cst)
-                lens.push(out[ci * 4 + 1].to_int())
-                adv.push(out[ci * 4 + 2])
-                keys.push(k0)
-              }
-              cu.push(if cst < text_len { text.at(cst).to_int() } else { 0 })
-              if has_cjk_flags {
-                cjk_flags.push(is_c)
-              }
-              ci = cj
-            }
-          } else {
-            let gb = @text.graphemes(text)
-            let boundary = FixedArray::make(text_len + 1, false)
-            for b in gb {
-              boundary[b] = true
-            }
-            let mut ci = i
-            while ci < span_end_c {
-              let cst = out[ci * 4].to_int()
-              let is_c = all_cjk || (has_cjk_flags && out_cjk[ci])
-              let mut cj = ci + 1
-              while cj < span_end_c && !boundary[out[cj * 4].to_int()] {
-                cj = cj + 1
-              }
-              let dst = starts.length()
-              if !shift.is_empty() {
-                shift[dst] = shift[ci]
-              }
-              if dst < trail.length() {
-                trail[dst] = sparse_at(trail, cj - 1)
-              }
-              if dst < lead.length() {
-                lead[dst] = sparse_at(lead, ci)
-              }
-              let k0 = out[ci * 4 + 3].to_int()
-              if cj - ci >= 2 {
-                let cend = out[(cj - 1) * 4].to_int() + out[(cj - 1) * 4 + 1].to_int()
-                let mut a = 0.0
-                let mut drawn = false
-                for k in ci..<cj {
-                  a = a + out[k * 4 + 2]
-                  drawn = drawn || out[k * 4 + 3] != -1.0
-                }
-                starts.push(cst)
-                lens.push(cend - cst)
-                adv.push(a)
-                keys.push(
-                  if k0 == -2 {
-                    -2
-                  } else if drawn && !is_nl(text.at(cst).to_int()) {
-                    key_for(text.unsafe_substring(start=cst, end=cend), is_c)
-                  } else {
-                    k0
-                  },
-                )
-              } else {
-                starts.push(cst)
-                lens.push(out[ci * 4 + 1].to_int())
-                adv.push(out[ci * 4 + 2])
-                keys.push(k0)
-              }
-              cu.push(if cst < text_len { text.at(cst).to_int() } else { 0 })
-              if has_cjk_flags {
-                cjk_flags.push(is_c)
-              }
-              ci = cj
-            }
-          }
-          i = span_end_c
-        }
-        if !shift.is_empty() {
-          shift.truncate(starts.length())
-        }
-        if trail.length() > starts.length() {
-          trail.truncate(starts.length())
-        }
-        if lead.length() > starts.length() {
-          lead.truncate(starts.length())
-        }
+        merge_non_joining_clusters(
+          text, out, m, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+          starts, lens, adv, keys, cu, cjk_flags, key_for,
+        )
       } else {
         let gb = if m > 1 { Some(@text.graphemes(text)) } else { None }
         let boundary = FixedArray::make(text.length() + 1, m <= 1)
@@ -2117,7 +2147,6 @@ fn shape(
         let mut i = 0
         while i < m {
           let st = out[i * 4].to_int()
-          let is_c = all_cjk || (has_cjk_flags && out_cjk[i])
           // what joins it: the rest of its grapheme cluster, and the rest of a word in a joining script (which ends
           // where a line may break)
           let word = joining(text, st) && out[i * 4 + 3] != -1.0
@@ -2144,47 +2173,10 @@ fn shape(
             }
             j = j + 1
           }
-          if !shift.is_empty() {
-            shift[starts.length()] = shift[i]
-          }
-          // (what a line's edge leaves out of the whole cluster: of its last piece after it, its first before it)
-          if starts.length() < trail.length() {
-            trail[starts.length()] = sparse_at(trail, j - 1)
-          }
-          if starts.length() < lead.length() {
-            lead[starts.length()] = sparse_at(lead, i)
-          }
-          let k0 = out[i * 4 + 3].to_int()
-          if j - i >= 2 {
-            let end = out[(j - 1) * 4].to_int() + out[(j - 1) * 4 + 1].to_int()
-            let mut a = 0.0
-            let mut drawn = false
-            for k in i..<j {
-              a = a + out[k * 4 + 2]
-              drawn = drawn || out[k * 4 + 3] != -1.0
-            }
-            starts.push(st)
-            lens.push(end - st)
-            adv.push(a)
-            keys.push(
-              if k0 == -2 {
-                -2
-              } else if drawn && !is_nl(text.at(st).to_int()) {
-                key_for(text.unsafe_substring(start=st, end~), is_c)
-              } else {
-                k0
-              },
-            )
-          } else {
-            starts.push(st)
-            lens.push(out[i * 4 + 1].to_int())
-            adv.push(out[i * 4 + 2])
-            keys.push(k0)
-          }
-          cu.push(if st < text.length() { text.at(st).to_int() } else { 0 })
-          if has_cjk_flags {
-            cjk_flags.push(is_c)
-          }
+          emit_merged_cluster(
+            text, out, i, j, all_cjk, has_cjk_flags, out_cjk, shift, trail, lead,
+            starts, lens, adv, keys, cu, cjk_flags, key_for,
+          )
           i = j
         }
         if !shift.is_empty() {

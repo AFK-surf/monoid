@@ -647,16 +647,10 @@ static int takes_no_room(unichar c) {
 
 static int is_han(unichar c) { return c >= 0x3400 && c <= 0x9FFF; }
 
-// Han ideographs, Hiragana, Katakana, and Hangul syllables: fixed-advance East Asian letters without pairwise kerning
-// or contextual half-width compression in Core Text.
-static inline int is_cjk_letter(unichar c) {
-  return is_han(c) || (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30FF)
-      || (c >= 0xAC00 && c <= 0xD7A3);
-}
-
-// Non-opening fullwidth CJK clause/sentence punctuation: adjacent to CJK letters or ASCII space (never another CJK mark
+// Non-opening fullwidth CJK clause/sentence punctuation: adjacent to Han or ASCII space (never another CJK mark
 // or bracket), Core Text's CJK faces do not apply contextual half-width compression across these boundaries, so the
-// caret offset matches glyph_x[next_i] directly.
+// caret offset matches glyph_x[next_i] directly. (Kana is excluded: Hiragino Sans carries pairwise kerning for
+// katakana pairs such as テス and ース.)
 static int is_cjk_trailing_punct(unichar c) {
   return c == 0xFF0C || c == 0x3002 || c == 0x3001 || c == 0xFF1B || c == 0xFF1A || c == 0xFF01 || c == 0xFF1F;
 }
@@ -789,7 +783,8 @@ static int probe_mono_ascii(bmp_keys *bk, CTFontRef f, int style) {
   static const char probe_utf8[] =
       " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
       " fi fl ff ffi ffl AV To Wa Va Yo"
-      " -> <- => <= >= != == === !== :: ;; && || ++ -- --- ... /* */ // /** <=> <> ~= := >>= <<= ** //= ";
+      " -> <- => <= >= != == === !== :: ;; && || ++ -- --- ... /* */ // /** <=> <> ~= := >>= <<= ** //="
+      " |> <|> www ..= ..< ::= =~ !~ ?? ?. <~ ~> << >> ~~ ## /// <!-- --> <?= ?> ";
   enum { PROBE_LEN = (int)(sizeof(probe_utf8) - 1) };
   unichar pu[PROBE_LEN];
   for (int i = 0; i < PROBE_LEN; i++) pu[i] = (unichar)(unsigned char)probe_utf8[i];
@@ -922,6 +917,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
   const double *nom = (!has_no_room && !mono) ? bmp_ascii_nom(bk, f) : NULL;
   int any_rtl = 0;
   int any_nonpos = 0;
+  int seen_glyph_run = 0;
   int runs_contig = 1;
   CFIndex expect_loc = 0;
   double prev_run_end = 0.0;
@@ -947,7 +943,10 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
         pos = shape_pos;
       }
     }
-    if (r == 0 && fabs(pos[0].x) > 1e-6) any_nonpos = 1;
+    if (!seen_glyph_run) {
+      seen_glyph_run = 1;
+      if (fabs(pos[0].x) > 1e-6) any_nonpos = 1;
+    }
     CTRunStatus status = CTRunGetStatus(run);
     int rtl = (status & kCTRunStatusRightToLeft) != 0;
     if (rtl) any_rtl = 1;
@@ -1101,7 +1100,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
             x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
           }
         } else if (cn == '\n') {
-          if (mono || is_cjk_letter(c) || is_cjk_trailing_punct(c) || is_nonkern_symbol(c) || c == ' ') {
+          if (mono || is_han(c) || is_cjk_trailing_punct(c) || is_nonkern_symbol(c) || c == ' ') {
             x1 = glyph_x[next_i];
           } else if (c >= 0x20 && c <= 0x7E && nom && simple[r.location] >= 2
                      && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom[c])
@@ -1110,11 +1109,11 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
           } else {
             x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
           }
-        } else if ((is_cjk_letter(c) && (is_cjk_letter(cn) || is_cjk_trailing_punct(cn) || cn == ' '))
-            || (is_cjk_trailing_punct(c) && (is_cjk_letter(cn) || cn == ' '))
-            || (c == ' ' && (is_cjk_letter(cn) || is_nonkern_symbol(cn)))
-            || (is_nonkern_symbol(c) && (is_nonkern_symbol(cn) || cn == ' ' || mono || is_cjk_letter(cn)))
-            || (is_nonkern_symbol(cn) && (mono || is_cjk_letter(c)
+        } else if ((is_han(c) && (is_han(cn) || is_cjk_trailing_punct(cn) || cn == ' '))
+            || (is_cjk_trailing_punct(c) && (is_han(cn) || cn == ' '))
+            || (c == ' ' && (is_han(cn) || is_nonkern_symbol(cn)))
+            || (is_nonkern_symbol(c) && (is_nonkern_symbol(cn) || cn == ' ' || mono || is_han(cn)))
+            || (is_nonkern_symbol(cn) && (mono || is_han(c)
                 || (c >= 0x20 && c <= 0x7E && nom && simple[r.location] >= 2
                     && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom[c])
                     && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom[c]) < 1e-6)))) {

@@ -832,6 +832,8 @@ static void shape_parity_fonts(void) {
     @"延迟 145ms → 125ms ← ↑ ↓ ≤ 16ms ≥ 0ms ≠ 1 ≈ 99% −5 ∞ ✓ ✗",
     @"┌── root ├── child └── leaf │ ═══ ║",
     @"日本語ひらがなカタカナ漢字 한국어 음절 테스트",
+    @"ア・イ テスト・ケース。 、・ ・、 ・。 ・！",
+    @"完成✅下一步 中→文 延迟≤16ms →→← ★中 👍🏽中 中👍🏽文",
     @"hello\r\nworld\r\nline3",
     @"abc   ",
     @"abc\t",

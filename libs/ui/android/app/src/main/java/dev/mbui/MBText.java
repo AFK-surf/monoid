@@ -574,7 +574,8 @@ final class MBText {
     private static final char[] MONO_PROBE_CHARS = (
         " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
         + " fi fl ff ffi ffl AV To Wa Va Yo"
-        + " -> <- => <= >= != == === !== :: ;; && || ++ -- --- ... /* */ // /** <=> <> ~= := >>= <<= ** //= a\nb\n"
+        + " -> <- => <= >= != == === !== :: ;; && || ++ -- --- ... /* */ // /** <=> <> ~= := >>= <<= ** //="
+        + " |> <|> www ..= ..< ::= =~ !~ ?? ?. <~ ~> << >> ~~ ## /// <!-- --> <?= ?> a\nb\n"
     ).toCharArray();
     private static final float[] MONO_PROBE_ADV = new float[MONO_PROBE_CHARS.length];
 
