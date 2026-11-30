@@ -1347,7 +1347,6 @@ pub struct WholeSessionsHostBridge {
   mut ho_failed_err : Option[String]
   mut ho_deadline_ms : Int64
   mut ho_worker_kill_sent : Bool
-  mut ho_written_stamp : Option[String]
   // Active runtime tables
   actors_by_key : Map[String, station_sessions_host::ActorShell]
   mcp_state_writes_by_conn : Map[Int, PendingMcpStateWrite]
@@ -1417,7 +1416,6 @@ pub fn WholeSessionsHostBridge::new(
     ho_failed_err: None,
     ho_deadline_ms: 0L,
     ho_worker_kill_sent: false,
-    ho_written_stamp: None,
     actors_by_key: Map::new(),
     mcp_state_writes_by_conn: Map::new(),
     job_procs_by_ev: Map::new(),
@@ -4885,23 +4883,10 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
     }
     None => ()
   }
-  let file = station_sessions_host::HandoverFile::{ sessions: self.ho_snapshots }
-  let hfs = station_sessions_host::HandoverFs::live(self.sep)
-  match station_sessions_host::write_handover_file(hfs, self.data_dir, file) {
-    Err(e) => {
-      self.handover_freezing = false
-      self.phase = SessionsHostPhase::Stopped
-      ctx.finish_async_handover(Err("failed to write unified handover.json: " + e))
-      return
-    }
-    Ok(written_path) => {
-      self.ho_written_stamp = station_sys::lstat_raw(written_path)
-    }
-  }
-  self.handover_written = true
   self.shutting_down = true
-  // Close old `--sessions` worker stdin and wait for `ProcExit` BEFORE finishing handover,
-  // guaranteeing zero dual-worker SQLite overlap!
+  // Keep `self.ho_snapshots` in memory and close old `--sessions` worker stdin FIRST;
+  // write `<data>/run/handover.json` ONLY inside `finalize_handover_after_worker_exit` after
+  // `ProcExit` is confirmed — guaranteeing zero dual-worker overlap and zero stale-file cleanup race!
   match self.transport {
     Some(t) => {
       t.closing = true
@@ -4932,6 +4917,18 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
 ) -> Unit {
+  let file = station_sessions_host::HandoverFile::{ sessions: self.ho_snapshots }
+  let hfs = station_sessions_host::HandoverFs::live(self.sep)
+  match station_sessions_host::write_handover_file(hfs, self.data_dir, file) {
+    Err(e) => {
+      self.handover_freezing = false
+      self.phase = SessionsHostPhase::Stopped
+      ctx.finish_async_handover(Err("failed to write unified handover.json: " + e))
+      return
+    }
+    Ok(_) => ()
+  }
+  self.handover_written = true
   if st.core.store.vault_boxes.keys().length() > 0 ||
   st.core.store.vault_grants.len() > 0 ||
   st.core.store.vault_unsaved.keys().length() > 0 {
@@ -5410,67 +5407,12 @@ pub fn WholeSessionsHostBridge::on_tick(
           // timer: bounded SIGKILL reap wait for old --sessions worker (1s)
           self.ho_deadline_ms = now_ms + 1000L
         } else {
-          // Worker still did not confirm exit after SIGKILL + 1s: remove ONLY this generation's
-          // `handover.json` by atomically claiming it to a private stale name (`publish_noreplace_under_nofollow`),
-          // verifying `ho_written_stamp` on the claimed file before unlinking (and atomically restoring via
-          // `publish_noreplace_under_nofollow` if a newer generation replaced it in between!), clearing
-          // `handover_written = false` ONLY on `Ok` or `ENOENT`.
-          let run_dir = nodepath::join(self.sep, [self.data_dir, "run"])
-          let hp_path = station_sessions_host::handover_file_path(self.data_dir, self.sep)
-          let unlinked = match self.ho_written_stamp {
-            Some(st_s) => {
-              if station_sys::lstat_raw(hp_path) != Some(st_s) {
-                match station_sys::lstat_raw_err(hp_path) {
-                  Err(-2) => true
-                  _ => {
-                    ctx.log("[sessions-host] skipping unlink of handover.json after SIGKILL: file identity differs from this generation")
-                    false
-                  }
-                }
-              } else {
-                let stale_rel = "handover.stale-" + self.self_pid.to_string() + "-" + now_ms.to_string() + ".json"
-                let stale_path = nodepath::join(self.sep, [run_dir, stale_rel])
-                match station_sys::publish_noreplace_under_nofollow(run_dir, "handover.json", stale_rel) {
-                  Err(-2) => true
-                  Err(rc) => {
-                    ctx.log("[sessions-host] failed to isolate stale handover.json after SIGKILL (" + rc.to_string() + ")")
-                    false
-                  }
-                  Ok(_) => {
-                    if station_sys::lstat_raw(stale_path) == Some(st_s) {
-                      match station_sys::unlink_under_nofollow(run_dir, stale_rel) {
-                        Ok(_) | Err(-2) => true
-                        Err(rc) => {
-                          ctx.log("[sessions-host] failed to unlink stale handover.json after SIGKILL timeout (" + rc.to_string() + ")")
-                          false
-                        }
-                      }
-                    } else {
-                      let _ = station_sys::publish_noreplace_under_nofollow(run_dir, stale_rel, "handover.json")
-                      ctx.log("[sessions-host] restored newer handover.json after SIGKILL race check")
-                      false
-                    }
-                  }
-                }
-              }
-            }
-            None => match station_sys::lstat_raw_err(hp_path) {
-              Err(-2) => true
-              _ => false
-            }
-          }
-          if unlinked {
-            self.handover_written = false
-            self.ho_written_stamp = None
-          }
+          // Worker still did not confirm exit after SIGKILL + 1s: `<data>/run/handover.json` has NOT
+          // been written yet (it is only written in `finalize_handover_after_worker_exit` after `ProcExit`),
+          // so no file cleanup is needed and no newer generation's snapshot can ever be touched!
           self.handover_freezing = false
           self.phase = SessionsHostPhase::Stopped
-          let err_msg = if unlinked {
-            "sessions worker did not exit after SIGKILL"
-          } else {
-            "sessions worker did not exit after SIGKILL (and stale handover.json was not unlinked)"
-          }
-          ctx.finish_async_handover(Err(err_msg))
+          ctx.finish_async_handover(Err("sessions worker did not exit after SIGKILL"))
         }
         return
       }
