@@ -613,6 +613,29 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
   env
 }
 
+/// `/bin/sh` arguments of a lasting job (`station/src/jobs/jobs.ts` `spawn`): the shell appends the
+/// command's stdout and stderr to `log_path` itself and writes its exit code atomically to `exit_path`,
+/// so every byte the command wrote is in the log before its leader's exit is reported, and the job
+/// outlives the station (no pipe to break on a restart or handover).
+pub fn lasting_job_args(command : String, exit_path : String, log_path : String) -> Array[String] {
+  ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
+}
+
+/// Readies a job's files before a (re)spawn (`station/src/jobs/jobs.ts` `spawn`): its log exists
+/// (`0600`) and a previous run's exit, `.tmp` and `.lost` files are gone. Returns its exit file.
+pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> String {
+  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
+  if !(self.fs.exists)(job.log_path) {
+    let _ = (self.fs.write_file_mode)(job.log_path, Bytes::new(0), 384, false)
+  }
+  let exit_p = self.exit_file(job.id)
+  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, exit_p))
+  let _ = (self.fs.remove_file)(exit_p)
+  let _ = (self.fs.remove_file)(exit_p + ".tmp")
+  let _ = (self.fs.remove_file)(exit_p + ".lost")
+  exit_p
+}
+
 fn JobManager::spawn_job_record(
   self : JobManager,
   job : JobRecord,
@@ -620,22 +643,14 @@ fn JobManager::spawn_job_record(
   pipe_stdio : Bool,
   notify_changed : Bool = true,
 ) -> Result[Int, String] {
-  let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
-  if !(self.fs.exists)(job.log_path) {
-    let _ = (self.fs.write_file_mode)(job.log_path, Bytes::new(0), 384, false)
-  }
-  let exit_p = self.exit_file(job.id)
-  let _ = (self.fs.remove_file)(exit_p)
-  let _ = (self.fs.remove_file)(exit_p + ".tmp")
-  let _ = (self.fs.remove_file)(exit_p + ".lost")
+  let exit_p = self.prepare_job_files(job)
 
   let event_id = self.next_event_id
   self.next_event_id = self.next_event_id + 1.to_int64()
   let args = if pipe_stdio {
     ["-c", job.command]
   } else {
-    // Persistent startLasting wrapper: redirects stdout+stderr to log and writes exit code atomically.
-    ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, job.command, exit_p, job.log_path]
+    lasting_job_args(job.command, exit_p, job.log_path)
   }
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",
@@ -786,7 +801,8 @@ fn JobManager::tell_job(self : JobManager, job : JobRecord, text : String) -> Un
   }
 }
 
-fn JobManager::read_exit_file(self : JobManager, id : String) -> Option[Int] {
+/// The exit code a job's shell wrote when it ended, if it did (`station/src/jobs/jobs.ts` `readExitFile`).
+pub fn JobManager::read_exit_file(self : JobManager, id : String) -> Option[Int] {
   match (self.fs.read_file)(self.exit_file(id)) {
     Some(text) => {
       match sj_parse_int64(text) {
@@ -1210,6 +1226,17 @@ pub fn JobManager::adopt_from_store(
       }
     }
   }
+  true
+}
+
+/// Stops following an adopted job here, as another owner (the whole station's `#jobs`) follows it to
+/// its end: two followers would both end it, with different states and notices. Answers whether it
+/// was followed.
+pub fn JobManager::unfollow(self : JobManager, id : String) -> Bool {
+  if !self.followed_jobs.contains(id) {
+    return false
+  }
+  self.followed_jobs.remove(id)
   true
 }
 
