@@ -403,9 +403,10 @@ writeFileSync(f, out.code);" $OUT/core-hermes.js) || { echo "hermes: class trans
   { stamp=$(hbc_stamp "$hc") && echo "$stamp posthog $(echo "$posthog" | $SHA) built_at $built_at" > $OUT/core.hbc.stamp; } || rm -f $OUT/core.hbc.stamp
   echo "hermes in $(since $t0) s: $(wc -c < $OUT/core-hermes.js | tr -d ' ') bytes of script, $(wc -c < $OUT/core.hbc | tr -d ' ') of bytecode${key:+ (kept as $key)}"
   if [ -n "$key" ]; then
-    local keep="${HBC_CACHE_KEEP:-3}"
+    local keep="${HBC_CACHE_KEEP:-8}"
+    case "$keep" in ''|*[!0-9]*|0*) keep=8 ;; esac
     mkdir -p "$HBC_CACHE" && cp -p $OUT/core.hbc "$HBC_CACHE/$key.hbc.tmp" && mv "$HBC_CACHE/$key.hbc.tmp" "$HBC_CACHE/$key.hbc"
-    ls -t "$HBC_CACHE"/*.hbc | tail -n +"$((keep + 1))" | xargs rm -f  # the newest N (default 3: still.fail + monoid + 1 prior)
+    ls -t "$HBC_CACHE"/*.hbc | tail -n +"$((keep + 1))" | xargs rm -f  # the newest N (default 8; CI sets HBC_CACHE_KEEP=3)
   fi
 }
 

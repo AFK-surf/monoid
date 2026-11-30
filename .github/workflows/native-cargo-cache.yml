@@ -56,9 +56,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v2-${{ matrix.target }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          key: native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v2-${{ matrix.target }}-
+            native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-
             native-zig-cache-v1-${{ matrix.target }}-
       - id: native-shell-cargo
         if: matrix.slot == 'shell'

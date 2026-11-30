@@ -37,6 +37,7 @@ jobs:
       MBUI_CACHE: ${{ github.workspace }}/.ci/release
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
     steps:
       - uses: actions/checkout@v5
         # (arch/next's commit, on main's ref)
@@ -105,6 +106,7 @@ jobs:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
     steps:
       - shell: pwsh

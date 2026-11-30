@@ -331,9 +331,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v2-${{ matrix.target }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          key: native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v2-${{ matrix.target }}-
+            native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-
             native-zig-cache-v1-${{ matrix.target }}-
       - id: native-shell-cargo
         if: contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:')
@@ -514,10 +514,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v2-${{ env.TARGET }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: |
-            native-zig-cache-v2-${{ env.TARGET }}-
-            native-zig-cache-v1-${{ env.TARGET }}-
+          key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
       - id: native-reader-mbc
         uses: actions/cache/restore@v4
         with:
@@ -2184,6 +2182,7 @@ jobs:
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
           echo "MBC_STORE=$RUNNER_TEMP/ci-live/mbc-store" >> "$GITHUB_ENV"
           echo "HBC_CACHE=$RUNNER_TEMP/ci-live/hbc" >> "$GITHUB_ENV"
+          echo "HBC_CACHE_KEEP=3" >> "$GITHUB_ENV"
           sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
@@ -2684,6 +2683,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      HBC_CACHE_KEEP: '3'
       # (main's units, preview.yml's windows job's and this job's: what a build cut short compiled, kept below)
       MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
     # As preview.yml's windows job: the app built in the background from as early as it can be, the core's bytecode,
