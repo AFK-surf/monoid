@@ -2379,16 +2379,20 @@ function heardRefused(inner: Inner, ws: string, person: unknown, station: string
   inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains, onlyStationOf(inner, sub, station)), { log: "Unhandled", message: "personal lock heard of a refusal" }));
 }
 
-/// Whether `station` is every station of `sub`'s seen in SEEN_SECS (`personalStations` `freshAnswered`'s count).
+/// Whether `station` is every station of `sub`'s seen in SEEN_SECS (`personalStations` `freshAnswered`'s count): one a
+/// list held names, and none other seen lately (no list held: not known, so no).
 function onlyStationOf(inner: Inner, sub: string, station: string): boolean {
   const at = now(inner);
+  let named = false;
   for (const [ws, owner] of inner.workspaces.owned()) {
     if (owner !== sub) continue;
     for (const s of arr(get(view(inner, ws), "stations"))) {
-      if (typeof s?.id === "string" && s.id !== station && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) return false;
+      if (typeof s?.id !== "string") continue;
+      if (s.id === station) named = true;
+      else if (typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) return false;
     }
   }
-  return true;
+  return named;
 }
 
 /// The last entries of the lock a station refusing this device told, as they go on from an entry of the lock held here

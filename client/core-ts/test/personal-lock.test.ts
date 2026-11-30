@@ -10,6 +10,7 @@ import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { type Entry, entryHash, signedBytes } from "../src/lock.ts";
 import type { Mesh } from "../src/mesh.ts";
 import { EarlyReads, PersonalLock, checkChain, grantHolds } from "../src/personal-lock.ts";
+import { CLOUD_WRITE_MS } from "../src/lock-pending.ts";
 import { Runner } from "../src/runtime.ts";
 import { Store } from "../src/store.ts";
 import { FakeHost } from "../src/testing.ts";
@@ -1428,5 +1429,93 @@ test("a vault's setup resumed with a genesis no station took yet: published only
     assert.equal(p.lock.tofuWal(SUB), null);
   } finally {
     p.runner.shutdown();
+  }
+});
+
+test("a genesis the stations do not take and the cloud never answers gives up the person's lock by CLOUD_WRITE_MS: reads and asks go on", async () => {
+  const c = cloud();
+  const st = stations();
+  // (the stations take nothing, the cloud's take never answered)
+  const at = { env: { ...st.env, bring: () => Effect.succeed(0) } } as unknown as ReturnType<typeof stations>;
+  const call = (sub: string, method: string, path: string, b: unknown) => (method === "POST" ? Effect.never : c.call(sub, method, path, b));
+  const p = device({ ...c, call } as ReturnType<typeof cloud>, "p", at);
+  try {
+    const read = await p.runner.run(p.lock.refresh(SUB));
+    const quiet: { r?: string } = {};
+    p.runner.fork(Effect.map(Effect.result(p.lock.beginQuietly(SUB, true, read)), (r) => void (quiet.r = r._tag)));
+    await p.host.time.pass(CLOUD_WRITE_MS + 1_000);
+    assert.equal(quiet.r, "Failure", "begun nowhere: it says so");
+    assert.equal(p.lock.standing(SUB), "none");
+    // Reads are taken again: a lock the stations keep now is heard.
+    st.kept.set("x", await beganBy("a"));
+    await p.runner.run(p.lock.refresh(SUB));
+    assert.equal(p.lock.standing(SUB), "outside");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a refusal that tells another lock in place of the one pinned: all the stations read, once at a time and only for a lock the last read did not hear, never as a refusal of that read asks", async () => {
+  const stX = stations();
+  const stY = stations();
+  const two = both(stX, stY);
+  // (`refusing`: a station refusing each read, telling the lock it returns, which the read hears among the others, as
+  // views/lock.ts `personalStations` merges a refusal's chains into its read)
+  const reads = { n: 0, refusing: null as (() => Entry[]) | null };
+  const at = { env: { ...two.env, read: (sub: string, only?: string) => Effect.suspend(() => {
+    if (only === undefined) reads.n++;
+    const told = reads.refusing?.() ?? null;
+    if (told !== null) a.runner.fork(a.lock.heardFrom(SUB, [told]));
+    return Effect.map(two.env.read(sub, only), (kept) => (told === null ? kept : [...(kept ?? []), told]));
+  }) } } as unknown as ReturnType<typeof stations>;
+  const a = device(cloud(), "a", at);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const others = [await beganBy("m"), await beganBy("n"), await beganBy("o")];
+    // Each read of them all refused by a station telling yet another lock: no read more for those.
+    let i = 0;
+    reads.refusing = () => others[i++ % others.length]!;
+    reads.n = 0;
+    await a.runner.run(a.lock.heardFrom(SUB, [others[0]!]));
+    await a.host.time.pass(100);
+    assert.ok(reads.n <= 2, `bounded: ${reads.n} reads`);
+    reads.refusing = null;
+    assert.equal(a.lock.standing(SUB), "member");
+    // The lock begun anew where every station keeps it, X asleep at the first refusal's read: not decided yet.
+    const g = others[0]!;
+    for (const s of [stX, stY]) {
+      s.kept.clear();
+      s.kept.set(JSON.stringify(g[0]), g);
+    }
+    stX.say.up = false;
+    await a.runner.run(a.lock.heardFrom(SUB, [g]));
+    assert.equal(a.lock.standing(SUB), "member", "not every station answered");
+    // X back: the next read of them all says the lock was begun anew.
+    stX.say.up = true;
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "replaced");
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
+test("a refusal of the person's only station decides by itself only where the latest read of them all heard none keep the lock pinned", async () => {
+  const st = stations();
+  const a = device(cloud(), "a", st);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const lockA = a.lock.entries(SUB);
+    const g = await beganBy("g");
+    // The station keeps both (as one workspace of theirs still serves the one pinned): its refusal elsewhere tells G alone.
+    st.kept.set(JSON.stringify(g[0]), g);
+    await a.runner.run(a.lock.refresh(SUB));
+    await a.runner.run(a.lock.heardFrom(SUB, [g], true));
+    assert.equal(a.lock.standing(SUB), "member", "the latest read heard the pinned lock kept");
+    // It keeps G alone now: its refusal says the lock was begun anew.
+    st.kept.delete(JSON.stringify(lockA[0]));
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "replaced");
+  } finally {
+    a.runner.shutdown();
   }
 });

@@ -397,8 +397,8 @@ const LATE = Symbol("late");
 /// What the latest read of all of a person's stations heard of their lock (`PersonalLock` `heardNone`): its number,
 /// and whether every station that may keep it answered keeping none of it (`heardNone`), or those that answered did
 /// (`keptNone`); whether every one that may keep it answered (`fresh`), and the roots of the chains they kept, holding
-/// or not, but those this device left (`roots`).
-export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[] };
+/// or not, but those this device left (`roots`), which the cloud said where none of them answered (`cloud`).
+export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly cloud: boolean };
 
 /// The root of a chain a station or the cloud keeps: the hash of its first entry, or of none that is one ("": a chain
 /// that is no lock of anyone's, still kept).
@@ -494,9 +494,9 @@ export class PersonalLock {
   /// Of each person, the root a genesis this device signs now goes in place of (null: none pinned), from its turn
   /// until it is pinned or failed (`#beginHere`): reads meanwhile decide nothing (`#heard`), it decides.
   readonly #beginning = new Map<string, string | null>();
-  /// Of each person, what a refusal last told in place of the lock pinned (its chains' roots and lengths), all their
-  /// stations read for it (`heardFrom`): not again for the same.
-  readonly #toldOther = new Map<string, string>();
+  /// The people whose stations are being read for a refusal that told another lock in place of the one pinned
+  /// (`heardFrom`): one such read at a time.
+  readonly #rereading = new Set<string>();
   /// This device's key made and handed out one at a time (`#madeKey`): the key is one for all accounts here.
   readonly #keying = Semaphore.makeUnsafe(1);
   /// The key `beginQuietly` made, while nothing else took it up (`#madeKey` gave it out again): only such a key is
@@ -715,7 +715,7 @@ export class PersonalLock {
           const { chain, more } = this.#best(sub, chains);
           yield* this.#heard(sub, chain, more, { chains, n, no, fresh: this.#freshAnswered.get(sub) === true });
           stations.carry?.(sub, this.#pinned.get(sub) ?? []);
-          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true);
+          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true, false);
         }
         return chains !== null;
       }));
@@ -726,7 +726,7 @@ export class PersonalLock {
         if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
         yield* this.#heard(sub, entries, [], { chains: null, n, no, fresh: true });
         // (none of them answered, or there are none: older stations only, the cloud's word as before)
-        if (no !== null) made = this.#heardOf(sub, no, [entries], true);
+        if (no !== null) made = this.#heardOf(sub, no, [entries], true, true);
       }));
       return made;
     });
@@ -737,10 +737,10 @@ export class PersonalLock {
   /// A chain kept, holding or not, is not none (2026-11-30: a new phone read `{chains: []}` of a station while the one
   /// keeping the lock its person's desktop had begun was offline, took it for none, and began a second one as its vault
   /// was turned on, which the stations then never went by).
-  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean): LockRead {
+  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, cloud: boolean): LockRead {
     const roots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
     const none = (this.#pinned.get(sub)?.length ?? 0) === 0 && roots.length === 0;
-    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots };
+    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, cloud };
     if (this.#readNo.get(sub) === no) this.#lastRead.set(sub, read);
     return read;
   }
@@ -769,26 +769,45 @@ export class PersonalLock {
   }
 
   /// The chains a station told (refusing this device): taken as a read of them is, once what is pinned here was read
-  /// (before, the next read takes them: the stations' refusals are what it reads then). `only`: that station is every
-  /// station of the person's that may keep the lock, its word what a read of them all hears. Else a station telling
-  /// only another lock in place of the one pinned is one station's word: all of them are read then (their refusals are
-  /// their answers there), which decides whether it was begun anew (`#seenBeside`); once for what it told, not at each
-  /// refusal again.
+  /// (before, the next read takes them: the stations' refusals are what it reads then). Told another lock in place of
+  /// the one pinned, it is one station's word (`#seenBeside`): its word decides only where that station is every station
+  /// of the person's that may keep the lock (`only`) and the latest read of them all, done, heard none keep the one
+  /// pinned; else all of them are read now (their refusals their answers there) where it told a lock the latest read
+  /// of them all did not hear, one such read at a time: a refusal of that read is heard in it, and asks no other.
   heardFrom(sub: string, chains: Entry[][], only = false): Effect.Effect<void, CoreError> {
     if (chains.length === 0 || !this.#loaded.has(sub)) return Effect.void;
     this.#recordCandidates(sub, chains, false);
     const { chain, more } = this.#best(sub, chains);
-    // (one station that is all of them: its word as the latest read of them all, `#seenBeside`)
-    const whole = only ? { no: this.#readNo.get(sub) ?? 0, fresh: true } : { no: null, fresh: false };
-    return Effect.andThen(this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), ...whole }), Effect.suspend(() => {
-      if (only) return Effect.void;
+    const told = chains.filter((c) => c.length > 0 && !this.#isLeft(sub, c));
+    // (what the stations kept at the latest read of them all, done; the cloud's word, where none answered, none of theirs)
+    const kept = (): readonly string[] | null => {
+      const last = this.#lastRead.get(sub);
+      return last === undefined || last.no !== this.#readNo.get(sub) ? null : last.cloud ? [] : last.roots;
+    };
+    const other = () => {
       const root = this.root(sub);
-      const told = chains.filter((c) => c.length > 0 && !this.#isLeft(sub, c));
-      if (root === null || told.length === 0 || told.some((c) => rootOf(c) === root)) return Effect.void;
-      const what = told.map((c) => `${rootOf(c)}:${c.length}`).sort().join(" ");
-      if (this.#toldOther.get(sub) === what) return Effect.void;
-      this.#toldOther.set(sub, what);
-      return Effect.asVoid(Effect.ignore(this.refresh(sub)));
+      return root !== null && told.length > 0 && !told.some((c) => rootOf(c) === root);
+    };
+    // (the only station's word, as the latest read of them all where that read heard none keep the lock pinned)
+    const whole = () => {
+      const k = kept();
+      if (!only || !other() || k === null || k.includes(this.root(sub)!)) return false;
+      const was = this.#stands(sub);
+      this.#seenBeside(sub, { chains: told, n: this.#nextHeard(sub), no: this.#readNo.get(sub) ?? 0, fresh: true });
+      if (this.#stands(sub) !== was) this.#env.changed();
+      return true;
+    };
+    return Effect.andThen(this.#heard(sub, chain, more, { chains, n: this.#nextHeard(sub), no: null, fresh: false }), Effect.suspend(() => {
+      if (!other() || whole() || this.#rereading.has(sub)) return Effect.void;
+      // (read again only to know: the only station's word once a read of them all is done, else for a lock that read did
+      // not hear; a refusal of that read is heard in it, and the read it would ask is that one)
+      const k = kept();
+      if (only ? k !== null : told.every((c) => (k ?? []).includes(rootOf(c)))) return Effect.void;
+      this.#rereading.add(sub);
+      return Effect.ensuring(
+        Effect.andThen(Effect.ignore(this.refresh(sub)), Effect.sync(() => void whole())),
+        Effect.sync(() => void this.#rereading.delete(sub)),
+      );
     }));
   }
 
@@ -1779,7 +1798,9 @@ export class PersonalLock {
       // by CLOUD_WRITE_MS, else it fails saying nothing was saved, nothing pinned or pending.
       if (taken === null || kind === "genesis") {
         if (typeof taken === "object" && taken !== null) this.#env.runner.fork(Effect.ignore(taken.later));
-        const inTime = within === undefined ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
+        // (a genesis waits in the turn, so always by CLOUD_WRITE_MS: a cloud that never answers would hold the person's
+        // lock, and every read of it, for the rest of the run)
+        const inTime = within === undefined && kind !== "genesis" ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
         if (kind === "genesis") {
           yield* inTime;
           return yield* landed;
@@ -3603,7 +3624,8 @@ export class PersonalLock {
       const toCloud = this.#env.cloud(sub, "POST", PATH, { entries: wal.chain });
       if (!tookByStations) {
         const cloudTakes = Effect.retry(toCloud, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
-        const inTime = within === undefined ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent())));
+        // (in the person's turn: always by CLOUD_WRITE_MS, the WAL kept to resume where the cloud is silent)
+        const inTime = Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline (the turn is held meanwhile)
         yield* inTime;
       } else {
         this.#env.runner.fork(Effect.ignore(toCloud));
