@@ -8,7 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { AwsClient } from "aws4fetch";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import { bearerToken, clock, denied, nowSeconds, readJson, reply } from "./auth";
-import { changelogCacheSeconds, changelogFixesOf, etagOf, parseChangelog, parseReleased, readReleaseFile, type ChangelogEntry, type ChangelogFix, type Channel, type PlatformReleases } from "./changelog";
+import { changelogCacheSeconds, changelogFixesOf, etagOf, parseChangelog, parseReleased, readReleaseFile, responseEntries, type ChangelogEntry, type ChangelogFix, type Channel, type PlatformReleases } from "./changelog";
 import type { Env } from "./env";
 import { relayName, relayUrls, type Relays } from "./relays";
 import { unavailable } from "./releases";
@@ -216,7 +216,8 @@ export class ServiceStatus extends DurableObject<Env> {
       this.#readReleased(channel, upstream, ttlSeconds, onFail, forceFresh),
     ]);
     if (failure) return { ok: false, file: failure.file, message: failure.message };
-    const body = JSON.stringify({ entries: list.entries, released: have.released });
+    // (the newest entries alone, as changelog.ts serveChangelog answers them read directly; the fixes read the whole)
+    const body = JSON.stringify({ entries: responseEntries(list.entries), released: have.released });
     const etag = await etagOf(body);
     if (ttlSeconds > 0 && this.#changelogGen === gen && list.expiresAt !== null && have.expiresAt !== null) {
       const expiresAt = Math.min(list.expiresAt, have.expiresAt);
