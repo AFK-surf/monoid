@@ -24,7 +24,6 @@ priv struct PerfAux {
   ox_unplaced_val : Array[Double]
   ox_placed_epoch : Array[Int]
   ox_placed_val : Array[Double]
-  mut soft_min_epoch : Int
   soft_min_seen : Array[Int]
   soft_min_due : Array[Int]
 }
@@ -86,7 +85,6 @@ fn Tree::perf_aux(self : Tree) -> PerfAux {
         ox_unplaced_val: [],
         ox_placed_epoch: [],
         ox_placed_val: [],
-        soft_min_epoch: 1,
         soft_min_seen: [],
         soft_min_due: [],
       }
@@ -175,31 +173,34 @@ fn Tree::measured_width_of(self : Tree, node : @flex.Node, height : Double) -> D
 fn Tree::soft_min_queue(self : Tree, at : Int) -> Unit {
   let aux = self.perf_aux()
   ensure_int_slot(aux.soft_min_seen, at)
-  let ep = aux.soft_min_epoch
-  if aux.soft_min_seen.unsafe_get(at) != ep {
-    aux.soft_min_seen.unsafe_set(at, ep)
+  if aux.soft_min_seen.unsafe_get(at) == 0 {
+    aux.soft_min_seen.unsafe_set(at, 1)
     aux.soft_min_due.push(at)
   }
 }
 
 ///|
 /// Recompute queued `soft_min` values once per dirty node right before flex layout or measurement.
+/// Pops entries and clears `soft_min_seen` before running `soft_min_applied_now` so reentrant
+/// `flush_soft_min` calls (e.g. a synchronous frame inside `on_due`) cannot read past `due` or drop
+/// newly queued slots.
 fn Tree::flush_soft_min(self : Tree) -> Unit {
   match self.perf_aux_opt() {
     Some(aux) => {
-      if aux.soft_min_due.is_empty() {
+      let due = aux.soft_min_due
+      if due.is_empty() {
         return
       }
-      let due = aux.soft_min_due
-      let len = due.length()
-      aux.soft_min_epoch = next_epoch(aux.soft_min_epoch, aux.soft_min_seen)
-      for i = 0; i < len; i = i + 1 {
-        let at = due.unsafe_get(i)
+      let seen = aux.soft_min_seen
+      while !due.is_empty() {
+        let at = due.unsafe_pop()
+        if at >= 0 && at < seen.length() {
+          seen.unsafe_set(at, 0)
+        }
         if at >= 0 && at < self.nodes.length() && self.nodes.unsafe_get(at).live {
           self.soft_min_applied_now(at)
         }
       }
-      due.clear()
     }
     None => ()
   }

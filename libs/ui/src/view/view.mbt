@@ -13640,7 +13640,7 @@ fn View::comes(
     let gen = n.gen
     let vat = v.at
     // (the clock followed by the tree, not by what it holds: what rests as it closes its way does not rest this)
-    let owner = @signals.set_owner(None)
+    let owner_depth = @signals.push_owner(None)
     let stop = tree.queued(
       fn() {
         said.get() |> ignore
@@ -13689,7 +13689,7 @@ fn View::comes(
         }
       },
     )
-    @signals.set_owner(owner) |> ignore
+    @signals.pop_owner(owner_depth)
     n.prop_set(Comes.ord(), stop)
   }
   said.set(said.untracked() + 1)
