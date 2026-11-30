@@ -1758,6 +1758,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (what is drawn off where it is laid out drawn off by whole pixels of this frame's: View::drawn_off)
   tree.set_pixel_grid(self.scale)
   if paint_phase.val == 1 && !shooting.val && !rec_whole.val && dr.mode == 0 && paint_ahead_able() {
+    // Runs on structural/scroll/scale/glyph-move/layout-ahead changes; purely clock-driven motion (`moved_place`,
+    // flights, sliding transitions) is intentionally left to mid-paint `view_rephase`/`emit_text` so steady-state
+    // redraws skip the O(N) tree walk.
     let need_prescan = tree_changed ||
       any_scrolled ||
       !scrolled.is_empty() ||
@@ -4098,17 +4101,29 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
     let h_drawn = c.h * s
     // Push ancestor clip before checking/returning on this node so children respect container clipping identically to
     // `view_paint` (an empty intersection skips the whole clipped subtree in O(1)).
-    if c.clips || c.clips_self {
-      let ch = if c.clips && !c.clips_self {
-        dmax(0.0, c.h + tree.clips_past_of(c.id)) * s
+    let grown_cut = tree.grown_cut_of(c.id)
+    if c.clips || c.clips_self || grown_cut > 0.0 {
+      let (way, ch) = if c.clips_self || grown_cut > 0.0 {
+        (if c.clips_self { c.clips_way } else { 1 }, dmax(0.0, c.h - grown_cut) * s)
       } else {
-        h_drawn
+        (c.clips_way, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s)
       }
-      let (cbx, cby, cbw, cbh) = clip_way_box(c.clips_way, x, y, w_drawn, ch)
-      let nx0 = dmax(cx0, cbx)
+      let (cbx, cby, cbw, cbh) = clip_way_box(way, x, y, w_drawn, ch)
+      let mut nx0 = dmax(cx0, cbx)
       let ny0 = dmax(cy0, cby)
-      let nx1 = dmin(cx1, cbx + cbw)
+      let mut nx1 = dmin(cx1, cbx + cbw)
       let ny1 = dmin(cy1, cby + cbh)
+      if c.clips && !c.clips_self {
+        match tree.cut_across_of(c.id) {
+          Some((from, to)) => {
+            let f0 = dclamp(from, 0.0, c.w)
+            let f1 = dclamp(to, 0.0, c.w)
+            nx0 = dmax(nx0, x + f0 * s)
+            nx1 = dmin(nx1, x + dmax(f0, f1) * s)
+          }
+          None => ()
+        }
+      }
       if nx1 <= nx0 || ny1 <= ny0 {
         return true
       }

@@ -1709,7 +1709,41 @@ static void test_perf79_shape_parity(void) {
   check_shape_pair(L"const x = 42;", 14.0, 400, 2, 3);
   check_shape_pair(L"\x4F60\x597D\xFF0C\x4E16\x754C\x3002", 15.0, 400, 0, 3);
 
-  // Multi-font parity on installed system families (kerning serifs/sans & monospace ligature fonts if present).
+  static const WCHAR *const fuzz_tokens[] = {
+      L"AV", L"To", L"Wa", L"fi", L"fl", L"ffi", L"->", L"!=", L"===", L"0123", L":42;", L"(!?)", L"\"q\"", L"'s'",
+      L"perf-79", L"Windows", L"DirectWrite", L"hello", L"world", L",", L".", L"-", L" ", L"\n",
+      L"\x4E2D", L"\x56FD", L"\x4E00", L"\x4F60", L"\x597D", L"\x6D4B", L"\x8BD5",
+      L"\xFF0C", L"\x3002", L"\xFF08", L"\xFF09", L"\xFF1A", L"\xFF01", L"\xFF1F", L"\x00B7", L"\x2014", L"\x2026",
+  };
+  const int ntok = (int)(sizeof fuzz_tokens / sizeof fuzz_tokens[0]);
+  uint32_t rng = 0x5EED79u;
+  auto next_rng = [&rng]() -> uint32_t {
+    rng = rng * 1664525u + 1013904223u;
+    return rng;
+  };
+  auto run_shape_fuzz = [&](int count) {
+    const int fuzz_styles[] = {0, 1, 2, 4, 8, 32, 64};
+    const double fuzz_sizes[] = {12.0, 15.0, 20.0};
+    for (int iter = 0; iter < count && !failed; iter++) {
+      WCHAR fbuf[256];
+      int pos = 0;
+      int parts = 1 + (int)(next_rng() % 14);
+      for (int p = 0; p < parts && pos < 200; p++) {
+        const WCHAR *tk = fuzz_tokens[next_rng() % (uint32_t)ntok];
+        size_t tl = wcslen(tk);
+        if (pos + (int)tl >= 240) break;
+        memcpy(fbuf + pos, tk, tl * sizeof(WCHAR));
+        pos += (int)tl;
+      }
+      fbuf[pos] = 0;
+      double sz = fuzz_sizes[iter % 3];
+      int wt = (iter % 3 == 0) ? 700 : 400;
+      int st = fuzz_styles[iter % 7];
+      check_shape_pair(fbuf, sz, wt, st, 0);
+    }
+  };
+
+  // Multi-font parity + 300-string differential fuzz per installed system family (kerning serifs/sans & mono ligatures).
   static const WCHAR *const extra_families[] = {
       L"Calibri", L"Times New Roman", L"Georgia", L"Cambria", L"Consolas", L"Cascadia Code", L"Cascadia Mono",
   };
@@ -1727,6 +1761,7 @@ static void test_perf79_shape_parity(void) {
         check_shape_pair(corpus[ci], 15.0, 700, 64, 0);
       }
     }
+    run_shape_fuzz(300);
   }
   mb_host_face_clear(1);
   CHECK(tested_extra >= 2);
@@ -1744,39 +1779,8 @@ static void test_perf79_shape_parity(void) {
   check_shape_pair(corpus[2], 15.0, 400, 0, 0);
   mb_host_face_set_ligatures(1, 1);
 
-  // Randomized differential fuzz: 1,500 mixed strings across ASCII/kerning/ligatures/digits/punct/Han/CJK-punct/space/\n
-  // reusing pieces in varied orders across default + extra fonts and styles, verified 0-ULP against ref_mb_host_shape_dw.
-  static const WCHAR *const fuzz_tokens[] = {
-      L"AV", L"To", L"Wa", L"fi", L"fl", L"ffi", L"->", L"!=", L"===", L"0123", L":42;", L"(!?)", L"\"q\"", L"'s'",
-      L"perf-79", L"Windows", L"DirectWrite", L"hello", L"world", L",", L".", L"-", L" ", L"\n",
-      L"\x4E2D", L"\x56FD", L"\x4E00", L"\x4F60", L"\x597D", L"\x6D4B", L"\x8BD5",
-      L"\xFF0C", L"\x3002", L"\xFF08", L"\xFF09", L"\xFF1A", L"\xFF01", L"\xFF1F", L"\x00B7", L"\x2014", L"\x2026",
-  };
-  const int ntok = (int)(sizeof fuzz_tokens / sizeof fuzz_tokens[0]);
-  uint32_t rng = 0x5EED79u;
-  auto next_rng = [&rng]() -> uint32_t {
-    rng = rng * 1664525u + 1013904223u;
-    return rng;
-  };
-  const int fuzz_styles[] = {0, 1, 2, 4, 8, 32, 64};
-  const double fuzz_sizes[] = {12.0, 15.0, 20.0};
-  for (int iter = 0; iter < 1500 && !failed; iter++) {
-    WCHAR fbuf[256];
-    int pos = 0;
-    int parts = 1 + (int)(next_rng() % 14);
-    for (int p = 0; p < parts && pos < 200; p++) {
-      const WCHAR *tk = fuzz_tokens[next_rng() % (uint32_t)ntok];
-      size_t tl = wcslen(tk);
-      if (pos + (int)tl >= 240) break;
-      memcpy(fbuf + pos, tk, tl * sizeof(WCHAR));
-      pos += (int)tl;
-    }
-    fbuf[pos] = 0;
-    double sz = fuzz_sizes[iter % 3];
-    int wt = (iter % 3 == 0) ? 700 : 400;
-    int st = fuzz_styles[iter % 7];
-    check_shape_pair(fbuf, sz, wt, st, 0);
-  }
+  // 1,500-string randomized differential fuzz on default font set (0-ULP vs ref_mb_host_shape_dw).
+  run_shape_fuzz(1500);
 }
 
 static void test_perf79_ab_bench(void) {

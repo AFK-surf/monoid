@@ -1331,7 +1331,8 @@ static void win_shape_probe_mono(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_b
       return;
     }
   }
-  sf->space_adv = w0;
+  if ((sf->probed_mask & WIN_PROBE_PIECE) && sf->space_adv != w0) return;
+  if (!(sf->probed_mask & WIN_PROBE_PIECE)) sf->space_adv = w0;
   sf->mono_ascii_ok = true;
 }
 
@@ -1383,6 +1384,11 @@ static void win_shape_probe_han(WinShapeFont *sf, DWRITE_CLUSTER_METRICS **cm_bu
   sf->probed_mask |= WIN_PROBE_HAN;
   if (!sf->piece_ok) return;
   float w_zh = sf->iso_w[21], w_gu = sf->iso_w[22], w_yi = sf->iso_w[23];
+  // Cross-check solo single-char DirectWrite layout against newline-separated iso_w so fallback font mismatch is caught.
+  float w_zh_solo = 0.0f;
+  if (!dw_single_width(0x4E2D, sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_zh_solo) || w_zh_solo != w_zh) {
+    return;
+  }
   // Verify Han additivity against Han, space, letters, digits, and ASCII punctuation (: ; ! ? ( ) " ' , . -) on both sides.
   static const int kAdjIdx[] = {0, 1, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
   const int nadj = (int)(sizeof kAdjIdx / sizeof kAdjIdx[0]);
@@ -1439,6 +1445,11 @@ static void win_shape_probe_cjk_punct(WinShapeFont *sf, DWRITE_CLUSTER_METRICS *
     if ((*cm_buf)[ci].length != 1 || (*cm_buf)[ci].isNewline || (*cm_buf)[ci].width < 0.0f) return;
     if (i > 0 && ((*cm_buf)[ci - 1].length != 1 || !(*cm_buf)[ci - 1].isNewline)) return;
     pw[i] = (*cm_buf)[ci].width;
+  }
+  float w_p0_solo = 0.0f;
+  if (!dw_single_width(kPunctProbe[0], sf->size, sf->weight, sf->style, cm_buf, cm_cap, &w_p0_solo) ||
+      w_p0_solo != pw[0]) {
+    return;
   }
   float w_zh = sf->iso_w[21];
   WCHAR pbuf[128];
