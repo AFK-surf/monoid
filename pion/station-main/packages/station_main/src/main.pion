@@ -1342,6 +1342,17 @@ fn main(world : World) -> Unit {
     return
   }
   if argv.length() == 2 && argv[1] == "--smoke-sessions-host-sqlite" {
+    let r7_dir = "/tmp/stillfail-r7-smoke-" + host_shim::pid().to_string()
+    let _ = station_sys::mkdir_p(r7_dir)
+    let r7 = smoke_sessions_host_r7_sqlite(r7_dir)
+    let _ = station_sys::rmdir(r7_dir)
+    match r7 {
+      Ok(_) => ()
+      Err(e) => {
+        let _ = host_shim::write_stderr_line("smoke-sessions-host-sqlite (r7): " + e)
+        host_shim::exit_process(1)
+      }
+    }
     match smoke_sessions_host_notice_sqlite() {
       Ok(_) => {
         let _ = host_shim::write_stdout_line("{\"ok\":true,\"sessions_host_notice_sqlite\":true}")

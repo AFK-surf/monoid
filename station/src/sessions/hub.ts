@@ -1003,20 +1003,27 @@ export class Hub {
       if (actor.processState() !== "cold" || actor.holdsState()) taking.push(actor.snapshot());
       else actor.close();
     }
-    const sessions: Snapshot[] = await Promise.all(taking);
-    // Written out before the actors' program is let go: a snapshot that cannot be written (it does not serialize)
-    // fails the handover while its processes are still read here, thawed again, instead of after they are gone.
-    const keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
-    const handed: Handover = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
+    // Taking a snapshot closes its actor, so from here the handover cannot be undone by thawing: a snapshot, the kept
+    // sends or the file that fails lets go of the runners (they run on) and fails, and the next station takes the
+    // sessions up cold.
+    let sessions: Snapshot[];
+    let keptSends: KeptSend[];
+    let handed: Handover;
     let text: string;
     try {
+      sessions = await Promise.all(taking);
+      keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      handed = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
       text = JSON.stringify(handed);
     } catch (error) {
-      for (const d of frozen) d.thaw?.();
-      this.release("drain");
+      await this.actorsProgram?.close();
+      for (const driver of this.drivers.values()) driver.detach();
+      this.stopTimers();
       throw error;
     }
     const bytes = Buffer.byteLength(text);
+    // Node reads any size back; a Pion station sets a file over HANDOVER_MAX_BYTES aside (`.oversized`) and takes
+    // every live runner up cold in the same start, so it is still written.
     if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station reads; it takes the sessions up cold", { bytes, most: HANDOVER_MAX_BYTES });
     await this.actorsProgram?.close();
     for (const driver of this.drivers.values()) driver.detach();

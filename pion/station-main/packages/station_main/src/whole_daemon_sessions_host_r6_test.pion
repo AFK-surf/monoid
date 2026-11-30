@@ -282,19 +282,19 @@ test "w3-a2-r6: concurrent opens of one profile share ONE spawn (single flight),
   let _ = r6_actor(bridge, b, "chat:cx-1")
   let _ = r6_actor(bridge, b, "chat:cx-2")
   // `node.open` registers the in-flight spawn; the second open of the profile queues instead of spawning.
-  bridge.codex_host_spawning.set("prof-s", [])
+  bridge.begin_codex_spawn("prof-s", "chat:cx-0", 7, fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    panic("the opener is answered by its spawn, not by settle")
+  })
   let got : Array[Int] = []
   for i in 0..<2 {
-    match bridge.codex_host_spawning.get("prof-s") {
-      Some(ws) => ws.push(fn(res : Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit {
-        match res {
-          Ok(h) => got.push(h.proc_n)
-          Err(_) => got.push(-1)
-        }
-      })
-      None => panic("no in-flight spawn to wait on")
-    }
-    let _ = i
+    r6_assert(bridge.join_codex_spawn("prof-s", "chat:cx-" + (i + 1).to_string(), i + 1, fn(
+      res : Result[CodexSharedHost, station_sessions_host::RpcError],
+    ) -> Unit {
+      match res {
+        Ok(h) => got.push(h.proc_n)
+        Err(_) => got.push(-1)
+      }
+    }), "no in-flight spawn to wait on")
   }
   // The one spawn becomes ready: the host is registered once and every waiter gets it.
   let host = match bridge.adopt_or_create_codex_shared_host_with(
@@ -319,17 +319,16 @@ test "w3-a2-r6: concurrent opens of one profile share ONE spawn (single flight),
   r6_assert(r6_count(wire.lines, "\"attach\"") == 1, "a single app-server attached")
   r6_assert(r6_mount(bridge, host, "chat:cx-1", "thr-1", false) is Ok(_) && r6_mount(bridge, host, "chat:cx-2", "thr-2", false) is Ok(_), "both mounted on it")
   // A spawn that fails fails each waiter once; nothing stays in flight.
-  bridge.codex_host_spawning.set("prof-f", [])
+  bridge.begin_codex_spawn("prof-f", "chat:cx-9", 9, fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    ()
+  })
   let errs : Array[String] = []
-  match bridge.codex_host_spawning.get("prof-f") {
-    Some(ws) => ws.push(fn(res : Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit {
-      match res {
-        Err(e) => errs.push(e.message)
-        Ok(_) => ()
-      }
-    })
-    None => ()
-  }
+  let _ = bridge.join_codex_spawn("prof-f", "chat:cx-1", 3, fn(res : Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit {
+    match res {
+      Err(e) => errs.push(e.message)
+      Ok(_) => ()
+    }
+  })
   bridge.settle_codex_spawning("prof-f", Err(station_sessions_host::RpcError::simple("stillfail-runner exited before ready")))
   bridge.settle_codex_spawning("prof-f", Err(station_sessions_host::RpcError::simple("twice")))
   r6_assert(errs.length() == 1 && errs[0].contains("exited before ready"), "waiter failed exactly once")
@@ -374,9 +373,14 @@ test "w3-a2-r6: turn state comes from the worker's thread events; a finished tur
   r6_assert(!dec.codex_busy && dec.codex_turn_id is None && dec.codex_keep == 360L, "snapshot says busy:false, no turnId")
 }
 
-test "w3-a2-r6: a refused delivery keeps keep where it was, drops that thread's route, and cuts off that session alone" {
+test "w3-a2-r6: a refused delivery keeps keep where it was, drops that thread's route, and ends that session's turn alone" {
   let wire = r6_wire()
   let (bridge, b) = r6_bridge(wire)
+  let ended_keys : Array[String] = []
+  bridge.end_undelivered_turn = fn(k : String) -> Result[Int, String] {
+    ended_keys.push(k)
+    Ok(1)
+  }
   let _ = r6_actor(bridge, b, "chat:cx-1")
   let _ = r6_actor(bridge, b, "chat:cx-2")
   let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
@@ -398,7 +402,8 @@ test "w3-a2-r6: a refused delivery keeps keep where it was, drops that thread's 
   r6_assert(e2.disposed && !host.threads.contains("thr-2") && !host.turn_from.contains("thr-2"), "failed thread let go of")
   r6_assert(!bridge.codex_actor_host.contains("chat:cx-2") && bridge.codex_actor_host.contains("chat:cx-1"), "only that session unmapped")
   r6_assert(r6_count(wire.lines, "\"codexDrop\"") == 1, "worker told to drop the thread's route")
-  r6_assert(r6_count(wire.lines, "cutOffByRestart") == 1 && r6_count(wire.lines, "chat:cx-1\",\"method\":\"cutOffByRestart") == 0, "that session alone cut off")
+  r6_assert(ended_keys.length() == 1 && ended_keys[0] == "chat:cx-2", "that session's turn alone ended in SQLite")
+  r6_assert(r6_count(wire.lines, "\"turnEnded\"") == 1 && r6_count(wire.lines, "cutOffByRestart") == 0, "its actor told the turn failed")
   let acks_before = r6_count(wire.lines, "\"ack\"")
   r6_assert(acks_before == 0, "nothing of the failed batch acknowledged")
   // The other session goes on: its next batch is delivered and keep moves on.

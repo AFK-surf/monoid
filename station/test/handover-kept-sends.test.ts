@@ -77,3 +77,33 @@ test("handOver carries keptSends and takeUp restores them: a retried keyed messa
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("handOver failing after the actors' snapshots never thaws back to serving: turns stay held, no file, runners left", async () => {
+  const data = mkdtempSync(join(tmpdir(), "handover-kept-sends-fail-"));
+  const config = hubConfig({ profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", models: ["opus"] }] }, data);
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const readers = new Readers(data, 1);
+  const driver = new FakeDriver("claude");
+  let detached = 0;
+  driver.detach = () => void detached++;
+  const hub = new Hub({ config: () => config, store, chats: () => undefined, drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat(), runners: () => [] });
+  const jobs = new Jobs({ store, data, notify: () => {}, link: () => null });
+  hub.setJobs(jobs);
+  const admin = new Admin(readers, { store, agents: { hub, jobs } as any });
+  hub.attachKeptSends(() => { throw new Error("kept sends could not be exported"); }, (sends) => admin.keepSends(sends));
+  try {
+    const made = await admin.handle({ method: "POST", path: "/sessions", query: [], headers: {}, body: Buffer.from(JSON.stringify({ runtime: "claude" })), viewer, lang: "en" });
+    assert.equal(made.status, 200, String(made.body));
+    const error = await hub.handOver().then(() => null, (e: Error) => e.message);
+    assert.equal(error, "kept sends could not be exported");
+    assert.ok(hub.holds("drain"), "turns stay held: the actors are closed by their snapshots and are not thawed back");
+    assert.ok(detached > 0, "the runners are let go of for the next station to take up cold");
+    assert.ok(!existsSync(handoverFile(data)), "nothing written");
+  } finally {
+    await hub.shutdown().catch(() => {});
+    await jobs.shutdown();
+    readers.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

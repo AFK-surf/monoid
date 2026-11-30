@@ -1487,6 +1487,9 @@ test "w3-a2-r5: CodexSharedHost multi-cwd sharing, exact OS birth, cancelOpen ID
   sh_t_assert(codex_runner_id_matches("codex-prof-shared", "prof-shared"), "exact codex runner id matches")
   sh_t_assert(codex_runner_id_matches("codex-prof-shared.m1abc", "prof-shared"), "draining ts36 codex runner id matches")
   sh_t_assert(!codex_runner_id_matches("codex-prof-shared-other", "prof-shared"), "unrelated codex profile rejected")
+  sh_t_assert(!codex_runner_id_matches("codex-prof-123", "prof"), "dash-digit suffix is another profile's canonical name")
+  sh_t_assert(codex_runner_id_matches("codex-prof.2", "prof"), "dot generation suffix matches")
+  sh_t_assert(codex_runner_id_matches("codex-prof-123", "prof-123"), "dash-digit profile's own canonical name matches")
 
   // 2. Astra P1-2: exact OS birth-time mismatch even 1ms inside 60s window -> rejected!
   sh_t_assert(

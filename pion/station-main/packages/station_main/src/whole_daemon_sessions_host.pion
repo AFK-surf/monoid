@@ -26,6 +26,7 @@ import "station_jobs"
 import "station_mesh"
 import "station_ops"
 import "station_pool"
+import "sql_db"
 import "station_sessions_host"
 import "station_store"
 import "station_sys"
@@ -697,8 +698,10 @@ pub fn runner_id_matches_exact(dr_id : String, rid : String) -> Bool {
   true
 }
 
-/// Codex shared host runner ID matcher: matches `^codex-<host_key>([.-][0-9a-zA-Z]+)?$`
-/// (1:1 with Node `codex.ts:922-923`: `runnerId("codex", hostKey)` or `${base}.${ts36}`).
+/// Codex shared host runner ID matcher: matches `^codex-<host_key>(\.[0-9a-zA-Z]+)?$`
+/// (1:1 with Node `codex.ts:922-923`: `runnerId("codex", hostKey)` or `${base}.${ts36}`). `key_part` never
+/// yields `.`, so the dot generation suffix is unambiguous; a `-<digits>` suffix could be another profile's
+/// canonical name (`codex-prof-123` for profile `prof-123`) and is never accepted.
 pub fn codex_runner_id_matches(dr_id : String, host_key : String) -> Bool {
   if host_key.length() == 0 {
     return false
@@ -720,16 +723,6 @@ pub fn codex_runner_id_matches(dr_id : String, host_key : String) -> Bool {
       let is_lower = c >= 97 && c <= 122
       let is_upper = c >= 65 && c <= 90
       if !is_digit && !is_lower && !is_upper {
-        return false
-      }
-    }
-    return true
-  }
-  if sep_ch == 45 {
-    // '-' followed by digits ONLY (`-\d+`), preventing `codex-prof` from matching `codex-prof-other`!
-    for i in (base.length() + 1)..<b.length() {
-      let c = b[i].to_int() & 0xFF
-      if c < 48 || c > 57 {
         return false
       }
     }
@@ -763,7 +756,7 @@ pub fn disk_runner_matches_profile_args(
   true
 }
 
-/// Select a verified, unclaimed, non-PTY Codex shared host runner matching `^codex-<host_key>([.-][0-9a-zA-Z]+)?$`
+/// Select a verified, unclaimed, non-PTY Codex shared host runner matching `^codex-<host_key>(\.[0-9a-zA-Z]+)?$`
 /// WITHOUT requiring `dr.cwd == session_cwd` (1:1 with Node `codex.ts:1305-1361`: one profile host serves
 /// multiple sessions with different `cwd`s).
 fn select_best_codex_host_runner(
@@ -1843,6 +1836,159 @@ pub fn query_active_notice_target(
   }
 }
 
+/// `--smoke-sessions-host-sqlite` (W3-A2 R7), on the real SQLite store and real files:
+/// - a Codex thread whose batch its actor refused, in a running turn: `fail_undelivered_codex_thread` leaves that
+///   turn `ended_at` set and the session `running = 0` before the route is dropped (`codexDrop`, `turnEnded` told);
+/// - a claimed handover over the cap is moved to `handover.json.oversized`, never back to `handover.json`.
+pub fn smoke_sessions_host_r7_sqlite(tmp_dir : String) -> Result[Unit, String] {
+  let sdb = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("open :memory: failed: " + e.message)
+  }
+  let seed = [
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at) VALUES ('chat:r7-1', 'c1', 'thread', 'codex', 'prof-r7', 'ws-1', 'tok-r7-1', 1, 100, 100)",
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at) VALUES ('chat:r7-2', 'c2', 'thread', 'codex', 'prof-r7', 'ws-1', 'tok-r7-2', 1, 100, 100)",
+    "INSERT INTO turns (id, session_key, kind, started_at) VALUES ('t-r7-1', 'chat:r7-1', 'prompt', 200)",
+    "INSERT INTO turns (id, session_key, kind, started_at) VALUES ('t-r7-2', 'chat:r7-2', 'prompt', 200)",
+  ]
+  for i in 0..<seed.length() {
+    match sdb.db.exec(seed[i]) {
+      Ok(_) => ()
+      Err(e) => {
+        sdb.close()
+        return Err("seed sql[" + i.to_string() + "] failed: " + e.message)
+      }
+    }
+  }
+  let lines : Array[String] = []
+  let tr = station_sessions_host::WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      lines.push(line)
+      true
+    },
+    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let b = station_sessions_host::SessionsHostBundle::new(
+    tr,
+    fn() -> Int64 { 1000L },
+    "linux",
+    station_sessions_host::LiveHostPorts::noop(),
+    station_sessions_host::FsWatchPort::noop(),
+    station_sessions_host::JobsHostPorts::noop(),
+    station_sessions_host::RemoteHostPorts::noop(),
+    station_sessions_host::PlacesPort::noop(),
+    station_sessions_host::RemoteBulkQueue::new(4, 0L, None),
+  )
+  let bridge = WholeSessionsHostBridge::new(tmp_dir, "/", "linux", 1)
+  bridge.bundle = Some(b)
+  bridge.log_sink = fn(_m : String) -> Unit { () }
+  bridge.end_undelivered_turn = fn(k : String) -> Result[Int, String] { end_undelivered_codex_turn(sdb, k, 900L) }
+  for ki in 1..<3 {
+    let key = "chat:r7-" + ki.to_string()
+    bridge.actors_by_key.set(key, b.actors.create_actor(key, "codex", station_sessions_host::ActorDispatchPorts::noop()))
+  }
+  let host = match bridge.adopt_or_create_codex_shared_host_with(
+    fn(p : Int) -> Option[Int64] { Some(1700000000000L + p.to_int64()) },
+    fn() -> Int64 { 1700000000500L },
+    "prof-r7",
+    "prof-r7",
+    "codex-prof-r7",
+    tmp_dir + "/r7.sock",
+    4243,
+    4242,
+    4243,
+    1700000000000L,
+  ) {
+    Ok(h) => h
+    Err(e) => {
+      sdb.close()
+      return Err("host: " + e.message)
+    }
+  }
+  for ki in 1..<3 {
+    match bridge.mount_codex_thread_on_host_with(
+      0,
+      fn() -> Int64 { 1700000000500L },
+      fn(_k : String, _t : String) -> Unit { () },
+      host,
+      "chat:r7-" + ki.to_string(),
+      "thr-r7-" + ki.to_string(),
+      init_busy=true,
+    ) {
+      Ok(_) => ()
+      Err(e) => {
+        sdb.close()
+        return Err("mount: " + e.message)
+      }
+    }
+  }
+  bridge.fail_undelivered_codex_thread(b, host, "thr-r7-2")
+  let turn_ended = fn(key : String) -> Result[Bool, String] {
+    match sdb.db.first("SELECT ended_at FROM turns WHERE session_key = ?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => match r.get("ended_at") {
+        Some(base_codec::Json::Num(_, _)) => Ok(true)
+        _ => Ok(false)
+      }
+      Ok(None) => Err("no turn of " + key)
+      Err(e) => Err(e.message)
+    }
+  }
+  let running = fn(key : String) -> Result[Bool, String] {
+    match sdb.get_session(key) {
+      Ok(Some(row)) => Ok(row.running)
+      Ok(None) => Err("no session " + key)
+      Err(e) => Err(e.message)
+    }
+  }
+  let mut drops = 0
+  let mut ended_told = 0
+  for li in 0..<lines.length() {
+    if lines[li].contains("\"codexDrop\"") {
+      drops = drops + 1
+    }
+    if lines[li].contains("\"turnEnded\"") && lines[li].contains("chat:r7-2") {
+      ended_told = ended_told + 1
+    }
+  }
+  let res : Result[Unit, String] = match (turn_ended("chat:r7-2"), running("chat:r7-2"), turn_ended("chat:r7-1"), running("chat:r7-1")) {
+    (Ok(true), Ok(false), Ok(false), Ok(true)) =>
+    if drops == 1 && ended_told == 1 && !host.threads.contains("thr-r7-2") && host.threads.contains("thr-r7-1") {
+      Ok(())
+    } else {
+      Err("route not dropped once after the write (drops=" + drops.to_string() + ", told=" + ended_told.to_string() + ")")
+    }
+    (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => Err(e)
+    _ => Err("undelivered turn not ended in SQLite (or the other session's touched)")
+  }
+  sdb.close()
+  match res {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  // Oversized handover set aside on real files.
+  let claimed = "handover.claimed-1-2.json"
+  if !station_sys::write_file_atomic(tmp_dir + "/" + claimed, "{\"sessions\":[]}".to_bytes()) {
+    return Err("seed claimed handover failed")
+  }
+  match set_oversized_handover_aside(tmp_dir, claimed) {
+    Ok(_) => ()
+    Err(rc) => return Err("set aside failed (" + rc.to_string() + ")")
+  }
+  let ok = station_sys::lstat_raw(tmp_dir + "/handover.json.oversized") is Some(_) &&
+  station_sys::lstat_raw(tmp_dir + "/" + claimed) is None &&
+  station_sys::lstat_raw(tmp_dir + "/handover.json") is None
+  let _ = station_sys::unlink_under_nofollow(tmp_dir, "handover.json.oversized")
+  if !ok {
+    return Err("oversized handover not set aside as handover.json.oversized")
+  }
+  Ok(())
+}
+
 /// Real in-memory SQLite verification for `query_active_notice_target`:
 /// - thread 1 joined earlier (`joined_at=100`) and has a recent delivery
 /// - thread 2 joined later (`joined_at=200`) with no delivery
@@ -2657,6 +2803,16 @@ struct PendingHandshake {
 }
 
 /// Tracks an async `stillfail-runner` spawn initiated by `node.open` in `EventDomain::SessionsWorker`.
+/// One `node.open` waiting on the in-flight creation of its profile's shared Codex host, named by its actor and its
+/// positive open call ID so `node.cancelOpen` takes out exactly that open. The opener (the open that spawned) is
+/// listed too: its reply is told by the spawn itself, so `settle_codex_spawning` skips it; a cancel answers it here.
+pub struct CodexSpawnWaiter {
+  actor_key : String
+  call_id : Int
+  opener : Bool
+  cb : (Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit
+}
+
 struct PendingHostedRunnerSpawn {
   open_call_id : Int
   actor_key : String
@@ -3056,6 +3212,9 @@ pub struct WholeSessionsHostBridge {
   /// The launcher already moved the entrances to the next station (its `handover` comes only then), so a handover
   /// that cannot be written retires this one (`FailedRetire`) instead of serving on (`AbortedKeepServing`).
   mut ho_retiring : Bool
+  /// Set just before the first `actor_snapshot` of a handover: taking a snapshot closes that actor in the worker,
+  /// so from then on no abort can thaw back into serving (`classify_handover_abort` retires instead).
+  pub mut ho_actors_closed : Bool
   mut ho_encoded_json : Option[String]
   mut ho_failed_err : Option[String]
   mut ho_deadline_ms : Int64
@@ -3079,7 +3238,15 @@ pub struct WholeSessionsHostBridge {
   /// Single-flight in-flight creation of a profile's shared Codex host by a normal `node.open` (keyed by
   /// `profile_id`): a second open of the same profile waits here for the one spawn instead of picking the same
   /// runner name or starting a second app-server.
-  codex_host_spawning : Map[String, Array[(Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit]]
+  codex_host_spawning : Map[String, Array[CodexSpawnWaiter]]
+  /// Sessions whose recovery and its `cutOffByRestart` both failed (`skey -> reason`): SQLite may still hold their
+  /// open turn, so nothing new is opened or delivered for them until a repeated `cutOffByRestart` succeeds.
+  pub recovery_quarantined : Map[String, String]
+  /// Quarantined sessions with a repair `cutOffByRestart` in flight (one at a time per session).
+  recovery_repairing : Map[String, Bool]
+  /// Ends a session's open turn and clears `running` in one SQLite transaction (a Codex thread whose events its
+  /// actor channel refused); wired to the primary store once the worker launches, fail-closed (`Err`) before.
+  pub mut end_undelivered_turn : (String) -> Result[Int, String]
   claimed_runner_ids : Map[String, Bool]
   mut next_runner_spawn_local : Int64
   told_callbacks : Map[Int, () -> Unit]
@@ -3149,6 +3316,7 @@ pub fn WholeSessionsHostBridge::new(
     ho_frozen_agents: Map::new(),
     ho_frozen_procs: [],
     ho_retiring: true,
+    ho_actors_closed: false,
     ho_encoded_json: None,
     ho_failed_err: None,
     ho_deadline_ms: 0L,
@@ -3166,6 +3334,9 @@ pub fn WholeSessionsHostBridge::new(
     codex_draining_hosts: Map::new(),
     codex_actor_host: Map::new(),
     codex_host_spawning: Map::new(),
+    recovery_quarantined: Map::new(),
+    recovery_repairing: Map::new(),
+    end_undelivered_turn: fn(_k : String) -> Result[Int, String] { Err("store not wired") },
     claimed_runner_ids: Map::new(),
     next_runner_spawn_local: 100L,
     told_callbacks: Map::new(),
@@ -3531,6 +3702,13 @@ fn build_actor_dispatch_ports(
           }
           None => ()
         }
+        match bridge.quarantined_why(actor_key) {
+          Some(why) => {
+            reply(Err(station_sessions_host::RpcError::simple(why)))
+            return
+          }
+          None => ()
+        }
         let sdb = match st.core.store.require_open() {
           Ok(s) => s
           Err(e) => {
@@ -3849,22 +4027,24 @@ fn build_actor_dispatch_ports(
               Err(e) => reply(Err(e))
             }
           }
-          match bridge.codex_host_spawning.get(host_key) {
-            Some(waiters) => {
-              waiters.push(fn(res : Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit {
-                // (the freeze may have begun while the host was being made: nothing new is mounted then)
-                if bridge.handover_freezing || bridge.shutting_down {
-                  reply(Err(station_sessions_host::RpcError::simple("handover in progress; refusing new open")))
-                  return
-                }
-                match res {
-                  Ok(host) => mount_on(host)
-                  Err(e) => reply(Err(e))
-                }
-              })
+          let wait_call_id = match bridge.actors_by_key.get(actor_key) {
+            Some(a) => a.last_call_id
+            None => 0
+          }
+          if bridge.join_codex_spawn(host_key, actor_key, wait_call_id, fn(
+            res : Result[CodexSharedHost, station_sessions_host::RpcError],
+          ) -> Unit {
+            // (the freeze may have begun while the host was being made: nothing new is mounted then)
+            if bridge.handover_freezing || bridge.shutting_down {
+              reply(Err(station_sessions_host::RpcError::simple("handover in progress; refusing new open")))
               return
             }
-            None => ()
+            match res {
+              Ok(host) => mount_on(host)
+              Err(e) => reply(Err(e))
+            }
+          }) {
+            return
           }
           match bridge.acquire_existing_codex_host(host_key, "", fn() -> Array[station_drivers::RunnerInfo] {
             discover_live_runners(ctx.ops_fs, bridge.data_dir, bridge.sep)
@@ -3923,8 +4103,9 @@ fn build_actor_dispatch_ports(
         match station_sys::proc_spawn(ev_id, spawn_opts) {
           Ok(child) => {
             if is_codex_rt {
-              // (single flight: opens of this profile from now on wait for this one host)
-              bridge.codex_host_spawning.set(policy.profile.id, [])
+              // (single flight: opens of this profile from now on wait for this one host; the opener is listed so a
+              // cancel of it alone leaves the spawn to the others)
+              bridge.begin_codex_spawn(policy.profile.id, actor_key, open_call_id, reply)
             }
             let spawned_os_start_ms = if child.pid > 1 { station_sys::proc_start_time_ms(child.pid) } else { None }
             let mut rsid = match rt_sid_opt {
@@ -4539,20 +4720,23 @@ fn build_actor_dispatch_ports(
           ctx.log("[sessions-host] node.cancelOpen without a positive call id for " + actor_key + "; ignored")
           return
         }
+        // A Codex open waiting on (or having started) its profile's shared spawn leaves only itself; the spawn stops
+        // once the last of its waiters has left.
+        if bridge.cancel_codex_open(actor_key, cancel_id, fn(profile_id : String) -> Unit {
+          bridge.stop_codex_spawn_of(profile_id)
+        }) {
+          return
+        }
         let sp_evs = bridge.pending_runner_spawns.keys()
         for i in 0..<sp_evs.length() {
           let ev_id = sp_evs[i]
           match bridge.pending_runner_spawns.get(ev_id) {
-            Some(sp) if sp.actor_key == actor_key && should_cancel_pending_open(sp.open_call_id, cancel_id) => {
+            Some(sp) if !is_codex_runtime(sp.runtime_kind) &&
+            sp.actor_key == actor_key &&
+            should_cancel_pending_open(sp.open_call_id, cancel_id) => {
               let _ = sp.child.kill(station_sys::SIG_KILL, false)
               let _ = sp.child.close()
               let _ = bridge.pending_runner_spawns.remove(ev_id)
-              if is_codex_runtime(sp.runtime_kind) {
-                bridge.settle_codex_spawning(
-                  sp.profile_id,
-                  Err(station_sessions_host::RpcError::simple("shared codex host spawn was cancelled")),
-                )
-              }
               (sp.reply)(Err(station_sessions_host::RpcError::actor_closed()))
             }
             _ => ()
@@ -6859,6 +7043,12 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
   st : WholeRuntimeState,
 ) -> Result[Unit, String] {
   let _ = tidy_landing_dir_os(self.landing_root, self.self_pid, self.sep)
+  self.end_undelivered_turn = fn(key : String) -> Result[Int, String] {
+    match st.core.store.require_open() {
+      Ok(sdb) => end_undelivered_codex_turn(sdb, key, host_shim::wall_ms())
+      Err(e) => Err("store not open: " + e)
+    }
+  }
 
   let io = station_sessions_host::ProcIoPort::live(self.worker_ev_id, self.data_dir)
   let transport = station_sessions_host::ProcessWorkerTransport::new(self.binary_path, self.data_dir, self.os, io)
@@ -7108,6 +7298,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
     Ok(v) => v
   }
   let mut claimed_is_io_err = false
+  let mut claimed_oversized = false
   let claimed_unified : Option[Result[station_sessions_host::HandoverFile, String]] = match source_rel_opt {
     None => None
     Some(src_rel) => match station_sys::file_open_ro_under_nofollow(run_dir, src_rel) {
@@ -7139,7 +7330,10 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                 Some(Err("claimed handover snapshot disappeared"))
               }
               Err(-5) => Some(Err("refused symlink or non-regular claimed handover snapshot"))
-              Err(-6) => Some(Err("claimed handover snapshot exceeds 256 MiB limit"))
+              Err(-6) => {
+                claimed_oversized = true
+                Some(Err("claimed handover snapshot exceeds 256 MiB limit"))
+              }
               Err(rc) => {
                 claimed_is_io_err = true
                 Some(Err("failed reading claimed handover snapshot (" + rc.to_string() + ")"))
@@ -7188,6 +7382,25 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
     }
   }
   match claimed_unified {
+    Some(Err(e)) if claimed_oversized => {
+      // Over `HANDOVER_MAX_BYTES` (a Node predecessor writes any size, `hub.ts` `handOver`): set aside as
+      // `.oversized`, never put back or failed on; every live runner on disk is taken up cold in this same start.
+      match self.adopt_claimed_rel {
+        Some(rel) => match set_oversized_handover_aside(run_dir, rel) {
+          Ok(_) => self.adopt_claimed_rel = None
+          Err(rc) => {
+            restore_claimed()
+            self.phase = SessionsHostPhase::Stopped
+            ctx.fail_and_stop("failed to set aside oversized handover.json (" + rc.to_string() + "): " + e)
+            return
+          }
+        }
+        None => ()
+      }
+      ctx.log("[sessions-host] warn: " + e + "; set aside as handover.json.oversized, taking every live runner up cold")
+      self.enter_ready_and_sweep(ctx, st)
+      return
+    }
     Some(Err(e)) => {
       handle_corrupt_handover("corrupt or unreadable unified handover.json (preserving file): " + e, claimed_is_io_err)
       return
@@ -7906,6 +8119,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
         // Single-session fault isolation (Opus P2-1): log and continue — NEVER crash-loop the whole station!
         recovery_state[1] = recovery_state[1] + 1
         ctx.log("[sessions-host] crash recovery " + op_label + " failed for " + skey + " (isolated): " + e)
+        self.quarantine_session(skey, "crash recovery " + op_label + " failed: " + e)
       }
     }
     finalize_ready()
@@ -8166,8 +8380,11 @@ pub fn WholeSessionsHostBridge::kick_all_pending_deliveries(
         for i in 0..<rows.length() {
           match rows[i].get("session") {
             Some(base_codec::Json::Str(skey)) if skey.length() > 0 => {
-              self.notify_session_message(ctx, st, skey)
-              kicked = kicked + 1
+              // (a quarantined session's waiting work is not woken: it waits for its repair)
+              if !self.recovery_quarantined.contains(skey) {
+                self.notify_session_message(ctx, st, skey)
+                kicked = kicked + 1
+              }
               last_key = skey
             }
             _ => ()
@@ -8289,6 +8506,7 @@ pub fn WholeSessionsHostBridge::begin_async_handover(
   ctx.begin_async_handover()
   self.handover_freezing = true
   self.ho_retiring = retiring
+  self.ho_actors_closed = false
   self.ho_frozen_procs = []
   self.ho_snapshots = []
   self.ho_frozen_agents.clear()
@@ -8371,6 +8589,10 @@ fn WholeSessionsHostBridge::start_handover_snapshot_collection(
     }
     let keys = self.actors_by_key.keys()
     self.ho_pending = 0
+    if keys.length() > 0 {
+      // (each `actor_snapshot` closes its actor: past this point the handover can only commit or retire)
+      self.ho_actors_closed = true
+    }
     for i in 0..<keys.length() {
       match self.actors_by_key.get(keys[i]) {
         Some(actor) => {
@@ -8434,11 +8656,12 @@ fn WholeSessionsHostBridge::start_handover_snapshot_collection(
 }
 
 /// How a handover that stops short of writing its snapshot ends, decided while the old worker still runs:
-/// - `retiring` (the launcher sent `handover`, so the entrances already go to the next station): `FailedRetire` —
+/// - `retiring` (the launcher sent `handover`, so the entrances already go to the next station), or `actors_closed`
+///   (an `actor_snapshot` already closed an actor in the worker, which a thaw cannot bring back): `FailedRetire` —
 ///   this station stops and leaves every runner alive for the next one's cold recovery;
-/// - otherwise `AbortedKeepServing` — this station serves on.
-pub fn classify_handover_abort(retiring : Bool, msg : String) -> HandoverResult {
-  if retiring {
+/// - otherwise (still frozen, no actor closed) `AbortedKeepServing` — thawed, every actor still alive, serving on.
+pub fn classify_handover_abort(retiring : Bool, actors_closed : Bool, msg : String) -> HandoverResult {
+  if retiring || actors_closed {
     HandoverResult::FailedRetire(msg)
   } else {
     HandoverResult::AbortedKeepServing(msg)
@@ -8471,7 +8694,8 @@ pub fn WholeSessionsHostBridge::unwind_handover(self : WholeSessionsHostBridge, 
   self.ho_frozen_agents.clear()
   self.ho_failed_err = None
   self.ho_pending = 0
-  let result = classify_handover_abort(self.ho_retiring, msg)
+  let result = classify_handover_abort(self.ho_retiring, self.ho_actors_closed, msg)
+  self.ho_actors_closed = false
   match result {
     HandoverResult::AbortedKeepServing(_) => {
       self.shutting_down = false
@@ -9142,8 +9366,25 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   match register_meta {
     Some((profile_id, cwd, pid, runner_pid, pgid, runner_id, started_at_ms)) => {
       let runner_os_start = if runner_pid > 1 { station_sys::proc_start_time_ms(runner_pid) } else { None }
-      let child_os_start = if pid > 1 { station_sys::proc_start_time_ms(pid) } else { None }
-      let pgid_os_start = if pgid > 1 { station_sys::proc_start_time_ms(pgid) } else { None }
+      // (the agent and its group are taken on only if they were born with the runner's record; a number reused
+      // before this adoption gets no identity, so a later stop skips it)
+      let self_pgid = station_sys::getpgrp()
+      let child_os_start = verified_adopted_os_start_ms(
+        pid,
+        started_at_ms,
+        self.self_pid,
+        self_pgid,
+        fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+        station_sys::proc_start_time_ms,
+      )
+      let pgid_os_start = verified_adopted_os_start_ms(
+        pgid,
+        started_at_ms,
+        self.self_pid,
+        self_pgid,
+        fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+        station_sys::proc_start_time_ms,
+      )
       let eff_started_at = if started_at_ms > 0L {
         started_at_ms
       } else {
@@ -9280,6 +9521,9 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 _ => ()
               }
             }
+            // (a Codex opener cancelled while others still waited: the host is made for them, its own thread is not)
+            let opener_live = !is_codex_runtime(sp.runtime_kind) ||
+            self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
             let attach_res = if is_codex_runtime(sp.runtime_kind) {
               match self.adopt_or_create_codex_shared_host(
                 sp.profile_id,
@@ -9292,6 +9536,10 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 info.started_at,
                 fresh_init=true,
               ) {
+                Ok(host) if !opener_live => {
+                  self.settle_codex_spawning(sp.profile_id, Ok(host))
+                  Ok(base_codec::json_null())
+                }
                 Ok(host) => {
                   let mounted = self.mount_codex_thread_on_host(
                     st,
@@ -9328,7 +9576,9 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 on_handshake_settled=Some(on_hs_done),
               )
             }
-            (sp.reply)(attach_res)
+            if opener_live {
+              (sp.reply)(attach_res)
+            }
             match self.phase {
               SessionsHostPhase::HandoverDrainingSpawns => match attach_res {
                 Ok(_) => {
@@ -9346,10 +9596,14 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
           let finish_err = fn(msg : String) -> Unit {
             let _ = sp.child.close()
             let _ = self.pending_runner_spawns.remove(ev_id)
+            let opener_live = !is_codex_runtime(sp.runtime_kind) ||
+            self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
             if is_codex_runtime(sp.runtime_kind) {
               self.settle_codex_spawning(sp.profile_id, Err(station_sessions_host::RpcError::simple(msg)))
             }
-            (sp.reply)(Err(station_sessions_host::RpcError::simple(msg)))
+            if opener_live {
+              (sp.reply)(Err(station_sessions_host::RpcError::simple(msg)))
+            }
             match self.phase {
               SessionsHostPhase::HandoverDrainingSpawns => {
                 // Cleanly abort handover rather than collecting a partial snapshot when an in-flight spawn fails.
@@ -9613,13 +9867,17 @@ pub fn WholeSessionsHostBridge::on_tick(
           let _ = sp.child.kill(station_sys::SIG_KILL, false)
           let _ = sp.child.close()
           let _ = self.pending_runner_spawns.remove(sev_id)
+          let opener_live = !is_codex_runtime(sp.runtime_kind) ||
+          self.codex_opener_waiting(sp.profile_id, sp.actor_key, sp.open_call_id)
           if is_codex_runtime(sp.runtime_kind) {
             self.settle_codex_spawning(
               sp.profile_id,
               Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")),
             )
           }
-          (sp.reply)(Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")))
+          if opener_live {
+            (sp.reply)(Err(station_sessions_host::RpcError::simple("stillfail-runner ready handshake timed out")))
+          }
         }
         _ => ()
       }
@@ -9978,6 +10236,21 @@ pub fn WholeSessionsHostBridge::notify_session_message(
   runtime : String = "claude",
 ) -> Unit {
   if !self.is_active() || session_key.length() == 0 {
+    return
+  }
+  if self.recovery_quarantined.contains(session_key) {
+    // A new message for a quarantined session: deliver nothing, try its repair once more; once repaired, kick it.
+    match (self.bundle, self.ensure_actor(ctx, st, session_key, runtime)) {
+      (Some(b), Some(actor)) =>
+      self.repair_quarantined_session(
+        session_key,
+        fn(done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+          let _ = b.actors.actor_cut_off_by_restart(actor, done)
+        },
+        fn() -> Unit { self.notify_session_message(ctx, st, session_key, runtime=runtime) },
+      )
+      _ => ()
+    }
     return
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key, runtime)) {
@@ -10352,6 +10625,12 @@ pub fn should_skip_open_turn_sweep(
   }
 }
 
+/// A claimed handover snapshot over `HANDOVER_MAX_BYTES` is moved to `handover.json.oversized` in the run directory
+/// (replacing an older one), never back to `handover.json`: the sessions are then taken up cold.
+pub fn set_oversized_handover_aside(run_dir : String, claimed_rel : String) -> Result[Unit, Int] {
+  station_sys::publish_replace_under_nofollow(run_dir, claimed_rel, "handover.json.oversized")
+}
+
 /// Pure helper for Codex per-thread batch routing (Astra P1-4):
 /// - Returns `Ok(true)` iff at least one thread batch matched AND every matched `post_routed` returned `true`.
 /// - Returns `Ok(false)` when no thread batch matched.
@@ -10434,6 +10713,23 @@ pub fn runner_pid_verified_for_signal(
     Some(actual_ms) => actual_ms >= started_at_ms - 5000L && actual_ms <= started_at_ms + 60000L
     None => false
   }
+}
+
+/// The OS birth time to keep for a child or group of a runner being taken on: only when that number is alive, is not
+/// this station's own, and was born within the runner record's `started_at` window (`runner_pid_verified_for_signal`);
+/// otherwise `None` (fail-closed: a later stop skips that target), never the birth of whatever holds the number now.
+pub fn verified_adopted_os_start_ms(
+  pid : Int,
+  started_at_ms : Int64,
+  self_pid : Int,
+  self_pgid : Int,
+  kill_probe_fn : (Int) -> Int,
+  start_time_fn : (Int) -> Option[Int64],
+) -> Option[Int64] {
+  if !runner_pid_verified_for_signal(pid, started_at_ms, self_pid, self_pgid, kill_probe_fn, start_time_fn) {
+    return None
+  }
+  start_time_fn(pid)
 }
 
 /// Signal a single runner instance safely using per-target EXACT OS birth-time verification (Astra P1-2):
@@ -10664,6 +10960,7 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
   next_id : Int = 1,
   ready : Bool = true,
   keep : Int64 = 0L,
+  self_pgid : Int = 0,
 ) -> Result[Option[CodexSharedHost], station_sessions_host::RpcError] {
   if profile_id.length() == 0 {
     return Err(station_sessions_host::RpcError::simple("codex host needs a launch policy profile"))
@@ -10715,6 +11012,7 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
       keep=keep,
       draining=draining,
       fresh_init=false,
+      self_pgid=self_pgid,
     ) {
       Ok(h) => Ok(Some(h))
       Err(e) => Err(e)
@@ -10751,6 +11049,7 @@ pub fn WholeSessionsHostBridge::acquire_existing_codex_host(
     },
     station_sys::proc_start_time_ms,
     host_shim::wall_ms,
+    self_pgid=station_sys::getpgrp(),
     draining=draining,
     signature=signature,
     next_id=next_id,
@@ -10770,50 +11069,271 @@ pub fn WholeSessionsHostBridge::settle_codex_spawning(
     Some(waiters) => {
       let _ = self.codex_host_spawning.remove(profile_id)
       for wi in 0..<waiters.length() {
-        (waiters[wi])(res)
+        if !waiters[wi].opener {
+          (waiters[wi].cb)(res)
+        }
       }
     }
     None => ()
   }
 }
 
-/// A thread whose batch its actor channel refused (`post_routed == false`): unmounted from the host (`codex.ts`
-/// `forget`, so its turn no longer holds `keep`), dropped from the worker's routing (`codexDrop`), and its session cut
-/// off alone (`cutOffByRestart`) so it is never left waiting on events it will not get.
-fn WholeSessionsHostBridge::drop_undelivered_codex_thread(
+/// `node.open` begins the one spawn of `profile_id`'s shared host: the opener is its first waiter (`reply` answers it
+/// only if it is cancelled before the spawn ends; otherwise the spawn's own end answers it).
+pub fn WholeSessionsHostBridge::begin_codex_spawn(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  actor_key : String,
+  call_id : Int,
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  self.codex_host_spawning.set(profile_id, [
+    CodexSpawnWaiter::{
+      actor_key,
+      call_id,
+      opener: true,
+      cb: fn(res : Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit {
+        match res {
+          Err(e) => reply(Err(e))
+          Ok(_) => ()
+        }
+      },
+    },
+  ])
+}
+
+/// `node.open` of `profile_id` while its shared host is being made: queue behind that one spawn. False when nothing
+/// is in flight (the caller acquires or spawns itself).
+pub fn WholeSessionsHostBridge::join_codex_spawn(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  actor_key : String,
+  call_id : Int,
+  cb : (Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit,
+) -> Bool {
+  match self.codex_host_spawning.get(profile_id) {
+    Some(waiters) => {
+      waiters.push(CodexSpawnWaiter::{ actor_key, call_id, opener: false, cb })
+      true
+    }
+    None => false
+  }
+}
+
+/// Whether the open that started `profile_id`'s spawn is still waiting on it (false once it was cancelled, so the
+/// spawn's end neither mounts its thread nor answers it a second time).
+pub fn WholeSessionsHostBridge::codex_opener_waiting(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  actor_key : String,
+  call_id : Int,
+) -> Bool {
+  match self.codex_host_spawning.get(profile_id) {
+    Some(waiters) => {
+      for wi in 0..<waiters.length() {
+        let w = waiters[wi]
+        if w.opener && w.actor_key == actor_key && w.call_id == call_id {
+          return true
+        }
+      }
+      false
+    }
+    None => true
+  }
+}
+
+/// `node.cancelOpen(call_id)` of `actor_key` against the shared Codex spawns: only the waiter with exactly that actor
+/// and positive call ID leaves, answered `actor_closed`; when it was the last one, `stop_spawn(profile_id)` ends the
+/// spawn nobody waits for any more. True when a waiter was found.
+pub fn WholeSessionsHostBridge::cancel_codex_open(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+  call_id : Int,
+  stop_spawn : (String) -> Unit,
+) -> Bool {
+  if call_id <= 0 {
+    return false
+  }
+  let profiles = self.codex_host_spawning.keys()
+  for pi in 0..<profiles.length() {
+    let profile_id = profiles[pi]
+    match self.codex_host_spawning.get(profile_id) {
+      Some(waiters) => {
+        let mut hit = -1
+        for wi in 0..<waiters.length() {
+          if waiters[wi].actor_key == actor_key && should_cancel_pending_open(waiters[wi].call_id, call_id) {
+            hit = wi
+            break
+          }
+        }
+        if hit < 0 {
+          continue
+        }
+        let w = waiters[hit]
+        let rest : Array[CodexSpawnWaiter] = []
+        for wi in 0..<waiters.length() {
+          if wi != hit {
+            rest.push(waiters[wi])
+          }
+        }
+        self.codex_host_spawning.set(profile_id, rest)
+        (w.cb)(Err(station_sessions_host::RpcError::actor_closed()))
+        if rest.length() == 0 {
+          stop_spawn(profile_id)
+        }
+        return true
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// End `profile_id`'s in-flight shared spawn that no open waits for any more.
+fn WholeSessionsHostBridge::stop_codex_spawn_of(self : WholeSessionsHostBridge, profile_id : String) -> Unit {
+  let sp_evs = self.pending_runner_spawns.keys()
+  for i in 0..<sp_evs.length() {
+    let ev_id = sp_evs[i]
+    match self.pending_runner_spawns.get(ev_id) {
+      Some(sp) if is_codex_runtime(sp.runtime_kind) && sp.profile_id == profile_id => {
+        let _ = sp.child.kill(station_sys::SIG_KILL, false)
+        let _ = sp.child.close()
+        let _ = self.pending_runner_spawns.remove(ev_id)
+      }
+      _ => ()
+    }
+  }
+  let _ = self.codex_host_spawning.remove(profile_id)
+}
+
+/// A session's open turn ended and `running` cleared in one SQLite transaction (a Codex thread whose events could
+/// not be delivered to its actor): `turns.ended_at` set with outcome `failed`, `sessions.running = 0`. Returns how
+/// many turns it ended.
+pub fn end_undelivered_codex_turn(
+  sdb : station_store::Store,
+  key : String,
+  now_ms : Int64,
+) -> Result[Int, String] {
+  let res = sdb.db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+      let n = match tx.run(
+        "UPDATE turns SET ended_at = ?2, outcome = 'failed', detail = 'other: its events could not be delivered', declared = CASE WHEN declared = 'waiting' THEN NULL ELSE declared END, wait_seconds = CASE WHEN declared = 'waiting' THEN NULL ELSE wait_seconds END WHERE session_key = ?1 AND ended_at IS NULL",
+        [base_codec::json_str(key), base_codec::json_int64(now_ms)],
+      ) {
+        Ok(c) => c
+        Err(e) => return Err(e)
+      }
+      match tx.run(
+        "UPDATE sessions SET running = 0, last_active_at = ?2 WHERE key = ?1",
+        [base_codec::json_str(key), base_codec::json_int64(now_ms)],
+      ) {
+        Ok(_) => Ok(n)
+        Err(e) => Err(e)
+      }
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  match res {
+    Ok(n) => Ok(n)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// A thread whose batch its actor channel refused (`post_routed == false`). The session's open turn is ended first,
+/// in SQLite (`end_undelivered_turn`: `ended_at` set, `running = 0`), and its actor told the turn failed (the actor's
+/// own `cutOffByRestart` does nothing while it holds a turn). Only then is the thread unmounted (`codex.ts` `forget`)
+/// and dropped from the worker's routing (`codexDrop`). When the SQLite write fails the route and its batch stay
+/// (nothing acknowledged, `keep` unmoved) and the session is quarantined: nothing new is opened or delivered for it.
+fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
   self : WholeSessionsHostBridge,
   b : station_sessions_host::SessionsHostBundle,
   h : CodexSharedHost,
   tid : String,
 ) -> Unit {
-  match h.forget_thread(tid) {
-    Some(entry) => {
-      match self.codex_actor_host.get(entry.actor_key) {
-        Some((_, _, rid)) if rid == h.runner_id => {
-          let _ = self.codex_actor_host.remove(entry.actor_key)
-        }
-        _ => ()
-      }
-      let _ = b.agents.post_codex_drop(h.proc_n, tid)
-      (self.log_sink)(
-        "[sessions-host] codex thread " + tid + " of " + entry.actor_key +
-        " was not delivered; dropped its route and cutting off that session alone (batch left unacknowledged)",
-      )
-      match self.actors_by_key.get(entry.actor_key) {
-        Some(actor) => {
-          let key = entry.actor_key
-          let _ = b.actors.actor_cut_off_by_restart(actor, fn(r : Result[base_codec::Json, String]) -> Unit {
-            match r {
-              Ok(_) => ()
-              Err(e) => (self.log_sink)("[sessions-host] cutOffByRestart after undelivered codex batch failed for " + key + ": " + e)
-            }
-          })
-        }
-        None => ()
-      }
-    }
-    None => ()
+  let entry = match h.threads.get(tid) {
+    Some(e) => e
+    None => return
   }
+  let key = entry.actor_key
+  match (self.end_undelivered_turn)(key) {
+    Err(e) => {
+      self.quarantine_session(key, "undelivered codex batch and its turn could not be ended: " + e)
+      return
+    }
+    Ok(_) => ()
+  }
+  let _ = b.actors.post_event(
+    key,
+    base_codec::json_obj([
+      ("type", base_codec::json_str("turnEnded")),
+      (
+        "outcome",
+        base_codec::json_obj([
+          ("kind", base_codec::json_str("failed")),
+          ("reason", base_codec::json_str("other")),
+          ("message", base_codec::json_str("its events could not be delivered")),
+        ]),
+      ),
+      ("live", base_codec::json_null()),
+    ]),
+    entry.actor_instance_id,
+  )
+  let _ = h.forget_thread(tid)
+  match self.codex_actor_host.get(key) {
+    Some((_, _, rid)) if rid == h.runner_id => {
+      let _ = self.codex_actor_host.remove(key)
+    }
+    _ => ()
+  }
+  let _ = b.agents.post_codex_drop(h.proc_n, tid)
+  (self.log_sink)(
+    "[sessions-host] codex thread " + tid + " of " + key +
+    " was not delivered; its turn ended in SQLite and its route dropped (batch left unacknowledged)",
+  )
+}
+
+/// Quarantine `skey` (`recovery_quarantined`): its SQLite may hold an open turn no one will end, so it gets no new
+/// open or delivery until `repair_quarantined_session` ends it.
+pub fn WholeSessionsHostBridge::quarantine_session(
+  self : WholeSessionsHostBridge,
+  skey : String,
+  reason : String,
+) -> Unit {
+  self.recovery_quarantined.set(skey, reason)
+  (self.log_sink)("[sessions-host] session " + skey + " quarantined: " + reason)
+}
+
+/// Why `skey` may not be opened or delivered to now (`None`: it may).
+pub fn WholeSessionsHostBridge::quarantined_why(self : WholeSessionsHostBridge, skey : String) -> Option[String] {
+  match self.recovery_quarantined.get(skey) {
+    Some(why) => Some("session " + skey + " is quarantined until its cut-off turn is repaired: " + why)
+    None => None
+  }
+}
+
+/// Try again to end a quarantined session's turn with `cut_off` (`cutOffByRestart`); on success it leaves the
+/// quarantine and `on_repaired` runs (its waiting deliveries are kicked). One attempt per session at a time.
+pub fn WholeSessionsHostBridge::repair_quarantined_session(
+  self : WholeSessionsHostBridge,
+  skey : String,
+  cut_off : ((Result[base_codec::Json, String]) -> Unit) -> Unit,
+  on_repaired : () -> Unit,
+) -> Unit {
+  if !self.recovery_quarantined.contains(skey) || self.recovery_repairing.contains(skey) {
+    return
+  }
+  self.recovery_repairing.set(skey, true)
+  cut_off(fn(r : Result[base_codec::Json, String]) -> Unit {
+    let _ = self.recovery_repairing.remove(skey)
+    match r {
+      Ok(_) => {
+        let _ = self.recovery_quarantined.remove(skey)
+        (self.log_sink)("[sessions-host] session " + skey + " repaired; leaving quarantine")
+        on_repaired()
+      }
+      Err(e) => (self.log_sink)("[sessions-host] repair cutOffByRestart failed for " + skey + " (still quarantined): " + e)
+    }
+  })
 }
 
 /// Adopt or create a profile-scoped `CodexSharedHost` (attached ONCE to `b.agents`, shared by every
@@ -10852,6 +11372,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host(
     keep=keep,
     draining=draining,
     fresh_init=fresh_init,
+    self_pgid=station_sys::getpgrp(),
   )
 }
 
@@ -10875,6 +11396,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
   keep : Int64 = 0L,
   draining : Bool = false,
   fresh_init : Bool = false,
+  self_pgid : Int = 0,
 ) -> Result[CodexSharedHost, station_sessions_host::RpcError] {
   let b = match self.bundle {
     Some(bundle) => bundle
@@ -10892,8 +11414,10 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
     }
   }
   let runner_os_start = if runner_pid > 1 { birth_fn(runner_pid) } else { None }
-  let child_os_start = if pid > 1 { birth_fn(pid) } else { None }
-  let pgid_os_start = if pgid > 1 { birth_fn(pgid) } else { None }
+  // (the app-server and its group: identity only when born with the runner's record, never re-read at adoption)
+  let alive = fn(p : Int) -> Int { if birth_fn(p) is Some(_) { 0 } else { -1 } }
+  let child_os_start = verified_adopted_os_start_ms(pid, started_at_ms, self.self_pid, self_pgid, alive, birth_fn)
+  let pgid_os_start = verified_adopted_os_start_ms(pgid, started_at_ms, self.self_pid, self_pgid, alive, birth_fn)
   let eff_started = if started_at_ms > 0L {
     started_at_ms
   } else {
@@ -11081,7 +11605,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
           })
           if routing.failed.length() > 0 {
             for fi in 0..<routing.failed.length() {
-              self.drop_undelivered_codex_thread(b, h, routing.failed[fi])
+              self.fail_undelivered_codex_thread(b, h, routing.failed[fi])
             }
             done(
               false,
