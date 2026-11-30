@@ -341,8 +341,10 @@ jobs:
       - working-directory: ${{ runner.temp }}
         shell: bash
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with: { fetch-tags: false }
       - uses: ./.github/actions/mbui-moonbit
+        with: { tools: 'mbc chk' }
       - uses: actions/cache/restore@v4
         id: store
         with:
@@ -351,19 +353,14 @@ jobs:
           restore-keys: mbui-ci-macos-store-
       - run: mkdir -p "$MBC_STORE" && touch "$RUNNER_TEMP/start"
       - name: macOS apps
-        run: |
-          for app in demo textdiff kitdemo; do
-            /usr/bin/time -p env APP=$app scripts/mac.sh build 2>&1 | tail -4
-          done
+        run: /usr/bin/time -p scripts/mac.sh build demo textdiff kitdemo render
       # (no screenshot against goldens/mac*.png here: those are test station's, at its scale, and every run on this runner
       # differed from them in size; the pictures are the render workflows' against their machine's references, and the
       # host's picture is the draw list's below, to the byte)
       - name: "Text against Core Text's own (scripts/textdiff.sh mac: the corpus's 255 strings, not only kitdemo's)"
-        run: |
-          mkdir -p out/node && (cd out/node && { [ -f package.json ] || npm init -y >/dev/null; } && npm i pngjs >/dev/null)
-          scripts/textdiff.sh mac
+        run: MBUI_SKIP_BUILD=1 scripts/textdiff.sh mac
       - name: "A Tester's draw list drawn offscreen (mbui-render) against the host's own picture of it (scripts/render_check.sh); its md5, to compare machines"
-        run: scripts/render_check.sh
+        run: MBUI_SKIP_BUILD=1 scripts/render_check.sh
       # (main's run keeps what it used, the units it took or compiled, and lets the rest go: the store no larger than one
       # run's; a branch's run keeps nothing, so each takes main's newest)
       - name: The units kept
@@ -401,8 +398,10 @@ jobs:
       - working-directory: ${{ runner.temp }}
         shell: bash
         run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+        with: { fetch-tags: false }
       - uses: ./.github/actions/mbui-moonbit
+        with: { tools: 'mbc chk' }
       - uses: actions/cache/restore@v4
         with:
           path: ${{ env.MBC_STORE }}

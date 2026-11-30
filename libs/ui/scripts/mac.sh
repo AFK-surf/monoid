@@ -1,7 +1,7 @@
 #!/bin/bash
-# Build the macOS app and run it. MODE=release|debug, APP=demo|textdiff|bench (only that app is built; an app of a module
-# outside mbui: MBUI_APP_MOD), then:
-#   scripts/mac.sh build | bundle | run [env...] | script ime | bench | shot
+# Build the macOS app and run it. MODE=release|debug, APP=demo|textdiff|bench (only that app is built; `build APP…`
+# builds several apps in one `moon build`; an app of a module outside mbui: MBUI_APP_MOD), then:
+#   scripts/mac.sh build [APP…] | bundle | run [env...] | script ime | bench | shot
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
@@ -22,6 +22,15 @@ EXE=$(pkg_build $PKG native $MODE)/$PKG.exe
 [ $PKG = photos ] && [ "${1:-build}" != build ] && [ "${1:-build}" != bundle ] && gallery_pictures
 case "${1:-build}" in
   build)
+    shift 2>/dev/null || true
+    pkgs=("$@")
+    [ ${#pkgs[@]} -gt 0 ] || pkgs=("$PKG")
+    src_pkgs=()
+    exes=()
+    for p in "${pkgs[@]}"; do
+      src_pkgs+=("src/$p")
+      exes+=("$(pkg_build "$p" native "$MODE")/$p.exe")
+    done
     if type app_prebuild >/dev/null 2>&1; then app_prebuild; fi
     # moon's build, with the C that moonc generates split and compiled in parallel (scripts/mbc: a `cc` first on
     # PATH that moon uses for every C step, all but that one passed through; MBC_SPLIT=0 compiles it whole)
@@ -32,13 +41,13 @@ case "${1:-build}" in
     mkdir -p $O && rm -f $O/mbc.log && touch $O/moon.start
     t0=$SECONDS
     PATH="$("$D/mbc" shim "$(cd $O && pwd)/mbc/bin"):$PATH" MBC_LOG=$(cd $O && pwd)/mbc.log \
-      moon build --target native $FLAG src/$PKG 2>&1 | tee $O/moon.log | "$D/chk" errs
+      moon build --target native $FLAG "${src_pkgs[@]}" 2>&1 | tee $O/moon.log | "$D/chk" errs
     echo "mac.sh: moon's build in $((SECONDS - t0)) s: $(grep -E '^Finished' $O/moon.log | tail -1)"
     echo "mac.sh: compiled again: $(find _build/native/$MODE/build -name '*.core' -newer $O/moon.start 2>/dev/null |
       sed -E 's#.*/build/##; s#/[^/]+[.]core$##' | sort | tr '\n' ' ')"
     cat $O/mbc.log 2>/dev/null || true
     if type app_postbuild >/dev/null 2>&1; then app_postbuild; fi
-    ls -la $EXE ;;
+    ls -la "${exes[@]}" ;;
   bundle)
     if [ "${MBUI_SKIP_BUILD:-0}" != 1 ] || [ ! -f "$EXE" ]; then bash "$D/mac.sh" build; fi
     OUT=$O/mac
