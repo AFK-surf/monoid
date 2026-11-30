@@ -539,6 +539,64 @@ fn bw_settings_group_node(b : @view.View, core : Core, ws : () -> String, view :
       )
     })
     row_ref.val = Some(r)
+    let folder_row_ref : Ref[@view.View?] = Ref(None)
+    let folder_val = fn() { text(view(), "folderName") }
+    let folder_label = fn(name : String) {
+      if name == "" {
+        @sf.t("web-pages.plugins.bitwarden.folderAll")
+      } else {
+        name
+      }
+    }
+    let fr = g.box(fn(box) {
+      @sf.link_row_node(
+        box,
+        fn() { @sf.t("web-pages.plugins.bitwarden.folder") },
+        fn() {
+          let pv = @signals.untracked(view)
+          let cur = text(pv, "folderName")
+          let available_folders = strings(pv, "folders")
+          if !flag(pv, "unlocked") && available_folders.is_empty() && cur == "" {
+            (core.say)(@sf.t("web-pages.plugins.bitwarden.folderUnlockHint"))
+            return
+          }
+          let opts : Array[@sf.Choice] = [@sf.choice("", folder_label(""))]
+          let seen_cur = cur == ""
+          let mut has_cur = seen_cur
+          for name in available_folders {
+            if name == cur {
+              has_cur = true
+            }
+            opts.push(@sf.choice(name, name))
+          }
+          if !has_cur {
+            opts.push(@sf.choice(cur, cur))
+          }
+          let from : @sf.Beside = match folder_row_ref.val {
+            Some(v) => @sf.Beside::Node(v)
+            None => @sf.Beside::At(0.0, 0.0, 0.0, 0.0)
+          }
+          @sf.pick(
+            @sf.t("web-pages.plugins.bitwarden.folder"),
+            opts,
+            cur,
+            fn(picked) {
+              bw_act(
+                core,
+                @signals.untracked(ws),
+                "setSettings",
+                [("folderName", str(picked))],
+                @sf.t("web-pages.plugins.bitwarden.folder"),
+              )
+            },
+            from~,
+            search=opts.length() > 6,
+          )
+        },
+        value=fn() { folder_label(folder_val()) },
+      )
+    })
+    folder_row_ref.val = Some(fr)
     @sf.link_row_node(
       g,
       fn() { @sf.t("web-pages.plugins.bitwarden.disconnect") },

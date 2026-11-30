@@ -2334,6 +2334,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
         "authMode": "password",
         "unlockMethod": "biometric",
         "timeoutMinutes": 15,
+        "folderName": "",
+        "folders": if unlocked { ["still.fail", "Work", "Personal"] } else { [] },
         "itemCount": if unlocked { 18 } else { 0 },
         "requests": [],
         "history": if connected {

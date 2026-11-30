@@ -42,27 +42,46 @@ test "plugins: native settings lists 插件, Bitwarden defaults off, toggling ca
 }
 
 ///|
-test "plugins: Bitwarden connected state shows account, sync/lock, timeout, history, and zero audit faults" {
+test "plugins: Bitwarden connected state shows account, sync/lock, timeout, folder filter, history, and zero audit faults" {
+  let calls : Array[(String, Json)] = []
   let base = @sffixture.fixture("settings-plugin-bitwarden-connected")
+  let src : @sfbase.Source = {
+    ..base,
+    call: fn(name, params, reply) {
+      calls.push((name, params))
+      reply(Ok(Json::object({})))
+    },
+  }
   new_run()
   let t = @ui.Tester::new(
-    fn(c) { @sfapp.view(c, base) },
-    tree=@sfapp.app_tree(base),
+    fn(c) { @sfapp.view(c, src) },
+    tree=@sfapp.app_tree(src),
     w=390.0,
     h=844.0,
     platform=2,
     env=[("MBUI_LOCALE", "zh")],
   )
   t.draw()
-  @sfapp.open_fixture_over("settings-plugin-bitwarden-connected", base)
+  @sfapp.open_fixture_over("settings-plugin-bitwarden-connected", src)
   t.draw()
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("lin@example.com") is Some(_), msg="connected account email")
   assert_true(t.find("已解锁（18 条）") is Some(_), msg="unlocked item count, got: " + t.words().map(fn(w) { w.0 }).join(" | "))
   assert_true(t.find("同步") is Some(_), msg="sync button")
   assert_true(t.find("立即锁定") is Some(_), msg="lock button")
+  assert_true(t.find("限定目录") is Some(_), msg="folder filter row")
+  assert_true(t.find("全部个人条目") is Some(_), msg="default all personal items value")
   assert_true(t.find("断开 Bitwarden") is Some(_), msg="disconnect row")
   assert_eq(t.audit(), [])
+  t.tap_text("限定目录")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("still.fail") is Some(_), msg="folder picker lists decrypted folders")
+  t.tap_text("still.fail")
+  t.run_for(@ui.move_most_ms)
+  assert_true(
+    calls.iter().any(fn(c) { c.0 == "password.setSettings" }),
+    msg="picking folder calls password.setSettings",
+  )
 }
 
 ///|

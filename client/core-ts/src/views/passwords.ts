@@ -42,8 +42,10 @@ import {
   wrapUserKeyWithPin,
 } from "../passwords/bitwarden-crypto.ts";
 import {
+  type BitwardenFolder,
   type BitwardenItem,
   type BitwardenUrls,
+  filterItemsByFolder,
   loginApiKey,
   loginPassword,
   matchBitwardenItems,
@@ -83,6 +85,7 @@ export type BitwardenConfig = {
   protectedKey: string;
   unlockMethod: UnlockMethod;
   timeoutMinutes: number;
+  folderName?: string;
 };
 
 type StoredPinBlob = {
@@ -117,6 +120,7 @@ type MemState = {
   accessToken: string | null;
   tokenExpiresAt: number;
   items: BitwardenItem[];
+  folders: BitwardenFolder[];
   lastSyncAt: number;
   unlockUntil: number;
   lockGen: number;
@@ -145,6 +149,7 @@ function mem(inner: Inner): MemState {
       accessToken: null,
       tokenExpiresAt: 0,
       items: [],
+      folders: [],
       lastSyncAt: 0,
       unlockUntil: 0,
       lockGen: 0,
@@ -158,17 +163,35 @@ function mem(inner: Inner): MemState {
   return m;
 }
 
+function visibleItems(m: MemState): BitwardenItem[] {
+  return filterItemsByFolder(m.items, m.folders, m.config?.folderName);
+}
+
+function folderNames(m: MemState): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const f of m.folders) {
+    const name = f.name.trim();
+    if (name === "" || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return out;
+}
+
 function bitwardenProvider(m: MemState): CorePasswordProvider {
   return {
     id: "bitwarden",
     isConnected: () => m.config !== null,
     isUnlocked: () => m.config !== null && m.unlocked && m.userKey !== null,
     match: (query: ProviderMatchQuery) =>
-      matchBitwardenItems(m.items, query).map((it) => ({ id: it.id, name: it.name, kind: it.kind })),
+      matchBitwardenItems(visibleItems(m), query).map((it) => ({ id: it.id, name: it.name, kind: it.kind })),
     read: (itemId: string | null, query: ProviderMatchQuery) => {
-      let item = itemId ? m.items.find((it) => it.id === itemId) : undefined;
+      const pool = visibleItems(m);
+      let item = itemId ? pool.find((it) => it.id === itemId) : undefined;
       if (!item) {
-        item = matchBitwardenItems(m.items, query)[0];
+        item = matchBitwardenItems(pool, query)[0];
       }
       if (!item) return { error: "no_match" };
       const secret = extractSecret(item, "bitwarden", query.kind);
@@ -277,6 +300,7 @@ function clearUnlockedMemory(inner: Inner): void {
   m.accessToken = null;
   m.tokenExpiresAt = 0;
   m.items = [];
+  m.folders = [];
   m.lastSyncAt = 0;
 }
 
@@ -411,18 +435,27 @@ function ensureAccessToken(inner: Inner, config: BitwardenConfig, urls: Bitwarde
   });
 }
 
-function syncUnlockedItems(inner: Inner, config: BitwardenConfig, userKey: SymmetricKey): Effect.Effect<BitwardenItem[], CoreError> {
+function syncUnlockedItems(
+  inner: Inner,
+  config: BitwardenConfig,
+  userKey: SymmetricKey,
+  expectedGen: number,
+): Effect.Effect<BitwardenItem[], CoreError> {
   return Effect.gen(function* () {
     const urls = normalizeBitwardenUrls(config.serverUrl);
     const token = yield* ensureAccessToken(inner, config, urls);
     const synced = yield* syncVault(inner.host, urls, token, userKey);
     const m = mem(inner);
+    if (m.lockGen !== expectedGen || !m.enabled || m.config === null) {
+      return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+    }
     m.items = synced.items;
+    m.folders = synced.folders;
     m.lastSyncAt = inner.host.nowMs();
     if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
-      yield* saveConfig(inner, { ...config, protectedKey: synced.protectedKey });
+      yield* saveConfig(inner, { ...m.config, protectedKey: synced.protectedKey });
     }
-    return synced.items;
+    return visibleItems(m);
   });
 }
 
@@ -627,7 +660,7 @@ export function passwordCardAnswer(
   if (!m.unlocked) {
     return { answer: "locked", provider: m.config.provider };
   }
-  const matches = matchBitwardenItems(m.items, {
+  const matches = matchBitwardenItems(visibleItems(m), {
     ...(ask.query ? { name: ask.query } : {}),
     ...(ask.uri ? { uri: ask.uri } : {}),
     ...(ask.kind ? { kind: ask.kind } : {}),
@@ -692,7 +725,9 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     authMode: m.config?.authMode ?? "password",
     unlockMethod: m.config?.unlockMethod ?? "biometric",
     timeoutMinutes: m.config?.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES,
-    itemCount: m.unlocked ? m.items.length : 0,
+    folderName: m.config?.folderName ?? "",
+    folders: m.unlocked ? folderNames(m) : [],
+    itemCount: m.unlocked ? visibleItems(m).length : 0,
     requests,
     history,
   };
@@ -736,6 +771,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const timeoutMinutes = typeof p.timeoutMinutes === "number" && Number.isFinite(p.timeoutMinutes)
           ? Math.max(1, Math.min(1440, Math.round(p.timeoutMinutes)))
           : DEFAULT_TIMEOUT_MINUTES;
+        const folderName = typeof p.folderName === "string" && p.folderName.trim() !== ""
+          ? p.folderName.trim()
+          : undefined;
 
         if (email === "") return yield* fail("password_invalid", t("core-views.passwords.emailRequired"));
         if (masterPassword === "") return yield* fail("password_invalid", t("core-views.passwords.masterRequired"));
@@ -789,10 +827,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         let protectedKey = tokenOut.protectedKey ?? "";
         if (protectedKey === "") {
           // API key flow may omit `Key` from token response; fetch `/api/sync` profile.key.
+          const syncEndpoint = `${urls.api}/sync`;
           const preSyncRes = yield* Effect.mapError(
             inner.host.fetch({
               method: "GET",
-              url: `${urls.api}/sync?excludeDomains=true`,
+              url: `${syncEndpoint}?excludeDomains=true`,
               headers: [
                 ["authorization", `Bearer ${tokenOut.accessToken}`],
                 ["accept", "application/json"],
@@ -801,6 +840,18 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
             }),
             (e) => new CoreError("password_network", t("core-views.passwords.profileFetchFailed", { error: e.message })),
           );
+          if (preSyncRes.status === 404) {
+            return yield* fail(
+              "password_endpoint",
+              `Bitwarden endpoint not found: GET ${syncEndpoint} (HTTP 404). Check the server URL or whether your server supports this endpoint.`,
+            );
+          }
+          if (preSyncRes.status < 200 || preSyncRes.status >= 300) {
+            return yield* fail(
+              "password_sync",
+              `Bitwarden sync failed (GET ${syncEndpoint}, HTTP ${preSyncRes.status}).`,
+            );
+          }
           try {
             const parsed = JSON.parse(fromUtf8(preSyncRes.body)) as unknown;
             if (isObject(parsed) && isObject(parsed.profile) && typeof parsed.profile.key === "string") {
@@ -834,6 +885,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           protectedKey,
           unlockMethod,
           timeoutMinutes,
+          ...(folderName ? { folderName } : {}),
         };
         yield* saveConfig(inner, config);
         yield* Effect.mapError(inner.host.storageSet(ENABLED_KEY, utf8("1")), asCoreError);
@@ -842,18 +894,22 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         m.enabled = true;
         m.accessToken = tokenOut.accessToken;
         m.tokenExpiresAt = inner.host.nowMs() + tokenOut.expiresIn * 1000;
-        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey));
+        const gen = m.lockGen;
+        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey, gen));
         if (syncRes._tag === "Failure") {
           clearUnlockedMemory(inner);
           notifyChanged(inner, null);
           return yield* Effect.fail(syncRes.failure);
+        }
+        if (m.lockGen !== gen || !m.enabled || m.config === null) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
         }
         m.userKey = userKey;
         m.unlocked = true;
         m.pinLockedOut = false;
         armLockTimer(inner);
         notifyChanged(inner, null);
-        return { status: "connected", itemCount: m.items.length };
+        return { status: "connected", itemCount: visibleItems(m).length };
       }
 
       case "unlock": {
@@ -929,18 +985,22 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
 
         const m = mem(inner);
-        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey));
+        const gen = m.lockGen;
+        const syncRes = yield* Effect.result(syncUnlockedItems(inner, config, userKey, gen));
         if (syncRes._tag === "Failure") {
           clearUnlockedMemory(inner);
           notifyChanged(inner, null);
           return yield* Effect.fail(syncRes.failure);
+        }
+        if (m.lockGen !== gen || !m.enabled || m.config === null) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
         }
         m.userKey = userKey;
         m.unlocked = true;
         m.pinLockedOut = false;
         armLockTimer(inner);
         notifyChanged(inner, null);
-        return { unlocked: true, itemCount: m.items.length };
+        return { unlocked: true, itemCount: visibleItems(m).length };
       }
 
       case "lock": {
@@ -961,10 +1021,14 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         if (!m.unlocked || !m.userKey) {
           return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
         }
-        yield* syncUnlockedItems(inner, config, m.userKey);
+        const gen = m.lockGen;
+        yield* syncUnlockedItems(inner, config, m.userKey, gen);
+        if (m.lockGen !== gen || !m.enabled || m.config === null) {
+          return yield* fail("password_locked", t("core-views.passwords.unlockBeforeApprove"));
+        }
         armLockTimer(inner);
         notifyChanged(inner, null);
-        return { itemCount: m.items.length };
+        return { itemCount: visibleItems(m).length };
       }
 
       case "setSettings": {
@@ -982,6 +1046,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         const nextMethod: UnlockMethod = p.unlockMethod === "biometric" || p.unlockMethod === "pin" || p.unlockMethod === "password"
           ? p.unlockMethod
           : config.unlockMethod;
+        const nextFolderName = typeof p.folderName === "string"
+          ? p.folderName.trim()
+          : (config.folderName ?? "");
         if (nextMethod !== config.unlockMethod) {
           const userKey = mem(inner).userKey;
           if (!userKey) {
@@ -990,7 +1057,14 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           yield* storeUserKeyForMethod(inner, userKey, nextMethod, typeof p.pin === "string" ? p.pin : undefined);
           mem(inner).pinLockedOut = false;
         }
-        yield* saveConfig(inner, { ...config, timeoutMinutes: nextTimeout, unlockMethod: nextMethod });
+        const nextConfig: BitwardenConfig = {
+          ...config,
+          timeoutMinutes: nextTimeout,
+          unlockMethod: nextMethod,
+        };
+        if (nextFolderName !== "") nextConfig.folderName = nextFolderName;
+        else delete nextConfig.folderName;
+        yield* saveConfig(inner, nextConfig);
         if (mem(inner).unlocked) armLockTimer(inner);
         notifyChanged(inner, null);
         return passwordsView(inner, ws);

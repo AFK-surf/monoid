@@ -29,11 +29,17 @@ export type BitwardenUrls = {
 
 export type BitwardenItemKind = "token" | "login" | "ssh_key";
 
+export type BitwardenFolder = {
+  readonly id: string;
+  readonly name: string;
+};
+
 export type BitwardenItem = {
   readonly id: string;
   readonly name: string;
   readonly cipherType: number;
   readonly kind: BitwardenItemKind;
+  readonly folderId?: string;
   readonly username?: string;
   readonly password?: string;
   readonly uris: string[];
@@ -64,7 +70,15 @@ export type SyncResult = {
   readonly protectedKey: string;
   readonly email: string;
   readonly items: BitwardenItem[];
+  readonly folders: BitwardenFolder[];
 };
+
+function endpointNotFound(method: string, url: string): CoreError {
+  return new CoreError(
+    "password_endpoint",
+    `Bitwarden endpoint not found: ${method} ${url} (HTTP 404). Check the server URL or whether your server supports this endpoint.`,
+  );
+}
 
 const BITWARDEN_DEVICE_TYPE = "21"; // SDK / desktop-like generic client
 
@@ -149,10 +163,11 @@ export function prelogin<M>(
   email: string,
 ): Effect.Effect<KdfConfig, CoreError> {
   return Effect.gen(function* () {
+    const endpoint = `${urls.identity}/accounts/prelogin`;
     const res = yield* Effect.mapError(
       host.fetch({
         method: "POST",
-        url: `${urls.identity}/accounts/prelogin`,
+        url: endpoint,
         headers: [
           ["content-type", "application/json"],
           ["accept", "application/json"],
@@ -161,9 +176,12 @@ export function prelogin<M>(
       }),
       (e) => new CoreError("password_network", `Could not reach Bitwarden server (${urls.base}): ${e.message}. Check the server URL and network connection.`),
     );
+    if (res.status === 404) {
+      return yield* Effect.fail(endpointNotFound("POST", endpoint));
+    }
     const body = parseJson(res.body);
     if (res.status < 200 || res.status >= 300 || !isObject(body)) {
-      return yield* Effect.fail(new CoreError("password_prelogin", `Bitwarden prelogin failed (HTTP ${res.status}). Check the server URL and email address.`));
+      return yield* Effect.fail(new CoreError("password_prelogin", `Bitwarden prelogin failed (POST ${endpoint}, HTTP ${res.status}). Check the server URL and email address.`));
     }
     const kdf = parseKdf(body);
     if (!kdf) {
@@ -173,7 +191,10 @@ export function prelogin<M>(
   });
 }
 
-function parseTokenResponse(status: number, body: unknown): Effect.Effect<TokenOutcome, CoreError> {
+function parseTokenResponse(status: number, body: unknown, endpoint: string): Effect.Effect<TokenOutcome, CoreError> {
+  if (status === 404) {
+    return Effect.fail(endpointNotFound("POST", endpoint));
+  }
   if (isObject(body)) {
     if (typeof body.access_token === "string" && body.access_token !== "") {
       const kdf = parseKdf(body) ?? undefined;
@@ -209,7 +230,7 @@ function parseTokenResponse(status: number, body: unknown): Effect.Effect<TokenO
       return Effect.fail(new CoreError("password_auth", `Bitwarden sign-in failed: ${msg}`));
     }
   }
-  return Effect.fail(new CoreError("password_auth", `Bitwarden sign-in failed (HTTP ${status}). Check your credentials and try again.`));
+  return Effect.fail(new CoreError("password_auth", `Bitwarden sign-in failed (POST ${endpoint}, HTTP ${status}). Check your credentials and try again.`));
 }
 
 /// Sign in with email + masterPasswordHash (plus optional 2FA or new-device code).
@@ -245,10 +266,11 @@ export function loginPassword<M>(
     if (opts.newDeviceOtp) {
       fields.newDeviceOtp = opts.newDeviceOtp.trim();
     }
+    const endpoint = `${urls.identity}/connect/token`;
     const res = yield* Effect.mapError(
       host.fetch({
         method: "POST",
-        url: `${urls.identity}/connect/token`,
+        url: endpoint,
         headers: [
           ["content-type", "application/x-www-form-urlencoded"],
           ["accept", "application/json"],
@@ -258,7 +280,7 @@ export function loginPassword<M>(
       }),
       (e) => new CoreError("password_network", `Could not reach Bitwarden server: ${e.message}.`),
     );
-    return yield* parseTokenResponse(res.status, parseJson(res.body));
+    return yield* parseTokenResponse(res.status, parseJson(res.body), endpoint);
   });
 }
 
@@ -274,10 +296,11 @@ export function loginApiKey<M>(
   },
 ): Effect.Effect<TokenOutcome, CoreError> {
   return Effect.gen(function* () {
+    const endpoint = `${urls.identity}/connect/token`;
     const res = yield* Effect.mapError(
       host.fetch({
         method: "POST",
-        url: `${urls.identity}/connect/token`,
+        url: endpoint,
         headers: [
           ["content-type", "application/x-www-form-urlencoded"],
           ["accept", "application/json"],
@@ -294,7 +317,7 @@ export function loginApiKey<M>(
       }),
       (e) => new CoreError("password_network", `Could not reach Bitwarden server: ${e.message}.`),
     );
-    return yield* parseTokenResponse(res.status, parseJson(res.body));
+    return yield* parseTokenResponse(res.status, parseJson(res.body), endpoint);
   });
 }
 
@@ -305,10 +328,11 @@ export function refreshAccessToken<M>(
   refreshToken: string,
 ): Effect.Effect<{ accessToken: string; refreshToken?: string; expiresIn: number }, CoreError> {
   return Effect.gen(function* () {
+    const endpoint = `${urls.identity}/connect/token`;
     const res = yield* Effect.mapError(
       host.fetch({
         method: "POST",
-        url: `${urls.identity}/connect/token`,
+        url: endpoint,
         headers: [
           ["content-type", "application/x-www-form-urlencoded"],
           ["accept", "application/json"],
@@ -321,9 +345,12 @@ export function refreshAccessToken<M>(
       }),
       (e) => new CoreError("password_network", `Could not refresh Bitwarden session: ${e.message}.`),
     );
+    if (res.status === 404) {
+      return yield* Effect.fail(endpointNotFound("POST", endpoint));
+    }
     const body = parseJson(res.body);
     if (res.status < 200 || res.status >= 300 || !isObject(body) || typeof body.access_token !== "string") {
-      return yield* Effect.fail(new CoreError("password_auth_expired", "Bitwarden session expired. Sign in again in Settings > Password manager."));
+      return yield* Effect.fail(new CoreError("password_auth_expired", `Bitwarden session expired (POST ${endpoint}, HTTP ${res.status}). Sign in again in Settings > Plugins > Bitwarden.`));
     }
     return {
       accessToken: body.access_token,
@@ -342,6 +369,38 @@ function safeDecryptField(enc: unknown, key: SymmetricKey): string | undefined {
   }
 }
 
+/// Decrypt raw Bitwarden `/api/sync` folders into `BitwardenFolder`s.
+export function decryptSyncFolders(rawFolders: unknown[], userKey: SymmetricKey): BitwardenFolder[] {
+  const out: BitwardenFolder[] = [];
+  for (const raw of rawFolders) {
+    if (!isObject(raw)) continue;
+    const id = typeof raw.id === "string" ? raw.id : "";
+    if (id === "") continue;
+    const name = safeDecryptField(raw.name, userKey);
+    if (name === undefined || name === "") continue;
+    out.push({ id, name });
+  }
+  return out;
+}
+
+/// Restrict personal items to one Bitwarden folder by name (case-insensitive, trimmed).
+/// Empty `folderName` returns all items. When set and no folder matches, returns `[]`
+/// (never silently falls back to matching the whole vault).
+export function filterItemsByFolder(
+  items: readonly BitwardenItem[],
+  folders: readonly BitwardenFolder[],
+  folderName?: string,
+): BitwardenItem[] {
+  const target = (folderName ?? "").trim().toLowerCase();
+  if (target === "") return [...items];
+  const ids = new Set<string>();
+  for (const f of folders) {
+    if (f.name.trim().toLowerCase() === target) ids.add(f.id);
+  }
+  if (ids.size === 0) return [];
+  return items.filter((it) => it.folderId !== undefined && ids.has(it.folderId));
+}
+
 /// Decrypt raw Bitwarden `/api/sync` ciphers into personal `BitwardenItem`s.
 /// Strictly skips organization ciphers (`organizationId != null`) and deleted ciphers (`deletedDate != null`).
 export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey): BitwardenItem[] {
@@ -354,6 +413,7 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
     const id = typeof raw.id === "string" ? raw.id : "";
     const cipherType = typeof raw.type === "number" ? raw.type : 0;
     if (id === "") continue;
+    const folderId = typeof raw.folderId === "string" && raw.folderId !== "" ? raw.folderId : undefined;
 
     // Item-level cipher key (SDK 2023+): decrypt under userKey if present, else use userKey directly.
     let itemKey = userKey;
@@ -387,6 +447,7 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
         name,
         cipherType,
         kind: username ? "login" : "token",
+        ...(folderId ? { folderId } : {}),
         ...(username ? { username } : {}),
         password,
         uris,
@@ -404,6 +465,7 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
         name,
         cipherType,
         kind: "ssh_key",
+        ...(folderId ? { folderId } : {}),
         uris: [],
         sshPrivateKey,
         ...(sshPublicKey ? { sshPublicKey } : {}),
@@ -421,10 +483,11 @@ export function syncVault<M>(
   userKey: SymmetricKey,
 ): Effect.Effect<SyncResult, CoreError> {
   return Effect.gen(function* () {
+    const endpoint = `${urls.api}/sync`;
     const res = yield* Effect.mapError(
       host.fetch({
         method: "GET",
-        url: `${urls.api}/sync?excludeDomains=true`,
+        url: `${endpoint}?excludeDomains=true`,
         headers: [
           ["authorization", `Bearer ${accessToken}`],
           ["accept", "application/json"],
@@ -436,16 +499,21 @@ export function syncVault<M>(
     if (res.status === 401) {
       return yield* Effect.fail(new CoreError("password_auth_expired", "Bitwarden session expired."));
     }
+    if (res.status === 404) {
+      return yield* Effect.fail(endpointNotFound("GET", endpoint));
+    }
     const body = parseJson(res.body);
     if (res.status < 200 || res.status >= 300 || !isObject(body)) {
-      return yield* Effect.fail(new CoreError("password_sync", `Bitwarden sync failed (HTTP ${res.status}).`));
+      return yield* Effect.fail(new CoreError("password_sync", `Bitwarden sync failed (GET ${endpoint}, HTTP ${res.status}).`));
     }
     const profile = isObject(body.profile) ? body.profile : {};
     const protectedKey = typeof profile.key === "string" ? profile.key : "";
     const email = typeof profile.email === "string" ? profile.email : "";
     const rawCiphers = Array.isArray(body.ciphers) ? body.ciphers : [];
+    const rawFolders = Array.isArray(body.folders) ? body.folders : [];
     const items = decryptSyncCiphers(rawCiphers, userKey);
-    return { protectedKey, email, items };
+    const folders = decryptSyncFolders(rawFolders, userKey);
+    return { protectedKey, email, items, folders };
   });
 }
 

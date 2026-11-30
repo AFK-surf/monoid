@@ -32,6 +32,8 @@ import {
 } from "../src/passwords/bitwarden-crypto.ts";
 import {
   decryptSyncCiphers,
+  decryptSyncFolders,
+  filterItemsByFolder,
   matchBitwardenItems,
   normalizeBitwardenUrls,
 } from "../src/passwords/bitwarden.ts";
@@ -777,6 +779,264 @@ test("Bitwarden plugin enable toggle: default off, returns disabled on card, and
   assert.ok(!doingSnap.includes("CLI-SECRET-XYZ"), "doing topic must not leak clientSecret");
   assert.ok(!doingSnap.includes("9876"), "doing topic must not leak pin");
   host.fetch = prevFetch;
+
+  core.close();
+});
+
+test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent lock during sync", async () => {
+  const email = "alice@example.com";
+  const masterPassword = "super-secret-master-password";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const stretched = stretchMasterKey(masterKey);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 9 + 5) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretched, new Uint8Array(16).fill(0x21));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x22));
+
+  // Pure unit checks for decryptSyncFolders + filterItemsByFolder
+  const folders = decryptSyncFolders(
+    [
+      { id: "f-sf", name: enc("still.fail") },
+      { id: "f-personal", name: enc("Personal") },
+    ],
+    userKey,
+  );
+  assert.deepEqual(folders, [
+    { id: "f-sf", name: "still.fail" },
+    { id: "f-personal", name: "Personal" },
+  ]);
+  const ciphers = decryptSyncCiphers(
+    [
+      {
+        id: "c-in",
+        type: 1,
+        folderId: "f-sf",
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Agent GitHub"),
+        login: { username: enc("bot"), password: enc("ghp_agent_1"), uris: [{ uri: enc("https://api.github.com") }] },
+      },
+      {
+        id: "c-out",
+        type: 1,
+        folderId: "f-personal",
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Personal Bank"),
+        login: { username: enc("alice"), password: enc("bank_pw"), uris: [{ uri: enc("https://bank.example") }] },
+      },
+      {
+        id: "c-root",
+        type: 1,
+        folderId: null,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Unfiled Token"),
+        login: { username: enc("alice"), password: enc("unfiled_pw"), uris: [{ uri: enc("https://api.github.com") }] },
+      },
+    ],
+    userKey,
+  );
+  assert.equal(filterItemsByFolder(ciphers, folders, "").length, 3);
+  assert.deepEqual(filterItemsByFolder(ciphers, folders, "STILL.FAIL").map((x) => x.id), ["c-in"]);
+  assert.deepEqual(filterItemsByFolder(ciphers, folders, "missing-folder"), []);
+
+  // End-to-end: self-hosted core-API-only server + folder filtering + 404 endpoint errors + concurrent lock
+  const secureStore = new Map<string, Uint8Array>();
+  let fail404On: "none" | "prelogin" | "token" | "refresh" | "sync" = "none";
+  let delaySync = false;
+  const calledPaths: string[] = [];
+
+  const stationPriv = new Uint8Array(32).fill(0x61);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  const reqId = "pw_folder_req_1";
+  const pendingReq = {
+    id: reqId,
+    ws: "ws",
+    session: "chat:c-1",
+    chat: "CHAT/1",
+    query: "Personal Bank",
+    uri: "https://bank.example",
+    kind: "login",
+    reason: "test folder isolation",
+    mode: "env",
+    hosts: [],
+    box: `x25519:${hex(stationPub)}`,
+    status: "pending",
+    at: 1700000000,
+    uses: [],
+  };
+
+  const { host, core, push } = await started(
+    {
+      "GET /passwords/requests": { requests: [] },
+    },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.void;
+    },
+  );
+  const delayed = { resolve: null as (() => void) | null };
+  stationLater(host, (req) => {
+    if (!req.url.startsWith("https://selfhosted.test/")) return undefined;
+    const u = new URL(req.url);
+    calledPaths.push(`${req.method} ${u.pathname}`);
+    if (u.pathname === "/identity/accounts/prelogin") {
+      if (fail404On === "prelogin") return Promise.resolve(jsonResponse(404, {}));
+      return Promise.resolve(jsonResponse(200, { kdf: 0, kdfIterations: 5000 }));
+    }
+    if (u.pathname === "/identity/connect/token") {
+      const bodyStr = req.body ? fromUtf8(req.body) : "";
+      const isRefresh = bodyStr.includes("grant_type=refresh_token");
+      if (fail404On === "token" && !isRefresh) return Promise.resolve(jsonResponse(404, {}));
+      if (fail404On === "refresh" && isRefresh) return Promise.resolve(jsonResponse(404, {}));
+      return Promise.resolve(jsonResponse(200, {
+        access_token: isRefresh ? "tok-refreshed" : "tok-1",
+        refresh_token: "ref-1",
+        expires_in: 60,
+        Key: protectedKey,
+      }));
+    }
+    if (u.pathname === "/api/sync") {
+      if (fail404On === "sync") return Promise.resolve(jsonResponse(404, {}));
+      const reply = jsonResponse(200, {
+        profile: { email, key: protectedKey },
+        folders: [
+          { id: "f-sf", name: enc("still.fail") },
+          { id: "f-personal", name: enc("Personal") },
+        ],
+        ciphers: [
+          {
+            id: "c-in",
+            type: 1,
+            folderId: "f-sf",
+            organizationId: null,
+            deletedDate: null,
+            name: enc("Agent GitHub"),
+            login: { username: enc("bot"), password: enc("ghp_agent_1"), uris: [{ uri: enc("https://api.github.com") }] },
+          },
+          {
+            id: "c-out",
+            type: 1,
+            folderId: "f-personal",
+            organizationId: null,
+            deletedDate: null,
+            name: enc("Personal Bank"),
+            login: { username: enc("alice"), password: enc("bank_pw"), uris: [{ uri: enc("https://bank.example") }] },
+          },
+        ],
+      });
+      if (delaySync) {
+        return new Promise((resolve) => {
+          delayed.resolve = () => resolve(reply);
+        });
+      }
+      return Promise.resolve(reply);
+    }
+    return Promise.resolve(jsonResponse(404, {}));
+  });
+
+  const ui = core.connect();
+  subscribe(core, ui, 100, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  await askCall(host, core, ui, 1, "password.setEnabled", { workspace: "ws", enabled: true });
+
+  // 404 on prelogin names POST /identity/accounts/prelogin
+  fail404On = "prelogin";
+  const r404Pre = await askCall(host, core, ui, 2, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://selfhosted.test",
+    email,
+    masterPassword,
+  });
+  assert.equal(r404Pre.error?.code, "password_endpoint");
+  assert.match(r404Pre.error?.message ?? "", /POST https:\/\/selfhosted\.test\/identity\/accounts\/prelogin \(HTTP 404\)/);
+
+  // 404 on token names POST /identity/connect/token
+  fail404On = "token";
+  const r404Tok = await askCall(host, core, ui, 3, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://selfhosted.test",
+    email,
+    masterPassword,
+  });
+  assert.equal(r404Tok.error?.code, "password_endpoint");
+  assert.match(r404Tok.error?.message ?? "", /POST https:\/\/selfhosted\.test\/identity\/connect\/token \(HTTP 404\)/);
+
+  // 404 on sync names GET /api/sync
+  fail404On = "sync";
+  const r404Sync = await askCall(host, core, ui, 4, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://selfhosted.test",
+    email,
+    masterPassword,
+  });
+  assert.equal(r404Sync.error?.code, "password_endpoint");
+  assert.match(r404Sync.error?.message ?? "", /GET https:\/\/selfhosted\.test\/api\/sync \(HTTP 404\)/);
+
+  // Normal connect with core API only
+  fail404On = "none";
+  calledPaths.length = 0;
+  const conn = await askCall(host, core, ui, 5, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://selfhosted.test",
+    email,
+    masterPassword,
+  });
+  assert.equal(conn.ok?.status, "connected");
+  assert.equal(conn.ok?.itemCount, 2);
+  assert.deepEqual(calledPaths, [
+    "POST /identity/accounts/prelogin",
+    "POST /identity/connect/token",
+    "GET /api/sync",
+  ]);
+
+  // Set folder filter to `still.fail` -> only 1 item visible; Personal Bank cannot match or be approved by itemId
+  const setFolder = await askCall(host, core, ui, 6, "password.setSettings", {
+    workspace: "ws",
+    folderName: "still.fail",
+  });
+  assert.equal(setFolder.ok?.folderName, "still.fail");
+  assert.equal(setFolder.ok?.itemCount, 1);
+  assert.deepEqual(setFolder.ok?.folders, ["Personal", "still.fail"]);
+
+  push("password-request", pendingReq);
+  await host.settle();
+
+  const approveOutOfFolder = await askCall(host, core, ui, 7, "password.approve", {
+    workspace: "ws",
+    request: reqId,
+    itemId: "c-out",
+  });
+  assert.equal(approveOutOfFolder.error?.code, "password_no_match");
+
+  // 404 on refresh_token reports endpointNotFound instead of generic session expired
+  await host.advance(70_000);
+  fail404On = "refresh";
+  const r404Ref = await askCall(host, core, ui, 8, "password.sync", { workspace: "ws" });
+  assert.equal(r404Ref.error?.code, "password_endpoint");
+  assert.match(r404Ref.error?.message ?? "", /POST https:\/\/selfhosted\.test\/identity\/connect\/token \(HTTP 404\)/);
+
+  // Concurrent lock while unlock sync is in-flight must discard stale unlock result (Opus P2)
+  fail404On = "none";
+  await askCall(host, core, ui, 9, "password.lock", { workspace: "ws" });
+  delaySync = true;
+  call(core, ui, 10, "password.unlock", { workspace: "ws", masterPassword });
+  await host.settle();
+  const lockMidSync = await askCall(host, core, ui, 11, "password.lock", { workspace: "ws" });
+  assert.equal(lockMidSync.ok?.unlocked, false);
+  delayed.resolve?.();
+  await host.settle();
+  const stateAfterRace = await askCall(host, core, ui, 12, "password.state", { workspace: "ws" });
+  assert.equal(stateAfterRace.ok?.unlocked, false);
+  assert.equal(stateAfterRace.ok?.itemCount, 0);
 
   core.close();
 });
