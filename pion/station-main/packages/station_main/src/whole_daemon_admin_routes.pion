@@ -227,6 +227,11 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
       match peer_id {
         station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
           let now_s = (now_w / 1000L).to_double()
+          let outbox_opt : Option[RigOutboxPort] = if st.core.store.require_open() is Ok(_) {
+            Some(wire_rig_outbox_sqlite_core(st.core))
+          } else {
+            None
+          }
           let resp = handle_rig_add_http_with(
             ctx.cloud,
             ctx.rig_adds,
@@ -241,6 +246,10 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             fn(peer : String, ws : String, rpc_req : base_codec::Json) -> Unit {
               let _ = ctx.ask_peer_rpc(peer, ws, rpc_req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
             },
+            outbox=outbox_opt,
+            ask_outbox_fn=Some(fn(peer : String, ws : String, rpc_req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+              let _ = ctx.ask_peer_rpc(peer, ws, rpc_req, on_done)
+            }),
           )
           if resp.status == 200 {
             rig_meet_look(st.rig_meet_tracker, ctx, now_s)

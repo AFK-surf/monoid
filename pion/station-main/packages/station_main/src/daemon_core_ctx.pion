@@ -597,6 +597,9 @@ pub struct DaemonRoleHooks {
   /// Optional cross-workspace shared-chat reachability predicate (`peer`, `ws`) -> `Bool`
   /// used by `DaemonLoop`'s unified outbound peer authorization gate (`peer.ts` `outside`).
   pub outside_reaches : Option[(String, String) -> Bool]
+  /// Optional cross-workspace shared-chat peer membership predicate (`peer`) -> `Bool`
+  /// used by `evict_revoked_outbound_conns` so legitimate xshare pooled connections are not evicted on cloud updates.
+  pub outside_has_peer : Option[(String) -> Bool]
 }
 
 fn parse_v2_header_has_bytes(line : String) -> Bool {

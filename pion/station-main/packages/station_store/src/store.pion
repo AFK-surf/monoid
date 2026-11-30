@@ -2228,3 +2228,92 @@ pub fn Store::put_rig_add(
     }
   })
 }
+
+// ── Rig outbox (`rig_outbox`, 1:1 with Node `station/src/rigs/module.ts:43-50, 161-189`) ──
+
+pub struct RigOutboxRow {
+  pub n : Int64
+  pub ws : String
+  pub rig : String
+  pub kind : String
+  pub body : String
+}
+
+/// Enqueue a pending rig control payload (`added`, `revoke`, `release`, `settings`, `device`) transactionally.
+pub fn Store::enqueue_rig_outbox(
+  self : Store,
+  ws : String,
+  rig : String,
+  kind : String,
+  body : String,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_enqueue_rig_outbox", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if kind == "settings" {
+      match t.run(
+        "DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = 'settings'",
+        [base_codec::json_str(ws), base_codec::json_str(rig)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match t.run(
+      "INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(kind), base_codec::json_str(body)],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// Peek the oldest pending `rig_outbox` row for `(ws, rig)`.
+pub fn Store::peek_rig_outbox(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Option[RigOutboxRow], sql_db::SqlError] {
+  match self.db.first(
+    "SELECT n, ws, rig, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY n LIMIT 1",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+  ) {
+    Ok(Some(row)) => Ok(Some(RigOutboxRow::{
+      n: row_i64(row, "n", 0L),
+      ws: row_str(row, "ws"),
+      rig: row_str(row, "rig"),
+      kind: row_str(row, "kind"),
+      body: row_str(row, "body"),
+    }))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Delete a delivered (or definitively refused) `rig_outbox` row by its primary key `n`.
+pub fn Store::delete_rig_outbox(
+  self : Store,
+  n : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_delete_rig_outbox", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run("DELETE FROM rig_outbox WHERE n = ?1", [sql_db::int64_to_json(n)]) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+/// List distinct `(ws, rig)` pairs currently having pending rows in `rig_outbox` (bounded).
+pub fn Store::list_rig_outbox_targets(
+  self : Store,
+) -> Result[Array[(String, String)], sql_db::SqlError] {
+  match self.db.all("SELECT DISTINCT ws, rig FROM rig_outbox ORDER BY ws, rig LIMIT 256", []) {
+    Ok(rows) => {
+      let out : Array[(String, String)] = []
+      for i in 0..<rows.length() {
+        out.push((row_str(rows[i], "ws"), row_str(rows[i], "rig")))
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e)
+  }
+}

@@ -86,10 +86,14 @@ pub struct RigAddsDeps {
   pub put_persisted : Option[(String, String, form::Json) -> Result[Unit, String]]
 }
 
+let RIG_MISSING_CACHE_MAX : Int = 256
+
 pub struct RigAdds {
   deps : RigAddsDeps
   stored : Map[String, form::Json]
   checked : Map[String, CachedHold]
+  missing : Map[String, Bool]
+  missing_order : Array[String]
   mut get_persisted_override : Option[(String, String) -> Option[form::Json]]
   mut put_persisted_override : Option[(String, String, form::Json) -> Result[Unit, String]]
 }
@@ -99,13 +103,16 @@ pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
     deps: deps,
     stored: Map::new(),
     checked: Map::new(),
+    missing: Map::new(),
+    missing_order: [],
     get_persisted_override: None,
     put_persisted_override: None,
   }
 }
 
 /// Attach (or replace) SQLite persistence callbacks after the primary store opens (`on_predecessor_gone`).
-/// Clears the verification cache so any persisted rows on disk are evaluated fresh.
+/// Clears verification & negative-lookup caches so persisted rows on disk are evaluated fresh,
+/// and flushes any pre-existing in-memory `stored` entries to the newly attached store.
 pub fn RigAdds::set_persistence(
   self : RigAdds,
   get_fn : (String, String) -> Option[form::Json],
@@ -114,10 +121,53 @@ pub fn RigAdds::set_persistence(
   self.get_persisted_override = Some(get_fn)
   self.put_persisted_override = Some(put_fn)
   self.checked.clear()
+  self.missing.clear()
+  self.missing_order.clear()
+  let ks = self.stored.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    let mut nul_idx = -1
+    for ci in 0..<k.length() {
+      if k.code_unit_at(ci) == 0 {
+        nul_idx = ci
+        break
+      }
+    }
+    if nul_idx > 0 {
+      let ws = k.slice(0, nul_idx)
+      let rig_id = k.slice(nul_idx + 1, k.length())
+      match self.stored.get(k) {
+        Some(v) => {
+          let _ = put_fn(ws, rig_id, v)
+        }
+        None => ()
+      }
+    }
+  }
 }
 
 fn add_key(ws : String, rig_id : String) -> String {
   ws + "\u{0000}" + rig_id
+}
+
+fn RigAdds::record_missing(self : RigAdds, k : String) -> Unit {
+  if self.missing.contains(k) {
+    return
+  }
+  while self.missing.length() >= RIG_MISSING_CACHE_MAX && self.missing_order.length() > 0 {
+    let oldest = self.missing_order[0]
+    let rest : Array[String] = []
+    for i in 1..<self.missing_order.length() {
+      rest.push(self.missing_order[i])
+    }
+    self.missing_order.clear()
+    for i in 0..<rest.length() {
+      self.missing_order.push(rest[i])
+    }
+    self.missing.remove(oldest)
+  }
+  self.missing.set(k, true)
+  self.missing_order.push(k)
 }
 
 fn RigAdds::person_has_key(self : RigAdds, genesis : String, sub : String, key_id : String) -> Bool {
@@ -137,6 +187,9 @@ pub fn RigAdds::get(self : RigAdds, ws : String, rig_id : String) -> Option[form
     Some(v) => return Some(v)
     None => ()
   }
+  if self.missing.contains(k) {
+    return None
+  }
   let loader = match self.get_persisted_override {
     Some(f) => Some(f)
     None => self.deps.get_persisted
@@ -146,9 +199,13 @@ pub fn RigAdds::get(self : RigAdds, ws : String, rig_id : String) -> Option[form
       match load_fn(ws, rig_id) {
         Some(v) => {
           self.stored.set(k, v)
+          self.missing.remove(k)
           Some(v)
         }
-        None => None
+        None => {
+          self.record_missing(k)
+          None
+        }
       }
     }
     None => None
@@ -197,6 +254,7 @@ pub fn RigAdds::take(
   }
   let k = add_key(ws, rig_id)
   self.stored.set(k, signed_json)
+  self.missing.remove(k)
   self.checked.remove(k)
   (self.deps.on_changed)()
   None
@@ -289,4 +347,8 @@ pub fn RigAdds::holds(
 
 pub fn RigAdds::checked_len(self : RigAdds) -> Int {
   self.checked.length()
+}
+
+pub fn RigAdds::missing_len(self : RigAdds) -> Int {
+  self.missing.length()
 }

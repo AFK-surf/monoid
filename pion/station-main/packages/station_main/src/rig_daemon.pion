@@ -197,6 +197,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     accept_peer_http: false,
     accept_admin_alpn: false,
     outside_reaches: None,
+    outside_has_peer: None,
     validate_mode: fn(
       data : String,
       ops_fs : station_ops::OpsFs,
@@ -975,6 +976,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                       st.vault_grants,
                       st.load_json_fn,
                       st.dispatch_hooks,
+                      rig_adds=Some(ctx.rig_adds),
                     )
                     ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
                   }
@@ -999,6 +1001,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                 st.vault_grants,
                 st.load_json_fn,
                 st.dispatch_hooks,
+                rig_adds=Some(ctx.rig_adds),
               )
               ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
             }

@@ -7264,7 +7264,7 @@ fn build_remote_host_ports(
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
       let req_method = sh_json_str(req, "method")
-      if req_method.length() > 0 && req_method != "sync.put" {
+      if req_method != "sync.put" {
         reply(Err(station_sessions_host::RpcError::simple("sync_put only accepts sync.put requests")))
         return
       }

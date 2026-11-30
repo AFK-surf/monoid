@@ -17,6 +17,8 @@ import "station_sys"
 import "station_whole"
 
 fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Result[Unit, String] {
+  self.data_dir = ctx.data
+  self.sep = ctx.sep
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   let cfg = build_whole_core_config(ctx, now_secs)
   let verify_fn = Some(station_cloud::shell_verifier_of_client(ctx.shell_client))
@@ -1018,6 +1020,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           let _ = read_opened.fetch_add(1)
           attach_rig_adds_sqlite_persistence(ctx.rig_adds, st.core)
           rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
+          rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
             Ok(_) => ()
             Err(e) => {

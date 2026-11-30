@@ -1,9 +1,10 @@
-// Wave 4 R2: Production `RigAdds` SQLite persistence (`rig_adds` table in `stillfail.db`) and
+// Wave 4 R2/R3: Production `RigAdds` SQLite persistence (`rig_adds` + `rig_outbox` tables in `stillfail.db`) and
 // all three security-mode rig vouching entrypoints (1:1 with Node `station/src/rigs/module.ts`):
-//   1. Automatic `meet` (`rig.proof` -> `RigAdds::take`) with bounded concurrency & dedup;
-//   2. Inbound Peer RPC `rig.add` from admitted workspace peers;
-//   3. Member HTTP `POST /rigs/:id/add` (owner-only, `SIGNED_MAX` cap, forwards `rig.added` to rig
-//      and broadcasts `rig.add` to workspace peers).
+//   1. Automatic `meet` (`rig.proof` -> `RigAdds::take`) with bounded concurrency, lock-word-keyed dedup,
+//      and iterative (non-recursive) queue pumping;
+//   2. Inbound Peer RPC `rig.add` from admitted workspace peers (with `RIG_SIGNED_MAX` 512 KiB bound);
+//   3. Member HTTP `POST /rigs/:id/add` (owner-only, `RIG_SIGNED_MAX` 512 KiB cap, persistent `rig_outbox`
+//      delivery of `rig.added` to the rig + broadcast `rig.add` to workspace peers).
 
 import "base_codec"
 import "form"
@@ -18,13 +19,31 @@ import "station_store"
 import "station_whole"
 
 let RIG_MEET_CONCURRENCY : Int = 4
-let RIG_SIGNED_MAX : Int = 65536
+/// 1:1 with Node `station/src/rigs/module.ts:62` (`SIGNED_MAX = 512 * 1024`).
+let RIG_SIGNED_MAX : Int = 524288
 
-/// Bounded-concurrency deduplication tracker for automatic `rig.proof` meets (`rigs/module.ts:286-339`).
+/// Pure persistence port for `rig_outbox` (`station/src/rigs/module.ts:43-50, 161-189`).
+pub struct RigOutboxPort {
+  pub enqueue : (String, String, String, String) -> Result[Unit, String]
+  pub peek : (String, String) -> Result[Option[station_store::RigOutboxRow], String]
+  pub remove : (Int64) -> Result[Unit, String]
+  pub list_targets : () -> Result[Array[(String, String)], String]
+}
+
+/// Bounded-concurrency deduplication tracker for automatic `rig.proof` meets (`rigs/module.ts:286-339`)
+/// and per-rig `rig_outbox` flush serialization.
 pub struct RigMeetTracker {
-  asked : Map[String, Bool]
+  /// Maps `ws\0rig_id` -> lock state word under which this rig was already probed (or currently in-flight).
+  /// Cleared when `holds` is true or when the lock word changes, so revoked/changed locks always re-probe.
+  asked : Map[String, String]
   queue : Array[(String, String, String)]
   mut inflight : Int
+  /// Re-entrancy guard making `rig_meet_pump_with` strictly iterative (O(1) stack even on synchronous errors).
+  mut pumping : Bool
+  /// Per-`(ws, rig)` in-flight guard for `rig_outbox` flushing.
+  flushing_outbox : Map[String, Bool]
+  /// Re-entrancy guard making `rig_outbox_flush_one_with` strictly iterative.
+  outbox_pumping : Map[String, Bool]
 }
 
 pub fn RigMeetTracker::new() -> RigMeetTracker {
@@ -32,6 +51,9 @@ pub fn RigMeetTracker::new() -> RigMeetTracker {
     asked: Map::new(),
     queue: [],
     inflight: 0,
+    pumping: false,
+    flushing_outbox: Map::new(),
+    outbox_pumping: Map::new(),
   }
 }
 
@@ -97,6 +119,64 @@ pub fn attach_rig_adds_sqlite_persistence(
   )
 }
 
+/// Build a production `RigOutboxPort` backed by `WholeCore`'s primary SQLite `rig_outbox` table.
+pub fn wire_rig_outbox_sqlite_core(core : station_whole::WholeCore) -> RigOutboxPort {
+  RigOutboxPort::{
+    enqueue: fn(ws : String, rig : String, kind : String, body : String) -> Result[Unit, String] {
+      match core.store.require_open() {
+        Ok(sdb) => match sdb.enqueue_rig_outbox(ws, rig, kind, body) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
+        Err(e) => Err(e)
+      }
+    },
+    peek: fn(ws : String, rig : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      match core.store.require_open() {
+        Ok(sdb) => match sdb.peek_rig_outbox(ws, rig) {
+          Ok(r) => Ok(r)
+          Err(e) => Err(e.message)
+        }
+        Err(e) => Err(e)
+      }
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      match core.store.require_open() {
+        Ok(sdb) => match sdb.delete_rig_outbox(n) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
+        Err(e) => Err(e)
+      }
+    },
+    list_targets: fn() -> Result[Array[(String, String)], String] {
+      match core.store.require_open() {
+        Ok(sdb) => match sdb.list_rig_outbox_targets() {
+          Ok(ts) => Ok(ts)
+          Err(e) => Err(e.message)
+        }
+        Err(e) => Err(e)
+      }
+    },
+  }
+}
+
+fn lock_word_for_meet(cloud : station_cloud::CloudStore, ws : String, now_secs : Double) -> Option[String] {
+  let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  match cloud.locked(now_secs, ws=ws_opt) {
+    None => None
+    Some(eff) => {
+      match eff.word {
+        Some(w) if w.length() > 0 => Some(w)
+        _ => match eff.state {
+          Some(ls) => Some(ls.head)
+          None => Some("")
+        }
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Entrypoint 1: Automatic `meet` (`rig.proof` -> `RigAdds::take`)
 // ---------------------------------------------------------------------------
@@ -109,6 +189,10 @@ fn rig_meet_pump_with(
   now_secs_fn : () -> Double,
   log_fn : (String) -> Unit,
 ) -> Unit {
+  if tracker.pumping {
+    return
+  }
+  tracker.pumping = true
   while tracker.inflight < RIG_MEET_CONCURRENCY && tracker.queue.length() > 0 {
     let item = tracker.queue[0]
     let rest : Array[(String, String, String)] = []
@@ -125,8 +209,8 @@ fn rig_meet_pump_with(
       continue
     }
     let now_s = now_secs_fn()
-    let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
-    if cloud.locked(now_s, ws=ws_opt) is None || rig_adds.holds(ws, rig_id, rig_owner) {
+    if lock_word_for_meet(cloud, ws, now_s) is None || rig_adds.holds(ws, rig_id, rig_owner) {
+      tracker.asked.remove(k)
       continue
     }
     tracker.inflight = tracker.inflight + 1
@@ -147,7 +231,12 @@ fn rig_meet_pump_with(
               _ => {
                 let add_form = station_rules_bridge::base_to_form(add_j)
                 match rig_adds.take(ws, rig_id, rig_owner, add_form) {
-                  None => log_fn("[rigs] vouched rig " + rig_id + " in " + ws + " via rig.proof")
+                  None => {
+                    log_fn("[rigs] vouched rig " + rig_id + " in " + ws + " via rig.proof")
+                    // Clear `asked` once vouched so if a future lock/owner change flips `holds` back to false,
+                    // `meet` immediately re-probes for a fresh proof instead of permanently skipping.
+                    tracker.asked.remove(k)
+                  }
                   Some(why) => {
                     log_fn("[rigs] rig.proof from " + rig_id + " refused: " + why)
                     tracker.asked.remove(k)
@@ -163,9 +252,12 @@ fn rig_meet_pump_with(
           tracker.asked.remove(k)
         }
       }
-      rig_meet_pump_with(tracker, cloud, rig_adds, ask_fn, now_secs_fn, log_fn)
+      if !tracker.pumping {
+        rig_meet_pump_with(tracker, cloud, rig_adds, ask_fn, now_secs_fn, log_fn)
+      }
     })
   }
+  tracker.pumping = false
 }
 
 /// Pure testable `meet` scanner: enqueues `rig.proof` fetches for all unvouched `rigs_named`
@@ -189,21 +281,23 @@ pub fn rig_meet_look_with(
     if m.is_rig_here {
       continue
     }
-    let ws_opt : Option[String] = if m.home { None } else { Some(m.workspace) }
-    if cloud.locked(now_secs, ws=ws_opt) is None {
-      continue
+    let lock_word = match lock_word_for_meet(cloud, m.workspace, now_secs) {
+      Some(w) => w
+      None => continue
     }
     for ri in 0..<m.rigs_named.length() {
       let r = m.rigs_named[ri]
       let k = rig_meet_key(m.workspace, r.id)
       active_keys.set(k, true)
       if rig_adds.holds(m.workspace, r.id, r.owner) {
+        tracker.asked.remove(k)
         continue
       }
-      if tracker.asked.contains(k) {
-        continue
+      match tracker.asked.get(k) {
+        Some(prev_word) if prev_word == lock_word => continue
+        _ => ()
       }
-      tracker.asked.set(k, true)
+      tracker.asked.set(k, lock_word)
       tracker.queue.push((m.workspace, r.id, r.owner))
     }
   }
@@ -228,6 +322,138 @@ pub fn rig_meet_look(tracker : RigMeetTracker, ctx : DaemonCtx, now_secs : Doubl
       let _ = ctx.ask_peer_rpc(peer, ws, req, on_done)
     },
     fn() -> Double { (host_shim::wall_ms() / 1000L).to_double() },
+    fn(msg : String) -> Unit { ctx.log(msg) },
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Persistent `rig_outbox` flush (`station/src/rigs/module.ts:161-189`)
+// ---------------------------------------------------------------------------
+
+/// Flush all pending `rig_outbox` entries for `(ws, rig_id)` in FIFO order, re-checking current
+/// outbound authorization before each send, deleting each row ONLY on delivery success (iterative, non-recursive).
+pub fn rig_outbox_flush_one_with(
+  tracker : RigMeetTracker,
+  cloud : station_cloud::CloudStore,
+  rig_adds : station_rig::RigAdds,
+  outbox : RigOutboxPort,
+  ws : String,
+  rig_id : String,
+  now_secs_fn : () -> Double,
+  ask_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  log_fn : (String) -> Unit,
+) -> Unit {
+  let k = rig_meet_key(ws, rig_id)
+  if tracker.flushing_outbox.contains(k) || tracker.outbox_pumping.contains(k) {
+    return
+  }
+  tracker.outbox_pumping.set(k, true)
+  let mut keep_going = true
+  while keep_going {
+    keep_going = false
+    let row = match (outbox.peek)(ws, rig_id) {
+      Ok(Some(r)) => r
+      Ok(None) => break
+      Err(e) => {
+        log_fn("[rigs] rig_outbox peek failed: " + e)
+        break
+      }
+    }
+    let method = "rig." + row.kind
+    let now_s = now_secs_fn()
+    let roster = build_cloud_roster(cloud, now_s, cloud.peers_current, rig_adds=Some(rig_adds))
+    match authorize_daemon_outbound(roster, rig_id, Some(ws), method, false) {
+      Ok(_) => ()
+      Err(_) => break
+    }
+    let req_fields : Array[(String, base_codec::Json)] = [
+      ("method", base_codec::json_str(method)),
+      ("workspace", base_codec::json_str(ws)),
+    ]
+    match base_codec::json_parse(row.body) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+        for i in 0..<fs.length() {
+          if fs[i].0 != "method" && fs[i].0 != "workspace" {
+            req_fields.push(fs[i])
+          }
+        }
+      }
+      _ => ()
+    }
+    tracker.flushing_outbox.set(k, true)
+    let mut completed_sync = false
+    let mut sync_continue = false
+    ask_fn(rig_id, ws, base_codec::json_obj(req_fields), fn(res : Result[base_codec::Json, String]) -> Unit {
+      tracker.flushing_outbox.remove(k)
+      match res {
+        Ok(_) => {
+          let _ = (outbox.remove)(row.n)
+          if tracker.outbox_pumping.contains(k) {
+            completed_sync = true
+            sync_continue = true
+          } else {
+            rig_outbox_flush_one_with(tracker, cloud, rig_adds, outbox, ws, rig_id, now_secs_fn, ask_fn, log_fn)
+          }
+        }
+        Err(_) => {
+          // Keep row in `rig_outbox` until rig comes back online or next cloud update retries.
+          if tracker.outbox_pumping.contains(k) {
+            completed_sync = true
+            sync_continue = false
+          }
+        }
+      }
+    })
+    if completed_sync && sync_continue {
+      keep_going = true
+    }
+  }
+  tracker.outbox_pumping.remove(k)
+}
+
+/// Flush all pending `(ws, rig)` targets currently present in `rig_outbox`.
+pub fn rig_outbox_flush_all_with(
+  tracker : RigMeetTracker,
+  cloud : station_cloud::CloudStore,
+  rig_adds : station_rig::RigAdds,
+  outbox : RigOutboxPort,
+  now_secs_fn : () -> Double,
+  ask_fn : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  log_fn : (String) -> Unit,
+) -> Unit {
+  if !cloud.peers_current {
+    return
+  }
+  match (outbox.list_targets)() {
+    Ok(targets) => {
+      for i in 0..<targets.length() {
+        let (ws, rig_id) = targets[i]
+        rig_outbox_flush_one_with(tracker, cloud, rig_adds, outbox, ws, rig_id, now_secs_fn, ask_fn, log_fn)
+      }
+    }
+    Err(e) => log_fn("[rigs] rig_outbox list_targets failed: " + e)
+  }
+}
+
+/// Production `rig_outbox` flush wired into `whole_daemon_init` and `on_cloud_changed`.
+pub fn rig_outbox_flush_all(
+  tracker : RigMeetTracker,
+  core : station_whole::WholeCore,
+  ctx : DaemonCtx,
+) -> Unit {
+  if core.store.require_open() is Err(_) {
+    return
+  }
+  let outbox = wire_rig_outbox_sqlite_core(core)
+  rig_outbox_flush_all_with(
+    tracker,
+    ctx.cloud,
+    ctx.rig_adds,
+    outbox,
+    fn() -> Double { (host_shim::wall_ms() / 1000L).to_double() },
+    fn(peer : String, ws : String, req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      let _ = ctx.ask_peer_rpc(peer, ws, req, on_done)
+    },
     fn(msg : String) -> Unit { ctx.log(msg) },
   )
 }
@@ -274,6 +500,9 @@ pub fn handle_rig_add_peer_rpc_with(
   let signed_j = match base_codec::json_get(req, "signed") {
     Some(s) => s
     None => return Err("not a rig's add")
+  }
+  if base_codec::json_stringify(signed_j).to_bytes().length() > RIG_SIGNED_MAX {
+    return Err("too large")
   }
   let signed_form = station_rules_bridge::base_to_form(signed_j)
   match rig_adds.take(ws, rig.id, rig.owner, signed_form) {
@@ -334,6 +563,8 @@ pub fn handle_rig_add_http_with(
   body : Bytes,
   now_secs : Double,
   send_peer_rpc : (String, String, base_codec::Json) -> Unit,
+  outbox : Option[RigOutboxPort] = None,
+  ask_outbox_fn : Option[(String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit] = None,
 ) -> station_http::HttpResponse {
   if viewer_role != "owner" && viewer_role != "admin" && viewer_role != "member" {
     return station_api::json_error(403, "read-only member cannot add rigs")
@@ -373,7 +604,8 @@ pub fn handle_rig_add_http_with(
     Some(why) => return station_api::json_error(422, why)
     None => ()
   }
-  // Forward `rig.added` (with optional `pin` and `chain`) to the rig itself.
+  // Persist `rig.added` (with optional `pin` and `chain`) into `rig_outbox` so delivery survives offline rigs / restarts.
+  let outbox_body_fields : Array[(String, base_codec::Json)] = [("signed", signed_j)]
   let added_fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("rig.added")),
     ("workspace", base_codec::json_str(viewer_ws)),
@@ -381,13 +613,41 @@ pub fn handle_rig_add_http_with(
   ]
   match base_codec::json_get(op, "pin") {
     Some(base_codec::Json::Null) | None => ()
-    Some(pin_v) => added_fields.push(("pin", pin_v))
+    Some(pin_v) => {
+      outbox_body_fields.push(("pin", pin_v))
+      added_fields.push(("pin", pin_v))
+    }
   }
   match base_codec::json_get(op, "chain") {
     Some(base_codec::Json::Null) | None => ()
-    Some(chain_v) => added_fields.push(("chain", chain_v))
+    Some(chain_v) => {
+      outbox_body_fields.push(("chain", chain_v))
+      added_fields.push(("chain", chain_v))
+    }
   }
-  send_peer_rpc(rig.id, viewer_ws, base_codec::json_obj(added_fields))
+  match outbox {
+    Some(ob) => {
+      let body_str = base_codec::json_stringify(base_codec::json_obj(outbox_body_fields))
+      let _ = (ob.enqueue)(viewer_ws, rig.id, "added", body_str)
+      match (tracker, ask_outbox_fn) {
+        (Some(t), Some(ask_fn)) => {
+          rig_outbox_flush_one_with(
+            t,
+            cloud,
+            rig_adds,
+            ob,
+            viewer_ws,
+            rig.id,
+            fn() -> Double { now_secs },
+            ask_fn,
+            fn(_m : String) -> Unit { () },
+          )
+        }
+        _ => ()
+      }
+    }
+    None => send_peer_rpc(rig.id, viewer_ws, base_codec::json_obj(added_fields))
+  }
 
   // Broadcast `rig.add` to all other admitted stations in `viewer_ws` (`vouchedElsewhere`).
   let bcast_req = base_codec::json_obj([

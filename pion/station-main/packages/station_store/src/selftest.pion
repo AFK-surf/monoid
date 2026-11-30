@@ -1669,7 +1669,31 @@ fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
     Ok(None) => { s2.close(); return Err("missing rig_adds row after restart") }
     Err(e) => { s2.close(); return Err("get after restart failed: " + e.message) }
   }
+  // Verify rig_outbox enqueue -> reopen -> peek -> delete roundtrip
+  match s2.enqueue_rig_outbox("ws-1", "rig-a", "added", "{\"signed\":{\"v\":1}}") {
+    Ok(_) => ()
+    Err(e) => { s2.close(); return Err("enqueue_rig_outbox failed: " + e.message) }
+  }
   s2.close()
+  let s3 = match Store::open(db_path, wait_ms=2000, now_ms=3000L) {
+    Ok(st) => st
+    Err(e) => return Err("open #3 failed: " + e.message)
+  }
+  match s3.peek_rig_outbox("ws-1", "rig-a") {
+    Ok(Some(row)) if row.kind == "added" && row.body == "{\"signed\":{\"v\":1}}" => {
+      match s3.delete_rig_outbox(row.n) {
+        Ok(_) => ()
+        Err(e) => { s3.close(); return Err("delete_rig_outbox failed: " + e.message) }
+      }
+    }
+    Ok(_) => { s3.close(); return Err("unexpected rig_outbox row after restart") }
+    Err(e) => { s3.close(); return Err("peek_rig_outbox failed: " + e.message) }
+  }
+  match s3.peek_rig_outbox("ws-1", "rig-a") {
+    Ok(None) => ()
+    _ => { s3.close(); return Err("rig_outbox row not cleared after delete") }
+  }
+  s3.close()
   Ok(())
 }
 
