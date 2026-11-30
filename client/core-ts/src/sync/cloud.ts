@@ -1407,6 +1407,21 @@ export class CloudSync {
     core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.shown, this.#workspace(id));
   }
 
+  /// Outcome of the most recent `#workspace(id)` read (true iff the cloud answered 200 and `#took` ran).
+  readonly #lastWorkspaceOk = new Map<string, boolean>();
+
+  /// Reads `/v1/workspaces/<id>` at asked priority and resolves with whether the cloud answered 200: used by pairing
+  /// (`views/pair.ts`) when a verified member credential arrives before the workspace view's member list refreshed.
+  readWorkspaceNow(id: string): Effect.Effect<boolean> {
+    const core = this.#core;
+    const sub = core.workspaces.owner(id);
+    if (sub === null || this.hasEarlierDeferred(sub)) return Effect.succeed(false);
+    return core.scheduler.ask("cloud", `workspace/${id}`, Priority.asked, this.#workspace(id)).pipe(
+      Effect.map(() => this.#lastWorkspaceOk.get(id) === true),
+      Effect.orElseSucceed(() => false),
+    );
+  }
+
   /// A workspace's view as the cloud gave it (its read, or a write of this device's answered with it), held.
   #took(id: string, view: unknown, readGen: number, fullRead = false): void {
     const core = this.#core;
@@ -1449,6 +1464,7 @@ export class CloudSync {
       const core = this.#core;
       const sub = core.workspaces.owner(id);
       if (sub === null || this.hasEarlierDeferred(sub)) {
+        this.#lastWorkspaceOk.set(id, false);
         if (this.hasUnverifiedAccounts()) this.#deferredWorkspaceSync.add(id);
         return;
       }
@@ -1456,12 +1472,18 @@ export class CloudSync {
       const gen = core.store.readGen(topic);
       const answer = yield* Effect.result(core.provider.request(sub, "GET", `/v1/workspaces/${encode(id)}`, null));
       if (core.workspaces.owner(id) !== sub) {
+        this.#lastWorkspaceOk.set(id, false);
         if (this.hasUnverifiedAccounts()) this.#deferredWorkspaceSync.add(id);
         return;
       }
-      if (core.store.readGen(topic).authGen !== gen.authGen) return;
-      if (answer._tag === "Success") this.#took(id, answer.success, gen.authGen, true);
-      else {
+      if (core.store.readGen(topic).authGen !== gen.authGen) {
+        this.#lastWorkspaceOk.set(id, false);
+        return;
+      }
+      if (answer._tag === "Success") {
+        this.#took(id, answer.success, gen.authGen, true);
+        this.#lastWorkspaceOk.set(id, true);
+      } else {
         const error = answer.failure;
         // Gone (deleted, or the account left it): what is held of it goes.
         if (error.status === 404 || error.status === 403) {
@@ -1472,6 +1494,7 @@ export class CloudSync {
         // a little later, else what it says (how far the lock goes) stayed behind until it changed once more.
         if (error.status === 429) this.#workspaceLater(id);
         core.store.invalidate(topic);
+        this.#lastWorkspaceOk.set(id, false);
       }
     });
   }

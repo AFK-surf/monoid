@@ -2318,20 +2318,20 @@ export class PersonalLock {
   /// brought with the chain to the workspace's stations alone (`stations.bring`'s `bodies`), never to the cloud. Taken
   /// once a station of the workspace took entries and bodies; none did by the call's wait: pending, `{pending}` the row
   /// of the one the person meant. A refusal is the call's. Null: taken.
-  say(sub: string, ws: string, make: Statements, reason: string): Effect.Effect<{ pending: PendingRow } | null, CoreError> {
+  say(sub: string, ws: string, make: Statements, reason: string, seed: Uint8Array | null = null): Effect.Effect<{ pending: PendingRow } | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
-      const seed = yield* this.#unseal(sub, reason);
+      const signed = seed ?? (yield* this.#unseal(sub, reason));
       const within = this.asked();
-      yield* this.#signAgain(sub, seed, within);
-      yield* this.#restate(sub, seed, within);
+      yield* this.#signAgain(sub, signed, within);
+      yield* this.#restate(sub, signed, within);
       const ahead = Effect.suspend((): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> => {
         const waiting = (this.#pending.get(sub) ?? []).filter((x) => x.state === "waiting");
         if (waiting.length >= PENDING_MOST) return Effect.fail(new CoreError("lock_pending_full", pastBound(this.#env.stations?.wsNames?.(ws) ?? [])));
-        return this.#state(sub, seed, ws, make, within);
+        return this.#state(sub, signed, ws, make, within);
       });
       const pending = yield* Effect.flatMap(this.#turn(sub).withPermits(1)(ahead), (rest) => rest);
-      if (pending === null) yield* this.#addApproved(sub, seed, within);
+      if (pending === null) yield* this.#addApproved(sub, signed, within);
       return pending === null ? null : { pending: pendingRow(pending, this.#env.stations?.wsNames?.(ws) ?? []) };
     });
   }
