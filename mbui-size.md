@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ca60da9fb](https://github.com/AFK-surf/monoid/commit/ca60da9fbf0fa724a9196cb1cca35b519a344605) fix(ui): draw a GIF's later frames whole, without  | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
 | [027182012](https://github.com/AFK-surf/monoid/commit/0271820122a76766af1745d9ae09151f76aa5189) fix(station): ignore rest waits on background slow | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
 | [975b6faba](https://github.com/AFK-surf/monoid/commit/975b6fabad6cc5777cabd709fba1c75f7c9cd196) fix(station): read jobs' ends for collect and remo | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
 | [4bec4333a](https://github.com/AFK-surf/monoid/commit/4bec4333aa6e51e9d7ed4f8331bc5b5164f5232a) test(station): eliminate autoarchive startup race  | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e6e31a101](https://github.com/AFK-surf/monoid/commit/e6e31a10171d2c367ce072d73bfa17956dce38de) test(station): update codex golden corpus expectat | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 128.38 |
 | [a8f7cc5af](https://github.com/AFK-surf/monoid/commit/a8f7cc5af82e31d9a6d189c30edc908324d165dd) ci(mbui): compile app-layer test units at -O0 via  | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 128.38 |
 | [f80863611](https://github.com/AFK-surf/monoid/commit/f8086361181c2833fe8a0cbcee3b25af716532ff) ci: stop unbounded Zig/reader cache bloat and keep | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
-| [d6ea2ef10](https://github.com/AFK-surf/monoid/commit/d6ea2ef1008f48864b2471b895061f2ac4fe6548) test(station): add sanitized 11-runtime golden cor | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ca60da9fb](https://github.com/AFK-surf/monoid/commit/ca60da9fbf0fa724a9196cb1cca35b519a344605) fix(ui): draw a GIF's later frames whole, without  | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.15 |
 | [027182012](https://github.com/AFK-surf/monoid/commit/0271820122a76766af1745d9ae09151f76aa5189) fix(station): ignore rest waits on background slow | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.89 |
 | [975b6faba](https://github.com/AFK-surf/monoid/commit/975b6fabad6cc5777cabd709fba1c75f7c9cd196) fix(station): read jobs' ends for collect and remo | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.77 |
 | [4bec4333a](https://github.com/AFK-surf/monoid/commit/4bec4333aa6e51e9d7ed4f8331bc5b5164f5232a) test(station): eliminate autoarchive startup race  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.02 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [e6e31a101](https://github.com/AFK-surf/monoid/commit/e6e31a10171d2c367ce072d73bfa17956dce38de) test(station): update codex golden corpus expectat | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59 |
 | [a8f7cc5af](https://github.com/AFK-surf/monoid/commit/a8f7cc5af82e31d9a6d189c30edc908324d165dd) ci(mbui): compile app-layer test units at -O0 via  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.77 |
 | [f80863611](https://github.com/AFK-surf/monoid/commit/f8086361181c2833fe8a0cbcee3b25af716532ff) ci: stop unbounded Zig/reader cache bloat and keep | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.87 |
-| [d6ea2ef10](https://github.com/AFK-surf/monoid/commit/d6ea2ef1008f48864b2471b895061f2ac4fe6548) test(station): add sanitized 11-runtime golden cor | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.87 |
