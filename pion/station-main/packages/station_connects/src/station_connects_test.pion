@@ -1996,6 +1996,8 @@ test "feishu proactive direct target validation and open_id send request (FB-87)
   let req = feishu_send_direct_message_request(FEISHU_OPEN_BASE, "tok", "ou_abc123", "post", "{}")
   debug_assert(req.method == "POST", "method POST")
   debug_assert(req.url == "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id", "open_id receive_id_type")
+}
+
 test "comma: session_url on invite/hello, native login card in send_post, and task.login_code RPC" {
   let card = base_codec::json_obj([
     ("type", base_codec::json_str("login")),
