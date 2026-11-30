@@ -77,11 +77,13 @@ pub fn tab_full_close() -> Unit {
       if !lone && chat_in_front {
         tab_viewer_moves(f.chat.station + ":" + f.chat.session, f.tab)
       }
+      @signals.start_batch()
       full_lone.val = false
       tab_full.set(None)
       if lone {
         (tab_full_drop.val)(f)
       }
+      @signals.end_batch()
     }
     None => ()
   }

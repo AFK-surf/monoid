@@ -49,10 +49,17 @@ fn tab_job(tab : String) -> String? {
 /// Its tab closed: what its page asked of the station stopped, its view gone (web: closePreview), once it is no longer
 /// drawn (the panel shows what it showed as it slides out: sfbase's service_page_held, service_left waiting for the
 /// last node drawing it); opened again before, kept (tab_kept).
-fn tab_let_go(src : Source, r : ChatRef, tab : String) -> Unit {
+fn tab_let_go(src : Source, r : ChatRef, tab : String, closing_tab? : Bool = true) -> Unit {
   // (in a window of its own: that window's now, let go of as it closes, tab_window_left)
   if @signals.untracked(fn() { @sfbase.window_has_tab(r.station, r.session, tab) }) {
     return
+  }
+  let key = tab_hold_key(r, tab)
+  // Mark closing before clearing tab_full so a synchronous signal flush never re-mounts the tab in the side panel.
+  if full_offered(tab) &&
+    !@signals.untracked(fn() { held_beside.contains(key) }) &&
+    (closing_tab || @signals.untracked(fn() { side_shown(src, r).0.contains(tab) })) {
+    tab_closing.set(key, true)
   }
   // (over the whole window: put away, as it is gone already, closed by what let it go)
   if @signals.untracked(fn() { @sfbase.tab_full_is(r.station, r.session, tab) }) {
@@ -78,6 +85,7 @@ fn tab_let_go(src : Source, r : ChatRef, tab : String) -> Unit {
 
 ///|
 fn tab_kept(r : ChatRef, tab : String) -> Unit {
+  tab_closing.remove(tab_hold_key(r, tab))
   @sfbase.tab_viewer_kept(tabs_key(r), tab)
   match tab_job(tab) {
     Some(job) => @sfbase.service_left_called_off(r.station, job)
@@ -91,6 +99,7 @@ fn sv_reset() -> Unit {
   held_beside.clear()
   held_full.clear()
   held_window.clear()
+  tab_closing.clear()
   tab_window_srcs.clear()
 }
 

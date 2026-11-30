@@ -466,3 +466,126 @@ test "desk: a web service in a window of its own on a Mac and on Windows, its bu
     assert_eq(audit.val, [], msg="\{at}, 420 × 320: \{Repr(audit.val)}")
   }
 }
+
+///|
+test "desk: closing a lone fullscreen visualization while chat.tabs.close is in flight never spawns a second site view or leaks service_pages" {
+  new_run()
+  let base = fixture("chat-viz")
+  let pending_closes : Array[() -> Unit] = []
+  let src : Source = {
+    ..base,
+    call: fn(name, params, done) {
+      if name == "chat.tabs.close" {
+        pending_closes.push(fn() { (base.call)(name, params, done) })
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let r : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  open_chat(r)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(@ui.move_most_ms)
+  let tab = @sfdesk.file_tab("s-c1", "work/s-c1/release.html", "release.html")
+  let svc_key = service_key("ws1/st1", "file:s-c1\nwork/s-c1/release.html")
+  open_page(PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html"))
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is Some(_), msg="opened fullscreen")
+  assert_true(service_pages.contains(svc_key), msg="page open")
+  let site_opens = fn() { t.views().filter(fn(s) { s.has_prefix("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { t.views().filter(fn(s) { s.has_prefix("close ") }).length() }
+  assert_eq(site_opens(), 1, msg="one site view opened")
+  assert_eq(site_closes(), 0, msg="none closed yet")
+  // Close fullscreen while chat.tabs.close has not answered yet: side_now still has the tab for these frames.
+  t.back()
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is None, msg="fullscreen layer gone")
+  assert_eq(pending_closes.length(), 1, msg="chat.tabs.close still in flight")
+  assert_eq(@sfdesk.side_now(src, r), ([tab], tab), msg="stale side_now still holds tab before core answers")
+  assert_eq(site_opens(), 1, msg="no ghost second site view mounted in hidden side panel")
+  assert_eq(site_closes(), 1, msg="first site view closed")
+  assert_true(!service_pages.contains(svc_key), msg="service_pages cleaned up without leaking")
+  // Core answers chat.tabs.close later: still no second view, no leak.
+  for run in pending_closes {
+    run()
+  }
+  pending_closes.clear()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfdesk.side_now(src, r), ([], ""), msg="core removed the tab")
+  assert_eq(site_opens(), 1, msg="still one site view opened")
+  assert_true(!service_pages.contains(svc_key), msg="still clean")
+  // Reopening the same visualization beside the chat works cleanly.
+  t.hold_mods(@ui.mod_cmd)
+  open_page(PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html"))
+  t.hold_mods(0)
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is None, msg="beside")
+  assert_eq(@sfdesk.side_now(src, r), ([tab], tab), msg="tab reopened beside")
+  assert_eq(site_opens(), 2, msg="reopened site view")
+  assert_true(service_pages.contains(svc_key), msg="reopened page live")
+}
+
+///|
+test "desk: closing a fullscreen service tab via side_change while chat.tabs.close is in flight and during slide-out never spawns a ghost view; reopen restores it" {
+  new_run()
+  let base = fixture("chat-info")
+  let pending_closes : Array[() -> Unit] = []
+  let src : Source = {
+    ..base,
+    call: fn(name, params, done) {
+      if name == "chat.tabs.close" {
+        pending_closes.push(fn() { (base.call)(name, params, done) })
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let r : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  open_chat(r)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0)
+  t.run_for(@ui.move_most_ms)
+  app.nav.push(Service("ws1/st1", "j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  press_full(t)
+  let svc_key = service_key("ws1/st1", "j-web")
+  let site_opens = fn() { t.views().filter(fn(s) { s.has_prefix("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { t.views().filter(fn(s) { s.has_prefix("close ") }).length() }
+  assert_eq(site_opens(), 1, msg="one site view opened")
+  @sfdesk.side_change(src, r, "close", Some("service:j-web"))
+  t.frame()
+  t.frame()
+  assert_true(@sfbase.tab_full.get() is None, msg="fullscreen closed")
+  assert_eq(pending_closes.length(), 1, msg="chat.tabs.close pending")
+  assert_eq(site_opens(), 1, msg="no ghost site view before core reply")
+  assert_eq(site_closes(), 1, msg="first site view closed")
+  assert_true(!service_pages.contains(svc_key), msg="page released")
+  // Deliver chat.tabs.close: panel slides out with side_leaving, still no ghost view.
+  for run in pending_closes {
+    run()
+  }
+  pending_closes.clear()
+  t.frame()
+  assert_eq(site_opens(), 1, msg="no ghost site view mid slide-out")
+  assert_true(!service_pages.contains(svc_key), msg="still no leak mid slide-out")
+  t.run_for(@ui.move_most_ms)
+  t.frame()
+  assert_eq(site_opens(), 1, msg="no ghost site view after slide-out")
+  assert_true(!service_pages.contains(svc_key), msg="still no leak after slide-out")
+  // Reopen closed tab beside the chat: panel shows it again cleanly.
+  @sfdesk.side_change(src, r, "open", Some("service:j-web"))
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfdesk.side_now(src, r), (["service:j-web"], "service:j-web"), msg="reopened tab")
+  assert_eq(site_opens(), 2, msg="reopened site view")
+  assert_true(service_pages.contains(svc_key), msg="reopened page live")
+}
