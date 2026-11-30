@@ -287,7 +287,7 @@ jobs:
       # moon, mbc and clang went on writing the store as the cache's tar read it, and the save failed, `tar` exit 1, none
       # of the hundreds of units compiled kept, the next push as far behind: 43839505847, 2026-11-16. Cut before the job
       # is (JOB_END, scripts/with-timeout.sh, its 5 s for setting up the job taken off): 25 s on main's app build and
-      # 35 s on branches and main's replay build (the app's check runs in its own parallel `app-check` job); a run cut
+      # release/* builds, and 35 s on branches and main's replay build (the app's check runs in its own parallel `app-check` job); a run cut
       # so goes no further, the rates after it not begun. On a branch a run cut before its programs were all built keeps
       # none of its units (MBUI_BUILT_MARK, below): a build that needs more than one push's five minutes is made faster,
       # never finished by pushing or running it again (the owner: no CI needs a rerun to pass))
