@@ -920,15 +920,14 @@ export function ownLogFor(inner: Inner, workspaces: readonly string[]): Effect.E
       // (none begun for one the chain as it moved names with an app of their own and binds to no log: their own device
       // puts this one on the log it begins as it approves it, `carriedUnbound`, never an owner or admin)
       if (moved.every((ws) => carriedUnbound(inner, ws, sub))) return null;
-      // (none known only where the stations that answered keep none of it, `heardNone`'s `acted`: one keeping only
-      // chains that do not hold is not no lock, and one begun then would be a second)
+      // (none known only where the stations that answered keep none of it, `heardNone`'s `acted`)
       if (!personal.heardNone(sub, true)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
       // Begun on the person's act (they asked to be let in): with nobody asked where this device made no key of its own
       // before (`beginQuietly`'s `acted`: the read just made found none kept, every station it reached saying so; a
       // station that did not answer holds nobody out of the workspace, as it did not before a move: the lead,
       // 2026-11-14, after the owner refused a wait said in words), else the person asked once in this device's own
       // words, never the approver's (the locks' end to end after #6102: a newcomer's first app was asked 「批准你的新设备」).
-      if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true)))) yield* personal.begin(sub, t("core-misc.personal.reason.open"), true);
+      if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true)))) yield* personal.begin(sub, t("core-misc.personal.reason.open"));
     }
     if (personal.standing(sub) !== "member") return null;
     const log = personal.entries(sub);

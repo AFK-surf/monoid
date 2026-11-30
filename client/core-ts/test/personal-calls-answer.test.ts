@@ -140,8 +140,6 @@ async function setUp({ tablet = false, phone = false } = {}) {
   // (its key made first, so that it does not begin the lock by itself as the lock is read: begun here, by hand)
   await run(personal.makeKey());
   await run(read(inner, "ws"));
-  // (none heard of first, as every lock begun here: personal-lock.ts `#mayBegin`)
-  await run(personal.refresh("s1"));
   await run(personal.begin("s1", "why"));
   await run(personal.addDevice("s1", { key: LAPTOP_KEY, id: LAPTOP, label: "laptop", sign_key: LAPTOP_SIGNS }, "why"));
   if (tablet) await run(personal.addDevice("s1", { key: TABLET_KEY, id: TABLET, label: "tablet", sign_key: TABLET_SIGNS }, "why"));
