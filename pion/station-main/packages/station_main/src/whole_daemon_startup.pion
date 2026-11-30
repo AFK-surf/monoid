@@ -227,6 +227,7 @@ struct WholeRuntimeState {
   serve : station_mesh::ServeEndpoint
   admin_conns : Map[Int64, AdminConnState]
   seen_members : Map[String, Map[String, Map[String, SeenMember]]]
+  seen_devices : SeenDevices
   admin_streams : Map[Int64, AdminStreamState]
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]

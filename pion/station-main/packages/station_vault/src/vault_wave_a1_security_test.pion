@@ -1,0 +1,121 @@
+// Wave A-1 P2-2 red/green security tests for `VaultProxy` (`station_vault/src/proxy.pion`).
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+
+test "wave_a1_p2_2_vault_proxy_check_active_must_not_bypass_expires_sec" {
+  let (mux, _calls) = new_mock_mux()
+  let ca = match make_ca(1790000000L * 1000L, DEFAULT_CA_NAME, make_seed(91), make_seed(92)) {
+    Ok(c) => c
+    Err(e) => panic("make_ca failed: " + e)
+  }
+  let p = match VaultProxy::new_with_seed(ca, make_seed(93)) {
+    Ok(vp) => vp
+    Err(e) => panic("new_with_seed failed: " + e)
+  }
+  let _ = p.start(mux)
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_LISTEN, 0, 0L),
+    host_shim::ShellDone::{ id: 1L, json: "{\"id\":10,\"port\":45123}", bytes: None, error: "" },
+    1790000000L * 1000L,
+    1790000000L,
+  )
+  // Set check_active returning true, while the run's own expires_sec is 1000L.
+  p.check_active = Some(fn(_gid : String) -> Bool { true })
+  let (_tok, _url) = match p.admit(
+    "grant-exp-1",
+    ["api.example.com"],
+    DeliveryMode::Header("authorization"),
+    "sk-test-secret-lin",
+    1000L,
+  ) {
+    Ok(v) => v
+    Err(e) => panic("admit failed: " + e)
+  }
+  // At now_sec = 2000L (> expires_sec 1000L), check_active MUST NOT bypass expires_sec!
+  let purged = p.purge_expired_runs(2000L)
+  assert_eq(purged, 1)
+  assert_eq(p.active_runs(), 0)
+}
+
+test "wave_a1_p2_2_vault_proxy_idle_timeout_and_per_run_quota" {
+  let (mux, calls) = new_mock_mux()
+  let ca = match make_ca(1790000000L * 1000L, DEFAULT_CA_NAME, make_seed(94), make_seed(95)) {
+    Ok(c) => c
+    Err(e) => panic("make_ca failed: " + e)
+  }
+  let p = match VaultProxy::new_with_seed(ca, make_seed(96)) {
+    Ok(vp) => vp
+    Err(e) => panic("new_with_seed failed: " + e)
+  }
+  p.max_conns_per_run = 2
+  p.handshake_timeout_ms = 5000L
+  let _ = p.start(mux)
+  let base_ms = 1790000000L * 1000L
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_LISTEN, 0, 0L),
+    host_shim::ShellDone::{ id: 1L, json: "{\"id\":10,\"port\":45124}", bytes: None, error: "" },
+    base_ms,
+    1790000000L,
+  )
+  let (tok, _url) = match p.admit(
+    "grant-quota-1",
+    ["api.example.com"],
+    DeliveryMode::Header("authorization"),
+    "sk-test-secret-lin",
+    1790009999L,
+  ) {
+    Ok(v) => v
+    Err(e) => panic("admit failed: " + e)
+  }
+  // 1) Stuck AwaitConnect connection is swept after handshake_timeout_ms
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_ACCEPT, 10, 0L),
+    host_shim::ShellDone::{ id: 2L, json: "{\"id\":101}", bytes: None, error: "" },
+    base_ms,
+    1790000000L,
+  )
+  assert_eq(p.active_conns(), 1)
+  assert_eq(p.sweep_idle_conns(mux, base_ms + 4999L), 0)
+  assert_eq(p.sweep_idle_conns(mux, base_ms + 5000L), 1)
+  assert_eq(p.active_conns(), 0)
+
+  // 2) Per-run quota (max_conns_per_run = 2): 3rd concurrent CONNECT for same run gets 429!
+  let auth_b64 = base64::encode(("run:" + tok).to_bytes())
+  let connect_req = ("CONNECT api.example.com:443 HTTP/1.1\r\nHost: api.example.com:443\r\nProxy-Authorization: Basic " + auth_b64 + "\r\n\r\n").to_bytes()
+  for cid in 201..<204 {
+    let _ = p.on_shell_done(
+      mux,
+      builders_core::MuxToken::Tagged(PROXY_MUX_TAG_ACCEPT, 10, 0L),
+      host_shim::ShellDone::{ id: cid.to_int64(), json: "{\"id\":" + cid.to_string() + "}", bytes: None, error: "" },
+      base_ms + 6000L,
+      1790000006L,
+    )
+    let _ = p.on_shell_done(
+      mux,
+      builders_core::MuxToken::Tagged(PROXY_MUX_TAG_READ_CLIENT, cid, 0L),
+      host_shim::ShellDone::{ id: (cid + 100).to_int64(), json: "{}", bytes: Some(connect_req), error: "" },
+      base_ms + 6000L,
+      1790000006L,
+    )
+  }
+  let mut saw_429 = false
+  for i in 0..<calls.length() {
+    if calls[i].op == "tcp.write" {
+      match calls[i].bytes {
+        Some(b) => {
+          let s = bytes_to_str_test(b)
+          if s.contains("429 Too Many Requests") {
+            saw_429 = true
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  assert(saw_429)
+}

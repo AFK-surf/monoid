@@ -557,14 +557,14 @@ pub fn handle_whole_lock_root(
         }
       }
     }
-    // P0-3: Advertise ONLY genuinely implemented & tested capabilities.
-    // Never advertise `told`, `logs`, `builds`, `carried`, `bind`, `rootout`, or `devices` until fully ported.
+    // Advertise ONLY genuinely implemented & tested capabilities.
     fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
     fields.push((
       "serves",
       form::Json::Arr([
         form::Json::Str("person"),
         form::Json::Str("device-keys"),
+        form::Json::Str("devices"),
         form::Json::Str("forks"),
         form::Json::Str("bodies"),
         form::Json::Str("heads"),
@@ -1123,7 +1123,7 @@ pub fn handle_whole_lock_given(
 
 /// Handle `GET /lock/devices` (1:1 with `serve.ts:622-625` and `seen-devices.ts:72-76`).
 pub fn handle_whole_lock_devices(
-  seen_members : Map[String, Map[String, Map[String, SeenMember]]],
+  seen_devices : SeenDevices,
   method : String,
   v : station_api::Viewer,
   now_secs : Double,
@@ -1131,51 +1131,10 @@ pub fn handle_whole_lock_devices(
   if method != "GET" {
     return station_api::json_error(404, "no such route")
   }
-  let manages = v.manages_station()
+  let rows = seen_devices.of(v.workspace, now_secs.to_int64(), v.sub, v.manages_station())
   let out : Array[base_codec::Json] = []
-  match seen_members.get(v.workspace) {
-    Some(by_sub) => {
-      let subs = by_sub.keys()
-      for si in 0..<subs.length() {
-        let sub = subs[si]
-        if !manages && sub != v.sub {
-          continue
-        }
-        match by_sub.get(sub) {
-          Some(by_sess) => {
-            let sks = by_sess.keys()
-            for ki in 0..<sks.length() {
-              let sk = sks[ki]
-              match by_sess.get(sk) {
-                Some(m) => {
-                  if m.exp_unix.to_double() < now_secs && m.exp_unix > 0L {
-                    continue
-                  }
-                  let fields : Array[(String, base_codec::Json)] = [
-                    ("workspace", base_codec::json_str(v.workspace)),
-                    ("sub", base_codec::json_str(sub)),
-                    ("email", base_codec::json_str(m.email)),
-                    ("device", base_codec::json_str(if m.sid_claim.length() > 0 { m.sid_claim } else { sk })),
-                    ("base", base_codec::json_null()),
-                    ("kind", base_codec::json_null()),
-                    ("label", base_codec::json_null()),
-                    ("first_seen", base_codec::json_int64(m.iat)),
-                    ("last_seen", base_codec::json_int64(m.iat)),
-                  ]
-                  if m.role.length() > 0 {
-                    fields.push(("role", base_codec::json_str(m.role)))
-                  }
-                  out.push(base_codec::json_obj(fields))
-                }
-                None => ()
-              }
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    None => ()
+  for i in 0..<rows.length() {
+    out.push(seen_device_to_json(rows[i]))
   }
   station_api::json_ok(base_codec::json_obj([("devices", base_codec::json_arr(out))]))
 }
@@ -1526,7 +1485,7 @@ fn try_dispatch_whole_lock_ways_marks(
     return Some(handle_whole_lock_given(ctx.cloud, method, body, v, now_d))
   }
   if norm_path == "/lock/devices" {
-    return Some(handle_whole_lock_devices(st.seen_members, method, v, now_d))
+    return Some(handle_whole_lock_devices(st.seen_devices, method, v, now_d))
   }
   if norm_path == "/ways" {
     let (resp, rec_opt) = handle_whole_ways_http(

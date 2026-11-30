@@ -377,10 +377,16 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
         }
         None => ()
       }
+      let req_ws = match base_codec::json_get(head_j, "workspace") {
+        Some(base_codec::Json::Str(w)) => w
+        _ => ""
+      }
       let policy = station_mesh::HttpLocalPolicy::new(
         own_ports,
         fn(_p : Int) -> Bool { false },
-        fn(_peer : String, _ws : String) -> Option[String] { None },
+        fn(peer : String, ws : String) -> Option[String] {
+          whole_peer_http_allowed(ctx.cloud, st.core.config.rig_workspaces, Some(st.core.rig), peer, ws)
+        },
         true,
       )
       match station_mesh::authorize_peer_http(roster, pstream.remote_id, head_j, policy) {
@@ -406,6 +412,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
+          pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningTcp(port, carry, pstream.peer_ended)
           let _ = ctx.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
@@ -421,6 +428,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
+          pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, pstream.peer_ended)
           let _ = ctx.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),
@@ -436,6 +444,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
             pstream.mode = ProxyStreamMode::Done
             return Ok(())
           }
+          pstream.ws = Some(req_ws)
           pstream.mode = ProxyStreamMode::OpeningWsTcp(port, path, headers, carry)
           let _ = ctx.mux_role.call_async_raw(
             builders_core::MuxToken::Tagged(0, PROXY_TOK_TCP_OPEN, pstream.sid),

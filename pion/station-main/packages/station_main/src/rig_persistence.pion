@@ -1,0 +1,92 @@
+// Shared rig persistence helpers for `rig.added` (pending lock pinning) and `rig.full`
+// (`full_pending` state persistence) used by both `rig_daemon` (pure rig) and `whole_daemon`
+// (mixed-mode rig). Never silently swallows write failures.
+
+import "base_codec"
+import "station_cloud"
+import "station_ops"
+import "station_rig"
+import "station_whole"
+
+/// Persist a pending workspace lock hash from `rig.added` without overwriting an already
+/// pinned workspace lock or an already named pending lock (FB-45 invariant).
+/// Returns `Err` if the atomic private write fails so the RPC never fakes `{ok:true}`.
+fn persist_rig_pending_lock(
+  cloud : station_cloud::CloudStore,
+  ops_fs : station_ops::OpsFs,
+  data : String,
+  sep : String,
+  pid : Int,
+  seq : Int,
+  ws : String,
+  hash : String,
+) -> Result[Unit, String] {
+  let is_home = cloud.is_home(Some(ws))
+  if is_home {
+    if cloud.chain(ws=None) is None && cloud.pending_lock(ws=None) is None {
+      let p = station_cloud::pending_lock_path(data, sep=sep)
+      let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
+      return match station_ops::write_private(ops_fs, p, body.to_bytes(), pid, seq, sep=sep) {
+        Ok(_) => Ok(())
+        Err(e) => Err(station_ops::fs_err_msg(e))
+      }
+    }
+  } else if cloud.chain(ws=Some(ws)) is None && cloud.pending_lock(ws=Some(ws)) is None {
+    let p = station_cloud::joined_pending_path(data, ws, sep=sep)
+    let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
+    return match station_ops::write_private(ops_fs, p, body.to_bytes(), pid, seq, sep=sep) {
+      Ok(_) => Ok(())
+      Err(e) => Err(station_ops::fs_err_msg(e))
+    }
+  }
+  Ok(())
+}
+
+/// Transactionally record `full_pending[ws] = at_s` in `CloudStore` and persist `cloud.json`.
+/// Rolls back the in-memory map entry and returns `Err` if `save_state()` fails.
+fn persist_rig_full_pending(
+  cloud : station_cloud::CloudStore,
+  ws : String,
+  at_s : Int64,
+) -> Result[Unit, String] {
+  match cloud.state {
+    Some(st) => {
+      let prev = st.full_pending.get(ws)
+      st.full_pending.set(ws, at_s)
+      match cloud.save_state() {
+        Ok(_) => Ok(())
+        Err(e) => {
+          match prev {
+            Some(old_at) => st.full_pending.set(ws, old_at)
+            None => st.full_pending.remove(ws)
+          }
+          Err(e)
+        }
+      }
+    }
+    None => Err("cloud state not loaded")
+  }
+}
+
+/// Wire real `rig.added`, `rig.full`, and `rig.join` persistence hooks into a `WholeCore`'s
+/// mixed-mode `Rig` instance.
+fn wire_whole_rig_persistence(
+  core : station_whole::WholeCore,
+  cloud : station_cloud::CloudStore,
+  ops_fs : station_ops::OpsFs,
+  data : String,
+  sep : String,
+  pid : Int,
+) -> Unit {
+  let mut write_seq = 0
+  core.rig.deps.on_pending_lock = fn(ws : String, hash : String) -> Result[Unit, String] {
+    write_seq = write_seq + 1
+    persist_rig_pending_lock(cloud, ops_fs, data, sep, pid, write_seq, ws, hash)
+  }
+  core.rig.deps.on_full_pending = fn(ws : String, at_s : Int64) -> Result[Unit, String] {
+    persist_rig_full_pending(cloud, ws, at_s)
+  }
+  core.rig.deps.on_join = fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
+    Err("rig.join requires live control-plane enrollment")
+  }
+}

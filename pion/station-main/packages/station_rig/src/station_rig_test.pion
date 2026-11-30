@@ -914,8 +914,8 @@ test "Rig module: allowlist, UNGATED, freeze, device connect/cut, command audit,
       owner_meta: fn(_w : String) -> Option[RigOwnerMeta] {
         Some(RigOwnerMeta::{ owner_email: "pat@example.com", owner_name: "Pat" })
       },
-      on_pending_lock: fn(_w : String, _h : String) -> Unit {},
-      on_full_pending: fn(_w : String, _at : Int64) -> Unit {},
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "Target", name: "rig" })
       },
@@ -1645,8 +1645,8 @@ test "P1-3: FreezeTable allows tightening rig.revoke/settings(open=false)/device
       now_ms: fn() -> Int64 { now_ms },
       is_rig_workspace: fn(w : String) -> Bool { w == ws },
       owner_meta: fn(_w : String) -> Option[RigOwnerMeta] { None },
-      on_pending_lock: fn(_w : String, _h : String) -> Unit {},
-      on_full_pending: fn(_w : String, _at : Int64) -> Unit {},
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },
@@ -1773,8 +1773,8 @@ test "P2-4, P2-5, P2-6, P2-7: UTF-16 truncation, Unicode whitespace, rig.log sin
       now_ms: fn() -> Int64 { 1800000000.to_int64() * 1000.to_int64() },
       is_rig_workspace: fn(w : String) -> Bool { w == ws },
       owner_meta: fn(_w : String) -> Option[RigOwnerMeta] { None },
-      on_pending_lock: fn(_w : String, _h : String) -> Unit {},
-      on_full_pending: fn(_w : String, _at : Int64) -> Unit {},
+      on_pending_lock: fn(_w : String, _h : String) -> Result[Unit, String] { Ok(()) },
+      on_full_pending: fn(_w : String, _at : Int64) -> Result[Unit, String] { Ok(()) },
       on_join: fn(_tok : String, _p : String, _lk : Option[String], target : String) -> Result[JoinResult, String] {
         Ok(JoinResult::{ workspace: target, workspace_name: "T", name: "r" })
       },

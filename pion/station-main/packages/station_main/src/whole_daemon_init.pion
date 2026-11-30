@@ -43,6 +43,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     }
   })
   wire_whole_remote_callbacks(ctx, core)
+  wire_whole_rig_persistence(core, ctx.cloud, ctx.ops_fs, ctx.data, ctx.sep, ctx.self_pid)
   // Watch `config.json` directory so external edits hot-reload `disabledRuntimes` via `ConfigFile::listen`.
   match core.config_file {
     Some(cfg_file) => {
@@ -619,6 +620,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   mcp_cb_cell[0] = Some(mcp_cb)
   let now0 = host_shim::now_ms()
   let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  let seen_devices_path = nodepath::join(ctx.sep, [station_cloud::mesh_dir(ctx.data, sep=ctx.sep), "seen-devices.json"])
+  let seen_devices = SeenDevices::open(ctx.ops_fs, seen_devices_path, ctx.self_pid, sep=ctx.sep)
   let no_browser_dir = nodepath::join(ctx.sep, [ctx.data, "run", "no-browser"])
   let accounts_logins = station_whole::AccountsLoginManager::production(no_browser_dir=Some(no_browser_dir))
   if station_sys::os_name() == "darwin" {
@@ -689,6 +692,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     serve: station_mesh::ServeEndpoint::new(),
     admin_conns: Map::new(),
     seen_members: seen_members,
+    seen_devices: seen_devices,
     admin_streams: Map::new(),
     proxy_streams: Map::new(),
     proxy_by_sock: Map::new(),

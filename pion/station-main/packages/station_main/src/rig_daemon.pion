@@ -65,6 +65,7 @@ struct RigRuntimeState {
   vault_id_to_ev : Map[String, Int64]
   active_vault_ev_ids : Array[Int64]
   active_put_streams : Map[Int64, StreamPutCtx]
+  peer_http : RigPeerHttpProxy
   prev_peers_by_ws : Map[String, Array[String]]
   prev_workspaces : Array[String]
   finish_vault_run : (ActiveVaultRun) -> Unit
@@ -488,30 +489,12 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
               None => None
             }
           },
-          on_pending_lock: fn(ws : String, hash : String) -> Unit {
-            let is_home = cloud.is_home(Some(ws))
-            if is_home {
-              if cloud.chain(ws=None) is None && cloud.pending_lock(ws=None) is None {
-                let p = station_cloud::pending_lock_path(data, sep=sep)
-                write_seq = write_seq + 1
-                let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
-                let _ = station_ops::write_private(ops_fs, p, body.to_bytes(), self_pid, write_seq, sep=sep)
-              }
-            } else if cloud.chain(ws=Some(ws)) is None && cloud.pending_lock(ws=Some(ws)) is None {
-              let p = station_cloud::joined_pending_path(data, ws, sep=sep)
-              write_seq = write_seq + 1
-              let body = base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))]))
-              let _ = station_ops::write_private(ops_fs, p, body.to_bytes(), self_pid, write_seq, sep=sep)
-            }
+          on_pending_lock: fn(ws : String, hash : String) -> Result[Unit, String] {
+            write_seq = write_seq + 1
+            persist_rig_pending_lock(cloud, ops_fs, data, sep, self_pid, write_seq, ws, hash)
           },
-          on_full_pending: fn(ws : String, at_s : Int64) -> Unit {
-            match cloud.state {
-              Some(st) => {
-                st.full_pending.set(ws, at_s)
-                let _ = cloud.save_state()
-              }
-              None => ()
-            }
+          on_full_pending: fn(ws : String, at_s : Int64) -> Result[Unit, String] {
+            persist_rig_full_pending(cloud, ws, at_s)
           },
           on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
             Err("rig.join requires live control-plane enrollment")
@@ -905,6 +888,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         vault_id_to_ev: vault_id_to_ev,
         active_vault_ev_ids: active_vault_ev_ids,
         active_put_streams: Map::new(),
+        peer_http: RigPeerHttpProxy::new(),
         prev_peers_by_ws: prev_peers_by_ws,
         prev_workspaces: prev_workspaces,
         finish_vault_run: finish_vault_run,
@@ -976,6 +960,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                       st.dispatch_hooks,
                     )
                     ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
+                    st.peer_http.recheck_streams(ctx, st.rig, (host_shim::wall_ms() / 1000L).to_double(), false)
                   }
                   Err(msg) => {
                     let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
@@ -1000,6 +985,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
                 st.dispatch_hooks,
               )
               ctx.reply_peer_rpc(sid, reply_bytes, to_daemon_file_plan(stream_plan), v2_bytes, is_front)
+              st.peer_http.recheck_streams(ctx, st.rig, (host_shim::wall_ms() / 1000L).to_double(), false)
             }
           }
         }
@@ -1082,15 +1068,36 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         None => ()
       }
     },
-    on_peer_http_open: fn(_ctx : DaemonCtx, _sid : Int64, _remote_id : String, _alpn : String, _is_front : Bool) -> Result[Unit, String] {
-      Err("peer_http not supported on rig")
+    on_peer_http_open: fn(ctx : DaemonCtx, sid : Int64, remote_id : String, alpn : String, is_front : Bool) -> Result[Unit, String] {
+      match state_opt {
+        Some(st) => st.peer_http.on_open(ctx, sid, remote_id, alpn, is_front)
+        None => Err("rig runtime not initialized")
+      }
     },
-    on_peer_http_data: fn(_ctx : DaemonCtx, _sid : Int64, _chunk : Bytes) -> Result[Unit, String] {
-      Err("peer_http not supported on rig")
+    on_peer_http_data: fn(ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] {
+      match state_opt {
+        Some(st) => st.peer_http.on_data(ctx, st.rig, st.door_srv.port(), sid, chunk)
+        None => Err("rig runtime not initialized")
+      }
     },
-    on_peer_http_end: fn(_ctx : DaemonCtx, _sid : Int64) -> Unit {},
-    on_peer_http_close: fn(_ctx : DaemonCtx, _sid : Int64) -> Unit {},
-    on_peer_http_writable: fn(_ctx : DaemonCtx, _sid : Int64) -> Unit {},
+    on_peer_http_end: fn(ctx : DaemonCtx, sid : Int64) -> Unit {
+      match state_opt {
+        Some(st) => st.peer_http.on_end(ctx, sid)
+        None => ()
+      }
+    },
+    on_peer_http_close: fn(ctx : DaemonCtx, sid : Int64) -> Unit {
+      match state_opt {
+        Some(st) => st.peer_http.on_close(ctx, sid)
+        None => ()
+      }
+    },
+    on_peer_http_writable: fn(ctx : DaemonCtx, sid : Int64) -> Unit {
+      match state_opt {
+        Some(st) => st.peer_http.on_writable(ctx, sid)
+        None => ()
+      }
+    },
     on_admin_conn_open: fn(_ctx : DaemonCtx, _conn_id : Int64, _remote_id : String, _is_front : Bool) -> Unit {},
     on_admin_conn_close: fn(_ctx : DaemonCtx, _conn_id : Int64) -> Unit {},
     on_alpn_line_rpc: None,
@@ -1156,7 +1163,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         None => ()
       }
     },
-    on_extra_host_event: fn(_ctx : DaemonCtx, ev : DaemonExtraEvent) -> Unit {
+    on_extra_host_event: fn(ctx : DaemonCtx, ev : DaemonExtraEvent) -> Unit {
       match state_opt {
         Some(st) => {
           match ev {
@@ -1164,7 +1171,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.door_srv.handle_done(tok, d, st.door_cb)
             }
-            DaemonExtraEvent::RoleDone(_, _) => ()
+            DaemonExtraEvent::RoleDone(tok, d) => {
+              st.peer_http.on_role_done(ctx, tok, d)
+            }
           }
         }
         None => ()
@@ -1294,6 +1303,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     on_cloud_changed: fn(ctx : DaemonCtx, w_s : Int64, w_ms : Int64, connected : Bool) -> Unit {
       match state_opt {
         Some(st) => {
+          st.peer_http.recheck_streams(ctx, st.rig, w_s.to_double(), ctx.cloud.peers_current || ctx.cloud.removed())
           if !connected {
             if ctx.cloud.removed() {
               for wi in 0..<st.prev_workspaces.length() {
@@ -1368,9 +1378,10 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     },
     on_carried: fn(_ctx : DaemonCtx, _v : base_codec::Json) -> Unit { () },
     on_handover_start: fn(_ctx : DaemonCtx) -> Result[Unit, String] { Ok(()) },
-    on_shutdown: fn(_ctx : DaemonCtx) -> Unit {
+    on_shutdown: fn(ctx : DaemonCtx) -> Unit {
       match state_opt {
         Some(st) => {
+          st.peer_http.close_all(ctx)
           for vi in 0..<st.active_vault_ev_ids.length() {
             match st.active_vault_runs.get(st.active_vault_ev_ids[vi]) {
               Some(run) => {

@@ -80,9 +80,9 @@ pub struct RigModuleDeps {
   pub now_ms : () -> Int64
   pub is_rig_workspace : (String) -> Bool
   pub owner_meta : (String) -> Option[RigOwnerMeta]
-  pub on_pending_lock : (String, String) -> Unit
-  pub on_full_pending : (String, Int64) -> Unit
-  pub on_join : (String, String, Option[String], String) -> Result[JoinResult, String]
+  pub mut on_pending_lock : (String, String) -> Result[Unit, String]
+  pub mut on_full_pending : (String, Int64) -> Result[Unit, String]
+  pub mut on_join : (String, String, Option[String], String) -> Result[JoinResult, String]
   pub reach_device : (Device) -> Result[() -> Unit, String]
   pub stop_session : (String, String, String) -> Unit
   pub running : () -> Array[RunningChat]
@@ -718,7 +718,10 @@ pub fn Rig::heard(
     match self.grants.added(workspace, signed, pin, chain) {
       Ok(lock_opt) => {
         match lock_opt {
-          Some(h) => (self.deps.on_pending_lock)(workspace, h)
+          Some(h) => match (self.deps.on_pending_lock)(workspace, h) {
+            Ok(_) => ()
+            Err(msg) => return Err(refusal_err(RefusalCode::Malformed, "failed to persist pending lock: " + msg))
+          }
           None => ()
         }
         return Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
@@ -728,8 +731,10 @@ pub fn Rig::heard(
   } else if method == "rig.full" {
     match self.grants.full(workspace, signed, chain) {
       Ok(s) => {
-        (self.deps.on_full_pending)(workspace, s.body.at)
-        return Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
+        match (self.deps.on_full_pending)(workspace, s.body.at) {
+          Ok(_) => return Ok(form::Json::Obj([("ok", form::Json::Bool(true))]))
+          Err(msg) => return Err(refusal_err(RefusalCode::Malformed, "failed to persist full_pending: " + msg))
+        }
       }
       Err(e) => return Err(e)
     }
