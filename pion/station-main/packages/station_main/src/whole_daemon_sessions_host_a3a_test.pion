@@ -516,8 +516,13 @@ test "wa3a R3/R4 P0: built-in shell tar.unpack/zstd.check args, isCold detection
   a3a_assert(tar_args.contains("\"path\":\"/room/workspace.tar.zst\"") && tar_args.contains("\"dest\":\"/room/workspace.restoring\""), "tar.unpack args JSON")
   let zstd_args = build_zstd_restore_args_json("/d/t.jsonl.zst", "/d/t.jsonl.restoring")
   a3a_assert(zstd_args.contains("\"path\":\"/d/t.jsonl.zst\"") && zstd_args.contains("\"into\":\"/d/t.jsonl.restoring\""), "zstd.check args JSON")
-  let refused = parse_tar_unpack_refused("{\"refused\":[[\"/room/workspace.restoring/a\",\"target\"]]}")
+  let refused = match parse_tar_unpack_refused("{\"refused\":[[\"/room/workspace.restoring/a\",\"target\"]]}") {
+    Ok(r) => r
+    Err(e) => panic("parse_tar_unpack_refused unexpected err: " + e)
+  }
   a3a_assert(refused.length() == 1 && refused[0].0 == "/room/workspace.restoring/a" && refused[0].1 == "target", "parse_tar_unpack_refused")
+  a3a_assert(parse_tar_unpack_refused("{}") is Err(_), "missing refused array must fail closed")
+  a3a_assert(parse_tar_unpack_refused("") is Err(_), "empty tar.unpack response must fail closed")
   // `isCold` detects `cold`, `workspace.tar.zst`, `workspace-locks.json`, AND packed `.jsonl.zst` transcript.
   let fs_map : Map[String, Bool] = Map::new()
   a3a_assert(!is_cold_room_with("/room", "/", ["/d/rs1.jsonl"], fn(p : String) -> Bool { fs_map.contains(p) }), "empty room is not cold")
@@ -592,8 +597,6 @@ test "wa3a R3/R4 P1: cancelOpen cancels pending cold restore without deleting co
   bridge.pending_cold_restores.set(
     7001L,
     PendingColdRestore::{
-      open_call_id: 77,
-      actor_key: "chat:c-cold",
       room: "/room",
       workspace: "/room/workspace",
       cold_marker: "/room/cold",
@@ -603,20 +606,33 @@ test "wa3a R3/R4 P1: cancelOpen cancels pending cold restore without deleting co
       pending_transcripts: [],
       transcript_idx: 0,
       phase: ColdRestorePhase::UnpackingWorkspace,
-      on_done: fn(_r : Result[Unit, String]) -> Unit { continued = true },
-      reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
-        match res {
-          Err(e) => reply_actor_closed = e.actor_closed
-          Ok(_) => reply_actor_closed = false
-        }
-      },
+      waiters: [
+        ColdRestoreWaiter::{
+          open_call_id: 77,
+          actor_key: "chat:c-cold",
+          on_done: fn(_r : Result[Unit, String]) -> Unit { continued = true },
+          reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+            match res {
+              Err(e) => reply_actor_closed = e.actor_closed
+              Ok(_) => reply_actor_closed = false
+            }
+          },
+        },
+      ],
     },
   )
   a3a_assert(!bridge.cancel_pending_cold_restore("chat:c-cold", 0), "cancel_id=0 must not cancel")
   a3a_assert(!bridge.cancel_pending_cold_restore("chat:c-cold", 76), "stale cancel_id=76 must not cancel open_call_id=77")
   a3a_assert(bridge.pending_cold_restores.contains(7001L), "restore still pending after stale cancel")
-  a3a_assert(bridge.cancel_pending_cold_restore("chat:c-cold", 77), "matching cancel_id=77 must cancel pending cold restore")
-  a3a_assert(!bridge.pending_cold_restores.contains(7001L), "pending_cold_restores entry must be removed")
+  a3a_assert(bridge.cancel_pending_cold_restore("chat:c-cold", 77), "matching cancel_id=77 must cancel pending cold restore waiter")
+  // R5 P0-1 / P2: In-flight unpack entry stays in `pending_cold_restores` (with 0 waiters) until shell completes
+  // so a subsequent `node.open` on the same `room` serializes on it instead of racing a second `tar.unpack`!
+  a3a_assert(bridge.pending_cold_restores.contains(7001L), "in-flight cold restore entry stays tracked until shell completion")
+  match bridge.pending_cold_restores.get(7001L) {
+    Some(cr) => a3a_assert(cr.waiters.length() == 0, "cancelled waiter must be removed from waiters")
+    None => panic("missing 7001L")
+  }
+  a3a_assert(bridge.find_pending_cold_restore_by_room("/room") == Some(7001L), "room lookup still finds in-flight unpack")
   a3a_assert(bridge.in_flight_claims.get("chat:c-cold") is None, "in_flight_claims must be released")
   a3a_assert(!continued, "cancelled cold restore must NOT continue_open")
   a3a_assert(reply_actor_closed, "cancelled cold restore must reply RpcError::actor_closed()")
@@ -733,4 +749,222 @@ test "wa3a R4 P1-5: read_preset_instructions_with parses Node object-format dirs
 
 test "wa3a R4 P2-2: JOB_STOP_GRACE_MS matches station_jobs::JOB_STOP_GRACE_MS (5000ms)" {
   a3a_assert(JOB_STOP_GRACE_MS == 5000L, "JOB_STOP_GRACE_MS must be 5000ms matching Node jobs.ts:52")
+}
+
+test "wa3a R5 P0-1: all whole_daemon role_done tokens are pairwise distinct and dispatch_deferred_and_cold_role_done routes COLD_RESTORE_TOK_*" {
+  let toks = all_whole_daemon_role_done_tokens()
+  a3a_assert(toks.length() >= 45, "registry must cover all whole_daemon role_done tokens")
+  let seen : Map[Int, String] = Map::new()
+  for i in 0..<toks.length() {
+    let (tok_name, tok_val) = toks[i]
+    match seen.get(tok_val) {
+      Some(other) => panic("role_done token collision: " + tok_name + " and " + other + " both have value " + tok_val.to_string())
+      None => seen.set(tok_val, tok_name)
+    }
+  }
+  let mut hit_def_open = 0
+  let mut hit_def_read = 0
+  let mut hit_tar_file = 0
+  let mut hit_cold_tar = 0
+  let mut hit_cold_zstd = 0
+  let dummy_done = host_shim::ShellDone::{ id: 1L, json: "{\"refused\":[]}", bytes: None, error: "" }
+  let r1 = dispatch_deferred_and_cold_role_done(
+    COLD_RESTORE_TOK_TAR_UNPACK,
+    99L,
+    dummy_done,
+    fn() -> Unit { hit_def_open = hit_def_open + 1 },
+    fn() -> Unit { hit_def_read = hit_def_read + 1 },
+    fn() -> Unit { hit_tar_file = hit_tar_file + 1 },
+    fn(k : Int, s : Int64, _d : host_shim::ShellDone) -> Unit {
+      if k == COLD_RESTORE_TOK_TAR_UNPACK && s == 99L {
+        hit_cold_tar = hit_cold_tar + 1
+      }
+    },
+  )
+  let r2 = dispatch_deferred_and_cold_role_done(
+    COLD_RESTORE_TOK_ZSTD_UNPACK,
+    100L,
+    dummy_done,
+    fn() -> Unit { hit_def_open = hit_def_open + 1 },
+    fn() -> Unit { hit_def_read = hit_def_read + 1 },
+    fn() -> Unit { hit_tar_file = hit_tar_file + 1 },
+    fn(k : Int, s : Int64, _d : host_shim::ShellDone) -> Unit {
+      if k == COLD_RESTORE_TOK_ZSTD_UNPACK && s == 100L {
+        hit_cold_zstd = hit_cold_zstd + 1
+      }
+    },
+  )
+  a3a_assert(r1 && r2, "both cold restore tokens must be handled")
+  a3a_assert(hit_cold_tar == 1 && hit_cold_zstd == 1, "both cold restore callbacks must fire")
+  a3a_assert(hit_def_open == 0 && hit_def_read == 0 && hit_tar_file == 0, "must never be shadowed by deferred download")
+  // Verify fail_all_pending_cold_restores replies immediately to all waiters on shutdown/handover.
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  let mut w1_err = ""
+  let mut w2_err = ""
+  bridge.in_flight_claims.set("chat:c-1", "p1")
+  bridge.in_flight_claims.set("chat:c-2", "p1")
+  bridge.pending_cold_restores.set(
+    8001L,
+    PendingColdRestore::{
+      room: "/room-x",
+      workspace: "/room-x/workspace",
+      cold_marker: "/room-x/cold",
+      archive_path: "/room-x/workspace.tar.zst",
+      stage_dir: "/room-x/workspace.restoring",
+      sep: "/",
+      pending_transcripts: [],
+      transcript_idx: 0,
+      phase: ColdRestorePhase::UnpackingWorkspace,
+      waiters: [
+        ColdRestoreWaiter::{
+          open_call_id: 1,
+          actor_key: "chat:c-1",
+          on_done: fn(_r : Result[Unit, String]) -> Unit { () },
+          reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+            match res {
+              Err(e) => w1_err = e.message
+              Ok(_) => ()
+            }
+          },
+        },
+        ColdRestoreWaiter::{
+          open_call_id: 2,
+          actor_key: "chat:c-2",
+          on_done: fn(_r : Result[Unit, String]) -> Unit { () },
+          reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+            match res {
+              Err(e) => w2_err = e.message
+              Ok(_) => ()
+            }
+          },
+        },
+      ],
+    },
+  )
+  let failed_n = bridge.fail_all_pending_cold_restores(station_sessions_host::RpcError::simple("station handover freezing"))
+  a3a_assert(failed_n == 2, "fail_all_pending_cold_restores must fail both waiters")
+  a3a_assert(w1_err == "station handover freezing" && w2_err == "station handover freezing", "both waiters receive handover error")
+  a3a_assert(bridge.in_flight_claims.length() == 0, "in_flight_claims cleared for all failed waiters")
+}
+
+test "wa3a R5 P1-4: read_borrowed_agy_expiry_ms_with reads real agy token file and Claude TUI reads .credentials.json" {
+  // Real borrowed profile shape (NO `expiresAt` in config.json!): `{id, runtime, home, share: {id, borrowed: true, host}}`.
+  let prof_agy = match base_codec::json_parse("{\"id\":\"p-agy-1\",\"runtime\":\"agy\",\"home\":\"/data/homes/p-agy-1\",\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"peer-1\"}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json")
+  }
+  let tok_path = agy_token_path("/data/homes/p-agy-1", "/")
+  let agy_exp_opt = read_borrowed_agy_expiry_ms_with(prof_agy, "/data", "/", fn(p : String) -> Option[String] {
+    if p == tok_path {
+      Some("{\"token\":{\"expiry\":\"2026-11-30T12:00:00.000Z\"}}")
+    } else {
+      None
+    }
+  })
+  let agy_exp = match agy_exp_opt {
+    Some(ms) => ms
+    None => panic("must read real agy token file expiry")
+  }
+  let agy_lease = build_handle_outlived_lease("agy", "p-agy-1", true, Some(agy_exp), false, None, agy_exp - 3600000L)
+  a3a_assert(!eval_handle_outlived(agy_lease, agy_exp - 3500000L), "borrowed agy not outlived outside renew margin")
+  a3a_assert(eval_handle_outlived(agy_lease, agy_exp - 60000L), "borrowed agy IS outlived within renew margin")
+  // Claude TUI reads `.credentials.json` `claudeAiOauth.expiresAt`.
+  let prof_claude = match base_codec::json_parse("{\"id\":\"p-cl-1\",\"runtime\":\"claude\",\"home\":\"/data/homes/p-cl-1\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("json")
+  }
+  let cl_exp_opt = read_claude_tui_machine_expires_ms_with(prof_claude, "/data", "/", fn(p : String) -> Option[String] {
+    if p == "/data/homes/p-cl-1/claude/.credentials.json" {
+      Some("{\"claudeAiOauth\":{\"accessToken\":\"tok-test\",\"expiresAt\":1796085000000}}")
+    } else {
+      None
+    }
+  })
+  a3a_assert(cl_exp_opt == Some(1796085000000L), "must parse Claude .credentials.json expiresAt")
+  let cl_lease = build_handle_outlived_lease("claude", "p-cl-1", false, None, true, cl_exp_opt, 1796080000000L)
+  a3a_assert(!eval_handle_outlived(cl_lease, 1796084000000L), "claude TUI not outlived 1000s before expiry")
+  a3a_assert(eval_handle_outlived(cl_lease, 1796084900000L), "claude TUI IS outlived within 5m margin")
+}
+
+test "wa3a R5 P1-5 & P2-1: multi-runtime packed transcripts (Codex/Grok/DSH/Agy/Pi) and parse_stat_raw_mode" {
+  // Codex rollout under `<data>/transcripts/codex/2026/11/30/rollout-...-<rsid>.jsonl.zst`
+  let codex_found = collect_current_session_packed_transcripts_with(
+    "/data",
+    None,
+    "codex",
+    "/data/sessions/s1/workspace",
+    Some("th-codex-1"),
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(d : String) -> Option[Array[String]] {
+      if d == "/data/transcripts/codex" {
+        Some(["2026"])
+      } else if d == "/data/transcripts/codex/2026" {
+        Some(["11"])
+      } else if d == "/data/transcripts/codex/2026/11" {
+        Some(["30"])
+      } else if d == "/data/transcripts/codex/2026/11/30" {
+        Some(["rollout-2026-11-30T10-00-00-th-codex-1.jsonl.zst"])
+      } else {
+        None
+      }
+    },
+    fn(p : String) -> Bool {
+      p == "/data/transcripts/codex/2026/11/30/rollout-2026-11-30T10-00-00-th-codex-1.jsonl.zst"
+    },
+  )
+  a3a_assert(codex_found.length() == 1 && codex_found[0].2 == "/data/transcripts/codex/2026/11/30/rollout-2026-11-30T10-00-00-th-codex-1.jsonl", "must find Codex rollout .jsonl.zst")
+  // Grok `<data>/transcripts/grok/<hash>/<rsid>/chat_history.jsonl.zst`
+  let grok_found = collect_current_session_packed_transcripts_with(
+    "/data",
+    None,
+    "grok",
+    "/data/sessions/s1/workspace",
+    Some("gk-1"),
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(d : String) -> Option[Array[String]] {
+      if d == "/data/transcripts/grok" { Some(["proj-a"]) } else { None }
+    },
+    fn(p : String) -> Bool { p == "/data/transcripts/grok/proj-a/gk-1/chat_history.jsonl.zst" },
+  )
+  a3a_assert(grok_found.length() == 1 && grok_found[0].2 == "/data/transcripts/grok/proj-a/gk-1/chat_history.jsonl", "must find Grok chat_history.jsonl.zst")
+  // Agy `<data>/transcripts/agy/<rsid>.jsonl.zst`
+  let agy_found = collect_current_session_packed_transcripts_with(
+    "/data",
+    None,
+    "agy",
+    "/data/sessions/s1/workspace",
+    Some("agy-1"),
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(_d : String) -> Option[Array[String]] { None },
+    fn(p : String) -> Bool { p == "/data/transcripts/agy/agy-1.jsonl.zst" },
+  )
+  a3a_assert(agy_found.length() == 1 && agy_found[0].2 == "/data/transcripts/agy/agy-1.jsonl", "must find Agy .jsonl.zst")
+  // DSH `<data>/transcripts/dsh/<sub>/<rsid>/v2.jsonl.zst`
+  let dsh_found = collect_current_session_packed_transcripts_with(
+    "/data",
+    None,
+    "dsh",
+    "/data/sessions/s1/workspace",
+    Some("dsh-1"),
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(d : String) -> Option[Array[String]] {
+      if d == "/data/transcripts/dsh" {
+        Some(["ws-a"])
+      } else if d == "/data/transcripts/dsh/ws-a/dsh-1" {
+        Some(["v2.jsonl.zst"])
+      } else {
+        None
+      }
+    },
+    fn(p : String) -> Bool { p == "/data/transcripts/dsh/ws-a/dsh-1/v2.jsonl.zst" },
+  )
+  a3a_assert(dsh_found.length() == 1 && dsh_found[0].2 == "/data/transcripts/dsh/ws-a/dsh-1/v2.jsonl", "must find DSH v2.jsonl.zst")
+  // P2-1: parse_stat_raw_mode
+  a3a_assert(parse_stat_raw_mode("dir|4096|1|1700000000000|1|2|320|1000") == Some(320), "parse_stat_raw_mode 0500 == 320")
+  a3a_assert(parse_stat_raw_mode("dir|4096|1|1700000000000|1|2|493|1000") == Some(493), "parse_stat_raw_mode 0755 == 493")
 }

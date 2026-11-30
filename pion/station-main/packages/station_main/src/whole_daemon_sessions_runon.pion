@@ -932,15 +932,16 @@ pub fn build_zstd_restore_args_json(source_zst : String, temp_path : String) -> 
 }
 
 /// Parse `{"refused": [[path, target], ...]}` returned by Rust `client/shell` `tar.unpack`.
-pub fn parse_tar_unpack_refused(json_str : String) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+/// Fail closed if the JSON response is malformed or lacks the `"refused"` array (1:1 with `packed.pion:915-924`).
+pub fn parse_tar_unpack_refused(json_str : String) -> Result[Array[(String, String)], String] {
   if json_str.length() == 0 {
-    return out
+    return Err("tar.unpack response empty (missing refused array)")
   }
   match base_codec::json_parse(json_str) {
     base_codec::JsonParseResult::Ok(j) => {
       match base_codec::json_get(j, "refused") {
         Some(base_codec::Json::Arr(arr)) => {
+          let out : Array[(String, String)] = []
           for i in 0..<arr.length() {
             match arr[i] {
               base_codec::Json::Arr(pair) if pair.length() >= 2 => {
@@ -952,17 +953,47 @@ pub fn parse_tar_unpack_refused(json_str : String) -> Array[(String, String)] {
               _ => ()
             }
           }
+          Ok(out)
         }
-        _ => ()
+        _ => Err("tar.unpack response missing refused array")
       }
     }
-    _ => ()
+    _ => Err("tar.unpack response invalid JSON")
   }
-  out
+}
+
+fn runtime_transcript_rel_parts(runtime : String) -> Array[String] {
+  if runtime == "claude" {
+    ["projects"]
+  } else if runtime == "codex" {
+    ["sessions"]
+  } else if runtime == "grok" {
+    ["grok", "sessions"]
+  } else if runtime == "cursor" {
+    ["cursor", "sessions"]
+  } else if runtime == "devin" {
+    ["devin", "sessions"]
+  } else if runtime == "hermes" {
+    ["hermes", "sessions"]
+  } else if runtime == "agy" {
+    ["agy", "sessions"]
+  } else if runtime == "pi" {
+    ["pi", "sessions"]
+  } else if runtime == "copilot" {
+    ["copilot", "sessions"]
+  } else if runtime == "kiro" {
+    ["kiro", "sessions"]
+  } else if runtime == "dsh" {
+    ["dsh-sessions"]
+  } else {
+    []
+  }
 }
 
 /// Collect current-runtime-session logical `.jsonl` transcript paths that have a packed `.jsonl.zst`
 /// counterpart (and no live `.jsonl` yet), returning `(source_zst, temp_restoring, target_jsonl)` triples.
+/// Covers all runtimes 1:1 with `locate/src/paths.pion` & `cold.ts:324-347, 397-404` (Codex rollouts,
+/// Claude projects + subagents, Grok, DSH, Agy, Pi, Cursor, Devin, Hermes, Copilot, Kiro).
 pub fn collect_current_session_packed_transcripts_with(
   data_dir : String,
   claude_home_opt : Option[String],
@@ -973,6 +1004,7 @@ pub fn collect_current_session_packed_transcripts_with(
   realpath_fn : (String) -> Option[String],
   read_dir_fn : (String) -> Option[Array[String]],
   exists_fn : (String) -> Bool,
+  profile_homes~ : Array[String] = [],
 ) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   let seen : Map[String, Bool] = Map::new()
@@ -991,52 +1023,173 @@ pub fn collect_current_session_packed_transcripts_with(
     Some(s) if s.trim().length() > 0 => s.trim()
     _ => return out
   }
-  // 1. Station-owned transcript path (`<data>/transcripts/<rsid>.jsonl`).
+  // 1. Legacy/station-owned flat transcript path (`<data>/transcripts/<rsid>.jsonl`).
   add_if_packed(nodepath::join(sep, [data_dir, "transcripts", rsid + ".jsonl"]))
-  // 2. Claude Code project transcripts (`<claude_home>/projects/<slug>/<rsid>.jsonl` + subagents).
+
+  // Build deduplicated search roots: `<data>/transcripts/<runtime>` first, then profile home transcript dirs.
+  let roots : Array[String] = []
+  let seen_roots : Map[String, Bool] = Map::new()
+  let add_root = fn(dir : String) -> Unit {
+    if dir.length() == 0 {
+      return
+    }
+    let key = match realpath_fn(dir) {
+      Some(r) if r.length() > 0 => r
+      _ => dir
+    }
+    if !seen_roots.contains(key) {
+      seen_roots.set(key, true)
+      roots.push(dir)
+    }
+  }
+  if runtime.length() > 0 {
+    add_root(nodepath::join(sep, [data_dir, "transcripts", runtime]))
+  }
+  let rel_parts = runtime_transcript_rel_parts(runtime)
   if runtime == "claude" {
     match claude_home_opt {
-      Some(ch) if ch.length() > 0 => {
-        let projects_dir = nodepath::join(sep, [ch, "projects"])
-        let real_cwd = match realpath_fn(cwd) {
-          Some(r) if r.length() > 0 => r
-          _ => cwd
+      Some(ch) if ch.length() > 0 => add_root(nodepath::join(sep, [ch, "projects"]))
+      _ => ()
+    }
+  }
+  for hi in 0..<profile_homes.length() {
+    let h = profile_homes[hi]
+    if h.length() == 0 {
+      continue
+    }
+    if runtime == "claude" {
+      add_root(nodepath::join(sep, [h, "claude", "projects"]))
+      add_root(nodepath::join(sep, [h, "projects"]))
+    } else if runtime == "codex" {
+      add_root(nodepath::join(sep, [h, "codex", "sessions"]))
+      add_root(nodepath::join(sep, [h, "sessions"]))
+    } else if rel_parts.length() > 0 {
+      let segs : Array[String] = [h]
+      for ri in 0..<rel_parts.length() {
+        segs.push(rel_parts[ri])
+      }
+      add_root(nodepath::join(sep, segs))
+    }
+  }
+
+  // 2. Runtime-specific discovery across all roots.
+  if runtime == "claude" {
+    let real_cwd = match realpath_fn(cwd) {
+      Some(r) if r.length() > 0 => r
+      _ => cwd
+    }
+    for ri in 0..<roots.length() {
+      let projects_dir = roots[ri]
+      let slugs : Array[String] = []
+      match claude_project_slug_for_cwd(real_cwd) {
+        Some(sl) => slugs.push(sl)
+        None => ()
+      }
+      match read_dir_fn(projects_dir) {
+        Some(entries) => {
+          for i in 0..<entries.length() {
+            let e = entries[i]
+            if e.length() > 0 && !slugs.contains(e) {
+              slugs.push(e)
+            }
+          }
         }
-        let slugs : Array[String] = []
-        match claude_project_slug_for_cwd(real_cwd) {
-          Some(sl) => slugs.push(sl)
-          None => ()
-        }
-        match read_dir_fn(projects_dir) {
-          Some(entries) => {
-            for i in 0..<entries.length() {
-              let e = entries[i]
-              if e.length() > 0 && !slugs.contains(e) {
-                slugs.push(e)
+        None => ()
+      }
+      for si in 0..<slugs.length() {
+        let pdir = nodepath::join(sep, [projects_dir, slugs[si]])
+        add_if_packed(nodepath::join(sep, [pdir, rsid + ".jsonl"]))
+        let sub_dir = nodepath::join(sep, [pdir, rsid, "subagents"])
+        match read_dir_fn(sub_dir) {
+          Some(subs) => {
+            for ji in 0..<subs.length() {
+              let sf = subs[ji]
+              if sf.ends_with(".jsonl.zst") {
+                let logical_name = station_connects::str_slice(sf, 0, sf.length() - 4)
+                add_if_packed(nodepath::join(sep, [sub_dir, logical_name]))
               }
             }
           }
           None => ()
-        }
-        for si in 0..<slugs.length() {
-          let pdir = nodepath::join(sep, [projects_dir, slugs[si]])
-          add_if_packed(nodepath::join(sep, [pdir, rsid + ".jsonl"]))
-          let sub_dir = nodepath::join(sep, [pdir, rsid, "subagents"])
-          match read_dir_fn(sub_dir) {
-            Some(subs) => {
-              for ji in 0..<subs.length() {
-                let sf = subs[ji]
-                if sf.ends_with(".jsonl.zst") {
-                  let logical_name = station_connects::str_slice(sf, 0, sf.length() - 4)
-                  add_if_packed(nodepath::join(sep, [sub_dir, logical_name]))
-                }
-              }
-            }
-            None => ()
-          }
         }
       }
-      _ => ()
+    }
+  } else if runtime == "codex" {
+    // Codex rollouts: `YYYY/MM/DD/rollout-...-<rsid>.jsonl.zst`, `YYYY-MM-DD/rollout-...`, or flat.
+    let zst_suf = rsid + ".jsonl.zst"
+    let stack : Array[(String, Int)] = []
+    for ri in 0..<roots.length() {
+      stack.push((roots[ri], 0))
+    }
+    while stack.length() > 0 {
+      let (dir, depth) = match stack.pop() {
+        Some(v) => v
+        None => break
+      }
+      if depth > 6 {
+        continue
+      }
+      match read_dir_fn(dir) {
+        Some(entries) => {
+          for i in 0..<entries.length() {
+            let name = entries[i]
+            if name.length() == 0 {
+              continue
+            }
+            let full = nodepath::join(sep, [dir, name])
+            if (name.starts_with("rollout-") && name.ends_with(zst_suf)) || name == zst_suf {
+              let logical = station_connects::str_slice(full, 0, full.length() - 4)
+              add_if_packed(logical)
+            } else if !name.ends_with(".jsonl") && !name.ends_with(".jsonl.zst") {
+              stack.push((full, depth + 1))
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  } else if runtime == "grok" {
+    for ri in 0..<roots.length() {
+      let root = roots[ri]
+      add_if_packed(nodepath::join(sep, [root, rsid + ".jsonl"]))
+      match read_dir_fn(root) {
+        Some(dirs) => {
+          for i in 0..<dirs.length() {
+            add_if_packed(nodepath::join(sep, [root, dirs[i], rsid, "chat_history.jsonl"]))
+          }
+        }
+        None => ()
+      }
+    }
+  } else if runtime == "dsh" {
+    for ri in 0..<roots.length() {
+      let root = roots[ri]
+      add_if_packed(nodepath::join(sep, [root, rsid + ".jsonl"]))
+      match read_dir_fn(root) {
+        Some(dirs) => {
+          for i in 0..<dirs.length() {
+            let sdir = nodepath::join(sep, [root, dirs[i], rsid])
+            match read_dir_fn(sdir) {
+              Some(files) => {
+                for j in 0..<files.length() {
+                  let f = files[j]
+                  if f.ends_with(".jsonl.zst") {
+                    let logical_name = station_connects::str_slice(f, 0, f.length() - 4)
+                    add_if_packed(nodepath::join(sep, [sdir, logical_name]))
+                  }
+                }
+              }
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  } else {
+    // Flat `<root>/<rsid>.jsonl.zst` runtimes: agy, pi, cursor, devin, hermes, copilot, kiro.
+    for ri in 0..<roots.length() {
+      add_if_packed(nodepath::join(sep, [roots[ri], rsid + ".jsonl"]))
     }
   }
   out
@@ -1058,6 +1211,72 @@ pub fn profile_is_borrowed_json(prof_json : base_codec::Json) -> Bool {
     Some(sh) => sh_json_bool(sh, "borrowed")
     None => false
   }
+}
+
+/// Resolve a profile's home directory from config JSON (`home` field or `<data>/homes/<id>`).
+pub fn resolve_profile_home_json(prof_json : base_codec::Json, data_dir : String, sep : String) -> String {
+  let explicit = sh_json_str(prof_json, "home").trim()
+  if explicit.length() > 0 {
+    return explicit
+  }
+  let pid = sh_json_str(prof_json, "id").trim()
+  if pid.length() > 0 && data_dir.length() > 0 {
+    return nodepath::join(sep, [data_dir, "homes", pid])
+  }
+  ""
+}
+
+/// Read real `signInUntil` / `expiresAt` ms for a borrowed Agy profile (1:1 with `agy.ts:977` `agyExpiry(home)`):
+/// reads the actual Agy sign-in file at `agy_token_path(profile_home, sep)` via `kept_agy_expiry_ms`,
+/// falling back to `profile_share_expires_at_ms(prof_json)` only if the file is absent/unreadable.
+pub fn read_borrowed_agy_expiry_ms_with(
+  prof_json : base_codec::Json,
+  data_dir : String,
+  sep : String,
+  read_file_fn : (String) -> Option[String],
+) -> Option[Int64] {
+  if !profile_is_borrowed_json(prof_json) {
+    return None
+  }
+  let home = resolve_profile_home_json(prof_json, data_dir, sep)
+  if home.length() > 0 {
+    let tok_path = agy_token_path(home, sep)
+    let exp = kept_agy_expiry_ms(read_file_fn, tok_path)
+    if exp > 0L {
+      return Some(exp)
+    }
+  }
+  profile_share_expires_at_ms(prof_json)
+}
+
+/// Read Claude Code OAuth `expiresAt` ms from `<profile_home>/claude/.credentials.json` (or `<profile_home>/.credentials.json`)
+/// for Claude TUI `node.outlived` (`claude.ts:572-574` `this.tui && this.machineExpires !== null && ...`).
+pub fn read_claude_tui_machine_expires_ms_with(
+  prof_json : base_codec::Json,
+  data_dir : String,
+  sep : String,
+  read_file_fn : (String) -> Option[String],
+) -> Option[Int64] {
+  let home = resolve_profile_home_json(prof_json, data_dir, sep)
+  if home.length() == 0 {
+    return None
+  }
+  let candidates = [
+    nodepath::join(sep, [home, "claude", ".credentials.json"]),
+    nodepath::join(sep, [home, ".credentials.json"]),
+  ]
+  for i in 0..<candidates.length() {
+    match read_file_fn(candidates[i]) {
+      Some(text) if text.length() > 0 => {
+        match station_drivers::parse_claude_credentials(text) {
+          Some(tok) if tok.expires_at > 0L => return Some(tok.expires_at)
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  None
 }
 
 /// Read real `signInUntil` / `expiresAt` ms from a profile JSON `share` object (if present and > 0).

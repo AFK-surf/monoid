@@ -2684,13 +2684,17 @@ pub fn smoke_sessions_host_a3a_r2_sqlite() -> Result[Unit, String] {
         Ok(j) => j
         Err(e) => return r4_fail("R4 P0-1 Case B tar.unpack failed under empty PATH: " + e)
       }
+      let refused_r4 = match parse_tar_unpack_refused(unpack_json) {
+        Ok(r) => r
+        Err(e) => return r4_fail("R4 P0-1 Case B parse_tar_unpack_refused failed: " + e)
+      }
       match finish_workspace_stage_swap_os(
         base_dir + "/room2",
         base_dir + "/room2/workspace",
         stage2,
         base_dir + "/room2/workspace.tar.zst",
         "/",
-        parse_tar_unpack_refused(unpack_json),
+        refused_r4,
       ) {
         Ok(_) => ()
         Err(e) => return r4_fail("R4 P0-1 Case B stage swap failed: " + e)
@@ -2762,6 +2766,56 @@ pub fn smoke_sessions_host_a3a_r2_sqlite() -> Result[Unit, String] {
       if restored_tr != tr_body {
         return r4_fail("R4 P1-2 restored transcript mismatch: got=" + restored_tr)
       }
+      // Case I (R5 P1-5): Real Codex rollout `.jsonl.zst` restore under `<data>/transcripts/codex/2026/11/30/rollout-...`
+      let codex_dir = base_dir + "/data/transcripts/codex/2026/11/30"
+      let _ = station_sys::mkdir_p(codex_dir)
+      let codex_logical = codex_dir + "/rollout-2026-11-30T10-00-00-th-r5.jsonl"
+      let codex_zst = codex_logical + ".zst"
+      let codex_body = "{\"type\":\"codex\",\"text\":\"cold rollout\"}\n"
+      let _ = station_sys::write_file_mode(codex_logical, codex_body.to_bytes(), 384)
+      let codex_seg_args = base_codec::json_stringify(
+        base_codec::json_obj([
+          ("path", base_codec::json_str(codex_logical)),
+          ("out", base_codec::json_str(codex_zst)),
+          ("unzstd", base_codec::json_bool(false)),
+          ("segment", base_codec::json_int(262144)),
+        ]),
+      )
+      match shell_call_sync(991006L, "zstd.segments", codex_seg_args) {
+        Ok(_) => ()
+        Err(e) => return r4_fail("R5 P1-5 codex zstd.segments failed: " + e)
+      }
+      let _ = station_sys::unlink(codex_logical)
+      let codex_found = collect_current_session_packed_transcripts_with(
+        base_dir + "/data",
+        None,
+        "codex",
+        base_dir + "/room2/workspace",
+        Some("th-r5"),
+        "/",
+        fn(p : String) -> Option[String] { Some(p) },
+        fn(d : String) -> Option[Array[String]] { station_sys::read_dir(d) },
+        fn(p : String) -> Bool { station_sys::lstat_raw(p) is Some(_) },
+      )
+      if codex_found.length() != 1 || codex_found[0].2 != codex_logical {
+        return r4_fail("R5 P1-5 expected 1 Codex rollout packed transcript")
+      }
+      let (csrc, ctmp, ctgt) = codex_found[0]
+      match shell_call_sync(991007L, "zstd.check", build_zstd_restore_args_json(csrc, ctmp)) {
+        Ok(_) => ()
+        Err(e) => return r4_fail("R5 P1-5 codex zstd.check restore failed: " + e)
+      }
+      if !station_sys::rename(ctmp, ctgt) {
+        return r4_fail("R5 P1-5 codex rename failed")
+      }
+      let _ = station_sys::unlink(csrc)
+      let restored_codex = match station_sys::read_range(ctgt, 0L, 128L) {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      if restored_codex != codex_body {
+        return r4_fail("R5 P1-5 restored Codex rollout mismatch: got=" + restored_codex)
+      }
       if started_here {
         host_shim::stop()
       }
@@ -2801,22 +2855,174 @@ pub fn smoke_sessions_host_a3a_r2_sqlite() -> Result[Unit, String] {
     if afresh_plan.effective_resume is Some(_) || afresh_plan.afresh_note is None || afresh_plan.read_back_told {
       return r4_fail("R4 P1-7/P2-4: runtime_sessions profile mismatch must trigger afresh with read_back_told=false")
     }
-    // Case F (P1-4): `handle_deps_tools_unreachable_db` moves session to healthy profile and `handle_deps_tools_reached_db` clears mark.
+    // Case F (P1-4) & Case G (R5 P1-2 & P1-3): Real `dispatch_actor_deps_tools_rpc` with actor 3-arg `[key, profile, runtime]`
+    // rotates on unreachable, posts 4h-throttled `⚠️ station.notice.toolsOutOfReach` when pinned, and clears on `deps.settled`.
+    let _ = sdb.db.exec("INSERT OR IGNORE INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (30, 's-r2', 'chat', 300, NULL)")
     let br4 = WholeSessionsHostBridge::new(base_dir, "/", "linux", host_shim::pid())
     let cfg_r4 = match base_codec::json_parse("{\"profiles\":[{\"id\":\"p-ok\",\"name\":\"ProfOK\",\"runtime\":\"claude\",\"enabled\":true},{\"id\":\"p-alt\",\"name\":\"ProfAlt\",\"runtime\":\"claude\",\"enabled\":true}]}") {
       base_codec::JsonParseResult::Ok(j) => j
       _ => base_codec::json_obj([])
     }
-    match handle_deps_tools_unreachable_db(br4, sdb, cfg_r4, "ws-1", "s-r2", None, "claude", 1700000000000L) {
-      Some((l, r)) if l == "ProfOK" && r == "ProfAlt" => ()
-      _ => return r4_fail("R4 P1-4: handle_deps_tools_unreachable_db must rotate from ProfOK to ProfAlt")
+    let mut tu_reply : Option[base_codec::Json] = None
+    let mut ov_called = 0
+    let ok_tu = dispatch_actor_deps_tools_rpc(
+      br4,
+      sdb,
+      cfg_r4,
+      "ws-1",
+      station_ops::Lang::En,
+      "s-r2",
+      "toolsUnreachable",
+      [base_codec::json_str("s-r2"), base_codec::json_str("p-ok"), base_codec::json_str("claude")],
+      1700000000000L,
+      fn() -> Unit { ov_called = ov_called + 1 },
+      None,
+      None,
+      fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+        match r {
+          Ok(j) => tu_reply = Some(j)
+          Err(_) => ()
+        }
+      },
+    )
+    if !ok_tu || ov_called != 1 {
+      return r4_fail("R5 P1-2: dispatch_actor_deps_tools_rpc(toolsUnreachable) must handle and notify overview")
     }
-    if !br4.is_tools_out("p-ok", "claude", 1700000000100L) {
-      return r4_fail("R4 P1-4: p-ok/claude must be marked tools-out for 1h")
+    match tu_reply {
+      Some(base_codec::Json::Arr(a)) if a.length() == 2 => {
+        match (a[0], a[1]) {
+          (base_codec::Json::Str("ProfOK"), base_codec::Json::Str("ProfAlt")) => ()
+          _ => return r4_fail("R5 P1-2: expected [ProfOK, ProfAlt] rotation")
+        }
+      }
+      _ => return r4_fail("R5 P1-2: toolsUnreachable must rotate ProfOK -> ProfAlt")
     }
-    let _ = sdb.db.exec("UPDATE sessions SET profile = 'p-ok' WHERE key = 's-r2'")
-    if !handle_deps_tools_reached_db(br4, sdb, "s-r2") || br4.is_tools_out("p-ok", "claude", 1700000000100L) {
-      return r4_fail("R4 P1-4: handle_deps_tools_reached_db must clear tools-out mark")
+    if !br4.is_tools_out("p-ok", "claude", 1700000000100L) || br4.is_tools_out("s-r2", "p-ok", 1700000000100L) {
+      return r4_fail("R5 P1-2: tools_out_until must record profile\\0runtime (p-ok\\0claude), NOT key\\0profile")
+    }
+    // Pin session on `p-alt` and verify 4h-throttled `⚠️ station.notice.toolsOutOfReach` notice.
+    let _ = sdb.db.exec("UPDATE sessions SET profile = 'p-alt', profile_pinned = 1 WHERE key = 's-r2'")
+    let count_notices = fn() -> Int {
+      match sdb.db.first("SELECT COUNT(*) AS c FROM entries WHERE thread = 30 AND author_kind = 'station' AND text LIKE '⚠️%'", []) {
+        Ok(Some(r)) => match r.get("c") {
+          Some(base_codec::Json::Num(v, _)) => v.to_int()
+          _ => 0
+        }
+        _ => 0
+      }
+    }
+    let _ = dispatch_actor_deps_tools_rpc(
+      br4,
+      sdb,
+      cfg_r4,
+      "ws-1",
+      station_ops::Lang::En,
+      "s-r2",
+      "toolsUnreachable",
+      [base_codec::json_str("s-r2"), base_codec::json_str("p-alt"), base_codec::json_str("claude")],
+      1700000001000L,
+      fn() -> Unit { () },
+      None,
+      None,
+      fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () },
+    )
+    if count_notices() != 1 {
+      return r4_fail("R5 P1-2: pinned toolsUnreachable must post 1 ⚠️ toolsOutOfReach notice")
+    }
+    // Second call within 4h must be throttled.
+    let _ = dispatch_actor_deps_tools_rpc(
+      br4,
+      sdb,
+      cfg_r4,
+      "ws-1",
+      station_ops::Lang::En,
+      "s-r2",
+      "toolsUnreachable",
+      [base_codec::json_str("s-r2"), base_codec::json_str("p-alt"), base_codec::json_str("claude")],
+      1700000061000L,
+      fn() -> Unit { () },
+      None,
+      None,
+      fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () },
+    )
+    if count_notices() != 1 {
+      return r4_fail("R5 P1-2: repeat toolsUnreachable within 4h must be throttled")
+    }
+    // P1-3: `deps.settled` with `all_done` clears the 1h tools-out mark for `p-alt\0claude`!
+    if !br4.is_tools_out("p-alt", "claude", 1700000062000L) {
+      return r4_fail("R5 P1-3: p-alt/claude must be tools-out before settled")
+    }
+    let ok_settled = dispatch_actor_deps_tools_rpc(
+      br4,
+      sdb,
+      cfg_r4,
+      "ws-1",
+      station_ops::Lang::En,
+      "s-r2",
+      "settled",
+      [base_codec::json_str("s-r2"), base_codec::json_str("all_done"), base_codec::json_null()],
+      1700000062000L,
+      fn() -> Unit { () },
+      None,
+      None,
+      fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () },
+    )
+    if !ok_settled || br4.is_tools_out("p-alt", "claude", 1700000062000L) {
+      return r4_fail("R5 P1-3: deps.settled(all_done) must clear tools-out mark")
+    }
+    // Case H (R5 P1-4): Real temp Agy token file for borrowed profile `{share: {id, borrowed: true, host}}`.
+    let agy_home = base_dir + "/agy-home"
+    let agy_tok = agy_token_path(agy_home, "/")
+    let _ = station_sys::mkdir_p(nodepath::dirname("/", agy_tok))
+    let _ = station_sys::write_file_mode(agy_tok, "{\"token\":{\"expiry\":\"2026-11-30T12:00:00.000Z\"}}".to_bytes(), 384)
+    let agy_prof_json = match base_codec::json_parse("{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"" + agy_home + "\",\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"peer-1\"}}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => base_codec::json_obj([])
+    }
+    let agy_exp = read_borrowed_agy_expiry_ms_with(agy_prof_json, base_dir, "/", fn(p : String) -> Option[String] {
+      match station_sys::read_file_strict_capped(p, 1048576L) {
+        Ok(b) => Some(b.to_string())
+        Err(_) => None
+      }
+    })
+    match agy_exp {
+      Some(ms) if ms > 0L => {
+        let lease = build_handle_outlived_lease("agy", "p-agy", true, Some(ms), false, None, ms - 3600000L)
+        if eval_handle_outlived(lease, ms - 3500000L) || !eval_handle_outlived(lease, ms - 60000L) {
+          return r4_fail("R5 P1-4: borrowed agy outlived evaluation mismatch against real token file")
+        }
+      }
+      _ => return r4_fail("R5 P1-4: read_borrowed_agy_expiry_ms_with failed on real temp token file")
+    }
+    // Case J (R5 P2-1): `overlay_tree_os` restores read-only `0500` directory mode after overlay.
+    let ov_src = base_dir + "/ov-src"
+    let ov_dst = base_dir + "/ov-dst"
+    let _ = station_sys::mkdir_p(ov_src)
+    let _ = station_sys::mkdir_p(ov_dst)
+    let _ = station_sys::write_file_mode(ov_src + "/live.txt", "live".to_bytes(), 384)
+    let _ = station_sys::chmod(ov_dst, 320) // 0o500
+    match overlay_tree_os(ov_src, ov_dst, "/", Map::new()) {
+      Ok(_) => ()
+      Err(e) => return r4_fail("R5 P2-1: overlay_tree_os on 0500 dir failed: " + e)
+    }
+    let after_mode = match station_sys::stat_raw(ov_dst) {
+      Some(s) => parse_stat_raw_mode(s)
+      None => None
+    }
+    let _ = station_sys::chmod(ov_dst, 448) // restore writable so cleanup_r4 can remove it
+    if after_mode != Some(320) {
+      return r4_fail("R5 P2-1: overlay_tree_os must restore original 0500 mode after overlay")
+    }
+    // Case K (R5 P2-4): `runtime_sessions` ON CONFLICT upsert preserves non-null profile and backfills NULL.
+    let _ = sdb.db.exec("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s-r2', 'rs-upsert', NULL, 100, 'claude') ON CONFLICT(session_key, id) DO UPDATE SET profile = COALESCE(excluded.profile, profile), runtime = COALESCE(excluded.runtime, runtime)")
+    let _ = sdb.db.exec("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s-r2', 'rs-upsert', 'p-alt', 200, 'claude') ON CONFLICT(session_key, id) DO UPDATE SET profile = COALESCE(excluded.profile, profile), runtime = COALESCE(excluded.runtime, runtime)")
+    let _ = sdb.db.exec("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s-r2', 'rs-upsert', NULL, 300, 'claude') ON CONFLICT(session_key, id) DO UPDATE SET profile = COALESCE(excluded.profile, profile), runtime = COALESCE(excluded.runtime, runtime)")
+    match sdb.db.first("SELECT profile FROM runtime_sessions WHERE session_key = 's-r2' AND id = 'rs-upsert'", []) {
+      Ok(Some(r)) => match r.get("profile") {
+        Some(base_codec::Json::Str("p-alt")) => ()
+        _ => return r4_fail("R5 P2-4: runtime_sessions upsert must backfill NULL and preserve non-null profile")
+      }
+      _ => return r4_fail("R5 P2-4: runtime_sessions upsert row missing")
     }
     cleanup_r4()
   }
@@ -4131,9 +4337,11 @@ pub struct WholeSessionsHostBridge {
   in_flight_claims : Map[String, String]
   /// Profiles temporarily passed over for a runtime due to unreachable tools (`profile\0runtime -> until_ms`).
   tools_out_until : Map[String, Int64]
+  /// Throttle map for `station.notice.toolsOutOfReach` per session (`session_key -> last_told_ms`, 4h TTL).
+  tools_out_told : Map[String, Int64]
   /// Non-blocking `SIGTERM` -> grace -> `SIGKILL` timers for `#jobs` `node.grace` (`job_id -> PendingJobGrace`).
   pending_job_graces : Map[String, PendingJobGrace]
-  /// Non-blocking cold archive unpack processes (`ev_id -> PendingColdRestore`).
+  /// Non-blocking cold archive unpack processes (`restore_id -> PendingColdRestore`), serialized per `room`.
   pending_cold_restores : Map[Int64, PendingColdRestore]
 }
 
@@ -4149,9 +4357,14 @@ pub enum ColdRestorePhase {
   UnpackingTranscript
 }
 
-pub struct PendingColdRestore {
+pub struct ColdRestoreWaiter {
   pub open_call_id : Int
   pub actor_key : String
+  pub on_done : (Result[Unit, String]) -> Unit
+  pub reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
+}
+
+pub struct PendingColdRestore {
   pub room : String
   pub workspace : String
   pub cold_marker : String
@@ -4161,12 +4374,12 @@ pub struct PendingColdRestore {
   pub pending_transcripts : Array[(String, String, String)]
   pub mut transcript_idx : Int
   pub mut phase : ColdRestorePhase
-  pub on_done : (Result[Unit, String]) -> Unit
-  pub reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
+  pub waiters : Array[ColdRestoreWaiter]
 }
 
 pub let JOB_STOP_GRACE_MS : Int64 = station_jobs::JOB_STOP_GRACE_MS
 pub let TOOLS_OUT_FOR_MS : Int64 = 3600000L
+pub let TOOLS_OUT_TOLD_MS : Int64 = 14400000L
 pub let TOOLS_OUT_RUNTIME : Int = 2
 
 /// 1:1 with `accounts.ts:965-971` `toolsOutOf`:
@@ -4357,6 +4570,199 @@ pub fn handle_deps_tools_reached_db(
   }
 }
 
+/// Shared production dispatcher for `deps.toolsUnreachable` (`[key, profile, runtime]`, `actor_run_turn.pion:4473`)
+/// and `deps.settled` (`[key, state, words]`, `hub.ts:3171-3172`).
+/// When `toolsUnreachable` cannot rotate (pinned or no other profile/runtime), posts a 4h-throttled
+/// `⚠️ station.notice.toolsOutOfReach` notice to the session's active thread (`hub.ts:2746-2758`).
+pub fn dispatch_actor_deps_tools_rpc(
+  bridge : WholeSessionsHostBridge,
+  sdb : station_store::Store,
+  live_cfg : base_codec::Json,
+  home_workspace : String,
+  lang : station_ops::Lang,
+  actor_key : String,
+  op : String,
+  args : Array[base_codec::Json],
+  now_w : Int64,
+  on_overview_changed : () -> Unit,
+  on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit],
+  on_external_post : Option[(station_whole::ExternalPostRequest) -> Result[Option[String], String]],
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Bool {
+  if op == "toolsUnreachable" {
+    let key_raw = sh_arg_str(args, 0, actor_key).trim()
+    let key = if key_raw.length() > 0 { key_raw } else { actor_key }
+    let ran_on_opt : Option[String] = if args.length() > 1 {
+      match args[1] {
+        base_codec::Json::Str(s) if s.trim().length() > 0 => Some(s.trim())
+        _ => None
+      }
+    } else {
+      None
+    }
+    let rt_arg = sh_arg_str(args, 2)
+    match handle_deps_tools_unreachable_db(
+      bridge,
+      sdb,
+      live_cfg,
+      home_workspace,
+      key,
+      ran_on_opt,
+      rt_arg,
+      now_w,
+    ) {
+      Some((left_name, next_name)) => {
+        on_overview_changed()
+        reply(Ok(base_codec::json_arr([base_codec::json_str(left_name), base_codec::json_str(next_name)])))
+      }
+      None => {
+        // Evict stale 4h throttle entries, then post `⚠️ station.notice.toolsOutOfReach` once per `TOOLS_OUT_TOLD_MS`.
+        let tkeys = bridge.tools_out_told.keys()
+        for ti in 0..<tkeys.length() {
+          match bridge.tools_out_told.get(tkeys[ti]) {
+            Some(at) if now_w - at >= TOOLS_OUT_TOLD_MS => {
+              let _ = bridge.tools_out_told.remove(tkeys[ti])
+            }
+            _ => ()
+          }
+        }
+        if !bridge.tools_out_told.contains(key) {
+          bridge.tools_out_told.set(key, now_w)
+          let row_opt = match sdb.get_session(key) {
+            Ok(r) => r
+            Err(_) => None
+          }
+          let raw_prof = match row_opt {
+            Some(r) => r.profile
+            None => match ran_on_opt {
+              Some(p) => p
+              None => ""
+            }
+          }
+          let mut prof_display = raw_prof
+          match base_codec::json_get(live_cfg, "profiles") {
+            Some(base_codec::Json::Arr(arr)) => {
+              for pi in 0..<arr.length() {
+                if sh_json_str(arr[pi], "id") == raw_prof {
+                  let nm = sh_json_str(arr[pi], "name").trim()
+                  if nm.length() > 0 {
+                    prof_display = nm
+                  }
+                  break
+                }
+              }
+            }
+            _ => ()
+          }
+          let rt_display = match station_drivers::runtime_kind_from_str(rt_arg) {
+            Some(rk) => station_drivers::runtime_label(rk)
+            None => rt_arg
+          }
+          let words = station_ops::tr(
+            lang,
+            "station.notice.toolsOutOfReach",
+            [("runtime", rt_display), ("profile", prof_display)],
+          )
+          let notice_text = "⚠️ " + words
+          let ws_res = station_whole::session_effective_ws(sdb, key, home_workspace)
+          let target_opt = match query_active_notice_target(sdb, key) {
+            Ok(t) => t
+            Err(_) => None
+          }
+          match plan_actor_notice_delivery(ws_res, target_opt, notice_text, "") {
+            Ok((ws_str, Some((target, _)))) => {
+              let msg = station_store::NewMessage::{
+                thread: target.tid,
+                ts: None,
+                author_kind: "station",
+                author: "station",
+                agent_identity: None,
+                text: Some(notice_text),
+                attachments: None,
+                quotes: None,
+                declared: None,
+                client: None,
+                card: None,
+                options: None,
+                proposal: None,
+                at: now_w,
+              }
+              let tx_res : Result[(Int64, String), sql_db::SqlError] = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
+                let (n, _) = match station_store::insert_message_in_tx(txdb, msg, deliver_to=[]) {
+                  Ok(v) => v
+                  Err(e) => return Err(e)
+                }
+                let posted_ts = match txdb.first(
+                  "SELECT ts FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
+                  [sql_db::int64_to_json(target.tid), sql_db::int64_to_json(n)],
+                ) {
+                  Ok(Some(er)) => match er.get("ts") {
+                    Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+                    _ => station_store::format_message_ts(now_w, n)
+                  }
+                  Ok(None) => station_store::format_message_ts(now_w, n)
+                  Err(e) => return Err(e)
+                }
+                Ok((n, posted_ts))
+              })
+              match tx_res {
+                Ok((n, posted_ts)) => {
+                  match on_thread_entry {
+                    Some(cb) => {
+                      let fallback_entry = base_codec::json_obj([
+                        ("n", base_codec::json_int64(n)),
+                        ("kind", base_codec::json_str("message")),
+                        ("ts", base_codec::json_str(posted_ts)),
+                        ("authorKind", base_codec::json_str("station")),
+                        ("author", base_codec::json_str("station")),
+                        ("text", base_codec::json_str(notice_text)),
+                        ("at", base_codec::json_int64(now_w)),
+                      ])
+                      cb(ws_str, target.tid, fallback_entry, now_w)
+                    }
+                    None => ()
+                  }
+                  match plan_actor_notice_delivery(Ok(Some(ws_str)), Some(target), notice_text, posted_ts) {
+                    Ok((_, Some((_, Some(ext_req))))) => {
+                      match on_external_post {
+                        Some(ext_cb) => {
+                          let _ = ext_cb(ext_req)
+                        }
+                        None => ()
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+                Err(_) => ()
+              }
+            }
+            _ => ()
+          }
+        }
+        reply(Ok(base_codec::json_null()))
+      }
+    }
+    return true
+  }
+  if op == "settled" {
+    let key_raw = sh_arg_str(args, 0, actor_key).trim()
+    let key = if key_raw.length() > 0 { key_raw } else { actor_key }
+    let state = sh_arg_str(args, 1)
+    if state == "all_done" || state == "need_human" {
+      let _ = handle_deps_tools_reached_db(bridge, sdb, key)
+    }
+    reply(Ok(base_codec::json_null()))
+    return true
+  }
+  if op == "toolsReached" {
+    let _ = handle_deps_tools_reached_db(bridge, sdb, actor_key)
+    reply(Ok(base_codec::json_null()))
+    return true
+  }
+  false
+}
+
 pub fn WholeSessionsHostBridge::new(
   data_dir : String,
   sep : String,
@@ -4458,6 +4864,7 @@ pub fn WholeSessionsHostBridge::new(
     handle_leases: Map::new(),
     in_flight_claims: Map::new(),
     tools_out_until: Map::new(),
+    tools_out_told: Map::new(),
     pending_job_graces: Map::new(),
     pending_cold_restores: Map::new(),
   }
@@ -5386,49 +5793,31 @@ fn build_actor_dispatch_ports(
         reply(Ok(base_codec::json_bool(has_profiles)))
         return true
       }
-      if op == "toolsUnreachable" {
-        let ran_on_opt : Option[String] = if args.length() > 0 {
-          match args[0] {
-            base_codec::Json::Str(s) if s.trim().length() > 0 => Some(s.trim())
-            _ => None
-          }
-        } else {
-          None
-        }
-        let rt_arg = sh_arg_str(args, 1)
+      if op == "toolsUnreachable" || op == "settled" || op == "toolsReached" {
         match st.core.store.require_open() {
           Ok(sdb) => {
             let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
-            match handle_deps_tools_unreachable_db(
+            return dispatch_actor_deps_tools_rpc(
               bridge,
               sdb,
               live_cfg,
               st.core.config.home_workspace,
+              station_ops::station_lang(),
               actor_key,
-              ran_on_opt,
-              rt_arg,
+              op,
+              args,
               host_shim::wall_ms(),
-            ) {
-              Some((left_name, next_name)) => {
-                st.core.api.events.overview_changed("sessions_host")
-                reply(Ok(base_codec::json_arr([base_codec::json_str(left_name), base_codec::json_str(next_name)])))
-              }
-              None => reply(Ok(base_codec::json_null()))
-            }
+              fn() -> Unit { st.core.api.events.overview_changed("sessions_host") },
+              st.core.agents.on_thread_entry,
+              st.core.agents.on_external_post,
+              reply,
+            )
           }
-          Err(_) => reply(Ok(base_codec::json_null()))
-        }
-        return true
-      }
-      if op == "toolsReached" {
-        match st.core.store.require_open() {
-          Ok(sdb) => {
-            let _ = handle_deps_tools_reached_db(bridge, sdb, actor_key)
+          Err(_) => {
+            reply(Ok(base_codec::json_null()))
+            return true
           }
-          Err(_) => ()
         }
-        reply(Ok(base_codec::json_null()))
-        return true
       }
       false
     },
@@ -6303,17 +6692,25 @@ fn build_actor_dispatch_ports(
         }
         // P0-1 & P1-2 (R4): Cross-platform cold archive + packed transcript restore via built-in Rust
         // `client/shell` (`tar.unpack` + `zstd.check`), zero `/bin/sh` / external `zstd`/`tar` / 60s timeout.
-        let cold_claude_home : Option[String] = {
+        let (cold_claude_home, cold_profile_homes) : (Option[String], Array[String]) = {
           let live_cfg_c = live_config_raw(st.core, ctx.config_file.raw())
           let cfg_ps = station_whole::parse_profiles_from_config(live_cfg_c, bridge.data_dir, bridge.sep)
           let mut found_ch : Option[String] = None
+          let homes : Array[String] = []
           for ci in 0..<cfg_ps.length() {
             if cfg_ps[ci].id == row.profile {
               found_ch = Some(nodepath::join(bridge.sep, [cfg_ps[ci].home, "claude"]))
-              break
+              if cfg_ps[ci].home.length() > 0 {
+                homes.push(cfg_ps[ci].home)
+              }
             }
           }
-          found_ch
+          for ci in 0..<cfg_ps.length() {
+            if cfg_ps[ci].id != row.profile && cfg_ps[ci].home.length() > 0 {
+              homes.push(cfg_ps[ci].home)
+            }
+          }
+          (found_ch, homes)
         }
         let cold_rt_sid : Option[String] = match sdb.db.first(
           "SELECT runtime_session_id FROM sessions WHERE key = ?1 LIMIT 1",
@@ -6339,6 +6736,7 @@ fn build_actor_dispatch_ports(
           fn(p : String) -> Option[String] { station_sys::realpath(p) },
           fn(d : String) -> Option[Array[String]] { station_sys::read_dir(d) },
           fn(p : String) -> Bool { station_sys::lstat_raw(p) is Some(_) },
+          profile_homes=cold_profile_homes,
         )
         let cold_logical_paths : Array[String] = []
         for ti in 0..<cold_packed_transcripts.length() {
@@ -6355,21 +6753,9 @@ fn build_actor_dispatch_ports(
             Some(a) => a.last_call_id
             None => 0
           }
-          bridge.next_runner_spawn_local = bridge.next_runner_spawn_local + 1L
-          let restore_id = bridge.next_runner_spawn_local
-          let stage_dir = nodepath::join(bridge.sep, [sess_dir_parent, "workspace.restoring"])
-          let cr = PendingColdRestore::{
+          let waiter = ColdRestoreWaiter::{
             open_call_id: cold_open_call_id,
             actor_key: actor_key,
-            room: sess_dir_parent,
-            workspace: row.workspace,
-            cold_marker: cold_marker,
-            archive_path: cold_archive,
-            stage_dir: stage_dir,
-            sep: bridge.sep,
-            pending_transcripts: cold_packed_transcripts,
-            transcript_idx: 0,
-            phase: ColdRestorePhase::UnpackingWorkspace,
             on_done: fn(res : Result[Unit, String]) -> Unit {
               match res {
                 Ok(_) => {
@@ -6385,6 +6771,49 @@ fn build_actor_dispatch_ports(
               }
             },
             reply: reply,
+          }
+          // P0-1 / P2 (R5): Serialize cold restore per `room` (1:1 with Node `archive.withLock(room)`):
+          // if an unpack is already in flight on this room (even if its earlier waiter was cancelled),
+          // attach this waiter to the existing flight instead of wiping `workspace.restoring` and racing!
+          match bridge.find_pending_cold_restore_by_room(sess_dir_parent) {
+            Some(existing_id) => {
+              match bridge.pending_cold_restores.get(existing_id) {
+                Some(existing_cr) => {
+                  for ti in 0..<cold_packed_transcripts.length() {
+                    let cand = cold_packed_transcripts[ti]
+                    let mut dup = false
+                    for ei in 0..<existing_cr.pending_transcripts.length() {
+                      if existing_cr.pending_transcripts[ei].2 == cand.2 {
+                        dup = true
+                        break
+                      }
+                    }
+                    if !dup {
+                      existing_cr.pending_transcripts.push(cand)
+                    }
+                  }
+                  existing_cr.waiters.push(waiter)
+                  return
+                }
+                None => ()
+              }
+            }
+            None => ()
+          }
+          bridge.next_runner_spawn_local = bridge.next_runner_spawn_local + 1L
+          let restore_id = bridge.next_runner_spawn_local
+          let stage_dir = nodepath::join(bridge.sep, [sess_dir_parent, "workspace.restoring"])
+          let cr = PendingColdRestore::{
+            room: sess_dir_parent,
+            workspace: row.workspace,
+            cold_marker: cold_marker,
+            archive_path: cold_archive,
+            stage_dir: stage_dir,
+            sep: bridge.sep,
+            pending_transcripts: cold_packed_transcripts,
+            transcript_idx: 0,
+            phase: ColdRestorePhase::UnpackingWorkspace,
+            waiters: [waiter],
           }
           if station_sys::lstat_raw(cold_archive) is Some(_) {
             let _ = remove_tree_os(stage_dir, bridge.sep)
@@ -11783,9 +12212,57 @@ pub fn WholeSessionsHostBridge::cancel_pending_handshake(
   cancelled
 }
 
-/// Cancel an in-flight `PendingColdRestore` matching `(actor_key, cancel_id)` (R3/R4 P1):
-/// detaches the in-flight shell unpack, preserves `cold`, `workspace.tar.zst`, and `.jsonl.zst`,
-/// releases any `in_flight_claims`, and replies `RpcError::actor_closed()`.
+/// Look up an in-flight `PendingColdRestore` by `room` path so concurrent opens serialize on the same flight.
+pub fn WholeSessionsHostBridge::find_pending_cold_restore_by_room(
+  self : WholeSessionsHostBridge,
+  room : String,
+) -> Option[Int64] {
+  let keys = self.pending_cold_restores.keys()
+  for i in 0..<keys.length() {
+    let rid = keys[i]
+    match self.pending_cold_restores.get(rid) {
+      Some(cr) if cr.room == room => return Some(rid)
+      _ => ()
+    }
+  }
+  None
+}
+
+/// Immediately fail all waiters on all in-flight `PendingColdRestore` entries (used on shutdown & handover freeze
+/// so `node.open` never hangs indefinitely). Leaves in-flight entries with empty `waiters` so any late shell
+/// completion cleans up its `stage_dir`/temp file without deleting `workspace.tar.zst` or `cold`.
+pub fn WholeSessionsHostBridge::fail_all_pending_cold_restores(
+  self : WholeSessionsHostBridge,
+  err : station_sessions_host::RpcError,
+) -> Int {
+  let mut count = 0
+  let keys = self.pending_cold_restores.keys()
+  for i in 0..<keys.length() {
+    let restore_id = keys[i]
+    match self.pending_cold_restores.get(restore_id) {
+      Some(cr) => {
+        let pending : Array[ColdRestoreWaiter] = []
+        for wi in 0..<cr.waiters.length() {
+          pending.push(cr.waiters[wi])
+        }
+        cr.waiters.clear()
+        for wi in 0..<pending.length() {
+          let w = pending[wi]
+          let _ = self.in_flight_claims.remove(w.actor_key)
+          (w.reply)(Err(err))
+          count = count + 1
+        }
+      }
+      None => ()
+    }
+  }
+  count
+}
+
+/// Cancel an in-flight `PendingColdRestore` waiter matching `(actor_key, cancel_id)` (R3/R4/R5 P0/P1):
+/// detaches only the cancelled waiter (preserving the in-flight unpack entry in `pending_cold_restores`
+/// until its shell job completes so a subsequent `node.open` on the same `room` cannot wipe `workspace.restoring`
+/// and race a second `tar.unpack`), releases `in_flight_claims`, and replies `RpcError::actor_closed()`.
 pub fn WholeSessionsHostBridge::cancel_pending_cold_restore(
   self : WholeSessionsHostBridge,
   actor_key : String,
@@ -11799,13 +12276,31 @@ pub fn WholeSessionsHostBridge::cancel_pending_cold_restore(
   for i in 0..<keys.length() {
     let restore_id = keys[i]
     match self.pending_cold_restores.get(restore_id) {
-      Some(cr) if cr.actor_key == actor_key && should_cancel_pending_open(cr.open_call_id, cancel_id) => {
-        let _ = self.pending_cold_restores.remove(restore_id)
-        let _ = self.in_flight_claims.remove(actor_key)
-        (cr.reply)(Err(station_sessions_host::RpcError::actor_closed()))
-        cancelled = true
+      Some(cr) => {
+        let kept : Array[ColdRestoreWaiter] = []
+        let dropped : Array[ColdRestoreWaiter] = []
+        for wi in 0..<cr.waiters.length() {
+          let w = cr.waiters[wi]
+          if w.actor_key == actor_key && should_cancel_pending_open(w.open_call_id, cancel_id) {
+            dropped.push(w)
+          } else {
+            kept.push(w)
+          }
+        }
+        if dropped.length() > 0 {
+          cr.waiters.clear()
+          for ki in 0..<kept.length() {
+            cr.waiters.push(kept[ki])
+          }
+          for di in 0..<dropped.length() {
+            let w = dropped[di]
+            let _ = self.in_flight_claims.remove(w.actor_key)
+            (w.reply)(Err(station_sessions_host::RpcError::actor_closed()))
+            cancelled = true
+          }
+        }
       }
-      _ => ()
+      None => ()
     }
   }
   cancelled
@@ -11835,8 +12330,39 @@ pub fn remove_tree_os(path : String, sep : String) -> Bool {
   }
 }
 
+/// Parse the POSIX mode bits (`st_mode & 07777`, field 6) from `station_sys::stat_raw` output.
+pub fn parse_stat_raw_mode(stat_raw : String) -> Option[Int] {
+  let parts : Array[String] = []
+  let mut start = 0
+  let n = stat_raw.length()
+  for i in 0..<n {
+    if stat_raw.code_unit_at(i) == 124 { // '|'
+      parts.push(station_connects::str_slice(stat_raw, start, i))
+      start = i + 1
+    }
+  }
+  parts.push(station_connects::str_slice(stat_raw, start, n))
+  if parts.length() <= 6 {
+    return None
+  }
+  let m_str = parts[6].trim()
+  if m_str.length() == 0 {
+    return None
+  }
+  let mut mode_val = 0
+  for i in 0..<m_str.length() {
+    let c = m_str.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return None
+    }
+    mode_val = mode_val * 10 + (c - 48)
+  }
+  Some(mode_val & 4095)
+}
+
 /// Cross-platform recursive overlay of `source` onto `dest` (1:1 with Node `archive.ts:535-568`):
 /// newer live files in `source` overwrite archived files in `dest` via `clone_file`/`symlink`;
+/// temporarily adds `0700` to read-only directories and ALWAYS restores original permissions on exit;
 /// any overlaid path is deleted from `refused` so stale stand-ins are not re-applied.
 pub fn overlay_tree_os(
   source : String,
@@ -11844,10 +12370,37 @@ pub fn overlay_tree_os(
   sep : String,
   refused : Map[String, String],
 ) -> Result[Unit, String] {
-  let _ = station_sys::chmod(dest, 448)
+  let orig_mode_opt = match station_sys::stat_raw(dest) {
+    Some(s) => parse_stat_raw_mode(s)
+    None => None
+  }
+  let mut chmod_applied = false
+  match orig_mode_opt {
+    Some(orig_m) if (orig_m & 448) != 448 => {
+      let _ = station_sys::chmod(dest, orig_m | 448)
+      chmod_applied = true
+    }
+    None => {
+      let _ = station_sys::chmod(dest, 448)
+    }
+    _ => ()
+  }
+  let restore_mode = fn() -> Unit {
+    if chmod_applied {
+      match orig_mode_opt {
+        Some(orig_m) => {
+          let _ = station_sys::chmod(dest, orig_m)
+        }
+        None => ()
+      }
+    }
+  }
   let entries = match station_sys::read_dir(source) {
     Some(es) => es
-    None => return Ok(())
+    None => {
+      restore_mode()
+      return Ok(())
+    }
   }
   for i in 0..<entries.length() {
     let name = entries[i]
@@ -11860,19 +12413,29 @@ pub fn overlay_tree_os(
     let _ = refused.remove(into)
     if src_stat.starts_with("dir|") {
       match station_sys::lstat_raw(into) {
-        Some(dst_s) if !dst_s.starts_with("dir|") => return Err("restore path conflict: " + into)
+        Some(dst_s) if !dst_s.starts_with("dir|") => {
+          restore_mode()
+          return Err("restore path conflict: " + into)
+        }
         _ => ()
       }
       if !station_sys::mkdir_p(into) {
+        restore_mode()
         return Err("restore overlay mkdir failed: " + into)
       }
       match overlay_tree_os(from, into, sep, refused) {
         Ok(_) => ()
-        Err(e) => return Err(e)
+        Err(e) => {
+          restore_mode()
+          return Err(e)
+        }
       }
     } else if src_stat.starts_with("symlink|") {
       match station_sys::lstat_raw(into) {
-        Some(dst_s) if dst_s.starts_with("dir|") => return Err("restore path conflict: " + into)
+        Some(dst_s) if dst_s.starts_with("dir|") => {
+          restore_mode()
+          return Err("restore path conflict: " + into)
+        }
         Some(_) => {
           let _ = station_sys::unlink(into)
         }
@@ -11889,7 +12452,10 @@ pub fn overlay_tree_os(
       }
     } else if src_stat.starts_with("file|") {
       match station_sys::lstat_raw(into) {
-        Some(dst_s) if dst_s.starts_with("dir|") => return Err("restore path conflict: " + into)
+        Some(dst_s) if dst_s.starts_with("dir|") => {
+          restore_mode()
+          return Err("restore path conflict: " + into)
+        }
         Some(_) => {
           let _ = station_sys::unlink(into)
         }
@@ -11902,15 +12468,20 @@ pub fn overlay_tree_os(
           match station_sys::read_file_strict(from) {
             Ok(bytes) => {
               if !station_sys::write_file_atomic(into, bytes, mode=384) {
+                restore_mode()
                 return Err("restore overlay copy failed: " + into)
               }
             }
-            Err(_) => return Err("restore overlay read failed: " + from)
+            Err(_) => {
+              restore_mode()
+              return Err("restore overlay read failed: " + from)
+            }
           }
         }
       }
     }
   }
+  restore_mode()
   Ok(())
 }
 
@@ -12006,14 +12577,29 @@ pub fn finish_workspace_stage_swap_os(
   }
 }
 
+fn notify_cold_restore_waiters(cr : PendingColdRestore, res : Result[Unit, String]) -> Unit {
+  let waiters : Array[ColdRestoreWaiter] = []
+  for i in 0..<cr.waiters.length() {
+    waiters.push(cr.waiters[i])
+  }
+  cr.waiters.clear()
+  for i in 0..<waiters.length() {
+    (waiters[i].on_done)(res)
+  }
+}
+
 /// Advance a `PendingColdRestore` through its remaining packed `.jsonl.zst` transcripts (via `zstd.check`),
-/// removing `cold_marker` and invoking `on_done(Ok(()))` ONLY after all transcripts are restored.
+/// removing `cold_marker` and invoking each waiter's `on_done(Ok(()))` ONLY after all transcripts are restored.
 pub fn WholeSessionsHostBridge::start_next_cold_transcript_or_finish(
   self : WholeSessionsHostBridge,
   ctx : DaemonCtx,
   restore_id : Int64,
   cr : PendingColdRestore,
 ) -> Unit {
+  if cr.waiters.length() == 0 {
+    let _ = self.pending_cold_restores.remove(restore_id)
+    return
+  }
   while cr.transcript_idx < cr.pending_transcripts.length() {
     let (src_zst, temp_path, target_jsonl) = cr.pending_transcripts[cr.transcript_idx]
     if station_sys::lstat_raw(target_jsonl) is Some(_) || station_sys::lstat_raw(src_zst) is None {
@@ -12032,7 +12618,7 @@ pub fn WholeSessionsHostBridge::start_next_cold_transcript_or_finish(
   }
   let _ = station_sys::unlink(cr.cold_marker)
   let _ = self.pending_cold_restores.remove(restore_id)
-  (cr.on_done)(Ok(()))
+  notify_cold_restore_waiters(cr, Ok(()))
 }
 
 /// Handle async `libstillfail_shell.a` completions (`tar.unpack` / `zstd.check`) for cold archive restore.
@@ -12048,20 +12634,34 @@ pub fn WholeSessionsHostBridge::handle_cold_restore_shell_done(
     None => return
   }
   if kind == COLD_RESTORE_TOK_TAR_UNPACK {
+    if cr.waiters.length() == 0 {
+      // All waiters were cancelled / failed on shutdown or handover: discard staging and keep archive + cold intact.
+      let _ = remove_tree_os(cr.stage_dir, cr.sep)
+      let _ = self.pending_cold_restores.remove(restore_id)
+      return
+    }
     if d.error.length() > 0 {
       let _ = remove_tree_os(cr.stage_dir, cr.sep)
       let _ = self.pending_cold_restores.remove(restore_id)
       // Fail closed: keep `workspace.tar.zst` and `cold` intact!
-      (cr.on_done)(Err("restoring the archived workspace: " + d.error))
+      notify_cold_restore_waiters(cr, Err("restoring the archived workspace: " + d.error))
       return
     }
-    let refused = parse_tar_unpack_refused(d.json)
+    let refused = match parse_tar_unpack_refused(d.json) {
+      Ok(r) => r
+      Err(e) => {
+        let _ = remove_tree_os(cr.stage_dir, cr.sep)
+        let _ = self.pending_cold_restores.remove(restore_id)
+        notify_cold_restore_waiters(cr, Err("restoring the archived workspace: " + e))
+        return
+      }
+    }
     match finish_workspace_stage_swap_os(cr.room, cr.workspace, cr.stage_dir, cr.archive_path, cr.sep, refused) {
       Ok(_) => self.start_next_cold_transcript_or_finish(ctx, restore_id, cr)
       Err(e) => {
         let _ = remove_tree_os(cr.stage_dir, cr.sep)
         let _ = self.pending_cold_restores.remove(restore_id)
-        (cr.on_done)(Err(e))
+        notify_cold_restore_waiters(cr, Err(e))
       }
     }
     return
@@ -12072,18 +12672,23 @@ pub fn WholeSessionsHostBridge::handle_cold_restore_shell_done(
       return
     }
     let (src_zst, temp_path, target_jsonl) = cr.pending_transcripts[cr.transcript_idx]
+    if cr.waiters.length() == 0 {
+      let _ = station_sys::unlink(temp_path)
+      let _ = self.pending_cold_restores.remove(restore_id)
+      return
+    }
     if d.error.length() > 0 {
       let _ = station_sys::unlink(temp_path)
       let _ = self.pending_cold_restores.remove(restore_id)
       // Fail closed: keep `.jsonl.zst` and `cold` intact!
-      (cr.on_done)(Err("restoring archived transcript " + target_jsonl + ": " + d.error))
+      notify_cold_restore_waiters(cr, Err("restoring archived transcript " + target_jsonl + ": " + d.error))
       return
     }
     if station_sys::lstat_raw(target_jsonl) is None {
       if !station_sys::rename(temp_path, target_jsonl) {
         let _ = station_sys::unlink(temp_path)
         let _ = self.pending_cold_restores.remove(restore_id)
-        (cr.on_done)(Err("restoring archived transcript rename failed: " + target_jsonl))
+        notify_cold_restore_waiters(cr, Err("restoring archived transcript rename failed: " + target_jsonl))
         return
       }
       let _ = station_sys::unlink(src_zst)
@@ -12168,6 +12773,10 @@ pub fn WholeSessionsHostBridge::begin_async_handover(
   // replies are deferred, so actors retry safely on the successor) instead of blocking handover
   // up to 602s past launcher `times.take` (90s)!
   let _ = self.fail_all_pending_handshakes("handover freezing")
+  // R5 P0-1: Also fail all waiters on in-flight cold archive restores so `node.open` never hangs across handover.
+  let _ = self.fail_all_pending_cold_restores(
+    station_sessions_host::RpcError::simple("station handover freezing"),
+  )
   if self.pending_runner_spawns.length() > 0 {
     self.phase = SessionsHostPhase::HandoverDrainingSpawns
     // timer: bounded async wait for in-flight runner spawns to settle (8s, well under launcher 90s take)
@@ -13281,12 +13890,17 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
             Ok(_) => ()
             Err(e) => return Err(e)
           }
+          let prof_param = if open_profile_id_early.trim().length() > 0 {
+            base_codec::json_str(open_profile_id_early)
+          } else {
+            base_codec::json_null()
+          }
           match txdb.run(
-            "INSERT OR IGNORE INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(session_key, id) DO UPDATE SET profile = COALESCE(excluded.profile, profile), runtime = COALESCE(excluded.runtime, runtime)",
             [
               base_codec::json_str(actor_key),
               base_codec::json_str(sid),
-              base_codec::json_str(open_profile_id_early),
+              prof_param,
               sql_db::int64_to_json(now_w),
               base_codec::json_str(runtime_str),
             ],
@@ -14279,6 +14893,12 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       }
       if method == "lentExpired" || method == "signInExpired" {
         let now_w = host_shim::wall_ms()
+        let read_file_os = fn(p : String) -> Option[String] {
+          match station_sys::read_file_strict_capped(p, 1048576L) {
+            Ok(b) => Some(b.to_string())
+            Err(_) => None
+          }
+        }
         let lease_opt : Option[station_drivers::CredentialLease] = match register_meta {
           Some((pid_str, _, _, _, _, _, started_ms)) if runtime_str == "agy" => {
             let mut is_borrowed = false
@@ -14289,7 +14909,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
                 for pi in 0..<ps.length() {
                   if sh_json_str(ps[pi], "id") == pid_str {
                     is_borrowed = profile_is_borrowed_json(ps[pi])
-                    sign_in_until = profile_share_expires_at_ms(ps[pi])
+                    sign_in_until = read_borrowed_agy_expiry_ms_with(ps[pi], self.data_dir, self.sep, read_file_os)
                     break
                   }
                 }
@@ -14405,19 +15025,53 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     Some((profile_id, _, _, _, _, _, _)) if profile_id.length() > 0 => profile_id
     _ => ""
   }
-  // P1-3 (R4): Populate `handle_leases` for `node.outlived` (1:1 with `agy.ts:1335` & `claude.ts:572`):
-  // reads `p.share.borrowed === true` and real expiry (`share.expiresAt` / `signInUntil`), never `started + AGY_LENT_RENEW_MS`.
+  // P1-3 (R4) & P1-4 (R5): Populate `handle_leases` for `node.outlived` (1:1 with `agy.ts:977,1335` & `claude.ts:572`):
+  // - For borrowed `agy`, reads the real Agy sign-in file (`agy_token_path` + `agy_expiry_in_ms`);
+  // - For `claude` TUI, checks real `sessions.tui` and reads `.credentials.json` `expiresAt` (`parse_claude_credentials`).
   match register_meta {
     Some((pid_str, _, _, _, _, _, started_ms)) => {
+      let read_file_os = fn(p : String) -> Option[String] {
+        match station_sys::read_file_strict_capped(p, 1048576L) {
+          Ok(b) => Some(b.to_string())
+          Err(_) => None
+        }
+      }
       let mut is_borrowed = false
       let mut sign_in_until : Option[Int64] = None
+      let mut claude_tui = false
+      let mut claude_machine_exp : Option[Int64] = None
+      if runtime_str == "claude" {
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            match sdb.db.first(
+              "SELECT tui FROM sessions WHERE key = ?1 LIMIT 1",
+              [base_codec::json_str(actor_key)],
+            ) {
+              Ok(Some(tr)) => {
+                claude_tui = match tr.get("tui") {
+                  Some(base_codec::Json::Num(v, _)) => v != 0.0
+                  Some(base_codec::Json::Bool(b)) => b
+                  _ => false
+                }
+              }
+              _ => ()
+            }
+          }
+          Err(_) => ()
+        }
+      }
       match st.core.agents.profiles_json_fn {
         Some(pfn) => {
           let ps = pfn()
           for pi in 0..<ps.length() {
             if sh_json_str(ps[pi], "id") == pid_str {
               is_borrowed = profile_is_borrowed_json(ps[pi])
-              sign_in_until = profile_share_expires_at_ms(ps[pi])
+              if runtime_str == "agy" && is_borrowed {
+                sign_in_until = read_borrowed_agy_expiry_ms_with(ps[pi], self.data_dir, self.sep, read_file_os)
+              }
+              if runtime_str == "claude" && claude_tui {
+                claude_machine_exp = read_claude_tui_machine_expires_ms_with(ps[pi], self.data_dir, self.sep, read_file_os)
+              }
               break
             }
           }
@@ -14429,8 +15083,8 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
         pid_str,
         is_borrowed,
         sign_in_until,
-        false,
-        None,
+        claude_tui,
+        claude_machine_exp,
         started_ms,
       )
       self.handle_leases.set(h, lease)
@@ -17478,12 +18132,17 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host(
               "UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2",
               [base_codec::json_str(tid), base_codec::json_str(key)],
             )
+            let prof_param = if host.profile_id.trim().length() > 0 {
+              base_codec::json_str(host.profile_id)
+            } else {
+              base_codec::json_null()
+            }
             match txdb.run(
-              "INSERT OR IGNORE INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5)",
+              "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(session_key, id) DO UPDATE SET profile = COALESCE(excluded.profile, profile), runtime = COALESCE(excluded.runtime, runtime)",
               [
                 base_codec::json_str(key),
                 base_codec::json_str(tid),
-                base_codec::json_str(host.profile_id),
+                prof_param,
                 sql_db::int64_to_json(now_w),
                 base_codec::json_str("codex"),
               ],
@@ -17982,6 +18641,8 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.pending_handshakes.clear()
   self.pending_handshake_cancels.clear()
   self.pending_stop_kills.clear()
+  // R5 P0-1: Reply to all waiting `node.open` callers on in-flight cold restores before clearing!
+  let _ = self.fail_all_pending_cold_restores(station_sessions_host::RpcError::actor_closed())
   self.pending_cold_restores.clear()
   self.clear_pending_disposes(flush_disposing=true)
   // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!

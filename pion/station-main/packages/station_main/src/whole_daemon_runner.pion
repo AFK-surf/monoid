@@ -1462,12 +1462,9 @@ pub fn prepare_runtime_prespawn_files(
     },
     read_dir_fn=fn(d : String) -> Option[Array[String]] { station_sys::read_dir(d) },
     link_file_fn=Some(fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=false) }),
-    hardlink_fn=Some(fn(src : String, dst : String) -> Bool {
-      match station_sys::clone_file_only(src, dst, true) {
-        Ok(_) => true
-        Err(_) => false
-      }
-    }),
+    // P2-3 (R5): NEVER pass `clone_file_only` as `hardlink_fn`! CoW clones fork the transcript into
+    // two independent files on APFS/btrfs. Use symlink (`link_file_fn`) directly until real POSIX `link(2)` exists.
+    hardlink_fn=None,
   )
 }
 

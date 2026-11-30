@@ -12,6 +12,36 @@ import "station_sys"
 import "station_whole"
 import "websocket"
 
+/// Production `handle_proxy_role_done` dispatch for deferred-download (`5205..5206`),
+/// archived-session `tar.file` (`5201`), and cold-restore (`5207..5208`) tokens.
+pub fn dispatch_deferred_and_cold_role_done(
+  kind : Int,
+  sid : Int64,
+  d : host_shim::ShellDone,
+  on_deferred_open : () -> Unit,
+  on_deferred_read : () -> Unit,
+  on_session_tar_file : () -> Unit,
+  on_cold_restore : (Int, Int64, host_shim::ShellDone) -> Unit,
+) -> Bool {
+  if kind == DEFERRED_DL_TOK_OPEN {
+    on_deferred_open()
+    return true
+  }
+  if kind == DEFERRED_DL_TOK_READ {
+    on_deferred_read()
+    return true
+  }
+  if kind == SESSION_TOK_TAR_FILE {
+    on_session_tar_file()
+    return true
+  }
+  if kind == COLD_RESTORE_TOK_TAR_UNPACK || kind == COLD_RESTORE_TOK_ZSTD_UNPACK {
+    on_cold_restore(kind, sid, d)
+    return true
+  }
+  false
+}
+
 fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, tok : builders_core::MuxToken, d : host_shim::ShellDone) -> Unit {
   if st.managed_mcp.handle_role_done(tok, d, host_shim::now_ms()) {
     return
@@ -85,22 +115,23 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
         return
         return
       }
-      // Async `tar.file` archived session upload completion (Wave 17C-3A R4 N1).
-      if kind == DEFERRED_DL_TOK_OPEN {
-        handle_deferred_dl_open_done(ctx, st, sid, d, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
-        return
-      }
-      if kind == DEFERRED_DL_TOK_READ {
-        handle_deferred_dl_read_done(ctx, st, sid, d, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) }, fn(a0 : DaemonCtx, a1 : WholeRuntimeState, a2 : AdminStreamState, a3 : station_whole::SessionFileStreamSpec) -> Unit { self.start_session_file_stream(a0, a1, a2, a3) })
-        return
-      }
-      if kind == SESSION_TOK_TAR_FILE {
-        self.on_role_session_tar_file_done(ctx, st, kind, sid, d)
-        return
-        return
-      }
-      if kind == COLD_RESTORE_TOK_TAR_UNPACK || kind == COLD_RESTORE_TOK_ZSTD_UNPACK {
-        st.sessions_host.handle_cold_restore_shell_done(ctx, kind, sid, d)
+      if dispatch_deferred_and_cold_role_done(
+        kind,
+        sid,
+        d,
+        fn() -> Unit {
+          handle_deferred_dl_open_done(ctx, st, sid, d, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
+        },
+        fn() -> Unit {
+          handle_deferred_dl_read_done(ctx, st, sid, d, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) }, fn(a0 : DaemonCtx, a1 : WholeRuntimeState, a2 : AdminStreamState, a3 : station_whole::SessionFileStreamSpec) -> Unit { self.start_session_file_stream(a0, a1, a2, a3) })
+        },
+        fn() -> Unit {
+          self.on_role_session_tar_file_done(ctx, st, kind, sid, d)
+        },
+        fn(k : Int, s : Int64, done : host_shim::ShellDone) -> Unit {
+          st.sessions_host.handle_cold_restore_shell_done(ctx, k, s, done)
+        },
+      ) {
         return
       }
       // TCP port-forward completions (`tcp.open` / `tcp.write` / `tcp.read`).
