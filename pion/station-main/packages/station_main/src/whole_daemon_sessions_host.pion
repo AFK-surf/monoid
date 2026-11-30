@@ -3510,6 +3510,11 @@ pub struct WholeSessionsHostBridge {
   /// A stopped turn's process ending, by open generation (`own-process.ts` `#armStop` / `kill`): the `STOP_GRACE_MS`
   /// deadline of a first stop, then the `KILL_GRACE_MS` between `TERM` and `KILL`.
   pending_stop_kills : Map[Int, PendingHandshake]
+  /// Async teardown state for live hosted runners (`mb-agents.ts` `kill` + `own-process.ts` `dispose`), keyed by
+  /// `HostedProcess.n`. Keeps `runner_id` claimed until `exit` -> `done` -> `ended`/`closed` (or bounded grace).
+  active_disposes : Map[Int, RunnerDispose]
+  /// Bounded `TERM` -> `KILL` -> `done` -> `ended` deadlines for `active_disposes`, keyed by `HostedProcess.n`.
+  pending_dispose_timers : Map[Int, PendingHandshake]
   registered_runners : Map[String, RegisteredRunnerMeta]
   /// Profile-scoped shared Codex hosts (`host_key = profile_id`), 1:1 with Node `codex.ts`.
   codex_hosts : Map[String, CodexSharedHost]
@@ -3619,6 +3624,8 @@ pub fn WholeSessionsHostBridge::new(
     pending_runner_spawns: Map::new(),
     pending_handshakes: Map::new(),
     pending_stop_kills: Map::new(),
+    active_disposes: Map::new(),
+    pending_dispose_timers: Map::new(),
     registered_runners: Map::new(),
     codex_hosts: Map::new(),
     codex_draining_hosts: Map::new(),
@@ -7426,6 +7433,7 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
     self.db_writes_blocked = true
     self.phase = SessionsHostPhase::Stopped
     self.pending_stop_kills.clear()
+    self.clear_pending_disposes()
     let cids = self.mcp_state_writes_by_conn.keys()
     for i in 0..<cids.length() {
       let cid = cids[i]
@@ -8988,12 +8996,16 @@ pub fn classify_handover_abort(retiring : Bool, actors_closed : Bool, msg : Stri
 /// and the freeze lifted first, nothing partial is written, and then ONE coherent end — `FailedRetire` (`Stopped`,
 /// stop, runners kept) or `AbortedKeepServing` (`Ready`, serving on) — never `Ready` followed by a stop.
 fn WholeSessionsHostBridge::abort_handover(self : WholeSessionsHostBridge, ctx : DaemonCtx, msg : String) -> Unit {
-  ctx.finish_async_handover_result(self.unwind_handover(msg))
+  ctx.finish_async_handover_result(self.unwind_handover(msg, now_ms=host_shim::now_ms()))
 }
 
 /// The state side of `abort_handover`: thaw, lift the freeze, drop what was collected, and settle the phase for
 /// the one end chosen (returned for the daemon to act on).
-pub fn WholeSessionsHostBridge::unwind_handover(self : WholeSessionsHostBridge, msg : String) -> HandoverResult {
+pub fn WholeSessionsHostBridge::unwind_handover(
+  self : WholeSessionsHostBridge,
+  msg : String,
+  now_ms : Int64 = 0L,
+) -> HandoverResult {
   match self.bundle {
     Some(b) => {
       for i in 0..<self.ho_frozen_procs.length() {
@@ -9021,11 +9033,12 @@ pub fn WholeSessionsHostBridge::unwind_handover(self : WholeSessionsHostBridge, 
       self.phase = SessionsHostPhase::Ready
       // A handle closed during the freeze left its shared Codex host to the coordinator (`dispose` never stops one
       // while `handover_freezing`); serving on, nothing else will: stop every host left with nothing on it.
-      let _ = self.reclaim_idle_codex_hosts()
+      let _ = self.reclaim_idle_codex_hosts(now_ms=now_ms)
     }
     _ => {
       // Retiring: every runner is the next station's now; no stop of this one may end it.
       self.pending_stop_kills.clear()
+      self.clear_pending_disposes()
       self.phase = SessionsHostPhase::Stopped
     }
   }
@@ -9182,13 +9195,359 @@ pub fn WholeSessionsHostBridge::sweep_stop_kills(self : WholeSessionsHostBridge,
   ran
 }
 
-/// Stop every shared Codex host (`codex_hosts`, `codex_draining_hosts`) with nothing left on it
-/// (`codex_host_is_idle`) exactly as `dispose` of its last handle does: unclaimed, unregistered, `TERM`, `done`,
-/// forgotten. Returns how many were stopped.
-pub fn WholeSessionsHostBridge::reclaim_idle_codex_hosts(self : WholeSessionsHostBridge) -> Int {
+/// Bounded wait after `KILL` for the child `exit` frame (`mb-agents.ts:671`).
+pub let RUNNER_DISPOSE_KILL_WAIT_MS : Int64 = 1000L
+
+/// Bounded fallback wait after `done` for the runner socket EOF (`ended`/`closed`).
+pub let RUNNER_DISPOSE_END_WAIT_MS : Int64 = 1000L
+
+/// Async teardown state for one hosted runner process (`mb-agents.ts` `kill` + `own-process.ts` `dispose`).
+/// Keeps `runner_id` claimed in `claimed_runner_ids` and withholds the `dispose` reply until the child exits
+/// (`on_exit`), `done` is posted, and the runner unlinks its `.sock`/`.json` and closes (`on_ended`/`on_closed`,
+/// or bounded grace fallback), preventing a follow-up `node.open` from re-adopting a dying runner.
+pub struct RunnerDispose {
+  pub proc_n : Int
+  pub runner_id : String
+  pub mut child_exited : Bool
+  pub mut runner_ended : Bool
+  pub mut disposing : Bool
+  pub mut done_posted : Bool
+  pub mut settled : Bool
+  pub mut on_settled : Option[() -> Unit]
+}
+
+pub fn RunnerDispose::new(proc_n : Int, runner_id : String) -> RunnerDispose {
+  RunnerDispose::{
+    proc_n: proc_n,
+    runner_id: runner_id,
+    child_exited: false,
+    runner_ended: false,
+    disposing: false,
+    done_posted: false,
+    settled: false,
+    on_settled: None,
+  }
+}
+
+/// Register a newly attached `HostedProcess` so its exit/ended/dispose lifecycle stays tracked by `proc_n`.
+pub fn WholeSessionsHostBridge::track_runner_dispose(
+  self : WholeSessionsHostBridge,
+  proc_n : Int,
+  runner_id : String,
+) -> RunnerDispose {
+  let disp = RunnerDispose::new(proc_n, runner_id)
+  self.active_disposes.set(proc_n, disp)
+  disp
+}
+
+fn WholeSessionsHostBridge::runner_id_still_owned_by_other(
+  self : WholeSessionsHostBridge,
+  runner_id : String,
+  except_proc_n : Int,
+) -> Bool {
+  if runner_id.length() == 0 {
+    return false
+  }
+  let rkeys = self.registered_runners.keys()
+  for i in 0..<rkeys.length() {
+    match self.registered_runners.get(rkeys[i]) {
+      Some(rm) if rm.runner_id == runner_id && rm.proc_n != except_proc_n => return true
+      _ => ()
+    }
+  }
+  let ckeys = self.codex_hosts.keys()
+  for i in 0..<ckeys.length() {
+    match self.codex_hosts.get(ckeys[i]) {
+      Some(ch) if ch.runner_id == runner_id && ch.proc_n != except_proc_n => return true
+      _ => ()
+    }
+  }
+  let dkeys = self.codex_draining_hosts.keys()
+  for i in 0..<dkeys.length() {
+    match self.codex_draining_hosts.get(dkeys[i]) {
+      Some(ch) if ch.runner_id == runner_id && ch.proc_n != except_proc_n => return true
+      _ => ()
+    }
+  }
+  let akeys = self.active_disposes.keys()
+  for i in 0..<akeys.length() {
+    match self.active_disposes.get(akeys[i]) {
+      Some(ad) if ad.runner_id == runner_id && ad.proc_n != except_proc_n => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Idempotently finalize one runner teardown: cancel its dispose deadline, remove tracking, release
+/// `claimed_runner_ids` (if no newer `proc_n` owns the same `runner_id`), forget it in `AgentsHost`, and invoke
+/// its once-only settlement callback.
+fn WholeSessionsHostBridge::finish_runner_dispose(
+  self : WholeSessionsHostBridge,
+  disp : RunnerDispose,
+) -> Unit {
+  let _ = self.pending_dispose_timers.remove(disp.proc_n)
+  let _ = self.active_disposes.remove(disp.proc_n)
+  if disp.runner_id.length() > 0 && !self.runner_id_still_owned_by_other(disp.runner_id, disp.proc_n) {
+    let _ = self.claimed_runner_ids.remove(disp.runner_id)
+  }
+  match self.bundle {
+    Some(b) => b.agents.forget(disp.proc_n)
+    None => ()
+  }
+  if !disp.settled {
+    disp.settled = true
+    let cb_opt = disp.on_settled
+    disp.on_settled = None
+    match cb_opt {
+      Some(cb) => cb()
+      None => ()
+    }
+  }
+}
+
+fn WholeSessionsHostBridge::arm_dispose_end_wait(
+  self : WholeSessionsHostBridge,
+  disp : RunnerDispose,
+  now_ms : Int64,
+) -> Unit {
+  if disp.runner_ended || disp.settled {
+    self.finish_runner_dispose(disp)
+    return
+  }
+  // timer: bounded wait for runner socket EOF (`ended`/`closed`) after `done` (`mb-agents.ts` `kill`)
+  self.pending_dispose_timers.set(
+    disp.proc_n,
+    PendingHandshake::{
+      deadline_ms: now_ms + RUNNER_DISPOSE_END_WAIT_MS,
+      on_timeout: fn() -> Unit { self.finish_runner_dispose(disp) },
+    },
+  )
+}
+
+/// Begin async runner teardown (`mb-agents.ts` `kill`): `TERM` -> wait for `on_exit` (escalating to `KILL` after
+/// `KILL_GRACE_MS`) -> `done` -> wait for `on_ended`/`on_closed` (or bounded fallback) before releasing
+/// `claimed_runner_ids` and invoking `on_settled`.
+pub fn WholeSessionsHostBridge::dispose_hosted_runner(
+  self : WholeSessionsHostBridge,
+  proc_n : Int,
+  runner_id : String,
+  now_ms : Int64,
+  on_settled : () -> Unit,
+) -> Unit {
   let b = match self.bundle {
     Some(bundle) => bundle
-    None => return 0
+    None => {
+      if runner_id.length() > 0 && !self.runner_id_still_owned_by_other(runner_id, proc_n) {
+        let _ = self.claimed_runner_ids.remove(runner_id)
+      }
+      on_settled()
+      return
+    }
+  }
+  let disp = match self.active_disposes.get(proc_n) {
+    Some(d) => d
+    None => {
+      if !b.agents.sessions.contains(proc_n) {
+        if runner_id.length() > 0 && !self.runner_id_still_owned_by_other(runner_id, proc_n) {
+          let _ = self.claimed_runner_ids.remove(runner_id)
+        }
+        on_settled()
+        return
+      }
+      self.track_runner_dispose(proc_n, runner_id)
+    }
+  }
+  if disp.settled {
+    on_settled()
+    return
+  }
+  if disp.runner_ended {
+    disp.on_settled = Some(on_settled)
+    self.finish_runner_dispose(disp)
+    return
+  }
+  if disp.disposing {
+    let prev = disp.on_settled
+    disp.on_settled = Some(fn() -> Unit {
+      match prev {
+        Some(p) => p()
+        None => ()
+      }
+      on_settled()
+    })
+    return
+  }
+  disp.disposing = true
+  disp.on_settled = Some(on_settled)
+  if self.phase is SessionsHostPhase::Stopped {
+    self.finish_runner_dispose(disp)
+    return
+  }
+  if disp.child_exited {
+    if !disp.done_posted {
+      disp.done_posted = true
+      if !b.agents.post_done(disp.proc_n) {
+        self.finish_runner_dispose(disp)
+        return
+      }
+    }
+    self.arm_dispose_end_wait(disp, now_ms)
+    return
+  }
+  if !b.agents.post_signal(disp.proc_n, RUNNER_SIGNAL_TERM) {
+    self.finish_runner_dispose(disp)
+    return
+  }
+  // timer: a disposed process has KILL_GRACE_MS after TERM to exit before KILL (`mb-agents.ts` `kill`)
+  self.pending_dispose_timers.set(
+    disp.proc_n,
+    PendingHandshake::{
+      deadline_ms: now_ms + station_drivers::KILL_GRACE_MS,
+      on_timeout: fn() -> Unit {
+        if disp.child_exited || disp.runner_ended || disp.settled {
+          return
+        }
+        if !b.agents.post_signal(disp.proc_n, RUNNER_SIGNAL_KILL) {
+          self.finish_runner_dispose(disp)
+          return
+        }
+        let kill_at = now_ms + station_drivers::KILL_GRACE_MS
+        // timer: bounded wait for exit after SIGKILL before sending done (`mb-agents.ts` `kill`)
+        self.pending_dispose_timers.set(
+          disp.proc_n,
+          PendingHandshake::{
+            deadline_ms: kill_at + RUNNER_DISPOSE_KILL_WAIT_MS,
+            on_timeout: fn() -> Unit {
+              if disp.runner_ended || disp.settled {
+                return
+              }
+              if !disp.done_posted {
+                disp.done_posted = true
+                if !b.agents.post_done(disp.proc_n) {
+                  self.finish_runner_dispose(disp)
+                  return
+                }
+              }
+              self.arm_dispose_end_wait(disp, kill_at + RUNNER_DISPOSE_KILL_WAIT_MS)
+            },
+          },
+        )
+      },
+    },
+  )
+}
+
+/// Called from `HostedProcessCallbacks::on_exit`: marks the child exited, sends `done` once (so the runner unlinks
+/// `.out`/`.err`/`.sock`/`.json` and exits instead of lingering), and keeps `claimed_runner_ids` until `on_ended`
+/// or the bounded end-wait fallback.
+pub fn WholeSessionsHostBridge::on_runner_dispose_exit(
+  self : WholeSessionsHostBridge,
+  proc_n : Int,
+  now_ms : Int64,
+) -> Unit {
+  let disp = match self.active_disposes.get(proc_n) {
+    Some(d) => d
+    None => return
+  }
+  disp.child_exited = true
+  let _ = self.pending_dispose_timers.remove(proc_n)
+  if self.handover_freezing && !disp.disposing {
+    return
+  }
+  if !disp.done_posted {
+    disp.done_posted = true
+    match self.bundle {
+      Some(b) => {
+        if !b.agents.post_done(proc_n) {
+          self.finish_runner_dispose(disp)
+          return
+        }
+      }
+      None => {
+        self.finish_runner_dispose(disp)
+        return
+      }
+    }
+  }
+  self.arm_dispose_end_wait(disp, now_ms)
+}
+
+/// Called from `HostedProcessCallbacks::on_ended`, `on_closed`, or `on_left`: marks the runner socket gone,
+/// releases `claimed_runner_ids`, and settles any awaiting `dispose`.
+pub fn WholeSessionsHostBridge::on_runner_dispose_ended(
+  self : WholeSessionsHostBridge,
+  proc_n : Int,
+) -> Unit {
+  let disp = match self.active_disposes.get(proc_n) {
+    Some(d) => d
+    None => return
+  }
+  disp.child_exited = true
+  disp.runner_ended = true
+  self.finish_runner_dispose(disp)
+}
+
+/// Run due dispose deadlines (`pending_dispose_timers`). Suppressed only once `Stopped`: handles disposed during a
+/// handover freeze take `detach_process` and never enter this table, while handles already disposing beforehand must
+/// settle so `actor.snapshot` never deadlocks. Returns how many ran.
+pub fn WholeSessionsHostBridge::sweep_dispose_timers(self : WholeSessionsHostBridge, now_ms : Int64) -> Int {
+  if self.phase is SessionsHostPhase::Stopped {
+    return 0
+  }
+  let mut ran = 0
+  let keys = self.pending_dispose_timers.keys()
+  for i in 0..<keys.length() {
+    match self.pending_dispose_timers.get(keys[i]) {
+      Some(dt) if now_ms >= dt.deadline_ms => {
+        let _ = self.pending_dispose_timers.remove(keys[i])
+        (dt.on_timeout)()
+        ran = ran + 1
+      }
+      _ => ()
+    }
+  }
+  ran
+}
+
+/// Drop all pending dispose deadlines and settle any awaiting dispose callbacks without sending signals (`Stopped`,
+/// `shutdown`, `trigger_fail_stop`, `FailedRetire`, `finalize_handover_after_worker_exit`).
+pub fn WholeSessionsHostBridge::clear_pending_disposes(self : WholeSessionsHostBridge) -> Unit {
+  self.pending_dispose_timers.clear()
+  let keys = self.active_disposes.keys()
+  let to_settle : Array[() -> Unit] = []
+  for i in 0..<keys.length() {
+    match self.active_disposes.get(keys[i]) {
+      Some(disp) => {
+        if !disp.settled {
+          disp.settled = true
+          match disp.on_settled {
+            Some(cb) => {
+              disp.on_settled = None
+              to_settle.push(cb)
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  self.active_disposes.clear()
+  for i in 0..<to_settle.length() {
+    (to_settle[i])()
+  }
+}
+
+/// Stop every shared Codex host (`codex_hosts`, `codex_draining_hosts`) with nothing left on it
+/// (`codex_host_is_idle`) through `dispose_hosted_runner`: unregistered immediately, `TERM` -> `exit` -> `done` ->
+/// `ended` while keeping `runner_id` claimed until the runner exits. Returns how many were stopped.
+pub fn WholeSessionsHostBridge::reclaim_idle_codex_hosts(
+  self : WholeSessionsHostBridge,
+  now_ms : Int64 = 0L,
+) -> Int {
+  if self.bundle is None {
+    return 0
   }
   let idle : Array[CodexSharedHost] = []
   let seen_procs : Map[Int, Bool] = Map::new()
@@ -9214,7 +9573,6 @@ pub fn WholeSessionsHostBridge::reclaim_idle_codex_hosts(self : WholeSessionsHos
   }
   for i in 0..<idle.length() {
     let host = idle[i]
-    let _ = self.claimed_runner_ids.remove(host.runner_id)
     match self.codex_draining_hosts.get(host.runner_id) {
       Some(cur) if cur.proc_n == host.proc_n => {
         let _ = self.codex_draining_hosts.remove(host.runner_id)
@@ -9227,9 +9585,7 @@ pub fn WholeSessionsHostBridge::reclaim_idle_codex_hosts(self : WholeSessionsHos
       }
       _ => ()
     }
-    let _ = b.agents.post_signal(host.proc_n, RUNNER_SIGNAL_TERM)
-    let _ = b.agents.post_done(host.proc_n)
-    b.agents.forget(host.proc_n)
+    self.dispose_hosted_runner(host.proc_n, host.runner_id, now_ms, fn() -> Unit { () })
   }
   idle.length()
 }
@@ -9350,6 +9706,7 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
 ) -> Unit {
   // The runners are handed to the next station whatever this ends in: no stop of this one may end them.
   self.pending_stop_kills.clear()
+  self.clear_pending_disposes()
   if !can_finalize_handover_write(self.ho_worker_exited_confirmed) {
     self.handover_freezing = false
     self.phase = SessionsHostPhase::Stopped
@@ -9453,6 +9810,10 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
     _ => return Err(station_sessions_host::RpcError::simple("actor unavailable after runner ready"))
   }
   let open_gen = self.alloc_open_generation()
+  let tracked_runner_id = match register_meta {
+    Some((_, _, _, _, _, rid, _)) => rid
+    None => ""
+  }
   let mut is_busy = false
   let mut disposed = false
   let mut req_seq = 0
@@ -9711,35 +10072,27 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       is_busy = false
       fail_handshake("runner exited during handshake")
       clear_stop()
-      match self.registered_runners.get(actor_key) {
-        Some(rm) if rm.proc_n == proc_n_ref[0] => {
-          let _ = self.claimed_runner_ids.remove(rm.runner_id)
-        }
-        _ => ()
-      }
       let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc_n_ref[0])
+      self.on_runner_dispose_exit(proc_n_ref[0], host_shim::now_ms())
       done()
     },
     on_closed: fn(_stderr : String, done : () -> Unit) -> Unit {
       is_busy = false
       fail_handshake("runner closed during handshake")
       clear_stop()
-      match self.registered_runners.get(actor_key) {
-        Some(rm) if rm.proc_n == proc_n_ref[0] => {
-          let _ = self.claimed_runner_ids.remove(rm.runner_id)
-        }
-        _ => ()
-      }
       let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc_n_ref[0])
+      self.on_runner_dispose_ended(proc_n_ref[0])
       done()
     },
     on_left: fn() -> Unit {
       is_busy = false
       clear_stop()
+      self.on_runner_dispose_ended(proc_n_ref[0])
     },
     on_ended: fn() -> Unit {
       is_busy = false
       clear_stop()
+      self.on_runner_dispose_ended(proc_n_ref[0])
     },
   }
   let router_opt = if is_codex {
@@ -9752,6 +10105,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   if !b.agents.attach(proc) {
     return Err(station_sessions_host::RpcError::simple("agents.attach failed for " + actor_key))
   }
+  let _ = self.track_runner_dispose(proc.n, tracked_runner_id)
   if is_codex {
     if !needs_handshake && active_rsid.length() > 0 {
       let codex_live = match init_live {
@@ -9759,10 +10113,12 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
         _ => base_codec::json_obj([("open", base_codec::json_arr([])), ("phase", base_codec::json_null())])
       }
       if !b.agents.post_codex_thread(proc.n, active_rsid, codex_live, routed=true) {
+        let _ = self.active_disposes.remove(proc.n)
         b.agents.forget(proc.n)
         return Err(station_sessions_host::RpcError::simple("agents.post_codex_thread failed for codex " + actor_key))
       }
       if !b.agents.post_route(proc.n, true, Some(active_rsid)) {
+        let _ = self.active_disposes.remove(proc.n)
         b.agents.forget(proc.n)
         return Err(station_sessions_host::RpcError::simple("agents.post_route failed for codex " + actor_key))
       }
@@ -9773,6 +10129,7 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   if needs_handshake {
     let init_frame = if is_codex { build_codex_init_frame() } else { build_acp_init_frame() }
     if !b.agents.post_write(proc.n, init_frame) {
+      let _ = self.active_disposes.remove(proc.n)
       b.agents.forget(proc.n)
       return Err(station_sessions_host::RpcError::simple("agents.post_write failed on handshake initialize"))
     }
@@ -9797,20 +10154,14 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       fail_handshake("actor closed")
       clear_stop()
       if self.handover_freezing {
+        let _ = self.pending_dispose_timers.remove(proc.n)
+        let _ = self.active_disposes.remove(proc.n)
         b.agents.detach_process(proc)
+        done(Ok(()))
       } else {
-        match self.registered_runners.get(actor_key) {
-          Some(rm) if rm.proc_n == proc.n => {
-            let _ = self.claimed_runner_ids.remove(rm.runner_id)
-          }
-          _ => ()
-        }
         let _ = remove_runner_if_proc_n_matches(self.registered_runners, actor_key, proc.n)
-        let _ = b.agents.post_signal(proc.n, RUNNER_SIGNAL_TERM)
-        let _ = b.agents.post_done(proc.n)
-        b.agents.forget(proc.n)
+        self.dispose_hosted_runner(proc.n, tracked_runner_id, host_shim::now_ms(), fn() -> Unit { done(Ok(())) })
       }
-      done(Ok(()))
     },
     call_method: fn(
       method : String,
@@ -10013,11 +10364,16 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       Err(_) => ()
     }
   }
+  let open_profile = match register_meta {
+    Some((profile_id, _, _, _, _, _, _)) if profile_id.length() > 0 => base_codec::json_str(profile_id)
+    _ => base_codec::json_null()
+  }
   Ok(
     base_codec::json_obj([
       ("handle", base_codec::json_int(h)),
       ("generation", base_codec::json_int(open_gen)),
       ("runtime", base_codec::json_str(runtime_str)),
+      ("profile", open_profile),
     ]),
   )
 }
@@ -10431,6 +10787,12 @@ pub fn WholeSessionsHostBridge::on_tick(
       }
     }
     _ => ()
+  }
+  // Sweep due dispose deadlines even during `handover_freezing` (handles disposed during freeze take
+  // `detach_process` and never enter `pending_dispose_timers`, while pre-freeze disposes must settle so
+  // `actor.snapshot` never deadlocks); suppressed once `Stopped`.
+  if !(self.phase is SessionsHostPhase::Stopped) {
+    let _ = self.sweep_dispose_timers(now_ms)
   }
   // Never kill in-flight spawns/handshakes or end a stopped turn's process while `handover_freezing == true` or once
   // `Stopped` (a `FailedRetire` leaves every runner to the next station): during `HandoverDrainingSpawns`,
@@ -12244,6 +12606,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host(
     fresh_init=fresh_init,
     self_pgid=station_sys::getpgrp(),
     spawned_runner_os_start=spawned_runner_os_start,
+    now_fn=Some(host_shim::now_ms),
   )
 }
 
@@ -12269,6 +12632,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
   fresh_init : Bool = false,
   self_pgid : Int = 0,
   spawned_runner_os_start : Option[Int64] = None,
+  now_fn : Option[() -> Int64] = None,
 ) -> Result[CodexSharedHost, station_sessions_host::RpcError] {
   let b = match self.bundle {
     Some(bundle) => bundle
@@ -12528,7 +12892,6 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
       fail_host_init("codex app-server exited")
       match host_ref[0] {
         Some(h) => {
-          let _ = self.claimed_runner_ids.remove(h.runner_id)
           if h.draining {
             let _ = self.codex_draining_hosts.remove(h.runner_id)
           } else {
@@ -12539,6 +12902,11 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               _ => ()
             }
           }
+          let exit_now = match now_fn {
+            Some(f) => f()
+            None => wall_fn()
+          }
+          self.on_runner_dispose_exit(h.proc_n, exit_now)
         }
         None => ()
       }
@@ -12548,7 +12916,6 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
       fail_host_init("codex app-server socket closed")
       match host_ref[0] {
         Some(h) => {
-          let _ = self.claimed_runner_ids.remove(h.runner_id)
           if h.draining {
             let _ = self.codex_draining_hosts.remove(h.runner_id)
           } else {
@@ -12559,13 +12926,24 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               _ => ()
             }
           }
+          self.on_runner_dispose_ended(h.proc_n)
         }
         None => ()
       }
       done()
     },
-    on_left: fn() -> Unit { () },
-    on_ended: fn() -> Unit { () },
+    on_left: fn() -> Unit {
+      match host_ref[0] {
+        Some(h) => self.on_runner_dispose_ended(h.proc_n)
+        None => ()
+      }
+    },
+    on_ended: fn() -> Unit {
+      match host_ref[0] {
+        Some(h) => self.on_runner_dispose_ended(h.proc_n)
+        None => ()
+      }
+    },
   }
   // Carry initial `keep` inside the `attach` frame itself (even when `keep == 0`), so the worker sets `h.keep`
   // BEFORE starting socket I/O and the very first runner ACK (e.g. from an early stderr line) always includes `"keep"`.
@@ -12573,6 +12951,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
   if !b.agents.attach(proc) {
     return Err(station_sessions_host::RpcError::simple("agents.attach failed for codex host " + host_key))
   }
+  let _ = self.track_runner_dispose(proc.n, runner_id)
   let host = CodexSharedHost::{
     host_key: host_key,
     profile_id: profile_id,
@@ -12609,6 +12988,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
     host.init_rpc_id = init_id.to_string()
     let init_frame = build_codex_init_frame_with_id(init_id)
     if !b.agents.post_write(proc.n, init_frame) {
+      let _ = self.active_disposes.remove(proc.n)
       b.agents.forget(proc.n)
       return Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex host initialize"))
     }
@@ -12954,7 +13334,6 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
         // Shared Codex host stays alive while any other handle is mounted (including concurrent WaitInit waiters),
         // has a mounted thread, or has a pending thread open; terminate ONLY when the last one is gone.
         if host.mounted_generations.length() == 0 && host.threads.length() == 0 && host.pending_thread_opens.length() == 0 {
-          let _ = self.claimed_runner_ids.remove(host.runner_id)
           if host.draining {
             let _ = self.codex_draining_hosts.remove(host.runner_id)
           } else {
@@ -12965,9 +13344,8 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
               _ => ()
             }
           }
-          let _ = b.agents.post_signal(host.proc_n, RUNNER_SIGNAL_TERM)
-          let _ = b.agents.post_done(host.proc_n)
-          b.agents.forget(host.proc_n)
+          self.dispose_hosted_runner(host.proc_n, host.runner_id, now_fn(), fn() -> Unit { done(Ok(())) })
+          return
         }
       }
       done(Ok(()))
@@ -13045,6 +13423,11 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     },
   }
   let h = b.actors.alloc_handle(actor, sess)
+  let open_profile = if host.profile_id.length() > 0 {
+    base_codec::json_str(host.profile_id)
+  } else {
+    base_codec::json_null()
+  }
   Ok(
     base_codec::json_obj([
       ("handle", base_codec::json_int(h)),
@@ -13053,6 +13436,7 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
       // on both routed batches and compensating `turnEnded` events.
       ("generation", base_codec::json_int(entry.generation)),
       ("runtime", base_codec::json_str("codex")),
+      ("profile", open_profile),
       ("id", base_codec::json_str(entry.thread_id)),
       ("proc", base_codec::json_int(host.proc_n)),
       ("routed", base_codec::json_bool(true)),
@@ -13104,6 +13488,7 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.remote_task_lanes.clear()
   self.pending_handshakes.clear()
   self.pending_stop_kills.clear()
+  self.clear_pending_disposes()
   // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!
   let self_pgid = station_sys::getpgrp()
   let all_runners : Map[String, RegisteredRunnerMeta] = Map::new()

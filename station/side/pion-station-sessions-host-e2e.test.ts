@@ -788,6 +788,16 @@ rl.on("line", async (line) => {
 
     const afterTurnStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
     assert.equal(afterTurnStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey2] ?? 0, k2Before, "unrelated session 2 must still never be woken");
+    // Regression guard: `node.open` must return `"profile"` so Turn 1 -> NO_STATE_TURN -> nudge -> STEER_WAIT_TURN
+    // all reuse the SAME warm runner without spurious stale-profile disposes!
+    assert.equal(
+      s1.stderr().includes("ending the process from before the session was changed"),
+      false,
+      `warm runner must not be spuriously disposed between turns; stderr:\n${s1.stderr()}`,
+    );
+    const mockClaudeLog = readFileSync(join(data, "mock-claude.log"), "utf8");
+    const mockStarts = (mockClaudeLog.match(/start argv=/g) ?? []).length;
+    assert.equal(mockStarts, 1, `expected single warm mock-claude process across all turns, got ${mockStarts}; log:\n${mockClaudeLog}`);
 
     // 3. `/mcp` real wiring: `chat_list`, `chat_state` (refuses when no active turn!), `#jobs` start/log/list/stop,
     //    and cross-workspace `job_log`/`job_stop` authorization denial!
