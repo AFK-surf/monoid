@@ -1,4 +1,4 @@
-// Per-member Git commit identity and isolated GitHub CLI credentials as a part of the station (parts.ts):
+// Per-member Git commit identity as a part of the station (parts.ts):
 // exposes the `git_identity` MCP tool for agents and `/git-identities` admin API routes for clients,
 // refreshing live sessions when a member's binding changes.
 import { Effect, Layer } from "effect";
@@ -12,7 +12,6 @@ import {
   normalizeMemberEmail,
   resolveSessionGitIdentity,
   setGitIdentity,
-  syncMemberGitIdentity,
 } from "../ops/git-identity.ts";
 import { Agents } from "../sessions/agents.ts";
 import { Parts, Paths } from "../services.ts";
@@ -27,19 +26,15 @@ export type GitIdentityDeps = {
 export const GIT_IDENTITY = {
   name: "git_identity",
   description:
-    "Manage per-member Git author and isolated gh CLI (GH_CONFIG_DIR) on this station (status/set/sync/clear; see skill stillfail-login).",
+    "Manage per-member Git commit user.name/user.email on this station (status/set/clear). For GitHub pushes, sign in one dedicated bot/machine GitHub account on the station instead of personal tokens.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["status", "set", "sync", "clear"], description: "Default: status." },
+      action: { type: "string", enum: ["status", "set", "clear"], description: "Default: status." },
       email: { type: "string", description: "Member email (default: chat starter)." },
       all: { type: "boolean", description: "status: list all." },
       gitName: { type: "string", description: "set: user.name." },
       gitEmail: { type: "string", description: "set: user.email." },
-      githubLogin: { type: "string", description: "set: GitHub login." },
-      githubHost: { type: "string", description: "set/sync: host (default github.com)." },
-      overwrite: { type: "boolean", description: "sync: overwrite custom author." },
-      logout: { type: "boolean", description: "clear: remove GH_CONFIG_DIR." },
     },
     additionalProperties: false,
   },
@@ -77,10 +72,8 @@ export function gitIdentityTools(deps: GitIdentityDeps): Tool[] {
               active: active !== null,
               note:
                 active === null
-                  ? "No per-member Git identity or isolated gh login configured yet; sessions fall back to the station's default git/gh config. Use login {command: \"gh auth login --web -h github.com --insecure-storage\", member: true} or git_identity {action: \"set\", ...} to bind this member."
-                  : status.ghSignedIn
-                    ? "Active: sessions for this member automatically use their Git user.name/user.email and isolated GH_CONFIG_DIR."
-                    : "Git commit author is active, but no isolated gh login is signed in yet; HTTPS push / gh CLI still use the station default until login {command: \"gh auth login --web -h github.com --insecure-storage\", member: true} is completed.",
+                  ? "No per-member Git commit identity configured yet; sessions fall back to the station's default git config. Use git_identity {action: \"set\", gitName, gitEmail} to set this member's commit author."
+                  : "Active: sessions and local jobs for this member automatically inject their Git user.name/user.email via GIT_CONFIG_*.",
             },
             null,
             2,
@@ -92,26 +85,15 @@ export function gitIdentityTools(deps: GitIdentityDeps): Tool[] {
             email,
             ...(typeof args.gitName === "string" ? { gitName: args.gitName } : {}),
             ...(typeof args.gitEmail === "string" ? { gitEmail: args.gitEmail } : {}),
-            ...(typeof args.githubLogin === "string" ? { githubLogin: args.githubLogin } : {}),
-            ...(typeof args.githubHost === "string" ? { githubHost: args.githubHost } : {}),
           });
           deps.onChanged(email);
           return JSON.stringify({ updated: await memberGitStatus(deps.data, saved.email, saved) }, null, 2);
         }
-        if (action === "sync") {
-          const email = targetEmail(session, args.email);
-          const synced = await syncMemberGitIdentity(deps.data, email, {
-            ...(typeof args.githubHost === "string" ? { host: args.githubHost } : {}),
-            overwrite: args.overwrite === true,
-          });
-          deps.onChanged(email);
-          return JSON.stringify({ synced: await memberGitStatus(deps.data, synced.email, synced) }, null, 2);
-        }
         if (action === "clear") {
           const email = targetEmail(session, args.email);
-          const removed = await deleteGitIdentity(deps.data, email, { logout: args.logout === true });
+          const removed = await deleteGitIdentity(deps.data, email);
           if (removed) deps.onChanged(email);
-          return JSON.stringify({ email, removed, logout: args.logout === true }, null, 2);
+          return JSON.stringify({ email, removed }, null, 2);
         }
         throw new Error(`unknown action: ${action}`);
       },
@@ -153,30 +135,9 @@ export function gitIdentityRoutes(data: string, onChanged: (email: string) => vo
             email: target,
             ...(body.gitName !== undefined ? { gitName: typeof body.gitName === "string" ? body.gitName : null } : {}),
             ...(body.gitEmail !== undefined ? { gitEmail: typeof body.gitEmail === "string" ? body.gitEmail : null } : {}),
-            ...(body.githubLogin !== undefined ? { githubLogin: typeof body.githubLogin === "string" ? body.githubLogin : null } : {}),
-            ...(body.githubHost !== undefined ? { githubHost: typeof body.githubHost === "string" ? body.githubHost : null } : {}),
           });
           onChanged(target);
           return ok({ member: await memberGitStatus(data, target, saved) });
-        } catch (e) {
-          return error(400, (e as Error).message);
-        }
-      },
-    },
-    {
-      method: "POST",
-      pattern: /^\/git-identities\/+sync\/*$/,
-      handle: async (r) => {
-        const body = input(r);
-        const target = resolveTarget(r, body.email);
-        if (typeof target !== "string") return target;
-        try {
-          const synced = await syncMemberGitIdentity(data, target, {
-            ...(typeof body.githubHost === "string" ? { host: body.githubHost } : {}),
-            overwrite: body.overwrite === true,
-          });
-          onChanged(target);
-          return ok({ member: await memberGitStatus(data, target, synced) });
         } catch (e) {
           return error(400, (e as Error).message);
         }
@@ -188,10 +149,9 @@ export function gitIdentityRoutes(data: string, onChanged: (email: string) => vo
       handle: async (r) => {
         const target = resolveTarget(r, param(r, "email"));
         if (typeof target !== "string") return target;
-        const logout = param(r, "logout") === "1" || param(r, "logout") === "true";
-        const removed = await deleteGitIdentity(data, target, { logout });
+        const removed = await deleteGitIdentity(data, target);
         if (removed) onChanged(target);
-        return ok({ email: target, removed, logout });
+        return ok({ email: target, removed });
       },
     },
   ];

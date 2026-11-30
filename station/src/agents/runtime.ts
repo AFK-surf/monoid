@@ -100,7 +100,7 @@ export type OpenOptions = {
   /// Called during takeover (`adopt`) after each completed step so the launcher resets its takeover deadline when a
   /// heavily loaded machine slows recovery down without hanging.
   taking?: () => void;
-  /// Per-member Git commit identity and isolated GH_CONFIG_DIR resolved for this chat's starter.
+  /// Per-member Git commit identity resolved for this chat's starter.
   gitIdentity?: SessionGitIdentity | null;
 };
 

@@ -43,9 +43,9 @@ const PARTS_GIVE = 17;
 // TOTAL raised to 66,000 (2026-11-29) for password_use, password_run, and password_cancel: third-party
 // password-manager tools kept separate from the built-in vault (non-CORE, non-PRIORITY, deferred by Claude Code
 // and routed through station_tool by agy so CORE_TOTAL is unchanged).
-// TOTAL raised to 67,000 for git_identity and login.member: per-member Git author and isolated GH_CONFIG_DIR
-// management on shared stations (non-CORE, non-PRIORITY, deferred by Claude Code and routed through station_tool
-// by agy so CORE_TOTAL is unchanged).
+// TOTAL raised to 67,000 for git_identity: per-member Git commit user.name/user.email management on shared
+// stations (non-CORE, non-PRIORITY, deferred by Claude Code and routed through station_tool by agy so
+// CORE_TOTAL is unchanged).
 // TOOLS_WEIGHT_TABLE=1 prints every tool's.
 const TOTAL = 67_000;
 const CORE_TOTAL = 14_200;

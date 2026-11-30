@@ -1,6 +1,6 @@
-// Tests for per-member Git identity env injection and Codex thread config isolation.
+// Tests for per-member Git commit identity env injection and Codex thread config isolation.
 
-test "git_identity: normalize email, host, and member_gh_dir" {
+test "git_identity: normalize email" {
   match normalize_member_email("  Alice@Example.COM ") {
     Some(e) => {
       if e != "alice@example.com" {
@@ -13,89 +13,89 @@ test "git_identity: normalize email, host, and member_gh_dir" {
     Some(_) => abort("slack ref must not normalize as email")
     None => ()
   }
-  if normalize_github_host("  GHE.Example.com ") != "ghe.example.com" {
-    abort("expected normalized host")
-  }
-  if normalize_github_host("bad host") != "github.com" {
-    abort("invalid host must fall back to github.com")
-  }
-  let dir = member_gh_dir("/data/station", "/", "Alice@Example.com")
-  if dir != "/data/station/gh-users/ff8d9819fc0e12bf" {
-    abort("unexpected member_gh_dir: " + dir)
-  }
 }
 
-test "git_identity: apply_git_identity_env sets GIT_CONFIG_* and scrubs GH_TOKEN" {
+test "git_identity: apply_git_identity_env sets GIT_CONFIG_* without touching GH_TOKEN" {
   let id = SessionGitIdentity::{
     email: "alice@example.com",
     git_name: Some("Alice Dev"),
     git_email: Some("alice@example.com"),
-    github_host: "github.com",
-    gh_config_dir: "/data/station/gh-users/ff8d9819fc0e12bf",
-    gh_signed_in: true,
   }
   let base : Array[(String, String)] = [
-    ("GH_TOKEN", "leaked-global"),
+    ("GH_TOKEN", "station-bot-token"),
     ("GIT_AUTHOR_NAME", "Old"),
+    ("GIT_COMMITTER_EMAIL", "old@example.com"),
     ("GIT_CONFIG_COUNT", "1"),
     ("GIT_CONFIG_KEY_0", "core.autocrlf"),
     ("GIT_CONFIG_VALUE_0", "false"),
   ]
   let out = apply_git_identity_env(base, Some(id))
   match env_get(out, "GH_TOKEN") {
-    Some(_) => abort("GH_TOKEN should be scrubbed")
+    Some(v) => if v != "station-bot-token" { abort("GH_TOKEN must stay untouched") }
+    None => abort("GH_TOKEN must not be scrubbed")
+  }
+  match env_get(out, "GH_CONFIG_DIR") {
+    Some(_) => abort("GH_CONFIG_DIR must not be injected")
     None => ()
   }
   match env_get(out, "GIT_AUTHOR_NAME") {
     Some(_) => abort("GIT_AUTHOR_NAME should be scrubbed")
     None => ()
   }
-  match env_get(out, "GH_CONFIG_DIR") {
-    Some(v) => if v != "/data/station/gh-users/ff8d9819fc0e12bf" { abort("bad GH_CONFIG_DIR") }
-    None => abort("missing GH_CONFIG_DIR")
+  match env_get(out, "GIT_COMMITTER_EMAIL") {
+    Some(_) => abort("GIT_COMMITTER_EMAIL should be scrubbed")
+    None => ()
   }
   match env_get(out, "GIT_CONFIG_COUNT") {
-    Some(v) => if v != "5" { abort("expected GIT_CONFIG_COUNT=5, got " + v) }
+    Some(v) => if v != "3" { abort("expected GIT_CONFIG_COUNT=3, got " + v) }
     None => abort("missing GIT_CONFIG_COUNT")
   }
   match env_get(out, "GIT_CONFIG_KEY_1") {
     Some(v) => if v != "user.name" { abort("expected user.name at index 1") }
     None => abort("missing GIT_CONFIG_KEY_1")
   }
-  match env_get(out, "GIT_CONFIG_VALUE_4") {
-    Some(v) => if v != "!gh auth git-credential" { abort("expected gh credential helper at index 4") }
-    None => abort("missing GIT_CONFIG_VALUE_4")
+  match env_get(out, "GIT_CONFIG_VALUE_2") {
+    Some(v) => if v != "alice@example.com" { abort("expected user.email at index 2") }
+    None => abort("missing GIT_CONFIG_VALUE_2")
   }
 }
 
-test "git_identity: codex thread config isolates per-member shell_environment_policy" {
+test "git_identity: codex thread config and kiro launch inject commit identity only" {
+  let id = SessionGitIdentity::{
+    email: "alice@example.com",
+    git_name: Some("Alice Dev"),
+    git_email: Some("alice@example.com"),
+  }
   let profile = Profile::default("p-codex", Some(RuntimeKind::Codex), "/data/homes/p-codex")
-  let mut opts = OpenOptions::new(
-    "chat:alice",
-    profile,
-    "/ws/alice",
-    "http://127.0.0.1:9000/mcp",
-    "tok-1",
-    "/home/user",
-    fn(_p) { false },
-    fn() { "00000000-0000-4000-8000-000000000001" },
-  )
-  opts = OpenOptions::{
-    ..opts,
-    git_identity: Some(SessionGitIdentity::{
-      email: "alice@example.com",
-      git_name: Some("Alice Codex"),
-      git_email: Some("alice@example.com"),
-      github_host: "github.com",
-      gh_config_dir: "/data/station/gh-users/ff8d9819fc0e12bf",
-      gh_signed_in: true,
-    }),
+  let opts = OpenOptions::{
+    ..OpenOptions::new(
+      "chat:alice",
+      profile,
+      "/ws/alice",
+      "http://127.0.0.1:9000/mcp",
+      "tok-1",
+      "/home/user",
+      fn(_p) { false },
+      fn() { "00000000-0000-4000-8000-000000000001" },
+    ),
+    git_identity: Some(id),
   }
   let cfg = codex_thread_config_json(opts)
-  if !cfg.contains("shell_environment_policy.set.GH_CONFIG_DIR") {
-    abort("codex config missing GH_CONFIG_DIR: " + cfg)
+  if cfg.contains("GH_CONFIG_DIR") || cfg.contains("credential.") {
+    abort("codex config must not inject GH_CONFIG_DIR or credential helpers: " + cfg)
   }
-  if !cfg.contains("Alice Codex") {
-    abort("codex config missing Alice Codex: " + cfg)
+  if !cfg.contains("Alice Dev") || !cfg.contains("shell_environment_policy.set.GIT_CONFIG_COUNT") {
+    abort("codex config missing commit identity: " + cfg)
+  }
+
+  let kprofile = Profile::default("p-kiro", Some(RuntimeKind::Kiro), "/data/homes/p-kiro")
+  let kopts = OpenOptions::{ ..opts, profile: kprofile }
+  let klaunch = match build_kiro_launch(kopts) {
+    Ok(s) => s
+    Err(e) => abort("kiro launch failed: " + e)
+  }
+  match env_get(klaunch.env, "GIT_CONFIG_VALUE_0") {
+    Some(v) => if v != "Alice Dev" { abort("kiro missing git user.name") }
+    None => abort("kiro missing GIT_CONFIG_VALUE_0")
   }
 }

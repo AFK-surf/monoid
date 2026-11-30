@@ -10,7 +10,6 @@ import { Browser } from "../browser/service.ts";
 import { Refused } from "../mesh/bus.ts";
 import { nameOf, peerNamed } from "../mesh/peer-http.ts";
 import { log } from "../ops/log.ts";
-import { syncMemberGitIdentity } from "../ops/git-identity.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender } from "../sessions/messages.ts";
 import { ControlPlane, Events, Parts, Paths, Peers, Readers, ScreenRegistry, Store } from "../services.ts";
@@ -97,11 +96,6 @@ export const LoginsLive = Layer.effectDiscard(
       }),
       // Told: the agent that started it, and each that posted its card (one may post a card for a login under way).
       logins.onEnded((login, starter) => {
-        if (login.state === "done" && login.member && login.name === "gh") {
-          void syncMemberGitIdentity(data, login.member)
-            .catch((error) => log.warn("logins", "failed to sync member git identity after gh login", { member: login.member, error: (error as Error).message }))
-            .finally(() => hub.refreshMemberGitIdentity(login.member!));
-        }
         // Another station's agent started it: told there, where its cards are.
         if (starter.peer) return tellPeer(starter, login.id, endedNotice(login, loginLink(null, login.id), here()), true);
         let carded: string[] = [];
@@ -142,7 +136,7 @@ export const LoginsLive = Layer.effectDiscard(
     // The chat's starter: whom the agent works for.
     const starterOf = (session: string): Starter => {
       const row = store.getSession(session);
-      const email = hub.memberEmailOf(session) ?? row?.createdBy ?? "";
+      const email = row?.createdBy ?? "";
       // Its chat's name, as the chat list calls it (sender).
       let chatTitle: string | null = null;
       try {

@@ -852,26 +852,6 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
           ("cancel", s_bool("With id: end that login.")),
           ("paste", s_bool("With id: true when its page hands out a code to paste back here (\"enter the verification code\"): the card gets a field for the person; you never type it. false takes it away. Only after a page to open; never for a password or token.")),
           ("station", s_str("Another station of the workspace, by name or id: the command runs there; give it with id too. Left out: this station.")),
-          (
-            "member",
-            base_codec::json_obj(
-              [
-                (
-                  "anyOf",
-                  base_codec::json_arr(
-                    [
-                      base_codec::json_obj([("type", base_codec::json_str("boolean"))]),
-                      base_codec::json_obj([("type", base_codec::json_str("string"))]),
-                    ],
-                  ),
-                ),
-                (
-                  "description",
-                  base_codec::json_str("For per-member gh login on a shared station: true for this chat's starter, or a member email. Uses an isolated GH_CONFIG_DIR."),
-                ),
-              ],
-            ),
-          ),
         ],
         [],
       ),
@@ -880,18 +860,14 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "git_identity",
-      "Manage per-member Git author and isolated gh CLI (GH_CONFIG_DIR) on this station (status/set/sync/clear; see skill stillfail-login).",
+      "Manage per-member Git commit user.name/user.email on this station (status/set/clear). For GitHub pushes, sign in one dedicated bot/machine GitHub account on the station instead of personal tokens.",
       s_obj(
         [
-          ("action", s_str_enum(["status", "set", "sync", "clear"], "Default: status.")),
+          ("action", s_str_enum(["status", "set", "clear"], "Default: status.")),
           ("email", s_str("Member email (default: chat starter).")),
           ("all", s_bool("status: list all.")),
           ("gitName", s_str("set: user.name.")),
           ("gitEmail", s_str("set: user.email.")),
-          ("githubLogin", s_str("set: GitHub login.")),
-          ("githubHost", s_str("set/sync: host (default github.com).")),
-          ("overwrite", s_bool("sync: overwrite custom author.")),
-          ("logout", s_bool("clear: remove GH_CONFIG_DIR.")),
         ],
         [],
       ),

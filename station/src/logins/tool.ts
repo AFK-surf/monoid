@@ -6,7 +6,6 @@
 // it has no use for them, and so never posts them to Slack or a chat. Nothing types a secret: a prompt read without echo is
 // refused.
 import type { Logins, Login, Starter } from "./index.ts";
-import { normalizeMemberEmail } from "../ops/git-identity.ts";
 import { COLS, type Screen } from "./run.ts";
 import { urlContinuation } from "../ops/command-output.ts";
 import type { Tool } from "../tools/mcp.ts";
@@ -59,10 +58,6 @@ export const LOGIN = {
       "station": {
         "type": "string",
         "description": "Another station of the workspace, by name or id: the command runs there; give it with id too. Left out: this station."
-      },
-      "member": {
-        "anyOf": [{ "type": "boolean" }, { "type": "string" }],
-        "description": "For per-member gh login on a shared station: true for this chat's starter, or a member email. Uses an isolated GH_CONFIG_DIR."
       }
     },
     "additionalProperties": false
@@ -144,7 +139,6 @@ export function told(logins: Logins, login: Login, link: string | null, where: W
     ...(login.step ? { step: login.step } : {}),
     ...(login.waiting ? { waiting: true } : {}),
     ...(login.paste ? { paste: true } : {}),
-    ...(login.member ? { member: login.member } : {}),
     ...(link ? { link } : {}),
   };
   // What is posted for the person's browser step: its card; for one started again from its card, nothing more (that
@@ -196,18 +190,7 @@ export async function act(logins: Logins, args: Record<string, unknown>, o: { st
   const command = typeof args.command === "string" || Array.isArray(args.command) ? (args.command as string | string[]) : null;
   if (command === null) throw new Error("command: the tool's own login command (e.g. gh auth login); or id to see or act on one");
   const byCode = typeof args.byCode === "string" || Array.isArray(args.byCode) ? (args.byCode as string | string[]) : undefined;
-  const starter = o.starter();
-  let member: string | undefined;
-  if (args.member === true) {
-    const resolved = normalizeMemberEmail(starter.by.email);
-    if (resolved === null) throw new Error("member: this chat has no starter email; pass an explicit member email");
-    member = resolved;
-  } else if (typeof args.member === "string" && args.member.trim() !== "") {
-    const resolved = normalizeMemberEmail(args.member);
-    if (resolved === null) throw new Error(`member: invalid email ${args.member}`);
-    member = resolved;
-  }
-  const started = await logins.start(command, starter, { ...(byCode === undefined ? {} : { byCode }), ...(member === undefined ? {} : { member }) });
+  const started = await logins.start(command, o.starter(), byCode === undefined ? {} : { byCode });
   const login = (await logins.settle(started.id, START_WAIT_MS)) ?? started;
   return told(logins, login, o.link(login.id), where);
 }

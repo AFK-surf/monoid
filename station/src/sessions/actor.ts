@@ -220,7 +220,7 @@ export type SessionDeps = {
   homeWorkspace?(): string | null;
   /// The email of who started the session on a platform (Slack, Feishu), where the platform shares it.
   starterEmail?(key: string): Promise<string | null>;
-  /// Per-member Git commit identity and isolated GH_CONFIG_DIR resolved for a member email (null: use station default).
+  /// Per-member Git commit identity resolved for a member email (null: use station default).
   gitIdentity?(person: string): SessionGitIdentity | null | Promise<SessionGitIdentity | null>;
   /// Compact (<= 1 KB) workspace projects/tags delta header for normal message delivery when first seen or changed.
   untoldProjects?(key: string): Promise<{ text: string; markTold: () => void } | null>;

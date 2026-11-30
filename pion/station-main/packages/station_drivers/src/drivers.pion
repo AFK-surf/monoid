@@ -1993,6 +1993,7 @@ pub fn build_kiro_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   env = env_set(env, "KIRO_NO_AUTO_UPDATE", "1")
   env = env_set(env, "KIRO_DISABLE_TELEMETRY", "1")
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Kiro,
     program: "kiro-cli",

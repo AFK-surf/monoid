@@ -90,10 +90,8 @@ test("gitIdentity operations map to /git-identities endpoints and query strings"
     [request("gitIdentity.list", { station: "w/s" })?.method, request("gitIdentity.list", { station: "w/s" })?.path],
     ["GET", "/git-identities"],
   );
-  const set = request("gitIdentity.set", { station: "w/s", email: "a@b.com", gitName: "Alice", gitEmail: "alice@b.com", githubHost: "github.com" });
-  assert.deepEqual([set?.method, set?.path, set?.body], ["PUT", "/git-identities", { email: "a@b.com", gitName: "Alice", gitEmail: "alice@b.com", githubHost: "github.com" }]);
-  const sync = request("gitIdentity.sync", { station: "w/s", overwrite: true });
-  assert.deepEqual([sync?.method, sync?.path, sync?.body], ["POST", "/git-identities/sync", { overwrite: true }]);
-  const del = request("gitIdentity.delete", { station: "w/s", email: "a@b.com", logout: true });
-  assert.deepEqual([del?.method, del?.path, del?.body], ["DELETE", "/git-identities?email=a%40b.com&logout=1", null]);
+  const set = request("gitIdentity.set", { station: "w/s", email: "a@b.com", gitName: "Alice", gitEmail: "alice@b.com" });
+  assert.deepEqual([set?.method, set?.path, set?.body], ["PUT", "/git-identities", { email: "a@b.com", gitName: "Alice", gitEmail: "alice@b.com" }]);
+  const del = request("gitIdentity.delete", { station: "w/s", email: "a@b.com" });
+  assert.deepEqual([del?.method, del?.path, del?.body], ["DELETE", "/git-identities?email=a%40b.com", null]);
 });

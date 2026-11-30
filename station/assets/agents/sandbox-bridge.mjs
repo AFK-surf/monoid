@@ -216,27 +216,19 @@ function placeLink(path, target) {
   symlinkSync(target, path);
 }
 
-/// The station's (or the member's isolated GH_CONFIG_DIR) GitHub login lent to a program in the sandbox, as its
-/// subscriptions' are: its token, read now, as GH_TOKEN, and git's credentials for the target GitHub host from gh
-/// there (`gh auth git-credential`, through GIT_CONFIG_* so nothing is written there). Strips host-only GH_CONFIG_DIR
-/// before forwarding env into the sandbox so gh there reads GH_TOKEN instead of a missing host path.
+/// The station's GitHub login (gh's, on this machine) lent to a program in the sandbox, as its subscriptions' are: its
+/// token, read now, as GH_TOKEN, and git's credentials for github.com from gh there (`gh auth git-credential`, through
+/// GIT_CONFIG_* so nothing is written there). Nothing when gh here is not signed in, or the program has a token already.
 function lendGh(env) {
-  const host = (env.STILLFAIL_GITHUB_HOST || "github.com").trim() || "github.com";
-  if (!env.GH_TOKEN && !env.GITHUB_TOKEN) {
-    const got = spawnSync("gh", ["auth", "token", "-h", host], { env, encoding: "utf8", timeout: 10_000 });
-    const token = got.status === 0 ? got.stdout.trim() : "";
-    if (token !== "") {
-      env.GH_TOKEN = token;
-      const n = Number(env.GIT_CONFIG_COUNT) || 0;
-      env[`GIT_CONFIG_KEY_${n}`] = `credential.https://${host}.helper`;
-      env[`GIT_CONFIG_VALUE_${n}`] = "";
-      env[`GIT_CONFIG_KEY_${n + 1}`] = `credential.https://${host}.helper`;
-      env[`GIT_CONFIG_VALUE_${n + 1}`] = "!gh auth git-credential";
-      env.GIT_CONFIG_COUNT = String(n + 2);
-    }
-  }
-  delete env.GH_CONFIG_DIR;
-  delete env.STILLFAIL_GITHUB_HOST;
+  if (env.GH_TOKEN || env.GITHUB_TOKEN) return;
+  const got = spawnSync("gh", ["auth", "token", "-h", "github.com"], { env, encoding: "utf8", timeout: 10_000 });
+  const token = got.status === 0 ? got.stdout.trim() : "";
+  if (token === "") return;
+  env.GH_TOKEN = token;
+  const n = Number(env.GIT_CONFIG_COUNT) || 0;
+  env[`GIT_CONFIG_KEY_${n}`] = "credential.https://github.com.helper";
+  env[`GIT_CONFIG_VALUE_${n}`] = "!gh auth git-credential";
+  env.GIT_CONFIG_COUNT = String(n + 1);
 }
 
 /// Here: makes the sandbox when asked to (its size), then stands in for the program.

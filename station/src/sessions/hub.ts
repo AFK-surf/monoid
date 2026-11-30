@@ -647,7 +647,7 @@ export class Hub {
     return resolveMemberEmail(by, () => this.#knownStarterEmail(key));
   }
 
-  /// Refreshes live runtime sessions owned by `email` after their per-member Git identity or isolated gh login changes.
+  /// Refreshes live runtime sessions owned by `email` after their per-member Git commit identity changes.
   refreshMemberGitIdentity(email: string): void {
     const normalized = normalizeMemberEmail(email);
     if (normalized === null) return;

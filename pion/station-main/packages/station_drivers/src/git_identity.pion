@@ -1,20 +1,13 @@
-// Per-member Git commit identity and isolated GH_CONFIG_DIR injection for Pion runtime drivers.
+// Per-member Git commit identity injection for Pion runtime drivers.
 // 1:1 aligned with `station/src/ops/git-identity.ts`.
 
 import "base_codec"
-import "crypto"
 import "jscase"
-import "nodepath"
-
-pub let DEFAULT_GITHUB_HOST : String = "github.com"
 
 pub struct SessionGitIdentity {
   pub email : String
   pub git_name : Option[String]
   pub git_email : Option[String]
-  pub github_host : String
-  pub gh_config_dir : String
-  pub gh_signed_in : Bool
 }
 
 fn str_has_whitespace_or_ctrl(s : String) -> Bool {
@@ -83,34 +76,6 @@ pub fn normalize_member_email(raw : String) -> Option[String] {
   Some(cleaned)
 }
 
-/// Normalize a GitHub hostname; defaults to `github.com` when empty or invalid.
-pub fn normalize_github_host(raw : String) -> String {
-  let cleaned = jscase::lower(jscase::trim(raw))
-  if cleaned.length() == 0 || str_has_whitespace_or_ctrl(cleaned) {
-    return DEFAULT_GITHUB_HOST
-  }
-  let b = cleaned.to_bytes()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 46 || c == 45
-    if !ok {
-      return DEFAULT_GITHUB_HOST
-    }
-  }
-  cleaned
-}
-
-/// Deterministic per-member isolated `GH_CONFIG_DIR`: `<data>/gh-users/<sha256(email).slice(0,16)>`.
-pub fn member_gh_dir(data_dir : String, sep : String, email : String) -> String {
-  let normalized = match normalize_member_email(email) {
-    Some(e) => e
-    None => jscase::lower(jscase::trim(email))
-  }
-  let digest = crypto::sha256_hex(normalized.to_bytes())
-  let slug = git_slice_bytes(digest, 0, 16)
-  nodepath::join(sep, [data_dir, "gh-users", slug])
-}
-
 /// Append `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` entries onto `env`, preserving any existing `GIT_CONFIG_COUNT`.
 pub fn append_git_config(
   env : Array[(String, String)],
@@ -134,7 +99,7 @@ pub fn append_git_config(
   env_set(out, "GIT_CONFIG_COUNT", idx.to_string())
 }
 
-/// Apply per-member Git author and isolated `GH_CONFIG_DIR` onto a child process environment without touching `~/.gitconfig`.
+/// Apply per-member Git commit identity (`user.name`/`user.email`) onto a child process environment without touching `~/.gitconfig`.
 pub fn apply_git_identity_env(
   env : Array[(String, String)],
   identity : Option[SessionGitIdentity],
@@ -142,35 +107,24 @@ pub fn apply_git_identity_env(
   match identity {
     None => env
     Some(id) => {
-      let mut out = env
-      let host = normalize_github_host(id.github_host)
-      out = env_set(out, "STILLFAIL_GIT_MEMBER", id.email)
-      out = env_set(out, "STILLFAIL_GITHUB_HOST", host)
       let git_entries : Array[(String, String)] = []
       match id.git_name {
-        Some(name) if name.length() > 0 => {
-          git_entries.push(("user.name", name))
-          out = env_delete(out, "GIT_AUTHOR_NAME")
-          out = env_delete(out, "GIT_COMMITTER_NAME")
-        }
+        Some(name) if name.length() > 0 => git_entries.push(("user.name", name))
         _ => ()
       }
       match id.git_email {
-        Some(em) if em.length() > 0 => {
-          git_entries.push(("user.email", em))
-          out = env_delete(out, "GIT_AUTHOR_EMAIL")
-          out = env_delete(out, "GIT_COMMITTER_EMAIL")
-        }
+        Some(em) if em.length() > 0 => git_entries.push(("user.email", em))
         _ => ()
       }
-      if id.gh_signed_in {
-        out = env_set(out, "GH_CONFIG_DIR", id.gh_config_dir)
-        out = env_delete(out, "GH_TOKEN")
-        out = env_delete(out, "GITHUB_TOKEN")
-        let helper_key = "credential.https://" + host + ".helper"
-        git_entries.push((helper_key, ""))
-        git_entries.push((helper_key, "!gh auth git-credential"))
+      if git_entries.length() == 0 {
+        return env
       }
+      let mut out = env
+      out = env_set(out, "STILLFAIL_GIT_MEMBER", id.email)
+      out = env_delete(out, "GIT_AUTHOR_NAME")
+      out = env_delete(out, "GIT_AUTHOR_EMAIL")
+      out = env_delete(out, "GIT_COMMITTER_NAME")
+      out = env_delete(out, "GIT_COMMITTER_EMAIL")
       append_git_config(out, git_entries)
     }
   }
@@ -183,11 +137,6 @@ pub fn codex_git_identity_config_entries(
   match identity {
     None => []
     Some(id) => {
-      let host = normalize_github_host(id.github_host)
-      let out : Array[(String, base_codec::Json)] = [
-        ("shell_environment_policy.set.STILLFAIL_GIT_MEMBER", base_codec::json_str(id.email)),
-        ("shell_environment_policy.set.STILLFAIL_GITHUB_HOST", base_codec::json_str(host)),
-      ]
       let git_entries : Array[(String, String)] = []
       match id.git_name {
         Some(name) if name.length() > 0 => git_entries.push(("user.name", name))
@@ -197,22 +146,20 @@ pub fn codex_git_identity_config_entries(
         Some(em) if em.length() > 0 => git_entries.push(("user.email", em))
         _ => ()
       }
-      if id.gh_signed_in {
-        out.push(("shell_environment_policy.set.GH_CONFIG_DIR", base_codec::json_str(id.gh_config_dir)))
-        let helper_key = "credential.https://" + host + ".helper"
-        git_entries.push((helper_key, ""))
-        git_entries.push((helper_key, "!gh auth git-credential"))
+      if git_entries.length() == 0 {
+        return []
       }
-      if git_entries.length() > 0 {
-        out.push((
+      let out : Array[(String, base_codec::Json)] = [
+        ("shell_environment_policy.set.STILLFAIL_GIT_MEMBER", base_codec::json_str(id.email)),
+        (
           "shell_environment_policy.set.GIT_CONFIG_COUNT",
           base_codec::json_str(git_entries.length().to_string()),
-        ))
-        for i in 0..<git_entries.length() {
-          let (k, v) = git_entries[i]
-          out.push(("shell_environment_policy.set.GIT_CONFIG_KEY_" + i.to_string(), base_codec::json_str(k)))
-          out.push(("shell_environment_policy.set.GIT_CONFIG_VALUE_" + i.to_string(), base_codec::json_str(v)))
-        }
+        ),
+      ]
+      for i in 0..<git_entries.length() {
+        let (k, v) = git_entries[i]
+        out.push(("shell_environment_policy.set.GIT_CONFIG_KEY_" + i.to_string(), base_codec::json_str(k)))
+        out.push(("shell_environment_policy.set.GIT_CONFIG_VALUE_" + i.to_string(), base_codec::json_str(v)))
       }
       out
     }

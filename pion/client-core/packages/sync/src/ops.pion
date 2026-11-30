@@ -1539,29 +1539,15 @@ fn ops_screen_drive_software_request(op : String, params : base_codec::Json) -> 
       params,
       "PUT",
       "/git-identities",
-      Some(p_pick(params, ["email", "gitName", "gitEmail", "githubLogin", "githubHost"])),
-      OpEffect::None,
-    )
-  }
-  if op == "gitIdentity.sync" {
-    return make_station_op(
-      params,
-      "POST",
-      "/git-identities/sync",
-      Some(p_pick(params, ["email", "githubHost", "overwrite"])),
+      Some(p_pick(params, ["email", "gitName", "gitEmail"])),
       OpEffect::None,
     )
   }
   if op == "gitIdentity.delete" {
-    let mut qs = ""
-    match p_word(params, "email") {
-      Some(em) => { qs = "email=" + encode_uri_component(em) }
-      None => ()
+    let path = match p_word(params, "email") {
+      Some(em) => "/git-identities?email=" + encode_uri_component(em)
+      None => "/git-identities"
     }
-    if p_has(params, "logout") && p_bool(params, "logout") {
-      qs = if qs == "" { "logout=1" } else { qs + "&logout=1" }
-    }
-    let path = if qs == "" { "/git-identities" } else { "/git-identities?" + qs }
     return make_station_op(params, "DELETE", path, None, OpEffect::None)
   }
   if op == "screen.openBrowser" {
