@@ -380,7 +380,9 @@ export class Rigs {
       const outside = () => new CoreError("personal_outside", t(workspace !== undefined && env.lock.locked(workspace) ? "core-misc.personal.outsideSafe" : "core-misc.personal.outside"));
       if (standing === "outside") return yield* Effect.fail(outside());
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
-      // (none yet is no step of its own, as a phone's first grant: it is begun here, this device its first)
+      // (none yet is no step of its own, as a phone's first grant: it is begun here, this device its first, where the read
+      // heard none: not knowing is not none, personal-lock.ts `heardNone`)
+      if (standing === "none" && !personal.heardNone(sub, false, read._tag === "Success" ? read.success : null)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
       if (standing === "none") yield* personal.begin(sub, t("core-misc.personal.reason.open"));
       const root = personal.root(sub);
       if (root === null) return yield* Effect.fail(outside());

@@ -1417,7 +1417,7 @@ export function refusedAgain(inner: Inner, ws: string): void {
 function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }): CoreError | null {
   if (inner.provider.kind !== "stillfail") return null;
   const p = part(inner, ws);
-  heardRefused(inner, ws, told?.person);
+  heardRefused(inner, ws, told?.person, station);
   heardTail(inner, ws, told?.entries);
   heardOut(inner, ws, told?.out);
   heardOwnOnPage(inner, ws, told?.person);
@@ -2367,14 +2367,28 @@ export function tellStations(inner: Inner, sub: string, chain: Entry[]): void {
 /// The chains of each person's own lock the stations that refused this device told (`person`), the latest: what a
 /// device not let in anywhere knows of its person's lock with no cloud (who may let it in face to face).
 const refusedChains = new WeakMap<Inner, Map<string, Entry[][]>>();
-function heardRefused(inner: Inner, ws: string, person: unknown): void {
+/// `station`: the one that refused, which is all the person's stations where no other of theirs was seen lately (as
+/// `personalStations` `freshAnswered` counts them): its word then is what a read of them all would hear.
+function heardRefused(inner: Inner, ws: string, person: unknown, station: string): void {
   const sub = inner.workspaces.owner(ws);
   if (sub === null || !Array.isArray(person)) return;
   const chains = person.map((c) => arr(get(c, "entries")) as Entry[]).filter((c) => c.length > 0);
   let m = refusedChains.get(inner);
   if (!m) refusedChains.set(inner, (m = new Map()));
   m.set(sub, chains);
-  inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains), { log: "Unhandled", message: "personal lock heard of a refusal" }));
+  inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains, onlyStationOf(inner, sub, station)), { log: "Unhandled", message: "personal lock heard of a refusal" }));
+}
+
+/// Whether `station` is every station of `sub`'s seen in SEEN_SECS (`personalStations` `freshAnswered`'s count).
+function onlyStationOf(inner: Inner, sub: string, station: string): boolean {
+  const at = now(inner);
+  for (const [ws, owner] of inner.workspaces.owned()) {
+    if (owner !== sub) continue;
+    for (const s of arr(get(view(inner, ws), "stations"))) {
+      if (typeof s?.id === "string" && s.id !== station && typeof s.last_seen === "number" && at - s.last_seen <= SEEN_SECS) return false;
+    }
+  }
+  return true;
 }
 
 /// The last entries of the lock a station refusing this device told, as they go on from an entry of the lock held here

@@ -71,7 +71,7 @@ function stations() {
 
 /// A device: its host keeps what is sealed with `user: true` apart, each read of it counted, as asking the person.
 /// `at`: its person's stations, where it reads and brings the lock (none: the cloud alone, as a core from before).
-function device(c: ReturnType<typeof cloud>, name: string, at?: ReturnType<typeof stations>) {
+function device(c: ReturnType<typeof cloud>, name: string, at?: ReturnType<typeof stations>, more: Partial<ConstructorParameters<typeof PersonalLock>[0]> = {}) {
   const id = name.charCodeAt(0).toString(16).repeat(32);
   const host = new FakeHost();
   host.appKeys = true;
@@ -91,7 +91,7 @@ function device(c: ReturnType<typeof cloud>, name: string, at?: ReturnType<typeo
   const told = { n: 0 };
   // (the key it signs workspaces' locks with: none until a test gives it one)
   const signs = { key: null as string | null };
-  const lock = new PersonalLock({ host, runner, cloud: c.call, device: () => Effect.succeed(id), label: () => name, changed: () => void told.n++, signKey: () => signs.key, ...(at ? { stations: at.env } : {}) });
+  const lock = new PersonalLock({ host, runner, cloud: c.call, device: () => Effect.succeed(id), label: () => name, changed: () => void told.n++, signKey: () => signs.key, ...(at ? { stations: at.env } : {}), ...more });
   return { host, runner, lock, asks, id, told, signs };
 }
 
@@ -409,7 +409,7 @@ test("a chain with web devices and a workspace's commitments is taken as it is; 
   assert.equal(checkChain([...chain], SUB), null, "round three's statements in the clear: refused");
 });
 
-test("a lock the cloud says began anew is not followed by itself", async () => {
+test("a lock the cloud says began anew is not followed, nor taken for one begun in place of the one pinned", async () => {
   const c = cloud();
   const a = device(c, "a");
   const forged = device(cloud(), "x");
@@ -422,11 +422,13 @@ test("a lock the cloud says began anew is not followed by itself", async () => {
     await forger.runner.run(forger.lock.signGrant(SUB, body(), "why"));
     c.kept.entries = other.kept.entries;
     await a.runner.run(a.lock.refresh(SUB));
-    assert.equal(a.lock.standing(SUB), "replaced");
+    // (the cloud's word alone: anyone can sign a genesis, and the cloud can serve any; only the stations' tells of one)
+    assert.equal(a.lock.standing(SUB), "member");
     const { devices } = a.lock.chain(SUB)!;
     assert.equal(grantHolds(grantOf(signed), STATION, SUB, devices, NOW), 2_000_000_000, "what was pinned still holds");
     assert.equal(grantHolds(grantOf(theirs), STATION, SUB, devices, NOW), null, "the new one's signatures do not");
-    await assert.rejects(a.runner.run(a.lock.signGrant(SUB, body(), "why")), /./);
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    assert.deepEqual(a.lock.entries(SUB).length, 1, "still the lock pinned");
     forger.runner.shutdown();
   } finally {
     a.runner.shutdown();
@@ -1038,6 +1040,9 @@ test("on the person's own act (beginQuietly's acted), a station that does not an
 /// i-th read; `scoped`, what a read of one station alone (`at`) answers, at once.
 function heldReads(scoped: Entry[][] | null = null) {
   const asked: Deferred.Deferred<Entry[][] | null>[] = [];
+  /// What was brought, each chain; `hold`, where set, what the next bring waits on (once).
+  const brought: Entry[][] = [];
+  const bringing = { hold: null as Deferred.Deferred<void, CoreError> | null };
   const env = {
     read: (_sub: string, at?: string) =>
       at !== undefined
@@ -1047,10 +1052,16 @@ function heldReads(scoped: Entry[][] | null = null) {
             asked.push(d);
             return Deferred.await(d);
           }),
-    bring: () => Effect.succeed(1),
+    bring: (_sub: string, chain: Entry[]) =>
+      Effect.suspend(() => {
+        brought.push(chain);
+        const hold = bringing.hold;
+        bringing.hold = null;
+        return hold === null ? Effect.succeed(1) : Effect.as(Deferred.await(hold), 1);
+      }),
     answered: (_sub: string) => true,
   };
-  return { asked, answer: (i: number, chains: Entry[][] | null) => Deferred.doneUnsafe(asked[i]!, Effect.succeed(chains)), at: { env } as unknown as ReturnType<typeof stations> };
+  return { asked, brought, bringing, answer: (i: number, chains: Entry[][] | null) => Deferred.doneUnsafe(asked[i]!, Effect.succeed(chains)), at: { env } as unknown as ReturnType<typeof stations> };
 }
 
 /// A lock of another person's (s2): one that does not hold as SUB's.
@@ -1136,6 +1147,285 @@ test("a read begun in the background while turning it on reads all the stations:
     assert.equal(out.done, "Success");
     assert.equal(p.lock.standing(SUB), "member");
     st.answer(1, [p.lock.entries(SUB)]);
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+/// A lock of SUB's that another device began (`name`), as anyone can sign one: its chain.
+async function beganBy(name: string): Promise<Entry[]> {
+  const o = device(cloud(), name);
+  try {
+    await o.runner.run(o.lock.signGrant(SUB, body(), "why"));
+    return o.lock.entries(SUB);
+  } finally {
+    o.runner.shutdown();
+  }
+}
+
+/// The genesis entries brought (each a chain of it alone), by their hashes: how many locks were begun.
+const geneses = (chains: readonly Entry[][]) => new Set(chains.filter((c) => c.length === 1 && c[0]!.seq === 0).map((c) => entryHash(c[0]!))).size;
+
+test("a chain of another genesis read of one station, told in a refusal or said by the cloud alone leaves a pinned device on its lock; only all its stations keeping it in place of the pinned one make it `replaced`", async () => {
+  const c = cloud();
+  const stX = stations();
+  const stY = stations();
+  const two = both(stX, stY);
+  // (a read of one station, `at`: what station Y alone serves)
+  const alone = { serves: null as Entry[][] | null };
+  const at = { env: { ...two.env, read: (sub: string, only?: string) => (only !== undefined && alone.serves !== null ? Effect.succeed(alone.serves) : two.env.read(sub, only)) } } as unknown as ReturnType<typeof stations>;
+  const a = device(c, "a", at);
+  try {
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const lockA = a.lock.entries(SUB);
+    assert.equal(a.lock.standing(SUB), "member");
+    const forged = await beganBy("m");
+    // Station Y, hostile, serves a read of it alone the forged lock only.
+    alone.serves = [forged];
+    await a.runner.run(a.lock.refresh(SUB, STATION));
+    assert.equal(a.lock.standing(SUB), "member", "a read of one station");
+    // A refusal tells of it.
+    await a.runner.run(a.lock.heardFrom(SUB, [forged]));
+    assert.equal(a.lock.standing(SUB), "member", "a refusal told");
+    // The cloud alone, the stations not answering.
+    stX.say.up = false;
+    stY.say.up = false;
+    c.kept.entries = forged;
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "member", "the cloud alone");
+    stX.say.up = true;
+    stY.say.up = true;
+    // Still signing: grants are not refused, and they hold by the lock pinned.
+    const signed = await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    assert.equal(grantHolds(grantOf(signed), STATION, SUB, a.lock.chain(SUB)!.devices, NOW), 2_000_000_000);
+    alone.serves = null;
+    // Of all the stations, one keeping the pinned lock and one the forged: not replaced, read after read.
+    stY.kept.clear();
+    stY.kept.set(JSON.stringify(forged[0]), forged);
+    for (let i = 0; i < 2; i++) {
+      await a.runner.run(a.lock.refresh(SUB));
+      assert.equal(a.lock.standing(SUB), "member", `beside the pinned one, read ${i}`);
+    }
+    // X, which keeps the pinned lock, offline, and Y keeping only the forged one: not all of them answered.
+    stX.say.up = false;
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "member", "a station that may keep the pinned one did not answer");
+    // Every station keeping only the other lock (`stillfail lock reset` and a lock begun again elsewhere): replaced.
+    stX.say.up = true;
+    stX.kept.clear();
+    stX.kept.set(JSON.stringify(forged[0]), forged);
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "replaced");
+    assert.deepEqual(a.lock.entries(SUB), lockA, "the pinned lock is not followed");
+    assert.equal((await failed(a, a.lock.signGrant(SUB, body(), "why")))?.code, "personal_replaced");
+    // A station keeping the pinned one again: not replaced (what a read of them all says, not what one said before).
+    stY.kept.clear();
+    stY.kept.set(JSON.stringify(lockA[0]), lockA);
+    await a.runner.run(a.lock.refresh(SUB));
+    assert.equal(a.lock.standing(SUB), "member");
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
+test("two begins at once, each past its checks before either signed: one lock is begun, and both answer with it", async () => {
+  const st = heldReads();
+  const p = device(cloud(), "p", st.at);
+  try {
+    const out: string[] = [];
+    const open = () => p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void out.push(r._tag)));
+    // The first one's genesis held at the station as it is brought.
+    st.bringing.hold = Deferred.makeUnsafe<void, CoreError>();
+    const hold = st.bringing.hold;
+    open();
+    await p.host.time.pass(10);
+    st.answer(0, []);
+    await p.host.time.pass(10);
+    assert.equal(st.brought.length, 1, "the first genesis brought");
+    // The second read heard none too, as the first genesis is not pinned yet.
+    open();
+    await p.host.time.pass(10);
+    st.answer(1, []);
+    // (seconds on: a genesis signed now is another one, not the same entry signed again)
+    await p.host.time.pass(2_000);
+    Deferred.doneUnsafe(hold, Effect.void);
+    await p.host.time.pass(10);
+    assert.equal(geneses(st.brought), 1, "one lock begun");
+    assert.deepEqual(out, ["Success", "Success"]);
+    assert.equal(p.lock.standing(SUB), "member");
+    assert.deepEqual(p.lock.entries(SUB).length, 1);
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a lock begun with nobody asked and one the person asks for at once: the key one of them takes up is never forgotten by the other", async () => {
+  const st = heldReads();
+  const p = device(cloud(), "p", st.at);
+  try {
+    const first = p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    st.answer(0, []);
+    const read = await p.runner.run(Fiber.join(first));
+    // Begun with nobody asked: its genesis held, then not taken.
+    const quiet: { r?: string } = {};
+    st.bringing.hold = Deferred.makeUnsafe<void, CoreError>();
+    const hold = st.bringing.hold;
+    p.runner.fork(Effect.map(Effect.result(p.lock.beginQuietly(SUB, true, read)), (r) => void (quiet.r = r._tag)));
+    await p.host.time.pass(10);
+    const key = p.lock.keyId();
+    assert.notEqual(key, null);
+    // The person turns it on meanwhile, with the same key.
+    const asked: { r?: string } = {};
+    p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void (asked.r = r._tag)));
+    await p.host.time.pass(10);
+    st.answer(1, []);
+    await p.host.time.pass(10);
+    // The quiet one's genesis is not taken (the station did not answer).
+    Deferred.doneUnsafe(hold, Effect.fail(new CoreError("network", "not reached")));
+    await p.host.time.pass(10);
+    assert.equal(quiet.r, "Failure");
+    assert.equal(asked.r, "Success");
+    assert.equal(p.lock.keyId(), key, "the key the person's ask took up is kept");
+    assert.equal(p.lock.standing(SUB), "member");
+    assert.equal(p.lock.chain(SUB)!.devices.has(key!), true);
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a genesis on its way to the cloud (no station known) holds the person's lock: another begin meanwhile signs none", async () => {
+  const c = cloud();
+  // (the cloud's take of the first genesis held)
+  const posted: Entry[][] = [];
+  const held = { d: null as Deferred.Deferred<void> | null };
+  const call = (sub: string, method: string, path: string, b: unknown) => {
+    if (method !== "POST") return c.call(sub, method, path, b);
+    posted.push((b as { entries: Entry[] }).entries);
+    const d = held.d;
+    held.d = null;
+    return d === null ? c.call(sub, method, path, b) : Effect.andThen(Deferred.await(d), c.call(sub, method, path, b));
+  };
+  const p = device({ ...c, call } as ReturnType<typeof cloud>, "p");
+  try {
+    const out: string[] = [];
+    held.d = Deferred.makeUnsafe<void>();
+    const hold = held.d;
+    p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void out.push(r._tag)));
+    await p.host.time.pass(10);
+    assert.equal(posted.length, 1, "the first genesis on its way");
+    // (seconds on: a genesis signed now is another one, not the same entry signed again)
+    await p.host.time.pass(2_000);
+    p.runner.fork(Effect.map(Effect.result(p.lock.open(SUB, "why")), (r) => void out.push(r._tag)));
+    await p.host.time.pass(10);
+    Deferred.doneUnsafe(hold, Effect.void);
+    await p.host.time.pass(10);
+    assert.equal(geneses(posted), 1, "one lock begun");
+    assert.deepEqual(out, ["Success", "Success"]);
+    assert.deepEqual(c.kept.entries, p.lock.entries(SUB));
+    assert.equal(p.lock.standing(SUB), "member");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("reads that land out of order: what the older heard is not put over the newer's", async () => {
+  // Nothing pinned: the newer read keeps none, the older a lock of theirs, landing after.
+  {
+    const forged = await beganBy("m");
+    const st = heldReads();
+    const p = device(cloud(), "p", st.at);
+    try {
+      p.runner.fork(p.lock.refresh(SUB));
+      await p.host.time.pass(10);
+      p.runner.fork(p.lock.refresh(SUB));
+      await p.host.time.pass(10);
+      st.answer(1, []);
+      await p.host.time.pass(10);
+      st.answer(0, [forged]);
+      await p.host.time.pass(10);
+      assert.equal(p.lock.standing(SUB), "none", "the newer read's word");
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+});
+
+test("a read that waits on the device while a newer one lands and pins: the older pins nothing over it", async () => {
+  // Two locks that put this device on, each vouched for: the older read waits on the device's id, the newer pins its own.
+  {
+    const st = heldReads();
+    const waiting = { d: Deferred.makeUnsafe<void>(), first: true };
+    const p = device(cloud(), "p", st.at, {
+      device: () => (waiting.first ? ((waiting.first = false), Effect.as(Deferred.await(waiting.d), "p".charCodeAt(0).toString(16).repeat(32))) : Effect.succeed("p".charCodeAt(0).toString(16).repeat(32))),
+      vouchers: () => vouchers,
+    });
+    const pKey = await p.runner.run(p.lock.makeKey());
+    const by = async (name: string) => {
+      const v = device(cloud(), name);
+      try {
+        await v.runner.run(v.lock.signGrant(SUB, body(), "why"));
+        await v.runner.run(v.lock.addDevice(SUB, { key: pKey, id: p.id, label: "p" }, "why"));
+        return { chain: v.lock.entries(SUB), key: v.lock.keyId(SUB)! };
+      } finally {
+        v.runner.shutdown();
+      }
+    };
+    const older = await by("v");
+    const newer = await by("w");
+    const vouchers = new Set([older.key, newer.key]);
+    try {
+      p.runner.fork(p.lock.refresh(SUB));
+      await p.host.time.pass(10);
+      st.answer(0, [older.chain]);
+      await p.host.time.pass(10);
+      p.runner.fork(p.lock.refresh(SUB));
+      await p.host.time.pass(10);
+      st.answer(1, [newer.chain]);
+      await p.host.time.pass(10);
+      assert.equal(p.lock.root(SUB), entryHash(newer.chain[0]!), "the newer read pinned its lock");
+      Deferred.doneUnsafe(waiting.d, Effect.void);
+      await p.host.time.pass(10);
+      assert.equal(p.lock.root(SUB), entryHash(newer.chain[0]!), "the older one, its wait over, pins nothing over it");
+      assert.equal(p.lock.standing(SUB), "member");
+    } finally {
+      p.runner.shutdown();
+    }
+  }
+});
+
+test("a vault's setup resumed with a genesis no station took yet: published only where every station that may keep a lock of theirs answered keeping none but its own", async () => {
+  const c = cloud();
+  c.say.down = true;
+  const kept = { x: [] as Entry[][], y: [] as Entry[][] };
+  const up = { x: true, y: true };
+  const brought: Entry[][] = [];
+  const at = {
+    env: {
+      read: () => Effect.sync(() => (!up.x && !up.y ? null : [...(up.x ? kept.x : []), ...(up.y ? kept.y : [])])),
+      answered: () => up.x && up.y,
+      // (taken by none: the cloud, down, is the only way left, and the setup fails, its WAL kept)
+      bring: (_sub: string, chain: Entry[]) => Effect.sync(() => (brought.push(chain), 0)),
+    },
+  } as unknown as ReturnType<typeof stations>;
+  const p = device(c, "p", at);
+  p.signs.key = `ed25519:${"ab".repeat(32)}`;
+  const opts = { ws: "ws", devices: [], certs: {}, reason: "why" };
+  try {
+    assert.ok(await failed(p, p.lock.beginBatch(SUB, opts)));
+    assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing");
+    assert.equal(brought.length, 1);
+    // The desktop's lock at X, which goes offline; Y answers keeping none.
+    kept.x = [await beganBy("a")];
+    up.x = false;
+    assert.deepEqual(await failed(p, p.lock.beginBatch(SUB, opts)), UNKNOWN());
+    assert.equal(brought.length, 1, "its genesis not published again");
+    assert.equal(p.lock.tofuWal(SUB)?.stage, "publishing", "kept, to resume");
+    // X back: the lock it keeps is found, and the setup gives way to it.
+    up.x = true;
+    assert.equal((await failed(p, p.lock.beginBatch(SUB, opts)))?.code, "tofu_already_pinned");
+    assert.equal(brought.length, 1);
+    assert.equal(p.lock.tofuWal(SUB), null);
   } finally {
     p.runner.shutdown();
   }
