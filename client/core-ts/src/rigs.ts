@@ -382,7 +382,7 @@ export class Rigs {
       if (standing === "replaced") return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced")));
       // (none yet is no step of its own, as a phone's first grant: it is begun here, this device its first, where the read
       // heard none: not knowing is not none, personal-lock.ts `heardNone`)
-      if (standing === "none" && !personal.heardNone(sub, false, read._tag === "Success" ? read.success : null)) return yield* Effect.fail(new CoreError("personal_unknown", t("core-misc.personal.unknown")));
+      if (standing === "none" && !personal.heardNone(sub, false, read._tag === "Success" ? read.success : null)) return yield* Effect.fail(personal.notKnownNone(read._tag === "Success" ? read.success : null));
       if (standing === "none") yield* personal.begin(sub, t("core-misc.personal.reason.open"), read._tag === "Success" ? read.success : null);
       const root = personal.root(sub);
       if (root === null) return yield* Effect.fail(outside());
