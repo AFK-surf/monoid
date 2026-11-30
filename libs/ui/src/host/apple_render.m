@@ -5299,15 +5299,15 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   // (the views' frost of glass over them put where it shows now, with them: glass_through)
   // the frame as floats, its groups' headers drawn out (groups.h): made once, compared, handed over, kept
   float *f = next_room(count);
-  mb_groups_floats(f, inst, count);
-  int has_hole = glass_through(f, count);
+  int32_t out_count = mb_groups_floats(f, inst, count);
+  int has_hole = glass_through(f, out_count);
   BOOL want_opaque = !has_hole && !rw->clear;
   int opaque_changed = mlayer && mlayer.opaque != want_opaque;
   int with_views = (mb_views_take_moved() || opaque_changed) && !mlayer.presentsWithTransaction;
   // (the last frame handed over had no drawable: not the one shown)
   if (atomic_exchange(&rw->missed, 0)) shown_ok = 0;
   if (atomic_load(&rw->gpu_failed)) shown_ok = 0;
-  if (!opaque_changed && same_as_shown(f, count, r, g, b)) {
+  if (!opaque_changed && same_as_shown(f, out_count, r, g, b)) {
     // (what was said of it, nothing changed, not left for the next)
     dirty_told = dirty_whole = dirty_n = 0;
     through_n = 0;
@@ -5315,7 +5315,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
     return;
   }
   MBFrame *fr = [MBFrame new];
-  fr->count = count;
+  fr->count = out_count;
   fr->bg[0] = r; fr->bg[1] = g; fr->bg[2] = b;
   fr->w = vw; fr->h = vh; fr->scale = vscale;
   fr->clear = rw->clear;
@@ -5323,7 +5323,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   fr->th = (int)mlayer.drawableSize.height;
   // (whether it has glass, which copies what is drawn under it out of what it is drawn into: slot 20 negative)
   int has_ad = 0;
-  for (int32_t i = 0; i < count; i++) {
+  for (int32_t i = 0; i < out_count; i++) {
     const float *b = f + (size_t)i * MB_INST;
     if (b[20] < 0.0f) fr->glass = 1;
     if (!has_ad && (int)(b[5] + 0.5f) == 6 && b[14] < -0.5f && !(b[7] <= 0.1f && b[11] < 0.12f)) has_ad = 1;
@@ -5345,7 +5345,7 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   fr->lat = mb_latency_built();
   through_n = 0;
   int streams = 0;
-  for (int32_t i = 0; i < count && !streams; i++) streams = f[i * MB_INST + 20] > (float)MB_STREAM_TEX;
+  for (int32_t i = 0; i < out_count && !streams; i++) streams = f[i * MB_INST + 20] > (float)MB_STREAM_TEX;
   if (mlayer.presentsWithTransaction || with_views || partial_checking()) {
     // drawn here, in the main thread's transaction, once the queue has drawn what it holds
     present_drain();
@@ -5355,14 +5355,14 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
     int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
     fr->inst = NULL;
     if (with_views) mlayer.presentsWithTransaction = NO;
-    keep_last(count, r, g, b);
+    keep_last(out_count, r, g, b);
     shown_ok = had;
   } else {
-    size_t n = (size_t)(count > 0 ? count : 0) * MB_INST * sizeof(float);
+    size_t n = (size_t)(out_count > 0 ? out_count : 0) * MB_INST * sizeof(float);
     fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
     if (n > 0) memcpy(fr->inst, f, n);
-    fr->texs = frame_texs(f, count);
-    keep_last(count, r, g, b);
+    fr->texs = frame_texs(f, out_count);
+    keep_last(out_count, r, g, b);
     shown_ok = 1;
     MBRenderWin *w = rw;
     __attribute__((objc_precise_lifetime)) MBFrame *was = nil;

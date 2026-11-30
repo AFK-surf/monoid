@@ -817,7 +817,12 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     for (CFIndex g = 0; g < gc; g++) {
       CFIndex ci = idx[g];
       if (run_1to1 && ci != rr.location + g) run_1to1 = 0;
-      if (!rtl && g > 0 && pos[g].x <= pos[g - 1].x) any_nonpos = 1;
+      if (!rtl && g > 0) {
+        double dx_step = pos[g].x - pos[g - 1].x;
+        CFIndex prev_ci = idx[g - 1];
+        int prev_nl = (prev_ci >= 0 && prev_ci < len && u[prev_ci] == '\n');
+        if (dx_step < 0.0 || (dx_step == 0.0 && !prev_nl)) any_nonpos = 1;
+      }
       if (ci < 0 || ci >= len) continue;
       from[ci] = 1;
       if (isnan(glyph_x[ci]) || pos[g].x < glyph_x[ci]) glyph_x[ci] = pos[g].x;
@@ -828,7 +833,8 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
       if (units && !any_rtl) {
         CGSize last_adv;
         CTRunGetAdvances(run, CFRangeMake(gc - 1, 1), &last_adv);
-        if (last_adv.width < 0.0 || (r + 1 < n_runs && last_adv.width == 0.0)) any_nonpos = 1;
+        int last_nl = (u[rr.location + rr.length - 1] == '\n');
+        if (last_adv.width < 0.0 || (r + 1 < n_runs && last_adv.width == 0.0 && !last_nl)) any_nonpos = 1;
         double re = pos[gc - 1].x + last_adv.width;
         run_end_x[rr.location + rr.length - 1] = re;
         prev_run_end = re;
@@ -839,7 +845,7 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
       // 2..255 = simple and shaped with primary font `f` in run r = tag - 2 (eligible for ASCII caret fast path).
       // Only query CTRunGetAttributes when the run can contain a printable ASCII pair (zero overhead on CJK runs).
       uint8_t tag = 1;
-      if (r < 254 && rr.length >= 2 && u[rr.location] >= 0x20 && u[rr.location] <= 0x7E) {
+      if (r < 254 && rr.length >= 2 && (u[rr.location] == '\n' || (u[rr.location] >= 0x20 && u[rr.location] <= 0x7E))) {
         CTFontRef rf = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
         if (rf == f || (rf && CFEqual(rf, f))) {
           tag = (uint8_t)(r + 2);
@@ -853,8 +859,10 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
             for (CFIndex g = 0; g < gc; g++) {
               unichar uc = u[rr.location + g];
               if (uc >= 0x20 && uc <= 0x7E && gs[g] != 0 && gs[g] == bk->ascii_glyph[uc]) {
-                // 2 = run-start glyph shifted by autospace (unkerned fast path only; kerned falls back to Core Text).
-                glyph_ok[rr.location + g] = (g == 0 && run_shifted) ? 2 : 1;
+                // 2 = run-start glyph shifted by autospace (including right after leading '\n's at pos[0].x):
+                // unkerned fast path only; kerned falls back to Core Text.
+                int at_shifted_start = run_shifted && (g == 0 || (u[rr.location + g - 1] == '\n' && pos[g].x == pos[0].x));
+                glyph_ok[rr.location + g] = at_shifted_start ? 2 : 1;
               }
             }
           }
@@ -914,8 +922,8 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
     // lazily construct the whole line's caret table. Run boundaries use run_end_x (preserving macOS 27 autospace dx on
     // the following run), line end uses run_end_x / CTLineGetTypographicBounds, CJK Han/punct/space and monospaced
     // ASCII use glyph_x[next_i], and proportional primary-font ASCII pairs use unkerned glyph_x[next_i] or the font's
-    // probed kerning caret rule (half-kern split vs next_x). Lines with any non-positive glyph step (e.g. negative
-    // kerning exceeding a glyph's width or embedded '\n' before kerned letters) fall back to Core Text so both caret
+    // probed kerning caret rule (half-kern split vs next_x). Zero-advance '\n' steps (common in <=1024-char code block
+    // chunks) keep the fast path when exact; any other non-positive glyph step falls back to Core Text so both caret
     // offsets and kern_mode probing stay exact.
     if (units && !any_rtl && !any_nonpos) {
       if (next_i == (NSUInteger)len) {
@@ -928,7 +936,23 @@ static int32_t shape_line(moonbit_string_t text, int32_t len, double size, int32
         x1 = run_end_x[r.location];
       } else if (isnan(run_end_x[r.location]) && simple[r.location] && simple[next_i] && !isnan(glyph_x[next_i])) {
         unichar cn = u[next_i];
-        if ((is_han(c) && (is_han(cn) || is_cjk_trailing_punct(cn) || cn == ' '))
+        if (c == '\n') {
+          if (!isnan(glyph_x[r.location]) && fabs(glyph_x[next_i] - glyph_x[r.location]) < 1e-6) {
+            x1 = glyph_x[next_i];
+          } else {
+            x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+          }
+        } else if (cn == '\n') {
+          if (mono || is_han(c) || is_cjk_trailing_punct(c) || c == ' ') {
+            x1 = glyph_x[next_i];
+          } else if (c >= 0x20 && c <= 0x7E && nom && simple[r.location] >= 2
+                     && !isnan(glyph_x[r.location]) && glyph_ok[r.location] && !isnan(nom[c])
+                     && fabs((glyph_x[next_i] - glyph_x[r.location]) - nom[c]) < 1e-6) {
+            x1 = glyph_x[next_i];
+          } else {
+            x1 = CTLineGetOffsetForStringIndex(line, (CFIndex)next_i, NULL);
+          }
+        } else if ((is_han(c) && (is_han(cn) || is_cjk_trailing_punct(cn) || cn == ' '))
             || (is_cjk_trailing_punct(c) && (is_han(cn) || cn == ' '))
             || (c == ' ' && is_han(cn))) {
           x1 = glyph_x[next_i];

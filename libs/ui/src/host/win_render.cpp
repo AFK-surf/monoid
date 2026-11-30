@@ -5767,17 +5767,40 @@ static int fill_vbuf(const float *f, int32_t count, const float *bg = NULL);
 // canvas, only the parts that differ where it holds the frame before; how many in `parts_out` (-1 all of it, 0 none),
 // the parts in `cuts`.
 static int submit(const double *inst, int32_t count, double r, double g, double b, int *parts_out = NULL,
-                  D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL) {
+                  D3D11_RECT *cuts = NULL, int adaptive_damage = 0, const float *preconverted = NULL,
+                  int32_t preconverted_count = 0) {
   if (!rtv || !dev || !ctx || count < 0) return 0;
   atlas_flush();
-  size_t slots = (size_t)(count > 0 ? count : 1);
   const size_t stride_bytes = (size_t)MB_INST * sizeof(float);
+  const float *src = preconverted;
+  int32_t out_count = preconverted_count;
+  if (!src) {
+    size_t in_slots = (size_t)(count > 0 ? count : 1);
+    if (in_slots > ((size_t)UINT_MAX - stride_bytes) / stride_bytes) return 0;
+    size_t in_need = in_slots * stride_bytes;
+    if (rw->next_cap < in_need || !rw->next_inst) {
+      size_t cap = in_need <= (SIZE_MAX / 2) ? in_need * 2 : in_need;
+      float *grown = (float *)realloc(rw->next_inst, cap);
+      if (!grown && cap != in_need) {
+        cap = in_need;
+        grown = (float *)realloc(rw->next_inst, cap);
+      }
+      if (!grown) return 0;
+      rw->next_inst = grown;
+      rw->next_cap = cap;
+    }
+    out_count = mb_groups_floats(rw->next_inst, inst, count);
+    src = rw->next_inst;
+  }
+  if (out_count < 0) return 0;
+  size_t slots = (size_t)(out_count > 0 ? out_count : 1);
   if (slots > ((size_t)UINT_MAX - stride_bytes) / stride_bytes) return 0;
   size_t need = slots * stride_bytes;
   // (and the frame's ground after its instances: a rect over all the window, opaque, a part drawn again first)
   size_t room = need + stride_bytes;
-  size_t n = (size_t)count * MB_INST;
-  if (last_cap < need || !last_inst) {
+  size_t n = (size_t)out_count * MB_INST;
+  int can_swap = (src == rw->next_inst && rw->next_inst != NULL && rw->next_cap >= need);
+  if (!can_swap && (last_cap < need || !last_inst)) {
     size_t cap = need <= (SIZE_MAX / 2) ? need * 2 : need;
     float *grown = (float *)realloc(last_inst, cap);
     if (!grown && cap != need) {
@@ -5797,12 +5820,17 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     return 0;
   }
   float *f = (float *)m.pData;
-  if (preconverted) {
-    if (n > 0) memcpy(last_inst, preconverted, n * sizeof(float));
-  } else {
-    mb_groups_floats(last_inst, inst, count);
+  if (can_swap) {
+    float *was = last_inst;
+    size_t was_cap = last_cap;
+    last_inst = rw->next_inst;
+    last_cap = rw->next_cap;
+    rw->next_inst = was;
+    rw->next_cap = was ? was_cap : 0;
+  } else if (n > 0) {
+    memcpy(last_inst, src, n * sizeof(float));
   }
-  veil_assign(rw, last_inst, count, rw->ad_frame_serial);
+  veil_assign(rw, last_inst, out_count, rw->ad_frame_serial);
   if (n > 0) memcpy(f, last_inst, n * sizeof(float));
   float *gr = f + n;
   memset(gr, 0, MB_INST * sizeof(float));
@@ -5813,7 +5841,7 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
   gr[11] = rw->clear ? 0.0f : 1.0f;
   gr[16] = -1e9f; gr[17] = -1e9f; gr[18] = 1e9f; gr[19] = 1e9f;
   ctx->Unmap(vbuf, 0);
-  last_count = count;
+  last_count = out_count;
   last_bg[0] = (float)r;
   last_bg[1] = (float)g;
   last_bg[2] = (float)b;
@@ -5825,7 +5853,7 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     ensure_canvas(fb_w, fb_h);
     if (!canvas_rtv) {
       dirty_told = dirty_whole = dirty_n = 0;
-      encode(rtv, fb_w, fb_h, count, last_bg, last_inst);
+      encode(rtv, fb_w, fb_h, out_count, last_bg, last_inst);
       pictures_missing = encode_missing;
       gpu_q_end(qslot);
       if (parts_out) *parts_out = -1;
@@ -5835,16 +5863,16 @@ static int submit(const double *inst, int32_t count, double r, double g, double 
     kept = &canvas_ok;
   }
   D3D11_RECT parts[MB_PARTS];
-  compute_donor_plan(last_inst, count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
+  compute_donor_plan(last_inst, out_count, (float)(vw > 0 ? vw : (double)fb_w / (vscale > 0.0 ? vscale : 1.0)),
                      (float)(vh > 0 ? vh : (double)fb_h / (vscale > 0.0 ? vscale : 1.0)), (float)vscale);
   donor_plan_ready = 1;
   if (adaptive_damage && !dirty_whole &&
-      !mb_glass_damage_expand(last_inst, count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
+      !mb_glass_damage_expand(last_inst, out_count, dirty, &dirty_n, fb_w / vscale, fb_h / vscale, vscale,
                               active_donor_of())) dirty_whole = 1;
   int np = take_parts(fb_w, fb_h, *kept, parts);
   int missing = 0;
   if (np != 0) {
-    encode_rects(target, fb_w, fb_h, count, last_bg, last_inst, np < 0 ? NULL : parts, np);
+    encode_rects(target, fb_w, fb_h, out_count, last_bg, last_inst, np < 0 ? NULL : parts, np);
     missing = encode_missing;
   }
   donor_plan_ready = 0;
@@ -6109,13 +6137,14 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
   int stream_glass_damage = (dirty_bits != 0);
 
   const float *preconverted = NULL;
+  int32_t preconverted_count = 0;
   // Fast-path no-op present skip (flip+DComp only): check cheap scalars before converting instances.
   // shown_image_gen == img_gen is included in the skip predicate (Astra R3) so any newly decoded or freed image
   // falls through cleanly instead of risking a stale skip.
   if (flip_chain && dcomp && chain && rtv && dev && ctx && count >= 0 &&
       !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing && !rw->swap_needs_full &&
       !stream_glass_damage &&
-      rw->shown_ok && !rw->shown_streams && count == last_count &&
+      rw->shown_ok && !rw->shown_streams &&
       vw == rw->shown_w && vh == rw->shown_h && vscale == rw->shown_scale &&
       fb_w == rw->shown_fb_w && fb_h == rw->shown_fb_h &&
       rw->clear == rw->shown_clear && rw->shown_light == light_now &&
@@ -6124,7 +6153,7 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
       (float)r == last_bg[0] && (float)g == last_bg[1] && (float)b == last_bg[2]) {
     int same = 0;
     if (count == 0) {
-      same = 1;
+      if (last_count == 0) same = 1;
     } else if ((size_t)count <= SIZE_MAX / ((size_t)MB_INST * sizeof(float))) {
       size_t need = (size_t)count * MB_INST * sizeof(float);
       if (rw->next_cap < need || !rw->next_inst) {
@@ -6140,9 +6169,13 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
         }
       }
       if (rw->next_inst && rw->next_cap >= need) {
-        mb_groups_floats(rw->next_inst, inst, count);
+        int32_t out_count = mb_groups_floats(rw->next_inst, inst, count);
         preconverted = rw->next_inst;
-        if (last_inst && memcmp(rw->next_inst, last_inst, need) == 0) same = 1;
+        preconverted_count = out_count;
+        size_t out_bytes = (size_t)out_count * MB_INST * sizeof(float);
+        if (out_count == last_count &&
+            (out_bytes == 0 || (last_inst && memcmp(rw->next_inst, last_inst, out_bytes) == 0)))
+          same = 1;
       }
     }
     if (same) {
@@ -6191,7 +6224,7 @@ int mb_render_present_opts(const double *inst, int32_t count, double r, double g
     }
     extra_damage = 1;
   }
-  int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted);
+  int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted, preconverted_count);
   int streams = 0, has_images = 0;
   if (drawn) {
     for (int32_t i = 0; i < last_count; i++) {

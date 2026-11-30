@@ -15,6 +15,8 @@ cc -Wall -I "$D/../src/host" "$D/avc_test.c" -o "$D/../out/avc_test" && "$D/../o
 cc -Wall -I "$D/../src/host" "$D/log_files_test.c" -o "$D/../out/log_files_test" && "$D/../out/log_files_test" || exit 1
 # the frame waiting between Android's app thread and its GL thread (src/host/frame_mail.h; its Java side, FrameMail)
 cc -Wall -I "$D/../src/host" "$D/frame_mail_test.c" -lm -o "$D/../out/frame_mail_test" && "$D/../out/frame_mail_test" || exit 1
+# group expansion off-clip culling and lens/clip preservation (src/host/groups.h)
+cc -Wall -Wextra -Werror -I "$D/../src/host" "$D/groups_cull_test.c" -lm -o "$D/../out/groups_cull_test" && "$D/../out/groups_cull_test" || exit 1
 # Windows toast notification queue and taskbar badge scheduler (src/host/win_notify_queue.h, win_badge_sched.h)
 c++ -std=c++17 -Wall -Wextra -Werror -pthread -I "$D/../src/host" "$D/win_notify_test.cpp" -o "$D/../out/win_notify_test" && "$D/../out/win_notify_test" || exit 1
 # Linux URI launch precheck, portal detection, login guard matrix, and safe error formatting (src/host/linux_launch.h)
