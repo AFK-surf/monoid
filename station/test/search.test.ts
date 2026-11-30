@@ -133,6 +133,35 @@ test("those whose title has the words come first, then the newest", () => {
   assert.deepEqual(pick(docs, ["deploy"], home, { limit: 2, offset: 2 })[0]!.hits.map((h) => h.key), ["c"]);
 });
 
+test("skill search ranks by field relevance, matches unspaced CJK phrases via bigrams, and supports partial multi-word fallback without single-letter noise", () => {
+  const docs = [
+    { key: "k::board", kind: "skill", ws: null, title: "board", body: "项目记忆：board\n正文顺带提到同步一次", at: null, ref: { skill: "board", description: "项目记忆：board" } },
+    { key: "k::cue", kind: "skill", ws: null, title: "cue", body: "项目记忆：cue\n日志同步", at: null, ref: { skill: "cue", description: "项目记忆：cue" } },
+    { key: "k::stillfail", kind: "skill", ws: null, title: "stillfail", body: "项目记忆：still.fail 架构与跨站同步经验\nWorkspace 记忆与 Skill 跨站同步规则：记忆同步按三方合并", at: null, ref: { skill: "stillfail", description: "项目记忆：still.fail 架构与跨站同步经验" } },
+    { key: "k::stillfail-app", kind: "skill", ws: null, title: "stillfail-app", body: "项目记忆：still.fail 客户端\n改安卓界面、发测试包、在模拟器上验证", at: null, ref: { skill: "stillfail-app", description: "项目记忆：still.fail 客户端测试包与安卓模拟器验证" } },
+    { key: "k::motor-guide", kind: "skill", ws: null, title: "motor-guide", body: "电机控制与散热参数指南", at: null, ref: { skill: "motor-guide", description: "电机控制指南" } },
+  ];
+
+  // Multi-word Chinese ranks description + repeated body match (`stillfail`) above incidental alphabetical hits (`board`, `cue`).
+  const syncHits = pick(docs, terms("记忆 同步"), home, { limit: 5 });
+  assert.equal(syncHits[0]!.hits[0]!.key, "k::stillfail");
+
+  // Unspaced Chinese phrase matches via CJK bigrams (`记忆`, `跨站`, `同步`).
+  const unspaced = pick(docs, terms("记忆跨站同步"), home, { limit: 5 });
+  assert.equal(unspaced[0]!.hits[0]!.key, "k::stillfail");
+  assert.ok(unspaced[0]!.hits[0]!.text.includes("跨站同步"));
+
+  const android = pick(docs, terms("安卓模拟器打包"), home, { limit: 5 });
+  assert.equal(android[0]!.hits[0]!.key, "k::stillfail-app");
+
+  // Multi-word partial fallback finds `motor-guide` when one term matches.
+  const partial = pick(docs, terms("motor thermal"), home, { limit: 5 });
+  assert.equal(partial[0]!.hits[0]!.key, "k::motor-guide");
+
+  // Multi-word single-letter ASCII noise does not false-match skills.
+  assert.deepEqual(pick(docs, terms("a b c d e f"), home), []);
+});
+
 test("what only a member who may write reaches is not found by a read-only one", () => {
   const docs = [{ key: "f:1", kind: "file", ws: "*", scope: "write", title: "plan.md", body: "", at: 1, ref: {} }];
   assert.deepEqual(kinds(pick(docs, ["plan"], home)).file, ["f:1"]);
