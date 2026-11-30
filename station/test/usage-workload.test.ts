@@ -6,6 +6,7 @@
 // - DST 167-hour week window acceptance.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { wall } from "../src/ops/fibers.ts";
 import { HOST_QUARTER_MS, HostWorkloadAccumulator, flushHost15m, hasActiveWorkload } from "../src/store/host-15m.ts";
 import { Store } from "../src/store/store.ts";
 import { usageWorkload } from "./reference/usage-workload.ts";
@@ -305,18 +306,22 @@ test("drainTo retains buffered samples on write failure, ignores non-monotonic t
 test("Host pre-handover follow beat + attachWorkloadStore preserves continuous baseline without dropping the first 15s segment", async () => {
   const { Host } = await import("../src/api/host.ts");
   const prevTestHost = process.env.STILLFAIL_TEST_HOST;
+  const savedWallNow = wall.now;
   process.env.STILLFAIL_TEST_HOST = "1";
   const store = Store.open(":memory:");
   try {
+    const t0 = Q0;
+    let nowMs = t0;
+    wall.now = () => nowMs;
     const host = new Host(":memory:", { read: async () => [], cached: () => [] });
-    const t0 = Date.now() - 30_000;
     // Simulate side-by-side SIGUSR2 startup where initial beat fires at t0 BEFORE `attachWorkloadStore(db)` runs:
     (host as any).recordWorkloadBeat(t0, [100, 1000]);
     await new Promise((r) => setImmediate(r));
     assert.equal((host as any).workload.hasBaseline(t0 + 200), true, "pre-attach beat must seed both CPU and memory baseline");
 
+    nowMs = t0 + 15_000;
     host.attachWorkloadStore(store.db);
-    // Next 15s beat at t0 + 15s captures the full [t0, t0 + 15s] segment and flushes the initial quarter row immediately:
+    // Next 15s beat at t0 + 15s (same quarter) captures the full [t0, t0 + 15s] segment and flushes the initial quarter row immediately:
     (host as any).recordWorkloadBeat(t0 + 15_000, [150, 1100]);
     const totals1 = store.db
       .prepare("SELECT COALESCE(SUM(cpu_up_ms), 0) AS cpu_up_ms, COALESCE(SUM(mem_up_ms), 0) AS mem_up_ms FROM host_15m")
@@ -325,6 +330,7 @@ test("Host pre-handover follow beat + attachWorkloadStore preserves continuous b
     assert.equal(Number(totals1.mem_up_ms), 15_000, "first 15s post-handover memory segment must be captured in full");
 
     // Subsequent beat at t0 + 30s buffers and drains cleanly to 30s cumulative coverage:
+    nowMs = t0 + 30_000;
     (host as any).recordWorkloadBeat(t0 + 30_000, [200, 1200]);
     const { wrote } = (host as any).workload.drainTo(store.db, t0 + 30_000);
     assert.equal(wrote, true);
@@ -334,6 +340,44 @@ test("Host pre-handover follow beat + attachWorkloadStore preserves continuous b
     assert.equal(Number(totals2.cpu_up_ms), 30_000);
     assert.equal(Number(totals2.mem_up_ms), 30_000);
   } finally {
+    wall.now = savedWallNow;
+    if (prevTestHost === undefined) delete process.env.STILLFAIL_TEST_HOST;
+    else process.env.STILLFAIL_TEST_HOST = prevTestHost;
+    store.close();
+  }
+});
+
+test("Host post-handover beat crossing a 15m quarter boundary resamples memory asynchronously and flushes the full 15s split across both quarters", async () => {
+  const { Host } = await import("../src/api/host.ts");
+  const prevTestHost = process.env.STILLFAIL_TEST_HOST;
+  const savedWallNow = wall.now;
+  process.env.STILLFAIL_TEST_HOST = "1";
+  const store = Store.open(":memory:");
+  try {
+    const t0 = Q0 - 9_000;
+    let nowMs = t0;
+    wall.now = () => nowMs;
+    const host = new Host(":memory:", { read: async () => [], cached: () => [] });
+    (host as any).recordWorkloadBeat(t0, [100, 1000]);
+    await new Promise((r) => setImmediate(r));
+
+    nowMs = t0 + 15_000; // Q0 + 6_000, crosses into quarter Q0
+    host.attachWorkloadStore(store.db);
+    (host as any).recordWorkloadBeat(t0 + 15_000, [150, 1100]);
+    await new Promise((r) => setImmediate(r));
+
+    const rows = store.db
+      .prepare("SELECT quarter, cpu_up_ms, mem_up_ms FROM host_15m ORDER BY quarter ASC")
+      .all() as Array<Record<string, number | bigint>>;
+    assert.equal(rows.length, 2, "segment crossing a quarter boundary must split across both quarters");
+    assert.equal(Number(rows[0].quarter), Q0 / HOST_QUARTER_MS - 1);
+    assert.equal(Number(rows[0].cpu_up_ms), 9_000);
+    assert.equal(Number(rows[0].mem_up_ms), 9_000);
+    assert.equal(Number(rows[1].quarter), Q0 / HOST_QUARTER_MS);
+    assert.equal(Number(rows[1].cpu_up_ms), 6_000);
+    assert.equal(Number(rows[1].mem_up_ms), 6_000);
+  } finally {
+    wall.now = savedWallNow;
     if (prevTestHost === undefined) delete process.env.STILLFAIL_TEST_HOST;
     else process.env.STILLFAIL_TEST_HOST = prevTestHost;
     store.close();
