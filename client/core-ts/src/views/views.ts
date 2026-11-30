@@ -5536,7 +5536,7 @@ export class Views implements Owner {
         const words = s.out ? { text: s.text, files: [] } : heardFiles(s.text);
         const text = present.mentions(words.text, people.bots, people.members);
         const item: J = { key: `${key}/${s.i}/${s.k}`, after, createdAt: s.at, text, place, failed: s.failed, by };
-        if (s.out && isObject(s.card)) item.card = decisions.labelAssignee(decisions.cardShown(s.card), this.me(ofAddress(station)), people.members, null);
+        if (s.out && isObject(s.card) && s.card.type === "login") item.card = decisions.labelAssignee(decisions.cardShown(s.card), this.me(ofAddress(station)), people.members, null);
         if (words.files.length > 0) item.attachments = words.files.map((f) => ({ ...f, owner: keeper(f.path, a.session, key) }));
         if (!s.out) item.received = true;
         out.push(item);

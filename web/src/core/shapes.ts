@@ -2748,6 +2748,20 @@ export interface Place {
 	app?: string;
 }
 
+/** A login card an agent posted with a message elsewhere (e.g. a Comma Task or Slack thread). */
+export interface ElsewhereCard {
+	/** login */
+	type: string;
+	/** With type "login": the login's id on its station. */
+	login?: string;
+	/** With type "login": the station the login runs on when not the chat's own. */
+	station?: string;
+	/** The email of the person who must finish this login. */
+	assignee?: string;
+	/** Who is to finish it, in the viewer's language. */
+	assigneeText?: string;
+}
+
 /**
  * A message in Slack an agent of a chat sent (chat_post to a Slack thread, slack_api chat.postMessage) or was given,
  * read from its transcript: the chat shows it after the message it followed, without it being one of the chat's.
@@ -2769,8 +2783,8 @@ export interface ChatSentElsewhere {
 	 * agent's session). Empty for what the agent sent there.
 	 */
 	attachments?: Attachment[];
-	/** A card the agent posted with this message elsewhere (e.g. a login card in a Comma Task or Slack thread). Absent when none. */
-	card?: MessageCard;
+	/** A login card the agent posted with this message elsewhere (e.g. a Comma Task or Slack thread). Absent when none. */
+	card?: ElsewhereCard;
 	by: MessageBy;
 	/** Its times in words, by field (`createdAt`). */
 	time?: Record<string, SaidAt>;
