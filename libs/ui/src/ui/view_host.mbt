@@ -1763,7 +1763,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       !scrolled.is_empty() ||
       glyphs_stale_before ||
       paint_ahead_need_scan.val ||
-      view_blocks.is_empty() ||
+      view_blocks.count == 0 ||
       self.scale != paint_ahead_last_scale.val ||
       glyph_moves.val != paint_ahead_last_moves.val
     if need_prescan {
@@ -4098,11 +4098,17 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
     let h_drawn = c.h * s
     // Push ancestor clip before checking/returning on this node so children respect container clipping identically to
     // `view_paint` (an empty intersection skips the whole clipped subtree in O(1)).
-    if c.clip || c.clips_self {
-      let nx0 = dmax(cx0, x)
-      let ny0 = dmax(cy0, y)
-      let nx1 = dmin(cx1, x + w_drawn)
-      let ny1 = dmin(cy1, y + h_drawn)
+    if c.clips || c.clips_self {
+      let ch = if c.clips && !c.clips_self {
+        dmax(0.0, c.h + tree.clips_past_of(c.id)) * s
+      } else {
+        h_drawn
+      }
+      let (cbx, cby, cbw, cbh) = clip_way_box(c.clips_way, x, y, w_drawn, ch)
+      let nx0 = dmax(cx0, cbx)
+      let ny0 = dmax(cy0, cby)
+      let nx1 = dmin(cx1, cbx + cbw)
+      let ny1 = dmin(cy1, cby + cbh)
       if nx1 <= nx0 || ny1 <= ny0 {
         return true
       }
