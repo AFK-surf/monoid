@@ -139,8 +139,9 @@ export class LeafLinks {
         // until a descriptor-bearing peer needs its authenticated inner route.
         if(!slot.descriptor || slot.scope!==state.config.scope){
           if(slot.scope && slot.scope!==state.config.scope && slot.descriptor){
-            yield* Effect.ignore(slot.endpoint.meshRemove!(slot.scope));
+            yield* native(slot.endpoint.meshRemove!(slot.scope));
             slot.descriptor=null;
+            slot.scope=null;
             slot.attachments.clear();
             slot.pendingDetach.clear();
           }
@@ -312,12 +313,20 @@ export class LeafLinks {
           const done=Deferred.makeUnsafe<void>();
           slot.removing=done;
           yield* Effect.gen({self:this},function*(){
-            if(slot.scope && slot.descriptor)yield* Effect.ignore(endpoint.meshRemove!(slot.scope));
-            slot.scope=null;slot.descriptor=null;slot.attachments.clear();slot.pendingDetach.clear();
-            // If a replacement link arrived while async meshRemove was running, preserve slot and handoverPolicy for it.
-            if(slot.activeLinks===0){
-              slot.handoverPolicy=null;
-              if(this.#slots.get(endpoint)?.get(workspace)===slot)this.#slots.get(endpoint)!.delete(workspace);
+            let removed=true;
+            if(slot.scope && slot.descriptor){
+              const res=yield* Effect.result(endpoint.meshRemove!(slot.scope));
+              removed=res._tag==="Success";
+            }
+            // Only clear scope/attachments/pendingDetach once native removal succeeded; if remove fails,
+            // retain the cleanup ledger on this WeakMap-scoped slot so a successor reconciles/retries before reusing.
+            if(removed){
+              slot.scope=null;slot.descriptor=null;slot.attachments.clear();slot.pendingDetach.clear();
+              // If a replacement link arrived while async meshRemove was running, preserve slot and handoverPolicy for it.
+              if(slot.activeLinks===0){
+                slot.handoverPolicy=null;
+                if(this.#slots.get(endpoint)?.get(workspace)===slot)this.#slots.get(endpoint)!.delete(workspace);
+              }
             }
           }).pipe(Effect.ensuring(Effect.sync(()=>{
             if(slot.removing===done)slot.removing=null;

@@ -921,3 +921,128 @@ test("handover interrupting mid-batch detach preserves pending detaches on slot 
     await run(Fiber.interrupt(f2));
   }
 });
+
+test("failed async meshRemove preserves cleanup ledger so successor completes detach/removal before any POST",async()=>{
+  const ingress2="3a".repeat(32);
+  const issuer2={binding:binding(58,true),address:{id:ingress2,addrs:[]}};
+  const scope2="55".repeat(32);
+  const config1:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,issuer2,destination]};
+  const config2:IrohMeshScope={scope:scope2,transit:false,relayUrls:[],peers:[issuer,issuer2,destination]};
+
+  // Case 1: same-scope successor arrives during suspended meshRemove -> remove fails -> successor inherits
+  // un-removed scope/attachment and detaches old issuer's attachment before sending any POST.
+  const removeEntered1=Deferred.makeUnsafe<void>();
+  const failRemove1=Deferred.makeUnsafe<void>();
+  const ops1:string[]=[];
+  let removeCalls1=0, nextId1=1;
+  const endpoint1={
+    meshConfigure:(c:IrohMeshScope)=>Effect.sync(()=>{ops1.push(`configure:${c.scope.slice(0,4)}`);return leaf;}),
+    meshRemove:(s:string)=>Effect.gen(function*(){
+      removeCalls1++;
+      ops1.push(`remove:start:${removeCalls1}:${s.slice(0,4)}`);
+      if(removeCalls1===1){
+        Deferred.doneUnsafe(removeEntered1,Effect.void);
+        yield* Deferred.await(failRemove1);
+        ops1.push("remove:fail:1");
+        return yield* Effect.fail(new CoreError("mesh","transient remove error"));
+      }
+      ops1.push(`remove:ok:${removeCalls1}:${s.slice(0,4)}`);
+    }),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:(req:{scope:string;attachmentId:number[]})=>Effect.sync(()=>{ops1.push(`detach:${req.attachmentId[0]}`);}),
+  } as unknown as IrohEndpoint;
+
+  const makeLink=(name:string,stationId:string,ops:string[],nextId:()=>number)=>{
+    const events=Effect.runSync(Queue.unbounded<Uint8Array|null>());
+    const reading=Effect.runSync(Queue.unbounded<void>());
+    const iss=stationId===ingress?issuer.binding:issuer2.binding;
+    const link={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>stationId},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+      if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading,undefined);return Queue.take(events);})},cancel:()=>{}} as unknown as Reply;
+      const reqTarget=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+      ops.push(`post:${name}:${reqTarget.slice(0,2)}`);
+      const tByte=parseInt(reqTarget.slice(0,2),16);
+      const attachment={scope:bytes(19),policy:bytes(0),issuer:iss,leaf:leaf.binding,target:bytes(tByte),id:bytes(nextId()),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+      const response=yield* Queue.unbounded<Uint8Array|null>();
+      Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+      return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+    })} as unknown as Link;
+    return {link,events,reading};
+  };
+
+  const m1=new LeafLinks();
+  const l1=makeLink("l1",ingress,ops1,()=>nextId1++);
+  const f1=Effect.runFork(m1.linked(`workspace/${ingress}`,l1.link,endpoint1));
+  await run(Queue.take(l1.reading));
+  Queue.offerUnsafe(l1.events,new TextEncoder().encode(JSON.stringify(config1)+"\n"));
+  await run(Queue.take(l1.reading));
+  assert.equal(await run(m1.prepare(`workspace/${target}`,endpoint1)),scope);
+
+  // Stop sole link -> enters async meshRemove; l2 (different issuer, same scope) arrives mid-remove; remove fails.
+  const f1Stop=Effect.runFork(Fiber.interrupt(f1));
+  await run(Deferred.await(removeEntered1));
+  const l2=makeLink("l2",ingress2,ops1,()=>nextId1++);
+  const f2=Effect.runFork(m1.linked(`workspace/${ingress2}`,l2.link,endpoint1));
+  try {
+    Deferred.doneUnsafe(failRemove1,Effect.void);
+    await run(Fiber.join(f1Stop));
+    await run(Queue.take(l2.reading));
+    Queue.offerUnsafe(l2.events,new TextEncoder().encode(JSON.stringify(config1)+"\n"));
+    await run(Queue.take(l2.reading));
+    const detachIdx=ops1.indexOf("detach:1");
+    const l2PostIdx=ops1.findIndex((o)=>o.startsWith("post:l2:"));
+    assert.ok(detachIdx>=0 && l2PostIdx>detachIdx,`expected old attachment detach before l2 POST after failed remove, saw ${ops1.join(",")}`);
+  } finally {
+    Deferred.doneUnsafe(failRemove1,Effect.void);
+    await run(Fiber.interrupt(f2));
+  }
+
+  // Case 2: new-scope successor arrives during suspended meshRemove -> remove fails -> successor MUST retry
+  // meshRemove(oldScope) and succeed before configuring scope2 or sending any POST.
+  const removeEntered2=Deferred.makeUnsafe<void>();
+  const failRemove2=Deferred.makeUnsafe<void>();
+  const ops2:string[]=[];
+  let removeCalls2=0, nextId2=1;
+  const endpoint2={
+    meshConfigure:(c:IrohMeshScope)=>Effect.sync(()=>{ops2.push(`configure:${c.scope.slice(0,4)}`);return leaf;}),
+    meshRemove:(s:string)=>Effect.gen(function*(){
+      removeCalls2++;
+      ops2.push(`remove:start:${removeCalls2}:${s.slice(0,4)}`);
+      if(removeCalls2===1){
+        Deferred.doneUnsafe(removeEntered2,Effect.void);
+        yield* Deferred.await(failRemove2);
+        ops2.push("remove:fail:1");
+        return yield* Effect.fail(new CoreError("mesh","transient remove error"));
+      }
+      ops2.push(`remove:ok:${removeCalls2}:${s.slice(0,4)}`);
+    }),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+
+  const m2=new LeafLinks();
+  const l3=makeLink("l3",ingress,ops2,()=>nextId2++);
+  const f3=Effect.runFork(m2.linked(`workspace/${ingress}`,l3.link,endpoint2));
+  await run(Queue.take(l3.reading));
+  Queue.offerUnsafe(l3.events,new TextEncoder().encode(JSON.stringify(config1)+"\n"));
+  await run(Queue.take(l3.reading));
+  assert.equal(await run(m2.prepare(`workspace/${target}`,endpoint2)),scope);
+
+  const f3Stop=Effect.runFork(Fiber.interrupt(f3));
+  await run(Deferred.await(removeEntered2));
+  const l4=makeLink("l4",ingress2,ops2,()=>nextId2++);
+  const f4=Effect.runFork(m2.linked(`workspace/${ingress2}`,l4.link,endpoint2));
+  try {
+    Deferred.doneUnsafe(failRemove2,Effect.void);
+    await run(Fiber.join(f3Stop));
+    await run(Queue.take(l4.reading));
+    Queue.offerUnsafe(l4.events,new TextEncoder().encode(JSON.stringify(config2)+"\n"));
+    await run(Queue.take(l4.reading));
+    const removeOkIdx=ops2.indexOf(`remove:ok:2:${scope.slice(0,4)}`);
+    const cfg2Idx=ops2.indexOf(`configure:${scope2.slice(0,4)}`);
+    const l4PostIdx=ops2.findIndex((o)=>o.startsWith("post:l4:"));
+    assert.ok(removeOkIdx>=0 && cfg2Idx>removeOkIdx && l4PostIdx>cfg2Idx,`expected retried meshRemove before configure(scope2) and l4 POST, saw ${ops2.join(",")}`);
+  } finally {
+    Deferred.doneUnsafe(failRemove2,Effect.void);
+    await run(Fiber.interrupt(f4));
+  }
+});
