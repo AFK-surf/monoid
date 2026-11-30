@@ -102,8 +102,10 @@ export type AccountOf = { share?: string; key?: string; own?: string; name: stri
 /// - `failed`: it did not go, and goes on here (B is told to take out what it put in, `dropOwed`);
 /// - `done`: it is there, and every thread re-pointed.
 export type OutStep = "held" | "files" | "rows" | "gone" | "failed" | "done";
+/// The fine-grained stage of a hand-over on the station it leaves (shown on failure so people know where it stopped).
+export type HandoverStage = "begin" | "gather" | "lacking" | "put" | "place" | "turn" | "rows" | "prune" | "counts" | "show";
 export type Out = {
-  id: string; keys: string[]; to: string; toName: string; ws: string; at: number; step: OutStep; error: string | null;
+  id: string; keys: string[]; to: string; toName: string; ws: string; at: number; step: OutStep; stage?: HandoverStage; error: string | null;
   jobs: CarriedJob[]; dropOwed: boolean;
   /// Of each thread (by its id here): the last entry and letter sent; and what B said it has.
   sent: Record<string, { entries: number; letters: number }>; counts: Counts | null;
@@ -133,6 +135,8 @@ export type Out = {
   held?: boolean;
   /// The move it is part of was asked to stop: given up at its next step, until it is gone (`abandon`).
   abandoned?: boolean;
+  /// Who asked the move to stop (a person's email or an agent's session key), when known.
+  abandonedBy?: string | null;
   /// The station it goes to takes its calls (`handover.begin`'s `usage`): they go with its rows; and each session's last
   /// call sent (its `at` and id), what is sent after it.
   usage?: boolean; usageSent?: Record<string, [number, string] | null>;
@@ -792,14 +796,30 @@ export class Handover {
 
   /// The move under way asked to stop: each hand-over not gone yet gives up at its next step, undone as a failure there
   /// is (the chat goes on here); one gone completes.
-  abandon(): void {
+  abandon(by?: string | null): void {
     for (const o of this.#everyOut("abandon")) {
       if (o.step !== "files" && o.step !== "held" && o.step !== "rows") continue;
       o.abandoned = true;
+      if (by !== undefined && (o.abandonedBy === undefined || o.abandonedBy === null)) o.abandonedBy = by;
       // (a step there waited on, its placing or its pruning, is let go now: a stop never waits for work that grows with
       // the chat; that station takes out what it put as its drop comes, after the step ends there)
-      if (o.waitsOn !== undefined) this.#d.told.letGo(o.to, o.waitsOn, new Said(why("abandoned")));
+      if (o.waitsOn !== undefined) this.#d.told.letGo(o.to, o.waitsOn, new Said(this.#abandonedWords(o)));
     }
+  }
+
+  /// Localized reason for a hand-over stopped before it went, naming who stopped it when known.
+  #abandonedWords(o: Out): string {
+    return typeof o.abandonedBy === "string" && o.abandonedBy !== ""
+      ? why("abandonedBy", { by: o.abandonedBy })
+      : why("abandoned");
+  }
+
+  /// Localized failure reason with the current stage (`o.stage`) when known.
+  #stageError(o: Out, e: unknown): string {
+    const base = sayOf(e, `chat ${o.keys[0] ?? ""}`);
+    if (o.stage === undefined) return base;
+    const stage = tr(stationLang(), `station.move.stage.${o.stage}`);
+    return tr(stationLang(), "station.move.why.atStage", { stage, why: base });
   }
 
   /// Told step `key` of hand-over `o`'s asked there and waited on (`make` its request), as given up where it was asked to
@@ -816,7 +836,7 @@ export class Handover {
 
   /// Thrown where hand-over `o` was asked to stop.
   #given(o: Out): void {
-    if (o.abandoned === true) throw new Said(why("abandoned"));
+    if (o.abandoned === true) throw new Said(this.#abandonedWords(o));
   }
 
   /// The sessions handed over with `key`: those that share its still.fail home chat (threads.home) and its conversation.
@@ -948,6 +968,7 @@ export class Handover {
         // A first pass, the chat working all along: begun there, its files sent and placed, so that the second, held,
         // sends only what changed since (its pause does not grow with its room).
         this.#given(o);
+        o.stage = "begin";
         this.#mark(o, "begin");
         begun = await this.#beginThere(o, opts.stoppedFor ?? null);
         // (one from before calls went with a chat takes none: they stay here, and go as it is heard from once it does,
@@ -986,6 +1007,7 @@ export class Handover {
         }
         this.#mark(o, "first");
         await this.#files(o, begun, opts.progress, false);
+        o.stage = "turn";
         this.#mark(o, "turn");
         for (const k of keys) {
           if (!this.#d.hub.busy(k)) continue;
@@ -998,7 +1020,7 @@ export class Handover {
           if (ended === "late") throw new Said(why("turnLate", { chat: this.#chatName(k), minutes: TURN_WAIT_MS / 60_000 }));
         }
       } catch (e) {
-        const error = sayOf(e, `chat ${keys[0] ?? ""}`);
+        const error = this.#stageError(o, e);
         if (this.#closed) throw new Refused(tr(stationLang(), "station.move.stoppedMidway", { station: name || to.slice(0, 12) }));
         await this.#fail(o, error);
         throw new Refused(tr(stationLang(), "station.move.chatStayed", { station: name || to.slice(0, 12), why: error }));
@@ -1006,7 +1028,7 @@ export class Handover {
       try {
         this.#given(o);
       } catch (e) {
-        const error = sayOf(e, `chat ${keys[0] ?? ""}`);
+        const error = this.#stageError(o, e);
         await this.#fail(o, error);
         throw new Refused(tr(stationLang(), "station.move.chatStayed", { station: name || to.slice(0, 12), why: error }));
       }
@@ -1021,7 +1043,7 @@ export class Handover {
       try {
         await this.#send(o, opts.progress, begun);
       } catch (e) {
-        const error = sayOf(e, `chat ${keys[0] ?? ""}`);
+        const error = this.#stageError(o, e);
         // (this process stopping: the next goes on from where it stood, `start`)
         if (this.#closed) throw new Refused(tr(stationLang(), "station.move.stoppedHeld", { station: name || to.slice(0, 12) }));
         await this.#fail(o, error);
@@ -1078,6 +1100,7 @@ export class Handover {
     const d = this.#d;
     const ask = (request: Json) => d.ask(o.to, { ...request, workspace: o.ws, origin: here, id: o.id });
     o.step = "files";
+    o.stage = "gather";
     await this.#save(o);
     const db = join(d.data, "stillfail.db");
     const g: Gathered = await this.#work.gather(d.data, db, o.ws, false, scratch(d.data, o.id), undefined, null, o.keys).catch((e) => Promise.reject(carryWords(e)));
@@ -1095,6 +1118,7 @@ export class Handover {
     const carry = await sendGathered(g, {
       // (where each goes and how big, so that what is in place there already is not sent again)
       lacking: async (hashes, files) => {
+        o.stage = "lacking";
         const asked = files.map((f) => ({ hash: f.hash, path: f.path, size: f.size, mtimeMs: f.mtimeMs ?? null, ...(f.room !== undefined ? { room: f.room } : {}) }));
         const answer = await ask({ method: "handover.lacking", hashes, files: asked });
         const lacking = new Set<string>(Array.isArray(answer?.lacking) ? answer.lacking : hashes);
@@ -1112,15 +1136,19 @@ export class Handover {
         return { lacking: [...lacking], ...(answer?.pack === PACK_ENCODING ? { pack: PACK_ENCODING } : {}) };
       },
       put: async (hash, bytes, path, size) => {
+        o.stage = "put";
         const answer = await d.ask(o.to, withBytes({ method: "handover.put", workspace: o.ws, origin: here, id: o.id, name: hash }, bytes));
         if (carriedPlace(d.data, path)) o.sentBytes = (o.sentBytes ?? 0) + size;
         return answer;
       },
       // (a pack of one names its file, as a file's request does)
-      putPack: (entries, bytes, strict) => d.ask(o.to, withBytes({
-        method: "handover.put", workspace: o.ws, origin: here, id: o.id, pack: PACK_ENCODING, strict, count: entries.length,
-        ...(entries.length === 1 ? { name: entries[0]!.hash } : {}),
-      }, bytes)),
+      putPack: (entries, bytes, strict) => {
+        o.stage = "put";
+        return d.ask(o.to, withBytes({
+          method: "handover.put", workspace: o.ws, origin: here, id: o.id, pack: PACK_ENCODING, strict, count: entries.length,
+          ...(entries.length === 1 ? { name: entries[0]!.hash } : {}),
+        }, bytes));
+      },
       took: (f) => void (carriedPlace(d.data, f.path) && (o.sentBytes = (o.sentBytes ?? 0) + f.size)),
       ...(d.packMost !== undefined ? { packMost: d.packMost } : {}),
       most: d.lackMost ?? LACK_MOST,
@@ -1133,6 +1161,7 @@ export class Handover {
     this.#given(o);
     if (carry === null) throw new Said(why("stopping"));
     // (placed there by itself, told back as it goes and as it ends: a placing of minutes waits on no request's answer)
+    o.stage = "place";
     const key = `place:${o.id}:${held ? "held" : "first"}:${carry}`;
     const placed = await this.#waitStep(o, key, () => ({ method: "handover.place", workspace: o.ws, origin: here, id: o.id, carry, held, told: key }), (p) => {
       if (typeof p?.done !== "number" || typeof p?.total !== "number") return;
@@ -1151,14 +1180,17 @@ export class Handover {
     await this.#files(o, begun, progress, true);
     // Its rows, a page at a time, then what B has compared with what was sent.
     this.#given(o);
+    o.stage = "rows";
     this.#mark(o, "rows");
     o.step = "rows";
     await this.#save(o);
     d.fail?.("rows");
     const sent = await this.#sendRows(o, ask, null);
     // (what the room there has that this one's lists no longer name goes there: a mirror of it)
+    o.stage = "prune";
     const pruning = `prune:${o.id}`;
     await this.#waitStep(o, pruning, () => ({ method: "handover.prune", workspace: o.ws, origin: here, id: o.id, told: pruning }));
+    o.stage = "counts";
     this.#mark(o, "counts");
     const counts = (await ask({ method: "handover.counts" }))?.counts as Counts | undefined;
     d.fail?.("counts");
@@ -1320,6 +1352,7 @@ export class Handover {
     const here = d.here()!;
     const ask = (request: Json) => d.ask(o.to, { ...request, workspace: o.ws, origin: here, id: o.id });
     if (!o.shown) {
+      o.stage = "show";
       this.#mark(o, "show");
       // (its threads of this station's own connects point there at once: what comes from now on goes there; what came
       // before is waited for, and goes with the rest of its logs)
@@ -1371,7 +1404,7 @@ export class Handover {
       log.warn("handover", "a hand-over that went is not failed", { id: o.id, to: o.to, error });
       return;
     }
-    log.warn("handover", "a chat was not handed over: it goes on here", { id: o.id, to: o.to, error });
+    log.warn("handover", "a chat was not handed over: it goes on here", { id: o.id, to: o.to, stage: o.stage ?? null, error });
     o.step = "failed";
     o.error = error;
     o.dropOwed = true;

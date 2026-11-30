@@ -253,6 +253,18 @@ pub fn encode_peer_answer_err(error : String, v2_bytes_alpn : Bool) -> Bytes {
   }
 }
 
+pub fn encode_peer_answer_timeout(error : String, v2_bytes_alpn : Bool) -> Bytes {
+  let obj = base_codec::json_obj([
+    ("error", base_codec::json_str(error)),
+    ("timeout", base_codec::json_bool(true)),
+  ])
+  if v2_bytes_alpn {
+    mesh_wire::encode_line(obj)
+  } else {
+    base_codec::json_stringify(obj).to_bytes()
+  }
+}
+
 // ── Incoming peer RPC router (mirrors `servePeer` authorization & dispatch) ──
 
 pub enum PeerRouteTarget {

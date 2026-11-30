@@ -1551,6 +1551,8 @@ export class Hub {
     // those restored with it. The thread itself archived by hand, no one is given it.
     const everyone = restored || (fresh && (wanted || !threadHiddenByHand));
     const targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    // Deliver any proactive cross-session notes inserted into this Feishu thread before the person replied (FB-87).
+    if (targets.length > 0 && thread.surface.startsWith("feishu:")) this.store.deliverUndeliveredIncomingLetters(thread.id, targets);
     // Its own words, never the quote's: a quoted `-stop` is no command.
     this.deliver(thread.id, n, targets, words);
   }

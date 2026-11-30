@@ -108,7 +108,7 @@ export class Scheduler {
   stopTurn(by: string | null): boolean {
     if (!this.busy()) return false;
     if (this.#stopping === null) this.#stopping = { by };
-    for (const m of this.#modules.values()) m.abandon?.();
+    for (const m of this.#modules.values()) m.abandon?.(by);
     this.#d.changed?.();
     return true;
   }
@@ -296,6 +296,15 @@ export class Scheduler {
       for (const item of await m.plan(ws, to, reads)) {
         for (const n of item.needs) if (!m.needs.includes(n.module)) throw new Error(`module ${m.id}'s item ${item.id} needs ${named(n)}, of a module it does not declare`);
         items.push(item);
+      }
+    }
+    // (drop dangling needs whose owning module omitted the item from the plan, e.g. a third-party shared login
+    // borrowed by both stations: nothing to move or wait for, and `station_move plan {module, item}` never hits a ghost)
+    const present = new Set(items.map(named));
+    for (let at = 0; at < items.length; at++) {
+      const item = items[at]!;
+      if (item.needs.some((n) => !present.has(named(n)))) {
+        items[at] = { ...item, needs: item.needs.filter((n) => present.has(named(n))) };
       }
     }
     // (a chain of items needing each other round: those cannot move, said naming it; the rest are planned as ever)
