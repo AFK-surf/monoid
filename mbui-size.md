@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c698989bb](https://github.com/AFK-surf/monoid/commit/c698989bb484d9a5a18bade4f652214246d8e2d9) feat(cloud,core,web): split full station and rig c | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.11 | 71.81 | 115.77 | 144.26 |
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
 | [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 3.02 | 4.13 | 17.57 | 39.98 | 62.51 | 35.1 | 71.81 | 115.71 | 147.4 |
 | [304267fcb](https://github.com/AFK-surf/monoid/commit/304267fcb89be18b045a1551674bf02c9e1d1129) fix(connects): cache remote name lookups and degra | 3.02 | 4.13 | 17.57 | 39.97 | 62.5 | 35.1 | 71.79 | 115.71 | 147.4 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 3 | 4.11 | 17.49 | 39.79 | 62.25 | 34.94 | 71.56 | 113.64 | 141.32 |
 | [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
 | [e6e3504e8](https://github.com/AFK-surf/monoid/commit/e6e3504e876fa1dcab12dd68af944215e982efe4) refactor(station): extract generic secret-run laye | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
-| [6ef00a71b](https://github.com/AFK-surf/monoid/commit/6ef00a71b63a0221bab1d9b77220477597aca57e) fix(mbui,ui): redesign Backup settings page around | 3 | 4.11 | 17.48 | 39.77 | 62.22 | 34.92 | 71.52 | 113.59 | 145.54 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c698989bb](https://github.com/AFK-surf/monoid/commit/c698989bb484d9a5a18bade4f652214246d8e2d9) feat(cloud,core,web): split full station and rig c | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.85 |
 | [0d89768ef](https://github.com/AFK-surf/monoid/commit/0d89768efb6e7e72483f2c87604362c04130ca53) fix(station): pool X11 spare keycodes across text  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.02 |
 | [ad619dd55](https://github.com/AFK-surf/monoid/commit/ad619dd559e7a6fa9b5b0ae8fff2c8e2986b02ab) perf(ui): cull off-clip group instances in hosts a | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.95 |
 | [304267fcb](https://github.com/AFK-surf/monoid/commit/304267fcb89be18b045a1551674bf02c9e1d1129) fix(connects): cache remote name lookups and degra | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.95 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d4e967b74](https://github.com/AFK-surf/monoid/commit/d4e967b7443761c1f3aae22f4d3fda37c1f19c33) feat(mbui): cold-start speed, Android splash conti | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.98 |
 | [da0507d7a](https://github.com/AFK-surf/monoid/commit/da0507d7a0c2d5f0b40f130ce27a49b5ee8f72ba) fix(station): compute media facts inside single-fl | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.87 |
 | [e6e3504e8](https://github.com/AFK-surf/monoid/commit/e6e3504e876fa1dcab12dd68af944215e982efe4) refactor(station): extract generic secret-run laye | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
-| [6ef00a71b](https://github.com/AFK-surf/monoid/commit/6ef00a71b63a0221bab1d9b77220477597aca57e) fix(mbui,ui): redesign Backup settings page around | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.16 |
