@@ -2813,6 +2813,8 @@ static void ensure_veil_prog(void) { ensure_veil_prog_impl(0); }
 // cache for the next start and handed over (ahead_progs) once it is whole (glFinish: another context draws with it):
 // how many. Stops when the GL thread's context is no longer `gen`'s.
 static int gl_progs_ahead(unsigned gen) {
+  // Compile liquid glass first, followed immediately by `MB_PROG_PATH` (needed early by the Android cold-start
+  // hollow-eye splash exit so the GL thread never stalls synchronously compiling it on reveal).
   static const int order[MB_SLOTS] = {MB_PROG_LIQUID_MERGED, MB_PROG_LIQUID_SINGLE, MB_PROG_PATH,
                                       MB_PROG_UI_AD,         MB_SLOT_ADAPTIVE,      MB_PROG_FROSTED,
                                       MB_PROG_PATH_AD,       MB_PROG_LENS,          MB_SLOT_POST,

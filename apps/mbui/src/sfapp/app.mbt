@@ -1740,6 +1740,29 @@ fn splash_clip_poly_rect(
 }
 
 ///|
+/// Adaptive arc segment count for radius `r` and angular span `sweep` targeting <= 0.25pt sagitta, clamped to
+/// `[min_segs, max_segs]`: keeps small radii lean while preventing visible faceting on large zooming arcs (offscreen
+/// segments are clipped away by `splash_clip_poly_rect` before banding).
+fn splash_arc_segs(r : Double, sweep : Double, min_segs : Int, max_segs : Int) -> Int {
+  if r <= 0.5 || sweep <= 0.0 {
+    return min_segs
+  }
+  let cos_half = dclamp(1.0 - 0.25 / r, -1.0, 1.0)
+  let step = 2.0 * @dmath.acos(cos_half)
+  if step <= 1.0e-4 {
+    return max_segs
+  }
+  let n = (sweep / step).ceil().to_int()
+  if n < min_segs {
+    min_segs
+  } else if n > max_segs {
+    max_segs
+  } else {
+    n
+  }
+}
+
+///|
 /// Closed concave corner wedge filling the outside of one rounded corner of the mascot body (`corner`: 0=TL, 1=TR,
 /// 2=BR, 3=BL), inset by `0.5pt` under the opaque mascot body so no AA seam can appear.
 fn splash_corner_wedge(
@@ -1912,6 +1935,7 @@ fn splash_hollow_eye_shapes(
   // Layer 1 (corners only; straight outer strips are pure SDF rects in `splash_hollow_eye_bg_rects`):
   // emit top and bottom corner pairs as separate shapes so `shape_band_made` never iterates empty bands across
   // the vertical gap `[body_y + br .. body_y + side - br]`.
+  let corner_segs = splash_arc_segs(br, splash_pi * 0.5, 8, 24)
   if !body_covers_screen && br > 0.5 {
     let cx_ranges = [
       (body_x, body_y, body_x + br, body_y + br),
@@ -1925,7 +1949,7 @@ fn splash_hollow_eye_shapes(
         let (rx0, ry0, rx1, ry1) = cx_ranges[ci]
         if rx1 >= -4.0 && rx0 <= vw + 4.0 && ry1 >= -4.0 && ry0 <= vh + 4.0 {
           let wedge = splash_clip_poly_rect(
-            splash_corner_wedge(body_x, body_y, side, br, ci, segs=10),
+            splash_corner_wedge(body_x, body_y, side, br, ci, segs=corner_segs),
             -4.0,
             -4.0,
             vw + 4.0,
@@ -1947,7 +1971,7 @@ fn splash_hollow_eye_shapes(
     outer_box
   } else {
     splash_clip_poly_rect(
-      splash_rounded_rect_outline(body_x, body_y, side, side, br, segs=10),
+      splash_rounded_rect_outline(body_x, body_y, side, side, br, segs=corner_segs),
       -8.0,
       -8.0,
       vw + 8.0,
@@ -1957,17 +1981,20 @@ fn splash_hollow_eye_shapes(
   if body_outer.length() >= 6 {
     let body_contours : Array[(Array[Double], Bool)] = [(body_outer, true)]
     if eye_r <= d - 0.05 {
-      let le = splash_clip_poly_rect(splash_circle_outline(lx, ly, eye_r, segs=32), -4.0, -4.0, vw + 4.0, vh + 4.0)
+      let eye_segs = splash_arc_segs(eye_r, 2.0 * splash_pi, 20, 64)
+      let le = splash_clip_poly_rect(splash_circle_outline(lx, ly, eye_r, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
       if le.length() >= 6 {
         body_contours.push((le, true))
       }
-      let re = splash_clip_poly_rect(splash_circle_outline(rx, ly, eye_r, segs=32), -4.0, -4.0, vw + 4.0, vh + 4.0)
+      let re = splash_clip_poly_rect(splash_circle_outline(rx, ly, eye_r, segs=eye_segs), -4.0, -4.0, vw + 4.0, vh + 4.0)
       if re.length() >= 6 {
         body_contours.push((re, true))
       }
     } else {
+      let theta = @dmath.acos(dclamp(d / eye_r, -1.0, 1.0))
+      let union_segs = splash_arc_segs(eye_r, 2.0 * (splash_pi - theta), 24, 64)
       let uni = splash_clip_poly_rect(
-        splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=32),
+        splash_twin_eye_union_outline(lx, rx, ly, eye_r, segs=union_segs),
         -4.0,
         -4.0,
         vw + 4.0,
