@@ -1992,3 +1992,185 @@ test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately witho
   )
   rsec_assert(second_flush_ran && rows.length() == 0, "RED-2: flushing_outbox unlocked after queue-full failure and next flush succeeded")
 }
+
+test "R6 RED: encode_peer_answer_timeout retries/retains outbox, bare null never Acks, error edge cases Refused" {
+  // 1. Production `station_mesh::encode_peer_answer_timeout` MUST classify as Transport (should_retry=true), NOT Refused!
+  let timeout_wire = station_mesh::encode_peer_answer_timeout("peer request timed out", false).to_string()
+  let (retry_to, _, out_to) = settle_outbound_reply("rig.added", true, false, timeout_wire)
+  rsec_assert(retry_to && out_to is None, "R6-1: encode_peer_answer_timeout must trigger retry (Transport), not Refused")
+  match parse_peer_ask_outcome(timeout_wire) {
+    PeerAskOutcome::Transport(_) => ()
+    _ => rsec_assert(false, "R6-1: parse_peer_ask_outcome(encode_peer_answer_timeout) must return Transport")
+  }
+  // Legacy Node timeout format without `"timeout": true` also returns Transport
+  match parse_peer_ask_outcome("{\"error\":\"peer request timed out\"}") {
+    PeerAskOutcome::Transport(_) => ()
+    _ => rsec_assert(false, "R6-1: legacy peer request timed out must return Transport")
+  }
+
+  // 2. Non-string or empty `"error"` (without timeout: true) MUST return Refused (never Ok)
+  match parse_peer_ask_outcome("{\"error\":\"\"}") {
+    PeerAskOutcome::Refused(_) => ()
+    _ => rsec_assert(false, "R6-4: empty error string must return Refused")
+  }
+  match parse_peer_ask_outcome("{\"error\":123}") {
+    PeerAskOutcome::Refused(_) => ()
+    _ => rsec_assert(false, "R6-4: non-string error field must return Refused")
+  }
+
+  // 3. Bare "null" (or primitive scalar) MUST NOT be treated as Ack deleting rig_outbox row
+  let (_, _, out_null) = settle_outbound_reply("rig.added", true, false, "null")
+  match out_null {
+    Some(o) => match peer_outcome_to_rig_outbox_result(o) {
+      RigOutboxSendResult::TransientError(_) => ()
+      _ => rsec_assert(false, "R6-2: bare null must map to TransientError, never Ack")
+    }
+    None => ()
+  }
+  // Explicit object confirmation `{"result":{"ok":true}}` maps to Ack
+  let (_, _, out_ok) = settle_outbound_reply("rig.added", true, false, "{\"result\":{\"ok\":true}}")
+  match out_ok {
+    Some(o) => match peer_outcome_to_rig_outbox_result(o) {
+      RigOutboxSendResult::Ack => ()
+      _ => rsec_assert(false, "R6-2: explicit {\"result\":{\"ok\":true}} must map to Ack")
+    }
+    None => rsec_assert(false, "expected settled ok")
+  }
+
+  // 4. End-to-end through `rig_outbox_flush_one_with`:
+  //    timeout wire retains row; bare null retains row; real business refusal deletes stale row and delivers corrected pin.
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r6"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(260)
+  let lin_base = rsec_make_key(261)
+  let alex_key = rsec_make_key(262)
+  let alex_base = rsec_make_key(263)
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r6-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-r6",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 9000L
+  let now_s : Double = 9000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "vouch rig")
+
+  let rows : Array[station_store::RigOutboxRow] = [
+    station_store::RigOutboxRow::{ n: 1L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"stale\"}" },
+    station_store::RigOutboxRow::{ n: 2L, ws: ws, rig: rig_id, kind: "added", body: "{\"pin\":\"good\"}" },
+  ]
+  let ob = RigOutboxPort::{
+    put_add_and_enqueue: fn(_w, _r, _ab, _k, _ob) { Ok(()) },
+    enqueue: fn(_w, _r, _k, _b) { Ok(()) },
+    peek: fn(w : String, r : String) -> Result[Option[station_store::RigOutboxRow], String] {
+      for i in 0..<rows.length() {
+        if rows[i].ws == w && rows[i].rig == r { return Ok(Some(rows[i])) }
+      }
+      Ok(None)
+    },
+    remove: fn(n : Int64) -> Result[Unit, String] {
+      let kept : Array[station_store::RigOutboxRow] = []
+      for i in 0..<rows.length() {
+        if rows[i].n != n { kept.push(rows[i]) }
+      }
+      rows.clear()
+      for i in 0..<kept.length() { rows.push(kept[i]) }
+      Ok(())
+    },
+    list_targets: fn(_aw, _ar, _l) { Ok([]) },
+  }
+  let tracker = RigMeetTracker::new()
+
+  // Pass A: encode_peer_answer_timeout -> Transport -> row 1 MUST stay in outbox!
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, _r, cb) {
+      cb(peer_outcome_to_rig_outbox_result(parse_peer_ask_outcome(timeout_wire)))
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(rows.length() == 2 && rows[0].n == 1L, "R6-1: timeout answer retains outbox row 1")
+
+  // Pass B: bare "null" -> TransientError -> row 1 MUST stay in outbox!
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, _r, cb) {
+      cb(peer_outcome_to_rig_outbox_result(parse_peer_ask_outcome("null")))
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(rows.length() == 2 && rows[0].n == 1L, "R6-2: bare null retains outbox row 1")
+
+  // Pass C: real business refusal {"error":"the pin names no lock"} -> Refused pops row 1, row 2 Acked!
+  let mut delivered_good = false
+  rig_outbox_flush_one_with(
+    tracker,
+    cloud,
+    adds,
+    ob,
+    ws,
+    rig_id,
+    fn() -> Double { now_s },
+    fn(_p, _w, req, cb) {
+      let wire = if sh_json_str(req, "pin") == "stale" {
+        "{\"error\":\"the pin names no lock\"}"
+      } else {
+        delivered_good = true
+        "{\"result\":{\"ok\":true}}"
+      }
+      let (retry, _, o_opt) = settle_outbound_reply("rig.added", true, false, wire)
+      rsec_assert(!retry, "R6-3: business refusal and ack do not retry")
+      match o_opt {
+        Some(o) => cb(peer_outcome_to_rig_outbox_result(o))
+        None => rsec_assert(false, "expected settled outcome")
+      }
+    },
+    fn(_m) { () },
+  )
+  rsec_assert(delivered_good && rows.length() == 0, "R6-3: business refusal popped row 1 and delivered corrected pin")
+}

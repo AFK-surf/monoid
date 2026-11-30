@@ -457,9 +457,30 @@ pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
   let head_str = if nl >= 0 { reply_str.slice(0, nl).trim() } else { trimmed_all }
   match base_codec::json_parse(head_str) {
     base_codec::JsonParseResult::Ok(j) => {
+      let is_timeout = match base_codec::json_get(j, "timeout") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
       match base_codec::json_get(j, "error") {
-        Some(base_codec::Json::Str(e)) => if e.length() > 0 { return PeerAskOutcome::Refused(e) }
-        _ => ()
+        Some(base_codec::Json::Str(e)) => {
+          if is_timeout || e == "peer request timed out" {
+            let msg = if e.length() > 0 { e } else { "peer request timed out" }
+            return PeerAskOutcome::Transport(msg)
+          }
+          let msg = if e.length() > 0 { e } else { "peer refused request" }
+          return PeerAskOutcome::Refused(msg)
+        }
+        Some(base_codec::Json::Null) | None => {
+          if is_timeout {
+            return PeerAskOutcome::Transport("peer request timed out")
+          }
+        }
+        Some(_) => {
+          if is_timeout {
+            return PeerAskOutcome::Transport("peer request timed out")
+          }
+          return PeerAskOutcome::Refused("peer refused request")
+        }
       }
       let has_bytes = match base_codec::json_get(j, "bytes") {
         Some(base_codec::Json::Bool(b)) => b
