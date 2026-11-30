@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [30d863cf4](https://github.com/AFK-surf/monoid/commit/30d863cf4549e1e3950cb8f77441799389aba164) fix(cloud): report own-relay metrics scrape errors | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 3.02 | 4.14 | 17.61 | 40.04 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [397ea8e5c](https://github.com/AFK-surf/monoid/commit/397ea8e5cb1edf408fc37ca6aeb946766f58befd) feat(mbui): give a message's file link the file's  | 3.01 | 4.11 | 17.5 | 39.82 | 62.3 | 34.96 | 71.61 | 113.71 | 133.2 |
 | [93a7ed097](https://github.com/AFK-surf/monoid/commit/93a7ed09737f206c6be8750fa7edd2fc1d46756b) perf(ui): offload Android URL launch IPC and cull  | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.58 | 135.08 |
 | [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.58 | 135.08 |
-| [c2d721ad8](https://github.com/AFK-surf/monoid/commit/c2d721ad8d768d5e3a85cea2c75a6534229c4785) ci: schedule mbui-android-sdk before mbui-ci and d | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.69 | 132.92 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [30d863cf4](https://github.com/AFK-surf/monoid/commit/30d863cf4549e1e3950cb8f77441799389aba164) fix(cloud): report own-relay metrics scrape errors | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.1 |
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.08 |
 | [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [397ea8e5c](https://github.com/AFK-surf/monoid/commit/397ea8e5cb1edf408fc37ca6aeb946766f58befd) feat(mbui): give a message's file link the file's  | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.92 |
 | [93a7ed097](https://github.com/AFK-surf/monoid/commit/93a7ed09737f206c6be8750fa7edd2fc1d46756b) perf(ui): offload Android URL launch IPC and cull  | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.13 |
 | [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.1 |
-| [c2d721ad8](https://github.com/AFK-surf/monoid/commit/c2d721ad8d768d5e3a85cea2c75a6534229c4785) ci: schedule mbui-android-sdk before mbui-ci and d | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
