@@ -2412,12 +2412,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         glass_paint.ink_r = dmax(dmin(gw, gh) / 2.0, 1.0)
         glass_paint.ink_bare = true
       }
-      _ =>
-        if glass_paint.ink_r > 0.0 && c.ground != 0L && (c.ground & 0xFFL) >= 0xC0L {
+      // (an opaque ground, its own colour or a glass drawn as its ground alone (Glass::ground), inks what it holds
+      // as its own)
+      made => {
+        let ground = match made {
+          Some(gl) if gl.ground_only => gl.solid
+          _ => c.ground
+        }
+        if glass_paint.ink_r > 0.0 && ground != 0L && (ground & 0xFFL) >= 0xC0L {
           ink_stack.push((c.id, glass_paint.ink_x, glass_paint.ink_y, glass_paint.ink_r, glass_paint.ink_bare))
           glass_paint.ink_r = 0.0
           glass_paint.ink_bare = false
         }
+      }
     }
     let ring_at = if c.hosted && c.bones != 0L {
       // (an old view hosted in its bones: its box a bone, as an old view's view of another app is, bones.mbt)

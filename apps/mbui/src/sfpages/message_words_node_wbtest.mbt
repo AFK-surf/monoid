@@ -826,7 +826,7 @@ fn mine_grounds(t : @ui.Tester) -> Array[(Double, Double, Double, Double, Double
     insts
     .iter()
     .find_first(fn(a) {
-      a.length() > 23 && a[5] == 0.0 && a[4] == 18.0 && a[0] == r.0 && a[1] == r.1 && a[2] == r.2 && a[3] == r.3
+      a.length() > 23 && a[5] == 0.0 && a[4] == 18.0 && a[21] == 0.0 && a[22] == 0.0 && a[0] == r.0 && a[1] == r.1 && a[2] == r.2 && a[3] == r.3
     })
     .map(fn(a) { (a[0], a[1], a[2], a[3], a[23]) })
   })

@@ -52,7 +52,7 @@ test "neutral_bubble_glass is an opaque neutral ground with its tail in light an
   let dark_out = neutral_bubble_glass(outgoing=true, tail=true)
   assert_eq(dark_out.ground_only, true)
   assert_eq(dark_out.tail, 1)
-  assert_eq(dark_out.solid, 0x2D2E32FFL)
+  assert_eq(dark_out.solid, 0x292A2EFFL)
   set_dark(None)
 }
 
@@ -140,7 +140,7 @@ test "neutral_bubble_glass draws one tailed opaque rect and no glass on every gl
     set_dark(None)
     let glass_insts = insts.filter(fn(a) { a.length() > 5 && (a[5] == 5.0 || a[5] == 6.0) })
     assert_eq(glass_insts.length(), 0, msg="\{name}: the neutral bubble must emit no kind 5/6 glass")
-    let tails = insts.filter(fn(a) { a.length() > 23 && a[5] == 0.0 && a[4] == 18.0 && a[23] == -1.0 })
+    let tails = insts.filter(fn(a) { a.length() > 23 && a[5] == 0.0 && a[4] == 18.0 && a[21] == 0.0 && a[22] == 0.0 && a[23] == -1.0 })
     assert_eq(tails.length(), 1, msg="\{name}: the neutral bubble must emit 1 tailed kind==0 rect")
     let rings = insts.filter(fn(a) { a.length() > 6 && a[5] == 0.0 && a[6] == 0.5 })
     assert_eq(rings.length(), 0, msg="\{name}: the neutral bubble must emit no frosted ring")

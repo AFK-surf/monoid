@@ -138,7 +138,7 @@ pub fn neutral_bubble_glass(outgoing~ : Bool, tail? : Bool = true, solid? : Int6
   let sol = if solid != clear {
     solid
   } else if is_dark() {
-    0x2D2E32FFL
+    0x292A2EFFL
   } else {
     0xEAE8E4FFL
   }
