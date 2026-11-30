@@ -317,6 +317,26 @@ fn person_needed_here(cloud : station_cloud::CloudStore, genesis : String, sub :
     return true
   }
   let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+  person_bound_in(cloud, ws_opt, genesis, sub, now_secs)
+}
+
+/// How many chains of `sub`'s kept here count against `PERSON_CHAINS_A_PERSON`: none a workspace's state is made of,
+/// nor one a workspace's lock binds the person by, moved or not (the home's, or one where it was heard; 1:1 with
+/// `person-chains.ts` `#countable`).
+fn person_countable(cloud : station_cloud::CloudStore, sub : String, now_secs : Double) -> Int {
+  let cache : Map[String, Map[String, Bool]] = Map::new()
+  let mut n = 0
+  for i in 0..<cloud.person_chains.length() {
+    let (g, es) = cloud.person_chains[i]
+    match person_sub_of_entries(es) {
+      Some(s2) => if s2 == sub && !person_genesis_needed_anywhere_cached(cloud, g, now_secs, cache) && !person_bound_anywhere(cloud, g, sub, now_secs) { n = n + 1 }
+      None => ()
+    }
+  }
+  n
+}
+
+fn person_bound_in(cloud : station_cloud::CloudStore, ws_opt : Option[String], genesis : String, sub : String, now_secs : Double) -> Bool {
   match cloud.locked(now_secs, ws=ws_opt) {
     Some(eff) => match eff.state {
       Some(s) => match s.persons.get(sub) {
@@ -329,18 +349,19 @@ fn person_needed_here(cloud : station_cloud::CloudStore, genesis : String, sub :
   }
 }
 
-/// How many chains of `sub`'s kept here count against `PERSON_CHAINS_A_PERSON` (those no workspace's state is made of).
-fn person_countable(cloud : station_cloud::CloudStore, sub : String, now_secs : Double) -> Int {
-  let cache : Map[String, Map[String, Bool]] = Map::new()
-  let mut n = 0
-  for i in 0..<cloud.person_chains.length() {
-    let (g, es) = cloud.person_chains[i]
-    match person_sub_of_entries(es) {
-      Some(s2) => if s2 == sub && !person_genesis_needed_anywhere_cached(cloud, g, now_secs, cache) { n = n + 1 }
-      None => ()
+fn person_bound_anywhere(cloud : station_cloud::CloudStore, genesis : String, sub : String, now_secs : Double) -> Bool {
+  if person_bound_in(cloud, None, genesis, sub, now_secs) {
+    return true
+  }
+  let ws_list = person_heard_set_for(cloud.person_chains_heard, genesis)
+  for i in 0..<ws_list.length() {
+    let w = ws_list[i]
+    let ws_opt : Option[String] = if cloud.is_home(Some(w)) { None } else { Some(w) }
+    if person_bound_in(cloud, ws_opt, genesis, sub, now_secs) {
+      return true
     }
   }
-  n
+  false
 }
 
 fn store_person_chain_and_save(

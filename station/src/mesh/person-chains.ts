@@ -252,9 +252,9 @@ export class PersonChains {
   /// taken past `CHAINS_A_PERSON` too.
   take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false): PersonTook {
     const had = this.#kept.get(genesis);
-    // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept)
+    // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept; judged once the rules
+    // took it, so what does not hold is told so)
     const past = had === undefined && !uncapped && !this.#needed(genesis) && !(ws !== null && (this.needs(ws).has(genesis) || this.boundIn(ws, genesis, sub))) && this.#countable(sub).length >= CHAINS_A_PERSON;
-    if (past && this.roomOf(sub) === 0) throw new PersonFull(sub);
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
     const { line, stop } = fork ? { line: all, stop: null } : this.#onHead(genesis, all);
@@ -262,6 +262,7 @@ export class PersonChains {
     const t = keep(was, entries, personRules(genesis, `person:${sub}`));
     if (stop !== null) t.off.push(stop);
     if (t.kept.entries.length === 0) return { chain: had ?? [], taken: 0, off: t.off, on: false };
+    if (past && this.roomOf(sub) === 0) throw new PersonFull(sub);
     if (past) {
       const left = this.roomOf(sub) - 1;
       if (left > 0) this.#room.set(sub, left);
@@ -297,7 +298,7 @@ export class PersonChains {
 
   /// Whether the lock workspace `ws` keeps binds person `sub` by the log of `genesis` (a moved chain or not): that log
   /// is never counted against `CHAINS_A_PERSON` as it is brought there.
-  boundIn: (ws: string, genesis: string, sub: string) => boolean = () => false;
+  boundIn: (ws: string | null, genesis: string, sub: string) => boolean = () => false;
 
   /// The chains heard in workspace `ws`, or that its state is made of, by their genesis.
   heardIn(ws: string): [string, unknown[]][] {
@@ -352,7 +353,8 @@ export class PersonChains {
 
   /// The chains of `sub`'s kept that count against `CHAINS_A_PERSON`.
   #countable(sub: string): string[] {
-    return [...this.#kept.keys()].filter((g) => subOf(this.#kept.get(g)!) === sub && !this.#needed(g));
+    // (nor one a workspace's lock binds the person by, moved or not: the home's, or one where it was heard)
+    return [...this.#kept.keys()].filter((g) => subOf(this.#kept.get(g)!) === sub && !this.#needed(g) && ![null, ...(this.#heard.get(g) ?? [])].some((w) => this.boundIn(w, g, sub)));
   }
 
   #store(genesis: string, kept: Kept, ws: string | null, changed: boolean, moved: boolean) {

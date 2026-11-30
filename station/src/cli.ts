@@ -318,7 +318,12 @@ export function resetPersonChains(data: string, sub: string): number {
   const n = Object.values(chains).filter((c) => Array.isArray(c) && subOf(c) === sub).length;
   if (n === 0) return 0;
   const asked = resetsPath(path);
-  const asks = existsSync(asked) ? resetsOf(readFileSync(asked, "utf8")) : [];
+  let asks: ReturnType<typeof resetsOf> = [];
+  try {
+    asks = resetsOf(readFileSync(asked, "utf8"));
+  } catch {
+    // (none, or the station took it meanwhile)
+  }
   writePrivate(asked, JSON.stringify({ asks: [...asks, { sub, id: randomBytes(12).toString("hex") }] }));
   return n;
 }
