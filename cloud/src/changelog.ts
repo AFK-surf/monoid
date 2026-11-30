@@ -8,7 +8,7 @@ import { betaOrigin, header } from "./compat";
 import type { Env } from "./env";
 import { sharedRelease } from "./install.ts";
 import { retryRead, unavailable, type ReleaseBucket } from "./releases";
-import { stationSender } from "./tracing";
+import { noted, stationSender } from "./tracing";
 
 export type Part = "station" | "web" | "android" | "desktop" | "cloud";
 export type Channel = "stable" | "beta";
@@ -68,6 +68,29 @@ export function changelogCacheSeconds(env?: Pick<Env, "CHANGELOG_CACHE_SECONDS">
   const seconds = Number(raw);
   return Number.isSafeInteger(seconds) ? seconds : DEFAULT_CACHE_SECONDS;
 }
+
+/**
+ * The newest entries GET /v1/changelog answers: the client core shows at most its newest 200
+ * (client/core-ts/src/changelog.ts `SHOWN`), while the beta's whole feed grew past 4,300 (1.2 MB, 2026-11-30), sent
+ * whole to every device a release woke. What reports are marked fixed by (`changelog`, ServiceStatus `changelogFixes`)
+ * still reads the whole of it.
+ */
+export const CHANGELOG_RESPONSE_MAX_ENTRIES = 500;
+
+/** The entries GET /v1/changelog answers of a feed (newest first): its newest `CHANGELOG_RESPONSE_MAX_ENTRIES`. */
+export function responseEntries(entries: ChangelogEntry[]): ChangelogEntry[] {
+  return entries.length > CHANGELOG_RESPONSE_MAX_ENTRIES ? entries.slice(0, CHANGELOG_RESPONSE_MAX_ENTRIES) : entries;
+}
+
+/**
+ * How long this place (the PoP) may keep a channel's body. Its age never makes it served stale: a body kept is served
+ * only once ServiceStatus says its ETag is the one out. Kept no shorter than a day, so it is not dropped every few
+ * minutes only to cross from the object again.
+ */
+export const POP_CACHE_MAX_SECONDS = 86_400;
+
+/** Where a GET /v1/changelog answer came from, noted on its span (index.ts `takeNotes`). */
+type Source = "edge" | "pop" | "do_304" | "do_body" | "do_fallback" | "direct";
 
 const CHANGELOG_HEADERS = {
   "content-type": "application/json",
@@ -264,10 +287,16 @@ export function out(entry: { version: number; parts: Part[] }, have: Released): 
 
 const channelOf = (request: Request, env: Env): Channel => (new URL(request.url).origin === betaOrigin(env) || header(request, "channel") === "beta" ? "beta" : "stable");
 
-/** GET /v1/changelog: { entries, released } on the channel of the host (or x-stillfail-channel). Anyone may read it. Unavailable while any of it cannot be read: a client keeps what a 200 says in place of what it has (client/core-ts/src/changelog.ts). */
-export async function serveChangelog(request: Request, env: Env): Promise<Response> {
+/**
+ * GET /v1/changelog: { entries, released } on the channel of the host (or x-stillfail-channel), the newest
+ * `CHANGELOG_RESPONSE_MAX_ENTRIES` entries. Anyone may read it. Unavailable while any of it cannot be read: a client
+ * keeps what a 200 says in place of what it has (client/core-ts/src/changelog.ts). With `ctx`, what this place keeps
+ * is put after the answer (`waitUntil`), not before it.
+ */
+export async function serveChangelog(request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
   const ttl = changelogCacheSeconds(env);
   const channel = channelOf(request, env);
+  const from = (source: Source, response: Response) => noted(response, { "stillfail.changelog.source": source, "stillfail.changelog.channel": channel });
   const clientIfNoneMatch = request.headers.get("if-none-match");
   const notModifiedHeaders = (etag: string) => ({
     "cache-control": CHANGELOG_HEADERS["cache-control"],
@@ -286,11 +315,16 @@ export async function serveChangelog(request: Request, env: Env): Promise<Respon
     const keep = async (etag: string, body: string) => {
       putEdgeChangelog(cacheKey, etag, body);
       if (!pop) return;
-      try {
-        await pop.put(popKey, new Response(body, { headers: { "content-type": "application/json", etag, [POP_ETAG]: etag, "cache-control": `public, max-age=${ttl}` } }));
-      } catch (error) {
-        console.error("changelog pop cache put failed:", error);
-      }
+      const put = (async () => {
+        try {
+          const headers = { "content-type": "application/json", etag, [POP_ETAG]: etag, "cache-control": `public, max-age=${Math.max(ttl, POP_CACHE_MAX_SECONDS)}` };
+          await pop.put(popKey, new Response(body, { headers }));
+        } catch (error) {
+          console.error("changelog pop cache put failed:", error);
+        }
+      })();
+      if (ctx) ctx.waitUntil(put);
+      else await put;
     };
     const full = (etag: string | undefined, body: string) => new Response(body, { status: 200, headers: etag ? { ...CHANGELOG_HEADERS, etag } : CHANGELOG_HEADERS });
     try {
@@ -306,35 +340,35 @@ export async function serveChangelog(request: Request, env: Env): Promise<Respon
       const knownEtag = edgeCached?.etag ?? popEtag ?? singleEtagToken(clientIfNoneMatch);
       const status = env.SERVICE_STATUS.getByName("primary");
       const result = await status.changelogResponse(channel, env.RELEASES_UPSTREAM ?? null, ttl, knownEtag);
-      if (!result.ok) return unavailable(result.file, new Error(result.message));
+      if (!result.ok) return from("do_body", unavailable(result.file, new Error(result.message)));
       if ("notModified" in result && result.notModified) {
         if (etagMatches(clientIfNoneMatch, result.etag)) {
-          return new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) });
+          return from("do_304", new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) }));
         }
         if (edgeCached && edgeCached.etag === result.etag) {
           edgeChangelogCache.delete(cacheKey);
           edgeChangelogCache.set(cacheKey, edgeCached);
-          return full(result.etag, edgeCached.body);
+          return from("edge", full(result.etag, edgeCached.body));
         }
         if (popMatch && popEtag === result.etag) {
           popUsed = true;
           const body = await popMatch.text();
           putEdgeChangelog(cacheKey, result.etag, body);
-          return full(result.etag, body);
+          return from("pop", full(result.etag, body));
         }
         // Defensive fallback: if DO returned notModified without a matching edge entry or client ETag match, fetch full body.
         const whole = await status.changelogResponse(channel, env.RELEASES_UPSTREAM ?? null, ttl, null);
-        if (!whole.ok) return unavailable(whole.file, new Error(whole.message));
+        if (!whole.ok) return from("do_fallback", unavailable(whole.file, new Error(whole.message)));
         if ("body" in whole) {
           if (whole.etag) await keep(whole.etag, whole.body);
-          return full(whole.etag, whole.body);
+          return from("do_fallback", full(whole.etag, whole.body));
         }
       } else if ("body" in result) {
         if (result.etag) await keep(result.etag, result.body);
         if (result.etag && etagMatches(clientIfNoneMatch, result.etag)) {
-          return new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) });
+          return from("do_body", new Response(null, { status: 304, headers: notModifiedHeaders(result.etag) }));
         }
-        return full(result.etag, result.body);
+        return from("do_body", full(result.etag, result.body));
       }
     } catch (error) {
       console.error("changelog cache unavailable:", error);
@@ -347,13 +381,14 @@ export async function serveChangelog(request: Request, env: Env): Promise<Respon
     failure ??= { file, error };
   };
   const [list, have] = await Promise.all([changelog(env.RELEASES, channel, failed), released(env.RELEASES, channel, env.RELEASES_UPSTREAM, failed)]);
-  if (failure) return unavailable(failure.file, failure.error);
-  const body = JSON.stringify({ entries: list, released: have });
+  if (failure) return from("direct", unavailable(failure.file, failure.error));
+  // (as ServiceStatus #buildChangelogResponse makes it: the same body, the same ETag)
+  const body = JSON.stringify({ entries: responseEntries(list), released: have });
   const etag = await etagOf(body);
   if (etagMatches(clientIfNoneMatch, etag)) {
-    return new Response(null, { status: 304, headers: notModifiedHeaders(etag) });
+    return from("direct", new Response(null, { status: 304, headers: notModifiedHeaders(etag) }));
   }
-  return new Response(body, { status: 200, headers: { ...CHANGELOG_HEADERS, etag } });
+  return from("direct", new Response(body, { status: 200, headers: { ...CHANGELOG_HEADERS, etag } }));
 }
 
 /** Marks the reports the changelog fixes, and gives what has been fixed of a station's reports and is out on their channel. */

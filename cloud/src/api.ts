@@ -189,7 +189,7 @@ async function jsonBody(request: Request, maximum?: number): Promise<Record<stri
  * (icons.ts). */
 const MARK_BODY = ICON_URL_CHARS + 8192;
 
-export async function api(request: Request, env: Env, url: URL): Promise<Response | null> {
+export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
   const path = url.pathname;
   const method = request.method;
   if (path === "/.well-known/stillfail-grant-keys" && method === "GET") return reply(grantKeys(env), 200, { "cache-control": "public, max-age=300" });
@@ -305,7 +305,7 @@ export async function api(request: Request, env: Env, url: URL): Promise<Respons
   if (path === "/v1/feedback/fixed" && method === "POST") return serveFixed(request, env);
   // Its agents' answers on its reports (feedback.ts). A station reads none of the team's replies: they are the apps'.
   if (path === "/v1/feedback/reply" && method === "POST") return receiveReply(request, env);
-  if (path === "/v1/changelog" && method === "GET") return serveChangelog(request, env);
+  if (path === "/v1/changelog" && method === "GET") return serveChangelog(request, env, ctx);
   // What models can do and cost, for stations (models.ts): models.dev's, as still.fail reads it. No secret.
   if (path === "/v1/models" && method === "GET") return serveModels(request);
   // What still.fail/status shows (status.ts).

@@ -116,7 +116,7 @@ async function answer(request: Request, env: Env, ctx: ExecutionContext): Promis
   const started = clock.now();
   let handled: Response;
   try {
-    handled = await handle(request, env);
+    handled = await handle(request, env, ctx);
   } catch (error) {
     // (thrown on as before: the runtime answers it as it did; the line is what is left of it)
     console.error(`${request.method} ${route(path)}:`, error);
@@ -213,7 +213,7 @@ async function feedbackMonitor(env: Env, request: Request): Promise<boolean> {
   return !!env.FEEDBACK_TOKEN && env.FEEDBACK_TOKEN.length >= 43 && !!supplied && (await digest(supplied)) === (await digest(env.FEEDBACK_TOKEN));
 }
 
-async function handle(request: Request, env: Env): Promise<Response> {
+async function handle(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/healthz" && request.method === "GET") {
@@ -442,7 +442,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (path === "/.well-known/assetlinks.json") {
     return new Response(JSON.stringify(assetLinks()), { headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" } });
   }
-  const handled = await api(request, env, url);
+  const handled = await api(request, env, url, ctx);
   if (handled) return handled;
   if (path === "/v1/auth/session" || path === "/v1/auth/sessions" || /^\/v1\/auth\/sessions\/[^/]+$/.test(path)) {
     const token = bearerToken(request);
