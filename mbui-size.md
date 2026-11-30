@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5ae8d945f](https://github.com/AFK-surf/monoid/commit/5ae8d945f55c7dd138a9098fbc335832e250180c) fix(station): fix Linux/Windows FFmpeg H.264 probe | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
 | [653f465cb](https://github.com/AFK-surf/monoid/commit/653f465cb6097597700523ff064d1f1538baf69a) perf(station): eliminate temp B-tree sort in profi | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
 | [fa3b91d48](https://github.com/AFK-surf/monoid/commit/fa3b91d481a7dbfe6e889583243cefe7deed3bc1) fix(usage): aggregate multi-station workload from  | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
 | [397ea8e5c](https://github.com/AFK-surf/monoid/commit/397ea8e5cb1edf408fc37ca6aeb946766f58befd) feat(mbui): give a message's file link the file's  | 3.01 | 4.11 | 17.5 | 39.82 | 62.3 | 34.96 | 71.61 | 113.71 | 133.2 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [407e258c4](https://github.com/AFK-surf/monoid/commit/407e258c40f0da78ddba20421a29d455d508a99e) fix(ci): pass pion-reader and run pion-station sid | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.44 | 134.92 |
 | [1031627ba](https://github.com/AFK-surf/monoid/commit/1031627baadedd2f3a443b172b076679de1672ee) fix(helper): keep macOS permissions popup from cov | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.44 | 134.92 |
 | [26202440f](https://github.com/AFK-surf/monoid/commit/26202440f19824b9b71cd99669c46d8487295d78) feat(ui): trim CJK line-edge punctuation, space in | 3 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.51 | 142.39 |
-| [6adb141f2](https://github.com/AFK-surf/monoid/commit/6adb141f2365c6096f458ffb1da79aec93ec686f) fix(ui): align bracket selection and reuse text la | 2.99 | 4.1 | 17.43 | 39.71 | 62.07 | 34.9 | 71.44 | 113.49 | 133.3 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5ae8d945f](https://github.com/AFK-surf/monoid/commit/5ae8d945f55c7dd138a9098fbc335832e250180c) fix(station): fix Linux/Windows FFmpeg H.264 probe | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.07 |
 | [653f465cb](https://github.com/AFK-surf/monoid/commit/653f465cb6097597700523ff064d1f1538baf69a) perf(station): eliminate temp B-tree sort in profi | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.16 |
 | [fa3b91d48](https://github.com/AFK-surf/monoid/commit/fa3b91d481a7dbfe6e889583243cefe7deed3bc1) fix(usage): aggregate multi-station workload from  | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.9 |
 | [397ea8e5c](https://github.com/AFK-surf/monoid/commit/397ea8e5cb1edf408fc37ca6aeb946766f58befd) feat(mbui): give a message's file link the file's  | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.92 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [407e258c4](https://github.com/AFK-surf/monoid/commit/407e258c40f0da78ddba20421a29d455d508a99e) fix(ci): pass pion-reader and run pion-station sid | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.38 |
 | [1031627ba](https://github.com/AFK-surf/monoid/commit/1031627baadedd2f3a443b172b076679de1672ee) fix(helper): keep macOS permissions popup from cov | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.95 |
 | [26202440f](https://github.com/AFK-surf/monoid/commit/26202440f19824b9b71cd99669c46d8487295d78) feat(ui): trim CJK line-edge punctuation, space in | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.03 |
-| [6adb141f2](https://github.com/AFK-surf/monoid/commit/6adb141f2365c6096f458ffb1da79aec93ec686f) fix(ui): align bracket selection and reuse text la | 0.6 | 0.79 | 3.07 | 4.1 | 7.63 | 2.26 | 6.39 | 58.85 |
