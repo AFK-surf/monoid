@@ -966,3 +966,153 @@ test "w3-a2-r12: failed !fresh_open codex mount leaves zero residual threads, th
   r8_assert(!bridge.codex_actor_host.contains("chat:cx-fail-2"), "no residual codex_actor_host on route fail")
   r8_assert(host.mounted_generations.length() == 0 && bridge.codex_open_generations.length() == 0, "zero generation leaks on route fail")
 }
+
+test "w3-d: a shared codex host left idle by a dispose during handover_freezing is stopped when the handover unwinds to Ready; a host still mounted lives on" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let actor_a = r6_actor(bridge, b, "chat:cx-idle-a")
+  let _actor_c = r6_actor(bridge, b, "chat:cx-busy-c")
+  let host_p = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-idle",
+    "prof-idle",
+    "codex-prof-idle",
+    "/tmp/w3d-idle.sock",
+    4351,
+    4350,
+    4351,
+    1700000000000L,
+    fresh_init=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  let host_q = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-busy",
+    "prof-busy",
+    "codex-prof-busy",
+    "/tmp/w3d-busy.sock",
+    4361,
+    4360,
+    4361,
+    1700000000000L,
+    fresh_init=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  let open_a = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host_p,
+    "chat:cx-idle-a",
+    "",
+    fresh_open=true,
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  let _open_c = match bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host_q,
+    "chat:cx-busy-c",
+    "",
+    fresh_open=true,
+  ) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  r8_assert(bridge.claimed_runner_ids.contains("codex-prof-idle"), "idle host's runner claimed")
+  bridge.handover_freezing = true
+  bridge.ho_retiring = false
+  bridge.ho_actors_closed = false
+  bridge.phase = SessionsHostPhase::HandoverCollecting
+  // A, the last handle on profile `prof-idle`, closes during the freeze: `dispose` leaves the host to the coordinator.
+  match actor_a.agents.get(r8_int(open_a, "handle")) {
+    Some(sess_a) => (sess_a.dispose)(fn(_r) -> Unit { () })
+    None => panic("missing handle_a")
+  }
+  r8_assert(codex_host_is_idle(host_p), "profile prof-idle's host has nothing left on it")
+  r8_assert(bridge.codex_hosts.contains("prof-idle"), "freeze keeps the idle host registered")
+  r8_assert(r6_count(wire.lines, "\"done\":") == 0, "no done sent during the freeze")
+  // Another profile times out: the handover unwinds and serves on.
+  let unwound = bridge.unwind_handover("actor snapshots timed out")
+  r8_assert(unwound is HandoverResult::AbortedKeepServing(_), "handover aborted, serving on")
+  r8_assert(bridge.phase is SessionsHostPhase::Ready && !bridge.handover_freezing, "back in Ready")
+  r8_assert(!bridge.codex_hosts.contains("prof-idle"), "idle host unregistered on unwind")
+  r8_assert(!bridge.claimed_runner_ids.contains("codex-prof-idle"), "idle host's runner unclaimed on unwind")
+  let sig_p = "{\"signal\":" + host_p.proc_n.to_string() + ",\"name\":\"TERM\"}"
+  let done_p = "{\"done\":" + host_p.proc_n.to_string() + "}"
+  r8_assert(r6_count(wire.lines, sig_p) == 1, "idle host told TERM once (runner signal name)")
+  r8_assert(r6_count(wire.lines, done_p) == 1, "idle host done once")
+  r8_assert(!b.agents.sessions.contains(host_p.proc_n), "idle host forgotten")
+  r8_assert(r6_count(wire.lines, "SIGTERM") == 0, "no signal name the runner refuses")
+  // Profile `prof-busy` still has C mounted: its host lives on untouched.
+  r8_assert(bridge.codex_hosts.contains("prof-busy") && host_q.mounted_generations.length() == 1, "busy host kept")
+  r8_assert(bridge.claimed_runner_ids.contains("codex-prof-busy"), "busy host's runner stays claimed")
+  r8_assert(b.agents.sessions.contains(host_q.proc_n), "busy host still attached")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + host_q.proc_n.to_string() + "}") == 0, "busy host not done")
+  r8_assert(r6_count(wire.lines, "{\"signal\":" + host_q.proc_n.to_string() + ",") == 0, "busy host never signalled")
+  // A second unwind (nothing idle left) stops nothing more.
+  r8_assert(bridge.reclaim_idle_codex_hosts() == 0, "nothing left to reclaim")
+}
+
+test "w3-d: an idle draining codex host is reclaimed on unwind; a retiring unwind (Stopped) reclaims nothing" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let host_d = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-drain",
+    "prof-drain",
+    "codex-prof-drain",
+    "/tmp/w3d-drain.sock",
+    4371,
+    4370,
+    4371,
+    1700000000000L,
+    draining=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  r8_assert(bridge.codex_draining_hosts.contains("codex-prof-drain"), "draining host registered by runner")
+  // Retiring: the next station takes the processes; nothing is stopped here.
+  bridge.handover_freezing = true
+  bridge.ho_retiring = true
+  let retired = bridge.unwind_handover("launcher already handed the entrances over")
+  r8_assert(retired is HandoverResult::FailedRetire(_), "retiring unwind fails over")
+  r8_assert(bridge.codex_draining_hosts.contains("codex-prof-drain"), "retiring unwind leaves the host to the next station")
+  r8_assert(r6_count(wire.lines, "\"done\":") == 0, "nothing done on a retiring unwind")
+  // Serving on: the idle draining host is stopped.
+  bridge.handover_freezing = true
+  bridge.ho_retiring = false
+  bridge.ho_actors_closed = false
+  let unwound = bridge.unwind_handover("actor snapshots timed out")
+  r8_assert(unwound is HandoverResult::AbortedKeepServing(_), "serving on")
+  r8_assert(!bridge.codex_draining_hosts.contains("codex-prof-drain"), "idle draining host unregistered")
+  r8_assert(r6_count(wire.lines, "{\"done\":" + host_d.proc_n.to_string() + "}") == 1, "idle draining host done once")
+  r8_assert(!b.agents.sessions.contains(host_d.proc_n), "idle draining host forgotten")
+}
+
+test "w3-d: runner signal names are the runner's own and a stop never ends a resident runner by itself" {
+  // `station/native/runner/src/main.rs` accepts exactly `TERM`, `KILL`, `INT`.
+  r8_assert(RUNNER_SIGNAL_TERM == "TERM" && RUNNER_SIGNAL_KILL == "KILL" && RUNNER_SIGNAL_INT == "INT", "runner names")
+  // Codex app-server: interrupt only, whatever was asked before.
+  r8_assert(plan_runner_abort(true, false, true, true) is RunnerAbortPlan::InterruptOnly, "codex first stop")
+  r8_assert(plan_runner_abort(true, true, true, true) is RunnerAbortPlan::InterruptOnly, "codex second stop")
+  // First stop of an own-process runtime: its own cancel, no signal; INT only without a protocol cancel.
+  r8_assert(plan_runner_abort(false, false, true, true) is RunnerAbortPlan::CancelAndArm(false), "claude/acp/pi first stop")
+  r8_assert(plan_runner_abort(false, false, true, false) is RunnerAbortPlan::CancelAndArm(true), "no protocol cancel: INT")
+  // Asked again while that turn still runs: end the process; once it ended, a new stop is a first stop again.
+  r8_assert(plan_runner_abort(false, true, true, true) is RunnerAbortPlan::EndProcess, "second stop ends the process")
+  r8_assert(plan_runner_abort(false, false, false, true) is RunnerAbortPlan::CancelAndArm(false), "no running turn: no kill")
+  // The grace and the TERM->KILL gap are Node's.
+  r8_assert(station_drivers::STOP_GRACE_MS == 30000L && station_drivers::KILL_GRACE_MS == 5000L, "Node graces")
+}

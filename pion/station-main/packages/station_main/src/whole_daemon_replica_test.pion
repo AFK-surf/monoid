@@ -607,6 +607,60 @@ test "whole_daemon_replica: R3 P0-1 sources_missing, P1-2 streaming S3 SFB1, P1-
   }
   wdr_assert(parse_http1_status_code("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_bytes()) == Some(200), "parse HTTP 200")
 
+  // G4: the streamed S3 PUT carries the `Host` SigV4 signed (missing, every endpoint answers `400` and no PUT lands).
+  wdr_assert(s3_url_authority("http://127.0.0.1:9000/bkt/k?x=1") == "127.0.0.1:9000", "authority keeps the port")
+  wdr_assert(s3_url_authority("https://bkt.s3.example.com/k") == "bkt.s3.example.com", "authority without port")
+  wdr_assert(s3_url_authority("https://[::1]:9443/bkt") == "[::1]:9443", "authority of an IPv6 endpoint")
+  let put_target = station_replica::NormalizedS3Target::{
+    id: "t1",
+    name: "t1",
+    endpoint: "http://127.0.0.1:9000",
+    region: "us-east-1",
+    bucket: "bkt",
+    prefix: "p",
+    force_path_style: true,
+    access_key_id: "ak-example",
+    secret_access_key: "sk-example",
+    encryption_key: "",
+    include_transcripts: true,
+  }
+  let put_extra : Map[String, String] = Map::new()
+  put_extra.set("content-length", "12")
+  let put_signed = station_replica::sign_s3_request(
+    put_target,
+    "PUT",
+    "p/log/g/b.enc",
+    Map::new(),
+    Bytes::new(0),
+    put_extra,
+    1700000000000L,
+    unsigned_payload=true,
+  )
+  match parse_s3_put_url_target(put_signed.url) {
+    Ok((_, _, _, put_pq)) => {
+      let put_head = build_s3_put_http1_head(put_pq, s3_url_authority(put_signed.url), put_signed.headers, 12L).to_string()
+      wdr_assert(put_head.starts_with("PUT /bkt/p/log/g/b.enc HTTP/1.1\r\nhost: 127.0.0.1:9000\r\n"), "PUT head starts with request line + signed Host")
+      let count_of = fn(hay : String, needle : String) -> Int {
+        let mut n = 0
+        let mut i = 0
+        while i + needle.length() <= hay.length() {
+          if hay.slice(i, i + needle.length()) == needle {
+            n = n + 1
+          }
+          i = i + 1
+        }
+        n
+      }
+      wdr_assert(count_of(put_head, "\r\nhost:") == 1, "exactly one Host header")
+      wdr_assert(
+        count_of(put_head, "SignedHeaders=content-length;host;x-amz-content-sha256;x-amz-date") == 1,
+        "Host is signed",
+      )
+      wdr_assert(put_head.ends_with("content-length: 12\r\nconnection: close\r\n\r\n"), "PUT head ends with length + close")
+    }
+    Err(e) => panic("signed S3 PUT URL must parse: " + e)
+  }
+
   // P1-3: missing/corrupted transcriptManifest MUST fail closed (never degrade to incomplete head)
   let bad_compact_head = station_replica::Head::{
     ..h1,
