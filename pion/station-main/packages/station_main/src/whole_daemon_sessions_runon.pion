@@ -798,6 +798,91 @@ pub fn restore_cold_archive_with(
   Ok(true)
 }
 
+/// Build `/bin/sh` args for cold archive restore (R3 P0):
+/// - Zero unguarded pipes (POSIX `/bin/sh` lacks `pipefail`; macOS `bsdtar -xf -` exits 0 on empty stdin).
+/// - Explicitly verifies `zstd -dc --` exit code, non-empty tar output, and `tar -xf` exit code into sibling
+///   staging dir `workspace.restoring`.
+/// - Overlays existing live files (`workspace.retiring`, `workspace.restored-old`, `workspace`) on top of
+///   staging so newer files written while archived are NEVER overwritten, then atomically swaps into `workspace`.
+pub fn build_cold_archive_restore_args(
+  archive_path : String,
+  workspace : String,
+  room : String,
+) -> Array[String] {
+  let script = "set -eu\n" +
+  "archive=\"$1\"\n" +
+  "workspace=\"$2\"\n" +
+  "room=\"$3\"\n" +
+  "stage=\"$room/workspace.restoring\"\n" +
+  "old=\"$room/workspace.restored-old\"\n" +
+  "retiring=\"$room/workspace.retiring\"\n" +
+  "tmp_tar=\"$room/workspace.restoring.tar.$$\"\n" +
+  "cleanup() { rm -f \"$tmp_tar\"; }\n" +
+  "trap cleanup EXIT HUP INT TERM\n" +
+  "rm -rf \"$stage\" \"$room\"/workspace.restoring.tar.*\n" +
+  "mkdir -p \"$stage\"\n" +
+  "chmod 700 \"$stage\"\n" +
+  "if ! zstd -dc -- \"$archive\" > \"$tmp_tar\"; then\n" +
+  "  rm -rf \"$stage\" \"$tmp_tar\"\n" +
+  "  exit 1\n" +
+  "fi\n" +
+  "if [ ! -s \"$tmp_tar\" ]; then\n" +
+  "  rm -rf \"$stage\" \"$tmp_tar\"\n" +
+  "  exit 1\n" +
+  "fi\n" +
+  "if ! tar -xf \"$tmp_tar\" -C \"$stage\"; then\n" +
+  "  rm -rf \"$stage\" \"$tmp_tar\"\n" +
+  "  exit 1\n" +
+  "fi\n" +
+  "rm -f \"$tmp_tar\"\n" +
+  "for live in \"$retiring\" \"$old\" \"$workspace\"; do\n" +
+  "  if [ -d \"$live\" ]; then\n" +
+  "    cp -RPpf \"$live/.\" \"$stage/\"\n" +
+  "  fi\n" +
+  "done\n" +
+  "rm -rf \"$old\"\n" +
+  "if [ -e \"$workspace\" ]; then\n" +
+  "  mv \"$workspace\" \"$old\"\n" +
+  "fi\n" +
+  "if ! mv \"$stage\" \"$workspace\"; then\n" +
+  "  if [ -e \"$old\" ] && [ ! -e \"$workspace\" ]; then\n" +
+  "    mv \"$old\" \"$workspace\" || true\n" +
+  "  fi\n" +
+  "  exit 1\n" +
+  "fi\n" +
+  "rm -rf \"$retiring\" \"$old\"\n"
+  ["-c", script, "--", archive_path, workspace, room]
+}
+
+/// Finalize a cold archive restore exit (R3 P0): only unlink `archive_path` and `cold_marker`
+/// when exit code is 0 AND `workspace` is confirmed in place as a directory.
+pub fn finish_cold_archive_restore_exit(
+  exit_code : Int,
+  workspace : String,
+  archive_path : String,
+  cold_marker : String,
+  is_dir_fn : (String) -> Bool,
+  unlink_fn : (String) -> Bool,
+) -> Result[Unit, String] {
+  if exit_code != 0 {
+    return Err("cold archive restore exited with code " + exit_code.to_string())
+  }
+  if !is_dir_fn(workspace) {
+    return Err("cold archive restore completed without workspace directory: " + workspace)
+  }
+  let _ = unlink_fn(archive_path)
+  let _ = unlink_fn(cold_marker)
+  Ok(())
+}
+
+/// Pure guard: whether a completed cold archive restore may proceed to `continue_open()` (R3 P1).
+pub fn should_continue_after_cold_restore(
+  handover_freezing : Bool,
+  shutting_down : Bool,
+) -> Bool {
+  !handover_freezing && !shutting_down
+}
+
 // ---------------------------------------------------------------------------
 // P1-6 / P1-11: `node.limitAfter` pure quota evaluation (1:1 with `accounts.ts:197-211`)
 // ---------------------------------------------------------------------------

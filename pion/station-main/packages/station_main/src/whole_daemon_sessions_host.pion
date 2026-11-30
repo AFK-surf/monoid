@@ -2576,6 +2576,229 @@ pub fn smoke_sessions_host_a3a_r2_sqlite() -> Result[Unit, String] {
     }
     None => return fail("#jobs-1 lookup_job_by_token_db missing")
   }
+  // 9. R3 P0 & P1: Real `/bin/sh` + `zstd`/`tar` cold archive restore & live `cancel_pending_cold_restore`
+  if station_sys::lstat_raw("/bin/sh") is Some(_) {
+    let base_dir = "/tmp/sf-r3-cold-" + host_shim::pid().to_string() + "-" + host_shim::now_ms().to_string()
+    let run_sh = fn(ev_id : Int64, args : Array[String], env_opt : Option[Array[String]], cwd : String) -> Result[Int, String] {
+      let opts = station_sys::SpawnOptions::{
+        program: "/bin/sh",
+        args: args,
+        env: env_opt,
+        cwd: cwd,
+        new_pgid: true,
+        strip_malloc_space_efficient: true,
+        pipe_stdin: false,
+        pipe_stdout: false,
+        pipe_stderr: false,
+      }
+      let ch = match station_sys::proc_spawn(ev_id, opts) {
+        Ok(c) => c
+        Err(e) => return Err("r3 proc_spawn failed: " + e)
+      }
+      // timer: bounded smoke test wait for cold restore child exit
+      let deadline = host_shim::now_ms() + 10000L
+      while true {
+        let rem = deadline - host_shim::now_ms()
+        if rem <= 0L {
+          let _ = ch.kill(station_sys::SIG_KILL, true)
+          let _ = ch.close()
+          return Err("r3 child timed out")
+        }
+        let step = if rem < 100L { rem } else { 100L }
+        match host_shim::wait(step) {
+          Some(host_shim::HostEvent::Sys(id, payload)) if id == ev_id => {
+            match station_sys::decode_sys_event(payload) {
+              Some(station_sys::SysEvent::ProcExit(es)) => {
+                let _ = ch.close()
+                return Ok(es.code)
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      Err("unreachable")
+    }
+    let cleanup_r3 = fn() -> Unit {
+      let _ = run_sh(990099L, ["-c", "rm -rf -- \"$1\"", "--", base_dir], None, "/tmp")
+    }
+    let r3_fail = fn(msg : String) -> Result[Unit, String] {
+      cleanup_r3()
+      fail(msg)
+    }
+    let _ = station_sys::mkdir_p(base_dir + "/bin")
+    let _ = station_sys::mkdir_p(base_dir + "/room1/workspace")
+    let _ = station_sys::mkdir_p(base_dir + "/room2/workspace")
+    let _ = station_sys::mkdir_p(base_dir + "/room3/workspace")
+    let _ = station_sys::mkdir_p(base_dir + "/src")
+    // Case A: Corrupt archive with macOS `bsdtar`-compatible tar shim (exits 0 on empty stdin) MUST fail closed!
+    let tar_shim = "#!/bin/sh\n" +
+    "for a in \"$@\"; do\n" +
+    "  if [ \"$a\" = \"-\" ]; then\n" +
+    "    buf=$(cat)\n" +
+    "    if [ -z \"$buf\" ]; then exit 0; fi\n" +
+    "    printf \"%s\" \"$buf\" | /usr/bin/tar \"$@\"\n" +
+    "    exit $?\n" +
+    "  fi\n" +
+    "done\n" +
+    "exec /usr/bin/tar \"$@\"\n"
+    let _ = station_sys::write_file_mode(base_dir + "/bin/tar", tar_shim.to_bytes(), 493)
+    let _ = station_sys::write_file_mode(base_dir + "/room1/cold", "1".to_bytes(), 420)
+    let _ = station_sys::write_file_mode(base_dir + "/room1/workspace.tar.zst", "corrupt-zstd-bytes".to_bytes(), 420)
+    let shim_env = Some(["PATH=" + base_dir + "/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"])
+    let rc1 = match run_sh(
+      990001L,
+      build_cold_archive_restore_args(base_dir + "/room1/workspace.tar.zst", base_dir + "/room1/workspace", base_dir + "/room1"),
+      shim_env,
+      base_dir + "/room1",
+    ) {
+      Ok(c) => c
+      Err(e) => return r3_fail("R3 P0 Case A spawn error: " + e)
+    }
+    let fin1 = finish_cold_archive_restore_exit(
+      rc1,
+      base_dir + "/room1/workspace",
+      base_dir + "/room1/workspace.tar.zst",
+      base_dir + "/room1/cold",
+      fn(p : String) -> Bool {
+        match station_sys::lstat_raw(p) {
+          Some(s) => s.starts_with("dir|")
+          None => false
+        }
+      },
+      fn(p : String) -> Bool { station_sys::unlink(p) },
+    )
+    if fin1 is Ok(_) {
+      return r3_fail("R3 P0 Case A: corrupt archive MUST NOT succeed (rc=" + rc1.to_string() + ")")
+    }
+    if station_sys::lstat_raw(base_dir + "/room1/workspace.tar.zst") is None ||
+    station_sys::lstat_raw(base_dir + "/room1/cold") is None {
+      return r3_fail("R3 P0 Case A: corrupt archive failure MUST preserve workspace.tar.zst and cold")
+    }
+    // Case B: Valid archive restores archived files WITHOUT overwriting newer live files in `workspace`.
+    let has_zstd = match run_sh(990002L, ["-c", "command -v zstd >/dev/null 2>&1"], None, "/tmp") {
+      Ok(0) => true
+      _ => false
+    }
+    if has_zstd {
+      let _ = station_sys::write_file_mode(base_dir + "/src/same.txt", "archived-old".to_bytes(), 420)
+      let _ = station_sys::write_file_mode(base_dir + "/src/from_archive.txt", "archived-only".to_bytes(), 420)
+      let _ = station_sys::write_file_mode(base_dir + "/room2/workspace/same.txt", "newer-live".to_bytes(), 420)
+      let _ = station_sys::write_file_mode(base_dir + "/room2/cold", "1".to_bytes(), 420)
+      let pack_rc = match run_sh(
+        990003L,
+        [
+          "-c",
+          "tar -cf \"$1/tmp.tar\" -C \"$1/src\" . && zstd -q -f \"$1/tmp.tar\" -o \"$1/room2/workspace.tar.zst\" && rm -f \"$1/tmp.tar\"",
+          "--",
+          base_dir,
+        ],
+        None,
+        base_dir,
+      ) {
+        Ok(c) => c
+        Err(e) => return r3_fail("R3 P0 Case B pack error: " + e)
+      }
+      if pack_rc != 0 {
+        return r3_fail("R3 P0 Case B pack failed with rc=" + pack_rc.to_string())
+      }
+      let rc2 = match run_sh(
+        990004L,
+        build_cold_archive_restore_args(base_dir + "/room2/workspace.tar.zst", base_dir + "/room2/workspace", base_dir + "/room2"),
+        None,
+        base_dir + "/room2",
+      ) {
+        Ok(c) => c
+        Err(e) => return r3_fail("R3 P0 Case B restore spawn error: " + e)
+      }
+      let fin2 = finish_cold_archive_restore_exit(
+        rc2,
+        base_dir + "/room2/workspace",
+        base_dir + "/room2/workspace.tar.zst",
+        base_dir + "/room2/cold",
+        fn(p : String) -> Bool {
+          match station_sys::lstat_raw(p) {
+            Some(s) => s.starts_with("dir|")
+            None => false
+          }
+        },
+        fn(p : String) -> Bool { station_sys::unlink(p) },
+      )
+      match fin2 {
+        Ok(_) => ()
+        Err(e) => return r3_fail("R3 P0 Case B valid restore failed: " + e)
+      }
+      if station_sys::lstat_raw(base_dir + "/room2/workspace.tar.zst") is Some(_) ||
+      station_sys::lstat_raw(base_dir + "/room2/cold") is Some(_) {
+        return r3_fail("R3 P0 Case B: archive and cold marker must be removed after verified success")
+      }
+      let same_bytes = match station_sys::read_range(base_dir + "/room2/workspace/same.txt", 0L, 64L) {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      if same_bytes != "newer-live" {
+        return r3_fail("R3 P0 Case B: newer live file was overwritten! got=" + same_bytes)
+      }
+      let arch_bytes = match station_sys::read_range(base_dir + "/room2/workspace/from_archive.txt", 0L, 64L) {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      if arch_bytes != "archived-only" {
+        return r3_fail("R3 P0 Case B: archived file not restored! got=" + arch_bytes)
+      }
+    }
+    // Case C: Live `cancel_pending_cold_restore` terminates running unpack child without deleting `cold`/`workspace.tar.zst`.
+    let _ = station_sys::write_file_mode(base_dir + "/room3/cold", "1".to_bytes(), 420)
+    let _ = station_sys::write_file_mode(base_dir + "/room3/workspace.tar.zst", "keep-me".to_bytes(), 420)
+    let sleep_opts = station_sys::SpawnOptions::{
+      program: "/bin/sh",
+      args: ["-c", "sleep 30"],
+      env: None,
+      cwd: base_dir + "/room3",
+      new_pgid: true,
+      strip_malloc_space_efficient: true,
+      pipe_stdin: false,
+      pipe_stdout: false,
+      pipe_stderr: false,
+    }
+    match station_sys::proc_spawn(990005L, sleep_opts) {
+      Ok(sleep_child) => {
+        let br = WholeSessionsHostBridge::new(base_dir, "/", "linux", host_shim::pid())
+        let mut c_continued = false
+        let mut c_actor_closed = false
+        br.pending_cold_restores.set(
+          990005L,
+          PendingColdRestore::{
+            open_call_id: 88,
+            actor_key: "chat:c-r3-cancel",
+            cold_marker: base_dir + "/room3/cold",
+            archive_path: base_dir + "/room3/workspace.tar.zst",
+            workspace: base_dir + "/room3/workspace",
+            child: sleep_child,
+            deadline_ms: host_shim::now_ms() + 60000L,
+            on_done: fn(_r : Result[Unit, String]) -> Unit { c_continued = true },
+            reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+              match res {
+                Err(e) => c_actor_closed = e.actor_closed
+                Ok(_) => ()
+              }
+            },
+          },
+        )
+        let ok_cancel = br.cancel_pending_cold_restore("chat:c-r3-cancel", 88)
+        if !ok_cancel || !c_actor_closed || c_continued || br.pending_cold_restores.contains(990005L) {
+          return r3_fail("R3 P1 Case C: cancel_pending_cold_restore failed")
+        }
+        if station_sys::lstat_raw(base_dir + "/room3/cold") is None ||
+        station_sys::lstat_raw(base_dir + "/room3/workspace.tar.zst") is None {
+          return r3_fail("R3 P1 Case C: cancelOpen MUST preserve cold and workspace.tar.zst")
+        }
+      }
+      Err(e) => return r3_fail("R3 P1 Case C sleep spawn failed: " + e)
+    }
+    cleanup_r3()
+  }
   sdb.close()
   Ok(())
 }
@@ -3901,12 +4124,15 @@ pub struct PendingJobGrace {
 }
 
 pub struct PendingColdRestore {
+  pub open_call_id : Int
   pub actor_key : String
   pub cold_marker : String
   pub archive_path : String
+  pub workspace : String
   pub child : station_sys::ChildProcess
   pub deadline_ms : Int64
   pub on_done : (Result[Unit, String]) -> Unit
+  pub reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
 }
 
 pub let JOB_STOP_GRACE_MS : Int64 = 3000L
@@ -4933,9 +5159,9 @@ fn build_actor_dispatch_ports(
           reply(Err(station_sessions_host::RpcError::simple("refused to open archived session: " + actor_key)))
           return
         }
-        // P1-4: Cold archive restore — fail-closed: only unlink `cold` after real unpack succeeds.
-        // If `workspace.tar.zst` exists alongside `cold`, spawn non-blocking `zstd -dc | tar -xf` and resume
-        // `continue_open()` ONLY on exit 0; on error, KEEP `cold` marker and return `Err`.
+        // P1-4 / R3 P0: Cold archive restore — fail-closed: only unlink `workspace.tar.zst` and `cold`
+        // after two-step checked `zstd -dc` + `tar -xf` into staging + live overlay + atomic swap succeeds
+        // and `workspace` is verified in place. On error or cancel, KEEP `cold` and `workspace.tar.zst`.
         let sess_dir_parent = nodepath::dirname(bridge.sep, row.workspace)
         let cold_marker = nodepath::join(bridge.sep, [sess_dir_parent, "cold"])
         let cold_archive = nodepath::join(bridge.sep, [sess_dir_parent, "workspace.tar.zst"])
@@ -5699,6 +5925,10 @@ fn build_actor_dispatch_ports(
         }
         if station_sys::lstat_raw(cold_marker) is Some(_) {
           if station_sys::lstat_raw(cold_archive) is Some(_) {
+            let cold_open_call_id = match bridge.actors_by_key.get(actor_key) {
+              Some(a) => a.last_call_id
+              None => 0
+            }
             let _ = station_sys::mkdir_p(row.workspace)
             bridge.next_runner_spawn_local = bridge.next_runner_spawn_local + 1L
             let ev_id = match encode_event_id(EventDomain::SessionsWorker, bridge.next_runner_spawn_local) {
@@ -5710,10 +5940,10 @@ fn build_actor_dispatch_ports(
             }
             let restore_opts = station_sys::SpawnOptions::{
               program: "/bin/sh",
-              args: ["-c", "zstd -dc \"$1\" | tar -xf - -C \"$2\"", "--", cold_archive, row.workspace],
+              args: build_cold_archive_restore_args(cold_archive, row.workspace, sess_dir_parent),
               env: None,
               cwd: sess_dir_parent,
-              new_pgid: false,
+              new_pgid: true,
               strip_malloc_space_efficient: true,
               pipe_stdin: false,
               pipe_stdout: false,
@@ -5724,17 +5954,28 @@ fn build_actor_dispatch_ports(
                 bridge.pending_cold_restores.set(
                   ev_id,
                   PendingColdRestore::{
+                    open_call_id: cold_open_call_id,
                     actor_key: actor_key,
                     cold_marker: cold_marker,
                     archive_path: cold_archive,
+                    workspace: row.workspace,
                     child: child,
                     deadline_ms: host_shim::now_ms() + COLD_RESTORE_TIMEOUT_MS,
                     on_done: fn(res : Result[Unit, String]) -> Unit {
                       match res {
-                        Ok(_) => continue_open()
+                        Ok(_) => {
+                          if !should_continue_after_cold_restore(bridge.handover_freezing, bridge.shutting_down) {
+                            reply(
+                              Err(station_sessions_host::RpcError::simple("station handover freezing or shutting down")),
+                            )
+                            return
+                          }
+                          continue_open()
+                        }
                         Err(e) => reply(Err(station_sessions_host::RpcError::simple(e)))
                       }
                     },
+                    reply: reply,
                   },
                 )
               }
@@ -6852,6 +7093,9 @@ fn build_actor_dispatch_ports(
         // R3 P0: Also cancel any in-flight ACP / direct-open handshake matching `(actor_key, cancel_id)`,
         // immediately disposing its runner so timeout/stop never leaves a duplicate or orphan runner!
         let _ = bridge.cancel_pending_handshake(actor_key, cancel_id)
+        // R3 P1: Also cancel any in-flight cold archive restore matching `(actor_key, cancel_id)`,
+        // keeping `cold` and `workspace.tar.zst` intact and replying `RpcError::actor_closed()`.
+        let _ = bridge.cancel_pending_cold_restore(actor_key, cancel_id)
       } else if op == "chat.standsAt" {
         st.core.api.events.overview_changed("sessions_host")
       }
@@ -11154,6 +11398,47 @@ pub fn WholeSessionsHostBridge::cancel_pending_handshake(
   cancelled
 }
 
+/// Cancel an in-flight `PendingColdRestore` matching `(actor_key, cancel_id)` (R3 P1):
+/// kills & closes the unpack process group, preserves `cold` and `workspace.tar.zst`,
+/// releases any `in_flight_claims`, and replies `RpcError::actor_closed()`.
+pub fn WholeSessionsHostBridge::cancel_pending_cold_restore_with(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+  cancel_id : Int,
+  kill_close_fn : (station_sys::ChildProcess) -> Unit,
+) -> Bool {
+  if cancel_id <= 0 {
+    return false
+  }
+  let mut cancelled = false
+  let keys = self.pending_cold_restores.keys()
+  for i in 0..<keys.length() {
+    let ev_id = keys[i]
+    match self.pending_cold_restores.get(ev_id) {
+      Some(cr) if cr.actor_key == actor_key && should_cancel_pending_open(cr.open_call_id, cancel_id) => {
+        kill_close_fn(cr.child)
+        let _ = self.pending_cold_restores.remove(ev_id)
+        let _ = self.in_flight_claims.remove(actor_key)
+        (cr.reply)(Err(station_sessions_host::RpcError::actor_closed()))
+        cancelled = true
+      }
+      _ => ()
+    }
+  }
+  cancelled
+}
+
+pub fn WholeSessionsHostBridge::cancel_pending_cold_restore(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+  cancel_id : Int,
+) -> Bool {
+  self.cancel_pending_cold_restore_with(actor_key, cancel_id, fn(child : station_sys::ChildProcess) -> Unit {
+    let _ = child.kill(station_sys::SIG_KILL, true)
+    let _ = child.close()
+  })
+}
+
 /// Pure predicate: during `handover_freezing`, only runtimes that require a post-ready protocol handshake
 /// (ACP or direct-open handshake runtimes) are rejected in `finish_ready` so they don't start a new handshake
 /// racing the 8s drain window; Claude and Codex continue attaching cleanly into the handover snapshot.
@@ -13810,14 +14095,20 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 station_sys::SysEvent::ProcExit(es) => {
                   let _ = cr.child.close()
                   let _ = self.pending_cold_restores.remove(ev_id)
-                  if es.code == 0 {
-                    let _ = station_sys::unlink(cr.archive_path)
-                    let _ = station_sys::unlink(cr.cold_marker)
-                    (cr.on_done)(Ok(()))
-                  } else {
-                    // Fail closed: keep `cold` marker intact!
-                    (cr.on_done)(Err("cold archive restore exited with code " + es.code.to_string()))
-                  }
+                  let finish_res = finish_cold_archive_restore_exit(
+                    es.code,
+                    cr.workspace,
+                    cr.archive_path,
+                    cr.cold_marker,
+                    fn(p : String) -> Bool {
+                      match station_sys::lstat_raw(p) {
+                        Some(s) => s.starts_with("dir|")
+                        None => false
+                      }
+                    },
+                    fn(p : String) -> Bool { station_sys::unlink(p) },
+                  )
+                  (cr.on_done)(finish_res)
                 }
                 _ => ()
               }
@@ -14265,7 +14556,7 @@ pub fn WholeSessionsHostBridge::on_tick(
       let cev_id = cr_evs[ci]
       match self.pending_cold_restores.get(cev_id) {
         Some(cr) if now_ms >= cr.deadline_ms => {
-          let _ = cr.child.kill(station_sys::SIG_KILL, false)
+          let _ = cr.child.kill(station_sys::SIG_KILL, true)
           let _ = cr.child.close()
           let _ = self.pending_cold_restores.remove(cev_id)
           (cr.on_done)(Err("cold archive restore timed out"))
@@ -17049,6 +17340,22 @@ pub fn WholeSessionsHostBridge::shutdown(
   self.pending_handshakes.clear()
   self.pending_handshake_cancels.clear()
   self.pending_stop_kills.clear()
+  let cr_shutdown_keys = self.pending_cold_restores.keys()
+  for cri in 0..<cr_shutdown_keys.length() {
+    match self.pending_cold_restores.get(cr_shutdown_keys[cri]) {
+      Some(cr) => {
+        match eff_reason {
+          ShutdownReason::NormalStop => {
+            let _ = cr.child.kill(station_sys::SIG_KILL, true)
+          }
+          _ => ()
+        }
+        let _ = cr.child.close()
+      }
+      None => ()
+    }
+  }
+  self.pending_cold_restores.clear()
   self.clear_pending_disposes(flush_disposing=true)
   // Real POSIX `getpgrp()` (returns -1 on Windows); NEVER substitute `self_pid`!
   let self_pgid = station_sys::getpgrp()

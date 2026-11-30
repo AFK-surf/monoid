@@ -505,3 +505,127 @@ test "wa3a R2 P0-1 & P1-4 & #jobs-5: eval_node_retune, restore_cold_archive_with
   a3a_assert(parse_linux_mem_pressure(tight_mem, psi_crit) == Some("critical"), "tight mem + full avg10=22.0 => critical")
   a3a_assert(parse_linux_mem_pressure(loose_mem, psi_severe) == Some("critical"), "full avg10=55.0 => critical unconditionally")
 }
+
+test "wa3a R3 P0: cold archive restore avoids unguarded pipe, stages/overlays live workspace, and keeps cold+archive on error" {
+  let args = build_cold_archive_restore_args("/room/workspace.tar.zst", "/room/workspace", "/room")
+  a3a_assert(args.length() >= 6 && args[0] == "-c", "must pass -c <script> -- <archive> <workspace> <room>")
+  let script = args[1]
+  // Must NOT use an unguarded `zstd ... | tar ...` pipeline (POSIX /bin/sh has no pipefail; macOS bsdtar exits 0 on empty stdin).
+  a3a_assert(!script.contains(" | tar"), "must not pipe zstd directly into tar without pipefail")
+  a3a_assert(script.contains("zstd -dc --"), "must run zstd -dc -- as an explicit checked step")
+  a3a_assert(script.contains("workspace.restoring"), "must unpack into sibling staging dir workspace.restoring")
+  a3a_assert(script.contains("cp -RPpf"), "must overlay existing live workspace files so newer files are never overwritten")
+  // Exit code 0 with missing workspace directory must STILL fail closed and keep cold + archive intact.
+  let existing : Map[String, Bool] = Map::new()
+  existing.set("/room/workspace.tar.zst", true)
+  existing.set("/room/cold", true)
+  let bad_dir_res = finish_cold_archive_restore_exit(
+    0,
+    "/room/workspace",
+    "/room/workspace.tar.zst",
+    "/room/cold",
+    fn(_w : String) -> Bool { false },
+    fn(p : String) -> Bool {
+      let _ = existing.remove(p)
+      true
+    },
+  )
+  a3a_assert(bad_dir_res is Err(_), "missing workspace dir after exit 0 must fail closed")
+  a3a_assert(
+    existing.contains("/room/workspace.tar.zst") && existing.contains("/room/cold"),
+    "archive and cold marker must be preserved when workspace dir is missing",
+  )
+  // Non-zero exit must also keep archive + cold marker intact.
+  let nz_res = finish_cold_archive_restore_exit(
+    1,
+    "/room/workspace",
+    "/room/workspace.tar.zst",
+    "/room/cold",
+    fn(_w : String) -> Bool { true },
+    fn(p : String) -> Bool {
+      let _ = existing.remove(p)
+      true
+    },
+  )
+  a3a_assert(nz_res is Err(_), "non-zero exit must return Err")
+  a3a_assert(
+    existing.contains("/room/workspace.tar.zst") && existing.contains("/room/cold"),
+    "archive and cold marker must be preserved on non-zero exit",
+  )
+  // Only exit 0 + verified workspace directory unlinks archive and cold marker.
+  let ok_res = finish_cold_archive_restore_exit(
+    0,
+    "/room/workspace",
+    "/room/workspace.tar.zst",
+    "/room/cold",
+    fn(_w : String) -> Bool { true },
+    fn(p : String) -> Bool {
+      let _ = existing.remove(p)
+      true
+    },
+  )
+  a3a_assert(ok_res is Ok(_), "exit 0 with workspace dir present must succeed")
+  a3a_assert(
+    !existing.contains("/room/workspace.tar.zst") && !existing.contains("/room/cold"),
+    "archive and cold marker removed only after full restore verified",
+  )
+}
+
+test "wa3a R3 P1: cancelOpen cancels pending cold restore without deleting cold/archive and handover_freezing/shutting_down blocks continue_open" {
+  let wire = r6_wire()
+  let (bridge, _b) = r6_bridge(wire)
+  let mut killed = false
+  let mut continued = false
+  let mut reply_actor_closed = false
+  bridge.in_flight_claims.set("chat:c-cold", "prof-a")
+  bridge.pending_cold_restores.set(
+    7001L,
+    PendingColdRestore::{
+      open_call_id: 77,
+      actor_key: "chat:c-cold",
+      cold_marker: "/room/cold",
+      archive_path: "/room/workspace.tar.zst",
+      workspace: "/room/workspace",
+      child: station_sys::ChildProcess::{ handle: 0L, pid: 12345 },
+      deadline_ms: 999999999L,
+      on_done: fn(_r : Result[Unit, String]) -> Unit { continued = true },
+      reply: fn(res : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+        match res {
+          Err(e) => reply_actor_closed = e.actor_closed
+          Ok(_) => reply_actor_closed = false
+        }
+      },
+    },
+  )
+  // Stale or non-positive cancel_id must NOT cancel.
+  a3a_assert(
+    !bridge.cancel_pending_cold_restore_with("chat:c-cold", 0, fn(_c : station_sys::ChildProcess) -> Unit {
+      killed = true
+    }),
+    "cancel_id=0 must not cancel",
+  )
+  a3a_assert(
+    !bridge.cancel_pending_cold_restore_with("chat:c-cold", 76, fn(_c : station_sys::ChildProcess) -> Unit {
+      killed = true
+    }),
+    "stale cancel_id=76 must not cancel open_call_id=77",
+  )
+  a3a_assert(!killed && bridge.pending_cold_restores.contains(7001L), "restore still pending after stale cancel")
+  // Matching (actor_key, cancel_id) kills child, removes pending entry, releases claim, replies actor_closed, never calls continue_open.
+  a3a_assert(
+    bridge.cancel_pending_cold_restore_with("chat:c-cold", 77, fn(_c : station_sys::ChildProcess) -> Unit {
+      killed = true
+    }),
+    "matching cancel_id=77 must cancel pending cold restore",
+  )
+  a3a_assert(killed, "cold restore child must be killed and closed")
+  a3a_assert(!bridge.pending_cold_restores.contains(7001L), "pending_cold_restores entry must be removed")
+  a3a_assert(bridge.in_flight_claims.get("chat:c-cold") is None, "in_flight_claims must be released")
+  a3a_assert(!continued, "cancelled cold restore must NOT continue_open")
+  a3a_assert(reply_actor_closed, "cancelled cold restore must reply RpcError::actor_closed()")
+  // Handover freeze / shutdown guard before continue_open.
+  a3a_assert(!should_continue_after_cold_restore(true, false), "handover_freezing must block continue_open")
+  a3a_assert(!should_continue_after_cold_restore(false, true), "shutting_down must block continue_open")
+  a3a_assert(!should_continue_after_cold_restore(true, true), "both freezing and shutting_down must block continue_open")
+  a3a_assert(should_continue_after_cold_restore(false, false), "normal Ready state allows continue_open")
+}
