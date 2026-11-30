@@ -1446,6 +1446,7 @@ let en : Map[String, String] = {
   "web-main.preview.openBeside": "Open beside",
   "web-main.preview.openFailed": "Couldn't open {name}: {error}",
   "web-main.preview.openFolder": "it is a folder",
+  "web-main.preview.openInBrowser": "Open in Default Browser",
   "web-main.preview.path": "Path",
   "web-main.preview.position": "Position",
   "web-main.preview.pr.closed": "Closed",

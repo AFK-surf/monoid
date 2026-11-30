@@ -266,7 +266,7 @@ fn message_file_card_node(
         None => ()
       }
       // (those offered here alone, no line where one is not: message_files's file_options)
-      for x in [beside_option(here, a, at()), download_option(src, here, a, owner)] {
+      for x in [beside_option(here, a, at()), browser_option(src, here, a, owner), download_option(src, here, a, owner)] {
         if x is Some(_) {
           items.push(x)
         }

@@ -204,17 +204,74 @@ fn download_option(src : Source, here : MessageHere, a : Attachment, owner : Str
   let (station, name, size) = (here.station, stored_name(a.path), a.size)
   let going_up = a.upload != "" && a.path == @sfbase.upload_path(a.upload)
   let active = flag(download_of(src, station, owner, name), "active")
+  let from = download_from(here, a)
+  Some(@sf.menu_item_of(
+    @sf.t("web-main.preview.download"),
+    fn() { download_start(src, station, owner, name, size, from~) },
+    icon="download",
+    disabled=going_up || name == "" || active,
+  ))
+}
+
+///|
+/// Where a message's file is downloaded from, listed with its download (download_start's `from`): its chat and the
+/// file as the message says it.
+fn download_from(here : MessageHere, a : Attachment) -> Json {
   let from : Map[String, Json] = { "session": Json::string(here.session), "file": attachment_json(a, a.owner) }
   match here.view.thread {
     Some(n) => from["thread"] = Json::number(n)
     None => ()
   }
+  Json::object(from)
+}
+
+///|
+/// 在默认浏览器中打开 of a message's web page (an .html file), where this device hands a file of its own to the
+/// system's browser (@sfbase.opens_in_browser): the file here, downloaded here first where it is not.
+fn browser_option(src : Source, here : MessageHere, a : Attachment, owner : String) -> @sf.MenuItem? {
+  guard @sfbase.opens_in_browser() && @sfbase.preview_kind(a.name).0 == Some(@sfbase.KHtml) else { return None }
+  let (station, name) = (here.station, stored_name(a.path))
+  let going_up = a.upload != "" && a.path == @sfbase.upload_path(a.upload)
+  let from = download_from(here, a)
   Some(@sf.menu_item_of(
-    @sf.t("web-main.preview.download"),
-    fn() { download_start(src, station, owner, name, size, from=Json::object(from)) },
-    icon="download",
-    disabled=going_up || name == "" || active,
+    @sf.t("web-main.preview.openInBrowser"),
+    fn() { @sfbase.open_in_browser(src, station, owner, name, a.size, a.path, a.name, from~) },
+    icon="external",
+    disabled=going_up || name == "",
   ))
+}
+
+///|
+/// A link of a message that names one of its files (`a`, placed by its name) held or right clicked: the file's menu by
+/// the piece of line under the hand (`rect`, in the window), not the link's own (whose address is only the file's
+/// name): beside the chat, in the system's browser, downloaded, its whole path copied, shown in its folder.
+fn message_file_held(
+  src : Source,
+  here : MessageHere,
+  a : Attachment,
+  at : String,
+  rect : (Double, Double, Double, Double),
+) -> Unit {
+  let owner = owner_of(here, a)
+  let items : Array[@sf.MenuItem?] = []
+  for x in [beside_option(here, a, at), browser_option(src, here, a, owner), download_option(src, here, a, owner)] {
+    if x is Some(_) {
+      items.push(x)
+    }
+  }
+  if a.path != "" && !(a.upload != "" && a.path == @sfbase.upload_path(a.upload)) {
+    let path = a.path
+    items.push(
+      Some(@sf.menu_item_of(@sf.t("web-main.preview.copyPath"), fn() { @sfbase.copy_out(path, said=@sf.t("common.copied")) }, icon="copy")),
+    )
+  }
+  @sf.menu_held_node()
+  with_reveal(src, here, a, owner, fn(reveal) {
+    if reveal is Some(_) {
+      items.push(reveal)
+    }
+    @sf.menu(items, from=At(rect.0, rect.1, rect.2, rect.3))
+  })
 }
 
 ///|
