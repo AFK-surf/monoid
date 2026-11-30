@@ -10,9 +10,7 @@ import { type Lang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { transcriptDir } from "../read/transcript.ts";
 
-const snapshot = fileURLToPath(import.meta.url.endsWith(".ts")
-  ? new URL("../../assets/agents/agy-machine-snapshot.mjs", import.meta.url)
-  : new URL("./agy-machine-snapshot.mjs", import.meta.url));
+const snapshot = fileURLToPath(import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/agy-machine-snapshot.mjs", import.meta.url) : new URL("./agy-machine-snapshot.mjs", import.meta.url));
 const run = promisify(execFile);
 const meta = (path: string) => lstat(path, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
   if (e.code === "ENOENT") return null;
