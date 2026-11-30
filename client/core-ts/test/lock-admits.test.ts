@@ -21,7 +21,7 @@ import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, read, ro
 import * as format from "../src/format.ts";
 import { hooks } from "../src/core/execute.ts";
 import { t } from "../src/i18n.ts";
-import { dialer, ownLogFor, serveTrusted, tryOne } from "../src/views/pair.ts";
+import { buildPairHello, dialer, ownLogFor, ownLogsFor, serveTrusted, tryOne } from "../src/views/pair.ts";
 import { ME, committed, genesis, grant, pipe, rig } from "./lock-rig.ts";
 
 const A = "aa".repeat(32);
@@ -986,4 +986,179 @@ test("serveTrusted refreshes stale workspace members and reopened moved lock bef
   }) as typeof w6.inner.stations.requests.call;
   const r6 = await w6.helloApp("r9", NEW, nc.chain);
   assert.deepEqual(r6.answer, { t: "no", error: "retry" }, "failed refresh of cached off workspace returns retry");
+});
+
+test("buildPairHello enforces UTF-8 byte cap across oversized credentials, boxCerts, and multi-account logs", () => {
+  const bigCred = "x".repeat(600);
+  const base = {
+    t: "hello", v: 1, kind: "app", label: "测试设备", sign_key: "ed25519:" + "11".repeat(32), build: "0.1.0",
+    workspaces: Array.from({ length: 10 }, (_, i) => ({ ws: `w${i}`, credential: bigCred })),
+    box: "pub", boxCerts: { p1: { cert: "z".repeat(800) } },
+  };
+  // 1) Base frame alone exceeds maxBytes: drops optional boxCerts and trims workspaces to stay within cap.
+  const trimmed = buildPairHello(base, null, null, 2000);
+  assert.ok(Buffer.byteLength(JSON.stringify(trimmed), "utf8") <= 2000, "trimmed hello fits within byte budget");
+  assert.equal(trimmed.boxCerts, undefined, "dropped optional boxCerts when base frame exceeded budget");
+  assert.ok(Array.isArray(trimmed.workspaces) && trimmed.workspaces.length < 10 && trimmed.workspaces.length >= 1, "trimmed excess credentials");
+
+  // 2) Two logs where only one fits degrades to single `log` field without `logs`.
+  const logA = [{ kind: "genesis", body: { pad: "a".repeat(500) } }] as unknown as Entry[];
+  const logB = [{ kind: "genesis", body: { pad: "b".repeat(500) } }] as unknown as Entry[];
+  const smallBase = { t: "hello", v: 1, kind: "app", label: "Mac", workspaces: [{ ws: "w0", credential: "c" }] };
+  const oneLog = buildPairHello(smallBase, { a: logA, b: logB }, logA, 900);
+  assert.ok(Buffer.byteLength(JSON.stringify(oneLog), "utf8") <= 900);
+  assert.equal(oneLog.logs, undefined, "degraded to single log when second log did not fit");
+  assert.deepEqual(oneLog.log, logA);
+
+  // 3) Two logs fit in `logs`, but duplicating `log` would exceed budget -> sends `logs` only.
+  const twoOnly = buildPairHello(smallBase, { a: logA, b: logB }, logA, 1500);
+  assert.ok(Buffer.byteLength(JSON.stringify(twoOnly), "utf8") <= 1500);
+  assert.deepEqual(Object.keys(twoOnly.logs), ["a", "b"]);
+  assert.equal(twoOnly.log, undefined, "omitted redundant legacy log when duplicating it would exceed budget");
+});
+
+test("carried unbound approver (beginsHere) refuses to show a code when personal-lock refresh fails or finds an existing lock", async () => {
+  const g = grant();
+  const settings = { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys };
+  const alice = person("r1", 6211, key(6311).hex, ALICE_SIGNS);
+  const bodies: unknown[] = [
+    say(alice, "open", { ...settings, email: "a@x.com" }),
+    say(alice, "member.remove", { sub: "s2", cancels: [] }),
+    say(alice, "station", { key: A }),
+  ];
+  let mine: Signer | null = null;
+  const r = await rig((signer) => ((mine = signer), {
+    ws: genesis("ws", signer, true, [{ key: A, name: "a" }], g.keys, ME),
+  }), undefined, [A], [A], undefined, [], { members: [...VIEW, { sub: "r9", email: "r9@x.com", role: "member" }] });
+  const inner = r.core.inner;
+  const signer = mine! as Signer;
+  const headOf = (c: Entry[]): Head => ({ seq: c.length - 1, hash: entryHash(c[c.length - 1]!), genesis: entryHash(c[0]!) });
+  const g0 = r.cloud.chains.get("ws")![0]!;
+  const chain: Entry[] = [g0, signer.sign(next("ws", headOf([g0]), 1001, "moved", { root: gOf(alice) }))];
+  let failPerson = false;
+  let remoteOwn: Entry[] = [];
+  const original = inner.stations.requests.call.bind(inner.stations.requests);
+  inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, body: unknown, ...rest: unknown[]) => {
+    const [, id] = addr.toString().split("/");
+    if (id === A && path.startsWith("/lock")) {
+      const serves = { takes: ["person"], serves: ["person", "devices", "told", "forks", "bodies", "logs", "carried", "bind"] };
+      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?after="))) return Effect.succeed({ head: headOf(chain), entries: chain, ...serves });
+      if (method === "GET" && path === "/lock/logs") return Effect.succeed({ chains: [{ genesis: gOf(alice), entries: alice.chain }] });
+      if (method === "GET" && path === "/lock/bodies") return Effect.succeed({ bodies, lacking: [] });
+      if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
+      if (method === "GET" && path === "/lock/person") {
+        if (failPerson) return Effect.fail(CoreError.plainly("network", "person refresh failed"));
+        return Effect.succeed({ chains: remoteOwn.length === 0 ? [] : [{ genesis: entryHash(remoteOwn[0]!), entries: remoteOwn }] });
+      }
+    }
+    return (original as (...x: unknown[]) => unknown)(addr, method, path, body, ...rest);
+  }) as typeof inner.stations.requests.call;
+  const run = async <X>(e: Effect.Effect<X, any>): Promise<{ ok?: X; error?: CoreError }> => {
+    let out: { ok?: X; error?: CoreError } | null = null;
+    inner.runner.fork(Effect.match(e, { onSuccess: (ok) => void (out = { ok }), onFailure: (error) => void (out = { error }) }));
+    await r.host.time.passUntil(20_000, () => out !== null);
+    assert.ok(out !== null, "no answer");
+    await r.host.time.pass(100);
+    return out;
+  };
+  await run(inner.adb.personal().refresh("s1"));
+  await run(read(inner, "ws"));
+  const nc = newcomer();
+
+  // 1) Personal-lock refresh fails: must return `retry`, NOT a bogus code.
+  failPerson = true;
+  const [t1, p1] = await pipe();
+  inner.runner.fork(serveTrusted(inner, NEW, ME, t1));
+  const res1 = await run(Effect.andThen(p1.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: g.credential("ws", NEW, "r9") }], kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), log: nc.chain }), p1.next()));
+  assert.deepEqual(res1.ok, { t: "no", error: "retry" }, "failed beginsHere personal refresh returns retry instead of showing code");
+
+  // 2) Another device created s1's personal lock on the station: refresh discovers `outside`, returns `not_here`, no code.
+  failPerson = false;
+  const otherS1 = person("s1", 6299, key(6399).hex);
+  remoteOwn = otherS1.chain as unknown as Entry[];
+  const [t2, p2] = await pipe();
+  inner.runner.fork(serveTrusted(inner, NEW, ME, t2));
+  const res2 = await run(Effect.andThen(p2.send({ t: "hello", v: 1, workspaces: [{ ws: "ws", credential: g.credential("ws", NEW, "r9") }], kind: "app", label: "Pixel", sign_key: "ed25519:" + "11".repeat(32), log: nc.chain }), p2.next()));
+  assert.deepEqual(res2.ok, { t: "no", error: "not_here" }, "discovered existing personal lock prevents showing bogus code");
+});
+
+test("ownLogsFor across two accounts on a fresh device creates both personal locks serially under one device key", async () => {
+  const g = grant();
+  const alice = person("r1", 6221, key(6321).hex, ALICE_SIGNS);
+  const otherDev = key(6322).hex;
+  let mine: Signer | null = null;
+  const r = await rig((signer) => ((mine = signer), {
+    ws: genesis("ws", signer, true, [{ key: A, name: "a" }], g.keys, otherDev),
+    w2: genesis("w2", signer, true, [{ key: B, name: "b" }], g.keys, otherDev),
+  }), undefined, [A], [A], undefined, [B]);
+  const inner = r.core.inner;
+  const signer = mine! as Signer;
+  const headOf = (c: Entry[]): Head => ({ seq: c.length - 1, hash: entryHash(c[c.length - 1]!), genesis: entryHash(c[0]!) });
+  const g1 = r.cloud.chains.get("ws")![0]!;
+  const g2 = r.cloud.chains.get("w2")![0]!;
+  const chain1: Entry[] = [g1, signer.sign(next("ws", headOf([g1]), 1001, "moved", { root: gOf(alice) }))];
+  const chain2: Entry[] = [g2, signer.sign(next("w2", headOf([g2]), 1001, "moved", { root: gOf(alice) }))];
+  let s1Own: Entry[] = [];
+  let s2Own: Entry[] = [];
+  const origCall = inner.stations.requests.call.bind(inner.stations.requests);
+  inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, body: unknown, ...rest: unknown[]) => {
+    const [ws, id] = addr.toString().split("/");
+    if ((id === A || id === B) && path.startsWith("/lock")) {
+      const serves = { takes: ["person"], serves: ["person", "devices", "told", "forks", "bodies", "logs"] };
+      const c = ws === "ws" ? chain1 : chain2;
+      if (method === "GET" && (path === "/lock" || path.startsWith("/lock?after="))) return Effect.succeed({ head: headOf(c), entries: c, ...serves });
+      if (method === "GET" && path === "/lock/logs") return Effect.succeed({ chains: [] });
+      if (method === "GET" && path === "/lock/bodies") return Effect.succeed({ bodies: [], lacking: [] });
+      if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
+      if (method === "GET" && path === "/lock/person") {
+        const own = ws === "ws" ? s1Own : s2Own;
+        return Effect.succeed({ chains: own.length === 0 ? [] : [{ genesis: entryHash(own[0]!), entries: own }] });
+      }
+      if (method === "POST" && path === "/lock/person") {
+        const incoming = (body as { chain?: Entry[] }).chain ?? [];
+        if (ws === "ws" && incoming.length > s1Own.length) s1Own = incoming;
+        if (ws === "w2" && incoming.length > s2Own.length) s2Own = incoming;
+        return Effect.succeed({ genesis: entryHash(incoming[0]!), length: incoming.length });
+      }
+    }
+    return (origCall as (...x: unknown[]) => unknown)(addr, method, path, body, ...rest);
+  }) as typeof inner.stations.requests.call;
+  const run = async <X>(e: Effect.Effect<X, any>): Promise<{ ok?: X; error?: CoreError }> => {
+    let out: { ok?: X; error?: CoreError } | null = null;
+    inner.runner.fork(Effect.match(e, { onSuccess: (ok) => void (out = { ok }), onFailure: (error) => void (out = { error }) }));
+    await r.host.time.passUntil(20_000, () => out !== null);
+    assert.ok(out !== null, "no answer");
+    await r.host.time.pass(100);
+    return out;
+  };
+  await run(read(inner, "ws"));
+  await run(read(inner, "w2"));
+  assert.equal(held(inner, "ws")?.entries.at(-1)?.kind, "moved", "ws held moved chain");
+  assert.equal(held(inner, "w2")?.entries.at(-1)?.kind, "moved", "w2 held moved chain");
+  const w2Held = held(inner, "w2");
+  const w2View = inner.data.shared({ topic: "workspace", workspace: "w2" });
+  const origRecord = inner.data.record.bind(inner.data);
+  inner.data.record = ((table: string, key: string) => (table === "lock" && key === "w2" ? w2Held : origRecord(table, key))) as typeof inner.data.record;
+  const origShared = inner.data.shared.bind(inner.data);
+  inner.data.shared = ((topic: { topic?: string; workspace?: string }) => (topic.topic === "workspace" && topic.workspace === "w2" ? w2View : origShared(topic as never))) as typeof inner.data.shared;
+  const origOwner = inner.workspaces.owner.bind(inner.workspaces);
+  inner.workspaces.owner = (ws: string) => (ws === "w2" ? "s2" : origOwner(ws));
+  const origOwned = inner.workspaces.owned.bind(inner.workspaces);
+  inner.workspaces.owned = () => origOwned().map(([ws, sub]) => [ws, ws === "w2" ? "s2" : sub] as const);
+  const origList = inner.accounts.list.bind(inner.accounts);
+  inner.accounts.list = () => {
+    const all = origList();
+    return [...all, { ...all.find((a) => a.sub === "s1")!, sub: "s2", email: "s2@x.com" }];
+  };
+  const personal = inner.adb.personal();
+  assert.equal(personal.keyId(), null, "fresh device starts with no personal signing key");
+  const out = await run(ownLogsFor(inner, ["ws", "w2"]));
+  assert.equal(out.error, undefined, out.error?.message);
+  const res = out.ok!;
+  assert.ok(res.logs !== null && Object.hasOwn(res.logs, "s1") && Object.hasOwn(res.logs, "s2"), `created logs for both accounts: ${JSON.stringify(res.logs ? Object.keys(res.logs) : null)}`);
+  assert.equal(personal.standing("s1"), "member", "s1 is member on its own lock");
+  assert.equal(personal.standing("s2"), "member", "s2 is member on its own lock");
+  const k1 = (res.logs!.s1![0]?.body as { device?: { key?: string } } | undefined)?.device?.key;
+  const k2 = (res.logs!.s2![0]?.body as { device?: { key?: string } } | undefined)?.device?.key;
+  assert.ok(typeof k1 === "string" && k1 === k2 && k1 === personal.keyId(), "both accounts share the single created device key without racing #madeKey");
 });

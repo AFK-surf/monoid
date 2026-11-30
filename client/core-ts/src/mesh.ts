@@ -484,7 +484,6 @@ export class Lines {
       for (;;) {
         const at = this.carry.indexOf(10);
         if (at >= 0) {
-          if (at > MAX_HEAD) return yield* Effect.fail(meshError(t("core-logic.mesh.head_too_long")));
           const line = fromUtf8(this.carry.subarray(0, at));
           this.carry = this.carry.slice(at + 1);
           return line;

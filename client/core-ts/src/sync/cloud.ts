@@ -1433,7 +1433,14 @@ export class CloudSync {
       });
       return core.scheduler.ask("cloud", `workspace/${id}`, Priority.asked, this.#workspace(id)).pipe(
         Effect.andThen(Deferred.isDone(waiter)),
-        Effect.flatMap((done) => (done ? Deferred.await(waiter) : Effect.succeed(false))),
+        Effect.flatMap((done) => {
+          if (done) return Deferred.await(waiter);
+          // The first `ask` joined an already-running `#workspace(id)` that detached its waiters before registration.
+          return core.scheduler.ask("cloud", `workspace/${id}`, Priority.asked, this.#workspace(id)).pipe(
+            Effect.andThen(Deferred.isDone(waiter)),
+            Effect.flatMap((d2) => (d2 ? Deferred.await(waiter) : Effect.succeed(false))),
+          );
+        }),
         Effect.orElseSucceed(() => false),
         Effect.ensuring(cleanup),
       );

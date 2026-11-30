@@ -9,9 +9,27 @@
 const ORIGIN = "https://app.still.fail";
 const WIDTH = 420;
 const HEIGHT = 640;
-/** Window IDs of share popups created by this extension (only these may be closed on external message). */
-const sharePopups = new Set();
-chrome.windows.onRemoved.addListener((id) => { sharePopups.delete(id); });
+const POPUPS_KEY = "sharePopups";
+
+async function readPopups() {
+  try {
+    const data = await chrome.storage.session.get({ [POPUPS_KEY]: [] });
+    return new Set(Array.isArray(data[POPUPS_KEY]) ? data[POPUPS_KEY].filter((id) => typeof id === "number") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+async function writePopups(set) {
+  await chrome.storage.session.set({ [POPUPS_KEY]: [...set] }).catch(() => {});
+}
+
+chrome.windows.onRemoved.addListener((id) => {
+  void readPopups().then((set) => {
+    if (!set.delete(id)) return;
+    return writePopups(set);
+  });
+});
 
 /** Where still.fail is: the options page's (a dev cloud), else the app's. */
 async function origin() {
@@ -37,7 +55,11 @@ async function share({ url, title, text }) {
     ? { left: Math.round(front.left + (front.width - WIDTH) / 2), top: Math.round((front.top ?? 0) + 72) }
     : {};
   const created = await chrome.windows.create({ url: at, type: "popup", width: WIDTH, height: HEIGHT, focused: true, ...place });
-  if (created?.id !== undefined) sharePopups.add(created.id);
+  if (created?.id !== undefined) {
+    const set = await readPopups();
+    set.add(created.id);
+    await writePopups(set);
+  }
 }
 
 const MENU = [
@@ -105,9 +127,14 @@ async function openInApp(open, senderUrl, popup) {
     await chrome.tabs.create({ url: at.href, active: true, ...(front?.id !== undefined ? { windowId: front.id } : {}) });
     if (front?.id !== undefined) await chrome.windows.update(front.id, { focused: true });
   }
-  if (popup !== undefined && sharePopups.has(popup)) {
-    sharePopups.delete(popup);
-    setTimeout(() => { chrome.windows.remove(popup).catch(() => {}); }, STAYS_MS);
+  if (popup !== undefined) {
+    const set = await readPopups();
+    if (set.has(popup)) {
+      set.delete(popup);
+      await writePopups(set);
+      const win = await chrome.windows.get(popup).catch(() => null);
+      if (win?.type === "popup") setTimeout(() => { chrome.windows.remove(popup).catch(() => {}); }, STAYS_MS);
+    }
   }
 }
 
