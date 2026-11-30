@@ -363,6 +363,12 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+      # (pionc's compiled packages and pion.lock's checkouts, so the Pion reader and station compile only what changed:
+      # .github/actions/pion-cas)
+      - id: pion-cas
+        if: contains(matrix.parts, 'pion-reader:') || contains(matrix.parts, 'station-pion:')
+        uses: ./.github/actions/pion-cas
+        with: { slot: "natives-${{ matrix.target }}" }
       - id: native-reader-mbc
         if: contains(matrix.parts, 'reader:')
         uses: actions/cache/restore@v4
@@ -395,6 +401,10 @@ jobs:
       - if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with: { name: "${{ env.MANIFEST }}-${{ github.sha }}", path: "${{ runner.temp }}/${{ env.MANIFEST }}.r2.json", if-no-files-found: ignore, retention-days: 7 }
+      - if: always() && !cancelled() && steps.pion-cas.outcome == 'success'
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: "natives-${{ matrix.target }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
       - id: cargo-save-budget
         if: always() && !cancelled() && ((steps.native-shell-cargo.outcome == 'success' && steps.native-shell-cargo.outputs.cache-hit != 'true') || (steps.native-mesh-cargo.outcome == 'success' && steps.native-mesh-cargo.outputs.cache-hit != 'true') || (steps.native-rescue-cargo.outcome == 'success' && steps.native-rescue-cargo.outputs.cache-hit != 'true')) && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         run: |
@@ -511,6 +521,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+      - id: pion-cas
+        if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:')
+        uses: ./.github/actions/pion-cas
+        with: { slot: "natives-${{ env.TARGET }}" }
       - uses: actions/cache@v4
         with:
           path: ~/.cache/zig
@@ -549,6 +563,10 @@ jobs:
       - if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with: { name: "${{ env.MANIFEST }}-${{ github.sha }}", path: "${{ runner.temp }}/${{ env.MANIFEST }}.r2.json", if-no-files-found: ignore, retention-days: 7 }
+      - if: always() && !cancelled() && steps.pion-cas.outcome == 'success'
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: "natives-${{ env.TARGET }}", key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '30' }
       - id: reader-save-budget
         if: always() && !cancelled() && steps.native-reader-mbc.outcome == 'success' && steps.native-reader-mbc.outputs.cache-hit != 'true' && (steps.build.outcome == 'success' || github.ref == 'refs/heads/main')
         env:
@@ -776,6 +794,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+      - id: pion-cas
+        if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
+        uses: ./.github/actions/pion-cas
+        with: { slot: natives-mac-reader-darwin-arm64 }
       # (the reader's compiled MoonBit packages by their content, station/mb/build.sh's MBC_STORE: tens of MB, which
       # take its build from 72 s to about 20. Restored here and saved at the end whatever came of the build, a cut one
       # too: as one step, actions/cache saved nothing of a build cut at the job's five minutes, 134032580996. Main's -O2
@@ -828,6 +850,10 @@ jobs:
       - if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with: { name: "natives-mac-reader-${{ github.sha }}", path: "${{ runner.temp }}/natives-mac-reader.r2.json", if-no-files-found: ignore, retention-days: 7 }
+      - if: always() && !cancelled() && steps.pion-cas.outcome == 'success'
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: natives-mac-reader-darwin-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
       - if: always() && runner.environment != 'self-hosted'
         run: |
           find ~/.cache/stillfail-reader-mbc -name '*.lock' -delete 2>/dev/null || true
@@ -933,6 +959,10 @@ jobs:
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+      - id: pion-cas
+        if: runner.environment != 'self-hosted'
+        uses: ./.github/actions/pion-cas
+        with: { slot: natives-mac-station-pion-darwin-arm64 }
       - uses: ./.github/actions/natives
         with: { targets: darwin-arm64 }
       - name: Get or build the Mac's Pion station (station-pion)
@@ -967,6 +997,10 @@ jobs:
       - if: github.ref != 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with: { name: "natives-mac-station-pion-${{ github.sha }}", path: "${{ runner.temp }}/natives-mac-station-pion.r2.json", if-no-files-found: ignore, retention-days: 7 }
+      - if: always() && !cancelled() && steps.pion-cas.outcome == 'success'
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: natives-mac-station-pion-darwin-arm64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
   # A branch's the rest of main's Apple parts, into macos-ci's cache, only while vars.MINI1 is 'on': a job queued for
   # macos-ci with Mini1 away held the branch's run in progress, its concurrency group with it (2026-11-17), and a

@@ -1,0 +1,110 @@
+# pionc's global CAS and its git dependencies in the Actions cache, so a job building or testing the Pion station
+# (pion/station, pion/station-main) compiles only what changed since the cache it restored, not everything cold.
+# pionc keeps its compiled objects, test binaries and signatures in $PION_CACHE_DIR (unset: $HOME/.cache/pion/cas) and
+# pion.lock's git checkouts in $HOME/.cache/pion/git (pion/station/TOOLCHAIN's compiler: drv_resolve_cache_dir,
+# drv_git_cache_root), the two paths kept here; PION_CACHE_DIR stays unset so both keep pionc's defaults. Measured on
+# station_main (4 cores): 17 s cold, 0.4 s with nothing changed, 3.5 s after a top package's edit, 10 s after
+# js_json's; station-main's check and tests 25 s cold, 1.5 s warm. One slot is about 100 MB compressed.
+#
+#   - id: pion-cas
+#     uses: ./.github/actions/pion-cas
+#     with: { slot: <job's own name> }
+#   … the build …
+#   - if: always() && !cancelled()
+#     uses: ./.github/actions/pion-cas
+#     timeout-minutes: 1
+#     with: { mode: save, slot: …, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+#
+# The key is the slot, the toolchain and every Pion source the station is built from: a run whose sources a cache
+# already holds restores it whole and saves nothing; any other restores the newest of the same slot and toolchain and
+# saves its own after the build. A slot is a job's (each job builds its own targets: two jobs saving one key would
+# keep only the first). The save runs only with `reserve` seconds left before JOB_END (the job's first step writes it):
+# a save cut at the job's limit fails the job. PION_CACHE_MAX_MB bounds the CAS (pionc evicts the least recently used
+# down to it after a run, never what that run used), and checkouts no tracked pion.lock names are dropped before saving.
+# Self-hosted runners keep their own ~/.cache/pion on disk: callers skip this there.
+name: pion-cas
+description: pionc's global CAS and git checkouts (~/.cache/pion) restored before a Pion build and saved after it
+inputs:
+  mode:
+    description: restore (before the build) or save (after it)
+    required: false
+    default: restore
+  slot:
+    description: The job's cache slot (its own name, with its target)
+    required: true
+  key:
+    description: "save: the key restore gave (its outputs.key)"
+    required: false
+    default: ''
+  hit:
+    description: "save: whether restore found that key exactly (its outputs.hit)"
+    required: false
+    default: ''
+  reserve:
+    description: "save: the seconds before JOB_END the save needs, or it is skipped"
+    required: false
+    default: '20'
+outputs:
+  key:
+    description: This run's cache key
+    value: ${{ steps.key.outputs.key }}
+  hit:
+    description: Whether the exact key was restored
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: key
+      if: inputs.mode == 'restore'
+      shell: bash
+      env:
+        SLOT: ${{ inputs.slot }}
+        TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
+        SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') }}
+      run: |
+        echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
+        echo "prefix=pion-cas-v1-$SLOT-$TOOLCHAIN-" >> "$GITHUB_OUTPUT"
+        echo "key=pion-cas-v1-$SLOT-$TOOLCHAIN-$SOURCES" >> "$GITHUB_OUTPUT"
+    - id: restore
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cache/pion/cas
+          ~/.cache/pion/git
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    - id: budget
+      if: inputs.mode == 'save' && inputs.key != '' && inputs.hit != 'true'
+      shell: bash
+      env:
+        RESERVE: ${{ inputs.reserve }}
+      run: |
+        d="$HOME/.cache/pion"
+        left=$(( ${JOB_END:?the job writes JOB_END in its first step} - $(date +%s) ))
+        if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/cas" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
+          echo "pion-cas: not saving (${left}s before JOB_END, ${RESERVE}s needed, or nothing compiled)"
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # (a run's own pins and staging, and the checkouts of revisions no tracked pion.lock names any more)
+        rm -rf "$d/cas/pins" "$d/cas/ssa_tmp" "$d/cas/ws_stage" 2>/dev/null || true
+        revs=$(git ls-files -z -- '*pion.lock' | xargs -0 sed -n 's/^rev = "\([0-9a-f]\{40\}\)"$/\1/p' | sort -u)
+        if [ -n "$revs" ] && [ -d "$d/git/checkouts" ]; then
+          for c in "$d/git/checkouts"/*; do
+            [ -d "$c" ] || continue
+            printf '%s\n' "$revs" | grep -qx "$(basename "$c")" && continue
+            chmod -R u+w "$c" 2>/dev/null || true
+            rm -rf "$c"
+          done
+        fi
+        echo "pion-cas: saving $(du -sh "$d" 2>/dev/null | cut -f1) with ${left}s before JOB_END"
+        echo "ok=true" >> "$GITHUB_OUTPUT"
+    - if: inputs.mode == 'save' && steps.budget.outputs.ok == 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: |
+          ~/.cache/pion/cas
+          ~/.cache/pion/git
+        key: ${{ inputs.key }}
