@@ -9,6 +9,7 @@ import { fromUtf8, hex, utf8 } from "../util.ts";
 import { BUILD_HEADER, ownBuild } from "./oldest.ts";
 
 const LIMIT=1024*1024;
+export const ATTACH_TIMEOUT_MS=2_500;
 type LeafConfig=IrohMeshScope & { credentialExpiresUnixMs?:number;stations?:string[] };
 const sameBytes=(a:readonly number[],b:readonly number[])=>a.length===b.length && a.every((v,i)=>v===b[i]);
 const error=(e:unknown)=>new CoreError("mesh",e instanceof Error?e.message:String(e));
@@ -23,7 +24,8 @@ function json(reply:Reply):Effect.Effect<unknown,CoreError> {
     return yield* Effect.try({try:()=>JSON.parse(fromUtf8(bytes)) as unknown,catch:error});
   }).pipe(Effect.ensuring(Effect.sync(()=>reply.cancel())));
 }
-type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;descriptor:IrohMeshDescriptor|null;attachments:Map<string,IrohLeafAttachment>;lock:ReturnType<typeof Semaphore.makeUnsafe>;lockHolder:string|null;done:Deferred.Deferred<void>};
+type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;descriptor:IrohMeshDescriptor|null;attachments:Map<string,IrohLeafAttachment>;lock:ReturnType<typeof Semaphore.makeUnsafe>;lockHolder:string|null;done:Deferred.Deferred<void>;abort:Deferred.Deferred<void>;aborted:boolean};
+const abortState=(state:State)=>{if(state.aborted)return;state.aborted=true;Deferred.doneUnsafe(state.abort,Effect.void);};
 export class LeafLinks {
   readonly #held=new WeakMap<IrohEndpoint,Map<string,State>>();
   readonly prepare:NonNullable<MeshEnv["prepare"]>=(address,endpoint,trace)=>Effect.gen({self:this},function*(){
@@ -34,7 +36,7 @@ export class LeafLinks {
     const ingress=state.link.conn.remoteId();
     if(trace)trace.ingress=ingress.slice(0,8);
     if(!state.config){if(trace)trace.stage="skip:no-config";return undefined;}
-    if(state.link.closed()!==null){if(trace)trace.stage="skip:closed";return undefined;}
+    if(state.aborted || state.link.closed()!==null){if(trace)trace.stage="skip:closed";return undefined;}
     const target=address.slice(at+1);
     if(target===ingress){if(trace)trace.stage="skip:self";return undefined;}
     // A target without a descriptor here is dialled as before, not through this
@@ -58,7 +60,7 @@ export class LeafLinks {
     return yield* state.lock.withPermits(1)(Effect.gen({self:this},function*(){
       if(trace&&lockAt!==undefined)trace.lockMs=Math.max(0,trace.now()-lockAt);
       state.lockHolder=`prepare:${target.slice(0,8)}`;
-      if(!state.config || state.link.closed()!==null){if(trace)trace.stage="skip:closed-after-lock";return undefined;}
+      if(state.aborted || !state.config || state.link.closed()!==null){if(trace)trace.stage="skip:closed-after-lock";return undefined;}
       // Binding opens relay sockets. Keep an unused workspace's policy alone
       // until a descriptor-bearing peer needs its authenticated inner route.
       if(!state.descriptor){
@@ -67,6 +69,7 @@ export class LeafLinks {
         state.descriptor=yield* native(state.endpoint.meshConfigure!({...state.config,transit:false}));
         if(trace&&cfgAt!==undefined)trace.configureMs=Math.max(0,trace.now()-cfgAt);
       }
+      if(state.aborted || !state.config || state.link.closed()!==null){if(trace)trace.stage="skip:closed-after-lock";return undefined;}
       const latestPeer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===target);
       if(!latestPeer){if(trace)trace.stage="skip:no-peer";return undefined;}
       const latestIssuer=state.config.peers.find(p=>hex(new Uint8Array(p.binding.endpoint))===ingress);
@@ -81,17 +84,35 @@ export class LeafLinks {
   });
   #attach(state:State,target:string,trace?:PrepareTrace):Effect.Effect<string|undefined,CoreError>{
     return Effect.gen(function*(){
-      if(!state.config || !state.descriptor || state.link.closed()!==null){if(trace)trace.stage="skip:closed-attach";return undefined;}
+      if(state.aborted || !state.config || !state.descriptor || state.link.closed()!==null){if(trace)trace.stage="skip:closed-attach";return undefined;}
       if(state.attachments.has(target)){if(trace){trace.stage="cached";trace.doneMs=trace.now();}return state.config.scope;}
-      const headAt=trace?.now();
-      if(trace)trace.stage="post-head";
-      const reply=yield* state.link.request(head("POST",""),utf8(JSON.stringify({target,descriptor:state.descriptor})));
-      if(trace&&headAt!==undefined)trace.postHeadMs=Math.max(0,trace.now()-headAt);
-      const bodyAt=trace?.now();
-      if(trace)trace.stage="post-body";
-      const value=yield* json(reply) as Effect.Effect<{attachment:IrohLeafAttachment},CoreError>;
-      if(trace&&bodyAt!==undefined)trace.postBodyMs=Math.max(0,trace.now()-bodyAt);
+      const post=Effect.gen(function*(){
+        const headAt=trace?.now();
+        if(trace)trace.stage="post-head";
+        const reply=yield* state.link.request(head("POST",""),utf8(JSON.stringify({target,descriptor:state.descriptor})));
+        if(trace&&headAt!==undefined)trace.postHeadMs=Math.max(0,trace.now()-headAt);
+        const bodyAt=trace?.now();
+        if(trace)trace.stage="post-body";
+        const value=yield* json(reply) as Effect.Effect<{attachment:IrohLeafAttachment},CoreError>;
+        if(trace&&bodyAt!==undefined)trace.postBodyMs=Math.max(0,trace.now()-bodyAt);
+        return value;
+      });
+      const settled=yield* Effect.raceFirst(
+        Effect.map(Effect.result(post),(r)=>({done:r}) as const),
+        Effect.raceFirst(
+          Effect.as(Deferred.await(state.abort),"aborted" as const),
+          Effect.as(Effect.sleep(ATTACH_TIMEOUT_MS),"timeout" as const), // timer: bound a stalled ingress POST so it yields ownership instead of blocking all workspace dials
+        ),
+      );
+      if(settled==="aborted"){if(trace)trace.stage="skip:closed-attach";return undefined;}
+      if(settled==="timeout"){abortState(state);if(trace)trace.stage="skip:timeout";return undefined;}
+      if(settled.done._tag==="Failure"){
+        if(state.aborted || state.link.closed()!==null){abortState(state);if(trace)trace.stage="skip:closed-attach";return undefined;}
+        return yield* Effect.fail(settled.done.failure);
+      }
+      const value=settled.done.success;
       if(!value?.attachment || hex(new Uint8Array(value.attachment.target))!==target)return yield* Effect.fail(error("leaf attachment has another target"));
+      if(state.aborted || !state.config || state.link.closed()!==null){if(trace)trace.stage="skip:closed-attach";return undefined;}
       const useAt=trace?.now();
       if(trace)trace.stage="use";
       yield* native(state.endpoint.meshUseLeaf!({scope:state.config.scope,attachment:value.attachment}));
@@ -107,9 +128,11 @@ export class LeafLinks {
     const workspace=address.slice(0,at);
     let held=this.#held.get(endpoint);if(!held){held=new Map();this.#held.set(endpoint,held);}
     for(;;){const old=held.get(workspace);if(!old)break;yield* Deferred.await(old.done);}
-    const state:State={link,endpoint,config:null,descriptor:null,attachments:new Map(),lock:Semaphore.makeUnsafe(1),lockHolder:null,done:Deferred.makeUnsafe()};
+    const state:State={link,endpoint,config:null,descriptor:null,attachments:new Map(),lock:Semaphore.makeUnsafe(1),lockHolder:null,done:Deferred.makeUnsafe(),abort:Deferred.makeUnsafe(),aborted:false};
     held.set(workspace,state);
-    yield* this.#follow(state).pipe(Effect.ensuring(Effect.gen(function*(){
+    const stop=Effect.andThen(Deferred.await(state.abort),()=>Effect.fail(error("leaf ingress aborted")));
+    yield* Effect.raceFirst(this.#follow(state),stop).pipe(Effect.ensuring(Effect.gen(function*(){
+      abortState(state);
       if(held!.get(workspace)===state)held!.delete(workspace);
       yield* state.lock.withPermits(1)(Effect.gen(function*(){
         state.lockHolder="close:remove";

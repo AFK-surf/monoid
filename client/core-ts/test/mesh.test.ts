@@ -5936,6 +5936,156 @@ sim("onARelay_grants_fallback_grace_when_only_primary_fallback_connects_first", 
   assert.ok(elapsed2 >= 100 + FALLBACK_ONTO_GRACE_MS && elapsed2 < 100 + FALLBACK_ONTO_GRACE_MS + 1_000, `expected wake after fallback grace, got ${elapsed2}ms`);
 });
 
+sim("retiring_ingress_link_yields_leaf_ownership_immediately_without_waiting_RETIRE_MS", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const station = await s.stationOn(relay, []);
+  const id = `w1/${station.id()}`;
+  const events: { link: Link; event: "enter" | "exit"; at: number; closedAtExit?: string | null }[] = [];
+  const linked = (_addr: string, link: Link) =>
+    Effect.ensuring(
+      Effect.gen(function* () {
+        events.push({ link, event: "enter", at: s.time.now() });
+        yield* Effect.never;
+      }),
+      Effect.sync(() => {
+        events.push({ link, event: "exit", at: s.time.now(), closedAtExit: link.closed() });
+      }),
+    );
+
+  const mesh = await s.run(Mesh.make({ ...env(s), linked }, [relay]));
+  try {
+    const first = await s.run(mesh.link(id, grants("ok", { n: 0 })), 20_000);
+    await s.until(() => events.some((e) => e.link === first && e.event === "enter"));
+
+    // Stall the old link and wake the UI so #race opens a replacement and #switch retires `first`
+    // (keeping `first` open for RETIRE_MS = 10s).
+    await request(s, first, head("/admin/api/overview"));
+    station.deadBelow = station.conns.length;
+    const wakeAt = s.time.now();
+    s.wakes.wake(new Wake(wakeAt, 10_000, false, false));
+
+    await s.until(() => mesh.current(id) !== first && mesh.current(id) !== null, 15_000);
+    const second = mesh.current(id)!;
+    await s.until(() => events.some((e) => e.link === first && e.event === "exit") && events.some((e) => e.link === second && e.event === "enter"), 5_000);
+
+    const exit = events.find((e) => e.link === first && e.event === "exit")!;
+    assert.equal(exit.closedAtExit, null, "old link must yield leaf ownership while still in RETIRE_MS window (before close)");
+    assert.ok(exit.at - wakeAt < RETIRE_MS, `expected immediate handover before RETIRE_MS, took ${exit.at - wakeAt}ms`);
+  } finally {
+    await close(s, station, mesh);
+  }
+});
+
+sim("pinned_relay_links_do_not_block_main_endpoint_rebind_and_receive_network_change", async (s) => {
+  const a = s.relay("https://a.relay.test/");
+  const b = s.relay("https://b.relay.test/");
+  const stPinned = await s.stationOn(a, [b]);
+  const stMain = await s.stationOn(a, [b]);
+  const stMain2 = await s.stationOn(a, [b]);
+  const lines: string[] = [];
+  s.host.recorder = { on: () => true, line: (l) => lines.push(l) };
+
+  const baseIroh = s.iroh;
+  let mainBinds = 0;
+  let pinnedNetChanges = 0;
+  let blockFirstMain = false;
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        const isMain = o.relayOnly !== true;
+        const mainIndex = isMain ? ++mainBinds : 0;
+        return {
+          ...ep,
+          networkChange: () =>
+            Effect.andThen(
+              Effect.sync(() => {
+                if (!isMain) pinnedNetChanges++;
+              }),
+              ep.networkChange(),
+            ),
+          connect: (addr, alpn, extra) =>
+            isMain && mainIndex === 1 && blockFirstMain
+              ? Effect.never
+              : ep.connect(addr, alpn, extra),
+        };
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [a, b]));
+  try {
+    // Keep stPinned open strictly on a pinned relay endpoint (DIRECT off -> 0 links on main endpoint).
+    const pinnedLink = await s.run(mesh.link(stPinned.id(), grants("ok", { n: 0 }), undefined, [DIRECT]), 20_000);
+    assert.notEqual(pinnedLink.pinned, null, "stPinned must be on a pinned relay endpoint");
+    assert.equal((await request(s, pinnedLink, head("/admin/api/overview"))).status, 200);
+
+    // Wedge the first main endpoint: stMain rescues onto a pinned relay while its main dial times out unanswered.
+    blockFirstMain = true;
+    const rescued = await s.run(mesh.link(stMain.id(), grants("ok", { n: 0 })), 30_000);
+    assert.notEqual(rescued.pinned, null, "stMain rescues onto a pinned relay while main is wedged");
+    // Let the background main attempt time out (CONNECT_TIMEOUT_MS) so main marks itself #stuck even though pinned links are open.
+    await s.time.pass(CONNECT_TIMEOUT_MS + 1_000);
+
+    // Next main dial (stMain2) must rebind the main endpoint despite stPinned + stMain being open on pinned relays!
+    const recovered = await s.run(mesh.link(stMain2.id(), grants("ok", { n: 0 })), 30_000);
+    assert.equal(recovered.pinned, null, "stMain2 should connect on the rebound main endpoint");
+    assert.equal(mainBinds, 2, `expected main endpoint rebind with pinned links open; lines:\n${lines.join("\n")}`);
+    assert.ok(lines.some((l) => /^conn rebind: a dial unanswered, nothing open -> bound$/.test(l)), lines.join("\n"));
+    assert.equal(pinnedLink.closed(), null, "rebinding main must not close the pinned relay link");
+    assert.equal((await request(s, pinnedLink, head("/admin/api/overview"))).status, 200);
+
+    // Network wake must also notify active pinned relay endpoints.
+    pinnedNetChanges = 0;
+    s.wakes.wake(network(s.host));
+    await s.until(() => pinnedNetChanges >= 1, 5_000);
+    assert.ok(pinnedNetChanges >= 1, "active pinned relay endpoint must receive networkChange on wake");
+  } finally {
+    s.host.recorder = undefined;
+    await close(s, stPinned, mesh);
+    await stMain.close();
+    await stMain2.close();
+  }
+});
+
+sim("single_offline_station_does_not_mark_healthy_main_endpoint_stuck_or_trigger_spurious_rebind", async (s) => {
+  const relay = s.relay("https://a.relay.test/");
+  const stLive = await s.stationOn(relay, []);
+  const stOffline = await s.stationOn(relay, []);
+  const baseIroh = s.iroh;
+  let mainBinds = 0;
+  const wrappedIroh: Iroh = {
+    bind: (o) =>
+      Effect.map(baseIroh.bind(o), (ep) => {
+        if (o.relayOnly !== true) mainBinds++;
+        return ep;
+      }),
+  };
+
+  const mesh = await s.run(Mesh.make({ ...env(s), iroh: wrappedIroh }, [relay]));
+  try {
+    // stLive is open and healthy on the main endpoint.
+    const live = await s.run(mesh.link(stLive.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(live.pinned, null);
+
+    // stOffline times out unanswered while stLive is live on main -> must NOT mark main #stuck.
+    stOffline.unanswered(1);
+    const err = await s.run(mesh.link(stOffline.id(), grants("ok", { n: 0 })), 30_000).then(
+      () => null,
+      (e) => e as CoreError,
+    );
+    assert.ok(err !== null);
+
+    // Drop stLive (e.g. workspace switch) so 0 links are open, then dial stLive again: must NOT rebind.
+    mesh.dropLink(stLive.id());
+    await s.time.pass(10);
+    const live2 = await s.run(mesh.link(stLive.id(), grants("ok", { n: 0 })), 20_000);
+    assert.equal(live2.pinned, null);
+    assert.equal(mainBinds, 1, "offline peer while another main link is healthy must not trigger a later rebind");
+  } finally {
+    await close(s, stLive, mesh);
+    await stOffline.close();
+  }
+});
+
 suite("mesh", { concurrency: true }, () => {
   for (const [name, options, body] of tests) register(name, options, body);
 });

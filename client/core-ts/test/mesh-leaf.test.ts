@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Deferred, Effect, Fiber, Queue } from "effect";
-import { LeafLinks } from "../src/station/mesh-leaf.ts";
+import { CoreError } from "../src/error.ts";
+import { ATTACH_TIMEOUT_MS, LeafLinks } from "../src/station/mesh-leaf.ts";
 import type { IrohEndpoint, IrohLeafAttachment, IrohMeshDescriptor, IrohMeshScope } from "../src/iroh.ts";
 import type { Link, Reply } from "../src/mesh.ts";
 import { formatPrepareTrace, type PrepareTrace } from "../src/record.ts";
+import { Runner } from "../src/runtime.ts";
 import { run } from "./run.ts";
+import { SimTime } from "./sim-iroh.ts";
 
 const scope="13".repeat(32), ingress="14".repeat(32), target="15".repeat(32);
 const bytes=(n:number)=>Array(32).fill(n);
@@ -289,4 +292,157 @@ test("coexisting old-lane peers skip inner attachment without blocking active-la
     assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint)),scope);
     assert.deepEqual([configured,signed,detached],[3,2,1]);
   } finally {await run(Fiber.interrupt(following));}
+});
+
+test("stalled POST times out, yields ingress ownership to waiting link, and unblocks queued peers without cascading",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const started=time.now();
+  const peer2="1b".repeat(32), peer3="1c".repeat(32);
+  const p2={binding:binding(27,true),address:{id:peer2,addrs:[]}};
+  const p3={binding:binding(28,true),address:{id:peer3,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,destination,p2,p3]};
+  const events1=await runner.run(Queue.unbounded<Uint8Array|null>()), reading1=await runner.run(Queue.unbounded<void>());
+  const events2=await runner.run(Queue.unbounded<Uint8Array|null>()), reading2=await runner.run(Queue.unbounded<void>());
+  const postEntered=Deferred.makeUnsafe<void>();
+  const holdPost=Deferred.makeUnsafe<Reply>();
+  let removed=0, signedOn2=0;
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{removed++;}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+  const link1={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading1,undefined);return Queue.take(events1);})},cancel:()=>{}} as unknown as Reply;
+    Deferred.doneUnsafe(postEntered,Effect.void);
+    return yield* Deferred.await(holdPost);
+  })} as unknown as Link;
+  const link2={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading2,undefined);return Queue.take(events2);})},cancel:()=>{}} as unknown as Reply;
+    signedOn2++;
+    const reqTarget=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+    const tByte=parseInt(reqTarget.slice(0,2),16);
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer.binding,leaf:leaf.binding,target:bytes(tByte),id:bytes(signedOn2),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  const manager=new LeafLinks();
+  const f1=runner.fork(manager.linked(`workspace/${ingress}`,link1,endpoint));
+  const f2=runner.fork(manager.linked(`workspace/${ingress}`,link2,endpoint));
+  try {
+    await runner.run(Queue.take(reading1));
+    Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading1));
+
+    const t1:PrepareTrace={now:()=>time.now()-started,stage:"enter",doneMs:-1};
+    const t2:PrepareTrace={now:()=>time.now()-started,stage:"enter",doneMs:-1};
+    const t3:PrepareTrace={now:()=>time.now()-started,stage:"enter",doneMs:-1};
+    const p1Fiber=runner.fork(manager.prepare(`workspace/${target}`,endpoint,t1));
+    await runner.run(Deferred.await(postEntered));
+    const p2Fiber=runner.fork(manager.prepare(`workspace/${peer2}`,endpoint,t2));
+    const p3Fiber=runner.fork(manager.prepare(`workspace/${peer3}`,endpoint,t3));
+    await time.pass(10);
+
+    // Advance TestClock across ATTACH_TIMEOUT_MS: all 3 prepares unblock at once without cascading timeouts.
+    await time.pass(ATTACH_TIMEOUT_MS);
+    assert.equal(await runner.run(Fiber.join(p1Fiber)),undefined);
+    assert.equal(await runner.run(Fiber.join(p2Fiber)),undefined);
+    assert.equal(await runner.run(Fiber.join(p3Fiber)),undefined);
+    assert.equal(t1.stage,"skip:timeout");
+    assert.equal(t2.stage,"skip:closed-after-lock");
+    assert.equal(t3.stage,"skip:closed-after-lock");
+    assert.equal(removed,1,"timed-out ingress releases its configured scope");
+
+    // link2 takes over immediately and serves prepares on the fresh connection.
+    await runner.run(Queue.take(reading2));
+    Queue.offerUnsafe(events2,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading2));
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(signedOn2,1);
+  } finally {
+    await runner.run(Fiber.interrupt(f1));
+    await runner.run(Fiber.interrupt(f2));
+  }
+});
+
+test("interrupting linked (retiring ingress) aborts in-flight POST immediately; mid-POST disconnect skips instead of failing dial",async()=>{
+  const peer2="1d".repeat(32);
+  const p2={binding:binding(29,true),address:{id:peer2,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,destination,p2]};
+  const events1=await run(Queue.unbounded<Uint8Array|null>()), reading1=await run(Queue.unbounded<void>());
+  const events2=await run(Queue.unbounded<Uint8Array|null>()), reading2=await run(Queue.unbounded<void>());
+  const postEntered=Deferred.makeUnsafe<void>();
+  const holdPost=Deferred.makeUnsafe<Reply>();
+  let removed=0, signedOn2=0;
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{removed++;}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+  // link1 stays open (closed() === null) as during Mesh.#retire's 10s RETIRE_MS window.
+  const link1={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading1,undefined);return Queue.take(events1);})},cancel:()=>{}} as unknown as Reply;
+    Deferred.doneUnsafe(postEntered,Effect.void);
+    return yield* Deferred.await(holdPost);
+  })} as unknown as Link;
+  const link2={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading2,undefined);return Queue.take(events2);})},cancel:()=>{}} as unknown as Reply;
+    signedOn2++;
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer.binding,leaf:leaf.binding,target:bytes(21),id:bytes(signedOn2),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+
+  const manager=new LeafLinks();
+  const f1=Effect.runFork(manager.linked(`workspace/${ingress}`,link1,endpoint));
+  const f2=Effect.runFork(manager.linked(`workspace/${ingress}`,link2,endpoint));
+  try {
+    await run(Queue.take(reading1));
+    Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await run(Queue.take(reading1));
+
+    const t1:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    const t2:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    const p1=Effect.runFork(manager.prepare(`workspace/${target}`,endpoint,t1));
+    await run(Deferred.await(postEntered));
+    const p2f=Effect.runFork(manager.prepare(`workspace/${peer2}`,endpoint,t2));
+
+    // Interrupting f1 (as Mesh.#retire does before RETIRE_MS) must abort the hanging POST and hand over to link2 immediately.
+    await run(Fiber.interrupt(f1));
+    assert.equal(await run(Fiber.join(p1)),undefined);
+    assert.equal(await run(Fiber.join(p2f)),undefined);
+    assert.equal(t1.stage,"skip:closed-attach");
+    assert.equal(removed,1);
+
+    await run(Queue.take(reading2));
+    Queue.offerUnsafe(events2,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await run(Queue.take(reading2));
+    assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(signedOn2,1);
+  } finally {
+    await run(Fiber.interrupt(f1));
+    await run(Fiber.interrupt(f2));
+  }
+
+  // Mid-POST connection drop on ingress skips instead of failing the target's dial.
+  const events3=await run(Queue.unbounded<Uint8Array|null>()), reading3=await run(Queue.unbounded<void>());
+  let closed3:string|null=null;
+  const link3={answer:{meshLeaf:true},closed:()=>closed3,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading3,undefined);return Queue.take(events3);})},cancel:()=>{}} as unknown as Reply;
+    closed3="Lost connection to this station";
+    return yield* Effect.fail(new CoreError("mesh",closed3));
+  })} as unknown as Link;
+  const f3=Effect.runFork(manager.linked(`workspace/${ingress}`,link3,endpoint));
+  try {
+    await run(Queue.take(reading3));
+    Queue.offerUnsafe(events3,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await run(Queue.take(reading3));
+    const tDrop:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    assert.equal(await run(manager.prepare(`workspace/${target}`,endpoint,tDrop)),undefined);
+    assert.equal(tDrop.stage,"skip:closed-attach");
+  } finally {await run(Fiber.interrupt(f3));}
 });
