@@ -1456,6 +1456,10 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
   }
   self.state = next_state
   self.lock = read_lock(self.data, self.fs, ws=None, sep=self.sep, verify_fn=self.verify_fn)
+  self.last_lock_raw = match (self.fs.read_text)(lock_path(self.data, sep=self.sep)) {
+    Ok(v) => v
+    Err(_) => None
+  }
   self.joined_locks = Map::new()
   let home_changed = prev_ws != next_ws
   if home_changed {
@@ -2870,6 +2874,10 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
     j = j + 1
   }
   self.lock = read_lock(self.data, self.fs, ws=None, sep=self.sep, verify_fn=self.verify_fn)
+  self.last_lock_raw = match (self.fs.read_text)(lock_path(self.data, sep=self.sep)) {
+    Ok(v) => v
+    Err(_) => None
+  }
   self.joined_locks.remove(ws)
   if demote_old_home && old_home != "" && old_home != ws {
     self.joined_locks.remove(old_home)

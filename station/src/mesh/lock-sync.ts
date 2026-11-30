@@ -147,6 +147,8 @@ async function asBefore(cloud: Cloud, call: PeerCall, peer: string, ws: string |
 /// doubles it, up to RETRY_MOST_MS.
 export const RETRY_MS = 5_000;
 export const RETRY_MOST_MS = 10 * 60_000;
+/// Maximum concurrent lock-sync RPCs fanned out to tasks-only rigs so large rig rosters do not starve full peers.
+export const RIG_SYNC_CONCURRENCY = 8;
 
 /// Whenever what this station keeps of its lock changes, or a roster comes, each station of the lock is brought level
 /// with it; one that could not be (offline, the line between them down) is tried again, sooner at first, until it is:
@@ -156,13 +158,16 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
   // level now; one that failed, how long it waits and whether that wait is over.
   const level = new Map<string, string>();
   const going = new Set<string>();
+  const goingRigs = new Set<string>();
   const retries = new Map<string, { wait: number; due: boolean; cancel: () => void }>();
   let stopped = false;
-  const bring = (peer: string, ws: string | null, workspace: string, kept: string, off: Kept | null = null) => {
+  const bring = (peer: string, ws: string | null, workspace: string, kept: string, off: Kept | null = null, isRig = false) => {
     const key = `${workspace}|${peer}`;
     const retry = retries.get(key);
     if (level.get(key) === kept || going.has(key) || (retry !== undefined && !retry.due)) return;
+    if (isRig && goingRigs.size >= RIG_SYNC_CONCURRENCY) return;
     going.add(key);
+    if (isRig) goingRigs.add(key);
     (off === null ? syncWith(cloud, call, peer, ws) : offerOff(cloud, call, peer, ws, off)).then(
       () => {
         // (what it kept as this began: what it took meanwhile, from a device or this very peer, brings it again)
@@ -182,6 +187,7 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
       },
     ).finally(() => {
       going.delete(key);
+      goingRigs.delete(key);
       if (!stopped) look();
     });
   };
@@ -210,7 +216,7 @@ export function followLock(cloud: Cloud, call: PeerCall, after: (ms: number, f: 
       for (const p of m.peers) if (typeof p?.id === "string" && p.id !== st.station) bring(p.id, ws, m.workspace, kept);
       // The workspace's rigs too (a station that only runs tasks): each pinned the lock as it joined, to know which stations may ask it, and
       // no station is in the lock's roster for it to ask.
-      for (const r of cloud.rigs(m.workspace)) bring(r.id, ws, m.workspace, kept);
+      for (const r of cloud.rigs(m.workspace)) bring(r.id, ws, m.workspace, kept, null, true);
     }
     // A joined workspace this station pins no lock of, whose chain the plane brought moved: pinned once a station of it
     // gives what makes a state naming this one (mesh/moved-pin.ts), tried again as a failure is, till it does.

@@ -194,7 +194,10 @@ export class DirectoryStations {
     });
     const w = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)!;
     const home = this.#db.memberships(station)[0]!;
-    this.#host.changed(workspace, true);
+    // A pure rig enrollment/rename does not change the workspace's full-station roster (`peers`), and rigs receive no
+    // `rigs` list in their state frames; notify full stations only (the enrolling rig gets `sendState(station)` below).
+    const rigOnlyChange = rig && (!member || existing?.rig === 1);
+    this.#host.changed(workspace, true, [], null, rigOnlyChange ? "full" : "all");
     for (const other of left) this.#host.changed(other, true);
     if (join && was.length > 0 && home !== was[0] && was[0] !== workspace) this.#host.changed(was[0]!, true);
     // Already connected (re-enrolled while running): it learns where it is now, before the answer when it left some.
@@ -214,10 +217,11 @@ export class DirectoryStations {
     const emoji = input.emoji === undefined ? undefined : input.emoji === null || input.emoji === "" ? null : cleanEmoji(input.emoji) ?? fail(400, "invalid_emoji");
     const icon = input.icon === undefined ? undefined : input.icon === null || input.icon === "" ? null : cleanIcon(input.icon, publicOrigins(this.#db.env)) ?? fail(400, "invalid_icon");
     if (name === undefined && emoji === undefined && icon === undefined) fail(400, "invalid_name");
+    const existing = this.#db.one("SELECT rig FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
     if (name !== undefined) this.#db.run("UPDATE station_members SET name = ? WHERE station = ? AND workspace = ?", name, station, workspace);
     if (emoji !== undefined) this.#db.run("UPDATE station_members SET emoji = ? WHERE station = ? AND workspace = ?", emoji, station, workspace);
     if (icon !== undefined) this.#db.run("UPDATE station_members SET icon = ? WHERE station = ? AND workspace = ?", icon, station, workspace);
-    const kept = this.#host.changed(workspace, false);
+    const kept = this.#host.changed(workspace, false, [], null, existing?.rig === 1 ? "full" : "all");
     if (name !== undefined) this.#host.sendState(station);
     return this.#host.view(sub, workspace, kept);
   }
@@ -242,6 +246,12 @@ export class DirectoryStations {
       if (mode === "tasks") {
         if (!mine && !MANAGERS.includes(role)) fail(403, "forbidden");
         if (!this.#db.one("SELECT 1 AS x FROM station_members WHERE workspace = ? AND rig IS NULL AND station != ?", workspace, station)) fail(409, "last_station");
+        // Demoting a locked home workspace to tasks-only would promote another full workspace to home; refuse if that
+        // successor workspace is unlocked (a locked station's `succeed()` refuses an unpinned home and would split-brain).
+        if (oldHome === workspace && this.#host.locked(oldHome) && !this.#host.moved(oldHome)) {
+          const nextHome = this.#db.one("SELECT workspace FROM station_members WHERE station = ? AND workspace != ? AND rig IS NULL ORDER BY enrolled_at, rowid LIMIT 1", station, workspace)?.workspace as string | undefined;
+          if (nextHome !== undefined && !this.#host.locked(nextHome)) fail(409, "locked_workspace");
+        }
         if (this.#rigsFull(workspace)) fail(429, "too_many_rigs");
         // Theirs already, or (an owner's or admin's doing) theirs now: the rig's owner is who made it one.
         this.#db.run("UPDATE station_members SET rig = 1, enrolled_by = ? WHERE station = ? AND workspace = ?", sub, station, workspace);
@@ -270,7 +280,7 @@ export class DirectoryStations {
     const home = this.#db.memberships(station)[0];
     if (!row) return;
     this.#db.run("DELETE FROM station_members WHERE station = ? AND workspace = ?", station, workspace);
-    this.#host.changed(workspace, true);
+    this.#host.changed(workspace, true, [], null, row.rig === 1 ? "full" : "all");
     this.left(station, home!);
     await this.#host.delivered();
   }

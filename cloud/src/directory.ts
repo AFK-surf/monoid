@@ -84,7 +84,7 @@ export class Directory extends DurableObject<Env> {
       setMayCreate: (sub, on) => this.setMayCreate(sub, on),
       inviteCodes: () => this.inviteCodes(),
       keepCounts: (force) => this.#admin.keepCounts(force),
-      changed: (workspace, list, also, only) => this.#workspaces.changed(workspace, list, also, only),
+      changed: (workspace, list, also, only, stations) => this.#workspaces.changed(workspace, list, also, only, stations),
       view: (sub, id, kept) => this.#workspaces.view(sub, id, kept),
       removeWorkspace: (id) => this.#workspaces.remove(id),
       standard: (sub) => this.#workspaces.standard(sub),

@@ -53,6 +53,11 @@ CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);`;
 const ENDED: Record<string, string> = { expired: "授权已到期", idle: "闲置超时", revoked: "所有者已收回", released: "agent 已交还", closed: "所有者已关闭免批准" };
 /// A rig asked how it is answers within this, or is shown as not reached (as station_list's stations: jobs/remote.ts).
 const ASK_MS = 5000;
+/// Maximum concurrent initial `meet` (`rig.proof` / `rig.describe`) dials across all workspaces so large rig rosters
+/// (up to RIGS_PER_WORKSPACE) do not flood QUIC dials on boot or reconnect.
+export const MEET_CONCURRENCY = 8;
+/// Coalesce burst `tell(ws)` SSE pushes emitted by initial `meet` discovery into one full-list snapshot per window.
+export const MEET_TELL_DEBOUNCE_MS = 50;
 /// The most a statement with its person's lock takes (bytes of JSON).
 const SIGNED_MAX = 512 * 1024;
 
@@ -229,11 +234,32 @@ export const RigsLive = Layer.effectDiscard(
             })),
         } as Json;
       });
-    const tell = (ws: string) => events.tell("rigs", { workspace: ws, rigs: listed(ws) }, `rigs\0${ws}`, { workspace: ws });
+    const tellTimers = new Map<string, () => void>();
+    const tell = (ws: string) => {
+      const pending = tellTimers.get(ws);
+      if (pending !== undefined) {
+        pending();
+        tellTimers.delete(ws);
+      }
+      events.tell("rigs", { workspace: ws, rigs: listed(ws) }, `rigs\0${ws}`, { workspace: ws });
+    };
+    const tellSoon = (ws: string) => {
+      if (tellTimers.has(ws)) return;
+      // timer: coalesce a burst of rig discovery updates into one rigs SSE snapshot per workspace
+      const cancel = wall.after(MEET_TELL_DEBOUNCE_MS, () => {
+        tellTimers.delete(ws);
+        events.tell("rigs", { workspace: ws, rigs: listed(ws) }, `rigs\0${ws}`, { workspace: ws });
+      });
+      tellTimers.set(ws, cancel);
+    };
+    yield* Effect.addFinalizer(() => Effect.sync(() => {
+      for (const cancel of tellTimers.values()) cancel();
+      tellTimers.clear();
+    }));
 
     /// How a rig says it is (it told, or was asked): kept; what waited for it brought; this station's grants it no
     /// longer lists ended, with why when it said.
-    const take = (ws: string, rig: string, answer: Json) => {
+    const take = (ws: string, rig: string, answer: Json, coalesce = false) => {
       if (!order.accept(key(ws, rig), answer?.boot, answer?.rev)) return;
       const d = describedOf(answer);
       heard.set(key(ws, rig), { workspace: ws, rig: d, load: answer?.load ?? null, at: wall.now(), reached: true });
@@ -251,12 +277,26 @@ export const RigsLive = Layer.effectDiscard(
       void flush(ws, rig).then(async (through) => {
         if (through) for (const r of requests.undelivered(ws, rig)) await requests.deliver(r);
       });
-      tell(ws);
+      if (coalesce) tellSoon(ws);
+      else tell(ws);
     };
 
     /// A rig asked how it is, once: as this station starts, or first hears the control plane name it. In security mode
     /// one not signed for yet is asked what its person signed first (`rig.proof`), and for nothing else until that holds.
     const asked = new Set<string>();
+    const meetQueue: { ws: string; rig: Rig; k: string }[] = [];
+    let meeting = 0;
+    const pumpMeet = () => {
+      while (meeting < MEET_CONCURRENCY && meetQueue.length > 0) {
+        const next = meetQueue.shift()!;
+        if (!asked.has(next.k)) continue;
+        meeting++;
+        void meet(next.ws, next.rig).finally(() => {
+          meeting--;
+          pumpMeet();
+        });
+      }
+    };
     const look = () => {
       if (!cloud.peersCurrent) return;
       const now = new Set<string>();
@@ -266,7 +306,7 @@ export const RigsLive = Layer.effectDiscard(
           now.add(k);
           if (asked.has(k)) continue;
           asked.add(k);
-          void meet(m.workspace, rig);
+          meetQueue.push({ ws: m.workspace, rig, k });
         }
       }
       for (const k of asked) {
@@ -275,6 +315,7 @@ export const RigsLive = Layer.effectDiscard(
         heard.delete(k);
         order.forget(k);
       }
+      pumpMeet();
     };
     const meet = async (ws: string, rig: Rig) => {
       try {
@@ -283,15 +324,15 @@ export const RigsLive = Layer.effectDiscard(
           const why = got?.add == null ? "it has none" : adds.take(ws, rig, got.add);
           if (why !== null) {
             log.info("rigs", "a rig the control plane names is not taken: its person has not signed for it here", { rig: rig.id.slice(0, 12), why });
-            return tell(ws);
+            return tellSoon(ws);
           }
         }
-        take(ws, rig.id, await wall.within(ASK_MS, ask(rig.id, { method: "rig.describe", workspace: ws }), "the rig did not answer"));
+        take(ws, rig.id, await wall.within(ASK_MS, ask(rig.id, { method: "rig.describe", workspace: ws }), "the rig did not answer"), true);
       } catch (error) {
         const was = heard.get(key(ws, rig.id));
         heard.set(key(ws, rig.id), { workspace: ws, rig: was?.rig ?? null, at: was?.at ?? 0, reached: false });
         log.info("rigs", "a rig was not reached; it tells when it is back", { rig: rig.id.slice(0, 12), error: (error as Error).message });
-        tell(ws);
+        tellSoon(ws);
       }
     };
     remote.bus.whenAttached(look);

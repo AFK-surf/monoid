@@ -155,6 +155,7 @@ function message(code: string): string | null {
     last_owner: "core-misc.cloud.last_owner",
     sole_owner: "core-misc.cloud.sole_owner",
     last_station: "core-misc.cloud.last_station",
+    locked_workspace: "core-misc.cloud.locked_workspace",
     station_in_others: "core-misc.cloud.station_in_others",
     too_many_workspaces: "core-misc.cloud.too_many_workspaces",
     too_many_invitations: "core-misc.cloud.too_many_invitations",

@@ -446,16 +446,22 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
       if (was.workspace && was.rig !== undefined) wasRigByWs.set(was.workspace, was.rig);
       for (const j of was.joined ?? []) if (j.rig !== undefined) wasRigByWs.set(j.workspace, j.rig);
     }
-    s.setPlaneLists(Array.isArray(body.peers) ? body.peers : [], Array.isArray(body.gateway_keys) ? body.gateway_keys.filter((k: unknown): k is string => typeof k === "string") : undefined);
-    // Current before it is told, so whoever hears of the new roster reads it as current.
-    s.peersCurrent = Array.isArray(body.peers);
-    s.reached = s.peersCurrent;
+    if (!wrongHome) {
+      s.setPlaneLists(Array.isArray(body.peers) ? body.peers : [], Array.isArray(body.gateway_keys) ? body.gateway_keys.filter((k: unknown): k is string => typeof k === "string") : undefined);
+      // Current before it is told, so whoever hears of the new roster reads it as current.
+      s.peersCurrent = Array.isArray(body.peers);
+      s.reached = s.peersCurrent;
+    } else {
+      s.reached = Array.isArray(body.peers);
+      if (!Array.isArray(body.peers)) s.peersCurrent = false;
+    }
     s.rostersSaid = (s.rostersSaid ?? 0) + 1;
     const clearedRigWorkspaces: string[] = [];
     const skippedRigWs = new Set<string>();
     s.update((st) => {
       for (const k of ["workspace", "workspace_name", "name", "origin", "relay_url"] as const) {
         if (locked && (k === "origin" || (k === "workspace" && !took))) continue;
+        if (wrongHome && (k === "workspace_name" || k === "name")) continue;
         if (typeof body[k] === "string") st[k] = body[k];
       }
       if (!wrongHome) {
@@ -469,12 +475,14 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
       if (Array.isArray(body.stillfail_relays)) st.stillfail_relays = body.stillfail_relays.filter((u: unknown): u is string => typeof u === "string");
       else delete st.stillfail_relays;
       // The home workspace's own relays and ways turned off as the plane kept them: what mesh/ways.ts takes first.
-      const ways = waysSaidOf(body.ways);
-      if (ways !== null) st.ways = ways;
-      else delete st.ways;
+      if (!wrongHome) {
+        const ways = waysSaidOf(body.ways);
+        if (ways !== null) st.ways = ways;
+        else delete st.ways;
+      }
       // Kept as said; once locked, credentials are checked with the lock's keys instead (cloud/state.ts `grantKeys`).
       if (body.grant_keys && typeof body.grant_keys === "object" && !Array.isArray(body.grant_keys)) st.grant_keys = body.grant_keys;
-      if (Array.isArray(body.revocations) && body.revocations.every(isRevocation)) st.revocations = body.revocations;
+      if (!wrongHome && Array.isArray(body.revocations) && body.revocations.every(isRevocation)) st.revocations = body.revocations;
       // Prune stale pending mode requests first so we know which workspaces are authorised to transition.
       const listedRigOf = (raw: any): string | null => (raw !== null && typeof raw === "object" && typeof raw.owner === "string" ? (raw.owner as string) : null);
       const fresh = (at: number) => nowSecs() - at <= MODE_PENDING_S;
@@ -498,7 +506,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
       }
       if (Array.isArray(body.workspaces)) {
         for (const j of body.workspaces) {
-          if (typeof j?.workspace === "string" && j.workspace !== "") {
+          if (typeof j?.workspace === "string" && j.workspace !== "" && (!wrongHome || j.workspace !== st.workspace)) {
             listedByWs.set(j.workspace, listedRigOf(j.rig));
             rawRigsByWs.set(j.workspace, rigsOf(j.rigs));
           }
@@ -536,8 +544,13 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
       // Missing roster means an old cloud: never keep peers from another binding. Who may call the device tools
       // (Comma's gateways): only from a control plane that names them.
       const { peers, gateways } = s.filtered(st);
-      st.peers = Array.isArray(body.peers) ? peers : [];
-      if (Array.isArray(body.gateway_keys)) st.gateway_keys = gateways;
+      if (!wrongHome) {
+        st.peers = Array.isArray(body.peers) ? peers : [];
+        if (Array.isArray(body.gateway_keys)) st.gateway_keys = gateways;
+      } else {
+        st.peers = peers;
+        if (Array.isArray(body.gateway_keys)) st.gateway_keys = gateways ?? [];
+      }
       // Mode transitions per workspace, run BEFORE assigning `rigs` so a `rig -> full` frame keeps that frame's `rigs`.
       const checkMode = (ws: string, hasRig: boolean, clearRig: () => void) => {
         if (!listedByWs.has(ws)) return;
@@ -558,12 +571,14 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
           }
         }
       };
-      if (st.workspace) checkMode(st.workspace, st.rig !== undefined, () => { delete st.rig; });
+      if (!wrongHome && st.workspace) checkMode(st.workspace, st.rig !== undefined, () => { delete st.rig; });
       for (const j of st.joined ?? []) checkMode(j.workspace, j.rig !== undefined, () => { delete j.rig; });
       // Assign `rigs` per workspace after mode transitions so `rig -> full` retains this frame's `rigs`.
-      const homeRigs = rawRigsByWs.get(st.workspace) ?? rigsOf(body.rigs);
-      if (homeRigs.length > 0 && st.rig === undefined) st.rigs = homeRigs;
-      else delete st.rigs;
+      if (!wrongHome) {
+        const homeRigs = rawRigsByWs.get(st.workspace) ?? rigsOf(body.rigs);
+        if (homeRigs.length > 0 && st.rig === undefined) st.rigs = homeRigs;
+        else delete st.rigs;
+      }
       for (const j of st.joined ?? []) {
         const jr = rawRigsByWs.get(j.workspace) ?? [];
         if (jr.length > 0 && j.rig === undefined) j.rigs = jr;
@@ -576,7 +591,7 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
     if (clearedRigWorkspaces.length > 0 && s.rigMemberships().length === 0) {
       void rm(rigGrantsPath(s.data), { force: true }).catch((error) => log.warn("presence", "the grants of this station as a rig were not removed", { error: (error as Error).message }));
     }
-    syncLock(s, body.lock, send);
+    if (!wrongHome) syncLock(s, body.lock, send);
     // Each joined workspace's lock too, level with the plane's.
     if (Array.isArray(body.workspaces)) {
       for (const j of body.workspaces) if (typeof j?.workspace === "string" && s.state?.joined?.some((x) => x.workspace === j.workspace)) syncLock(s, j.lock, send, j.workspace);

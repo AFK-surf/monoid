@@ -635,9 +635,18 @@ export class Cloud {
     }
     // Written by another (`stillfail` on this machine): what this one last wrote is not what is there.
     this.written = null;
-    // (Joining there may have named a lock to pin beside it.)
+    // Joining or home promotion may have moved lock.json / locks/<ws>.json or named a pending lock beside cloud.json.
+    const nextLock = readLock(this.data);
+    const lockChanged = keptText(nextLock) !== keptText(this.lock) || (nextLock?.state === null) !== (this.lock?.state === null);
+    this.lock = nextLock;
+    this.joinedLocks?.clear();
     this.joinedPending?.clear();
-    if (tell || JSON.stringify(next) !== JSON.stringify(this.state)) {
+    this.offLogs?.clear();
+    if (next?.workspace !== this.state?.workspace) {
+      this.planePeers = null;
+      this.planeGateways = undefined;
+    }
+    if (tell || lockChanged || JSON.stringify(next) !== JSON.stringify(this.state)) {
       this.state = next;
       setStationCloud(next?.origin);
       this.tell();
