@@ -294,6 +294,129 @@ test "actor_run: normal turn lifecycle (kick -> open -> prompt -> declare all_do
   assert_run_rt_clean(host.rt)
 }
 
+test "actor_run: codex open generation: a turnEnded under the generation node.open answered ends the turn, one under 0 is ignored, the next turn starts" {
+  // `pion/station-main` `mount_codex_thread_on_host` answers `node.open` with `generation = actor.instance_id`, the
+  // generation its routed batches and a compensating `turnEnded` (failed) carry. Here the real `ActorsGen` takes it.
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
+  let s = NodeScript::new(mem, actors)
+  let mut pending_left = true
+  let mut turn_n = 0
+  let instance_id = 4242
+  let responder = fn(f : String, _args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(pending_left)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            (
+              "pending",
+              base_codec::json_arr([
+                base_codec::json_obj([
+                  ("handed", sessions_core::jstr("m" + turn_n.to_string())),
+                  ("authorKind", sessions_core::jstr("person")),
+                  ("person", sessions_core::jstr("lin")),
+                  ("thread", sessions_core::jstr("th1")),
+                  ("surface", sessions_core::jstr("stillfail")),
+                ]),
+              ]),
+            ),
+            ("text", sessions_core::jstr("hello")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.open" {
+      // What the Pion station's Codex mount answers (`handle`, `generation`, `runtime`, `id`, `proc`, `routed`).
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("handle", sessions_core::jint(9)),
+            ("generation", sessions_core::jint(instance_id)),
+            ("runtime", sessions_core::jstr("codex")),
+            ("id", sessions_core::jstr("thr-1")),
+            ("proc", sessions_core::jint(3)),
+            ("routed", sessions_core::jbool(true)),
+          ]),
+        ),
+      )
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("hello")), ("told", base_codec::json_null())])))
+    }
+    if f == "node.prompt" {
+      return Some(Ok(sessions_core::jstr("prompt:hello")))
+    }
+    if f == "node.uuid" {
+      turn_n = turn_n + 1
+      return Some(Ok(sessions_core::jstr("turn-" + turn_n.to_string())))
+    }
+    if f == "store.markDelivered" {
+      pending_left = false
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.words" {
+      return Some(Ok(sessions_core::jstr("WORDS")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+  actors.heard("{\"call\":1,\"actor\":\"cx1\",\"runtime\":\"codex\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+  let a = get_actor(actors, "cx1")
+  assert_run(is_some(a.turn), "turn active after kick")
+  assert_run(a.runtime == "codex", "runtime from the open")
+  match a.agent {
+    Some(g) => assert_run(g.generation == instance_id, "agent generation is the open's, got " + g.generation.to_string())
+    None => panic("no agent after open")
+  }
+  // A turnEnded under generation 0 (what an open without `generation` left) is not this agent's: ignored.
+  actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"other\",\"message\":\"its events could not be delivered\"}},\"generation\":0,\"actor\":\"cx1\",\"read\":null,\"now\":1100}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(is_some(a.turn), "generation 0 never ends the turn")
+  assert_run(!s.has_rpc("store.endTurn"), "nothing ended under generation 0")
+  // The compensating turnEnded under the open's generation ends it.
+  s.now = 1200.0
+  actors.heard(
+    "{\"event\":{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"failed\",\"reason\":\"other\",\"message\":\"its events could not be delivered\"},\"live\":null},\"generation\":" +
+    instance_id.to_string() +
+    ",\"actor\":\"cx1\",\"read\":null,\"now\":1200}",
+    s.disp,
+  )
+  s.drive(responder)
+  assert_run(!is_some(a.turn), "turn cleared by the compensating turnEnded")
+  assert_run(s.has_rpc("store.endTurn"), "turn ended in the store")
+  // The same actor takes its next message: a new turn starts.
+  let count_prompts = fn() -> Int {
+    let mut n = 0
+    for i in 0..<s.rpcs.length() {
+      let (_, f, _) = s.rpcs[i]
+      if f == "agent.prompt" {
+        n = n + 1
+      }
+    }
+    n
+  }
+  let prompts_before = count_prompts()
+  pending_left = true
+  s.now = 1300.0
+  actors.heard("{\"call\":2,\"actor\":\"cx1\",\"runtime\":\"codex\",\"method\":\"kick\",\"args\":[],\"now\":1300}", s.disp)
+  s.drive(responder)
+  assert_run(is_some(a.turn), "next turn started on the same actor")
+  let prompts_after = count_prompts()
+  assert_run(prompts_after == prompts_before + 1, "prompted again")
+}
+
 test "actor_run: close with 1 in-flight node.open RPC + 2 queued calls settles all cleanly (active == 0, quiet once)" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)

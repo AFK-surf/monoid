@@ -1572,6 +1572,15 @@ pub fn authorize_peer_http_conn(
   }
 }
 
+/// Explicit daemon shutdown reason so handover / fail-stop / takeover failure NEVER fall into
+/// normal-stop runner cleanup.
+pub enum ShutdownReason {
+  NormalStop
+  Handover
+  FailStop
+  TakeoverFailed
+}
+
 /// Handle passed to every role callback so roles interact with `daemon_core` without duplicating
 /// transport, launcher IPC, or handover state.
 /// Note: internal `mux_mesh` is intentionally private to `daemon_core` so role code cannot
@@ -1601,13 +1610,14 @@ pub struct DaemonCtx {
   has_predecessor_fn : () -> Bool
   is_stopping_fn : () -> Bool
   is_handover_shutdown_fn : () -> Bool
+  shutdown_reason_fn : () -> ShutdownReason
   is_role_ready_fn : () -> Bool
   mark_role_ready_fn : () -> Unit
   request_stop_fn : () -> Unit
   fail_and_stop_fn : (String) -> Unit
   fail_stop_with_code_fn : (Int, String) -> Unit
   begin_async_handover_fn : () -> Unit
-  finish_async_handover_fn : (Result[Unit, String]) -> Unit
+  finish_async_handover_fn : (HandoverResult) -> Unit
   carry_fn : (base_codec::Json) -> Unit
   loopback_port_fn : () -> Int
   shown_loopback_port_fn : () -> Int
@@ -1770,6 +1780,11 @@ pub fn DaemonCtx::is_handover_shutdown(self : DaemonCtx) -> Bool {
   (self.is_handover_shutdown_fn)()
 }
 
+/// Explicit shutdown reason distinguishing normal stop from handover, worker fail-stop, and takeover failure.
+pub fn DaemonCtx::shutdown_reason(self : DaemonCtx) -> ShutdownReason {
+  (self.shutdown_reason_fn)()
+}
+
 /// Return the bound loopback HTTP port (or 0 if not yet listening).
 pub fn DaemonCtx::loopback_port(self : DaemonCtx) -> Int {
   (self.loopback_port_fn)()
@@ -1851,6 +1866,15 @@ pub fn DaemonCtx::begin_async_handover(self : DaemonCtx) -> Unit {
 
 /// Complete a deferred async handover with `Ok(())` or `Err(msg)`, updating launcher control and stopping.
 pub fn DaemonCtx::finish_async_handover(self : DaemonCtx, res : Result[Unit, String]) -> Unit {
+  match res {
+    Ok(_) => (self.finish_async_handover_fn)(HandoverResult::Written)
+    Err(msg) => (self.finish_async_handover_fn)(HandoverResult::FailedRetire(msg))
+  }
+}
+
+/// Complete a deferred async handover with how it ended (`HandoverResult`): written, refused while serving on, or
+/// failed after the entrances already left (stop, keeping every runner for the next station).
+pub fn DaemonCtx::finish_async_handover_result(self : DaemonCtx, res : HandoverResult) -> Unit {
   (self.finish_async_handover_fn)(res)
 }
 
@@ -3944,6 +3968,17 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     has_predecessor_fn: fn() -> Bool { has_predecessor },
     is_stopping_fn: fn() -> Bool { stopping },
     is_handover_shutdown_fn: fn() -> Bool { handover_stopping },
+    shutdown_reason_fn: fn() -> ShutdownReason {
+      if fail_stop_exit_code is Some(_) {
+        ShutdownReason::FailStop
+      } else if handover_stopping {
+        ShutdownReason::Handover
+      } else if handover_failed {
+        ShutdownReason::TakeoverFailed
+      } else {
+        ShutdownReason::NormalStop
+      }
+    },
     is_role_ready_fn: fn() -> Bool { role_ready },
     mark_role_ready_fn: fn() -> Unit {
       if !handover_done {
@@ -3971,9 +4006,13 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     begin_async_handover_fn: fn() -> Unit {
       async_handover_pending = true
     },
-    finish_async_handover_fn: fn(res : Result[Unit, String]) -> Unit {
+    finish_async_handover_fn: fn(res : HandoverResult) -> Unit {
       async_handover_pending = false
-      let outcome = resolve_handover_start_outcome(res)
+      match res {
+        HandoverResult::AbortedKeepServing(msg) => log("handover refused; this station serves on: " + msg)
+        _ => ()
+      }
+      let outcome = resolve_handover_result_outcome(res)
       match outcome.carry_failed_msg {
         Some(msg) => {
           log("handover start failed: " + msg)

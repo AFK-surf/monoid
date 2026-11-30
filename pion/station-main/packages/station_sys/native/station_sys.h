@@ -192,6 +192,7 @@ void *sts_file_pread(int64_t handle, int64_t offset, int64_t len, int64_t *out_l
 int32_t sts_file_close(int64_t handle);
 int32_t sts_getuid(void);
 int32_t sts_geteuid(void);
+int32_t sts_getpgrp(void);
 int32_t sts_write_file_mode(
     const char *path,
     const uint8_t *data,
@@ -315,6 +316,20 @@ int32_t sts_write_at_under_nofollow(
     int64_t len,
     int64_t offset,
     int32_t sync);
+int32_t sts_write_at_put_under_nofollow(
+    const char *root,
+    const char *rel,
+    int64_t offset,
+    const uint8_t *data,
+    int64_t len,
+    int32_t create,
+    int32_t has_at_least,
+    int64_t at_least,
+    int32_t has_truncate,
+    int64_t truncate_to,
+    int32_t do_sync,
+    int64_t *out_size,
+    int32_t *out_short);
 int32_t sts_publish_noreplace_under_nofollow(
     const char *root,
     const char *src_rel,

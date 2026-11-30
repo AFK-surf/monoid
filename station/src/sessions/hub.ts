@@ -21,7 +21,7 @@
 // running that nothing took up.
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Clock, Effect, Fiber } from "effect";
@@ -43,6 +43,7 @@ import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
 import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
+import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
 import { comingWs, handedWs, sees } from "../store/rows.ts";
 import { isNotice, markNotice } from "./chat.ts";
@@ -193,8 +194,8 @@ export const LENGTHS_GATHER_MS = 5_000;
 
 const NOTHING_COLD: ColdStorage = { isCold: async () => false, restore: () => {}, pack: () => {} };
 
-/// What the hub hands to the next station: each actor's snapshot (handover.json).
-export type Handover = { sessions: Snapshot[] };
+/// What the hub hands to the next station: each actor's snapshot and kept idempotent sends (handover.json).
+export type Handover = { sessions: Snapshot[]; keptSends?: KeptSend[] };
 
 export type BilledFallback = { session: string; workspace: string | null; runtime: RuntimeKind; profile: Profile };
 
@@ -260,10 +261,45 @@ export type HubOptions = {
   onBilledFallback?: (info: BilledFallback) => void;
   /// Active OTLP traces batcher for internal spans (`agent.open`, `turn.run`).
   traces?: () => Traces | null;
+  /// Optional Admin API idempotency hooks for cross-engine handover (`handover.json` `keptSends`).
+  keptSends?: () => KeptSend[];
+  keepSends?: (sends: readonly KeptSend[]) => void;
 };
 
 /// The handover file, in the data directory.
 export const handoverFile = (dataDir: string) => join(dataDir, "run", "handover.json");
+/// The most of a handover file a Pion station reads or writes (`station_sessions_host::HANDOVER_MAX_BYTES`): one over
+/// it is still written and read here, told in the log, the Pion side taking its sessions up cold instead.
+export const HANDOVER_MAX_BYTES = 256 * 1024 * 1024;
+/// The handed-over idempotent sends (`keptSends`) in a small file of their own, published before handover.json, so a
+/// successor that cannot read the snapshot (a Pion station sets one over HANDOVER_MAX_BYTES aside) still answers a
+/// retried keyed write with its first answer (`whole_daemon_sessions_host.pion` `KEPT_SENDS_FILE`).
+export const keptSendsFile = (dataDir: string) => join(dataDir, "run", "kept-sends.json");
+
+/// The file system calls `writeFileAtomic` makes (a test fails one of them).
+export type AtomicWriteIo = { open: typeof open; rename: typeof rename; rm: typeof rm };
+const atomicIo: AtomicWriteIo = { open, rename, rm };
+
+/// Writes `text` to `file` whole or not at all: into a new temporary file beside it (`O_EXCL`), synced, then renamed
+/// over it. Whatever fails, the temporary file is removed and `file` is left as it was (absent or its old content).
+export async function writeFileAtomic(file: string, text: string, io: AtomicWriteIo = atomicIo): Promise<void> {
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  let created = false;
+  try {
+    const handle = await io.open(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+    created = true;
+    try {
+      await handle.writeFile(text);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await io.rename(tmp, file);
+  } catch (error) {
+    if (created) await io.rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
 
 /// A message refused, unrecorded, by a station handing its chats of that workspace to another (Hub `quiet`).
 export class Retiring extends Error {
@@ -307,7 +343,22 @@ export class Hub {
   readonly accounts: Accounts;
   /// The last profile access scopes seen by `profilesChanged`, kept apart from config.json's mutable objects.
   private profileScopes: Profile[] | null = null;
+  /// Idempotency hooks bound by `AdminApi.layer` once constructed; `pendingKeptSends` buffers any
+  /// `keptSends` read during `takeUp()` before `AdminApi` attaches.
+  #exportKeptSends: (() => KeptSend[]) | null = null;
+  #restoreKeptSends: ((sends: readonly KeptSend[]) => void) | null = null;
+  #pendingKeptSends: KeptSend[] = [];
   readonly clock: Clock.Clock;
+
+  attachKeptSends(exportFn: () => KeptSend[], restoreFn: (sends: readonly KeptSend[]) => void): void {
+    this.#exportKeptSends = exportFn;
+    this.#restoreKeptSends = restoreFn;
+    if (this.#pendingKeptSends.length > 0) {
+      const pending = this.#pendingKeptSends;
+      this.#pendingKeptSends = [];
+      restoreFn(pending);
+    }
+  }
   readonly places: Places;
   readonly machineRoots: () => Roots;
   /// Told when a session's runtime was not found on PATH as it started (the pages read it again).
@@ -981,17 +1032,42 @@ export class Hub {
       if (actor.processState() !== "cold" || actor.holdsState()) taking.push(actor.snapshot());
       else actor.close();
     }
-    const sessions: Snapshot[] = await Promise.all(taking);
+    // Taking a snapshot closes its actor, so from here the handover cannot be undone by thawing: a snapshot, the kept
+    // sends or the file that fails lets go of the runners (they run on) and fails, and the next station takes the
+    // sessions up cold.
+    let sessions: Snapshot[];
+    let keptSends: KeptSend[];
+    let handed: Handover;
+    let text: string;
+    try {
+      sessions = await Promise.all(taking);
+      keptSends = (this.#exportKeptSends ?? this.options.keptSends)?.() ?? [];
+      handed = keptSends.length > 0 ? { sessions, keptSends } : { sessions };
+      text = JSON.stringify(handed);
+    } catch (error) {
+      await this.actorsProgram?.close();
+      for (const driver of this.drivers.values()) driver.detach();
+      this.stopTimers();
+      throw error;
+    }
+    const bytes = Buffer.byteLength(text);
+    // Node reads any size back; a Pion station sets a file over HANDOVER_MAX_BYTES aside (`.oversized`) and takes
+    // every live runner up cold in the same start, so it is still written.
+    if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station reads; it takes the sessions up cold", { bytes, most: HANDOVER_MAX_BYTES });
     await this.actorsProgram?.close();
     for (const driver of this.drivers.values()) driver.detach();
     // The next station attaches to their runners once this file is there: every ack is in by then.
     await allLeft();
     this.stopTimers();
-    const handed: Handover = { sessions };
     const file = handoverFile(this.config().dataDir);
     await mkdir(join(file, ".."), { recursive: true });
-    await writeFile(file, JSON.stringify(handed));
-    log.info("hub", "handed over", { sessions: sessions.length });
+    // The kept sends first, on their own: the successor answers a retried keyed write whatever becomes of the snapshot.
+    const keptFile = keptSendsFile(this.config().dataDir);
+    if (keptSends.length > 0) await writeFileAtomic(keptFile, JSON.stringify({ keptSends }));
+    else await rm(keptFile, { force: true });
+    log.info("hub", "writing the handover file", { bytes });
+    await writeFileAtomic(file, text);
+    log.info("hub", "handed over", { sessions: sessions.length, keptSends: keptSends.length });
     return handed;
   }
 
@@ -1007,17 +1083,48 @@ export class Hub {
     await within(this.clock, limitMs, runOut(), () => new Error(`sessions did not settle within ${Math.round(limitMs / 1000)} s`));
   }
 
+  /// Gives handed-over kept sends to the admin API (or keeps them for it until it attaches).
+  private keepSendsNow(sends: KeptSend[]) {
+    if (sends.length === 0) return;
+    const restore = this.#restoreKeptSends ?? this.options.keepSends;
+    if (restore) restore(sends);
+    else this.#pendingKeptSends.push(...sends);
+  }
+
+  /// Takes up <data>/run/kept-sends.json, the kept sends a station handing over wrote apart from its snapshot: given
+  /// back at once, then the file removed (one that does not read is told in the log and removed).
+  private async takeUpKeptSends(): Promise<void> {
+    const keptFile = keptSendsFile(this.config().dataDir);
+    const text = await readFile(keptFile, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
+    if (text === null) return;
+    try {
+      if (text instanceof Error) throw text;
+      const sends = (JSON.parse(text) as { keptSends?: unknown }).keptSends;
+      if (Array.isArray(sends)) this.keepSendsNow(sends as KeptSend[]);
+    } catch (error) {
+      log.warn("hub", "the kept sends file does not read", { error: (error as Error).message });
+    }
+    await rm(keptFile, { force: true }).catch(() => {});
+  }
+
   /// Takes up what the previous station left: the snapshots of its handover, then the runners it left without one (it
   /// crashed). Sessions taken up with their runtime run on; a turn marked running whose runtime is gone is `recover`'s.
   async takeUp() {
     const file = handoverFile(this.config().dataDir);
     let handed: Handover = { sessions: [] };
+    // The kept sends' own file first, given back at once, whatever becomes of the snapshot (a retried keyed write
+    // may come in while the rest is taken up); an older station's in the snapshot are merged in below.
+    await this.takeUpKeptSends();
     const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
     this.nonUpdateRestart = text === null;
     if (text !== null) {
       try {
         if (text instanceof Error) throw text;
+        const bytes = Buffer.byteLength(text);
+        log.info("hub", "reading the handover file", { bytes });
+        if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
         handed = JSON.parse(text);
+        if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
       } catch (error) {
         log.warn("hub", "the handover file does not read; sessions resume the usual way", { error: (error as Error).message });
       }

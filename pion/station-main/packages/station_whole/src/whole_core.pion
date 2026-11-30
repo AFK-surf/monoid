@@ -1676,7 +1676,6 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.remote.callbacks = station_jobs::noop_remote_callbacks()
   self.remote.can_start = None
   self.agents.clear_runtime_state_on_shutdown()
-  self.agents.close_adopted_db()
   let _ = self.store.flush_host_workload((self.clock_ms)())
   self.store.close()
 }

@@ -357,6 +357,35 @@ export class Admin {
     return out;
   }
 
+  /// All settled 2xx keyed message writes kept in memory for local daemon handover (`handover.json`),
+  /// keeping each thread's local numeric id unchanged so retries after a Node <-> Pion cutover never double-commit.
+  keptSendsAll(): KeptSend[] {
+    const out: KeptSend[] = [];
+    const now = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();
+    for (const [k, slot] of this.slots) {
+      if (slot.at === null || now - slot.at >= ONCE_KEEP_MS) continue;
+      const parts = k.split("\0");
+      const [viewer, ws, method, path, key] = parts.length >= 5 ? parts : [parts[0], "", "POST", parts[1], parts[2]];
+      if (method !== "POST") continue;
+      const threadStr = path === undefined ? undefined : SEND_PATH.exec(path)?.[1];
+      const threadId = threadStr === undefined ? NaN : Number(decodeURIComponent(threadStr));
+      if (!Number.isInteger(threadId) || threadId <= 0 || key === undefined) continue;
+      const kept = this.#settled.get(slot);
+      if (kept === undefined || kept.status < 200 || kept.status >= 300) continue;
+      out.push({
+        viewer: viewer!,
+        thread: threadId,
+        key,
+        at: slot.at,
+        status: kept.status,
+        headers: kept.headers,
+        body: kept.body.toString("base64"),
+        ...(ws ? { workspace: ws } : {}),
+      });
+    }
+    return out;
+  }
+
   /// What another station kept of the messages of a chat it handed here (`keptSends` there), kept here as if written
   /// here, for the rest of their time: over a refusal kept meanwhile (the chat was not shown here yet), never over a
   /// write of this station's own.

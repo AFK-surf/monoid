@@ -1103,7 +1103,6 @@ fn dispatch_task_changed_get_now(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
-  active_dirsyncs : ActiveDirsyncTable,
   rec : station_whole::RemoteOutgoingTask,
 ) -> Unit {
   let get_req = base_codec::json_obj([
@@ -1117,55 +1116,6 @@ fn dispatch_task_changed_get_now(
     rec.workspace,
     get_req,
     fn(res : Result[base_codec::Json, String]) -> Unit {
-      // If the task is done and has `back` artifacts or a synced `dir`, keep `task_get_inflight`
-      // held as our single-flight guard while running `task.files` -> `file.get` (atomic no-replace)
-      // -> `sync.changes` -> `task.collected`, then release inflight and re-query if dirty!
-      match res {
-        Ok(ans) => {
-          let (state, exit_code, notices) = station_whole::parse_remote_task_get_outcome(ans)
-          let is_done = state.length() > 0 &&
-          state != "running" &&
-          state != "queued" &&
-          state != "preparing" &&
-          state != "prepared" &&
-          state != "syncing" &&
-          state != "stopping"
-          if is_done {
-            let (bpaths, ws_root) = remote_outbox.get_outgoing_back(rec.push_ref)
-            let dir_opt = remote_outbox.get_outgoing_dir(rec.push_ref)
-            if bpaths.length() > 0 || dir_opt.is_some() {
-              if active_dirsyncs.back_notified.contains(rec.push_ref) {
-                let _ = remote_outbox.finish_task_get_inflight(rec.push_ref)
-                return
-              }
-              start_back_artifacts_pull(
-                ctx,
-                core,
-                core.agents.jobs.fs,
-                remote_outbox,
-                active_dirsyncs,
-                rec,
-                bpaths,
-                dir_opt,
-                ws_root,
-                state,
-                exit_code,
-                notices,
-                fn() -> Unit {
-                  let dirty = remote_outbox.finish_task_get_inflight(rec.push_ref)
-                  if dirty && !active_dirsyncs.back_notified.contains(rec.push_ref) && remote_outbox.lookup_outgoing(rec.push_ref).is_some() {
-                    if remote_outbox.mark_task_get_inflight(rec.push_ref) {
-                      dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
-                    }
-                  }
-                },
-              )
-              return
-            }
-          }
-        }
-        Err(_) => ()
-      }
       let outcome = process_task_changed_get_reply(
         remote_outbox,
         rec.push_ref,
@@ -1178,7 +1128,7 @@ fn dispatch_task_changed_get_now(
       )
       if outcome is TaskChangedOutcome::RequeryNow {
         if remote_outbox.mark_task_get_inflight(rec.push_ref) {
-          dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
+          dispatch_task_changed_get_now(ctx, core, remote_outbox, rec)
         }
       }
     },
@@ -1190,12 +1140,11 @@ pub fn dispatch_due_task_get_retries(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
-  active_dirsyncs : ActiveDirsyncTable,
   now_mono_ms : Int64,
 ) -> Unit {
   let due = remote_outbox.due_task_get_retries(now_mono_ms)
   for i in 0..<due.length() {
-    dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, due[i])
+    dispatch_task_changed_get_now(ctx, core, remote_outbox, due[i])
   }
 }
 
@@ -1205,7 +1154,6 @@ pub fn handle_inbound_task_changed(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   remote_outbox : station_whole::RemoteTaskOutbox,
-  active_dirsyncs : ActiveDirsyncTable,
   peer_id : String,
   ws : String,
   req : base_codec::Json,
@@ -1225,7 +1173,7 @@ pub fn handle_inbound_task_changed(
   if !remote_outbox.mark_task_get_inflight(ref_id) {
     return true
   }
-  dispatch_task_changed_get_now(ctx, core, remote_outbox, active_dirsyncs, rec)
+  dispatch_task_changed_get_now(ctx, core, remote_outbox, rec)
   let _ = now_ms
   true
 }
@@ -1560,7 +1508,6 @@ pub fn flush_deferred_mcp_starts(
   mcp_pending : station_whole::McpPendingTable,
   remote_outbox : station_whole::RemoteTaskOutbox,
   peer_inbound : PeerInboundState,
-  active_dirsyncs : ActiveDirsyncTable,
 ) -> Unit {
   let intents = mcp_pending.drain_starts()
   if intents.length() == 0 {
@@ -1572,120 +1519,7 @@ pub fn flush_deferred_mcp_starts(
     if dispatch_cross_station_deferred_mcp(ctx, core, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono) {
       continue
     }
-    if intent.tool == "station_task" {
-      let req_gen = mcp_pending.register(
-        intent.conn_id,
-        intent.rpc_id,
-        intent.session,
-        intent.caller_ws,
-        "station_task",
-        now_mono,
-      )
-      if intent.action != "list" && intent.action != "mirrors" && intent.action != "clean" {
-        remote_outbox.record_use(intent.caller_ws, intent.session, intent.peer_id)
-      }
-      let push_ref = if intent.action == "start" {
-        // 1:1 Node `remote_source.mbt`: deterministic `rhash([workspace, session, station, key])`.
-        let pref = station_whole::remote_outgoing_ref(
-          intent.caller_ws,
-          intent.session,
-          intent.peer_id,
-          intent.task_key,
-        )
-        let tname = match intent.prepared_spec {
-          Some(sp) => sp.name
-          None => ""
-        }
-        match intent.prepared_spec {
-          Some(sp) => {
-            if sp.back.length() > 0 {
-              remote_outbox.set_outgoing_back(pref, sp.back, intent.ws_root)
-            }
-            match sp.dir {
-              Some(d) if d.length() > 0 => remote_outbox.set_outgoing_dir(pref, d)
-              _ => ()
-            }
-          }
-          None => ()
-        }
-        remote_outbox.record_outgoing(
-          station_whole::RemoteOutgoingTask::{
-            push_ref: pref,
-            workspace: intent.caller_ws,
-            session: intent.session,
-            peer_id: intent.peer_id,
-            peer_name: intent.peer_name,
-            key: intent.task_key,
-            name: tname,
-          },
-          since_wall_ms=host_shim::wall_ms(),
-        )
-        pref
-      } else {
-        ""
-      }
-      if intent.action == "start" {
-        match intent.prepared_spec {
-          Some(sp) => match sp.dir {
-            Some(dir_path) if dir_path.length() > 0 => {
-              start_outbound_dirsync_and_task(
-                ctx,
-                fs,
-                mcp_srv,
-                mcp_cb,
-                mcp_pending,
-                remote_outbox,
-                active_dirsyncs,
-                intent,
-                req_gen,
-                push_ref,
-                dir_path,
-                now_mono,
-              )
-              continue
-            }
-            _ => ()
-          }
-          None => ()
-        }
-      }
-      let rpc_req = build_remote_task_rpc_payload(intent, push_ref=push_ref)
-      let aid = ctx.ask_peer_rpc_cancellable(
-        intent.peer_id,
-        intent.caller_ws,
-        rpc_req,
-        fn(res : Result[base_codec::Json, String]) -> Unit {
-          let reply = match res {
-            Ok(v) => {
-              let mut reply_text = base_codec::json_stringify(v)
-              if push_ref.length() == 64 {
-                match base_codec::json_get(v, "push") {
-                  Some(base_codec::Json::Bool(true)) => ()
-                  _ => {
-                    remote_outbox.unfollow(push_ref)
-                    reply_text = reply_text +
-                    "\nRemote task " +
-                    intent.task_key +
-                    " on " +
-                    intent.peer_name +
-                    ": that station is from before it tells how its tasks go, so this one is not followed. Update that station, or ask with get."
-                  }
-                }
-              }
-              station_tools::text_reply(reply_text)
-            }
-            Err(e) => {
-              if push_ref.length() == 64 {
-                remote_outbox.unfollow(push_ref)
-              }
-              station_tools::error_reply(e)
-            }
-          }
-          complete_deferred_mcp(mcp_srv, mcp_cb, mcp_pending, fs, intent.conn_id, req_gen, reply)
-        },
-      )
-      mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
-    } else if intent.tool == "login" {
+    if intent.tool == "login" {
       let req_gen = mcp_pending.register(
         intent.conn_id,
         intent.rpc_id,
@@ -1717,115 +1551,6 @@ pub fn flush_deferred_mcp_starts(
         },
       )
       mcp_pending.set_ask_id(intent.conn_id, req_gen, aid)
-    } else if intent.tool == "station_file" {
-      let req_gen = mcp_pending.register(
-        intent.conn_id,
-        intent.rpc_id,
-        intent.session,
-        intent.caller_ws,
-        "station_file",
-        now_mono,
-        timeout_ms=station_whole::MCP_FILE_CHUNK_IDLE_MS,
-      )
-      remote_outbox.record_use(intent.caller_ws, intent.session, intent.peer_id)
-      if intent.action == "upload" {
-        // Dirfd-anchored single-open read-only handle: eliminates check -> open parent symlink TOCTOU.
-        match station_sys::file_open_ro_under_nofollow(intent.ws_root, intent.local_rel) {
-          Err(_) => {
-            complete_deferred_mcp(
-              mcp_srv,
-              mcp_cb,
-              mcp_pending,
-              fs,
-              intent.conn_id,
-              req_gen,
-              station_tools::error_reply("failed to open regular local file for upload"),
-            )
-          }
-          Ok(ro_file) => {
-            if ro_file.size < 0L || ro_file.size > station_jobs::REMOTE_MAX_FILE {
-              let _ = ro_file.close()
-              complete_deferred_mcp(
-                mcp_srv,
-                mcp_cb,
-                mcp_pending,
-                fs,
-                intent.conn_id,
-                req_gen,
-                station_tools::error_reply("input must be a regular file of at most 1 GiB"),
-              )
-            } else if !mcp_pending.set_upload_fd(intent.conn_id, req_gen, Some(ro_file.handle)) {
-              let _ = ro_file.close()
-            } else {
-              pump_async_file_upload_ro(
-                ctx,
-                mcp_srv,
-                mcp_cb,
-                mcp_pending,
-                fs,
-                intent.conn_id,
-                req_gen,
-                intent.peer_id,
-                intent.caller_ws,
-                intent.session,
-                intent.task_key,
-                intent.remote_path,
-                intent.local_path,
-                0L,
-                ro_file.size,
-              )
-            }
-          }
-        }
-      } else {
-        let rand_suffix = match station_sys::random_bytes(8) {
-          Ok(b) => dm_bytes_to_hex(b)
-          Err(_) => now_mono.to_string()
-        }
-        let part_rel = intent.local_rel + "." + rand_suffix + ".part"
-        // Exclusively create and keep ONE open writable handle owned by `McpPendingReq` until EOF fsync/close.
-        match station_sys::create_excl_open_under_nofollow(intent.ws_root, part_rel, 384) {
-          Err(_) => {
-            complete_deferred_mcp(
-              mcp_srv,
-              mcp_cb,
-              mcp_pending,
-              fs,
-              intent.conn_id,
-              req_gen,
-              station_tools::error_reply("failed to create temporary download file"),
-            )
-          }
-          Ok(part_fd) => {
-            if !mcp_pending.set_part_fd(intent.conn_id, req_gen, Some(part_fd)) {
-              let _ = station_sys::file_rw_close(part_fd)
-              let _ = station_sys::unlink_under_nofollow(intent.ws_root, part_rel)
-            } else {
-              mcp_pending.set_part_location(intent.conn_id, req_gen, Some(intent.ws_root), Some(part_rel))
-              pump_async_file_download_stream(
-                ctx,
-                mcp_srv,
-                mcp_cb,
-                mcp_pending,
-                fs,
-                intent.conn_id,
-                req_gen,
-                intent.peer_id,
-                intent.caller_ws,
-                intent.session,
-                intent.task_key,
-                intent.remote_path,
-                intent.ws_root,
-                intent.local_rel,
-                intent.local_path,
-                part_rel,
-                0L,
-                None,
-              )
-            }
-          }
-        }
-      }
     } else if intent.tool == "station_rescue" {
       let req_gen = mcp_pending.register(
         intent.conn_id,

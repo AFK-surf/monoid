@@ -538,6 +538,7 @@ pub struct ActorShell {
   pub mut mirror : Mirror
   pub mut sent : Int
   pub mut read_at : Int
+  pub mut last_call_id : Int
   pub mut closed : Bool
   pub agents : Map[Int, AgentSessionHandle]
   pub mut on_state_change : Option[() -> Unit]
@@ -844,6 +845,7 @@ pub fn ActorsHost::create_actor(
     mirror: Mirror::initial(runtime, self.now()),
     sent: 0,
     read_at: 0,
+    last_call_id: 0,
     closed: false,
     agents: Map::new(),
     on_state_change: None,
@@ -1994,7 +1996,10 @@ fn ActorsHost::handle_rpc(self : ActorsHost, rpc_id : Int, said : base_codec::Js
 
   match target {
     TargetKind::Shell(sh) => (sh.asked)(fn_name, args, reply)
-    TargetKind::SessionActor(actor) => self.dispatch_actor_rpc(actor, fn_name, args, reply)
+    TargetKind::SessionActor(actor) => {
+      actor.last_call_id = rpc_id
+      self.dispatch_actor_rpc(actor, fn_name, args, reply)
+    }
   }
 }
 

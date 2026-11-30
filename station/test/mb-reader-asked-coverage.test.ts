@@ -722,7 +722,7 @@ test("sessions-host-ops.json has 100% bidirectional set parity with Pion --sessi
     manifest.outbound.remote.tell.length;
   assert.equal(totalOutboundOps, 175);
   assert.equal(manifest.outbound.envelopes.actors.length, 9);
-  assert.equal(manifest.outbound.envelopes.agents.length, 8);
+  assert.equal(manifest.outbound.envelopes.agents.length, 9);
   assert.equal(manifest.outbound.actor.words.length, 27);
   assert.equal(manifest.inbound.posts.actors.length, 10);
   assert.equal(manifest.inbound.posts.agents.length, 24);

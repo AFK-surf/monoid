@@ -2062,7 +2062,7 @@ pub fn ReadOpsPort::production(
         Err(e) => return Err(e)
       }
       let out_items : Array[base_codec::Json] = []
-      let lines = agents.read_adopted_runner_output(key)
+      let lines : Array[String] = []
       for li in 0..<lines.length() {
         out_items.push(base_codec::json_str(lines[li]))
       }

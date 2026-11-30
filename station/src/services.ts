@@ -593,7 +593,7 @@ export class StationDrive extends Context.Service<StationDrive, Drive>()("stillf
 
 /// The agents' side once it is made (sessions/agents.ts sets it): the admin API is made before it and asks for it as a
 /// request comes; nothing of the platform waits on it.
-export class AgentsSide extends Context.Service<AgentsSide, { current: AgentsParts | null }>()("stillfail/AgentsSide") {
+export class AgentsSide extends Context.Service<AgentsSide, { current: AgentsParts | null; keptSends?: { exportFn: () => ReturnType<Admin["keptSendsAll"]>; restoreFn: (sends: Parameters<Admin["keepSends"]>[0]) => void } }>()("stillfail/AgentsSide") {
   static readonly layer = Layer.sync(AgentsSide, () => ({ current: null }));
 }
 
@@ -612,11 +612,18 @@ export class AdminApi extends Context.Service<AdminApi, Admin>()("stillfail/Admi
       const readerConfig = yield* ReaderConfig;
       const packed = yield* StationPacked;
       const paths = yield* Paths;
-      return new Admin(yield* Readers, {
+      const admin = new Admin(yield* Readers, {
         store: yield* Store, events: yield* Events, host: yield* AdminHost, agents: () => side.current ?? undefined, screens: yield* ScreenRegistry, helper: yield* Helper, grants: yield* Grants,
         drive: yield* StationDrive, parts: yield* Parts, config, readerConfig, packed, data: paths.data, cloud: (yield* ControlPlane).state,
         ...(paths.restartFront ? { restartFront: paths.restartFront } : {}),
       });
+      const handlers = {
+        exportFn: () => admin.keptSendsAll(),
+        restoreFn: (sends: Parameters<Admin["keepSends"]>[0]) => admin.keepSends(sends),
+      };
+      side.keptSends = handlers;
+      side.current?.hub.attachKeptSends(handlers.exportFn, handlers.restoreFn);
+      return admin;
     }),
   );
 }

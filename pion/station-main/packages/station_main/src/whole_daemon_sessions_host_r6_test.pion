@@ -1,0 +1,632 @@
+// W3-A2 R6: the shared Codex host, its turn/keep accounting, the recovery barrier and the handover's ends, driven
+// through the bridge's own production functions over a real `SessionsHostBundle` (frames in through
+// `AgentsHost::on_frame` as the worker says them, lines out recorded), never by filling host maps by hand.
+
+import "base_codec"
+import "js_json"
+import "parse_codex"
+import "station_drivers"
+import "station_sessions_host"
+
+fn r6_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("assertion failed: " + msg)
+  }
+}
+
+/// The worker side of the bundle: every line the host posts is recorded; a line `refuse` matches is refused.
+struct R6Wire {
+  lines : Array[String]
+  mut refuse : (String) -> Bool
+}
+
+fn r6_wire() -> R6Wire {
+  R6Wire::{ lines: [], refuse: fn(_l : String) -> Bool { false } }
+}
+
+fn r6_bridge(wire : R6Wire) -> (WholeSessionsHostBridge, station_sessions_host::SessionsHostBundle) {
+  let tr = station_sessions_host::WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      if (wire.refuse)(line) {
+        return false
+      }
+      wire.lines.push(line)
+      true
+    },
+    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let bundle = station_sessions_host::SessionsHostBundle::new(
+    tr,
+    fn() -> Int64 { 1000L },
+    "linux",
+    station_sessions_host::LiveHostPorts::noop(),
+    station_sessions_host::FsWatchPort::noop(),
+    station_sessions_host::JobsHostPorts::noop(),
+    station_sessions_host::RemoteHostPorts::noop(),
+    station_sessions_host::PlacesPort::noop(),
+    station_sessions_host::RemoteBulkQueue::new(4, 0L, None),
+  )
+  let bridge = WholeSessionsHostBridge::new("/tmp/r6-data", "/", "linux", 1)
+  bridge.bundle = Some(bundle)
+  (bridge, bundle)
+}
+
+fn r6_actor(
+  bridge : WholeSessionsHostBridge,
+  b : station_sessions_host::SessionsHostBundle,
+  key : String,
+) -> station_sessions_host::ActorShell {
+  let a = b.actors.create_actor(key, "codex", station_sessions_host::ActorDispatchPorts::noop())
+  bridge.actors_by_key.set(key, a)
+  a
+}
+
+fn r6_birth(pid : Int) -> Option[Int64] {
+  Some(1700000000000L + pid.to_int64())
+}
+
+fn r6_wall() -> Int64 {
+  1700000000500L
+}
+
+fn r6_num(d : Double) -> String {
+  d.to_int64().to_string()
+}
+
+fn r6_runner(id : String) -> station_drivers::RunnerInfo {
+  station_drivers::RunnerInfo::{
+    id: id,
+    runner_pid: 4242,
+    pid: 4243,
+    pgid: 4243,
+    started_at: 1700000000000L,
+    program: "codex",
+    args: ["app-server"],
+    socket: "/tmp/r6-" + id + ".sock",
+    keeps: true,
+    pty: false,
+    cwd: Some("/tmp/somewhere"),
+  }
+}
+
+/// The disk side of `select_best_codex_host_runner` (id match, unclaimed) without the OS liveness probe.
+fn r6_select(
+  disk : Array[station_drivers::RunnerInfo],
+  key : String,
+  wanted : String,
+  claimed : Map[String, Bool],
+) -> Option[station_drivers::RunnerInfo] {
+  for i in 0..<disk.length() {
+    let dr = disk[i]
+    if claimed.contains(dr.id) || !codex_runner_id_matches(dr.id, key) {
+      continue
+    }
+    if wanted.length() > 0 && dr.id != wanted {
+      continue
+    }
+    return Some(dr)
+  }
+  None
+}
+
+fn r6_acquire(
+  bridge : WholeSessionsHostBridge,
+  profile : String,
+  disk : Array[station_drivers::RunnerInfo],
+) -> Result[Option[CodexSharedHost], station_sessions_host::RpcError] {
+  bridge.acquire_existing_codex_host_with(
+    profile,
+    "",
+    fn() -> Array[station_drivers::RunnerInfo] { disk },
+    fn(_h : CodexSharedHost) -> Bool { true },
+    r6_select,
+    r6_birth,
+    r6_wall,
+  )
+}
+
+fn r6_count(lines : Array[String], needle : String) -> Int {
+  let mut n = 0
+  for i in 0..<lines.length() {
+    if lines[i].contains(needle) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+/// One thread's events as the worker says them (`agents_codex.pion` `codex_events`): `parse_codex`'s own events for
+/// the notification, `turnStarted` / `turnEnded` carrying the line's `from` / `to`.
+fn r6_thread_events(method : String, params : String, from : Int64, to : Int64) -> base_codec::Json {
+  let pv = match js_json::parse(params) {
+    Ok(v) => v
+    Err(e) => panic("bad params: " + e)
+  }
+  let evs = parse_codex::events_with(parse_codex::Live::new(), method, pv, r6_num)
+  let out : Array[base_codec::Json] = []
+  for i in 0..<evs.length() {
+    let j = match base_codec::json_parse(js_json::stringify_with_num(evs[i], r6_num)) {
+      base_codec::JsonParseResult::Ok(v) => v
+      _ => panic("event does not parse")
+    }
+    let typ = sh_json_str(j, "type")
+    if typ == "turnStarted" || typ == "turnEnded" {
+      match j {
+        base_codec::Json::Obj(fields) => {
+          let next : Array[(String, base_codec::Json)] = []
+          for k in 0..<fields.length() {
+            next.push(fields[k])
+          }
+          next.push(("from", base_codec::json_int64(from)))
+          next.push(("to", base_codec::json_int64(to)))
+          out.push(base_codec::json_obj(next))
+        }
+        _ => out.push(j)
+      }
+    } else {
+      out.push(j)
+    }
+  }
+  base_codec::json_arr(out)
+}
+
+fn r6_lines_frame(proc_n : Int, to : Int64, thread : String, events : base_codec::Json, batch : Int) -> station_sessions_host::SaidFrame {
+  station_sessions_host::SaidFrame::{
+    head: base_codec::json_obj([
+      ("lines", base_codec::json_int(proc_n)),
+      ("to", base_codec::json_int64(to)),
+      (
+        "threads",
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("thread", base_codec::json_str(thread)),
+            ("events", events),
+            ("batch", base_codec::json_int(batch)),
+          ]),
+        ]),
+      ),
+    ]),
+    body: None,
+  }
+}
+
+fn r6_mount(
+  bridge : WholeSessionsHostBridge,
+  host : CodexSharedHost,
+  key : String,
+  thread : String,
+  busy : Bool,
+) -> Result[base_codec::Json, station_sessions_host::RpcError] {
+  bridge.mount_codex_thread_on_host_with(
+    0,
+    r6_wall,
+    fn(_k : String, _t : String) -> Unit { () },
+    host,
+    key,
+    thread,
+    init_busy=busy,
+    fresh_open=false,
+  )
+}
+
+test "w3-a2-r6: cold start takes up two running threads of one profile on ONE host (memory first, claimed runner never cuts the second off)" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-1")
+  let _ = r6_actor(bridge, b, "chat:cx-2")
+  let disk = [r6_runner("codex-prof-a")]
+  // Thread 1 (the cold sweep's first open turn of the profile): adopted from disk, registered, its runner claimed.
+  let h1 = match r6_acquire(bridge, "prof-a", disk) {
+    Ok(Some(h)) => h
+    _ => panic("first thread found no host")
+  }
+  r6_assert(bridge.claimed_runner_ids.contains("codex-prof-a"), "runner claimed by the first adoption")
+  r6_assert(r6_select(disk, "prof-a", "", bridge.claimed_runner_ids) is None, "the disk alone would now find nothing")
+  r6_assert(r6_mount(bridge, h1, "chat:cx-1", "thr-1", true) is Ok(_), "thread 1 mounted")
+  // Thread 2: the very same function reuses the host in memory instead of finding its runner claimed.
+  let h2 = match r6_acquire(bridge, "prof-a", disk) {
+    Ok(Some(h)) => h
+    _ => panic("second thread of the profile was not given the shared host (would be cut off)")
+  }
+  r6_assert(h2.proc_n == h1.proc_n && h2.runner_id == h1.runner_id, "same shared host")
+  r6_assert(r6_mount(bridge, h2, "chat:cx-2", "thr-2", true) is Ok(_), "thread 2 mounted on it")
+  r6_assert(r6_count(wire.lines, "\"attach\"") == 1, "one socket attach for both threads")
+  r6_assert(h1.threads.length() == 2 && h1.turn_from.length() == 2, "both running turns held on the one host")
+  // Another profile's runner is never taken for this profile.
+  match r6_acquire(bridge, "prof-b", disk) {
+    Ok(None) => ()
+    _ => panic("profile b must not get profile a's runner")
+  }
+  // A host whose runner is gone is unregistered and a live runner on disk is adopted instead.
+  let disk2 = [r6_runner("codex-prof-c")]
+  let hc = match r6_acquire(bridge, "prof-c", disk2) {
+    Ok(Some(h)) => h
+    _ => panic("prof-c host")
+  }
+  match bridge.acquire_existing_codex_host_with(
+    "prof-c",
+    "",
+    fn() -> Array[station_drivers::RunnerInfo] { [] },
+    fn(_h : CodexSharedHost) -> Bool { false },
+    r6_select,
+    r6_birth,
+    r6_wall,
+  ) {
+    Ok(None) => ()
+    _ => panic("a dead host must not be reused")
+  }
+  r6_assert(!bridge.codex_hosts.contains("prof-c") && !bridge.claimed_runner_ids.contains(hc.runner_id), "dead host unregistered")
+  // The snapshot's runner must be the live host's: another one wanted is refused rather than mounted wrongly.
+  match bridge.acquire_existing_codex_host_with(
+    "prof-a",
+    "codex-prof-a.zz9",
+    fn() -> Array[station_drivers::RunnerInfo] { disk },
+    fn(_h : CodexSharedHost) -> Bool { true },
+    r6_select,
+    r6_birth,
+    r6_wall,
+  ) {
+    Err(e) => r6_assert(e.message.contains("not codex-prof-a.zz9"), e.message)
+    _ => panic("wanted runner mismatch must be refused")
+  }
+}
+
+test "w3-a2-r6: concurrent opens of one profile share ONE spawn (single flight), and a failed spawn fails every waiter" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-1")
+  let _ = r6_actor(bridge, b, "chat:cx-2")
+  // `node.open` registers the in-flight spawn; the second open of the profile queues instead of spawning.
+  bridge.begin_codex_spawn("prof-s", "chat:cx-0", 7, fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    panic("the opener is answered by its spawn, not by settle")
+  })
+  let got : Array[Int] = []
+  for i in 0..<2 {
+    r6_assert(bridge.join_codex_spawn("prof-s", "chat:cx-" + (i + 1).to_string(), i + 1, fn(
+      res : Result[CodexSharedHost, station_sessions_host::RpcError],
+    ) -> Unit {
+      match res {
+        Ok(h) => got.push(h.proc_n)
+        Err(_) => got.push(-1)
+      }
+    }), "no in-flight spawn to wait on")
+  }
+  // The one spawn becomes ready: the host is registered once and every waiter gets it.
+  let host = match bridge.adopt_or_create_codex_shared_host_with(
+    r6_birth,
+    r6_wall,
+    "prof-s",
+    "prof-s",
+    "codex-prof-s",
+    "/tmp/r6-s.sock",
+    4301,
+    4300,
+    4301,
+    1700000000000L,
+    fresh_init=true,
+  ) {
+    Ok(h) => h
+    Err(e) => panic(e.message)
+  }
+  bridge.settle_codex_spawning("prof-s", Ok(host))
+  r6_assert(got.length() == 2 && got[0] == host.proc_n && got[1] == host.proc_n, "both waiters given the one host")
+  r6_assert(!bridge.codex_host_spawning.contains("prof-s"), "in-flight entry removed")
+  r6_assert(r6_count(wire.lines, "\"attach\"") == 1, "a single app-server attached")
+  r6_assert(r6_mount(bridge, host, "chat:cx-1", "thr-1", false) is Ok(_) && r6_mount(bridge, host, "chat:cx-2", "thr-2", false) is Ok(_), "both mounted on it")
+  // A spawn that fails fails each waiter once; nothing stays in flight.
+  bridge.begin_codex_spawn("prof-f", "chat:cx-9", 9, fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit {
+    ()
+  })
+  let errs : Array[String] = []
+  let _ = bridge.join_codex_spawn("prof-f", "chat:cx-1", 3, fn(res : Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit {
+    match res {
+      Err(e) => errs.push(e.message)
+      Ok(_) => ()
+    }
+  })
+  bridge.settle_codex_spawning("prof-f", Err(station_sessions_host::RpcError::simple("stillfail-runner exited before ready")))
+  bridge.settle_codex_spawning("prof-f", Err(station_sessions_host::RpcError::simple("twice")))
+  r6_assert(errs.length() == 1 && errs[0].contains("exited before ready"), "waiter failed exactly once")
+}
+
+test "w3-a2-r6: turn state comes from the worker's thread events; a finished turn exports busy:false with no turnId and keep follows" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-1")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  r6_assert(r6_mount(bridge, host, "chat:cx-1", "thr-1", false) is Ok(_), "mounted idle")
+  let entry = match host.threads.get("thr-1") {
+    Some(e) => e
+    None => panic("entry")
+  }
+  // `turn/started` arrives as the thread's events (never in `lines`).
+  let started = r6_thread_events("turn/started", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"rt-7\"}}", 120L, 180L)
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 180L, "thr-1", started, 1))
+  r6_assert(entry.busy && entry.runtime_turn_id == Some("rt-7"), "busy with the runtime turn id from turnStarted")
+  r6_assert(host.turn_from.get("thr-1") == Some(120L), "its start held")
+  r6_assert(host.read_to == 180L && host.keep == 120L, "keep at the running turn's start, not at the batch end")
+  r6_assert(r6_count(wire.lines, "{\"routed\":") == 1, "batch routed to its actor")
+  // Initial keep=0 is carried inside the `attach` frame itself; `turn/started` sends one `{"keep":proc_n,"at":120}`.
+  r6_assert(r6_count(wire.lines, "\"attach\":" + host.proc_n.to_string()) == 1 && r6_count(wire.lines, "\"keep\":0") == 1, "attach carries initial keep=0")
+  r6_assert(r6_count(wire.lines, "{\"keep\":" + host.proc_n.to_string()) == 1 && r6_count(wire.lines, "\"at\":120") == 1, "updated keep=120 told to the worker")
+  // `turn/completed` ends it.
+  let ended = r6_thread_events("turn/completed", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"rt-7\",\"status\":\"completed\"}}", 300L, 360L)
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 360L, "thr-1", ended, 2))
+  r6_assert(!entry.busy && entry.runtime_turn_id is None, "idle after turnEnded")
+  r6_assert(host.turn_from.length() == 0 && host.keep == 360L, "nothing held once no turn runs")
+  let snap = build_codex_handover_driver_snapshot(
+    base_codec::json_obj([("key", base_codec::json_str("chat:cx-1")), ("agent", base_codec::json_int(1))]),
+    host,
+    entry,
+    None,
+  )
+  let dec = match base_codec::json_get(snap, "agent") {
+    Some(a) => decode_handover_driver_snapshot(a, "codex")
+    None => panic("agent")
+  }
+  r6_assert(!dec.codex_busy && dec.codex_turn_id is None && dec.codex_keep == 360L, "snapshot says busy:false, no turnId")
+}
+
+test "w3-a2-r6: a refused delivery keeps keep where it was, drops that thread's route, and ends that session's turn alone" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let ended_keys : Array[String] = []
+  bridge.end_undelivered_turn = fn(k : String) -> Result[Int, String] {
+    ended_keys.push(k)
+    Ok(1)
+  }
+  let _ = r6_actor(bridge, b, "chat:cx-1")
+  let _ = r6_actor(bridge, b, "chat:cx-2")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  r6_assert(r6_mount(bridge, host, "chat:cx-1", "thr-1", false) is Ok(_), "mount 1")
+  r6_assert(r6_mount(bridge, host, "chat:cx-2", "thr-2", false) is Ok(_), "mount 2")
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 100L, "thr-1", r6_thread_events("turn/started", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\"}}", 40L, 100L), 1))
+  r6_assert(host.keep == 40L && host.read_to == 100L, "baseline")
+  let e2 = match host.threads.get("thr-2") {
+    Some(e) => e
+    None => panic("e2")
+  }
+  // The actor channel refuses thr-2's batch.
+  wire.refuse = fn(l : String) -> Bool { l.starts_with("{\"routed\":") && l.contains("chat:cx-2") }
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 500L, "thr-2", r6_thread_events("turn/started", "{\"threadId\":\"thr-2\",\"turn\":{\"id\":\"b\"}}", 420L, 500L), 2))
+  r6_assert(host.keep == 40L && host.read_to == 100L, "keep and read_to not advanced past the undelivered batch")
+  r6_assert(e2.disposed && !host.threads.contains("thr-2") && !host.turn_from.contains("thr-2"), "failed thread let go of")
+  r6_assert(!bridge.codex_actor_host.contains("chat:cx-2") && bridge.codex_actor_host.contains("chat:cx-1"), "only that session unmapped")
+  r6_assert(r6_count(wire.lines, "\"codexDrop\"") == 1, "worker told to drop the thread's route")
+  r6_assert(ended_keys.length() == 1 && ended_keys[0] == "chat:cx-2", "that session's turn alone ended in SQLite")
+  r6_assert(r6_count(wire.lines, "\"turnEnded\"") == 1 && r6_count(wire.lines, "cutOffByRestart") == 0, "its actor told the turn failed")
+  let acks_before = r6_count(wire.lines, "\"ack\"")
+  r6_assert(acks_before == 0, "nothing of the failed batch acknowledged")
+  // The other session goes on: its next batch is delivered and keep moves on.
+  wire.refuse = fn(_l : String) -> Bool { false }
+  b.agents.on_frame(r6_lines_frame(host.proc_n, 700L, "thr-1", r6_thread_events("turn/completed", "{\"threadId\":\"thr-1\",\"turn\":{\"id\":\"a\",\"status\":\"completed\"}}", 650L, 700L), 3))
+  r6_assert(host.keep == 700L && host.read_to == 700L, "keep advances again once delivered")
+}
+
+test "w3-a2-r6: one recovery barrier for cold and hot: Ready waits for attached AND adopt; a failed socket degrades first" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let a1 = r6_actor(bridge, b, "chat:cx-1")
+  let a2 = r6_actor(bridge, b, "chat:cx-2")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  let proc = match b.agents.sessions.get(host.proc_n) {
+    Some(p) => p
+    None => panic("proc")
+  }
+  r6_assert(!proc.attach_confirmed, "socket not yet confirmed")
+  // Case 1: adopt answers only after the socket is confirmed; finished only after both.
+  let adopt_cbs : Array[(Result[Unit, String]) -> Unit] = []
+  let finished : Array[String] = []
+  let _ = bridge.recover_session_with_barrier(
+    b,
+    a1,
+    "chat:cx-1",
+    Some(proc),
+    fn(cb : (Result[Unit, String]) -> Unit) -> Unit { adopt_cbs.push(cb) },
+    fn(_m : String) -> Unit { () },
+    fn(o : Result[Bool, String]) -> Unit {
+      match o {
+        Ok(true) => finished.push("adopted")
+        Ok(false) => finished.push("degraded")
+        Err(e) => finished.push("err:" + e)
+      }
+    },
+  )
+  r6_assert(adopt_cbs.length() == 0 && finished.length() == 0, "nothing before attached")
+  b.agents.on_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([("attached", base_codec::json_int(host.proc_n)), ("inst", base_codec::json_int(1))]),
+      body: None,
+    },
+  )
+  r6_assert(adopt_cbs.length() == 1 && finished.length() == 0, "attached: adopt asked, not yet finished")
+  (adopt_cbs[0])(Ok(()))
+  r6_assert(finished.length() == 1 && finished[0] == "adopted", "finished only once both sides answered")
+  // Case 2: a second host whose socket closes before attach: degraded alone (cutOffByRestart) before it counts.
+  let host2 = match r6_acquire(bridge, "prof-b", [r6_runner("codex-prof-b")]) {
+    Ok(Some(h)) => h
+    _ => panic("host2")
+  }
+  r6_assert(r6_mount(bridge, host2, "chat:cx-2", "thr-b", true) is Ok(_), "mounted on host2")
+  let proc2 = match b.agents.sessions.get(host2.proc_n) {
+    Some(p) => p
+    None => panic("proc2")
+  }
+  let adopt2 : Array[Int] = []
+  let finished2 : Array[String] = []
+  let _ = bridge.recover_session_with_barrier(
+    b,
+    a2,
+    "chat:cx-2",
+    Some(proc2),
+    fn(_cb : (Result[Unit, String]) -> Unit) -> Unit { adopt2.push(1) },
+    fn(_m : String) -> Unit { () },
+    fn(o : Result[Bool, String]) -> Unit {
+      match o {
+        Ok(true) => finished2.push("adopted")
+        Ok(false) => finished2.push("degraded")
+        Err(e) => finished2.push("err:" + e)
+      }
+    },
+  )
+  b.agents.on_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([("closed", base_codec::json_int(host2.proc_n)), ("stderr", base_codec::json_str("ECONNREFUSED"))]),
+      body: None,
+    },
+  )
+  r6_assert(adopt2.length() == 0, "never adopted on a socket that failed")
+  r6_assert(finished2.length() == 0, "not counted before its degrade is answered")
+  r6_assert(!host2.threads.contains("thr-b") && !bridge.codex_actor_host.contains("chat:cx-2"), "route let go of")
+  // The worker answers the cutOffByRestart call: only now does the session count toward Ready.
+  let mut call_id = 0
+  for i in 0..<wire.lines.length() {
+    let l = wire.lines[i]
+    if l.contains("cutOffByRestart") && l.contains("chat:cx-2") {
+      match base_codec::json_parse(l) {
+        base_codec::JsonParseResult::Ok(j) => call_id = sh_json_int(j, "call")
+        _ => ()
+      }
+    }
+  }
+  r6_assert(call_id > 0, "cutOffByRestart asked of that actor")
+  b.actors.on_transport_frame(
+    station_sessions_host::SaidFrame::{
+      head: base_codec::json_obj([
+        ("active", base_codec::json_int(0)),
+        ("returned", base_codec::json_int(call_id)),
+        ("value", base_codec::json_null()),
+      ]),
+      body: None,
+    },
+  )
+  r6_assert(finished2.length() == 1 && finished2[0] == "degraded", "degraded, then counted")
+  // The slot itself: both sides required, the first failure reported.
+  let slot = SessionRecoverySlot::new("k")
+  r6_assert(!slot.mark_actor(Ok(())), "actor alone does not complete")
+  r6_assert(slot.mark_attach(Err("closed")), "attach completes it")
+  r6_assert(slot.failure() == Some("runner socket: closed"), "socket failure reported")
+}
+
+test "w3-a2-r6: freeze gate before any reuse, strict cancelOpen ids, snapshot profile and thread ownership checks" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-1")
+  let _ = r6_actor(bridge, b, "chat:cx-2")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  r6_assert(bridge.open_refused() is None, "serving: opens allowed")
+  bridge.handover_freezing = true
+  r6_assert(bridge.codex_hosts.contains("prof-a") && bridge.open_refused() is Some(_), "frozen: refused even with a live shared host")
+  bridge.handover_freezing = false
+  // cancelOpen: only an exact positive id cancels.
+  r6_assert(!should_cancel_pending_open(10, 0) && !should_cancel_pending_open(10, -1), "0 / negative cancel nothing")
+  r6_assert(!should_cancel_pending_open(0, 0), "a missing id matches no open either")
+  r6_assert(!should_cancel_pending_open(10, 9) && should_cancel_pending_open(10, 10), "exact id only")
+  // Snapshot profile against the DB launch policy.
+  r6_assert(codex_snapshot_profile_conflict("profile-B", "profile-B", "profile-A") is Some(_), "host.key of another profile refused")
+  r6_assert(codex_snapshot_profile_conflict("", "profile-B", "profile-A") is Some(_), "profile of another profile refused")
+  r6_assert(codex_snapshot_profile_conflict("profile-A", "", "profile-A") is None && codex_snapshot_profile_conflict("", "", "profile-A") is None, "matching or empty accepted")
+  // A thread another live session holds is never taken over.
+  r6_assert(r6_mount(bridge, host, "chat:cx-1", "thr-x", false) is Ok(_), "first owner")
+  match r6_mount(bridge, host, "chat:cx-2", "thr-x", false) {
+    Err(e) => r6_assert(e.message.contains("already mounted by session chat:cx-1"), e.message)
+    Ok(_) => panic("must refuse to take over another session's thread")
+  }
+  r6_assert(
+    match host.threads.get("thr-x") {
+      Some(e) => e.actor_key == "chat:cx-1"
+      None => false
+    },
+    "owner unchanged",
+  )
+}
+
+test "w3-a2-r6: pending spawn stops only on its spawn-time identity; handover aborts thaw and end coherently; whole fileGet bounded" {
+  // Pending spawn: the PID and birth time recorded at `proc_spawn`, nothing else.
+  let probe_ok = fn(_p : Int) -> Int { 0 }
+  r6_assert(!pending_spawn_stop_verified(5000, None, 10, 10, probe_ok, fn(_p : Int) -> Option[Int64] { Some(1L) }), "no spawn-time birth: not signalled")
+  r6_assert(!pending_spawn_stop_verified(5000, Some(111L), 10, 10, probe_ok, fn(_p : Int) -> Option[Int64] { Some(112L) }), "PID reused: not signalled")
+  r6_assert(pending_spawn_stop_verified(5000, Some(111L), 10, 10, probe_ok, fn(_p : Int) -> Option[Int64] { Some(111L) }), "same process: signalled")
+  r6_assert(!pending_spawn_stop_verified(10, Some(111L), 10, 10, probe_ok, fn(_p : Int) -> Option[Int64] { Some(111L) }), "never our own PID")
+  // Handover that stops short: thawed, freeze lifted, one end.
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  bridge.phase = SessionsHostPhase::HandoverCollecting
+  bridge.handover_freezing = true
+  bridge.ho_frozen_procs = [host.proc_n]
+  bridge.ho_encoded_json = Some("{}")
+  match bridge.unwind_handover("handover.json exceeds 256 MiB limit") {
+    HandoverResult::FailedRetire(m) => r6_assert(m.contains("256 MiB"), m)
+    _ => panic("a launcher handover that cannot be written retires")
+  }
+  r6_assert(r6_count(wire.lines, "\"thaw\":" + host.proc_n.to_string()) == 1, "frozen process thawed")
+  r6_assert(!bridge.handover_freezing && bridge.ho_encoded_json is None, "freeze lifted, nothing kept to write")
+  r6_assert(
+    match bridge.phase {
+      SessionsHostPhase::Stopped => true
+      _ => false
+    },
+    "FailedRetire is Stopped, never Ready first",
+  )
+  let fr = resolve_handover_result_outcome(HandoverResult::FailedRetire("x"))
+  r6_assert(fr.should_stop && fr.handover_failed && !fr.handover_stopping, "FailedRetire stops as a failed handover (runners kept)")
+  bridge.handover_freezing = true
+  bridge.ho_retiring = false
+  bridge.ho_frozen_procs = [host.proc_n]
+  match bridge.unwind_handover("actor snapshot failed") {
+    HandoverResult::AbortedKeepServing(_) => ()
+    _ => panic("not retiring: serve on")
+  }
+  r6_assert(
+    match bridge.phase {
+      SessionsHostPhase::Ready => true
+      _ => false
+    } &&
+    !bridge.shutting_down,
+    "AbortedKeepServing is Ready and serving",
+  )
+  let ks = resolve_handover_result_outcome(HandoverResult::AbortedKeepServing("x"))
+  r6_assert(!ks.should_stop && !ks.handover_failed && ks.carry_failed_msg is None, "serving on: nothing stopped or reported failed")
+  r6_assert(station_sessions_host::HANDOVER_MAX_BYTES == 268435456L, "256 MiB cap")
+  // Whole fileGet: inline up to 4 MiB of rest, one 256 KiB chunk beyond (never the whole file in memory).
+  r6_assert(whole_file_get_inline(WHOLE_INLINE_MAX_BYTES, 0L), "4 MiB inline")
+  r6_assert(!whole_file_get_inline(WHOLE_INLINE_MAX_BYTES + 1L, 0L), "over 4 MiB chunked")
+  r6_assert(whole_file_get_inline(1073741824L, 1073741824L - 100L), "a small rest of a big file inline")
+  r6_assert(!whole_file_get_inline(100L, 200L), "offset past the end is not inline")
+  let mut asked_most = 0L
+  match read_local_file_get_chunk_with(fn(off : Int64, max_len : Int64) -> Result[(Int64, Bytes), String] {
+    if max_len > asked_most {
+      asked_most = max_len
+    }
+    let size = 1073741824L
+    let want = if size - off > max_len { max_len } else { size - off }
+    Ok((size, Bytes::new(want.to_int())))
+  }, 0L) {
+    Ok(j) => {
+      r6_assert(sh_json_i64(j, "size") == 1073741824L && !sh_json_bool(j, "eof") && !sh_json_bool(j, "whole"), "one chunk of a 1 GiB file, not whole")
+    }
+    Err(e) => panic(e)
+  }
+  r6_assert(asked_most == SESSIONS_REMOTE_FILE_CHUNK, "read at most one 256 KiB chunk")
+}

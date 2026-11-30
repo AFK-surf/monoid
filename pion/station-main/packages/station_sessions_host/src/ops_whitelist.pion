@@ -16,9 +16,10 @@ pub fn outbound_actor_envelopes() -> Array[String] {
   ]
 }
 
-/// Worker -> Host: 8 Agents stdout frame keys.
+/// Worker -> Host: 9 Agents stdout frame keys.
 pub fn outbound_agent_frames() -> Array[String] {
   [
+    "attached",
     "closed",
     "ended",
     "exit",

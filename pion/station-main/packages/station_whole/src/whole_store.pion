@@ -81,26 +81,27 @@ fn parse_str_array_field(obj : base_codec::Json, key : String) -> Array[String] 
   out
 }
 
-fn kept_send_to_json(ks : station_api::KeptSend) -> base_codec::Json {
-  let hdrs : Array[base_codec::Json] = []
+pub fn kept_send_to_json(ks : station_api::KeptSend) -> base_codec::Json {
+  // Emit Node-compatible `KeptSend` shape (`station/src/api/admin.ts:140`):
+  // `{ viewer, thread, key, at, status, headers: { ... }, body, workspace? }`
+  // so `handover.json` `keptSends` round-trips symmetrically between Node and Pion.
+  let hdr_entries : Array[(String, base_codec::Json)] = []
   for i in 0..<ks.headers.length() {
-    hdrs.push(
-      base_codec::json_arr([
-        base_codec::json_str(ks.headers[i].name),
-        base_codec::json_str(ks.headers[i].value),
-      ]),
-    )
+    hdr_entries.push((ks.headers[i].name, base_codec::json_str(ks.headers[i].value)))
   }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("viewer", base_codec::json_str(ks.viewer)),
-    ("workspace", base_codec::json_str(ks.workspace)),
     ("thread", base_codec::json_int(ks.thread)),
     ("key", base_codec::json_str(ks.key)),
-    ("atMs", base_codec::json_int64(ks.at_ms)),
+    ("at", base_codec::json_int64(ks.at_ms)),
     ("status", base_codec::json_int(ks.status)),
-    ("headers", base_codec::json_arr(hdrs)),
-    ("bodyB64", base_codec::json_str(ks.body_b64)),
-  ])
+    ("headers", base_codec::json_obj(hdr_entries)),
+    ("body", base_codec::json_str(ks.body_b64)),
+  ]
+  if ks.workspace.length() > 0 {
+    fields.push(("workspace", base_codec::json_str(ks.workspace)))
+  }
+  base_codec::json_obj(fields)
 }
 
 /// Read and parse `<data_dir>/projects-info.json` strictly:
@@ -129,7 +130,7 @@ pub fn read_projects_info_map(
   }
 }
 
-fn kept_send_from_json(v : base_codec::Json) -> Result[station_api::KeptSend, String] {
+pub fn kept_send_from_json(v : base_codec::Json) -> Result[station_api::KeptSend, String] {
   let viewer = match json_opt_str(v, "viewer") {
     Some(s) => s
     None => return Err("missing keptSend viewer")
@@ -146,21 +147,36 @@ fn kept_send_from_json(v : base_codec::Json) -> Result[station_api::KeptSend, St
     Some(s) => s
     None => return Err("missing keptSend key")
   }
-  let at_ms = match json_opt_i64(v, "atMs") {
+  let at_ms = match json_opt_i64(v, "at") {
     Some(t) => t
-    None => 0L
+    None => match json_opt_i64(v, "atMs") {
+      Some(t) => t
+      None => 0L
+    }
   }
   let status = match json_opt_int(v, "status") {
     Some(st) => st
     None => 200
   }
-  let body_b64 = match json_opt_str(v, "bodyB64") {
+  let body_b64 = match json_opt_str(v, "body") {
     Some(s) => s
-    None => ""
+    None => match json_opt_str(v, "bodyB64") {
+      Some(s) => s
+      None => ""
+    }
   }
   let headers : Array[http1::Header] = []
   match base_codec::json_get(v, "headers") {
     None => ()
+    Some(base_codec::Json::Obj(entries)) => {
+      for i in 0..<entries.length() {
+        let (n, hv) = entries[i]
+        match hv {
+          base_codec::Json::Str(hdr_val) => headers.push(http1::Header::{ name: n, value: hdr_val })
+          _ => return Err("malformed non-string keptSend header " + n)
+        }
+      }
+    }
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
         match items[i] {
@@ -179,7 +195,7 @@ fn kept_send_from_json(v : base_codec::Json) -> Result[station_api::KeptSend, St
         }
       }
     }
-    Some(_) => return Err("invalid non-array keptSend headers")
+    Some(_) => return Err("invalid keptSend headers")
   }
   Ok(station_api::KeptSend::{
     viewer: viewer,
