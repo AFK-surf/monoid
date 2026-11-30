@@ -3419,3 +3419,280 @@ test "r8_p1_3_top_level_settings_with_device_fails_closed" {
   check_bad(bad_per_ws, "per-ws")
   check_bad(bad_legacy_single, "legacy-single")
 }
+
+test "r9_p1_3_grant_with_device_removing_chain_stops_stale_running_task_and_keeps_valid_device_task" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 121, rc.lock_crypto)
+  let dev_b = make_key(122)
+  let dev_b_base = make_key(222)
+  person_append(
+    lin,
+    "device",
+    form::Json::Obj([
+      ("key", form::Json::Str(dev_b.id)),
+      ("id", form::Json::Str(dev_b_base.pub_hex)),
+      ("label", form::Json::Str("second")),
+    ]),
+    lin.first,
+    rc.lock_crypto,
+  )
+  let ws = "ws-r9-p1-3"
+  let rig_id = hex_repeat("3a", 32)
+  let station = hex_repeat("3b", 32)
+  let now_s = 1796004000L
+  let now_ms = now_s * 1000L
+  let stopped : Array[String] = []
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { true },
+    stop: fn(_w : String, _st : String, s : String) -> Unit { stopped.push(s) },
+    running: fn() -> Array[RunningChat] {
+      [
+        RunningChat::{ workspace: ws, station: station, session: "sess-a" },
+        RunningChat::{ workspace: ws, station: station, session: "sess-b" },
+      ]
+    },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let ga = sign_rig_stmt(Kind::Grant, make_grant_body("lin", ws, rig_id, station, "sess-a", "req-a", t, now_s, now_s + 600L, None), lin.first)
+  let gb = sign_rig_stmt(Kind::Grant, make_grant_body("lin", ws, rig_id, station, "sess-b", "req-b", t, now_s, now_s + 600L, None), dev_b)
+  assert_true(g.grant(ws, station, ga, Some(lin.chain)) is Ok(_), "grant A")
+  assert_true(g.grant(ws, station, gb, None) is Ok(_), "grant B")
+
+  // Remove device B from personal lock, then deliver the updated chain via a new `rig.grant` signed by device A
+  person_append(lin, "device.remove", form::Json::Obj([("key", form::Json::Str(dev_b.id))]), lin.first, rc.lock_crypto)
+  let gc = sign_rig_stmt(Kind::Grant, make_grant_body("lin", ws, rig_id, station, "sess-c", "req-c", t, now_s, now_s + 600L, None), lin.first)
+  assert_true(g.grant(ws, station, gc, Some(lin.chain)) is Ok(_), "grant C with updated chain")
+
+  // sess-b (signed by removed device B) MUST have been stopped; sess-a (signed by valid device A) MUST NOT be stopped!
+  let mut stopped_b = false
+  let mut stopped_a = false
+  let mut i = 0
+  while i < stopped.length() {
+    if stopped[i] == "sess-b" { stopped_b = true }
+    if stopped[i] == "sess-a" { stopped_a = true }
+    i = i + 1
+  }
+  assert_true(stopped_b, "grant() carrying device-removing chain MUST stop running task of removed device (sess-b)")
+  assert_true(!stopped_a, "valid device A running task (sess-a) MUST NOT be stopped")
+}
+
+test "r9_p1_4_device_remove_is_atomic_and_propagates_write_error" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 123, rc.lock_crypto)
+  let ws = "ws-r9-p1-4"
+  let rig_id = hex_repeat("3c", 32)
+  let station = hex_repeat("3d", 32)
+  let now_s = 1796004100L
+  let now_ms = now_s * 1000L
+  let writes : Array[Int] = [0]
+  let fail_on_write : Array[Int] = [-1]
+  let saved : Array[Option[String]] = [None]
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(s : String) -> Result[Unit, String] {
+      writes[0] = writes[0] + 1
+      if fail_on_write[0] > 0 && writes[0] >= fail_on_write[0] {
+        return Err("ENOSPC")
+      }
+      saved[0] = Some(s)
+      Ok(())
+    },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  let cam_id = "0123456789abcdef"
+  let attach_at = fn(at : Int64, removed : Bool) -> form::Json {
+    sign_rig_stmt(
+      Kind::Device,
+      form::Json::Obj([
+        ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+        ("sub", form::Json::Str("lin")), ("removed", form::Json::Bool(removed)), ("at", form::Json::Num(at.to_double())),
+        ("device", form::Json::Obj([
+          ("id", form::Json::Str(cam_id)), ("name", form::Json::Str("cam")),
+          ("kind", form::Json::Str("tcp")), ("target", form::Json::Str("192.168.1.20:554")),
+        ])),
+      ]),
+      lin.first,
+    )
+  }
+  assert_true(g.device(ws, attach_at(now_s, false), Some(lin.chain)) is Ok(_), "attach cam")
+  let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600L }
+  let dg1 = sign_rig_stmt(Kind::Grant, make_grant_body("lin", ws, rig_id, station, "sess-1", "req-dg1", t, now_s, now_s + 600L, Some(cam_id)), lin.first)
+  let dg2 = sign_rig_stmt(Kind::Grant, make_grant_body("lin", ws, rig_id, station, "sess-2", "req-dg2", t, now_s, now_s + 600L, Some(cam_id)), lin.first)
+  assert_true(g.grant(ws, station, dg1, None) is Ok(_), "dg1")
+  assert_true(g.grant(ws, station, dg2, None) is Ok(_), "dg2")
+
+  // Removing cam with 2 active device grants MUST perform EXACTLY ONE atomic write (not 3 separate saves!)
+  let writes_before = writes[0]
+  assert_true(g.device(ws, attach_at(now_s + 1L, true), None) is Ok(_), "remove cam")
+  let writes_delta = writes[0] - writes_before
+  assert_int_eq(writes_delta, 1, "device(removed=true) MUST persist device removal + all grant tombstones in ONE atomic save")
+  let snap = match saved[0] { Some(s) => s, None => panic("missing snap") }
+  assert_true(snap.contains("req-dg1") && snap.contains("req-dg2") && snap.contains("\"scopedReleased\""), "atomic save must include scopedReleased tombstones")
+
+  // Re-attach at now_s + 2 and test write failure on removal -> MUST return Err(IoError)!
+  assert_true(g.device(ws, attach_at(now_s + 2L, false), None) is Ok(_), "reattach cam")
+  fail_on_write[0] = writes[0] + 1
+  match g.device(ws, attach_at(now_s + 3L, true), None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::IoError), "write failure on device remove MUST return IoError")
+    Ok(_) => panic("write failure on device remove MUST NOT return Ok")
+  }
+}
+
+test "r9_p1_5_removed_device_rejects_older_and_same_at_reattach_allows_newer_at" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 124, rc.lock_crypto)
+  let ws = "ws-r9-p1-5"
+  let rig_id = hex_repeat("3e", 32)
+  let now_s = 1796004200L
+  let now_ms = now_s * 1000L
+  let saved : Array[Option[String]] = [None]
+  let make_g = fn(init : Option[String]) -> RigGrants {
+    RigGrants::new(GrantsDeps::{
+      read_text: fn() -> Option[String] { init },
+      write_text: fn(s : String) -> Result[Unit, String] { saved[0] = Some(s); Ok(()) },
+      now_ms: fn() -> Int64 { now_ms },
+      self_for: fn(w : String) -> Option[RigWs] {
+        if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+      },
+      workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+      busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+      stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+      running: fn() -> Array[RunningChat] { [] },
+      ended: fn(_e : Ended) -> Unit {},
+      cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+      changed: fn(_w : String) -> Unit {},
+      held: false,
+      crypto: rc,
+    })
+  }
+  let g = make_g(None)
+  let cam_id = "0123456789abcdef"
+  let stmt = fn(at : Int64, removed : Bool) -> form::Json {
+    sign_rig_stmt(
+      Kind::Device,
+      form::Json::Obj([
+        ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+        ("sub", form::Json::Str("lin")), ("removed", form::Json::Bool(removed)), ("at", form::Json::Num(at.to_double())),
+        ("device", form::Json::Obj([
+          ("id", form::Json::Str(cam_id)), ("name", form::Json::Str("cam")),
+          ("kind", form::Json::Str("tcp")), ("target", form::Json::Str("192.168.1.20:554")),
+        ])),
+      ]),
+      lin.first,
+    )
+  }
+  assert_true(g.device(ws, stmt(100L, false), Some(lin.chain)) is Ok(_), "attach at=100")
+  assert_true(g.device(ws, stmt(100L, true), None) is Ok(_), "remove at=100")
+  match g.device(ws, stmt(90L, false), None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleDevice), "reattach at=90 MUST fail StaleDevice")
+    Ok(_) => panic("reattach at=90 after remove at=100 MUST NOT succeed")
+  }
+  match g.device(ws, stmt(100L, false), None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleDevice), "reattach at=100 MUST fail StaleDevice")
+    Ok(_) => panic("reattach at=100 after remove at=100 MUST NOT succeed")
+  }
+  // Reload from disk -> floor MUST persist!
+  let reloaded = make_g(saved[0])
+  match reloaded.device(ws, stmt(100L, false), None) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleDevice), "reloaded reattach at=100 MUST fail StaleDevice")
+    Ok(_) => panic("reloaded reattach at=100 MUST NOT succeed")
+  }
+  assert_true(reloaded.device(ws, stmt(101L, false), None) is Ok(_), "reattach at=101 MUST succeed")
+}
+
+test "r9_p1_2_legacy_node_snapshot_without_ws_persons_preserves_seq_floor_after_device_removal" {
+  let rc = default_rig_crypto()
+  let lin = make_person("lin", 125, rc.lock_crypto)
+  let dev_b = make_key(126)
+  let dev_b_base = make_key(226)
+  person_append(
+    lin,
+    "device",
+    form::Json::Obj([
+      ("key", form::Json::Str(dev_b.id)),
+      ("id", form::Json::Str(dev_b_base.pub_hex)),
+      ("label", form::Json::Str("second")),
+    ]),
+    lin.first,
+    rc.lock_crypto,
+  )
+  let ws = "ws-r9-p1-2"
+  let rig_id = hex_repeat("3f", 32)
+  let now_s = 1796004300L
+  let now_ms = now_s * 1000L
+  let close_b_10 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(false)),
+      ("seq", form::Json::Num(10.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+    dev_b,
+  )
+  // Legacy Node snapshot: NO `wsPersons`, NO `settingsFloors`!
+  let legacy_node_json = form::json_stringify(form::Json::Obj([
+    ("chains", form::Json::Obj([(lin.genesis, form::Json::Arr(lin.chain))])),
+    ("settings", form::Json::Obj([(ws, close_b_10)])),
+    ("adds", form::Json::Obj([])),
+    ("grants", form::Json::Obj([])),
+    ("revoked", form::Json::Obj([])),
+    ("devices", form::Json::Obj([])),
+    ("deviceSettings", form::Json::Obj([])),
+  ]))
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { Some(legacy_node_json) },
+    write_text: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { now_ms },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "lin", person: lin.genesis }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "lin", person: lin.genesis }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: false,
+    crypto: rc,
+  })
+  // Remove device B from personal lock, then attempt to replay device A's older open=true (seq=5)!
+  person_append(lin, "device.remove", form::Json::Obj([("key", form::Json::Str(dev_b.id))]), lin.first, rc.lock_crypto)
+  let replay_a_5 = sign_rig_stmt(
+    Kind::Settings,
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("rig", form::Json::Str(rig_id)),
+      ("sub", form::Json::Str("lin")), ("open", form::Json::Bool(true)),
+      ("seq", form::Json::Num(5.0)), ("at", form::Json::Num(now_s.to_double())),
+    ]),
+    lin.first,
+  )
+  match g.settings(ws, replay_a_5, Some(lin.chain)) {
+    Err(r) => assert_true(refusal_code_eq(r.code, RefusalCode::StaleSettings), "legacy snapshot without wsPersons MUST still preserve seq=10 floor after device B removal")
+    Ok(_) => panic("legacy snapshot without wsPersons MUST NOT allow replaying A open=true seq=5")
+  }
+}

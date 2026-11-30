@@ -181,6 +181,8 @@ struct KeptState {
   settings_floors : form::OrderedMap[form::OrderedMap[Int64]]
   /// Monotonic anti-replay `seq` floor per `(ws, person, device)` for device settings.
   device_settings_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
+  /// Monotonic anti-replay `at` floor per `(ws, person, device)` for removed devices (reattach requires `at > floor`).
+  device_floors : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]
 }
 
 fn empty_kept() -> KeptState {
@@ -197,6 +199,53 @@ fn empty_kept() -> KeptState {
     ws_persons: form::OrderedMap::new(),
     settings_floors: form::OrderedMap::new(),
     device_settings_floors: form::OrderedMap::new(),
+    device_floors: form::OrderedMap::new(),
+  }
+}
+
+fn record_device_floor(k : KeptState, ws : String, person : String, dev_id : String, at : Int64) -> Unit {
+  if person.length() == 0 || dev_id.length() == 0 || at <= 0.to_int64() {
+    return
+  }
+  let ws_m = match k.device_floors.get(ws) {
+    Some(m) => m
+    None => {
+      let m : form::OrderedMap[form::OrderedMap[Int64]] = form::OrderedMap::new()
+      k.device_floors.set(ws, m)
+      m
+    }
+  }
+  let p_m = match ws_m.get(person) {
+    Some(m) => m
+    None => {
+      let m : form::OrderedMap[Int64] = form::OrderedMap::new()
+      ws_m.set(person, m)
+      m
+    }
+  }
+  let prev = match p_m.get(dev_id) {
+    Some(p) => p
+    None => 0.to_int64()
+  }
+  if at > prev {
+    p_m.set(dev_id, at)
+  }
+}
+
+fn get_device_floor(k : KeptState, ws : String, person : String, dev_id : String) -> Int64 {
+  match k.device_floors.get(ws) {
+    Some(ws_m) => {
+      match ws_m.get(person) {
+        Some(p_m) => {
+          match p_m.get(dev_id) {
+            Some(v) => v
+            None => 0.to_int64()
+          }
+        }
+        None => 0.to_int64()
+      }
+    }
+    None => 0.to_int64()
   }
 }
 
@@ -558,6 +607,34 @@ fn serialize_kept(k : KeptState) -> String {
     dsfwi = dsfwi + 1
   }
 
+  let dev_floors_entries : Array[(String, form::Json)] = []
+  let dfw_items = k.device_floors.entries()
+  let mut dfwi = 0
+  while dfwi < dfw_items.length() {
+    let ws_name = dfw_items[dfwi].0
+    let p_items = dfw_items[dfwi].1.entries()
+    let p_objs : Array[(String, form::Json)] = []
+    let mut pi = 0
+    while pi < p_items.length() {
+      let p_name = p_items[pi].0
+      let d_items = p_items[pi].1.entries()
+      let d_objs : Array[(String, form::Json)] = []
+      let mut di2 = 0
+      while di2 < d_items.length() {
+        d_objs.push((d_items[di2].0, form::Json::Num(d_items[di2].1.to_double())))
+        di2 = di2 + 1
+      }
+      if d_objs.length() > 0 {
+        p_objs.push((p_name, form::Json::Obj(d_objs)))
+      }
+      pi = pi + 1
+    }
+    if p_objs.length() > 0 {
+      dev_floors_entries.push((ws_name, form::Json::Obj(p_objs)))
+    }
+    dfwi = dfwi + 1
+  }
+
   form::json_stringify(form::Json::Obj([
     ("v", form::Json::Num(2.0)),
     ("chains", form::Json::Obj(chain_entries)),
@@ -574,6 +651,7 @@ fn serialize_kept(k : KeptState) -> String {
     ("wsPersons", form::Json::Obj(ws_persons_entries)),
     ("settingsFloors", form::Json::Obj(settings_floors_entries)),
     ("deviceSettingsFloors", form::Json::Obj(dev_settings_floors_entries)),
+    ("deviceFloors", form::Json::Obj(dev_floors_entries)),
   ]))
 }
 
@@ -1101,6 +1179,44 @@ fn parse_kept(raw : form::Json, lc : lock::Crypto) -> KeptState {
     }
     _ => ()
   }
+  // deviceFloors (ws -> person -> dev_id -> max_removed_at)
+  match form::json_obj_get(root, "deviceFloors") {
+    Some(form::Json::Obj(ws_list)) => {
+      let mut wi = 0
+      while wi < ws_list.length() {
+        let ws_name = ws_list[wi].0
+        match ws_list[wi].1 {
+          form::Json::Obj(pmap) => {
+            let mut pi = 0
+            while pi < pmap.length() {
+              let p_name = pmap[pi].0
+              match pmap[pi].1 {
+                form::Json::Obj(dmap) => {
+                  let mut di = 0
+                  while di < dmap.length() {
+                    match dmap[di].1 {
+                      form::Json::Num(n) => {
+                        if n >= 0.0 && n <= max_safe_double && n.to_int64().to_double() == n {
+                          record_device_floor(out, ws_name, p_name, dmap[di].0, n.to_int64())
+                        }
+                      }
+                      _ => ()
+                    }
+                    di = di + 1
+                  }
+                }
+                _ => ()
+              }
+              pi = pi + 1
+            }
+          }
+          _ => ()
+        }
+        wi = wi + 1
+      }
+    }
+    _ => ()
+  }
   out
 }
 
@@ -1481,6 +1597,30 @@ fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, Stri
             }
             Some(_) => return Err("corrupt rig grants field `deviceSettingsFloors`: expected JSON object")
           }
+          match form::json_obj_get(root, "deviceFloors") {
+            None => ()
+            Some(form::Json::Obj(ws_list)) => {
+              let mut wi = 0
+              while wi < ws_list.length() {
+                let ws_name = ws_list[wi].0
+                match ws_list[wi].1 {
+                  form::Json::Obj(pmap) => {
+                    let mut pi = 0
+                    while pi < pmap.length() {
+                      match validate_nonneg_int_map("deviceFloors." + ws_name + "." + pmap[pi].0, pmap[pi].1) {
+                        Ok(_) => ()
+                        Err(e) => return Err(e)
+                      }
+                      pi = pi + 1
+                    }
+                  }
+                  _ => return Err("corrupt rig grants field `deviceFloors." + ws_name + "`: expected JSON object")
+                }
+                wi = wi + 1
+              }
+            }
+            Some(_) => return Err("corrupt rig grants field `deviceFloors`: expected JSON object")
+          }
           Ok(parse_kept(v, lc))
         }
         _ => Err("rig grants root must be a JSON object")
@@ -1658,6 +1798,28 @@ fn merge_kept_states(
   }
   merge_dev_settings_floors_from(can.device_settings_floors)
   merge_dev_settings_floors_from(leg.device_settings_floors)
+  let merge_dev_floors_from = fn(src : form::OrderedMap[form::OrderedMap[form::OrderedMap[Int64]]]) -> Unit {
+    let ws_items = src.entries()
+    let mut wi = 0
+    while wi < ws_items.length() {
+      let ws = ws_items[wi].0
+      let ps = ws_items[wi].1.entries()
+      let mut pi = 0
+      while pi < ps.length() {
+        let p = ps[pi].0
+        let ds = ps[pi].1.entries()
+        let mut di = 0
+        while di < ds.length() {
+          record_device_floor(out, ws, p, ds[di].0, ds[di].1)
+          di = di + 1
+        }
+        pi = pi + 1
+      }
+      wi = wi + 1
+    }
+  }
+  merge_dev_floors_from(can.device_floors)
+  merge_dev_floors_from(leg.device_floors)
 
   // 3. Active grants: STRICT INTERSECTION (present in BOTH files with identical signing key & body,
   //    minus `revoked_global ∪ revoked_by_ws ∪ released_by_ws`). Zero dependence on whole-file mtime!
@@ -2101,6 +2263,41 @@ fn RigGrants::take_text(self : RigGrants, text : Option[String]) -> Bool {
       match parse_kept_strict(t, self.deps.crypto.lock_crypto) {
         Ok(parsed) => {
           self.kept = parsed
+          // Seed anti-replay settings floors on initial load for legacy snapshots lacking `settingsFloors`/`wsPersons`.
+          let s_entries = self.kept.settings.entries()
+          let mut si = 0
+          while si < s_entries.length() {
+            let (ws_k, pair) = s_entries[si]
+            match (self.deps.self_for)(ws_k) {
+              Some(self_ws) => {
+                if pair.0.body.sub == self_ws.owner && self.person_has_key(self_ws, pair.0.sig.key) {
+                  record_settings_floor(self.kept, ws_k, self_ws.person, pair.0.body.seq)
+                }
+              }
+              None => ()
+            }
+            si = si + 1
+          }
+          let ds_entries = self.kept.device_settings.entries()
+          let mut dsi = 0
+          while dsi < ds_entries.length() {
+            let (ws_k, dmap) = ds_entries[dsi]
+            match (self.deps.self_for)(ws_k) {
+              Some(self_ws) => {
+                let d_items = dmap.entries()
+                let mut di = 0
+                while di < d_items.length() {
+                  let (dev_id, pair) = d_items[di]
+                  if pair.0.body.sub == self_ws.owner && self.person_has_key(self_ws, pair.0.sig.key) {
+                    record_device_settings_floor(self.kept, ws_k, self_ws.person, dev_id, pair.0.body.seq)
+                  }
+                  di = di + 1
+                }
+              }
+              None => ()
+            }
+            dsi = dsi + 1
+          }
           true
         }
         Err(_) => {
@@ -2265,6 +2462,12 @@ pub fn RigGrants::take_chain(
   let prev_chain = self.kept.chains.get(self_ws.person)
   self.kept.chains.set(self_ws.person, brought)
   self.folded_person_cache.clear()
+  if self.has_stale_person_records(workspace) {
+    match self.purge_stale_workspace_records(workspace) {
+      Ok(_) => return Ok(())
+      Err(e) => return Err(e)
+    }
+  }
   match self.save() {
     Ok(_) => Ok(())
     Err(e) => {
@@ -2742,6 +2945,16 @@ pub fn RigGrants::device(
       m
     }
   }
+  let dev_floor = get_device_floor(self.kept, workspace, self_ws.person, id)
+  if b.removed {
+    if dev_floor > 0.to_int64() && b.at < dev_floor {
+      return Err(refusal_err(RefusalCode::StaleDevice, "older than what this rig has of the device"))
+    }
+  } else {
+    if dev_floor > 0.to_int64() && b.at <= dev_floor {
+      return Err(refusal_err(RefusalCode::StaleDevice, "older than what this rig has of the device"))
+    }
+  }
   match ws_devs.get(id) {
     Some((had, _)) => {
       if b.at < had.body.at {
@@ -2752,11 +2965,24 @@ pub fn RigGrants::device(
   }
   if b.removed {
     ws_devs.remove(id)
+    if ws_devs.length() == 0 {
+      self.kept.devices.remove(workspace)
+    }
     match self.kept.device_settings.get(workspace) {
-      Some(m) => m.remove(id)
+      Some(m) => {
+        match m.get(id) {
+          Some((ds, _)) => record_device_settings_floor(self.kept, workspace, self_ws.person, id, ds.body.seq)
+          None => ()
+        }
+        m.remove(id)
+        if m.length() == 0 {
+          self.kept.device_settings.remove(workspace)
+        }
+      }
       None => ()
     }
-    let save_res = self.save()
+    record_device_floor(self.kept, workspace, self_ws.person, id, b.at)
+    let removed_grants : Array[LiveGrant] = []
     match self.kept.grants.get(workspace) {
       Some(ws_grants) => {
         let all_grants = ws_grants.entries()
@@ -2764,20 +2990,46 @@ pub fn RigGrants::device(
         while i < all_grants.length() {
           let (req_id, live) = all_grants[i]
           match live.signed.body.device {
-            Some(d) => {
-              if d == id {
-                let _ = self.end_grant(workspace, req_id, live, EndedWhy::Removed)
+            Some(d) if d == id => {
+              ws_grants.remove(req_id)
+              let rel_bucket = get_or_make_rel_bucket(self.kept, workspace)
+              let prev_exp = match rel_bucket.get(live.signed.body.request) {
+                Some(p) => p
+                None => 0.to_int64()
               }
+              if live.signed.body.exp > prev_exp {
+                rel_bucket.set(live.signed.body.request, live.signed.body.exp)
+              }
+              removed_grants.push(live)
             }
-            None => ()
+            _ => ()
           }
           i = i + 1
+        }
+        if ws_grants.length() == 0 {
+          self.kept.grants.remove(workspace)
         }
       }
       None => ()
     }
+    // Single atomic persistence transaction for device removal + device_settings removal + floors + grant tombstones.
+    let save_res = self.save()
     (self.deps.cut)(workspace, id, None, None)
+    let mut ri = 0
+    while ri < removed_grants.length() {
+      let gb = removed_grants[ri].signed.body
+      (self.deps.ended)(Ended::{
+        workspace: workspace,
+        request: gb.request,
+        station: gb.station,
+        session: gb.session,
+        why: EndedWhy::Removed,
+        device: gb.device,
+      })
+      ri = ri + 1
+    }
     (self.deps.changed)(workspace)
+    self.look()
     return save_res
   } else {
     let prev_dev = ws_devs.get(id)
@@ -3163,16 +3415,54 @@ pub fn RigGrants::has_stale_person_records(self : RigGrants, ws : String) -> Boo
   false
 }
 
+fn RigGrants::enforce_stop_and_cut_after_purge(self : RigGrants, workspace : String, removed_devs : Array[String]) -> Unit {
+  if !self.open(workspace) {
+    let running = (self.deps.running)()
+    let mut i = 0
+    while i < running.length() {
+      let r = running[i]
+      if r.workspace == workspace && self.grant_of(workspace, r.station, r.session) is None {
+        (self.deps.stop)(workspace, r.station, r.session)
+      }
+      i = i + 1
+    }
+    let mut rdi = 0
+    while rdi < removed_devs.length() {
+      (self.deps.cut)(workspace, removed_devs[rdi], None, None)
+      rdi = rdi + 1
+    }
+    match self.kept.devices.get(workspace) {
+      Some(ws_devs) => {
+        let ids = ws_devs.keys()
+        let mut j = 0
+        while j < ids.length() {
+          if !self.device_open(workspace, ids[j]) {
+            (self.deps.cut)(workspace, ids[j], None, None)
+          }
+          j = j + 1
+        }
+      }
+      None => ()
+    }
+  }
+  (self.deps.changed)(workspace)
+}
+
 ///| Before binding `workspace` to `self_ws.person`, purge any stale non-revocation state from a prior
 ///| personal lock across ALL buckets (settings, grants, adds, devices, device_settings) so issuing a
 ///| new grant under a rotated personal lock can NEVER reactivate stale settings or grants.
-///| Always preserves monotonic `settings_floors` / `device_settings_floors` before dropping any settings!
+///| Always preserves monotonic `settings_floors` / `device_settings_floors` before dropping any settings
+///| and immediately stops/cuts any newly-unauthorized running tasks or devices!
 fn RigGrants::purge_stale_person_state(self : RigGrants, workspace : String, self_ws : RigWs) -> Unit {
-  let _ = self.purge_stale_person_state_tracked(workspace, self_ws)
+  let (changed, removed_devs) = self.purge_stale_person_state_tracked(workspace, self_ws)
+  if changed {
+    self.enforce_stop_and_cut_after_purge(workspace, removed_devs)
+  }
 }
 
-fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : String, self_ws : RigWs) -> Bool {
+fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : String, self_ws : RigWs) -> (Bool, Array[String]) {
   let mut changed = false
+  let removed_devs : Array[String] = []
   match self.kept.ws_persons.get(workspace) {
     Some(old_p) if old_p != self_ws.person => {
       match self.kept.settings.get(workspace) {
@@ -3191,13 +3481,24 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
         }
         None => ()
       }
+      match self.kept.devices.get(workspace) {
+        Some(ds) => {
+          let ks = ds.keys()
+          let mut ki = 0
+          while ki < ks.length() {
+            removed_devs.push(ks[ki])
+            ki = ki + 1
+          }
+        }
+        None => ()
+      }
       if self.kept.grants.contains(workspace) { self.kept.grants.remove(workspace); changed = true }
       if self.kept.settings.contains(workspace) { self.kept.settings.remove(workspace); changed = true }
       if self.kept.adds.contains(workspace) { self.kept.adds.remove(workspace); changed = true }
       if self.kept.devices.contains(workspace) { self.kept.devices.remove(workspace); changed = true }
       if self.kept.device_settings.contains(workspace) { self.kept.device_settings.remove(workspace); changed = true }
       self.kept.ws_persons.remove(workspace)
-      return true
+      return (true, removed_devs)
     }
     _ => ()
   }
@@ -3206,7 +3507,7 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
   match self.kept.settings.get(workspace) {
     Some((s, _)) => {
       if !self.person_has_key(self_ws, s.sig.key) {
-        if self.kept.ws_persons.get(workspace) == Some(self_ws.person) {
+        if s.body.sub == self_ws.owner {
           record_settings_floor(self.kept, workspace, self_ws.person, s.body.seq)
         }
         self.kept.settings.remove(workspace)
@@ -3249,6 +3550,7 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
         let (dev_k, dev_pair) = entries[i]
         if !self.person_has_key(self_ws, dev_pair.0.sig.key) {
           ds.remove(dev_k)
+          removed_devs.push(dev_k)
           changed = true
         }
         i = i + 1
@@ -3266,7 +3568,7 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
       while i < entries.length() {
         let (ds_k, ds_pair) = entries[i]
         if !self.person_has_key(self_ws, ds_pair.0.sig.key) {
-          if self.kept.ws_persons.get(workspace) == Some(self_ws.person) {
+          if ds_pair.0.body.sub == self_ws.owner {
             record_device_settings_floor(self.kept, workspace, self_ws.person, ds_k, ds_pair.0.body.seq)
           }
           dss.remove(ds_k)
@@ -3280,13 +3582,13 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
     }
     None => ()
   }
-  changed
+  (changed, removed_devs)
 }
 
 ///| Selectively purge stale-key records for `ws`: if the workspace's bound personal lock rotated
 ///| (`wsPersons[ws] != self_ws.person`), performs a full `clear_workspace(ws)`; if only a single
 ///| device left the SAME personal lock, removes only that device's stale records while preserving
-///| other valid devices' grants and settings seq floors, stops newly-unauthorized tasks, and persists.
+///| other valid devices' grants and settings seq floors, persists, and stops/cuts newly-unauthorized tasks.
 pub fn RigGrants::purge_stale_workspace_records(self : RigGrants, ws : String) -> Result[Bool, Refusal] {
   let self_ws = match (self.deps.self_for)(ws) {
     Some(s) => s
@@ -3299,35 +3601,12 @@ pub fn RigGrants::purge_stale_workspace_records(self : RigGrants, ws : String) -
   if self.held_flag {
     return Err(refusal_err(RefusalCode::IoError, "rig grants held pending handover"))
   }
-  let changed = self.purge_stale_person_state_tracked(ws, self_ws)
+  let (changed, removed_devs) = self.purge_stale_person_state_tracked(ws, self_ws)
   if !changed {
     return Ok(false)
   }
-  if !self.open(ws) {
-    let running = (self.deps.running)()
-    let mut i = 0
-    while i < running.length() {
-      let r = running[i]
-      if r.workspace == ws && self.grant_of(ws, r.station, r.session) is None {
-        (self.deps.stop)(ws, r.station, r.session)
-      }
-      i = i + 1
-    }
-    match self.kept.devices.get(ws) {
-      Some(ws_devs) => {
-        let ids = ws_devs.keys()
-        let mut j = 0
-        while j < ids.length() {
-          if !self.device_open(ws, ids[j]) {
-            (self.deps.cut)(ws, ids[j], None, None)
-          }
-          j = j + 1
-        }
-      }
-      None => ()
-    }
-  }
   let res = self.save()
+  self.enforce_stop_and_cut_after_purge(ws, removed_devs)
   self.look()
   match res {
     Ok(_) => Ok(true)
