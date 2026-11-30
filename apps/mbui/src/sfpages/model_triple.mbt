@@ -922,6 +922,9 @@ fn triple_body_node(
   // (and never narrower than it has been while it is open: a configuration taken out, its name the widest, leaves the
   // panel as wide as it was, what is at its foot where it was)
   let names_w = fn() {
+    if sheet {
+      return 0.0
+    }
     let w = dmax(contents.names_most, triple_names_w(b, v(), combos(), all_efforts()))
     contents.names_most = w
     w
@@ -1744,7 +1747,7 @@ fn triple_body_node(
       all_of.keeps_width(
         fn() {
           let th = @ui.tree_theme()
-          ((all(), kind(), words(), side_mode(), names_w()), (all_of.words_redone(), th.text_size(Body)))
+          ((all(), kind(), words(), side_mode(), names_w(), param_w()), (all_of.words_redone(), th.text_size(Body)))
         },
         most=room_w,
       )
@@ -1953,51 +1956,73 @@ fn triple_body_node(
 }
 
 ///|
-/// How wide a model's name column is in its rows (node `v`'s words, at the system's size of words): the widest of the
-/// pick's models' names picked with how each would run after it, of what each has spent under it, and of the
-/// configurations used most's names with how each runs in its capsule, so the panel is as wide whichever is picked and
-/// whatever is typed (triple_body_node's).
+/// How wide a model's name column is in its rows (node `v`'s words, at the system's size of words): the widest of each
+/// model's picked name (with room for its check icon), each model's own name with its core-computed worst-case
+/// `usualMost` (falling back to `usualText`, or widest effort label for older cores when unrun), what each has spent
+/// under it, and each frequent combination's name with how it runs, so the panel stays one width whichever option or
+/// setting is toggled in it (triple_body_node's).
 fn triple_names_w(v : @view.View, pick : Json?, combos : Array[Json], efforts : Array[(String, String)]) -> Double {
   v.words_redone() |> ignore
   let ui = @sf.node_sp(v, @sf.theme().t.ui)
   let meta = @sf.node_sp(v, @sf.theme().t.meta)
-  let note_w = fn(s : String) { @sf.node_words_w(s, meta) }
-  // (one that says nothing of how it runs has never run here: it says how hard it thinks once that is set by hand in
-  // the panel, so the room for the widest level is its from the start, the panel as wide whatever is set in it)
+  let usual_sp = @sf.node_sp(v, @ui.tree_theme().text_size(Xs2).0)
+  let note_w = fn(s : String) { if s == "" { 0.0 } else { @sf.node_words_w(s, usual_sp) } }
+  let spent_w = fn(s : String) { if s == "" { 0.0 } else { @sf.node_words_w(s, meta) } }
+  let check_reserve = @ui.Space::px(S1_5) + @ui.Space::px(S3_5)
+  // Fallback for older cores that do not send `usualMost`: reserve the widest effort label on unrun rows with no
+  // `usualText` yet.
   let level_w = efforts.fold(init=0.0, fn(m, e) { dmax(m, note_w(e.1)) })
-  let options = items(pick, "options")
-  let usual_w = options.fold(init=0.0, fn(m, o) {
-    let said = text(Some(o), "usualText")
-    // (and one that says how hard it thinks, the one picked as it is set now: as wide as with the widest level)
-    let own = match text(field(Some(o), "usual"), "effort") {
-      "" => 0.0
-      e => note_w(effort_text(e))
-    }
-    let w = if said == "" {
-      level_w
-    } else if own > 0.0 {
-      note_w(said) - own + dmax(level_w, own)
+  let cur_id = text(pick, "option")
+  let has_borrow = triple_other_stations(pick)
+  let opts = items(pick, "options")
+  // New cores omit null `usualMost` on wire; detect them once across options so missing fields on a new core mean
+  // "nothing to show" rather than falling back to the older-core `level_w` reservation.
+  let has_usual_most = opts.iter().any(fn(o) { field(Some(o), "usualMost") is Some(_) })
+  let names = opts.fold(init=0.0, fn(m, o) {
+    let ov = Some(o)
+    let is_cur = cur_id != "" && text(ov, "model") == cur_id
+    let name_str = text(ov, "name")
+    let name_picked_w = @sf.node_words_w(name_str, ui, weight=500)
+    let row_w = if is_cur && !has_borrow {
+      // Current row hides `usualText` (triple_model_node) and cannot become non-current without borrowable models.
+      name_picked_w + check_reserve
     } else {
-      note_w(said)
+      // Current row hides its live drafted `usualText`; when borrowable models exist, reserve only its non-current `usualMost`.
+      let said = if is_cur { "" } else { text(ov, "usualText") }
+      let opt_usual_w = match field(ov, "usualMost") {
+        Some(String(most)) if most != "" =>
+          if said == "" || most == said { note_w(most) } else { dmax(note_w(most), note_w(said)) }
+        Some(String(_)) | Some(Null) => if said == "" { 0.0 } else { note_w(said) }
+        _ =>
+          if has_usual_most {
+            if said == "" { 0.0 } else { note_w(said) }
+          } else if said == "" {
+            level_w
+          } else {
+            let own = match text(field(ov, "usual"), "effort") {
+              "" => 0.0
+              e => note_w(effort_text(e))
+            }
+            if own > 0.0 { note_w(said) - own + dmax(level_w, own) } else { note_w(said) }
+          }
+      }
+      let name_w = @sf.node_words_w(name_str, ui)
+      dmax(
+        name_picked_w + check_reserve,
+        if opt_usual_w > 0.0 { name_w + @ui.Space::px(S1_5) + opt_usual_w } else { name_w },
+      )
     }
-    dmax(m, w)
+    dmax(dmax(m, row_w), spent_w(text(field(ov, "spent"), "text")))
   })
-  let names = options.fold(init=0.0, fn(m, o) {
-    let o = Some(o)
-    let name = @sf.node_words_w(text(o, "name"), ui, weight=500)
-    let name = if usual_w > 0.0 { name + @ui.Space::px(S1_5) + usual_w } else { name }
-    dmax(dmax(m, name), note_w(text(field(o, "spent"), "text")))
-  })
-  // (and the configurations used most: a name, how it runs in a capsule after it, the capsule's sides with it)
+  // (and the configurations used most: a picked name with how it runs after it)
   combos
   .fold(init=names, fn(m, x) {
     let x = Some(x)
+    let how = text(x, "text")
+    let name_w = @sf.node_words_w(text(x, "name"), ui, weight=500)
     dmax(
       m,
-      @sf.node_words_w(text(x, "name"), ui, weight=500) +
-      @ui.Space::px(S1_5) +
-      note_w(text(x, "text")) +
-      2.0 * @ui.Space::px(S2),
+      if how == "" { name_w } else { name_w + @ui.Space::px(S1_5) + note_w(how) },
     )
   })
   .ceil()
@@ -2017,6 +2042,7 @@ fn triple_chip_node(
   mark? : () -> String = fn() { "" },
   maker? : () -> String = fn() { "" },
   look? : () -> @ui.TextStyle = fn() { triple_who_name },
+  words_min_w? : (@view.View) -> Double,
 ) -> @view.View {
   @sf.action_box_node(parent, words, press, fn(b) {
     @sf.style_node(b, fn() { triple_who(hot=@sf.lit_node(b)) }, in_row=true)
@@ -2032,7 +2058,11 @@ fn triple_chip_node(
       })
     })
     |> ignore
-    @sf.words_node(b, words, look).cuts(Is(true)).min_width(Is(Some(0.0))).allow_ellipsis(Is(true)) |> ignore
+    let w_node = @sf.words_node(b, words, look).cuts(Is(true)).allow_ellipsis(Is(true))
+    match words_min_w {
+      Some(mw) => w_node.min_width(By(fn() { Some(mw(b)) })) |> ignore
+      None => w_node.min_width(Is(Some(0.0))) |> ignore
+    }
     @sf.icon_node(b, "chevron-down", triple_pick_chevron, By(fn() { @sf.theme().p.muted })) |> ignore
   })
 }
@@ -2108,12 +2138,33 @@ fn triple_foot_node(
       row.show(fn() { !flag(v(), "runtimeFixed") && items(v(), "runtimes").length() > 1 }, fn(x) {
         let head = @sf.t("web-main.model.runtime")
         let now = fn() { text(field(v(), "draft"), "runtime") }
-        triple_chip_node(x, head, fn() { @settings.runtime_label(now()) }, mark=now, fn(c) {
-          let choices = items(@signals.untracked(v), "runtimes").filter_map(fn(r) {
-            if r is String(r) { Some(@sf.choice(r, @settings.runtime_label(r), icon="runtime:" + r)) } else { None }
-          })
-          @sf.pick(head, choices, @signals.untracked(now), fn(r) { pick_save(src, station, of, { "runtime": Json::string(r) }) }, from=Node(c), search=false)
-        })
+        triple_chip_node(
+          x,
+          head,
+          fn() { @settings.runtime_label(now()) },
+          mark=now,
+          words_min_w=fn(b) {
+            if sheet {
+              0.0
+            } else {
+              b.words_redone() |> ignore
+              let meta = @sf.node_sp(b, @sf.theme().t.meta)
+              let mut mw = 0.0
+              for r in items(v(), "runtimes") {
+                if r is String(rt) {
+                  mw = dmax(mw, @sf.node_words_w(@settings.runtime_label(rt), meta, weight=500))
+                }
+              }
+              mw.ceil()
+            }
+          },
+          fn(c) {
+            let choices = items(@signals.untracked(v), "runtimes").filter_map(fn(r) {
+              if r is String(r) { Some(@sf.choice(r, @settings.runtime_label(r), icon="runtime:" + r)) } else { None }
+            })
+            @sf.pick(head, choices, @signals.untracked(now), fn(r) { pick_save(src, station, of, { "runtime": Json::string(r) }) }, from=Node(c), search=false)
+          },
+        )
         |> ignore
       })
       // which sidekick runs with the model on Devin Fusion: its name and the one picked; pressed, a level of
@@ -2214,20 +2265,34 @@ fn triple_foot_node(
       row.show(fn() { flag(v(), "claudeModeAvailable") }, fn(x) {
         let head = @sf.t("web-main.model.claudeMode")
         let now = fn() { if flag(field(v(), "draft"), "tui") { "TUI" } else { "Print" } }
-        triple_chip_node(x, head, now, fn(c) {
-          let active = @signals.untracked(now)
-          let default_tui = flag(@signals.untracked(v), "defaultTui")
-          @sf.menu([
-            Some(@sf.menu_item_of("Print", fn() { pick_save(src, station, of, { "tui": false }) }, chosen=active == "Print")),
-            Some(@sf.menu_item_of("TUI", fn() { pick_save(src, station, of, { "tui": true }) }, chosen=active == "TUI")),
-            None,
-            Some(@sf.menu_item_of(@sf.t("web-main.model.defaultTui"), fn() {
-              (src.call)("pick.defaultTui", { "tui": Json::boolean(!default_tui) }, fn(res) {
-                if res is Err(e) { toast_later(@sf.t("web-main.pick.failed", args=[("error", error_words(e))])) }
-              })
-            }, checked=default_tui)),
-          ], from=Node(c), title=head)
-        })
+        triple_chip_node(
+          x,
+          head,
+          now,
+          words_min_w=fn(b) {
+            if sheet {
+              0.0
+            } else {
+              b.words_redone() |> ignore
+              let meta = @sf.node_sp(b, @sf.theme().t.meta)
+              dmax(@sf.node_words_w("Print", meta, weight=500), @sf.node_words_w("TUI", meta, weight=500)).ceil()
+            }
+          },
+          fn(c) {
+            let active = @signals.untracked(now)
+            let default_tui = flag(@signals.untracked(v), "defaultTui")
+            @sf.menu([
+              Some(@sf.menu_item_of("Print", fn() { pick_save(src, station, of, { "tui": false }) }, chosen=active == "Print")),
+              Some(@sf.menu_item_of("TUI", fn() { pick_save(src, station, of, { "tui": true }) }, chosen=active == "TUI")),
+              None,
+              Some(@sf.menu_item_of(@sf.t("web-main.model.defaultTui"), fn() {
+                (src.call)("pick.defaultTui", { "tui": Json::boolean(!default_tui) }, fn(res) {
+                  if res is Err(e) { toast_later(@sf.t("web-main.pick.failed", args=[("error", error_words(e))])) }
+                })
+              }, checked=default_tui)),
+            ], from=Node(c), title=head)
+          },
+        )
         |> ignore
       })
       // how much context it is kept to: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
@@ -2423,6 +2488,7 @@ fn triple_sidekick_node(
                 .min_width(Is(Some(0.0)))
                 |> ignore
               },
+              keep_check=true,
               press=fn() {
                 let g = g.untracked()
                 let n = @signals.untracked(now)
@@ -2527,10 +2593,11 @@ fn triple_sidekick_groups(v : Json?) -> Array[SidekickGroup] {
 
 ///|
 /// A model's row in node `r` (the model `o()`, its id `id`): its maker's mark, its name (what it has spent under it)
-/// `names_w()` wide (the widest of the models'), how it runs picked right after its name (cut short first where the
-/// row is short), at its end the station it comes from; beside it at its end its star, lit while it is starred:
-/// pressed, starred or not (`pick.like`). Pressed, picked as the core says it runs picked (its `usual`): as it last ran
-/// here; one that never ran here, with what was set by hand in the panel since it opened, where it takes it.
+/// `names_w()` wide when unpicked (picked hides `usualText` and sizes intrinsically so check space is not doubled over
+/// `usualText`), how it runs picked right after its name (cut short first where the row is short), at its end the
+/// station it comes from; beside it at its end its star, lit while it is starred: pressed, starred or not (`pick.like`).
+/// Pressed, picked as the core says it runs picked (its `usual`): as it last ran here; one that never ran here, with
+/// what was set by hand in the panel since it opened, where it takes it.
 fn triple_model_row_node(
   r : @view.View,
   src : Source,
@@ -2598,7 +2665,14 @@ fn triple_model_row_node(
           // (all of its name in the room its column leaves it, on a second line where one is not enough: what goes with
           // the model picked beside the models takes the room its words need first)
           row.box(fn(nc) {
-            @sf.style_node(nc, fn() { triple_name_column.then(@ui.style(w=Fixed(names_w() + triple_mark_room))) }, in_row=true)
+            @sf.style_node(nc, fn() {
+              let nw = names_w()
+              if is_current() || nw <= 0.0 {
+                triple_name_column
+              } else {
+                triple_name_column.then(@ui.style(w=Fixed(nw + triple_mark_room)))
+              }
+            }, in_row=true)
             nc.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
             nc.box(fn(nl) {
               @sf.style_node(nl, fn() { triple_model_name_line })
@@ -2650,6 +2724,7 @@ fn triple_model_row_node(
             |> ignore
           })
         },
+        has_trail=fn() { field(o(), "fromStation") is Some(Object(_)) },
         active~,
         press=go,
       )
@@ -2756,7 +2831,14 @@ fn triple_combo_row_node(
         on,
         fn(row) {
           row.box(fn(nc) {
-            @sf.style_node(nc, fn() { triple_name_column.then(@ui.style(w=Fixed(names_w() + triple_mark_room))) }, in_row=true)
+            @sf.style_node(nc, fn() {
+              let nw = names_w()
+              if nw <= 0.0 {
+                triple_name_column
+              } else {
+                triple_name_column.then(@ui.style(w=Fixed(nw + triple_mark_room)))
+              }
+            }, in_row=true)
             nc.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
             nc.box(fn(nl) {
               @sf.style_node(nl, fn() { triple_model_name_line })
@@ -2786,6 +2868,7 @@ fn triple_combo_row_node(
           })
           |> ignore
         },
+        keep_check=true,
         press=go,
         able~,
       )
@@ -2908,22 +2991,29 @@ fn triple_column_head_node(parent : @view.View, words : String) -> Unit {
 ///|
 /// A row of a column (runPickerOption) in node `parent`, called `label`: as high as the screen's picker rows at least
 /// (Theme::rows pick), 4 by 10 in, its ground under the hand and while `on()`; what `body` makes in it, `trail` (a
-/// button of its own, the station a model comes from) at its end, a check after it while picked (its room kept while
-/// not beside what opened the panel, as the web's hidden check; none at all with `checks` false); `tip()` over it while
-/// it is pointed at (in `tips`); `press` done as it is pressed. Read out a button. Its node.
+/// button of its own, the station a model comes from, whose presence `has_trail` reports so an empty end box adds no
+/// trailing gap) at its end, a check after it while picked (`keep_check` reserves `triple_check_room` while unpicked so
+/// toggling selection does not change row width; none at all with `checks` false); `tip()` over it while it is pointed
+/// at (in `tips`); `press` done as it is pressed. Read out a button. Its node.
 fn triple_option_node(
   parent : @view.View,
   label : () -> String,
   on : () -> Bool,
   body : (@view.View) -> Unit,
   trail? : (@view.View) -> Unit,
+  has_trail? : () -> Bool,
   tip? : () -> String,
   tips? : @sf.TipLayer,
   checks? : Bool = true,
+  keep_check? : Bool = false,
   active? : () -> Bool = fn() { false },
   press~ : () -> Unit,
   able? : () -> Bool = fn() { true },
 ) -> @view.View {
+  let trail_shown = match has_trail {
+    Some(f) => f
+    None => fn() { trail is Some(_) }
+  }
   @sf.action_box_node(parent, label, fn(_) { press() }, disabled=fn() { !able() }, fn(b) {
     // (across its column, as wide as its words need at least: what the column needs, the panel's columns laid out by it)
     @sf.style_node(b, fn() { triple_option_look(on() || active() || @sf.lit_node(b)) })
@@ -2933,7 +3023,11 @@ fn triple_option_node(
     b.box(fn(e) {
       @sf.style_node(e, fn() { triple_end }, in_row=true)
       // (never less than what it holds: the words before it give way first)
-      e.basis(Is(None)).shrink(Is(0.0)) |> ignore
+      e
+      .basis(Is(None))
+      .shrink(Is(0.0))
+      .laid_nowhere(By(fn() { !(trail_shown() || (checks && (on() || keep_check))) }))
+      |> ignore
       match trail {
         Some(f) => f(e)
         None => ()
@@ -2942,6 +3036,8 @@ fn triple_option_node(
         e.pick(on, fn(x, checked) {
           if checked {
             @sf.icon_node(x, "check", 14.0, By(fn() { @sf.theme().p.accent_text })) |> ignore
+          } else if keep_check {
+            x.box(fn(k) { @sf.style_node(k, fn() { triple_check_room }, in_row=true) }) |> ignore
           }
         })
       }

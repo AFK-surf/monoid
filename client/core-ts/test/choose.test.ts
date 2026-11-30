@@ -2,10 +2,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
-import { Choose, frequentCombos, presetMeta, recordCombo, recordPresetUsage, resolve } from "../src/choose.ts";
+import { Choose, frequentCombos, presetMeta, recordCombo, recordPresetUsage, resolve, usualTextSpan } from "../src/choose.ts";
 import { conform } from "../src/conform.ts";
 import { Data } from "../src/data.ts";
-import { holdLanguage } from "../src/i18n.ts";
+import { current as currentLang, holdLanguage, setCurrent as setLang } from "../src/i18n.ts";
 import { Runner } from "../src/runtime.ts";
 import { Store } from "../src/store.ts";
 import { FakeHost } from "../src/testing.ts";
@@ -740,4 +740,312 @@ test("spentUntil treats 100% subscription windows with usable overage credits as
     spentUntil({ state: "ok", windows: fullWindow, credits: { hasCredits: true, unlimited: false, balance: "5 / 300" } }),
     1_800_000_000_000,
   );
+});
+
+test("usualTextSpan orders proportional Latin and mixed strings by real 11pt glyph widths", () => {
+  assert.ok(usualTextSpan("Medium") > usualTextSpan("Minimal"));
+  assert.ok(usualTextSpan("TUI · Fast") > usualTextSpan("Ultrafast"));
+  assert.ok(usualTextSpan("200K") > usualTextSpan("1.1M"));
+  assert.ok(usualTextSpan("CC / Codex · High · TUI · Fast") > usualTextSpan("Codex / CC · High · Ultrafast"));
+});
+
+test("usualMost bounds every reachable non-current usualText across save-driven runtime, effort, TUI, speed, and context toggles", () => {
+  const prevLang = currentLang();
+  try {
+    for (const lang of ["zh", "en"] as const) {
+      setLang(lang);
+      const { choose, store, setStations } = makeAllowlistRig();
+      const station = "ws1/st1";
+      const profiles = [
+        {
+          id: "agy-1", name: "a@example.test", runtime: "agy", runtimes: ["agy"],
+          models: ["claude-opus-4-6", "claude-sonnet-4-6", "gemini-3.1-pro-preview", "multi-3-model"],
+          efforts: ["low", "high"],
+          access: { kind: "subscription" }, check: { state: "ok" },
+        },
+        {
+          id: "claude-1", name: "c@example.test", runtime: "claude", runtimes: ["claude"],
+          models: ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5", "multi-3-model"],
+          efforts: ["low", "medium", "high", "max"],
+          fast: false,
+          access: { kind: "subscription" }, check: { state: "ok" },
+        },
+        {
+          id: "codex-1", name: "x@example.test", runtime: "codex", runtimes: ["codex"],
+          models: ["gpt-5.4", "multi-3-model"],
+          efforts: ["low", "medium", "high", "xhigh"],
+          fast: false,
+          access: { kind: "subscription" }, check: { state: "ok" },
+        },
+      ];
+      setStations([{ id: "st1", station, name: "Willow", online: true }]);
+      const ov = { topic: "overview" as const, station };
+      store.watch(ov, () => {});
+      store.set(ov, {
+        ok: {
+          profiles,
+          claudeTui: true,
+          contextCaps: {
+            runtimes: ["claude", "codex"],
+            least: 200_000,
+            windows: {
+              "claude-opus-4-6": 1_000_000,
+              "claude-sonnet-4-6": 1_000_000,
+              "claude-haiku-4-5": 1_000_000,
+              "multi-3-model": 1_000_000,
+            },
+          },
+        },
+      });
+      const part = { topic: "stationPart" as const, scope: "ws1", station, part: "profiles" };
+      store.watch(part, () => {});
+      store.set(part, { ok: profiles });
+
+      // History on both a non-current option (haiku) and the drafted option (opus) verifies history options stay tight.
+      choose.used(station, { model: "claude-haiku-4-5", runtime: "claude", effort: "low", fast: false, tui: false, context: null });
+      choose.used(station, { model: "claude-opus-4-6", runtime: "claude", effort: "low", fast: false, tui: false, context: null });
+      // Draft starts on agy (no context, no TUI, no Fast) for multi-runtime ["agy", "claude"].
+      choose.pickNew("ws1", { station: "st1", model: "claude-opus-4-6", runtime: "agy" });
+
+      const readPanel = (): J => {
+        const res = choose.compute({ topic: "pick", station, of: "new" });
+        assert.ok(res !== undefined && "ok" in res);
+        const shaped = conform("PickView", res.ok);
+        assert.ok("ok" in shaped, JSON.stringify(shaped));
+        return shaped.ok;
+      };
+
+      const initial = readPanel();
+      const initialMost = new Map<string, string | null>(
+        initial.options.map((opt: J) => [opt.model, opt.usualMost ?? null]),
+      );
+
+      // Starting on agy must already reserve Claude's target-runtime context (300K/500K), TUI, Fast, and effort on unrun options.
+      const sonnetMost = initialMost.get("claude-sonnet-4-6") ?? "";
+      assert.ok(sonnetMost.includes("TUI"), `${lang}: expected TUI in ${sonnetMost}`);
+      assert.ok(sonnetMost.includes("Fast"), `${lang}: expected Fast in ${sonnetMost}`);
+      assert.ok(sonnetMost.includes("300K") || sonnetMost.includes("500K"), `${lang}: expected 300K/500K in ${sonnetMost}`);
+      assert.ok(sonnetMost.includes("CC / AGY"), `${lang}: expected CC / AGY in ${sonnetMost}`);
+
+      // History-backed options (both non-current and current) stay tight: fold TUI on new chat, not Fast or 500K.
+      for (const mId of ["claude-haiku-4-5", "claude-opus-4-6"]) {
+        const hm = initialMost.get(mId) ?? "";
+        assert.ok(hm.includes("TUI"), `${lang}: expected TUI in ${mId} usualMost=${hm}`);
+        assert.ok(!hm.includes("Fast"), `${lang}: history option ${mId} should stay tight: ${hm}`);
+        assert.ok(!hm.includes("500K"), `${lang}: history option ${mId} should stay tight: ${hm}`);
+      }
+
+      // Drive the exact single-field `pick.save` path the UI uses (which populates `#hand` for unrun rows).
+      const sawSonnet = new Set<string>();
+      const patches: J[] = [
+        { runtime: "claude" },
+        { effort: "low" },
+        { effort: "medium" },
+        { effort: "high" },
+        { effort: "max" },
+        { tui: true },
+        { fast: true },
+        { context: 200_000 },
+        { context: 500_000 },
+        { tui: false },
+        { fast: false },
+        { context: null },
+        { effort: null },
+        { runtime: "agy" },
+        { effort: "high" },
+        { effort: null },
+      ];
+      for (const patch of patches) {
+        choose.save(station, "new", patch);
+        const now = readPanel();
+        for (const opt of now.options) {
+          if (opt.model === now.option) continue;
+          if (opt.model === "claude-sonnet-4-6" && typeof opt.usualText === "string") sawSonnet.add(opt.usualText);
+          const bound = initialMost.get(opt.model);
+          assert.ok(
+            usualTextSpan(opt.usualText ?? "") <= usualTextSpan(bound ?? ""),
+            `${lang} patch=${JSON.stringify(patch)} model=${opt.model}: usualText="${opt.usualText}" wider than initial usualMost="${bound}"`,
+          );
+          assert.ok(
+            usualTextSpan(opt.usualText ?? "") <= usualTextSpan(opt.usualMost ?? ""),
+            `${lang} patch=${JSON.stringify(patch)} model=${opt.model}: usualText="${opt.usualText}" wider than current usualMost="${opt.usualMost}"`,
+          );
+        }
+      }
+      // Verify `#hand` actually mutated the unrun row all the way to CC / AGY + TUI + Fast + 500K.
+      assert.ok(
+        [...sawSonnet].some((s) => s.includes("CC / AGY") && s.includes("TUI") && s.includes("Fast") && s.includes("500K")),
+        `${lang}: expected unrun sonnet usualText to reach full toggled text, saw ${JSON.stringify([...sawSonnet])}`,
+      );
+    }
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test("usualMost covers newTui with zero Claude history, Ultrafast fallback, and account narrowing", () => {
+  const prevLang = currentLang();
+  try {
+    for (const lang of ["zh", "en"] as const) {
+      setLang(lang);
+      const { choose, store, setStations } = makeAllowlistRig();
+      const station = "ws1/st1";
+      // Two Codex accounts: Pro offers Ultrafast + xhigh, Plus lacks Ultrafast and caps at high.
+      const profiles = [
+        {
+          id: "codex-pro", name: "pro@example.test", runtime: "codex", runtimes: ["codex"],
+          models: ["gpt-5.4", "gpt-5.4-mini", "gpt-5.4-hist"],
+          efforts: ["low", "medium", "high", "xhigh"],
+          fast: true,
+          access: { kind: "subscription" },
+          check: { state: "ok", plan: "Pro", codexUltrafastModels: ["gpt-5.4", "gpt-5.4-hist"], modelEfforts: { "gpt-5.4": ["low", "medium", "high", "xhigh"], "gpt-5.4-mini": ["low", "medium", "high", "xhigh"] } },
+          quota: { state: "ok", plan: "Pro", windows: [] },
+        },
+        {
+          id: "codex-plus", name: "plus@example.test", runtime: "codex", runtimes: ["codex"],
+          models: ["gpt-5.4", "gpt-5.4-mini", "gpt-5.4-hist"],
+          efforts: ["low", "medium", "high"],
+          fast: true,
+          access: { kind: "subscription" },
+          check: { state: "ok", plan: "Plus", codexUltrafastModels: [], modelEfforts: { "gpt-5.4": ["low", "medium", "high"], "gpt-5.4-mini": ["low", "medium", "high"] } },
+          quota: { state: "ok", plan: "Plus", windows: [] },
+        },
+        {
+          id: "claude-1", name: "c@example.test", runtime: "claude", runtimes: ["claude"],
+          models: ["claude-sonnet-4-6"],
+          efforts: ["low", "medium", "high", "max"],
+          fast: false,
+          access: { kind: "subscription" }, check: { state: "ok" },
+        },
+      ];
+      setStations([{ id: "st1", station, name: "Willow", online: true }]);
+      const ov = { topic: "overview" as const, station };
+      store.watch(ov, () => {});
+      store.set(ov, { ok: { profiles, claudeTui: true, modelSpeeds: true } });
+      const part = { topic: "stationPart" as const, scope: "ws1", station, part: "profiles" };
+      store.watch(part, () => {});
+      store.set(part, { ok: profiles });
+
+      // History-backed Codex option ran with Ultrafast; zero Claude history; device default TUI enabled.
+      choose.used(station, { model: "gpt-5.4-hist", runtime: "codex", effort: "high", fast: true, speed: "ultrafast", context: null });
+      choose.setDefaultTui(true);
+      choose.pickNew("ws1", { station: "st1", model: "gpt-5.4", runtime: "codex" });
+
+      const readPanel = (): J => {
+        const res = choose.compute({ topic: "pick", station, of: "new" });
+        assert.ok(res !== undefined && "ok" in res);
+        return res.ok;
+      };
+
+      const initial = readPanel();
+      assert.equal(initial.ultrafastAvailable, true);
+      const initialMost = new Map<string, string | null>(
+        initial.options.map((opt: J) => [opt.model, opt.usualMost ?? null]),
+      );
+      const sonnetMost = initialMost.get("claude-sonnet-4-6") ?? "";
+      assert.ok(sonnetMost.includes("TUI"), `${lang}: expected newTui reserved in ${sonnetMost}`);
+
+      let sawFallbackOnMini = false;
+      let sawFallbackOnHist = false;
+      let sawTuiOnSonnet = false;
+      for (const patch of [
+        { effort: "high" },
+        { speed: "ultrafast" },
+        { profile: "codex-pro" },
+        { effort: "xhigh" },
+        { speed: "standard" },
+        { profile: "codex-plus" },
+        { profile: null },
+        { speed: "fast" },
+      ]) {
+        choose.save(station, "new", patch);
+        const now = readPanel();
+        for (const opt of now.options) {
+          if (opt.model === now.option) continue;
+          const ut = opt.usualText ?? "";
+          if (opt.model === "gpt-5.4-mini" && (ut.includes("Ultrafast 不可用") || ut.includes("Ultrafast unavailable"))) sawFallbackOnMini = true;
+          if (opt.model === "gpt-5.4-hist" && (ut.includes("Ultrafast 不可用") || ut.includes("Ultrafast unavailable"))) sawFallbackOnHist = true;
+          if (opt.model === "claude-sonnet-4-6" && ut.includes("TUI")) sawTuiOnSonnet = true;
+          const bound = initialMost.get(opt.model);
+          assert.ok(
+            usualTextSpan(ut) <= usualTextSpan(bound ?? ""),
+            `${lang} patch=${JSON.stringify(patch)} model=${opt.model}: usualText="${ut}" wider than initial usualMost="${bound}"`,
+          );
+        }
+      }
+      assert.ok(sawFallbackOnMini, `${lang}: expected unrun gpt-5.4-mini to show Ultrafast fallback via #hand`);
+      assert.ok(sawFallbackOnHist, `${lang}: expected history gpt-5.4-hist to show Ultrafast fallback when narrowed to Plus`);
+      assert.ok(sawTuiOnSonnet, `${lang}: expected unrun claude-sonnet-4-6 to show newTui via #hand`);
+    }
+  } finally {
+    setLang(prevLang);
+  }
+});
+
+test("usualMost sweeps leadOption capabilities when drafted on a Devin Fusion sidekick", () => {
+  const { choose, store, setStations } = makeAllowlistRig();
+  const station = "ws1/st1";
+  const profiles = [
+    {
+      id: "devin-1", name: "d@example.test", runtime: "devin", runtimes: ["devin"],
+      models: ["claude-opus-4-6", "claude-sonnet-4-6"],
+      efforts: ["low", "high"],
+      access: { kind: "subscription" }, check: { state: "ok" },
+    },
+    {
+      id: "claude-1", name: "c@example.test", runtime: "claude", runtimes: ["claude"],
+      models: ["claude-opus-4-6", "claude-sonnet-4-6"],
+      efforts: ["low", "medium", "high", "max"],
+      fast: false,
+      access: { kind: "subscription" }, check: { state: "ok" },
+    },
+  ];
+  setStations([{ id: "st1", station, name: "Willow", online: true }]);
+  const ov = { topic: "overview" as const, station };
+  store.watch(ov, () => {});
+  store.set(ov, {
+    ok: {
+      profiles,
+      claudeTui: true,
+      contextCaps: {
+        runtimes: ["claude"],
+        least: 200_000,
+        windows: { "claude-opus-4-6": 1_000_000, "claude-sonnet-4-6": 1_000_000 },
+      },
+    },
+  });
+  const part = { topic: "stationPart" as const, scope: "ws1", station, part: "profiles" };
+  store.watch(part, () => {});
+  store.set(part, { ok: profiles });
+
+  // Draft starts on a Devin Fusion sidekick; switching runtime to claude exposes Claude's max/TUI/Fast/500K.
+  choose.pickNew("ws1", { station: "st1", model: "fusion-claude-opus-4-6-sidekick-gpt-5-4", runtime: "devin" });
+  const readPanel = (): J => {
+    const res = choose.compute({ topic: "pick", station, of: "new" });
+    assert.ok(res !== undefined && "ok" in res);
+    return res.ok;
+  };
+  const initial = readPanel();
+  const initialMost = new Map<string, string | null>(
+    initial.options.map((opt: J) => [opt.model, opt.usualMost ?? null]),
+  );
+  const sonnetMost = initialMost.get("claude-sonnet-4-6") ?? "";
+  assert.ok(sonnetMost.includes("TUI") && sonnetMost.includes("Fast") && (sonnetMost.includes("300K") || sonnetMost.includes("500K")), `fusion draft should reserve leadOption claude toggles: ${sonnetMost}`);
+
+  let reachedFull = false;
+  for (const patch of [{ runtime: "claude" }, { effort: "max" }, { tui: true }, { fast: true }, { context: 500_000 }]) {
+    choose.save(station, "new", patch);
+    const now = readPanel();
+    for (const opt of now.options) {
+      if (opt.model === now.option) continue;
+      const ut = opt.usualText ?? "";
+      if (opt.model === "claude-sonnet-4-6" && ut.includes("TUI") && ut.includes("Fast") && ut.includes("500K")) reachedFull = true;
+      const bound = initialMost.get(opt.model);
+      assert.ok(
+        usualTextSpan(ut) <= usualTextSpan(bound ?? ""),
+        `fusion patch=${JSON.stringify(patch)} model=${opt.model}: usualText="${ut}" wider than initial usualMost="${bound}"`,
+      );
+    }
+  }
+  assert.ok(reachedFull, "expected unrun sonnet to reach full claude toggled usualText after leaving fusion");
 });
