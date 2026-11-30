@@ -388,18 +388,23 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         )
       }
       let tref = station_connects::ThreadRef::new(req.channel, req.thread_ts, reply_to=req.reply_to)
-      match connects.send_message(
+      // R6 P1-1: Never invoke synchronous `connects.send_message` (`await_call`) on the main loop;
+      // route fallback/fire-and-forget callers (e.g. `node.notice`) through the per-key serialized async queue.
+      connects.send_message_async(
         cid,
         tref,
         req.text,
+        fn(res : Result[String, String]) -> Unit {
+          match res {
+            Ok(_) => ()
+            Err(e) => ctx.log("[connects] async external post via " + cid + " failed: " + e)
+          }
+        },
         files=outbound_files,
         post_key=req.post_key,
         card=req.card,
-        await_comma_post=true,
-      ) {
-        Ok(ts_out) => Ok(if ts_out.length() > 0 { Some(ts_out) } else { None })
-        Err(e) => Err(e)
-      }
+      )
+      Ok(None)
     } else {
       match remote_connects.get(cid) {
         Some(rec) => {
@@ -411,67 +416,13 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       }
     }
   })
+  // R6 P1-1: Platform downloads run strictly asynchronously via `on_platform_download_async` (zero main-loop `await_call`).
   core.agents.on_platform_download = Some(fn(req : station_whole::PlatformDownloadRequest) -> Result[Bytes, String] {
-    if req.connect_id.length() == 0 || !connects.has_connect(req.connect_id) {
-      return Err("platform download unavailable for " + req.file_id)
-    }
-    connects.download_file(
-      req.connect_id,
-      station_connects::InboundFile::{
-        id: req.file_id,
-        name: req.name,
-        size: req.size,
-        url: req.url,
-        thumb_url: None,
-        width: None,
-        height: None,
-      },
-    )
+    Err("platform download for " + req.file_id + " requires async deferred delivery")
   })
   connects.set_comma_tasks_path(nodepath::join(ctx.sep, [ctx.data, "comma-tasks.json"]))
-  core.agents.on_direct_post = Some(fn(
-    caller_ws : String,
-    target : String,
-    text : String,
-    files : Array[station_whole::AttachmentItem],
-    card : Option[base_codec::Json],
-  ) -> Result[(String, String, String, String), String] {
-    let mut feishu_cid = ""
-    let cm_keys = connect_meta.keys()
-    for i in 0..<cm_keys.length() {
-      let cid = cm_keys[i]
-      match connect_meta.get(cid) {
-        Some(m) => {
-          if m.ws == caller_ws && m.config_surface.starts_with("feishu:") && connects.has_connect(cid) {
-            feishu_cid = cid
-            break
-          }
-        }
-        None => ()
-      }
-    }
-    if feishu_cid.length() == 0 {
-      return Err("no Feishu connector is connected in workspace " + caller_ws)
-    }
-    let outbound_files : Array[station_connects::OutboundFile] = []
-    for fi in 0..<files.length() {
-      let att = files[fi]
-      match (core.agents.jobs.fs.read_bytes)(att.path) {
-        Some(b) => outbound_files.push(
-          station_connects::OutboundFile::{
-            name: att.name,
-            mime: station_whole::guess_mime_for_filename(att.name),
-            bytes: b,
-          },
-        )
-        None => return Err("failed to read attachment: " + att.name)
-      }
-    }
-    match connects.begin_thread(feishu_cid, target, text, "", files=outbound_files, card=card) {
-      Ok((ch, tts, ts)) => Ok((feishu_cid, ch, tts, ts))
-      Err(e) => Err(e)
-    }
-  })
+  // R6 P1-1: Direct Feishu posts run strictly asynchronously via `on_direct_post_async` (zero main-loop `await_call`).
+  core.agents.on_direct_post = None
   let collect_ws_connect_meta = fn(caller_ws : String, want_kind : String) -> (Array[String], Map[String, String], Map[String, String]) {
     let live_cfg = live_config_raw(core, ctx.cfg_raw)
     let ws_override : Map[String, String] = Map::new()

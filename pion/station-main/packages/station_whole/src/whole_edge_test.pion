@@ -3292,3 +3292,134 @@ test "Wave A-2 R5 P2-3: Slack edit_message and edit_message_async parity (single
   }
   rt.stop()
 }
+
+test "Wave A-2 R6 P2-1: per-key serial queue fail-open timeout unstucks hung item, ignores stale release, and drains iteratively" {
+  let pending_ids : Array[Int64] = []
+  let bodies : Map[Int, String] = Map::new()
+  let done_m : Map[Int, Bool] = Map::new()
+  let mut nsid = 850
+  let queue : Array[host_shim::HostEvent] = []
+  let mut clock_ms = 10000L
+  let tr = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, args : String, _bin : Option[Bytes]) -> Unit {
+      if op == "stream.open" && args.contains("\"POST\"") {
+        pending_ids.push(id)
+      } else if op == "stream.read" {
+        let sid = match base_codec::json_parse(args) {
+          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int()
+            _ => -1
+          }
+          _ => -1
+        }
+        if done_m.get(sid) == Some(false) {
+          done_m.set(sid, true)
+          let b = match bodies.get(sid) { Some(s) => s, None => "" }
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":false}", bytes: Some(b.to_bytes()) }))
+        } else {
+          queue.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: "{\"end\":true}", bytes: None }))
+        }
+      }
+    },
+    call_sync: fn(_op : String, _args : String) -> String { "{}" },
+    write_stdout_line: fn(_s : String) -> Bool { true },
+    write_stdout_frame: fn(_hdr : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { clock_ms },
+    wall_ms: fn() -> Int64 { clock_ms },
+    wait: fn(_t : Int64) -> Option[host_shim::HostEvent] { None },
+  }
+  let hub = EdgeMuxHub::from_transport(tr)
+  let bridge = ConnectMuxBridge::with_hub(hub, station_ops::MemFs::new().ops())
+  let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
+  let drain = fn() -> Unit {
+    while queue.length() > 0 {
+      let ev = queue[0]
+      let rest : Array[host_shim::HostEvent] = []
+      for i in 1..<queue.length() { rest.push(queue[i]) }
+      queue.clear()
+      for i in 0..<rest.length() { queue.push(rest[i]) }
+      hub.deliver_host_event(ev)
+    }
+  }
+  edge_assert(rt.register_group("gr-tmo", "https://group.test", "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20", "bot1", "Bot") is Ok(_))
+  let tref = station_connects::ThreadRef::new("sp-tmo", "general")
+  let skey = rt.serial_key_for("gr-tmo", tref)
+  // Item 1 intentionally leaks/drops `release` (never invokes it) — simulates a dropped `on_done` callback!
+  let leaked_release : Array[() -> Unit] = []
+  rt.enqueue_serial(skey, fn(release : () -> Unit) -> Unit {
+    leaked_release.push(release)
+  })
+  let mut r2_ts = ""
+  rt.send_message_async("gr-tmo", tref, "msg 2 waits behind leaked item 1", fn(r) {
+    match r {
+      Ok(ts) => r2_ts = ts
+      Err(e) => panic("msg 2 failed: " + e)
+    }
+  })
+  if pending_ids.length() != 0 {
+    panic("expected 0 pending HTTP requests while leaked item 1 holds lock, got " + pending_ids.length().to_string())
+  }
+
+  // Before 60s timeout, msg 2 must still be queued and no serial_timeout emitted.
+  clock_ms = 69999L
+  let a1 = rt.tick(clock_ms)
+  let mut saw_early_tmo = false
+  for i in 0..<a1.length() {
+    if a1[i].ends_with(":serial_timeout") { saw_early_tmo = true }
+  }
+  if saw_early_tmo || pending_ids.length() != 0 {
+    panic("early timeout or unexpected start: early=" + saw_early_tmo.to_string() + " len=" + pending_ids.length().to_string())
+  }
+
+  // At 60s timeout (10000 + 60000 = 70000), tick() MUST fail-open release leaked item 1 and start msg 2!
+  clock_ms = 70000L
+  let a2 = rt.tick(clock_ms)
+  let mut saw_tmo = false
+  for i in 0..<a2.length() {
+    if a2[i].ends_with(":serial_timeout") { saw_tmo = true }
+  }
+  if !saw_tmo || pending_ids.length() != 1 {
+    panic("P2-1 FAIL: serial queue timeout did not auto-unstick msg 2: saw_tmo=" + saw_tmo.to_string() + " len=" + pending_ids.length().to_string())
+  }
+  // Enqueue msg 3 behind msg 2, then invoke leaked item 1's STALE release -> MUST NOT prematurely start msg 3!
+  let mut r3_ts = ""
+  rt.send_message_async("gr-tmo", tref, "msg 3 waits behind msg 2", fn(r) {
+    match r {
+      Ok(ts) => r3_ts = ts
+      Err(e) => panic("msg 3 failed: " + e)
+    }
+  })
+  (leaked_release[0])()
+  if pending_ids.length() != 1 {
+    panic("P2-1 FAIL: stale release from timed-out item 1 prematurely unlocked msg 3")
+  }
+  // Complete msg 2 -> succeeds with aseq 202 and starts msg 3!
+  let sid2 = nsid
+  nsid = nsid + 1
+  bodies.set(sid2, "{\"results\":[{\"aseq\":202}]}")
+  done_m.set(sid2, false)
+  hub.deliver_host_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: pending_ids[0], error: "", json: "{\"id\":" + sid2.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+  drain()
+  if r2_ts != "202" || pending_ids.length() != 2 {
+    panic("expected r2_ts=202 and msg 3 started, got r2_ts=" + r2_ts + " len=" + pending_ids.length().to_string())
+  }
+  let sid3 = nsid
+  nsid = nsid + 1
+  bodies.set(sid3, "{\"results\":[{\"aseq\":203}]}")
+  done_m.set(sid3, false)
+  hub.deliver_host_event(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: pending_ids[1], error: "", json: "{\"id\":" + sid3.to_string() + ",\"status\":200,\"headers\":[]}", bytes: None }))
+  drain()
+  if r3_ts != "203" {
+    panic("expected r3_ts=203, got " + r3_ts)
+  }
+
+  // Iterative trampoline: 120 synchronous errors on the same key drain cleanly in O(1) stack.
+  let mut sync_errs = 0
+  for _ in 0..<120 {
+    rt.send_message_async("missing-conn", tref, "fail fast", fn(r) { if r is Err(_) { sync_errs = sync_errs + 1 } })
+  }
+  if sync_errs != 120 {
+    panic("expected 120 sync_errs, got " + sync_errs.to_string())
+  }
+  rt.stop()
+}

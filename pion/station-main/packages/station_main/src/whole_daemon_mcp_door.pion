@@ -489,16 +489,23 @@ fn WholeDaemonRuntime::handle_mcp_http(
             if connects.has_connect(cid) {
               let tref = station_connects::ThreadRef::new(vp.channel, vp.thread_ts, reply_to=None)
               let pkey = vp.thread_id.to_string() + ":" + vp.n_seq.to_string()
-              match connects.send_message(cid, tref, vp.text, post_key=pkey, card=vp.card) {
-                Ok(_) => ()
-                Err(err_msg) => ctx.log("[vault.connect] post for " + vp.req_id + " via " + cid + " failed: " + err_msg)
-              }
+              connects.send_message_async(
+                cid,
+                tref,
+                vp.text,
+                fn(res : Result[String, String]) -> Unit {
+                  match res {
+                    Ok(_) => ()
+                    Err(err_msg) => ctx.log("[vault.connect] post for " + vp.req_id + " via " + cid + " failed: " + err_msg)
+                  }
+                },
+                post_key=pkey,
+                card=vp.card,
+              )
             } else {
               match remote_connects.get(cid) {
                 Some(rec) => {
-                  let at_idx = station_connects::str_index_of(cid, "@", 0)
-                  let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-                  let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+                  let (raw_id, raw_origin) = known_of(cid, rec.station)
                   let ws_for = if vp.ws.length() > 0 { vp.ws } else { core.config.home_workspace }
                   let call_req = build_connect_call_post_request(
                     ws_for,

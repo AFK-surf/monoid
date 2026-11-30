@@ -1031,6 +1031,45 @@ fn handle_connect_peer_rpc(
       }
       _ => ()
     }
+    // R6 P0-1: Fail-closed on unarrived `awaiting` chats. Because Pion does not yet wire runtime
+    // `station_move` `shown(keys)` notifications, accepting a `connect.take` with missing `awaiting`
+    // keys would buffer all inbound messages until restart. Check each key by primary key in local
+    // `sessions`; if any key is missing, decline cleanly before mutating config/SQLite/runtime so
+    // the source station keeps holding the connect safely.
+    let aw_keys : Array[String] = []
+    match base_codec::json_get(req, "awaiting") {
+      Some(base_codec::Json::Arr(aarr)) => {
+        for ai in 0..<aarr.length() {
+          match aarr[ai] {
+            base_codec::Json::Str(s) if s.trim().length() > 0 => aw_keys.push(s.trim())
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    if aw_keys.length() > 0 {
+      let sdb = match st.core.store.require_open() {
+        Ok(s) => s
+        Err(e) => return Some(Err("connect.take declined: store unavailable to verify awaiting chats: " + e))
+      }
+      let missing : Array[String] = []
+      for ai in 0..<aw_keys.length() {
+        let ak = aw_keys[ai]
+        match sdb.db.first("SELECT key FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(ak)]) {
+          Ok(Some(_)) => ()
+          _ => missing.push(ak)
+        }
+      }
+      if missing.length() > 0 {
+        let sb = StringBuilder::new()
+        for mi in 0..<missing.length() {
+          if mi > 0 { sb.write_string(", ") }
+          sb.write_string(missing[mi])
+        }
+        return Some(Err("connect.take declined: awaiting chats not yet arrived on this station: " + sb.to_string()))
+      }
+    }
     // Build normalized entry: set `id = local_id`, omit `workspace` when `ws == home_workspace`.
     let norm_fields : Array[(String, base_codec::Json)] = []
     match entry_j {
@@ -1117,27 +1156,6 @@ fn handle_connect_peer_rpc(
               }
               _ => ()
             }
-            // Persist `req.awaiting` (if non-empty) into both in-memory `awaiting_connects`
-            // and `<data>/replica/awaiting.json` so inbound events for migrating chats are buffered (P1-8).
-            match base_codec::json_get(req, "awaiting") {
-              Some(base_codec::Json::Arr(aarr)) if aarr.length() > 0 => {
-                let aw_keys : Array[String] = []
-                for ai in 0..<aarr.length() {
-                  match aarr[ai] {
-                    base_codec::Json::Str(s) if s.trim().length() > 0 => aw_keys.push(s.trim())
-                    _ => ()
-                  }
-                }
-                if aw_keys.length() > 0 {
-                  st.awaiting_connects.add_awaiting(local_id, aw_keys)
-                  let aw_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])
-                  let _ = station_sys::mkdir_p(aw_dir)
-                  let aw_path = nodepath::join(ctx.sep, [aw_dir, "awaiting.json"])
-                  st.awaiting_connects.save_to_disk(ctx.ops_fs, aw_path)
-                }
-              }
-              _ => ()
-            }
             // Start the taken connect asynchronously via `load_connects_from_config`.
             let one_cfg = base_codec::json_obj([("connects", base_codec::json_arr([norm_entry]))])
             load_connects_from_config(one_cfg, st.connects, st.connect_meta, st.core.config.home_workspace)
@@ -1178,26 +1196,6 @@ fn handle_connect_peer_rpc(
                 }
               }
             }
-            // R5 P0-1: If any `awaiting` keys are already present in SQLite, trigger `arrived()` immediately!
-            let pending_after_take = st.awaiting_connects.pending_keys()
-            if pending_after_take.length() > 0 {
-              match st.core.store.require_open() {
-                Ok(sdb) => {
-                  let already_here : Array[String] = []
-                  for ai in 0..<pending_after_take.length() {
-                    let ak = pending_after_take[ai]
-                    match sdb.db.first("SELECT key FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(ak)]) {
-                      Ok(Some(_)) => already_here.push(ak)
-                      _ => ()
-                    }
-                  }
-                  if already_here.length() > 0 {
-                    let _ = notify_awaiting_chats_arrived(ctx, st, already_here, host_shim::wall_ms())
-                  }
-                }
-                Err(_) => ()
-              }
-            }
             return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
           }
           Err(_) => return Some(Err("connect.take failed to persist config.json"))
@@ -1205,28 +1203,6 @@ fn handle_connect_peer_rpc(
       }
       None => return Some(Err("config file unavailable for connect.take"))
     }
-  }
-  // R5 P0-1: Runtime `connect.arrived` notification (1:1 with Node `move/live.ts:74` `arrived(keys)`):
-  // when migrated chats finish arriving at runtime, replay buffered `awaiting/<hash>.jsonl` events in order.
-  if method == "connect.arrived" {
-    let keys : Array[String] = []
-    match base_codec::json_get(req, "keys") {
-      Some(base_codec::Json::Arr(arr)) => {
-        for i in 0..<arr.length() {
-          match arr[i] {
-            base_codec::Json::Str(s) if s.trim().length() > 0 => keys.push(s.trim())
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
-    let replayed = if keys.length() > 0 {
-      notify_awaiting_chats_arrived(ctx, st, keys, host_shim::wall_ms())
-    } else {
-      0
-    }
-    return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("replayed", base_codec::json_int(replayed))])))
   }
   None
 }

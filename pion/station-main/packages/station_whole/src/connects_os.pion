@@ -1359,8 +1359,11 @@ pub struct ConnectsOsRuntime {
   feishu_catchup_retry_at : Map[String, Int64]
   feishu_status_lines : Map[String, station_connects::StatusLineState]
   feishu_status_opening : Map[String, Option[(String, Option[String], Int64)]]
-  serial_active : Map[String, Bool]
+  serial_active : Map[String, (Int64, Int64)]
   serial_queues : Map[String, Array[(() -> Unit) -> Unit]]
+  serial_draining : Map[String, Bool]
+  mut serial_next_token : Int64
+  mut serial_last_now_ms : Int64
   mut feishu_threads_dir : Option[String]
   mut comma_tasks_path : Option[String]
   mut on_comma_read_file : Option[(String, station_connects::CommaReadFileReq) -> Result[base_codec::Json, String]]
@@ -1410,6 +1413,9 @@ pub fn ConnectsOsRuntime::new(
     feishu_status_opening: Map::new(),
     serial_active: Map::new(),
     serial_queues: Map::new(),
+    serial_draining: Map::new(),
+    serial_next_token: 1L,
+    serial_last_now_ms: 0L,
     feishu_threads_dir: None,
     comma_tasks_path: None,
     on_comma_read_file: None,
@@ -4312,6 +4318,29 @@ pub fn ConnectsOsRuntime::tick(self : ConnectsOsRuntime, now_ms : Int64) -> Arra
   if self.stopped {
     return actions
   }
+  if now_ms > self.serial_last_now_ms {
+    self.serial_last_now_ms = now_ms
+  }
+  // R6 P2-1: Fail-open liveness guard for per-key serial queue — any active item exceeding
+  // `SERIAL_QUEUE_TIMEOUT_MS` (60s) is forcefully released so a dropped `on_done` never deadlocks a thread/space.
+  let expired_serial : Array[(String, Int64)] = []
+  let skeys = self.serial_active.keys()
+  for si in 0..<skeys.length() {
+    let sk = skeys[si]
+    match self.serial_active.get(sk) {
+      Some((tok, deadline_ms)) => {
+        if now_ms >= deadline_ms {
+          expired_serial.push((sk, tok))
+        }
+      }
+      None => ()
+    }
+  }
+  for ei in 0..<expired_serial.length() {
+    let (sk, tok) = expired_serial[ei]
+    actions.push(sk + ":serial_timeout")
+    self.finish_serial(sk, tok)
+  }
   let ids = self.connectors.keys()
   for i in 0..<ids.length() {
     let cid = ids[i]
@@ -4546,6 +4575,7 @@ pub fn ConnectsOsRuntime::stop(self : ConnectsOsRuntime) -> Unit {
   self.comma_ask_callbacks.clear()
   self.serial_active.clear()
   self.serial_queues.clear()
+  self.serial_draining.clear()
   self.bridge.hub.clear_router()
   self.bridge.close_all()
 }
@@ -5924,30 +5954,93 @@ fn ConnectsOsRuntime::serial_key_for(
   }
 }
 
-fn ConnectsOsRuntime::finish_serial(self : ConnectsOsRuntime, key : String) -> Unit {
+let SERIAL_QUEUE_TIMEOUT_MS : Int64 = 60000L
+
+fn ConnectsOsRuntime::serial_now_ms(self : ConnectsOsRuntime) -> Int64 {
+  let n = (self.bridge.now_fn)()
+  if n > self.serial_last_now_ms { n } else { self.serial_last_now_ms }
+}
+
+fn ConnectsOsRuntime::run_serial_loop(
+  self : ConnectsOsRuntime,
+  key : String,
+  initial_work : Option[(() -> Unit) -> Unit],
+) -> Unit {
+  if self.serial_draining.contains(key) {
+    return
+  }
+  self.serial_draining.set(key, true)
+  let mut pending_first = initial_work
+  while !self.stopped {
+    let work_opt = match pending_first {
+      Some(w) => {
+        pending_first = None
+        Some(w)
+      }
+      None => match self.serial_queues.get(key) {
+        Some(q) if q.length() > 0 => {
+          let next_fn = q[0]
+          let rest : Array[(() -> Unit) -> Unit] = []
+          for i in 1..<q.length() {
+            rest.push(q[i])
+          }
+          if rest.length() == 0 {
+            self.serial_queues.remove(key)
+          } else {
+            self.serial_queues.set(key, rest)
+          }
+          Some(next_fn)
+        }
+        _ => {
+          self.serial_queues.remove(key)
+          None
+        }
+      }
+    }
+    match work_opt {
+      None => {
+        self.serial_active.remove(key)
+        break
+      }
+      Some(work) => {
+        let tok = self.serial_next_token
+        self.serial_next_token = self.serial_next_token + 1L
+        let deadline = self.serial_now_ms() + SERIAL_QUEUE_TIMEOUT_MS
+        self.serial_active.set(key, (tok, deadline))
+        work(fn() -> Unit { self.finish_serial(key, tok) })
+        // If `work` is genuinely async, `serial_active[key]` still holds `tok`: yield until callback or timeout.
+        // If `work` settled synchronously, `finish_serial` cleared `serial_active[key]`: continue iteratively (O(1) stack).
+        match self.serial_active.get(key) {
+          Some((cur_tok, _)) if cur_tok == tok => break
+          _ => ()
+        }
+      }
+    }
+  }
   if self.stopped {
     self.serial_active.remove(key)
     self.serial_queues.remove(key)
+  }
+  self.serial_draining.remove(key)
+}
+
+fn ConnectsOsRuntime::finish_serial(self : ConnectsOsRuntime, key : String, token : Int64) -> Unit {
+  if self.stopped {
+    self.serial_active.remove(key)
+    self.serial_queues.remove(key)
+    self.serial_draining.remove(key)
     return
   }
-  match self.serial_queues.get(key) {
-    Some(q) if q.length() > 0 => {
-      let next_fn = q[0]
-      let rest : Array[(() -> Unit) -> Unit] = []
-      for i in 1..<q.length() {
-        rest.push(q[i])
-      }
-      if rest.length() == 0 {
-        self.serial_queues.remove(key)
-      } else {
-        self.serial_queues.set(key, rest)
-      }
-      next_fn(fn() -> Unit { self.finish_serial(key) })
-    }
-    _ => {
-      self.serial_queues.remove(key)
+  // Ignore stale release callbacks after a fail-open timeout already advanced the queue.
+  match self.serial_active.get(key) {
+    Some((cur_tok, _)) if cur_tok == token => {
       self.serial_active.remove(key)
+      if self.serial_draining.contains(key) {
+        return
+      }
+      self.run_serial_loop(key, None)
     }
+    _ => ()
   }
 }
 
@@ -5956,7 +6049,7 @@ fn ConnectsOsRuntime::enqueue_serial(
   key : String,
   work : (() -> Unit) -> Unit,
 ) -> Unit {
-  if self.serial_active.contains(key) {
+  if self.serial_active.contains(key) || self.serial_draining.contains(key) {
     let q = match self.serial_queues.get(key) {
       Some(arr) => arr
       None => {
@@ -5968,8 +6061,7 @@ fn ConnectsOsRuntime::enqueue_serial(
     q.push(work)
     return
   }
-  self.serial_active.set(key, true)
-  work(fn() -> Unit { self.finish_serial(key) })
+  self.run_serial_loop(key, Some(work))
 }
 
 /// Non-blocking `working` status update for Slack & Feishu (zero `await_call`, P1-1).
