@@ -3,6 +3,7 @@
 import "base64"
 import "base_codec"
 import "form"
+import "lock"
 import "nodepath"
 import "station_cloud"
 import "station_jobs"
@@ -331,11 +332,46 @@ fn is_safe_under(under : String) -> Bool {
   true
 }
 
-/// Convert `station_cloud::CloudStore` into the decoupled `station_mesh::CloudRoster` view.
+/// Build a live `station_rig::RigAdds` wired directly to `cloud` (zero RC cycles: `RigAdds -> CloudStore`).
+pub fn make_cloud_rig_adds(
+  cloud : station_cloud::CloudStore,
+  now_secs_fn : () -> Int64,
+  crypto : station_rig::RigCrypto,
+) -> station_rig::RigAdds {
+  station_rig::RigAdds::new(station_rig::RigAddsDeps::{
+    lock_for: fn(ws : String) -> Option[(lock::LockState, Option[String])] {
+      let now_s = (now_secs_fn)().to_double()
+      let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
+      match cloud.locked(now_s, ws=ws_opt) {
+        Some(eff) => match eff.state {
+          Some(ls) => Some((ls, eff.word))
+          None => None
+        }
+        None => None
+      }
+    },
+    person_chain: fn(genesis : String) -> Option[Array[form::Json]] {
+      cloud.person_chain_by_genesis(genesis)
+    },
+    now_secs: now_secs_fn,
+    on_changed: fn() -> Unit {},
+    crypto: crypto,
+    get_persisted: None,
+    put_persisted: None,
+  })
+}
+
+/// Convert `station_cloud::CloudStore` into the decoupled `station_mesh::CloudRoster` view
+/// (1:1 with Node `station/src/cloud/state.ts` `unprotected`, `rigs`, and `rigsNamed`):
+/// - `unprotected`: control-plane listed peers excluded by the active lock (excluding self);
+/// - `rigs_named`: control-plane listed rigs (excluding self; empty when this station is a rig in the workspace);
+/// - `rigs`: in non-security mode identical to `rigs_named`; in security mode (active lock) fail-closed to
+///   only rigs vouched via `RigAdds::holds`.
 pub fn build_cloud_roster(
   cloud : station_cloud::CloudStore,
   now_secs : Double,
   peers_current : Bool,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> station_mesh::CloudRoster {
   let st = match cloud.state {
     Some(s) => s
@@ -352,39 +388,91 @@ pub fn build_cloud_roster(
         peers.push(station_mesh::PeerInfo::{ id: pid, name: json_str_field(m.peers[pi], "name") })
       }
     }
-    let rigs : Array[station_mesh::RigInfo] = []
-    match m.rigs {
-      Some(rs) => {
-        for ri in 0..<rs.length() {
-          rigs.push(station_mesh::RigInfo::{
-            id: rs[ri].id,
-            name: rs[ri].name,
-            workspace: m.workspace,
-          })
-        }
-      }
-      None => ()
-    }
     let ws_opt : Option[String] = if m.home { None } else { Some(m.workspace) }
-    let waiting = match cloud.locked(now_secs, ws=ws_opt) {
+    let eff_lock = cloud.locked(now_secs, ws=ws_opt)
+    let waiting = match eff_lock {
       Some(eff) => eff.waiting
       None => false
+    }
+    let unprotected : Array[station_mesh::PeerInfo] = []
+    let raw_unp = cloud.unprotected(now_secs, ws=ws_opt)
+    for ui in 0..<raw_unp.length() {
+      let uid = json_str_field(raw_unp[ui], "id")
+      if uid.length() > 0 {
+        unprotected.push(station_mesh::PeerInfo::{ id: uid, name: json_str_field(raw_unp[ui], "name") })
+      }
+    }
+    let is_rig_here = m.rig is Some(_)
+    let rigs : Array[station_mesh::RigInfo] = []
+    let rigs_named : Array[station_mesh::RigInfo] = []
+    if !is_rig_here {
+      match m.rigs {
+        Some(rs) => {
+          for ri in 0..<rs.length() {
+            let r = rs[ri]
+            if r.id.length() == 0 || r.id == st.station {
+              continue
+            }
+            let info = station_mesh::RigInfo::{
+              id: r.id,
+              name: r.name,
+              workspace: m.workspace,
+              owner: r.owner,
+              owner_email: r.owner_email,
+              owner_name: r.owner_name,
+              version: r.version,
+            }
+            rigs_named.push(info)
+            let admitted = match eff_lock {
+              None => true
+              Some(eff) => match (eff.state, rig_adds) {
+                (Some(ls), Some(adds)) => adds.holds(m.workspace, r.id, r.owner, lock_override=Some((ls, eff.word)))
+                _ => false
+              }
+            }
+            if admitted {
+              rigs.push(info)
+            }
+          }
+        }
+        None => ()
+      }
     }
     out_ms.push(station_mesh::WorkspaceMembership::{
       workspace: m.workspace,
       name: m.name,
       home: m.home,
-      is_rig_here: m.rig is Some(_),
+      is_rig_here: is_rig_here,
       waiting: waiting,
       peers: peers,
-      unprotected: [],
+      unprotected: unprotected,
       rigs: rigs,
-      rigs_named: rigs,
+      rigs_named: rigs_named,
     })
   }
   let relays = match st.stillfail_relays {
     Some(rs) => rs
     None => st.relay_urls
+  }
+  // Populate `moved_offered` per-workspace control-plane peer allowlist (`peer.ts:448-449`).
+  let moved_offered : Map[String, Array[String]] = Map::new()
+  let mo_keys = cloud.moved_offered.keys()
+  for mi in 0..<mo_keys.length() {
+    let mws = mo_keys[mi]
+    let allowed : Array[String] = []
+    for ji in 0..<st.joined.length() {
+      if st.joined[ji].workspace == mws {
+        let jpeers = st.joined[ji].peers
+        for pi in 0..<jpeers.length() {
+          let pid = json_str_field(jpeers[pi], "id")
+          if pid.length() > 0 && pid != st.station {
+            allowed.push(pid)
+          }
+        }
+        break
+      }
+    }
+    moved_offered.set(mws, allowed)
   }
   station_mesh::CloudRoster::{
     origin: st.origin,
@@ -392,7 +480,7 @@ pub fn build_cloud_roster(
     peers_current: peers_current,
     stillfail_relays: relays,
     memberships: out_ms,
-    moved_offered: Map::new(),
+    moved_offered: moved_offered,
   }
 }
 
