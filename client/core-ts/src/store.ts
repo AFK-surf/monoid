@@ -18,6 +18,7 @@ import { type AnyOp, diffKeyed, heavier, type Kept, share, specOf } from "./coll
 import { diff, largerThan, type Op } from "./delta.ts";
 import { Moments } from "./clock.ts";
 import { Output } from "./output.ts";
+import type { ShapeDrop } from "./conform.ts";
 import { CoreError } from "./error.ts";
 import type { Host } from "./host.ts";
 import { t } from "./i18n.ts";
@@ -219,6 +220,7 @@ export class Store {
   #clock = false;
   #clockOn = false;
   #shaped = false;
+  #shapeDrop?: ShapeDrop;
   #inView = true;
   /// The rounds that held the core since `core.flush` last went out: how many, for how long, and the worst.
   #heldRounds: { from: number; rounds: number; ms: number; worst: { ms: number; topics: number; slowest: string; slowestMs: number; parts: [string, number][] } | null } | null = null;
@@ -689,8 +691,9 @@ export class Store {
   }
 
   /// Sends every value through its shape.
-  setShaped(): void {
+  setShaped(onDrop?: ShapeDrop): void {
     this.#shaped = true;
+    this.#shapeDrop = onDrop;
   }
 
   /// Starts the minute clock: times in words go out fresh each minute while anything is shown. The clock's signals
@@ -1325,7 +1328,7 @@ export class Store {
       now.output ??= new Output(() => this.#again(now));
       const output = now.output;
       const ok = value.ok;
-      const out = timed(`${topic.topic}.shape`, () => output.shape(topic, ok, c, this.#shaped));
+      const out = timed(`${topic.topic}.shape`, () => output.shape(topic, ok, c, this.#shaped, this.#shapeDrop));
       value = "ok" in out ? { ok: out.ok } : { err: new CoreError("shape", t("core-misc.shape", { topic: topicDebug(topic), at: out.error })) };
     }
     // What goes out: to a subscriber taking keyed ops, its lists changed item by item; to the others, the old ops.
