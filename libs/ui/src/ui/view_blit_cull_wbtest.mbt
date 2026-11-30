@@ -4,7 +4,7 @@
 
 ///|
 fn repeat_paragraph(n : Int) -> String {
-  let sb = StringBuilder::new()
+  let sb = StringBuilder()
   for i in 0..<n {
     if i > 0 {
       sb.write_string("\n")
