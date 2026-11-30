@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 3.02 | 4.14 | 17.61 | 40.04 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
 | [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
 | [8443cc53a](https://github.com/AFK-surf/monoid/commit/8443cc53af236f230cb1bc12b1b081ac67e93330) fix(core-ts): release retiring leaf ingress and re | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.18 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.58 | 135.08 |
 | [c2d721ad8](https://github.com/AFK-surf/monoid/commit/c2d721ad8d768d5e3a85cea2c75a6534229c4785) ci: schedule mbui-android-sdk before mbui-ci and d | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.69 | 132.92 |
 | [585c3dd85](https://github.com/AFK-surf/monoid/commit/585c3dd8557b44e019ab317e641b1504a0669703) fix(station): stop thrashing between spent 99% sub | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
-| [744a09261](https://github.com/AFK-surf/monoid/commit/744a09261d71615e3beab3461d3914c41c936a24) fix(station): pace auto-archive backlog passes and | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [ad32595d6](https://github.com/AFK-surf/monoid/commit/ad32595d63f6df5979fd6a0a7ade3858a60fb1c3) fix(station): detect agy third-party quota reached | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.15 |
 | [5652a0db5](https://github.com/AFK-surf/monoid/commit/5652a0db5a4a7287b30dc19b5a3bfc7baeb8f74c) perf(ui): promote visible Windows paint glyphs and | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
 | [8443cc53a](https://github.com/AFK-surf/monoid/commit/8443cc53af236f230cb1bc12b1b081ac67e93330) fix(core-ts): release retiring leaf ingress and re | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.1 |
 | [c2d721ad8](https://github.com/AFK-surf/monoid/commit/c2d721ad8d768d5e3a85cea2c75a6534229c4785) ci: schedule mbui-android-sdk before mbui-ci and d | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
 | [585c3dd85](https://github.com/AFK-surf/monoid/commit/585c3dd8557b44e019ab317e641b1504a0669703) fix(station): stop thrashing between spent 99% sub | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.43 |
-| [744a09261](https://github.com/AFK-surf/monoid/commit/744a09261d71615e3beab3461d3914c41c936a24) fix(station): pace auto-archive backlog passes and | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.97 |
