@@ -23,6 +23,7 @@ pub struct PasswordRequest {
   pub session : String
   pub owner : String
   pub query : String
+  pub kind : Option[String]
   pub mode : String
   pub hosts : Array[String]
   pub has_timeout : Bool
@@ -268,6 +269,11 @@ pub fn PasswordKeeper::accept(
   }
   if g_mode == "ssh" && secret.kind != "ssh_key" {
     return Err("an ssh grant requires an ssh_key item")
+  }
+  match req.kind {
+    Some(rk) if rk.length() > 0 && secret.kind != rk =>
+    return Err("this request requires a " + rk + " item")
+    _ => ()
   }
   self.boxes.remove(req.id)
   let held = HeldPasswordGrant::{

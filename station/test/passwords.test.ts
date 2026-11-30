@@ -181,15 +181,18 @@ test("password_use -> fake device approval -> password_run (env + scrubbing) -> 
 
     // Wrong signature tag (vault tag) must be rejected
     const wrongTag = owner.signObj(baseGrant, "stillfail-vault-grant/1") as PasswordGrant;
-    assert.match(pw.grant(lock, owner.sub, owner.email, wrongTag) ?? "", /signature is invalid/);
+    assert.match(pw.grant(lock, ws, owner.sub, owner.email, wrongTag) ?? "", /signature is invalid/);
 
     // Different user signing on their own device must be rejected
     const wrongSigner = bob.signObj(baseGrant, PASSWORD_TAG.grant) as PasswordGrant;
-    assert.match(pw.grant(lock, owner.sub, owner.email, wrongSigner) ?? "", /device of the owner currently on their lock/);
+    assert.match(pw.grant(lock, ws, owner.sub, owner.email, wrongSigner) ?? "", /device of the owner currently on their lock/);
+
+    // Cross-workspace viewer cannot approve a request belonging to another workspace
+    const goodGrant = owner.signObj(baseGrant, PASSWORD_TAG.grant) as PasswordGrant;
+    assert.match(pw.grant(lock, "ws_other", owner.sub, owner.email, goodGrant) ?? "", /no such password request/);
 
     // Valid grant from owner's device on lock succeeds
-    const goodGrant = owner.signObj(baseGrant, PASSWORD_TAG.grant) as PasswordGrant;
-    assert.equal(pw.grant(lock, owner.sub, owner.email, goodGrant), null);
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, goodGrant), null);
     assert.equal(pw.pending(ws, owner.email).length, 0);
     assert.equal(notifications.length, 1);
     assert.match(notifications[0]!.text, /GitHub Deploy Token \(Work\)/);
@@ -289,7 +292,7 @@ test("password_use -> fake device denial, cancel, handover carry, and HTTP route
       },
       PASSWORD_TAG.grant,
     ) as PasswordGrant;
-    assert.equal(pw2.grant(lock, owner.sub, owner.email, grant3), null);
+    assert.equal(pw2.grant(lock, ws, owner.sub, owner.email, grant3), null);
     const out = await pw2.run("chat:c-3", {
       grant: req3.id,
       command: 'printf "%s:%s" "$STILLFAIL_USERNAME" "$STILLFAIL_SECRET"',
@@ -513,4 +516,106 @@ test("PasswordKeeper accepts closed provider set (typed, bitwarden, 1password) a
   const badRes = keeper.prepareAccept(lock, badReq, makeSigned(badId, badBox, "unknown"), "u_p");
   assert.equal(typeof badRes, "string", "unknown provider must be rejected");
   keeper.close();
+});
+
+test("security boundaries: external person refused, file mode writes exact plaintext, kind mismatch and 24h expiry rejected", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-sec-"));
+  const db = new DatabaseSync(":memory:");
+  let nowMs = 1_795_945_000_000;
+  const ws = "ws_sec";
+  const owner = fakeDevice("u_alice", "alice@example.com", "dev-alice");
+  const lock = lockWith([owner]);
+  const { hub } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy });
+  try {
+    // 1. External person not in chat is refused
+    await assert.rejects(
+      pw.ask("chat:c-sec", { name: "Prod Token", reason: "test", mode: "env", person: "outsider@example.com" }),
+      /has not written in this chat/,
+    );
+
+    // 2. file mode delivers exact UTF-8 plaintext (not corrupted by base64 decode)
+    const askedFile = JSON.parse(
+      await pw.ask("chat:c-sec", { name: "TLS Cert", kind: "token", reason: "mount cert file", mode: "file" }),
+    );
+    const reqFile = pw.pending(ws, owner.email).find((r) => r.id === askedFile.request)!;
+    const at = Math.floor(nowMs / 1000);
+
+    // 3. Kind mismatch (requested token, device returns login) is rejected
+    const wrongKindSecret: PasswordSecret = { kind: "login", name: "TLS Cert", provider: "bitwarden", fields: { username: "u", password: "p" } };
+    const wrongKindGrant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: reqFile.id,
+        mode: "file" as const,
+        hosts: [] as string[],
+        scope: "once" as const,
+        exp: at + 300,
+        provider: "bitwarden",
+        matchedName: "TLS Cert",
+        secret: seal(reqFile.box, Buffer.from(JSON.stringify(wrongKindSecret), "utf8"), passwordGrantContext(ws, reqFile.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.match(pw.grant(lock, ws, owner.sub, owner.email, wrongKindGrant) ?? "", /requires a token item/);
+
+    // 4. Valid file grant writes exact plaintext
+    const fileSecret: PasswordSecret = { kind: "token", name: "TLS Cert", provider: "bitwarden", fields: { value: "line1-cert-value\nline2-ok!" } };
+    const goodFileGrant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: reqFile.id,
+        mode: "file" as const,
+        hosts: [] as string[],
+        scope: "once" as const,
+        exp: at + 300,
+        provider: "bitwarden",
+        matchedName: "TLS Cert",
+        secret: seal(reqFile.box, Buffer.from(JSON.stringify(fileSecret), "utf8"), passwordGrantContext(ws, reqFile.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, goodFileGrant), null);
+    const out = await pw.run("chat:c-sec", {
+      grant: reqFile.id,
+      command: 'wc -c < "$STILLFAIL_SECRET" && grep -q "line2-ok!" "$STILLFAIL_SECRET" && echo FILE_EXACT_OK',
+      workspace: dir,
+    });
+    assert.match(out, /26/);
+    assert.match(out, /FILE_EXACT_OK/);
+
+    // 5. Pending request older than 24h cannot be approved even if pending() was never called
+    const askedOld = JSON.parse(await pw.ask("chat:c-sec", { name: "Old Key", reason: "test", mode: "env" }));
+    const oldReq = pw.pending(ws, owner.email).find((r) => r.id === askedOld.request)!;
+    nowMs += 86401 * 1000;
+    const oldAt = Math.floor(nowMs / 1000);
+    const oldSecret: PasswordSecret = { kind: "token", name: "Old Key", provider: "bitwarden", fields: { value: "tok_old_123" } };
+    const oldGrant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: oldReq.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "once" as const,
+        exp: oldAt + 300,
+        provider: "bitwarden",
+        matchedName: "Old Key",
+        secret: seal(oldReq.box, Buffer.from(JSON.stringify(oldSecret), "utf8"), passwordGrantContext(ws, oldReq.id), PASSWORD_SEAL_INFO),
+        at: oldAt,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.match(pw.grant(lock, ws, owner.sub, owner.email, oldGrant) ?? "", /expired/);
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

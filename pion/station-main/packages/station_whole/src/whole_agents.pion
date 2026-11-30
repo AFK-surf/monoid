@@ -7073,7 +7073,7 @@ fn WholeAgents::build_domain_handlers(
   }
 
   let password_handler = fn(session : String, tool : String, args : base_codec::Json) -> station_tools::ToolReply {
-    handle_password_mcp_tool(whole_store, session, tool, args, home_ws, now_ms)
+    handle_password_mcp_tool(whole_store, session, tool, args, home_ws, now_ms, events_opt=eff_vault_deps.events)
   }
 
   station_tools::DomainHandlers::{

@@ -138,6 +138,7 @@ export class PasswordKeeper {
       return "the grant's secret has no usable value";
     }
     if (g.mode === "ssh" && secret.kind !== "ssh_key") return "an ssh grant requires an ssh_key item";
+    if (request.kind && secret.kind !== request.kind) return `this request requires a ${request.kind} item`;
     const checked = structuredClone(grant);
     return () => {
       if (this.#boxes.get(request.id) !== box) return { error: "this station no longer holds the request's box (it restarted): ask again" };

@@ -50,7 +50,7 @@ export const routes = ({ passwords, lock }: PasswordRoutesDeps): Route[] => {
       pattern: /^\/passwords\/grants$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.grant(l, r.viewer.sub, r.viewer.email, o as PasswordGrant));
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.grant(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordGrant));
       },
     },
     {
@@ -58,7 +58,7 @@ export const routes = ({ passwords, lock }: PasswordRoutesDeps): Route[] => {
       pattern: /^\/passwords\/denials$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.deny(l, r.viewer.sub, r.viewer.email, o as PasswordDeny));
+        return l === null ? NEEDS_LOCK() : decide(r, (o) => passwords.deny(l, r.viewer.workspace, r.viewer.sub, r.viewer.email, o as PasswordDeny));
       },
     },
   ];

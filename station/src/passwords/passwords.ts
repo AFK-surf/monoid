@@ -73,6 +73,7 @@ export type PasswordsDeps = {
       getSession(key: string): { workspace?: string | null; archivedAt?: number | null } | null;
       sessionWs?(session: string): string | null | undefined;
       starter(session: string): string | null;
+      participants?(session: string): Map<string, string[]>;
       latestThread(session: string): SessionThread | null;
       latestThreadIfReady?(session: string): SessionThread | null | undefined;
       sessionThreadById(session: string, thread: number): SessionThread | null;
@@ -272,6 +273,28 @@ export class Passwords {
     this.#emit(updated);
   }
 
+  /// The person a request is for: `person` (an email) when named, someone who wrote in this chat from still.fail;
+  /// else whoever started the chat (matches `station/src/vault/secrets.ts` `#personFor`).
+  #personFor(session: string, person: string | undefined): string {
+    const starter = (this.#d.hub.store.starter(session) ?? "").trim().toLowerCase();
+    const named = (person ?? "").trim().toLowerCase();
+    if (named === "" || (starter !== "" && named === starter)) {
+      if (starter === "" || !starter.includes("@")) {
+        throw new Error("cannot determine who should approve this request; pass person (their email)");
+      }
+      return starter;
+    }
+    const people = (this.#d.hub.store.participants?.(session).get(session) ?? [])
+      .map((p) => p.trim().toLowerCase())
+      .filter((p) => p.includes("@") && !p.includes(":"));
+    if (people.includes(named)) return named;
+    const who =
+      people.length > 0
+        ? `the people who wrote in it from still.fail: ${people.join(", ")}`
+        : "no one has written in it from still.fail yet: ask them to write in this chat in the still.fail app, then name them";
+    throw new Error(`${person} has not written in this chat: name one of ${who}; or leave person out for whoever started it.`);
+  }
+
   /// Create a new `password_use` request and post its approval card in the chat.
   async ask(session: string, p: AskPasswordParams): Promise<string> {
     const name = (p.name ?? "").trim();
@@ -310,10 +333,7 @@ export class Passwords {
     }
     const ws = this.#d.hub.store.sessionWs?.(session) ?? this.#d.hub.store.getSession(session)?.workspace ?? this.#d.home();
     if (!ws) throw new Error("unknown workspace for this session");
-    const owner = (p.person ?? this.#d.hub.store.starter(session) ?? "").trim().toLowerCase();
-    if (owner === "" || !owner.includes("@")) {
-      throw new Error("cannot determine who should approve this request; pass person (their email)");
-    }
+    const owner = this.#personFor(session, p.person);
     const id = `p_${ulid(this.#d.now())}`;
     const box = this.#keeper.open(id);
     const at = Math.floor(this.#d.now() / 1000);
@@ -378,16 +398,25 @@ export class Passwords {
   }
 
   /// Accept a signed grant from the owner's device on `lock`.
-  grant(lock: LockState, viewerSub: string, viewerEmail: string, grant: PasswordGrant): string | null {
+  grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant): string | null {
     const id = typeof grant?.request === "string" ? grant.request : "";
     const req = this.#get(id);
-    if (req === null) return "no such password request";
+    if (req === null || req.ws !== viewerWorkspace) return "no such password request";
     if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can approve this password request";
+    const nowSec = Math.floor(this.#d.now() / 1000);
+    if (req.status === "pending" && nowSec - req.at > PENDING_SECS) {
+      const expired: PasswordRequest = { ...req, status: "expired", decidedAt: nowSec };
+      this.#keeper.dropBox(req.id);
+      this.#save(expired);
+      this.#closeCard(expired, true);
+      this.#emit(expired);
+      return "the request is expired";
+    }
     const prepared = this.#keeper.prepareAccept(lock, req, grant, viewerSub);
     if (typeof prepared === "string") return prepared;
     const committed = prepared();
     if (committed.error !== null || !committed.held) return committed.error ?? "failed to hold grant";
-    const updated: PasswordRequest = { ...committed.held.request, decidedAt: Math.floor(this.#d.now() / 1000) };
+    const updated: PasswordRequest = { ...committed.held.request, decidedAt: nowSec };
     this.#save(updated);
     this.#closeCard(updated, true);
     this.#emit(updated);
@@ -403,10 +432,10 @@ export class Passwords {
   }
 
   /// Record a signed denial from the owner's device on `lock`.
-  deny(lock: LockState, viewerSub: string, viewerEmail: string, deny: PasswordDeny): string | null {
+  deny(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, deny: PasswordDeny): string | null {
     const id = typeof deny?.request === "string" ? deny.request : "";
     const req = this.#get(id);
-    if (req === null) return "no such password request";
+    if (req === null || req.ws !== viewerWorkspace) return "no such password request";
     if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can deny this password request";
     const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub);
     if (err !== null) return err;
@@ -447,12 +476,13 @@ export class Passwords {
     const timeoutMs = p.timeout !== undefined && Number.isSafeInteger(p.timeout) ? Math.min(Math.max(1, p.timeout), 3600) * 1000 : RUN_MS;
     const envVar = p.env ?? held.request.env;
     const isOnce = held.grant.scope === "once";
+    const deliveredValue = held.grant.mode === "file" ? Buffer.from(value, "utf8").toString("base64") : value;
     const ran = await runWithGrant(
       {
         id: held.request.id,
         mode: held.grant.mode,
         hosts: held.grant.hosts,
-        value,
+        value: deliveredValue,
         account: passwordAccountOf(held.secret),
       },
       { command: p.command, cwd, timeoutMs, ...(envVar ? { env: envVar } : {}) },

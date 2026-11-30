@@ -3085,7 +3085,7 @@ fn dispatch_vault_requests_and_plain_op(
     Some(f) => f
     None => fn(_w : String) -> Option[lock::LockState] { None }
   }
-  match dispatch_passwords_op(op, req, body, whole_store, pw_lock_fn, now_ms) {
+  match dispatch_passwords_op(op, req, body, whole_store, pw_lock_fn, events, hooks, now_ms) {
     Some(r) => return Some(r)
     None => ()
   }
