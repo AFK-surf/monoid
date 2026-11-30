@@ -3437,8 +3437,104 @@ struct HostedJobProc {
   pgid : Int
   started_at_ms : Int64
   log_path : String
-  mut log_offset : Int64
   child : station_sys::ChildProcess
+  /// Output comes through pipes the station appends to `log_path` (Windows `cmd.exe`) rather than
+  /// the job's own shell appending to it (`station_jobs::lasting_job_args`).
+  piped : Bool
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+  /// `(exit code, ran ms, drain deadline mono ms)` once the leader's `ProcExit` came. The code is
+  /// `None` when a signal ended the leader (Node `child.once("exit")` gives `null`).
+  mut exited : Option[(Option[Int], Int64, Int64)]
+}
+
+/// How long a piped job's pipes may stay open after its leader exited. A process the leader left
+/// behind can hold the write ends (Windows `bInheritHandles`), and the EOFs then never come.
+let HOSTED_JOB_DRAIN_MS : Int64 = 2000L
+
+/// Takes one `station_sys` event of a hosted job and answers its `(exit code, ran ms)` once the job is
+/// over: its leader exited and, when piped, both pipes reached EOF. The pipe reader and the waiter are
+/// separate threads, so `ProcExit` can come before the last `ProcStdout`. To end the job on `ProcExit`
+/// alone closes the handle and drops that output, and the job then reads as `exited` with a log that
+/// misses it. `hosted_job_drain_expired` ends a piped job whose EOFs do not come.
+fn hosted_job_step(
+  jp : HostedJobProc,
+  sev : station_sys::SysEvent,
+  wall_ms : Int64,
+  mono_ms : Int64,
+  append : (String, Bytes) -> Bool,
+) -> Option[(Option[Int], Int64)] {
+  match sev {
+    station_sys::SysEvent::ProcStdout(b) | station_sys::SysEvent::ProcStderr(b) => {
+      if b.length() > 0 && jp.log_path.length() > 0 {
+        let _ = append(jp.log_path, b)
+      }
+    }
+    station_sys::SysEvent::ProcStdoutEof => jp.stdout_eof = true
+    station_sys::SysEvent::ProcStderrEof => jp.stderr_eof = true
+    station_sys::SysEvent::ProcExit(es) => {
+      if jp.exited is None {
+        let code = if es.signal != 0 { None } else { Some(es.code) }
+        jp.exited = Some((code, wall_ms - jp.started_at_ms, mono_ms + HOSTED_JOB_DRAIN_MS))
+      }
+    }
+    _ => ()
+  }
+  match jp.exited {
+    Some((code, ran_ms, _)) => if !jp.piped || (jp.stdout_eof && jp.stderr_eof) { Some((code, ran_ms)) } else { None }
+    None => None
+  }
+}
+
+/// Answers a piped job's `(exit code, ran ms)` once its leader exited and `HOSTED_JOB_DRAIN_MS`
+/// passed without both EOFs, so a job is never left `running` by a pipe a descendant holds open.
+fn hosted_job_drain_expired(jp : HostedJobProc, mono_ms : Int64) -> Option[(Option[Int], Int64)] {
+  match jp.exited {
+    Some((code, ran_ms, deadline)) => if jp.piped && mono_ms >= deadline { Some((code, ran_ms)) } else { None }
+    None => None
+  }
+}
+
+/// A job an earlier station started and this one follows (`node.follow`): its leader's pgid and when
+/// it started (wall ms), for its `ran ms`.
+struct FollowedJob {
+  pgid : Int
+  started_at_ms : Int64
+  /// The leader's OS start time when known, so a reused pid never reads as the leader alive.
+  leader_start_ms : Option[Int64]
+}
+
+/// How often followed jobs are looked at (`station/src/jobs/jobs.ts` `FOLLOW_LOOK_MS`): the end of a
+/// leader that is not this station's child has no event.
+let FOLLOWED_JOB_LOOK_MS : Int64 = 1000L
+
+/// Whether a followed job's leader still runs: its pid answers and, when both start times are known,
+/// it started within `station_jobs::STILL_OURS_TOLERANCE_MS` of the leader's (no reused pid).
+fn followed_leader_alive(fj : FollowedJob, esrch : Bool, os_start_ms : Option[Int64]) -> Bool {
+  if esrch {
+    return false
+  }
+  match (fj.leader_start_ms, os_start_ms) {
+    (Some(want), Some(got)) => {
+      let diff = if got >= want { got - want } else { want - got }
+      diff < station_jobs::STILL_OURS_TOLERANCE_MS
+    }
+    _ => true
+  }
+}
+
+/// Whether a followed job is over (`station/src/jobs/jobs.ts` `leaderGone` then `readExitFile`):
+/// `Some(code)` once its shell wrote the exit file, or once its leader is gone (the file read again,
+/// as the shell writes it just before the leader exits). `None` while it runs.
+fn followed_job_end(read_exit : () -> Option[Int], leader_alive : () -> Bool) -> Option[Option[Int]] {
+  match read_exit() {
+    Some(code) => return Some(Some(code))
+    None => ()
+  }
+  if leader_alive() {
+    return None
+  }
+  Some(read_exit())
 }
 
 /// Encapsulates the mounted `station_sessions_host::SessionsHostBundle`, `ProcessWorkerTransport`,
@@ -3504,6 +3600,9 @@ pub struct WholeSessionsHostBridge {
   mcp_state_writes_by_conn : Map[Int, PendingMcpStateWrite]
   job_procs_by_ev : Map[Int64, HostedJobProc]
   job_procs_by_id : Map[String, HostedJobProc]
+  /// Jobs an earlier station started, followed to their end (`node.follow`).
+  followed_jobs : Map[String, FollowedJob]
+  mut followed_looked_ms : Int64
   mut next_job_ev_local : Int64
   pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
   pending_handshakes : Map[Int, PendingHandshake]
@@ -3620,6 +3719,8 @@ pub fn WholeSessionsHostBridge::new(
     mcp_state_writes_by_conn: Map::new(),
     job_procs_by_ev: Map::new(),
     job_procs_by_id: Map::new(),
+    followed_jobs: Map::new(),
+    followed_looked_ms: 0L,
     next_job_ev_local: 1L,
     pending_runner_spawns: Map::new(),
     pending_handshakes: Map::new(),
@@ -5530,9 +5631,11 @@ fn build_jobs_host_ports(
           Some(jp) => {
             let _ = bridge.job_procs_by_id.remove(jid)
             let _ = bridge.job_procs_by_ev.remove(jp.ev_id)
+            let _ = jp.child.close()
           }
           None => ()
         }
+        let _ = bridge.followed_jobs.remove(jid)
         reply(Ok(base_codec::json_null()))
         return
       }
@@ -5644,6 +5747,8 @@ fn build_jobs_host_ports(
     ) -> Unit {
       // Update in-memory JobManager tracking & confirm process group liveness for followed jobs.
       let alive = pgid > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid, 0, true))
+      let mut started_at = host_shim::wall_ms()
+      let mut leader_start : Option[Int64] = None
       match st.core.agents.jobs.get(job_id) {
         Some(rec) => {
           if pgid > 0 {
@@ -5652,9 +5757,22 @@ fn build_jobs_host_ports(
           if alive {
             rec.state = station_jobs::JobState::Running
           }
+          started_at = rec.started_at
+          leader_start = match rec.start_time_ms {
+            Some(t) => Some(t)
+            None => rec.ran_at
+          }
           let _ = st.core.store.update_job_state(rec)
         }
         None => ()
+      }
+      // `#jobs` counts it running from here: look for its end in `on_tick`, also when it is gone
+      // already (that end comes at the first look).
+      // `#jobs` alone follows it: the station's `JobManager` adopted it from SQLite too and would end it
+      // on its own (as `failed` on a non-zero code, with its own notice).
+      let _ = st.core.agents.jobs.unfollow(job_id)
+      if pgid > 0 && !bridge.job_procs_by_id.contains(job_id) {
+        bridge.followed_jobs.set(job_id, FollowedJob::{ pgid: pgid, started_at_ms: started_at, leader_start_ms: leader_start })
       }
       reply(Ok(base_codec::json_bool(alive)))
     },
@@ -5814,10 +5932,13 @@ fn build_jobs_host_ports(
       reply(Ok(base_codec::json_null()))
     },
     read_exit: fn(
-      _job_id : String,
+      job_id : String,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
-      reply(Ok(base_codec::json_null()))
+      match st.core.agents.jobs.read_exit_file(job_id) {
+        Some(code) => reply(Ok(base_codec::json_int(code)))
+        None => reply(Ok(base_codec::json_null()))
+      }
     },
     recorded_groups: fn(reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
       let out = recorded_groups_from_jobs(bridge.job_procs_by_id, st.core.agents.jobs)
@@ -5856,8 +5977,14 @@ fn build_jobs_host_ports(
           return
         }
       }
-      let shell_prog = if bridge.os == "win32" { "cmd.exe" } else { "/bin/sh" }
-      let shell_args = if bridge.os == "win32" { ["/c", rec.command] } else { ["-c", rec.command] }
+      let piped = bridge.os == "win32"
+      let exit_p = st.core.agents.jobs.prepare_job_files(rec)
+      let shell_prog = if piped { "cmd.exe" } else { "/bin/sh" }
+      let shell_args = if piped {
+        ["/c", rec.command]
+      } else {
+        station_jobs::lasting_job_args(rec.command, exit_p, rec.log_path)
+      }
       // Use isolated `station_jobs::JobManager::build_env(rec)` — never inherit raw daemon env!
       let job_env = st.core.agents.jobs.build_env(rec)
       match extra {
@@ -5880,8 +6007,8 @@ fn build_jobs_host_ports(
         new_pgid: true,
         strip_malloc_space_efficient: true,
         pipe_stdin: false,
-        pipe_stdout: true,
-        pipe_stderr: true,
+        pipe_stdout: piped,
+        pipe_stderr: piped,
       }
       match station_sys::proc_spawn(ev_id, opts) {
         Ok(child) => {
@@ -5892,21 +6019,21 @@ fn build_jobs_host_ports(
           }
           apply_job_spawned(rec, pgid, spawned_at, restarted)
           let _ = st.core.store.update_job_state(rec)
-          let init_off = match station_sys::lstat_raw(rec.log_path) {
-            Some(raw) => parse_stat_size(raw)
-            None => 0L
-          }
           let jp = HostedJobProc::{
             job_id: job_id,
             ev_id: ev_id,
             pgid: pgid,
             started_at_ms: host_shim::wall_ms(),
             log_path: rec.log_path,
-            log_offset: init_off,
             child: child,
+            piped: piped,
+            stdout_eof: !piped,
+            stderr_eof: !piped,
+            exited: None,
           }
           bridge.job_procs_by_ev.set(ev_id, jp)
           bridge.job_procs_by_id.set(job_id, jp)
+          let _ = bridge.followed_jobs.remove(job_id)
           reply(Ok(base_codec::json_int(pgid)))
         }
         Err(e) => reply(Err(station_sessions_host::RpcError::simple("spawn job failed: " + e)))
@@ -10672,31 +10799,9 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
   if event_domain_contains(EventDomain::SessionsJobs, ev_id) {
     match self.job_procs_by_ev.get(ev_id) {
       Some(jp) => {
-        match sev {
-          station_sys::SysEvent::ProcStdout(b) | station_sys::SysEvent::ProcStderr(b) => {
-            if b.length() > 0 && jp.log_path.length() > 0 {
-              if append_file_bytes_os(jp.log_path, b) {
-                jp.log_offset = jp.log_offset + b.length().to_int64()
-              }
-            }
-          }
-          station_sys::SysEvent::ProcExit(es) => {
-            let _ = self.job_procs_by_ev.remove(ev_id)
-            let _ = self.job_procs_by_id.remove(jp.job_id)
-            let _ = jp.child.close()
-            match self.bundle {
-              Some(b) => {
-                let ran_ms = host_shim::wall_ms() - jp.started_at_ms
-                let _ = b.jobs.exited(jp.job_id, Some(jp.pgid), Some(es.code), ran_ms, fn(
-                  _r : Result[base_codec::Json, String],
-                ) -> Unit {
-                  ()
-                })
-              }
-              None => ()
-            }
-          }
-          _ => ()
+        match hosted_job_step(jp, sev, host_shim::wall_ms(), host_shim::now_ms(), append_file_bytes_os) {
+          Some((code, ran_ms)) => self.end_hosted_job(jp, code, ran_ms)
+          None => ()
         }
         return true
       }
@@ -10704,6 +10809,84 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
     }
   }
   false
+}
+
+/// Ends a hosted job: drops its handle and tells `#jobs` (`exited`).
+fn WholeSessionsHostBridge::end_hosted_job(
+  self : WholeSessionsHostBridge,
+  jp : HostedJobProc,
+  code : Option[Int],
+  ran_ms : Int64,
+) -> Unit {
+  let _ = self.job_procs_by_ev.remove(jp.ev_id)
+  let _ = self.job_procs_by_id.remove(jp.job_id)
+  let _ = jp.child.close()
+  self.tell_job_exited(jp.job_id, jp.pgid, code, ran_ms)
+}
+
+fn WholeSessionsHostBridge::tell_job_exited(
+  self : WholeSessionsHostBridge,
+  job_id : String,
+  pgid : Int,
+  code : Option[Int],
+  ran_ms : Int64,
+) -> Unit {
+  match self.bundle {
+    Some(b) => {
+      let _ = b.jobs.exited(job_id, Some(pgid), code, ran_ms, fn(_r : Result[base_codec::Json, String]) -> Unit {
+        ()
+      })
+    }
+    None => ()
+  }
+}
+
+/// Ends piped jobs whose pipes stayed open past `HOSTED_JOB_DRAIN_MS` after their leader exited, and
+/// jobs followed across a restart once their exit file appears or their leader is gone.
+fn WholeSessionsHostBridge::tick_jobs(
+  self : WholeSessionsHostBridge,
+  st : WholeRuntimeState,
+  now_ms : Int64,
+  wall_ms : Int64,
+) -> Unit {
+  let evs = self.job_procs_by_ev.keys()
+  for i in 0..<evs.length() {
+    match self.job_procs_by_ev.get(evs[i]) {
+      Some(jp) => {
+        match hosted_job_drain_expired(jp, now_ms) {
+          Some((code, ran_ms)) => self.end_hosted_job(jp, code, ran_ms)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  // timer: a followed leader is not this station's child, so its end has no event (`jobs.ts` `FOLLOW_LOOK_MS`).
+  if self.followed_jobs.length() == 0 || now_ms - self.followed_looked_ms < FOLLOWED_JOB_LOOK_MS {
+    return
+  }
+  self.followed_looked_ms = now_ms
+  let ids = self.followed_jobs.keys()
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    let fj = match self.followed_jobs.get(id) {
+      Some(f) => f
+      None => continue
+    }
+    let end = followed_job_end(fn() -> Option[Int] { st.core.agents.jobs.read_exit_file(id) }, fn() -> Bool {
+      followed_leader_alive(fj, station_sys::proc_kill_is_esrch(station_sys::proc_kill(fj.pgid, 0, false)), station_sys::proc_start_time_ms(
+        fj.pgid,
+      ))
+    })
+    match end {
+      Some(code) => {
+        let _ = self.followed_jobs.remove(id)
+        let ran = wall_ms - fj.started_at_ms
+        self.tell_job_exited(id, fj.pgid, code, if ran < 0L { 0L } else { ran })
+      }
+      None => ()
+    }
+  }
 }
 
 /// Drive async state machine deadlines, outbox pumping, worker timers, `/mcp` deadlines, and `RemoteBulkQueue`.
@@ -10717,6 +10900,7 @@ pub fn WholeSessionsHostBridge::on_tick(
   if !self.enabled || self.shutting_down {
     return
   }
+  self.tick_jobs(st, now_ms, wall_ms)
   // Check async startup / handover deadlines purely in main loop (zero nested pump_one!).
   match self.phase {
     SessionsHostPhase::ProbingVersion => {
@@ -13678,6 +13862,7 @@ pub fn WholeSessionsHostBridge::shutdown(
   }
   self.job_procs_by_ev.clear()
   self.job_procs_by_id.clear()
+  self.followed_jobs.clear()
   self.actors_by_key.clear()
 }
 

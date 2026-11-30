@@ -659,3 +659,181 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   assert.throws(() => readFileSync(join(cliInbox, harnessName)), { code: "ENOENT" });
   assert.throws(() => readFileSync(join(cliInbox, lockedName)), { code: "ENOENT" });
 });
+
+test("uploadToR2 retries transient 5xx/429/network failures (including 412 after commit) within deadline without retrying 4xx/redirects or leaking signatures", async (t) => {
+  const { createServer: createHttp } = await import("node:http");
+  const { uploadToR2 } = await import(pathToFileURL(script).href);
+  const prevDns = process.env.STILLFAIL_DIRECT_DNS;
+  const prevFetch = globalThis.fetch;
+  const prevStderrWrite = process.stderr.write.bind(process.stderr);
+  let stderr = "";
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+    return true;
+  }) as typeof process.stderr.write;
+  process.env.STILLFAIL_DIRECT_DNS = "";
+  t.after(() => {
+    process.stderr.write = prevStderrWrite;
+    globalThis.fetch = prevFetch;
+    if (prevDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
+    else process.env.STILLFAIL_DIRECT_DNS = prevDns;
+  });
+
+  const sha = "e".repeat(40);
+  const receipt = `1700000000-${sha}/4c2b3e5d-e7a3-4c28-b7f1-fa96b9305844`;
+  const url = `https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/${receipt}?X-Amz-Signature=private-signature`;
+  const body = Buffer.from("part");
+
+  // 1. Transient HTTP 503 then 200 succeeds on attempt 2.
+  let calls = 0;
+  await uploadToR2(url, receipt, body, {
+    backoffMs: () => 1,
+    fetcher: async () => new Response("private-signature", { status: ++calls === 1 ? 503 : 200 }),
+  });
+  assert.equal(calls, 2);
+
+  // 2. Network error then HTTP 412 (preceding attempt committed) succeeds on attempt 2.
+  calls = 0;
+  await uploadToR2(url, receipt, body, {
+    backoffMs: () => 1,
+    fetcher: async () => {
+      if (++calls === 1) throw new Error("socket closed for private-signature");
+      return new Response(null, { status: 412 });
+    },
+  });
+  assert.equal(calls, 2);
+
+  // 3. HTTP 429 then 502 then 200 succeeds on attempt 3.
+  calls = 0;
+  const statuses = [429, 502, 200];
+  await uploadToR2(url, receipt, body, {
+    backoffMs: () => 1,
+    fetcher: async () => new Response(null, { status: statuses[calls++] ?? 200 }),
+  });
+  assert.equal(calls, 3);
+
+  // 4. Persistent HTTP 503 exhausts all 3 attempts and never leaks signature.
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async () => {
+        calls++;
+        return new Response("private-signature", { status: 503 });
+      },
+    }),
+    (err: Error) => {
+      assert.equal(err.message, "R2 upload returned HTTP 503");
+      assert.doesNotMatch(err.message, /private-signature/);
+      return true;
+    },
+  );
+  assert.equal(calls, 3);
+
+  // 5. Non-retryable HTTP 403 fails immediately on attempt 1 without retry or signature leak.
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async () => {
+        calls++;
+        return new Response("private-signature", { status: 403 });
+      },
+    }),
+    (err: Error) => {
+      assert.equal(err.message, "R2 upload returned HTTP 403");
+      assert.doesNotMatch(err.message, /private-signature/);
+      return true;
+    },
+  );
+  assert.equal(calls, 1);
+
+  // 6. Both direct-request redirect errors and native fetch redirect: "error" fail immediately without retry.
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async () => {
+        calls++;
+        throw Object.assign(new Error("HTTP 302: redirected private-signature"), { status: 302, redirect: true });
+      },
+    }),
+    (err: Error) => {
+      assert.equal(err.message, "The direct R2 upload did not respond");
+      assert.doesNotMatch(err.message, /private-signature/);
+      return true;
+    },
+  );
+  assert.equal(calls, 1);
+
+  const redirectServer = createHttp((_req, res) => res.writeHead(302, { location: "https://elsewhere.example/" }).end());
+  redirectServer.listen(0, "127.0.0.1");
+  await once(redirectServer, "listening");
+  t.after(() => redirectServer.close());
+  const redirectPort = (redirectServer.address() as { port: number }).port;
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async (_at: string | URL, init?: RequestInit) => {
+        calls++;
+        return prevFetch(`http://127.0.0.1:${redirectPort}/`, { method: "PUT", body, redirect: init?.redirect ?? "error" });
+      },
+    }),
+    /The direct R2 upload did not respond/,
+  );
+  assert.equal(calls, 1);
+
+  // 7. Under STILLFAIL_DIRECT_DNS, outer AbortSignal is preserved, routeMs stays bounded (<= 15 s), and deadlineMs caps retries before presigned URL expiry.
+  process.env.STILLFAIL_DIRECT_DNS = "223.5.5.5";
+  const seen: { hasSignal: boolean; routeMs: number | undefined; usualMs: number | undefined }[] = [];
+  await uploadToR2(url, receipt, body, {
+    timeoutsMs: [35_000, 35_000],
+    backoffMs: () => 1,
+    fetcher: async (_at: string | URL, init?: RequestInit, opts?: { routeMs?: number; usualMs?: number }) => {
+      seen.push({ hasSignal: init?.signal !== undefined, routeMs: opts?.routeMs, usualMs: opts?.usualMs });
+      return new Response(null, { status: seen.length === 1 ? 503 : 200 });
+    },
+  });
+  assert.deepEqual(seen, [
+    { hasSignal: true, routeMs: 15_000, usualMs: 35_000 },
+    { hasSignal: true, routeMs: 15_000, usualMs: 35_000 },
+  ]);
+
+  let fakeNow = 0;
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      timeoutsMs: [35_000, 35_000, 35_000],
+      deadlineMs: 95_000,
+      backoffMs: () => 1000,
+      now: () => fakeNow,
+      fetcher: async () => {
+        calls++;
+        fakeNow += 94_500;
+        return new Response(null, { status: 503 });
+      },
+    }),
+    /R2 upload returned HTTP 503/,
+  );
+  assert.equal(calls, 1, "must not start a retry once remaining budget would cross the presigned URL deadline");
+
+  // 8. Real fetchHandoff route cache: 403 preserves preferredRoutes, while retryable 429 invalidates it before retrying.
+  process.env.STILLFAIL_DIRECT_DNS = "invalid";
+  let nextStatuses = [200, 403, 200, 429, 200];
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => new Response("private-signature", { status: nextStatuses[fetchCalls++] ?? 200 })) as typeof fetch;
+  const dnsFails = () => stderr.match(/resolving .* at invalid failed/g)?.length ?? 0;
+
+  stderr = "";
+  await uploadToR2(url, receipt, body, { backoffMs: () => 1 });
+  assert.equal(dnsFails(), 1, "first upload populates preferredRoutes via usual fallback");
+  await assert.rejects(() => uploadToR2(url, receipt, body, { backoffMs: () => 1 }), /R2 upload returned HTTP 403/);
+  assert.equal(dnsFails(), 1, "403 uses cached preferredRoutes and does not retry");
+  await uploadToR2(url, receipt, body, { backoffMs: () => 1 });
+  assert.equal(dnsFails(), 1, "403 left preferredRoutes intact");
+  await uploadToR2(url, receipt, body, { backoffMs: () => 1 });
+  assert.equal(dnsFails(), 2, "429 invalidated preferredRoutes so retry re-probed direct routes");
+  assert.equal(fetchCalls, 5);
+  assert.doesNotMatch(stderr, /private-signature/);
+});

@@ -181,11 +181,12 @@ type Running = {
 /// went in or it was last answered (`after`, null before the code), which is where its licences, how to pay, the
 /// project and its region are asked. `stage`: its HOME, an empty directory of this sign-in's; `terminal`: whether its
 /// question to the terminal was answered. How to pay: 1.5.9 asks once its licences were looked for and none listed
-/// (`fetched`): Pay As You Go (`paid`); 1.5.14 asks first, Subscriptions chosen (`subscribed`), and where the project's
-/// licence cannot be had goes back (`back`, to the project; `backed`, on to how to pay) to ask again, then Pay As You
-/// Go, the project the person gave (`project`) typed again (`retyped`). `regions`: the ways its region was chosen on
-/// (1 Subscriptions', 2 Pay As You Go's). `accepted`: it went on past its code. Each answered once: a screen drawn again
-/// is not asked again.
+/// (`fetched`): Pay As You Go (`paid`, with `paidSent` once its delayed Enter goes in); 1.5.14 asks first, Subscriptions
+/// chosen (`subscribed`), and where the project's licence cannot be had goes back (`back`, to the project; `backed`, on
+/// to how to pay) to ask again, then Pay As You Go, the project the person gave (`project`) typed again (`retyped`).
+/// `regions`: the ways its region was chosen on (1 Subscriptions', 2 Pay As You Go's). `accepted`: it went on past its
+/// code. Each answered once: a screen drawn again is not asked again (nor re-enters `needs_project` once `project` is
+/// set).
 type AgySteps = {
   enterprise: boolean;
   cloud: boolean;
@@ -193,6 +194,7 @@ type AgySteps = {
   subscribed: boolean;
   fetched: boolean;
   paid: boolean;
+  paidSent: boolean;
   back: boolean;
   backed: boolean;
   regions: number;
@@ -429,7 +431,7 @@ export class LoginManager {
     const running: Running = {
       run, job, child: null, raw: "", output: "", exited: true, opened, lang, home: profile.home,
       ...(profile.runtime === "kiro" ? { kiro: { method: profile.kiro ?? "builder-id", data: join(kiroData(profile.home), "kiro-cli") } } : {}),
-      ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
+      ...(stage !== null ? { agy: { enterprise: profile.enterprise === true, cloud: false, license: false, subscribed: false, fetched: false, paid: false, paidSent: false, back: false, backed: false, regions: 0, retyped: false, project: null, accepted: false, after: null, stage, terminal: false } } : {}),
       cancelTimer: this.background.after(TIMEOUT_MS, () => this.failRun(id, run, tr(lang, "station.login.timedOut"))),
     };
     this.jobs.set(id, running);
@@ -910,7 +912,15 @@ export class LoginManager {
     const steps = running.agy!;
     const write = (keys: string) => running.child?.stdin?.write(keys);
     // A choice further down: the arrow, then Enter a moment later (it reads the two apart).
-    const second = () => this.keys(profile, running, ["\u001b[B", "\r"]);
+    const second = (after?: () => void) => {
+      write("\u001b[B");
+      const run = running.run;
+      this.background.after(AGY_KEY_GAP_MS, () => {
+        if (this.jobs.get(profile)?.run !== run) return;
+        after?.();
+        write("\r");
+      });
+    };
     // Its question to the terminal, as a remote session's, answered once, before it asks anything else.
     if (running.job.state === "starting" && !running.chose && !steps.terminal && running.raw.includes(AGY_TERMINAL_ASKED)) {
       steps.terminal = true;
@@ -945,10 +955,27 @@ export class LoginManager {
       steps.after = "";
       keys();
     };
-    // What it asks now: of its questions in what it said, the last (a screen drawn again leaves the one before in it).
-    const asked = AGY_ASKS.map((q) => ({ q, at: said.lastIndexOf(q) })).reduce((a, b) => (b.at > a.at ? b : a));
+    // What it asks now: of the questions still open in this state, the last in what it said (a stale redraw of an
+    // earlier screen — Subscriptions' region or no-licence while backing out or switching to Pay As You Go — cannot
+    // shadow a newer prompt or take Pay As You Go's region before its project is typed again).
+    const wantRegions = steps.paidSent && steps.retyped ? 2 : 1;
+    const canAnswer = (q: string): boolean => {
+      if (q === AGY_ASKS[0]) return !steps.license;
+      if (q === AGY_ASKS[1]) return (!steps.fetched && !steps.subscribed) || (steps.fetched && !steps.paid);
+      if (q === AGY_ASKS[2]) return steps.regions < wantRegions && (!steps.paid || steps.paidSent);
+      if (q === AGY_NO_LICENCE_THERE) return (!steps.back && !steps.paid) || (steps.paidSent && (!steps.back || steps.regions >= 2));
+      if (q === AGY_ASKS[4]) {
+        if (steps.back && !steps.paid) return !steps.backed;
+        if (steps.paid) return steps.paidSent && (steps.back && steps.project !== null ? !steps.retyped : steps.project === null && running.job.state === "verifying");
+        return steps.project === null && running.job.state === "verifying";
+      }
+      return false;
+    };
+    const asked = AGY_ASKS.filter(canAnswer)
+      .map((q) => ({ q, at: said.lastIndexOf(q) }))
+      .reduce((a, b) => (b.at > a.at ? b : a), { q: "", at: -1 });
     if (asked.at < 0) return;
-    if (asked.q === AGY_ASKS[0] && !steps.license) {
+    if (asked.q === AGY_ASKS[0]) {
       steps.license = true;
       return answer(() => write("\r"));
     }
@@ -957,23 +984,18 @@ export class LoginManager {
         steps.subscribed = true;
         return answer(() => write("\r"));
       }
-      if (steps.fetched && !steps.paid) {
-        steps.paid = true;
-        return answer(second);
-      }
+      steps.paid = true;
+      return answer(() => second(() => {
+        steps.paidSent = true;
+        steps.after = "";
+      }));
     }
     // Its region asked once on each way (Subscriptions', then Pay As You Go's), not again on the same screen drawn again.
-    if (asked.q === AGY_ASKS[2] && steps.regions < (steps.paid ? 2 : 1)) {
-      steps.regions = steps.paid ? 2 : 1;
+    if (asked.q === AGY_ASKS[2]) {
+      steps.regions = wantRegions;
       return answer(() => write("\r"));
     }
     if (asked.q === AGY_NO_LICENCE_THERE) {
-      // (gone back already: the screen drawn again before its Esc was read, its project's maybe after it)
-      if (steps.back && !steps.paid) {
-        if (steps.backed || !said.includes(AGY_ASKS[4]!)) return;
-        steps.backed = true;
-        return answer(() => write("\u001b"));
-      }
       if (steps.paid) {
         const line = said.split(/\r?\n/).find((l) => l.includes(AGY_NO_LICENCE_THERE)) ?? AGY_NO_LICENCE_THERE;
         return this.finish(profile, "failed", tr(running.lang, "station.login.agyFailed", { error: line.trim().slice(0, 300) }));
@@ -984,20 +1006,17 @@ export class LoginManager {
     if (asked.q === AGY_ASKS[4]) {
       // Gone back from the licence it could not have: on back to how to pay.
       if (steps.back && !steps.paid) {
-        if (steps.backed) return;
         steps.backed = true;
         return answer(() => write("\u001b"));
       }
-      if (steps.paid && steps.project !== null && !steps.retyped) {
+      if (steps.paid && steps.back && steps.project !== null) {
         steps.retyped = true;
         return answer(() => write(`${steps.project}\r`));
       }
-      if (running.job.state === "verifying" && !steps.retyped) {
-        running.stop?.();
-        running.stop = undefined;
-        running.job.state = "needs_project";
-        this.emit(profile);
-      }
+      running.stop?.();
+      running.stop = undefined;
+      running.job.state = "needs_project";
+      this.emit(profile);
     }
   }
 

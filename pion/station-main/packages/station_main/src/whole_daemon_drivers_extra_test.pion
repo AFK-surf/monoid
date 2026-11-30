@@ -5,6 +5,7 @@
 // - Negative regression: none of cursor/copilot/dsh/pi ever fall back to Claude stream-json
 // - Pre-spawn filesystem preparation & path-traversal rejection
 
+import "parse_acp"
 import "station_drivers"
 
 fn b2b_m_fail(msg : String) -> Unit {
@@ -118,4 +119,11 @@ test "b2b r3 P0-R2: skills dir isolates joined workspace and hides workspace ski
   )
   b2b_m_true(r is Ok(()), "Cursor prep succeeds for Comma session")
   b2b_m_true(linked.length() == 0, "Comma session must not symlink workspace skills into .cursor/skills")
+}
+
+test "agy third-party quota notice after partial output classifies as rate_limit (FB-91)" {
+  let single = parse_acp::notice_failure("⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.")
+  let multi = parse_acp::notice_failure("Checked the build log.\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.\n")
+  b2b_m_true(single == Some("rate_limit"), "single-line third-party quota notice maps to rate_limit")
+  b2b_m_true(multi == Some("rate_limit"), "multiline third-party quota notice maps to rate_limit")
 }

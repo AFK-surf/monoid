@@ -203,6 +203,10 @@ test "agy Verification Required is classified as auth failure even under load_re
     Some("rate_limit"),
   )
   assert_eq(
+    @acp.notice_failure("Checked the build log.\n\u{26a0} Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.\n"),
+    Some("rate_limit"),
+  )
+  assert_eq(
     @acp.notice_failure("\u{26a0} Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/p/locations/global/publishers/google/models/gemini-4-carbon' (or it may not exist)."),
     Some("auth"),
   )

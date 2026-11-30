@@ -298,6 +298,11 @@ test "parse_acp: agy Verification Required is classified as auth failure even un
     "notice quota reached",
   )
   lr_assert_opt_eq(
+    notice_failure("Checked the build log.\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.\n"),
+    Some("rate_limit"),
+    "notice third-party quota reached",
+  )
+  lr_assert_opt_eq(
     notice_failure("⚠ Permission 'aiplatform.endpoints.predict' denied on resource '//aiplatform.googleapis.com/projects/p/locations/global/publishers/google/models/gemini-4-carbon' (or it may not exist)."),
     Some("auth"),
     "notice permission denied",

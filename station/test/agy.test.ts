@@ -376,6 +376,9 @@ test("cancel, a signed-out account, an expired sign-in and a spent quota", async
   // Its spent quota after the turn's own words (2026-11-24): a spent account, not the agent's last words.
   assert.equal(noticeFailure("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 56m33s."), "rate_limit");
   assert.equal(noticeFailure("All 7 lines are still running.\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h46m59s.\n"), "rate_limit");
+  // FB-91: third-party model quota reached (single line or after partial output).
+  assert.equal(noticeFailure("⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s."), "rate_limit");
+  assert.equal(noticeFailure("Checked the build log.\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 51h30m25s.\n"), "rate_limit");
 });
 
 // FB-80: `agy acp` stuck in a request upstream (46 minutes on streamGenerateContent at 0% CPU) never read 停止, and its
@@ -1138,6 +1141,31 @@ test("agy 1.5.14, no licence to be had for the project: back to how to pay, Pay 
     assert.deepEqual([file.project_id, file.region, file.auth_method, file.user_tier], ["my-project", "global", "gcp", undefined]);
   } finally {
     await logins.close();
+  }
+});
+
+test("agy 1.5.14, stale Subscriptions redraws during billing switch or Pay As You Go project prompt do not consume Pay As You Go's region or fail sign-in", { skip: process.platform === "win32" && "no terminal to sign in in" }, async () => {
+  for (const mode of ["region", "all"] as const) {
+    const id = `p14-stale-${mode}`;
+    const { home, env, keys } = agy14(id, { FAKE_AGY_STALE_REDRAW: mode });
+    const logins = new LoginManager(data, { claude: "claude", codex: "codex", agy: "agy" }, () => env);
+    const wait = async (state: LoginState) => until(() => logins.get(id)?.state === state);
+    try {
+      await logins.start({ id, runtime: "agy", home, enterprise: true }, "en");
+      await wait("needs_code");
+      await logins.submitCode(id, "4/0Ab-paygo14-stale", "en");
+      await wait("needs_project");
+      await logins.submitCode(id, "my-project", "en");
+      await wait("done");
+      assert.deepEqual(keys().slice(3), [
+        ["billing14", false], ["project-sub", false], ["region", false], ["assign", "esc"], ["project-sub", "esc"],
+        ["billing14", true], ["project-pay", false], ["region", false],
+      ]);
+      const file = JSON.parse(readFileSync(agyToken(home), "utf8"));
+      assert.deepEqual([file.project_id, file.region, file.auth_method, file.user_tier], ["my-project", "global", "gcp", undefined]);
+    } finally {
+      await logins.close();
+    }
   }
 });
 
