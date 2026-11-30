@@ -665,3 +665,45 @@ test("outbox retry and drain handle more than 100 queued rows without exceeding 
     await h.close();
   }
 });
+
+test("ephemeral tellAll batches stale live cleanup across waves and keeps accounts that reconnect before flush", async () => {
+  const h = await harness();
+  try {
+    const { tokens, station, bob } = await setUp(h);
+    const presence = await connect(h, station);
+    await presence.take();
+    const dir = await directory(h);
+
+    // Seed 70 stale account rows (> STALE_LIVE_BATCH=64) so both mid-wave and tail flushes run.
+    for (let i = 0; i < 70; i++) await dir.seen(`stale-account-${i}`);
+    assert.deepEqual((await load(h)).live, { accounts: 70, stations: 1 });
+
+    await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
+    await h.settled();
+    assert.deepEqual((await load(h)).live, { accounts: 0, stations: 1 });
+    assert.deepEqual(await presence.take(), [{ type: "release" }]);
+
+    // Hold one ephemeral send while bob's stale send finishes and buffers in #staleLive;
+    // bob reconnects with a newer gen before the batch flushes, so bob stays live while the held stale row is pruned.
+    await dir.seen(tokens.alice.subject);
+    await dir.seen(bob);
+    assert.deepEqual((await load(h)).live, { accounts: 2, stations: 1 });
+
+    await dir.watchSend(`account ${bob}`);
+    await dir.holdSend(`account ${tokens.alice.subject}`);
+    await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
+    const [, bobSaid] = await Promise.all([dir.sendHeld(), dir.sent(`account ${bob}`)]);
+    assert.equal(bobSaid.live, false);
+    assert.deepEqual((await load(h)).live, { accounts: 2, stations: 1 }, "stale delete is buffered until wave settles");
+    const bobSocket = await listen(h, tokens.bob.access_token);
+    await dir.letSend();
+    await h.settled();
+
+    assert.deepEqual((await load(h)).live, { accounts: 1, stations: 1 });
+    await dir.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
+    assert.deepEqual(await bobSocket.take(), [{ type: "release" }]);
+    assert.deepEqual(await presence.take(), [{ type: "release" }, { type: "release" }]);
+  } finally {
+    await h.close();
+  }
+});
