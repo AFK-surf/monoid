@@ -331,6 +331,9 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       if st.sessions_host.handle_sys_event(ctx, st, ev_id, sev) {
         return
       }
+      if st.comma_tools.handle_sys_event(ev_id, sev) {
+        return
+      }
       if handle_peer_inbound_sys_event(ctx, st, ev_id, sev) {
         return
       }
@@ -927,6 +930,12 @@ fn WholeDaemonRuntime::on_carried(self : WholeDaemonRuntime, ctx : DaemonCtx, ca
         Some(vj) => st.core.store.import_vault_carried_json(vj, host_shim::wall_ms() / 1000L)
         None => ()
       }
+      match base_codec::json_get(carried, "passwords") {
+        Some(pj) => {
+          let _ = st.core.store.passwords.keeper.import_carried(pj)
+        }
+        None => ()
+      }
       match base_codec::json_get(carried, "handoverFailed") {
         Some(base_codec::Json::Str(msg)) => {
           if msg.length() > 0 {
@@ -962,6 +971,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
   match self.state_opt {
     Some(st) => {
       st.secret_runs.shutdown(ctx.mux_role)
+      st.comma_tools.shutdown()
       st.memory_sync.shutdown(MemoryRpcTransport::from_daemon(ctx))
       st.peer_inbound.shutdown()
       let as_keys = st.admin_streams.keys()

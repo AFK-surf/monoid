@@ -10623,11 +10623,17 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
     Ok(_) => ()
   }
   self.handover_written = true
+  let carried_fields : Array[(String, base_codec::Json)] = []
   if st.core.store.vault_boxes.keys().length() > 0 ||
   st.core.store.vault_grants.len() > 0 ||
   st.core.store.vault_unsaved.keys().length() > 0 {
-    let vj = st.core.store.export_vault_carried_json()
-    ctx.carry(base_codec::json_obj([("vault", vj)]))
+    carried_fields.push(("vault", st.core.store.export_vault_carried_json()))
+  }
+  if st.core.store.passwords.keeper.has_carried() {
+    carried_fields.push(("passwords", st.core.store.passwords.keeper.export_carried()))
+  }
+  if carried_fields.length() > 0 {
+    ctx.carry(base_codec::json_obj(carried_fields))
   }
   st.connects.stop()
   if st.replica.kept_log.entries.length() > 0 {

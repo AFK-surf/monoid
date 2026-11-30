@@ -913,6 +913,39 @@ pub fn VaultDecisionsPort::production(whole_store : WholeStore) -> VaultDecision
           Ok(_) => ()
           Err(e) => return Err(e)
         }
+        // 4b. Clear matching `vault_renewals` row atomically on grant settlement if request carried a renewal
+        if next_status == "granted" && iid.length() > 0 {
+          match base_codec::json_parse(next_raw) {
+            base_codec::JsonParseResult::Ok(next_obj) => match base_codec::json_get(next_obj, "renewal") {
+              Some(ren_j) => {
+                let ren_id = match base_codec::json_get(ren_j, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                let ren_dig = match base_codec::json_get(ren_j, "sealedDigest") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                if ren_id.length() > 0 && ren_dig.length() > 0 {
+                  match txdb.all("SELECT body FROM vault_renewals WHERE ws = ?1 AND item = ?2", [base_codec::json_str(ws), base_codec::json_str(iid)]) {
+                    Ok(rrows) if rrows.length() > 0 => {
+                      match rrows[0].get("body") {
+                        Some(base_codec::Json::Str(rraw)) => match base_codec::json_parse(rraw) {
+                          base_codec::JsonParseResult::Ok(rj) => {
+                            let kept_id = match base_codec::json_get(rj, "id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                            let kept_dig = match base_codec::json_get(rj, "sealedDigest") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                            if kept_id == ren_id && kept_dig == ren_dig {
+                              let _ = txdb.run("DELETE FROM vault_renewals WHERE ws = ?1 AND item = ?2", [base_codec::json_str(ws), base_codec::json_str(iid)])
+                            }
+                          }
+                          _ => ()
+                        }
+                        _ => ()
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              None => ()
+            }
+            _ => ()
+          }
+        }
         // 5. Enqueue `card_outbox` outcome atomically inside same tx using FRESH `(fresh_thread, fresh_card_ts)`
         match (fresh_thread, fresh_card_ts) {
           (Some(tid), Some(cts)) => {

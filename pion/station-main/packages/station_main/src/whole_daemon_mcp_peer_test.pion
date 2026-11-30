@@ -1,8 +1,9 @@
-// Wave A-5b Group 1 tests: MCP `/peer` outbound HTTP proxy, `PeerForwardRegistry`,
-// `list_sandboxes_from_config`, and `mcp.list` / `mcp.call`.
+// Wave A-5b Group 1 R2 tests for `/peer` loopback proxy (strict Host port + Origin + roster + hop-by-hop),
+// `list_sandboxes_from_config` (explicit + dynamic Colab), and `mcp.list` / `mcp.call` (`server`/`tool`, `shared && ready`).
 
 import "base_codec"
 import "http1"
+import "station_cloud"
 import "station_http"
 
 fn mp_assert(cond : Bool, msg : String) -> Unit {
@@ -11,113 +12,135 @@ fn mp_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn mp_make_http_req(method : String, target : String, headers : Array[http1::Header], body : String) -> station_http::HttpRequest {
-  let (norm_path, query_raw, query) = station_http::parse_request_target(target)
+fn mp_make_req(method_s : String, path : String, qraw : String, headers : Array[http1::Header], body : String) -> station_http::HttpRequest {
+  let raw_target = if qraw.length() > 0 { path + "?" + qraw } else { path }
+  let (p, qr, qp) = station_http::parse_request_target(raw_target)
   station_http::HttpRequest::{
     conn_id: 1,
-    method: method,
-    raw_target: target,
-    path: norm_path,
-    query_raw: query_raw,
-    query: query,
+    method: method_s,
+    raw_target: raw_target,
+    path: p,
+    query_raw: qr,
+    query: qp,
     version: http1::Version::Http11,
     headers: headers,
     body: body.to_bytes(),
-    peer: "127.0.0.1",
+    peer: "127.0.0.1:50000",
     raw_head: Bytes::new(0),
   }
 }
 
-test "wave_a5b_g1_mcp_peer_proxy_end_to_end_and_cross_workspace_rejection" {
-  let cloud = wdc_test_cloud_store("ws-1", "https://app.still.fail", ["gw-1"], "peer-1")
-  let forwarded : Array[(String, String, Int, String)] = []
-  let forward_ok = fn(tid : String, ws : String, port : Int, method : String, path : String, hdrs : Array[(String, String)], _body : Bytes) -> Result[station_http::HttpResponse, (Int, String)] {
-    // Hop-by-hop headers must be stripped.
-    for i in 0..<hdrs.length() {
-      if hdrs[i].0 == "connection" || hdrs[i].0 == "host" || hdrs[i].0 == "x-drop-me" {
-        mp_assert(false, "hop header leaked: " + hdrs[i].0)
-      }
+fn mp_cloud_with_peer() -> station_cloud::CloudStore {
+  let cs = wdc_test_cloud_store("ws-1", "https://app.still.fail", [], "st-gpu-1")
+  match cs.state {
+    Some(st) => {
+      st.station = "st-self"
+      st.name = "self-box"
+      st.peers = [
+        base_codec::json_obj([
+          ("id", base_codec::json_str("st-gpu-1")),
+          ("name", base_codec::json_str("gpu-box")),
+        ]),
+      ]
     }
-    forwarded.push((tid, ws, port, method + " " + path))
-    Ok(station_http::HttpResponse::text(200, "proxied-ok"))
+    None => ()
   }
-
-  // 1. Valid loopback request to peer-box by name forwards cleanly with query string intact.
-  let req_ok = mp_make_http_req(
-    "GET",
-    "/peer/peer-box/11434/api/tags?all=1",
-    [
-      http1::Header::new("Host", "127.0.0.1:4312"),
-      http1::Header::new("Connection", "x-drop-me"),
-      http1::Header::new("X-Drop-Me", "secret"),
-      http1::Header::new("X-Keep", "yes"),
-    ],
-    "",
-  )
-  let r1 = handle_mcp_peer_http_with(cloud, "st-self", req_ok, Some("ws-1"), 1700000000.0, forward_ok)
-  mp_assert(r1.status == 200 && r1.body.to_string() == "proxied-ok", "valid /peer must succeed")
-  mp_assert(forwarded.length() == 1 && forwarded[0].0 == "peer-1" && forwarded[0].2 == 11434 && forwarded[0].3 == "GET /api/tags?all=1", "forwarded target mismatch")
-
-  // 2. Browser Origin header MUST be rejected (403).
-  let req_origin = mp_make_http_req(
-    "GET",
-    "/peer/peer-box/11434/api/tags",
-    [http1::Header::new("Host", "127.0.0.1:4312"), http1::Header::new("Origin", "https://evil.example.com")],
-    "",
-  )
-  let r2 = handle_mcp_peer_http_with(cloud, "st-self", req_origin, Some("ws-1"), 1700000000.0, forward_ok)
-  mp_assert(r2.status == 403, "Origin header must be rejected 403")
-
-  // 3. Unknown / cross-workspace station MUST be rejected (404).
-  let req_other = mp_make_http_req("GET", "/peer/outside-station/8080/", [http1::Header::new("Host", "127.0.0.1:4312")], "")
-  let r3 = handle_mcp_peer_http_with(cloud, "st-self", req_other, Some("ws-1"), 1700000000.0, forward_ok)
-  mp_assert(r3.status == 404, "unknown/cross-workspace station must return 404")
-
-  // 4. Self station MUST be rejected (400).
-  let req_self = mp_make_http_req("GET", "/peer/self-box/8080/", [http1::Header::new("Host", "127.0.0.1:4312")], "")
-  let r4 = handle_mcp_peer_http_with(cloud, "st-self", req_self, Some("ws-1"), 1700000000.0, forward_ok)
-  mp_assert(r4.status == 400, "self station must return 400")
+  cs
 }
 
-test "wave_a5b_g1_peer_forward_registry_sandboxes_and_mcp_list_call" {
-  // 1. PeerForwardRegistry open/list/close
-  let reg = PeerForwardRegistry::new()
-  let e1 = match reg.open("ws-1", "sess-1", "peer-1", "peer-box", 5432, None, None) {
-    Ok(e) => e
-    Err(err) => panic("open failed: " + err)
+test "wave_a5b_r2_mcp_peer_http_enforces_host_port_origin_roster_and_strips_hop_headers" {
+  let cs = mp_cloud_with_peer()
+  let mut forwarded_path = ""
+  let mut forwarded_hdr_names = ""
+  let fwd = fn(_tid : String, _ws : String, _port : Int, _m : String, p : String, hs : Array[(String, String)], _b : Bytes) -> Result[station_http::HttpResponse, (Int, String)] {
+    forwarded_path = p
+    for i in 0..<hs.length() {
+      forwarded_hdr_names = forwarded_hdr_names + hs[i].0 + ","
+    }
+    Ok(station_http::HttpResponse::text(200, "ok-from-peer"))
   }
-  mp_assert(e1.local_port == 5432 && reg.list("sess-1").length() == 1, "open/list")
-  mp_assert(reg.close("sess-1", 5432).is_ok() && reg.list("sess-1").length() == 0, "close")
 
-  // 2. list_sandboxes_from_config
+  // 1. Wrong Host port MUST be rejected with 403!
+  let bad_port_req = mp_make_req("GET", "/peer/gpu-box/8080/health", "", [http1::Header::new("Host", "127.0.0.1:9999")], "")
+  let r_port = handle_mcp_peer_http_with(cs, "st-self", 4321, bad_port_req, Some("ws-1"), 2000.0, fwd)
+  mp_assert(r_port.status == 403, "wrong Host port must be 403, got " + r_port.status.to_string())
+
+  // 2. Browser Origin MUST be rejected with 403!
+  let bad_orig = mp_make_req("GET", "/peer/gpu-box/8080/health", "", [http1::Header::new("Host", "127.0.0.1:4321"), http1::Header::new("Origin", "https://evil.example")], "")
+  let r_orig = handle_mcp_peer_http_with(cs, "st-self", 4321, bad_orig, Some("ws-1"), 2000.0, fwd)
+  mp_assert(r_orig.status == 403, "Origin header must be 403, got " + r_orig.status.to_string())
+
+  // 3. Self station MUST be rejected with 400!
+  let self_req = mp_make_req("GET", "/peer/self-box/8080/health", "", [http1::Header::new("Host", "127.0.0.1:4321")], "")
+  let r_self = handle_mcp_peer_http_with(cs, "st-self", 4321, self_req, Some("ws-1"), 2000.0, fwd)
+  mp_assert(r_self.status == 400, "self station must be 400, got " + r_self.status.to_string())
+
+  // 4. Unknown station MUST be rejected with 404!
+  let unk_req = mp_make_req("GET", "/peer/outsider/8080/health", "", [http1::Header::new("Host", "127.0.0.1:4321")], "")
+  let r_unk = handle_mcp_peer_http_with(cs, "st-self", 4321, unk_req, Some("ws-1"), 2000.0, fwd)
+  mp_assert(r_unk.status == 404, "unknown station must be 404, got " + r_unk.status.to_string())
+
+  // 5. Authorized peer with exact Host port succeeds and strips hop-by-hop headers!
+  let ok_req = mp_make_req(
+    "POST",
+    "/peer/gpu-box/8080/v1/infer",
+    "model=a",
+    [
+      http1::Header::new("Host", "127.0.0.1:4321"),
+      http1::Header::new("Connection", "keep-alive, x-drop-me"),
+      http1::Header::new("x-drop-me", "secret"),
+      http1::Header::new("x-keep-me", "yes"),
+    ],
+    "{}",
+  )
+  let r_ok = handle_mcp_peer_http_with(cs, "st-self", 4321, ok_req, Some("ws-1"), 2000.0, fwd)
+  mp_assert(r_ok.status == 200, "valid peer proxy must be 200, got " + r_ok.status.to_string())
+  mp_assert(forwarded_path == "/v1/infer?model=a", "forwarded path: " + forwarded_path)
+  mp_assert(forwarded_hdr_names.contains("x-keep-me") && !forwarded_hdr_names.contains("x-drop-me") && !forwarded_hdr_names.contains("connection"), "hop headers: " + forwarded_hdr_names)
+}
+
+test "wave_a5b_r2_sandboxes_config_and_shared_mcp_list_call" {
+  // 1. Dynamic Colab sandboxes derived when enabled colab profile exists and no explicit colab sandbox.
   let cfg = base_codec::json_obj([
-    (
-      "sandboxes",
-      base_codec::json_arr([
-        base_codec::json_obj([("name", base_codec::json_str("colab-g4")), ("kind", base_codec::json_str("colab")), ("gpu", base_codec::json_str("RTX PRO 6000"))]),
-      ]),
-    ),
+    ("sandboxes", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("box-1")), ("kind", base_codec::json_str("linux"))])])),
+    ("profiles", base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("colab")), ("name", base_codec::json_str("ultra"))])])),
   ])
   let sbs = list_sandboxes_from_config(cfg)
-  mp_assert(sbs.length() == 1 && sbs[0].name == "colab-g4" && sbs[0].kind == "colab" && sbs[0].detail == "RTX PRO 6000", "list_sandboxes_from_config")
+  mp_assert(sbs.length() == 4, "expected 1 explicit + 3 dynamic colab sandboxes, got " + sbs.length().to_string())
 
-  // 3. mcp.list & mcp.call
-  let exposed = [("github_search", "Search GitHub repos")]
-  match handle_mcp_list_or_call("mcp.list", exposed, base_codec::json_obj([]), fn(_n, _a) { Ok(base_codec::json_obj([])) }) {
-    Ok(j) => mp_assert(base_codec::json_stringify(j).contains("github_search"), "mcp.list")
-    Err(e) => panic("mcp.list failed: " + e)
+  // 2. `mcp.list` returns ONLY `shared && ready` tools grouped under `servers`; `mcp.call` uses `server`/`tool`.
+  let tools : Array[SharedMcpToolInfo] = [
+    SharedMcpToolInfo::{ server: "github", tool: "search", description: "Search repos", shared: true, ready: true },
+    SharedMcpToolInfo::{ server: "private", tool: "secret", description: "Private", shared: false, ready: true },
+    SharedMcpToolInfo::{ server: "github", tool: "starting", description: "Not ready", shared: true, ready: false },
+  ]
+  match handle_mcp_list_or_call("mcp.list", tools, base_codec::json_obj([]), fn(_, _, _) { Err("unused") }) {
+    Ok(j) => {
+      let s = base_codec::json_stringify(j)
+      mp_assert(s.contains("\"servers\"") && s.contains("\"github\"") && s.contains("\"search\"") && !s.contains("private") && !s.contains("starting"), "mcp.list: " + s)
+    }
+    Err(e) => mp_assert(false, "mcp.list err: " + e)
+  }
+  let mut called = ""
+  match handle_mcp_list_or_call(
+    "mcp.call",
+    tools,
+    base_codec::json_obj([("server", base_codec::json_str("github")), ("tool", base_codec::json_str("search"))]),
+    fn(srv, tl, _) {
+      called = srv + "/" + tl
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    },
+  ) {
+    Ok(_) => mp_assert(called == "github/search", "called: " + called)
+    Err(e) => mp_assert(false, "mcp.call err: " + e)
   }
   match handle_mcp_list_or_call(
     "mcp.call",
-    exposed,
-    base_codec::json_obj([("name", base_codec::json_str("github_search")), ("arguments", base_codec::json_obj([("q", base_codec::json_str("pion"))]))]),
-    fn(n, _a) { Ok(base_codec::json_obj([("called", base_codec::json_str(n))])) },
+    tools,
+    base_codec::json_obj([("server", base_codec::json_str("private")), ("tool", base_codec::json_str("secret"))]),
+    fn(_, _, _) { Ok(base_codec::json_obj([])) },
   ) {
-    Ok(j) => mp_assert(base_codec::json_stringify(j).contains("\"called\":\"github_search\""), "mcp.call")
-    Err(e) => panic("mcp.call failed: " + e)
+    Err(_) => ()
+    Ok(_) => mp_assert(false, "unshared tool MUST be refused")
   }
-  mp_assert(
-    handle_mcp_list_or_call("mcp.call", exposed, base_codec::json_obj([("name", base_codec::json_str("unknown"))]), fn(_n, _a) { Ok(base_codec::json_obj([])) }).is_err(),
-    "unknown mcp.call must fail",
-  )
 }

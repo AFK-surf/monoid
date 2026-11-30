@@ -1,62 +1,62 @@
-// Wave A-5b Group 4 tests for remaining non-Drive/non-Terminals 501 admin routes
-// (`tools.access.get`, `tools.access.put`, `accounts.archiving.put`, `accounts.auto-chats.put`).
+// Wave A-5b Group 4 R2 production-entrypoint tests:
+// 1. Real `WholeApi` (`api.admin.host.call`) for `tools.access.get` (including `levels`/`read_ops`/`about`)
+//    and `tools.access.put` (zero duplicate dead dispatchers!).
+// 2. `ReplicaOsRuntime::open` `kept.jsonl` trailing-line handling: tolerates truncated unparseable
+//    JSON tail without `\n`, but FAILS CLOSED on valid JSON missing string key `"k"` even on last line.
 
 import "base_codec"
-import "station_api"
 import "station_ops"
 
-test "wave_a5b_g4_tools_access_and_archiving_admin_routes_work" {
-  let mem = station_ops::MemFs::new()
-  let _ = mem.put_text("/cfg/config.json", "{\"tools\":{\"access\":\"off\"}}")
-  let cfg_file = match station_ops::ConfigFile::open(mem.ops(), "/cfg/config.json") {
-    Ok(c) => c
-    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
-  }
-  let owner = make_test_viewer("lin@example.com", "sub-lin", "ws-1", true, "owner")
-  let req_get = make_test_api_req_as("GET", "/tools/access", owner)
-  let get_res = handle_tools_access_and_archiving_op(
-    "tools.access.get",
-    req_get,
-    base_codec::json_obj([]),
-    Some(cfg_file),
-  )
-  match get_res {
-    Some(Ok(j)) => {
-      if !base_codec::json_stringify(j).contains("\"access\":\"off\"") {
-        panic("expected access=off, got: " + base_codec::json_stringify(j))
+test "wave_a5b_r2_real_whole_api_tools_access_and_kept_jsonl_strict_key" {
+  let (_, _, api, _, _, _, _) = make_mem_whole_api_fixture_full()
+  api.read_only_handover = false
+  let owner = make_test_viewer("lin@example.com", "sub-lin", "ws-main", true, "owner")
+
+  // 1. Real `WholeApi` `tools.access.get` returns `access`, `levels`, `read_ops`, and `about`!
+  match (api.admin.host.call)("tools.access.get", make_test_api_req_as("GET", "/tools/access", owner), [], base_codec::json_obj([])) {
+    Ok(j) => {
+      let get_body = base_codec::json_stringify(j)
+      if !get_body.contains("\"access\":\"off\"")
+      || !get_body.contains("\"levels\"")
+      || !get_body.contains("\"read_ops\"")
+      || !get_body.contains("\"about\"") {
+        panic("tools.access.get missing Node schema fields: " + get_body)
       }
     }
-    _ => panic("tools.access.get must succeed")
+    Err(e) => panic("tools.access.get failed: " + e.message)
   }
-  let req_put = make_test_api_req_as("PUT", "/tools/access", owner)
-  let put_res = handle_tools_access_and_archiving_op(
+
+  // 2. Real `WholeApi` `tools.access.put` updates config and returns updated view.
+  match (api.admin.host.call)(
     "tools.access.put",
-    req_put,
+    make_test_api_req_as("PUT", "/tools/access", owner),
+    [],
     base_codec::json_obj([("access", base_codec::json_str("read"))]),
-    Some(cfg_file),
-  )
-  match put_res {
-    Some(Ok(j)) => {
-      if !base_codec::json_stringify(j).contains("\"access\":\"read\"") {
-        panic("expected access=read, got: " + base_codec::json_stringify(j))
+  ) {
+    Ok(j) => {
+      let put_body = base_codec::json_stringify(j)
+      if !put_body.contains("\"access\":\"read\"") || !put_body.contains("\"read_ops\"") {
+        panic("tools.access.put unexpected body: " + put_body)
       }
     }
-    _ => panic("tools.access.put must succeed")
+    Err(e) => panic("tools.access.put failed: " + e.message)
   }
-  let req_arch = make_test_api_req_as("PUT", "/archiving", owner)
-  let arch_res = handle_tools_access_and_archiving_op(
-    "accounts.archiving.put",
-    req_arch,
-    base_codec::json_obj([("days", base_codec::json_int(7)), ("slackDays", base_codec::json_int(14))]),
-    Some(cfg_file),
-  )
-  match arch_res {
-    Some(Ok(j)) => {
-      let s = base_codec::json_stringify(j)
-      if !s.contains("\"days\":7") || !s.contains("\"slackDays\":14") {
-        panic("expected updated archiving policy, got: " + s)
-      }
+
+  // 3. `kept.jsonl`: truncated unparseable trailing JSON line without `\n` is tolerated.
+  let mem1 = station_ops::MemFs::new()
+  let _ = mem1.put_text("/ledger/kept.jsonl", "{\"k\":\"chats:c1\",\"v\":\"there\"}\n{\"k\":\"chats:c2\"", 384)
+  match ReplicaOsRuntime::open(mem1.ops(), "/ledger") {
+    Ok(_) => ()
+    Err(e) => panic("truncated trailing JSON line without newline should be tolerated: " + e)
+  }
+
+  // 4. `kept.jsonl`: valid JSON object missing string key `"k"` MUST fail closed even on last line without `\n`!
+  let mem2 = station_ops::MemFs::new()
+  let _ = mem2.put_text("/ledger/kept.jsonl", "{\"k\":\"chats:c1\",\"v\":\"there\"}\n{\"not_k\":123}", 384)
+  match ReplicaOsRuntime::open(mem2.ops(), "/ledger") {
+    Ok(_) => panic("P1-5: valid JSON missing string key 'k' MUST fail closed even on last line")
+    Err(e) => if !e.contains("missing string key") {
+      panic("expected missing string key error, got: " + e)
     }
-    _ => panic("accounts.archiving.put must succeed")
   }
 }

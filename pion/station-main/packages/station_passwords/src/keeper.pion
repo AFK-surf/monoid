@@ -422,6 +422,10 @@ pub fn PasswordKeeper::archive(self : PasswordKeeper, session : String) -> Unit 
   }
 }
 
+pub fn PasswordKeeper::has_carried(self : PasswordKeeper) -> Bool {
+  self.boxes.keys().length() > 0 || self.held.keys().length() > 0
+}
+
 /// Export pending one-time box private keys and active grants for hot handover (`keeper.ts` `carried`).
 pub fn PasswordKeeper::export_carried(self : PasswordKeeper) -> base_codec::Json {
   let box_entries : Array[(String, base_codec::Json)] = []
@@ -526,6 +530,28 @@ pub fn PasswordKeeper::import_carried(self : PasswordKeeper, j : base_codec::Jso
               restored = restored + 1
             }
             None => ()
+          }
+          _ => ()
+        }
+      }
+    }
+    Some(base_codec::Json::Arr(tuples)) => {
+      // Node cross-engine handover format: `[[id, box_b64], ...]` (`keeper.ts:264`).
+      for i in 0..<tuples.length() {
+        match tuples[i] {
+          base_codec::Json::Arr(pair) if pair.length() >= 2 => {
+            match (pair[0], pair[1]) {
+              (base_codec::Json::Str(req_id), base_codec::Json::Str(b64)) => {
+                match base_codec::base64_decode(b64) {
+                  Some(priv) => {
+                    self.boxes.set(req_id, priv)
+                    restored = restored + 1
+                  }
+                  None => ()
+                }
+              }
+              _ => ()
+            }
           }
           _ => ()
         }

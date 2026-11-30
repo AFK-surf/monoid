@@ -678,6 +678,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     comma_notifier: comma_notifier,
     comma_index_states: Map::new(),
     comma_owner_activity: station_connects::CommaOwnerActivity::new(),
+    comma_tools: CommaToolsState::new(),
     dns_streams: Map::new(),
     next_dns_ev_id: 30064771072L, // 7 << 32 (disjoint from jobs/browser/terminals/logins/adb/restore)
     deferred_downloads: Map::new(),

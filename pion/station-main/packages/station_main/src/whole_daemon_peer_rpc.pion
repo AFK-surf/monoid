@@ -173,6 +173,52 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         share_lend_host_handle(ctx, st, auth, sid, v2_bytes, is_front)
         return
       }
+      if method == "mcp.list" || method == "mcp.call" {
+        let views = st.managed_mcp.view(live_config_raw(st.core, ctx.cfg_raw))
+        let exposed : Array[SharedMcpToolInfo] = []
+        for vi in 0..<views.length() {
+          let v = views[vi]
+          let srv_name = match base_codec::json_get(v, "name") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let is_shared = match base_codec::json_get(v, "shared") { Some(base_codec::Json::Bool(true)) => true, _ => false }
+          let status_s = match base_codec::json_get(v, "status") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let is_ready = status_s == "ready"
+          if srv_name.length() == 0 {
+            continue
+          }
+          match base_codec::json_get(v, "tools") {
+            Some(base_codec::Json::Arr(tarr)) => {
+              for ti in 0..<tarr.length() {
+                match tarr[ti] {
+                  base_codec::Json::Str(tname) if tname.length() > 0 => {
+                    exposed.push(SharedMcpToolInfo::{
+                      server: srv_name,
+                      tool: tname,
+                      description: "",
+                      shared: is_shared,
+                      ready: is_ready,
+                    })
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        match handle_mcp_list_or_call(method, exposed, req, fn(_srv : String, _tl : String, _args : base_codec::Json) -> Result[base_codec::Json, String] {
+          Err("mcp.call async peer dispatch is not yet wired on the Pion engine")
+        }) {
+          Ok(res_j) => {
+            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+            ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
 
       // Roster station HTTP-over-RPC: strictly read-only `AuthenticatedStation` (`role: "viewer"`).
       // NEVER trusts self-asserted email/role headers; write routes (e.g. `POST /sessions`) MUST return `403`.

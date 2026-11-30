@@ -1789,10 +1789,10 @@ pub fn handle_remote_domain_tool(
     }
     let named = rs_arg_trim(args, "station")
     let target_key = if named.length() == 0 {
-      "local"
+      ""
     } else {
       match resolve_ws_station(stations, caller_ws, named) {
-        Some(p) => if p.is_self { "local" } else { p.id }
+        Some(p) => if p.is_self { "" } else { p.id }
         None => return station_tools::error_reply("no station " + named + " in this chat's workspace")
       }
     }
@@ -1809,7 +1809,7 @@ pub fn handle_remote_domain_tool(
     }
     match read_or_update_workspace_limit(port.fs, data_dir, session, target_key, limit_gib_opt) {
       Ok(gib) => {
-        let label = if target_key == "local" { "this station" } else { target_key }
+        let label = if target_key.length() == 0 { "this station" } else { target_key }
         return station_tools::text_reply(
           base_codec::json_stringify(
             base_codec::json_obj([

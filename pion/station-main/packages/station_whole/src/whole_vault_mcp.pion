@@ -2785,20 +2785,21 @@ pub fn handle_vault_mcp_tool(
         }
       }
     }
-    // Validate `station=` parameter (supports both local and cross-station execution).
-    let mut remote_station_opt : Option[String] = None
+    // Reject remote `station` requests up front at `secret_use` time until cross-station execution is wired.
+    // Recognize both `deps.station_id` and `deps.station_name` (case-insensitive) as this station.
     match mcp_arg_str(args, "station") {
       Some(stn) if stn.trim().length() > 0 => {
         let tr = stn.trim()
         let is_local = tr == deps.station_id
         || (deps.station_name.length() > 0 && jscase::lower(tr) == jscase::lower(deps.station_name))
         if !is_local {
-          remote_station_opt = Some(tr)
+          return station_tools::error_reply(
+            "Remote station execution (" + tr + ") is not supported yet on this station; omit station to run locally.",
+          )
         }
       }
       _ => ()
     }
-    let _ = remote_station_opt
     let listing_modes = match vd_str_arr(found.listing, "modes") { Some(ms) => ms, None => [] }
     let listing_hosts = match vd_str_arr(found.listing, "hosts") { Some(hs) => hs, None => [] }
     let listing_name = match json_field_str(found.listing, "name") { Some(s) => s, None => "" }
@@ -2959,11 +2960,33 @@ pub fn handle_vault_mcp_tool(
     )
   }
 
-  // ── 3. secret_save (supports all 4 capture modes: value, path, command, browser/oauth/card) ──
+  // ── 3. secret_save ──
   if tool == "secret_save" {
     let kind = match mcp_arg_str(args, "kind") { Some(k) => k.trim(), None => "" }
-    if kind != "token" && kind != "login" && kind != "ssh_key" && kind != "file" && kind != "browser" {
-      return station_tools::error_reply("kind is token, login, ssh_key, file or browser")
+    // Explicitly refuse unsupported input flows (never write partial/broken requests).
+    if kind == "browser" {
+      return station_tools::error_reply("Refused: kind=\"browser\" sign-in capture is not wired in secret_save yet.")
+    }
+    match mcp_arg_str(args, "oauth") {
+      Some(oa) if oa.trim().length() > 0 => {
+        return station_tools::error_reply("Refused: oauth save flow (" + oa.trim() + ") is not wired in secret_save yet.")
+      }
+      _ => ()
+    }
+    match mcp_arg_str(args, "station") {
+      Some(stn) if stn.trim().length() > 0 => {
+        return station_tools::error_reply("Refused: remote station capture in secret_save is not wired yet.")
+      }
+      _ => ()
+    }
+    match mcp_arg_str(args, "command") {
+      Some(cmd) if cmd.trim().length() > 0 => {
+        return station_tools::error_reply("Refused: command capture in secret_save is not wired yet; pass value, path (for file), or omit to have the person enter it on the card.")
+      }
+      _ => ()
+    }
+    if kind != "token" && kind != "login" && kind != "ssh_key" && kind != "file" {
+      return station_tools::error_reply("kind is token, login, ssh_key or file")
     }
     let email_opt = match vault_person_for(st, session, mcp_arg_str(args, "person")) {
       Ok(e) => e
@@ -4178,9 +4201,9 @@ pub fn run_vault_mcp_sqlite_selftest() -> Result[Unit, String] {
     return Err("secret_use did not store ephemeral X25519 box")
   }
 
-  // 3. `secret_save`: accepts `kind="browser"` capture flow and real `kind="token"` save produces 26-char ULID,
+  // 3. `secret_save`: refuse `kind="browser"` & `oauth` without writing rows; real save produces 26-char ULID,
   //    selects Alice's personal vault (NOT workspace vault, NOT plain), seals to dev_a1, and `boxed` reboxes to dev_a2!
-  let br_save = handle_vault_mcp_tool(
+  let br_refuse = handle_vault_mcp_tool(
     ws_store,
     station_sys::random_bytes,
     ws,
@@ -4195,9 +4218,9 @@ pub fn run_vault_mcp_sqlite_selftest() -> Result[Unit, String] {
     ]),
     now_ms,
   )
-  if br_save.is_error {
+  if !br_refuse.is_error {
     let _ = ws_store.close()
-    return Err("secret_save kind=browser failed: " + vmcp_reply_text(br_save))
+    return Err("secret_save must refuse kind=browser")
   }
   let save_res = handle_vault_mcp_tool(
     ws_store,

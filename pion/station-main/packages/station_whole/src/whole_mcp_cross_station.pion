@@ -1168,31 +1168,69 @@ pub fn mcp_handle_chat_create(
   let mut model_opt = cs_trim_nonempty(args, "model")
   let mut effort_opt = cs_trim_nonempty(args, "effort")
   let mut speed_opt = cs_trim_nonempty(args, "speed")
+  let mut fast_opt = cs_bool(args, "fast")
+  let mut context_opt = ps_i64(args, "context")
+  let mut station_arg = match cs_trim_nonempty(args, "station") {
+    Some(s) => s
+    None => ""
+  }
   match cs_trim_nonempty(args, "preset") {
     Some(preset_name) => {
-      let p_path = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "agent", "presets.json"])
-      let raw_opt = (agents.jobs.fs.read_file)(p_path)
+      // Enforce owner rule (`station/src/sessions/opened.ts:300-303`):
+      // a preset has NO override privilege — reject if combined with explicit runtime/model/effort/speed/fast/context.
+      if runtime_arg.is_some()
+      || model_opt.is_some()
+      || effort_opt.is_some()
+      || speed_opt.is_some()
+      || fast_opt.is_some()
+      || context_opt.is_some() {
+        return station_tools::error_reply(
+          "preset cannot be combined with explicit runtime, model, effort, speed, fast, or context",
+        )
+      }
+      let ws_path = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "workspaces", caller_ws, "presets.json"])
+      let root_path = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "presets.json"])
+      let raw_opt = match (agents.jobs.fs.read_file)(ws_path) {
+        Some(r) => Some(r)
+        None => (agents.jobs.fs.read_file)(root_path)
+      }
       let mut found_preset : Option[base_codec::Json] = None
       match raw_opt {
         Some(raw) => match base_codec::json_parse(raw) {
-          base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
-            for pi in 0..<items.length() {
-              let p = items[pi]
-              let pid = match cs_trim_nonempty(p, "id") { Some(s) => s, None => "" }
-              let pnm = match cs_trim_nonempty(p, "name") { Some(s) => s, None => "" }
-              if pid == preset_name || pnm == preset_name {
-                found_preset = Some(p)
-                break
+          base_codec::JsonParseResult::Ok(doc) => {
+            let gone_ids : Map[String, Bool] = Map::new()
+            match base_codec::json_get(doc, "gone") {
+              Some(base_codec::Json::Arr(garr)) => {
+                for gi in 0..<garr.length() {
+                  match garr[gi] {
+                    base_codec::Json::Str(gid) => gone_ids.set(gid, true)
+                    _ => match cs_trim_nonempty(garr[gi], "id") {
+                      Some(gid) => gone_ids.set(gid, true)
+                      None => ()
+                    }
+                  }
+                }
+              }
+              _ => ()
+            }
+            let scan_items = fn(items : Array[base_codec::Json]) -> Unit {
+              for pi in 0..<items.length() {
+                let p = items[pi]
+                let pid = match cs_trim_nonempty(p, "id") { Some(s) => s, None => "" }
+                let pnm = match cs_trim_nonempty(p, "name") { Some(s) => s, None => "" }
+                if (pid.length() > 0 && pid == preset_name) || (pnm.length() > 0 && pnm == preset_name) {
+                  if pid.length() == 0 || !gone_ids.contains(pid) {
+                    found_preset = Some(p)
+                    break
+                  }
+                }
               }
             }
-          }
-          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(pairs)) => {
-            for pi in 0..<pairs.length() {
-              let (pk, pv) = pairs[pi]
-              let pnm = match cs_trim_nonempty(pv, "name") { Some(s) => s, None => "" }
-              if pk == preset_name || pnm == preset_name {
-                found_preset = Some(pv)
-                break
+            match base_codec::json_get(doc, "presets") {
+              Some(base_codec::Json::Arr(items)) => scan_items(items)
+              _ => match doc {
+                base_codec::Json::Arr(items) => scan_items(items)
+                _ => ()
               }
             }
           }
@@ -1202,10 +1240,34 @@ pub fn mcp_handle_chat_create(
       }
       match found_preset {
         Some(pj) => {
-          match cs_trim_nonempty(pj, "runtime") { Some(rt) => eff_runtime = rt, None => () }
-          if model_opt is None { model_opt = cs_trim_nonempty(pj, "model") }
-          if effort_opt is None { effort_opt = cs_trim_nonempty(pj, "effort") }
-          if speed_opt is None { speed_opt = cs_trim_nonempty(pj, "speed") }
+          let m_obj = match base_codec::json_get(pj, "model") {
+            Some(base_codec::Json::Obj(_)) => base_codec::json_get(pj, "model")
+            _ => None
+          }
+          match m_obj {
+            Some(mo) => {
+              match cs_trim_nonempty(mo, "runtime") { Some(rt) => eff_runtime = rt, None => () }
+              model_opt = cs_trim_nonempty(mo, "model")
+              effort_opt = cs_trim_nonempty(mo, "effort")
+              speed_opt = cs_trim_nonempty(mo, "speed")
+              fast_opt = cs_bool(mo, "fast")
+              context_opt = ps_i64(mo, "context")
+            }
+            None => {
+              match cs_trim_nonempty(pj, "runtime") { Some(rt) => eff_runtime = rt, None => () }
+              model_opt = cs_trim_nonempty(pj, "model")
+              effort_opt = cs_trim_nonempty(pj, "effort")
+              speed_opt = cs_trim_nonempty(pj, "speed")
+              fast_opt = cs_bool(pj, "fast")
+              context_opt = ps_i64(pj, "context")
+            }
+          }
+          if station_arg.length() == 0 {
+            match cs_trim_nonempty(pj, "station") {
+              Some(st_p) => station_arg = st_p
+              None => ()
+            }
+          }
         }
         None => return station_tools::error_reply("unknown preset: " + preset_name)
       }
@@ -1220,16 +1282,10 @@ pub fn mcp_handle_chat_create(
     }
     None => ()
   }
-  let fast_opt = cs_bool(args, "fast")
-  let context_opt = ps_i64(args, "context")
   let file_paths = cs_str_array(args, "files")
   let sendable_files = match cs_validate_sendable_files(agents.jobs.fs, caller_row.workspace, file_paths) {
     Ok(fs) => fs
     Err(e) => return station_tools::error_reply(e)
-  }
-  let station_arg = match cs_trim_nonempty(args, "station") {
-    Some(s) => s
-    None => ""
   }
   let peer_opt = if station_arg.length() > 0 {
     match cs_resolve_peer_station(agents, caller_ws, station_arg, allow_rig=false) {

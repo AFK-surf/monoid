@@ -1427,6 +1427,18 @@ fn main(world : World) -> Unit {
     }
     return
   }
+  if argv.length() == 2 && argv[1] == "--smoke-wave-a5b-sqlite" {
+    match smoke_wave_a5b_sqlite() {
+      Ok(line) => {
+        let _ = host_shim::write_stdout_line(line)
+      }
+      Err(e) => {
+        let _ = host_shim::write_stderr_line("smoke-wave-a5b-sqlite: " + e)
+        host_shim::exit_process(1)
+      }
+    }
+    return
+  }
   if argv.length() >= 2 && argv[1] == "--internal-replica-restore" {
     let rc = run_internal_replica_restore(argv)
     if rc != 0 {

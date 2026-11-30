@@ -214,6 +214,7 @@ struct WholeRuntimeState {
   comma_notifier : station_connects::PeerChangeNotifier
   comma_index_states : Map[String, station_connects::CommaIndexSyncState]
   comma_owner_activity : station_connects::CommaOwnerActivity
+  comma_tools : CommaToolsState
   dns_streams : Map[Int64, Int64]
   mut next_dns_ev_id : Int64
   deferred_downloads : Map[String, DeferredDownloadFlight]

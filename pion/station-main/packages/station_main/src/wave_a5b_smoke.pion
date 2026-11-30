@@ -1,0 +1,291 @@
+// Wave A-5b R2 real SQLite + real OS production-entrypoint smoke test (`--smoke-wave-a5b-sqlite`).
+// Exercises:
+// 1. Real `schema.pion` SQLite `chat_shares` (`load_xshare_chat_shares_from_db` + `touch_xshare_chat_share_used_db`).
+// 2. Real `schema.pion` SQLite `password_requests` (`save_password_request_sql` + `load_requests_sql`) and
+//    `vault_renewals` (`WholeStore::save_vault_renewal` / `get_vault_renewal` / `clear_vault_renewal_if_matched`).
+// 3. Real `os_comma_tools_host` against real temp files (`fs.write` preserving `0600` mode, `fs.write` append,
+//    `fs.stat` pipe-delimited `lstat_raw_err`, `fs.list` real directory entries, external profile home protection)
+//    and real `schema.pion` SQLite `turns` + `thread_sessions` (`session.status`).
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_cloud"
+import "station_sys"
+import "station_whole"
+
+pub fn smoke_wave_a5b_sqlite() -> Result[String, String] {
+  let tmp_root = nodepath::join("/", [station_sys::tmpdir(), "stillfail-wave-a5b-smoke-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()])
+  let data_dir = nodepath::join("/", [tmp_root, "data"])
+  let work_dir = nodepath::join("/", [tmp_root, "work"])
+  let ext_prof = nodepath::join("/", [tmp_root, "ext-profile"])
+  if !station_sys::mkdir_p(data_dir) || !station_sys::mkdir_p(work_dir) || !station_sys::mkdir_p(ext_prof) {
+    return Err("failed to create smoke temp dirs under " + tmp_root)
+  }
+  let cleanup = fn() -> Unit {
+    w17e4d_remove_tree(tmp_root)
+  }
+
+  let core_cfg = station_whole::WholeCoreConfig::{
+    data_dir: data_dir,
+    assets_dir: nodepath::join("/", [tmp_root, "assets"]),
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    station_id: "st-smoke",
+    station_build: "smoke-1",
+    home_workspace: "ws-smoke",
+    drive_roots: [],
+    drive_protected: [],
+    allowed_workspaces: ["ws-smoke"],
+    rig_workspaces: [],
+    rig_owner_email: "",
+    rig_owner_name: "",
+    rig_person_lock_id: "",
+  }
+  let core = station_whole::WholeCore::init_pre_handover(core_cfg, None)
+  match core.store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }, wait_ms=2000, now_ms=1700000000000L) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("open_primary_after_predecessor_gone failed: " + e)
+    }
+  }
+  let st = match core.store.require_open() {
+    Ok(s) => s
+    Err(e) => {
+      cleanup()
+      return Err("require_open failed: " + e)
+    }
+  }
+
+  // 1. Real SQLite `chat_shares` (`session, shared, write, at`) load + per-workspace `used` touch.
+  let now_ms = 1700000001000L
+  match st.db.run(
+    "INSERT INTO chat_shares (session, shared, write, by, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    [
+      base_codec::json_str("chat-real-1"),
+      base_codec::json_str("[{\"workspace\":\"ws-ext\",\"name\":\"Ext\",\"used\":1700000000000},{\"workspace\":\"ws-other\",\"name\":\"Other\",\"used\":1699000000000}]"),
+      base_codec::json_int(1),
+      base_codec::json_str("lin@example.com"),
+      sql_db::int64_to_json(1699999000000L),
+    ],
+  ) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("insert chat_shares failed: " + e.message)
+    }
+  }
+  let loaded_shares = match load_xshare_chat_shares_from_db(st.db, now_ms) {
+    Ok(s) => s
+    Err(e) => {
+      cleanup()
+      return Err("load_xshare_chat_shares_from_db failed: " + e)
+    }
+  }
+  if loaded_shares.length() != 1
+  || loaded_shares[0].chat != "chat-real-1"
+  || loaded_shares[0].live_workspaces.length() != 1
+  || loaded_shares[0].live_workspaces[0] != "ws-ext"
+  || loaded_shares[0].lapsed_workspaces.length() != 1
+  || loaded_shares[0].lapsed_workspaces[0] != "ws-other" {
+    cleanup()
+    return Err("chat_shares real SQLite row parse mismatch")
+  }
+  match touch_xshare_chat_share_used_db(st.db, "chat-real-1", ["ws-ext"], now_ms + 999L) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("touch_xshare_chat_share_used_db failed: " + e)
+    }
+  }
+  match st.db.all("SELECT shared FROM chat_shares WHERE session = 'chat-real-1'", []) {
+    Ok(rs) if rs.length() == 1 => {
+      let s_raw = match rs[0].get("shared") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      if !s_raw.contains("1700000001999") || !s_raw.contains("1699000000000") {
+        cleanup()
+        return Err("chat_shares shared JSON touch mismatch: " + s_raw)
+      }
+    }
+    _ => {
+      cleanup()
+      return Err("chat_shares re-read failed")
+    }
+  }
+
+  // 2. Real SQLite `password_requests` + `vault_renewals` round-trip.
+  let pw_req = station_whole::WholePasswordReq::{
+    id: "pw-smoke-1",
+    ws: "ws-smoke",
+    session: "sess-smoke",
+    chat: "Smoke",
+    owner: "lin@example.com",
+    query: "api-key",
+    uri: None,
+    kind: Some("api_key"),
+    reason: "smoke test",
+    command: Some("echo ok"),
+    mode: "env",
+    hosts: [],
+    env_var: Some("API_KEY"),
+    timeout_kind: None,
+    timeout_seconds: None,
+    box_pub: "pub_b64",
+    at: 1700000000L,
+    thread_id: None,
+    card_n: None,
+    card_ts: None,
+    status: "pending",
+    decided_at: None,
+    matched_provider: None,
+    matched_name: None,
+    matched_kind: None,
+    last_command: None,
+    uses: [],
+  }
+  match station_whole::save_password_request_sql(st.db, pw_req) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("save_password_request_sql failed: " + e)
+    }
+  }
+  let pw_reloaded = station_whole::WholePasswords::new()
+  match pw_reloaded.load_requests_sql(st.db) {
+    Ok(n) if n == 1 && pw_reloaded.requests.contains("pw-smoke-1") => ()
+    Ok(n) => {
+      cleanup()
+      return Err("load_requests_sql expected 1, got " + n.to_string())
+    }
+    Err(e) => {
+      cleanup()
+      return Err("load_requests_sql failed: " + e)
+    }
+  }
+  match core.store.save_vault_renewal("ws-smoke", "item-1", "n_01SMOKE", [base_codec::json_obj([("c", base_codec::json_str("ct"))])], "sha256:abc") {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("save_vault_renewal failed: " + e)
+    }
+  }
+  match core.store.clear_vault_renewal_if_matched("ws-smoke", "item-1", "n_01SMOKE", "sha256:abc") {
+    Ok(true) => ()
+    Ok(false) => {
+      cleanup()
+      return Err("clear_vault_renewal_if_matched returned false")
+    }
+    Err(e) => {
+      cleanup()
+      return Err("clear_vault_renewal_if_matched failed: " + e)
+    }
+  }
+
+  // 3. Real `os_comma_tools_host` (real FS `0600` preservation, append, `fs.stat`, `fs.list`, external profile protection)
+  //    AND real SQLite `turns` + `thread_sessions` (`session.status`).
+  let cfg_raw = base_codec::json_obj([
+    ("tools", base_codec::json_obj([("access", base_codec::json_str("full"))])),
+    ("profiles", base_codec::json_arr([base_codec::json_obj([("home", base_codec::json_str(ext_prof))])])),
+  ])
+  let ct_state = CommaToolsState::new()
+  let host = os_comma_tools_host(core, cfg_raw, tools_state=Some(ct_state))
+  let secret_file = nodepath::join("/", [work_dir, "priv.txt"])
+  if !station_sys::write_file_mode(secret_file, "init".to_bytes(), mode=384) {
+    cleanup()
+    return Err("failed to create 0600 file")
+  }
+  let ctx_j = base_codec::json_obj([("user_email", base_codec::json_str("lin@example.com"))])
+  // Overwrite must preserve `0600` (384)!
+  let w1 = dispatch_comma_tool_op(
+    ct_state,
+    host,
+    "fs.write",
+    "ws-smoke",
+    base_codec::json_obj([("path", base_codec::json_str(secret_file)), ("content_base64", base_codec::json_str(base_codec::base64_encode("abc".to_bytes())))]),
+    ctx_j,
+  )
+  if !base_codec::json_stringify(w1).contains("\"ok\":true") {
+    cleanup()
+    return Err("fs.write overwrite failed: " + base_codec::json_stringify(w1))
+  }
+  let st1 = dispatch_comma_tool_op(ct_state, host, "fs.stat", "ws-smoke", base_codec::json_obj([("path", base_codec::json_str(secret_file))]), ctx_j)
+  let st1_s = base_codec::json_stringify(st1)
+  if !st1_s.contains("\"type\":\"file\"") || !st1_s.contains("\"mode\":384") || !st1_s.contains("\"size\":3") {
+    cleanup()
+    return Err("fs.stat after overwrite must preserve mode 384 (0600): " + st1_s)
+  }
+  // Append must append bytes without truncating.
+  let w2 = dispatch_comma_tool_op(
+    ct_state,
+    host,
+    "fs.write",
+    "ws-smoke",
+    base_codec::json_obj([("path", base_codec::json_str(secret_file)), ("content_base64", base_codec::json_str(base_codec::base64_encode("def".to_bytes()))), ("append", base_codec::json_bool(true))]),
+    ctx_j,
+  )
+  if !base_codec::json_stringify(w2).contains("\"size\":6") {
+    cleanup()
+    return Err("fs.write append failed: " + base_codec::json_stringify(w2))
+  }
+  // `fs.list` must return real directory entries (`priv.txt`).
+  let ls = dispatch_comma_tool_op(ct_state, host, "fs.list", "ws-smoke", base_codec::json_obj([("path", base_codec::json_str(work_dir))]), ctx_j)
+  if !base_codec::json_stringify(ls).contains("\"name\":\"priv.txt\"") {
+    cleanup()
+    return Err("fs.list did not return real directory entry: " + base_codec::json_stringify(ls))
+  }
+  // External profile home MUST be forbidden!
+  let prot = dispatch_comma_tool_op(ct_state, host, "fs.stat", "ws-smoke", base_codec::json_obj([("path", base_codec::json_str(nodepath::join("/", [ext_prof, "creds.json"])))]), ctx_j)
+  if !base_codec::json_stringify(prot).contains("\"forbidden\"") {
+    cleanup()
+    return Err("external profile home must be forbidden: " + base_codec::json_stringify(prot))
+  }
+  // Real SQLite `turns` + `thread_sessions` for `session.status`.
+  let tid = match st.ensure_thread("chat", "CHAT", "1700000000.000001", Some("Smoke Chat"), Some("lin@example.com"), now_ms, Some("sess-smoke-1")) {
+    Ok(id) => id
+    Err(e) => {
+      cleanup()
+      return Err("ensure_thread failed: " + e.message)
+    }
+  }
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?1, 'chat', 'chat', 'codex', 'default', ?2, 'tok-smoke-1', ?3, ?3, 'ws-smoke')",
+    [base_codec::json_str("sess-smoke-1"), base_codec::json_str(work_dir), sql_db::int64_to_json(now_ms)],
+  ) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("insert sessions failed: " + e.message)
+    }
+  }
+  match st.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, ?2, 'chat', ?3)",
+    [sql_db::int64_to_json(tid), base_codec::json_str("sess-smoke-1"), sql_db::int64_to_json(now_ms)],
+  ) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("insert thread_sessions failed: " + e.message)
+    }
+  }
+  match st.db.run(
+    "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome, detail, declared) VALUES ('turn-1', 'sess-smoke-1', 'user', ?1, ?2, 'all_done', 'deployed cleanly', 'all_done')",
+    [sql_db::int64_to_json(now_ms), sql_db::int64_to_json(now_ms + 500L)],
+  ) {
+    Ok(_) => ()
+    Err(e) => {
+      cleanup()
+      return Err("insert turns failed: " + e.message)
+    }
+  }
+  let sstat = dispatch_comma_tool_op(ct_state, host, "session.status", "ws-smoke", base_codec::json_obj([("thread", base_codec::json_str(tid.to_string()))]), ctx_j)
+  let sstat_s = base_codec::json_stringify(sstat)
+  if !sstat_s.contains("\"state\":\"all_done\"") || !sstat_s.contains("deployed cleanly") {
+    cleanup()
+    return Err("session.status real SQLite query mismatch: " + sstat_s)
+  }
+
+  let _ = core.store.close()
+  cleanup()
+  Ok("smoke-wave-a5b-sqlite: ok (xshare chat_shares + password_requests + vault_renewals + os_comma_tools_host 0600/append/stat/list/protect + turns session.status)")
+}

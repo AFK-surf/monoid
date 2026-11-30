@@ -44,7 +44,6 @@ pub struct WholeHandoverSnapshot {
   pub active_vault_grant_ids : Array[String]
   pub handed_station_ids : Array[String]
   pub password_requests : Array[base_codec::Json]
-  pub carried_passwords : Option[base_codec::Json]
 }
 
 pub fn WholeHandoverSnapshot::empty(exported_at : Int64) -> WholeHandoverSnapshot {
@@ -57,7 +56,6 @@ pub fn WholeHandoverSnapshot::empty(exported_at : Int64) -> WholeHandoverSnapsho
     active_vault_grant_ids: [],
     handed_station_ids: [],
     password_requests: [],
-    carried_passwords: None,
   }
 }
 
@@ -262,7 +260,7 @@ pub fn WholeHandoverSnapshot::to_json(self : WholeHandoverSnapshot) -> base_code
   for i in 0..<self.session_snapshots.length() {
     sess_arr.push(session_snap_to_json(self.session_snapshots[i]))
   }
-  let fields : Array[(String, base_codec::Json)] = [
+  base_codec::json_obj([
     ("version", base_codec::json_int(self.version)),
     ("exportedAt", base_codec::json_int64(self.exported_at)),
     ("keptSends", base_codec::json_arr(ks_arr)),
@@ -271,12 +269,7 @@ pub fn WholeHandoverSnapshot::to_json(self : WholeHandoverSnapshot) -> base_code
     ("activeVaultGrantIds", json_str_array(self.active_vault_grant_ids)),
     ("handedStationIds", json_str_array(self.handed_station_ids)),
     ("passwordRequests", base_codec::json_arr(self.password_requests)),
-  ]
-  match self.carried_passwords {
-    Some(cp) => fields.push(("carriedPasswords", cp))
-    None => ()
-  }
-  base_codec::json_obj(fields)
+  ])
 }
 
 /// Escape `%`, `_`, and `\` for SQL `LIKE ? ESCAPE '\'`, and lowercase ASCII letters.
@@ -491,7 +484,6 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     }
     Some(_) => return Err("invalid non-array passwordRequests in handover snapshot")
   }
-  let carried_passwords = base_codec::json_get(j, "carriedPasswords")
   Ok(WholeHandoverSnapshot::{
     version: version,
     exported_at: exported_at,
@@ -501,7 +493,6 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     active_vault_grant_ids: active_vault_grant_ids,
     handed_station_ids: handed_station_ids,
     password_requests: password_requests,
-    carried_passwords: carried_passwords,
   })
 }
 
@@ -693,7 +684,15 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
       self.passwords.on_persist = Some(fn(r : WholePasswordReq) -> Unit {
         let _ = save_password_request_sql(db_ref, r)
       })
-      let _ = self.passwords.load_requests_sql(db_ref)
+      match self.passwords.load_requests_sql(db_ref) {
+        Ok(_) => ()
+        Err(e) => {
+          let _ = st.close()
+          self.store = None
+          self.vault_store = None
+          return Err("failed to load password_requests from SQLite: " + e)
+        }
+      }
       self.workload_db_hooks = Some(WorkloadDbHooks::{
         backfill_step: fn(lim : Int) -> Bool {
           match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {
@@ -722,6 +721,47 @@ pub fn WholeStore::require_vault_store(self : WholeStore) -> Result[station_vaul
   match self.vault_store {
     Some(vs) => Ok(vs)
     None => Err("vault store not open yet")
+  }
+}
+
+/// Persist a vault sign-in renewal record in SQLite `vault_renewals`.
+pub fn WholeStore::save_vault_renewal(
+  self : WholeStore,
+  ws : String,
+  item : String,
+  id : String,
+  sealed : Array[base_codec::Json],
+  sealed_digest : String,
+) -> Result[Unit, String] {
+  match self.require_vault_store() {
+    Ok(vs) => vs.save_renewal(ws, item, id, sealed, sealed_digest)
+    Err(e) => Err(e)
+  }
+}
+
+/// Read a vault sign-in renewal record from SQLite `vault_renewals`.
+pub fn WholeStore::get_vault_renewal(
+  self : WholeStore,
+  ws : String,
+  item : String,
+) -> Result[Option[station_vault::VaultRenewal], String] {
+  match self.require_vault_store() {
+    Ok(vs) => vs.get_renewal(ws, item)
+    Err(e) => Err(e)
+  }
+}
+
+/// Clear a vault sign-in renewal record if `id` and `sealed_digest` match.
+pub fn WholeStore::clear_vault_renewal_if_matched(
+  self : WholeStore,
+  ws : String,
+  item : String,
+  id : String,
+  sealed_digest : String,
+) -> Result[Bool, String] {
+  match self.require_vault_store() {
+    Ok(vs) => vs.clear_renewal_if_matched(ws, item, id, sealed_digest)
+    Err(e) => Err(e)
   }
 }
 

@@ -1296,7 +1296,7 @@ pub fn ReplicaOsRuntime::open(
             match base_codec::json_parse(line) {
               base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "k") {
                 Some(base_codec::Json::Str(_)) => ()
-                _ => if !is_truncated_tail { return Err("corrupt kept.jsonl entry (missing string key)") }
+                _ => return Err("corrupt kept.jsonl entry (missing string key)")
               }
               base_codec::JsonParseResult::Err(e) => if !is_truncated_tail { return Err("corrupt kept.jsonl JSON: " + e) }
             }

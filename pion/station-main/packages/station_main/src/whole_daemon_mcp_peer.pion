@@ -1,6 +1,7 @@
 // Wave A-5b Group 1: Loopback MCP `/peer` outbound HTTP proxy (`$STILLFAIL_PEER_HTTP=/peer`),
-// `PeerForwardRegistry` (`peer_forward`), `list_sandboxes_from_config`, and `mcp.list` / `mcp.call`
-// aligned 1:1 with `station/src/mesh/peer-http.ts` and `station/src/tools/http.ts`.
+// `list_sandboxes_from_config` (including dynamic Colab sandboxes), and `mcp.list` / `mcp.call`
+// aligned 1:1 with `station/src/mesh/peer-http.ts`, `station/src/tools/http.ts`,
+// `station/src/tools/managed-mcp.ts`, and `station/src/remote/sandbox.ts`.
 
 import "base_codec"
 import "host_shim"
@@ -98,22 +99,12 @@ pub fn parse_peer_http_path(path : String, query_raw : String) -> Result[(String
   Ok((station_tok, port, full_path))
 }
 
-/// Resolves `<station>` in `/peer/<station>/<port>/...` strictly within this station's workspace roster
-/// (`station/src/mesh/peer-http.ts` `peerNamed` 1:1).
-pub fn resolve_peer_http_target(
-  cloud : station_cloud::CloudStore,
+fn mp_scan_peer_in_memberships(
+  ms : Array[station_cloud::Membership],
   self_station_id : String,
   given : String,
-  preferred_ws : Option[String],
-  now_secs : Double,
-) -> Result[(String, String), (Int, String)] {
-  if cloud.removed() {
-    return Err((403, "station removed from workspace"))
-  }
-  let ms = cloud.full_memberships(now_secs)
-  if ms.length() == 0 {
-    return Err((503, "the workspace's stations are not known right now; try again shortly"))
-  }
+  ws_filter : Option[String],
+) -> (Array[String], Map[String, String], Bool) {
   let lower = mp_ascii_lower(given)
   let matched_ids : Array[String] = []
   let matched_ws : Map[String, String] = Map::new()
@@ -121,7 +112,7 @@ pub fn resolve_peer_http_target(
   let mut is_self_name = given == self_station_id
   for i in 0..<ms.length() {
     let m = ms[i]
-    match preferred_ws {
+    match ws_filter {
       Some(pws) if pws.length() > 0 && m.workspace != pws => continue
       _ => ()
     }
@@ -144,6 +135,32 @@ pub fn resolve_peer_http_target(
       }
     }
   }
+  (matched_ids, matched_ws, is_self_name)
+}
+
+/// Resolves `<station>` in `/peer/<station>/<port>/...` strictly within this station's workspace roster
+/// (`station/src/mesh/peer-http.ts` `peerNamed` 1:1, with multi-workspace fallback when `preferred_ws` misses).
+pub fn resolve_peer_http_target(
+  cloud : station_cloud::CloudStore,
+  self_station_id : String,
+  given : String,
+  preferred_ws : Option[String],
+  now_secs : Double,
+) -> Result[(String, String), (Int, String)] {
+  if cloud.removed() {
+    return Err((403, "station removed from workspace"))
+  }
+  let ms = cloud.full_memberships(now_secs)
+  if ms.length() == 0 {
+    return Err((503, "the workspace's stations are not known right now; try again shortly"))
+  }
+  let (ids1, ws1, self1) = mp_scan_peer_in_memberships(ms, self_station_id, given, preferred_ws)
+  let (matched_ids, matched_ws, is_self_name) = if ids1.length() == 0 && preferred_ws.is_some() {
+    let (ids2, ws2, self2) = mp_scan_peer_in_memberships(ms, self_station_id, given, None)
+    (ids2, ws2, self1 || self2)
+  } else {
+    (ids1, ws1, self1)
+  }
   if matched_ids.length() > 1 {
     return Err((409, given + " names " + matched_ids.length().to_string() + " stations: give the id of the one meant"))
   }
@@ -164,40 +181,22 @@ pub fn resolve_peer_http_target(
   Ok((target_id, ws))
 }
 
-fn mp_is_local_host(host_opt : Option[String]) -> Bool {
-  match host_opt {
-    None => true
-    Some(h) => {
-      let lh = mp_ascii_lower(h.trim())
-      lh == "127.0.0.1"
-      || lh.starts_with("127.0.0.1:")
-      || lh == "localhost"
-      || lh.starts_with("localhost:")
-      || lh == "[::1]"
-      || lh.starts_with("[::1]:")
-    }
-  }
-}
-
 /// Pure, testable `/peer/<station>/<port>/<path>` HTTP proxy handler.
-/// Enforces local-only Host, rejects browser `Origin`, validates workspace roster boundary,
-/// strips hop-by-hop headers, and forwards the `stillfail/http/1` request via `forward_fn`.
+/// Enforces local-only Host + exact MCP port (`station_tools::check_local_origin`), rejects browser `Origin`,
+/// validates workspace roster boundary, strips hop-by-hop headers, and forwards via `forward_fn`.
 pub fn handle_mcp_peer_http_with(
   cloud : station_cloud::CloudStore,
   self_station_id : String,
+  mcp_port : Int,
   req : station_http::HttpRequest,
   preferred_ws : Option[String],
   now_secs : Double,
   forward_fn : (String, String, Int, String, String, Array[(String, String)], Bytes) -> Result[station_http::HttpResponse, (Int, String)],
 ) -> station_http::HttpResponse {
-  if !mp_is_local_host(req.header("host")) {
-    return station_http::HttpResponse::text(403, "peer proxy only accepts loopback Host")
-  }
-  match req.header("origin") {
-    Some(o) if o.trim().length() > 0 => {
-      return station_http::HttpResponse::text(403, "peer proxy is for local programs only (no browser Origin)")
-    }
-    _ => ()
+  let ports : Array[Int] = if mcp_port > 0 { [mcp_port] } else { [] }
+  match station_tools::check_local_origin(req.header("host"), req.header("origin"), ports) {
+    Some(msg) => return station_http::HttpResponse::text(403, msg)
+    None => ()
   }
   let (station_tok, port, target_path) = match parse_peer_http_path(req.path, req.query_raw) {
     Ok(v) => v
@@ -215,6 +214,8 @@ pub fn handle_mcp_peer_http_with(
 }
 
 /// Production loopback `/peer` handler wired into `whole_daemon_mcp_door.pion`.
+/// Validates Host/port/Origin/path/roster, then honestly returns `501` until outbound
+/// `stillfail/http/1` stream forwarding is wired on `DaemonCtx` (never misleading `504`).
 pub fn handle_daemon_mcp_peer_http(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
@@ -224,133 +225,24 @@ pub fn handle_daemon_mcp_peer_http(
   let resp = handle_mcp_peer_http_with(
     ctx.cloud,
     ctx.station_key.id,
+    core.agents.config.mcp_port,
     req,
     Some(core.config.home_workspace),
     now_secs,
-    fn(target_id : String, ws : String, port : Int, method : String, path : String, headers : Array[(String, String)], body : Bytes) -> Result[station_http::HttpResponse, (Int, String)] {
-      let _ = target_id
-      let _ = ws
-      let _ = port
-      let _ = method
-      let _ = path
-      let _ = headers
-      let _ = body
-      Err((504, "peer station offline or unreachable over stillfail/http/1"))
+    fn(_target_id : String, _ws : String, _port : Int, _method : String, _path : String, _headers : Array[(String, String)], _body : Bytes) -> Result[station_http::HttpResponse, (Int, String)] {
+      Err((501, "peer HTTP proxy outbound stillfail/http/1 stream is not yet wired on the Pion engine"))
     },
   )
   station_http::HandlerAction::Respond(resp)
 }
 
 // ---------------------------------------------------------------------------
-// PeerForwardRegistry (`peer_forward` tool production state)
-// ---------------------------------------------------------------------------
-
-pub struct PeerForwardRegistry {
-  by_session : Map[String, Array[station_whole::McpPeerForwardEntry]]
-  used_ports : Map[Int, String] // local_port -> session
-  mut next_ephemeral : Int
-}
-
-pub fn PeerForwardRegistry::new() -> PeerForwardRegistry {
-  PeerForwardRegistry::{
-    by_session: Map::new(),
-    used_ports: Map::new(),
-    next_ephemeral: 41000,
-  }
-}
-
-pub fn PeerForwardRegistry::list(self : PeerForwardRegistry, session : String) -> Array[station_whole::McpPeerForwardEntry] {
-  match self.by_session.get(session) {
-    Some(arr) => arr
-    None => []
-  }
-}
-
-pub fn PeerForwardRegistry::open(
-  self : PeerForwardRegistry,
-  ws : String,
-  session : String,
-  target_id : String,
-  target_name : String,
-  remote_port : Int,
-  local_port_opt : Option[Int],
-  job : Option[String],
-) -> Result[station_whole::McpPeerForwardEntry, String] {
-  if ws.length() == 0 || target_id.length() == 0 {
-    return Err("workspace and target station are required")
-  }
-  if remote_port < 1 || remote_port > 65535 {
-    return Err("port must be between 1 and 65535")
-  }
-  let lport = match local_port_opt {
-    Some(p) if p >= 1 && p <= 65535 => {
-      if self.used_ports.contains(p) {
-        return Err("local port " + p.to_string() + " is already forwarded")
-      }
-      p
-    }
-    _ => {
-      let mut cand = if !self.used_ports.contains(remote_port) { remote_port } else { self.next_ephemeral }
-      while self.used_ports.contains(cand) && cand < 65000 {
-        cand = cand + 1
-      }
-      if cand >= self.next_ephemeral {
-        self.next_ephemeral = cand + 1
-      }
-      cand
-    }
-  }
-  let entry = station_whole::McpPeerForwardEntry::{
-    local_port: lport,
-    station_id: target_id,
-    station_name: target_name,
-    remote_port: remote_port,
-    workspace: ws,
-    session: session,
-    job: job,
-  }
-  self.used_ports.set(lport, session)
-  match self.by_session.get(session) {
-    Some(arr) => arr.push(entry)
-    None => self.by_session.set(session, [entry])
-  }
-  Ok(entry)
-}
-
-pub fn PeerForwardRegistry::close(
-  self : PeerForwardRegistry,
-  session : String,
-  local_port : Int,
-) -> Result[station_whole::McpPeerForwardEntry, String] {
-  let arr = match self.by_session.get(session) {
-    Some(a) => a
-    None => return Err("no forwarded port " + local_port.to_string() + " for this session")
-  }
-  let next : Array[station_whole::McpPeerForwardEntry] = []
-  let mut found : Option[station_whole::McpPeerForwardEntry] = None
-  for i in 0..<arr.length() {
-    if arr[i].local_port == local_port && found is None {
-      found = Some(arr[i])
-    } else {
-      next.push(arr[i])
-    }
-  }
-  match found {
-    Some(e) => {
-      self.by_session.set(session, next)
-      self.used_ports.remove(local_port)
-      Ok(e)
-    }
-    None => Err("no forwarded port " + local_port.to_string() + " for this session")
-  }
-}
-
-// ---------------------------------------------------------------------------
-// `list_sandboxes` from live config.json
+// `list_sandboxes` from live config.json (including dynamic Colab sandboxes)
 // ---------------------------------------------------------------------------
 
 pub fn list_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[station_whole::McpSandboxInfo] {
   let out : Array[station_whole::McpSandboxInfo] = []
+  let mut has_explicit_colab = false
   let parse_sb = fn(name_fallback : String, j : base_codec::Json) -> Unit {
     let nm = match base_codec::json_get(j, "name") {
       Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
@@ -362,6 +254,9 @@ pub fn list_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[station_w
     let kind = match base_codec::json_get(j, "kind") {
       Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
       _ => "linux"
+    }
+    if kind == "colab" {
+      has_explicit_colab = true
     }
     let detail = match base_codec::json_get(j, "gpu") {
       Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
@@ -387,51 +282,111 @@ pub fn list_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[station_w
     }
     _ => ()
   }
+  // Dynamic Colab sandboxes (`station/src/remote/sandbox.ts:96`): when enabled Colab profiles exist
+  // and no explicit `kind: "colab"` sandbox is configured, expose default GPU tiers.
+  if !has_explicit_colab {
+    let mut has_colab_profile = false
+    match base_codec::json_get(cfg_raw, "profiles") {
+      Some(base_codec::Json::Arr(profs)) => {
+        for i in 0..<profs.length() {
+          let p = profs[i]
+          let rt = match base_codec::json_get(p, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let disabled = match base_codec::json_get(p, "disabled") { Some(base_codec::Json::Bool(true)) => true, _ => false }
+          if !disabled && rt == "colab" {
+            has_colab_profile = true
+            break
+          }
+        }
+      }
+      _ => ()
+    }
+    if has_colab_profile {
+      out.push(station_whole::McpSandboxInfo::{ name: "colab-g4", kind: "colab", available: true, detail: "G4" })
+      out.push(station_whole::McpSandboxInfo::{ name: "colab-l4", kind: "colab", available: true, detail: "L4" })
+      out.push(station_whole::McpSandboxInfo::{ name: "colab-t4", kind: "colab", available: true, detail: "T4" })
+    }
+  }
   out
 }
 
 // ---------------------------------------------------------------------------
-// `mcp.list` / `mcp.call` peer/tool dispatch helper
+// `mcp.list` / `mcp.call` peer RPC dispatch (`station/src/tools/managed-mcp.ts:287,298`)
 // ---------------------------------------------------------------------------
+
+pub struct SharedMcpToolInfo {
+  pub server : String
+  pub tool : String
+  pub description : String
+  pub shared : Bool
+  pub ready : Bool
+}
 
 pub fn handle_mcp_list_or_call(
   method : String,
-  exposed_tools : Array[(String, String)], // (name, description)
+  exposed_tools : Array[SharedMcpToolInfo],
   req : base_codec::Json,
-  invoke_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
+  invoke_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
 ) -> Result[base_codec::Json, String] {
   if method == "mcp.list" {
-    let arr : Array[base_codec::Json] = []
+    let by_srv : Map[String, Array[base_codec::Json]] = Map::new()
+    let srv_order : Array[String] = []
     for i in 0..<exposed_tools.length() {
-      arr.push(
+      let t = exposed_tools[i]
+      if !t.shared || !t.ready {
+        continue
+      }
+      if !by_srv.contains(t.server) {
+        by_srv.set(t.server, [])
+        srv_order.push(t.server)
+      }
+      match by_srv.get(t.server) {
+        Some(arr) => arr.push(
+          base_codec::json_obj([
+            ("name", base_codec::json_str(t.tool)),
+            ("description", base_codec::json_str(t.description)),
+          ]),
+        )
+        None => ()
+      }
+    }
+    let servers_out : Array[base_codec::Json] = []
+    for i in 0..<srv_order.length() {
+      let sn = srv_order[i]
+      let tools_arr = match by_srv.get(sn) { Some(a) => a, None => [] }
+      servers_out.push(
         base_codec::json_obj([
-          ("name", base_codec::json_str(exposed_tools[i].0)),
-          ("description", base_codec::json_str(exposed_tools[i].1)),
+          ("server", base_codec::json_str(sn)),
+          ("tools", base_codec::json_arr(tools_arr)),
         ]),
       )
     }
-    return Ok(base_codec::json_obj([("tools", base_codec::json_arr(arr))]))
+    return Ok(base_codec::json_obj([("servers", base_codec::json_arr(servers_out))]))
   }
   if method == "mcp.call" {
-    let name = match base_codec::json_get(req, "name") {
+    let server = match base_codec::json_get(req, "server") {
       Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
-      _ => return Err("mcp.call requires tool name")
+      _ => return Err("mcp.call requires server")
+    }
+    let tool = match base_codec::json_get(req, "tool") {
+      Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => s.trim()
+      _ => return Err("mcp.call requires tool")
     }
     let mut found = false
     for i in 0..<exposed_tools.length() {
-      if exposed_tools[i].0 == name {
+      let t = exposed_tools[i]
+      if t.server == server && t.tool == tool && t.shared && t.ready {
         found = true
         break
       }
     }
     if !found {
-      return Err("no exposed MCP tool named " + name)
+      return Err("no shared ready MCP tool " + server + "/" + tool)
     }
     let args = match base_codec::json_get(req, "arguments") {
       Some(a) => a
       None => base_codec::json_obj([])
     }
-    return invoke_fn(name, args)
+    return invoke_fn(server, tool, args)
   }
   Err("unsupported mcp method: " + method)
 }

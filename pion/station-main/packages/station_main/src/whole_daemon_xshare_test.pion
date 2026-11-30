@@ -29,22 +29,22 @@ test "wave_a5b_g2_xshare_outside_allows_authorized_session_read_file_message_put
   let shares : Array[XshareChatShareRow] = [
     XshareChatShareRow::{
       chat: "chat-rw",
-      to_workspaces: ["ws-ext"],
+      live_workspaces: ["ws-ext"],
+      lapsed_workspaces: [],
       write: true,
-      lapsed: false,
     },
     XshareChatShareRow::{
       chat: "chat-ro",
-      to_workspaces: ["ws-ext"],
+      live_workspaces: ["ws-ext"],
+      lapsed_workspaces: [],
       write: false,
-      lapsed: false,
     },
   ]
   let now_ms = 1700000001000L
   let touched_used : Array[String] = []
 
   // 1. Authorized `describe` returns outside capabilities (`reads/messages/files: true`).
-  match xshare_authorize_outside_request(state, shares, "peer-guest", base_codec::json_obj([("method", base_codec::json_str("describe"))]), now_ms, fn(c) { touched_used.push(c) }) {
+  match xshare_authorize_outside_request(state, shares, "peer-guest", base_codec::json_obj([("method", base_codec::json_str("describe"))]), now_ms, fn(c, _) { touched_used.push(c) }) {
     XshareOutsideAuth::DescribeReply(j) => {
       let s = base_codec::json_stringify(j)
       xs_assert(s.contains("\"outside\":true") && s.contains("\"reads\":true") && s.contains("\"messages\":true") && s.contains("\"files\":true"), "describe reply: " + s)
@@ -52,58 +52,142 @@ test "wave_a5b_g2_xshare_outside_allows_authorized_session_read_file_message_put
     _ => xs_assert(false, "expected DescribeReply for authorized guest")
   }
 
-  // 2. Authorized `session.read` and `session.file` on read-only share succeed.
-  let req_read = base_codec::json_obj([("method", base_codec::json_str("session.read")), ("chat", base_codec::json_str("chat-ro")), ("as", base_codec::json_str("ws-ext"))])
-  match xshare_authorize_outside_request(state, shares, "peer-guest", req_read, now_ms, fn(c) { touched_used.push(c) }) {
-    XshareOutsideAuth::AllowInbox(_) => ()
+  // 2. Authorized `session.read` (`args.chat`) and `session.file` (`chat`) on read-only share succeed.
+  let req_read = base_codec::json_obj([
+    ("method", base_codec::json_str("session.read")),
+    ("args", base_codec::json_obj([("chat", base_codec::json_str("chat-ro"))])),
+    ("as", base_codec::json_str("ws-ext")),
+  ])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_read, now_ms, fn(c, _) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(false, false) => ()
     _ => xs_assert(false, "authorized session.read on chat-ro must be allowed")
   }
   let req_file = base_codec::json_obj([("method", base_codec::json_str("session.file")), ("chat", base_codec::json_str("chat-ro")), ("as", base_codec::json_str("ws-ext"))])
-  match xshare_authorize_outside_request(state, shares, "peer-guest", req_file, now_ms, fn(c) { touched_used.push(c) }) {
-    XshareOutsideAuth::AllowInbox(_) => ()
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_file, now_ms, fn(c, _) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(false, false) => ()
     _ => xs_assert(false, "authorized session.file on chat-ro must be allowed")
   }
 
   // 3. `session.message` / `session.put` on read-only share MUST be refused!
   let req_msg_ro = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("to", base_codec::json_str("chat-ro")), ("as", base_codec::json_str("ws-ext"))])
-  match xshare_authorize_outside_request(state, shares, "peer-guest", req_msg_ro, now_ms, fn(c) { touched_used.push(c) }) {
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_msg_ro, now_ms, fn(c, _) { touched_used.push(c) }) {
     XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("read only"), "expected read-only refusal, got: " + msg)
     _ => xs_assert(false, "write on read-only share must be refused")
   }
 
   // 4. `session.message` and `session.put` on read-write share succeed.
   let req_msg_rw = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("to", base_codec::json_str("chat-rw")), ("as", base_codec::json_str("ws-ext"))])
-  match xshare_authorize_outside_request(state, shares, "peer-guest", req_msg_rw, now_ms, fn(c) { touched_used.push(c) }) {
-    XshareOutsideAuth::AllowInbox(_) => ()
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_msg_rw, now_ms, fn(c, _) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(true, false) => ()
     _ => xs_assert(false, "authorized session.message on chat-rw must be allowed")
   }
   let req_put_rw = base_codec::json_obj([("method", base_codec::json_str("session.put")), ("to", base_codec::json_str("chat-rw")), ("as", base_codec::json_str("ws-ext"))])
-  match xshare_authorize_outside_request(state, shares, "peer-guest", req_put_rw, now_ms, fn(c) { touched_used.push(c) }) {
-    XshareOutsideAuth::AllowInbox(_) => ()
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_put_rw, now_ms, fn(c, _) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(true, false) => ()
     _ => xs_assert(false, "authorized session.put on chat-rw must be allowed")
   }
 
-  // 5. Reply-back permission (`replies` + `answered` within 6h) allows `session.message` / `session.put`.
+  // 5. Reply-back permission (`replies` + `answered` within 6h) allows `session.message` / `session.put` and flags renewal.
   let req_reply = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("to", base_codec::json_str("sess-replier"))])
-  match xshare_authorize_outside_request(state, shares, "peer-reply", req_reply, now_ms, fn(c) { touched_used.push(c) }) {
-    XshareOutsideAuth::AllowInbox(_) => ()
-    _ => xs_assert(false, "active reply-back peer must be allowed to send session.message")
+  match xshare_authorize_outside_request(state, shares, "peer-reply", req_reply, now_ms, fn(c, _) { touched_used.push(c) }) {
+    XshareOutsideAuth::AllowInbox(true, true) => ()
+    _ => xs_assert(false, "active reply-back peer must be allowed with is_reply_back=true")
   }
+  let renewed = xshare_renew_answered_state(state, "sess-replier", "peer-reply", now_ms + 5000L)
+  xs_assert(xs_answers_active(renewed, "sess-replier", "peer-reply", now_ms + 5000L + XSHARE_IDLE_MS - 1L), "renewed answered timestamp must extend 6h window")
 
   // 6. Unauthorized peer or unshared chat or disallowed method MUST be refused!
-  match xshare_authorize_outside_request(state, shares, "peer-evil", req_read, now_ms, fn(c) { touched_used.push(c) }) {
+  match xshare_authorize_outside_request(state, shares, "peer-evil", req_read, now_ms, fn(c, _) { touched_used.push(c) }) {
     XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("shares no chat"), "evil peer refusal: " + msg)
     _ => xs_assert(false, "unauthorized peer must be refused")
   }
-  let req_unshared = base_codec::json_obj([("method", base_codec::json_str("session.read")), ("chat", base_codec::json_str("chat-secret")), ("as", base_codec::json_str("ws-ext"))])
-  match xshare_authorize_outside_request(state, shares, "peer-guest", req_unshared, now_ms, fn(c) { touched_used.push(c) }) {
+  let req_unshared = base_codec::json_obj([
+    ("method", base_codec::json_str("session.read")),
+    ("args", base_codec::json_obj([("chat", base_codec::json_str("chat-secret"))])),
+    ("as", base_codec::json_str("ws-ext")),
+  ])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_unshared, now_ms, fn(c, _) { touched_used.push(c) }) {
     XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("not shared"), "unshared chat refusal: " + msg)
     _ => xs_assert(false, "unshared chat must be refused")
   }
   let req_bad_method = base_codec::json_obj([("method", base_codec::json_str("task.start")), ("as", base_codec::json_str("ws-ext"))])
-  match xshare_authorize_outside_request(state, shares, "peer-guest", req_bad_method, now_ms, fn(c) { touched_used.push(c) }) {
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_bad_method, now_ms, fn(c, _) { touched_used.push(c) }) {
     XshareOutsideAuth::Refused(msg) => xs_assert(msg.contains("not open to other workspaces"), "bad method refusal: " + msg)
     _ => xs_assert(false, "non-xshare method must be refused")
   }
   xs_assert(touched_used.length() == 4, "expected 4 used-share touches, got " + touched_used.length().to_string())
+}
+
+test "wave_a5b_r2_p0_1_xshare_rejects_spoofed_fields_and_missing_answered_timestamp" {
+  // P0-1 red->green test 1: `session.read` with spoofed top-level `chat: "chat-ro"` but real `args.chat: "chat-private"` MUST be refused!
+  let state = base_codec::json_obj([
+    (
+      "guests",
+      base_codec::json_obj([
+        (
+          "ws-ext",
+          base_codec::json_obj([
+            ("name", base_codec::json_str("External")),
+            ("stations", base_codec::json_obj([("peer-guest", base_codec::json_str("ext-box"))])),
+          ]),
+        ),
+      ]),
+    ),
+    ("replies", base_codec::json_obj([("sess-no-ts", base_codec::json_arr([base_codec::json_str("peer-reply")]))])),
+  ])
+  let shares : Array[XshareChatShareRow] = [
+    xshare_parse_share_row("chat-rw", "[{\"workspace\":\"ws-ext\",\"name\":\"Ext\",\"used\":1700000000000}]", true, 1699999000000L, 1700000001000L),
+    xshare_parse_share_row("chat-ro", "[{\"workspace\":\"ws-ext\",\"name\":\"Ext\"}]", false, 1700000000000L, 1700000001000L),
+    xshare_parse_share_row("chat-lapsed", "[{\"workspace\":\"ws-ext\",\"name\":\"Ext\",\"used\":1699000000000}]", true, 1699000000000L, 1700000001000L),
+  ]
+  let now_ms = 1700000001000L
+  let spoof_read = base_codec::json_obj([
+    ("method", base_codec::json_str("session.read")),
+    ("chat", base_codec::json_str("chat-ro")),
+    ("args", base_codec::json_obj([("chat", base_codec::json_str("chat-private"))])),
+    ("as", base_codec::json_str("ws-ext")),
+  ])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", spoof_read, now_ms, fn(_, _) { () }) {
+    XshareOutsideAuth::Refused(_) => ()
+    _ => xs_assert(false, "P0-1: spoofed session.read (chat=shared, args.chat=private) MUST be refused")
+  }
+
+  // P0-1 red->green test 2: `session.message` with spoofed top-level `chat: "chat-rw"` but real `to: "chat-private"` MUST be refused!
+  let spoof_msg = base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("chat", base_codec::json_str("chat-rw")),
+    ("to", base_codec::json_str("chat-private")),
+    ("as", base_codec::json_str("ws-ext")),
+  ])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", spoof_msg, now_ms, fn(_, _) { () }) {
+    XshareOutsideAuth::Refused(_) => ()
+    _ => xs_assert(false, "P0-1: spoofed session.message (chat=shared-rw, to=private) MUST be refused")
+  }
+
+  // P0-1 red->green test 3: reply-back with `replies` present but missing `answered` timestamp MUST be refused (defaults to 0 -> lapsed)!
+  let req_reply_no_ts = base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("to", base_codec::json_str("sess-no-ts")),
+  ])
+  match xshare_authorize_outside_request(state, shares, "peer-reply", req_reply_no_ts, now_ms, fn(_, _) { () }) {
+    XshareOutsideAuth::Refused(_) => ()
+    _ => xs_assert(false, "P0-1: reply-back with missing answered timestamp MUST be refused")
+  }
+
+  // P0-1 test 4: per-workspace lapsed share refusal & `shared` JSON `used` update
+  let req_lapsed = base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("to", base_codec::json_str("chat-lapsed")),
+    ("as", base_codec::json_str("ws-ext")),
+  ])
+  match xshare_authorize_outside_request(state, shares, "peer-guest", req_lapsed, now_ms, fn(_, _) { () }) {
+    XshareOutsideAuth::Refused(m) => xs_assert(m.contains("lapsed"), "expected lapsed refusal, got: " + m)
+    _ => xs_assert(false, "lapsed workspace share MUST be refused")
+  }
+  let updated_shared = xshare_update_shared_used_json(
+    "[{\"workspace\":\"ws-ext\",\"name\":\"Ext\",\"used\":100},{\"workspace\":\"ws-other\",\"name\":\"Other\",\"used\":200}]",
+    ["ws-ext"],
+    now_ms,
+  )
+  xs_assert(updated_shared.contains("\"used\":1700000001000") && updated_shared.contains("\"used\":200"), "must update only matched workspace used: " + updated_shared)
 }

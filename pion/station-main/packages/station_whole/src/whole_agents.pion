@@ -6124,44 +6124,8 @@ fn WholeAgents::build_domain_handlers(
       }
     }
     if action == "propose" {
-      let raw_name = match p_str("name") {
-        Some(n) => n
-        None => match p_str("project") {
-          Some(n) => n
-          None => return station_tools::error_reply("name is required for propose")
-        }
-      }
-      let clean = match station_api::normalize_project_name(raw_name) {
-        Ok(c) => if c.length() > 0 { c } else { return station_tools::error_reply("project name must not be empty") }
-        Err(e) => return station_tools::error_reply(e)
-      }
-      let note = match p_str("note") {
-        Some(s) => s
-        None => ""
-      }
-      let refs_list = match base_codec::json_get(sub_args, "refs") {
-        Some(base_codec::Json::Arr(items)) => {
-          let out : Array[String] = []
-          for ri in 0..<items.length() {
-            match items[ri] { base_codec::Json::Str(s) => out.push(s), _ => () }
-          }
-          out
-        }
-        _ => []
-      }
-      let refs_j : Array[base_codec::Json] = []
-      for ri in 0..<refs_list.length() {
-        refs_j.push(base_codec::json_str(refs_list[ri]))
-      }
-      return station_tools::text_reply(
-        base_codec::json_stringify(
-          base_codec::json_obj([
-            ("proposed", base_codec::json_bool(true)),
-            ("name", base_codec::json_str(clean)),
-            ("note", base_codec::json_str(note)),
-            ("refs", base_codec::json_arr(refs_j)),
-          ]),
-        ),
+      return station_tools::error_reply(
+        "project_manage action 'propose' is not supported in WholeCore yet (no confirmation bar persistence)",
       )
     }
     if action == "set_info" {

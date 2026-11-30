@@ -468,7 +468,7 @@ pub fn build_daemon_move_scheduler(core : station_whole::WholeCore) -> Option[st
     }
     let items : Array[station_replica::MoveItem] = []
     match st.db.all(
-      "SELECT key, archived_at FROM sessions WHERE COALESCE(ws, ?1) = ?2 ORDER BY last_active_at DESC LIMIT 500",
+      "SELECT key, archived_at FROM sessions WHERE COALESCE(ws, ?1) = ?2 ORDER BY last_active_at DESC",
       [base_codec::json_str(core.config.home_workspace), base_codec::json_str(ws)],
     ) {
       Ok(rows) => {
@@ -498,10 +498,35 @@ pub fn build_daemon_move_scheduler(core : station_whole::WholeCore) -> Option[st
     }
     Ok(items)
   }
-  let exec = DaemonMoveExecutor::new(fn(_target : String, _ws : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
-    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-  })
-  build_daemon_move_scheduler_with_executor(list_fn, exec)
+  let chats_mod = station_replica::MoveModule::{
+    id: "chats",
+    needs: [],
+    plan: list_fn,
+    move_item: fn(_item : station_replica::MoveItem, _to : String, _waits : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+      Err("station_move execution is not yet wired on the Pion engine")
+    },
+    back_item: fn(_item : station_replica::MoveItem, _from : String, _waits : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+      Err("station_move back execution is not yet wired on the Pion engine")
+    },
+    state: fn(_item : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
+      station_replica::MoveItemStateKind::Here
+    },
+    usable_here: fn(_item : station_replica::MoveItem) -> Bool { true },
+    usable_there: fn(_item : station_replica::MoveItem) -> Bool { false },
+    can_lend: fn(_item : station_replica::MoveItem) -> Bool { false },
+    lend: fn(_item : station_replica::MoveItem, _to : String, _for_items : Array[station_replica::MoveNeed]) -> Result[Unit, String] {
+      Err("lending is not supported for chats")
+    },
+    left: fn(_returned : Array[station_replica::MoveNeed]) -> Result[Unit, String] { Ok(()) },
+    has_stop: false,
+    stop_item: fn(_item : station_replica::MoveItem, _waits : station_replica::MoveWaits) -> Result[Unit, String] { Ok(()) },
+    resume_item: fn(_item : station_replica::MoveItem) -> Result[Unit, String] { Ok(()) },
+    abandon: fn() -> Unit { () },
+  }
+  match station_replica::MoveScheduler::new([chats_mod]) {
+    Ok(s) => Some(s)
+    Err(_) => None
+  }
 }
 
 fn ways_to_mcp_view(ctx : DaemonCtx, ways : station_mesh::WaysStore, ws : String) -> station_whole::McpRelaysView {
@@ -573,26 +598,6 @@ pub fn wire_daemon_mcp_remote_system(
   defer_capture : station_whole::DeferredMcpCapture,
   remote_outbox : station_whole::RemoteTaskOutbox,
 ) -> Unit {
-  let peer_forwards = PeerForwardRegistry::new()
-  let mut rig_req_seq = 0L
-  let rig_reqs = station_rig::RigRequests::new(station_rig::RequestsDeps::{
-    self_station: fn() -> String { ctx.station_key.id },
-    now_ms: fn() -> Int64 { host_shim::wall_ms() },
-    session_archived: fn(_sess : String) -> Bool { false },
-    session_chat: fn(sess : String) -> Option[String] { Some(sess) },
-    session_starter: fn(_sess : String) -> Option[String] { None },
-    chat_title: fn(_ws : String, sess : String) -> Option[String] { Some(sess) },
-    next_id: fn() -> String {
-      rig_req_seq = rig_req_seq + 1L
-      "rig_req_" + host_shim::wall_ms().to_string() + "_" + rig_req_seq.to_string()
-    },
-    bring: fn(_req : station_rig::RigRequest) -> Result[Int64, station_rig::BringError] {
-      Ok(host_shim::wall_ms())
-    },
-    release_remote: fn(_req : station_rig::RigRequest, _rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit { () },
-    notify: fn(_sess : String, _text : String) -> Unit { () },
-    told: fn(_req : station_rig::RigRequest) -> Unit { () },
-  })
   let port = station_whole::McpRemoteSystemPort::{
     station_id: fn() -> String { ctx.station_key.id },
     station_build: fn() -> String { core.config.station_build },
@@ -608,7 +613,7 @@ pub fn wire_daemon_mcp_remote_system(
     list_sandboxes: fn() -> Array[station_whole::McpSandboxInfo] {
       list_sandboxes_from_config(live_config_raw(core, ctx.cfg_raw))
     },
-    rig_requests: Some(rig_reqs),
+    rig_requests: None,
     prepared_tasks: Map::new(),
     defer_capture: Some(defer_capture),
     dispatch_remote_task: fn(ws : String, session : String, target : String, action : String, args : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -620,16 +625,16 @@ pub fn wire_daemon_mcp_remote_system(
     dispatch_remote_file: fn(_ws : String, _session : String, _target : String, _key : String, _dir : String, _rpath : String, _lpath : String) -> Result[base_codec::Json, String] {
       Err("remote station_file requires an active JSON-RPC request id for async dispatch")
     },
-    forward_list: fn(sess : String) -> Array[station_whole::McpPeerForwardEntry] {
-      peer_forwards.list(sess)
+    forward_list: fn(_sess : String) -> Array[station_whole::McpPeerForwardEntry] {
+      []
     },
-    forward_open: fn(ws : String, sess : String, target : String, name : String, port : Int, lport : Option[Int], job : Option[String]) -> Result[station_whole::McpPeerForwardEntry, String] {
-      peer_forwards.open(ws, sess, target, name, port, lport, job)
+    forward_open: fn(_ws : String, _sess : String, _target : String, _name : String, _port : Int, _lport : Option[Int], _job : Option[String]) -> Result[station_whole::McpPeerForwardEntry, String] {
+      Err("peer_forward is not yet wired on the Pion engine (loopback TCP tunnel pending)")
     },
-    forward_close: fn(sess : String, port : Int) -> Result[station_whole::McpPeerForwardEntry, String] {
-      peer_forwards.close(sess, port)
+    forward_close: fn(_sess : String, _port : Int) -> Result[station_whole::McpPeerForwardEntry, String] {
+      Err("peer_forward is not yet wired on the Pion engine (loopback TCP tunnel pending)")
     },
-    workspace_limit_enabled: true,
+    workspace_limit_enabled: false,
     logins: Some(station_whole::McpLoginsPort::from_os_runtime(logins)),
     login_link: fn(_sess : String, _id : String) -> Option[String] { None },
     remote_login: None,
@@ -645,19 +650,8 @@ pub fn wire_daemon_mcp_remote_system(
     relays_enroll: None,
     relays_revoke: None,
     move_scheduler: move_sched,
-    move_has_executor: true,
-    update_trigger: Some(fn(action : String, target_build : Option[String]) -> Result[base_codec::Json, String] {
-      let mut fs : Array[(String, base_codec::Json)] = [
-        ("action", base_codec::json_str(action)),
-        ("current", base_codec::json_str(core.config.station_build)),
-        ("ok", base_codec::json_bool(true)),
-      ]
-      match target_build {
-        Some(b) if b.length() > 0 => fs.push(("target", base_codec::json_str(b)))
-        _ => ()
-      }
-      Ok(base_codec::json_obj(fs))
-    }),
+    move_has_executor: false,
+    update_trigger: None,
     feedback_send: None,
     feedback_reply: None,
     fs: core.agents.jobs.fs,

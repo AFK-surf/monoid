@@ -218,7 +218,7 @@ It mounts `station_whole::WholeCore` and the 4 edge OS adapters:
   - Outbound `/mcp` `chat_post` validates Feishu `reply_to` after auth and after ready, then forwards posts/cards to local connects or through `connect.call` to the origin station.
   - `GET /status` reports `edge.connects.{enabledInConfig,total,running,remote,stopped}` and the backward-compatible `edge` runtime state.
 
-Event-id bases stay disjoint: `1<<32..11<<32`, `14<<32` (`[14<<32, 15<<32)` for `accounts-login`, plus `MuxToken::Tagged 5320..5321` for the non-blocking Accounts quota/reset HTTP), `15<<32`, and `[16<<32, 17<<32)`, across `jobs`/`browser`/`terminals`/`logins`/`adb`/`replica-restore`/`dns-resolve`/`live-runner`/`upkeep`/`mdns`/`secret-run`/`accounts-login`/`updates-restore`/`managed-mcp`.
+Event-id bases stay disjoint: `1<<32..11<<32`, `14<<32` (`[14<<32, 15<<32)` for `accounts-login`, plus `MuxToken::Tagged 5320..5321` for the non-blocking Accounts quota/reset HTTP), `15<<32`, `[16<<32, 17<<32)`, and `[27<<32, 28<<32)` (`EventDomain::CommaTools`), across `jobs`/`browser`/`terminals`/`logins`/`adb`/`replica-restore`/`dns-resolve`/`live-runner`/`upkeep`/`mdns`/`secret-run`/`accounts-login`/`updates-restore`/`managed-mcp`/`comma-tools`.
 
 Further whole-daemon guarantees:
 
@@ -248,6 +248,7 @@ Further whole-daemon guarantees:
 - `--smoke-pool`: `station_pool` on real threads (200 interactive jobs answered through the doorbell while a bulk job holds the shell, then cancel, join, shell stop).
 - `--smoke-http`: live `station_http` HTTP/1.1, prefix, HEAD/204, chunked SSE and WebSocket roundtrip over `libstillfail_shell.a`.
 - `--smoke-js-lower`: SQLite `js_lower(x)` matches `jscase::lower` byte for byte over exhaustive `0x0001..=0x1E950`, 6 Final_Sigma contexts, `NULL`, and the `>4096 B` heap path.
+- `--smoke-wave-a5b-sqlite`: real SQLite + OS smoke verifying `chat_shares` (`xshare`), `password_requests` + `vault_renewals`, and `os_comma_tools_host` (`fs.write` `0600` preservation/append, `fs.stat`/`fs.list`, external profile protection, `turns` `session.status`).
 
 ## Scripts
 
