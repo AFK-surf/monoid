@@ -331,9 +331,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          key: native-zig-cache-v2-${{ matrix.target }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
           restore-keys: |
-            native-zig-cache-v1-${{ matrix.target }}-${{ matrix.slot }}-
+            native-zig-cache-v2-${{ matrix.target }}-
             native-zig-cache-v1-${{ matrix.target }}-
       - id: native-shell-cargo
         if: contains(matrix.parts, 'shell-station:') || contains(matrix.parts, 'shell:')
@@ -514,8 +514,10 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v1-${{ env.TARGET }}-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: native-zig-cache-v1-${{ env.TARGET }}-reader-
+          key: native-zig-cache-v2-${{ env.TARGET }}-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: |
+            native-zig-cache-v2-${{ env.TARGET }}-
+            native-zig-cache-v1-${{ env.TARGET }}-
       - id: native-reader-mbc
         uses: actions/cache/restore@v4
         with:
@@ -1250,8 +1252,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: check-rust-ubuntu-24.04-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.dir)) }}
-          restore-keys: check-rust-ubuntu-24.04-${{ matrix.crate }}-
+          key: native-cargo-reg-v2-${{ matrix.crate }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.dir)) }}
+          restore-keys: |
+            native-cargo-reg-v2-${{ matrix.crate }}-
+            check-rust-ubuntu-24.04-${{ matrix.crate }}-
       - run: |
           if [ "$RANGE" = all ] || git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep -qE '^\.github/actions/setup-(native-linux|linux|mac)/'; then
             exec sh scripts/check.sh all

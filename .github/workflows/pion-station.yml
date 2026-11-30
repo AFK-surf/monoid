@@ -354,11 +354,18 @@ jobs:
 
       - uses: ./.github/actions/node
 
-      - name: Cache Zig 0.16.0
-        uses: actions/cache@v4
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-station-zig/0.16.0
-          key: pion-station-zig-linux-x64-0.16.0
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Link shared Zig 0.16.0 toolchain
+        run: |
+          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+            ln -sfn "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+          fi
 
       - name: Validate toolchain pin, scripts, and stdio smoke harness self-test
         run: |
@@ -683,11 +690,18 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
-      - name: Cache Zig 0.16.0
-        uses: actions/cache@v4
+      - name: Restore shared Zig 0.16.0 toolchain
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-station-zig/0.16.0
-          key: pion-station-zig-linux-x64-0.16.0
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Link shared Zig 0.16.0 toolchain
+        run: |
+          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+            ln -sfn "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+          fi
 
       - name: Restore Zig sysroot cache (linux-x64)
         id: zig-cache
@@ -1095,12 +1109,20 @@ jobs:
         uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc' }
 
-      - name: Cache Zig 0.16.0 (when building reader)
+      - name: Restore shared Zig 0.16.0 toolchain (when building reader)
         if: steps.reader.outputs.missing == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pion-station-zig/0.16.0
-          key: pion-station-zig-linux-x64-0.16.0
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+
+      - name: Link shared Zig 0.16.0 toolchain (when building reader)
+        if: steps.reader.outputs.missing == 'true'
+        run: |
+          if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+            mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+            ln -sfn "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+          fi
 
       - name: Zig 0.16.0 (when building reader)
         if: steps.reader.outputs.missing == 'true'
@@ -1125,8 +1147,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/zig
-          key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: native-zig-cache-v1-linux-x64-reader-
+          key: native-zig-cache-v2-linux-x64-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
+          restore-keys: |
+            native-zig-cache-v2-linux-x64-
+            native-zig-cache-v1-linux-x64-
 
       - if: steps.reader.outputs.missing == 'true'
         uses: actions/cache/restore@v4

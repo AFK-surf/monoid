@@ -122,7 +122,7 @@ PY
 # module's core/ and the tsconfig.json and package.json over it; this script; the entry; hermesc itself (the bytecode
 # is its Hermes's: Windows' is the engine's own).
 SHA=$(command -v sha256sum > /dev/null && echo sha256sum || echo "shasum -a 256")
-# (as bash's paths: Windows' runner says D:\a\..., and a glob over it, the newest 8's keep below, matched nothing, so
+# (as bash's paths: Windows' runner says D:\a\..., and a glob over it, the newest-N keep below, matched nothing, so
 # none went: the Windows job's HBC_CACHE grew to 566 MB, its restore 40 s, 2026-10-30)
 [ -z "${HBC_CACHE:-}" ] || ! command -v cygpath > /dev/null || HBC_CACHE=$(cygpath -u "$HBC_CACHE")
 # What of the checkout the bundle takes, said here alone: the core with its lockfile (its packages), the words' catalog
@@ -403,8 +403,9 @@ writeFileSync(f, out.code);" $OUT/core-hermes.js) || { echo "hermes: class trans
   { stamp=$(hbc_stamp "$hc") && echo "$stamp posthog $(echo "$posthog" | $SHA) built_at $built_at" > $OUT/core.hbc.stamp; } || rm -f $OUT/core.hbc.stamp
   echo "hermes in $(since $t0) s: $(wc -c < $OUT/core-hermes.js | tr -d ' ') bytes of script, $(wc -c < $OUT/core.hbc | tr -d ' ') of bytecode${key:+ (kept as $key)}"
   if [ -n "$key" ]; then
+    local keep="${HBC_CACHE_KEEP:-3}"
     mkdir -p "$HBC_CACHE" && cp -p $OUT/core.hbc "$HBC_CACHE/$key.hbc.tmp" && mv "$HBC_CACHE/$key.hbc.tmp" "$HBC_CACHE/$key.hbc"
-    ls -t "$HBC_CACHE"/*.hbc | tail -n +9 | xargs rm -f  # the newest 8
+    ls -t "$HBC_CACHE"/*.hbc | tail -n +"$((keep + 1))" | xargs rm -f  # the newest N (default 3: still.fail + monoid + 1 prior)
   fi
 }
 
