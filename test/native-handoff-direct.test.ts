@@ -837,3 +837,52 @@ test("uploadToR2 retries transient 5xx/429/network failures (including 412 after
   assert.equal(fetchCalls, 5);
   assert.doesNotMatch(stderr, /private-signature/);
 });
+
+test("defaultNativeCache matches scripts/native.ts defaults and restore reuses the OS default cache when STILLFAIL_NATIVE_CACHE is unset", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const { existsSync } = await import("node:fs");
+  const { defaultNativeCache } = await import(pathToFileURL(script).href);
+
+  assert.equal(defaultNativeCache("darwin", {}, "/Users/ci"), join("/Users/ci", "Library/Caches/stillfail-native"));
+  assert.equal(defaultNativeCache("linux", {}, "/home/ci"), join("/home/ci", ".cache", "stillfail-native"));
+  assert.equal(defaultNativeCache("linux", { XDG_CACHE_HOME: "/xdg" }, "/home/ci"), join("/xdg", "stillfail-native"));
+  assert.equal(defaultNativeCache("linux", { XDG_CACHE_HOME: "" }, "/home/ci"), join("/home/ci", ".cache", "stillfail-native"));
+  assert.equal(defaultNativeCache("win32", {}, "/Users/ci"), join("/Users/ci", "AppData/Local", "stillfail-native"));
+  assert.equal(defaultNativeCache("win32", { LOCALAPPDATA: "/local" }, "/Users/ci"), join("/local", "stillfail-native"));
+  assert.equal(defaultNativeCache("darwin", { STILLFAIL_NATIVE_CACHE: "/custom" }, "/Users/ci"), "/custom");
+  assert.equal(defaultNativeCache("darwin", { STILLFAIL_NATIVE_CACHE: "" }, "/Users/ci"), "");
+
+  // End-to-end CLI check: with STILLFAIL_NATIVE_CACHE unset, `restore` finds an already-cached archive in the OS
+  // default cache under HOME/XDG_CACHE_HOME and skips fetching it from R2.
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-default-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fakeHome = join(dir, "home");
+  const inbox = join(dir, "inbox");
+  mkdirSync(fakeHome);
+  mkdirSync(inbox);
+  const sha = "f".repeat(40);
+  const key = "9".repeat(24);
+  const name = `shell-apple-station-darwin-arm64-${key}.tar.gz`;
+  const receipt = `1700000000-${sha}/00000000-0000-4000-8000-000000000021`;
+  const cacheDir = defaultNativeCache(process.platform, {}, fakeHome);
+  mkdirSync(join(cacheDir, "shell-apple-station", `darwin-arm64-${key}`), { recursive: true });
+  writeFileSync(join(cacheDir, "shell-apple-station", `darwin-arm64-${key}`, "manifest.json"), "{}\n");
+  writeFileSync(join(inbox, "natives-mac-shell-station.r2.json"), JSON.stringify([
+    { name, sha256: createHash("sha256").update("unused").digest("hex"), chunks: [receipt] },
+  ]));
+
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, STILLFAIL_DIRECT_DNS: "" };
+  delete env.STILLFAIL_NATIVE_CACHE;
+  delete env.XDG_CACHE_HOME;
+  delete env.LOCALAPPDATA;
+  const cliMock = `globalThis.fetch = async (at) => { throw new Error("unexpected R2 fetch " + at); };`;
+  const run = spawnSync(
+    process.execPath,
+    ["--import", "data:text/javascript," + encodeURIComponent(cliMock), script, "get", inbox, sha, "--targets", "darwin-arm64"],
+    { encoding: "utf8", env, timeout: 10_000 },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /Already in native cache: shell-apple-station-darwin-arm64-/);
+  assert.equal(existsSync(join(cacheDir, ".access", "shell-apple-station", `darwin-arm64-${key}`)), true);
+  assert.throws(() => readFileSync(join(inbox, name)), { code: "ENOENT" });
+});

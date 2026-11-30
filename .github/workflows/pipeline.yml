@@ -64,6 +64,7 @@ jobs:
       natives_mac_reader: ${{ steps.natives.outputs.natives_mac_reader }}
       natives_mac_shell_station: ${{ steps.natives.outputs.natives_mac_shell_station }}
       natives_mac_station_pion: ${{ steps.natives.outputs.natives_mac_station_pion }}
+      natives_mac_main: ${{ steps.natives.outputs.natives_mac_main }}
       natives_win_reader: ${{ steps.natives.outputs.natives_win_reader }}
       natives_harness: ${{ steps.natives.outputs.natives_harness }}
       natives_mac_runner: ${{ steps.natives.outputs.natives_mac_runner }}
@@ -74,6 +75,7 @@ jobs:
       missing_mac_reader_list: ${{ steps.natives.outputs.missing_mac_reader_list }}
       missing_mac_shell_station_list: ${{ steps.natives.outputs.missing_mac_shell_station_list }}
       missing_mac_station_pion_list: ${{ steps.natives.outputs.missing_mac_station_pion_list }}
+      missing_mac_main_list: ${{ steps.natives.outputs.missing_mac_main_list }}
       missing_win_list: ${{ steps.natives.outputs.missing_win_list }}
       missing_harness_list: ${{ steps.natives.outputs.missing_harness_list }}
       windows_natives: ${{ steps.plan.outputs.windows_natives }}
@@ -121,6 +123,7 @@ jobs:
           pick() { printf '%s\n' $all | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } $0 in w' "$@"; }
           # (Apple's: native.ts's --mac, its targets darwin-* and ios-*, test/native-missing-plan.test.ts)
           apple() { printf '%s\n' $all | grep -E ':(darwin|ios)-' || true; }
+          apple_except() { apple | awk 'BEGIN { for (i = 1; i < ARGC; i++) w[ARGV[i]] = 1; ARGC = 1 } !($0 in w)' "$@" || true; }
           non_apple() { printf '%s\n' $all | grep -vE ':(darwin|ios)-' | grep . || true; }
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all=$(node scripts/native.ts missing --linux --mac)
@@ -132,8 +135,7 @@ jobs:
             # (check-station runs the Pion reader beside MoonBit's, scripts/check.sh station_natives: built for its tests
             # where the station's own release is not planned, a change to its tests alone)
             if grep -qE '^station_tests=true$' "$RUNNER_TEMP/plan"; then want="$want pion-reader:linux-x64"; fi
-            if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want $BRANCH_MAC_NATIVES"; fi
-            if grep -qE '^(check_mac|station)=true$' "$RUNNER_TEMP/plan"; then want="$want $BRANCH_MAC_READER"; fi
+            if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
             all=$(node scripts/native.ts missing $want)
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -146,6 +148,7 @@ jobs:
             missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^(pion-)?reader:darwin-arm64$' || true)
             missing_mac_shell_station=$(printf '%s\n' $all_mac | grep -E '^shell-apple-station:darwin-arm64$' || true)
             missing_mac_station_pion=$(printf '%s\n' $all_mac | grep -E '^station-pion:darwin-arm64$' || true)
+            missing_mac_main=""
           else
             missing_want="$BRANCH_NATIVES"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
@@ -166,6 +169,13 @@ jobs:
             else missing_mac=""; fi
             if grep -qE '^(check_mac|station)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)
             else missing_mac_reader=""; fi
+            # Only plan natives-mac-main when a branch Mac native job ran AND extra --mac parts (e.g. ios-arm64,
+            # ios-sim-arm64, station-load, agent-desktop) remain missing beyond what those four jobs already build.
+            if [ -n "$missing_mac$missing_mac_reader$missing_mac_shell_station$missing_mac_station_pion" ]; then
+              missing_mac_main=$(apple_except $missing_mac $missing_mac_reader $missing_mac_shell_station $missing_mac_station_pion)
+            else
+              missing_mac_main=""
+            fi
           fi
           # Separate heavy independent Rust builds (shell-station and mesh) onto their own VMs so a Cargo.lock bump
           # never compiles two 200-crate iroh trees on one 4-core runner. When shell-station:<target> is built here,
@@ -228,12 +238,13 @@ jobs:
           echo "linux_readers_matrix=$readers_matrix" >> "$GITHUB_OUTPUT"
           echo "missing (linux jobs): $matrix"
           echo "missing (linux readers): $readers_matrix"
-          for kind in mac mac_reader mac_shell_station mac_station_pion win_reader harness; do
+          for kind in mac mac_reader mac_shell_station mac_station_pion mac_main win_reader harness; do
             case "$kind" in
               mac) list=$missing_mac; list_output=missing_mac_list ;;
               mac_reader) list=$missing_mac_reader; list_output=missing_mac_reader_list ;;
               mac_shell_station) list=$missing_mac_shell_station; list_output=missing_mac_shell_station_list ;;
               mac_station_pion) list=$missing_mac_station_pion; list_output=missing_mac_station_pion_list ;;
+              mac_main) list=$missing_mac_main; list_output=missing_mac_main_list ;;
               win_reader) list=$missing_win; list_output=missing_win_list ;;
               harness) list=$missing_harness; list_output=missing_harness_list ;;
             esac
@@ -680,6 +691,7 @@ jobs:
       # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
@@ -775,6 +787,7 @@ jobs:
       # (when the job is cut, for the build's own limit on GitHub's runner and the reader's units saved after it)
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
@@ -882,6 +895,7 @@ jobs:
     steps:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
@@ -948,6 +962,7 @@ jobs:
     steps:
       - run: |
           echo "JOB_END=$(( $(date +%s) + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
           [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
@@ -964,7 +979,9 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: natives-mac-station-pion-darwin-arm64 }
       - uses: ./.github/actions/natives
-        with: { targets: darwin-arm64 }
+        with:
+          targets: darwin-arm64
+          pattern: natives-mac-shell-station-${{ github.sha }}
       - name: Get or build the Mac's Pion station (station-pion)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1007,19 +1024,22 @@ jobs:
   # branch's checks need none of it.
   natives-mac-main:
     needs: [plan, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
-    if: ${{ !cancelled() && vars.MINI1 == 'on' && (needs.plan.outputs.natives_mac == 'needed' || needs.plan.outputs.natives_mac_reader == 'needed' || needs.plan.outputs.natives_mac_shell_station == 'needed' || needs.plan.outputs.natives_mac_station_pion == 'needed') && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) }}
+    if: ${{ !cancelled() && vars.MINI1 == 'on' && needs.plan.outputs.natives_mac_main == 'needed' && github.ref != 'refs/heads/main' && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) }}
     runs-on: [self-hosted, macos-ci]
     timeout-minutes: 5
     steps:
+      - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, fetch-tags: false }
       - uses: ./.github/actions/setup-mac
-      - uses: ./.github/actions/mbui-moonbit
+      - if: contains(format(' {0} ', needs.plan.outputs.missing_mac_main_list), ' reader:darwin-arm64 ')
+        uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc' }
       - name: Build the rest of main's Apple parts (into macos-ci's cache)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/native.ts ensure --mac
+          MISSING_MAC_MAIN: ${{ needs.plan.outputs.missing_mac_main_list }}
+        run: node scripts/native.ts ensure $MISSING_MAC_MAIN
 
   # The mbui app's Windows shell and engine (scripts/native.ts `msvc`) are prebuilt, by the prebuild workflow when asked
   # (.github/workflows/prebuild.yml) or on a Mac, and fetched by their keys; nothing else builds them. Here, on GitHub's

@@ -567,7 +567,7 @@ const PARTS: Record<string, Part> = {
       : LINUX(t) ? { cargo: shellLinux(t) }
       : { ndk: NDK, api: ANDROID_API, cargo: shellCommand(), rustflags: SHELL_RUSTFLAGS },
     build(t, out) {
-      const target = targetDir(join(ROOT, "client/target"), "shell");
+      const target = targetDir(join(ROOT, "client/target"), `shell-${t}`);
       if (t === "win32-x64") return shellWin(out);
       if (LINUX(t)) return shellLinuxBuild(t, target, out);
       cargo(shellCommand(), join(ROOT, "client"), { CARGO_TARGET_DIR: target, ...ndkEnv() });
@@ -669,7 +669,7 @@ const PARTS: Record<string, Part> = {
     inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
     recipe: (t) => ({ cargo: shellStation(t) }),
     build(t, out) {
-      const target = targetDir(join(ROOT, "client/target"), "shell-station");
+      const target = targetDir(join(ROOT, "client/target"), `shell-station-${t}`);
       rustTarget(TRIPLE(t));
       run("cargo-zigbuild", shellStation(t), { cwd: join(ROOT, "client"), env: rustEnv({ CARGO_TARGET_DIR: target }) });
       copyFileSync(join(target, TRIPLE(t), "release/libstillfail_shell.a"), join(out, "libstillfail_shell.a"));
@@ -686,7 +686,9 @@ const PARTS: Record<string, Part> = {
     recipe: (t) => ({ cargo: shellApple(t), min: APPLE_MIN[t], c: appleCOldest(t) }),
     build(t, out) {
       const triple = APPLE_TRIPLES[t]!;
-      const target = targetDir(join(ROOT, "client/target"), "shell-apple");
+      // Separate Cargo target dir per Apple target so concurrent ios-arm64 / ios-sim-arm64 / darwin-arm64 builds
+      // never block on Cargo's artifact directory lock.
+      const target = targetDir(join(ROOT, "client/target"), `shell-apple-${t}`);
       rustTarget(triple);
       // (macOS's oldest is rustc's own, no MACOSX_DEPLOYMENT_TARGET: that is the host's too, and Xcode 27's ld links
       // the build's proc-macros for 12.0 so that dyld refuses them, "mis-aligned LINKEDIT string pool": E0463 on the CI Mac.
@@ -950,7 +952,7 @@ function xwinEnv(): { XWIN_CACHE_DIR: string; PATH: string } {
 /// The Windows shell and its tests, here: natively on Windows, with cargo-xwin on a Mac.
 function shellWin(out: string) {
   const cross = osPlatform() === "darwin";
-  const target = cross ? join(BUILD(), "target") : targetDir(join(ROOT, "client/target"), "shell");
+  const target = cross ? join(BUILD(), "target") : targetDir(join(ROOT, "client/target"), "shell-win32-x64");
   const env = { CARGO_TARGET_DIR: target, CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: SHELL_WIN_RUSTFLAGS, ...(cross ? xwinEnv() : {}) };
   const xwin = (args: string[]) => (cross ? ["xwin", ...args] : args);
   // the library and the tests' executables, from cargo's own account of what it built
