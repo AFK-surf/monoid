@@ -969,6 +969,9 @@ pub(all) struct ChatView {
   /// going to another station now (the core's `moving`): the station it goes to, and what its composer says in its
   /// place, shut till it is there
   moving : (String, String)?
+  /// its latest move to another station failed or was refused (the core's `moveFailed`): target station id, name,
+  /// error message, and failure timestamp (ms)
+  move_failed : (String, String, String, Double)?
   /// its agent's prompt cache over (the core's `cacheCold`): that agent's session, the status, what rereading costs,
   /// and whether it goes on afresh as it is next started (as its chat chose, or else its station is set)
   cache_cold : (String, String, String, Bool)?
@@ -1139,6 +1142,10 @@ fn chat_view_of(v : Json, messages : Array[Message], was : (Json, ChatView)?) ->
     updating: flag(s, "updating"),
     moving: match field(s, "moving") {
       Some(Object(_)) as m => Some((text(m, "to"), text(m, "text")))
+      _ => None
+    },
+    move_failed: match field(s, "moveFailed") {
+      Some(Object(_)) as mf => Some((text(mf, "to"), text(mf, "toName"), text(mf, "error"), number(mf, "at")))
       _ => None
     },
     cache_cold: match field(s, "cacheCold") {

@@ -1377,3 +1377,51 @@ test "composer tile_start_crop excludes videos and matches 1.875/2.25 image_crop
   assert_true(landscape[12] > 0.1 && (landscape[12] + landscape[14] / 2.0 - 0.5).abs() < 0.01, msg="landscape 2556x1179 (<= 2.25) should stay centered, got uv=(\{landscape[12]}, \{landscape[13]}, \{landscape[14]}, \{landscape[15]})")
   assert_true(video[13] > 0.1 && (video[13] + video[15] / 2.0 - 0.5).abs() < 0.01, msg="19.5:9 video tile should stay centered, got uv=(\{video[12]}, \{video[13]}, \{video[14]}, \{video[15]})")
 }
+
+///|
+test "chat-move-failed card renders wrapped error with retry and dismiss across desktop, narrow, and 1.3x font scale" {
+  // Desktop wide (1280x800): verify card text, retry call, dismiss call, and zero layout/alignment faults.
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "chat-move-failed", wide=true)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("未能迁移到「Cedar」") is Some(_), msg="move failed title visible")
+  assert_true(t.find("Cedar 磁盘可用空间不足") is Some(_), msg="move failed reason visible")
+  assert_eq(t.first_line_faults().join("; "), "", msg="desktop wide first-line alignment clean")
+  assert_eq(t.line_start_faults().join("; "), "", msg="desktop wide line-start alignment clean")
+  assert_eq(t.squeeze_faults().join("; "), "", msg="desktop wide squeeze clean")
+  assert_eq(t.fixed_outgrown().join("; "), "", msg="desktop wide fixed-outgrown clean")
+  assert_eq(t.words_over_now().join("; "), "", msg="desktop wide words-over clean")
+  guard t.find("重试") is Some((rx, ry)) else { fail("retry button missing") }
+  t.tap(rx, ry)
+  t.run_for(@ui.move_most_ms)
+  assert_true(
+    calls.iter().any(fn(c) { c.name == "move.start" && text(Some(c.params), "to") == "st-cedar" && text(Some(c.params), "module") == "chats" }),
+    msg="retry sends move.start with target station",
+  )
+  guard t.all(Button).iter().find_first(fn(s) { s.label == "关闭迁移失败提示" }) is Some(dismiss_btn) else {
+    fail("dismiss button missing")
+  }
+  t.tap(dismiss_btn.rect.0 + dismiss_btn.rect.2 / 2.0, dismiss_btn.rect.1 + dismiss_btn.rect.3 / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(
+    calls.iter().any(fn(c) { c.name == "chat.dismissMoveFailed" && number(Some(c.params), "at") == 1700000500000.0 }),
+    msg="dismiss sends chat.dismissMoveFailed",
+  )
+
+  // Narrow mobile (390x844) at 1.0x and 1.3x font scale: zero audit/alignment/overflow faults.
+  let calls_narrow : Array[Made] = []
+  let tn = decide_core(calls_narrow, "chat-move-failed", wide=false)
+  tn.run_for(@ui.move_most_ms)
+  assert_true(tn.find("未能迁移到「Cedar」") is Some(_), msg="narrow title visible")
+  let a2 = tn.audit().join("; ")
+  assert_eq(a2, "", msg="narrow chat-move-failed audit: \{a2}")
+  assert_eq(tn.first_line_faults().join("; "), "", msg="narrow first-line alignment clean")
+  assert_eq(tn.line_start_faults().join("; "), "", msg="narrow line-start alignment clean")
+  guard corner_windows.search_by(fn(w) { w.0 == "phone" }) is Some(pi) else { fail("no phone window") }
+  let t13 = screen_in("chat-move-failed", corner_windows[pi], "zh", font_scale=1.3)
+  let a3 = t13.audit().join("; ")
+  assert_eq(a3, "", msg="narrow 1.3x chat-move-failed audit: \{a3}")
+  assert_eq(t13.squeeze_faults().join("; "), "", msg="narrow 1.3x squeeze clean")
+  assert_eq(t13.fixed_outgrown().join("; "), "", msg="narrow 1.3x fixed-outgrown clean")
+  assert_eq(t13.words_over_now().join("; "), "", msg="narrow 1.3x words-over clean")
+}

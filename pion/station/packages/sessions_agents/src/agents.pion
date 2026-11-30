@@ -770,13 +770,36 @@ pub fn Agents::told(self : Agents, line : String) -> Unit {
   }
   match (jval_num(said, "attach"), jval_str(said, "socket")) {
     (Some(n), Some(socket)) => {
-      let kind = match jval_str(said, "kind") {
-        Some("codex") => "codex"
-        Some("dsh") => "dsh"
-        Some("cursor") => "cursor"
-        Some("acp") => "acp"
-        Some("pi") => "pi"
-        _ => "claude"
+      let kind = match said.get("kind") {
+        None | Some(js_json::JValue::Null) => "claude"
+        Some(_) => match jval_str(said, "kind") {
+          Some("claude") => "claude"
+          Some("codex") => "codex"
+          Some("dsh") => "dsh"
+          Some("cursor") => "cursor"
+          Some("acp") => "acp"
+          Some("pi") => "pi"
+          Some(other) => {
+            let err_msg = "unknown agent kind: " + other
+            st.host.note(err_msg)
+            let closed_msg = live_wire::obj([
+              ("closed", js_json::JValue::Num(n)),
+              ("stderr", js_json::JValue::Str(js_json::utf16_units(err_msg))),
+            ])
+            st.host.say(js_json::stringify_with_num(closed_msg, st.fmt_num))
+            return
+          }
+          None => {
+            let err_msg = "invalid agent kind: expected string"
+            st.host.note(err_msg)
+            let closed_msg = live_wire::obj([
+              ("closed", js_json::JValue::Num(n)),
+              ("stderr", js_json::JValue::Str(js_json::utf16_units(err_msg))),
+            ])
+            st.host.say(js_json::stringify_with_num(closed_msg, st.fmt_num))
+            return
+          }
+        }
       }
       let turn = if kind == "claude" {
         turn_of(said.get("turn"))

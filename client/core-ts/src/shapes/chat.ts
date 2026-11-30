@@ -66,6 +66,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["project", opt("String"), { doc: "Project classification (\"\" cross-project, non-empty project name; absent when unclassified)." }],
   ["projectLocked", opt("bool"), { doc: "True when a member explicitly set or resolved this chat's project (agents cannot overwrite)." }],
   ["tags", opt(vec("String")), { doc: "Up to 3 orthogonal tags on this chat. Absent when none." }],
+  ["moveFailed", opt("ChatMoveFailed"), { doc: "The chat's latest move to another station failed or was refused (overview `move.failed`), until dismissed locally or retried. Absent otherwise." }],
 ];
 
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
@@ -73,7 +74,7 @@ export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden",
   "settled", "tone", "state", "connect", "originKind", "originText", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
-  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags",
+  "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed",
 ];
 
 export const CHAT_SHAPES: Record<string, Shape> = {
@@ -370,6 +371,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["askClear", opt("bool"), { doc: "One of `asks` is not at the end of its messages (something comes after its post): the bell leading to it\nmay float over the list's end while the end shows, so the end keeps clear of it. Absent when every ask is the end\nitself (`stateAsk`'s line, or the last post with nothing after it), which shows whenever the end does." }],
     ["stateAsk", opt("i64"), { client: opt("I54"), doc: "What an agent needs a person for, as `stateText` says it (lead need), not decided and not let go by the\nviewer: the post that asks it (a seq), let go (`decision.dismiss`) right after the line rather than under that post.\nAbsent otherwise." }],
     ["moving", opt("ChatMoving"), { doc: "It is going to another station of the workspace now (its station's overview `move.chats`): the composer\nshut, saying so in its place, till it is there (the page follows it) or stayed. Absent otherwise, and from a station\nbefore it." }],
+    ["moveFailed", opt("ChatMoveFailed"), { doc: "Its latest move to another station failed or was refused (its station's overview `move.failed`): shown as a\ndismissible card at the bottom of the chat until dismissed locally or retried. Absent while moving or otherwise." }],
     ["cacheCold", opt("ChatCacheCold"), { doc: "Its agent at rest has a large context whose prompt cache is over: the line over the composer that says what\ngoing on would cost and offers a fresh context instead. Absent otherwise, and from a core before it." }],
     ["archivable", opt("bool"), { doc: "Nothing is left in it (as its row's `settled`), and it is not archived: offer to archive it with one tap\n(`chat.archive`). Absent otherwise." }],
     ["xshare", opt("ChatShare"), { doc: "Its sharing with the viewer's other workspaces; absent while it has no chat or agent, or\nthe viewer is in no other workspace." }],
@@ -401,6 +403,12 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["text", "String", { said: true, doc: "What its composer says in its place: where it goes, and that nothing is sent till it is there." }],
     ["held", "bool", { doc: "Its agent stopped for the last of it to go (the pause of seconds): before, the chat still works there." }],
   ], { doc: "A chat going to another station (ChatView::moving)." }),
+  ChatMoveFailed: struct([
+    ["to", "String", { doc: "The target station id, for retrying `move.start`." }],
+    ["toName", "String", { said: true, doc: "The target station's name." }],
+    ["error", "String", { said: true, doc: "Why the move failed or was refused." }],
+    ["at", "i64", { client: "I54", doc: "When the move attempt ended (ms since epoch), used for local dismissal." }],
+  ], { doc: "A chat's failed or refused move to another station (ChatView::moveFailed, ChatItem::moveFailed)." }),
   ChatCacheCold: struct([
     ["session", "String", { doc: "The agent's session: `session.settings` with `afresh` switches whether it goes on afresh." }],
     ["status", "String", { said: true, doc: "The cache's state, separately from its reread cost, for a compact notice." }],

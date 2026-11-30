@@ -41,11 +41,11 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_ZH_COUNT : Int = 952
-pub let CATALOG_ZH_TW_COUNT : Int = 952
-pub let CATALOG_EN_COUNT : Int = 952
-pub let CATALOG_JA_COUNT : Int = 952
-pub let CATALOG_KO_COUNT : Int = 952
+pub let CATALOG_ZH_COUNT : Int = 954
+pub let CATALOG_ZH_TW_COUNT : Int = 954
+pub let CATALOG_EN_COUNT : Int = 954
+pub let CATALOG_JA_COUNT : Int = 954
+pub let CATALOG_KO_COUNT : Int = 954
 
 pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
   match key {
@@ -143,9 +143,11 @@ pub fn catalog_zh(key : String) -> Option[CatalogEntry] {
     "station.cli.lock.broken" => Some(CatalogEntry::Plain("安全模式：此 station 的 lock.json 无效，所有连接均被拒绝。运行 `stillfail lock reset` 恢复为由 still.fail 服务器管理访问"))
     "station.cli.lock.code" => Some(CatalogEntry::Plain("本机安全码：{code}"))
     "station.cli.lock.none" => Some(CatalogEntry::Plain("安全模式：未开启（由 still.fail 服务器管理访问）"))
+    "station.cli.lock.nonePerson" => Some(CatalogEntry::Plain("此 station 没有保存账号 {person} 的个人锁记录"))
     "station.cli.lock.noneWorkspace" => Some(CatalogEntry::Plain("此 station 没有保存 workspace {workspace} 的安全模式记录"))
     "station.cli.lock.pending" => Some(CatalogEntry::Plain("收到 workspace 的受信任清单后，此 station 将进入安全模式。请在 still.fail 中验证此 station，安全码为 {code}"))
     "station.cli.lock.reset" => Some(CatalogEntry::Plain("已让此 station 退出安全模式，现由 still.fail 服务器管理访问。如需重新开启，请在受信任设备上操作"))
+    "station.cli.lock.resetPerson" => Some(CatalogEntry::Plain("此 station 会允许账号 {person} 在这里再开始 1 个个人锁（它已保存 {n} 个；正在运行时立即生效，否则在下次启动时）。保存这个人锁的每台 station 都要这样做"))
     "station.cli.lock.resetWorkspace" => Some(CatalogEntry::Plain("此 station 已不再保存 workspace {workspace} 的安全模式记录。如果该 workspace 开启了安全模式，在受信任设备上重新保护此 station 之前，它不接受该 workspace 的任何成员"))
     "station.cli.lock.status" => Some(CatalogEntry::Plain("安全模式：已开启，第 {seq} 条记录（{hash}…），{members} 个成员、{devices} 台设备、{stations} 台 station"))
     "station.cli.noAnswer" => Some(CatalogEntry::Plain("运行中的 station 无响应（可能仍在启动），请稍后重试"))
@@ -1101,9 +1103,11 @@ pub fn catalog_zh_tw(key : String) -> Option[CatalogEntry] {
     "station.cli.lock.broken" => Some(CatalogEntry::Plain("安全模式：此 station 的 lock.json 無效，所有連線均被拒絕。執行 `stillfail lock reset` 恢復為由 still.fail 伺服器管理存取"))
     "station.cli.lock.code" => Some(CatalogEntry::Plain("本機安全碼：{code}"))
     "station.cli.lock.none" => Some(CatalogEntry::Plain("安全模式：未開啟（由 still.fail 伺服器管理存取）"))
+    "station.cli.lock.nonePerson" => Some(CatalogEntry::Plain("此 station 沒有保存帳號 {person} 的個人鎖紀錄"))
     "station.cli.lock.noneWorkspace" => Some(CatalogEntry::Plain("此 station 沒有儲存 workspace {workspace} 的安全模式紀錄"))
     "station.cli.lock.pending" => Some(CatalogEntry::Plain("收到 workspace 的受信任清單後，此 station 將進入安全模式。請在 still.fail 中驗證此 station，安全碼為 {code}"))
     "station.cli.lock.reset" => Some(CatalogEntry::Plain("已讓此 station 退出安全模式，現由 still.fail 伺服器管理存取。如需重新開啟，請在受信任裝置上操作"))
+    "station.cli.lock.resetPerson" => Some(CatalogEntry::Plain("此 station 會允許帳號 {person} 在這裡再開始 1 個個人鎖（它已保存 {n} 個；正在執行時立即生效，否則在下次啟動時）。保存這個人鎖的每台 station 都要這樣做"))
     "station.cli.lock.resetWorkspace" => Some(CatalogEntry::Plain("此 station 已不再儲存 workspace {workspace} 的安全模式紀錄。如果該 workspace 開啟了安全模式，在受信任裝置上重新保護此 station 之前，它不接受該 workspace 的任何成員"))
     "station.cli.lock.status" => Some(CatalogEntry::Plain("安全模式：已開啟，第 {seq} 筆紀錄（{hash}…），{members} 個成員、{devices} 台裝置、{stations} 台 station"))
     "station.cli.noAnswer" => Some(CatalogEntry::Plain("執行中的 station 無回應（可能仍在啟動），請稍後重試"))
@@ -2059,9 +2063,11 @@ pub fn catalog_en(key : String) -> Option[CatalogEntry] {
     "station.cli.lock.broken" => Some(CatalogEntry::Plain("Security mode: this station's lock.json is invalid, so all connections are refused. Run `stillfail lock reset` to let still.fail's servers manage access again"))
     "station.cli.lock.code" => Some(CatalogEntry::Plain("Security code: {code}"))
     "station.cli.lock.none" => Some(CatalogEntry::Plain("Security mode: off (still.fail's servers manage access)"))
+    "station.cli.lock.nonePerson" => Some(CatalogEntry::Plain("This station keeps no personal lock records of account {person}"))
     "station.cli.lock.noneWorkspace" => Some(CatalogEntry::Plain("This station keeps no security mode record for workspace {workspace}"))
     "station.cli.lock.pending" => Some(CatalogEntry::Plain("This station enters security mode once it receives the workspace's trusted list. Verify the station in still.fail with security code {code}"))
     "station.cli.lock.reset" => Some(CatalogEntry::Plain("This station has left security mode; still.fail's servers manage access again. To turn it back on, use a trusted device"))
+    "station.cli.lock.resetPerson" => Some(CatalogEntry::Plain("This station lets account {person} begin one more personal lock here (it keeps {n}; at once while it runs, else as it next starts). Do this on each station of the workspace that keeps that person's locks"))
     "station.cli.lock.resetWorkspace" => Some(CatalogEntry::Plain("This station no longer keeps a security mode record for workspace {workspace}. If that workspace is in security mode, the station takes none of its members until it is protected there again from a trusted device"))
     "station.cli.lock.status" => Some(CatalogEntry::Plain("Security mode: on, record {seq} ({hash}…), {members} members, {devices} devices, {stations} stations"))
     "station.cli.noAnswer" => Some(CatalogEntry::Plain("The running station didn't answer (it may still be starting); try again in a moment"))
@@ -3017,9 +3023,11 @@ pub fn catalog_ja(key : String) -> Option[CatalogEntry] {
     "station.cli.lock.broken" => Some(CatalogEntry::Plain("セキュリティモード：この station の lock.json が無効なため、すべての接続が拒否されています。`stillfail lock reset` を実行して still.fail サーバーによるアクセス管理に戻してください"))
     "station.cli.lock.code" => Some(CatalogEntry::Plain("セキュリティコード：{code}"))
     "station.cli.lock.none" => Some(CatalogEntry::Plain("セキュリティモード：オフ（still.fail サーバーがアクセスを管理）"))
+    "station.cli.lock.nonePerson" => Some(CatalogEntry::Plain("この station にはアカウント {person} の個人ロック記録がありません"))
     "station.cli.lock.noneWorkspace" => Some(CatalogEntry::Plain("この station にはワークスペース {workspace} のセキュリティモード記録がありません"))
     "station.cli.lock.pending" => Some(CatalogEntry::Plain("ワークスペースの信頼済みリストを受信次第、この station はセキュリティモードに入ります。still.fail でセキュリティコード {code} を使ってこの station を確認してください"))
     "station.cli.lock.reset" => Some(CatalogEntry::Plain("この station はセキュリティモードを終了し、still.fail サーバーによるアクセス管理に戻りました。再度オンにするには信頼済みデバイスから操作してください"))
+    "station.cli.lock.resetPerson" => Some(CatalogEntry::Plain("この station はアカウント {person} がここで個人ロックをもう 1 つ始められるようにします（保存済み {n} 件。実行中ならすぐに、そうでなければ次の起動時に）。その人のロックを保存しているワークスペースの各 station で同じ操作をしてください"))
     "station.cli.lock.resetWorkspace" => Some(CatalogEntry::Plain("この station はワークスペース {workspace} のセキュリティモード記録を保持しなくなりました。そのワークスペースでセキュリティモードが有効な場合、信頼済みデバイスから再度この station を保護するまで、そのワークスペースのメンバーは受け入れられません"))
     "station.cli.lock.status" => Some(CatalogEntry::Plain("セキュリティモード：オン、レコード {seq}（{hash}…）、メンバー {members} 人、デバイス {devices} 台、station {stations} 台"))
     "station.cli.noAnswer" => Some(CatalogEntry::Plain("実行中の station から応答がありません（起動中の可能性があります）。しばらくしてから再試行してください"))
@@ -3975,9 +3983,11 @@ pub fn catalog_ko(key : String) -> Option[CatalogEntry] {
     "station.cli.lock.broken" => Some(CatalogEntry::Plain("보안 모드: 이 station의 lock.json이 유효하지 않아 모든 연결이 거부됩니다. `stillfail lock reset`을 실행하여 다시 still.fail 서버가 접근을 관리하도록 복구하세요"))
     "station.cli.lock.code" => Some(CatalogEntry::Plain("보안 코드: {code}"))
     "station.cli.lock.none" => Some(CatalogEntry::Plain("보안 모드: 꺼짐 (still.fail 서버가 접근 관리)"))
+    "station.cli.lock.nonePerson" => Some(CatalogEntry::Plain("이 station에는 계정 {person}의 개인 잠금 기록이 없습니다"))
     "station.cli.lock.noneWorkspace" => Some(CatalogEntry::Plain("이 station에는 워크스페이스 {workspace}의 보안 모드 기록이 없습니다"))
     "station.cli.lock.pending" => Some(CatalogEntry::Plain("워크스페이스의 신뢰 목록을 받으면 이 station은 보안 모드로 전환됩니다. 보안 코드 {code}로 still.fail 앱에서 이 station을 인증하세요"))
     "station.cli.lock.reset" => Some(CatalogEntry::Plain("이 station의 보안 모드를 해제했으며, 이제 still.fail 서버가 접근을 관리합니다. 다시 켜려면 신뢰할 수 있는 기기에서 진행하세요"))
+    "station.cli.lock.resetPerson" => Some(CatalogEntry::Plain("이 station은 계정 {person}이(가) 여기서 개인 잠금을 하나 더 시작할 수 있게 합니다(보관 중 {n}개, 실행 중이면 바로, 아니면 다음 시작 때). 그 사람의 잠금을 보관하는 워크스페이스의 모든 station에서 같은 작업을 하세요"))
     "station.cli.lock.resetWorkspace" => Some(CatalogEntry::Plain("이 station은 더 이상 워크스페이스 {workspace}의 보안 모드 기록을 보관하지 않습니다. 해당 워크스페이스에 보안 모드가 켜져 있다면, 신뢰할 수 있는 기기에서 이 station을 다시 보호하기 전까지 해당 워크스페이스 멤버의 연결을 받지 않습니다"))
     "station.cli.lock.status" => Some(CatalogEntry::Plain("보안 모드: 켜짐, 레코드 #{seq} ({hash}…), 멤버 {members}명, 기기 {devices}대, station {stations}대"))
     "station.cli.noAnswer" => Some(CatalogEntry::Plain("실행 중인 station이 응답하지 않습니다(아직 시작 중일 수 있음). 잠시 후 다시 시도하세요"))

@@ -750,7 +750,9 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
   }
   test_wd_assert(revs_after_fail.length() == cap_n && oldest_still_there, "failed DELETE at capacity must preserve every other base's committed tombstone")
 
-  // Per-sub root cap evicts oldest non-bound roots beyond PERSON_CHAINS_MAX_PER_SUB (4, matching Node CHAINS_A_PERSON)
+  // Per-sub cap: past PERSON_CHAINS_A_PERSON (8, matching Node CHAINS_A_PERSON) a new genesis is refused as
+  // `person_full`, never one kept let go for it.
+  let mut first_g = ""
   for k in 0..<10 {
     let ks = mk_seed(100 + k)
     let khex = ed_pub_hex(ks)
@@ -780,7 +782,16 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
     ])
     let bbody = form::json_stringify(form::Json::Obj([("chain", form::Json::Arr([g]))])).to_bytes()
     let (rb, _) = handle_whole_lock_person(cloud, dk, "POST", bbody, bob_v, false, now_secs=fresh_at)
-    test_wd_assert(rb.status == 200, "bob genesis post must succeed")
+    if k == 0 {
+      first_g = station_cloud::hash_of_entry(g)
+    }
+    if k < PERSON_CHAINS_A_PERSON {
+      test_wd_assert(rb.status == 200, "bob genesis post within the cap must succeed")
+    } else {
+      test_wd_assert(rb.status == 409, "bob genesis past the cap must be refused")
+      let said = bytes_to_str_local(rb.body, rb.body.length())
+      test_wd_assert(said.contains("person_full"), "the refusal must carry code person_full")
+    }
   }
   let mut bob_roots = 0
   for i in 0..<cloud.person_chains.length() {
@@ -789,7 +800,8 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
       _ => ()
     }
   }
-  test_wd_assert(bob_roots == PERSON_CHAINS_MAX_PER_SUB, "bob roots must be bounded to PERSON_CHAINS_MAX_PER_SUB")
+  test_wd_assert(bob_roots == PERSON_CHAINS_A_PERSON, "bob roots must be bounded to PERSON_CHAINS_A_PERSON")
+  test_wd_assert(find_kept_person_chain(cloud, first_g) is Some(_), "the first chain kept must never be let go for a newer one")
 
   // Codex P1 #2: Directory rewriting label on a validly signed pre-reg record MUST fail verification
   let bad_label_rec = form::Json::Obj([
