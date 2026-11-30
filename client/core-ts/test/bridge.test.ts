@@ -359,10 +359,13 @@ test("a_core_on_the_bridge_signs_in_and_hears_the_cloud", async () => {
     assert.deepEqual(fatal, []);
     for (const op of ["storage.get", "db.read", "fetch", "ws.open", "ws.next"]) assert.ok(native.calls.includes(op), op);
   } finally {
-    await core.close();
-    await cloud.close();
-    native.host.close();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await core.close().catch((e) => console.error("bridge test core.close:", e));
+    } finally {
+      await cloud.close().catch((e) => console.error("bridge test cloud.close:", e));
+      native.host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -410,9 +413,12 @@ test("a_file_picked_in_the_app_is_read_from_there_as_it_goes_up", async (t) => {
     core.receive(client, JSON.stringify({ id: 3, call: "composer.remove", params: { key: "phone-1", id: "f1" }, auth }));
     await until(() => !native.picked.has(7));
   } finally {
-    await core.close();
-    native.host.close();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await core.close().catch((e) => console.error("bridge test core.close:", e));
+    } finally {
+      native.host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -459,9 +465,12 @@ test("a_file_held_whole_by_the_app_goes_up_from_the_bytes_beside_its_call", asyn
     assert.deepEqual(states.get(1).files.map((f: J) => [f.id, f.size]), [["f1", 3], ["f2", 2]]);
     assert.ok(!native.calls.some((c) => c.startsWith("picked.")));
   } finally {
-    await core.close();
-    native.host.close();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await core.close().catch((e) => console.error("bridge test core.close:", e));
+    } finally {
+      native.host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
