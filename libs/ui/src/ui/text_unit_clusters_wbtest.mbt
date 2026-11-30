@@ -495,7 +495,7 @@ test "merge_non_joining_clusters matches full-grapheme reference on split cluste
     trail_in : Array[Double],
     lead_in : Array[Double],
     expect_merged_count : Int,
-  ) -> Unit {
+  ) -> Unit raise {
     let m = entries.length()
     let out = FixedArray::make(m * 4, 0.0)
     for i in 0..<m {
