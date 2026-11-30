@@ -145,7 +145,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}
 
       - name: Build pinned pionc (--release, cache miss only)
         if: steps.toolchain-cache.outputs.cache-hit != 'true'
@@ -172,7 +172,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v3-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v4-${{ steps.pin.outputs.pion_sha }}
 
       - name: Configure Pion toolchain PATH & fast linker
         run: |
@@ -195,9 +195,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-git-v1-
+            pion-ui-git-v2-
 
       - name: Fetch Pion git dependencies
         run: |
@@ -209,19 +209,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-linux-x64-v5-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-linux-x64-v6-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-linux-x64-v5-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v6-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Pion fmt, check, unit tests, wasm32 build & 4-FPS app_state/sf_smoke
         run: |
           set -euo pipefail
-          "$PIONC" fmt --check pion/ui pion/app
           "$PIONC" test --release --json pion/app
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
           (
             set -euo pipefail
+            "$PIONC" fmt --check pion/ui pion/app
             "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
             "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
             "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
