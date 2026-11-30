@@ -321,6 +321,20 @@ fn WholeDaemonRuntime::stop_threads(self : WholeDaemonRuntime) -> Unit {
   read_client.close()
 }
 
+/// Handle `bundle.actors.on_changes` from the `--sessions` worker: refresh overview,
+/// schedule usage counter sweeps on session/turn updates, and arm `usage_chat_*` drain.
+fn on_sessions_worker_changes(
+  st : WholeRuntimeState,
+  changes : Array[base_codec::Json],
+  now_ms : Int64,
+) -> Unit {
+  st.core.api.events.overview_changed("sessions_worker_changes")
+  if apply_sessions_worker_changes(st.usage_counter, changes, now_ms) {
+    st.usage_chat_needs_drain = true
+    st.usage_chat_retry_after_ms = 0L
+  }
+}
+
 fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, ev_id : Int64, sev : station_sys::SysEvent) -> Unit {
   match self.state_opt {
     Some(st) => {
@@ -478,22 +492,34 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
             match st.core.store.require_open() {
               Ok(open_st) => {
                 for ki in 0..<sw.sessions.length() {
-                  let _ = station_whole::keep_session_usage(open_st.db, ctx.sep, sw.sessions[ki])
+                  let sk = sw.sessions[ki]
+                  match station_whole::keep_session_usage(open_st.db, ctx.sep, sk, data_dir=ctx.data) {
+                    Ok(true) => {
+                      let _ = st.core.api.events.emit(
+                        "session",
+                        base_codec::json_obj([("key", base_codec::json_str(sk))]),
+                        station_api::EventTarget::everyone(),
+                        wall_sys,
+                        None,
+                      )
+                    }
+                    Ok(false) => ()
+                    Err(e) => ctx.log("[usage] keep_session_usage(" + sk + ") failed: " + e)
+                  }
                 }
               }
-              Err(_) => ()
+              Err(e) => ctx.log("[usage] keep_session_usage skipped (store closed): " + e)
             }
           }
-          let usage_payload = if any_null_from {
-            base_codec::json_obj([])
-          } else {
-            match earliest_from {
-              Some(ms) => base_codec::json_obj([("from", base_codec::json_int64(ms))])
-              None => base_codec::json_obj([])
+          let merged_from : Option[Int64] = if any_null_from { None } else { earliest_from }
+          match st.usage_event_throttle.note(merged_from, now_sys) {
+            Some(usage_payload) => {
+              let _ = st.core.api.events.emit("usage", usage_payload, station_api::EventTarget::everyone(), wall_sys, None)
             }
+            None => ()
           }
-          let _ = st.core.api.events.emit("usage", usage_payload, station_api::EventTarget::everyone(), wall_sys, None)
           st.usage_chat_needs_drain = true
+          st.usage_chat_retry_after_ms = 0L
         }
         if st.usage_counter.take_overview_dirty() {
           st.core.api.events.overview_changed("usage")
@@ -620,11 +646,19 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           []
         }
         st.usage_counter.on_tick(now, wall, uc_homes)
-        if st.usage_chat_needs_drain {
+        match st.usage_event_throttle.tick(now) {
+          Some(usage_payload) => {
+            let _ = st.core.api.events.emit("usage", usage_payload, station_api::EventTarget::everyone(), wall, None)
+          }
+          None => ()
+        }
+        if st.usage_chat_needs_drain && now >= st.usage_chat_retry_after_ms {
           match st.core.store.require_open() {
             Ok(open_st) => {
               match station_store::backfill_usage_chat_stats(open_st.db, limit=32) {
                 Ok(step) => {
+                  st.usage_chat_fail_count = 0
+                  st.usage_chat_retry_after_ms = 0L
                   if step.processed > 0 {
                     st.usage_chat_moved_any = true
                   }
@@ -632,14 +666,40 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
                     st.usage_chat_needs_drain = false
                     if st.usage_chat_moved_any {
                       st.usage_chat_moved_any = false
-                      let _ = st.core.api.events.emit("usage", base_codec::json_obj([]), station_api::EventTarget::everyone(), wall, None)
+                      match st.usage_event_throttle.note(None, now) {
+                        Some(usage_payload) => {
+                          let _ = st.core.api.events.emit("usage", usage_payload, station_api::EventTarget::everyone(), wall, None)
+                        }
+                        None => ()
+                      }
                     }
                   }
                 }
-                Err(_) => ()
+                Err(e) => {
+                  ctx.log("[usage] backfill_usage_chat_stats failed: " + e.message)
+                  let mut delay = 1000L
+                  let mut shift = st.usage_chat_fail_count
+                  if shift > 5 {
+                    shift = 5
+                  }
+                  for _ in 0..<shift {
+                    delay = delay * 2L
+                    if delay >= 30000L {
+                      delay = 30000L
+                      break
+                    }
+                  }
+                  st.usage_chat_fail_count = st.usage_chat_fail_count + 1
+                  // timer: exponential backoff retry after usage_chat_stats write failure (1s..30s)
+                  st.usage_chat_retry_after_ms = now + delay
+                }
               }
             }
-            Err(_) => ()
+            Err(e) => {
+              ctx.log("[usage] backfill_usage_chat_stats skipped (store closed): " + e)
+              // timer: retry backoff when primary store is temporarily closed (5s)
+              st.usage_chat_retry_after_ms = now + 5000L
+            }
           }
         }
       }

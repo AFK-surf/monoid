@@ -7885,7 +7885,7 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
 
   bundle.actors.on_changes = Some(fn(changes : Array[base_codec::Json]) -> Unit {
     if changes.length() > 0 {
-      st.core.api.events.overview_changed("sessions_worker_changes")
+      on_sessions_worker_changes(st, changes, host_shim::now_ms())
     }
   })
 

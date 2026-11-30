@@ -23,6 +23,7 @@
 import "base_codec"
 import "host_shim"
 import "sql_db"
+import "station_sys"
 
 pub let SCHEMA_VERSION : Int = 13
 pub let MIN_SUPPORTED_VERSION : Int = 12
@@ -1711,6 +1712,21 @@ pub fn archive_dir_for_db(db_path : String) -> Option[(String, String)] {
   Some((parent + sep + "archive", sep))
 }
 
+/// Interpret `stat_raw_err(path)` after `fs.read` returned `null`:
+/// ONLY `Err(-2)` (ENOENT) confirms the archive file is genuinely missing (`Ok(None)`);
+/// `Err(-3)` (EACCES), `Ok(_)` (file exists yet unreadable), and all other errors fail closed.
+pub fn classify_v12_archive_null_stat(
+  path : String,
+  stat_res : Result[String, Int],
+) -> Result[Option[String], String] {
+  match stat_res {
+    Err(-2) => Ok(None)
+    Err(-3) => Err("v12 archive permission denied (EACCES): " + path)
+    Err(code) => Err("v12 archive stat failed (errno " + code.to_string() + "): " + path)
+    Ok(_) => Err("v12 archive file exists but could not be read: " + path)
+  }
+}
+
 fn read_v12_archive_via_shell(path : String) -> Result[Option[String], String] {
   if !host_shim::shell_active() {
     return Err("v12 archive restore requires active shell host for zstd decompression (" + path + ")")
@@ -1733,22 +1749,9 @@ fn read_v12_archive_via_shell(path : String) -> Result[Option[String], String] {
       match base_codec::json_get(j, "value") {
         Some(base_codec::Json::Str(text)) => Ok(Some(text))
         Some(base_codec::Json::Null) => {
-          // Confirm the file is genuinely absent (ENOENT) rather than unreadable (EACCES).
-          let mreq = base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(path))]))
-          // sync: once, confirm missing v12 archive file vs permission error before clearing archived_at
-          let mraw = host_shim::shell_sync("fs.meta", mreq)
-          match sql_db::parse_json(mraw) {
-            base_codec::JsonParseResult::Ok(mj) => {
-              match base_codec::json_get(mj, "error") {
-                Some(_) => Err("v12 archive stat failed for " + path)
-                None => match base_codec::json_get(mj, "value") {
-                  Some(base_codec::Json::Null) => Ok(None)
-                  _ => Err("v12 archive file exists but could not be read: " + path)
-                }
-              }
-            }
-            base_codec::JsonParseResult::Err(_) => Err("v12 archive stat parse error for " + path)
-          }
+          // Use `station_sys::stat_raw_err` (NOT `fs.meta`, which collapses EACCES into null)
+          // to confirm ENOENT (-2) before clearing `archived_at`.
+          classify_v12_archive_null_stat(path, station_sys::stat_raw_err(path))
         }
         _ => Err("v12 archive read returned unexpected payload for " + path)
       }

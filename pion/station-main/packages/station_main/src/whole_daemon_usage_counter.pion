@@ -27,6 +27,69 @@ pub let USAGE_COUNTER_REQ_TIMEOUT_MS : Int64 = 120000L
 /// Initial and maximum exponential backoff when spawning `--builder usage-counter` fails (5s..300s).
 pub let USAGE_COUNTER_RETRY_BASE_MS : Int64 = 5000L
 pub let USAGE_COUNTER_RETRY_MAX_MS : Int64 = 300000L
+/// Throttle interval for `"usage"` SSE broadcasts (`station/src/api/events.ts` `USAGE_EVERY_MS = 60_000`).
+pub let USAGE_EVERY_MS : Int64 = 60000L
+
+/// Coalesces `"usage"` SSE broadcasts to at most once per `USAGE_EVERY_MS` (first change immediate,
+/// subsequent changes within the window merged across batches: any `None` / all-days overrides to `{}`;
+/// otherwise keeps the earliest `from` timestamp).
+pub struct UsageEventThrottle {
+  mut last_told_ms : Int64
+  mut pending : Bool
+  mut pending_from : Option[Int64]
+}
+
+pub fn UsageEventThrottle::new() -> UsageEventThrottle {
+  UsageEventThrottle::{ last_told_ms: -1L, pending: false, pending_from: None }
+}
+
+fn usage_payload_of(from_ms : Option[Int64]) -> base_codec::Json {
+  match from_ms {
+    Some(ms) => base_codec::json_obj([("from", base_codec::json_int64(ms))])
+    None => base_codec::json_obj([])
+  }
+}
+
+/// Record a usage change with optional earliest call timestamp `from_ms` (`None` = full/all-days).
+/// Returns `Some(payload)` when ready to emit immediately, or `None` when throttled until `tick`.
+pub fn UsageEventThrottle::note(
+  self : UsageEventThrottle,
+  from_ms : Option[Int64],
+  now_ms : Int64,
+) -> Option[base_codec::Json] {
+  if !self.pending {
+    self.pending = true
+    self.pending_from = from_ms
+  } else {
+    match (self.pending_from, from_ms) {
+      (Some(prev), Some(cur)) => {
+        if cur < prev {
+          self.pending_from = Some(cur)
+        }
+      }
+      _ => self.pending_from = None
+    }
+  }
+  self.tick(now_ms)
+}
+
+/// Flush a pending throttled `"usage"` event once `USAGE_EVERY_MS` has elapsed since `last_told_ms`.
+pub fn UsageEventThrottle::tick(
+  self : UsageEventThrottle,
+  now_ms : Int64,
+) -> Option[base_codec::Json] {
+  if !self.pending {
+    return None
+  }
+  if self.last_told_ms >= 0L && now_ms - self.last_told_ms < USAGE_EVERY_MS {
+    return None
+  }
+  let payload = usage_payload_of(self.pending_from)
+  self.pending = false
+  self.pending_from = None
+  self.last_told_ms = now_ms
+  Some(payload)
+}
 
 /// Completed sweep result handed from `UsageCounterProcess` to `WholeDaemonRuntime` for `keepUsage` + SSE emission.
 pub struct UsageSweepNotice {
@@ -218,6 +281,7 @@ pub struct UsageCounterProcess {
   mut inflight_sessions : Array[String]
   mut last_sweep_wall_ms : Int64
   mut need_full_sweep : Bool
+  mut need_full_after_settle : Bool
   mut pending_time_from : Option[Int64]
   mut settle_due_ms : Int64
   mut next_safety_due_ms : Int64
@@ -272,6 +336,7 @@ pub fn UsageCounterProcess::new(
     inflight_sessions: [],
     last_sweep_wall_ms: 0L,
     need_full_sweep: false,
+    need_full_after_settle: false,
     pending_time_from: None,
     settle_due_ms: 0L,
     next_safety_due_ms: 0L,
@@ -364,6 +429,95 @@ pub fn UsageCounterProcess::soon(
   now_ms : Int64,
 ) -> Unit {
   self.mark_dirty(session_key, now_ms)
+}
+
+/// Note that a turn ended for `session_key`: schedules a 2s-settled full sweep (matching Node `counter.ts:154-166`).
+pub fn UsageCounterProcess::note_turn_ended(
+  self : UsageCounterProcess,
+  session_key : String,
+  now_ms : Int64,
+) -> Unit {
+  if self.closed || session_key.length() == 0 {
+    return
+  }
+  self.need_full_after_settle = true
+  self.mark_dirty(session_key, now_ms)
+}
+
+/// Drop pending dirty tracking for a deleted session (`sessionRemoved`, matching Node `counter.ts:119-123`).
+pub fn UsageCounterProcess::forget_session(
+  self : UsageCounterProcess,
+  session_key : String,
+) -> Unit {
+  if session_key.length() == 0 {
+    return
+  }
+  let kept_dirty : Array[String] = []
+  for i in 0..<self.dirty_sessions.length() {
+    if self.dirty_sessions[i] != session_key {
+      kept_dirty.push(self.dirty_sessions[i])
+    }
+  }
+  self.dirty_sessions.clear()
+  for i in 0..<kept_dirty.length() {
+    self.dirty_sessions.push(kept_dirty[i])
+  }
+  let kept_inf : Array[String] = []
+  for i in 0..<self.inflight_sessions.length() {
+    if self.inflight_sessions[i] != session_key {
+      kept_inf.push(self.inflight_sessions[i])
+    }
+  }
+  self.inflight_sessions.clear()
+  for i in 0..<kept_inf.length() {
+    self.inflight_sessions.push(kept_inf[i])
+  }
+}
+
+/// Route `sessions` worker `changes` batches (`bundle.actors.on_changes`) into `UsageCounterProcess`
+/// (`station/src/usage/counter.ts:111-180`). Returns `true` if `usage_chat_*` may need draining.
+pub fn apply_sessions_worker_changes(
+  uc : UsageCounterProcess,
+  changes : Array[base_codec::Json],
+  now_ms : Int64,
+) -> Bool {
+  let mut touched_usage_chat = false
+  for i in 0..<changes.length() {
+    let ch = changes[i]
+    let ctype = match base_codec::json_get(ch, "type") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if ctype == "sessionRemoved" {
+      match base_codec::json_get(ch, "key") {
+        Some(base_codec::Json::Str(k)) => {
+          uc.forget_session(k)
+          touched_usage_chat = true
+        }
+        _ => ()
+      }
+    } else if ctype == "session" {
+      match base_codec::json_get(ch, "key") {
+        Some(base_codec::Json::Str(k)) => {
+          let turn_ended = match base_codec::json_get(ch, "turnEnded") {
+            Some(base_codec::Json::Bool(true)) => true
+            Some(base_codec::Json::Num(_, _)) => true
+            _ => false
+          }
+          if turn_ended {
+            uc.note_turn_ended(k, now_ms)
+          } else {
+            uc.soon(k, now_ms)
+          }
+          touched_usage_chat = true
+        }
+        _ => ()
+      }
+    } else if ctype == "thread" || ctype == "card" {
+      touched_usage_chat = true
+    }
+  }
+  touched_usage_chat
 }
 
 /// Schedule a debounced incremental sweep for `session_key` (e.g. after a turn ends).
@@ -610,12 +764,16 @@ pub fn UsageCounterProcess::on_tick(
     for i in 0..<self.dirty_sessions.length() {
       batch.push(self.dirty_sessions[i])
     }
+    let promote_full = self.need_full_after_settle
     self.dirty_sessions.clear()
     self.settle_due_ms = 0L
-    if !self.dispatch_sweep(Some(batch), now_ms, wall_ms, homes) {
+    self.need_full_after_settle = false
+    let only_arg : Option[Array[String]] = if promote_full { None } else { Some(batch) }
+    if !self.dispatch_sweep(only_arg, now_ms, wall_ms, homes) {
       for i in 0..<batch.length() {
         self.dirty_sessions.push(batch[i])
       }
+      self.need_full_after_settle = promote_full
       // timer: burst debounce retry after failed incremental dispatch (2s)
       self.settle_due_ms = now_ms + station_api::USAGE_SETTLE_MS
     }
@@ -782,6 +940,12 @@ pub fn UsageCounterProcess::handle_sys_event(
         None => ()
       }
       let was_inflight_full = self.inflight_req_id > 0L && self.inflight_is_full
+      let lost_incremental : Array[String] = []
+      if self.inflight_req_id > 0L && !self.inflight_is_full {
+        for li in 0..<self.inflight_sessions.length() {
+          lost_incremental.push(self.inflight_sessions[li])
+        }
+      }
       self.child_opt = None
       self.child_ev_id = 0L
       self.inflight_req_id = 0L
@@ -791,6 +955,11 @@ pub fn UsageCounterProcess::handle_sys_event(
       self.stdout_buf.clear()
       if was_inflight_full {
         self.need_full_sweep = true
+        self.record_spawn_failure(now_ms)
+      } else if lost_incremental.length() > 0 {
+        for li in 0..<lost_incremental.length() {
+          self.mark_dirty(lost_incremental[li], now_ms)
+        }
         self.record_spawn_failure(now_ms)
       }
       true

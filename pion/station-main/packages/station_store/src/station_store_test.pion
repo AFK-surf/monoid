@@ -278,3 +278,10 @@ test "wave_a3b: schema includes devices_by_ws, usage_chat_progress, card_outcome
   expect(str_contains(uc_ddl, "CREATE TABLE usage_chat_stats"), "usage_chat_stats DDL must define usage_chat_stats")
   expect(str_contains(uc_ddl, "CREATE TABLE usage_chat_totals"), "usage_chat_stats DDL must define usage_chat_totals")
 }
+
+test "wave_a3b_r3: classify_v12_archive_null_stat accepts ENOENT (-2) and fails closed on EACCES (-3) and existing unreadable file" {
+  expect(match classify_v12_archive_null_stat("/a/2.jsonl.zst", Err(-2)) { Ok(None) => true, _ => false }, "ENOENT (-2) is Ok(None)")
+  expect(match classify_v12_archive_null_stat("/a/2.jsonl.zst", Err(-3)) { Err(e) => str_contains(e, "EACCES"), _ => false }, "EACCES (-3) must fail closed")
+  expect(match classify_v12_archive_null_stat("/a/2.jsonl.zst", Err(-1)) { Err(_) => true, _ => false }, "IO error (-1) must fail closed")
+  expect(match classify_v12_archive_null_stat("/a/2.jsonl.zst", Ok("file|12|0")) { Err(_) => true, _ => false }, "existing unreadable file must fail closed")
+}

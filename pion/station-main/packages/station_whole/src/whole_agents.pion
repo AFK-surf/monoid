@@ -2339,23 +2339,6 @@ pub fn WholeAgents::clear_codex_active_turn(self : WholeAgents, key : String) ->
   self.codex_active_turns.remove(key)
 }
 
-/// Resolve `job_start` working directory against the session's workspace (`station/src/tools/jobs.ts:48-51`):
-/// empty/omitted defaults to `workspace`; relative paths join onto `workspace`; absolute paths stay as given.
-pub fn resolve_job_cwd(workspace : String, given_opt : Option[String], sep : String) -> String {
-  let given = match given_opt {
-    Some(s) => s.trim()
-    None => ""
-  }
-  if given.length() == 0 {
-    return workspace
-  }
-  if nodepath::is_absolute(sep, given) {
-    given
-  } else {
-    nodepath::join(sep, [workspace, given])
-  }
-}
-
 pub fn WholeAgents::export_session_snapshots(
   self : WholeAgents,
 ) -> Array[station_sessions::HandoverSnapshot] {
@@ -5957,35 +5940,13 @@ fn WholeAgents::build_domain_handlers(
         Some(n) => n
         None => ""
       }
-      let sess_workspace = match st.get_session(session) {
-        Ok(Some(srow)) => {
-          if srow.workspace.length() > 0 {
-            srow.workspace
-          } else {
-            self.config.data_dir
-          }
-        }
-        Ok(None) => return station_tools::error_reply("unknown session")
-        Err(e) => return station_tools::error_reply("failed to load session: " + e.message)
+      let cwd = match mcp_arg_str(args, "cwd") {
+        Some(c) => if c.length() > 0 { c } else { self.config.data_dir }
+        None => self.config.data_dir
       }
-      let cwd = resolve_job_cwd(sess_workspace, mcp_arg_str(args, "cwd"), self.jobs.fs.sep)
       let port_opt : Option[Int] = match base_codec::json_get(args, "port") {
         Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
         _ => None
-      }
-      match port_opt {
-        Some(p) => {
-          match station_store::job_at_port(st.db, p.to_int64()) {
-            Ok(Some((eid, ename, _))) => {
-              return station_tools::error_reply(
-                "port " + p.to_string() + " is already used by job " + eid + " (" + ename + ")",
-              )
-            }
-            Ok(None) => ()
-            Err(e) => return station_tools::error_reply("port check failed: " + e.message)
-          }
-        }
-        None => ()
       }
       let watch = match mcp_arg_bool(args, "watch") {
         Some(b) => b
@@ -6022,8 +5983,6 @@ fn WholeAgents::build_domain_handlers(
       }
     }
     if tool == "job_list" {
-      // Reconcile exited/dead process states before listing so stale `running` entries are never returned.
-      let _ = self.jobs.reconcile_job_states(now_ms)
       match station_store::list_session_jobs(st.db, session) {
         Ok(db_jobs) => {
           for di in 0..<db_jobs.length() {

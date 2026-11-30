@@ -210,3 +210,125 @@ test "wave_a3b: whole_daemon_notify_url uses /jobs/notify so STILLFAIL_JOB_SCREE
   let screen_url = url.slice(0, url.length() - 7) + "/screen"
   uc_assert(screen_url == "http://127.0.0.1:4750/jobs/screen", "derived screen_url matches /jobs/screen")
 }
+
+test "wave_a3b_r3: incremental request child crash re-queues in-flight sessions" {
+  let written_lines : Array[String] = []
+  let mut next_pid = 6100
+  let io = UsageCounterIo::{
+    resolve_binary: fn() -> Option[String] { Some("/opt/station/stillfail-pion") },
+    spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid = next_pid + 1
+      Ok(station_sys::ChildProcess::{ handle: next_pid.to_int64(), pid: next_pid })
+    },
+    write_stdin: fn(_child : station_sys::ChildProcess, data : Bytes) -> Bool {
+      written_lines.push(data.to_string())
+      true
+    },
+    close_stdin: fn(_child : station_sys::ChildProcess) -> Bool { true },
+    kill_handle: fn(_child : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+    close_handle: fn(_child : station_sys::ChildProcess) -> Bool { true },
+  }
+  let uc = UsageCounterProcess::new("/data", "/data/stillfail.db", "/", io=io)
+  let t0 = 1000L
+  let w0 = 1796000000000L
+  uc.start(t0, w0)
+  uc.on_tick(t0, w0, [])
+  let ev1 = must_encode_event_id(EventDomain::UsageCounter, 1L)
+  let _ = uc.handle_sys_event(
+    ev1,
+    station_sys::SysEvent::ProcStdout("{\"id\":1,\"added\":0,\"sessions\":[],\"from\":null,\"hints\":{}}\n".to_bytes()),
+    t0 + 50L,
+  )
+  // Trigger incremental sweep for s-crash-inc, then crash the child before reply.
+  uc.soon("s-crash-inc", t0 + 100L)
+  uc.on_tick(t0 + 2100L, w0 + 2100L, [])
+  uc_assert(written_lines.length() == 2 && written_lines[1].contains("\"only\":[\"s-crash-inc\"]"), "incremental dispatched")
+  let _ = uc.handle_sys_event(
+    ev1,
+    station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }),
+    t0 + 2200L,
+  )
+  // After backoff (5s) + settle (2s), s-crash-inc MUST be re-dispatched!
+  uc.on_tick(t0 + 10000L, w0 + 10000L, [])
+  uc_assert(written_lines.length() == 3 && written_lines[2].contains("\"only\":[\"s-crash-inc\"]"), "crashed incremental session must be re-queued and re-dispatched")
+}
+
+test "wave_a3b_r3: sessions worker on_changes triggers UsageCounter settle sweep and UsageEventThrottle coalesces usageFrom" {
+  let written_lines : Array[String] = []
+  let mut next_pid = 7100
+  let io = UsageCounterIo::{
+    resolve_binary: fn() -> Option[String] { Some("/opt/station/stillfail-pion") },
+    spawn_proc: fn(_ev_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      next_pid = next_pid + 1
+      Ok(station_sys::ChildProcess::{ handle: next_pid.to_int64(), pid: next_pid })
+    },
+    write_stdin: fn(_child : station_sys::ChildProcess, data : Bytes) -> Bool {
+      written_lines.push(data.to_string())
+      true
+    },
+    close_stdin: fn(_child : station_sys::ChildProcess) -> Bool { true },
+    kill_handle: fn(_child : station_sys::ChildProcess, _sig : Int, _group : Bool) -> Int { 0 },
+    close_handle: fn(_child : station_sys::ChildProcess) -> Bool { true },
+  }
+  let uc = UsageCounterProcess::new("/data", "/data/stillfail.db", "/", io=io)
+  let t0 = 1000L
+  let w0 = 1796000000000L
+  uc.start(t0, w0)
+  uc.on_tick(t0, w0, [])
+  let ev1 = must_encode_event_id(EventDomain::UsageCounter, 1L)
+  let _ = uc.handle_sys_event(
+    ev1,
+    station_sys::SysEvent::ProcStdout("{\"id\":1,\"added\":0,\"sessions\":[],\"from\":null,\"hints\":{}}\n".to_bytes()),
+    t0 + 50L,
+  )
+  // P1-A: sessions worker emits {"type":"session","key":"s-chat-1"} -> 2s settle -> incremental sweep!
+  let touched = apply_sessions_worker_changes(
+    uc,
+    [base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str("s-chat-1"))])],
+    t0 + 100L,
+  )
+  uc_assert(touched, "session change marks usage_chat dirty")
+  uc.on_tick(t0 + 1000L, w0 + 1000L, [])
+  uc_assert(written_lines.length() == 1, "still inside 2s settle window")
+  uc.on_tick(t0 + 2100L, w0 + 2100L, [])
+  uc_assert(written_lines.length() == 2 && written_lines[1].contains("\"only\":[\"s-chat-1\"]"), "session change dispatches incremental sweep after 2s settle")
+  let _ = uc.handle_sys_event(
+    ev1,
+    station_sys::SysEvent::ProcStdout("{\"id\":2,\"added\":1,\"sessions\":[\"s-chat-1\"],\"from\":1796000001000,\"hints\":{}}\n".to_bytes()),
+    t0 + 2150L,
+  )
+  // Turn end change promotes settle sweep to full (`only: null`).
+  let _ = apply_sessions_worker_changes(
+    uc,
+    [
+      base_codec::json_obj([
+        ("type", base_codec::json_str("session")),
+        ("key", base_codec::json_str("s-chat-1")),
+        ("turnEnded", base_codec::json_bool(true)),
+      ]),
+    ],
+    t0 + 3000L,
+  )
+  uc.on_tick(t0 + 5000L, w0 + 5000L, [])
+  uc_assert(written_lines.length() == 3 && written_lines[2].contains("\"only\":null"), "turnEnded promotes settled sweep to full")
+
+  // P2-2: UsageEventThrottle emits first immediately, throttles within 60s, merges min(from), and None overrides to {}.
+  let th = UsageEventThrottle::new()
+  match th.note(Some(5000L), 10000L) {
+    Some(p) => uc_assert(base_codec::json_stringify(p) == "{\"from\":5000}", "first usage event emits immediately")
+    None => panic("first usage event must not be throttled")
+  }
+  uc_assert(th.note(Some(8000L), 20000L).is_none(), "second event within 60s throttled")
+  uc_assert(th.note(Some(3000L), 30000L).is_none(), "third event within 60s coalesced to earliest from=3000")
+  uc_assert(th.tick(69999L).is_none(), "still throttled before 60s")
+  match th.tick(70000L) {
+    Some(p) => uc_assert(base_codec::json_stringify(p) == "{\"from\":3000}", "flushed event carries earliest from=3000")
+    None => panic("throttled event must flush at 60s")
+  }
+  uc_assert(th.note(Some(9000L), 80000L).is_none(), "throttled after flush")
+  uc_assert(th.note(None, 90000L).is_none(), "None (all-days) overrides pending from")
+  match th.tick(130000L) {
+    Some(p) => uc_assert(base_codec::json_stringify(p) == "{}", "None merged into all-days {} payload")
+    None => panic("all-days merged event must flush at 60s")
+  }
+}

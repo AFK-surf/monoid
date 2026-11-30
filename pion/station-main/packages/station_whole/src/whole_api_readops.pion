@@ -4217,16 +4217,115 @@ pub fn dispatch_wave17c3a_call_op(
 // 6. Real SQLite + Real FS Production Integration Selftest (`--smoke-w17c3a-sqlite`)
 // ---------------------------------------------------------------------------
 
+fn load_catalog_for_usage(
+  rstate : readops_core::ReaderState,
+  data_dir : String,
+  sep : String,
+  catalog_models : Option[base_codec::Json],
+) -> Unit {
+  match catalog_models {
+    Some(models_j) => {
+      readops_local::learn_catalog(rstate, models_j)
+      return
+    }
+    None => ()
+  }
+  if data_dir.length() == 0 {
+    return
+  }
+  let path = data_dir + sep + "models.json"
+  match station_sys::read_file_strict(path) {
+    Ok(raw) => {
+      match base_codec::json_parse(raw.to_string()) {
+        Ok(j) => {
+          match base_codec::json_get(j, "models") {
+            Some(models_j) => readops_local::learn_catalog(rstate, models_j)
+            None => readops_local::learn_catalog(rstate, j)
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    Err(_) => ()
+  }
+}
+
+/// Read `savedCompactContext` (`station/src/store/usage-compact.ts:197-204`) when compact usage is installed.
+fn read_saved_compact_context(db : sql_db::Db, session_key : String) -> Option[base_codec::Json] {
+  let has_compact = match db.first(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('usage_contexts', 'usage_compact_since') LIMIT 1",
+    [],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  if !has_compact {
+    return None
+  }
+  let snap = match db.first(
+    "SELECT t.compact_context AS state, sc.context_uncertain AS invalid " +
+    "FROM usage_minute_scope sc LEFT JOIN usage_totals t ON t.session = sc.session " +
+    "AND t.runtime = sc.context_runtime AND t.model = sc.context_model AND t.fast = sc.context_fast " +
+    "WHERE sc.session = ?1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  if station_store::row_i64(snap, "invalid", 0L) == 1L {
+    return None
+  }
+  let state_str = match station_store::row_str_opt(snap, "state") {
+    Some(s) => s
+    None => return None
+  }
+  let state_j = match base_codec::json_parse(state_str) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let saved = match base_codec::json_get(state_j, "saved") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let saved_rs = match base_codec::json_get(saved, "runtimeSession") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return None
+  }
+  let cur_rs = match db.first(
+    "SELECT runtime_session_id AS id FROM sessions WHERE key = ?1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(Some(r)) => match station_store::row_str_opt(r, "id") {
+      Some(s) => s
+      None => return None
+    }
+    _ => return None
+  }
+  if cur_rs != saved_rs {
+    return None
+  }
+  Some(saved)
+}
+
 /// Compute and persist a session's `session_usage` summary JSON from the recorded `usage` rows
-/// (`station/src/usage/module.ts` `keepUsage` + `station/src/read/usage.ts` `usageNow`).
-/// Returns `Ok(true)` if `session_usage` was updated, `Ok(false)` if the session has no calls yet.
+/// (`station/src/usage/module.ts` `keepUsage` + `station/src/read/usage.ts` `usageNow` + `store.ts` `setSessionUsage`).
+/// Returns `Ok(true)` if `session_usage` was written with changed content, `Ok(false)` if the session
+/// is missing, has no calls yet, or its summary JSON is unchanged.
 pub fn keep_session_usage(
   db : sql_db::Db,
   sep : String,
   session_key : String,
+  data_dir : String = "",
+  catalog_models : Option[base_codec::Json] = None,
 ) -> Result[Bool, String] {
   if session_key.length() == 0 {
     return Ok(false)
+  }
+  // Never write orphan `session_usage` rows for deleted/non-existent sessions.
+  match db.first("SELECT 1 FROM sessions WHERE key = ?1", [base_codec::json_str(session_key)]) {
+    Ok(Some(_)) => ()
+    Ok(None) => return Ok(false)
+    Err(e) => return Err("keep_session_usage session check failed: " + e.message)
   }
   let groups = match db.all(
     "SELECT model, fast, SUM(input) AS input, SUM(cache_read) AS cache_read, " +
@@ -4238,6 +4337,7 @@ pub fn keep_session_usage(
     Err(e) => return Err("keep_session_usage query failed: " + e.message)
   }
   let rstate = readops_core::ReaderState::new(builders_core::ShellClient::new(), sep)
+  load_catalog_for_usage(rstate, data_dir, sep, catalog_models)
   let mut model_calls = 0L
   let mut input_tokens = 0L
   let mut cached_tokens = 0L
@@ -4293,11 +4393,99 @@ pub fn keep_session_usage(
     Ok(Some(r)) => station_store::row_i64_opt(r, "at")
     _ => None
   }
-  let mut latest_model : Option[String] = None
-  let mut latest_window : Option[Int64] = None
+  let mut out_model : Option[String] = None
+  let mut out_window : Option[Int64] = None
+  let mut out_context_tokens : Option[Int64] = None
+  let mut out_last_call_at : Option[Int64] = None
+  let mut out_cache_ms : Option[Int64] = None
+  let mut out_reread_cost : Option[Double] = None
+  let mut latest_at_opt : Option[Int64] = None
   if ctx_rows.length() > 0 {
-    latest_model = station_store::row_str_opt(ctx_rows[0], "model")
-    latest_window = station_store::row_i64_opt(ctx_rows[0], "context_window")
+    out_model = station_store::row_str_opt(ctx_rows[0], "model")
+    out_window = station_store::row_i64_opt(ctx_rows[0], "context_window")
+    latest_at_opt = Some(station_store::row_i64(ctx_rows[0], "at", 0L))
+  }
+  // 1:1 with Node `usage.ts:128`: when `conversationSince` is `None`, emit NO context/cache fields.
+  match since_opt {
+    Some(since_ms) => {
+      if ctx_rows.length() > 0 {
+        let last_at = station_store::row_i64(ctx_rows[0], "at", 0L)
+        if last_at >= since_ms {
+          out_context_tokens = station_store::row_i64_opt(ctx_rows[0], "context")
+          out_last_call_at = Some(last_at)
+          for ci in 0..<ctx_rows.length() {
+            let cat = station_store::row_i64(ctx_rows[ci], "at", 0L)
+            if cat < since_ms {
+              break
+            }
+            let cw = station_store::row_i64(ctx_rows[ci], "cache_write", 0L)
+            let cwl = station_store::row_i64(ctx_rows[ci], "cache_write_long", 0L)
+            if cw + cwl > 0L {
+              let is_long = cwl > 0L
+              out_cache_ms = Some(if is_long { 3600000L } else { 300000L })
+              match (out_model, out_context_tokens) {
+                (Some(m), Some(ct)) => {
+                  match readops_local::price(rstate, m) {
+                    Some(p) => {
+                      let last_fast = station_store::row_i64(ctx_rows[0], "fast", 0L) != 0L
+                      let write_mult = if is_long { 2.0 } else { 1.25 }
+                      let fast_mult = if last_fast { 2.0 } else { 1.0 }
+                      out_reread_cost = Some(((ct.to_double() * p.input * write_mult) / 1000000.0) * fast_mult)
+                    }
+                    None => ()
+                  }
+                }
+                _ => ()
+              }
+              break
+            }
+          }
+        }
+      }
+      // 1:1 with Node `usage.ts:142-152`: overlay `savedCompactContext` when newer than latest tail call.
+      match read_saved_compact_context(db, session_key) {
+        Some(saved) => {
+          let saved_at = match base_codec::json_get(saved, "lastCallAt") {
+            Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+            _ => None
+          }
+          match saved_at {
+            Some(sat) => {
+              let newer = match latest_at_opt {
+                Some(lat) => sat > lat
+                None => true
+              }
+              if sat >= since_ms && newer {
+                out_model = match base_codec::json_get(saved, "model") {
+                  Some(base_codec::Json::Str(s)) => Some(s)
+                  _ => None
+                }
+                out_window = match base_codec::json_get(saved, "contextWindow") {
+                  Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+                  _ => None
+                }
+                out_last_call_at = Some(sat)
+                out_context_tokens = match base_codec::json_get(saved, "contextTokens") {
+                  Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+                  _ => None
+                }
+                out_cache_ms = match base_codec::json_get(saved, "cacheMs") {
+                  Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+                  _ => None
+                }
+                out_reread_cost = match base_codec::json_get(saved, "rereadCost") {
+                  Some(base_codec::Json::Num(n, _)) => Some(n)
+                  _ => None
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
   }
   let fields : Array[(String, base_codec::Json)] = [
     ("modelCalls", base_codec::json_int64(model_calls)),
@@ -4306,68 +4494,51 @@ pub fn keep_session_usage(
     ("outputTokens", base_codec::json_int64(output_tokens)),
     ("cost", base_codec::json_num(cost)),
     ("unpricedCalls", base_codec::json_int64(unpriced_calls)),
-    ("model", match latest_model { Some(m) => base_codec::json_str(m), None => base_codec::json_null() }),
-    ("contextWindow", match latest_window { Some(w) => base_codec::json_int64(w), None => base_codec::json_null() }),
+    ("model", match out_model { Some(m) => base_codec::json_str(m), None => base_codec::json_null() }),
+    ("contextWindow", match out_window { Some(w) => base_codec::json_int64(w), None => base_codec::json_null() }),
   ]
-  // Attach current conversation context/cache fields when latest call falls within `conversationSince`.
-  if ctx_rows.length() > 0 {
-    let last_at = station_store::row_i64(ctx_rows[0], "at", 0L)
-    let in_conv = match since_opt {
-      Some(s) => last_at >= s
-      None => true
-    }
-    if in_conv {
-      match station_store::row_i64_opt(ctx_rows[0], "context") {
-        Some(ct) => fields.push(("contextTokens", base_codec::json_int64(ct)))
-        None => ()
-      }
-      if last_at > 0L {
-        fields.push(("lastCallAt", base_codec::json_int64(last_at)))
-      }
-      // Find most recent cache write within current conversation.
-      for ci in 0..<ctx_rows.length() {
-        let cat = station_store::row_i64(ctx_rows[ci], "at", 0L)
-        let ok_conv = match since_opt { Some(s) => cat >= s, None => true }
-        if !ok_conv {
-          break
-        }
-        let cw = station_store::row_i64(ctx_rows[ci], "cache_write", 0L)
-        let cwl = station_store::row_i64(ctx_rows[ci], "cache_write_long", 0L)
-        if cw + cwl > 0L {
-          let is_long = cwl > 0L
-          let cache_ms = if is_long { 3600000L } else { 300000L }
-          fields.push(("cacheMs", base_codec::json_int64(cache_ms)))
-          match (latest_model, station_store::row_i64_opt(ctx_rows[0], "context")) {
-            (Some(m), Some(ct)) => {
-              match readops_local::price(rstate, m) {
-                Some(p) => {
-                  let last_fast = station_store::row_i64(ctx_rows[0], "fast", 0L) != 0L
-                  let write_mult = if is_long { 2.0 } else { 1.25 }
-                  let fast_mult = if last_fast { 2.0 } else { 1.0 }
-                  let reread = ((ct.to_double() * p.input * write_mult) / 1000000.0) * fast_mult
-                  fields.push(("rereadCost", base_codec::json_num(reread)))
-                }
-                None => ()
-              }
-            }
-            _ => ()
-          }
-          break
-        }
-      }
-    }
+  match out_context_tokens {
+    Some(ct) => fields.push(("contextTokens", base_codec::json_int64(ct)))
+    None => ()
+  }
+  match out_last_call_at {
+    Some(la) => fields.push(("lastCallAt", base_codec::json_int64(la)))
+    None => ()
+  }
+  match out_cache_ms {
+    Some(cm) => fields.push(("cacheMs", base_codec::json_int64(cm)))
+    None => ()
+  }
+  match out_reread_cost {
+    Some(rc) => fields.push(("rereadCost", base_codec::json_num(rc)))
+    None => ()
   }
   let usage_json = base_codec::json_stringify(base_codec::json_obj(fields))
-  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    // Re-check existence + skip unchanged writes atomically inside the write transaction.
+    match t.first("SELECT 1 FROM sessions WHERE key = ?1", [base_codec::json_str(session_key)]) {
+      Ok(Some(_)) => ()
+      Ok(None) => return Ok(false)
+      Err(e) => return Err(e)
+    }
+    match t.first("SELECT usage FROM session_usage WHERE session = ?1", [base_codec::json_str(session_key)]) {
+      Ok(Some(existing)) => {
+        if station_store::row_str(existing, "usage", "") == usage_json {
+          return Ok(false)
+        }
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
     match t.run(
       "INSERT INTO session_usage (session, usage) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET usage = excluded.usage",
       [base_codec::json_str(session_key), base_codec::json_str(usage_json)],
     ) {
-      Ok(_) => Ok(())
+      Ok(_) => Ok(true)
       Err(e) => Err(e)
     }
   }) {
-    Ok(_) => Ok(true)
+    Ok(wrote) => Ok(wrote)
     Err(e) => Err("keep_session_usage persist failed: " + e.message)
   }
 }
@@ -4430,14 +4601,67 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     Ok(false) => return Err("keep_session_usage returned false for s-main with recorded usage")
     Err(e) => return Err("keep_session_usage failed: " + e)
   }
+  // P2-1: Unchanged summary skips write and returns Ok(false).
+  match keep_session_usage(st.db, "/", "s-main") {
+    Ok(false) => ()
+    Ok(true) => return Err("keep_session_usage must return Ok(false) when summary is unchanged")
+    Err(e) => return Err("keep_session_usage repeat failed: " + e)
+  }
+  // P2-1: Deleted/missing session never writes an orphan session_usage row.
+  match keep_session_usage(st.db, "/", "s-deleted-ghost") {
+    Ok(false) => ()
+    Ok(true) => return Err("keep_session_usage must not write orphan row for deleted session")
+    Err(e) => return Err("keep_session_usage ghost failed: " + e)
+  }
   match st.db.first("SELECT usage FROM session_usage WHERE session = 's-main'", []) {
     Ok(Some(r)) => {
       let ustr = station_store::row_str(r, "usage", "")
       if !ustr.contains("\"modelCalls\":1") || !ustr.contains("\"inputTokens\":100") || !ustr.contains("\"outputTokens\":50") {
         return Err("session_usage summary mismatch: " + ustr)
       }
+      // P2-1: `conversationSince == None` must NOT emit contextTokens/lastCallAt/cacheMs.
+      if ustr.contains("\"lastCallAt\"") || ustr.contains("\"contextTokens\"") || ustr.contains("\"cacheMs\"") {
+        return Err("conversationSince==None must omit context/cache fields: " + ustr)
+      }
     }
     _ => return Err("session_usage row missing after keep_session_usage")
+  }
+  // P2-1: Custom model catalog price prices a non-default model (`unpricedCalls == 0`).
+  match st.db.run(
+    "INSERT INTO usage (id, at, session, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u-cat', 1700000002000, 's-other', 'claude', 'custom-catalog-model-x', 1000000, 0, 0, 0, 1000000, 1)",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert u-cat failed: " + e.message)
+  }
+  let cat_json = base_codec::json_obj([
+    (
+      "custom-catalog-model-x",
+      base_codec::json_obj([
+        (
+          "cost",
+          base_codec::json_obj([
+            ("input", base_codec::json_num(3.0)),
+            ("output", base_codec::json_num(15.0)),
+            ("cacheRead", base_codec::json_num(0.3)),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  match keep_session_usage(st.db, "/", "s-other", catalog_models=Some(cat_json)) {
+    Ok(true) => ()
+    Ok(false) => return Err("keep_session_usage returned false for catalog-priced s-other")
+    Err(e) => return Err("keep_session_usage catalog failed: " + e)
+  }
+  match st.db.first("SELECT usage FROM session_usage WHERE session = 's-other'", []) {
+    Ok(Some(r)) => {
+      let ustr = station_store::row_str(r, "usage", "")
+      if !ustr.contains("\"unpricedCalls\":0") || !ustr.contains("\"cost\":18") {
+        return Err("catalog pricing not applied to s-other: " + ustr)
+      }
+    }
+    _ => return Err("session_usage row missing for s-other")
   }
   match st.db.run(
     "INSERT INTO usage (id, at, session, runtime, model, input, cache_read, cache_write, cache_write_long, output, calls) VALUES ('u2', 1700000002000, 's-other', 'claude', 'opus', 999, 0, 0, 0, 888, 1)",

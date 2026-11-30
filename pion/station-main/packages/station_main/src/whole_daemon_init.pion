@@ -731,8 +731,11 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       core.store.db_path,
       ctx.sep,
     ),
+    usage_event_throttle: UsageEventThrottle::new(),
     usage_chat_needs_drain: true,
     usage_chat_moved_any: false,
+    usage_chat_retry_after_ms: 0L,
+    usage_chat_fail_count: 0,
   }
   st_made.core.api.hooks.usage_reading_all = Some(fn() -> Bool {
     st_made.usage_counter.reading_all()

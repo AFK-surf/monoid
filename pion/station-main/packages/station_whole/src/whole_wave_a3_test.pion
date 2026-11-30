@@ -501,10 +501,3 @@ test "wave_b1_r5 chat_history(fetch) regression: on_platform_download stages def
     Ok(_) => panic("None callback must fail")
   }
 }
-
-test "wave_a3b: resolve_job_cwd defaults to session workspace and resolves relative paths against workspace" {
-  wa3_assert(resolve_job_cwd("/ws/lin", None, "/") == "/ws/lin", "omitted cwd defaults to session workspace")
-  wa3_assert(resolve_job_cwd("/ws/lin", Some("   "), "/") == "/ws/lin", "blank cwd defaults to session workspace")
-  wa3_assert(resolve_job_cwd("/ws/lin", Some("sub/app"), "/") == "/ws/lin/sub/app", "relative cwd joins onto session workspace")
-  wa3_assert(resolve_job_cwd("/ws/lin", Some("/tmp/other"), "/") == "/tmp/other", "absolute cwd is preserved")
-}

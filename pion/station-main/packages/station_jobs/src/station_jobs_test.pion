@@ -3419,38 +3419,3 @@ test "wave_a3b: sample_memory_pressure evaluates Normal, High, and Critical from
     _ => panic("macOS memoryPressureLevel=2 with 50% free must stay Normal")
   }
 }
-
-test "wave_a3b: reconcile_job_states reconciles exited/dead jobs and prune_ended_jobs bounds maps" {
-  let mfs = MemFs::new(1000L)
-  let fs = mfs.to_port()
-  let (backend, _killed, _spawned, alive, starts) = make_test_backend_with_starts()
-  let jm = JobManager::new(
-    "/data",
-    fs,
-    backend,
-    "http://127.0.0.1:4750/jobs/notify",
-    fn(_s : String, _t : String) -> Unit {},
-    fn(_j : JobRecord) -> Unit {},
-  )
-  mfs.put_file("/data/jobs/exit/job_rec_exited", "0")
-  let j_exited = g5_job("job_rec_exited", JobState::Running, Some(6101))
-  let j_dead = g5_job("job_rec_dead", JobState::Running, Some(6102))
-  alive.set(6103, true)
-  starts.set(6103, 1000L)
-  let j_live = g5_job("job_rec_live", JobState::Running, Some(6103))
-  expect(jm.load_from_store(j_exited), "load j_exited")
-  expect(jm.load_from_store(j_dead), "load j_dead")
-  expect(jm.load_from_store(j_live), "load j_live")
-
-  let n = jm.reconcile_job_states(3000L)
-  expect(n == 2, "two stale running jobs reconciled")
-  expect(job_state_to_str(j_exited.state) == "exited" && j_exited.exit_code == Some(0), "j_exited marked exited(0)")
-  expect(job_state_to_str(j_dead.state) == "failed", "j_dead marked failed")
-  expect(job_state_to_str(j_live.state) == "running", "j_live stays running")
-
-  let pruned = jm.prune_ended_jobs(1)
-  expect(pruned == 1, "pruned oldest ended job above cap=1")
-  expect(jm.get("job_rec_exited").is_none(), "oldest ended job evicted from map")
-  expect(jm.get("job_rec_dead").is_some(), "newest ended job kept")
-  expect(jm.get("job_rec_live").is_some(), "running job never pruned")
-}

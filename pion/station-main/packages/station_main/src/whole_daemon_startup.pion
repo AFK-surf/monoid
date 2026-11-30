@@ -257,8 +257,11 @@ struct WholeRuntimeState {
   rig_meet_tracker : RigMeetTracker
   sessions_host : WholeSessionsHostBridge
   usage_counter : UsageCounterProcess
+  usage_event_throttle : UsageEventThrottle
   mut usage_chat_needs_drain : Bool
   mut usage_chat_moved_any : Bool
+  mut usage_chat_retry_after_ms : Int64
+  mut usage_chat_fail_count : Int
 }
 
 fn WholeRuntimeState::next_bg_sid(self : WholeRuntimeState) -> Int64 {
