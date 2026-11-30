@@ -103,6 +103,8 @@ fn resolve_launch_policy_for_session(
     sep,
     session_key=row.key,
   )
+  let discovered_models = station_whole::read_profile_status_models_from_db(sdb.db)
+  let allowed_models = station_whole::read_profile_status_allowed_from_db(sdb.db)
   resolve_session_launch_policy(
     live_cfg,
     sys_realpath_checked,
@@ -113,6 +115,9 @@ fn resolve_launch_policy_for_session(
     sep,
     env_drive_roots=station_sys::env_get("STILLFAIL_DRIVE_ROOTS"),
     verified_legacy_ws=verified_legacy,
+    discovered_models=discovered_models,
+    allowed_models=allowed_models,
+    now_ms=host_shim::wall_ms(),
   )
 }
 
@@ -3126,6 +3131,10 @@ struct PendingHostedRunnerSpawn {
   rules_dir : Option[String]
   hermes_home : Option[String]
   resume_lost : Bool
+  afresh : Option[String]
+  read_back_told : Bool
+  stopped_note : Option[String]
+  heard_at_open : Int
   retry_fresh : Option[(String) -> Unit]
   runners_dir : String
   runner_id : String
@@ -3717,6 +3726,18 @@ pub struct WholeSessionsHostBridge {
   remote_task_lanes : Map[String, Array[() -> Unit]]
   /// Uncollected mirrored tasks with `back` artifacts: `(ws\0peer\0session\0key) -> mirror_name`.
   remote_uncollected_mirrors : Map[String, String]
+  /// Per-handle MCP heard baseline & nudge tracking (`node.toolsUnheard`, 1:1 with `mb-actor.ts:1190-1205`).
+  handle_tools_track : Map[Int, HandleToolsTrack]
+  /// Per-handle credential lease for `node.outlived`.
+  handle_leases : Map[Int, station_drivers::CredentialLease]
+  /// In-flight concurrency slot claims (`session_key -> profile_id`) for `acquireRunOn` / `maxConcurrentSessions`.
+  in_flight_claims : Map[String, String]
+  /// Profiles temporarily passed over for a runtime due to unreachable tools (`profile\0runtime -> until_ms`).
+  tools_out_until : Map[String, Int64]
+  /// Pre-update Codex versions captured by `node.codexBefore(handle, id)`.
+  codex_before_map : Map[Int, Option[String]]
+  /// Pending live turn-end read tokens tracked for `node.read(id)`.
+  pending_reads : Map[Int, Bool]
 }
 
 pub fn WholeSessionsHostBridge::new(
@@ -3816,6 +3837,12 @@ pub fn WholeSessionsHostBridge::new(
     remote_seen_at: Map::new(),
     remote_task_lanes: Map::new(),
     remote_uncollected_mirrors: Map::new(),
+    handle_tools_track: Map::new(),
+    handle_leases: Map::new(),
+    in_flight_claims: Map::new(),
+    tools_out_until: Map::new(),
+    codex_before_map: Map::new(),
+    pending_reads: Map::new(),
   }
 }
 
@@ -4145,11 +4172,22 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.toolsHeard" {
-        reply(Ok(base_codec::json_bool(st.mcp_srv.port() > 0)))
+        reply(Ok(base_codec::json_int(st.core.agents.mcp.heard(actor_key))))
         return
       }
       if op == "node.toolsUnheard" {
-        reply(Ok(base_codec::json_bool(st.mcp_srv.port() <= 0)))
+        let handle = sh_arg_int(args, 0, 0)
+        let nudged = sh_arg_bool(args, 1, false)
+        match bridge.handle_tools_track.get(handle) {
+          Some(track) => {
+            let cur = st.core.agents.mcp.heard(actor_key)
+            match eval_tools_unheard(track, cur, nudged) {
+              Some(why) => reply(Ok(base_codec::json_str(why)))
+              None => reply(Ok(base_codec::json_null()))
+            }
+          }
+          None => reply(Ok(base_codec::json_null()))
+        }
         return
       }
       if op == "node.canUpdateCodex" {
@@ -4158,6 +4196,34 @@ fn build_actor_dispatch_ports(
       }
       if op == "node.open" {
         // Real 11-runtime `stillfail-runner` spawn + `AgentsHost::new_process` / `attach` / `set_route`!
+        // Parse all 5 Node args: `[stopped, readBack, profile, forceCap, asked]`.
+        let stopped_tasks : Array[(String, String, String)] = []
+        if args.length() > 0 {
+          match args[0] {
+            base_codec::Json::Arr(sarr) => {
+              for si in 0..<sarr.length() {
+                let tid_s = sh_json_str(sarr[si], "id")
+                let tkind = sh_json_str(sarr[si], "kind")
+                let tdesc = sh_json_str(sarr[si], "description")
+                if tid_s.length() > 0 {
+                  stopped_tasks.push((tid_s, tkind, tdesc))
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        let read_back_arg = sh_arg_bool(args, 1, false)
+        let prev_profile_arg : Option[String] = if args.length() > 2 {
+          match args[2] {
+            base_codec::Json::Str(s) if s.trim().length() > 0 => Some(s.trim())
+            _ => None
+          }
+        } else {
+          None
+        }
+        let force_cap_arg = sh_arg_bool(args, 3, false)
+        let heard_at_open = st.core.agents.mcp.heard(actor_key)
         // Freeze gate first: once a handover freezes (or the station stops), no open reuses a runner in memory or on
         // disk, mounts a thread on a shared host, or spawns — the snapshot already being collected could not hold it.
         match bridge.open_refused() {
@@ -4181,7 +4247,7 @@ fn build_actor_dispatch_ports(
             return
           }
         }
-        let row = match sdb.get_session(actor_key) {
+        let mut row = match sdb.get_session(actor_key) {
           Ok(Some(r)) => r
           Ok(None) => {
             reply(Err(station_sessions_host::RpcError::simple("session not found: " + actor_key)))
@@ -4197,6 +4263,50 @@ fn build_actor_dispatch_ports(
           reply(Err(station_sessions_host::RpcError::simple("refused to open archived session: " + actor_key)))
           return
         }
+        // P1-4: Cold archive restore — if `<session_dir>/cold` marker exists, ensure workspace directory is restored.
+        let sess_dir_parent = nodepath::dirname(bridge.sep, row.workspace)
+        let cold_marker = nodepath::join(bridge.sep, [sess_dir_parent, "cold"])
+        if station_sys::lstat_raw(cold_marker) is Some(_) {
+          let _ = station_sys::mkdir_p(row.workspace)
+          let _ = station_sys::unlink(cold_marker)
+        }
+        // Read extra session metadata columns (`profile_pinned`, `context`, `fast`, `tui`, `speed`).
+        let mut sess_profile_pinned = false
+        let mut sess_context : Option[Int] = None
+        let mut sess_fast : Option[Bool] = None
+        let mut sess_tui = false
+        let mut sess_speed : Option[String] = None
+        match sdb.db.first(
+          "SELECT profile_pinned, context, fast, tui, speed FROM sessions WHERE key = ?1 LIMIT 1",
+          [base_codec::json_str(actor_key)],
+        ) {
+          Ok(Some(er)) => {
+            sess_profile_pinned = match er.get("profile_pinned") {
+              Some(base_codec::Json::Num(v, _)) => v != 0.0
+              Some(base_codec::Json::Bool(b)) => b
+              _ => false
+            }
+            sess_context = match er.get("context") {
+              Some(base_codec::Json::Num(v, _)) if v > 0.0 => Some(v.to_int())
+              _ => None
+            }
+            sess_fast = match er.get("fast") {
+              Some(base_codec::Json::Num(v, _)) => Some(v != 0.0)
+              Some(base_codec::Json::Bool(b)) => Some(b)
+              _ => None
+            }
+            sess_tui = match er.get("tui") {
+              Some(base_codec::Json::Num(v, _)) => v != 0.0
+              Some(base_codec::Json::Bool(b)) => b
+              _ => false
+            }
+            sess_speed = match er.get("speed") {
+              Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => Some(s.trim())
+              _ => None
+            }
+          }
+          _ => ()
+        }
         let runner_bin = match resolve_live_runner_bin(st.core.agents.config.runner_bin, bridge.sep, bridge.os) {
           Some(p) => p
           None => {
@@ -4204,14 +4314,151 @@ fn build_actor_dispatch_ports(
             return
           }
         }
+        let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
+        let now_w = host_shim::wall_ms()
+        let discovered_models = station_whole::read_profile_status_models_from_db(sdb.db)
+        let allowed_models = station_whole::read_profile_status_allowed_from_db(sdb.db)
+        let cfg_profiles = station_whole::parse_profiles_from_config(
+          live_cfg,
+          bridge.data_dir,
+          bridge.sep,
+          discovered_models=discovered_models,
+          allowed_models=allowed_models,
+        )
+        // P0-3: `runOn` / `acquireRunOn` account & runtime rotation + `maxConcurrentSessions`.
+        if cfg_profiles.length() > 0 {
+          let health_map : Map[String, station_drivers::ProfileHealth] = Map::new()
+          match sdb.db.all("SELECT profile, quota_json, auth_error FROM profile_status", []) {
+            Ok(qrows) => {
+              for qi in 0..<qrows.length() {
+                let qr = qrows[qi]
+                let pid = match qr.get("profile") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+                if pid.length() == 0 {
+                  continue
+                }
+                let q_opt = match qr.get("quota_json") {
+                  Some(base_codec::Json::Str(qs)) if qs.length() > 0 => station_drivers::parse_stored_profile_quota(qs)
+                  _ => None
+                }
+                let auth_err = match qr.get("auth_error") {
+                  Some(base_codec::Json::Str(ae)) if ae.trim().length() > 0 => Some(ae.trim())
+                  _ => None
+                }
+                let h = match auth_err {
+                  Some(ae) => station_drivers::ProfileHealth::{
+                    check: Some(station_drivers::ProfileCheck::{
+                      state: "error",
+                      detail: ae,
+                      models: [],
+                      checked_at: now_w,
+                    }),
+                    quota: q_opt,
+                    spent: false,
+                    host_unreachable: false,
+                  }
+                  None => station_drivers::ProfileHealth::{
+                    check: Some(station_drivers::ProfileCheck::{
+                      state: "ok",
+                      detail: "",
+                      models: [],
+                      checked_at: now_w,
+                    }),
+                    quota: q_opt,
+                    spent: false,
+                    host_unreachable: false,
+                  }
+                }
+                health_map.set(pid, h)
+              }
+            }
+            Err(_) => ()
+          }
+          let active_map : Map[String, Int] = Map::new()
+          let counted_sessions : Map[String, Bool] = Map::new()
+          let bump_active = fn(skey : String, pid : String) -> Unit {
+            if skey == actor_key || pid.length() == 0 || counted_sessions.contains(skey) {
+              return
+            }
+            counted_sessions.set(skey, true)
+            let prev = match active_map.get(pid) { Some(c) => c, None => 0 }
+            active_map.set(pid, prev + 1)
+          }
+          let claim_keys = bridge.in_flight_claims.keys()
+          for ci in 0..<claim_keys.length() {
+            match bridge.in_flight_claims.get(claim_keys[ci]) {
+              Some(pid) => bump_active(claim_keys[ci], pid)
+              None => ()
+            }
+          }
+          match sdb.db.all("SELECT key, profile FROM sessions WHERE running = 1 AND archived_at IS NULL", []) {
+            Ok(rrows) => {
+              for ri in 0..<rrows.length() {
+                let rk = match rrows[ri].get("key") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                let rp = match rrows[ri].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                bump_active(rk, rp)
+              }
+            }
+            Err(_) => ()
+          }
+          let sess_ws_opt = match row.ws {
+            Some(w) if w.length() > 0 => Some(w)
+            _ => if st.core.config.home_workspace.length() > 0 { Some(st.core.config.home_workspace) } else { None }
+          }
+          let home_ws_opt = if st.core.config.home_workspace.length() > 0 { Some(st.core.config.home_workspace) } else { None }
+          let disabled_rts = station_whole::disabled_runtimes_from_json(live_cfg)
+          let tools_out_fn = fn(pid : String, rts : String) -> Bool {
+            match bridge.tools_out_until.get(pid + "\u{0000}" + rts) {
+              Some(until) => until > now_w
+              None => false
+            }
+          }
+          match select_run_on_profile(
+            cfg_profiles,
+            row.runtime,
+            row.profile,
+            sess_profile_pinned,
+            row.model,
+            sess_ws_opt,
+            home_ws_opt,
+            disabled_rts,
+            health_map,
+            active_map,
+            tools_out_fn,
+            false,
+            true,
+            force_cap_arg,
+            now_w,
+          ) {
+            Ok(sel) => {
+              if sel.rotated_profile || sel.rotated_runtime {
+                let _ = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+                  match txdb.run(
+                    "UPDATE sessions SET profile = ?1, runtime = ?2 WHERE key = ?3",
+                    [base_codec::json_str(sel.profile.id), base_codec::json_str(sel.runtime), base_codec::json_str(actor_key)],
+                  ) {
+                    Ok(_) => Ok(())
+                    Err(e) => Err(e)
+                  }
+                })
+                row = station_store::SessionRow::{ ..row, profile: sel.profile.id, runtime: sel.runtime }
+              }
+              bridge.in_flight_claims.set(actor_key, sel.profile.id)
+            }
+            Err(e) => {
+              let _ = bridge.in_flight_claims.remove(actor_key)
+              reply(Err(station_sessions_host::RpcError::simple(e)))
+              return
+            }
+          }
+        }
         let rt_kind = match station_drivers::runtime_kind_from_str(row.runtime) {
           Some(k) => k
           None => {
+            let _ = bridge.in_flight_claims.remove(actor_key)
             reply(Err(station_sessions_host::RpcError::simple("unknown runtime: " + row.runtime)))
             return
           }
         }
-        let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
         let policy = match resolve_launch_policy_for_session(
           sdb,
           ctx.ops_fs,
@@ -4224,6 +4471,7 @@ fn build_actor_dispatch_ports(
         ) {
           Ok(p) => p
           Err(e) => {
+            let _ = bridge.in_flight_claims.remove(actor_key)
             reply(Err(station_sessions_host::RpcError::simple("launch policy refused: " + e)))
             return
           }
@@ -4232,6 +4480,58 @@ fn build_actor_dispatch_ports(
         let rdir = nodepath::join(bridge.sep, [bridge.data_dir, "run", "runners"])
         let _ = station_sys::mkdir_p(rdir)
         let rt_sid_opt = lookup_latest_runtime_session_id(sdb, actor_key)
+        // Compute `was_cleared`, `starts_afresh`, `read_back_told`, and `stopped_note` (1:1 with `actor.ts:497-561`).
+        let had_prior_rt_sessions = match sdb.db.first(
+          "SELECT 1 AS hit FROM runtime_sessions WHERE session_key = ?1 LIMIT 1",
+          [base_codec::json_str(actor_key)],
+        ) {
+          Ok(Some(_)) => true
+          _ => false
+        }
+        let was_cleared = rt_sid_opt is None && had_prior_rt_sessions
+        let session_thread_addrs : Array[String] = []
+        match sdb.db.all(
+          "SELECT t.channel AS channel, t.thread_ts AS thread_ts FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY ts.joined_at DESC LIMIT 8",
+          [base_codec::json_str(actor_key)],
+        ) {
+          Ok(trows) => {
+            for ti in 0..<trows.length() {
+              let ch = match trows[ti].get("channel") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+              let tts = match trows[ti].get("thread_ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+              if ch.length() > 0 && tts.length() > 0 {
+                session_thread_addrs.push(ch + "/" + tts)
+              }
+            }
+          }
+          Err(_) => ()
+        }
+        let mut afresh_note_opt : Option[String] = None
+        let mut read_back_told = false
+        let mut effective_resume_opt = rt_sid_opt
+        match (rt_sid_opt, prev_profile_arg) {
+          (Some(_), Some(prev_p)) if prev_p != policy.profile.id => {
+            afresh_note_opt = Some(format_afresh_note(actor_key, session_thread_addrs))
+            effective_resume_opt = None
+          }
+          (None, _) => {
+            if was_cleared {
+              afresh_note_opt = Some(
+                if read_back_arg {
+                  format_afresh_note(actor_key, session_thread_addrs)
+                } else {
+                  format_cleared_note(actor_key, session_thread_addrs)
+                },
+              )
+            }
+            read_back_told = true
+          }
+          _ => ()
+        }
+        let stopped_note_opt : Option[String] = if stopped_tasks.length() > 0 {
+          Some(format_background_stopped(stopped_tasks, []))
+        } else {
+          None
+        }
         let is_codex_rt = is_codex_runtime(rt_kind)
         let rid = if is_codex_rt {
           station_drivers::runner_id(rt_kind, policy.profile.id)
@@ -4258,7 +4558,7 @@ fn build_actor_dispatch_ports(
               )
               let matches_id = meta.profile_id == policy.profile.id && meta.runtime == row.runtime && meta.cwd == policy.cwd
               if alive && matches_id && station_sys::lstat_raw(meta.socket) is Some(_) {
-                let rsid_reuse = match rt_sid_opt {
+                let rsid_reuse = match effective_resume_opt {
                   Some(s) => s
                   None => ""
                 }
@@ -4273,6 +4573,12 @@ fn build_actor_dispatch_ports(
                   register_meta=Some((meta.profile_id, meta.cwd, meta.pid, meta.runner_pid, meta.pgid, meta.runner_id, meta.started_at_ms)),
                   spawned_runner_os_start=if meta.created_by_self { meta.runner_os_start_ms } else { None },
                   profile_home=policy.profile.home,
+                  effort=row.effort,
+                  afresh=afresh_note_opt,
+                  resume_lost=false,
+                  read_back_told=read_back_told,
+                  stopped_note=stopped_note_opt,
+                  heard_at_open=heard_at_open,
                 ) {
                   Ok(opened_j) => {
                     reply(Ok(opened_j))
@@ -4280,6 +4586,7 @@ fn build_actor_dispatch_ports(
                   }
                   Err(e) => {
                     // Runner PID is confirmed alive; propagate attach refusal WITHOUT unlinking its live socket!
+                    let _ = bridge.in_flight_claims.remove(actor_key)
                     reply(Err(e))
                     return
                   }
@@ -4302,7 +4609,7 @@ fn build_actor_dispatch_ports(
                 expected_profile_home=expected_prof_home,
               ) {
                 Some(dr) => {
-                  let rsid_reuse = match rt_sid_opt {
+                  let rsid_reuse = match effective_resume_opt {
                     Some(s) => s
                     None => ""
                   }
@@ -4316,12 +4623,19 @@ fn build_actor_dispatch_ports(
                     dr.socket,
                     register_meta=Some((policy.profile.id, policy.cwd, dr.pid, dr.runner_pid, dr.pgid, dr.id, dr.started_at)),
                     profile_home=policy.profile.home,
+                    effort=row.effort,
+                    afresh=afresh_note_opt,
+                    resume_lost=false,
+                    read_back_told=read_back_told,
+                    stopped_note=stopped_note_opt,
+                    heard_at_open=heard_at_open,
                   ) {
                     Ok(opened_j) => {
                       reply(Ok(opened_j))
                       return
                     }
                     Err(e) => {
+                      let _ = bridge.in_flight_claims.remove(actor_key)
                       reply(Err(e))
                       return
                     }
@@ -4332,6 +4646,7 @@ fn build_actor_dispatch_ports(
             }
           }
         }
+        // P1-4: Email lowercase normalization (1:1 with `actor.ts:796-804` `personOf`).
         let eff_person = match row.created_by {
           Some(p) => {
             let pt = p.trim()
@@ -4344,13 +4659,17 @@ fn build_actor_dispatch_ports(
                 [base_codec::json_str(actor_key)],
               ) {
                 Ok(Some(cr)) => match cr.get("email_lower") {
-                  Some(base_codec::Json::Str(em)) if em.length() > 0 => em
+                  Some(base_codec::Json::Str(em)) if em.length() > 0 => {
+                    let low = sh_ascii_lower(em.trim())
+                    if station_drivers::person_tag(low).length() > 0 { low } else { "" }
+                  }
                   _ => ""
                 }
                 _ => ""
               }
             } else {
-              pt
+              let low = sh_ascii_lower(pt)
+              if station_drivers::person_tag(low).length() > 0 { low } else { "" }
             }
           }
           None => ""
@@ -4441,7 +4760,18 @@ fn build_actor_dispatch_ports(
         }
         let move_on = ctx.cloud.state is Some(_)
         let projects_on = pw_projects_on(ctx, st)
-        let instr = station_drivers::session_instructions(
+        let preset_instr = read_preset_instructions_with(
+          row.cwd,
+          row.workspace,
+          bridge.sep,
+          fn(p : String) -> Option[String] {
+            match (ctx.ops_fs.read_bytes)(p) {
+              Ok(b) => Some(b.to_string())
+              Err(_) => None
+            }
+          },
+        )
+        let base_instr = station_drivers::session_instructions(
           policy.cwd,
           row.cwd,
           nodepath::join(bridge.sep, [bridge.data_dir, "repos"]),
@@ -4454,6 +4784,7 @@ fn build_actor_dispatch_ports(
           eff_person,
           comma_memory=comma_mem_opt,
         )
+        let instr = if row.cwd is Some(_) && !was_cleared { "" } else { base_instr + preset_instr }
         if st.core.agents.token_for_session(actor_key) is None && row.token.length() > 0 {
           st.core.agents.register_adopted_token(actor_key, row.token)
         }
@@ -4467,7 +4798,16 @@ fn build_actor_dispatch_ports(
           _ => ()
         }
         let skills_opt = resolve_session_skills_dir(policy.agent_home, comma_mem_opt, bridge.sep)
-        let effective_model = resolve_effective_model(row.model, policy.profile.model)
+        let tmp_dir_opt = session_tmp_dir_opt(row.cwd, row.workspace, bridge.sep)
+        match tmp_dir_opt {
+          Some(td) => { let _ = station_sys::mkdir_p(td) }
+          None => ()
+        }
+        let raw_effective_model = resolve_effective_model(row.model, policy.profile.model)
+        let effective_model = match raw_effective_model {
+          Some(m) => Some(profile_model_spelling(policy.profile, m))
+          None => None
+        }
         let spawn_once = fn(
           resume_arg : Option[String],
           is_resume_lost : Bool,
@@ -4479,12 +4819,19 @@ fn build_actor_dispatch_ports(
             policy.profile,
             policy.cwd,
             instructions=instr,
+            skills=skills_opt,
             resume=resume_arg,
             model=effective_model,
             effort=row.effort,
+            context=sess_context,
+            fast=sess_fast,
+            tui=sess_tui,
+            speed=sess_speed,
+            tmp_dir=tmp_dir_opt,
           ) {
             Ok(s) => s
             Err(e) => {
+              let _ = bridge.in_flight_claims.remove(actor_key)
               reply(Err(station_sessions_host::RpcError::simple("build_driver_launch_spec failed: " + e)))
               return
             }
@@ -4522,6 +4869,7 @@ fn build_actor_dispatch_ports(
                   None => ()
                 }
               }
+              let _ = bridge.in_flight_claims.remove(actor_key)
               reply(Err(station_sessions_host::RpcError::simple("prepare_runtime_prespawn_files failed: " + e)))
               return
             }
@@ -4544,9 +4892,19 @@ fn build_actor_dispatch_ports(
                 rsid_reuse,
                 fresh_open=true,
                 handshake_params_json=mcp_cfg,
+                model=effective_model,
+                effort=row.effort,
+                afresh=afresh_note_opt,
+                resume_lost=is_resume_lost,
+                read_back_told=read_back_told,
+                stopped_note=stopped_note_opt,
+                heard_at_open=heard_at_open,
               ) {
                 Ok(opened_j) => reply(Ok(opened_j))
-                Err(e) => reply(Err(e))
+                Err(e) => {
+                  let _ = bridge.in_flight_claims.remove(actor_key)
+                  reply(Err(e))
+                }
               }
             }
             let wait_call_id = match bridge.actors_by_key.get(actor_key) {
@@ -4558,12 +4916,16 @@ fn build_actor_dispatch_ports(
             ) -> Unit {
               // (the freeze may have begun while the host was being made: nothing new is mounted then)
               if bridge.handover_freezing || bridge.shutting_down {
+                let _ = bridge.in_flight_claims.remove(actor_key)
                 reply(Err(station_sessions_host::RpcError::simple("handover in progress; refusing new open")))
                 return
               }
               match res {
                 Ok(host) => mount_on(host)
-                Err(e) => reply(Err(e))
+                Err(e) => {
+                  let _ = bridge.in_flight_claims.remove(actor_key)
+                  reply(Err(e))
+                }
               }
             }) {
               return
@@ -4580,6 +4942,7 @@ fn build_actor_dispatch_ports(
               }
               Ok(None) => ()
               Err(e) => {
+                let _ = bridge.in_flight_claims.remove(actor_key)
                 reply(Err(e))
                 return
               }
@@ -4613,6 +4976,7 @@ fn build_actor_dispatch_ports(
           let ev_id = match encode_event_id(EventDomain::SessionsWorker, bridge.next_runner_spawn_local) {
             Ok(id) => id
             Err(e) => {
+              let _ = bridge.in_flight_claims.remove(actor_key)
               reply(Err(station_sessions_host::RpcError::simple(e)))
               return
             }
@@ -4691,6 +5055,10 @@ fn build_actor_dispatch_ports(
                   rules_dir: spec.rules_dir,
                   hermes_home: hermes_home_opt,
                   resume_lost: is_resume_lost,
+                  afresh: afresh_note_opt,
+                  read_back_told: read_back_told,
+                  stopped_note: stopped_note_opt,
+                  heard_at_open: heard_at_open,
                   retry_fresh: retry_fresh_opt,
                   runners_dir: rdir,
                   runner_id: unique_rid,
@@ -4703,14 +5071,17 @@ fn build_actor_dispatch_ports(
                 },
               )
             }
-            Err(e) => reply(Err(station_sessions_host::RpcError::simple("spawn stillfail-runner failed: " + e)))
+            Err(e) => {
+              let _ = bridge.in_flight_claims.remove(actor_key)
+              reply(Err(station_sessions_host::RpcError::simple("spawn stillfail-runner failed: " + e)))
+            }
           }
         }
-        let retry_fresh_cb : Option[(String) -> Unit] = match rt_sid_opt {
+        let retry_fresh_cb : Option[(String) -> Unit] = match effective_resume_opt {
           Some(s) if s.length() > 0 => Some(fn(_why : String) -> Unit { spawn_once(None, true, None) })
           _ => None
         }
-        spawn_once(rt_sid_opt, false, retry_fresh_cb)
+        spawn_once(effective_resume_opt, false, retry_fresh_cb)
         return
       }
       if op == "node.pendingAndFormat" {
@@ -4729,8 +5100,8 @@ fn build_actor_dispatch_ports(
             return
           }
         }
-        let rows = match sdb.db.all(
-          "SELECT d.thread AS thread, d.n AS n, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect, e.ts AS ts, e.author_kind AS author_kind, e.author AS author, e.text AS text FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN threads t ON t.id = d.thread LEFT JOIN thread_sessions ts ON ts.thread = d.thread AND ts.session = d.session WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.thread, d.n LIMIT 128",
+        let msg_rows = match sdb.db.all(
+          "SELECT d.thread AS thread, d.n AS n, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect, e.ts AS ts, e.at AS at, e.author_kind AS author_kind, e.author AS author, e.text AS text, e.attachments AS attachments, e.quotes AS quotes, e.client AS client FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN threads t ON t.id = d.thread LEFT JOIN thread_sessions ts ON ts.thread = d.thread AND ts.session = d.session WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.thread, d.n LIMIT 128",
           [base_codec::json_str(actor_key)],
         ) {
           Ok(r) => r
@@ -4739,14 +5110,76 @@ fn build_actor_dispatch_ports(
             return
           }
         }
-        if !allow_empty && rows.length() == 0 {
+        let letter_rows = match sdb.db.all(
+          "SELECT ld.thread AS thread, ld.n AS n, t.surface AS surface, t.channel AS channel, t.thread_ts AS thread_ts, ts.connect AS connect, l.ts AS ts, l.at AS at, l.author_kind AS author_kind, l.author AS author, l.text AS text, l.attachments AS attachments, l.letter AS letter FROM letter_deliveries ld JOIN letters l ON l.thread = ld.thread AND l.n = ld.n JOIN threads t ON t.id = ld.thread LEFT JOIN thread_sessions ts ON ts.thread = ld.thread AND ts.session = ld.session WHERE ld.session = ?1 AND ld.delivered_at IS NULL ORDER BY ld.thread, ld.n LIMIT 128",
+          [base_codec::json_str(actor_key)],
+        ) {
+          Ok(r) => r
+          Err(_) => []
+        }
+        let widget_rows = match sdb.db.all(
+          "SELECT path, model FROM widget_states WHERE session = ?1 AND model IS NOT NULL AND told_at IS NULL ORDER BY updated_at LIMIT 50",
+          [base_codec::json_str(actor_key)],
+        ) {
+          Ok(r) => r
+          Err(_) => []
+        }
+        if !allow_empty && msg_rows.length() == 0 && letter_rows.length() == 0 && widget_rows.length() == 0 {
           reply(Ok(base_codec::json_null()))
           return
         }
+        let items : Array[DeliveryInboundItem] = []
         let pending : Array[base_codec::Json] = []
-        let sb = StringBuilder::new()
-        for i in 0..<rows.length() {
-          let r = rows[i]
+        let new_threads : Map[Int64, Bool] = Map::new()
+        let checked_heard : Map[Int64, Bool] = Map::new()
+        let names : Map[String, String] = Map::new()
+        let selves : Map[String, String] = Map::new()
+        // Populate known Slack user -> member email/display mapping from `identities` table.
+        match sdb.db.all("SELECT viewer, slack_user FROM identities LIMIT 256", []) {
+          Ok(irows) => {
+            for ii in 0..<irows.length() {
+              let v = match irows[ii].get("viewer") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+              let su = match irows[ii].get("slack_user") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+              if v.length() > 0 && su.length() > 0 {
+                names.set(su, v)
+              }
+            }
+          }
+          Err(_) => ()
+        }
+        let check_heard = fn(tid : Int64) -> Unit {
+          if checked_heard.contains(tid) {
+            return
+          }
+          checked_heard.set(tid, true)
+          match sdb.db.first(
+            "SELECT 1 AS hit FROM deliveries WHERE session = ?1 AND thread = ?2 AND delivered_at IS NOT NULL LIMIT 1",
+            [base_codec::json_str(actor_key), sql_db::int64_to_json(tid)],
+          ) {
+            Ok(Some(_)) => ()
+            _ => new_threads.set(tid, true)
+          }
+        }
+        let lookup_agent_name = fn(agent_key : String) -> Unit {
+          if names.contains(agent_key) {
+            return
+          }
+          match sdb.get_session(agent_key) {
+            Ok(Some(arow)) => {
+              let rt_lbl = match station_drivers::runtime_kind_from_str(arow.runtime) {
+                Some(rk) => station_drivers::runtime_label(rk)
+                None => arow.runtime
+              }
+              let full = match arow.model {
+                Some(m) if m.trim().length() > 0 => rt_lbl + " " + m.trim()
+                _ => rt_lbl
+              }
+              names.set(agent_key, full)
+            }
+            _ => ()
+          }
+        }
+        let push_row = fn(r : Map[String, base_codec::Json], apart : Bool) -> Unit {
           let tid = match r.get("thread") {
             Some(base_codec::Json::Num(v, _)) => v.to_int64()
             _ => 0L
@@ -4775,6 +5208,10 @@ fn build_actor_dispatch_ports(
             Some(base_codec::Json::Str(s)) => s
             _ => ""
           }
+          let mat = match r.get("at") {
+            Some(base_codec::Json::Num(v, _)) => v.to_int64()
+            _ => 0L
+          }
           let ak = match r.get("author_kind") {
             Some(base_codec::Json::Str(s)) => s
             _ => "person"
@@ -4787,12 +5224,140 @@ fn build_actor_dispatch_ports(
             Some(base_codec::Json::Str(s)) => s
             _ => ""
           }
-          let via = if surf == "stillfail" || surf == "ember" { "web" } else { surf }
-          let taddr = if tts.length() > 0 { ch + "/" + tts } else { ch }
-          if i > 0 {
-            sb.write_string("\n\n")
+          let att_raw = match r.get("attachments") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
           }
-          sb.write_string(format_message_envelope(via, taddr, author, mts, text))
+          let quotes_raw = match r.get("quotes") {
+            Some(base_codec::Json::Str(s)) => s
+            _ => ""
+          }
+          let client_opt = match r.get("client") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+            _ => None
+          }
+          let letter_title_opt : Option[String] = if apart {
+            match r.get("letter") {
+              Some(base_codec::Json::Str(ls)) if ls.length() > 0 => match base_codec::json_parse(ls) {
+                base_codec::JsonParseResult::Ok(lj) => {
+                  let way = sh_json_str(lj, "way")
+                  let ltitle = sh_json_str(lj, "title")
+                  if way == "in" && ltitle.length() > 0 { Some(ltitle) } else { None }
+                }
+                _ => None
+              }
+              _ => None
+            }
+          } else {
+            None
+          }
+          check_heard(tid)
+          if ak == "agent" {
+            lookup_agent_name(author)
+          }
+          let deferred_list : Array[(String, String, Int64)] = []
+          if !apart && surf != "stillfail" {
+            match sdb.db.all(
+              "SELECT file_id, name, size FROM deferred_files WHERE thread = ?1 AND n = ?2 AND resolved_at IS NULL ORDER BY ord LIMIT 200",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+            ) {
+              Ok(drows) => {
+                for di in 0..<drows.length() {
+                  let dr = drows[di]
+                  let fid = match dr.get("file_id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let fnm = match dr.get("name") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let fsz = match dr.get("size") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
+                  if fid.length() > 0 {
+                    deferred_list.push((fid, fnm, fsz))
+                  }
+                }
+              }
+              Err(_) => ()
+            }
+          }
+          let post_after_opt : Option[String] = if !apart {
+            match sdb.db.first(
+              "SELECT ts FROM entries WHERE thread = ?1 AND n > ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 ORDER BY n ASC LIMIT 1",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(actor_key)],
+            ) {
+              Ok(Some(pr)) => match pr.get("ts") {
+                Some(base_codec::Json::Str(pts)) if pts.length() > 0 => Some(pts)
+                _ => None
+              }
+              _ => None
+            }
+          } else {
+            None
+          }
+          let mut card_change_opt : Option[DeliveryCardChange] = None
+          if !apart && ak == "person" {
+            // Find the latest card before `n` in this thread that had no intervening person message or explicit close before this message.
+            match sdb.db.first(
+              "SELECT e.n AS cn, e.author AS cauthor, e.ts AS cts, e.card AS ccard FROM entries e WHERE e.thread = ?1 AND e.n < ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM entries p WHERE p.thread = ?1 AND p.n > e.n AND p.n < ?2 AND p.kind = 'message' AND p.author_kind = 'person') AND NOT EXISTS (SELECT 1 FROM closed_cards cc WHERE cc.thread = e.thread AND cc.n = e.n) ORDER BY e.n DESC LIMIT 1",
+              [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+            ) {
+              Ok(Some(cr)) => {
+                let cauthor = match cr.get("cauthor") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                let cts = match cr.get("cts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                let mut special_opt : Option[String] = None
+                let mut is_system_card = false
+                match cr.get("ccard") {
+                  Some(base_codec::Json::Str(cstr)) if cstr.length() > 0 => match base_codec::json_parse(cstr) {
+                    base_codec::JsonParseResult::Ok(cj) => {
+                      special_opt = delivery_card_special_hint(cj)
+                      if special_opt.is_some()
+                      || base_codec::json_get(cj, "rig").is_some()
+                      || base_codec::json_get(cj, "password").is_some() {
+                        is_system_card = true
+                      }
+                    }
+                    _ => ()
+                  }
+                  _ => ()
+                }
+                if !is_system_card && cts.length() > 0 {
+                  let cur_pending_ts : Option[String] = match sdb.db.first(
+                    "SELECT e.ts AS cts FROM entries e WHERE e.thread = ?1 AND e.n > ?2 AND e.kind = 'message' AND (e.card IS NOT NULL OR e.options IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM closed_cards cc WHERE cc.thread = e.thread AND cc.n = e.n) ORDER BY e.n DESC LIMIT 1",
+                    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+                  ) {
+                    Ok(Some(nr)) => match nr.get("cts") {
+                      Some(base_codec::Json::Str(nts)) if nts.length() > 0 => Some(nts)
+                      _ => None
+                    }
+                    _ => None
+                  }
+                  card_change_opt = Some(DeliveryCardChange::{
+                    ended_author: cauthor,
+                    ended_ts: cts,
+                    current_ts: cur_pending_ts,
+                    special: special_opt,
+                  })
+                }
+              }
+              _ => ()
+            }
+          }
+          items.push(DeliveryInboundItem::{
+            thread: tid,
+            n: n,
+            surface: surf,
+            connect: conn,
+            channel: ch,
+            thread_ts: tts,
+            ts: mts,
+            created_at: mat,
+            author_kind: ak,
+            author: author,
+            text: text,
+            client: client_opt,
+            apart: apart,
+            attachments: parse_delivery_attachments(att_raw),
+            quotes: parse_delivery_quotes(quotes_raw),
+            deferred: deferred_list,
+            post_after_ts: post_after_opt,
+            card_change: card_change_opt,
+            letter_title: letter_title_opt,
+          })
           let person_j = if ak == "person" && author.length() > 0 {
             base_codec::json_str(author)
           } else {
@@ -4801,7 +5366,7 @@ fn build_actor_dispatch_ports(
           let handed_obj = base_codec::json_obj([
             ("thread", base_codec::json_int64(tid)),
             ("n", base_codec::json_int64(n)),
-            ("apart", base_codec::json_bool(false)),
+            ("apart", base_codec::json_bool(apart)),
           ])
           pending.push(
             base_codec::json_obj([
@@ -4812,19 +5377,51 @@ fn build_actor_dispatch_ports(
               ("ts", base_codec::json_str(mts)),
               ("thread", base_codec::json_int64(tid)),
               ("n", base_codec::json_int64(n)),
-              ("apart", base_codec::json_bool(false)),
+              ("apart", base_codec::json_bool(apart)),
               ("authorKind", base_codec::json_str(ak)),
               ("person", person_j),
               ("handed", handed_obj),
             ]),
           )
         }
+        for i in 0..<msg_rows.length() {
+          push_row(msg_rows[i], false)
+        }
+        for i in 0..<letter_rows.length() {
+          push_row(letter_rows[i], true)
+        }
+        let formatted_msgs = format_inbound_delivery(items, new_threads, names, selves, actor_key)
+        let widget_models : Array[DeliveryWidgetModel] = []
+        let widget_pairs : Array[base_codec::Json] = []
+        for wi in 0..<widget_rows.length() {
+          let wr = widget_rows[wi]
+          let wpath = match wr.get("path") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          let wmodel = match wr.get("model") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+          if wpath.length() > 0 && wmodel.length() > 0 {
+            let wname = nodepath::basename(bridge.sep, wpath)
+            widget_models.push(DeliveryWidgetModel::{
+              path: wpath,
+              name: if wname.length() > 0 { wname } else { wpath },
+              model: wmodel,
+              thread_addr: None,
+            })
+            widget_pairs.push(base_codec::json_arr([base_codec::json_str(wpath), base_codec::json_str(wmodel)]))
+          }
+        }
+        let widget_text = format_widget_models(widget_models)
+        let final_text = if widget_text.length() == 0 {
+          formatted_msgs
+        } else if formatted_msgs.length() == 0 {
+          widget_text
+        } else {
+          formatted_msgs + "\n\n" + widget_text
+        }
         reply(
           Ok(
             base_codec::json_obj([
               ("pending", base_codec::json_arr(pending)),
-              ("text", base_codec::json_str(sb.to_string())),
-              ("widgets", base_codec::json_arr([])),
+              ("text", base_codec::json_str(final_text)),
+              ("widgets", base_codec::json_arr(widget_pairs)),
             ]),
           ),
         )
@@ -4905,6 +5502,8 @@ fn build_actor_dispatch_ports(
       }
       if op == "node.keepAsk" {
         // Align 1:1 with `mb-actor.ts:1086-1104`: keep previous turn's ask unless a card closed since `before.endedAt`.
+        // Writes `about_thread`, `about_n`, `about_ts`, `need`, and `declared = 'need_help'`, falling back to
+        // `askingMessage` during `[before.startedAt, before.endedAt]` when `before.about` is absent.
         let turn_id = sh_arg_str(args, 0)
         let before = if args.length() > 1 { args[1] } else { base_codec::json_null() }
         let since = sh_json_i64(before, "endedAt", -1L)
@@ -4931,15 +5530,60 @@ fn build_actor_dispatch_ports(
               }
             }
             let need_s = sh_json_str(before, "need")
-            let about_ts = match base_codec::json_get(before, "about") {
-              Some(ab) => sh_json_str(ab, "ts")
-              None => ""
+            let mut about_tid : Option[Int64] = None
+            let mut about_n : Option[Int64] = None
+            let mut about_ts = ""
+            match base_codec::json_get(before, "about") {
+              Some(ab) => {
+                let seq_v = sh_json_i64(ab, "seq", -1L)
+                let th_v = sh_json_i64(ab, "thread", -1L)
+                let ts_v = sh_json_str(ab, "ts")
+                if th_v > 0L && seq_v > 0L {
+                  about_tid = Some(th_v)
+                  about_n = Some(seq_v)
+                  about_ts = ts_v
+                } else if ts_v.length() > 0 {
+                  about_ts = ts_v
+                }
+              }
+              None => ()
+            }
+            if about_tid is None {
+              let started_at = sh_json_i64(before, "startedAt", 0L)
+              for i in 0..<tids.length() {
+                match sdb.db.first(
+                  "SELECT e.thread AS thread, e.n AS n, e.ts AS ts FROM entries e WHERE e.thread = ?1 AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author = ?2 AND e.at >= ?3 AND e.at <= ?4 AND e.card IS NULL AND e.options IS NULL AND NOT EXISTS (SELECT 1 FROM entry_proposals ep WHERE ep.thread = e.thread AND ep.n = e.n) ORDER BY e.n DESC LIMIT 1",
+                  [
+                    sql_db::int64_to_json(tids[i]),
+                    base_codec::json_str(actor_key),
+                    sql_db::int64_to_json(started_at),
+                    sql_db::int64_to_json(since),
+                  ],
+                ) {
+                  Ok(Some(ar)) => {
+                    let th_v = match ar.get("thread") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => tids[i] }
+                    let n_v = match ar.get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
+                    let ts_v = match ar.get("ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                    if n_v > 0L {
+                      about_tid = Some(th_v)
+                      about_n = Some(n_v)
+                      about_ts = ts_v
+                      break
+                    }
+                  }
+                  _ => ()
+                }
+              }
             }
             if turn_id.length() > 0 {
+              let tid_j = match about_tid { Some(v) => sql_db::int64_to_json(v), None => base_codec::json_null() }
+              let n_j = match about_n { Some(v) => sql_db::int64_to_json(v), None => base_codec::json_null() }
               let _ = sdb.db.run(
-                "UPDATE turns SET declared = 'need_help', need = CASE WHEN ?1 != '' THEN ?1 ELSE need END, about_ts = CASE WHEN ?2 != '' THEN ?2 ELSE about_ts END WHERE id = ?3 AND session_key = ?4",
+                "UPDATE turns SET declared = 'need_help', need = CASE WHEN ?1 != '' THEN ?1 ELSE need END, about_thread = COALESCE(?2, about_thread), about_n = COALESCE(?3, about_n), about_ts = CASE WHEN ?4 != '' THEN ?4 ELSE about_ts END WHERE id = ?5 AND session_key = ?6",
                 [
                   base_codec::json_str(need_s),
+                  tid_j,
+                  n_j,
                   base_codec::json_str(about_ts),
                   base_codec::json_str(turn_id),
                   base_codec::json_str(actor_key),
@@ -4953,9 +5597,9 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.timed" {
-        // Align with `mb-actor.ts:1105`: return timestamp-annotated text (never `Err`, otherwise steer fails!).
+        // Align 1:1 with `mb-actor.ts:1110` & `actor.ts:45`: `[Delivered at <ISO> (UTC)]\n<text>`.
         let text = sh_arg_str(args, 0)
-        reply(Ok(base_codec::json_str(text)))
+        reply(Ok(base_codec::json_str(format_timed_text(text, host_shim::wall_ms()))))
         return
       }
       if op == "node.notice" {
@@ -5115,54 +5759,262 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.prompt" {
-        // Align 1:1 with `actor_run_turn.pion:2711-2717`: `[handed, lost: Bool, stopped, afresh, compacted: Bool]`.
+        // Align 1:1 with `actor.ts:585-620` (`promptFor`):
+        // `[handed, lost: Bool, stopped, afresh, compacted: Bool]` + untold migration notes + `.stillfail-instructions.md` + `timed`.
         let handed = sh_arg_str(args, 0)
         let lost = sh_arg_bool(args, 1, false)
         let stopped = sh_arg_str(args, 2)
         let afresh = sh_arg_str(args, 3)
         let compacted = sh_arg_bool(args, 4, false)
-        let notes : Array[String] = []
+        let now_w = host_shim::wall_ms()
+        let projects_on = pw_projects_on(ctx, st)
+        let mut prompt = handed
+        let thread_addrs : Array[String] = []
+        let mut row_opt : Option[station_store::SessionRow] = None
+        let mut msg_count = 0
+        let mut told_opt : Option[Int] = None
+        let mut has_turns = true
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            row_opt = match sdb.get_session(actor_key) { Ok(r) => r, Err(_) => None }
+            match sdb.db.all(
+              "SELECT t.channel AS channel, t.thread_ts AS thread_ts, (SELECT COUNT(*) FROM entries e WHERE e.thread = t.id AND e.kind = 'message') AS cnt FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 AND ts.left_at IS NULL ORDER BY ts.joined_at DESC LIMIT 8",
+              [base_codec::json_str(actor_key)],
+            ) {
+              Ok(trows) => {
+                for ti in 0..<trows.length() {
+                  let ch = match trows[ti].get("channel") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let tts = match trows[ti].get("thread_ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let cnt = match trows[ti].get("cnt") { Some(base_codec::Json::Num(v, _)) => v.to_int(), _ => 0 }
+                  if ch.length() > 0 && tts.length() > 0 {
+                    thread_addrs.push(ch + "/" + tts)
+                  }
+                  msg_count = msg_count + cnt
+                }
+              }
+              Err(_) => ()
+            }
+            match sdb.db.first("SELECT told_notes FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(actor_key)]) {
+              Ok(Some(sr)) => match sr.get("told_notes") {
+                Some(base_codec::Json::Num(v, _)) => told_opt = Some(v.to_int())
+                _ => ()
+              }
+              _ => ()
+            }
+            match sdb.db.first("SELECT 1 AS hit FROM turns WHERE session_key = ?1 LIMIT 1", [base_codec::json_str(actor_key)]) {
+              Ok(Some(_)) => has_turns = true
+              Ok(None) => has_turns = false
+              Err(_) => ()
+            }
+          }
+          Err(_) => ()
+        }
         if lost {
-          notes.push("The previous process exited unexpectedly; continue from the current workspace state.")
+          let rl = format_resume_lost_note(actor_key, thread_addrs)
+          prompt = if prompt.length() > 0 { rl + "\n\n" + prompt } else { rl }
         }
         if stopped.length() > 0 {
-          notes.push("Previous run stopped: " + stopped)
+          prompt = if prompt.length() > 0 { stopped + "\n\n" + prompt } else { stopped }
+        }
+        if (lost || afresh.length() > 0 || compacted) && msg_count > 20 {
+          let lc = format_long_chat_note(msg_count, thread_addrs)
+          prompt = if prompt.length() > 0 { lc + "\n\n" + prompt } else { lc }
         }
         if afresh.length() > 0 {
-          notes.push("Started a fresh runtime session: " + afresh)
+          prompt = if prompt.length() > 0 { afresh + "\n\n" + prompt } else { afresh }
         }
-        if compacted {
-          notes.push("Conversation context was compacted before this turn.")
-        }
-        let out = if notes.length() > 0 {
-          let sb = StringBuilder::new()
-          for i in 0..<notes.length() {
-            if i > 0 {
-              sb.write_string("\n")
+        match row_opt {
+          Some(row) => {
+            let sess_ws = match row.ws {
+              Some(w) if w.length() > 0 => w
+              _ => st.core.config.home_workspace
             }
-            sb.write_string(notes[i])
+            let agent_home = match workspace_agent_home_path(bridge.data_dir, sess_ws, st.core.config.home_workspace, bridge.sep) {
+              Ok(h) => h
+              Err(_) => nodepath::join(bridge.sep, [bridge.data_dir, "agent"])
+            }
+            let memory_path = nodepath::join(bridge.sep, [agent_home, "MEMORY.md"])
+            let comma_mem_opt = st.connects.comma_task_memory(actor_key)
+            let eff_station_name = match ctx.cloud.state {
+              Some(cs) => cs.name.trim()
+              None => st.core.config.station_id
+            }
+            let move_on = ctx.cloud.state is Some(_)
+            let build_full_instr = fn() -> String {
+              let site_path = nodepath::join(bridge.sep, [agent_home, "INSTRUCTIONS.md"])
+              let site_text = match (ctx.ops_fs.read_bytes)(site_path) {
+                Ok(b) => station_drivers::read_site_instructions(b.to_string())
+                Err(_) => ""
+              }
+              let raw_mem = match (ctx.ops_fs.read_bytes)(memory_path) {
+                Ok(b) => b.to_string()
+                Err(_) => ""
+              }
+              let preset_instr = read_preset_instructions_with(
+                row.cwd,
+                row.workspace,
+                bridge.sep,
+                fn(p : String) -> Option[String] {
+                  match (ctx.ops_fs.read_bytes)(p) {
+                    Ok(b) => Some(b.to_string())
+                    Err(_) => None
+                  }
+                },
+              )
+              station_drivers::session_instructions(
+                row.workspace,
+                row.cwd,
+                nodepath::join(bridge.sep, [bridge.data_dir, "repos"]),
+                memory_path,
+                raw_mem,
+                site_text,
+                eff_station_name,
+                move_on,
+                projects_on,
+                "",
+                comma_memory=comma_mem_opt,
+              ) + preset_instr
+            }
+            if row.cwd is Some(_) && !has_turns {
+              let cont = format_continued_here(build_full_instr())
+              prompt = if prompt.length() > 0 { cont + "\n\n" + prompt } else { cont }
+            }
+            let latest_n = station_drivers::latest_told(projects_on)
+            let cur_told = match told_opt { Some(t) => t, None => latest_n }
+            if station_drivers::has_untold(cur_told, projects_on) {
+              let full_path = nodepath::join(bridge.sep, [row.workspace, ".stillfail-instructions.md"])
+              let _ = station_sys::mkdir_p(row.workspace)
+              let _ = station_sys::write_file_atomic(full_path, build_full_instr().to_bytes(), mode=420)
+              let next_t = station_drivers::next_told(cur_told, projects_on)
+              match st.core.store.require_open() {
+                Ok(sdb) => {
+                  let _ = sdb.db.run(
+                    "UPDATE sessions SET told_notes = ?1 WHERE key = ?2",
+                    [base_codec::json_int(next_t), base_codec::json_str(actor_key)],
+                  )
+                }
+                Err(_) => ()
+              }
+              let notes_txt = station_drivers::untold_notes(cur_told, full_path, projects_on)
+              if notes_txt.length() > 0 {
+                prompt = if prompt.length() > 0 { notes_txt + "\n\n" + prompt } else { notes_txt }
+              }
+            }
           }
-          if handed.length() > 0 {
-            sb.write_string("\n\n")
-            sb.write_string(handed)
-          }
-          sb.to_string()
-        } else {
-          handed
+          None => ()
         }
-        reply(Ok(base_codec::json_str(out)))
+        reply(Ok(base_codec::json_str(format_timed_text(prompt, now_w))))
         return
       }
       if op == "node.withChoices" {
-        // Align 1:1 with `mb-actor.ts:1106-1111`: return `{ text, told: id }` and register callback!
-        let text = sh_arg_str(args, 0)
+        // Align 1:1 with `mb-actor.ts:1111-1116` & `actor.ts:720-751`:
+        // reads untold `card_choices` + `moved_notes` and marks them told when `node.told(id)` is called!
+        let base_text = sh_arg_str(args, 0)
+        let now_w = host_shim::wall_ms()
+        let mut out_text = base_text
+        let mark_choice_keys : Array[(Int64, Int64)] = []
+        let mut has_moved_note = false
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let names : Map[String, String] = Map::new()
+            match sdb.db.all("SELECT viewer, slack_user FROM identities LIMIT 256", []) {
+              Ok(irows) => {
+                for ii in 0..<irows.length() {
+                  let v = match irows[ii].get("viewer") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+                  let su = match irows[ii].get("slack_user") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+                  if v.length() > 0 && su.length() > 0 {
+                    names.set(su, v)
+                  }
+                }
+              }
+              Err(_) => ()
+            }
+            match sdb.db.all(
+              "SELECT cc.thread AS thread, cc.n AS n, cc.ts AS ts, cc.viewer AS viewer, cc.option AS option, cc.at AS at, t.channel AS channel, t.thread_ts AS thread_ts, e.text AS question FROM card_choices cc LEFT JOIN threads t ON t.id = cc.thread LEFT JOIN entries e ON e.thread = cc.thread AND e.n = cc.n WHERE cc.session = ?1 AND cc.told_at IS NULL ORDER BY cc.at LIMIT 20",
+              [base_codec::json_str(actor_key)],
+            ) {
+              Ok(crows) if crows.length() > 0 => {
+                let choices : Array[DeliveryCardChoice] = []
+                for ci in 0..<crows.length() {
+                  let cr = crows[ci]
+                  let ctid = match cr.get("thread") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
+                  let cn = match cr.get("n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => 0L }
+                  let cts = match cr.get("ts") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
+                  let cviewer = match cr.get("viewer") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let copt = match cr.get("option") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let cat = match cr.get("at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(), _ => now_w }
+                  let cch = match cr.get("channel") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let ctts = match cr.get("thread_ts") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  let cq = match cr.get("question") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s), _ => None }
+                  let taddr_opt = if cch.length() > 0 && ctts.length() > 0 { Some(cch + "/" + ctts) } else { None }
+                  mark_choice_keys.push((ctid, cn))
+                  choices.push(DeliveryCardChoice::{
+                    thread: ctid,
+                    n: cn,
+                    ts: cts,
+                    thread_addr: taddr_opt,
+                    by: cviewer,
+                    option: copt,
+                    question: cq,
+                    at: cat,
+                  })
+                }
+                let formatted_choices = format_card_choices(choices, names, now_w)
+                if formatted_choices.length() > 0 {
+                  out_text = if out_text.length() > 0 { formatted_choices + "\n\n" + out_text } else { formatted_choices }
+                }
+              }
+              _ => ()
+            }
+            match sdb.db.first(
+              "SELECT text FROM moved_notes WHERE session = ?1 AND told_at IS NULL LIMIT 1",
+              [base_codec::json_str(actor_key)],
+            ) {
+              Ok(Some(mr)) => match mr.get("text") {
+                Some(base_codec::Json::Str(mt)) if mt.length() > 0 => {
+                  has_moved_note = true
+                  out_text = if out_text.length() > 0 { mt + "\n\n" + out_text } else { mt }
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+          Err(_) => ()
+        }
         bridge.next_told_id = bridge.next_told_id + 1
         let tid = bridge.next_told_id
-        bridge.told_callbacks.set(tid, fn() -> Unit { () })
+        bridge.told_callbacks.set(tid, fn() -> Unit {
+          if mark_choice_keys.length() == 0 && !has_moved_note {
+            return
+          }
+          match st.core.store.require_open() {
+            Ok(sdb) => {
+              let tnow = host_shim::wall_ms()
+              let _ = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+                for ci in 0..<mark_choice_keys.length() {
+                  let (ctid, cn) = mark_choice_keys[ci]
+                  let _ = txdb.run(
+                    "UPDATE card_choices SET told_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND told_at IS NULL",
+                    [sql_db::int64_to_json(tnow), sql_db::int64_to_json(ctid), sql_db::int64_to_json(cn), base_codec::json_str(actor_key)],
+                  )
+                }
+                if has_moved_note {
+                  let _ = txdb.run(
+                    "UPDATE moved_notes SET told_at = ?1 WHERE session = ?2 AND told_at IS NULL",
+                    [sql_db::int64_to_json(tnow), base_codec::json_str(actor_key)],
+                  )
+                }
+                Ok(())
+              })
+            }
+            Err(_) => ()
+          }
+        })
         reply(
           Ok(
             base_codec::json_obj([
-              ("text", base_codec::json_str(text)),
+              ("text", base_codec::json_str(out_text)),
               ("told", base_codec::json_int(tid)),
             ]),
           ),
@@ -5182,7 +6034,8 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.saidLast" {
-        // Align with `mb-actor.ts:1215`: return latest station-authored notice text or null.
+        // Align 1:1 with `actor.ts:370-374`: check the VERY LAST entry in the latest thread; return its text
+        // ONLY if `author_kind == 'station'` (if a person or agent spoke since, return null!).
         match st.core.store.require_open() {
           Ok(sdb) => {
             let tids = match sdb.session_thread_ids(actor_key, limit=8) {
@@ -5191,15 +6044,20 @@ fn build_actor_dispatch_ports(
             }
             if tids.length() > 0 {
               match sdb.db.first(
-                "SELECT text FROM entries WHERE thread = ?1 AND author_kind = 'station' ORDER BY n DESC LIMIT 1",
+                "SELECT author_kind, text FROM entries WHERE thread = ?1 AND kind = 'message' ORDER BY n DESC LIMIT 1",
                 [base_codec::json_int64(tids[tids.length() - 1])],
               ) {
-                Ok(Some(r)) => match r.get("text") {
-                  Some(base_codec::Json::Str(s)) => {
-                    reply(Ok(base_codec::json_str(s)))
-                    return
+                Ok(Some(r)) => {
+                  let ak = match r.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+                  if ak == "station" {
+                    match r.get("text") {
+                      Some(base_codec::Json::Str(s)) => {
+                        reply(Ok(base_codec::json_str(s)))
+                        return
+                      }
+                      _ => ()
+                    }
                   }
-                  _ => ()
                 }
                 _ => ()
               }
@@ -5211,20 +6069,208 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "node.outlived" {
-        reply(Ok(base_codec::json_bool(false)))
+        let handle = sh_arg_int(args, 0, 0)
+        let is_out = match bridge.handle_leases.get(handle) {
+          Some(lease) => station_drivers::agy_lease_outlived(lease, host_shim::wall_ms())
+          None => false
+        }
+        reply(Ok(base_codec::json_bool(is_out)))
         return
       }
-      if op == "node.read" || op == "node.retune" || op == "node.limitAfter" || op == "node.codexBefore" || op == "node.updateCodex" {
+      if op == "node.read" {
+        let read_id = sh_arg_int(args, 0, 0)
+        let _ = bridge.pending_reads.remove(read_id)
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "node.retune" {
+        // Align 1:1 with `actor.ts:378-394`: return `{ runtime, model, effort }` only if running on the same
+        // profile/runtime without restart needed; returning `null` tells the actor to reopen on the new profile/runtime.
+        let handle = sh_arg_int(args, 0, 0)
+        let profile_now = sh_arg_str(args, 1)
+        let restart = sh_arg_bool(args, 2, false)
+        let holding = sh_arg_bool(args, 3, false)
+        if restart || handle <= 0 {
+          reply(Ok(base_codec::json_null()))
+          return
+        }
+        match st.core.store.require_open() {
+          Ok(sdb) => match sdb.get_session(actor_key) {
+            Ok(Some(row)) => {
+              let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
+              let now_w = host_shim::wall_ms()
+              let discovered_models = station_whole::read_profile_status_models_from_db(sdb.db)
+              let allowed_models = station_whole::read_profile_status_allowed_from_db(sdb.db)
+              let cfg_profiles = station_whole::parse_profiles_from_config(
+                live_cfg,
+                bridge.data_dir,
+                bridge.sep,
+                discovered_models=discovered_models,
+                allowed_models=allowed_models,
+              )
+              let mut same_prof = profile_now == row.profile
+              if cfg_profiles.length() > 0 {
+                let sess_ws_opt = match row.ws {
+                  Some(w) if w.length() > 0 => Some(w)
+                  _ => if st.core.config.home_workspace.length() > 0 { Some(st.core.config.home_workspace) } else { None }
+                }
+                let home_ws_opt = if st.core.config.home_workspace.length() > 0 { Some(st.core.config.home_workspace) } else { None }
+                let disabled_rts = station_whole::disabled_runtimes_from_json(live_cfg)
+                match select_run_on_profile(
+                  cfg_profiles,
+                  row.runtime,
+                  row.profile,
+                  false,
+                  row.model,
+                  sess_ws_opt,
+                  home_ws_opt,
+                  disabled_rts,
+                  Map::new(),
+                  Map::new(),
+                  fn(_p : String, _r : String) -> Bool { false },
+                  holding,
+                  true,
+                  false,
+                  now_w,
+                ) {
+                  Ok(sel) => {
+                    same_prof = !sel.rotated_runtime && sel.profile.id == profile_now
+                  }
+                  Err(_) => same_prof = false
+                }
+              }
+              let track_rt = match bridge.handle_tools_track.get(handle) {
+                Some(tr) => tr.runtime
+                None => ""
+              }
+              if same_prof && track_rt == row.runtime {
+                let model_j = match row.model { Some(m) if m.trim().length() > 0 => base_codec::json_str(m.trim()), _ => base_codec::json_null() }
+                let effort_j = match row.effort { Some(e) if e.trim().length() > 0 => base_codec::json_str(e.trim()), _ => base_codec::json_null() }
+                reply(
+                  Ok(
+                    base_codec::json_obj([
+                      ("runtime", base_codec::json_str(row.runtime)),
+                      ("model", model_j),
+                      ("effort", effort_j),
+                    ]),
+                  ),
+                )
+              } else {
+                reply(Ok(base_codec::json_null()))
+              }
+            }
+            _ => reply(Ok(base_codec::json_null()))
+          }
+          Err(_) => reply(Ok(base_codec::json_null()))
+        }
+        return
+      }
+      if op == "node.limitAfter" {
+        let prof_id = sh_arg_str(args, 0)
+        match st.core.store.require_open() {
+          Ok(sdb) => {
+            let model_opt = match sdb.get_session(actor_key) {
+              Ok(Some(r)) => r.model
+              _ => None
+            }
+            let q_opt = match sdb.db.first(
+              "SELECT quota_json FROM profile_status WHERE profile = ?1 LIMIT 1",
+              [base_codec::json_str(prof_id)],
+            ) {
+              Ok(Some(qr)) => match qr.get("quota_json") {
+                Some(base_codec::Json::Str(qs)) if qs.length() > 0 => station_drivers::parse_stored_profile_quota(qs)
+                _ => None
+              }
+              _ => None
+            }
+            match eval_limit_after_quota(q_opt, model_opt, host_shim::wall_ms()) {
+              Some(Some(m)) => reply(Ok(base_codec::json_obj([("limit", base_codec::json_str(m))])))
+              Some(None) => reply(Ok(base_codec::json_obj([("limit", base_codec::json_null())])))
+              None => reply(Ok(base_codec::json_null()))
+            }
+          }
+          Err(_) => reply(Ok(base_codec::json_null()))
+        }
+        return
+      }
+      if op == "node.codexBefore" {
+        let _handle = sh_arg_int(args, 0, 0)
+        let id = sh_arg_int(args, 1, 0)
+        bridge.codex_before_map.set(id, None)
+        reply(Ok(base_codec::json_null()))
+        return
+      }
+      if op == "node.updateCodex" {
+        let id = sh_arg_int(args, 0, 0)
+        let _ = bridge.codex_before_map.remove(id)
+        match bridge.bundle {
+          Some(b) => {
+            let _ = b.actors.post_codex_updated(
+              actor_key,
+              id,
+              why=Some("automatic codex upgrade not enabled on this station"),
+            )
+          }
+          None => ()
+        }
         reply(Ok(base_codec::json_null()))
         return
       }
       if op == "node.profileId" {
+        let holding_arg = sh_arg_bool(args, 0, false)
+        let force_cap_arg = sh_arg_bool(args, 1, false)
         match st.core.store.require_open() {
           Ok(sdb) => match sdb.get_session(actor_key) {
             Ok(Some(row)) => {
+              let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
+              let now_w = host_shim::wall_ms()
+              let discovered_models = station_whole::read_profile_status_models_from_db(sdb.db)
+              let allowed_models = station_whole::read_profile_status_allowed_from_db(sdb.db)
+              let cfg_profiles = station_whole::parse_profiles_from_config(
+                live_cfg,
+                bridge.data_dir,
+                bridge.sep,
+                discovered_models=discovered_models,
+                allowed_models=allowed_models,
+              )
+              if cfg_profiles.length() > 0 {
+                let sess_ws_opt = match row.ws {
+                  Some(w) if w.length() > 0 => Some(w)
+                  _ => if st.core.config.home_workspace.length() > 0 { Some(st.core.config.home_workspace) } else { None }
+                }
+                let home_ws_opt = if st.core.config.home_workspace.length() > 0 { Some(st.core.config.home_workspace) } else { None }
+                let disabled_rts = station_whole::disabled_runtimes_from_json(live_cfg)
+                match select_run_on_profile(
+                  cfg_profiles,
+                  row.runtime,
+                  row.profile,
+                  false,
+                  row.model,
+                  sess_ws_opt,
+                  home_ws_opt,
+                  disabled_rts,
+                  Map::new(),
+                  Map::new(),
+                  fn(pid : String, rts : String) -> Bool {
+                    match bridge.tools_out_until.get(pid + "\u{0000}" + rts) {
+                      Some(u) => u > now_w
+                      None => false
+                    }
+                  },
+                  holding_arg,
+                  true,
+                  force_cap_arg,
+                  now_w,
+                ) {
+                  Ok(sel) => {
+                    reply(Ok(base_codec::json_str(sel.profile.id)))
+                    return
+                  }
+                  Err(_) => ()
+                }
+              }
               match station_drivers::runtime_kind_from_str(row.runtime) {
                 Some(rt_kind) => {
-                  let live_cfg = live_config_raw(st.core, ctx.config_file.raw())
                   match resolve_launch_policy_for_session(
                     sdb,
                     ctx.ops_fs,
@@ -10528,6 +11574,11 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
   effort : Option[String] = None,
   hermes_home : Option[String] = None,
   open_call_id : Int = 0,
+  afresh : Option[String] = None,
+  resume_lost : Bool = false,
+  read_back_told : Bool = false,
+  stopped_note : Option[String] = None,
+  heard_at_open : Int = 0,
 ) -> Result[base_codec::Json, station_sessions_host::RpcError] {
   let (b, actor) = match (self.bundle, self.actors_by_key.get(actor_key)) {
     (Some(bundle), Some(a)) => (bundle, a)
@@ -11722,17 +12773,32 @@ fn WholeSessionsHostBridge::attach_hosted_runner_socket(
       Err(_) => ()
     }
   }
-  let open_profile = match register_meta {
-    Some((profile_id, _, _, _, _, _, _)) if profile_id.length() > 0 => base_codec::json_str(profile_id)
-    _ => base_codec::json_null()
+  let open_profile_id = match register_meta {
+    Some((profile_id, _, _, _, _, _, _)) if profile_id.length() > 0 => profile_id
+    _ => ""
   }
+  self.handle_tools_track.set(
+    h,
+    HandleToolsTrack::{
+      runtime: runtime_str,
+      heard_at_open: heard_at_open,
+      nudge_heard: None,
+    },
+  )
+  let _ = self.in_flight_claims.remove(actor_key)
   Ok(
-    base_codec::json_obj([
-      ("handle", base_codec::json_int(h)),
-      ("generation", base_codec::json_int(open_gen)),
-      ("runtime", base_codec::json_str(runtime_str)),
-      ("profile", open_profile),
-    ]),
+    build_open_result_json(
+      h,
+      open_gen,
+      runtime_str,
+      open_profile_id,
+      model,
+      effort,
+      afresh=afresh,
+      resume_lost=resume_lost,
+      read_back_told=read_back_told,
+      stopped_note=stopped_note,
+    ),
   )
 }
 
@@ -11922,6 +12988,13 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                     fresh_open=true,
                     handshake_params_json=sp.handshake_params_json,
                     on_handshake_settled=Some(on_hs_done),
+                    model=sp.model,
+                    effort=sp.effort,
+                    afresh=sp.afresh,
+                    resume_lost=sp.resume_lost,
+                    read_back_told=sp.read_back_told,
+                    stopped_note=sp.stopped_note,
+                    heard_at_open=sp.heard_at_open,
                   )
                   // (the opens of this profile that waited on this spawn mount on the same host)
                   self.settle_codex_spawning(sp.profile_id, Ok(host))
@@ -11954,6 +13027,11 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
                 effort=sp.effort,
                 hermes_home=sp.hermes_home,
                 open_call_id=sp.open_call_id,
+                afresh=sp.afresh,
+                resume_lost=sp.resume_lost,
+                read_back_told=sp.read_back_told,
+                stopped_note=sp.stopped_note,
+                heard_at_open=sp.heard_at_open,
               )
             }
             if defer_reply {
@@ -14647,6 +15725,13 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host(
   fresh_open : Bool = false,
   handshake_params_json : Option[String] = None,
   on_handshake_settled : Option[(Result[Unit, String]) -> Unit] = None,
+  model : Option[String] = None,
+  effort : Option[String] = None,
+  afresh : Option[String] = None,
+  resume_lost : Bool = false,
+  read_back_told : Bool = false,
+  stopped_note : Option[String] = None,
+  heard_at_open : Int = 0,
 ) -> Result[base_codec::Json, station_sessions_host::RpcError] {
   self.mount_codex_thread_on_host_with(
     st.mcp_srv.port(),
@@ -14681,6 +15766,13 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host(
     fresh_open=fresh_open,
     handshake_params_json=handshake_params_json,
     on_handshake_settled=on_handshake_settled,
+    model=model,
+    effort=effort,
+    afresh=afresh,
+    resume_lost=resume_lost,
+    read_back_told=read_back_told,
+    stopped_note=stopped_note,
+    heard_at_open=heard_at_open,
   )
 }
 
@@ -14699,6 +15791,13 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
   fresh_open : Bool = false,
   handshake_params_json : Option[String] = None,
   on_handshake_settled : Option[(Result[Unit, String]) -> Unit] = None,
+  model : Option[String] = None,
+  effort : Option[String] = None,
+  afresh : Option[String] = None,
+  resume_lost : Bool = false,
+  read_back_told : Bool = false,
+  stopped_note : Option[String] = None,
+  heard_at_open : Int = 0,
 ) -> Result[base_codec::Json, station_sessions_host::RpcError] {
   let (b, actor) = match (self.bundle, self.actors_by_key.get(actor_key)) {
     (Some(bundle), Some(a)) => (bundle, a)
@@ -15051,25 +16150,41 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     },
   }
   let h = b.actors.alloc_handle(actor, sess)
-  let open_profile = if host.profile_id.length() > 0 {
-    base_codec::json_str(host.profile_id)
-  } else {
-    base_codec::json_null()
-  }
-  Ok(
-    base_codec::json_obj([
-      ("handle", base_codec::json_int(h)),
-      // The actor matches every routed batch and event against this per-open generation (`is_current`): each open
-      // allocates a fresh strictly increasing generation (`entry.generation`, 1:1 with Node `mb-actor.ts`), carried
-      // on both routed batches and compensating `turnEnded` events.
-      ("generation", base_codec::json_int(entry.generation)),
-      ("runtime", base_codec::json_str("codex")),
-      ("profile", open_profile),
-      ("id", base_codec::json_str(entry.thread_id)),
-      ("proc", base_codec::json_int(host.proc_n)),
-      ("routed", base_codec::json_bool(true)),
-    ]),
+  self.handle_tools_track.set(
+    h,
+    HandleToolsTrack::{
+      runtime: "codex",
+      heard_at_open: heard_at_open,
+      nudge_heard: None,
+    },
   )
+  let _ = self.in_flight_claims.remove(actor_key)
+  let base_res = build_open_result_json(
+    h,
+    entry.generation,
+    "codex",
+    host.profile_id,
+    model,
+    effort,
+    afresh=afresh,
+    resume_lost=resume_lost,
+    read_back_told=read_back_told,
+    stopped_note=stopped_note,
+  )
+  let fields : Array[(String, base_codec::Json)] = match base_res {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for fi in 0..<fs.length() {
+        out.push(fs[fi])
+      }
+      out.push(("id", base_codec::json_str(entry.thread_id)))
+      out.push(("proc", base_codec::json_int(host.proc_n)))
+      out.push(("routed", base_codec::json_bool(true)))
+      out
+    }
+    _ => []
+  }
+  Ok(base_codec::json_obj(fields))
 }
 
 /// Stop a runner this station took up (not spawned) the way only that runner can be proven: connect to its socket,

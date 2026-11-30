@@ -798,7 +798,7 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
     Err(e) if e.status == 403 => if sync_calls != 1 || close_calls != 1 { panic("replay must NOT re-close or double-apply") }
     _ => panic("replay on decided MCP card must return 403 (aligned with Node marks.ts)")
   }
-  // 2g. Non-mcpServer ordinary agent card falls through to 404 (never half-closed)
+  // 2g. Ordinary agent options card without matching action=close option -> 400 (never closed)
   cur_card = Some(base_codec::json_obj([("type", base_codec::json_str("options")), ("options", base_codec::json_arr([]))]))
   match (api.admin.host.call)(
     "marks.thread.closed-card",
@@ -806,8 +806,8 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
     ["10"],
     base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str("anything"))]),
   ) {
-    Err(e) if e.status == 404 => ()
-    _ => panic("non-mcpServer card must fall through to 404 without half-closing")
+    Err(e) if e.status == 400 => if close_calls != 1 { panic("invalid option on ordinary card must NOT close it") }
+    _ => panic("ordinary card with no matching close option must return 400 without closing")
   }
 }
 

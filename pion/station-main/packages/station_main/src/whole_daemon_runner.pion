@@ -1270,6 +1270,31 @@ pub fn prepare_runtime_prespawn_files_with(
     Ok(())
   }
   match kind {
+    station_drivers::RuntimeKind::Claude => {
+      match resume {
+        Some(r) if r.length() > 0 => {
+          // Resolve Claude config home from `CLAUDE_CONFIG_DIR` in spec.env, else `<profile.home>/claude`.
+          let mut claude_home = if ph.length() > 0 { nodepath::join(sep, [ph, "claude"]) } else { "" }
+          for ei in 0..<spec.env.length() {
+            if spec.env[ei].0 == "CLAUDE_CONFIG_DIR" && spec.env[ei].1.length() > 0 {
+              claude_home = spec.env[ei].1
+              break
+            }
+          }
+          if claude_home.length() > 0 {
+            let real_fn = fn(p : String) -> Option[String] { Some(p) }
+            let empty_dir_fn = fn(_d : String) -> Option[Array[String]] { None }
+            match claude_transcript_at_with(claude_home, r, spec.cwd, sep, real_fn, is_file_fn, empty_dir_fn) {
+              Some(found) => {
+                let _ = claude_bring_transcript_with(claude_home, r, spec.cwd, found, sep, real_fn, mkdir_p_fn, link_dir_fn)
+              }
+              None => return Err("no Claude transcript " + r)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
     station_drivers::RuntimeKind::Devin => {
       if ph.length() > 0 {
         let dhome = nodepath::join(sep, [ph, "devin"])
@@ -1383,6 +1408,50 @@ pub fn prepare_runtime_prespawn_files(
       sep,
       warn_fn,
     )
+  }
+  if kind is station_drivers::RuntimeKind::Claude {
+    match resume {
+      Some(r) if r.length() > 0 => {
+        let mut claude_home = if profile.home.trim().length() > 0 {
+          nodepath::join(sep, [profile.home.trim(), "claude"])
+        } else {
+          ""
+        }
+        for ei in 0..<spec.env.length() {
+          if spec.env[ei].0 == "CLAUDE_CONFIG_DIR" && spec.env[ei].1.length() > 0 {
+            claude_home = spec.env[ei].1
+            break
+          }
+        }
+        if claude_home.length() > 0 {
+          let real_fn = fn(p : String) -> Option[String] {
+            match station_sys::realpath(p) {
+              Some(rp) => Some(rp)
+              None => Some(p)
+            }
+          }
+          let is_file_os = fn(p : String) -> Bool { stat_raw_has_type(station_sys::stat_raw(p), "file") }
+          let read_dir_os = fn(d : String) -> Option[Array[String]] { station_sys::read_dir(d) }
+          match claude_transcript_at_with(claude_home, r, spec.cwd, sep, real_fn, is_file_os, read_dir_os) {
+            Some(found) => {
+              let _ = claude_bring_transcript_with(
+                claude_home,
+                r,
+                spec.cwd,
+                found,
+                sep,
+                real_fn,
+                fn(d : String) -> Bool { station_sys::mkdir_p(d) },
+                fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=false) },
+              )
+            }
+            None => return Err("no Claude transcript " + r)
+          }
+        }
+      }
+      _ => ()
+    }
+    return Ok(())
   }
   prepare_runtime_prespawn_files_with(
     kind,
@@ -2732,6 +2801,7 @@ pub fn resolve_session_launch_policy(
   verified_legacy_ws~ : Option[String] = None,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
+  now_ms~ : Int64 = 0L,
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
@@ -2746,6 +2816,7 @@ pub fn resolve_session_launch_policy(
     data_dir,
     sep,
     model=row.model,
+    now_ms=now_ms,
     discovered_models=discovered_models,
     allowed_models=allowed_models,
   ) {
@@ -2840,6 +2911,7 @@ fn format_enveloped_message_body(
     body_parts.push(prompt_text)
   }
   let att_lines : Array[String] = []
+  let pasted_lines : Array[String] = []
   let seen_att_paths : Map[String, Bool] = Map::new()
   for ji in 0..<att_jsons.length() {
     let raw_att = att_jsons[ji]
@@ -2866,11 +2938,23 @@ fn format_enveloped_message_body(
             Some(base_codec::Json::Num(v, _)) => v.to_int64()
             _ => 0L
           }
+          if is_pasted_text_attachment_name(aname) {
+            pasted_lines.push("- " + apath)
+          }
           att_lines.push("- " + apath + " (" + aname + ", " + asize.to_string() + " bytes)")
         }
       }
       _ => ()
     }
+  }
+  if pasted_lines.length() > 0 {
+    let psb = StringBuilder::new()
+    psb.write_string("The user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:")
+    for pi in 0..<pasted_lines.length() {
+      psb.write_string("\n")
+      psb.write_string(pasted_lines[pi])
+    }
+    body_parts.push(psb.to_string())
   }
   if att_lines.length() > 0 {
     let sb = StringBuilder::new()

@@ -1,0 +1,681 @@
+// Wave A-3a: Pure-Pion 1:1 helpers for `node.open` (P0-2 Claude transcriptAt/bringTranscript,
+// P0-3 runOn/acquireRunOn account & runtime rotation + maxConcurrentSessions, P1-4 params/metadata,
+// P1-5 toolsHeard/toolsUnheard, P1-6 limitAfter).
+// Zero C FFI dependencies so every path is unit-tested via `pionc test`.
+
+import "base_codec"
+import "nodepath"
+import "station_drivers"
+import "station_sessions"
+import "station_whole"
+
+// ---------------------------------------------------------------------------
+// P0-2: Claude `claudeProject` / `transcriptAt` / `bringTranscript`
+// ---------------------------------------------------------------------------
+
+/// 1:1 with `station/src/read/transcript.ts:62` `claudeProject(cwd)`:
+/// replaces every character outside `[A-Za-z0-9-]` with `-`.
+pub fn claude_project_slug_for_cwd(cwd : String) -> Option[String] {
+  let trimmed = cwd.trim()
+  if trimmed.length() == 0 {
+    return None
+  }
+  let b = trimmed.to_bytes()
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45
+    out[i] = if ok { b[i] } else { 45 as Byte }
+  }
+  Some(out.to_string())
+}
+
+/// 1:1 with `station/src/agents/claude.ts:111-127` `transcriptAt(home, sessionId, cwd)`:
+/// looks in `projects/<project(realpath(cwd))>/<sid>.jsonl`, then `projects/<project(cwd)>/<sid>.jsonl`,
+/// then scans every subdirectory of `<home>/projects/`.
+pub fn claude_transcript_at_with(
+  claude_home : String,
+  session_id : String,
+  cwd : String,
+  sep : String,
+  realpath_fn : (String) -> Option[String],
+  is_file_fn : (String) -> Bool,
+  read_dir_fn : (String) -> Option[Array[String]],
+) -> Option[String] {
+  if claude_home.length() == 0 || session_id.length() == 0 {
+    return None
+  }
+  let projects_dir = nodepath::join(sep, [claude_home, "projects"])
+  let real_cwd = match realpath_fn(cwd) {
+    Some(r) if r.length() > 0 => r
+    _ => cwd
+  }
+  let checked : Map[String, Bool] = Map::new()
+  let cands = [claude_project_slug_for_cwd(real_cwd), claude_project_slug_for_cwd(cwd)]
+  for i in 0..<cands.length() {
+    match cands[i] {
+      Some(proj) if !checked.contains(proj) => {
+        checked.set(proj, true)
+        let here = nodepath::join(sep, [projects_dir, proj, session_id + ".jsonl"])
+        if is_file_fn(here) {
+          return Some(here)
+        }
+      }
+      _ => ()
+    }
+  }
+  match read_dir_fn(projects_dir) {
+    Some(dirs) => {
+      for di in 0..<dirs.length() {
+        let d = dirs[di]
+        if checked.contains(d) {
+          continue
+        }
+        let path = nodepath::join(sep, [projects_dir, d, session_id + ".jsonl"])
+        if is_file_fn(path) {
+          return Some(path)
+        }
+      }
+    }
+    None => ()
+  }
+  None
+}
+
+/// 1:1 with `station/src/agents/claude.ts:136-148` `bringTranscript(home, sessionId, cwd, found)`:
+/// links a transcript found in another project directory into `cwd`'s project directory so `--resume` finds it.
+pub fn claude_bring_transcript_with(
+  claude_home : String,
+  session_id : String,
+  cwd : String,
+  found : String,
+  sep : String,
+  realpath_fn : (String) -> Option[String],
+  mkdir_p_fn : (String) -> Bool,
+  link_file_fn : (String, String) -> Bool,
+) -> Bool {
+  let real_cwd = match realpath_fn(cwd) {
+    Some(r) if r.length() > 0 => r
+    _ => cwd
+  }
+  let proj = match claude_project_slug_for_cwd(real_cwd) {
+    Some(p) => p
+    None => return false
+  }
+  let dir = nodepath::join(sep, [claude_home, "projects", proj])
+  let here = nodepath::join(sep, [dir, session_id + ".jsonl"])
+  if here == found {
+    return true
+  }
+  let _ = mkdir_p_fn(dir)
+  link_file_fn(found, here)
+}
+
+// ---------------------------------------------------------------------------
+// P0-3: `runOn` / `acquireRunOn` account & runtime rotation + `maxConcurrentSessions`
+// ---------------------------------------------------------------------------
+
+pub struct RunOnSelection {
+  pub profile : station_drivers::Profile
+  pub runtime : String
+  pub rotated_profile : Bool
+  pub rotated_runtime : Bool
+}
+
+fn is_billed_per_use_profile(p : station_drivers::Profile) -> Bool {
+  match p.access_kind {
+    station_drivers::AccessKind::AnthropicApi
+    | station_drivers::AccessKind::Env
+    | station_drivers::AccessKind::ApiProvider => true
+    _ => false
+  }
+}
+
+fn profile_offers_runtime(p : station_drivers::Profile, rt_str : String) -> Bool {
+  let offered = station_drivers::profile_runtimes(p)
+  for i in 0..<offered.length() {
+    if station_drivers::runtime_kind_to_str(offered[i]) == rt_str {
+      return true
+    }
+  }
+  false
+}
+
+fn runtime_is_disabled(disabled : Array[String], rt_str : String) -> Bool {
+  for i in 0..<disabled.length() {
+    if disabled[i] == rt_str {
+      return true
+    }
+  }
+  false
+}
+
+/// 1:1 with `station/src/sessions/accounts.ts:578-706` `runOn` (+ `maxConcurrentSessions` + cross-runtime failover):
+/// - Respects `profile_pinned` (stays on pinned profile).
+/// - Skips `tools_out_of(profile_id, runtime)` unless pinned.
+/// - Enforces `maxConcurrentSessions` (`is_session_capped`) unless `force_cap || holding`.
+/// - Rotates to another usable uncapped profile of the same runtime when current is exhausted/broken/capped.
+/// - When `across == true` and no profile of the current runtime can run `row_model`, rotates across runtimes to
+///   another runtime's usable uncapped profile that serves `row_model`.
+pub fn select_run_on_profile(
+  profiles : Array[station_drivers::Profile],
+  row_runtime : String,
+  row_profile : String,
+  row_profile_pinned : Bool,
+  row_model : Option[String],
+  row_ws : Option[String],
+  home_ws : Option[String],
+  disabled_runtimes : Array[String],
+  health_by_profile : Map[String, station_drivers::ProfileHealth],
+  active_by_profile : Map[String, Int],
+  tools_out_of : (String, String) -> Bool,
+  holding : Bool,
+  across : Bool,
+  force_cap : Bool,
+  now_ms : Int64,
+) -> Result[RunOnSelection, String] {
+  if runtime_is_disabled(disabled_runtimes, row_runtime) {
+    return Err("runtime disabled: " + row_runtime)
+  }
+  let health_of = fn(pid : String) -> station_drivers::ProfileHealth {
+    match health_by_profile.get(pid) {
+      Some(h) => h
+      None => station_drivers::ProfileHealth::ok([])
+    }
+  }
+  let active_of = fn(pid : String) -> Int {
+    match active_by_profile.get(pid) {
+      Some(c) => c
+      None => 0
+    }
+  }
+  let is_capped = fn(p : station_drivers::Profile) -> Bool {
+    if is_billed_per_use_profile(p) {
+      return false
+    }
+    station_drivers::is_session_capped(p, p.max_concurrent_sessions, active_of(p.id))
+  }
+  let can_run = fn(p : station_drivers::Profile) -> Bool {
+    station_drivers::profile_usable(health_of(p.id), now_ms)
+  }
+  let signals = station_drivers::PoolSignals::{
+    now_ms: now_ms,
+    health_fn: health_of,
+    load_fn: active_of,
+    local_active_fn: active_of,
+    remote_active_fn: fn(_id : String) -> Int { 0 },
+    last_picked_fn: fn(_id : String) -> Int64 { 0L },
+    max_sessions_fn: fn(id : String) -> Option[Int] {
+      for i in 0..<profiles.length() {
+        if profiles[i].id == id {
+          return profiles[i].max_concurrent_sessions
+        }
+      }
+      None
+    },
+  }
+  let take_across = fn(only_paid : Bool) -> Option[RunOnSelection] {
+    if !across || row_profile_pinned {
+      return None
+    }
+    let model_s = match row_model {
+      Some(m) if m.trim().length() > 0 => m.trim()
+      _ => return None
+    }
+    let alt_cands : Array[(station_drivers::Profile, String)] = []
+    for i in 0..<profiles.length() {
+      let p = profiles[i]
+      if !p.enabled || !station_drivers::allowed_in(p, row_ws, home_ws) {
+        continue
+      }
+      if only_paid && is_billed_per_use_profile(p) {
+        continue
+      }
+      if !can_run(p) {
+        continue
+      }
+      if !force_cap && is_capped(p) {
+        continue
+      }
+      let rts = station_drivers::profile_runtimes(p)
+      for ri in 0..<rts.length() {
+        let rt_s = station_drivers::runtime_kind_to_str(rts[ri])
+        if rt_s == row_runtime || runtime_is_disabled(disabled_runtimes, rt_s) {
+          continue
+        }
+        if tools_out_of(p.id, rt_s) {
+          continue
+        }
+        if station_whole::profile_runs_model(p, rt_s, model_s) {
+          alt_cands.push((p, rt_s))
+          break
+        }
+      }
+    }
+    if alt_cands.length() == 0 {
+      return None
+    }
+    let alt_profs : Array[station_drivers::Profile] = []
+    for i in 0..<alt_cands.length() {
+      alt_profs.push(alt_cands[i].0)
+    }
+    match station_drivers::pick_profile(alt_profs, row_model, signals, false) {
+      Ok(chosen) => {
+        let mut chosen_rt = row_runtime
+        for i in 0..<alt_cands.length() {
+          if alt_cands[i].0.id == chosen.id {
+            chosen_rt = alt_cands[i].1
+            break
+          }
+        }
+        Some(RunOnSelection::{
+          profile: chosen,
+          runtime: chosen_rt,
+          rotated_profile: chosen.id != row_profile,
+          rotated_runtime: chosen_rt != row_runtime,
+        })
+      }
+      Err(_) => None
+    }
+  }
+
+  let all_rt : Array[station_drivers::Profile] = []
+  let ws_cands : Array[station_drivers::Profile] = []
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    if profile_offers_runtime(p, row_runtime) {
+      all_rt.push(p)
+      if p.enabled && station_drivers::allowed_in(p, row_ws, home_ws) {
+        ws_cands.push(p)
+      }
+    }
+  }
+  if ws_cands.length() == 0 {
+    match take_across(false) {
+      Some(moved) => return Ok(moved)
+      None => ()
+    }
+    if all_rt.length() > 0 {
+      return Err("no profile for runtime " + row_runtime + " is allowed in this workspace")
+    }
+    return Err("no profile runs " + row_runtime)
+  }
+  let reachable : Array[station_drivers::Profile] = []
+  if row_profile_pinned {
+    for i in 0..<ws_cands.length() {
+      reachable.push(ws_cands[i])
+    }
+  } else {
+    for i in 0..<ws_cands.length() {
+      if !tools_out_of(ws_cands[i].id, row_runtime) {
+        reachable.push(ws_cands[i])
+      }
+    }
+    if reachable.length() == 0 {
+      match take_across(false) {
+        Some(moved) => return Ok(moved)
+        None => ()
+      }
+    }
+  }
+  let candidates = if reachable.length() > 0 { reachable } else { ws_cands }
+  let mut current_opt : Option[station_drivers::Profile] = None
+  for i in 0..<candidates.length() {
+    if candidates[i].id == row_profile {
+      current_opt = Some(candidates[i])
+      break
+    }
+  }
+  let mut strict = false
+  match row_model {
+    Some(m) if m.trim().length() > 0 => {
+      for i in 0..<candidates.length() {
+        if station_whole::profile_runs_model(candidates[i], row_runtime, m.trim()) {
+          strict = true
+          break
+        }
+      }
+    }
+    _ => ()
+  }
+  let fits = fn(p : station_drivers::Profile) -> Bool {
+    if !strict {
+      return true
+    }
+    match row_model {
+      Some(m) if m.trim().length() > 0 => station_whole::profile_runs_model(p, row_runtime, m.trim())
+      _ => true
+    }
+  }
+  match current_opt {
+    Some(cur) if row_profile_pinned => {
+      return Ok(RunOnSelection::{
+        profile: cur,
+        runtime: row_runtime,
+        rotated_profile: false,
+        rotated_runtime: false,
+      })
+    }
+    Some(cur) if can_run(cur) && fits(cur) => {
+      if !force_cap && !holding && is_capped(cur) {
+        let uncapped_paid : Array[station_drivers::Profile] = []
+        for i in 0..<candidates.length() {
+          let p = candidates[i]
+          if p.id != cur.id && fits(p) && can_run(p) && !is_billed_per_use_profile(p) && !is_capped(p) {
+            uncapped_paid.push(p)
+          }
+        }
+        if uncapped_paid.length() > 0 {
+          match station_drivers::pick_profile(uncapped_paid, row_model, signals, false) {
+            Ok(chosen) => return Ok(RunOnSelection::{
+              profile: chosen,
+              runtime: row_runtime,
+              rotated_profile: chosen.id != row_profile,
+              rotated_runtime: false,
+            })
+            Err(_) => ()
+          }
+        }
+        match take_across(true) {
+          Some(moved) => return Ok(moved)
+          None => ()
+        }
+        let cap_v = match cur.max_concurrent_sessions { Some(c) => c, None => 1 }
+        return Err("account session cap reached: " + cur.id + " (" + active_of(cur.id).to_string() + "/" + cap_v.to_string() + ")")
+      }
+      return Ok(RunOnSelection::{
+        profile: cur,
+        runtime: row_runtime,
+        rotated_profile: false,
+        rotated_runtime: false,
+      })
+    }
+    _ => ()
+  }
+  // Current is unusable, missing, or doesn't serve model: pick best standing among candidates.
+  let standing = fn(p : station_drivers::Profile) -> Int {
+    if can_run(p) {
+      2
+    } else if station_drivers::signs_in(health_of(p.id)) {
+      1
+    } else {
+      0
+    }
+  }
+  let fit_cands : Array[station_drivers::Profile] = []
+  let mut best = 0
+  for i in 0..<candidates.length() {
+    if fits(candidates[i]) {
+      let st = standing(candidates[i])
+      if fit_cands.length() == 0 || st > best {
+        best = st
+      }
+      fit_cands.push(candidates[i])
+    }
+  }
+  if best < 2 {
+    match take_across(false) {
+      Some(moved) => return Ok(moved)
+      None => ()
+    }
+  }
+  match current_opt {
+    Some(cur) if fits(cur) && standing(cur) >= best && (best < 2 || force_cap || holding || !is_capped(cur)) => {
+      return Ok(RunOnSelection::{
+        profile: cur,
+        runtime: row_runtime,
+        rotated_profile: false,
+        rotated_runtime: false,
+      })
+    }
+    _ => ()
+  }
+  let among : Array[station_drivers::Profile] = []
+  let source = if fit_cands.length() > 0 { fit_cands } else { candidates }
+  for i in 0..<source.length() {
+    if standing(source[i]) == best {
+      among.push(source[i])
+    }
+  }
+  if best == 2 && !row_profile_pinned && !force_cap {
+    let uncapped_among : Array[station_drivers::Profile] = []
+    let mut any_paid = false
+    let mut all_paid_capped = true
+    for i in 0..<among.length() {
+      let p = among[i]
+      if !is_billed_per_use_profile(p) {
+        any_paid = true
+        if !is_capped(p) {
+          all_paid_capped = false
+          uncapped_among.push(p)
+        }
+      } else {
+        uncapped_among.push(p)
+      }
+    }
+    if any_paid && all_paid_capped {
+      match take_across(true) {
+        Some(moved) => return Ok(moved)
+        None => ()
+      }
+      let first = among[0]
+      let cap_v = match first.max_concurrent_sessions { Some(c) => c, None => 1 }
+      return Err("account session cap reached: " + first.id + " (" + active_of(first.id).to_string() + "/" + cap_v.to_string() + ")")
+    }
+    if uncapped_among.length() > 0 {
+      match station_drivers::pick_profile(uncapped_among, row_model, signals, false) {
+        Ok(chosen) => return Ok(RunOnSelection::{
+          profile: chosen,
+          runtime: row_runtime,
+          rotated_profile: chosen.id != row_profile,
+          rotated_runtime: false,
+        })
+        Err(_) => ()
+      }
+    }
+  }
+  match station_drivers::pick_profile(among, row_model, signals, false) {
+    Ok(chosen) => Ok(RunOnSelection::{
+      profile: chosen,
+      runtime: row_runtime,
+      rotated_profile: chosen.id != row_profile,
+      rotated_runtime: false,
+    })
+    Err(_) => Err("no profile runs " + row_runtime)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P1-4: Model spelling, `CLAUDE_CODE_TMPDIR`, preset instructions, `node.open` JSON
+// ---------------------------------------------------------------------------
+
+/// 1:1 with `station/src/sessions/config.ts` `profile.spelling(model)`:
+/// returns the model name as spelled in `profile.models` (e.g. `openai/gpt-6-astra` on a router).
+pub fn profile_model_spelling(profile : station_drivers::Profile, model : String) -> String {
+  let trimmed = model.trim()
+  if trimmed.length() == 0 {
+    return trimmed
+  }
+  for i in 0..<profile.models.length() {
+    if station_sessions::same_model(profile.models[i], trimmed) {
+      return profile.models[i]
+    }
+  }
+  trimmed
+}
+
+/// 1:1 with `station/src/sessions/actor.ts:828` `sessionTmpDir`:
+/// when `row_cwd` is `None` and `basename(workspace) == "workspace"`, returns `<dirname(workspace)>/tmp`.
+pub fn session_tmp_dir_opt(row_cwd : Option[String], row_workspace : String, sep : String) -> Option[String] {
+  match row_cwd {
+    Some(c) if c.trim().length() > 0 => return None
+    _ => ()
+  }
+  if nodepath::basename(sep, row_workspace) != "workspace" {
+    return None
+  }
+  let parent = nodepath::dirname(sep, row_workspace)
+  if parent.length() == 0 || parent == row_workspace {
+    return None
+  }
+  Some(nodepath::join(sep, [parent, "tmp"]))
+}
+
+/// Read preset instructions from `<workspace>/.stillfail-preset.json` if present (1:1 with `presets.ts`).
+pub fn read_preset_instructions_with(
+  row_cwd : Option[String],
+  workspace : String,
+  sep : String,
+  read_file_fn : (String) -> Option[String],
+) -> String {
+  match row_cwd {
+    Some(c) if c.trim().length() > 0 => return ""
+    _ => ()
+  }
+  let pfile = nodepath::join(sep, [workspace, ".stillfail-preset.json"])
+  let raw = match read_file_fn(pfile) {
+    Some(s) if s.trim().length() > 0 => s
+    _ => return ""
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let instr = sh_json_str(j, "instructions").trim()
+      if instr.length() == 0 {
+        return ""
+      }
+      let name = sh_json_str(j, "name").trim()
+      if name.length() > 0 {
+        "\n\n<preset name=\"" + station_drivers::escape_attr(name) + "\">\n" + instr + "\n</preset>"
+      } else {
+        "\n\n<preset>\n" + instr + "\n</preset>"
+      }
+    }
+    _ => ""
+  }
+}
+
+/// Canonical `node.open` reply object (1:1 with `station/src/sessions/mb-actor.ts:1175` + `actor.ts:561`).
+pub fn build_open_result_json(
+  handle : Int,
+  generation : Int,
+  runtime : String,
+  profile_id : String,
+  model : Option[String],
+  effort : Option[String],
+  afresh : Option[String] = None,
+  resume_lost : Bool = false,
+  read_back_told : Bool = false,
+  stopped_note : Option[String] = None,
+) -> base_codec::Json {
+  let model_j = match model {
+    Some(m) if m.trim().length() > 0 => base_codec::json_str(m.trim())
+    _ => base_codec::json_null()
+  }
+  let effort_j = match effort {
+    Some(e) if e.trim().length() > 0 => base_codec::json_str(e.trim())
+    _ => base_codec::json_null()
+  }
+  let identity = base_codec::json_obj([
+    ("runtime", base_codec::json_str(runtime)),
+    ("model", model_j),
+    ("effort", effort_j),
+  ])
+  let profile_j = if profile_id.length() > 0 {
+    base_codec::json_str(profile_id)
+  } else {
+    base_codec::json_null()
+  }
+  let afresh_j = match afresh {
+    Some(a) if a.length() > 0 => base_codec::json_str(a)
+    _ => base_codec::json_null()
+  }
+  let stopped_j = match stopped_note {
+    Some(s) if s.length() > 0 => base_codec::json_str(s)
+    _ => base_codec::json_null()
+  }
+  base_codec::json_obj([
+    ("handle", base_codec::json_int(handle)),
+    ("generation", base_codec::json_int(generation)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("profile", profile_j),
+    ("identity", identity),
+    ("afresh", afresh_j),
+    ("resumeLost", base_codec::json_bool(resume_lost)),
+    ("readBackTold", base_codec::json_bool(read_back_told)),
+    ("stoppedNote", stopped_j),
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// P1-5: `node.toolsUnheard` pure state transition (1:1 with `mb-actor.ts:1190-1205`)
+// ---------------------------------------------------------------------------
+
+pub struct HandleToolsTrack {
+  pub runtime : String
+  pub heard_at_open : Int
+  pub mut nudge_heard : Option[Int]
+}
+
+/// Evaluates `node.toolsUnheard(handle, nudged)` against the current MCP heard count `cur`.
+/// Returns `Some(reason)` when the process lost tools, or `None` (JSON `null`) otherwise.
+pub fn eval_tools_unheard(
+  track : HandleToolsTrack,
+  cur_heard : Int,
+  nudged : Bool,
+) -> Option[String] {
+  if track.runtime != "codex" && cur_heard == track.heard_at_open {
+    return Some("its process never reached the station's tools")
+  }
+  if nudged {
+    match track.nudge_heard {
+      Some(prev) if cur_heard == prev => {
+        track.nudge_heard = None
+        return Some("its process made no tool requests even after being nudged")
+      }
+      _ => ()
+    }
+  }
+  track.nudge_heard = Some(cur_heard)
+  None
+}
+
+// ---------------------------------------------------------------------------
+// P1-6: `node.limitAfter` pure quota evaluation (1:1 with `accounts.ts:197`)
+// ---------------------------------------------------------------------------
+
+/// Inspects a profile's stored quota JSON after a failure whose message did not name a limit:
+/// returns `Some(Some(model))` for a model-specific exhausted window, `Some(None)` for an account-level
+/// exhausted window, or `None` when no window is exhausted at `now_ms`.
+pub fn eval_limit_after_quota(
+  quota_opt : Option[station_drivers::ProfileQuota],
+  model : Option[String],
+  now_ms : Int64,
+) -> Option[Option[String]] {
+  let q = match quota_opt {
+    Some(v) => v
+    None => return None
+  }
+  if station_drivers::quota_has_headroom(Some(q), now_ms) {
+    return None
+  }
+  // Check whether a specific model window is exhausted.
+  match model {
+    Some(m) if m.trim().length() > 0 => {
+      let mscope = station_drivers::agy_scope_for_model(m.trim())
+      for i in 0..<q.windows.length() {
+        let w = q.windows[i]
+        let expired = match w.resets_at {
+          Some(r) => r <= now_ms
+          None => false
+        }
+        if !expired && w.used_percent >= 100 {
+          if w.label == m.trim() || (mscope.length() > 0 && w.label == mscope) {
+            return Some(Some(m.trim()))
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  Some(None)
+}

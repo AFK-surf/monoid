@@ -2997,16 +2997,7 @@ pub fn dispatch_extra_call_op(
     }
     let card_json = match card_opt {
       Some(cj) => cj
-      None => return None
-    }
-    // Narrow strictly to `mcpServer` confirmation cards so ordinary agent cards are never
-    // half-closed without `card_choices` / `turns` updates (non-mcpServer cards fall through).
-    let ask_id = match base_codec::json_get(card_json, "mcpServer") {
-      Some(ms) => match base_codec::json_get(ms, "ask") {
-        Some(base_codec::Json::Str(aid)) if aid.length() > 0 => aid
-        _ => return None
-      }
-      None => return None
+      None => return Some(Err(station_api::ApiError::new(400, "entry has no card")))
     }
     // Strict options-card validation (1:1 with Node `store.ts` `closeCard`):
     // `card.type === "options"` and `option` must match an option with `action === "close"`.
@@ -3037,13 +3028,25 @@ pub fn dispatch_extra_call_op(
     if !opt_valid {
       return Some(Err(station_api::ApiError::new(400, "invalid option for this card")))
     }
-    if !req.viewer.manages_station() {
-      return Some(Err(station_api::ApiError::new(403, "Only workspace owners or admins can approve MCP server changes.")))
+    let mcp_ask_opt : Option[String] = match base_codec::json_get(card_json, "mcpServer") {
+      Some(ms) => match base_codec::json_get(ms, "ask") {
+        Some(base_codec::Json::Str(aid)) if aid.length() > 0 => Some(aid)
+        _ => None
+      }
+      None => None
     }
-    // 1:1 with Node `marks.ts:174-179`: check `may_decide` BEFORE `close_card_atomic` so rejected
-    // (unauthorized, cross-workspace, stale-after-restart, or replayed) clicks NEVER close the card in DB!
-    match agents.mcp_asks.may_decide(req.viewer.role, Some(req.viewer.workspace), ask_id, tid.to_int(), entry_ts) {
-      Some(why) => return Some(Err(station_api::ApiError::new(403, why)))
+    match mcp_ask_opt {
+      Some(ask_id) => {
+        if !req.viewer.manages_station() {
+          return Some(Err(station_api::ApiError::new(403, "Only workspace owners or admins can approve MCP server changes.")))
+        }
+        // 1:1 with Node `marks.ts:174-179`: check `may_decide` BEFORE `close_card_atomic` so rejected
+        // (unauthorized, cross-workspace, stale-after-restart, or replayed) clicks NEVER close the card in DB!
+        match agents.mcp_asks.may_decide(req.viewer.role, Some(req.viewer.workspace), ask_id, tid.to_int(), entry_ts) {
+          Some(why) => return Some(Err(station_api::ApiError::new(403, why)))
+          None => ()
+        }
+      }
       None => ()
     }
     let changed_sess_opt = match (port.close_card_atomic)(tid, entry_n, req.viewer.email, option, now_ms) {
@@ -3051,54 +3054,59 @@ pub fn dispatch_extra_call_op(
       Ok((true, cs)) => cs
       Err(e) => return Some(Err(e))
     }
-    let deliver_notice = fn(sess : String, notice : String) -> Unit {
-      match hooks.on_mcp_card_notify {
-        Some(cb) => cb(sess, notice)
-        None => match hooks.on_vault_decision_notify {
-          Some(vcb) => vcb(sess, notice)
-          None => ()
-        }
-      }
-    }
-    let cur_cfg = parse_managed_mcp_entries(read_config_raw(cfg_opt))
-    match agents.mcp_asks.choose(req.viewer.email, ask_id, option, tid.to_int(), entry_ts, cur_cfg) {
-      station_tools::McpChoiceOutcome::Ignored => ()
-      station_tools::McpChoiceOutcome::Declined(sess, notice) => deliver_notice(sess, notice)
-      station_tools::McpChoiceOutcome::ApplyFailed(sess, notice) => deliver_notice(sess, notice)
-      station_tools::McpChoiceOutcome::ApprovedReload(sess, name_opt, notice) => {
-        match hooks.on_mcp_reload {
-          Some(f) => f(name_opt)
-          None => ()
-        }
-        hooks_notify_overview(hooks, "mcpServers")
-        deliver_notice(sess, notice)
-      }
-      station_tools::McpChoiceOutcome::ApprovedPatch(sess, next_entries, notice) => {
-        match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
-          if next_entries.length() == 0 {
-            Ok(json_obj_set(raw, "mcpServers", None))
-          } else {
-            let fields : Array[(String, base_codec::Json)] = []
-            for i in 0..<next_entries.length() {
-              fields.push((next_entries[i].0, station_tools::server_config_to_json(next_entries[i].1)))
+    match mcp_ask_opt {
+      Some(ask_id) => {
+        let deliver_notice = fn(sess : String, notice : String) -> Unit {
+          match hooks.on_mcp_card_notify {
+            Some(cb) => cb(sess, notice)
+            None => match hooks.on_vault_decision_notify {
+              Some(vcb) => vcb(sess, notice)
+              None => ()
             }
-            Ok(json_obj_set(raw, "mcpServers", Some(base_codec::json_obj(fields))))
           }
-        }) {
-          Ok(_) => {
-            match hooks.on_mcp_sync {
-              Some(sf) => sf()
-              None => match hooks.on_mcp_reload {
-                Some(rf) => rf(None)
-                None => ()
-              }
+        }
+        let cur_cfg = parse_managed_mcp_entries(read_config_raw(cfg_opt))
+        match agents.mcp_asks.choose(req.viewer.email, ask_id, option, tid.to_int(), entry_ts, cur_cfg) {
+          station_tools::McpChoiceOutcome::Ignored => ()
+          station_tools::McpChoiceOutcome::Declined(sess, notice) => deliver_notice(sess, notice)
+          station_tools::McpChoiceOutcome::ApplyFailed(sess, notice) => deliver_notice(sess, notice)
+          station_tools::McpChoiceOutcome::ApprovedReload(sess, name_opt, notice) => {
+            match hooks.on_mcp_reload {
+              Some(f) => f(name_opt)
+              None => ()
             }
             hooks_notify_overview(hooks, "mcpServers")
             deliver_notice(sess, notice)
           }
-          Err(e) => deliver_notice(sess, "applying approved MCP server change failed: " + e.message)
+          station_tools::McpChoiceOutcome::ApprovedPatch(sess, next_entries, notice) => {
+            match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+              if next_entries.length() == 0 {
+                Ok(json_obj_set(raw, "mcpServers", None))
+              } else {
+                let fields : Array[(String, base_codec::Json)] = []
+                for i in 0..<next_entries.length() {
+                  fields.push((next_entries[i].0, station_tools::server_config_to_json(next_entries[i].1)))
+                }
+                Ok(json_obj_set(raw, "mcpServers", Some(base_codec::json_obj(fields))))
+              }
+            }) {
+              Ok(_) => {
+                match hooks.on_mcp_sync {
+                  Some(sf) => sf()
+                  None => match hooks.on_mcp_reload {
+                    Some(rf) => rf(None)
+                    None => ()
+                  }
+                }
+                hooks_notify_overview(hooks, "mcpServers")
+                deliver_notice(sess, notice)
+              }
+              Err(e) => deliver_notice(sess, "applying approved MCP server change failed: " + e.message)
+            }
+          }
         }
       }
+      None => ()
     }
     match changed_sess_opt {
       Some(skey) => {

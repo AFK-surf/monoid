@@ -1,0 +1,82 @@
+// Wave A-3a pure-Pion regression tests for `station_whole`:
+// - P1-6: Ordinary agent `options` card with `action: "close"` via `marks.thread.closed-card`
+//   (must close without 404, without requiring owner/admin or `mcpServer`, and without waking the agent).
+
+import "base_codec"
+import "station_api"
+
+fn wa3a_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("wa3a_test failed: " + msg)
+  }
+}
+
+test "wa3a P1-6: marks.thread.closed-card closes ordinary agent options card with action=close (no 404)" {
+  let (_, _, api, _, _, hooks, port) = make_mem_whole_api_fixture_full()
+  let member = make_test_viewer("lin@example.com", "u-lin", "ws-main", true, "member")
+  let closed_calls : Array[(Int64, Int64, String, String)] = []
+  let card_json = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("assignee", base_codec::json_str("lin@example.com")),
+    (
+      "options",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("label", base_codec::json_str("Skip")),
+          ("action", base_codec::json_str("close")),
+        ]),
+        base_codec::json_obj([
+          ("label", base_codec::json_str("Deploy")),
+          ("action", base_codec::json_str("reply")),
+        ]),
+      ]),
+    ),
+  ])
+  port.get_entry_card = fn(tid : Int64, n : Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError] {
+    if tid == 10L && n == 7L {
+      Ok(Some(("1700000000.000001", Some(card_json))))
+    } else {
+      Ok(None)
+    }
+  }
+  port.close_card_atomic = fn(
+    tid : Int64,
+    n : Int64,
+    viewer : String,
+    opt : String,
+    _now : Int64,
+  ) -> Result[(Bool, Option[String]), station_api::ApiError] {
+    closed_calls.push((tid, n, viewer, opt))
+    Ok((true, Some("chat:c-a3a-1")))
+  }
+  hooks.read_only_handover_cell[0] = false
+  match (api.admin.host.call)(
+    "marks.thread.closed-card",
+    make_test_api_req_as("PUT", "/threads/10/closed-card", member),
+    ["10"],
+    base_codec::json_obj([
+      ("n", base_codec::json_int(7)),
+      ("option", base_codec::json_str("Skip")),
+    ]),
+  ) {
+    Ok(body) => {
+      wa3a_assert(closed_calls.length() == 1, "close_card_atomic must be called once")
+      wa3a_assert(closed_calls[0].0 == 10L && closed_calls[0].1 == 7L, "thread and n match")
+      wa3a_assert(closed_calls[0].2 == "lin@example.com" && closed_calls[0].3 == "Skip", "viewer and option match")
+      match base_codec::json_get(body, "closedCard") {
+        Some(cc) => {
+          wa3a_assert(
+            match base_codec::json_get(cc, "thread") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == 10L, _ => false },
+            "closedCard.thread == 10",
+          )
+          wa3a_assert(
+            match base_codec::json_get(cc, "n") { Some(base_codec::Json::Num(v, _)) => v.to_int64() == 7L, _ => false },
+            "closedCard.n == 7",
+          )
+        }
+        None => panic("expected closedCard in response body")
+      }
+    }
+    Err(e) => panic("expected 200 OK for ordinary options action=close card, got error " + e.status.to_string() + ": " + e.message)
+  }
+}

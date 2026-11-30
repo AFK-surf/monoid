@@ -130,6 +130,11 @@ pub fn open_options_with_deps(
   model_context : Option[Int] = None,
   model_output : Option[Int] = None,
   stub_dir_override : Option[String] = None,
+  context : Option[Int] = None,
+  fast : Option[Bool] = None,
+  tui : Bool = false,
+  speed : Option[String] = None,
+  tmp_dir : Option[String] = None,
 ) -> station_drivers::OpenOptions {
   let sep = if os == "win32" { "\\" } else { "/" }
   let base = station_drivers::OpenOptions::new(
@@ -155,13 +160,13 @@ pub fn open_options_with_deps(
     resume: resume,
     model: model,
     effort: effort,
-    speed: base.speed,
-    context: base.context,
-    fast: base.fast,
-    tui: base.tui,
+    speed: speed,
+    context: context,
+    fast: fast,
+    tui: tui,
     instructions: instructions,
     skills: skills,
-    tmp_dir: base.tmp_dir,
+    tmp_dir: tmp_dir,
     mcp_token: base.mcp_token,
     mcp_url: base.mcp_url,
     route: base.route,
@@ -216,6 +221,11 @@ pub fn os_open_options(
   model_context : Option[Int] = None,
   model_output : Option[Int] = None,
   node_exec_override : Option[String] = None,
+  context : Option[Int] = None,
+  fast : Option[Bool] = None,
+  tui : Bool = false,
+  speed : Option[String] = None,
+  tmp_dir : Option[String] = None,
 ) -> station_drivers::OpenOptions {
   let node_env = match node_exec_override {
     Some(p) => Some(p)
@@ -258,6 +268,11 @@ pub fn os_open_options(
     model_context=model_context,
     model_output=model_output,
     stub_dir_override=priv_stub,
+    context=context,
+    fast=fast,
+    tui=tui,
+    speed=speed,
+    tmp_dir=tmp_dir,
   )
 }
 

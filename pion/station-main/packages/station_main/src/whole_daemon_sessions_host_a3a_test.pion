@@ -1,0 +1,369 @@
+// Wave A-3a regression tests for `station_main` (`whole_daemon_sessions_host.pion`,
+// `whole_daemon_sessions_delivery.pion`, `whole_daemon_sessions_runon.pion`, `whole_daemon_runner.pion`):
+// Covers all 6 items (P0-1..P1-6) using strictly fictional test data (`lin@example.com`, `alice@example.com`).
+
+import "base_codec"
+import "station_drivers"
+import "station_sessions_host"
+import "station_store"
+
+fn a3a_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("a3a_test failed: " + msg)
+  }
+}
+
+// ── P0-1: `node.pendingAndFormat` 1:1 with Node `formatDelivery` / `formatInbound` / `messageForAgent` ──
+
+test "wa3a P0-1: format_enveloped_message_body includes pasted-text notice for pasted-text-<uuid>.txt" {
+  let att = base_codec::json_stringify(
+    base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("pasted-text-12345678-1234-1234-1234-123456789abc.txt")),
+        ("path", base_codec::json_str("/data/uploads/pasted-text-12345678-1234-1234-1234-123456789abc.txt")),
+        ("size", base_codec::json_int(420)),
+      ]),
+    ]),
+  )
+  let body = format_enveloped_message_body("check this", [att], [], "CHAT/1.0")
+  a3a_assert(
+    body.contains("The user pasted text into the composer; its full contents are in these text attachments."),
+    "pasted-text attachment must include composer pasted-text notice",
+  )
+}
+
+test "wa3a P0-1: format_inbound_delivery renders quotes, attachments, deferred_files, names, before, card-state, new-thread hint, and widgets" {
+  let item = DeliveryInboundItem::{
+    thread: 10L,
+    n: 3L,
+    surface: "stillfail",
+    connect: "chat",
+    channel: "CHAT",
+    thread_ts: "1700000000.000001",
+    ts: "1700000005.123000",
+    created_at: 1700000005123L,
+    author_kind: "person",
+    author: "lin@example.com",
+    text: "Please check this screenshot",
+    client: Some("desktop"),
+    apart: false,
+    attachments: [
+      DeliveryAttachment::{
+        name: "quoted.png",
+        path: "/data/uploads/quoted.png",
+        size: 1024L,
+      },
+      DeliveryAttachment::{
+        name: "shot.png",
+        path: "/data/uploads/shot.png",
+        size: 2048L,
+      },
+    ],
+    quotes: [
+      DeliveryQuote::{
+        role: "agent",
+        author: "chat:c-1",
+        ts: Some("1700000001.000001"),
+        file: Some("quoted.png"),
+        text: "Earlier line 1\nEarlier line 2",
+        comment: "Look closely",
+      },
+    ],
+    deferred: [("f-99", "big.zip", 60000000L)],
+    post_after_ts: Some("1700000006.000001"),
+    card_change: Some(DeliveryCardChange::{
+      ended_author: "chat:c-1",
+      ended_ts: "1700000002.000001",
+      current_ts: Some("1700000008.000001"),
+      special: delivery_card_special_hint(
+        base_codec::json_obj([("vault", base_codec::json_obj([("request", base_codec::json_str("vr-1"))]))]),
+      ),
+    }),
+    letter_title: None,
+  }
+  let new_threads : Map[Int64, Bool] = Map::new()
+  new_threads.set(10L, true)
+  let names : Map[String, String] = Map::new()
+  names.set("lin@example.com", "Lin")
+  let out = format_inbound_delivery([item], new_threads, names, Map::new(), "chat:c-1")
+  a3a_assert(out.contains("Thread CHAT/1700000000.000001 had messages before you were brought in"), "new thread hint")
+  a3a_assert(out.contains("via=\"web\" connect=\"chat\""), "via and connect")
+  a3a_assert(out.contains("sent_at=\"2023-11-14T22:13:25.123Z\""), "sent_at ISO UTC")
+  a3a_assert(out.contains("from=\"Lin (lin@example.com)\""), "display name + author")
+  a3a_assert(out.contains("client=\"desktop\""), "client attr")
+  a3a_assert(out.contains("before=\"1700000006.000001\""), "before attr")
+  a3a_assert(out.contains("[Quote] From your own earlier message 1700000001.000001 in this conversation, its file /data/uploads/quoted.png (sent with that message, not again):"), "quote header with file dedup")
+  a3a_assert(out.contains("> Earlier line 1\n> Earlier line 2\nTheir comment on it: Look closely"), "blockquote + comment")
+  a3a_assert(out.contains("Attached files:\n- /data/uploads/shot.png (shot.png, 2048 bytes)"), "non-quoted attachment listed")
+  a3a_assert(!out.contains("- /data/uploads/quoted.png"), "quoted file deduped from Attached files")
+  a3a_assert(out.contains("Unfetched files (call chat_history with to=\"CHAT/1700000000.000001\" and fetch=[\"<id>\"] to download what you need):\n- id=f-99 (big.zip, 60000000 bytes, over 50 MB limit)"), "deferred_files + 50MB note")
+  a3a_assert(out.contains("<card-state thread=\"CHAT/1700000000.000001\" ts=\"1700000002.000001\">Your card is no longer pending after this message."), "card-state tag")
+  a3a_assert(out.contains("Use secret_reask {request: \"vr-1\"} if the request is still needed."), "vault special reask hint")
+  let wtxt = format_widget_models([
+    DeliveryWidgetModel::{
+      path: "/w/chart.mbui",
+      name: "chart.mbui",
+      model: "{\"selected\":\"B\"}",
+      thread_addr: Some("CHAT/1700000000.000001"),
+    },
+  ])
+  a3a_assert(wtxt.contains("- chart.mbui in CHAT/1700000000.000001: {\"selected\":\"B\"}"), "widget model formatting")
+}
+
+// ── P0-2: Claude `transcriptAt` / `bringTranscript` / `resumeLost` fallback ──
+
+test "wa3a P0-2: Claude prepare_runtime_prespawn_files_with detects missing transcript for resume fallback" {
+  let prof = station_drivers::Profile::default("p-claude", Some(station_drivers::RuntimeKind::Claude), "/data/homes/p-claude")
+  let spec = station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Claude,
+    program: "claude",
+    args: ["-p", "--resume", "sid-missing-1"],
+    env: [],
+    cwd: "/data/sessions/chat/c-1/workspace",
+    bridge_script: None,
+    mcp_config_json: None,
+    settings_json: None,
+    setup_json: None,
+    opening_meta_json: None,
+    patch_yaml: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+  }
+  let res = prepare_runtime_prespawn_files_with(
+    station_drivers::RuntimeKind::Claude,
+    prof,
+    "chat:c-1",
+    Some("sid-missing-1"),
+    "instr",
+    None,
+    spec,
+    "/",
+    fn(_d : String) -> Bool { true },
+    fn(_p : String) -> Bool { false },
+    fn(_h : String, _s : String) -> Bool { false },
+    fn(_d : String) -> Bool { false },
+    fn(_p : String, _b : Bytes) -> Bool { true },
+    fn(_p : String) -> Bool { true },
+    fn(_s : String, _d : String) -> Bool { true },
+    fn(_w : String) -> Unit { () },
+  )
+  a3a_assert(res.is_err(), "missing Claude resume transcript must return Err so node.open triggers resumeLost fallback")
+  match res {
+    Err(e) => a3a_assert(
+      should_fallback_resume_to_fresh("sid-missing-1", e, false, false, true),
+      "missing Claude transcript error must pass should_fallback_resume_to_fresh",
+    )
+    Ok(_) => panic("expected Err")
+  }
+}
+
+test "wa3a P0-2: claude_transcript_at_with finds cross-cwd transcript and claude_bring_transcript_with links it" {
+  let old_proj = match claude_project_slug_for_cwd("/old/dir") { Some(p) => p, None => panic("slug") }
+  let new_proj = match claude_project_slug_for_cwd("/new/dir") { Some(p) => p, None => panic("slug") }
+  let old_file = "/home/claude/projects/" + old_proj + "/sid-123.jsonl"
+  let new_file = "/home/claude/projects/" + new_proj + "/sid-123.jsonl"
+  let found = claude_transcript_at_with(
+    "/home/claude",
+    "sid-123",
+    "/new/dir",
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(p : String) -> Bool { p == old_file },
+    fn(_d : String) -> Option[Array[String]] { Some([old_proj]) },
+  )
+  a3a_assert(found == Some(old_file), "transcriptAt must find transcript in another project dir")
+  let linked : Array[(String, String)] = []
+  let ok = claude_bring_transcript_with(
+    "/home/claude",
+    "sid-123",
+    "/new/dir",
+    old_file,
+    "/",
+    fn(p : String) -> Option[String] { Some(p) },
+    fn(_d : String) -> Bool { true },
+    fn(src : String, dst : String) -> Bool {
+      linked.push((src, dst))
+      true
+    },
+  )
+  a3a_assert(ok && linked.length() == 1 && linked[0].0 == old_file && linked[0].1 == new_file, "bringTranscript must link old -> new project path")
+}
+
+// ── P0-3: `select_run_on_profile` account & runtime rotation + `maxConcurrentSessions` ──
+
+test "wa3a P0-3: select_run_on_profile rotates on exhausted quota, enforces maxConcurrentSessions, respects forceCap, and rotates across runtimes" {
+  let now = 1700000000000L
+  let base_a = station_drivers::Profile::default("p-a", Some(station_drivers::RuntimeKind::Claude), "/homes/p-a")
+  let p_a = station_drivers::Profile::{
+    ..base_a,
+    access_kind: station_drivers::AccessKind::Subscription,
+    models: ["claude-opus-5-5"],
+    max_concurrent_sessions: Some(1),
+  }
+  let base_b = station_drivers::Profile::default("p-b", Some(station_drivers::RuntimeKind::Claude), "/homes/p-b")
+  let p_b = station_drivers::Profile::{
+    ..base_b,
+    access_kind: station_drivers::AccessKind::Subscription,
+    models: ["claude-opus-5-5"],
+    max_concurrent_sessions: Some(2),
+  }
+  let base_cx = station_drivers::Profile::default("p-agy", Some(station_drivers::RuntimeKind::Agy), "/homes/p-agy")
+  let p_agy = station_drivers::Profile::{
+    ..base_cx,
+    access_kind: station_drivers::AccessKind::Subscription,
+    models: ["claude-opus-5-5"],
+    max_concurrent_sessions: Some(2),
+  }
+  // 1) p-a is at maxConcurrentSessions (1/1) -> rotates to p-b (0/2)!
+  let active1 : Map[String, Int] = Map::new()
+  active1.set("p-a", 1)
+  match select_run_on_profile([p_a, p_b], "claude", "p-a", false, Some("claude-opus-5-5"), None, None, [], Map::new(), active1, fn(_p, _r) { false }, false, true, false, now) {
+    Ok(sel) => a3a_assert(sel.profile.id == "p-b" && sel.rotated_profile && !sel.rotated_runtime, "capped p-a rotates to uncapped p-b")
+    Err(e) => panic("expected rotation to p-b, got Err: " + e)
+  }
+  // 2) Both p-a (1/1) and p-b (2/2) capped -> Err without forceCap, Ok(p-a) WITH forceCap!
+  let active2 : Map[String, Int] = Map::new()
+  active2.set("p-a", 1)
+  active2.set("p-b", 2)
+  let capped_err = select_run_on_profile([p_a, p_b], "claude", "p-a", false, Some("claude-opus-5-5"), None, None, [], Map::new(), active2, fn(_p, _r) { false }, false, false, false, now)
+  a3a_assert(capped_err.is_err(), "all capped without forceCap must return Err")
+  match select_run_on_profile([p_a, p_b], "claude", "p-a", false, Some("claude-opus-5-5"), None, None, [], Map::new(), active2, fn(_p, _r) { false }, false, false, true, now) {
+    Ok(sel) => a3a_assert(sel.profile.id == "p-a" && !sel.rotated_profile, "forceCap bypasses maxConcurrentSessions")
+    Err(e) => panic("forceCap should succeed, got: " + e)
+  }
+  // 3) Both Claude profiles exhausted (100% quota) -> rotates across runtimes to p-agy!
+  let exhausted_h = station_drivers::ProfileHealth::ok([
+    station_drivers::QuotaWindow::{
+      label: "5h",
+      used_percent: 100,
+      resets_at: Some(now + 3600000L),
+      minutes: Some(300),
+      model_scope: None,
+    },
+  ])
+  let hmap : Map[String, station_drivers::ProfileHealth] = Map::new()
+  hmap.set("p-a", exhausted_h)
+  hmap.set("p-b", exhausted_h)
+  match select_run_on_profile([p_a, p_b, p_agy], "claude", "p-a", false, Some("claude-opus-5-5"), None, None, [], hmap, Map::new(), fn(_p, _r) { false }, false, true, false, now) {
+    Ok(sel) => a3a_assert(sel.profile.id == "p-agy" && sel.runtime == "agy" && sel.rotated_runtime, "exhausted Claude profiles rotate across runtimes to agy")
+    Err(e) => panic("expected cross-runtime rotation to agy, got: " + e)
+  }
+}
+
+// ── P1-4: `node.open` metadata, spelling, tmpDir, preset instructions ──
+
+test "wa3a P1-4: mount_codex_thread_on_host returns full node.open metadata and spelling/tmpDir/preset work" {
+  let wire = r6_wire()
+  let (bridge, b) = r6_bridge(wire)
+  let _ = r6_actor(bridge, b, "chat:cx-meta")
+  let host = match r6_acquire(bridge, "prof-a", [r6_runner("codex-prof-a")]) {
+    Ok(Some(h)) => h
+    _ => panic("host")
+  }
+  let opened = match r6_mount(bridge, host, "chat:cx-meta", "thr-meta", false) {
+    Ok(j) => j
+    Err(e) => panic(e.message)
+  }
+  a3a_assert(base_codec::json_get(opened, "identity").is_some(), "opened must include identity object")
+  a3a_assert(base_codec::json_get(opened, "resumeLost").is_some(), "opened must include resumeLost bool")
+  a3a_assert(base_codec::json_get(opened, "readBackTold").is_some(), "opened must include readBackTold bool")
+  // Spelling
+  let base_r = station_drivers::Profile::default("p-router", Some(station_drivers::RuntimeKind::Codex), "/homes/p-router")
+  let router_p = station_drivers::Profile::{ ..base_r, models: ["openai/gpt-6.2-astra"] }
+  a3a_assert(profile_model_spelling(router_p, "gpt-6.2-astra") == "openai/gpt-6.2-astra", "profile_model_spelling maps router spelling")
+  // tmpDir
+  a3a_assert(session_tmp_dir_opt(None, "/data/sessions/chat/c-1/workspace", "/") == Some("/data/sessions/chat/c-1/tmp"), "tmpDir beside workspace")
+  a3a_assert(session_tmp_dir_opt(Some("/proj"), "/data/sessions/chat/c-1/workspace", "/") == None, "no tmpDir for terminal-continued cwd")
+  // preset
+  let preset_txt = read_preset_instructions_with(None, "/ws", "/", fn(p : String) -> Option[String] {
+    if p == "/ws/.stillfail-preset.json" {
+      Some("{\"name\":\"Architect\",\"instructions\":\"Lead carefully.\"}")
+    } else {
+      None
+    }
+  })
+  a3a_assert(preset_txt.contains("<preset name=\"Architect\">\nLead carefully.\n</preset>"), "preset instructions formatted")
+}
+
+// ── P1-5: `eval_tools_unheard` protocol contract ──
+
+test "wa3a P1-5: eval_tools_unheard returns reason string on unheard/un-nudged and null when tools reached" {
+  let track = HandleToolsTrack::{ runtime: "claude", heard_at_open: 3, nudge_heard: None }
+  a3a_assert(
+    eval_tools_unheard(track, 3, false) == Some("its process never reached the station's tools"),
+    "unchanged heard_at_open reports tools never reached",
+  )
+  a3a_assert(eval_tools_unheard(track, 5, false) == None, "progressing heard returns null and records nudge_heard=5")
+  a3a_assert(
+    eval_tools_unheard(track, 5, true) == Some("its process made no tool requests even after being nudged"),
+    "unchanged after nudge reports post-nudge failure",
+  )
+  let codex_track = HandleToolsTrack::{ runtime: "codex", heard_at_open: 0, nudge_heard: None }
+  a3a_assert(eval_tools_unheard(codex_track, 0, false) == None, "codex shared host skips never-reached check")
+}
+
+// ── P1-6: `format_timed_text`, `format_card_choices`, `eval_limit_after_quota` ──
+
+test "wa3a P1-6: format_timed_text, format_card_choices, and eval_limit_after_quota match Node 1:1" {
+  let timed = format_timed_text("hello", 1700000005123L)
+  a3a_assert(timed == "[Delivered at 2023-11-14T22:13:25.123Z (UTC)]\nhello", "timed format exact")
+  let names : Map[String, String] = Map::new()
+  names.set("alice@example.com", "Alice")
+  let choice_txt = format_card_choices(
+    [
+      DeliveryCardChoice::{
+        thread: 10L,
+        n: 4L,
+        ts: Some("1700000001.000001"),
+        thread_addr: Some("CHAT/1700000000.000001"),
+        by: "alice@example.com",
+        option: "Skip",
+        question: Some("Deploy to staging?"),
+        at: 1700000000000L,
+      },
+    ],
+    names,
+    1700000120000L,
+  )
+  a3a_assert(choice_txt.contains("<card-choice thread=\"CHAT/1700000000.000001\" card=\"1700000001.000001\" by=\"Alice (alice@example.com)\" at=\"1700000000.000000\" ago=\"2 min\">"), "card-choice header exact")
+  a3a_assert(choice_txt.contains("Asked: Deploy to staging?\nChosen: Skip"), "card-choice body exact")
+  let q_exhausted = station_drivers::ProfileQuota::{
+    state: "ok",
+    windows: [
+      station_drivers::QuotaWindow::{
+        label: "5h",
+        used_percent: 100,
+        resets_at: Some(1700003600000L),
+        minutes: Some(300),
+        model_scope: None,
+      },
+    ],
+    scoped: [],
+    resets: [],
+    credits: None,
+    extra_usage: None,
+    detail: None,
+    checked_at: 0L,
+  }
+  a3a_assert(eval_limit_after_quota(Some(q_exhausted), Some("claude-opus-5-5"), 1700000000000L) == Some(None), "account-level exhausted returns Some(None)")
+  let q_ok = station_drivers::ProfileQuota::{
+    state: "ok",
+    windows: [
+      station_drivers::QuotaWindow::{
+        label: "5h",
+        used_percent: 20,
+        resets_at: Some(1700003600000L),
+        minutes: Some(300),
+        model_scope: None,
+      },
+    ],
+    scoped: [],
+    resets: [],
+    credits: None,
+    extra_usage: None,
+    detail: None,
+    checked_at: 0L,
+  }
+  a3a_assert(eval_limit_after_quota(Some(q_ok), Some("claude-opus-5-5"), 1700000000000L) == None, "headroom returns None")
+}

@@ -1,0 +1,801 @@
+// Wave A-3a: Pure-Pion 1:1 port of Node's delivery/prompt/card-choice/widget formatting
+// (`station/src/agents/instructions.ts`, `station/src/sessions/actor.ts`).
+// Zero C FFI dependencies so every function is directly unit-testable via `pionc test`.
+
+import "base_codec"
+import "station_drivers"
+import "station_store"
+import "station_whole"
+
+fn pad2_dec(v : Int64) -> String {
+  if v < 10L {
+    "0" + v.to_string()
+  } else {
+    v.to_string()
+  }
+}
+
+fn pad3_dec(v : Int64) -> String {
+  if v < 10L {
+    "00" + v.to_string()
+  } else if v < 100L {
+    "0" + v.to_string()
+  } else {
+    v.to_string()
+  }
+}
+
+fn pad4_dec(v : Int64) -> String {
+  if v < 10L {
+    "000" + v.to_string()
+  } else if v < 100L {
+    "00" + v.to_string()
+  } else if v < 1000L {
+    "0" + v.to_string()
+  } else {
+    v.to_string()
+  }
+}
+
+/// Convert Unix epoch milliseconds to ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SS.sssZ`),
+/// 1:1 with JS `new Date(ms).toISOString()` (Howard Hinnant civil-from-days algorithm).
+pub fn format_iso_utc_ms(ms : Int64) -> String {
+  let mut secs = ms / 1000L
+  let mut rem_ms = ms % 1000L
+  if rem_ms < 0L {
+    rem_ms = rem_ms + 1000L
+    secs = secs - 1L
+  }
+  let mut days = secs / 86400L
+  let mut day_secs = secs % 86400L
+  if day_secs < 0L {
+    day_secs = day_secs + 86400L
+    days = days - 1L
+  }
+  let hour = day_secs / 3600L
+  let min = (day_secs % 3600L) / 60L
+  let sec = day_secs % 60L
+  let z = days + 719468L
+  let era = (if z >= 0L { z } else { z - 146096L }) / 146097L
+  let doe = z - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let mut y = yoe + era * 400L
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let d = doy - (153L * mp + 2L) / 5L + 1L
+  let m = mp + (if mp < 10L { 3L } else { -9L })
+  if m <= 2L {
+    y = y + 1L
+  }
+  pad4_dec(y) + "-" + pad2_dec(m) + "-" + pad2_dec(d) + "T" + pad2_dec(hour) + ":" + pad2_dec(min) + ":" + pad2_dec(sec) + "." + pad3_dec(rem_ms) + "Z"
+}
+
+/// 1:1 with `station/src/sessions/actor.ts:45` `timed(text, now)`.
+pub fn format_timed_text(text : String, now_ms : Int64) -> String {
+  "[Delivered at " + format_iso_utc_ms(now_ms) + " (UTC)]\n" + text
+}
+
+/// 1:1 with `instructions.ts:443`: `/^pasted-text-[0-9a-f-]{36}\.txt$/`.
+pub fn is_pasted_text_attachment_name(name : String) -> Bool {
+  let prefix = "pasted-text-"
+  let suffix = ".txt"
+  let b = name.to_bytes()
+  // 12 + 36 + 4 = 52 bytes
+  if b.length() != 52 {
+    return false
+  }
+  if !name.starts_with(prefix) || !name.ends_with(suffix) {
+    return false
+  }
+  for i in 12..<48 {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || c == 45
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Parse a Slack/still.fail decimal seconds timestamp (`^\d{10}(?:\.\d+)?$`) into milliseconds.
+pub fn parse_numeric_ts_ms(ts : String) -> Option[Int64] {
+  let b = ts.to_bytes()
+  let n = b.length()
+  if n < 10 {
+    return None
+  }
+  let mut dot = -1
+  for i in 0..<n {
+    let c = b[i].to_int() & 0xFF
+    if c == 46 {
+      if dot >= 0 {
+        return None
+      }
+      dot = i
+    } else if c < 48 || c > 57 {
+      return None
+    }
+  }
+  let int_end = if dot >= 0 { dot } else { n }
+  if int_end != 10 {
+    return None
+  }
+  if dot >= 0 && dot == n - 1 {
+    return None
+  }
+  let mut secs = 0L
+  for i in 0..<10 {
+    secs = secs * 10L + ((b[i].to_int() & 0xFF) - 48).to_int64()
+  }
+  let mut frac_ms = 0L
+  if dot >= 0 {
+    let mut scale = 100L
+    for i in (dot + 1)..<n {
+      if scale == 0L {
+        break
+      }
+      frac_ms = frac_ms + ((b[i].to_int() & 0xFF) - 48).to_int64() * scale
+      scale = scale / 10L
+    }
+  }
+  let ms = secs * 1000L + frac_ms
+  if ms > 0L && ms <= 8640000000000000L {
+    Some(ms)
+  } else {
+    None
+  }
+}
+
+pub fn delivery_via_of_surface(surface : String) -> String {
+  if surface == "stillfail" || surface == "ember" {
+    "web"
+  } else if surface.starts_with("feishu:") {
+    "feishu"
+  } else if surface.starts_with("comma:") {
+    "comma"
+  } else if surface.starts_with("group:") {
+    "group"
+  } else if surface == "station" {
+    "station"
+  } else {
+    "slack"
+  }
+}
+
+/// 1:1 with `instructions.ts:466-472` `timeAttr(m, surface)`.
+pub fn format_time_attr(ts : String, created_at_ms : Int64, surface : String) -> String {
+  let v = delivery_via_of_surface(surface)
+  let sent_opt = if v != "comma" && v != "feishu" && v != "group" {
+    parse_numeric_ts_ms(ts)
+  } else {
+    None
+  }
+  match sent_opt {
+    Some(ms) => " sent_at=\"" + format_iso_utc_ms(ms) + "\""
+    None => if created_at_ms > 0L && created_at_ms <= 8640000000000000L {
+      " recorded_at=\"" + format_iso_utc_ms(created_at_ms) + "\""
+    } else {
+      ""
+    }
+  }
+}
+
+pub struct DeliveryAttachment {
+  pub name : String
+  pub path : String
+  pub size : Int64
+}
+
+pub struct DeliveryQuote {
+  pub role : String
+  pub author : String
+  pub ts : Option[String]
+  pub file : Option[String]
+  pub text : String
+  pub comment : String
+}
+
+pub struct DeliveryCardChange {
+  pub ended_author : String
+  pub ended_ts : String
+  pub current_ts : Option[String]
+  pub special : Option[String]
+}
+
+pub struct DeliveryInboundItem {
+  pub thread : Int64
+  pub n : Int64
+  pub surface : String
+  pub connect : String
+  pub channel : String
+  pub thread_ts : String
+  pub ts : String
+  pub created_at : Int64
+  pub author_kind : String
+  pub author : String
+  pub text : String
+  pub client : Option[String]
+  pub apart : Bool
+  pub attachments : Array[DeliveryAttachment]
+  pub quotes : Array[DeliveryQuote]
+  pub deferred : Array[(String, String, Int64)]
+  pub post_after_ts : Option[String]
+  pub card_change : Option[DeliveryCardChange]
+  pub letter_title : Option[String]
+}
+
+pub struct DeliveryWidgetModel {
+  pub path : String
+  pub name : String
+  pub model : String
+  pub thread_addr : Option[String]
+}
+
+pub struct DeliveryCardChoice {
+  pub thread : Int64
+  pub n : Int64
+  pub ts : Option[String]
+  pub thread_addr : Option[String]
+  pub by : String
+  pub option : String
+  pub question : Option[String]
+  pub at : Int64
+}
+
+pub fn parse_delivery_attachments(raw : String) -> Array[DeliveryAttachment] {
+  let out : Array[DeliveryAttachment] = []
+  if raw.length() == 0 {
+    return out
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let a = arr[i]
+        let path = sh_json_str(a, "path")
+        if path.length() == 0 {
+          continue
+        }
+        let name = sh_json_str(a, "name")
+        let size = sh_json_i64(a, "size", 0L)
+        out.push(DeliveryAttachment::{
+          name: if name.length() > 0 { name } else { path },
+          path: path,
+          size: size,
+        })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+pub fn parse_delivery_quotes(raw : String) -> Array[DeliveryQuote] {
+  let out : Array[DeliveryQuote] = []
+  if raw.length() == 0 {
+    return out
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(arr)) => {
+      for i in 0..<arr.length() {
+        let q = arr[i]
+        let role = sh_json_str(q, "role")
+        let author = sh_json_str(q, "author")
+        let ts_s = sh_json_str(q, "ts")
+        let file_s = sh_json_str(q, "file")
+        let text = sh_json_str(q, "text")
+        let comment = sh_json_str(q, "comment")
+        out.push(DeliveryQuote::{
+          role: role,
+          author: author,
+          ts: if ts_s.length() > 0 { Some(ts_s) } else { None },
+          file: if file_s.length() > 0 { Some(file_s) } else { None },
+          text: text,
+          comment: comment,
+        })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Compute `special` reask guidance from a closed card JSON (1:1 with `actor.ts:668-673`).
+pub fn delivery_card_special_hint(card_json : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(card_json, "vault") {
+    Some(v) => match base_codec::json_get(v, "request") {
+      Some(base_codec::Json::Str(req)) =>
+      return Some("Use secret_reask {request: " + base_codec::json_stringify(base_codec::json_str(req)) + "} if the request is still needed.")
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(card_json, "adb") {
+    Some(v) => match base_codec::json_get(v, "request") {
+      Some(base_codec::Json::Str(_)) => {
+        let reason = sh_json_str(v, "reason")
+        return Some("Use phone_use {reason: " + base_codec::json_stringify(base_codec::json_str(reason)) + ", reask: true} if the request is still needed.")
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  match base_codec::json_get(card_json, "signin") {
+    Some(v) => match base_codec::json_get(v, "site") {
+      Some(base_codec::Json::Str(site)) =>
+      return Some("Use sign_in {site: " + base_codec::json_stringify(base_codec::json_str(site)) + ", reask: true} if the sign-in is still needed.")
+      _ => ()
+    }
+    None => ()
+  }
+  if sh_json_str(card_json, "type") == "login" {
+    return Some("Check the login with its tool; if it still needs the person, post its login card again.")
+  }
+  None
+}
+
+fn find_attachment_by_name(atts : Array[DeliveryAttachment], name : String) -> Option[DeliveryAttachment] {
+  for i in 0..<atts.length() {
+    if atts[i].name == name {
+      return Some(atts[i])
+    }
+  }
+  None
+}
+
+fn blockquote_lines(text : String) -> String {
+  let sb = StringBuilder::new()
+  let b = text.to_bytes()
+  sb.write_string("> ")
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    sb.write_byte(b[i])
+    if c == 10 {
+      sb.write_string("> ")
+    }
+  }
+  sb.to_string()
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:415-457` `messageForAgent`.
+pub fn format_message_for_agent(
+  text : String,
+  attachments : Array[DeliveryAttachment],
+  quotes : Array[DeliveryQuote],
+  deferred : Array[(String, String, Int64)],
+  address : String,
+) -> String {
+  let again : Map[String, Bool] = Map::new()
+  let parts : Array[String] = []
+  for qi in 0..<quotes.length() {
+    let q = quotes[qi]
+    let whose = if q.role == "agent" {
+      "your own earlier message"
+    } else if q.role == "page" {
+      match q.file {
+        Some(f) => match find_attachment_by_name(attachments, f) {
+          Some(shot) => "a web page shown in the chat's preview (" + q.author + "), marked with its number in its own screenshot " + shot.path
+          None => "a web page shown in the chat's preview (" + q.author + "), marked with its number in the attached screenshot"
+        }
+        None => "a web page shown in the chat's preview (" + q.author + "), marked with its number in the attached screenshot"
+      }
+    } else if q.role == "image" {
+      "an image marked in the chat (" + q.author + "), its number pinned on the marked image attached"
+    } else if q.role == "pdf" {
+      "a PDF shown in the chat's preview (" + q.author + ")"
+    } else if q.role == "file" {
+      "a file shown in the chat's preview (" + q.author + "), its lines and heading in the file's own text"
+    } else {
+      "a message from " + q.author
+    }
+    let mut which = match q.ts {
+      Some(qts) => whose + " " + qts + " in this conversation"
+      None => whose
+    }
+    if q.role != "page" && q.role != "image" {
+      match q.file {
+        Some(f) => match find_attachment_by_name(attachments, f) {
+          Some(quoted) => {
+            which = which + ", its file " + quoted.path + " (sent with that message, not again)"
+            again.set(quoted.path, true)
+          }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    let comment = if q.comment.length() == 0 { "" } else { "\nTheir comment on it: " + q.comment }
+    parts.push("[Quote] From " + which + ":\n" + blockquote_lines(q.text) + comment)
+  }
+  if text.length() > 0 {
+    parts.push(text)
+  }
+  let pasted : Array[String] = []
+  for ai in 0..<attachments.length() {
+    if is_pasted_text_attachment_name(attachments[ai].name) {
+      pasted.push("- " + attachments[ai].path)
+    }
+  }
+  if pasted.length() > 0 {
+    let psb = StringBuilder::new()
+    psb.write_string("The user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:")
+    for pi in 0..<pasted.length() {
+      psb.write_string("\n")
+      psb.write_string(pasted[pi])
+    }
+    parts.push(psb.to_string())
+  }
+  let att_lines : Array[String] = []
+  for ai in 0..<attachments.length() {
+    let a = attachments[ai]
+    if !again.contains(a.path) {
+      att_lines.push("- " + a.path + " (" + a.name + ", " + a.size.to_string() + " bytes)")
+    }
+  }
+  if att_lines.length() > 0 {
+    let asb = StringBuilder::new()
+    asb.write_string("Attached files:")
+    for li in 0..<att_lines.length() {
+      asb.write_string("\n")
+      asb.write_string(att_lines[li])
+    }
+    parts.push(asb.to_string())
+  }
+  if deferred.length() > 0 {
+    let dsb = StringBuilder::new()
+    dsb.write_string("Unfetched files")
+    if address.length() > 0 {
+      dsb.write_string(" (call chat_history with to=\"")
+      dsb.write_string(address)
+      dsb.write_string("\" and fetch=[\"<id>\"] to download what you need)")
+    }
+    dsb.write_string(":")
+    for di in 0..<deferred.length() {
+      let (fid, fnm, fsz) = deferred[di]
+      dsb.write_string("\n- id=")
+      dsb.write_string(fid)
+      dsb.write_string(" (")
+      dsb.write_string(if fnm.length() > 0 { fnm } else { "attachment" })
+      if fsz > 0L {
+        dsb.write_string(", ")
+        dsb.write_string(fsz.to_string())
+        dsb.write_string(" bytes")
+      }
+      if fsz > station_whole::MAX_AGENT_FILE_BYTES {
+        dsb.write_string(", over 50 MB limit")
+      }
+      dsb.write_string(")")
+    }
+    parts.push(dsb.to_string())
+  }
+  let out = StringBuilder::new()
+  let mut wrote = false
+  for i in 0..<parts.length() {
+    if parts[i].length() == 0 {
+      continue
+    }
+    if wrote {
+      out.write_string("\n\n")
+    }
+    out.write_string(parts[i])
+    wrote = true
+  }
+  out.to_string()
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:476-508` `formatInbound`.
+pub fn format_inbound_delivery(
+  items : Array[DeliveryInboundItem],
+  new_threads : Map[Int64, Bool],
+  names : Map[String, String],
+  selves : Map[String, String],
+  self_key : String,
+) -> String {
+  let lines : Array[String] = []
+  let hinted : Map[Int64, Bool] = Map::new()
+  for i in 0..<items.length() {
+    let p = items[i]
+    let address = if p.thread_ts.length() > 0 { p.channel + "/" + p.thread_ts } else { p.channel }
+    let has_before = p.n > 1L || (p.surface != "stillfail" && p.ts != p.thread_ts)
+    if new_threads.contains(p.thread) && has_before && !hinted.contains(p.thread) {
+      hinted.set(p.thread, true)
+      lines.push("(Thread " + address + " had messages before you were brought in; read them with chat_history to=\"" + address + "\" if they matter.)")
+    }
+    let you_attr = match selves.get(p.connect) {
+      Some(s) if s.length() > 0 => " you=\"" + station_drivers::escape_attr(s) + "\""
+      _ => ""
+    }
+    let is_agent = p.author_kind == "agent"
+    let from = if is_agent {
+      match p.letter_title {
+        Some(lt) if lt.length() > 0 => lt
+        _ => match names.get(p.author) {
+          Some(nm) if nm.length() > 0 => nm
+          _ => "another agent"
+        }
+      }
+    } else {
+      match names.get(p.author) {
+        Some(nm) if nm.length() > 0 => nm + " (" + p.author + ")"
+        _ => p.author
+      }
+    }
+    let client_attr = match p.client {
+      Some(cl) if cl.length() > 0 => " client=\"" + station_drivers::escape_attr(cl) + "\""
+      _ => ""
+    }
+    let before_attr = match p.post_after_ts {
+      Some(pts) if pts.length() > 0 => " before=\"" + station_drivers::escape_attr(pts) + "\""
+      _ => ""
+    }
+    let bot_attr = if is_agent { " bot" } else { "" }
+    let body = format_message_for_agent(p.text, p.attachments, p.quotes, p.deferred, address)
+    let via = delivery_via_of_surface(p.surface)
+    let time_attr = format_time_attr(p.ts, p.created_at, p.surface)
+    lines.push(
+      "<message via=\"" + via + "\" connect=\"" + station_drivers::escape_attr(p.connect) + "\"" + you_attr + " thread=\"" + address + "\"" + time_attr + " from=\"" + station_drivers::escape_attr(from) + "\"" + bot_attr + client_attr + " ts=\"" + p.ts + "\"" + before_attr + ">\n" + body + "\n</message>",
+    )
+    match p.card_change {
+      Some(ch) => {
+        let whose = if ch.ended_author == self_key { "Your card" } else { "A card" }
+        let now_s = match ch.current_ts {
+          None => "No newer card is pending."
+          Some(cts) => "A newer card (message ts " + cts + ") is pending; the person may not have seen it."
+        }
+        let next_s = if ch.ended_author != self_key {
+          "The agent that posted it can decide whether to ask again."
+        } else {
+          match ch.special {
+            Some(sp) => "The underlying login or authorization may still be pending. " + sp
+            None => "If the decision is still needed and no newer card asks it, ask again with a new card."
+          }
+        }
+        lines.push(
+          "<card-state thread=\"" + station_drivers::escape_attr(address) + "\" ts=\"" + station_drivers::escape_attr(ch.ended_ts) + "\">" + whose + " is no longer pending after this message. The message is not necessarily a decision; read what it says. " + now_s + " " + next_s + "</card-state>",
+        )
+      }
+      None => ()
+    }
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<lines.length() {
+    if i > 0 {
+      sb.write_string("\n")
+    }
+    sb.write_string(lines[i])
+  }
+  sb.to_string()
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:543-547` `formatWidgetModels`.
+pub fn format_widget_models(models : Array[DeliveryWidgetModel]) -> String {
+  if models.length() == 0 {
+    return ""
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("A widget you posted has state for you (the person's choices in it; not a message to answer by itself):")
+  for i in 0..<models.length() {
+    let w = models[i]
+    sb.write_string("\n- ")
+    sb.write_string(w.name)
+    match w.thread_addr {
+      Some(addr) if addr.length() > 0 => {
+        sb.write_string(" in ")
+        sb.write_string(addr)
+      }
+      _ => ()
+    }
+    sb.write_string(": ")
+    sb.write_string(w.model)
+  }
+  sb.to_string()
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:511-518` `agoWords`.
+pub fn format_ago_words(ms : Int64) -> String {
+  let clamped = if ms > 0L { ms } else { 0L }
+  let minutes = clamped / 60000L
+  if minutes < 1L {
+    return "less than a minute"
+  }
+  if minutes < 60L {
+    return minutes.to_string() + " min"
+  }
+  let hours = minutes / 60L
+  if hours < 24L {
+    let rem_m = minutes % 60L
+    if rem_m == 0L {
+      return hours.to_string() + " h"
+    }
+    return hours.to_string() + " h " + rem_m.to_string() + " min"
+  }
+  let days = hours / 24L
+  let rem_h = hours % 24L
+  if rem_h == 0L {
+    return days.to_string() + " d"
+  }
+  days.to_string() + " d " + rem_h.to_string() + " h"
+}
+
+fn format_at_seconds_6(at_ms : Int64) -> String {
+  let secs = at_ms / 1000L
+  let ms = at_ms % 1000L
+  let ms_pos = if ms >= 0L { ms } else { 0L }
+  secs.to_string() + "." + pad3_dec(ms_pos) + "000"
+}
+
+fn collapse_whitespace_recalled(text : String) -> String {
+  let b = text.to_bytes()
+  let sb = StringBuilder::new()
+  let mut in_ws = true
+  let mut count = 0
+  let mut truncated = false
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      if !in_ws {
+        in_ws = true
+      }
+    } else {
+      if in_ws && count > 0 {
+        if count >= 200 {
+          truncated = true
+          break
+        }
+        sb.write_byte(32 as Byte)
+        count = count + 1
+      }
+      in_ws = false
+      if count >= 200 {
+        truncated = true
+        break
+      }
+      sb.write_byte(b[i])
+      count = count + 1
+    }
+  }
+  if truncated {
+    sb.to_string() + "\u{2026}"
+  } else {
+    sb.to_string()
+  }
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:529-540` `formatCardChoices`.
+pub fn format_card_choices(
+  choices : Array[DeliveryCardChoice],
+  names : Map[String, String],
+  now_ms : Int64,
+) -> String {
+  if choices.length() == 0 {
+    return ""
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("[Earlier choices on your cards, told to you now. Each closed its card when it was made (at, ago) without sending you a message, so this is the first you hear of it. They are settled and not new: what you are handed after them is not about them unless it says so. Do not answer a choice by itself or ask it again.]")
+  for i in 0..<choices.length() {
+    let c = choices[i]
+    let by = match names.get(c.by) {
+      Some(nm) if nm.length() > 0 => nm + " (" + c.by + ")"
+      _ => c.by
+    }
+    let thread_attr = match c.thread_addr {
+      Some(addr) if addr.length() > 0 => " thread=\"" + station_drivers::escape_attr(addr) + "\""
+      _ => ""
+    }
+    let card_attr = match c.ts {
+      Some(cts) if cts.length() > 0 => " card=\"" + station_drivers::escape_attr(cts) + "\""
+      _ => ""
+    }
+    let asked = match c.question {
+      Some(q) if q.trim().length() > 0 => "Asked: " + collapse_whitespace_recalled(q) + "\n"
+      _ => ""
+    }
+    sb.write_string("\n<card-choice")
+    sb.write_string(thread_attr)
+    sb.write_string(card_attr)
+    sb.write_string(" by=\"")
+    sb.write_string(station_drivers::escape_attr(by))
+    sb.write_string("\" at=\"")
+    sb.write_string(format_at_seconds_6(c.at))
+    sb.write_string("\" ago=\"")
+    sb.write_string(format_ago_words(now_ms - c.at))
+    sb.write_string("\">\n")
+    sb.write_string(asked)
+    sb.write_string("Chosen: ")
+    sb.write_string(c.option)
+    sb.write_string("\n</card-choice>")
+  }
+  sb.to_string()
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:356-358` `backgroundStopped`.
+pub fn format_background_stopped(
+  tasks : Array[(String, String, String)],
+  resumable : Array[String],
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("The station ended your earlier process (people stopped you, or it moved this session to another account, took a change to it or started it again), and the work it had going in the background was stopped with it. None of it will report back:")
+  for i in 0..<tasks.length() {
+    let (id, kind, desc) = tasks[i]
+    let mut is_res = false
+    for ri in 0..<resumable.length() {
+      if resumable[ri] == id {
+        is_res = true
+        break
+      }
+    }
+    sb.write_string("\n- ")
+    sb.write_string(if kind == "agent" { "subagent" } else { "background command" })
+    sb.write_string(" ")
+    sb.write_string(id)
+    if desc.length() > 0 {
+      sb.write_string(" (")
+      sb.write_string(desc)
+      sb.write_string(")")
+    }
+    if is_res {
+      sb.write_string(": SendMessage to it goes on from where it stopped")
+    }
+  }
+  sb.write_string("\nBefore you wait on any of it, check where each got to and start again what is still needed.")
+  sb.to_string()
+}
+
+fn join_comma_addrs(addrs : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<addrs.length() {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    sb.write_string(addrs[i])
+  }
+  sb.to_string()
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:336` `resumeLost`.
+pub fn format_resume_lost_note(key : String, threads : Array[String], terminal : Option[String] = None) -> String {
+  let term_part = match terminal {
+    Some(t) if t.length() > 0 => "this session began in a terminal, and what was said there is in " + t + " (its runtime's own transcript: read it from its end); "
+    _ => ""
+  }
+  let thr_part = if threads.length() == 0 {
+    ""
+  } else {
+    ", and chat_history for " + join_comma_addrs(threads)
+  }
+  "Your earlier conversation could not be restored: this is a new one. Before you answer, read back what you need from where it is: " + term_part + "session_history with chat " + key + " (the latest entries first; older ones with before)" + thr_part + "."
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:339` `afresh`.
+pub fn format_afresh_note(key : String, threads : Array[String]) -> String {
+  let thr_part = if threads.length() == 0 {
+    ""
+  } else {
+    ", and chat_history for " + join_comma_addrs(threads)
+  }
+  "This is a new conversation: your earlier one in this session is no longer used. Before you act on what comes below, read back from it what you need: session_history with chat " + key + " (the latest entries first; older ones with before)" + thr_part + "."
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:352` `cleared`.
+pub fn format_cleared_note(key : String, threads : Array[String]) -> String {
+  let thr_part = if threads.length() == 0 {
+    ""
+  } else {
+    ": chat_history for " + join_comma_addrs(threads)
+  }
+  "People cleared your context: this is a new conversation in the same chat, and your earlier one in this session is no longer loaded. Read the chat back before you act on what comes below" + thr_part + ". Your earlier work (session_history with chat " + key + ") is not to be read back by default: only when you need something from it."
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:344` `longChat`.
+pub fn format_long_chat_note(count : Int, threads : Array[String]) -> String {
+  let thr_part = if threads.length() == 0 {
+    ""
+  } else {
+    " (chat_history for " + join_comma_addrs(threads) + ", older pages with before)"
+  }
+  "This chat is long (" + count.to_string() + " messages), and most of it is no longer in front of you. Before you go on, read back what people said in it" + thr_part + ": their requests, decisions and corrections from the start. Check that what you are doing still follows them, so that you do not drift from what they asked."
+}
+
+/// 1:1 with `station/src/agents/instructions.ts:378-382` `continuedHere`.
+pub fn format_continued_here(instructions : String) -> String {
+  "This session began in a terminal and now goes on in still.fail: what people say comes as messages below, and nothing you write as ordinary output reaches them any more; answer with the station's tools. How still.fail works, from now on:\n\n<stillfail-instructions>\n" + instructions + "\n</stillfail-instructions>"
+}
