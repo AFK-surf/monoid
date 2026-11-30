@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { log } from "../ops/log.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { SLACK_SPOKEN, SPEAKS } from "../tools/mcp.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
@@ -217,6 +218,7 @@ export class CopilotDriver extends OwnProcessDriver<CopilotSession> {
     env.STILLFAIL_COPILOT_SDK = sdk;
     env.STILLFAIL_MCP_TOKEN = options.mcpToken;
     env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
+    applyGitIdentityEnv(env, options.gitIdentity);
     return env;
   }
 

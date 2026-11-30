@@ -268,6 +268,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   env = env_set(env, "STILLFAIL_RUNTIME_SESSION_ID", session_id)
   if !opts.profile.machine && opts.has_keychain {
     env = apply_file_credentials(env, true, opts.stub_dir)
@@ -427,6 +428,12 @@ pub fn codex_thread_start_params_json(
       sk_arr.push(json_obj([("path", json_str(host_skills_off[i])), ("enabled", json_bool(false))]))
     }
     config_entries.push(("skills.config", json_arr(sk_arr)))
+  }
+  if !opts.text_only {
+    let git_cfg = codex_git_identity_config_entries(opts.git_identity)
+    for i in 0..<git_cfg.length() {
+      config_entries.push(git_cfg[i])
+    }
   }
 
   let common : Array[(String, base_codec::Json)] = [
@@ -770,6 +777,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   env = env_set(env, "SSH_CLIENT", "127.0.0.1 0 0")
   env = env_set(env, "AGY_CLI_DISABLE_AUTO_UPDATE", "1")
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   if opts.instructions == "" || opts.text_only {
     env = env_set(env, "STILLFAIL_REPO_RULES", "0")
   }
@@ -855,6 +863,7 @@ pub fn build_cursor_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   env = env_set(env, "STILLFAIL_CURSOR_HOME", nodepath::join(opts.sep, [sessions, "home"]))
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   let open_entries : Array[(String, base_codec::Json)] = [
     ("cwd", json_str(opts.cwd)),
     ("mcpUrl", json_str(opts.mcp_url)),
@@ -994,6 +1003,7 @@ pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Stri
   env = env_set(env, "STILLFAIL_COPILOT_SDK", sdk)
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
 
   let silent_obj = json_obj([
     ("tools", json_str_arr(speaks_tools())),
@@ -1212,6 +1222,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   env = env_set(env, "PI_SKIP_VERSION_CHECK", "1")
   env = env_set(env, "STILLFAIL_PI_SETUP", setup_str)
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
   let opening_meta_entries : Array[(String, base_codec::Json)] = [
     ("sessionId", json_str(id)),
@@ -1464,6 +1475,7 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
   env = env_set(env, "DSH_PERMISSION_MODE", "danger-full-access")
   env = env_set_default(env, "DSH_TELEMETRY_MODE", "DISABLED")
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
 
   let open_entries : Array[(String, base_codec::Json)] = [("cwd", json_str(opts.cwd))]
@@ -1576,6 +1588,7 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
   )
   env = env_set(env, "DEVIN_SESSIONS_DIR", nodepath::join(opts.sep, [dhome, "sessions", "store"]))
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Devin,
     program: "devin",
@@ -1672,6 +1685,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     }
   }
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   let meta = json_stringify(json_obj([("rules", json_str(grok_rules(opts.instructions)))]))
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Grok,
@@ -1839,6 +1853,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     env = apply_file_credentials(env, true, opts.stub_dir)
   }
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Hermes,
     program: "hermes",
@@ -1978,6 +1993,7 @@ pub fn build_kiro_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
   env = env_set(env, "KIRO_NO_AUTO_UPDATE", "1")
   env = env_set(env, "KIRO_DISABLE_TELEMETRY", "1")
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
+  env = apply_git_identity_env(env, opts.git_identity)
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Kiro,
     program: "kiro-cli",

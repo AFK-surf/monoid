@@ -1,0 +1,167 @@
+// Per-member Git commit identity injection for Pion runtime drivers.
+// 1:1 aligned with `station/src/ops/git-identity.ts`.
+
+import "base_codec"
+import "jscase"
+
+pub struct SessionGitIdentity {
+  pub email : String
+  pub git_name : Option[String]
+  pub git_email : Option[String]
+}
+
+fn str_has_whitespace_or_ctrl(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c <= 32 || c == 127 {
+      return true
+    }
+  }
+  false
+}
+
+fn str_index_of_byte(s : String, needle : Int) -> Int {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == needle {
+      return i
+    }
+  }
+  -1
+}
+
+fn git_slice_bytes(s : String, start : Int, end : Int) -> String {
+  let b = s.to_bytes()
+  let lo = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
+  let hi = if end < lo { lo } else if end > b.length() { b.length() } else { end }
+  let sb = StringBuilder::new()
+  for i in lo..<hi {
+    sb.write_byte(b[i])
+  }
+  sb.to_string()
+}
+
+fn parse_nonneg_int(s : String) -> Int {
+  let t = jscase::trim(s)
+  if t.length() == 0 {
+    return 0
+  }
+  let b = t.to_bytes()
+  let mut n = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c < 48 || c > 57 {
+      return 0
+    }
+    n = n * 10 + (c - 48)
+  }
+  n
+}
+
+/// Normalize a workspace member email (`trim` + `lower`); `None` for invalid or non-email identifiers.
+pub fn normalize_member_email(raw : String) -> Option[String] {
+  let cleaned = jscase::lower(jscase::trim(raw))
+  if cleaned.length() == 0 || str_has_whitespace_or_ctrl(cleaned) {
+    return None
+  }
+  let at = str_index_of_byte(cleaned, 64)
+  if at <= 0 || at >= cleaned.length() - 1 {
+    return None
+  }
+  let rest = git_slice_bytes(cleaned, at + 1, cleaned.length())
+  if str_index_of_byte(rest, 64) >= 0 || str_index_of_byte(rest, 46) <= 0 {
+    return None
+  }
+  Some(cleaned)
+}
+
+/// Append `GIT_CONFIG_KEY_*` / `GIT_CONFIG_VALUE_*` entries onto `env`, preserving any existing `GIT_CONFIG_COUNT`.
+pub fn append_git_config(
+  env : Array[(String, String)],
+  entries : Array[(String, String)],
+) -> Array[(String, String)] {
+  if entries.length() == 0 {
+    return env
+  }
+  let base = match env_get(env, "GIT_CONFIG_COUNT") {
+    Some(raw) => parse_nonneg_int(raw)
+    None => 0
+  }
+  let mut out = env
+  let mut idx = base
+  for i in 0..<entries.length() {
+    let (k, v) = entries[i]
+    out = env_set(out, "GIT_CONFIG_KEY_" + idx.to_string(), k)
+    out = env_set(out, "GIT_CONFIG_VALUE_" + idx.to_string(), v)
+    idx += 1
+  }
+  env_set(out, "GIT_CONFIG_COUNT", idx.to_string())
+}
+
+/// Apply per-member Git commit identity (`user.name`/`user.email`) onto a child process environment without touching `~/.gitconfig`.
+pub fn apply_git_identity_env(
+  env : Array[(String, String)],
+  identity : Option[SessionGitIdentity],
+) -> Array[(String, String)] {
+  match identity {
+    None => env
+    Some(id) => {
+      let git_entries : Array[(String, String)] = []
+      match id.git_name {
+        Some(name) if name.length() > 0 => git_entries.push(("user.name", name))
+        _ => ()
+      }
+      match id.git_email {
+        Some(em) if em.length() > 0 => git_entries.push(("user.email", em))
+        _ => ()
+      }
+      if git_entries.length() == 0 {
+        return env
+      }
+      let mut out = env
+      out = env_set(out, "STILLFAIL_GIT_MEMBER", id.email)
+      out = env_delete(out, "GIT_AUTHOR_NAME")
+      out = env_delete(out, "GIT_AUTHOR_EMAIL")
+      out = env_delete(out, "GIT_COMMITTER_NAME")
+      out = env_delete(out, "GIT_COMMITTER_EMAIL")
+      append_git_config(out, git_entries)
+    }
+  }
+}
+
+/// Build per-thread `shell_environment_policy.set.*` config entries for shared Codex app-server threads.
+pub fn codex_git_identity_config_entries(
+  identity : Option[SessionGitIdentity],
+) -> Array[(String, base_codec::Json)] {
+  match identity {
+    None => []
+    Some(id) => {
+      let git_entries : Array[(String, String)] = []
+      match id.git_name {
+        Some(name) if name.length() > 0 => git_entries.push(("user.name", name))
+        _ => ()
+      }
+      match id.git_email {
+        Some(em) if em.length() > 0 => git_entries.push(("user.email", em))
+        _ => ()
+      }
+      if git_entries.length() == 0 {
+        return []
+      }
+      let out : Array[(String, base_codec::Json)] = [
+        ("shell_environment_policy.set.STILLFAIL_GIT_MEMBER", base_codec::json_str(id.email)),
+        (
+          "shell_environment_policy.set.GIT_CONFIG_COUNT",
+          base_codec::json_str(git_entries.length().to_string()),
+        ),
+      ]
+      for i in 0..<git_entries.length() {
+        let (k, v) = git_entries[i]
+        out.push(("shell_environment_policy.set.GIT_CONFIG_KEY_" + i.to_string(), base_codec::json_str(k)))
+        out.push(("shell_environment_policy.set.GIT_CONFIG_VALUE_" + i.to_string(), base_codec::json_str(v)))
+      }
+      out
+    }
+  }
+}
