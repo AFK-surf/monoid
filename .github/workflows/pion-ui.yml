@@ -6,19 +6,25 @@ on:
       - "pion/ui/**"
       - "pion/app/**"
       - "pion/tools/mbt2pion-monoid/**"
-      - "libs/ui/src/controls/font_assets.mbt"
-      - "libs/ui/src/controls/math_glyphs.mbt"
-      - "libs/ui/src/controls/icon_data.mbt"
-      - "libs/ui/src/controls/palette_data.mbt"
-      - "libs/ui/src/controls/math.json"
-      - "libs/ui/src/controls/math-mac.textrec"
-      - "libs/ui/src/controls/numbers.mbt"
-      - "libs/ui/src/controls/marked.mbt"
-      - "libs/ui/src/controls/tokens_data.mbt"
-      - "libs/ui/src/controls/clock_read_known.mbt"
-      - "libs/ui/src/controls/table_copy.mbt"
-      - "libs/ui/src/controls/reader_marks.mbt"
-      - "libs/ui/src/ui/style_css.mbt"
+      - "libs/ui/src/controls/**"
+      - "libs/ui/src/codec/**"
+      - "libs/ui/src/damage/**"
+      - "libs/ui/src/dmath/**"
+      - "libs/ui/src/effect/**"
+      - "libs/ui/src/flex/**"
+      - "libs/ui/src/glass/**"
+      - "libs/ui/src/halt/**"
+      - "libs/ui/src/headless/**"
+      - "libs/ui/src/hostapi/**"
+      - "libs/ui/src/motion/**"
+      - "libs/ui/src/paint/**"
+      - "libs/ui/src/pixels/**"
+      - "libs/ui/src/player/**"
+      - "libs/ui/src/signals/**"
+      - "libs/ui/src/text/**"
+      - "libs/ui/src/ui/**"
+      - "libs/ui/src/view/**"
+      - "libs/ui/src/zip/**"
       - ".github/workflows/pion-ui.yml"
   workflow_dispatch:
 
@@ -46,6 +52,7 @@ jobs:
           sh pion/tools/mbt2pion-monoid/check_single_invar_pin.sh
           node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
           sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
+          sh pion/tools/mbt2pion-monoid/regen_sf.sh --check-inputs --warn-upstream-drift
 
       - name: Verify access to AFK-surf/pion, pion-packages, and invar (fail loudly)
         env:
@@ -82,7 +89,6 @@ jobs:
           key: pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v1-
 
       - name: Build or restore pinned pionc
         run: |
@@ -169,7 +175,6 @@ jobs:
           key: pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v1-
 
       - name: Build or restore pinned pionc, mbt2pion, and mbt_compat
         run: |
@@ -186,13 +191,27 @@ jobs:
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           echo "MBT2PION_BIN=$PREFIX/bin/mbt2pion" >> "$GITHUB_ENV"
-          echo "MBT_COMPAT_DIR=$PION_SRC/tools/mbt_compat" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" fetch pion/ui >/dev/null
+          INVAR_REV="$(sed -n 's/.*AFK-surf\/invar\.git.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/ui/pion.toml | head -n 1)"
+          test "${#INVAR_REV}" -eq 40
+          echo "INVAR_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV" >> "$GITHUB_ENV"
+          echo "MBT_COMPAT_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV/packages/mbt_compat" >> "$GITHUB_ENV"
 
-      - name: Run 4 negative mutation CI gates & 19-case 3-engine vertical pilot
+      - name: Run 5 negative mutation CI gates & 19-case 3-engine vertical pilot
         run: |
-          sh pion/tools/mbt2pion-monoid/test_negative_gates.sh
-          sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh
+          sh pion/tools/mbt2pion-monoid/test_negative_gates.sh > "$RUNNER_TEMP/neg_gates.log" 2>&1 &
+          PID_NEG=$!
+          sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh > "$RUNNER_TEMP/pilot.log" 2>&1 &
+          PID_PILOT=$!
+          RC_NEG=0
+          RC_PILOT=0
+          wait "$PID_NEG" || RC_NEG=$?
+          wait "$PID_PILOT" || RC_PILOT=$?
+          echo "=== test_negative_gates.sh (rc=$RC_NEG) ==="
+          cat "$RUNNER_TEMP/neg_gates.log"
+          echo "=== pilot/run_pilot.sh (rc=$RC_PILOT) ==="
+          cat "$RUNNER_TEMP/pilot.log"
+          test "$RC_NEG" -eq 0 && test "$RC_PILOT" -eq 0
 
       - name: Warn if job exceeded 60s budget
         if: always()

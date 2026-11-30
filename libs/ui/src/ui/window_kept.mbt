@@ -610,6 +610,7 @@ fn window_kept_ui_7() -> Array[WindowKept] {
     kept_map(old_boxes),
     kept_by_node(old_box_of),
     kept_ref(view_held, fn() { None }),
+    kept_ref(view_drag_down, fn() { false }),
     kept_ref(view_nothing_down, fn() { None }),
     kept_ref(view_down, fn() { None }),
     kept_ref(view_down_slot0, fn() { false }),
