@@ -497,3 +497,17 @@ test("a locked workspace's roster changes answer within the stations' wait and t
   assert.ok(chain().slice(length).some((e) => e.kind === "station.remove"), "the cloud keeps it");
   assert.ok(held(inner, "ws")!.entries.some((e) => e.kind === "station.remove" && (e.body as { key: string }).key === A), "held");
 });
+
+test("a read of the person's own lock hears each station that refuses this device by what it told itself, never by what another told last", async () => {
+  const { inner, st, run } = await setUp(true);
+  const own = personalStations(inner);
+  // (what each told as it refused: A one chain, S, asleep since, another, told last)
+  const ofA = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "a" } }] as unknown as Entry[];
+  const ofS = [{ v: 1, ws: "person:s1", seq: 0, prev: null, at: 1000, kind: "genesis", body: { told: "s" } }] as unknown as Entry[];
+  hooks.lockRefused!(inner, "ws", A, st.head(), { person: [{ entries: ofA }] });
+  hooks.lockRefused!(inner, "ws", S, st.head(), { person: [{ entries: ofS }] });
+  // A refuses the read; S does not answer it: what the read hears of the refusal is A's.
+  st.say.refuse = true;
+  assert.deepEqual(await run(own.read("s1")), [ofA]);
+  st.say.refuse = false;
+});

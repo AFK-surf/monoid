@@ -25,6 +25,7 @@ import { expandRoute, profileEnv, profileModel } from "./profiles.ts";
 import { CommandMissing, type RunnerInfo } from "./runner.ts";
 import { cleanEnv, failureOf, uuid, type FailureReason, type OpenOptions, type TurnOutcome } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
+import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 
 type Json = any;
 
@@ -153,6 +154,7 @@ export class CursorDriver extends OwnProcessDriver<CursorSession> {
     env.STILLFAIL_CURSOR_HOME = join(cursorHome(options.profile.home), SESSIONS, SDK_HOME);
     env.STILLFAIL_MCP_TOKEN = options.mcpToken;
     env.STILLFAIL_PEER_HTTP = peerHttpBase(options.mcpUrl);
+    applyGitIdentityEnv(env, options.gitIdentity);
     return env;
   }
 

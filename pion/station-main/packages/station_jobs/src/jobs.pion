@@ -1122,6 +1122,25 @@ pub fn JobManager::relaunch(
   }
 }
 
+/// Loads a persisted `JobRecord` into the in-memory catalog without adopting its process
+/// lifecycle (no `followed_jobs`, no `.exit` reconciliation, no `finalize_job_exit`, no
+/// signals, and no restart or stop timers). Used in whole mode where `#jobs` is the sole
+/// job lifecycle owner and reads/updates job records through the host bridge.
+pub fn JobManager::load_from_store(
+  self : JobManager,
+  rec : JobRecord,
+) -> Bool {
+  if self.jobs.contains(rec.id) {
+    return false
+  }
+  self.jobs.set(rec.id, rec)
+  self.job_ids.push(rec.id)
+  if rec.token.length() > 0 {
+    self.token_to_job.set(rec.token, rec.id)
+  }
+  true
+}
+
 /// Adopts a `JobRecord` hydrated from `stillfail.db` (e.g. a live job started by Node `RigLive`
 /// prior to handover that does not have a Pion `<data>/jobs/state/<id>.json` file).
 /// Follows live process groups via `followed_jobs` or reconciles `.exit` files / dead processes.

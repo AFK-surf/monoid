@@ -34,6 +34,7 @@ import { formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState
 import { endRunner, runnerId } from "../agents/process.ts";
 import { RUNNER_LEFT_MS, allLeft, isTerminalRunner, liveRunners, type RunnerInfo } from "../agents/runner.ts";
 import { log } from "../ops/log.ts";
+import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitIdentity } from "../ops/git-identity.ts";
 import { samePath } from "../ops/paths.ts";
 import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../ops/upkeep-state.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
@@ -638,6 +639,21 @@ export class Hub {
   #knownStarterEmail(key: string): string | null {
     const by = this.store.getSession(key)?.createdBy ?? "";
     return by.startsWith("slack:") ? (this.#emails.get(by) ?? null) : null;
+  }
+
+  /// The member email associated with session `key` (direct starter email or cached platform identity), or null.
+  memberEmailOf(key: string): string | null {
+    const by = this.store.getSession(key)?.createdBy ?? "";
+    return resolveMemberEmail(by, () => this.#knownStarterEmail(key));
+  }
+
+  /// Refreshes live runtime sessions owned by `email` after their per-member Git commit identity changes.
+  refreshMemberGitIdentity(email: string): void {
+    const normalized = normalizeMemberEmail(email);
+    if (normalized === null) return;
+    for (const [key, actor] of [...this.actors.entries()]) {
+      if (this.memberEmailOf(key) === normalized) void actor.changed(true).catch(() => {});
+    }
   }
 
   now(): number {
@@ -1551,6 +1567,8 @@ export class Hub {
     // those restored with it. The thread itself archived by hand, no one is given it.
     const everyone = restored || (fresh && (wanted || !threadHiddenByHand));
     const targets = everyone ? this.store.threadSessions(thread.id).map((m) => m.session) : wanted ? [key] : [];
+    // Deliver any proactive cross-session notes inserted into this Feishu thread before the person replied (FB-87).
+    if (targets.length > 0 && thread.surface.startsWith("feishu:")) this.store.deliverUndeliveredIncomingLetters(thread.id, targets);
     // Its own words, never the quote's: a quoted `-stop` is no command.
     this.deliver(thread.id, n, targets, words);
   }
@@ -3079,6 +3097,7 @@ export class Hub {
         this.#emailAsks.set(by, ask);
         return ask;
       },
+      gitIdentity: (person) => resolveSessionGitIdentity(this.config().dataDir, person),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;

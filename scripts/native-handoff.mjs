@@ -6,6 +6,7 @@ import { Resolver } from "node:dns/promises";
 import { createReadStream, realpathSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -396,11 +397,19 @@ function receiptLocation(key) {
     : { endpoint, receipt: key };
 }
 
+/** Default native cache directory (matching scripts/native.ts); explicit STILLFAIL_NATIVE_CACHE="" disables it. */
+export function defaultNativeCache(platform = process.platform, env = process.env, home = homedir()) {
+  if (env.STILLFAIL_NATIVE_CACHE !== undefined) return env.STILLFAIL_NATIVE_CACHE;
+  if (platform === "darwin") return join(home, "Library/Caches/stillfail-native");
+  if (platform === "win32") return join(env.LOCALAPPDATA || join(home, "AppData/Local"), "stillfail-native");
+  return join(env.XDG_CACHE_HOME || join(home, ".cache"), "stillfail-native");
+}
+
 export async function restore(dir, sha, options = {}) {
   if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Missing source commit for native artifacts");
   const allowed = resolveTargets(options.targets, options.host);
   const excludedParts = resolvePartSet(options.excludeParts);
-  const cacheDir = options.cacheDir !== undefined ? String(options.cacheDir) : (process.env.STILLFAIL_NATIVE_CACHE ?? "");
+  const cacheDir = options.cacheDir !== undefined ? String(options.cacheDir) : defaultNativeCache();
   const rawConcurrency = options.concurrency ?? 4;
   const concurrency = Number.isFinite(rawConcurrency) ? Math.max(1, Math.floor(rawConcurrency)) : 4;
   const policy = {
@@ -419,10 +428,10 @@ export async function restore(dir, sha, options = {}) {
       if (allowed && meta && !allowed.has(meta.target)) continue;
       if (excludedParts && meta && excludedParts.has(meta.part)) continue;
       if (restored.has(name)) continue;
-      // When STILLFAIL_NATIVE_CACHE is set (shared NVMe across ci-1 runners), scripts/native.ts checks the cache before
-      // STILLFAIL_NATIVE_INBOX. Skip re-downloading via R2 if the entry is already complete and unlocked: touch .access
-      // first (so a concurrent trimCache sees fresh mtime before deleting), then verify no .lock is held and manifest
-      // is still present.
+      // scripts/native.ts checks the local native cache ($STILLFAIL_NATIVE_CACHE on ci-1, or the OS default cache
+      // such as ~/Library/Caches/stillfail-native on Mini1) before STILLFAIL_NATIVE_INBOX. Skip re-downloading via R2
+      // if the entry is already complete and unlocked: touch .access first (so a concurrent trimCache sees fresh mtime
+      // before deleting), then verify no .lock is held and manifest is still present.
       if (cacheDir && meta) {
         const entryDir = join(cacheDir, meta.part, `${meta.target}-${meta.key}`);
         const cachedManifest = join(entryDir, "manifest.json");

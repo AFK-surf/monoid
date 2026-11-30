@@ -126,7 +126,225 @@ pub fn has(text : String, words : Array[String]) -> Bool {
 }
 
 ///|
+let skill_max_subtokens : Int = 24
+
+///|
+fn is_cjk(cp : Int) -> Bool {
+  (cp >= 0x3400 && cp <= 0x4DBF) ||
+  (cp >= 0x4E00 && cp <= 0x9FFF) ||
+  (cp >= 0xF900 && cp <= 0xFAFF) ||
+  (cp >= 0x20000 && cp <= 0x2FA1F)
+}
+
+///|
+fn is_skill_sep(cp : Int) -> Bool {
+  if cp < 0x80 {
+    !((cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A))
+  } else {
+    (cp >= 0x2000 && cp <= 0x206F) || (cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFF00 && cp <= 0xFFEF)
+  }
+}
+
+///|
+/// match.ts `skillSubTokens`.
+pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let keep_single = words.length() == 1
+  let push = fn(tok : String) {
+    if tok != "" && out.length() < skill_max_subtokens && !out.contains(tok) {
+      out.push(tok)
+    }
+  }
+  for w in words {
+    let mut word_buf = StringBuilder::new()
+    let mut word_len = 0
+    let mut cjk_run : Array[Char] = []
+    let flush_word = fn() {
+      if word_len >= 2 || (word_len == 1 && keep_single) {
+        push(word_buf.to_string())
+      }
+      word_buf = StringBuilder::new()
+      word_len = 0
+    }
+    let flush_cjk = fn() {
+      if cjk_run.length() == 1 {
+        if keep_single {
+          let sb = StringBuilder::new()
+          sb.write_char(cjk_run[0])
+          push(sb.to_string())
+        }
+      } else if cjk_run.length() >= 2 {
+        for i = 0; i + 1 < cjk_run.length(); i = i + 1 {
+          let sb = StringBuilder::new()
+          sb.write_char(cjk_run[i])
+          sb.write_char(cjk_run[i + 1])
+          push(sb.to_string())
+        }
+      }
+      cjk_run = []
+    }
+    for c in w {
+      let cp = c.to_int()
+      if is_cjk(cp) {
+        flush_word()
+        cjk_run.push(c)
+      } else if is_skill_sep(cp) {
+        flush_word()
+        flush_cjk()
+      } else {
+        flush_cjk()
+        word_buf.write_char(c)
+        word_len += 1
+      }
+    }
+    flush_word()
+    flush_cjk()
+    if out.length() >= skill_max_subtokens {
+      break
+    }
+  }
+  out
+}
+
+///|
+fn tf_cap(haystack : String, needle : String, cap : Int) -> Int {
+  let nlen = needle.length()
+  if nlen == 0 {
+    return 0
+  }
+  let mut pos = 0
+  let mut count = 0
+  let hlen = haystack.length()
+  while count < cap && pos <= hlen {
+    match haystack.view(start_offset=pos).find(needle) {
+      Some(i) => {
+        count += 1
+        pos = pos + i + nlen
+      }
+      None => break
+    }
+  }
+  count
+}
+
+///|
+fn tf_sat(c : Int) -> Int {
+  if c <= 0 {
+    0
+  } else if c == 1 {
+    10
+  } else if c == 2 {
+    16
+  } else if c == 3 {
+    20
+  } else {
+    22
+  }
+}
+
+///|
+fn join_hyphen(words : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i = 0; i < words.length(); i = i + 1 {
+    if i > 0 {
+      sb.write_char('-')
+    }
+    sb.write_string(words[i])
+  }
+  sb.to_string()
+}
+
+///|
+/// match.ts `skillMatchScore`.
+pub fn skill_match_score(
+  title : String,
+  description : String,
+  body : String,
+  words : Array[String],
+  sub_tokens : Array[String],
+) -> Int {
+  if words.length() == 0 {
+    return 0
+  }
+  let t = @jscase.lower(title)
+  let desc = @jscase.lower(description)
+  let b = @jscase.lower(body)
+  let mut score = 0
+  if (words.length() == 1 && t == words[0]) || (words.length() > 1 && t == join_hyphen(words)) {
+    score += 2000
+  }
+  let mut orig_matched = 0
+  for w in words {
+    let in_t = t.contains(w)
+    let in_d = desc != "" && desc.contains(w)
+    let bc = tf_cap(b, w, 4)
+    if in_t || in_d || bc > 0 {
+      orig_matched += 1
+      if in_t {
+        score += 300
+      }
+      if in_d {
+        score += 160
+      }
+      score += tf_sat(bc) * 4
+    }
+  }
+  let mut sub_matched = 0
+  let mut title_sub_matched = false
+  for tok in sub_tokens {
+    let in_t = t.contains(tok)
+    let in_d = desc != "" && desc.contains(tok)
+    let bc = tf_cap(b, tok, 4)
+    if in_t || in_d || bc > 0 {
+      sub_matched += 1
+      if in_t {
+        title_sub_matched = true
+        score += 120
+      }
+      if in_d {
+        score += 80
+      }
+      score += tf_sat(bc) * 2
+    }
+  }
+  let full_orig = orig_matched == words.length()
+  let min_partial = if sub_tokens.length() <= 2 {
+    1
+  } else {
+    let q = (sub_tokens.length() + 2) / 3
+    if q < 2 { 2 } else { q }
+  }
+  if !full_orig && !title_sub_matched && !(sub_tokens.length() > 0 && sub_matched >= min_partial) {
+    return 0
+  }
+  if full_orig {
+    score += 1000
+  }
+  score += orig_matched * 400 / words.length()
+  if sub_tokens.length() > 0 {
+    score += sub_matched * 300 / sub_tokens.length()
+  }
+  let raw_pen = b.length() / 2048 * 2
+  let len_penalty = if raw_pen > 80 { 80 } else { raw_pen }
+  let final_score = score - len_penalty
+  if final_score < 1 { 1 } else { final_score }
+}
+
+///|
+fn ref_description(refs : Array[(String, Json)]) -> String {
+  for r in refs {
+    if r.0 == "description" {
+      if r.1 is String(s) {
+        return s
+      }
+    }
+  }
+  ""
+}
+
+///|
 priv struct Ranked {
+  score : Int
   titled : Bool
   at : Double?
   order : Int
@@ -136,6 +354,10 @@ priv struct Ranked {
 ///|
 /// match.ts `compare`: negative when `a` comes first.
 fn compare(a : Ranked, b : Ranked) -> Int {
+  let sc = b.score - a.score
+  if sc != 0 {
+    return sc
+  }
   let titled = (if b.titled { 1 } else { 0 }) - (if a.titled { 1 } else { 0 })
   if titled != 0 {
     return titled
@@ -164,6 +386,8 @@ priv struct Kind {
 /// match.ts `Pages`: each kind's worst kept at its heap's root.
 pub struct Pages {
   priv words : Array[String]
+  priv sub_tokens : Array[String]
+  priv skill_excerpt_words : Array[String]
   priv asker : Asker
   priv limit : Int
   priv offset : Int
@@ -174,7 +398,17 @@ pub struct Pages {
 
 ///|
 pub fn Pages::new(words : Array[String], asker : Asker, limit : Int, offset : Int) -> Pages {
-  { words, asker, limit, offset, want: offset + limit, kinds: Map([]), order: 0 }
+  let sub_tokens = skill_sub_tokens(words)
+  let skill_excerpt_words : Array[String] = []
+  for w in words {
+    skill_excerpt_words.push(w)
+  }
+  for tok in sub_tokens {
+    if !skill_excerpt_words.contains(tok) {
+      skill_excerpt_words.push(tok)
+    }
+  }
+  { words, sub_tokens, skill_excerpt_words, asker, limit, offset, want: offset + limit, kinds: Map([]), order: 0 }
 }
 
 ///|
@@ -208,8 +442,21 @@ pub fn Pages::add(self : Pages, d : Doc) -> Unit {
   if !sees(d.ws, d.scope, self.asker) {
     return
   }
-  if !has(d.title + "\n" + d.body, self.words) {
-    return
+  let mut score = 0
+  let mut titled = false
+  if d.kind == "skill" {
+    let desc = ref_description(d.refs)
+    score = skill_match_score(d.title, desc, d.body, self.words, self.sub_tokens)
+    if score <= 0 {
+      return
+    }
+    let lt = @jscase.lower(d.title)
+    titled = lt.contains(self.words[0]) || self.sub_tokens.iter().any(tok => lt.contains(tok))
+  } else {
+    if !has(d.title + "\n" + d.body, self.words) {
+      return
+    }
+    titled = @jscase.lower(d.title).contains(self.words[0])
   }
   let list = match self.kinds.get(d.kind) {
     Some(k) => k
@@ -222,13 +469,13 @@ pub fn Pages::add(self : Pages, d : Doc) -> Unit {
   list.count += 1
   let order = self.order
   self.order += 1
-  let titled = @jscase.lower(d.title).contains(self.words[0])
-  let key = { titled, at: d.at, order, hit: Json::null() }
+  let key = { score, titled, at: d.at, order, hit: Json::null() }
   let heap = list.heap
   if heap.length() >= self.want && compare(key, heap[0]) >= 0 {
     return
   }
   let source = if d.kind == "chat" && has(d.title, self.words) { d.title } else { d.body }
+  let excerpt_words = if d.kind == "skill" { self.skill_excerpt_words } else { self.words }
   let hit : Map[String, Json] = Map([])
   for r in d.refs {
     hit[r.0] = r.1
@@ -236,7 +483,7 @@ pub fn Pages::add(self : Pages, d : Doc) -> Unit {
   hit["kind"] = Json::string(d.kind)
   hit["key"] = Json::string(d.key)
   hit["title"] = Json::string(d.title)
-  hit["text"] = Json::string(excerpt(source, self.words))
+  hit["text"] = Json::string(excerpt(source, excerpt_words))
   hit["at"] = at_json(d.at)
   let ranked = { ..key, hit: Json::object(hit) }
   if heap.length() < self.want {

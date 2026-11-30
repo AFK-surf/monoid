@@ -1306,3 +1306,82 @@ test "overview_schema_required_fields_and_sse_host_events" {
   ])
   assert(hub.flush_host(50000L, fn() { Some(h2) }) == 1)
 }
+
+test "search_skill_relevance_cjk_bigrams_and_partial_fallback" {
+  let subs = skill_sub_tokens(search_terms("记忆跨站同步"))
+  assert(subs.length() == 5)
+  assert(subs[0] == "记忆" && subs[2] == "跨站" && subs[4] == "同步")
+  assert(skill_sub_tokens(search_terms("a b c d")).length() == 0)
+
+  let docs : Array[SearchDoc] = [
+    SearchDoc::{
+      key: "k::board",
+      kind: "skill",
+      ws: None,
+      req_scope: None,
+      title: "board",
+      body: "项目记忆：board\n顺带提到同步",
+      at: None,
+      ref_fields: [
+        ("skill", base_codec::json_str("board")),
+        ("description", base_codec::json_str("项目记忆：board")),
+      ],
+    },
+    SearchDoc::{
+      key: "k::stillfail",
+      kind: "skill",
+      ws: None,
+      req_scope: None,
+      title: "stillfail",
+      body: "项目记忆：still.fail 架构与跨站同步经验\nWorkspace 记忆与 Skill 跨站同步规则：记忆同步按三方合并",
+      at: None,
+      ref_fields: [
+        ("skill", base_codec::json_str("stillfail")),
+        ("description", base_codec::json_str("项目记忆：still.fail 架构与跨站同步经验")),
+      ],
+    },
+    SearchDoc::{
+      key: "k::motor-guide",
+      kind: "skill",
+      ws: None,
+      req_scope: None,
+      title: "motor-guide",
+      body: "电机控制与散热参数指南",
+      at: None,
+      ref_fields: [
+        ("skill", base_codec::json_str("motor-guide")),
+        ("description", base_codec::json_str("电机控制指南")),
+      ],
+    },
+  ]
+  let asker = SearchAsker::{ workspace: "ws-1", home: true, scopes: ["write"] }
+
+  match search_pick(docs, "记忆 同步", asker, None, 5, 0) {
+    Ok(res) => {
+      assert(res.groups.length() == 1)
+      assert(res.groups[0].hits[0].key == "k::stillfail")
+    }
+    Err(e) => panic("search_pick sync failed: " + e.message)
+  }
+
+  match search_pick(docs, "记忆跨站同步", asker, None, 5, 0) {
+    Ok(res) => {
+      assert(res.groups.length() == 1)
+      assert(res.groups[0].hits[0].key == "k::stillfail")
+    }
+    Err(e) => panic("search_pick unspaced CJK failed: " + e.message)
+  }
+
+  match search_pick(docs, "motor thermal", asker, None, 5, 0) {
+    Ok(res) => {
+      assert(res.groups.length() == 1)
+      assert(res.groups[0].hits[0].key == "k::motor-guide")
+    }
+    Err(e) => panic("search_pick partial failed: " + e.message)
+  }
+
+  match search_pick(docs, "a b c d e f", asker, None, 5, 0) {
+    Ok(res) => assert(res.groups.length() == 0)
+    Err(e) => panic("search_pick noise failed: " + e.message)
+  }
+}

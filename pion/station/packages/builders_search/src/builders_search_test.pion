@@ -572,3 +572,24 @@ test "clip and first_chars handle astral code points without per-char array allo
   expect_bs(first_chars("a🚀b中", 2) == "a🚀", "first_chars 2")
   expect_bs(first_chars("a🚀b中", 10) == "a🚀b中", "first_chars 10")
 }
+
+test "skill_sub_tokens and skill_match_score rank relevant CJK and partial queries above incidental hits" {
+  let subs = skill_sub_tokens(terms("记忆跨站同步"))
+  expect_bs(subs.length() == 5, "5 CJK bigrams")
+  expect_bs(subs[0] == "记忆" && subs[2] == "跨站" && subs[4] == "同步", "expected bigrams")
+  expect_bs(skill_sub_tokens(terms("a b c d")).length() == 0, "multi-word single-letter ASCII ignored")
+
+  let ws = terms("记忆 同步")
+  let sub2 = skill_sub_tokens(ws)
+  let s_board = skill_match_score("board", "项目记忆：board", "项目记忆：board\n顺带提到同步", ws, sub2)
+  let s_sf = skill_match_score("stillfail", "项目记忆：跨站同步规则", "项目记忆：跨站同步规则\n记忆与 Skill 跨站同步，记忆同步", ws, sub2)
+  expect_bs(s_sf > s_board && s_board > 0, "relevant skill outranks incidental alphabetical skill")
+
+  let unspaced = skill_match_score("stillfail", "项目记忆：跨站同步规则", "Workspace 记忆与 Skill 跨站同步规则", terms("记忆跨站同步"), subs)
+  expect_bs(unspaced > 0, "unspaced CJK phrase matches via bigrams")
+
+  let partial = skill_match_score("motor-guide", "电机控制指南", "电机控制参数", terms("motor thermal"), skill_sub_tokens(terms("motor thermal")))
+  expect_bs(partial > 0, "partial multi-word fallback matches title token")
+  let noise = skill_match_score("board", "项目记忆：board", "abc def", terms("a b c z"), skill_sub_tokens(terms("a b c z")))
+  expect_bs(noise == 0, "partial fallback ignores single-letter ASCII noise")
+}

@@ -299,6 +299,7 @@ pub struct MoveScheduler {
   module_order : Array[String]
   stopped : Map[String, StoppedRecord]
   pub mut stopping : Bool
+  pub mut stopped_by : Option[String]
   pub mut move_on : Bool
 }
 
@@ -331,12 +332,16 @@ pub fn MoveScheduler::new(mods : Array[MoveModule]) -> Result[MoveScheduler, Str
       module_order: order,
       stopped: Map::new(),
       stopping: false,
+      stopped_by: None,
       move_on: true,
     },
   )
 }
 
-pub fn MoveScheduler::stop_turn(self : MoveScheduler) -> Unit {
+pub fn MoveScheduler::stop_turn(self : MoveScheduler, by : Option[String] = None) -> Unit {
+  if !self.stopping {
+    self.stopped_by = by
+  }
   self.stopping = true
   for i in 0..<self.module_order.length() {
     match self.modules.get(self.module_order[i]) {
@@ -387,10 +392,40 @@ pub fn MoveScheduler::plan(self : MoveScheduler, ws : String, to : String) -> Re
       raw_items.push(it)
     }
   }
-  let cycles = detect_item_cycles(raw_items)
-  let checked_items : Array[MoveItem] = []
+  // Drop dangling needs whose owning module omitted the item from the plan (e.g. a third-party shared login
+  // borrowed by both stations), matching `station/src/move/scheduler.ts`.
+  let present_names : Map[String, Bool] = Map::new()
   for i in 0..<raw_items.length() {
     let it = raw_items[i]
+    present_names.set(it.module_id + " " + it.id, true)
+  }
+  let pruned_items : Array[MoveItem] = []
+  for i in 0..<raw_items.length() {
+    let it = raw_items[i]
+    let kept_needs : Array[MoveNeed] = []
+    for k in 0..<it.needs.length() {
+      let dep = it.needs[k]
+      if present_names.contains(need_name(dep)) {
+        kept_needs.push(dep)
+      }
+    }
+    pruned_items.push(
+      MoveItem::{
+        module_id: it.module_id,
+        id: it.id,
+        label: it.label,
+        needs: kept_needs,
+        cannot: it.cannot,
+        again: it.again,
+        size: it.size,
+        leaves: it.leaves,
+      },
+    )
+  }
+  let cycles = detect_item_cycles(pruned_items)
+  let checked_items : Array[MoveItem] = []
+  for i in 0..<pruned_items.length() {
+    let it = pruned_items[i]
     let k = it.module_id + " " + it.id
     match (it.cannot, cycles.get(k)) {
       (None, Some(chain)) => {

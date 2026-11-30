@@ -3218,3 +3218,73 @@ test "G5: an unfollowed adopted job is left to its other owner and never ended b
   expect(jm.poll_followed(3000L).length() == 0, "poll_followed leaves it")
   expect(job_state_to_str(job.state) == "running", "state left to the other owner")
 }
+
+test "Wave 4: load_from_store hydrates catalog passively without adopting, finalizing, or scheduling restarts" {
+  let mfs = MemFs::new(1000L)
+  let fs = mfs.to_port()
+  let (backend, killed, spawned, alive, starts) = make_test_backend_with_starts()
+  let notices : Array[String] = []
+  let changed : Array[String] = []
+  let jm = JobManager::new(
+    "/data",
+    fs,
+    backend,
+    "http://127.0.0.1:4750/jobs/notify",
+    fn(s : String, t : String) -> Unit { notices.push(s + ":" + t) },
+    fn(j : JobRecord) -> Unit { changed.push(j.id) },
+  )
+  // 1. Job that already exited with non-zero exit file while station was down.
+  mfs.put_file("/data/jobs/exit/job_w4_dead", "7")
+  let dead_job = g5_job("job_w4_dead", JobState::Running, Some(4501))
+  // 2. Job still alive across restart.
+  alive.set(4502, true)
+  starts.set(4502, 1000L)
+  let live_job = g5_job("job_w4_live", JobState::Running, Some(4502))
+  // 3. Port service whose previous run exited.
+  let svc_job = JobRecord::{
+    id: "job_w4_svc",
+    session: "s_w4",
+    name: "svc",
+    command: "echo hi",
+    cwd: "/data",
+    port: Some(8080),
+    token: "tok_w4_svc",
+    state: JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(1),
+    started_at: 1000L,
+    ended_at: Some(1500L),
+    restarts: 0,
+    log_path: "/data/jobs/logs/job_w4_svc.log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(1000L),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+
+  expect(jm.load_from_store(dead_job), "load dead_job into catalog")
+  expect(jm.load_from_store(live_job), "load live_job into catalog")
+  expect(jm.load_from_store(svc_job), "load svc_job into catalog")
+  expect(!jm.load_from_store(dead_job), "duplicate load_from_store is idempotent no-op")
+
+  // Catalog lookups work for `#jobs` (`getJob` / `jobsUp`), but zero lifecycle mutation occurred.
+  expect(jm.get("job_w4_dead").is_some() && jm.get("job_w4_live").is_some() && jm.get("job_w4_svc").is_some(), "all loaded jobs visible in catalog")
+  expect(job_state_to_str(dead_job.state) == "running" && dead_job.exit_code is None, "dead_job NOT prematurely marked failed")
+  expect(job_state_to_str(live_job.state) == "running", "live_job stays running")
+  expect(job_state_to_str(svc_job.state) == "exited" && svc_job.next_restart_at is None, "svc_job NOT scheduled for restart")
+  expect(!jm.unfollow("job_w4_live") && !jm.unfollow("job_w4_dead"), "neither job was added to followed_jobs")
+  expect(notices.length() == 0 && changed.length() == 0 && killed.length() == 0 && spawned.length() == 0, "zero notices, changes, kills, or spawns")
+
+  // Even after live_job dies and exit file appears, JobManager ticks do NOT touch it.
+  mfs.put_file("/data/jobs/exit/job_w4_live", "2")
+  alive.remove(4502)
+  expect(jm.poll_followed(5000L).length() == 0, "poll_followed touches nothing")
+  expect(jm.tick_stops(5000L).length() == 0, "tick_stops touches nothing")
+  expect(jm.tick_restarts(5000L).length() == 0, "tick_restarts touches nothing")
+  expect(job_state_to_str(live_job.state) == "running" && notices.length() == 0, "live_job remains owned exclusively by #jobs")
+}

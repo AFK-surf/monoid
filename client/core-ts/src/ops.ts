@@ -243,6 +243,9 @@ export const PARAMS: Record<string, string> = {
   "machineLogin.browser": "id:string",
   "machineLogin.again": "id:string",
   "machineLogin.code": "id:string",
+  "gitIdentity.list": "",
+  "gitIdentity.set": "email?:string gitName?:string gitEmail?:string",
+  "gitIdentity.delete": "email?:string",
   "workspace.create": "name?:string invite_code?:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
   "workspace.setRelays": "workspace:string relays?:strings",
@@ -896,6 +899,15 @@ function stationOp(name: string, params: unknown): Request | null {
     // Its page opened in the station's own browser, for the person to finish it there: `{screen}`, to open.
     case "machineLogin.browser":
       return op("POST", () => `/machine-logins/${p.at("id")}/browser`, null, NONE);
+    // Per-member Git commit identity bindings on this station.
+    case "gitIdentity.list":
+      return op("GET", () => "/git-identities", null, NONE);
+    case "gitIdentity.set":
+      return op("PUT", () => "/git-identities", p.pick(["email", "gitName", "gitEmail"]), NONE);
+    case "gitIdentity.delete": {
+      const email = p.word("email");
+      return op("DELETE", () => `/git-identities${email !== null ? `?email=${encode(email)}` : ""}`, null, NONE);
+    }
     default:
       return null;
   }
