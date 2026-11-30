@@ -92,6 +92,7 @@ jobs:
       check_rust: ${{ steps.plan.outputs.check_rust }}
       cold_start_smoke: ${{ steps.plan.outputs.cold_start_smoke }}
       side_core: ${{ steps.plan.outputs.side_core }}
+      build_number: ${{ steps.plan.outputs.build_number }}
     steps:
       - run: git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
@@ -108,6 +109,9 @@ jobs:
           # Part by part: scripts/plan.sh.
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
+          build_number=$(git rev-list --count HEAD)
+          case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
           echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -v '^range=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
       # Whether the natives jobs have anything to do: a part this run uses that the release native-artifacts lacks (the
       # keys are the sources' hashes: scripts/native.ts). None, and they are skipped. A branch's Apple parts only where
@@ -2245,8 +2249,8 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
-      # (a branch's history first: arch-base below asks for arch/next's. Main's is wanted only by mac-app.sh's build number
-      # once the app is built, so it is fetched while the app builds, which then starts 4-5 s sooner)
+      # (a branch's history first: arch-base below asks for arch/next's. Main takes its build number from
+      # plan.outputs.build_number and needs no history fetch.)
       - if: github.ref != 'refs/heads/main'
         run: bash scripts/git-history.sh main arch/next
       # (mbc's units and the core's bytecode, and moon's own build below: main's newest, saved by this job on main by what
@@ -2342,10 +2346,10 @@ jobs:
           # the PostHog project the app's core sends what people use to (mac-release-prebuild.sh), as the bundling
           # step below gives it, so that core.hbc is made once
           POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
-          # main's core says when it was built (apps/mbui/scripts/core.sh built_at_define: any MBUI_BUILD >= 1000, the
-          # number itself not read here, mac.sh building no Info.plist; main's history is not fetched yet), as the
-          # bundling step's below does, so that core.hbc's key is one in every step; a branch's says 0 in each
-          MBUI_BUILD: ${{ github.ref == 'refs/heads/main' && '1000' || '' }}
+          # main's core says when it was built (apps/mbui/scripts/core.sh built_at_define: MBUI_BUILD >= 1000, from
+          # plan.outputs.build_number), as the bundling step's below does, so that core.hbc's key is one in every step;
+          # a branch's says 0 in each
+          MBUI_BUILD: ${{ github.ref == 'refs/heads/main' && needs.plan.outputs.build_number || '' }}
         run: bash .github/mac-release-prebuild.sh start
       - uses: ./.github/actions/mbui-moonbit
         with: { tools: 'mbc chk pack' }
@@ -2372,9 +2376,10 @@ jobs:
           key: mbui-mac-moon-${{ github.sha }}
           restore-keys: mbui-mac-moon-
       # Release the prebuild worker into Moon's build once MoonBit and _build are restored and source mtimes are normalized.
+      # Skip git update-index --refresh (3.5-7.7 s on macos-26): native.ts already ran above and core.sh only queries HBC_TREES.
       - name: Signal Moon toolchain ready
         run: |
-          bash apps/mbui/scripts/moon-mtimes.sh
+          MOON_MTIMES_NO_REFRESH=1 bash apps/mbui/scripts/moon-mtimes.sh
           touch "$RUNNER_TEMP/start"
           bash .github/mac-release-prebuild.sh ready
       # (main's -O2 units: main's own, and a branch's to take where they are what its changed program's would be at -O2,
@@ -2448,7 +2453,7 @@ jobs:
         env:
           POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
           # (the prebuild's, above)
-          MBUI_BUILD: ${{ github.ref == 'refs/heads/main' && '1000' || '' }}
+          MBUI_BUILD: ${{ github.ref == 'refs/heads/main' && needs.plan.outputs.build_number || '' }}
         run: |
           if [ -n "${POSTHOG_JSON:-}" ]; then
             (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog-kept.json")
@@ -2457,10 +2462,17 @@ jobs:
           unset POSTHOG_JSON
           if bash apps/mbui/scripts/core.sh hermes-kept apple; then echo "kept=true" >> "$GITHUB_OUTPUT"; fi
           rm -f "$RUNNER_TEMP/posthog-kept.json"
-      # Restore pnpm store only here (avoid an unconditional 15 s Post Run 142 MB cache save that cancelled main
-      # 45475280318 at 303 s after mac-unsigned was uploaded; saved explicitly below on main only when >=30 s remain).
-      # Node is already on PATH from the first setup step.
-      - if: steps.hbc.outputs.kept != 'true'
+      # Restore prebuilt client/core-ts/node_modules (exact lockfile match) so hbc misses skip npm i -g pnpm,
+      # restoring the 4-workspace pnpm-macOS store (~143 MB), and running pnpm install beside moon build.
+      - id: core-nm
+        if: steps.hbc.outputs.kept != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: client/core-ts/node_modules
+          key: core-ts-nm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/core-ts/pnpm-lock.yaml') }}
+      # Fall back to pnpm store restore only when core-ts-nm missed (e.g. after client/core-ts/pnpm-lock.yaml changes).
+      # Avoid an unconditional 15 s Post Run 142 MB cache save; saved explicitly below on main only when >=30 s remain.
+      - if: steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup
         with: { node: 'false', pnpm-save: 'false' }
       - run: bash .github/mac-release-prebuild.sh packages
@@ -2468,8 +2480,6 @@ jobs:
         with:
           path: apps/mbui/out/mac/AppIcon-*
           key: mbui-mac-icon-beta-${{ hashFiles('apps/mbui/scripts/mac-icon.swift') }}
-      - if: github.ref == 'refs/heads/main'
-        run: bash scripts/git-history.sh main
       # Leave 40 s before JOB_END (computed after Set up job, so ~2-3 s before the 5 m job timeout).
       # Unavoidable post-success tail (bundle + upload + cache-key + post + Complete job) reaches 33-39 s on slow
       # runners (140884789818, 136144444377); Moon's build now checks `left` before hashing stillfail.c (~2-4 s saved
@@ -2511,8 +2521,11 @@ jobs:
           # (the prebuild's app and core.hbc as it made them, where it says it built them whole: mac-release-prebuild.sh)
           [ ! -f "$RUNNER_TEMP/mac-prebuild/built" ] || export MBUI_BUILT=1
           # (main's: core.hbc made again here, where the prebuild did not build it whole, says when it was built as the
-          # prebuild's would; the number is mac-app.sh's own, its Info.plist's, main's history fetched by now)
-          [ "$GITHUB_REF" != refs/heads/main ] || export MBUI_BUILD="$(git rev-list --count HEAD)"
+          # prebuild's would; the number is mac-app.sh's own, its Info.plist's, from plan.outputs.build_number)
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            export MBUI_BUILD="${{ needs.plan.outputs.build_number }}"
+            case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
+          fi
           MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 bash apps/mbui/scripts/mac-app.sh build
           mkdir -p "$RUNNER_TEMP/mac-unsigned"
           ditto -c -k --sequesterRsrc --keepParent apps/mbui/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip"
@@ -2621,10 +2634,30 @@ jobs:
             !apps/mbui/_build/**/*.mbc
             !apps/mbui/_build/**/*.mbc/**
           key: ${{ env.MOON_KEY }}
+      # Keep core-ts-nm-v1-* updated on main after client/core-ts/pnpm-lock.yaml changes, only after a complete build
+      # (so core.sh's pnpm install finished cleanly) and when >=25 s remain before JOB_END.
+      - name: Room for core-ts node_modules save
+        id: core-nm-save-room
+        if: github.ref == 'refs/heads/main' && steps.finish.outcome == 'success' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
+        run: |
+          [ -x client/core-ts/node_modules/.bin/esbuild ] && [ -d client/core-ts/node_modules/@babel/core ] && [ -d client/core-ts/node_modules/@babel/plugin-transform-classes ] || { echo "core-ts node_modules incomplete: not saved"; exit 0; }
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 25 ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "core-ts node_modules not saved: ${left} s left"
+          fi
+      - if: steps.core-nm-save-room.outputs.ok == '1'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: client/core-ts/node_modules
+          key: core-ts-nm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/core-ts/pnpm-lock.yaml') }}
       # Keep pnpm-macOS-* updated on main after lockfile changes, but only when >=30 s remain before JOB_END.
       - name: Room for pnpm store save
         id: pnpm-save-room
-        if: github.ref == 'refs/heads/main' && steps.hbc.outputs.kept != 'true' && env.PNPM_CACHE_HIT != 'true' && env.PNPM_CACHE_KEY != ''
+        if: github.ref == 'refs/heads/main' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true' && env.PNPM_CACHE_HIT != 'true' && env.PNPM_CACHE_KEY != ''
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 30 ]; then
@@ -2649,6 +2682,7 @@ jobs:
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
     env:
+      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
       MBUI_FRESH: 1
       MBUI_CACHE: ${{ github.workspace }}/.ci/release
       MBUI_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
@@ -2657,7 +2691,6 @@ jobs:
           sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
           git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
-      - run: bash scripts/git-history.sh
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
       - uses: ./.github/actions/node
       - uses: actions/download-artifact@v4
@@ -2667,11 +2700,12 @@ jobs:
       - name: Check the app handed over for signing
         run: |
           set -eu
+          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           ditto -x -k .ci/mac-unsigned/bundle.zip .ci/mac-unsigned
           plist="$MBUI_MAC_FROM/Contents/Info.plist"
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
           test "$(plutil -extract CFBundleExecutable raw "$plist")" = youdid.wtf
-          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$(git rev-list --count HEAD)"
+          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$STILLFAIL_BUILD"
       - name: Sign and notarize the beta Mac app
         if: github.ref == 'refs/heads/main'
         env:
@@ -2703,7 +2737,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          build=$(git rev-list --count HEAD)
+          build=$STILLFAIL_BUILD
           cache=${MBUI_MAC_CACHE:-"$HOME/stillfail-ci/mbui-mac-beta"}
           work=${WORK:-"$cache/tree/apps/mbui"}
           if [ "${MBUI_FRESH:-}" = 1 ]; then work="$GITHUB_WORKSPACE/apps/mbui"; fi
@@ -2739,6 +2773,7 @@ jobs:
     env:
       # (scripts/native.ts: GitHub's release API, asked when the release's download fails, with the job's token)
       GH_TOKEN: ${{ github.token }}
+      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
       MSYS: winsymlinks:nativestrict
       HBC_CACHE: ${{ github.workspace }}/.ci/hbc
       HBC_CACHE_KEEP: '3'
@@ -2767,7 +2802,6 @@ jobs:
           Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
           "Defender kept off them in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v5
-      - run: bash scripts/git-history.sh
       # Node alone first, the image's (or the Actions cache's) as preview.yml's windows job takes it: the setup's pnpm and
       # its store only for a core.hbc not kept, below
       - id: node-keep
@@ -2848,7 +2882,8 @@ jobs:
             PH="$RUNNER_TEMP/posthog.json"
           fi
           unset POSTHOG_JSON
-          build=$(git rev-list --count HEAD)
+          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
+          build=$STILLFAIL_BUILD
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$build" > "$B/build"
           T=$(cygpath -u "$RUNNER_TEMP")
@@ -2892,7 +2927,7 @@ jobs:
         run: |
           # the build's number, as the build, win.sh core and release.sh have it: core.hbc's key says when it was built
           # (apps/mbui/scripts/core.sh built_at_define), so asked without it no key was the release's (main 135828927558)
-          export MBUI_BUILD=$(git rev-list --count HEAD)
+          export MBUI_BUILD="$STILLFAIL_BUILD"
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
           STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash apps/mbui/scripts/core.sh hermes-kept || exit 0
           [ "${{ vars.MONOID_CI }}" != on ] || bash apps/mbui/scripts/core.sh hermes-kept || exit 0
@@ -2905,25 +2940,33 @@ jobs:
       - name: The core's packages
         if: steps.hbc.outputs.kept != 'true'
         run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only > "$RUNNER_TEMP/packages.log" 2>&1) || { cat "$RUNNER_TEMP/packages.log"; exit 1; }
-      # (beside the build: kept, a copy; else made on the cores cl leaves. Main 45097325791 waited 25 s for the build
-      # after this step, then made monoid's core (no PostHog) again for ~35 s at the job's end: monoid's is made here
-      # first, into HBC_CACHE, while the build runs, and still.fail's last, as out/core/core.hbc is what `win.sh put`
-      # takes. The installer's program is compiled beside them: it writes only out/setup-bare.)
+      # (beside the build: kept, a copy; else made on the cores cl leaves. monoid's core (no PostHog) and still.fail's
+      # core (with PostHog) run in parallel into separate MBUI_CORE_OUT dirs so both populate HBC_CACHE in ~27 s instead
+      # of ~54 s sequentially; still.fail's writes apps/mbui/out/core/core.hbc for `win.sh put`. The installer's program
+      # is compiled beside them: it writes only out/setup-bare.)
       - name: The core's bytecode (Hermes) and the installer's own program
         run: |
-          export MBUI_BUILD=$(git rev-list --count HEAD)
+          export MBUI_BUILD="$STILLFAIL_BUILD"
           bash apps/mbui/scripts/win.sh setup-bare > "$RUNNER_TEMP/setup-bare.log" 2>&1 &
           setup_bare=$!
+          monoid_core=""
           if [ "${{ vars.MONOID_CI }}" = on ] && [ -n "${POSTHOG_FILE:-}" ] && [ "${{ steps.hbc.outputs.kept }}" != true ]; then
-            (unset STILLFAIL_POSTHOG; bash apps/mbui/scripts/win.sh core)
+            (unset STILLFAIL_POSTHOG; MBUI_CORE_OUT="$RUNNER_TEMP/core-monoid" bash apps/mbui/scripts/win.sh core) > "$RUNNER_TEMP/monoid-core.log" 2>&1 &
+            monoid_core=$!
           fi
-          export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
-          bash apps/mbui/scripts/win.sh core
+          core_rc=0
+          STILLFAIL_POSTHOG=${POSTHOG_FILE:-} bash apps/mbui/scripts/win.sh core || core_rc=$?
+          monoid_rc=0
+          if [ -n "$monoid_core" ]; then
+            wait "$monoid_core" || monoid_rc=$?
+            cat "$RUNNER_TEMP/monoid-core.log"
+            rm -rf "$RUNNER_TEMP/core-monoid"
+          fi
           [ ! -d .ci/hbc ] || echo "HBC_CACHE: $(ls .ci/hbc | wc -l) files, $(du -sm .ci/hbc | cut -f1) MB"
           setup_rc=0
           wait "$setup_bare" || setup_rc=$?
           cat "$RUNNER_TEMP/setup-bare.log"
-          exit "$setup_rc"
+          [ "$core_rc" = 0 ] && [ "$monoid_rc" = 0 ] && [ "$setup_rc" = 0 ]
       # (the build waited for till what follows it still fits before the job's end (JOB_END): the core put beside it,
       # the installer packed, signed and its raw form zstd'd, its files put, 35 s; release.sh stopped by its own limit,
       # 25 s before the job's end, so the caches are saved after it: its files' put, the artifact and the caches ~18 s.

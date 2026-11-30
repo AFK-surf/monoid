@@ -299,4 +299,25 @@ if [ "${1:-all}" != checkout ]; then
     exit 1
   fi
   echo 'core cache honors HBC_CACHE_KEEP and falls back safely on invalid values'
+
+  # MBUI_CORE_OUT isolates intermediate/output files so two variants (e.g. desktop-win's still.fail and monoid cores)
+  # can build in parallel into the same HBC_CACHE without clobbering each other's out/core.
+  rm -rf "$HBC_CACHE"
+  mkdir -p "$HBC_CACHE"
+  alt_out="$fixture/alt-core-out"
+  (MBUI_CORE_OUT="$alt_out" MBUI_BUILT_AT=1000 HBC_CACHE_KEEP=3 build b > "$fixture/alt.log" 2>&1) &
+  p_alt=$!
+  (MBUI_BUILT_AT=2000 HBC_CACHE_KEEP=3 build b > "$fixture/main.log" 2>&1) &
+  p_main=$!
+  wait "$p_alt"
+  wait "$p_main"
+  k_alt=$(sed -n 's/.*kept as \([0-9a-f]*\).*/\1/p' "$fixture/alt.log" | head -1)
+  k_main=$(sed -n 's/.*kept as \([0-9a-f]*\).*/\1/p' "$fixture/main.log" | head -1)
+  if [ -z "$k_alt" ] || [ -z "$k_main" ] || [ "$k_alt" = "$k_main" ] \
+    || [ ! -f "$alt_out/core.hbc" ] || [ ! -f "$work/out/core/core.hbc" ] \
+    || [ ! -f "$HBC_CACHE/$k_alt.hbc" ] || [ ! -f "$HBC_CACHE/$k_main.hbc" ]; then
+    echo "MBUI_CORE_OUT parallel builds must isolate outputs and keep both HBC_CACHE entries (alt=$k_alt main=$k_main)" >&2
+    exit 1
+  fi
+  echo 'core cache supports isolated parallel MBUI_CORE_OUT builds'
 fi
