@@ -973,4 +973,17 @@ test("serveTrusted refreshes stale workspace members and reopened moved lock bef
   const r5 = await w5.helloApp("r9", NEW, nc.chain);
   assert.equal(personalRefreshed, 1, "refreshed stale personal lock");
   assert.deepEqual(r5.answer, { t: "code", workspaces: ["ws"] }, "approver shows code after personal lock refresh");
+
+  // 6) Cached `off` moved workspace whose refresh fails returns `{ t: "no", error: "retry" }` instead of prematurely returning `off`.
+  const w6 = await setUp({ view: [...VIEW, { sub: "r9", email: "r9@x.com", role: "member" }] });
+  const off6 = await w6.ask("lock.disable", { workspace: "ws" });
+  assert.equal(off6.error, undefined, off6.error?.message);
+  assert.equal(inForceOf(w6.inner, "ws").said, "off");
+  const origCall6 = w6.inner.stations.requests.call.bind(w6.inner.stations.requests);
+  w6.inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, body: unknown, ...rest: unknown[]) => {
+    if (method === "GET" && path.startsWith("/lock")) return Effect.fail(CoreError.plainly("network", "station unreachable"));
+    return (origCall6 as (...x: unknown[]) => unknown)(addr, method, path, body, ...rest);
+  }) as typeof w6.inner.stations.requests.call;
+  const r6 = await w6.helloApp("r9", NEW, nc.chain);
+  assert.deepEqual(r6.answer, { t: "no", error: "retry" }, "failed refresh of cached off workspace returns retry");
 });

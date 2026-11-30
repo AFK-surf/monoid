@@ -3582,47 +3582,53 @@ function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: {
     const isOnOff = meant.some((m) => m.kind === "open" || m.kind === "off");
     let seed: Uint8Array | null = null;
     if (!isOnOff && personal.root(sub) === null && beginsHere(inner, ws, sub)) {
+      if (!movedWorks(inner, ws, sub, meant)) return yield* Effect.fail(notAllowed());
       seed = yield* personal.seedFor(sub, reason);
     }
-    const own = personal.root(sub), key = personal.keyId(sub);
-    if (own === null || key === null || root === null || personal.standing(sub) !== "member") return yield* Effect.fail(notTrustedHere());
-    // (on and off are said in the root's log alone: the rules count them nowhere else)
-    if (isOnOff && !saysOnOff(inner, ws, own)) return yield* Effect.fail(rootOnly(inner, ws));
-    // (one the chain as it moved bound to no log binds themselves to theirs first, in the same ask: `bindSaid`, said as
-    // the seed is in hand, personal-lock.ts `#addBinds`; worked out with it, as its statement lands before this one)
-    const bind = yield* bindSaid(inner, ws, sub);
-    const moved = held(inner, ws)?.entries ?? [];
-    const worked = (after: readonly Entry[], binding: boolean) => {
-      const chains = new Map(logsOf(inner, ws, false));
-      chains.set(own, after);
-      return plan(ws, root, chains, bodiesHeld(inner, ws), { genesis: own, sub, key }, binding && bind !== null ? [bind, ...meant] : meant, now(inner), moved, rootOut);
-    };
-    const rootOut = rootOutServed(inner, ws);
-    const named = rootOut ? rootNamed(root, logsOf(inner, ws, false)) : undefined;
-    const first = worked(personal.entries(sub), true);
-    if ("why" in first) return yield* Effect.fail(notAllowed());
-    const salt = () => saltHex(inner);
-    const r = yield* personal.say(sub, ws, (after) => {
-      // (the binding said already, as the seed came in hand: not said again; else said here first)
-      const p = worked(after, bindNeeded(inner, ws, sub) !== null);
-      if ("why" in p) return notAllowed();
-      const bodies = bodiesOf(ws, p.says, after, byHash(bodiesHeld(inner, ws)), salt, named);
-      return { bodies, shown: p.says.map((_, i) => (i === p.says.length - 1 ? shown : { act: null, name: shown.name })) };
-    }, reason, seed);
-    touch(inner, ws);
-    if (r !== null) return r;
-    // (taken: what is in force here now is what it is made of, this device's bodies and log among it)
-    const f = stateOf(inner, ws);
-    const last = meant[meant.length - 1]!;
-    const done = last.kind === "member" ? f.members.get(last.sub)?.role === last.role
-      : last.kind === "member.remove" ? !f.members.has(last.sub)
-      : last.kind === "station" ? f.stations.has(last.key)
-      : last.kind === "station.remove" ? !f.stations.has(last.key)
-      : last.kind === "off" ? inForceOf(inner, ws).said === "off"
-      : inForceOf(inner, ws).said === "on";
-    const e = personal.entries(sub).at(-1);
-    if (!done && e !== undefined && shown.act !== null) personal.notInEffect(sub, e, { ...shown, act: shown.act });
-    return null;
+    return yield* Effect.ensuring(
+      Effect.gen(function* () {
+        const own = personal.root(sub), key = personal.keyId(sub);
+        if (own === null || key === null || root === null || personal.standing(sub) !== "member") return yield* Effect.fail(notTrustedHere());
+        // (on and off are said in the root's log alone: the rules count them nowhere else)
+        if (isOnOff && !saysOnOff(inner, ws, own)) return yield* Effect.fail(rootOnly(inner, ws));
+        // (one the chain as it moved bound to no log binds themselves to theirs first, in the same ask: `bindSaid`, said as
+        // the seed is in hand, personal-lock.ts `#addBinds`; worked out with it, as its statement lands before this one)
+        const bind = yield* bindSaid(inner, ws, sub);
+        const moved = held(inner, ws)?.entries ?? [];
+        const rootOut = rootOutServed(inner, ws);
+        const worked = (after: readonly Entry[], binding: boolean) => {
+          const chains = new Map(logsOf(inner, ws, false));
+          chains.set(own, after);
+          return plan(ws, root, chains, bodiesHeld(inner, ws), { genesis: own, sub, key }, binding && bind !== null ? [bind, ...meant] : meant, now(inner), moved, rootOut);
+        };
+        const named = rootOut ? rootNamed(root, logsOf(inner, ws, false)) : undefined;
+        const first = worked(personal.entries(sub), true);
+        if ("why" in first) return yield* Effect.fail(notAllowed());
+        const salt = () => saltHex(inner);
+        const r = yield* personal.say(sub, ws, (after) => {
+          // (the binding said already, as the seed came in hand: not said again; else said here first)
+          const p = worked(after, bindNeeded(inner, ws, sub) !== null);
+          if ("why" in p) return notAllowed();
+          const bodies = bodiesOf(ws, p.says, after, byHash(bodiesHeld(inner, ws)), salt, named);
+          return { bodies, shown: p.says.map((_, i) => (i === p.says.length - 1 ? shown : { act: null, name: shown.name })) };
+        }, reason, seed);
+        touch(inner, ws);
+        if (r !== null) return r;
+        // (taken: what is in force here now is what it is made of, this device's bodies and log among it)
+        const f = stateOf(inner, ws);
+        const last = meant[meant.length - 1]!;
+        const done = last.kind === "member" ? f.members.get(last.sub)?.role === last.role
+          : last.kind === "member.remove" ? !f.members.has(last.sub)
+          : last.kind === "station" ? f.stations.has(last.key)
+          : last.kind === "station.remove" ? !f.stations.has(last.key)
+          : last.kind === "off" ? inForceOf(inner, ws).said === "off"
+          : inForceOf(inner, ws).said === "on";
+        const e = personal.entries(sub).at(-1);
+        if (!done && e !== undefined && shown.act !== null) personal.notInEffect(sub, e, { ...shown, act: shown.act });
+        return null;
+      }),
+      Effect.sync(() => { seed?.fill(0); }),
+    );
   });
 }
 

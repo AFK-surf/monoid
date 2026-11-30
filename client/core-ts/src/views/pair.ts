@@ -77,8 +77,10 @@ export const PAIR_DIAL_TRIES = 6;
 /// How long the trusted device waits for a bounded refresh of stale moved-workspace logs, workspace members, or its own
 /// personal lock before answering `retry` so the asking device can dial again.
 const PAIR_REFRESH_MS = 5_000;
-/// Total serialized byte cap for multi-account `logs` carried in `hello` (fits well inside mesh `MAX_HEAD`).
+/// Total serialized UTF-8 byte cap for multi-account `logs` carried in `hello` (fits well inside mesh `MAX_HEAD`).
 const CARRY_LOGS_BYTES = CARRY_BYTES * 3;
+/// Total UTF-8 byte budget for the serialized `hello` line (safely below mesh `MAX_HEAD` = 64 KiB).
+const MAX_HELLO_BYTES = 56 * 1024;
 /// How long the new device waits for a trusted device it reached to say whether it shows a code.
 const PAIR_ANSWER_MS = 30_000;
 /// How long the new device waits for a workspace's lock to name it, once a trusted device that had its confirmation
@@ -316,8 +318,8 @@ function admitOf(inner: Inner, ws: string, account: string, c: { sub: string; em
   const role = f.members.get(account)?.role;
   if (role !== "owner" && role !== "admin") return null;
   const rawLogs = get(hello, "logs");
-  const log = (isObject(rawLogs) && Array.isArray(rawLogs[c.sub]) ? rawLogs[c.sub] : arr(get(hello, "log"))) as Entry[];
-  if (log.length === 0 || JSON.stringify(log).length > CARRY_BYTES) return null;
+  const log = (isObject(rawLogs) && Object.hasOwn(rawLogs, c.sub) && Array.isArray(rawLogs[c.sub]) ? rawLogs[c.sub] : arr(get(hello, "log"))) as Entry[];
+  if (log.length === 0 || utf8(JSON.stringify(log)).length > CARRY_BYTES) return null;
   const chain = checkChain(log, c.sub);
   if (chain === null || ![...chain.devices.values()].some((d) => d.id === peer)) return null;
   const lock = entryHash(log[0]!);
@@ -447,11 +449,15 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
     const initialPersonal = initial?.places.length === 0 ? personalAsked(inner, hello.value) : null;
     const needLock = initial === null || (initial.places.length === 0 && initialPersonal === null);
     const initialMoved = loading === null && needLock ? movedRefreshNeeded(inner, hello.value, peer, me) : null;
+    const beginsSubsOf = (places: Asking["places"]) => [
+      ...new Set(places.filter((p) => p.moved === true && inner.adb.personal().root(p.account) === null && beginsHere(inner, p.ws, p.account)).map((p) => p.account)),
+    ];
+    const initialBegins = loading === null && initial !== null ? beginsSubsOf(initial.places) : [];
     let receive = () => d.next();
     let asked = initial;
     let transientFailure = false;
     const refreshedLocks = new Set<string>();
-    if ((loading !== null && arr(get(hello.value, "workspaces")).length > 0) || (needLock && (stale.length > 0 || (initialMoved !== null && hasMovedRefresh(initialMoved))))) {
+    if ((loading !== null && arr(get(hello.value, "workspaces")).length > 0) || initialBegins.length > 0 || (needLock && (stale.length > 0 || (initialMoved !== null && hasMovedRefresh(initialMoved))))) {
       // A host stream read may continue after its waiting effect is interrupted. Keep the same read alive and use its
       // result as the first message after showing the code, so it cannot consume that message behind another read.
       const pending = yield* Effect.forkChild(Effect.orElseSucceed(d.next(), () => null));
@@ -460,6 +466,20 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
         const stale = locksToRead(inner, hello.value);
         let places = placesFor(inner, withoutLocks(hello.value, stale), peer, me);
         let failed = false;
+        // A carried unbound approver whose cached personal standing is `none` refreshes its personal lock first so we
+        // never show a code when another device already created a personal lock on the station.
+        const beginsSubs = beginsSubsOf(places.places);
+        if (beginsSubs.length > 0) {
+          const bDone = yield* Effect.timeoutOption(
+            Effect.all(
+              beginsSubs.map((sub) => Effect.map(Effect.result(inner.adb.personal().refresh(sub, undefined, inner.adb.personal().asked())), (r) => r._tag === "Failure")),
+              { concurrency: "unbounded" },
+            ),
+            PAIR_REFRESH_MS,
+          );
+          if (bDone._tag === "None" || bDone.value.some(Boolean)) failed = true;
+          places = placesFor(inner, withoutLocks(hello.value, locksToRead(inner, hello.value)), peer, me);
+        }
         // A newer lock is already known but still loading. If no other workspace can answer now, wait for that read:
         // a device just approved in the newer lock can then show this try's code. A ready workspace can proceed now.
         if (signerOf(inner) !== null && places.places.length === 0 && personalAsked(inner, hello.value) === null) {
@@ -479,7 +499,6 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
           if (places.places.length === 0 && personalAsked(inner, hello.value) === null) {
             const extra = movedRefreshNeeded(inner, hello.value, peer, me);
             if (hasMovedRefresh(extra)) {
-              for (const ws of extra.lockWs) refreshedLocks.add(ws);
               // Refresh own personal logs first so `keepBodies` during `read(ws)` sees newly committed bodies (e.g. a reopen signed on another device).
               const runExtra = Effect.gen(function* () {
                 let anyFailed = false;
@@ -491,7 +510,10 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
                   if (pRes.some(Boolean)) anyFailed = true;
                 }
                 const restTasks: Effect.Effect<boolean>[] = [
-                  ...extra.lockWs.map((ws) => Effect.map(Effect.result(inner.scheduler.ask("cloud", `lock/${ws}`, Priority.asked, read(inner, ws))), (r) => r._tag === "Failure")),
+                  ...extra.lockWs.map((ws) => Effect.map(Effect.result(inner.scheduler.ask("cloud", `lock/${ws}`, Priority.asked, read(inner, ws))), (r) => {
+                    if (r._tag === "Success") refreshedLocks.add(ws);
+                    return r._tag === "Failure";
+                  })),
                   ...extra.viewWs.map((ws) => Effect.map(inner.cloudSync?.readWorkspaceNow?.(ws) ?? Effect.succeed(false), (ok) => !ok)),
                 ];
                 if (restTasks.length > 0) {
@@ -530,13 +552,13 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
     if ((places.length === 0 && personal === null) || who === null) {
       if (asked.off.length > 0) {
         // A verified member asking for approval while this device still caches `off` may mean safe mode was just
-        // turned back on and this approver is behind: refresh those workspaces in the background (skipping any just refreshed).
+        // turned back on and this approver is behind: refresh those workspaces in the background unless already refreshed.
         for (const ws of new Set(asked.off)) {
           if (!refreshedLocks.has(ws)) inner.runner.fork(Effect.ignore(read(inner, ws), { log: "Unhandled", message: "serveTrusted off: workspace lock reread" }));
         }
-        return yield* d.send({ t: "no", error: "off" });
       }
       if (transientFailure) return yield* d.send({ t: "no", error: "retry" });
+      if (asked.off.length > 0) return yield* d.send({ t: "no", error: "off" });
       return yield* d.send({ t: "no", error: "not_here" });
     }
     // (their lock begun with nobody asked where it can be, so that its root goes with the code, `rootsOf`)
@@ -1024,7 +1046,7 @@ function ownLogForSub(inner: Inner, sub: string, moved: readonly string[]): Effe
     }
     if (personal.standing(sub) !== "member") return null;
     const log = personal.entries(sub);
-    return JSON.stringify(log).length <= CARRY_BYTES ? log : null;
+    return utf8(JSON.stringify(log)).length <= CARRY_BYTES ? log : null;
   });
 }
 
@@ -1035,7 +1057,7 @@ export function ownLogFor(inner: Inner, workspaces: readonly string[]): Effect.E
 }
 
 /// All accounts' own logs this app brings to the moved workspaces it waits in (`hello.logs`, keyed by `sub`), plus the
-/// first non-null log as `hello.log` for approvers from before multi-account `logs`.
+/// first surviving log as `hello.log` for approvers from before multi-account `logs`. Per-account reads run in parallel.
 function ownLogsFor(inner: Inner, workspaces: readonly string[]): Effect.Effect<{ log: Entry[] | null; logs: Record<string, Entry[]> | null }, CoreError> {
   return Effect.gen(function* () {
     const byOwner = new Map<string, string[]>();
@@ -1047,16 +1069,20 @@ function ownLogsFor(inner: Inner, workspaces: readonly string[]): Effect.Effect<
       list.push(ws);
       byOwner.set(sub, list);
     }
+    const entries = [...byOwner.entries()];
+    const resolved = yield* Effect.all(
+      entries.map(([sub, moved]) => Effect.map(ownLogForSub(inner, sub, moved), (entry) => ({ sub, entry }))),
+      { concurrency: "unbounded" },
+    );
     let first: Entry[] | null = null;
-    const logs: Record<string, Entry[]> = {};
+    const logs: Record<string, Entry[]> = Object.create(null);
     let totalBytes = 2;
-    for (const [sub, moved] of byOwner) {
-      const entry = yield* ownLogForSub(inner, sub, moved);
+    for (const { sub, entry } of resolved) {
       if (entry === null) continue;
-      first ??= entry;
-      const size = JSON.stringify(entry).length + sub.length + 6;
+      const size = utf8(JSON.stringify(entry)).length + utf8(JSON.stringify(sub)).length + 2;
       if (totalBytes + size <= CARRY_LOGS_BYTES) {
         logs[sub] = entry;
+        first ??= entry;
         totalBytes += size;
       }
     }
@@ -1172,10 +1198,11 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
     // (a member the chain names with an app of their own and binds to no log, `carriedUnbound`: the device of theirs
     // that approves this one puts it on the log it begins in that ask, by the key this device has on it, as the personal
     // exchange does, `personalAsked`)
+    const hasOwnLog = (s: string) => logs !== null && Object.hasOwn(logs, s);
     const carriedSubs = inner.host.appKeys === true
-      ? [...new Set(workspaces.map((ws) => inner.workspaces.owner(ws)).filter((s): s is string => s !== null && !(logs !== null && s in logs) && workspaces.some((ws) => inner.workspaces.owner(ws) === s && carriedUnbound(inner, ws, s))))]
+      ? [...new Set(workspaces.map((ws) => inner.workspaces.owner(ws)).filter((s): s is string => s !== null && !hasOwnLog(s) && workspaces.some((ws) => inner.workspaces.owner(ws) === s && carriedUnbound(inner, ws, s))))]
       : [];
-    const personalSubs = [...new Set([...ownLocked.filter((sub) => !(logs !== null && sub in logs)), ...carriedSubs])];
+    const personalSubs = [...new Set([...ownLocked.filter((sub) => !hasOwnLog(sub)), ...carriedSubs])];
     const personalKey = personalSubs.length > 0 ? yield* inner.adb.personal().makeKey() : null;
     const personal = inner.adb.personal();
     // (whom it dials for each of their own locks, by person: the page that waits names them, `personalBegin`)
@@ -1229,7 +1256,28 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
         changed(inner, y);
         const boxed = inner.host.appKeys === true && signer !== null ? yield* Effect.orElseSucceed(pairBoxCerts(inner, base, signer, personalSubs, workspaces), () => null) : null;
         // (its build, as its requests say it: read by approving cores from before 2026-11-14, which noted it)
-        const hello = { t: "hello", v: 1, workspaces: credentials, kind: inner.host.appKeys ? "app" : "web", label: prefs.deviceName(inner.data) ?? "", sign_key: signer?.id ?? null, build: ownBuild() || "0.1.0", ...(log !== null ? { log } : {}), ...(logs !== null && Object.keys(logs).length > 1 ? { logs } : {}), ...(personalKey !== null ? { personal: { subs: personalSubs, key: personalKey } } : {}), ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
+        const baseHello: J = { t: "hello", v: 1, workspaces: credentials, kind: inner.host.appKeys ? "app" : "web", label: prefs.deviceName(inner.data) ?? "", sign_key: signer?.id ?? null, build: ownBuild() || "0.1.0", ...(personalKey !== null ? { personal: { subs: personalSubs, key: personalKey } } : {}), ...(boxed !== null ? { box: boxed.box, boxCerts: boxed.certs } : {}) };
+        const hello: J = { ...baseHello };
+        if (logs !== null) {
+          const keptLogs: Record<string, Entry[]> = Object.create(null);
+          for (const sub of Object.keys(logs)) {
+            keptLogs[sub] = logs[sub]!;
+            if (utf8(JSON.stringify({ ...baseHello, logs: keptLogs })).length > MAX_HELLO_BYTES) {
+              delete keptLogs[sub];
+              break;
+            }
+          }
+          const keptKeys = Object.keys(keptLogs);
+          if (keptKeys.length === 1) {
+            hello.log = keptLogs[keptKeys[0]!];
+          } else if (keptKeys.length > 1) {
+            hello.logs = keptLogs;
+            const firstLog = keptLogs[keptKeys[0]!];
+            if (utf8(JSON.stringify({ ...hello, log: firstLog })).length <= MAX_HELLO_BYTES) hello.log = firstLog;
+          }
+        } else if (log !== null) {
+          hello.log = log;
+        }
         // A lock can move while credentials or devices are being sought. Follow it for this try, asking newly named
         // approvers too, but never dial one a second time after its seek ended: it may already be showing a code.
         const asked = new Set<string>();

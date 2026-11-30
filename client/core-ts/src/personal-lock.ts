@@ -2321,18 +2321,24 @@ export class PersonalLock {
   say(sub: string, ws: string, make: Statements, reason: string, seed: Uint8Array | null = null): Effect.Effect<{ pending: PendingRow } | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+      const owned = seed === null;
       const signed = seed ?? (yield* this.#unseal(sub, reason));
-      const within = this.asked();
-      yield* this.#signAgain(sub, signed, within);
-      yield* this.#restate(sub, signed, within);
-      const ahead = Effect.suspend((): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> => {
-        const waiting = (this.#pending.get(sub) ?? []).filter((x) => x.state === "waiting");
-        if (waiting.length >= PENDING_MOST) return Effect.fail(new CoreError("lock_pending_full", pastBound(this.#env.stations?.wsNames?.(ws) ?? [])));
-        return this.#state(sub, signed, ws, make, within);
-      });
-      const pending = yield* Effect.flatMap(this.#turn(sub).withPermits(1)(ahead), (rest) => rest);
-      if (pending === null) yield* this.#addApproved(sub, signed, within);
-      return pending === null ? null : { pending: pendingRow(pending, this.#env.stations?.wsNames?.(ws) ?? []) };
+      return yield* Effect.ensuring(
+        Effect.gen({ self: this }, function* () {
+          const within = this.asked();
+          yield* this.#signAgain(sub, signed, within);
+          yield* this.#restate(sub, signed, within);
+          const ahead = Effect.suspend((): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> => {
+            const waiting = (this.#pending.get(sub) ?? []).filter((x) => x.state === "waiting");
+            if (waiting.length >= PENDING_MOST) return Effect.fail(new CoreError("lock_pending_full", pastBound(this.#env.stations?.wsNames?.(ws) ?? [])));
+            return this.#state(sub, signed, ws, make, within);
+          });
+          const pending = yield* Effect.flatMap(this.#turn(sub).withPermits(1)(ahead), (rest) => rest);
+          if (pending === null) yield* this.#addApproved(sub, signed, within);
+          return pending === null ? null : { pending: pendingRow(pending, this.#env.stations?.wsNames?.(ws) ?? []) };
+        }),
+        Effect.sync(() => { if (owned) signed.fill(0); }),
+      );
     });
   }
 
