@@ -24,7 +24,7 @@ function json(reply:Reply):Effect.Effect<unknown,CoreError> {
     return yield* Effect.try({try:()=>JSON.parse(fromUtf8(bytes)) as unknown,catch:error});
   }).pipe(Effect.ensuring(Effect.sync(()=>reply.cancel())));
 }
-type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;done:Deferred.Deferred<void>;abort:Deferred.Deferred<void>;aborted:boolean;gen:number};
+type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;done:Deferred.Deferred<void>;abort:Deferred.Deferred<void>;aborted:boolean;stalled:boolean;gen:number};
 type HandoverPolicy={scope:string;policy:readonly number[];targets:Set<string>};
 type WorkspaceSlot={
   endpoint:IrohEndpoint;
@@ -34,6 +34,8 @@ type WorkspaceSlot={
   owner:State|null;
   ownerGen:number;
   waiters:number;
+  activeLinks:number;
+  removing:Deferred.Deferred<void>|null;
   ownerChanged:Deferred.Deferred<void>;
   scope:string|null;
   descriptor:IrohMeshDescriptor|null;
@@ -60,7 +62,7 @@ export class LeafLinks {
     if(!byWs){if(!create)return undefined;byWs=new Map();this.#slots.set(endpoint,byWs);}
     let slot=byWs.get(workspace);
     if(!slot && create){
-      slot={endpoint,workspace,lock:Semaphore.makeUnsafe(1),lockHolder:null,owner:null,ownerGen:0,waiters:0,ownerChanged:Deferred.makeUnsafe(),scope:null,descriptor:null,attachments:new Map(),handoverPolicy:null};
+      slot={endpoint,workspace,lock:Semaphore.makeUnsafe(1),lockHolder:null,owner:null,ownerGen:0,waiters:0,activeLinks:0,removing:null,ownerChanged:Deferred.makeUnsafe(),scope:null,descriptor:null,attachments:new Map(),handoverPolicy:null};
       byWs.set(workspace,slot);
     }
     return slot;
@@ -80,13 +82,14 @@ export class LeafLinks {
       if(inHandoverLane)knownActiveLane=true;
       if(!state || state.aborted || state.link.closed()!==null || !state.config){
         if(state && trace)trace.ingress=state.link.conn.remoteId().slice(0,8);
-        const shouldWait=knownActiveLane || (inHandoverLane && (slot.owner!==null || slot.waiters>0));
+        const alive=slot.owner!==null || slot.activeLinks>0 || slot.removing!==null;
+        const shouldWait=knownActiveLane || (inHandoverLane && alive);
         if(!shouldWait){
           if(trace)trace.stage=state && !state.config ? "skip:no-config" : state ? "skip:closed" : "skip:no-state";
           return undefined;
         }
-        // Keep the active-lane requirement intact across handover; wait for the replacement ingress or fail retryably.
-        if(slot.owner===null && slot.waiters===0){
+        // Keep the active-lane requirement intact across handover and retries; wait for ingress or fail retryably.
+        if(!alive){
           if(trace)trace.stage="no-ingress";
           return yield* Effect.fail(error("leaf ingress unavailable"));
         }
@@ -161,7 +164,10 @@ export class LeafLinks {
       }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
       if("done" in outcome)return outcome.done;
       // Current ingress retired/stalled/disconnected: retry on replacement ingress if one is taking over, else fail retryably.
-      if(slot.owner===null && slot.waiters===0)return yield* Effect.fail(error("leaf ingress unavailable"));
+      if(slot.owner===null && slot.activeLinks===0 && slot.removing===null){
+        if(trace)trace.stage="no-ingress";
+        return yield* Effect.fail(error("leaf ingress unavailable"));
+      }
       const remaining=deadline-(yield* Clock.currentTimeMillis);
       if(remaining<=0)return yield* Effect.fail(error("leaf attach timed out"));
     }
@@ -171,7 +177,9 @@ export class LeafLinks {
       if(slot.owner!==state || state.aborted || !state.config || !slot.descriptor || state.link.closed()!==null)return "retry";
       if(slot.attachments.has(target)){if(trace){trace.stage="cached";trace.doneMs=trace.now();}return state.config.scope;}
       const remaining=deadline-(yield* Clock.currentTimeMillis);
-      if(remaining<=0){abortState(state);return "retry";}
+      // Budget exhausted while queued on slot.lock before sending a POST: fail this dial only without aborting a healthy owner.
+      if(remaining<=0){if(trace)trace.stage="lock-timeout";return yield* Effect.fail(error("leaf attach timed out"));}
+      const postStarted=yield* Clock.currentTimeMillis;
       const post=Effect.gen(function*(){
         const headAt=trace?.now();
         if(trace)trace.stage="post-head";
@@ -191,11 +199,21 @@ export class LeafLinks {
         ),
       );
       if(settled==="aborted")return "retry";
-      if(settled==="timeout"){abortState(state);return "retry";}
+      if(settled==="timeout"){
+        const postElapsed=(yield* Clock.currentTimeMillis)-postStarted;
+        if(postElapsed>=ATTACH_TIMEOUT_MS){
+          state.stalled=true;
+          // Abort immediately only if a replacement link is already waiting; otherwise keep the live scope runtime intact until a replacement arrives or the link closes.
+          if(slot.waiters>0)abortState(state);
+        }
+        if(trace)trace.stage="post-timeout";
+        return "retry";
+      }
       if(settled.done._tag==="Failure"){
         if(state.aborted || state.link.closed()!==null){abortState(state);return "retry";}
         return yield* Effect.fail(settled.done.failure);
       }
+      state.stalled=false;
       const value=settled.done.success;
       if(!value?.attachment || hex(new Uint8Array(value.attachment.target))!==target)return yield* Effect.fail(error("leaf attachment has another target"));
       if(slot.owner!==state || state.aborted || !state.config || state.link.closed()!==null)return "retry";
@@ -213,68 +231,88 @@ export class LeafLinks {
     const at=address.indexOf("/");if(at<1)return;
     const workspace=address.slice(0,at);
     const slot=this.#slot(endpoint,workspace,true)!;
-    slot.waiters++;
-    let waiting=true;
-    const releaseWaiter=()=>{if(waiting){waiting=false;slot.waiters=Math.max(0,slot.waiters-1);}};
-    let state:State|null=null;
-    yield* Effect.gen({self:this},function*(){
-      for(;;){
-        const current=slot.owner;
-        if(!current)break;
-        yield* Deferred.await(current.done);
-      }
-      // Re-attach slot to map if a prior owner removed it right before we woke.
-      let byWs=this.#slots.get(endpoint);
-      if(!byWs){byWs=new Map();this.#slots.set(endpoint,byWs);}
-      if(byWs.get(workspace)!==slot)byWs.set(workspace,slot);
-      releaseWaiter();
-      const gen=++slot.ownerGen;
-      state={link,endpoint,config:null,done:Deferred.makeUnsafe(),abort:Deferred.makeUnsafe(),aborted:false,gen};
-      slot.owner=state;
-      notifySlot(slot);
-      const stop=Effect.andThen(Deferred.await(state.abort),()=>Effect.fail(error("leaf ingress aborted")));
-      yield* Effect.raceFirst(this.#follow(slot,state),stop);
-    }).pipe(Effect.ensuring(Effect.gen({self:this},function*(){
-      releaseWaiter();
-      const owned=state;
-      if(!owned){
-        // Never became owner; if nobody else owns or waits, clean up any orphaned scope.
-        yield* slot.lock.withPermits(1)(Effect.gen({self:this},function*(){
-          if(slot.owner===null && slot.waiters===0){
-            if(slot.scope && slot.descriptor)yield* Effect.ignore(endpoint.meshRemove!(slot.scope));
-            slot.scope=null;slot.descriptor=null;slot.attachments.clear();slot.handoverPolicy=null;
-            if(slot.waiters===0 && this.#slots.get(endpoint)?.get(workspace)===slot)this.#slots.get(endpoint)!.delete(workspace);
-          }
-        }));
+    slot.activeLinks++;
+    const attempt=Effect.gen({self:this},function*(){
+      slot.waiters++;
+      let waiting=true;
+      const releaseWaiter=()=>{if(waiting){waiting=false;slot.waiters=Math.max(0,slot.waiters-1);}};
+      let state:State|null=null;
+      yield* Effect.gen({self:this},function*(){
+        for(;;){
+          const removing=slot.removing;
+          if(removing){yield* Deferred.await(removing);continue;}
+          const current=slot.owner;
+          if(!current)break;
+          // If the current owner already stalled on a POST, abort it immediately so this waiting link takes over.
+          if(current.stalled)abortState(current);
+          yield* Deferred.await(current.done);
+        }
+        // Re-attach slot to map if a prior owner removed it right before we woke.
+        let byWs=this.#slots.get(endpoint);
+        if(!byWs){byWs=new Map();this.#slots.set(endpoint,byWs);}
+        if(byWs.get(workspace)!==slot)byWs.set(workspace,slot);
+        releaseWaiter();
+        const gen=++slot.ownerGen;
+        state={link,endpoint,config:null,done:Deferred.makeUnsafe(),abort:Deferred.makeUnsafe(),aborted:false,stalled:false,gen};
+        slot.owner=state;
         notifySlot(slot);
-        return;
-      }
-      // Abort in-flight POST on this owner immediately before acquiring slot.lock so cleanup never blocks behind a dead POST.
-      abortState(owned);
-      yield* slot.lock.withPermits(1)(Effect.gen({self:this},function*(){
-        slot.lockHolder="close:remove";
-        if(slot.owner===owned){
-          if(slot.waiters>0){
-            // Handover in progress: preserve the live scope runtime and active policy lane for the next ingress owner.
+        const stop=Effect.andThen(Deferred.await(state.abort),()=>Effect.fail(error("leaf ingress aborted")));
+        yield* Effect.raceFirst(this.#follow(slot,state),stop);
+      }).pipe(Effect.ensuring(Effect.gen({self:this},function*(){
+        releaseWaiter();
+        const owned=state;
+        if(!owned){
+          notifySlot(slot);
+          return;
+        }
+        // Abort in-flight POST on this owner immediately before acquiring slot.lock so cleanup never blocks behind a dead POST.
+        abortState(owned);
+        yield* slot.lock.withPermits(1)(Effect.gen(function*(){
+          slot.lockHolder="close:handover";
+          if(slot.owner===owned){
             if(owned.config){
               const hp=activePolicyTargets(owned.config,owned.link.conn.remoteId(),slot.descriptor);
               if(hp)slot.handoverPolicy=hp;
             }
-          } else {
-            // Final ingress leaving: tear down the scope runtime and clear handover state.
-            if(slot.scope && slot.descriptor)yield* Effect.ignore(endpoint.meshRemove!(slot.scope));
-            slot.scope=null;slot.descriptor=null;slot.attachments.clear();slot.handoverPolicy=null;
-            if(slot.waiters===0 && this.#slots.get(endpoint)?.get(workspace)===slot)this.#slots.get(endpoint)!.delete(workspace);
+            slot.owner=null;
           }
-          slot.owner=null;
+          owned.config=null;
+        }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
+        notifySlot(slot);
+        Deferred.doneUnsafe(owned.done,Effect.void);
+      })));
+      // A failed stream releases ingress ownership so an authenticated alternate can take over.
+    }).pipe(Effect.retry({ schedule:Schedule.spaced("2 seconds"), while:()=>link.closed()===null })); // timer: retry the failed stream while its connection remains open.
+    yield* attempt.pipe(Effect.ensuring(Effect.gen({self:this},function*(){
+      slot.activeLinks=Math.max(0,slot.activeLinks-1);
+      if(slot.activeLinks>0){
+        notifySlot(slot);
+        return;
+      }
+      // Last ingress fiber leaving this endpoint/workspace: tear down the scope runtime under slot.lock,
+      // holding a removing barrier so any late link waits for remove completion before opening /events.
+      yield* slot.lock.withPermits(1)(Effect.gen({self:this},function*(){
+        slot.lockHolder="close:remove";
+        if(slot.owner===null && slot.activeLinks===0){
+          const done=Deferred.makeUnsafe<void>();
+          slot.removing=done;
+          yield* Effect.gen({self:this},function*(){
+            if(slot.scope && slot.descriptor)yield* Effect.ignore(endpoint.meshRemove!(slot.scope));
+            slot.scope=null;slot.descriptor=null;slot.attachments.clear();
+            // If a replacement link arrived while async meshRemove was running, preserve slot and handoverPolicy for it.
+            if(slot.activeLinks===0){
+              slot.handoverPolicy=null;
+              if(this.#slots.get(endpoint)?.get(workspace)===slot)this.#slots.get(endpoint)!.delete(workspace);
+            }
+          }).pipe(Effect.ensuring(Effect.sync(()=>{
+            if(slot.removing===done)slot.removing=null;
+            Deferred.doneUnsafe(done,Effect.void);
+          })));
         }
-        owned.config=null;
       }).pipe(Effect.ensuring(Effect.sync(()=>{slot.lockHolder=null;}))));
       notifySlot(slot);
-      Deferred.doneUnsafe(owned.done,Effect.void);
     })));
-    // A failed stream releases ingress ownership so an authenticated alternate can take over.
-  }).pipe(Effect.retry({ schedule:Schedule.spaced("2 seconds"), while:()=>link.closed()===null })); // timer: retry the failed stream while its connection remains open.
+  });
   #follow(slot:WorkspaceSlot,state:State):Effect.Effect<void,CoreError>{
     return Effect.gen({self:this},function*(){
       const reply=yield* state.link.request(head("GET","/events"),new Uint8Array());

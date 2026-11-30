@@ -558,12 +558,14 @@ test("three-link handover serializes behind cleanup barrier, reconciles issuer/s
   }
 
   // Final link (f3) leaves while its async meshRemove is suspended; a late 4th link (l4) arrives mid-remove
-  // and MUST wait for remove:end before opening /events or configuring.
+  // and MUST wait for remove:end before opening /events or configuring. Meanwhile, a prepare() for a known
+  // active-lane target arriving during async meshRemove MUST NOT downgrade to undefined — it waits for l4 and attaches!
   holdRemove=Deferred.makeUnsafe<void>();
   const f3Stop=Effect.runFork(Fiber.interrupt(f3));
   await run(Deferred.await(removeEntered));
   const l4=makeLink("l4",ingress);
   const f4=Effect.runFork(manager.linked(`workspace/${ingress}`,l4.link,endpoint));
+  const pDuringRemove=Effect.runFork(manager.prepare(`workspace/${target}`,endpoint));
   try {
     await run(Effect.yieldNow);
     await run(Effect.yieldNow);
@@ -571,11 +573,171 @@ test("three-link handover serializes behind cleanup barrier, reconciles issuer/s
     Deferred.doneUnsafe(holdRemove,Effect.void);
     await run(Fiber.join(f3Stop));
     await run(Queue.take(l4.reading));
+    Queue.offerUnsafe(l4.events,new TextEncoder().encode(JSON.stringify(config2)+"\n"));
+    await run(Queue.take(l4.reading));
+    assert.equal(await run(Fiber.join(pDuringRemove)),scope2,"prepare during async meshRemove with waiting link must attach on replacement, never downgrade");
     const removeEndIdx=ops.lastIndexOf(`remove:end:${scope2.slice(0,4)}`);
     const l4EventsIdx=ops.indexOf("events:l4");
     assert.ok(removeEndIdx>=0 && l4EventsIdx>removeEndIdx,`expected l4 events after remove:end, saw ${ops.join(",")}`);
   } finally {
     Deferred.doneUnsafe(holdRemove,Effect.void);
+    await run(Fiber.interrupt(pDuringRemove));
     await run(Fiber.interrupt(f4));
+  }
+});
+
+test("single-ingress POST timeout keeps live scope for other targets, never downgrades retry, and hands over when replacement arrives",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const peer2="2a".repeat(32);
+  const p2={binding:binding(42,true),address:{id:peer2,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,destination,p2]};
+  const events1=await runner.run(Queue.unbounded<Uint8Array|null>()), reading1=await runner.run(Queue.unbounded<void>());
+  const events2=await runner.run(Queue.unbounded<Uint8Array|null>()), reading2=await runner.run(Queue.unbounded<void>());
+  const post2Entered=Deferred.makeUnsafe<void>();
+  const holdPost2=Deferred.makeUnsafe<Reply>();
+  let removed=0, signedOn1=0, signedOn2=0;
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{removed++;}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+  const link1={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading1,undefined);return Queue.take(events1);})},cancel:()=>{}} as unknown as Reply;
+    const reqTarget=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+    if(reqTarget===target){
+      signedOn1++;
+      const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer.binding,leaf:leaf.binding,target:bytes(21),id:bytes(1),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+      const response=yield* Queue.unbounded<Uint8Array|null>();
+      Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+      return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+    }
+    Deferred.doneUnsafe(post2Entered,Effect.void);
+    return yield* Deferred.await(holdPost2);
+  })} as unknown as Link;
+  const link2={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading2,undefined);return Queue.take(events2);})},cancel:()=>{}} as unknown as Reply;
+    signedOn2++;
+    const reqTarget=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+    const tByte=parseInt(reqTarget.slice(0,2),16);
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer.binding,leaf:leaf.binding,target:bytes(tByte),id:bytes(10+signedOn2),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+
+  const manager=new LeafLinks();
+  const f1=runner.fork(manager.linked(`workspace/${ingress}`,link1,endpoint));
+  let f2:Fiber.Fiber<void,CoreError>|null=null;
+  try {
+    await runner.run(Queue.take(reading1));
+    Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading1));
+    // target is live and cached on scope.
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(signedOn1,1);
+
+    // peer2 POST stalls on the only ingress link (waiters === 0) and times out after ATTACH_TIMEOUT_MS.
+    const p2f=runner.fork(manager.prepare(`workspace/${peer2}`,endpoint));
+    await runner.run(Deferred.await(post2Entered));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await assert.rejects(()=>runner.run(Fiber.join(p2f)),/leaf attach timed out/);
+
+    // Must NOT tear down the live scope runtime used by target, and target remains cached!
+    assert.equal(removed,0,"POST timeout with no replacement must not call meshRemove while live targets use the scope");
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+
+    // A retry of peer2 on the same endpoint must NOT downgrade to undefined; when link2 arrives later,
+    // link2 immediately aborts stalled link1 and serves peer2 without calling meshRemove.
+    const p2Retry=runner.fork(manager.prepare(`workspace/${peer2}`,endpoint));
+    await time.pass(100);
+    f2=runner.fork(manager.linked(`workspace/${ingress}`,link2,endpoint));
+    await runner.run(Queue.take(reading2));
+    Queue.offerUnsafe(events2,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading2));
+    assert.equal(await runner.run(Fiber.join(p2Retry)),scope);
+    assert.equal(removed,0);
+    assert.equal(signedOn2,1);
+
+    // Retire f1 so link2 is the sole ingress, then verify stream retry gap (link2 /events ends while link2.closed() === null):
+    // prepare for peer2 during the 2s retry sleep must wait/retry and never downgrade to undefined.
+    await runner.run(Fiber.interrupt(f1));
+    Queue.offerUnsafe(events2,null);
+    await time.pass(50);
+    assert.equal(removed,0,"transient stream retry while link is open must preserve scope runtime");
+    const pRetryGap=runner.fork(manager.prepare(`workspace/${peer2}`,endpoint));
+    await time.pass(2_000);
+    await runner.run(Queue.take(reading2));
+    Queue.offerUnsafe(events2,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading2));
+    assert.equal(await runner.run(Fiber.join(pRetryGap)),scope);
+  } finally {
+    await runner.run(Fiber.interrupt(f1));
+    if(f2)await runner.run(Fiber.interrupt(f2));
+  }
+  assert.equal(removed,1,"final close removes scope once");
+});
+
+test("queue wait exhausting a prepare budget fails only that request without aborting a healthy ingress owner",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const peer2="2b".repeat(32), peer3="2c".repeat(32);
+  const p2={binding:binding(43,true),address:{id:peer2,addrs:[]}};
+  const p3={binding:binding(44,true),address:{id:peer3,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,destination,p2,p3]};
+  const events=await runner.run(Queue.unbounded<Uint8Array|null>()), reading=await runner.run(Queue.unbounded<void>());
+  const p1Started=Deferred.makeUnsafe<void>();
+  const p1Release=Deferred.makeUnsafe<void>();
+  const p2Started=Deferred.makeUnsafe<void>();
+  const p2Release=Deferred.makeUnsafe<void>();
+  let removed=0, signed=0;
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{removed++;}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+  const link={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string},body?:Uint8Array)=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading,undefined);return Queue.take(events);})},cancel:()=>{}} as unknown as Reply;
+    const reqTarget=(JSON.parse(new TextDecoder().decode(body)) as {target:string}).target;
+    if(reqTarget===target){Deferred.doneUnsafe(p1Started,Effect.void);yield* Deferred.await(p1Release);}
+    if(reqTarget===peer2){Deferred.doneUnsafe(p2Started,Effect.void);yield* Deferred.await(p2Release);}
+    signed++;
+    const tByte=parseInt(reqTarget.slice(0,2),16);
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer.binding,leaf:leaf.binding,target:bytes(tByte),id:bytes(signed),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+
+  const manager=new LeafLinks();
+  const f1=runner.fork(manager.linked(`workspace/${ingress}`,link,endpoint));
+  try {
+    await runner.run(Queue.take(reading));
+    Queue.offerUnsafe(events,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading));
+
+    // p1 holds lock for ATTACH_TIMEOUT_MS - 100ms then succeeds; p2 queued at t=0 only has 100ms left.
+    const p1f=runner.fork(manager.prepare(`workspace/${target}`,endpoint));
+    await runner.run(Deferred.await(p1Started));
+    const p2f=runner.fork(manager.prepare(`workspace/${peer2}`,endpoint));
+    await time.pass(ATTACH_TIMEOUT_MS - 100);
+    Deferred.doneUnsafe(p1Release,Effect.void);
+    assert.equal(await runner.run(Fiber.join(p1f)),scope);
+
+    // p2 enters POST with 100ms remaining and times out on its own queue budget (postElapsed = 100 < ATTACH_TIMEOUT_MS).
+    await runner.run(Deferred.await(p2Started));
+    await time.pass(100);
+    await assert.rejects(()=>runner.run(Fiber.join(p2f)),/leaf attach timed out/);
+
+    // Healthy ingress owner must NOT have been aborted or removed; p3 succeeds immediately on it.
+    assert.equal(removed,0);
+    assert.equal(await runner.run(manager.prepare(`workspace/${peer3}`,endpoint)),scope);
+    assert.equal(signed,2);
+  } finally {
+    Deferred.doneUnsafe(p1Release,Effect.void);
+    Deferred.doneUnsafe(p2Release,Effect.void);
+    await runner.run(Fiber.interrupt(f1));
   }
 });
