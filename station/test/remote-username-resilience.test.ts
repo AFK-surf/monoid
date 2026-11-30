@@ -41,6 +41,7 @@ test("RemoteSurface metadata lookups return null on PeerGone, retry on recovery,
     }));
     const book = new NameBook(namesPath);
     let fail = true;
+    let flakyChannelCalls = 0;
     const calls: string[] = [];
     const surface = new RemoteSurface(
       connectId,
@@ -53,7 +54,13 @@ test("RemoteSurface metadata lookups return null on PeerGone, retry on recovery,
         if (req.op === "userName") return { result: "Remote Lin" };
         if (req.op === "userEmail") return { result: "lin@example.com" };
         if (req.op === "userOf") return { result: "ou_lin" };
-        if (req.op === "channelName") return { result: req.args?.[0] === "oc_dm" ? null : "eng-ops" };
+        if (req.op === "channelName") {
+          if (req.args?.[0] === "oc_flaky") {
+            flakyChannelCalls++;
+            return { result: flakyChannelCalls === 1 ? null : "eng-ops" };
+          }
+          return { result: req.args?.[0] === "oc_dm" ? null : "eng-ops" };
+        }
         return { result: null };
       },
       book,
@@ -78,14 +85,19 @@ test("RemoteSurface metadata lookups return null on PeerGone, retry on recovery,
     assert.equal(await surface.userEmail("ou_lin"), "lin@example.com");
     assert.equal(await surface.userOf("LIN@example.com"), "ou_lin");
     assert.equal(await surface.channelName("oc_ops"), "eng-ops");
-    assert.equal(await surface.channelName("oc_dm"), null);
     const afterWarm = calls.length;
     assert.equal(await surface.userName("ou_lin"), "Remote Lin");
     assert.equal(await surface.userEmail("ou_lin"), "lin@example.com");
     assert.equal(await surface.userOf("lin@example.com"), "ou_lin");
     assert.equal(await surface.channelName("oc_ops"), "eng-ops");
-    assert.equal(await surface.channelName("oc_dm"), null);
     assert.equal(calls.length, afterWarm, "cached lookups must not issue repeat RPCs");
+
+    // A null channelName reply (e.g. transient upstream API degradation) is never negatively cached.
+    assert.equal(await surface.channelName("oc_flaky"), null);
+    assert.equal(await surface.channelName("oc_flaky"), "eng-ops");
+    const afterFlaky = calls.length;
+    assert.equal(await surface.channelName("oc_flaky"), "eng-ops");
+    assert.equal(calls.length, afterFlaky, "non-null channelName hit must be cached after recovery");
 
     await book.close();
   } finally {

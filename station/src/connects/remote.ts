@@ -194,7 +194,7 @@ export class RemoteSurface implements ChatSurface {
   private readonly userNames = new Map<string, string>();
   private readonly userEmails = new Map<string, string>();
   private readonly userByEmail = new Map<string, string>();
-  private readonly channelNames = new Map<string, string | null>();
+  private readonly channelNames = new Map<string, string>();
 
   constructor(id: string, known: Known, station: string, described: Described, ask: Ask, names: NameBook | null, here: () => string = () => "") {
     this.id = id;
@@ -362,17 +362,20 @@ export class RemoteSurface implements ChatSurface {
     }
   }
   async channelName(channel: string): Promise<string | null> {
-    if (this.channelNames.has(channel)) return this.channelNames.get(channel)!;
+    const cached = this.channelNames.get(channel);
+    if (cached !== undefined) return cached;
     const bookChannel = this.names?.cachedChannel(channelKey(this.place(), channel));
-    if (bookChannel !== undefined) {
+    if (typeof bookChannel === "string" && bookChannel !== "") {
       cachePut(this.channelNames, channel, bookChannel);
       return bookChannel;
     }
     try {
       const got = await this.call("channelName", [channel]);
-      const name = typeof got === "string" && got !== "" ? got : null;
-      cachePut(this.channelNames, channel, name);
-      return name;
+      if (typeof got === "string" && got !== "") {
+        cachePut(this.channelNames, channel, got);
+        return got;
+      }
+      return null;
     } catch (error) {
       log.warn("connects", "a call to the connect's station did not go", { connect: this.id, op: "channelName", error: (error as Error).message });
       return null;
