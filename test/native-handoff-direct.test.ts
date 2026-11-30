@@ -225,6 +225,7 @@ test("the native handoff posts metadata and sends the archive directly to the si
   const mock = `
     import assert from "node:assert/strict";
     let asked = false;
+    let r2Attempts = 0;
     globalThis.fetch = async (at, init) => {
       const url = new URL(at);
       const scenario = process.env.SCENARIO;
@@ -262,12 +263,13 @@ test("the native handoff posts metadata and sends the archive directly to the si
       assert.deepEqual(init.headers, { "content-length": "4", "if-none-match": "*" });
       assert.equal(init.body.toString(), "part");
       if (scenario === "denied") return new Response("private-signature", { status: 403 });
+      if (scenario === "transient-503" && ++r2Attempts === 1) return new Response("private-signature", { status: 503 });
       return new Response(null, { status: scenario === "already-written" ? 412 : 200 });
     };`;
   const env = { ...process.env, GITHUB_SHA: sha, STILLFAIL_NATIVE_DIRECT_R2: "1", STILLFAIL_DIRECT_DNS: "", STILLFAIL_NATIVE_CACHE: "",
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "identity-token" };
   const args = ["--import", "data:text/javascript," + encodeURIComponent(mock), script];
-  for (const scenario of ["direct", "already-written", "old", "denied", "invalid"]) {
+  for (const scenario of ["direct", "already-written", "transient-503", "old", "denied", "invalid"]) {
     const manifest = join(dir, scenario + ".json");
     const run = spawnSync(process.execPath, [...args, "put", natives, manifest], { encoding: "utf8", env: { ...env, SCENARIO: scenario }, timeout: 10_000 });
     if (scenario === "denied" || scenario === "invalid") {
@@ -280,6 +282,8 @@ test("the native handoff posts metadata and sends the archive directly to the si
       assert.deepEqual(JSON.parse(readFileSync(manifest, "utf8"))[0].chunks, [scenario === "old" ? receipt : "monoid/" + receipt]);
       assert.match(run.stdout, scenario === "old" ? /Staged in R2/ : /Staged directly in R2/);
       assert.doesNotMatch(readFileSync(manifest, "utf8"), /private-signature/);
+      assert.doesNotMatch(run.stderr, /private-signature/);
+      if (scenario === "transient-503") assert.match(run.stderr, /PUT R2 object attempt 1 failed \(HTTP 503\)/);
     }
   }
   for (const [source, scenario] of [["direct", "restore-monoid"], ["old", "restore-stillfail"], ["direct", "restore-corrupted"]] as const) {
@@ -658,4 +662,117 @@ test("restore skips archives already in STILLFAIL_NATIVE_CACHE, excludes parts, 
   assert.equal(cliRes.status, 0, cliRes.stderr);
   assert.throws(() => readFileSync(join(cliInbox, harnessName)), { code: "ENOENT" });
   assert.throws(() => readFileSync(join(cliInbox, lockedName)), { code: "ENOENT" });
+});
+
+test("uploadToR2 retries transient 5xx/429/network failures (including 412 after commit) without retrying 4xx/redirects or leaking signatures", async (t) => {
+  const { uploadToR2 } = await import(pathToFileURL(script).href);
+  const prevDns = process.env.STILLFAIL_DIRECT_DNS;
+  process.env.STILLFAIL_DIRECT_DNS = "";
+  t.after(() => {
+    if (prevDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
+    else process.env.STILLFAIL_DIRECT_DNS = prevDns;
+  });
+
+  const sha = "e".repeat(40);
+  const receipt = `1700000000-${sha}/4c2b3e5d-e7a3-4c28-b7f1-fa96b9305844`;
+  const url = `https://${"b".repeat(32)}.r2.cloudflarestorage.com/stillfail-releases/staged/ci-natives/${receipt}?X-Amz-Signature=private-signature`;
+  const body = Buffer.from("part");
+
+  // 1. Transient HTTP 503 then 200 succeeds on attempt 2.
+  let calls = 0;
+  await uploadToR2(url, receipt, body, {
+    backoffMs: () => 1,
+    fetcher: async () => new Response("private-signature", { status: ++calls === 1 ? 503 : 200 }),
+  });
+  assert.equal(calls, 2);
+
+  // 2. Network error then HTTP 412 (preceding attempt committed) succeeds on attempt 2.
+  calls = 0;
+  await uploadToR2(url, receipt, body, {
+    backoffMs: () => 1,
+    fetcher: async () => {
+      if (++calls === 1) throw new Error("socket closed for private-signature");
+      return new Response(null, { status: 412 });
+    },
+  });
+  assert.equal(calls, 2);
+
+  // 3. HTTP 429 then 502 then 200 succeeds on attempt 3.
+  calls = 0;
+  const statuses = [429, 502, 200];
+  await uploadToR2(url, receipt, body, {
+    backoffMs: () => 1,
+    fetcher: async () => new Response(null, { status: statuses[calls++] ?? 200 }),
+  });
+  assert.equal(calls, 3);
+
+  // 4. Persistent HTTP 503 exhausts all 3 attempts and never leaks signature.
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async () => {
+        calls++;
+        return new Response("private-signature", { status: 503 });
+      },
+    }),
+    (err: Error) => {
+      assert.equal(err.message, "R2 upload returned HTTP 503");
+      assert.doesNotMatch(err.message, /private-signature/);
+      return true;
+    },
+  );
+  assert.equal(calls, 3);
+
+  // 5. Non-retryable HTTP 403 fails immediately on attempt 1 without retry or signature leak.
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async () => {
+        calls++;
+        return new Response("private-signature", { status: 403 });
+      },
+    }),
+    (err: Error) => {
+      assert.equal(err.message, "R2 upload returned HTTP 403");
+      assert.doesNotMatch(err.message, /private-signature/);
+      return true;
+    },
+  );
+  assert.equal(calls, 1);
+
+  // 6. Redirect rejection fails immediately on attempt 1 without retry or signature leak.
+  calls = 0;
+  await assert.rejects(
+    () => uploadToR2(url, receipt, body, {
+      backoffMs: () => 1,
+      fetcher: async () => {
+        calls++;
+        throw Object.assign(new Error("HTTP 302: redirected private-signature"), { status: 302, redirect: true });
+      },
+    }),
+    (err: Error) => {
+      assert.equal(err.message, "The direct R2 upload did not respond");
+      assert.doesNotMatch(err.message, /private-signature/);
+      return true;
+    },
+  );
+  assert.equal(calls, 1);
+
+  // 7. Under STILLFAIL_DIRECT_DNS, routeMs/usualMs propagate from timeoutsMs and omit the outer AbortSignal.
+  process.env.STILLFAIL_DIRECT_DNS = "223.5.5.5";
+  const seen: { hasSignal: boolean; routeMs: number | undefined; usualMs: number | undefined }[] = [];
+  await uploadToR2(url, receipt, body, {
+    timeoutsMs: [40_000, 40_000],
+    backoffMs: () => 1,
+    fetcher: async (_at: string | URL, init?: RequestInit, opts?: { routeMs?: number; usualMs?: number }) => {
+      seen.push({ hasSignal: init?.signal !== undefined, routeMs: opts?.routeMs, usualMs: opts?.usualMs });
+      return new Response(null, { status: seen.length === 1 ? 503 : 200 });
+    },
+  });
+  assert.deepEqual(seen, [
+    { hasSignal: false, routeMs: 40_000, usualMs: 40_000 },
+    { hasSignal: false, routeMs: 40_000, usualMs: 40_000 },
+  ]);
 });

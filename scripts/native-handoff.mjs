@@ -174,6 +174,7 @@ const getTimeoutsMs = [20_000, 30_000, 45_000, 60_000];
 // instead of aborting healthy streams at 20 s and 30 s (#45632883823, #8703).
 const directGetTimeoutsMs = [60_000, 60_000, 90_000];
 const writeTimeoutsMs = [60_000, 60_000, 60_000];
+const r2UploadTimeoutsMs = [40_000, 40_000, 40_000];
 const knownTargets = [
   "ios-sim-arm64", "android-arm64", "darwin-arm64", "darwin-x64",
   "linux-arm64", "linux-x64", "win32-arm64", "win32-x64", "ios-arm64", "wasm32",
@@ -288,23 +289,51 @@ async function requestUpload(bytes, token) {
   }
 }
 
-async function uploadToR2(upload, key, bytes) {
+export async function uploadToR2(upload, key, bytes, policy = {}) {
   let url;
   try { url = new URL(upload); } catch { throw new Error("Invalid R2 upload URL"); }
   if (url.protocol !== "https:" || !r2Host.test(url.hostname) || url.port || url.username || url.password || url.hash ||
       url.pathname !== "/stillfail-releases/staged/ci-natives/" + key || !url.searchParams.has("X-Amz-Signature")) {
     throw new Error("Invalid R2 upload URL");
   }
-  let response;
-  try {
-    response = await fetchHandoff(url, { method: "PUT", headers: { "content-length": String(bytes.byteLength), "if-none-match": "*" },
-      body: bytes, redirect: "error", signal: AbortSignal.timeout(40_000) });
-  } catch {
-    throw new Error("The direct R2 upload did not respond");
+  const direct = directDns(url);
+  const timeouts = policy.timeoutsMs?.length ? policy.timeoutsMs : r2UploadTimeoutsMs;
+  const maxAttempts = timeouts.length;
+  const backoffMs = policy.backoffMs ?? ((attempt) => attempt * 1000);
+  const fetcher = policy.fetcher ?? fetchHandoff;
+  for (let attempt = 1; ; attempt++) {
+    const timeoutMs = timeouts[Math.min(attempt - 1, timeouts.length - 1)];
+    let response;
+    try {
+      response = await fetcher(
+        url,
+        {
+          method: "PUT",
+          headers: { "content-length": String(bytes.byteLength), "if-none-match": "*" },
+          body: bytes,
+          redirect: "error",
+          ...(direct ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+        },
+        direct ? { routeMs: timeoutMs, usualMs: timeoutMs } : undefined,
+      );
+    } catch (error) {
+      if (direct && !error?.redirect) preferredRoutes.delete(direct + "\0" + url.origin);
+      if (error?.redirect || attempt >= maxAttempts) throw new Error("The direct R2 upload did not respond");
+      const delay = backoffMs(attempt);
+      log("PUT R2 object attempt " + attempt + " failed (did not respond); again in " + (delay / 1000) + " s");
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
+    }
+    await response.body?.cancel().catch(() => {});
+    // Each URL names a fresh, immutable object. A retry can find the preceding route's completed write.
+    if (response.ok || response.status === 412) return;
+    const retryable = response.status === 429 || response.status >= 500;
+    if (direct && retryable) preferredRoutes.delete(direct + "\0" + url.origin);
+    if (!retryable || attempt >= maxAttempts) throw new Error("R2 upload returned HTTP " + response.status);
+    const delay = backoffMs(attempt);
+    log("PUT R2 object attempt " + attempt + " failed (HTTP " + response.status + "); again in " + (delay / 1000) + " s");
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  await response.body?.cancel().catch(() => {});
-  // Each URL names a fresh, immutable object. A retry can find the preceding route's completed write.
-  if (!response.ok && response.status !== 412) throw new Error("R2 upload returned HTTP " + response.status);
 }
 
 async function put(dir, manifest) {
