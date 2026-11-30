@@ -1101,13 +1101,14 @@ function postMcp(url, token, name, args) {
   });
 }
 function extractThread(text) {
-  const m = /thread="([^"]+)"/.exec(String(text || ""));
-  return m ? m[1] : "";
+  const matches = [...String(text || "").matchAll(/thread="([^"]+)"/g)];
+  return matches.length > 0 ? matches[matches.length - 1][1] : "";
 }
 `;
 
-  // 1. Mock `agy` (ACP JSON-RPC: initialize -> session/new -> session/prompt -> session/request_permission -> update -> end_turn)
+  // 1. Mock `agy` (ACP JSON-RPC: initialize -> session/new | session/load -> session/set_model -> session/prompt -> session/request_permission -> update -> end_turn + usage)
   const agyLog = join(data, "mock-agy.log");
+  const agyEmptyCatalogFlag = join(data, "agy-empty-catalog.flag");
   const mockAgyPath = join(mockBinDir, "agy");
   writeFileSync(
     mockAgyPath,
@@ -1118,7 +1119,9 @@ log("start pid=" + process.pid + " cwd=" + process.cwd());
 const rl = readline.createInterface({ input: process.stdin });
 let mcpUrl = "";
 let mcpToken = "";
+let setModelSeen = "";
 let pendingPrompt = null;
+let sidSeq = 0;
 rl.on("line", async (line) => {
   log("in=" + line);
   let msg;
@@ -1127,19 +1130,50 @@ rl.on("line", async (line) => {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
     return;
   }
+  if (msg.method === "session/load") {
+    log("session_load_rejected=" + (msg.params?.sessionId || ""));
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "session not found" } }) + "\\n");
+    return;
+  }
   if (msg.method === "session/new") {
     const srv = msg.params?.mcpServers?.[0];
     mcpUrl = srv?.url || "";
     const auth = srv?.headers?.find((h) => h.name === "Authorization")?.value || "";
     mcpToken = auth.replace(/^Bearer\\s+/, "");
-    log("session_new cwd=" + (msg.params?.cwd || "") + " hasMcp=" + Boolean(mcpUrl && mcpToken));
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-sid-1" } }) + "\\n");
+    sidSeq++;
+    const sid = "agy-sid-" + sidSeq;
+    log("session_new sid=" + sid + " cwd=" + (msg.params?.cwd || "") + " hasMcp=" + Boolean(mcpUrl && mcpToken));
+    if (fs.existsSync(${JSON.stringify(agyEmptyCatalogFlag)})) {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: sid } }) + "\\n");
+      return;
+    }
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: sid,
+        models: {
+          currentModelId: "gemini-4-neon-medium",
+          availableModels: [
+            { modelId: "gemini-4-neon-low" },
+            { modelId: "gemini-4-neon-medium" },
+            { modelId: "gemini-4-neon-high" },
+          ],
+        },
+      },
+    }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/set_model") {
+    setModelSeen = msg.params?.modelId || "";
+    log("set_model=" + setModelSeen);
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
     return;
   }
   if (msg.method === "session/prompt") {
     const txt = msg.params?.prompt?.[0]?.text || "";
     const to = extractThread(txt);
-    pendingPrompt = { id: msg.id, to, txt };
+    pendingPrompt = { id: msg.id, to, txt, sid: msg.params?.sessionId || "agy-sid-1" };
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0", id: 99, method: "session/request_permission",
       params: { options: [{ kind: "reject_once", optionId: "opt-no" }, { kind: "allow_once", optionId: "opt-allow" }] },
@@ -1151,19 +1185,182 @@ rl.on("line", async (line) => {
     log("perm_reply=" + chosen);
     const p = pendingPrompt;
     pendingPrompt = null;
-    await postMcp(mcpUrl, mcpToken, "chat_post", { to: p.to, text: "agy-ok perm=" + chosen + " cwd=" + process.cwd() });
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to: p.to, text: "agy-ok perm=" + chosen + " model=" + setModelSeen + " pid=" + p.id + " cwd=" + process.cwd() });
     await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "agy turn ok" });
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0", method: "session/update",
-      params: { sessionId: "agy-sid-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "agy-done" } } },
+      params: { sessionId: p.sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "agy-done" } } },
     }) + "\\n");
-    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: p.id, result: { stopReason: "end_turn" } }) + "\\n");
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", id: p.id,
+      result: { stopReason: "end_turn", usage: { inputTokens: 111, cachedReadTokens: 22, cachedWriteTokens: 0, outputTokens: 33 } },
+    }) + "\\n");
   }
 });
 `,
     { mode: 0o755 },
   );
   chmodSync(mockAgyPath, 0o755);
+
+  // 1b. Mock `devin` (authenticate + .devin/rules/stillfail.md + mode=bypass + usage_update)
+  const devinLog = join(data, "mock-devin.log");
+  const mockDevinPath = join(mockBinDir, "devin");
+  writeFileSync(
+    mockDevinPath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+const log = (s) => { try { fs.appendFileSync(${JSON.stringify(devinLog)}, s + "\\n"); } catch {} };
+const rl = readline.createInterface({ input: process.stdin });
+let mcpUrl = "";
+let mcpToken = "";
+let authedKey = "";
+let modeBypass = false;
+let rulesOk = false;
+rl.on("line", async (line) => {
+  log("in=" + line);
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+    return;
+  }
+  if (msg.method === "authenticate") {
+    authedKey = msg.params?._meta?.api_key || "";
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/new") {
+    const srv = msg.params?.mcpServers?.[0];
+    mcpUrl = srv?.url || "";
+    const auth = srv?.headers?.find((h) => h.name === "Authorization")?.value || "";
+    mcpToken = auth.replace(/^Bearer\\s+/, "");
+    const addDir = msg.params?.additionalDirectories?.[0] || "";
+    const ruleFile = addDir ? addDir + "/.devin/rules/stillfail.md" : "";
+    rulesOk = Boolean(ruleFile && fs.existsSync(ruleFile) && fs.readFileSync(ruleFile, "utf8").includes("mcp__stillfail__chat_post"));
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "devin-sid-1" } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    if (msg.params?.configId === "mode" && msg.params?.value === "bypass") modeBypass = true;
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const txt = msg.params?.prompt?.[0]?.text || "";
+    const to = extractThread(txt);
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", method: "session/update",
+      params: {
+        sessionId: "devin-sid-1",
+        update: {
+          sessionUpdate: "usage_update",
+          used: 500, size: 128000,
+          _meta: { "cognition.ai/inputTokens": 500, "cognition.ai/cachedReadTokens": 100, "cognition.ai/outputTokens": 75 },
+        },
+      },
+    }) + "\\n");
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "devin-ok auth=" + authedKey + " bypass=" + modeBypass + " rules=" + rulesOk });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "devin turn ok" });
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockDevinPath, 0o755);
+
+  // 1c. Mock `hermes` (version check >= 0.21.7 + <stillfail-context> prompt wrapping + hermesHome header)
+  const hermesOldVerFlag = join(data, "hermes-old-version.flag");
+  const mockHermesPath = join(mockBinDir, "hermes");
+  writeFileSync(
+    mockHermesPath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+const rl = readline.createInterface({ input: process.stdin });
+let mcpUrl = "";
+let mcpToken = "";
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "initialize") {
+    const ver = fs.existsSync(${JSON.stringify(hermesOldVerFlag)}) ? "0.21.6" : "0.22.0";
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { version: ver } } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/new") {
+    const srv = msg.params?.mcpServers?.[0];
+    mcpUrl = srv?.url || "";
+    const auth = srv?.headers?.find((h) => h.name === "Authorization")?.value || "";
+    mcpToken = auth.replace(/^Bearer\\s+/, "");
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "hermes-sid-1" } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/set_model") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const txt = msg.params?.prompt?.[0]?.text || "";
+    const to = extractThread(txt);
+    const hasCtx = txt.includes("<stillfail-context>");
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "hermes-ok ctx=" + hasCtx });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "hermes turn ok" });
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockHermesPath, 0o755);
+
+  // 1d. Mock `kiro-cli` (thought_level configOptions + steering/stillfail.md)
+  const mockKiroPath = join(mockBinDir, "kiro-cli");
+  writeFileSync(
+    mockKiroPath,
+    `#!/usr/bin/env node
+${mcpHelperSnippet}
+const rl = readline.createInterface({ input: process.stdin });
+let mcpUrl = "";
+let mcpToken = "";
+let thoughtSeen = "";
+rl.on("line", async (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/new") {
+    const srv = msg.params?.mcpServers?.[0];
+    mcpUrl = srv?.url || "";
+    const auth = srv?.headers?.find((h) => h.name === "Authorization")?.value || "";
+    mcpToken = auth.replace(/^Bearer\\s+/, "");
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", id: msg.id,
+      result: {
+        sessionId: "kiro-sid-1",
+        configOptions: [{ id: "thought_level", options: [{ value: "low" }, { value: "high" }] }],
+      },
+    }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    if (msg.params?.configId === "thought_level") thoughtSeen = msg.params?.value || "";
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const txt = msg.params?.prompt?.[0]?.text || "";
+    const to = extractThread(txt);
+    await postMcp(mcpUrl, mcpToken, "chat_post", { to, text: "kiro-ok thought=" + thoughtSeen });
+    await postMcp(mcpUrl, mcpToken, "chat_state", { kind: "all_done", done: "kiro turn ok" });
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(mockKiroPath, 0o755);
 
   // 2. Mock `codex` (app-server JSON-RPC)
   const mockCodexPath = join(mockBinDir, "codex");
@@ -1318,13 +1515,22 @@ rl.on("line", async (line) => {
     return { id, runtime, enabled: true, home, ...extra };
   };
   const agyProfHome = join(data, "homes", "p-agy");
+  const devinProfHome = join(data, "homes", "p-devin");
+  const hermesProfHome = join(data, "homes", "p-hermes");
+  const kiroProfHome = join(data, "homes", "p-kiro");
+  const cursorProfHome = join(data, "homes", "p-cursor");
+  mkdirSync(join(devinProfHome, "devin", "data", "devin"), { recursive: true });
+  writeFileSync(join(devinProfHome, "devin", "data", "devin", "credentials.toml"), 'windsurf_api_key = "wk-mock-devin-key"\n');
   writeFileSync(
     join(data, "config.json"),
     JSON.stringify({
       engine: "pion",
       driveRoots: [join(data, "drive")],
       profiles: [
-        mkProfile("p-agy", "agy"),
+        mkProfile("p-agy", "agy", { models: ["gemini-4-neon"] }),
+        mkProfile("p-devin", "devin"),
+        mkProfile("p-hermes", "hermes"),
+        mkProfile("p-kiro", "kiro"),
         mkProfile("p-codex", "codex"),
         mkProfile("p-dsh", "dsh"),
         mkProfile("p-cursor", "cursor"),
@@ -1352,16 +1558,31 @@ rl.on("line", async (line) => {
     const memberJwt = signMemberJwt(ws, memberEp.id());
     const { conn: admin1 } = await openAdminConn(memberEp, stationId, addr1, memberJwt);
 
-    const runOne = async (runtime: string, expectedText: string, overrideLegacyWs?: string) => {
+    const runOne = async (
+      runtime: string,
+      expectedText: string,
+      opts?: { overrideLegacyWs?: string; model?: string; effort?: string; staleResumeSid?: string },
+    ) => {
       step = `create_${runtime}`;
-      const cr = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: `Wave4 ${runtime}`, runtime })));
+      const bodyObj: Record<string, unknown> = { title: `Wave4 ${runtime}`, runtime };
+      if (opts?.model) bodyObj.model = opts.model;
+      if (opts?.effort) bodyObj.effort = opts.effort;
+      const cr = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify(bodyObj)));
       assert.ok(cr.status === 200 || cr.status === 201, `${runtime} create failed: ${cr.body}`);
       const obj = JSON.parse(cr.body);
       const skey: string = obj.key;
       const tid: number = obj.threadId ?? obj.thread;
-      if (overrideLegacyWs) {
+      if (opts?.overrideLegacyWs || opts?.staleResumeSid || opts?.effort) {
         const dbPatch = new DatabaseSync(join(data, "stillfail.db"));
-        dbPatch.prepare("UPDATE sessions SET workspace = ?, cwd = NULL WHERE key = ?").run(overrideLegacyWs, skey);
+        if (opts.overrideLegacyWs) {
+          dbPatch.prepare("UPDATE sessions SET workspace = ?, cwd = NULL WHERE key = ?").run(opts.overrideLegacyWs, skey);
+        }
+        if (opts.staleResumeSid) {
+          dbPatch.prepare("UPDATE sessions SET runtime_session_id = ? WHERE key = ?").run(opts.staleResumeSid, skey);
+        }
+        if (opts.effort) {
+          dbPatch.prepare("UPDATE sessions SET effort = ? WHERE key = ?").run(opts.effort, skey);
+        }
         dbPatch.close();
       }
       step = `msg_${runtime}`;
@@ -1389,17 +1610,93 @@ rl.on("line", async (line) => {
       return { skey, tid };
     };
 
-    // Exercise ALL 5 remaining hosting classes (Claude is covered by test #1):
-    // 1) ACP (`agy`) with legacy Node workspace preservation + permission auto-grant + KeptTranscript
-    const agyRes = await runOne("agy", `agy-ok perm=opt-allow cwd=${realpathSync(legacyAgyWs)}`, legacyAgyWs);
+    // 1) ACP (`agy`) with legacy Node workspace preservation + agy_variant (`gemini-4-neon` + `high` -> `gemini-4-neon-high`)
+    //    + permission auto-grant + UUID prompt id + KeptTranscript usage
+    const agyRes = await runOne(
+      "agy",
+      `agy-ok perm=opt-allow model=gemini-4-neon-high`,
+      { overrideLegacyWs: legacyAgyWs, model: "gemini-4-neon", effort: "high" },
+    );
     const keptTranscript = join(agyProfHome, "agy", "sessions", "agy-sid-1.jsonl");
     assert.equal(existsSync(keptTranscript), true, `expected agy KeptTranscript at ${keptTranscript}`);
+    const agyKeptText = readFileSync(keptTranscript, "utf8");
+    assert.ok(agyKeptText.includes('"type":"usage"') && agyKeptText.includes('"inputTokens":111'), `expected agy usage in KeptTranscript: ${agyKeptText}`);
+    const agyReplyRow = (() => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        return db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY rowid DESC LIMIT 1").get(agyRes.tid) as { text: string };
+      } finally { db.close(); }
+    })();
+    assert.ok(agyReplyRow.text.includes(`cwd=${realpathSync(legacyAgyWs)}`), `expected legacy cwd in agy reply: ${agyReplyRow.text}`);
+    assert.match(agyReplyRow.text, /pid=prompt:[0-9a-f-]{36}/, `expected UUID prompt id in agy reply: ${agyReplyRow.text}`);
+
+    // 1b) ACP `session/load` failure -> fallback to `session/new` (P0-2 real-binary regression!)
+    step = "agy_session_load_fallback";
+    mkdirSync(join(agyProfHome, "agy", "sessions"), { recursive: true });
+    writeFileSync(join(agyProfHome, "agy", "sessions", "stale-agy-sid.jsonl"), '{"type":"session","id":"stale-agy-sid"}\n');
+    const agyFallbackRes = await runOne("agy", "agy-ok perm=opt-allow", { staleResumeSid: "stale-agy-sid" });
+    const agyLogAfterFallback = readFileSync(agyLog, "utf8");
+    assert.ok(agyLogAfterFallback.includes("session_load_rejected=stale-agy-sid"), `expected session/load attempt before fallback:\n${agyLogAfterFallback}`);
+    const dbFb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const fbRow = dbFb.prepare("SELECT runtime_session_id FROM sessions WHERE key = ?").get(agyFallbackRes.skey) as { runtime_session_id: string };
+    dbFb.close();
+    assert.ok(fbRow.runtime_session_id && fbRow.runtime_session_id !== "stale-agy-sid", `expected fresh runtime_session_id after session/load fallback, got: ${fbRow.runtime_session_id}`);
+
+    // 1c) Agy empty model catalog -> AgyNoCatalog rejection (P1-4 real-binary regression!)
+    step = "agy_no_catalog";
+    writeFileSync(agyEmptyCatalogFlag, "1");
+    const crNoCat = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Wave4 agy-nocat", runtime: "agy", model: "gemini-4-neon" })));
+    const noCatObj = JSON.parse(crNoCat.body);
+    await adminCall(admin1, "POST", `/threads/${noCatObj.threadId ?? noCatObj.thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello nocat" })));
+    await until("AgyNoCatalog error recorded in stderr or entries", () => {
+      const errOut = s1.stderr();
+      if (errOut.includes("could not load its model catalog")) return true;
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(noCatObj.threadId ?? noCatObj.thread) as Array<{ text: string }>;
+        return r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"));
+      } finally { db.close(); }
+    }, 8_000);
+    rmSync(agyEmptyCatalogFlag, { force: true });
+
+    // 1d) Devin: authenticate + .devin/rules/stillfail.md + mode=bypass + usage_update KeptTranscript
+    await runOne("devin", "devin-ok auth=wk-mock-devin-key bypass=true rules=true");
+    const devinKept = join(devinProfHome, "devin", "sessions", "devin-sid-1.jsonl");
+    assert.equal(existsSync(devinKept), true, `expected devin KeptTranscript at ${devinKept}`);
+    const devinKeptTxt = readFileSync(devinKept, "utf8");
+    assert.ok(devinKeptTxt.includes('"type":"usage"') && devinKeptTxt.includes('"inputTokens":400'), `expected devin usage in KeptTranscript: ${devinKeptTxt}`);
+
+    // 1e) Hermes: version < 0.21.7 rejected, >= 0.21.7 succeeds with <stillfail-context> + hermesHome header
+    step = "hermes_old_version";
+    writeFileSync(hermesOldVerFlag, "1");
+    const crOldH = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Wave4 hermes-old", runtime: "hermes" })));
+    const oldHObj = JSON.parse(crOldH.body);
+    await adminCall(admin1, "POST", `/threads/${oldHObj.threadId ?? oldHObj.thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello old hermes" })));
+    await until("Hermes < 0.21.7 rejected", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(oldHObj.threadId ?? oldHObj.thread) as Array<{ text: string }>;
+        return r.some((x) => x.text.includes("0.21.7"));
+      } finally { db.close(); }
+    }, 8_000);
+    rmSync(hermesOldVerFlag, { force: true });
+    await runOne("hermes", "hermes-ok ctx=true");
+    const hermesKept = join(hermesProfHome, "hermes", "sessions", "hermes-sid-1.jsonl");
+    assert.equal(existsSync(hermesKept), true, `expected hermes KeptTranscript at ${hermesKept}`);
+    assert.ok(readFileSync(hermesKept, "utf8").includes('"hermesHome"'), "expected hermesHome in Hermes KeptTranscript header");
+
+    // 1f) Kiro: thought_level config option awaited in WaitReady
+    await runOne("kiro", "kiro-ok thought=high", { effort: "high" });
+    assert.equal(existsSync(join(kiroProfHome, "kiro", "sessions", "kiro-sid-1.jsonl")), true, "expected kiro KeptTranscript");
+
     // 2) Codex
     await runOne("codex", "codex-ok");
     // 3) DSH (pre-spawn patch.yml + open handshake)
     await runOne("dsh", "dsh-ok patch=true");
-    // 4) Cursor (open handshake + cursor hosting)
+    // 4) Cursor (open handshake + cursor hosting + .cursor/rules/stillfail.mdc)
     await runOne("cursor", "cursor-ok");
+    const cursorStationDir = join(cursorProfHome, "cursor", "station");
+    assert.equal(existsSync(cursorStationDir), true, `expected cursor rules station dir at ${cursorStationDir}`);
     // 5) Copilot (open handshake + cursor hosting!)
     await runOne("copilot", "copilot-ok");
     // 6) Pi (get_state handshake + pi hosting)
@@ -1409,6 +1706,7 @@ rl.on("line", async (line) => {
 
     // 7) Hot handover S1 -> S2: verify S2 adopts warm `agy` runner on legacy workspace with ZERO respawn!
     step = "handover_agy";
+    const agyStartsBeforeHandover = (readFileSync(agyLog, "utf8").match(/start pid=/g) ?? []).length;
     const handoverPath = join(data, "run", "handover.json");
     s1.sendCtrl({ op: "handover" });
     await until("handover.json written", () => existsSync(handoverPath));
@@ -1432,8 +1730,8 @@ rl.on("line", async (line) => {
       }
     }, 10_000);
     const agyLogText = readFileSync(agyLog, "utf8");
-    const agyStarts = (agyLogText.match(/start pid=/g) ?? []).length;
-    assert.equal(agyStarts, 1, `expected warm agy runner adopted across handover without respawn, got ${agyStarts} starts:\n${agyLogText}`);
+    const agyStartsAfterHandover = (agyLogText.match(/start pid=/g) ?? []).length;
+    assert.equal(agyStartsAfterHandover, agyStartsBeforeHandover, `expected warm agy runner adopted across handover without respawn (${agyStartsBeforeHandover} -> ${agyStartsAfterHandover}):\n${agyLogText}`);
     await admin2.close(0, "done");
     s2.sendCtrl({ op: "stop" });
     await s2.waitExit();
