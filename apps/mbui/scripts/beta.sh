@@ -57,6 +57,8 @@ summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >> "$GITHUB_STEP_SUMM
 setenv() { export "$1=$2"; [ -z "${GITHUB_ENV:-}" ] || echo "$1=$2" >> "$GITHUB_ENV"; }
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
+# STILLFAIL_BUILD avoids requiring full git history for build_number() in signing-only jobs (desktop);
+# released() and changed() still walk commit history and require full history.
 build_number() {
   if [ -n "${STILLFAIL_BUILD:-}" ]; then
     case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "beta.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; return 1 ;; esac

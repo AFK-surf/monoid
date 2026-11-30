@@ -109,7 +109,9 @@ jobs:
           # Part by part: scripts/plan.sh.
           printf '%s\n' "$changed" | range=$range bash scripts/plan.sh > "$RUNNER_TEMP/plan"
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
-          echo "build_number=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          build_number=$(git rev-list --count HEAD)
+          case "$build_number" in ''|*[!0-9]*|0*) echo "::error::plan: invalid build_number: '$build_number'"; exit 1 ;; esac
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
           echo "range $range ($(printf '%s\n' "$changed" | grep -c .) files): $(grep -v '^range=' "$RUNNER_TEMP/plan" | tr '\n' ' ')"
       # Whether the natives jobs have anything to do: a part this run uses that the release native-artifacts lacks (the
       # keys are the sources' hashes: scripts/native.ts). None, and they are skipped. A branch's Apple parts only where
@@ -2520,7 +2522,10 @@ jobs:
           [ ! -f "$RUNNER_TEMP/mac-prebuild/built" ] || export MBUI_BUILT=1
           # (main's: core.hbc made again here, where the prebuild did not build it whole, says when it was built as the
           # prebuild's would; the number is mac-app.sh's own, its Info.plist's, from plan.outputs.build_number)
-          [ "$GITHUB_REF" != refs/heads/main ] || export MBUI_BUILD="${{ needs.plan.outputs.build_number }}"
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            export MBUI_BUILD="${{ needs.plan.outputs.build_number }}"
+            case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
+          fi
           MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 bash apps/mbui/scripts/mac-app.sh build
           mkdir -p "$RUNNER_TEMP/mac-unsigned"
           ditto -c -k --sequesterRsrc --keepParent apps/mbui/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip"
@@ -2695,6 +2700,7 @@ jobs:
       - name: Check the app handed over for signing
         run: |
           set -eu
+          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           ditto -x -k .ci/mac-unsigned/bundle.zip .ci/mac-unsigned
           plist="$MBUI_MAC_FROM/Contents/Info.plist"
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
@@ -2876,6 +2882,7 @@ jobs:
             PH="$RUNNER_TEMP/posthog.json"
           fi
           unset POSTHOG_JSON
+          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::desktop-win: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
           build=$STILLFAIL_BUILD
           B=$RUNNER_TEMP/build; mkdir -p "$B"
           printf '%s' "$build" > "$B/build"
