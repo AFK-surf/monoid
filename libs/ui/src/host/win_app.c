@@ -1122,9 +1122,11 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     // minimized or hidden: what drawing holds beyond its frames given back (glass's levels), made again as it draws
     case WM_SHOWWINDOW:
+      if (win_active >= 0) mb_views_window_visible(win_active, wp != 0 && !IsIconic(h));
       if (!wp) mb_render_trim();
       break;
     case WM_SIZE:
+      if (win_active >= 0) mb_views_window_visible(win_active, wp != SIZE_MINIMIZED && IsWindowVisible(h));
       if (wp == SIZE_MINIMIZED) mb_render_trim();
       ws->want_frame = 1;
       if (sizing) {

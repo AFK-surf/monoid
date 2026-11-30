@@ -27,6 +27,79 @@ test "a thumbnail gives up on a stalled decoder only after all bytes arrive" {
 }
 
 ///|
+test "a thumbnail node unmounted before its first-frame grab settles closes its native view and remounting grabs anew" {
+  pv_first_clear()
+  pv_first_used.clear()
+  pv_first_shown.clear()
+  let on = @signals.signal(true)
+  let image : Ref[() -> String] = Ref(fn() { "" })
+  let t = @ui.Tester::new(
+    fn(_) {  },
+    tree=fn(root) {
+      root.show(at_once=true, fn() { on.get() }, fn(v) {
+        image.val = bytes_first_frame_node(v, "first-frame-unmount", "clip.mp4", b"file")
+      })
+    },
+    finish=false,
+  )
+  t.draw()
+  let id1 = pv_first.get("first-frame-unmount").unwrap().view.unwrap().id()
+  // Unmount before the grab settles: must close the native view and drop the unfinished entry.
+  on.set(false)
+  t.draw()
+  assert_true(t.views().contains("close \{id1}"), msg="unmounting before settle must close native view \{id1}")
+  assert_true(pv_first.get("first-frame-unmount") is None, msg="unfinished pv_first entry must be removed on unmount")
+  assert_true(pv_first_shown.is_empty(), msg="pv_first_shown must be empty after unmount")
+  // Remount: opens a fresh native view, grabs frame, and settles cleanly with the returned PNG.
+  on.set(true)
+  t.draw()
+  let id2 = pv_first.get("first-frame-unmount").unwrap().view.unwrap().id()
+  assert_true(id2 != id1, msg="remounting must open a fresh native view")
+  assert_true(t.view_said("{\"still\":{\"view\":\{id2}},\"b\":\"89504e47\"}"))
+  t.draw()
+  assert_true((image.val)().has_prefix("mem:pv-first/"), msg="grabbed PNG must settle into pv_first picture")
+  assert_true(t.views().contains("close \{id2}"), msg="settled native view \{id2} must close")
+  pv_first_clear()
+  pv_first_used.clear()
+  pv_first_shown.clear()
+}
+
+///|
+test "a shared first-frame grab stays open when one of two thumbnail nodes unmounts and still settles" {
+  pv_first_clear()
+  pv_first_used.clear()
+  pv_first_shown.clear()
+  let show_a = @signals.signal(true)
+  let show_b = @signals.signal(true)
+  let image_b : Ref[() -> String] = Ref(fn() { "" })
+  let t = @ui.Tester::new(
+    fn(_) {  },
+    tree=fn(root) {
+      root.show(at_once=true, fn() { show_a.get() }, fn(v) {
+        bytes_first_frame_node(v, "first-frame-shared", "clip.mp4", b"file") |> ignore
+      })
+      root.show(at_once=true, fn() { show_b.get() }, fn(v) {
+        image_b.val = bytes_first_frame_node(v, "first-frame-shared", "clip.mp4", b"file")
+      })
+    },
+    finish=false,
+  )
+  let id = pv_first.get("first-frame-shared").unwrap().view.unwrap().id()
+  // Unmount node A before the first draw (before at_moment runs): view must stay open and node B must still arm the grab.
+  show_a.set(false)
+  t.draw()
+  assert_false(t.views().contains("close \{id}"), msg="view must stay open while node B is still mounted")
+  assert_true(t.views().contains("control \{id} 21 0"), msg="node B must trigger grab_frame when node A unmounted first")
+  assert_true(t.view_said("{\"still\":{\"view\":\{id}},\"b\":\"\"}"))
+  t.draw()
+  assert_eq((image_b.val)(), "!")
+  assert_true(t.views().contains("close \{id}"), msg="settled view must close")
+  pv_first_clear()
+  pv_first_used.clear()
+  pv_first_shown.clear()
+}
+
+///|
 test "viewer_tab_node pauses on ordinary park, stays paused on wake, and preserves playback on side-panel <-> fullscreen handoff" {
   reset()
   @sf.set_words(fill)
