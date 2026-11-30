@@ -270,7 +270,7 @@ fn net_rate_min_w(v : @view.View, look : NetLook) -> Double {
 
 ///|
 fn net_rate_style(v : @view.View, look : NetLook) -> @ui.Style {
-  net_way.then(@ui.style(min_w=Fixed(net_rate_min_w(v, look)), justify=JBetween))
+  net_way.then(@ui.style(min_w=Fixed(net_rate_min_w(v, look)), justify=JStart))
 }
 
 ///|

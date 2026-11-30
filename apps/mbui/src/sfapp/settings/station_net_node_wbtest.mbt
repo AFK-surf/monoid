@@ -293,23 +293,40 @@ test "live upload/download speed ticks keep ↑ and ↓ positions steady across 
         |> ignore
       })
       t.draw()
-      let (u0x, u0y, _, _) = t.rect_of("↑").unwrap()
-      let (d0x, d0y, _, _) = t.rect_of("↓").unwrap()
+      let (u0x, u0y, u0w, _) = t.rect_of("↑").unwrap()
+      let (d0x, d0y, d0w, _) = t.rect_of("↓").unwrap()
+      let rate_x_after = fn(said : String, ax : Double, ay : Double) -> Double? {
+        for item in t.words() {
+          if item.0 == said && item.1 >= ax && (item.2 - ay).abs() < 6.0 {
+            return Some(item.1)
+          }
+        }
+        None
+      }
+      let us0x = rate_x_after(samples[0].0, u0x, u0y).unwrap()
+      let ds0x = rate_x_after(samples[0].1, d0x, d0y).unwrap()
       for pair in samples {
         let (up, down) = pair
         live.set(make_net(up, down))
         t.draw()
         let at = "\{name} ×\{scale} up=\{up} down=\{down}"
-        guard t.rect_of(up) is Some(_) && t.rect_of(down) is Some(_) else {
-          @halt.saying("\{at}: speed words missing")
-        }
         let (ux, uy, _, _) = t.rect_of("↑").unwrap()
         let (dx, dy, _, _) = t.rect_of("↓").unwrap()
+        guard rate_x_after(up, ux, uy) is Some(usx) && rate_x_after(down, dx, dy) is Some(dsx) else {
+          @halt.saying("\{at}: speed words missing")
+        }
         guard (ux - u0x).abs() < 0.01 && (uy - u0y).abs() < 0.01 else {
           @halt.saying("\{at}: ↑ shifted from (\{u0x}, \{u0y}) to (\{ux}, \{uy})")
         }
         guard (dx - d0x).abs() < 0.01 && (dy - d0y).abs() < 0.01 else {
           @halt.saying("\{at}: ↓ shifted from (\{d0x}, \{d0y}) to (\{dx}, \{dy})")
+        }
+        // Arrow and rate stay adjacent (justify=JStart): rate starts at a fixed x right after its arrow + S1 gap.
+        guard (usx - us0x).abs() < 0.01 && (usx - (u0x + u0w) - @ui.Space::S1.px()).abs() < 0.5 else {
+          @halt.saying("\{at}: up rate x=\{usx} drifted from \{us0x} or detached from ↑ (\{u0x + u0w})")
+        }
+        guard (dsx - ds0x).abs() < 0.01 && (dsx - (d0x + d0w) - @ui.Space::S1.px()).abs() < 0.5 else {
+          @halt.saying("\{at}: down rate x=\{dsx} drifted from \{ds0x} or detached from ↓ (\{d0x + d0w})")
         }
         let _ = net_words_inside(t, w, at)
         let faults = t.audit()
