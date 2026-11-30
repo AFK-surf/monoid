@@ -454,7 +454,7 @@ export class Core {
       prefs.followLang(inner.data);
       prefs.followApp(inner.data);
       // What goes out is what the clients' types say (client/core-ts/src/shapes/schema.ts).
-      store.setShaped();
+      store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
       store.setHeld((topic) => topic.topic === "draft"
         ? inner.composers.readDraft(String(topic.station), String(topic.chat))
         : inner.data.shared(topic), (topic) => inner.data.release(topic));
