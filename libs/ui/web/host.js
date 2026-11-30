@@ -6221,6 +6221,9 @@
     stopDecoder(s);
     s.failStreak = decodedAny ? 0 : s.failStreak + 1;
     if (s.failStreak >= MAX_DECODER_FAIL_STREAK) {
+      if (!s.configBad) {
+        console.warn('stream ' + s.id + ': pausing H.264 decoder after repeated failures until config changes');
+      }
       s.configBad = true;
       return;
     }
@@ -6231,8 +6234,9 @@
     stopDecoder(s);
     if (!s.config || s.closed || !hasVideoDecoder || s.configBad) return false;
     const gen = ++s.gen;
+    let d = null;
     try {
-      const d = new VideoDecoder({
+      d = new VideoDecoder({
         output: (frame) => {
           if (gen !== s.gen || s.closed) return frame.close();
           s.decodedSinceStart++;
@@ -6268,9 +6272,15 @@
       s.needKey = true;
       return true;
     } catch (e) {
+      if (d) { try { d.close(); } catch (_) {} }
       console.warn('stream ' + s.id + ': no H.264 decoder', e);
       s.failStreak++;
-      if (s.failStreak >= MAX_DECODER_FAIL_STREAK) s.configBad = true;
+      if (s.failStreak >= MAX_DECODER_FAIL_STREAK) {
+        if (!s.configBad) {
+          console.warn('stream ' + s.id + ': pausing H.264 decoder after repeated failures until config changes');
+        }
+        s.configBad = true;
+      }
       return false;
     }
   }
@@ -6294,8 +6304,8 @@
     streams.set(id, { id, events: [], eventsHead: 0, brokenPending: false, decoded: [], inside: [], paced: [],
       arrivals: new Map(), samples: [], lows: [], holdMs: 0, lastArrivalMs: -Infinity, backlogSince: null,
       lastCatchUp: -Infinity, paceRaf: 0, drawnThisFrame: false, gen: 0, needKey: true, decodedSinceStart: 0,
-      failStreak: 0, configBad: false, decoder: null, config: null, tex: null, shown: null, closed: false,
-      jpegs: Promise.resolve() });
+      failStreak: 0, configBad: false, configKey: null, decoder: null, config: null, tex: null, shown: null,
+      closed: false, jpegs: Promise.resolve() });
     return id;
   };
   H.streamH264 = (id, avcc, w, h) => {
@@ -6303,14 +6313,23 @@
     if (!s) return;
     const a = new Uint8Array(avcc);
     const hex = (b) => b.toString(16).padStart(2, '0');
-    s.config = a.length >= 4 && a[0] === 1
+    let avccHex = '';
+    for (let i = 0; i < a.length; i++) avccHex += hex(a[i]);
+    const nextKey = a.length >= 4 && a[0] === 1 ? `${w}x${h}:${avccHex}` : null;
+    const changed = nextKey !== s.configKey;
+    s.configKey = nextKey;
+    s.config = nextKey
       ? { codec: 'avc1.' + hex(a[1]) + hex(a[2]) + hex(a[3]), description: a.slice(), codedWidth: w, codedHeight: h,
           optimizeForLatency: true }
       : null;
-    s.failStreak = 0;
-    s.configBad = false;
+    // Only reset the consecutive-failure breaker when the config actually changes; senders such as
+    // X11/Android resend an identical config on every keyframe request, which must not bypass the cap.
+    if (changed) {
+      s.failStreak = 0;
+      s.configBad = false;
+    }
     // the sender's next frame after a config is a key frame
-    if (!s.config) stopDecoder(s);
+    if (!s.config || s.configBad) stopDecoder(s);
     else startDecoder(s);
   };
   H.streamFrame = (id, data, key, ts) => {

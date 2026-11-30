@@ -443,16 +443,19 @@ static void on_decoder_error(void *bus, void *msg, gpointer data) {
   g_free(dbg);
   decoder_stop(s);
   int emit_broken = 0;
+  int tripped = 0;
   g_mutex_lock(&lock);
   s->dec->fail_streak = s->dec->decoded_since_start ? 0 : s->dec->fail_streak + 1;
   s->dec->decoded_since_start = 0;
   if (s->dec->fail_streak >= MAX_DECODER_FAIL_STREAK) {
+    if (!s->dec->config_bad) tripped = 1;
     s->dec->config_bad = 1;
   } else {
     say_locked(s, g_strdup("b"));
     emit_broken = 1;
   }
   g_mutex_unlock(&lock);
+  if (tripped) vlog("stream %d: pausing H.264 decoder after repeated failures until config changes", s->id);
   if (emit_broken) mb_app_wake();
 }
 
@@ -474,10 +477,15 @@ static void decoder_start(Stream *s) {
     if (sink) gs.gst_object_unref(sink);
     if (pipe) gs.gst_object_unref(pipe);
     if (caps) gs.gst_mini_object_unref(caps);
+    int tripped = 0;
     g_mutex_lock(&lock);
     d->fail_streak++;
-    if (d->fail_streak >= MAX_DECODER_FAIL_STREAK) d->config_bad = 1;
+    if (d->fail_streak >= MAX_DECODER_FAIL_STREAK) {
+      if (!d->config_bad) tripped = 1;
+      d->config_bad = 1;
+    }
     g_mutex_unlock(&lock);
+    if (tripped) vlog("stream %d: pausing H.264 decoder after repeated failures until config changes", s->id);
     return;
   }
   g_clear_error(&e);
@@ -508,14 +516,21 @@ void mb_host_stream_h264(int32_t id, moonbit_bytes_t avcc, int32_t w, int32_t h)
   GString *c = g_string_new("video/x-h264,stream-format=avc,alignment=au,codec_data=(buffer)");
   for (int32_t i = 0; i < n; i++) g_string_append_printf(c, "%02x", avcc[i]);
   g_string_append_printf(c, ",width=%d,height=%d", w, h);
+  char *next_caps = g_string_free(c, FALSE);
+  int changed = !s->dec->caps || strcmp(s->dec->caps, next_caps) != 0;
   g_free(s->dec->caps);
-  s->dec->caps = g_string_free(c, FALSE);
+  s->dec->caps = next_caps;
+  // Only reset the consecutive-failure breaker when the config actually changes; senders such as
+  // X11/Android resend an identical config on every keyframe request, which must not bypass the cap.
   g_mutex_lock(&lock);
   s->dec->decoded_since_start = 0;
-  s->dec->fail_streak = 0;
-  s->dec->config_bad = 0;
+  if (changed) {
+    s->dec->fail_streak = 0;
+    s->dec->config_bad = 0;
+  }
+  int bad = s->dec->config_bad;
   g_mutex_unlock(&lock);
-  decoder_start(s);
+  if (!bad) decoder_start(s);
 }
 
 void mb_host_stream_frame(int32_t id, moonbit_bytes_t data, int32_t key, double ts) {

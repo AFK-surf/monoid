@@ -213,21 +213,98 @@ test('event queue drains large backlogs in FIFO order and coalesces duplicate pe
   assert.equal(b.host.streamNext(id), '');
 
   // Coalesce repeated 'b' events while one is already pending, then allow a new 'b' once drained.
-  b.host.streamH264(id, AVCC, 16, 16);
-  b.decoders[0].error(new Error('first'));
+  // Decode a frame first so failStreak stays at 0 and the 3-strike breaker does not interfere.
+  const b2 = errorBrowser({
+    onDecode(dec, chunk) {
+      const f = mkFrame();
+      f.timestamp = chunk.timestamp;
+      dec.output(f);
+    },
+  });
+  await tick();
+  const id2 = b2.host.streamOpen();
+  b2.host.streamH264(id2, AVCC, 16, 16);
+  b2.host.streamFrame(id2, [1], true, 1);
+  b2.decoders[0].error(new Error('first'));
   // Trigger a second error on a freshly recreated decoder before draining 'b'.
-  b.host.streamFrame(id, [1], true, 1);
-  b.decoders[1].error(new Error('second'));
-  const events = b.drainEvents(id);
+  b2.host.streamFrame(id2, [1], true, 2);
+  b2.decoders[1].error(new Error('second'));
+  const events = b2.drainEvents(id2);
   assert.equal(events.filter(e => e === 'b').length, 1, 'duplicate pending b must be coalesced');
 
-  // After draining 'b', a subsequent failure emits 'b' again.
-  b.host.streamFrame(id, [1], true, 2);
-  b.decoders[2].error(new Error('third'));
-  // (failStreak reached 3 on 0-output failures, so reset via fresh config)
-  b.drainEvents(id);
+  // After draining 'b', a subsequent failure emits 'b' again without needing a new config.
+  b2.host.streamFrame(id2, [1], true, 3);
+  b2.decoders[2].error(new Error('third'));
+  assert.equal(b2.drainEvents(id2).filter(e => e === 'b').length, 1, 'draining b must clear brokenPending');
+  b2.host.streamClose(id2);
+  b.host.streamClose(id);
+});
+
+test('resending identical H.264 config on keyframe still trips 3-strike breaker, while a changed config resets it', async () => {
+  let failConfigure = true;
+  const b = errorBrowser({
+    onConfigure(dec) {
+      if (failConfigure) {
+        setImmediate(() => {
+          if (dec.state !== 'closed') {
+            dec.state = 'closed';
+            dec.error(new Error('EncodingError: unsupported config'));
+          }
+        });
+      }
+    },
+    onDecode(dec, chunk) {
+      if (failConfigure) return;
+      const f = mkFrame();
+      f.timestamp = chunk.timestamp;
+      dec.output(f);
+    },
+  });
+  await tick();
+  const id = b.host.streamOpen();
+  // Simulate X11/Android senders that resend the exact same AVCC + dimensions after every 'b'.
+  b.host.streamH264(id, AVCC, 1920, 1080);
+  await tick();
+  let totalBroken = 0;
+  for (let round = 1; round <= 20; round++) {
+    const evs = b.drainEvents(id);
+    const gotBroken = evs.filter(e => e === 'b').length;
+    totalBroken += gotBroken;
+    if (gotBroken > 0) {
+      b.host.streamH264(id, AVCC, 1920, 1080);
+      b.host.streamFrame(id, [1], true, round * 1000);
+      await tick();
+    }
+  }
+  assert.equal(totalBroken, 2, 'identical config resends must trip 3-strike breaker (2 broken signals, 3 decoders)');
+  assert.equal(b.decoders.length, 3, 'identical config resends must stop allocating decoders after 3 failures');
+
+  // Another identical config resend while tripped must remain suppressed.
+  b.host.streamH264(id, AVCC, 1920, 1080);
+  b.host.streamFrame(id, [1], true, 99_000);
+  await tick();
+  assert.equal(b.decoders.length, 3);
+  assert.deepEqual(b.drainEvents(id), ['d 99000']);
+
+  // A genuinely changed config (new dimensions or avcC) resets the breaker and decodes cleanly.
+  failConfigure = false;
+  b.host.streamH264(id, AVCC, 1280, 720);
+  assert.equal(b.decoders.length, 4);
+  b.host.streamFrame(id, [1], true, 100_000);
+  assert.deepEqual(b.drainEvents(id), ['f 100000 16 16']);
+  b.host.streamClose(id);
+});
+
+test('synchronous configure() throw closes the constructed VideoDecoder before returning', async () => {
+  const b = errorBrowser({
+    onConfigure() {
+      throw new Error('NotSupportedError: sync configure failure');
+    },
+  });
+  await tick();
+  const id = b.host.streamOpen();
   b.host.streamH264(id, AVCC, 16, 16);
-  b.decoders[3].error(new Error('fresh'));
-  assert.deepEqual(b.drainEvents(id), ['b']);
+  assert.equal(b.decoders.length, 1);
+  assert.equal(b.decoders[0].closed, 1, 'decoder must be closed when configure() throws synchronously');
   b.host.streamClose(id);
 });
