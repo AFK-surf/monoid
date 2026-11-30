@@ -460,6 +460,10 @@ int32_t sts_runner_sock_send_verified(
 // cancel/submit state machine across all 4 interleavings. Returns 0 on pass, non-zero error code on failure.
 int32_t sts_selftest_verified_send_cancel(void);
 
+// Windows: send a single JSON line `{"op":"<op>"}\n` to `\\.\pipe\stillfail-launcher-<pid>`
+// after verifying the pipe server PID matches `pid`. Returns 0 on success, -1 on failure (and on Unix).
+int32_t sts_win_ask_launcher(int32_t pid, const char *op);
+
 // Free any buffer returned by `sts_*`.
 void sts_free(void *ptr);
 

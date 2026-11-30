@@ -355,7 +355,7 @@ impl System {
             }
         };
         let theirs = child.id();
-        let handed = (|| -> Result<(), String> {
+        let handed = (|| -> Result<bool, String> {
             // It opens the pipe (or ends) within RENEW_WITHIN: else what waits on it is called off.
             let connected = pipe.clone();
             let (done, connect) = mpsc::channel();
@@ -378,24 +378,52 @@ impl System {
                 "ports": [self.ports.0, self.ports.1],
                 "mcp": hex(&mcp),
                 "admin": hex(&admin),
-                "node": {"pid": serving.pid, "control": control as usize as u64, "pending": &pending, "said": &said, "version": version, "served": served, "heartbeats": heartbeats},
+                "node": {"pid": serving.pid, "control": control as usize as u64, "pending": &pending, "said": &said, "version": version, "served": served, "heartbeats": heartbeats, "engine": self.last_engine.get()},
             });
             pipe.write_all(format!("{state}\n").as_bytes()).map_err(|e| format!("{name}: {e}"))?;
-            match read_line(&pipe).map_err(|e| format!("{name}: {e}"))?.get("took") {
-                Some(Value::Bool(true)) => Ok(()),
-                _ => Err("it did not take what it was handed".into()),
+            let reply = read_line(&pipe).map_err(|e| format!("{name}: {e}"))?;
+            if reply.get("took") != Some(&Value::Bool(true)) {
+                return Err("it did not take what it was handed".into());
             }
+            Ok(reply.get("confirmLock") == Some(&Value::Bool(true)))
         })();
-        if let Err(why) = handed {
+        let confirm_lock = match handed {
+            Ok(confirm_lock) => confirm_lock,
+            Err(why) => {
+                let _ = child.kill();
+                undo(self, pending, said);
+                return Err(why);
+            }
+        };
+        let lock_path = self.options.data.join("run").join("station.lock");
+        let lock_handed = crate::renew_win::complete_sender_lock_transfer(
+            confirm_lock,
+            &mut self.lock,
+            |bytes| pipe.write_all(bytes),
+            || {
+                let reader = pipe.clone();
+                let (done, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = done.send(read_line(&reader));
+                });
+                match rx.recv_timeout(RENEW_WITHIN) {
+                    Ok(res) => res,
+                    Err(_) => {
+                        pipe.cancel();
+                        Err(io::Error::new(io::ErrorKind::TimedOut, "timed out waiting for lock confirmation"))
+                    }
+                }
+            },
+            || data::lock(&lock_path),
+        );
+        if let Err(why) = lock_handed {
             let _ = child.kill();
             undo(self, pending, said);
             return Err(why);
         }
-        // Taken: no more connections here, and the lock let go for it to take.
+        // Taken and lock ownership transferred: no more connections here.
         self.mcp.stop();
         self.admin.stop();
-        self.lock = None;
-        let _ = pipe.write_all(b"{\"unlocked\":true}\n");
         let run = self.options.data.join("run");
         if let Err(error) = data::write_whole(&run.join(RENEWED_TO), &format!("{theirs}\n")) {
             log::warn(&format!("{RENEWED_TO} not written: {error}"));
@@ -574,26 +602,32 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
         log::error("what the launcher before this one handed on does not read; stopping");
         return 1;
     };
-    if pipe.write_all(b"{\"took\":true}\n").is_err() {
+    if let Err(error) = take_asks(&security, tx.clone()) {
+        log::error(&format!("{}: {error}", control_pipe(std::process::id())));
+        return 1;
+    }
+    if pipe.write_all(b"{\"took\":true,\"confirmLock\":true}\n").is_err() {
         log::error("the launcher before this one went before it was told");
         return 1;
     }
-    // Its lock, once it let it go.
-    let lock = match read_line(&pipe).ok().and_then(|v| v.get("unlocked").cloned()) {
-        Some(Value::Bool(true)) => match data::lock(&run.join("station.lock")) {
-            Ok(Some(lock)) => Some(lock),
-            Ok(None) => {
-                log::warn("the data directory's lock is held by another process; going on without it");
-                None
-            }
-            Err(error) => {
-                log::warn(&format!("the data directory's lock: {error}"));
-                None
-            }
-        },
-        _ => {
-            log::warn("the launcher before this one did not let its lock go; going on without it");
-            None
+    // Acquire the data directory lock once the predecessor releases it; never proceed with `lock = None`.
+    let lock = match crate::renew_win::complete_resume_lock_transfer(
+        || read_line(&pipe),
+        || data::lock(&run.join("station.lock")),
+        |bytes| pipe.write_all(bytes),
+    ) {
+        Ok(lock) => lock,
+        Err(crate::renew_win::ResumeLockError::LockHeld) => {
+            log::error("the data directory's lock is held by another process; refusing renew takeover");
+            return crate::HELD;
+        }
+        Err(crate::renew_win::ResumeLockError::NotUnlocked) => {
+            log::error("the launcher before this one did not let its lock go; refusing renew takeover");
+            return 1;
+        }
+        Err(crate::renew_win::ResumeLockError::LockIo(error)) => {
+            log::error(&format!("the data directory's lock: {error}; refusing renew takeover"));
+            return 1;
         }
     };
     let _ = EVENTS.set(Mutex::new(tx.clone()));
@@ -602,15 +636,11 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     shut_down_before_node();
     let with_parent = options.with_parent;
     let parent = if with_parent { parent_process() } else { None };
-    if let Err(error) = take_asks(&security, tx.clone()) {
-        log::error(&format!("{}: {error}", control_pipe(std::process::id())));
-        return 1;
-    }
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
-    let Taken { from, ports, mcp, admin, node, said, version, served, heartbeats } = taken;
+    let Taken { from, ports, mcp, admin, node, said, version, served, heartbeats, engine } = taken;
     log::info(&format!("this launcher takes the place of launcher {from}"));
     let pid = node.pid;
-    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock, own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) };
+    let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) };
     let mut station = Lifecycle::new(system, Times::of_env(), run, with_parent);
     station.renewed_from(from);
     station.adopt(node, version, served, heartbeats);
@@ -632,6 +662,7 @@ struct Taken {
     version: String,
     served: Vec<(String, u16)>,
     heartbeats: bool,
+    engine: &'static str,
 }
 
 impl Taken {
@@ -647,13 +678,14 @@ impl Taken {
         let served: Vec<(String, u16)> = serde_json::from_value(node["served"].clone()).ok()?;
         let version = node["version"].as_str()?.to_string();
         let heartbeats = node["heartbeats"].as_bool().unwrap_or(false);
+        let engine = crate::renew_win::parse_renew_engine(node);
         let mcp = Entrance::taken("the agents' MCP endpoint", &unhex(state["mcp"].as_str()?)?, ENTRANCE_WAIT).map_err(|e| log::error(&format!("{e}"))).ok()?;
         let admin = Entrance::taken("the loopback port", &unhex(state["admin"].as_str()?)?, ENTRANCE_WAIT).map_err(|e| log::error(&format!("{e}"))).ok()?;
         let process = open_process(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE)?;
         // SAFETY: the handle the launcher before duplicated into this process for it, ours from here.
         let pipe = Pipe(Arc::new(unsafe { OwnedHandle::from_raw_handle(control as RawHandle) }));
         let node = Node::watched(pid, process, pipe, tx, true, pending);
-        Some(Taken { from, ports, mcp, admin, node, said, version, served, heartbeats })
+        Some(Taken { from, ports, mcp, admin, node, said, version, served, heartbeats, engine })
     }
 }
 

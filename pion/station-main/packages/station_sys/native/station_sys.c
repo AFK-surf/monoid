@@ -1401,6 +1401,50 @@ static HANDLE win_open_nul(void) {
     return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
+static int win_has_batch_ext_w(const wchar_t *p) {
+    if (!p) return 0;
+    size_t n = wcslen(p);
+    if (n < 4) return 0;
+    const wchar_t *ext = p + (n - 4);
+    return (_wcsicmp(ext, L".cmd") == 0 || _wcsicmp(ext, L".bat") == 0);
+}
+
+static wchar_t *win_resolve_program_pathext(const char *program) {
+    wchar_t *wprog = utf8_to_wide(program);
+    if (!wprog) return NULL;
+    // If program already ends in .cmd/.bat/.exe/.com or exists as-is, keep it.
+    if (win_has_batch_ext_w(wprog)) return wprog;
+    const wchar_t *dot = wcsrchr(wprog, L'.');
+    const wchar_t *sep1 = wcsrchr(wprog, L'\\');
+    const wchar_t *sep2 = wcsrchr(wprog, L'/');
+    const wchar_t *last_sep = (sep1 && sep2) ? (sep1 > sep2 ? sep1 : sep2) : (sep1 ? sep1 : sep2);
+    if (dot != NULL && (last_sep == NULL || dot > last_sep)) {
+        return wprog;
+    }
+    wchar_t pathext_buf[512];
+    DWORD pe_len = GetEnvironmentVariableW(L"PATHEXT", pathext_buf, 512);
+    const wchar_t *pathext = (pe_len > 0 && pe_len < 512) ? pathext_buf : L".COM;.EXE;.BAT;.CMD";
+    wchar_t found[MAX_PATH * 4];
+    const wchar_t *cur = pathext;
+    while (*cur) {
+        const wchar_t *semi = wcschr(cur, L';');
+        size_t elen = semi ? (size_t)(semi - cur) : wcslen(cur);
+        if (elen > 0 && elen < 32) {
+            wchar_t ext[32];
+            wmemcpy(ext, cur, elen);
+            ext[elen] = L'\0';
+            DWORD r = SearchPathW(NULL, wprog, ext, (DWORD)(sizeof(found) / sizeof(found[0])), found, NULL);
+            if (r > 0 && r < (DWORD)(sizeof(found) / sizeof(found[0]))) {
+                free(wprog);
+                return _wcsdup(found);
+            }
+        }
+        if (!semi) break;
+        cur = semi + 1;
+    }
+    return wprog;
+}
+
 int64_t sts_proc_spawn(
     uint64_t event_id,
     const char *program,
@@ -1417,8 +1461,15 @@ int64_t sts_proc_spawn(
         copy_err(err_buf, err_cap, "empty program");
         return -1;
     }
+    wchar_t *resolved_w = win_resolve_program_pathext(program);
+    char *resolved_utf8 = resolved_w ? wide_to_utf8(resolved_w, NULL) : NULL;
+    int is_batch = resolved_w ? win_has_batch_ext_w(resolved_w) : 0;
+    const char *eff_prog = (resolved_utf8 && resolved_utf8[0] != '\0') ? resolved_utf8 : program;
     sbuf_t cmd = { 0, 0, 0 };
-    win_quote_arg(&cmd, program);
+    if (is_batch) {
+        sb_str(&cmd, "cmd.exe /d /s /c \"");
+    }
+    win_quote_arg(&cmd, eff_prog);
     if (args_nul != NULL && args_len > 0) {
         int64_t i = 0;
         while (i < args_len) {
@@ -1429,6 +1480,11 @@ int64_t sts_proc_spawn(
             i += (int64_t)n + 1;
         }
     }
+    if (is_batch) {
+        sb_str(&cmd, "\"");
+    }
+    free(resolved_w);
+    free(resolved_utf8);
     wchar_t *wline = utf8_to_wide(cmd.data ? cmd.data : "");
     free(cmd.data);
     int env_ok = 1;
@@ -1818,6 +1874,16 @@ int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group) {
         return -1;
     }
     if (group) {
+        // Probe target existence first so already-exited PIDs return -3 (ESRCH) immediately.
+        HANDLE probe = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+        if (probe == NULL) {
+            DWORD perr = GetLastError();
+            if (perr == ERROR_INVALID_PARAMETER) return -3;
+        } else {
+            DWORD wr = WaitForSingleObject(probe, 0);
+            CloseHandle(probe);
+            if (wr == WAIT_OBJECT_0) return -3;
+        }
         wchar_t line[96];
         swprintf(line, 96, L"taskkill /T /F /PID %d", (int)pid);
         STARTUPINFOW si;
@@ -1828,16 +1894,47 @@ int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group) {
         if (!CreateProcessW(NULL, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
             return -1;
         }
-        WaitForSingleObject(pi.hProcess, 30000);
-        DWORD code = 1;
-        GetExitCodeProcess(pi.hProcess, &code);
+        // Never block the event loop with WaitForSingleObject(30000); closing handles lets taskkill
+        // finish asynchronously and release its kernel objects on exit.
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
-        return code == 0 ? 0 : -1;
+        return 0;
     }
     HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
     if (h == NULL) return -1;
     BOOL ok = TerminateProcess(h, 1);
+    CloseHandle(h);
+    return ok ? 0 : -1;
+}
+
+int32_t sts_win_ask_launcher(int32_t pid, const char *op) {
+    if (pid <= 0 || op == NULL || op[0] == '\0') return -1;
+    for (const char *p = op; *p; p++) {
+        if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20) return -1;
+    }
+    wchar_t pipe_name[96];
+    swprintf(pipe_name, 96, L"\\\\.\\pipe\\stillfail-launcher-%d", (int)pid);
+    HANDLE h = CreateFileW(pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
+        if (WaitNamedPipeW(pipe_name, 5000)) {
+            h = CreateFileW(pipe_name, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        }
+    }
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    ULONG server_pid = 0;
+    if (!GetNamedPipeServerProcessId(h, &server_pid) || (int32_t)server_pid != pid) {
+        CloseHandle(h);
+        return -1;
+    }
+    char buf[128];
+    int n = snprintf(buf, sizeof(buf), "{\"op\":\"%s\"}\n", op);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) {
+        CloseHandle(h);
+        return -1;
+    }
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, buf, (DWORD)n, &written, NULL) && written == (DWORD)n;
+    if (ok) FlushFileBuffers(h);
     CloseHandle(h);
     return ok ? 0 : -1;
 }
@@ -7348,6 +7445,12 @@ int32_t sts_proc_ppid(void) {
     return (int32_t)getppid();
 }
 
+int32_t sts_win_ask_launcher(int32_t pid, const char *op) {
+    (void)pid;
+    (void)op;
+    return -1;
+}
+
 void *sts_proc_cmdline(int32_t pid, int64_t *out_len) {
     if (out_len != NULL) *out_len = 0;
     if (pid <= 0) return NULL;
@@ -9376,6 +9479,30 @@ int32_t sts_write_file_atomic(const char *path, const uint8_t *data, int64_t len
         return 0;
     }
     free(tmp);
+    char *parent = NULL;
+    const char *dir_path = ".";
+    if (slash != NULL) {
+        size_t dlen = (slash == path) ? 1 : (size_t)(slash - path);
+        parent = (char *)malloc(dlen + 1);
+        if (!parent) return 0;
+        memcpy(parent, path, dlen);
+        parent[dlen] = '\0';
+        dir_path = parent;
+    }
+    int dir_flags = O_RDONLY | O_CLOEXEC;
+#ifdef O_DIRECTORY
+    dir_flags |= O_DIRECTORY;
+#endif
+    int dir_fd = open(dir_path, dir_flags);
+    free(parent);
+    if (dir_fd < 0) return 0;
+    int fs_rc = fsync(dir_fd);
+    int fs_err = errno;
+    close(dir_fd);
+    if (fs_rc != 0) {
+        errno = fs_err;
+        return 0;
+    }
     return 1;
 }
 

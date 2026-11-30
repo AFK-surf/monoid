@@ -52,21 +52,81 @@ fn effective_lock_state(
 
 /// Reset a joined workspace's lock (rename to `<file>.reset-<now_secs>`) and remove its pending file.
 /// Returns `true` if either file existed.
+/// Reset a joined workspace's lock (rename to `<file>.reset-<now_secs>`) and remove its pending file.
+/// Verifies both files are gone after mutation; returns `Err(...)` if rename/remove failed.
+pub fn reset_joined_lock_checked(
+  data : String,
+  ws : String,
+  now_secs : Int64,
+  ports : CliPorts,
+) -> Result[Bool, String] {
+  let lp = station_cloud::joined_lock_path(data, ws, sep=ports.sep)
+  let pp = station_cloud::joined_pending_path(data, ws, sep=ports.sep)
+  let had_lock = (ports.cloud_fs.exists)(lp)
+  let had_pending = (ports.cloud_fs.exists)(pp)
+  if had_lock {
+    match (ports.cloud_fs.rename_file)(lp, lp + ".reset-" + now_secs.to_string()) {
+      Ok(_) => ()
+      Err(e) => return Err("failed to reset joined lock " + lp + ": " + e)
+    }
+  }
+  if had_pending {
+    match (ports.cloud_fs.remove_file)(pp) {
+      Ok(_) => ()
+      Err(e) => return Err("failed to remove joined pending lock " + pp + ": " + e)
+    }
+  }
+  if (ports.cloud_fs.exists)(lp) {
+    return Err("joined lock still present after reset: " + lp)
+  }
+  if (ports.cloud_fs.exists)(pp) {
+    return Err("joined pending lock still present after reset: " + pp)
+  }
+  Ok(had_lock || had_pending)
+}
+
+/// Reset a joined workspace's lock (rename to `<file>.reset-<now_secs>`) and remove its pending file.
+/// Returns `true` if either file existed and was cleared.
 pub fn reset_joined_lock(
   data : String,
   ws : String,
   now_secs : Int64,
   ports : CliPorts,
 ) -> Bool {
-  let lp = station_cloud::joined_lock_path(data, ws, sep=ports.sep)
-  let pp = station_cloud::joined_pending_path(data, ws, sep=ports.sep)
+  match reset_joined_lock_checked(data, ws, now_secs, ports) {
+    Ok(v) => v
+    Err(_) => false
+  }
+}
+
+fn reset_home_lock_checked(
+  data : String,
+  now_secs : Int64,
+  ports : CliPorts,
+) -> Result[Bool, String] {
+  let lp = station_cloud::lock_path(data, sep=ports.sep)
+  let pp = station_cloud::pending_lock_path(data, sep=ports.sep)
   let had_lock = (ports.cloud_fs.exists)(lp)
   let had_pending = (ports.cloud_fs.exists)(pp)
   if had_lock {
-    let _ = (ports.cloud_fs.rename_file)(lp, lp + ".reset-" + now_secs.to_string())
+    match (ports.cloud_fs.rename_file)(lp, lp + ".reset-" + now_secs.to_string()) {
+      Ok(_) => ()
+      Err(e) => return Err("failed to reset lock " + lp + ": " + e)
+    }
   }
-  let _ = (ports.cloud_fs.remove_file)(pp)
-  had_lock || had_pending
+  if had_pending {
+    match (ports.cloud_fs.remove_file)(pp) {
+      Ok(_) => ()
+      Err(e) => return Err("failed to remove pending lock " + pp + ": " + e)
+    }
+  }
+  if (ports.cloud_fs.exists)(lp) {
+    return Err("lock file still present after reset: " + lp)
+  }
+  if (ports.cloud_fs.exists)(pp) {
+    return Err("pending lock file still present after reset: " + pp)
+  }
+  Ok(had_lock || had_pending)
 }
 
 fn unpinned_text(data : String, i18n : station_ops::I18nState, ports : CliPorts) -> String {
@@ -219,17 +279,64 @@ pub fn run_lock_command(
   }) {
     return CliResult::err(2, cli_usage() + "\n")
   }
+  if what == "reset" {
+    let now_secs = (ports.now_ms)() / 1000L
+    let reset_res : Result[String, String] = match workspace {
+      Some(ws) => {
+        let home_ws = match station_cloud::read_state(data, ports.cloud_fs, sep=ports.sep) {
+          Ok(Some(s)) => s.workspace
+          _ => ""
+        }
+        if ws != home_ws {
+          match reset_joined_lock_checked(data, ws, now_secs, ports) {
+            Ok(did) => {
+              let key = if did { "station.cli.lock.resetWorkspace" } else { "station.cli.lock.noneWorkspace" }
+              Ok(i18n.tr(i18n.lang, key, [("workspace", ws)]))
+            }
+            Err(e) => Err(e)
+          }
+        } else {
+          match reset_home_lock_checked(data, now_secs, ports) {
+            Ok(did) => {
+              let key = if did { "station.cli.lock.reset" } else { "station.cli.lock.none" }
+              Ok(i18n.tr(i18n.lang, key))
+            }
+            Err(e) => Err(e)
+          }
+        }
+      }
+      None => match reset_home_lock_checked(data, now_secs, ports) {
+        Ok(did) => {
+          let key = if did { "station.cli.lock.reset" } else { "station.cli.lock.none" }
+          Ok(i18n.tr(i18n.lang, key))
+        }
+        Err(e) => Err(e)
+      }
+    }
+    return match reset_res {
+      Ok(text) => if as_json {
+        let obj = base_codec::json_obj([
+          ("action", base_codec::json_str("reset")),
+          ("message", base_codec::json_str(text)),
+        ])
+        CliResult::ok(base_codec::json_stringify(obj) + "\n")
+      } else {
+        CliResult::ok(text + "\n")
+      }
+      Err(err_msg) => if as_json {
+        let obj = base_codec::json_obj([
+          ("action", base_codec::json_str("reset")),
+          ("error", base_codec::json_str(err_msg)),
+        ])
+        CliResult::err(1, base_codec::json_stringify(obj) + "\n")
+      } else {
+        CliResult::err(1, err_msg + "\n")
+      }
+    }
+  }
   let text = lock_command_text(data, what, workspace, i18n, ports)
   if as_json {
-    if what == "status" {
-      CliResult::ok(base_codec::json_stringify(lock_status_json(data, ports)) + "\n")
-    } else {
-      let obj = base_codec::json_obj([
-        ("action", base_codec::json_str("reset")),
-        ("message", base_codec::json_str(text)),
-      ])
-      CliResult::ok(base_codec::json_stringify(obj) + "\n")
-    }
+    CliResult::ok(base_codec::json_stringify(lock_status_json(data, ports)) + "\n")
   } else {
     CliResult::ok(text + "\n")
   }

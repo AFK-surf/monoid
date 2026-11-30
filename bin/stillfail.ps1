@@ -52,7 +52,7 @@ function Uninstall([bool] $purge) {
   $task = if ($kept.task) { $kept.task } else { "$productName station" }
   $bin = if ($kept.bin) { $kept.bin } else { Join-Path $env:USERPROFILE '.local\bin' }
   $app = Join-Path $full 'app'
-  foreach ($name in @($task, "$task update", "$task elevation")) {
+  foreach ($name in @($task, "$task update", "$task elevation", "$task rescue")) {
     $t = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     if (-not $t) { continue }
     if ($apart -and -not (@($t.Actions) | Where-Object { ([string]$_.Execute + ' ' + [string]$_.Arguments).Contains($full) })) { continue }
@@ -72,10 +72,15 @@ function Uninstall([bool] $purge) {
   # command lines, as install.ps1 ends them before it replaces a release).
   $said = $null
   try { $said = Get-Content (Join-Path $full 'run\station.json') -Raw | ConvertFrom-Json } catch {}
-  $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine.Contains($app) -or ($said.pid -and $_.ProcessId -eq [int]$said.pid -and $_.CommandLine.Contains($full))) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe' } }
+  $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and ($_.CommandLine.Contains($app) -or ($_.Name -eq 'stillfail-rescue.exe' -and $_.CommandLine.Contains($full)) -or ($said.pid -and $_.ProcessId -eq [int]$said.pid -and $_.CommandLine.Contains($full))) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe', 'stillfail-rescue.exe' } }
   & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   $deadline = (Get-Date).AddSeconds(5)
   while ((& $ours) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+  $left = @(& $ours)
+  if ($left.Count -gt 0) {
+    $pids = ($left | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+    [Console]::Error.WriteLine("stillfail uninstall: some processes did not exit in time: $pids")
+  }
   # its command (install.ps1's WriteCmd): where it runs this release
   $cmd = Join-Path $bin "$product.cmd"
   if (Test-Path -LiteralPath $cmd) {
@@ -112,8 +117,10 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     [Console]::Error.WriteLine('usage: stillfail uninstall [--purge]'); exit 2
   }
   { $a[0] -eq 'start' } { Run (@('run', '--app', $here, '--data', $data) + $(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() })) }
-  { $a[0] -eq 'status' -or $_ -eq 'station status' } { Run @('status', '--data', $data) }
-  'station id' { Run @('id', '--data', $data) }
+  { $a[0] -eq 'status' } { Run (@('status') + $(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
+  'station status' { Run (@('status') + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
+  'station id' { Run (@('id') + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
+  { $a[0] -eq 'heap' } { Run (@('heap') + $(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
   { $_ -eq 'lock status' -or $_ -eq 'lock reset' } { Run (@('lock', $a[1]) + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
   { $_ -like 'station enroll*' } { Run (@('enroll') + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
   { $a[0] -eq 'replace' } {
@@ -205,7 +212,12 @@ switch ("$($a[0]) $($a[1])".Trim()) {
       if (-not (Test-Path -LiteralPath $backup)) { [Console]::Error.WriteLine("stillfail replace --revert: no backup at $backup"); exit 1 }
       $aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')
       Move-Item $app $aside
-      Move-Item $backup $app
+      try {
+        Move-Item $backup $app
+      } catch {
+        if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $aside)) { Move-Item $aside $app }
+        throw
+      }
       if ($proc -and $said.handoff -eq 1) {
         Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
         if (-not (AskPipe 'handover') -or -not (WaitHandover $said.startedAt)) {
@@ -235,7 +247,12 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     }
     $aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss')
     if (Test-Path -LiteralPath $app) { Move-Item $app $aside }
-    Move-Item $stage $app
+    try {
+      Move-Item $stage $app
+    } catch {
+      if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $aside)) { Move-Item $aside $app }
+      throw
+    }
     $cfgFile = if ($env:STILLFAIL_CONFIG) { $env:STILLFAIL_CONFIG } else { Join-Path $data 'config.json' }
     $savedCfg = $null
     if (Test-Path -LiteralPath $cfgFile) {

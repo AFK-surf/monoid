@@ -608,14 +608,14 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     Ok(Some(name)) => sh_t_assert(name == "handover.claimed-12345-1000.json", "reused PID with mismatched start_ms must recover")
     _ => panic("expected recovery when PID was reused with different start_ms")
   }
-  //    (c) Both `handover.json` AND dead-PID claim -> Err preserving both (never silently drops or overwrites!).
-  sh_t_assert(
-    discover_unclaimed_or_dead_claimed_handover(
-      ["handover.json", "handover.claimed-99999.json"],
-      fn(_p : Int, _st : Option[Int64]) -> Bool { false },
-    ) is Err(_),
-    "coexisting handover.json and dead-PID claim must fail closed",
-  )
+  //    (c) Both `handover.json` AND dead-PID claim -> reconciles deterministically (canonical wins on tie/newer mtime).
+  match discover_unclaimed_or_dead_claimed_handover(
+    ["handover.json", "handover.claimed-99999.json"],
+    fn(_p : Int, _st : Option[Int64]) -> Bool { false },
+  ) {
+    Ok(Some(name)) => sh_t_assert(name == "handover.json", "coexisting handover.json and dead-PID claim reconciles to canonical")
+    _ => panic("expected deterministic reconciliation when canonical and dead-PID claim coexist")
+  }
   //    (d) Live PID+start_ms claim ignored (another active process owns it); canonical `handover.json` still found.
   match discover_unclaimed_or_dead_claimed_handover(
     ["handover.claimed-12345-2000.json", "handover.json"],

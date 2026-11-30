@@ -505,19 +505,31 @@ inside_station() {
 
 # One install at a time: two at once (the station updating itself as CI's \`stillfail update\` ran, both to a release
 # that could not start, 2026-11-04) each put aside the app the other had just put in, and the one whose handover failed
-# put back the release that could not start. The next waits for the one before (its handover is over within 180 s),
-# then finds what it left; one whose holder is gone is taken over, as is one held past 300 s.
+# put back the release that could not start. Never steal the lock while its holder PID is still alive (a legitimate
+# drain can take up to 630 s); only reclaim dead holders or an abandoned lock directory with no pid after 30 s.
 lock_dir="$cur/run/install.lock"
 mkdir -p "$cur/run"
 waited=0
 until mkdir "$lock_dir" 2>/dev/null; do
   holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
-  if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || [ "$waited" -ge 300 ]; then rm -rf "$lock_dir"; continue; fi
+  if [ -n "$holder" ]; then
+    if ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$lock_dir"
+      continue
+    fi
+    if [ "$waited" -ge 900 ]; then
+      echo "stillfail install: another installer (pid $holder) is still running after 900 s" >&2
+      exit 1
+    fi
+  elif [ "$waited" -ge 30 ]; then
+    rm -rf "$lock_dir"
+    continue
+  fi
   sleep 1
   waited=$((waited + 1))
 done
-echo $$ > "$lock_dir/pid"
-trap 'rm -rf "$tmp" "$lock_dir" "$app.new"' EXIT
+printf '%s\n' "$$" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
+trap 'rm -rf "$tmp" "$app.new"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$lock_dir"' EXIT
 
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.
 # Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate OS service.
@@ -667,16 +679,20 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
   for _ in $(seq 1 180); do
     sleep 1
-    if [ "$(said startedAt)" != "$started" ]; then
-      [ "$(said pid)" = "$pid" ] && handed=yes
+    cur_started=$(said startedAt)
+    cur_pid=$(said pid)
+    if [ -n "$cur_started" ] && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+      [ "$cur_pid" = "$pid" ] && handed=yes
       break
     fi
     [ -f "$data/run/handoff-failed" ] && break
   done
+  cur_started=$(said startedAt)
+  cur_pid=$(said pid)
   if [ -n "$handed" ]; then
     rm -rf "$app.old" "$data/app.before-replace"
     prune_node
-  elif [ -f "$data/run/handoff-failed" ] && kill -0 "$pid" 2>/dev/null && [ "$(said startedAt)" = "$started" ]; then
+  elif [ -f "$data/run/handoff-failed" ] && kill -0 "$pid" 2>/dev/null && [ "$cur_started" = "$started" ]; then
     # The new release did not come up or take over, and the station is the launcher it was: the release before goes
     # back, for the Node serving on it (one that did not get ready) or the one the launcher starts after a while (one
     # that did not take over, its old one gone; Times::rollback).
@@ -687,8 +703,8 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
     exit 1
   elif [ -f "$data/run/handoff-failed" ]; then
     echo "${say("cloud.install.handoff.failed", { why: '$(cat "$data/run/handoff-failed")' })}" >&2
-  elif [ "$(said startedAt)" != "$started" ]; then
-    # It went down mid-way and its service started the new release: done, the usual way.
+  elif [ -n "$cur_started" ] && [ "$cur_started" != "$started" ] && [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+    # It went down mid-way and its service started the new release with a verified live PID: done, the usual way.
     handed=restarted
     rm -rf "$app.old" "$data/app.before-replace"
   else

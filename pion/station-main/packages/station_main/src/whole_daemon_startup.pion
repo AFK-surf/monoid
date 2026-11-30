@@ -302,18 +302,12 @@ fn build_whole_core_config(ctx : DaemonCtx, now_secs : Double) -> station_whole:
   }
 
   let home_drive_roots = parse_drive_roots_for_workspace(ctx.cfg_raw, home_ws, true)
-  let runner_bin = match station_sys::env_get("STILLFAIL_RUNNER") {
-    Some(p) => if p.trim().length() > 0 { p.trim() } else {
-      match ctx.args.app {
-        Some(a) => nodepath::join(ctx.sep, [a, "station", "stillfail-runner"])
-        None => ""
-      }
-    }
-    None => match ctx.args.app {
-      Some(a) => nodepath::join(ctx.sep, [a, "station", "stillfail-runner"])
-      None => ""
-    }
-  }
+  let runner_bin = resolve_startup_runner_bin(
+    station_sys::env_get("STILLFAIL_RUNNER"),
+    ctx.args.app,
+    ctx.sep,
+    station_sys::os_name(),
+  )
   station_whole::WholeCoreConfig::{
     station_id: ctx.station_key.id,
     station_build: ctx.station_version,

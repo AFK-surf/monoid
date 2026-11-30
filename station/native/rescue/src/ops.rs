@@ -158,7 +158,30 @@ fn pid_alive(pid: i32) -> bool {
         let rc = unsafe { libc::kill(pid, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        type Handle = *mut std::ffi::c_void;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const WAIT_TIMEOUT: u32 = 0x0000_0102;
+        const ERROR_ACCESS_DENIED: u32 = 5;
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+            fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
+            fn CloseHandle(handle: Handle) -> i32;
+            fn GetLastError() -> u32;
+        }
+        unsafe {
+            let h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+            if h.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
+            }
+            let wr = WaitForSingleObject(h, 0);
+            CloseHandle(h);
+            wr == WAIT_TIMEOUT
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         false
@@ -919,9 +942,96 @@ fn resolve_macos_station_label(data_dir: &Path) -> String {
     "fail.still.station".to_string()
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn resolve_windows_station_task(data_dir: &Path) -> String {
+    if let Some(v) = read_json_bounded(&data_dir.join("windows.json"), 64 * 1024) {
+        if let Some(t) = v.get("task").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return t.to_string();
+        }
+    }
+    let is_monoid = data_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.eq_ignore_ascii_case(".monoid"))
+        .unwrap_or(false);
+    if is_monoid {
+        "monoid station".to_string()
+    } else {
+        "still.fail station".to_string()
+    }
+}
+
+fn find_rollback_target(data: &Path) -> Option<PathBuf> {
+    let canonical = data.join("app.old");
+    if canonical.is_dir() {
+        return Some(canonical);
+    }
+    let mut best: Option<(String, PathBuf)> = None;
+    let entries = fs::read_dir(data).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("app.old-") {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        if best.as_ref().map(|(b, _)| name > *b).unwrap_or(true) {
+            best = Some((name, path));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, String> {
     if !matches!(action, "status" | "restart" | "stop" | "start") {
         return Err(format!("unsupported service action: {action}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let task = resolve_windows_station_task(&ctx.data_dir);
+        let run_schtasks = |sub: &str| {
+            let task_name = task.clone();
+            let sub_owned = sub.to_string();
+            async move {
+                Command::new("schtasks")
+                    .args([&sub_owned, "/TN", &task_name])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .await
+                    .map_err(|e| format!("schtasks {sub_owned} failed: {e}"))
+            }
+        };
+        if action == "restart" {
+            let _ = run_schtasks("/End").await;
+            let out = run_schtasks("/Run").await?;
+            return Ok(json!({
+                "backend": "windows-schtasks",
+                "task": task,
+                "action": action,
+                "exitCode": out.status.code(),
+                "stdout": String::from_utf8_lossy(&out.stdout),
+                "stderr": String::from_utf8_lossy(&out.stderr),
+            }));
+        }
+        let sub = match action {
+            "status" => "/Query",
+            "stop" => "/End",
+            "start" => "/Run",
+            _ => unreachable!(),
+        };
+        let out = run_schtasks(sub).await?;
+        return Ok(json!({
+            "backend": "windows-schtasks",
+            "task": task,
+            "action": action,
+            "exitCode": out.status.code(),
+            "stdout": String::from_utf8_lossy(&out.stdout),
+            "stderr": String::from_utf8_lossy(&out.stderr),
+        }));
     }
     #[cfg(target_os = "linux")]
     {
@@ -1046,50 +1156,119 @@ async fn handle_rollback(ctx: &OpsContext, args: &Value) -> OpOutcome {
     }
 
     let app = data.join("app");
-    let app_old = data.join("app.old");
     let swap = data.join("app.rescue-swap");
-    if !app_old.is_dir() {
-        return OpOutcome::err("no app.old directory available to roll back to", None);
-    }
+    let target_opt = find_rollback_target(data);
 
-    let from_ver = read_trimmed(&app.join("VERSION"));
-    let to_ver = read_trimmed(&app_old.join("VERSION"));
+    // Three-state interrupted rollback check: NEVER delete `app.rescue-swap` when it may be the
+    // only copy of the previously active version!
+    let (from_ver, to_ver, app_old, already_swapped_to_app) = match (app.exists(), swap.exists(), target_opt) {
+        (false, true, Some(target)) => {
+            // Crashed after `app -> swap` and before `target -> app`: resume without deleting `swap`.
+            (read_trimmed(&swap.join("VERSION")), read_trimmed(&target.join("VERSION")), target, false)
+        }
+        (false, true, None) => {
+            // Crashed after `app -> swap` and rollback target is gone: restore `swap -> app`.
+            let _ = fs::rename(&swap, &app);
+            return OpOutcome::err(
+                "recovered app from app.rescue-swap, but no app.old directory is available to roll back to",
+                None,
+            );
+        }
+        (true, true, None) => {
+            // Crashed after `target -> app` and before `swap -> app.old`: finish moving `swap -> app.old`.
+            let dest_old = data.join("app.old");
+            (read_trimmed(&swap.join("VERSION")), read_trimmed(&app.join("VERSION")), dest_old, true)
+        }
+        (true, true, Some(_)) => {
+            return OpOutcome::err(
+                "ambiguous interrupted rollback state: app, app.rescue-swap, and app.old* all exist; inspect before retrying",
+                None,
+            );
+        }
+        (_, false, Some(target)) => {
+            (read_trimmed(&app.join("VERSION")), read_trimmed(&target.join("VERSION")), target, false)
+        }
+        (_, false, None) => {
+            return OpOutcome::err("no app.old directory available to roll back to", None);
+        }
+    };
 
     let stop_result = if restart {
-        Some(run_service_action(ctx, "stop").await.ok())
+        match run_service_action(ctx, "stop").await {
+            Ok(v) => Some(v),
+            Err(e) => {
+                return OpOutcome::err(
+                    format!("failed to stop station before rollback: {e}"),
+                    Some("rollback stop failed".to_string()),
+                );
+            }
+        }
     } else {
         None
     };
 
-    if swap.exists() {
-        let _ = fs::remove_dir_all(&swap);
-    }
-    if app.exists() {
-        if let Err(e) = fs::rename(&app, &swap) {
-            return OpOutcome::err(format!("rename app -> app.rescue-swap failed: {e}"), None);
-        }
-    }
-    if let Err(e) = fs::rename(&app_old, &app) {
-        if swap.exists() {
-            let _ = fs::rename(&swap, &app);
-        }
-        return OpOutcome::err(format!("rename app.old -> app failed: {e}"), None);
-    }
-    if swap.exists() {
+    if already_swapped_to_app {
         if let Err(e) = fs::rename(&swap, &app_old) {
             return OpOutcome::err(
-                format!("rollback swapped app.old -> app, but restoring old app failed: {e}"),
+                format!("failed to finalize interrupted rollback (app.rescue-swap -> app.old): {e}"),
                 None,
             );
+        }
+    } else {
+        if app.exists() {
+            if let Err(e) = fs::rename(&app, &swap) {
+                return OpOutcome::err(format!("rename app -> app.rescue-swap failed: {e}"), None);
+            }
+        }
+        if let Err(e) = fs::rename(&app_old, &app) {
+            if swap.exists() && !app.exists() {
+                let _ = fs::rename(&swap, &app);
+            }
+            return OpOutcome::err(format!("rename {} -> app failed: {e}", app_old.display()), None);
+        }
+        if swap.exists() {
+            if let Err(e) = fs::rename(&swap, &app_old) {
+                return OpOutcome::err(
+                    format!("rollback swapped {} -> app, but preserving previous app failed: {e}", app_old.display()),
+                    None,
+                );
+            }
         }
     }
 
     if hold_auto_update {
-        let _ = handle_config_patch(ctx, &json!({ "patch": { "autoUpdate": false } }));
+        let patch_out = handle_config_patch(ctx, &json!({ "patch": { "autoUpdate": false } }));
+        if !patch_out.head.ok {
+            return OpOutcome::err(
+                format!(
+                    "rollback swapped app files, but failed to persist autoUpdate=false: {}",
+                    patch_out.head.error.as_deref().unwrap_or("unknown error")
+                ),
+                Some("rollback config patch failed".to_string()),
+            );
+        }
     }
 
     let start_result = if restart {
-        Some(run_service_action(ctx, "start").await.ok())
+        match run_service_action(ctx, "start").await {
+            Ok(v) => {
+                if let Some(code) = v.get("exitCode").and_then(Value::as_i64) {
+                    if code != 0 {
+                        return OpOutcome::err(
+                            format!("rollback swapped app files, but starting station exited with code {code}"),
+                            Some("rollback start failed".to_string()),
+                        );
+                    }
+                }
+                Some(v)
+            }
+            Err(e) => {
+                return OpOutcome::err(
+                    format!("rollback swapped app files, but failed to start station: {e}"),
+                    Some("rollback start failed".to_string()),
+                );
+            }
+        }
     } else {
         None
     };
@@ -1348,5 +1527,42 @@ mod tests {
         let _ = child.kill().await;
         let _ = child.wait().await;
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wave_a4_p1_3_rollback_supports_windows_app_old_ts_and_preserves_swap_on_retry() {
+        let (dir, ctx) = temp_ctx("wa4-rb");
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::create_dir_all(dir.join("app.old-20261130120000")).unwrap();
+        fs::write(dir.join("app/VERSION"), "0.1.200\n").unwrap();
+        fs::write(dir.join("app.old-20261130120000/VERSION"), "0.1.199\n").unwrap();
+
+        let out = handle_rollback(&ctx, &json!({ "restart": false, "holdAutoUpdate": false })).await;
+        assert!(out.head.ok, "rollback must support app.old-<ts>: {:?}", out.head.error);
+        assert_eq!(fs::read_to_string(dir.join("app/VERSION")).unwrap().trim(), "0.1.199");
+
+        // Interrupted rollback retry: `app` is gone, `app.rescue-swap` holds active copy, `app.old` holds target.
+        let (dir2, ctx2) = temp_ctx("wa4-rb2");
+        fs::create_dir_all(dir2.join("app.rescue-swap")).unwrap();
+        fs::create_dir_all(dir2.join("app.old")).unwrap();
+        fs::write(dir2.join("app.rescue-swap/VERSION"), "0.1.300\n").unwrap();
+        fs::write(dir2.join("app.old/VERSION"), "0.1.299\n").unwrap();
+
+        let out2 = handle_rollback(&ctx2, &json!({ "restart": false, "holdAutoUpdate": false })).await;
+        assert!(out2.head.ok, "interrupted rollback retry must succeed: {:?}", out2.head.error);
+        assert_eq!(fs::read_to_string(dir2.join("app/VERSION")).unwrap().trim(), "0.1.299");
+        assert_eq!(
+            fs::read_to_string(dir2.join("app.old/VERSION")).unwrap().trim(),
+            "0.1.300",
+            "app.rescue-swap must be preserved as app.old, never deleted!"
+        );
+
+        // Windows task resolution from windows.json and defaults.
+        assert_eq!(resolve_windows_station_task(&dir), "still.fail station");
+        fs::write(dir.join("windows.json"), r#"{"task":"custom station"}"#).unwrap();
+        assert_eq!(resolve_windows_station_task(&dir), "custom station");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
     }
 }
