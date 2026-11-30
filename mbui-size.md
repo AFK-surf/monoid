@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ea3767d6f](https://github.com/AFK-surf/monoid/commit/ea3767d6fd8897e514f707af8e9cc25a6795c47f) fix(station-pion): keep remote task output that co | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [30d863cf4](https://github.com/AFK-surf/monoid/commit/30d863cf4549e1e3950cb8f77441799389aba164) fix(cloud): report own-relay metrics scrape errors | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [fa3b91d48](https://github.com/AFK-surf/monoid/commit/fa3b91d481a7dbfe6e889583243cefe7deed3bc1) fix(usage): aggregate multi-station workload from  | 3.01 | 4.12 | 17.51 | 39.82 | 62.31 | 34.96 | 71.61 | 113.87 | 126.32 |
 | [397ea8e5c](https://github.com/AFK-surf/monoid/commit/397ea8e5cb1edf408fc37ca6aeb946766f58befd) feat(mbui): give a message's file link the file's  | 3.01 | 4.11 | 17.5 | 39.82 | 62.3 | 34.96 | 71.61 | 113.71 | 133.2 |
 | [93a7ed097](https://github.com/AFK-surf/monoid/commit/93a7ed09737f206c6be8750fa7edd2fc1d46756b) perf(ui): offload Android URL launch IPC and cull  | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.58 | 135.08 |
-| [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 113.58 | 135.08 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ea3767d6f](https://github.com/AFK-surf/monoid/commit/ea3767d6fd8897e514f707af8e9cc25a6795c47f) fix(station-pion): keep remote task output that co | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.93 |
 | [30d863cf4](https://github.com/AFK-surf/monoid/commit/30d863cf4549e1e3950cb8f77441799389aba164) fix(cloud): report own-relay metrics scrape errors | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.1 |
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.08 |
 | [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [fa3b91d48](https://github.com/AFK-surf/monoid/commit/fa3b91d481a7dbfe6e889583243cefe7deed3bc1) fix(usage): aggregate multi-station workload from  | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 58.9 |
 | [397ea8e5c](https://github.com/AFK-surf/monoid/commit/397ea8e5cb1edf408fc37ca6aeb946766f58befd) feat(mbui): give a message's file link the file's  | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.92 |
 | [93a7ed097](https://github.com/AFK-surf/monoid/commit/93a7ed09737f206c6be8750fa7edd2fc1d46756b) perf(ui): offload Android URL launch IPC and cull  | 0.6 | 0.79 | 3.08 | 4.11 | 7.64 | 2.27 | 6.41 | 59.13 |
-| [b74400873](https://github.com/AFK-surf/monoid/commit/b74400873d2a28253df54f6f3f0fc0815d3a5cd7) perf(core): cover named/namedMany chat lookups and | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.1 |
