@@ -610,6 +610,25 @@ export class Moves {
     return this.#d.moveOn?.() ?? true;
   }
 
+  /// Recent single-chat migration failures/refusals in `ws` (excluding any currently moving or already handed over),
+  /// capped at 20 entries, for `overview.move.failed`.
+  failedChats(ws: string): { sessions: string[]; to: string; toName: string; error: string; at: number }[] {
+    const failures = this.scheduler.chatFailures(ws);
+    if (failures.length === 0) return [];
+    const moving = new Set(this.handover.moving().filter((c) => c.ws === ws).flatMap((c) => c.sessions));
+    const roster = this.#d.roster(ws);
+    const out: { sessions: string[]; to: string; toName: string; error: string; at: number }[] = [];
+    for (const f of failures) {
+      if (this.#d.store.handedTo(f.id) !== null) continue;
+      const sessions = this.handover.together(f.id);
+      if (sessions.some((s) => moving.has(s) || this.#d.store.handedTo(s) !== null)) continue;
+      const toName = roster?.find((r) => r.id === f.to)?.name || f.to.slice(0, 12);
+      out.push({ sessions, to: f.to, toName, error: f.error, at: f.at });
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
   /// The chats handed from here to station `to` whose login is profile `pid` (read a page at a time, once, as a start
   /// mends what it kept lent).
   #handedOn(to: string, pid: string): string[] {

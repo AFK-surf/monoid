@@ -741,6 +741,11 @@ export class ViewCalls {
         catch: asCoreError,
       });
     };
+    handlers.chatDismissMoveFailed = (_inner, call) => {
+      const c = call as Of<"chatDismissMoveFailed">;
+      this.#local.dismissMoveFailed(c.station, c.session, c.at);
+      return Effect.succeed(null);
+    };
     hooks.updateNoticeOpen = (_inner, station, open) => views.updateNoticeOpen(station, open);
   }
 }

@@ -32,7 +32,9 @@ export type Outcome = { done: Need[]; refused: { item: Need; why: string }[]; st
 /// The last move or move back of a workspace's, as the app shows it (GET /move `last`): when it ended, who asked (a
 /// person's email; an agent's: its chat's session key), which way and with which station, and what came of it. A turn
 /// that could not begin (its plan refused) has `failed` with no item.
-export type Last = { at: number; by: string | null; how: "move" | "back"; station: string; stoppedBy?: string | null; done: Need[]; refused: { item: Need; why: string }[]; stopped: { item: Need; waitsFor: Need }[]; resumed: Need[]; failed: { item: Need | null; error: string } | null; failures?: { item: Need; error: string }[]; returned?: Need[]; lent?: Need[] };
+export type Last = { at: number; by: string | null; how: "move" | "back"; station: string; asked?: Need; stoppedBy?: string | null; done: Need[]; refused: { item: Need; why: string }[]; stopped: { item: Need; waitsFor: Need }[]; resumed: Need[]; failed: { item: Need | null; error: string } | null; failures?: { item: Need; error: string }[]; returned?: Need[]; lent?: Need[] };
+/// A single-chat migration failure or refusal kept per workspace (`move/chat-failures.json`).
+export type ChatFailure = { id: string; to: string; error: string; at: number };
 /// An item stopped here, kept: what it waits for, of which workspace.
 type Stopped = { item: Need; waitsFor: Waits; ws: string };
 
@@ -66,6 +68,8 @@ export type SchedulerDeps = {
 const stoppedFile = (data: string) => join(data, "move", "stopped.log");
 const stoppedBefore = (data: string) => join(data, "move", "stopped.json");
 const lastFile = (data: string) => join(data, "move", "last.json");
+const chatFailuresFile = (data: string) => join(data, "move", "chat-failures.json");
+const CHAT_FAILURES_LIMIT = 20;
 /// The turn under way (written as it begins, taken out as it ends): one found as the station starts was cut by a stop.
 const turnFile = (data: string) => join(data, "move", "turn.json");
 
@@ -79,6 +83,8 @@ export class Scheduler {
   #asked = 0;
   /// Each workspace's last turn (`last.json`).
   #last: Record<string, Last>;
+  /// Each workspace's recent single-chat migration failures/refusals (`chat-failures.json`).
+  #chatFailures: Record<string, ChatFailure[]>;
 
   constructor(d: SchedulerDeps) {
     this.#d = d;
@@ -95,6 +101,25 @@ export class Scheduler {
       this.#last = JSON.parse(readFileSync(lastFile(d.data), "utf8")) as Record<string, Last>; // sync: read once, before the station serves
     } catch {
       this.#last = {};
+    }
+    this.#chatFailures = this.#loadChatFailuresSync();
+  }
+
+  #loadChatFailuresSync(): Record<string, ChatFailure[]> {
+    try {
+      const parsed = JSON.parse(readFileSync(chatFailuresFile(this.#d.data), "utf8")) as unknown; // sync: read once, before the station serves
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out: Record<string, ChatFailure[]> = {};
+      for (const [ws, list] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!Array.isArray(list)) continue;
+        const clean = list
+          .filter((x): x is ChatFailure => x !== null && typeof x === "object" && typeof (x as ChatFailure).id === "string" && typeof (x as ChatFailure).to === "string" && typeof (x as ChatFailure).error === "string" && typeof (x as ChatFailure).at === "number")
+          .slice(0, CHAT_FAILURES_LIMIT);
+        if (clean.length > 0) out[ws] = clean;
+      }
+      return out;
+    } catch {
+      return {};
     }
   }
 
@@ -136,12 +161,22 @@ export class Scheduler {
     return this.#last[ws] ?? null;
   }
 
+  /// Recent single-chat migration failures/refusals for `ws` (most recent first, capped at 20).
+  chatFailures(ws: string): readonly ChatFailure[] {
+    return this.#chatFailures[ws] ?? [];
+  }
+
   /// Begun: what was stopped is stopped again (a hold is the process's).
   async start(): Promise<void> {
     // (a turn under way as the station stopped: its outcome says so)
-    const cut = await readFile(turnFile(this.#d.data), "utf8").then((t) => JSON.parse(t) as { ws: string; how: Last["how"]; station: string; by: string | null }, () => null);
+    const cut = await readFile(turnFile(this.#d.data), "utf8").then((t) => JSON.parse(t) as { ws: string; how: Last["how"]; station: string; by: string | null; asked?: Need }, () => null);
     if (cut !== null) {
-      await this.#keepLast(cut.ws, { at: this.#d.now?.() ?? 0, by: cut.by, how: cut.how, station: cut.station, done: [], refused: [], stopped: [], resumed: [], failed: { item: null, error: this.#d.restarted?.() ?? "the station restarted during the move: what moved stays moved; ask again to go on" } });
+      const at = this.#d.now?.() ?? 0;
+      const error = this.#d.restarted?.() ?? "the station restarted during the move: what moved stays moved; ask again to go on";
+      await this.#keepLast(cut.ws, { at, by: cut.by, how: cut.how, station: cut.station, ...(cut.asked !== undefined ? { asked: cut.asked } : {}), done: [], refused: [], stopped: [], resumed: [], failed: { item: null, error } });
+      if (cut.how === "move" && cut.asked?.module === "chats" && error !== "") {
+        await this.#recordChatFailure(cut.ws, { id: cut.asked.id, to: cut.station, error, at });
+      }
       await rm(turnFile(this.#d.data), { force: true });
     }
     // (what waits here for an item that is here after all goes on: a stop between stopping it and the move)
@@ -342,26 +377,33 @@ export class Scheduler {
 
   /// Moves what `sel` names of `ws` to `to`, in the order their needs make; `by`: who asked (`Last`).
   move(ws: string, to: string, sel: Selection, by: string | null = null): Promise<Outcome> {
-    return this.#queue(ws, "move", to, by, () => this.#move(ws, to, sel));
+    const asked = sel.all !== true && typeof sel.module === "string" && typeof sel.item === "string" ? { module: sel.module, id: sel.item } : undefined;
+    return this.#queue(ws, "move", to, by, asked, () => this.#move(ws, to, sel));
   }
 
   /// Moves back what `sel` names of `ws` from `from`, in the reverse order.
   back(ws: string, from: string, sel: Selection, by: string | null = null): Promise<Outcome> {
-    return this.#queue(ws, "back", from, by, () => this.#back(ws, from, sel));
+    const asked = sel.all !== true && typeof sel.module === "string" && typeof sel.item === "string" ? { module: sel.module, id: sel.item } : undefined;
+    return this.#queue(ws, "back", from, by, asked, () => this.#back(ws, from, sel));
   }
 
   /// One turn after the others, its outcome kept as `ws`'s last.
-  #queue(ws: string, how: Last["how"], station: string, by: string | null, f: () => Promise<Outcome>): Promise<Outcome> {
+  #queue(ws: string, how: Last["how"], station: string, by: string | null, asked: Need | undefined, f: () => Promise<Outcome>): Promise<Outcome> {
     this.#asked++;
     let letGo: (() => void) | null = null;
     const run = this.#turn.then(async () => {
+      // Clear any previous failure card for this chat as soon as a retry turn starts (before refusal/plan/withNeeds).
+      if (asked?.module === "chats") {
+        if (await this.#clearChatFailures(ws, [asked.id])) this.#d.changed?.();
+      }
       const why = await this.#d.refusal?.(ws, station);
       if (why) throw new Said(why);
       // (held from its first item to its end: an update would cut it)
       letGo = this.#d.hold?.() ?? null;
       this.#d.turn?.(true, station);
+      this.#d.changed?.();
       await mkdir(dirname(turnFile(this.#d.data)), { recursive: true });
-      await writeFile(turnFile(this.#d.data), JSON.stringify({ ws, how, station, by }));
+      await writeFile(turnFile(this.#d.data), JSON.stringify({ ws, how, station, by, ...(asked !== undefined ? { asked } : {}) }));
       try {
         return await f();
       } finally {
@@ -370,11 +412,23 @@ export class Scheduler {
       }
     }).then(
       async (out) => {
-        await this.#keepLast(ws, { at: this.#d.now?.() ?? 0, by, how, station, ...(this.#stopping !== null ? { stoppedBy: this.#stopping.by } : {}), ...out });
+        const at = this.#d.now?.() ?? 0;
+        await this.#keepLast(ws, { at, by, how, station, ...(asked !== undefined ? { asked } : {}), ...(this.#stopping !== null ? { stoppedBy: this.#stopping.by } : {}), ...out });
+        const doneChats = out.done.filter((n) => n.module === "chats").map((n) => n.id);
+        if (doneChats.length > 0) await this.#clearChatFailures(ws, doneChats);
+        if (how === "move" && asked?.module === "chats") {
+          const error = this.#chatFailureReason(asked.id, out);
+          if (error !== null) await this.#recordChatFailure(ws, { id: asked.id, to: station, error, at });
+        }
         return out;
       },
       async (e) => {
-        await this.#keepLast(ws, { at: this.#d.now?.() ?? 0, by, how, station, ...(this.#stopping !== null ? { stoppedBy: this.#stopping.by } : {}), done: [], refused: [], stopped: [], resumed: [], failed: { item: null, error: sayOf(e, "the turn") } });
+        const at = this.#d.now?.() ?? 0;
+        const error = sayOf(e, "the turn");
+        await this.#keepLast(ws, { at, by, how, station, ...(asked !== undefined ? { asked } : {}), ...(this.#stopping !== null ? { stoppedBy: this.#stopping.by } : {}), done: [], refused: [], stopped: [], resumed: [], failed: { item: null, error } });
+        if (how === "move" && asked?.module === "chats" && error !== "") {
+          await this.#recordChatFailure(ws, { id: asked.id, to: station, error, at });
+        }
         throw e;
       },
     ).finally(async () => {
@@ -390,6 +444,51 @@ export class Scheduler {
     });
     this.#turn = run.catch(() => {});
     return run;
+  }
+
+  /// Extracts the failure or refusal reason for a single-chat move `id` from its turn outcome.
+  #chatFailureReason(id: string, out: Outcome): string | null {
+    const failures = out.failures ?? (out.failed !== null ? [out.failed] : []);
+    for (const f of failures) {
+      if (f.error !== "" && (f.item === null || (f.item.module === "chats" && f.item.id === id))) return f.error;
+    }
+    for (const r of out.refused) {
+      if (r.item.module === "chats" && r.item.id === id && r.why !== "") return r.why;
+    }
+    return null;
+  }
+
+  async #clearChatFailures(ws: string, ids: readonly string[]): Promise<boolean> {
+    const prev = this.#chatFailures[ws];
+    if (prev === undefined || prev.length === 0) return false;
+    const drop = new Set(ids);
+    const next = prev.filter((f) => !drop.has(f.id));
+    if (next.length === prev.length) return false;
+    const updated = { ...this.#chatFailures };
+    if (next.length === 0) delete updated[ws];
+    else updated[ws] = next;
+    this.#chatFailures = updated;
+    await this.#saveChatFailures();
+    return true;
+  }
+
+  async #recordChatFailure(ws: string, entry: ChatFailure): Promise<void> {
+    const prev = this.#chatFailures[ws] ?? [];
+    const next = [entry, ...prev.filter((f) => f.id !== entry.id)].slice(0, CHAT_FAILURES_LIMIT);
+    this.#chatFailures = { ...this.#chatFailures, [ws]: next };
+    await this.#saveChatFailures();
+  }
+
+  async #saveChatFailures(): Promise<void> {
+    const path = chatFailuresFile(this.#d.data);
+    const tmp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(tmp, JSON.stringify(this.#chatFailures));
+      await rename(tmp, path);
+    } catch (e) {
+      log.warn("move", "the chat move failures not kept", { error: (e as Error).message });
+    }
   }
 
   /// (kept in memory at once; a write that fails costs only its keeping across a start)

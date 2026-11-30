@@ -10,6 +10,7 @@ import { gitHere, gitRun } from "../replica/retire.ts";
 import { ANSWER_SOON_MS, MoveAsks, moveTools } from "../tools/move.ts";
 import { Moves } from "./station.ts";
 import { moveRoutes } from "./routes.ts";
+import { managesStation } from "../mesh/credential.ts";
 import { plainStore } from "../vault/plain.ts";
 import { vaultStore } from "../vault/store.ts";
 
@@ -182,9 +183,11 @@ export const MovesLive = Layer.effectDiscard(
       "move",
       (viewer) => {
         const ws = viewer.workspace ?? cloud.home();
-        return { offered: moves.on(), chats: moves.handover.moving().filter((c) => c.ws === ws).map(({ ws: _, ...c }) => c) };
+        const chats = moves.handover.moving().filter((c) => c.ws === ws).map(({ ws: _, ...c }) => c);
+        const failed = ws !== null && managesStation(viewer) ? moves.failedChats(ws) : [];
+        return { offered: moves.on(), chats, ...(failed.length > 0 ? { failed } : {}) };
       },
-      (viewer) => viewer.workspace ?? "",
+      (viewer) => `${viewer.workspace ?? ""}:${managesStation(viewer) ? 1 : 0}`,
     );
     parts.cardChoice("move", { may: (viewer, card, at) => asks.may(viewer, card, at), chosen: (viewer, card, option, at) => asks.chosen(viewer, card, option, at) });
     // (station_move is an agent's only where moving is on here)
