@@ -287,16 +287,16 @@ fn rs_lay_memo(
   columns : () -> Array[(String, String)],
   by : () -> String,
   flat : () -> Bool,
-) -> (Double, Double, Double) -> RsLayout {
-  let kept : Ref[(Double, Double, Double, Array[Json], Array[(String, String)], String, Bool, RsLayout)?] = Ref(None)
-  fn(w, head, figure) {
+) -> (Double, Double, Double, Int) -> RsLayout {
+  let kept : Ref[(Double, Double, Double, Int, Array[Json], Array[(String, String)], String, Bool, RsLayout)?] = Ref(None)
+  fn(w, head, figure, redone) {
     let gs = groups()
     let cols = columns()
     let b = by()
     let f = flat()
     match kept.val {
-      Some(k) if k.0 == w && k.1 == head && k.2 == figure && physical_equal(k.3, gs) && physical_equal(k.4, cols) && k.5 == b && k.6 == f =>
-        k.7
+      Some(k) if k.0 == w && k.1 == head && k.2 == figure && k.3 == redone && physical_equal(k.4, gs) && physical_equal(k.5, cols) && k.6 == b && k.7 == f =>
+        k.8
       _ => {
         // (every figure it says, a group's processes' too, open or not: none moves as a group opens)
         let figures : Array[(Json?, Bool)] = []
@@ -309,7 +309,7 @@ fn rs_lay_memo(
           }
         }
         let lay = rs_layout_of(w, head, figure, figures, cols, b, if f { 2 } else { 1 })
-        kept.val = Some((w, head, figure, gs, cols, b, f, lay))
+        kept.val = Some((w, head, figure, redone, gs, cols, b, f, lay))
         lay
       }
     }
@@ -318,10 +318,12 @@ fn rs_lay_memo(
 
 ///|
 /// The layout a table's part laid out in node `t` by `room` reads (rs_lay_memo's `lay_at`), its words as `t` draws them.
-fn rs_lay_in(t : @view.View, room : @view.Room, lay_at : (Double, Double, Double) -> RsLayout) -> () -> RsLayout {
+fn rs_lay_in(t : @view.View, room : @view.Room, lay_at : (Double, Double, Double, Int) -> RsLayout) -> () -> RsLayout {
   let lay = @signals.computed(fn(_) {
+    let redone = t.words_redone()
     let th = @ui.tree_theme()
-    lay_at(room.width(), @sf.node_sp(t, th.text_size(Xs).0), @sf.node_sp(t, th.text_size(Sm).0))
+    let meta = @sf.node_sp(t, th.text_size(Meta).0)
+    lay_at(room.width(), meta, meta, redone)
   }, same=fn(a, b) { a == b })
   fn() { lay.get() }
 }
@@ -478,7 +480,7 @@ priv struct RsTable {
   groups : () -> Array[Json]
   columns : () -> Array[(String, String)]
   read : RsRead
-  lay_at : (Double, Double, Double) -> RsLayout
+  lay_at : (Double, Double, Double, Int) -> RsLayout
 }
 
 ///|
@@ -856,6 +858,19 @@ fn rs_foot_node(r : @view.View, v : () -> Json?, basis : Bool) -> Unit {
 }
 
 ///|
+/// Minimum width of one metric (`<label> <value>`) in `station_uses_node`, reserving the column's worst-case figure
+/// width from `rs_col_floors` so live ticks neither shift adjacent labels nor flip `ways.fits` between beside/over.
+fn rs_uses_min_w(w : @view.View, label : () -> String, col : String) -> Double {
+  w.words_redone() |> ignore
+  let size = @sf.node_sp(w, @ui.tree_theme().text_size(Meta).0)
+  let mut most = 0.0
+  for sample in rs_col_floors(col) {
+    most = dmax(most, @ui.text_advance(sample, size~, weight=500, style=@hostapi.style_tabular))
+  }
+  (@ui.text_advance(label() + " ", size~, weight=400) + most).ceil()
+}
+
+///|
 /// What still.fail uses of the machine (station_uses'): a quiet line, the whole of it opening its 进程; its name beside
 /// its figures where the line has the room for all of them, else over them; the network's figure where the station
 /// reads it. Pressed, `processes` (its page's choice's press of 进程).
@@ -873,22 +888,27 @@ fn station_uses_node(p : @view.View, uv : () -> Json?, processes : () -> Unit) -
       (text(u, "cpuText"), text(u, "memoryText"), text(u, "netText"), flag(uv(), "net"))
     }, same=fn(a, b) { a == b })
     let figures = fn(f : @view.View) {
-      let figure = fn(label : () -> String, value : () -> String) {
+      let figure = fn(label : () -> String, value : () -> String, col : String) {
         f.box(fn(w) {
           w
+          .min_width(By(fn() { Some(rs_uses_min_w(w, label, col)) }))
           .words_runs(By(fn() { [@ui.span(label() + " "), @ui.span(value(), weight=500, color=@sf.theme().p.text)] }))
-          .words_look(Is(@ui.style_words(rs_uses_words)))
+          .words_look(By(fn() { @ui.style_words(rs_uses_words) }))
+          .words_tabular(Is(@ui.style_tabular(rs_uses_words)))
           .ink(By(fn() { @ui.style_ink(rs_uses_words) }))
           |> ignore
         })
         |> ignore
       }
-      figure(fn() { "CPU" }, fn() { shown.get().0 })
-      figure(fn() { @sf.t("web-main.resources.column.memory") }, fn() { shown.get().1 })
+      figure(fn() { "CPU" }, fn() { shown.get().0 }, "cpu")
+      figure(fn() { @sf.t("web-main.resources.column.memory") }, fn() { shown.get().1 }, "memory")
+      let net_label = fn() { @sf.t("web-main.resources.column.net") }
       f.show(fn() { shown.get().3 }, fn(w) {
         w
-        .words_runs(By(fn() { [@ui.span(@sf.t("web-main.resources.column.net") + " "), @ui.span(shown.get().2, weight=500, color=@sf.theme().p.text)] }))
-        .words_look(Is(@ui.style_words(rs_uses_words)))
+        .min_width(By(fn() { Some(rs_uses_min_w(w, net_label, "net")) }))
+        .words_runs(By(fn() { [@ui.span(net_label() + " "), @ui.span(shown.get().2, weight=500, color=@sf.theme().p.text)] }))
+        .words_look(By(fn() { @ui.style_words(rs_uses_words) }))
+        .words_tabular(Is(@ui.style_tabular(rs_uses_words)))
         .ink(By(fn() { @ui.style_ink(rs_uses_words) }))
         |> ignore
       })

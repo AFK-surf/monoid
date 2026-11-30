@@ -114,13 +114,14 @@ pub fn station_net_line_node(
             }
           },
           weight=500,
+          tabular=true,
         )
       _ => level_figure_node(p, fn() { net_field(n(), key) }) |> ignore
     }
   }
   let speed = fn(p : @view.View, key : String) {
     match look {
-      Peek => net_peek_words(p, fn() { net_text(n(), key) }, fn() { @sf.theme().p.text }, weight=500)
+      Peek => net_peek_words(p, fn() { net_text(n(), key) }, fn() { @sf.theme().p.text }, weight=500, tabular=true)
       _ => @sf.words_node(p, fn() { net_text(n(), key) }, fn() { net_card_figure }) |> ignore
     }
   }
@@ -154,7 +155,7 @@ pub fn station_net_line_node(
       right.wraps(Is(Some(net_lines))) |> ignore
       for way in [("↑", "up"), ("↓", "down")] {
         right.box(fn(l) {
-          @sf.style_node(l, fn() { net_way }, in_row=true)
+          @sf.style_node(l, fn() { net_rate_style(l, look) }, in_row=true)
           words(l, fn() { way.0 })
           speed(l, way.1)
         })
@@ -219,7 +220,7 @@ fn net_page_line(parent : @view.View, net : () -> Json?, egress : () -> String, 
       rates.wraps(Is(Some(net_page_lines))) |> ignore
       for way in [("↑", "up"), ("↓", "down")] {
         rates.box(fn(l) {
-          @sf.style_node(l, fn() { net_page_rate }, in_row=true)
+          @sf.style_node(l, fn() { net_rate_style(l, Page) }, in_row=true)
           @sf.words_node(l, fn() { way.0 }, fn() { net_page_words }) |> ignore
           @sf.words_node(l, fn() { net_text(net(), way.1) }, fn() { net_page_figure }) |> ignore
         })
@@ -232,6 +233,47 @@ fn net_page_line(parent : @view.View, net : () -> Json?, egress : () -> String, 
 }
 
 ///|
+/// Worst-case network speed string emitted by `present.ts` (`format.bytes(b) + "/s"`): `format.bytes` divides
+/// while `n >= 1000`, so `round(999.5)` reaches `1000` and `MB` is the widest unit glyph under tabular digits.
+let net_rate_widest : String = "1000 MB/s"
+
+///|
+/// Minimum width of one direction's speed (`↑ <rate>` or `↓ <rate>`) for `look` at node `v`'s font scale,
+/// measured with the exact arrow and tabular speed font sizes so live rate ticks never shift `↑` or `↓`.
+fn net_rate_min_w(v : @view.View, look : NetLook) -> Double {
+  v.words_redone() |> ignore
+  let th = @ui.tree_theme()
+  let (arrow_base, figure_base) = match look {
+    Peek => {
+      let m = @sf.theme().t.meta
+      (m, m)
+    }
+    Card => {
+      let m = th.text_size(Meta).0
+      (m, m)
+    }
+    Page => (th.text_size(Meta).0, th.text_size(Ui).0)
+  }
+  let arrow_sz = @sf.node_sp(v, arrow_base)
+  let figure_sz = @sf.node_sp(v, figure_base)
+  let arrow_w = @sf.dmax(
+    @ui.text_advance("↑", size=arrow_sz, weight=400),
+    @ui.text_advance("↓", size=arrow_sz, weight=400),
+  )
+  let speed_w = @ui.text_advance(net_rate_widest, size=figure_sz, weight=500, style=@hostapi.style_tabular)
+  let measured = (arrow_w + @ui.Space::S1.px() + speed_w).ceil()
+  match look {
+    Page => @sf.dmax(@ui.Space::S16.px(), measured)
+    _ => measured
+  }
+}
+
+///|
+fn net_rate_style(v : @view.View, look : NetLook) -> @ui.Style {
+  net_way.then(@ui.style(min_w=Fixed(net_rate_min_w(v, look)), justify=JBetween))
+}
+
+///|
 /// Words of a peek's line in `p`: the meta's size on a line of 18, `weight`, in `ink`; while `cut` says so, cut short
 /// where the line has not the room for them (net_cut_by's).
 #callsite(autofill(loc))
@@ -241,10 +283,14 @@ fn net_peek_words(
   ink : () -> Int64,
   weight? : Int = 400,
   cut? : () -> Bool = fn() { false },
+  tabular? : Bool = false,
   loc~ : SourceLoc,
 ) -> Unit {
   p.box(made_for=loc, fn(w) {
     net_cut_by(w, cut)
+    if tabular {
+      w.words_tabular(Is(Some(true))) |> ignore
+    }
     w
     .words(By(words))
     .words_look(By(fn() { { size: @sf.theme().t.meta, weight, line: net_peek_line, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 } }))
@@ -446,7 +492,7 @@ let net_card_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, color
 ///|
 /// A card's figure: in the words' ink, as heavy as a medium.
 // kept across runs: a value (no field of it changes)
-let net_card_figure : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=Fg, wrap=false)
+let net_card_figure : @ui.TextStyle = @ui.text_style(size=Meta, leading=L5, weight=Medium, color=Fg, wrap=false, tabular=true)
 
 ///|
 /// A page's line: the left and the speeds, 8 apart, in their middle; 8 between its lines where it takes two.
@@ -467,11 +513,6 @@ let net_page_line_box : @ui.Style = @ui.css("row gap=S1 align=ACenter")
 let net_page_cut_box : @ui.Style = @ui.css("row w=Cut gap=S1 align=ACenter")
 
 ///|
-/// A page's each way's speed: at least 64 wide, 4 apart.
-// kept across runs: a value (no field of it changes)
-let net_page_rate : @ui.Style = @ui.css("row min_w=S16 gap=S1 align=ACenter")
-
-///|
 // kept across runs: a value (no field of it changes)
 let net_page_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L6, color=Muted, wrap=false)
 
@@ -479,7 +520,7 @@ let net_page_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L6, color
 ///|
 /// A page's figure: the ui's size, as heavy as a medium, in the words' ink.
 // kept across runs: a value (no field of it changes)
-let net_page_figure : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, weight=Medium, color=Fg, wrap=false)
+let net_page_figure : @ui.TextStyle = @ui.text_style(size=Ui, leading=L6, weight=Medium, color=Fg, wrap=false, tabular=true)
 
 ///|
 /// A card's first line: its mark, its name, what stands at its end, 12 apart across the line's middle, as high as its

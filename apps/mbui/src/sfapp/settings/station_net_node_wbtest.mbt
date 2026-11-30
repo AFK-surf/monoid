@@ -220,3 +220,104 @@ test "a short way of going on a narrow line is kept whole, what its round trip i
     }
   }
 }
+
+///|
+/// Proportional ASCII advances (U+0020..U+007E, matching `squeeze_said_wbtest.mbt` `real_latin` / `real_latin_bold`)
+/// so width tests exercise real glyph disparities (`M > G > K`, bold > regular, digit > `.`) instead of 0.5em FakeHost.
+let net_real_latin : FixedArray[Double] = [
+  0.350, 0.350, 0.474, 0.633, 0.642, 0.982, 0.700, 0.350, 0.365, 0.365, 0.501, 0.662, 0.350, 0.460, 0.350, 0.413, 0.631,
+  0.600, 0.610, 0.618, 0.646, 0.608, 0.620, 0.600, 0.619, 0.620, 0.350, 0.350, 0.662, 0.662, 0.662, 0.600, 1.015, 0.690,
+  0.667, 0.730, 0.728, 0.667, 0.611, 0.778, 0.743, 0.304, 0.571, 0.672, 0.565, 0.903, 0.753, 0.778, 0.667, 0.778, 0.722,
+  0.667, 0.646, 0.744, 0.690, 0.985, 0.682, 0.679, 0.629, 0.365, 0.411, 0.365, 0.604, 0.559, 0.606, 0.575, 0.618, 0.571,
+  0.620, 0.583, 0.370, 0.613, 0.607, 0.275, 0.301, 0.552, 0.284, 0.926, 0.610, 0.606, 0.620, 0.620, 0.430, 0.528, 0.377,
+  0.607, 0.562, 0.818, 0.546, 0.562, 0.552, 0.426, 0.350, 0.426, 0.680,
+]
+
+///|
+let net_real_latin_bold : FixedArray[Double] = [
+  0.350, 0.350, 0.551, 0.649, 0.655, 1.016, 0.722, 0.350, 0.382, 0.382, 0.559, 0.679, 0.350, 0.468, 0.350, 0.388, 0.674,
+  0.600, 0.629, 0.646, 0.676, 0.639, 0.652, 0.600, 0.651, 0.652, 0.350, 0.350, 0.679, 0.679, 0.679, 0.611, 1.016, 0.747,
+  0.722, 0.740, 0.728, 0.667, 0.611, 0.778, 0.747, 0.304, 0.584, 0.722, 0.611, 0.932, 0.762, 0.778, 0.667, 0.778, 0.722,
+  0.667, 0.667, 0.732, 0.747, 1.038, 0.738, 0.731, 0.664, 0.382, 0.422, 0.382, 0.647, 0.576, 0.500, 0.581, 0.630, 0.588,
+  0.630, 0.596, 0.398, 0.632, 0.623, 0.278, 0.301, 0.580, 0.278, 0.913, 0.623, 0.613, 0.630, 0.630, 0.430, 0.560, 0.366,
+  0.623, 0.600, 0.850, 0.580, 0.602, 0.573, 0.469, 0.372, 0.469, 0.679,
+]
+
+///|
+test "live upload/download speed ticks keep ↑ and ↓ positions steady across Card, Peek, and Page in wide and narrow themes at 1.0x..1.8x" {
+  let samples : Array[(String, String)] = [
+    ("0 B/s", "0 B/s"),
+    ("1.2 KB/s", "36 KB/s"),
+    ("128 KB/s", "14.2 MB/s"),
+    ("999 KB/s", "1000 MB/s"),
+    ("—", "0 B/s"),
+    ("8.4 GB/s", "999 GB/s"),
+  ]
+  for each in [
+    (Card, "Card-wide", 360.0, 0),
+    (Peek, "Peek-wide", 360.0, 0),
+    (Page, "Page-wide", 460.0, 0),
+    (Card, "Card-phone", 296.0, 2),
+    (Peek, "Peek-phone", 296.0, 2),
+    (Page, "Page-phone", 296.0, 2),
+  ] {
+    let (look, name, w, platform) = each
+    for scale in [1.0, 1.3, 1.8] {
+      @sf.presenters_reset()
+      @sf.set_words(fn(key, args) {
+        match key {
+          "android-settings.stations.rtt" => "当前延迟 "
+          "web-pages.stations.latency" => "当前延迟 " + args.get(0).map(fn(a) { a.1 }).unwrap_or("")
+          _ => key
+        }
+      })
+      let make_net = fn(up : String, down : String) -> Json {
+        Json::object({
+          "path": "直连",
+          "rtt": { "text": "23 ms", "level": "ok" },
+          "up": Json::string(up),
+          "down": Json::string(down),
+        })
+      }
+      let live = @signals.signal(make_net(samples[0].0, samples[0].1))
+      let t = @ui.Tester::new(fn(_c) {  }, w=600.0, h=400.0, platform~)
+      t.check_looks(false)
+      t.latin_advances(net_real_latin, net_real_latin_bold)
+      t.set_font_scale(scale)
+      @ui.set_view_app(fn(root) {
+        @ui.set_tree_theme(@sf.ui_theme_now)
+        root.box(fn(b) {
+          b.width(Is(Some(w))) |> ignore
+          station_net_line_node(b, fn() { Some(live.get()) }, look~)
+        })
+        |> ignore
+      })
+      t.draw()
+      let (u0x, u0y, _, _) = t.rect_of("↑").unwrap()
+      let (d0x, d0y, _, _) = t.rect_of("↓").unwrap()
+      for pair in samples {
+        let (up, down) = pair
+        live.set(make_net(up, down))
+        t.draw()
+        let at = "\{name} ×\{scale} up=\{up} down=\{down}"
+        guard t.rect_of(up) is Some(_) && t.rect_of(down) is Some(_) else {
+          @halt.saying("\{at}: speed words missing")
+        }
+        let (ux, uy, _, _) = t.rect_of("↑").unwrap()
+        let (dx, dy, _, _) = t.rect_of("↓").unwrap()
+        guard (ux - u0x).abs() < 0.01 && (uy - u0y).abs() < 0.01 else {
+          @halt.saying("\{at}: ↑ shifted from (\{u0x}, \{u0y}) to (\{ux}, \{uy})")
+        }
+        guard (dx - d0x).abs() < 0.01 && (dy - d0y).abs() < 0.01 else {
+          @halt.saying("\{at}: ↓ shifted from (\{d0x}, \{d0y}) to (\{dx}, \{dy})")
+        }
+        let _ = net_words_inside(t, w, at)
+        let faults = t.audit()
+        guard faults is [] else { @halt.saying("\{at}: \{Repr(faults)}") }
+        let outgrown = t.fixed_outgrown()
+        guard outgrown is [] else { @halt.saying("\{at}: fixed_outgrown \{Repr(outgrown)}") }
+      }
+      t.set_font_scale(1.0)
+    }
+  }
+}
