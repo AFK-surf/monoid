@@ -509,11 +509,40 @@ inside_station() {
 # drain can take up to 630 s); only reclaim dead holders or an abandoned lock directory with no pid after 30 s.
 lock_dir="$cur/run/install.lock"
 mkdir -p "$cur/run"
+lock_boot_id() {
+  if [ -r /proc/sys/kernel/random/boot_id ]; then
+    tr -d ' \\r\\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || true
+  elif [ "$os" = Darwin ]; then
+    sysctl -n kern.boottime 2>/dev/null | sed -n 's/.*sec = \\([0-9]*\\).*/\\1/p' || true
+  fi
+}
+lock_proc_sig() {
+  ps -o lstart=,command= -p "$1" 2>/dev/null | tr '\\n' ' ' | sed 's/^ *//;s/ *$//' || true
+}
+lock_mtime() {
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true
+}
+cur_boot=$(lock_boot_id)
 waited=0
 until mkdir "$lock_dir" 2>/dev/null; do
   holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
   if [ -n "$holder" ]; then
+    stale=""
     if ! kill -0 "$holder" 2>/dev/null; then
+      stale=1
+    elif [ -f "$lock_dir/meta" ]; then
+      h_boot=$(sed -n '1p' "$lock_dir/meta" 2>/dev/null || true)
+      h_sig=$(sed -n '2p' "$lock_dir/meta" 2>/dev/null || true)
+      if [ -n "$h_boot" ] && [ -n "$cur_boot" ] && [ "$h_boot" != "$cur_boot" ]; then
+        stale=1
+      elif [ -n "$h_sig" ]; then
+        cur_sig=$(lock_proc_sig "$holder")
+        if [ -n "$cur_sig" ] && [ "$cur_sig" != "$h_sig" ]; then
+          stale=1
+        fi
+      fi
+    fi
+    if [ -n "$stale" ]; then
       rm -rf "$lock_dir"
       continue
     fi
@@ -521,14 +550,19 @@ until mkdir "$lock_dir" 2>/dev/null; do
       echo "stillfail install: another installer (pid $holder) is still running after 900 s" >&2
       exit 1
     fi
-  elif [ "$waited" -ge 30 ]; then
-    rm -rf "$lock_dir"
-    continue
+  else
+    lmt=$(lock_mtime "$lock_dir")
+    now_s=$(date +%s 2>/dev/null || true)
+    if [ -n "$lmt" ] && [ -n "$now_s" ] && [ $((now_s - lmt)) -ge 30 ]; then
+      rm -rf "$lock_dir"
+      continue
+    fi
   fi
   sleep 1
   waited=$((waited + 1))
 done
-printf '%s\n' "$$" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
+printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$$")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
+printf '%s\\n' "$$" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
 trap 'rm -rf "$tmp" "$app.new"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$lock_dir"' EXIT
 
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.

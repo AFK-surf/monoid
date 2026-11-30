@@ -300,14 +300,40 @@ function parseClaimedHandoverMeta(name: string): { pid: number; startMs: number 
   return { pid, startMs: null };
 }
 
-function isPidAliveForHandover(pid: number): boolean {
+async function liveProcStartTimeMsLinux(pid: number): Promise<number | null> {
+  try {
+    const [statText, procStat] = await Promise.all([
+      readFile(`/proc/${pid}/stat`, "utf8"),
+      readFile("/proc/stat", "utf8"),
+    ]);
+    const rp = statText.lastIndexOf(")");
+    if (rp < 0) return null;
+    const fields = statText.slice(rp + 2).trim().split(/\s+/);
+    const startTicks = Number(fields[19]);
+    const btimeMatch = procStat.match(/^btime\s+(\d+)/m);
+    if (!Number.isFinite(startTicks) || !btimeMatch) return null;
+    const btimeSec = Number(btimeMatch[1]);
+    // Linux USER_HZ is 100 on all supported x64/arm64 targets.
+    return btimeSec * 1000 + Math.round((startTicks / 100) * 1000);
+  } catch {
+    return null;
+  }
+}
+
+async function isPidAliveForHandover(pid: number, startMs: number | null): Promise<boolean> {
   if (pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
+    if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return false;
   }
+  if (startMs !== null) {
+    const liveStart = await liveProcStartTimeMsLinux(pid);
+    if (liveStart !== null && Math.abs(liveStart - startMs) > 5_000) {
+      return false;
+    }
+  }
+  return true;
 }
 
 async function discoverHandoverCandidates(
@@ -321,14 +347,12 @@ async function discoverHandoverCandidates(
   }
   type Candidate = { name: string; canonical: boolean; pid: number; startMs: number; mtimeMs: number };
   const candidates: Candidate[] = [];
-  const deadClaims: string[] = [];
   for (const name of entries) {
     if (name === "handover.json") {
       candidates.push({ name, canonical: true, pid: 0, startMs: -1, mtimeMs: -1 });
     } else {
       const meta = parseClaimedHandoverMeta(name);
-      if (meta && !isPidAliveForHandover(meta.pid)) {
-        deadClaims.push(name);
+      if (meta && !(await isPidAliveForHandover(meta.pid, meta.startMs))) {
         candidates.push({ name, canonical: false, pid: meta.pid, startMs: meta.startMs ?? -1, mtimeMs: -1 });
       }
     }
@@ -356,7 +380,7 @@ async function discoverHandoverCandidates(
   const winner = candidates[0]!.name;
   return {
     winner,
-    supersededDeadClaims: deadClaims.filter((n) => n !== winner),
+    supersededDeadClaims: candidates.map((c) => c.name).filter((n) => n !== winner),
   };
 }
 

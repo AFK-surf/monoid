@@ -464,6 +464,16 @@ int32_t sts_selftest_verified_send_cancel(void);
 // after verifying the pipe server PID matches `pid`. Returns 0 on success, -1 on failure (and on Unix).
 int32_t sts_win_ask_launcher(int32_t pid, const char *op);
 
+// Build a safe `cmd.exe /d /v:off /s /c "..."` command line for launching a Windows `.cmd`/`.bat`
+// script without BatBadBut (`"`/`\r`/`\n`) injection or `%VAR%` expansion. Returns a heap-allocated
+// UTF-8 string (free via `sts_free`), or NULL on unsafe input / OOM (populating `err_buf`).
+char *sts_win_build_batch_cmdline(
+    const char *program,
+    const uint8_t *args_nul,
+    int64_t args_len,
+    char *err_buf,
+    int64_t err_cap);
+
 // Free any buffer returned by `sts_*`.
 void sts_free(void *ptr);
 

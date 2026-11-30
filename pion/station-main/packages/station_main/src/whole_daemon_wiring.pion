@@ -653,12 +653,27 @@ fn ascii_lower_str(s : String) -> String {
   sb.to_string()
 }
 
+pub fn is_windows_launcher_image_path(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  let mut start = 0
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i)
+    if c == 92 || c == 47 {
+      start = i + 1
+    }
+  }
+  let base = ascii_lower_str(path.slice(start, path.length()))
+  base == "stillfail-station.exe" || base == "stillfail-station-w.exe"
+}
+
 fn is_windows_launcher_pid(pid : Int) -> Bool {
   if pid <= 0 {
     return false
   }
   match station_sys::proc_cmdline(pid) {
-    Some(cmd) => ascii_lower_str(cmd).contains("stillfail-station")
+    Some(image_path) => is_windows_launcher_image_path(image_path)
     None => false
   }
 }

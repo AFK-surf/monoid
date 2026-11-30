@@ -106,3 +106,51 @@ test "wave_a4_p1_2_job_signal_propagates_kill_error" {
   wa4_assert(signal_job_pgid_with(1234, "SIGTERM", fn(_p, _s, _g) { -3 }) is Ok(_), "ESRCH (-3) treated as already gone")
   wa4_assert(signal_job_pgid_with(1234, "SIGTERM", fn(_p, _s, _g) { -1 }) is Err(_), "real failure (-1) must propagate Err")
 }
+
+test "wave_a4_p1_1_windows_launcher_image_path_matches_exact_launcher_exe_only" {
+  // P1-1: matches stillfail-station.exe / stillfail-station-w.exe case-insensitively and rejects
+  // stillfail-station-pion.exe, stillfail-rescue.exe, and directory-name spoofing.
+  wa4_assert(
+    is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\app\\mesh\\target\\release\\stillfail-station.exe"),
+    "exact stillfail-station.exe matches",
+  )
+  wa4_assert(
+    is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\app\\mesh\\target\\release\\STILLFAIL-STATION-W.EXE"),
+    "case-insensitive stillfail-station-w.exe matches",
+  )
+  wa4_assert(
+    !is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\app\\station\\stillfail-station-pion.exe"),
+    "stillfail-station-pion.exe must NOT match launcher",
+  )
+  wa4_assert(
+    !is_windows_launcher_image_path("C:\\Users\\lin\\.stillfail\\rescue\\stillfail-rescue.exe"),
+    "stillfail-rescue.exe must NOT match launcher",
+  )
+  wa4_assert(
+    !is_windows_launcher_image_path("C:\\stillfail-station\\cmd.exe"),
+    "directory name must NOT match launcher",
+  )
+  wa4_assert(!is_windows_launcher_image_path(""), "empty path must NOT match launcher")
+}
+
+test "wave_a4_p2_10_reconcile_dead_claim_winner_cleans_older_canonical_handover" {
+  // P2-10: when a dead claim has newer mtime than canonical handover.json, the dead claim wins
+  // and canonical handover.json is listed in superseded_dead_claims for cleanup.
+  let dead = "handover.claimed-99999-1700000000000.json"
+  match reconcile_unclaimed_or_dead_claimed_handover(
+    ["handover.json", dead],
+    fn(_p : Int, _st : Option[Int64]) -> Bool { false },
+    fn(n : String) -> Option[Int64] {
+      if n == dead { Some(2000L) } else { Some(1000L) }
+    },
+  ) {
+    Some(d) => {
+      wa4_assert(d.winner == dead, "newer dead claim should win")
+      wa4_assert(
+        d.superseded_dead_claims.length() == 1 && d.superseded_dead_claims[0] == "handover.json",
+        "older canonical handover.json must be cleaned up when dead claim wins",
+      )
+    }
+    None => wa4_assert(false, "expected discovery result")
+  }
+}

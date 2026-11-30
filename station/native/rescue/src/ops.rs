@@ -964,7 +964,7 @@ fn resolve_windows_station_task(data_dir: &Path) -> String {
 
 fn find_rollback_target(data: &Path) -> Option<PathBuf> {
     let canonical = data.join("app.old");
-    if canonical.is_dir() {
+    if canonical.is_dir() && !canonical.join("OVERRIDE").exists() {
         return Some(canonical);
     }
     let mut best: Option<(String, PathBuf)> = None;
@@ -975,14 +975,21 @@ fn find_rollback_target(data: &Path) -> Option<PathBuf> {
             continue;
         }
         let path = entry.path();
-        if !path.is_dir() {
+        if !path.is_dir() || path.join("OVERRIDE").exists() {
             continue;
         }
         if best.as_ref().map(|(b, _)| name > *b).unwrap_or(true) {
             best = Some((name, path));
         }
     }
-    best.map(|(_, p)| p)
+    if best.is_some() {
+        return best.map(|(_, p)| p);
+    }
+    let before_replace = data.join("app.before-replace");
+    if before_replace.is_dir() && !before_replace.join("OVERRIDE").exists() {
+        return Some(before_replace);
+    }
+    None
 }
 
 async fn run_service_action(ctx: &OpsContext, action: &str) -> Result<Value, String> {
@@ -1134,6 +1141,14 @@ async fn handle_service(ctx: &OpsContext, args: &Value) -> OpOutcome {
 }
 
 async fn handle_rollback(ctx: &OpsContext, args: &Value) -> OpOutcome {
+    handle_rollback_with(ctx, args, |action| run_service_action(ctx, action)).await
+}
+
+async fn handle_rollback_with<F, Fut>(ctx: &OpsContext, args: &Value, mut service_fn: F) -> OpOutcome
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
     let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
     let restart = args.get("restart").and_then(Value::as_bool).unwrap_or(true);
     let hold_auto_update = args
@@ -1179,11 +1194,17 @@ async fn handle_rollback(ctx: &OpsContext, args: &Value) -> OpOutcome {
             let dest_old = data.join("app.old");
             (read_trimmed(&swap.join("VERSION")), read_trimmed(&app.join("VERSION")), dest_old, true)
         }
-        (true, true, Some(_)) => {
-            return OpOutcome::err(
-                "ambiguous interrupted rollback state: app, app.rescue-swap, and app.old* all exist; inspect before retrying",
-                None,
-            );
+        (true, true, Some(target)) => {
+            // All three coexist (e.g. interrupted rollback followed by a later install): archive the
+            // orphaned `app.rescue-swap` losslessly so we can cleanly roll back `app` <-> `target`.
+            let archived = data.join(format!("app.rescue-swap.{}", now_ms()));
+            if let Err(e) = fs::rename(&swap, &archived) {
+                return OpOutcome::err(
+                    format!("failed to archive orphaned app.rescue-swap before rollback: {e}"),
+                    None,
+                );
+            }
+            (read_trimmed(&app.join("VERSION")), read_trimmed(&target.join("VERSION")), target, false)
         }
         (_, false, Some(target)) => {
             (read_trimmed(&app.join("VERSION")), read_trimmed(&target.join("VERSION")), target, false)
@@ -1194,7 +1215,7 @@ async fn handle_rollback(ctx: &OpsContext, args: &Value) -> OpOutcome {
     };
 
     let stop_result = if restart {
-        match run_service_action(ctx, "stop").await {
+        match service_fn("stop").await {
             Ok(v) => Some(v),
             Err(e) => {
                 return OpOutcome::err(
@@ -1207,71 +1228,75 @@ async fn handle_rollback(ctx: &OpsContext, args: &Value) -> OpOutcome {
         None
     };
 
+    // Once `stop` has succeeded, NEVER return early before attempting `start`, so a rename or
+    // config-patch error can never strand the station in a stopped state.
+    let mut errors: Vec<String> = Vec::new();
+    let mut swapped_ok = true;
+
     if already_swapped_to_app {
         if let Err(e) = fs::rename(&swap, &app_old) {
-            return OpOutcome::err(
-                format!("failed to finalize interrupted rollback (app.rescue-swap -> app.old): {e}"),
-                None,
-            );
+            swapped_ok = false;
+            errors.push(format!(
+                "failed to finalize interrupted rollback (app.rescue-swap -> app.old): {e}"
+            ));
         }
     } else {
         if app.exists() {
             if let Err(e) = fs::rename(&app, &swap) {
-                return OpOutcome::err(format!("rename app -> app.rescue-swap failed: {e}"), None);
+                swapped_ok = false;
+                errors.push(format!("rename app -> app.rescue-swap failed: {e}"));
             }
         }
-        if let Err(e) = fs::rename(&app_old, &app) {
-            if swap.exists() && !app.exists() {
-                let _ = fs::rename(&swap, &app);
-            }
-            return OpOutcome::err(format!("rename {} -> app failed: {e}", app_old.display()), None);
-        }
-        if swap.exists() {
-            if let Err(e) = fs::rename(&swap, &app_old) {
-                return OpOutcome::err(
-                    format!("rollback swapped {} -> app, but preserving previous app failed: {e}", app_old.display()),
-                    None,
-                );
+        if swapped_ok {
+            if let Err(e) = fs::rename(&app_old, &app) {
+                if swap.exists() && !app.exists() {
+                    let _ = fs::rename(&swap, &app);
+                }
+                swapped_ok = false;
+                errors.push(format!("rename {} -> app failed: {e}", app_old.display()));
+            } else if swap.exists() {
+                if let Err(e) = fs::rename(&swap, &app_old) {
+                    errors.push(format!(
+                        "rollback swapped {} -> app, but preserving previous app failed: {e}",
+                        app_old.display()
+                    ));
+                }
             }
         }
     }
 
-    if hold_auto_update {
+    if swapped_ok && hold_auto_update {
         let patch_out = handle_config_patch(ctx, &json!({ "patch": { "autoUpdate": false } }));
         if !patch_out.head.ok {
-            return OpOutcome::err(
-                format!(
-                    "rollback swapped app files, but failed to persist autoUpdate=false: {}",
-                    patch_out.head.error.as_deref().unwrap_or("unknown error")
-                ),
-                Some("rollback config patch failed".to_string()),
-            );
+            errors.push(format!(
+                "rollback swapped app files, but failed to persist autoUpdate=false: {}",
+                patch_out.head.error.as_deref().unwrap_or("unknown error")
+            ));
         }
     }
 
     let start_result = if restart {
-        match run_service_action(ctx, "start").await {
+        match service_fn("start").await {
             Ok(v) => {
                 if let Some(code) = v.get("exitCode").and_then(Value::as_i64) {
                     if code != 0 {
-                        return OpOutcome::err(
-                            format!("rollback swapped app files, but starting station exited with code {code}"),
-                            Some("rollback start failed".to_string()),
-                        );
+                        errors.push(format!("starting station exited with code {code}"));
                     }
                 }
                 Some(v)
             }
             Err(e) => {
-                return OpOutcome::err(
-                    format!("rollback swapped app files, but failed to start station: {e}"),
-                    Some("rollback start failed".to_string()),
-                );
+                errors.push(format!("failed to start station: {e}"));
+                None
             }
         }
     } else {
         None
     };
+
+    if !errors.is_empty() {
+        return OpOutcome::err(errors.join("; "), Some("rollback failed".to_string()));
+    }
 
     OpOutcome::ok(
         json!({
@@ -1564,5 +1589,58 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[tokio::test]
+    async fn wave_a4_p1_5_rollback_always_restarts_after_stop_skips_override_and_recovers_three_way() {
+        // 1. After `stop` succeeds, a `holdAutoUpdate` failure MUST still invoke `start`.
+        let (dir, ctx) = temp_ctx("wa4-rb-restart");
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::create_dir_all(dir.join("app.old")).unwrap();
+        fs::write(dir.join("app/VERSION"), "0.1.400\n").unwrap();
+        fs::write(dir.join("app.old/VERSION"), "0.1.399\n").unwrap();
+        // Force config.json write failure by making config.json a directory.
+        fs::create_dir_all(dir.join("config.json")).unwrap();
+
+        let actions = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let actions_ref = actions.clone();
+        let out = handle_rollback_with(&ctx, &json!({ "restart": true, "holdAutoUpdate": true }), move |act| {
+            let a = actions_ref.clone();
+            async move {
+                a.lock().unwrap().push(act);
+                Ok(json!({ "exitCode": 0 }))
+            }
+        })
+        .await;
+        assert!(!out.head.ok, "config patch error must still be reported");
+        assert_eq!(*actions.lock().unwrap(), vec!["stop", "start"], "station must be started again after stop");
+
+        // 2. find_rollback_target skips OVERRIDE dev builds left aside by replace --revert.
+        let (dir2, _) = temp_ctx("wa4-rb-override");
+        fs::create_dir_all(dir2.join("app.old-20261130120000")).unwrap();
+        fs::create_dir_all(dir2.join("app.old-20261130130000")).unwrap();
+        fs::write(dir2.join("app.old-20261130130000/OVERRIDE"), "dev\n").unwrap();
+        assert_eq!(find_rollback_target(&dir2), Some(dir2.join("app.old-20261130120000")));
+
+        // 3. Three-way coexistence (app, app.rescue-swap, app.old) archives swap losslessly and rolls back.
+        let (dir3, ctx3) = temp_ctx("wa4-rb-3way");
+        fs::create_dir_all(dir3.join("app")).unwrap();
+        fs::create_dir_all(dir3.join("app.rescue-swap")).unwrap();
+        fs::create_dir_all(dir3.join("app.old")).unwrap();
+        fs::write(dir3.join("app/VERSION"), "0.1.500\n").unwrap();
+        fs::write(dir3.join("app.rescue-swap/VERSION"), "0.1.450\n").unwrap();
+        fs::write(dir3.join("app.old/VERSION"), "0.1.499\n").unwrap();
+        let out3 = handle_rollback(&ctx3, &json!({ "restart": false, "holdAutoUpdate": false })).await;
+        assert!(out3.head.ok, "3-way coexistence must recover cleanly: {:?}", out3.head.error);
+        assert_eq!(fs::read_to_string(dir3.join("app/VERSION")).unwrap().trim(), "0.1.499");
+        let archived_swap = fs::read_dir(&dir3)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("app.rescue-swap."));
+        assert!(archived_swap, "orphaned app.rescue-swap must be preserved losslessly");
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+        let _ = fs::remove_dir_all(&dir3);
     }
 }

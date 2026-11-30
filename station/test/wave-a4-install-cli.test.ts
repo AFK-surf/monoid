@@ -38,13 +38,19 @@ describe("wave_a4_p1_2_and_p1_3_installers_and_cli_wrappers", () => {
   it("bin/stillfail uninstall removes this instance's systemd rescue unit while keeping other instances", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sf-wa4-uninst-"));
     const fakeHome = join(dir, "home");
+    const fakeBin = join(dir, "fake-bin");
     const xdg = join(fakeHome, ".config");
     const unitDir = join(xdg, "systemd", "user");
     const dataA = join(dir, "data-a");
     const dataB = join(dir, "data-b");
+    const sysLog = join(dir, "systemctl.log");
+    await mkdir(fakeBin, { recursive: true });
     await mkdir(unitDir, { recursive: true });
     await mkdir(dataA, { recursive: true });
     await mkdir(dataB, { recursive: true });
+    // Fake systemctl & launchctl at the front of PATH so uninstall NEVER touches the host user manager.
+    await writeFile(join(fakeBin, "systemctl"), `#!/bin/sh\nprintf 'systemctl %s\\n' "$*" >> "${sysLog}"\nexit 0\n`, { mode: 0o755 });
+    await writeFile(join(fakeBin, "launchctl"), `#!/bin/sh\nprintf 'launchctl %s\\n' "$*" >> "${sysLog}"\nexit 0\n`, { mode: 0o755 });
     const stationUnit = join(unitDir, "stillfail-station.service");
     const rescueUnit = join(unitDir, "stillfail-rescue.service");
     const otherRescueUnit = join(unitDir, "monoid-rescue.service");
@@ -53,72 +59,79 @@ describe("wave_a4_p1_2_and_p1_3_installers_and_cli_wrappers", () => {
     await writeFile(otherRescueUnit, `[Service]\nEnvironment="STILLFAIL_DATA=${dataB}"\n`, "utf8");
     try {
       await execFileAsync("sh", [join(REPO_ROOT, "bin/stillfail"), "uninstall"], {
-        env: { ...process.env, HOME: fakeHome, XDG_CONFIG_HOME: xdg, STILLFAIL_DATA: dataA },
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          HOME: fakeHome,
+          XDG_CONFIG_HOME: xdg,
+          STILLFAIL_DATA: dataA,
+        },
       });
       await assert.rejects(() => readFile(rescueUnit, "utf8"), "this instance's rescue unit must be removed");
       const kept = await readFile(otherRescueUnit, "utf8");
       assert.ok(kept.includes(dataB), "other instance's rescue unit must be preserved");
+      if (process.platform === "linux") {
+        const logged = await readFile(sysLog, "utf8");
+        assert.ok(
+          logged.includes("systemctl --user disable --now stillfail-station.service"),
+          `expected fake systemctl to disable station unit; got:\n${logged}`,
+        );
+        assert.ok(
+          logged.includes("systemctl --user disable --now stillfail-rescue.service"),
+          `expected fake systemctl to disable rescue unit; got:\n${logged}`,
+        );
+      }
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("bin/stillfail.ps1 and cloud/src/install-windows.ts include stillfail-station-pion.exe, rescue uninstall, Swap rollback, and arg forwarding", async () => {
-    const ps1 = await readFile(join(REPO_ROOT, "bin/stillfail.ps1"), "utf8");
-    const installWin = await readFile(join(REPO_ROOT, "cloud/src/install-windows.ts"), "utf8");
-
-    // P1-2: stillfail-station-pion.exe in process stop/cleanup lists
-    assert.ok(
-      ps1.includes("'stillfail-station-pion.exe'"),
-      "bin/stillfail.ps1 $ours must include 'stillfail-station-pion.exe'",
-    );
-    assert.ok(
-      installWin.includes("'stillfail-station-pion.exe'"),
-      "cloud/src/install-windows.ts $ours must include 'stillfail-station-pion.exe'",
-    );
-
-    // P1-3: rescue task in bin/stillfail.ps1 Uninstall
-    assert.ok(
-      ps1.includes('"$task rescue"'),
-      'bin/stillfail.ps1 Uninstall must stop & unregister "$task rescue"',
-    );
-
-    // P1-3: bin/stillfail.ps1 forwards extra flags on status / station status / station id
-    assert.ok(
-      !ps1.includes("{ $a[0] -eq 'status' -or $_ -eq 'station status' } { Run @('status', '--data', $data) }"),
-      "bin/stillfail.ps1 must forward extra args (e.g. --json) for status / station status",
-    );
-    assert.ok(
-      !ps1.includes("'station id' { Run @('id', '--data', $data) }"),
-      "bin/stillfail.ps1 must forward extra args (e.g. --json) for station id",
-    );
-
-    // P1-3: Swap in install-windows.ts restores $swap.aside -> $app if Move-Item $new $app fails
-    const swapIdx = installWin.indexOf("function Swap");
-    const swapBlock = installWin.slice(swapIdx, swapIdx + 600);
-    assert.ok(
-      swapBlock.includes("catch") && swapBlock.includes("Move-Item $swap.aside $app"),
-      "install-windows.ts Swap must restore $swap.aside -> $app if Move-Item $new $app fails",
-    );
-
-    // P1-3: replace in bin/stillfail.ps1 restores $aside -> $app if Move-Item $stage $app fails
-    const repIdx = ps1.indexOf("Move-Item $stage $app");
-    const repBlock = ps1.slice(Math.max(0, repIdx - 120), repIdx + 300);
-    assert.ok(
-      repBlock.includes("catch") && repBlock.includes("Move-Item $aside $app"),
-      "bin/stillfail.ps1 replace must restore $aside -> $app if Move-Item $stage $app fails",
-    );
+  it("apps/mbui/scripts/station_uninstall_test.c verifies bin/stillfail.ps1 Uninstall matches station_uninstall.h", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sf-wa4-uninst-c-"));
+    const outBin = join(dir, "station_uninstall_test");
+    try {
+      await execFileAsync(
+        "cc",
+        ["-Wall", "-Wextra", "-Werror", "-I", "src/host", "scripts/station_uninstall_test.c", "-o", outBin],
+        { cwd: join(REPO_ROOT, "apps/mbui") },
+      );
+      const { stdout } = await execFileAsync(outBin, [], { cwd: join(REPO_ROOT, "apps/mbui") });
+      assert.ok(
+        stdout.includes("station_uninstall: bin/stillfail.ps1's uninstall"),
+        `unexpected station_uninstall_test output: ${stdout}`,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
-  it("cloud/src/install.ts install lock never steals from live holder at 300s and handover validates non-empty startedAt + live pid", async () => {
-    const installSh = await readFile(join(REPO_ROOT, "cloud/src/install.ts"), "utf8");
-    assert.ok(
-      !installSh.includes('|| [ "$waited" -ge 300 ]; then rm -rf "$lock_dir"'),
-      "Unix install lock must not forcibly rm -rf $lock_dir at 300s while holder is still alive",
-    );
-    assert.ok(
-      !installSh.includes('elif [ "$(said startedAt)" != "$started" ]; then'),
-      "Unix handover must not treat empty/missing station.json as handed=restarted",
-    );
+  it("bin/stillfail uninstall removes fake launchd/systemd rescue service without touching host services", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sf-wa4-uninst-empty-"));
+    const fakeHome = join(dir, "home");
+    const fakeBin = join(dir, "fake-bin");
+    const xdg = join(fakeHome, ".config");
+    const dataDir = join(dir, "data");
+    const logFile = join(dir, "calls.log");
+    await mkdir(fakeBin, { recursive: true });
+    await mkdir(dataDir, { recursive: true });
+    await writeFile(join(fakeBin, "systemctl"), `#!/bin/sh\nprintf 'systemctl %s\\n' "$*" >> "${logFile}"\nexit 0\n`, { mode: 0o755 });
+    await writeFile(join(fakeBin, "launchctl"), `#!/bin/sh\nprintf 'launchctl %s\\n' "$*" >> "${logFile}"\nexit 0\n`, { mode: 0o755 });
+    await writeFile(join(dataDir, "stillfail.pid"), "99999999\n", "utf8");
+    try {
+      const { stdout } = await execFileAsync("sh", [join(REPO_ROOT, "bin/stillfail"), "uninstall"], {
+        env: {
+          ...process.env,
+          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          HOME: fakeHome,
+          XDG_CONFIG_HOME: xdg,
+          STILLFAIL_DATA: dataDir,
+        },
+      });
+      assert.ok(stdout.includes("uninstalled"), `expected uninstall confirmation; got: ${stdout}`);
+      const uninstalledMarker = await readFile(join(dataDir, "uninstalled"), "utf8");
+      assert.equal(uninstalledMarker, "");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

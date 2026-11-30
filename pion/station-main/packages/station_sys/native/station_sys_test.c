@@ -3004,6 +3004,39 @@ int main(void) {
         return 1;
     }
 #endif
+    {
+        // P1-2: Windows .cmd/.bat command-line quoting (BatBadBut + %VAR% protection).
+        char err[128] = "";
+        const uint8_t ok_args[] = "--flag\0hello world\0&calc\0a|b>out\0C:\\dir\\\0";
+        char *line = sts_win_build_batch_cmdline("C:\\Program Files\\tool.cmd", ok_args, (int64_t)(sizeof(ok_args) - 1), err, sizeof(err));
+        assert(line != NULL);
+        assert(strcmp(line, "cmd.exe /d /v:off /s /c \"\"C:\\Program Files\\tool.cmd\" --flag \"hello world\" \"&calc\" \"a|b>out\" C:\\dir\\\"") == 0);
+        sts_free(line);
+
+        const uint8_t bs_space[] = "C:\\my dir\\\0";
+        line = sts_win_build_batch_cmdline("tool.cmd", bs_space, (int64_t)(sizeof(bs_space) - 1), err, sizeof(err));
+        assert(line != NULL);
+        assert(strcmp(line, "cmd.exe /d /v:off /s /c \"tool.cmd \"C:\\my dir\\\\\"\"") == 0);
+        sts_free(line);
+
+        const uint8_t pct_arg[] = "%PATH%\0";
+        err[0] = '\0';
+        assert(sts_win_build_batch_cmdline("tool.cmd", pct_arg, (int64_t)(sizeof(pct_arg) - 1), err, sizeof(err)) == NULL);
+        assert(err[0] != '\0');
+
+        const uint8_t quote_arg[] = "foo\" & calc\0";
+        err[0] = '\0';
+        assert(sts_win_build_batch_cmdline("tool.cmd", quote_arg, (int64_t)(sizeof(quote_arg) - 1), err, sizeof(err)) == NULL);
+        assert(err[0] != '\0');
+
+        const uint8_t nl_arg[] = "foo\ncalc\0";
+        err[0] = '\0';
+        assert(sts_win_build_batch_cmdline("tool.cmd", nl_arg, (int64_t)(sizeof(nl_arg) - 1), err, sizeof(err)) == NULL);
+        assert(err[0] != '\0');
+
+        printf("  [PASS] Windows batch cmdline quoting blocks BatBadBut & %%VAR%% expansion\n");
+    }
+
     printf("station_sys_test: ALL PASSED (fds=%d->%d, threads=%d->%d)\n",
            fd_before, fd_after, th_before, th_after);
     return 0;

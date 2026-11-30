@@ -2513,10 +2513,12 @@ pub fn reconcile_unclaimed_or_dead_claimed_handover(
   let mut best_mtime = -1L
   let mut best_pid = -1
   let mut best_start_ms = -1L
+  let mut had_canonical = false
   let dead_claims : Array[String] = []
   for i in 0..<run_entries.length() {
     let name = run_entries[i]
     if name == "handover.json" {
+      had_canonical = true
       let mt = match mtime_ms(name) {
         Some(v) => v
         None => -1L
@@ -2580,6 +2582,9 @@ pub fn reconcile_unclaimed_or_dead_claimed_handover(
     return None
   }
   let superseded : Array[String] = []
+  if had_canonical && best_name != "handover.json" {
+    superseded.push("handover.json")
+  }
   for i in 0..<dead_claims.length() {
     if dead_claims[i] != best_name {
       superseded.push(dead_claims[i])

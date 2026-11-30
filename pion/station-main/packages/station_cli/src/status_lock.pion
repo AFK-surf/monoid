@@ -105,28 +105,17 @@ fn reset_home_lock_checked(
   ports : CliPorts,
 ) -> Result[Bool, String] {
   let lp = station_cloud::lock_path(data, sep=ports.sep)
-  let pp = station_cloud::pending_lock_path(data, sep=ports.sep)
   let had_lock = (ports.cloud_fs.exists)(lp)
-  let had_pending = (ports.cloud_fs.exists)(pp)
   if had_lock {
     match (ports.cloud_fs.rename_file)(lp, lp + ".reset-" + now_secs.to_string()) {
       Ok(_) => ()
       Err(e) => return Err("failed to reset lock " + lp + ": " + e)
     }
   }
-  if had_pending {
-    match (ports.cloud_fs.remove_file)(pp) {
-      Ok(_) => ()
-      Err(e) => return Err("failed to remove pending lock " + pp + ": " + e)
-    }
-  }
   if (ports.cloud_fs.exists)(lp) {
     return Err("lock file still present after reset: " + lp)
   }
-  if (ports.cloud_fs.exists)(pp) {
-    return Err("pending lock file still present after reset: " + pp)
-  }
-  Ok(had_lock || had_pending)
+  Ok(had_lock)
 }
 
 fn unpinned_text(data : String, i18n : station_ops::I18nState, ports : CliPorts) -> String {

@@ -414,12 +414,28 @@ impl System {
                     }
                 }
             },
+            || {
+                let _ = child.kill();
+                let _ = child.wait();
+            },
+            5,
+            || std::thread::sleep(Duration::from_millis(50)),
             || data::lock(&lock_path),
         );
-        if let Err(why) = lock_handed {
-            let _ = child.kill();
-            undo(self, pending, said);
-            return Err(why);
+        match lock_handed {
+            Ok(()) => {}
+            Err(crate::renew_win::SenderLockError::Recovered(why)) => {
+                undo(self, pending, said);
+                return Err(why);
+            }
+            Err(crate::renew_win::SenderLockError::LockLost(why)) => {
+                // Fail-closed: never continue serving without holding `station.lock`.
+                log::error(&format!("renew failed and lock could not be re-acquired; stopping launcher: {why}"));
+                self.mcp.stop();
+                self.admin.stop();
+                let _ = self.tx.send(Event::Stop("lost data directory lock after failed renew"));
+                return Err(why);
+            }
         }
         // Taken and lock ownership transferred: no more connections here.
         self.mcp.stop();
@@ -597,7 +613,7 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
         }
     };
     let (tx, rx) = mpsc::channel();
-    let Some(taken) = Taken::read(&state, &tx) else {
+    let Some(taken) = Taken::parse(&state) else {
         // Nothing to go on with: the launcher before goes on as it was.
         log::error("what the launcher before this one handed on does not read; stopping");
         return 1;
@@ -610,7 +626,8 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
         log::error("the launcher before this one went before it was told");
         return 1;
     }
-    // Acquire the data directory lock once the predecessor releases it; never proceed with `lock = None`.
+    // Acquire the data directory lock BEFORE starting the control-pipe reader thread so a failed
+    // takeover never races with the predecessor on the duplicated control pipe.
     let lock = match crate::renew_win::complete_resume_lock_transfer(
         || read_line(&pipe),
         || data::lock(&run.join("station.lock")),
@@ -637,7 +654,7 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     let with_parent = options.with_parent;
     let parent = if with_parent { parent_process() } else { None };
     let own = hash_of(&options.app.join(LAUNCHER_IN_APP));
-    let Taken { from, ports, mcp, admin, node, said, version, served, heartbeats, engine } = taken;
+    let (from, ports, mcp, admin, node, said, version, served, heartbeats, engine) = taken.into_watched(&tx);
     log::info(&format!("this launcher takes the place of launcher {from}"));
     let pid = node.pid;
     let system = System { options, security, tx, rx, deferred: VecDeque::new(), lock: Some(lock), own, next: 0, parent, ports, mcp, admin, last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) };
@@ -651,13 +668,17 @@ fn resume(options: Options, run: PathBuf, name: &str) -> i32 {
     serve(&mut station)
 }
 
-/// What a launcher before this one handed on (`hand_on`).
+/// What a launcher before this one handed on (`hand_on`), parsed before lock acquisition so no
+/// control-pipe reader thread starts until `station.lock` is held.
 struct Taken {
     from: u32,
     ports: (u16, u16),
     mcp: Entrance,
     admin: Entrance,
-    node: Node,
+    pid: u32,
+    process: OwnedHandle,
+    pipe: Pipe,
+    pending: Vec<u8>,
     said: Vec<Value>,
     version: String,
     served: Vec<(String, u16)>,
@@ -666,7 +687,7 @@ struct Taken {
 }
 
 impl Taken {
-    fn read(state: &Value, tx: &Sender<Event>) -> Option<Taken> {
+    fn parse(state: &Value) -> Option<Taken> {
         let from = u32::try_from(state["from"].as_u64()?).ok()?;
         let port = |i: usize| state["ports"][i].as_u64().and_then(|p| u16::try_from(p).ok());
         let ports = (port(0)?, port(1)?);
@@ -684,8 +705,12 @@ impl Taken {
         let process = open_process(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE)?;
         // SAFETY: the handle the launcher before duplicated into this process for it, ours from here.
         let pipe = Pipe(Arc::new(unsafe { OwnedHandle::from_raw_handle(control as RawHandle) }));
-        let node = Node::watched(pid, process, pipe, tx, true, pending);
-        Some(Taken { from, ports, mcp, admin, node, said, version, served, heartbeats, engine })
+        Some(Taken { from, ports, mcp, admin, pid, process, pipe, pending, said, version, served, heartbeats, engine })
+    }
+
+    fn into_watched(self, tx: &Sender<Event>) -> (u32, (u16, u16), Entrance, Entrance, Node, Vec<Value>, String, Vec<(String, u16)>, bool, &'static str) {
+        let node = Node::watched(self.pid, self.process, self.pipe, tx, true, self.pending);
+        (self.from, self.ports, self.mcp, self.admin, node, self.said, self.version, self.served, self.heartbeats, self.engine)
     }
 }
 
