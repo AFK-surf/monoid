@@ -328,16 +328,21 @@ pub fn refusal_of_lock(
         }
       }
       let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(msg))]
+      let mut has_code = false
       let mut is_lock_station = false
       for i in 0..<extra_fields.length() {
         let (k, v) = extra_fields[i]
         if k == "code" {
+          has_code = true
           match v {
             base_codec::Json::Str(s) => if s == "lock_station" { is_lock_station = true }
             _ => ()
           }
         }
         fields.push((k, v))
+      }
+      if !has_code {
+        fields.push(("code", base_codec::json_str("lock_unconfirmed")))
       }
       mesh_door::Refusal::{
         line: base_codec::json_obj(fields),

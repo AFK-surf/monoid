@@ -1948,7 +1948,7 @@ fn RemoteManager::release(self : RemoteManager, key : String) -> Result[RemoteTa
   Ok(task)
 }
 
-fn RemoteManager::list(
+pub fn RemoteManager::list(
   self : RemoteManager,
   room_id_opt : Option[String] = None,
 ) -> Array[RemoteTaskRecord] {

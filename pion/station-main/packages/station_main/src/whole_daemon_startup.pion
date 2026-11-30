@@ -227,9 +227,13 @@ struct WholeRuntimeState {
   serve : station_mesh::ServeEndpoint
   admin_conns : Map[Int64, AdminConnState]
   seen_members : Map[String, Map[String, Map[String, SeenMember]]]
+  seen_devices : SeenDevices
   admin_streams : Map[Int64, AdminStreamState]
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]
+  rig_recheck_dirty : Array[Bool]
+  mut next_grants_retry_ms : Int64
+  prev_rig_owners : Map[String, String]
   drive_rpc_puts : Map[Int64, WholeDriveRpcPutState]
   rig_put_streams : Map[Int64, (WholeStreamPutState, String)]
   w17e4d : W17e4dRuntime

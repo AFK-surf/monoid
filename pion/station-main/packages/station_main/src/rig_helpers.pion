@@ -1591,15 +1591,16 @@ pub fn dispatch_rig_peer_rpc_ext(
   }
   let method = json_str_field(env.request, "method")
   if method.starts_with("rig.") {
-    // Clear any prior write error before mutating rig grants, then check immediately after.
+    // Clear any prior write error before mutating rig grants.
+    // Every mutating `RigGrants` method now propagates `write_text` failures directly as
+    // `RefusalCode::IoError` while rolling back permissive writes and keeping tightening/revoke/
+    // release states enforced in memory — NEVER call `rig.grants.reload()` on write error, which
+    // would resurrect a just-revoked or just-released grant from disk!
     let _ = (hooks.take_grants_write_err)()
     match rig.heard(peer, form_req, ws) {
       Ok(res_form) => {
         match (hooks.take_grants_write_err)() {
-          Some(werr) => {
-            rig.grants.reload()
-            return Err("failed to persist rig grants: " + werr)
-          }
+          Some(werr) => return Err("failed to persist rig grants: " + werr)
           None => return Ok(reply_json(station_rules_bridge::form_to_base(res_form)))
         }
       }

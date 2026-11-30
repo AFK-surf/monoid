@@ -2280,6 +2280,39 @@ test "cloud state persists relay_entries and relay_entry_targets and filters by 
   assert_true(none.length() == 0)
 }
 
+test "r5_p1_5_presence_leaving_rig_does_not_delete_grants_file" {
+  let mfs = MemCloudFs::new()
+  let fs = mfs.as_fs()
+  let st = sample_cloud_state("ws-rig-leave")
+  st.rig = Some(RigSelf::{
+    owner: "sub-lin",
+    owner_email: "lin@example.com",
+    owner_name: "Lin",
+    person: test_station2_pub,
+  })
+  st.full_pending.set("ws-rig-leave", 1796000490L)
+  assert_true(write_state("/data-r5-p15", st, fs) is Ok(_))
+  let gp = rig_grants_path("/data-r5-p15", sep="/")
+  assert_true((fs.write_private_text)(gp, "{\"v\":2,\"revoked\":{\"req-1\":1899999999}}") is Ok(_))
+
+  let store = CloudStore::open("/data-r5-p15", fs)
+  assert_true(store.rig_memberships(1796000500.0).length() == 1)
+  // Presence roster frame completes `rig.full` transition (leaving 0 rig memberships).
+  let frame = base_codec::json_obj([
+    ("type", base_codec::json_str("state")),
+    ("workspace", base_codec::json_str("ws-rig-leave")),
+    ("workspaceName", base_codec::json_str("WS")),
+    ("name", base_codec::json_str("St")),
+    ("peers", base_codec::json_arr([])),
+    ("rigs", base_codec::json_arr([])),
+    ("revocations", base_codec::json_arr([])),
+  ])
+  let _ = apply_frame(store, frame, 1796000500L)
+  assert_true(store.rig_memberships(1796000500.0).length() == 0)
+  // Unexpired revocation file MUST NOT be deleted by presence.pion!
+  assert_true((fs.exists)(gp))
+}
+
 test "CloudStore::switch_to_monoid_origin validates target, provider, removed, legacy origins, persists, and is idempotent" {
   let mem = MemCloudFs::new()
   let empty_store = CloudStore::open("/tmp/cloud-origin-empty", mem.as_fs())

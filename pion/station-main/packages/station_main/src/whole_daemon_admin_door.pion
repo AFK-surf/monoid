@@ -814,6 +814,7 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
             remote_id: pv_remote,
             is_front: pv_front,
             ws: Some(caller_ws),
+            device_scope: None,
             mode: pmode,
             rx_buf: Bytes::new(0),
             local_sock: -1L,
@@ -1055,6 +1056,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
           now_s,
           device_keys=Some(st.device_keys),
           on_device_keys_cleared=Some(save_dk),
+          seen_devices=Some(st.seen_devices),
         ) {
           Ok(vm) => {
             aconn.iat = vm.iat
@@ -1102,6 +1104,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
           prior_lock=prior_lock,
           device_keys=Some(st.device_keys),
           on_device_keys_cleared=Some(save_dk),
+          seen_devices=Some(st.seen_devices),
         ) {
           Ok(vm) => {
             aconn.iat = vm.iat
