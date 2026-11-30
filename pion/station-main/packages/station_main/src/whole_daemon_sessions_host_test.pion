@@ -668,4 +668,31 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     }
     Err(e) => panic("expected valid task.files reply to parse: " + e)
   }
+
+  // 4. R11 regression: missing worker handle or SIGKILL sent WITHOUT confirmed ProcExit must NEVER
+  //    write handover.json or finalize Ok!
+  sh_t_assert(
+    !can_finalize_handover_write(false),
+    "finalize_handover_after_worker_exit must refuse to write handover.json before ProcExit",
+  )
+  sh_t_assert(
+    can_finalize_handover_write(true),
+    "finalize_handover_after_worker_exit allowed only after ProcExit confirmed",
+  )
+  sh_t_assert(
+    decide_handover_stop_timeout(false, false, false) == "fail_missing_handle",
+    "missing handle before kill without ProcExit must fail closed, never finalize",
+  )
+  sh_t_assert(
+    decide_handover_stop_timeout(true, false, false) == "fail_sigkill_timeout",
+    "kill_sent + missing handle without ProcExit must fail closed, never write handover.json",
+  )
+  sh_t_assert(
+    decide_handover_stop_timeout(false, true, false) == "send_sigkill",
+    "live handle on first timeout sends SIGKILL",
+  )
+  sh_t_assert(
+    decide_handover_stop_timeout(true, true, false) == "fail_sigkill_timeout",
+    "live handle after SIGKILL without ProcExit fails closed",
+  )
 }

@@ -1347,6 +1347,7 @@ pub struct WholeSessionsHostBridge {
   mut ho_failed_err : Option[String]
   mut ho_deadline_ms : Int64
   mut ho_worker_kill_sent : Bool
+  mut ho_worker_exited_confirmed : Bool
   // Active runtime tables
   actors_by_key : Map[String, station_sessions_host::ActorShell]
   mcp_state_writes_by_conn : Map[Int, PendingMcpStateWrite]
@@ -1416,6 +1417,7 @@ pub fn WholeSessionsHostBridge::new(
     ho_failed_err: None,
     ho_deadline_ms: 0L,
     ho_worker_kill_sent: false,
+    ho_worker_exited_confirmed: false,
     actors_by_key: Map::new(),
     mcp_state_writes_by_conn: Map::new(),
     job_procs_by_ev: Map::new(),
@@ -4862,6 +4864,32 @@ pub fn WholeSessionsHostBridge::begin_async_handover(
   Ok(())
 }
 
+/// Pure guard deciding whether `finalize_handover_after_worker_exit` is allowed to write
+/// `<data>/run/handover.json` and report `Ok(())`. Requires confirmed `ProcExit` of the old worker!
+pub fn can_finalize_handover_write(worker_exited_confirmed : Bool) -> Bool {
+  worker_exited_confirmed
+}
+
+/// Pure state-transition decision for `HandoverStoppingWorker` deadline expiry:
+/// never finalizes or writes `handover.json` when `worker_exited_confirmed == false`, even if
+/// `kill_sent == true` or the worker handle is missing!
+pub fn decide_handover_stop_timeout(
+  kill_sent : Bool,
+  has_handle : Bool,
+  worker_exited_confirmed : Bool,
+) -> String {
+  if worker_exited_confirmed {
+    return "finalize"
+  }
+  if kill_sent {
+    return "fail_sigkill_timeout"
+  }
+  if !has_handle {
+    return "fail_missing_handle"
+  }
+  "send_sigkill"
+}
+
 fn WholeSessionsHostBridge::check_handover_snapshots_ready(
   self : WholeSessionsHostBridge,
   ctx : DaemonCtx,
@@ -4890,7 +4918,7 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
   match self.transport {
     Some(t) => {
       t.closing = true
-      if t.exited {
+      if t.exited && self.ho_worker_exited_confirmed {
         self.finalize_handover_after_worker_exit(ctx, st)
         return
       }
@@ -4900,7 +4928,9 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
           let _ = ch.close_stdin()
         }
         None => {
-          self.finalize_handover_after_worker_exit(ctx, st)
+          self.handover_freezing = false
+          self.phase = SessionsHostPhase::Stopped
+          ctx.finish_async_handover(Err("sessions worker handle missing before ProcExit"))
           return
         }
       }
@@ -4908,7 +4938,11 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
       // timer: bounded graceful wait for old --sessions worker exit during handover (2s)
       self.ho_deadline_ms = host_shim::now_ms() + SESSIONS_HANDOVER_EXIT_GRACE_MS
     }
-    None => self.finalize_handover_after_worker_exit(ctx, st)
+    None => {
+      self.handover_freezing = false
+      self.phase = SessionsHostPhase::Stopped
+      ctx.finish_async_handover(Err("sessions worker handle missing before ProcExit"))
+    }
   }
 }
 
@@ -4917,6 +4951,12 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
 ) -> Unit {
+  if !can_finalize_handover_write(self.ho_worker_exited_confirmed) {
+    self.handover_freezing = false
+    self.phase = SessionsHostPhase::Stopped
+    ctx.finish_async_handover(Err("worker ProcExit not confirmed"))
+    return
+  }
   let file = station_sessions_host::HandoverFile::{ sessions: self.ho_snapshots }
   let hfs = station_sessions_host::HandoverFs::live(self.sep)
   match station_sessions_host::write_handover_file(hfs, self.data_dir, file) {
@@ -5257,6 +5297,7 @@ pub fn WholeSessionsHostBridge::handle_sys_event(
           }
           station_sys::SysEvent::ProcExit(es) => {
             t.on_proc_exit(es.code)
+            self.ho_worker_exited_confirmed = true
             match self.phase {
               SessionsHostPhase::HandoverStoppingWorker => {
                 self.finalize_handover_after_worker_exit(ctx, st)
@@ -5390,29 +5431,41 @@ pub fn WholeSessionsHostBridge::on_tick(
     }
     SessionsHostPhase::HandoverStoppingWorker => {
       if now_ms >= self.ho_deadline_ms {
-        if !self.ho_worker_kill_sent {
-          self.ho_worker_kill_sent = true
-          match self.transport {
-            Some(t) => {
-              match t.handle {
-                Some(h) => {
-                  let ch = station_sys::ChildProcess::{ handle: h, pid: 0 }
-                  let _ = ch.kill(station_sys::SIG_KILL, true)
-                }
-                None => self.finalize_handover_after_worker_exit(ctx, st)
+        let handle_opt : Option[Int64] = match self.transport {
+          Some(t) => t.handle
+          None => None
+        }
+        match decide_handover_stop_timeout(
+          self.ho_worker_kill_sent,
+          handle_opt is Some(_),
+          self.ho_worker_exited_confirmed,
+        ) {
+          "finalize" => self.finalize_handover_after_worker_exit(ctx, st)
+          "send_sigkill" => {
+            self.ho_worker_kill_sent = true
+            match handle_opt {
+              Some(h) => {
+                let ch = station_sys::ChildProcess::{ handle: h, pid: 0 }
+                let _ = ch.kill(station_sys::SIG_KILL, true)
               }
+              None => ()
             }
-            None => self.finalize_handover_after_worker_exit(ctx, st)
+            // timer: bounded SIGKILL reap wait for old --sessions worker (1s)
+            self.ho_deadline_ms = now_ms + 1000L
           }
-          // timer: bounded SIGKILL reap wait for old --sessions worker (1s)
-          self.ho_deadline_ms = now_ms + 1000L
-        } else {
-          // Worker still did not confirm exit after SIGKILL + 1s: `<data>/run/handover.json` has NOT
-          // been written yet (it is only written in `finalize_handover_after_worker_exit` after `ProcExit`),
-          // so no file cleanup is needed and no newer generation's snapshot can ever be touched!
-          self.handover_freezing = false
-          self.phase = SessionsHostPhase::Stopped
-          ctx.finish_async_handover(Err("sessions worker did not exit after SIGKILL"))
+          "fail_missing_handle" => {
+            self.handover_freezing = false
+            self.phase = SessionsHostPhase::Stopped
+            ctx.finish_async_handover(Err("sessions worker handle missing before ProcExit"))
+          }
+          _ => {
+            // Worker still did not confirm exit after SIGKILL + 1s: `<data>/run/handover.json` has NOT
+            // been written yet (it is only written in `finalize_handover_after_worker_exit` after `ProcExit`),
+            // so no file cleanup is needed and no newer generation's snapshot can ever be touched!
+            self.handover_freezing = false
+            self.phase = SessionsHostPhase::Stopped
+            ctx.finish_async_handover(Err("sessions worker did not exit after SIGKILL"))
+          }
         }
         return
       }
