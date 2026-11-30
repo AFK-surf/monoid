@@ -4,7 +4,8 @@
 # pion.lock's git checkouts in $HOME/.cache/pion/git (pion/station/TOOLCHAIN's compiler: drv_resolve_cache_dir,
 # drv_git_cache_root), the two paths kept here; PION_CACHE_DIR stays unset so both keep pionc's defaults. Measured on
 # station_main (4 cores): 17 s cold, 0.4 s with nothing changed, 3.5 s after a top package's edit, 10 s after
-# js_json's; station-main's check and tests 25 s cold, 1.5 s warm. One slot is about 100 MB compressed.
+# js_json's; station-main's check and tests 25 s cold, 1.5 s warm. On GitHub's runners (2026-11-30, a hit against a
+# miss): pion-main-unit's check and tests 21 s to 3 s, build-linux-x64's build 35 s to 15 s. One slot is 88-104 MB.
 #
 #   - id: pion-cas
 #     uses: ./.github/actions/pion-cas
@@ -16,8 +17,10 @@
 #     with: { mode: save, slot: …, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 #
 # The key is the slot, the toolchain and every Pion source the station is built from: a run whose sources a cache
-# already holds restores it whole and saves nothing; any other restores the newest of the same slot and toolchain and
-# saves its own after the build. A slot is a job's (each job builds its own targets: two jobs saving one key would
+# already holds restores it whole and saves nothing; any other restores the newest of the same slot and toolchain.
+# Only main saves (a branch restores main's, which every branch can read): the repository's Actions cache sits at its
+# 10 GB (9.7 GB in 207 entries, 2026-11-30) and a branch's own entries were evicted 2 to 8 minutes after they were
+# saved, so a branch's saves only pushed others' caches out. A slot is a job's (each job builds its own targets: two jobs saving one key would
 # keep only the first). The save runs only with `reserve` seconds left before JOB_END (the job's first step writes it):
 # a save cut at the job's limit fails the job. PION_CACHE_MAX_MB bounds the CAS (pionc evicts the least recently used
 # down to it after a run, never what that run used), and checkouts no tracked pion.lock names are dropped before saving.
@@ -81,6 +84,11 @@ runs:
         RESERVE: ${{ inputs.reserve }}
       run: |
         d="$HOME/.cache/pion"
+        if [ "$GITHUB_REF" != refs/heads/main ]; then
+          echo "pion-cas: not saving on a branch (it restores main's)"
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         left=$(( ${JOB_END:?the job writes JOB_END in its first step} - $(date +%s) ))
         if [ "$left" -lt "$RESERVE" ] || [ -z "$(find "$d/cas" -mindepth 1 -maxdepth 1 2>/dev/null | head -1)" ]; then
           echo "pion-cas: not saving (${left}s before JOB_END, ${RESERVE}s needed, or nothing compiled)"

@@ -117,4 +117,7 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
     // builds a target's Pion parts in one of those jobs a run, never two)
     for (const [slot, n] of [...restores, ...saves]) assert.equal(n, 1, `${file}: slot ${slot} once`);
   }
+  // (main alone saves: a branch's entries pushed others out of a full cache and were evicted in minutes themselves)
+  const action = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
+  assert.match(action, /if \[ "\$GITHUB_REF" != refs\/heads\/main \]; then\n\s+echo "pion-cas: not saving on a branch/);
 });

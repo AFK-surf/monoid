@@ -30,8 +30,9 @@
   turn kept only the last run's units in one, while multiple runner images carrying the same clang and headers tore main's
   store apart and left a push's image's units hours behind main's.
 - Jobs that build or test the Pion station keep pionc's CAS and pion.lock's checkouts (`~/.cache/pion/cas`,
-  `~/.cache/pion/git`) through `actions/pion-cas`: restored before the build, saved after it only with its `reserve`
-  seconds left before `JOB_END`, one slot per job (two jobs saving one key keep only the first's), skipped on
+  `~/.cache/pion/git`) through `actions/pion-cas`: restored before the build, saved after it on main alone (the
+  repository's Actions cache is full, and a branch's entries were evicted within minutes) with its `reserve` seconds left
+  before `JOB_END`, one slot per job (two jobs saving one key keep only the first's), skipped on
   self-hosted runners, whose disk keeps it. The full Pion station's real-process closed loop
   (`station/side/pion-station-sessions-host-e2e.test.ts`) is a step of `check-base` (`scripts/check.sh` part station,
   `g3_paths`; `test/g3-gate-plan.test.ts`), not a job of its own.
