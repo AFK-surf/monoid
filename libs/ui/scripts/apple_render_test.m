@@ -121,6 +121,23 @@ static int canvas_as_whole(void) {
 
 int main(void) {
   @autoreleasepool {
+    // Early iOS background wakeup (silent push, prewarm, or launch race before mb_render_init / prepare_gpu finishes):
+    // prepare() creates inflight synchronously, and mb_render_background() guards a NULL semaphore.
+    CHECK(inflight != nil);
+    mb_render_background();
+    CHECK(atomic_load(&render_bg) == 1);
+    mb_render_foreground();
+    CHECK(atomic_load(&render_bg) == 0);
+    {
+      dispatch_semaphore_t saved_inflight = inflight;
+      inflight = nil;
+      mb_render_background();
+      CHECK(atomic_load(&render_bg) == 1);
+      mb_render_foreground();
+      CHECK(atomic_load(&render_bg) == 0);
+      inflight = saved_inflight;
+    }
+
     CAMetalLayer *layer = [CAMetalLayer layer];
     mb_render_init(layer);
     CHECK(mlayer == layer);
