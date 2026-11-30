@@ -497,19 +497,14 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
       match base_codec::json_get(j, "result") {
         Some(v) => PeerAskOutcome::Ok(v)
         None => match base_codec::json_get(j, "ok") {
-          Some(base_codec::Json::Bool(true)) => PeerAskOutcome::Ok(j)
-          Some(base_codec::Json::Bool(false)) => {
-            if allow_legacy_ok_unwrap {
-              PeerAskOutcome::Ok(base_codec::Json::Bool(false))
-            } else {
-              PeerAskOutcome::Ok(j)
-            }
-          }
           Some(v) => {
             if allow_legacy_ok_unwrap {
               PeerAskOutcome::Ok(v)
             } else {
-              PeerAskOutcome::Transport("malformed peer ok reply")
+              match v {
+                base_codec::Json::Bool(_) => PeerAskOutcome::Ok(j)
+                _ => PeerAskOutcome::Transport("malformed peer ok reply")
+              }
             }
           }
           None => PeerAskOutcome::Ok(j)

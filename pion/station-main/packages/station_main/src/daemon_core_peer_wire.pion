@@ -68,6 +68,7 @@ pub struct OutboundTell {
   pub created_at_ms : Int64
   pub max_retry_ms : Int64
   pub on_ask : Option[(PeerAskOutcome) -> Unit]
+  pub strict_outcome : Bool
   pub use_v2_bytes : Bool
   pub has_bytes : Bool
 }
@@ -87,6 +88,7 @@ pub struct ActiveOutbound {
   pub max_retry_ms : Int64
   pub use_v2_bytes : Bool
   pub has_bytes : Bool
+  pub strict_outcome : Bool
   pub mut alpn : String
   pub mut conn_id : Option[Int64]
   pub mut stream_id : Option[Int64]
@@ -179,6 +181,7 @@ pub fn settle_outbound_reply(
   has_on_ask : Bool,
   stream_err : Bool,
   reply_str : String,
+  strict_outcome : Bool = true,
 ) -> (Bool, Option[Int64], Option[PeerAskOutcome]) {
   if stream_err {
     return (true, None, None)
@@ -191,7 +194,7 @@ pub fn settle_outbound_reply(
       }
       return (false, None, Some(outcome))
     }
-    let outcome = parse_peer_ask_outcome(reply_str)
+    let outcome = parse_peer_ask_outcome_inner(reply_str, !strict_outcome)
     match outcome {
       PeerAskOutcome::Ok(_) | PeerAskOutcome::Refused(_) => (false, None, Some(outcome))
       PeerAskOutcome::Transport(_) => {
@@ -270,6 +273,7 @@ pub fn enqueue_outbound_tell(
               created_at_ms: existing.created_at_ms,
               max_retry_ms: existing.max_retry_ms,
               on_ask: None,
+              strict_outcome: false,
               use_v2_bytes: entry.use_v2_bytes,
               has_bytes: entry.has_bytes,
             }

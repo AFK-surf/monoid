@@ -927,6 +927,7 @@ fn DaemonLoop::on_mesh_out_read_done(self : DaemonLoop, owner_id : Int, kind : I
           ob.on_ask is Some(_),
           read_err,
           reply_str,
+          strict_outcome=ob.strict_outcome,
         )
         if !should_retry {
           (hooks.on_outbound_reply)(ctx, ob.method, ob.ref_id, until_opt)

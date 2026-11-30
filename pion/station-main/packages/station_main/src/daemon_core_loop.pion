@@ -895,6 +895,7 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
         max_retry_ms: tell.max_retry_ms,
         use_v2_bytes: tell.use_v2_bytes,
         has_bytes: tell.has_bytes,
+        strict_outcome: tell.strict_outcome,
         alpn: out_alpn,
         conn_id: None,
         stream_id: None,

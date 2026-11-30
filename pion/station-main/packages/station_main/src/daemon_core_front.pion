@@ -805,6 +805,7 @@ fn DaemonLoop::on_front_stream_read_done(self : DaemonLoop, owner_id : Int, kind
                         ob.on_ask is Some(_),
                         stream_failed,
                         reply_str,
+                        strict_outcome=ob.strict_outcome,
                       )
                       if !should_retry {
                         (hooks.on_outbound_reply)(ctx, ob.method, ob.ref_id, until_opt)

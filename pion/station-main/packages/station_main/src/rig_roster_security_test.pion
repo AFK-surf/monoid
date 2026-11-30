@@ -1923,6 +1923,7 @@ test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately witho
     created_at_ms: 1000L,
     max_retry_ms: 5000L,
     on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    strict_outcome: true,
     use_v2_bytes: false,
     has_bytes: false,
   }
@@ -1939,6 +1940,7 @@ test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately witho
     created_at_ms: 1001L,
     max_retry_ms: 5000L,
     on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    strict_outcome: true,
     use_v2_bytes: false,
     has_bytes: false,
   }
@@ -1955,6 +1957,7 @@ test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately witho
     created_at_ms: 1002L,
     max_retry_ms: 5000L,
     on_ask: Some(fn(_o : PeerAskOutcome) -> Unit { () }),
+    strict_outcome: true,
     use_v2_bytes: false,
     has_bytes: false,
   }
@@ -2597,4 +2600,66 @@ test "R9 RED: all 5 Node rig_outbox kinds + unknown kind + malformed/timeout/ref
     if warn_logs[i].contains("unknown_legacy") { saw_unknown_warn = true }
   }
   rsec_assert(saw_unknown_warn, "R9-fifo: unknown kind drop must emit warn log")
+}
+
+test "R10 RED: generic ask_peer_rpc settles legacy {ok:{...}} and {ok:true} via settle_outbound_reply while strict rig_outbox stays Transport" {
+  // 1. parse_peer_ask_reply("{\"ok\":true}") returns Bool(true) (1:1 with merge-base `Some(v) => Ok(v)`)
+  match parse_peer_ask_reply("{\"ok\":true}") {
+    Ok(base_codec::Json::Bool(true)) => ()
+    _ => rsec_assert(false, "R10-2: parse_peer_ask_reply({ok:true}) must return Bool(true)")
+  }
+  // 2. Generic ask_peer_rpc (`strict_outcome=false`) through direct/front shared `settle_outbound_reply`
+  //    delivers `{"ok":{"legacy":true}}` as the inner object and `{"ok":true}` as Bool(true) without retrying.
+  let (retry_legacy, _, out_legacy) = settle_outbound_reply(
+    "describe",
+    true,
+    false,
+    "{\"ok\":{\"legacy\":true}}",
+    strict_outcome=false,
+  )
+  rsec_assert(!retry_legacy, "R10-1: generic ask_peer_rpc must not retry on legacy {ok:{legacy:true}}")
+  match out_legacy {
+    Some(PeerAskOutcome::Ok(v)) => match base_codec::json_get(v, "legacy") {
+      Some(base_codec::Json::Bool(true)) => ()
+      _ => rsec_assert(false, "R10-1: generic ask_peer_rpc must unwrap legacy ok object")
+    }
+    _ => rsec_assert(false, "R10-1: generic ask_peer_rpc must settle Ok for {ok:{legacy:true}}")
+  }
+  let (retry_ok_bool, _, out_ok_bool) = settle_outbound_reply(
+    "describe",
+    true,
+    false,
+    "{\"ok\":true}",
+    strict_outcome=false,
+  )
+  rsec_assert(!retry_ok_bool, "R10-2: generic ask_peer_rpc must not retry on {ok:true}")
+  match out_ok_bool {
+    Some(PeerAskOutcome::Ok(base_codec::Json::Bool(true))) => ()
+    _ => rsec_assert(false, "R10-2: generic ask_peer_rpc must unwrap {ok:true} to Bool(true)")
+  }
+  // 3. Strict `ask_peer_rpc_outcome` / `rig_outbox` (`strict_outcome=true`) still treats `{"ok":{"ok":true}}`
+  //    as Transport (retrying / retaining queue head) and preserves top-level `{"ok":true}` object for Ack.
+  let (retry_strict_bad, _, out_strict_bad) = settle_outbound_reply(
+    "rig.added",
+    true,
+    false,
+    "{\"ok\":{\"ok\":true}}",
+    strict_outcome=true,
+  )
+  rsec_assert(retry_strict_bad && out_strict_bad is None, "R10-3: strict rig_outbox must retry on malformed {ok:{ok:true}}")
+  let (retry_strict_ok, _, out_strict_ok) = settle_outbound_reply(
+    "rig.added",
+    true,
+    false,
+    "{\"ok\":true}",
+    strict_outcome=true,
+  )
+  rsec_assert(!retry_strict_ok, "R10-3: strict rig_outbox must not retry on {ok:true}")
+  match out_strict_ok {
+    Some(o) => match peer_outcome_to_rig_outbox_result("added", o) {
+      RigOutboxSendResult::Ack => ()
+      _ => rsec_assert(false, "R10-3: strict rig_outbox {ok:true} must Ack")
+    }
+    None => rsec_assert(false, "R10-3: strict rig_outbox {ok:true} must settle")
+  }
 }
