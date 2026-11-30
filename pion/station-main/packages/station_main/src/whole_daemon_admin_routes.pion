@@ -248,8 +248,9 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             },
             outbox=outbox_opt,
             ask_outbox_fn=Some(fn(peer : String, ws : String, rpc_req : base_codec::Json, on_done : (RigOutboxSendResult) -> Unit) -> Unit {
+              let kind = rig_outbox_kind_from_req(rpc_req)
               let _ = ctx.ask_peer_rpc_outcome(peer, ws, rpc_req, fn(o : PeerAskOutcome) -> Unit {
-                on_done(peer_outcome_to_rig_outbox_result(o))
+                on_done(peer_outcome_to_rig_outbox_result(kind, o))
               })
             }),
           )

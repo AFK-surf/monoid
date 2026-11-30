@@ -500,7 +500,8 @@ pub fn parse_peer_ask_outcome(reply_str : String) -> PeerAskOutcome {
         Some(v) => PeerAskOutcome::Ok(v)
         None => match base_codec::json_get(j, "ok") {
           Some(base_codec::Json::Bool(true)) => PeerAskOutcome::Ok(j)
-          Some(v) => PeerAskOutcome::Ok(v)
+          Some(base_codec::Json::Bool(false)) => PeerAskOutcome::Ok(j)
+          Some(_) => PeerAskOutcome::Transport("malformed peer ok reply")
           None => PeerAskOutcome::Ok(j)
         }
       }
