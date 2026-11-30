@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { inputsByGit, inputsOf } from "../scripts/native.ts";
 
 // The Pion station's real-process closed loop (G3, station/side/pion-station-sessions-host-e2e.test.ts) as a merge
 // check: scripts/check.sh's part station runs it (pipeline.yml's check-base, in gate.needs) for a change to what it
@@ -45,6 +46,7 @@ const cases: [string, boolean, boolean][] = [
   ["station/native/runner/src/main.rs", true, true],
   ["station/native/mesh/src/lib.rs", true, true],
   ["client/shell/src/lib.rs", true, true],
+  ["libs/mesh-transport/src/lib.rs", true, true],
   ["client/i18n/catalog/en/station.json", true, true],
   // (the binaries' keys do not read the test: they come from the release, published by main)
   ["station/side/pion-station-sessions-host-e2e.test.ts", true, false],
@@ -62,6 +64,21 @@ test("G3 runs for every change to what it runs, and plan builds the binaries a c
     assert.equal(g3(path), runs, `G3 for ${path}`);
     assert.equal(plan(path).station, String(station), `plan's station for ${path}`);
   }
+});
+
+test("G3 runs for a change to any file the binaries it runs are built from (scripts/native.ts's inputs)", () => {
+  // (in one grep: every input file of station-pion, pion-reader, the shell they link, mesh and runner g3_paths leaves
+  // out, or g3_paths_but takes back)
+  const files = [...new Set(["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
+    .flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
+  assert.ok(files.length > 500, `${files.length} input files`);
+  const run = spawnSync("sh", ["-c", '{ grep -vE "$1"; } ; true', "_", g3Paths], { input: `${files.join("\n")}\n`, encoding: "utf8" });
+  const missed = run.stdout.split("\n").filter(Boolean);
+  const taken = spawnSync("sh", ["-c", 'grep -E "$1" || true', "_", g3But], { input: `${files.join("\n")}\n`, encoding: "utf8" })
+    .stdout.split("\n").filter(Boolean);
+  assert.deepEqual(missed, [], "inputs G3 does not run for");
+  assert.deepEqual(taken, [], "inputs g3_paths_but leaves out");
+  for (const file of files.filter((_, i) => i % 50 === 0)) assert.ok(g3(file), file);
 });
 
 test("G3 runs in check-base, in gate.needs, with the binaries this run built and the sessions host on", () => {

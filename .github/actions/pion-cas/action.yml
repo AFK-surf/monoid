@@ -83,7 +83,7 @@ runs:
       env:
         RESERVE: ${{ inputs.reserve }}
       run: |
-        d="$HOME/.cache/pion"
+        d="${HOME:?}/.cache/pion"
         if [ "$GITHUB_REF" != refs/heads/main ]; then
           echo "pion-cas: not saving on a branch (it restores main's)"
           echo "ok=false" >> "$GITHUB_OUTPUT"
@@ -101,7 +101,7 @@ runs:
         if [ -n "$revs" ] && [ -d "$d/git/checkouts" ]; then
           for c in "$d/git/checkouts"/*; do
             [ -d "$c" ] || continue
-            printf '%s\n' "$revs" | grep -qx "$(basename "$c")" && continue
+            printf '%s\n' "$revs" | grep -qxF -- "$(basename "$c")" && continue
             chmod -R u+w "$c" 2>/dev/null || true
             rm -rf "$c"
           done
