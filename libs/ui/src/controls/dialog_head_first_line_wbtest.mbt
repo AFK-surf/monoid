@@ -582,13 +582,9 @@ test "small sheet grabber and modal titles match real iOS 27 geometry and contra
     assert_true(((tx + tw / 2.0) - (sx + sw / 2.0)).abs() <= 1.0, msg="dark=\{dark}: title x centered")
     assert_eq(root_title_mid.round(), 38.0, msg="dark=\{dark}: root sheet title mid \{root_title_mid}pt")
     assert_eq(th.round(), 22.0, msg="dark=\{dark}: sheet title line height \{th}pt")
-    // Root titled sheet has a concentric 44x44pt Liquid Glass close key at (sx + sw - 60, sy + 16)
-    let closes = t.all(Button, label=close_lbl)
-    assert_eq(closes.length(), 1, msg="dark=\{dark}: expected 44pt close button on root sheet")
-    let (cx, cy, cw, ch) = closes[0].rect
-    assert_true((cw - 44.0).abs() <= 0.5 && (ch - 44.0).abs() <= 0.5, msg="dark=\{dark}: close size \{cw}x\{ch}")
-    assert_true((cx - (sx + sw - 60.0)).abs() <= 0.5, msg="dark=\{dark}: close x \{cx} vs \{sx + sw - 60.0}")
-    assert_true((cy - (sy + 16.0)).abs() <= 0.5, msg="dark=\{dark}: close y \{cy} vs \{sy + 16.0}")
+    // Root titled sheet has no `×` (only a stepped sheet, beside its `<`, has one): grabber, a press outside and back close it
+    assert_eq(t.all(Button, label=close_lbl).length(), 0, msg="dark=\{dark}: root sheet must not show close button")
+    assert_eq(t.all(Button, label=back_lbl).length(), 0, msg="dark=\{dark}: root sheet must not show back button")
     // Grabber pill: 58x4pt at y = 6..10pt from sheet top with exact iOS 27 light/dark opacity (25% / 35%)
     let grabbers = t.drawn_rect_corners().filter(fn(r) {
       (r.2 - 58.0).abs() <= 0.5 && (r.3 - 4.0).abs() <= 0.5 && (r.1 - sy - 6.0).abs() <= 0.5
@@ -602,10 +598,10 @@ test "small sheet grabber and modal titles match real iOS 27 geometry and contra
     }
     assert_eq(t.audit(), [], msg="dark=\{dark}: audit")
     assert_eq(t.corner_faults(), [], msg="dark=\{dark}: corners")
-    // Tapping the 44pt close button dismisses the sheet cleanly
-    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    // A press outside the root sheet (on its scrim) dismisses it cleanly
+    t.tap(sx + sw / 2.0, sy / 2.0)
     t.run_for(@ui.move_most_ms)
-    assert_eq(t.all(Dialog, label="全部迁移").length(), 0, msg="dark=\{dark}: close button dismissed sheet")
+    assert_eq(t.all(Dialog, label="全部迁移").length(), 0, msg="dark=\{dark}: press outside dismissed sheet")
   }
   // Restore light mode after the dark loop before running light-mode testers below
   set_dark(None)

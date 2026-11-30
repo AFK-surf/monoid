@@ -1379,9 +1379,9 @@ fn sheet_node(
                     }
                   }
                   // (iOS 27 concentric sheet header: 44pt circular Liquid Glass `<` at top-left (16, 16) when stepped,
-                  // centered 17pt title right under the grabber at y_mid = 38pt, and 44pt circular Liquid Glass `×`
-                  // overlaid at top-right (sw - 60, 16) matching `steps_centred_node` so wrapped titles clear the close
-                  // key without false beside-row squeeze)
+                  // centered 17pt title right under the grabber at y_mid = 38pt, and, only when stepped, 44pt circular
+                  // Liquid Glass `×` overlaid at top-right (sw - 60, 16) matching `steps_centred_node` so wrapped titles
+                  // clear the close key without false beside-row squeeze; a root sheet has neither key)
                   let bar_row = fn(r : @view.View, stepped : Bool) {
                     let has_custom_end = x.nodes.head_end is Some(_)
                     style_node(r, fn() { sheet_bar_row_style(r, stepped, has_custom_end) })
@@ -1407,12 +1407,14 @@ fn sheet_node(
                           f(e)
                         })
                         |> ignore
-                      None =>
+                      // (`×` only beside a `<`: a root sheet closes by its grabber, a press outside and the back)
+                      None if stepped =>
                         r.box(fn(o) {
                           o.over(Is(true), edges=(None, Some(0.0), Some(sheet_step_key_at), None)) |> ignore
                           sheet_close_key_node(o, cancel) |> ignore
                         })
                         |> ignore
+                      None => ()
                     }
                   }
                   // (what heads itself where it says so on a sheet too)
