@@ -158,7 +158,12 @@ for platform in $platforms; do
   fi
 done
 
-build=$(git -C "$root" rev-list --count HEAD)
+if [ -n "${STILLFAIL_BUILD:-}" ]; then
+  case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "release.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; exit 1 ;; esac
+  build=$STILLFAIL_BUILD
+else
+  build=$(git -C "$root" rev-list --count HEAD)
+fi
 releases=${RELEASES-https://app.still.fail/releases}
 # Whether the releases have <name> already: in RELEASE_DIR, or where they are read from.
 released() {

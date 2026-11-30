@@ -57,7 +57,14 @@ summary() { [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$*" >> "$GITHUB_STEP_SUMM
 setenv() { export "$1=$2"; [ -z "${GITHUB_ENV:-}" ] || echo "$1=$2" >> "$GITHUB_ENV"; }
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)
-build_number() { git -C "$REPO" rev-list --count HEAD; }
+build_number() {
+  if [ -n "${STILLFAIL_BUILD:-}" ]; then
+    case "$STILLFAIL_BUILD" in ''|*[!0-9]*|0*) echo "beta.sh: invalid STILLFAIL_BUILD: $STILLFAIL_BUILD" >&2; return 1 ;; esac
+    echo "$STILLFAIL_BUILD"
+  else
+    git -C "$REPO" rev-list --count HEAD
+  fi
+}
 # What the app is made of: its code, what it is built with (mbui, its Android host's Java and resources among it:
 # apps/mbui/android/apk.json; the core and what else of the checkout its bundle takes, scripts/core.sh HBC_TREES; the
 # client's packages, media's, vendor's crates), not their tests, docs, the scripts or CI (a push of those alone is no

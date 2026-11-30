@@ -12,10 +12,11 @@ D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
 cd "$D/.."
 ROOT=$PWD
-OUT=$ROOT/out/core
+OUT=${MBUI_CORE_OUT:-$ROOT/out/core}
 # (Git Bash on Windows: paths as D:/…, which both its shell and Windows' programs take)
 if [ "${OSTYPE:-}" = msys ] || [ "${OSTYPE:-}" = cygwin ]; then
   ROOT=$(cygpath -m "$ROOT")
+  OUT=$(cygpath -m "$OUT")
   SF_SRC=$(cygpath -m "$SF_SRC")
 fi
 CORE_TS=$SF_SRC/client/core-ts
@@ -24,7 +25,7 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$(cd "$TOOLS/.." && pwd)/core-target}
 export CARGO_TARGET_DIR
 # rustup's cargo (it has the iOS/Android targets), before Homebrew's.
 [ -x "$HOME/.cargo/bin/cargo" ] && export PATH=$HOME/.cargo/bin:$PATH
-mkdir -p $OUT
+mkdir -p "$OUT"
 
 # (Windows' Python is `python`)
 PY=$(command -v python3 || command -v python)
@@ -405,8 +406,8 @@ writeFileSync(f, out.code);" $OUT/core-hermes.js) || { echo "hermes: class trans
   if [ -n "$key" ]; then
     local keep="${HBC_CACHE_KEEP:-8}"
     case "$keep" in ''|*[!0-9]*|0*) keep=8 ;; esac
-    mkdir -p "$HBC_CACHE" && cp -p $OUT/core.hbc "$HBC_CACHE/$key.hbc.tmp" && mv "$HBC_CACHE/$key.hbc.tmp" "$HBC_CACHE/$key.hbc"
-    ls -t "$HBC_CACHE"/*.hbc | tail -n +"$((keep + 1))" | xargs rm -f  # the newest N (default 8; CI sets HBC_CACHE_KEEP=3)
+    mkdir -p "$HBC_CACHE" && cp -p "$OUT/core.hbc" "$HBC_CACHE/$key.hbc.$$.tmp" && mv "$HBC_CACHE/$key.hbc.$$.tmp" "$HBC_CACHE/$key.hbc"
+    ls -t "$HBC_CACHE"/*.hbc 2>/dev/null | tail -n +"$((keep + 1))" | xargs rm -f  # the newest N (default 8; CI sets HBC_CACHE_KEEP=3)
   fi
 }
 
