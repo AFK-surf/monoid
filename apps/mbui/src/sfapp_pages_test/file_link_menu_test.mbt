@@ -64,9 +64,9 @@ test "file links: a link to the message's page held with a finger in a wide wind
   t.run_for(@ui.move_most_ms)
   let (x, y, w, h) = t.run_rects("发布节奏")[0]
   t.press_at(x + w / 2.0, y + h / 2.0)
-  t.run_for(700.0)
+  t.run_for(@ui.long_press_ms)
   t.release(x + w / 2.0, y + h / 2.0)
-  t.run_for(1000.0)
+  t.run_for(@sf.presented_rest() - t.time())
   assert_true(t.find(tr("web-main.preview.copyPath")) is Some(_), msg="no menu")
   assert_true(t.find("release.html") is None, msg="the page opened")
 }
