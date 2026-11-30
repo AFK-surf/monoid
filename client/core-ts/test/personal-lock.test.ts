@@ -138,13 +138,16 @@ test("the system's prompt turned down, not shown (the app not in front) or with 
     const c = cloud();
     // (its key read: #unseal)
     const a = device(c, "a");
-    // (its key made, the person asked first: #madeKey's secureAsk; then kept: its secureSet)
-    const b = device(c, "b");
+    // (its key made, the person asked first: #madeKey's secureAsk; then kept: its secureSet; its cloud its own, keeping
+    // none of a's lock, so that it begins one)
+    const b = device(cloud(), "b");
     const k = device(c, "k");
     try {
       await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
       a.host.secureGet = () => Effect.fail(new HostError(said));
       assert.deepEqual(await failed(a, a.lock.signGrant(SUB, body(), "why")), { code: said, message: word });
+      // (its lock read first: none heard of, a lock is begun, personal-lock.ts `#mayBegin`)
+      await b.runner.run(b.lock.refresh(SUB));
       b.host.secureAsk = () => Effect.fail(new HostError(said));
       assert.deepEqual(await failed(b, b.lock.begin(SUB, "why")), { code: said, message: word });
       k.host.secureSet = () => Effect.fail(new HostError(said));
@@ -1238,5 +1241,125 @@ test("a join of the lock told of beside the one pinned, its answer lost on the w
   } finally {
     a.runner.shutdown();
     b.runner.shutdown();
+  }
+});
+
+// Rule 1: one snapshot per read of all the stations, written once, by the latest alone.
+test("a read of all the stations landing after a newer one: nothing of it taken, the one it saw not seen, none still heard", async () => {
+  const lockA = (await (async () => {
+    const a = device(cloud(), "a");
+    try {
+      await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+      return a.lock.entries(SUB);
+    } finally {
+      a.runner.shutdown();
+    }
+  })());
+  const st = heldReads();
+  const p = device(cloud(), "p", st.at);
+  try {
+    const older = p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    const newer = p.runner.fork(p.lock.refresh(SUB));
+    await p.host.time.pass(10);
+    st.answer(1, []);
+    await p.host.time.pass(10);
+    st.answer(0, [lockA]);
+    await p.runner.run(Effect.all([Fiber.join(older), Fiber.join(newer)]));
+    assert.equal(p.lock.standing(SUB), "none", "the lock the older read saw is not taken as seen");
+    assert.equal(p.lock.heardNone(SUB), true, "the newer read's none stands");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+test("a refusal heard (heardFrom) leaves what the last read of all the stations told of", async () => {
+  const { a, b, lockA } = await twoLocks();
+  try {
+    await b.runner.run(b.lock.refresh(SUB));
+    assert.deepEqual(b.lock.elsewhere(SUB), [lockA]);
+    await b.runner.run(b.lock.heardFrom(SUB, [b.lock.entries(SUB)]));
+    assert.deepEqual(b.lock.elsewhere(SUB), [lockA], "still told of");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
+
+// Rule 2: one gate for beginning a lock, asked again after the person was asked.
+test("a read made while the person is asked to begin a lock: refused after the prompt, nothing signed", async () => {
+  const lockA = (await (async () => {
+    const a = device(cloud(), "a");
+    try {
+      await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+      return a.lock.entries(SUB);
+    } finally {
+      a.runner.shutdown();
+    }
+  })());
+  const st = stations();
+  const p = device(cloud(), "p", st);
+  try {
+    await p.runner.run(p.lock.refresh(SUB));
+    assert.equal(p.lock.heardNone(SUB), true);
+    // (as the person answers the prompt, the station takes A and the device reads it)
+    p.host.secureAsk = () => Effect.suspend(() => {
+      st.kept.set(JSON.stringify(lockA[0]), lockA);
+      return Effect.asVoid(Effect.ignore(p.lock.refresh(SUB)));
+    });
+    assert.deepEqual(await failed(p, p.lock.begin(SUB, "why")), UNKNOWN());
+    assert.deepEqual([...st.kept.values()], [lockA], "nothing signed");
+    assert.equal(p.lock.standing(SUB), "outside");
+  } finally {
+    p.runner.shutdown();
+  }
+});
+
+// Rule 3: a join bound to whom it was dialled for: the root joined taken out of what was left behind.
+test("a lock left behind and joined again by a code: taken out of what was left, so a read keeps it pinned", async () => {
+  const { a, b, lockA, lockB } = await twoLocks();
+  try {
+    await b.runner.run(b.lock.forget(SUB, "why"));
+    await b.runner.run(b.lock.joined(SUB, lockB));
+    await b.runner.run(b.lock.refresh(SUB));
+    assert.equal(b.lock.root(SUB), entryHash(lockB[0]!), "B pinned still");
+    assert.equal(b.lock.standing(SUB), "member");
+    assert.deepEqual(b.lock.elsewhere(SUB), [lockA]);
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
+
+// P2: the roots told of are capped fairly: one station's many forged roots do not push out one the others keep too.
+test("one station serving more forged roots than are told of: the root two stations keep is told of still", async () => {
+  const stX = stations();
+  const stY = stations();
+  const p = device(cloud(), "p", both(stX, stY));
+  const a = device(cloud(), "a");
+  try {
+    await p.runner.run(p.lock.signGrant(SUB, body(), "why"));
+    await a.runner.run(a.lock.signGrant(SUB, body(), "why"));
+    const lockA = a.lock.entries(SUB);
+    for (let i = 0; i < 33; i++) {
+      const f = device(cloud(), String.fromCharCode(0x21 + i));
+      try {
+        await f.runner.run(f.lock.signGrant(SUB, body(), "why"));
+        const forged = f.lock.entries(SUB);
+        stX.kept.set(JSON.stringify(forged[0]), forged);
+      } finally {
+        f.runner.shutdown();
+      }
+    }
+    stX.kept.set(JSON.stringify(lockA[0]), lockA);
+    stY.kept.set(JSON.stringify(lockA[0]), lockA);
+    await p.runner.run(p.lock.refresh(SUB));
+    const told = p.lock.elsewhere(SUB) ?? [];
+    assert.equal(told.length, 32, "capped");
+    assert.ok(told.some((c) => entryHash(c[0]!) === entryHash(lockA[0]!)), "A told of");
+    assert.equal(p.lock.standing(SUB), "member");
+  } finally {
+    p.runner.shutdown();
+    a.runner.shutdown();
   }
 });

@@ -6677,3 +6677,27 @@ test("beginBatch begins no genesis where not every station answered keeping none
     a.runner.shutdown();
   }
 });
+
+test("a WAL whose genesis no station took, resumed where not every station answered keeping none: personal_unknown, nothing published", async () => {
+  const cluster = makeStationCluster();
+  const cloud = makeCloud();
+  const a = makeDevice("Mac A", 182, cluster, cloud);
+  try {
+    // Signed while no station answered (the cloud's none, older stations' way): kept as a WAL, taken by none.
+    cluster.setOnline(false);
+    await a.runner.run(Effect.result(a.lock.beginBatch(ALICE, { ws: WS, devices: [], certs: {}, reason: "on" })));
+    const wal = a.lock.tofuWal(ALICE);
+    assert.ok(wal !== null && (wal.stage === "prepared" || wal.stage === "publishing"), JSON.stringify(wal?.stage));
+    assert.equal(cluster.chains.size, 0);
+    // Back, one station not answering: publishing it would begin the lock as a genesis signed now would.
+    cluster.setOnline(true);
+    cluster.setAllAnswered(false);
+    await assert.rejects(
+      a.runner.run(a.lock.beginBatch(ALICE, { ws: WS, devices: [], certs: {}, reason: "on" })),
+      (e: unknown) => e instanceof CoreError && e.code === "personal_unknown",
+    );
+    assert.equal(cluster.chains.size, 0, "nothing published");
+  } finally {
+    a.runner.shutdown();
+  }
+});

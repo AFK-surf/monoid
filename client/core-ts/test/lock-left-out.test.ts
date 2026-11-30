@@ -720,6 +720,8 @@ test("their own lock begun anew on another device: not confirmed, told what happ
   const pl = w.inner.adb.personal();
   w.st.ownUnsaid = true;
   assert.equal(pl.standing("s1"), "none");
+  // (read first, none heard of: no station answering, the cloud keeps none; personal-lock.ts `#mayBegin`)
+  await w.run(pl.refresh("s1"));
   await w.run(pl.begin("s1", "a lock of their own begun here before"));
   assert.equal(pl.standing("s1"), "member");
   w.st.personHeld = false;

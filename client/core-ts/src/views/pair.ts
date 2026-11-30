@@ -928,7 +928,7 @@ export function ownLogFor(inner: Inner, workspaces: readonly string[]): Effect.E
       // station that did not answer holds nobody out of the workspace, as it did not before a move: the lead,
       // 2026-11-14, after the owner refused a wait said in words), else the person asked once in this device's own
       // words, never the approver's (the locks' end to end after #6102: a newcomer's first app was asked 「批准你的新设备」).
-      if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true)))) yield* personal.begin(sub, t("core-misc.personal.reason.open"));
+      if (!(personal.mayBeginQuietly(sub) && (yield* personal.beginQuietly(sub, true)))) yield* personal.begin(sub, t("core-misc.personal.reason.open"), true);
     }
     if (personal.standing(sub) !== "member") return null;
     const log = personal.entries(sub);
@@ -1053,7 +1053,9 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
     const personalApprovers = new Map(ownLocked.filter((sub) => personalSubs.includes(sub)).map((sub) => [personOf(sub), [...new Set(personal.approvers(sub).map((d) => d.id))].filter((id) => id !== base)] as const));
     // (none of their own where this device brings a log of its own to a moved workspace: `admitOf` there, as before)
     y.workspaces = [...workspaces, ...personalApprovers.keys()];
-    y.approvers = new Map([...approvers, ...personalApprovers]);
+    // (a carried member with no log: the devices of theirs that may put this one on the log they begin, `takenFrom`)
+    const carried = joins ? new Map([[personOf(owner!), carriedApprovers(inner, workspaces, owner!)] as const]) : new Map<string, string[]>();
+    y.approvers = new Map([...approvers, ...personalApprovers, ...carried]);
     changed(inner, y);
     // (through the relays of their workspaces too, as `personalBegin` dials: a device of theirs may be reached by those alone)
     const theirRelays = [...inner.workspaces.owned()].filter(([, o]) => personalApprovers.has(personOf(o))).flatMap(([ws]) => inner.cloudSync.workspaceRelays(ws));
@@ -1134,7 +1136,7 @@ function begin(inner: Inner): Effect.Effect<unknown, CoreError> {
         const refresh = () => {
           if (!looking(inner, y)) return;
           const current = waitingIn(inner, base);
-          y.approvers = new Map([...current.approvers, ...personalApprovers]);
+          y.approvers = new Map([...current.approvers, ...personalApprovers, ...carried]);
           changed(inner, y);
           for (const ws of y.workspaces) {
             if (!credentialWorkspaces.has(ws) && !personalApprovers.has(ws)) continue;
@@ -1351,12 +1353,17 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
       results.push(...(yield* tryAll(late)));
     }
     let approved: J | null = null;
+    // (the trusted device that approved it: none where `signedAnyway` found it so)
+    let approvedBy: string | null = null;
     let left = 0;
     let retryError: string | null = null;
     const ends: CoreError[] = [];
     delete y.asking;
     for (const [m, r] of results) {
-      if (r._tag === "Success" && "approved" in r.success) approved = r.success.approved;
+      if (r._tag === "Success" && "approved" in r.success) {
+        approved = r.success.approved;
+        approvedBy = m.id;
+      }
       else if (r._tag === "Success" && "left" in r.success) {
         left = Math.max(left, r.success.left);
         retryError ??= r.success.retryError ?? null;
@@ -1374,7 +1381,7 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
       drop(y);
       y.state = "done";
       y.approvedIn = arr(get(approved, "workspaces")).filter((w): w is string => typeof w === "string");
-      yield* approvedNow(inner, y, y.approvedIn, get(approved, "chains"), get(approved, "vaults"));
+      yield* approvedNow(inner, y, approvedBy, y.approvedIn, get(approved, "chains"), get(approved, "vaults"));
     } else if (checked.some((m) => y.met.get(m.id) === m)) {
       y.state = "wrong";
       y.left = left;
@@ -1426,8 +1433,8 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
     const places = y.workspaces.filter((w) => !isPerson(w));
     // (the roots the trusted devices said, by person: only one that proved it knows the code said any, `tryOne`)
     const roots = new Map<string, Set<string>>();
-    // (only of the people this device asked for: an approver naming another is not taken at its word)
-    for (const m of gone) for (const [sub, root] of Object.entries(m.roots ?? {})) if (y.workspaces.includes(personOf(sub))) roots.set(sub, (roots.get(sub) ?? new Set()).add(root));
+    // (as `approvedNow` takes them: only of a device dialled for that person's lock, `takenFrom`)
+    for (const m of gone) for (const [sub, root] of Object.entries(m.roots ?? {})) if (takenFrom(y, sub, m.id)) roots.set(sub, (roots.get(sub) ?? new Set()).add(root));
     const unheard = gone.length > 0 && (places.length > 0 || roots.size > 0);
     const personal = inner.adb.personal();
     const chains: Record<string, Entry[]> = {};
@@ -1486,17 +1493,38 @@ function signedAnyway(inner: Inner, y: Trying, base: string, results: readonly T
   });
 }
 
+/// Whether a person's own lock (its chain or its root) that the trusted device `by` brought this try is taken: only
+/// from one this try dialled for that person's lock (`y.approvers`: `personalBegin`'s, `begin`'s for their own locks,
+/// and for a carried member the devices of theirs the chain names, `carriedApprovers`). Every device dialled is told
+/// the people it asks for (the hello's `personal.subs`), so that this try asked for them is not enough.
+function takenFrom(y: Trying, sub: string, by: string): boolean {
+  return (y.approvers?.get(personOf(sub)) ?? []).includes(by);
+}
+
+/// Of a carried member with no log (`carriedUnbound`), the devices that may put this one on the log they begin as they
+/// approve it: their own apps as the chain as it moved names them, in each workspace `workspaces` that carries them so.
+function carriedApprovers(inner: Inner, workspaces: readonly string[], sub: string): string[] {
+  const ids = new Set<string>();
+  for (const ws of workspaces) {
+    const h = held(inner, ws);
+    if (!h?.head || !carriedUnbound(inner, ws, sub)) continue;
+    for (const d of fold(h.entries).devices.values()) if (d.sub === sub && d.kind === "app" && d.own !== false) ids.add(d.id);
+  }
+  return [...ids];
+}
+
 /// Approved in `approvedIn` (`chains`: the person's own locks it was put on, as the device that did it brought them):
 /// those locks pinned, and every workspace that lets it in by them read at once, as each it was signed in to is, one
 /// call's wait of the stations for all of them (lock.ts ASKED_MS). A moved workspace's stations that refused it are
 /// asked again (`approvedHere`): put on its person's own lock, it is let in to each workspace of theirs that binds it,
 /// and nothing would tell it so, its page left waiting.
-function approvedNow(inner: Inner, y: Trying, approvedIn: readonly string[], chains: unknown, vaults?: unknown): Effect.Effect<void, CoreError> {
+function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: readonly string[], chains: unknown, vaults?: unknown): Effect.Effect<void, CoreError> {
   return Effect.gen(function* () {
     const personal = inner.adb.personal();
-    // (only the people this device asked for on this try: a person's lock an approver adds unasked is not pinned; a
-    // lock of another genesis left behind only where the person asked to join theirs, `personalBegin`)
-    const subs = new Set(approvedIn.filter((p) => isPerson(p) && y.workspaces.includes(p)).map((p) => p.slice("person:".length)));
+    // (a person's own lock taken only from a device dialled for it, `takenFrom`: `by` none where `signedAnyway` found
+    // them, of such devices alone; the lock pinned before left only where the person asked to join theirs,
+    // `personalBegin`)
+    const subs = new Set(approvedIn.filter((p) => isPerson(p) && (by === null || takenFrom(y, p.slice("person:".length), by))).map((p) => p.slice("person:".length)));
     for (const sub of subs) {
       const chain = arr(get(chains, sub)) as Entry[];
       if (chain.length > 0) yield* personal.joined(sub, chain, y.joins?.includes(sub) === true);
