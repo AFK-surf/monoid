@@ -1088,6 +1088,10 @@ fn quota_absent_slot_node(c : @view.View, mark : () -> String, col_w : () -> Dou
   .shrink(Is(0.0))
   .edge(By(fn() { (1.0, @sf.theme().p.line_strong) }))
   .edge_dashed(Is(true))
+  // (one piece in a page's bones, as the chips beside it are; nothing a screen reader says: the row's chips say what
+  // it has)
+  .bone_whole(Is(true))
+  .hides(Is(true))
   |> ignore
   @sf.words_node(c, fn() { quota_compact_mark_text(mark()) }, fn() { quota_absent_mark }) |> ignore
 }

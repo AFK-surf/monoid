@@ -392,3 +392,33 @@ test "a node's dashed edge round what it holds, reaching its edges: its dashes o
   let held = inst_where(fn(at) { c.inst[at + 2] == 96.0 && c.inst[at + 3] == 40.0 })
   assert_eq((held, rects_sized(96.0, 40.0).length()), (0, 1), msg="of \{c.ninst}")
 }
+
+///|
+test "a node's dashed edge round what it holds, on a ground of its own with corners of its own: its ground whole under the dashes, every dash as wide and in the edge's own colour" {
+  // (a see-through ink: put over the ground, it would come out otherwise)
+  let ink = 0xC1C4C980L
+  let t = Tester::new(fn(_c) {  })
+  set_view_app(fn(root) {
+    root.box(fn(n) {
+      n
+      .offset(Is((20.0, 30.0)))
+      .width(Is(Some(96.0)))
+      .height(Is(Some(40.0)))
+      .radius(Is(6.0))
+      .corners(Is(Some((6.0, 6.0, 6.0, 6.0))))
+      .ground(Is(0xFFFFFFFFL))
+      .edge(Is((1.0, ink)))
+      .edge_dashed(Is(true))
+      |> ignore
+      n.box(fn(k) { k.width(Is(Some(10.0))).height(Is(Some(10.0))).ground(Is(0x2050A0FFL)) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let dashes = t.drawn_shapes()
+  assert_true(dashes.length() > 0, msg="no dashes")
+  assert_true(dashes.iter().all(fn(b) { b.4 == 0.5 && b.5 == ink }), msg="\{Repr(dashes)}")
+  // (its ground one rect, no band of it left clear for a ring)
+  let grounds = rects_sized(96.0, 40.0)
+  assert_eq(grounds.map(fn(r) { r[2] }), [0.0], msg="\{Repr(grounds)}")
+}

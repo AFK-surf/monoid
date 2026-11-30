@@ -2738,15 +2738,29 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         stretch_painted[c.id] = ov
       }
     }
+    // (an instance taken out from before a lens's header: the header one back with it, as view_ring_take moves what it
+    // heads)
+    let lens_back = fn(k : Int) {
+      for j in 0..<lens_open.length() {
+        let (lid, hdr) = lens_open[j]
+        if hdr > k {
+          lens_open[j] = (lid, hdr - 1)
+        }
+      }
+    }
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
       let (held, by) = self.view_ring_take(outer_ring_at)
       rings.push((c.id, held, by))
+      lens_back(outer_ring_at)
     }
     // (each of its edge's instances, from the first: a dashed edge's dashes, each taken where the one before it was)
-    for _ in 0..<view_ring_n(c.id) {
-      if ring_at >= 0 && ring_at < self.ninst {
-        let (held, by) = self.view_ring_take(ring_at)
-        rings.push((c.id, held, by))
+    if ring_at >= 0 {
+      for _ in 0..<view_ring_n(c.id) {
+        if ring_at < self.ninst {
+          let (held, by) = self.view_ring_take(ring_at)
+          rings.push((c.id, held, by))
+          lens_back(ring_at)
+        }
       }
     }
     match nav_veil {
@@ -3619,23 +3633,31 @@ fn Ctx::view_made(self : Ctx, tree : @view.Tree, c : @view.Content, edge_after? 
   let mut ring_n = 0
   // (a clear edge too, as a border of no colour: its band left clear, its ring drawn with no colour)
   if ew > 0.0 && edge_after {
+    // (dashed, as an old view's box's `dashed` border over what it holds is (scene.mbt's line_over): its ground whole
+    // under its dashes, their gaps showing it, and they in their own colour; each band of them its own instance, all
+    // held till what it holds is drawn)
+    let dashed = edged && tree.edge_dashed_of(c.id)
     if (ground_c & 0xFFL) != 0L {
-      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, ew, 0L, 1.0)
+      self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, ground_c, if dashed { 0.0 } else { ew }, 0L, 1.0)
       notched()
       each()
     }
     ring_at = self.ninst - start
-    // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
-    let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
-    if edged && tree.edge_dashed_of(c.id) {
-      // (dashed, as an old view's box's `dashed` border over what it holds is (scene.mbt's line_over): its dashes,
-      // each band of them its own instance, all held till what it holds is drawn)
-      self.emit_dashes(0.0, 0.0, c.w, c.h, c.radius, ew, ec, 1.0)
+    if dashed {
+      // (one radius for all its dashes: the largest of its corners', as scene.mbt's line_over draws them round a ground
+      // with corners of its own; never each() on them, whose last slot it would take for a corner)
+      let r = match c.corners {
+        Some((tl, tr, br, bl)) => dmax(dmax(tl, tr), dmax(br, bl))
+        None => c.radius
+      }
+      self.emit_dashes(0.0, 0.0, c.w, c.h, r, ew, ec, 1.0)
     } else {
+      // (as it shows over its own ground, whatever is under it: one colour all along it, as border_over's)
+      let ec = if (ground_c & 0xFFL) != 0L { over(ground_c, ec) } else { ec }
       self.emit_rect(0.0, 0.0, c.w, c.h, c.radius, 0L, ew, ec, 1.0)
       notched()
+      each()
     }
-    each()
     ring_n = self.ninst - start - ring_at
     if ring_n <= 0 {
       ring_at = -1
