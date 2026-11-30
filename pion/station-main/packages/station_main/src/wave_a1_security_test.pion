@@ -665,10 +665,10 @@ test "wave_a1_p2_1_personal_chain_eviction_uses_real_now_secs" {
   let _ = cloud.take_lock([ws_gen, ws_moved], Some(now_s))
   cloud.set_person_chains([(h0, [g0]), (h1, [g1]), (h2, [g2]), (h3, [g3]), (h4, [g4])])
 
-  // Upsert 6th root `h5` passing real `now_secs`: `h0` (needed by moved ws) MUST survive eviction, while `h1` is evicted!
+  // Post-#9530: `upsert_and_save_person_chain` never evicts kept person chains (cap is enforced on ingress via `person_full`).
   test_wd_assert(upsert_and_save_person_chain(cloud, h5, [g5], now_secs=now_s.to_int64()) is Ok(_), "upsert h5")
   test_wd_assert(find_kept_person_chain(cloud, h0) is Some(_), "moved-workspace needed root h0 MUST NOT be evicted")
-  test_wd_assert(find_kept_person_chain(cloud, h1) is None, "oldest unneeded root h1 should be evicted")
+  test_wd_assert(find_kept_person_chain(cloud, h1) is Some(_), "kept root h1 MUST NOT be evicted post-#9530")
   test_wd_assert(find_kept_person_chain(cloud, h5) is Some(_), "new root h5 must be kept")
 }
 
