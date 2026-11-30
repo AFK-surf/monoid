@@ -1376,9 +1376,12 @@ fn list_waiting_node(
     },
     error=fn() { read().1.unwrap_or("") },
     note=fn() {
+      // Suppress the skeleton breathing cycle while the whole page is hidden behind the first-page splash so
+      // `waiting_node` does not tick 120 hidden skeleton nodes every frame during cold-start loading.
+      let hidden = @sfbase.first_page_waits.get()
       match note() {
-        Some(nt) => { reading: nt.reading, text: nt.text.unwrap_or(@sf.t("common.reading")), failing: nt.failing }
-        None => { reading: true, text: @sf.t("common.reading"), failing: [] }
+        Some(nt) => { reading: !hidden && nt.reading, text: nt.text.unwrap_or(@sf.t("common.reading")), failing: nt.failing }
+        None => { reading: !hidden, text: @sf.t("common.reading"), failing: [] }
       }
     },
   )

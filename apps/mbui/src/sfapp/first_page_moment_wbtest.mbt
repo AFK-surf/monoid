@@ -860,5 +860,83 @@ test "D5: whole-icon t=0 gather + geometric scale-up (never loops) into seamless
       0,
       msg="hollow-eye exit must return 0 shapes at lp=1.0",
     )
+    assert_eq(
+      splash_hollow_eye_bg_rects(vw, vh, start_scale, 1.0, 0x141517FFL).length(),
+      0,
+      msg="hollow-eye exit must return 0 bg rects at lp=1.0",
+    )
+    assert_eq(
+      splash_hollow_eye_cheek_rects(vw, vh, start_scale, 1.0, "stillfail_mark_dark", true).length(),
+      0,
+      msg="hollow-eye exit must return 0 cheek rects at lp=1.0",
+    )
   }
+}
+
+///|
+test "D5: Android cold-start loading and exit stay locked at full display refresh rate with SDF frame-0 mark and bounded exit instances" {
+  // Custom 120Hz frame stepping test: return early under rate sweeps (`libs/ui/src/ui/AGENTS.md`).
+  if @ui.test_at_a_rate() {
+    return
+  }
+  new_run()
+  let accounts = @signals.signal(false, same=fn(a, b) { a == b })
+  let workspaces_ready = @signals.signal(false, same=fn(a, b) { a == b })
+  let chats_ready = @signals.signal(false, same=fn(a, b) { a == b })
+  let base = fixture("home")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "accounts" && !accounts.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      if (name == "workspaces" || name == "prefs") && !workspaces_ready.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      if (name == "chats" || name == "workspaceMarks" || name == "doing" || name == "lock" || name == "changelog") &&
+        !chats_ready.get() {
+        return { value: None, error: None, version: 0 }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  let t0 = t.time()
+  let dt = 1000.0 / 120.0
+  // Frame 0 uses pure SDF rects (zero path shapes, zero synchronous MB_PROG_PATH compile stall).
+  assert_eq(t.drawn_shapes().length(), 0, msg="Android frame-0 mark must use SDF rects, not path shapes")
+  assert_true(t.frame_perf().insts <= 10, msg="Android frame-0 insts must stay tiny: \{t.frame_perf().insts}")
+  let made0 = @ui.view_painted().made
+  // Starting phase (0..200ms): 0 paced frames, 0 paint rebuilds on pure Place-only scale.
+  for i in 1..<=24 {
+    t.frame_at(t0 + i.to_double() * dt)
+    assert_eq(t.frames_paced(), 0.0, msg="launch_intro Starting frame \{i} must not be throttled")
+  }
+  assert_eq(@ui.view_painted().made, made0, msg="launch_intro scale must not dirty Paint during Starting")
+  // Reading -> Stacked wait phase: 0 paced frames while loading animation runs.
+  accounts.set(true)
+  t.frame_at(t0 + 25.0 * dt)
+  workspaces_ready.set(true)
+  t.frame_at(t0 + 26.0 * dt)
+  for i in 27..<=110 {
+    t.frame_at(t0 + i.to_double() * dt)
+    assert_eq(t.frames_paced(), 0.0, msg="launch_intro Stacked frame \{i} must not be throttled")
+  }
+  // Exit phase: 0 paced frames and bounded instance overhead over resting Home.
+  chats_ready.set(true)
+  t.frame_at(t0 + 111.0 * dt)
+  let mut max_exit_insts = t.frame_perf().insts
+  for i in 112..<=145 {
+    t.frame_at(t0 + i.to_double() * dt)
+    assert_eq(t.frames_paced(), 0.0, msg="splash exit frame \{i} must not be throttled")
+    let insts = t.frame_perf().insts
+    if insts > max_exit_insts {
+      max_exit_insts = insts
+    }
+  }
+  let rest_insts = t.frame_perf().insts
+  assert_true(
+    max_exit_insts - rest_insts <= 250,
+    msg="hollow-eye exit overhead must stay <=250 insts over resting Home: max=\{max_exit_insts}, rest=\{rest_insts}",
+  )
 }
