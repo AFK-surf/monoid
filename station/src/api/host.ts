@@ -166,6 +166,30 @@ export class Host {
   attachWorkloadStore(db: DatabaseSync | null, onFlush?: () => void): void {
     this.workloadDb = db;
     this.onWorkloadFlush = onFlush ?? null;
+    if (db !== null && db.isOpen && !this.workload.hasBaseline(wall.now())) {
+      void this.seedWorkloadBaseline();
+    }
+  }
+
+  private async seedWorkloadBaseline(): Promise<void> {
+    try {
+      const at = wall.now();
+      if (!this.workload.hasCpuBaseline(at)) {
+        const ticks = await platform.host.cpuTicks();
+        if (ticks !== null) {
+          const tickAt = wall.now();
+          const n = process.env.STILLFAIL_TEST_HOST === "1" ? 4 : availableParallelism();
+          this.cpu.note(tickAt, ticks);
+          const recent = this.cpu.busy(tickAt, ticks);
+          this.workload.noteCpu(tickAt, ticks, recent?.busy ?? null, n);
+        }
+      }
+      if (this.workload.needsMemorySample(at, false)) {
+        await this.sampleMemoryAt(at);
+      }
+    } catch {
+      // Never block startup on host telemetry seeding.
+    }
   }
 
   private async sampleMemoryAt(at: number): Promise<void> {
@@ -183,18 +207,24 @@ export class Host {
     this.memSampling ??= platform.host.sample().then((sample) => {
       const m = sample?.memory;
       if (m && m.known !== false && typeof m.usedBytes === "number" && typeof m.totalBytes === "number" && m.totalBytes > 0 && m.usedBytes >= 0) {
-        this.workload.noteMemory(wall.now(), m.usedBytes, m.totalBytes);
+        const sampleAt = this.workload.hasMemoryBaseline() ? wall.now() : Math.min(at, wall.now());
+        this.workload.noteMemory(sampleAt, m.usedBytes, m.totalBytes);
       }
     }, () => {}).finally(() => { this.memSampling = null; });
     await this.memSampling;
   }
 
   private recordWorkloadBeat(at: number, ticks: Ticks | null): void {
-    const db = this.workloadDb;
-    if (db === null || !db.isOpen) return;
     const n = process.env.STILLFAIL_TEST_HOST === "1" ? 4 : availableParallelism();
     const recent = this.cpu.busy(at, ticks);
     this.workload.noteCpu(at, ticks, recent?.busy ?? null, n);
+    const db = this.workloadDb;
+    if (db === null || !db.isOpen) {
+      if (this.workload.needsMemorySample(at, false)) {
+        void this.sampleMemoryAt(at);
+      }
+      return;
+    }
     let active = false;
     try { active = hasActiveWorkload(db); } catch { return; }
     const flushIfDue = (nowAt: number) => {

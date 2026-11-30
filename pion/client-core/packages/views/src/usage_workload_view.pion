@@ -142,27 +142,33 @@ pub fn workload_window(
   }
 }
 
-/// Nice chart Y-axis top matching `client/core-ts/src/views/scale.ts` (`1, 2, 5 × 10^k`).
+/// Nice chart Y-axis top matching `client/core-ts/src/views/scale.ts` (`1, 2, 2.5, 5, 10 × 10^k` for `rough = max / 3`).
 fn uw_scale_top(max_val : Double) -> Double {
-  if max_val <= 0.0 {
+  if max_val <= 0.0 || max_val != max_val {
     return 0.0
   }
-  let mut unit = 1.0
-  while unit * 10.0 <= max_val {
-    unit = unit * 10.0
+  let rough = max_val / 3.0
+  let mut mag = 1.0
+  while mag * 10.0 <= rough {
+    mag = mag * 10.0
   }
-  while unit > max_val && unit > 0.001 {
-    unit = unit / 10.0
+  while mag > rough && mag > 1.0e-9 {
+    mag = mag / 10.0
   }
-  if unit >= max_val {
-    unit
-  } else if 2.0 * unit >= max_val {
-    2.0 * unit
-  } else if 5.0 * unit >= max_val {
-    5.0 * unit
+  let step = if 1.0 * mag >= rough {
+    1.0 * mag
+  } else if 2.0 * mag >= rough {
+    2.0 * mag
+  } else if 2.5 * mag >= rough {
+    2.5 * mag
+  } else if 5.0 * mag >= rough {
+    5.0 * mag
   } else {
-    10.0 * unit
+    10.0 * mag
   }
+  let steps = (max_val / step - 1.0e-9).ceil()
+  let raw = steps * step
+  ((raw * 1000000.0 + 0.5).floor()) / 1000000.0
 }
 
 fn uw_trim_decimal(n : Double) -> String {
@@ -194,6 +200,10 @@ fn uw_format_cores(milli : Double, exact_int : Bool, lang : String) -> String {
   }
   if lang == "en" {
     if n_str == "1" { "1 core" } else { n_str + " cores" }
+  } else if lang == "ja" {
+    n_str + " コア"
+  } else if lang == "ko" {
+    n_str + "코어"
   } else {
     n_str + " 核"
   }
@@ -229,10 +239,8 @@ struct UwBucketIn {
   total_peak : Int64
   cpu_milli : Option[Int64]
   cpu_peak_milli : Option[Int64]
-  cpu_complete : Bool
   mem_kib : Option[Int64]
   mem_peak_kib : Option[Int64]
-  mem_complete : Bool
 }
 
 struct UwStationParsed {
@@ -329,10 +337,8 @@ fn uw_parse_station_doc(
       total_peak: tp,
       cpu_milli: cpu_avg,
       cpu_peak_milli: cpu_pk,
-      cpu_complete: j_bool(rb, "cpuComplete"),
       mem_kib: mem_avg,
       mem_peak_kib: mem_pk,
-      mem_complete: j_bool(rb, "memComplete"),
     })
     if tp > max_total_peak {
       max_total_peak = tp
@@ -444,7 +450,6 @@ pub fn project_usage_workload(
   }
   let is_single = single_idx >= 0
   let active_parsed : Array[UwStationParsed] = if is_single { [parsed[single_idx]] } else { parsed }
-  let expected_count = active_parsed.length()
   let reported_active : Array[UwStationParsed] = []
   let mut reading = false
   for i in 0..<active_parsed.length() {
@@ -457,17 +462,72 @@ pub fn project_usage_workload(
   }
 
   let is_en = lang == "en"
+  let is_tw = lang == "zh-TW"
+  let is_ja = lang == "ja"
+  let is_ko = lang == "ko"
   let today_str = uw_local_day_str(now_ms, utc_offset_min)
-  let today_word = if is_en { "Today" } else { "今天" }
-  let busiest_word = if win.day_picked {
-    if is_en { "Busiest 15m" } else { "最忙 15 分钟" }
-  } else if win.days == 30 {
-    if is_en { "Busiest 6h" } else { "最忙 6 小时" }
+  let today_word = if is_en {
+    "Today"
+  } else if is_ja {
+    "今日"
+  } else if is_ko {
+    "오늘"
   } else {
-    if is_en { "Busiest 2h" } else { "最忙 2 小时" }
+    "今天"
   }
-  let avg_word = if is_en { "Avg" } else { "均值" }
-  let peak_word = if is_en { "Peak" } else { "峰值" }
+  let busiest_word = if win.day_picked {
+    if is_en {
+      "Busiest 15m"
+    } else if is_tw {
+      "最忙 15 分鐘"
+    } else if is_ja {
+      "最大負荷の 15分"
+    } else if is_ko {
+      "가장 바쁜 15분"
+    } else {
+      "最忙 15 分钟"
+    }
+  } else if win.days == 30 {
+    if is_en {
+      "Busiest 6h"
+    } else if is_tw {
+      "最忙 6 小時"
+    } else if is_ja {
+      "最大負荷の 6時間"
+    } else if is_ko {
+      "가장 바쁜 6시간"
+    } else {
+      "最忙 6 小时"
+    }
+  } else {
+    if is_en {
+      "Busiest 2h"
+    } else if is_tw {
+      "最忙 2 小時"
+    } else if is_ja {
+      "最大負荷の 2時間"
+    } else if is_ko {
+      "가장 바쁜 2시간"
+    } else {
+      "最忙 2 小时"
+    }
+  }
+  let avg_word = if is_en {
+    "Avg"
+  } else if is_ko {
+    "평균"
+  } else {
+    "平均"
+  }
+  let peak_word = if is_en {
+    "Peak"
+  } else if is_ja {
+    "ピーク"
+  } else if is_ko {
+    "최대"
+  } else {
+    "峰值"
+  }
 
   let grid : Array[(Int64, Int64)] = []
   let step_i64 = win.step_ms.to_int64()
@@ -599,12 +659,16 @@ pub fn project_usage_workload(
         let sp = parsed[single_idx]
         match sp.by_at.get(g_at) {
           None => {
-            single_peak_opt = Some(0L)
+            if sp.reported {
+              single_peak_opt = Some(0L)
+            }
           }
           Some(sb) => {
-            single_peak_opt = Some(sb.total_peak)
-            if sb.total_peak > max_single_conc_peak { max_single_conc_peak = sb.total_peak }
-            if sb.total_peak > 0L { any_activity = true }
+            if sp.reported {
+              single_peak_opt = Some(sb.total_peak)
+              if sb.total_peak > max_single_conc_peak { max_single_conc_peak = sb.total_peak }
+              if sb.total_peak > 0L { any_activity = true }
+            }
             match sb.cpu_milli {
               Some(cm) => {
                 let cpk = match sb.cpu_peak_milli { Some(v) => v; None => cm }
@@ -639,83 +703,76 @@ pub fn project_usage_workload(
             }
           }
         }
-      } else if expected_count > 0 && reported_active.length() == expected_count {
-        let is_live_bucket = g_end > now_ms
-        let mut live_aligned = true
-        if is_live_bucket {
-          let mut min_ao : Int64 = 9000000000000000000L
-          let mut max_ao : Int64 = -9000000000000000000L
+      } else {
+        let mut pending_live_rollover = false
+        if g_end > now_ms && now_ms - g_at < 30000L {
           for si in 0..<reported_active.length() {
-            match reported_active[si].as_of {
-              Some(ao) => {
-                if ao - g_at < 15000L {
-                  live_aligned = false
-                } else {
-                  if ao < min_ao { min_ao = ao }
-                  if ao > max_ao { max_ao = ao }
+            let p = reported_active[si]
+            if p.online {
+              match (p.host_since, p.as_of) {
+                (Some(hs), Some(ao)) => {
+                  if hs < g_end && ao <= g_at && g_at - ao <= 1200000L {
+                    pending_live_rollover = true
+                    break
+                  }
                 }
-              }
-              None => live_aligned = false
-            }
-          }
-          if live_aligned && (max_ao - min_ao > 60000L || now_ms - min_ao > 90000L) {
-            live_aligned = false
-          }
-        }
-        let mut all_cpu_ok = true
-        let mut sum_cpu : Int64 = 0L
-        let mut all_mem_ok = true
-        let mut sum_mem : Int64 = 0L
-        for si in 0..<reported_active.length() {
-          let p = reported_active[si]
-          let covered = if is_live_bucket {
-            live_aligned
-          } else {
-            match p.as_of { Some(ao) => g_end <= ao; None => true }
-          }
-          match p.by_at.get(g_at) {
-            None => {
-              all_cpu_ok = false
-              all_mem_ok = false
-            }
-            Some(pb) => {
-              if !covered || !pb.cpu_complete {
-                all_cpu_ok = false
-              } else {
-                match pb.cpu_milli {
-                  Some(cm) => sum_cpu += cm
-                  None => all_cpu_ok = false
-                }
-              }
-              if !covered || !pb.mem_complete {
-                all_mem_ok = false
-              } else {
-                match pb.mem_kib {
-                  Some(mk) => sum_mem += mk
-                  None => all_mem_ok = false
-                }
+                _ => ()
               }
             }
           }
         }
-        if all_cpu_ok {
-          cpu_opt = Some(sum_cpu)
-          any_cpu = true
-          any_activity = true
-          if sum_cpu > max_cpu_milli { max_cpu_milli = sum_cpu }
-          if dur_ms > 0.0 {
-            cpu_weighted_sum += sum_cpu.to_double() * dur_ms
-            cpu_weight_ms += dur_ms
+        if !pending_live_rollover {
+          let mut any_bucket_cpu = false
+          let mut sum_cpu : Int64 = 0L
+          let mut any_bucket_mem = false
+          let mut sum_mem : Int64 = 0L
+          for si in 0..<reported_active.length() {
+            let p = reported_active[si]
+            let skip_stale = match p.as_of {
+              Some(ao) => g_at >= ao
+              None => false
+            }
+            if !skip_stale {
+              match p.by_at.get(g_at) {
+                Some(pb) => {
+                  match pb.cpu_milli {
+                    Some(cm) => {
+                      sum_cpu += cm
+                      any_bucket_cpu = true
+                    }
+                    None => ()
+                  }
+                  match pb.mem_kib {
+                    Some(mk) => {
+                      sum_mem += mk
+                      any_bucket_mem = true
+                    }
+                    None => ()
+                  }
+                }
+                None => ()
+              }
+            }
           }
-        }
-        if all_mem_ok {
-          mem_opt = Some(sum_mem)
-          any_mem = true
-          any_activity = true
-          if sum_mem > max_mem_kib { max_mem_kib = sum_mem }
-          if dur_ms > 0.0 {
-            mem_weighted_sum += sum_mem.to_double() * dur_ms
-            mem_weight_ms += dur_ms
+          if any_bucket_cpu {
+            cpu_opt = Some(sum_cpu)
+            any_cpu = true
+            any_activity = true
+            if sum_cpu > max_cpu_milli { max_cpu_milli = sum_cpu }
+            if dur_ms > 0.0 {
+              cpu_weighted_sum += sum_cpu.to_double() * dur_ms
+              cpu_weight_ms += dur_ms
+            }
+          }
+          if any_bucket_mem {
+            mem_opt = Some(sum_mem)
+            any_mem = true
+            any_activity = true
+            if sum_mem > max_mem_kib { max_mem_kib = sum_mem }
+            if dur_ms > 0.0 {
+              mem_weighted_sum += sum_mem.to_double() * dur_ms
+              mem_weight_ms += dur_ms
+            }
           }
         }
       }
@@ -750,8 +807,19 @@ pub fn project_usage_workload(
   let conc_units = if conc_scale_max > 1000.0 { conc_scale_max / 1000.0 } else { 1.0 }
   let conc_top = uw_scale_top(conc_units) * 1000.0
   let conc_avg = if conc_weight_ms > 0.0 { conc_weighted_sum / conc_weight_ms } else { 0.0 }
+  let conc_title = if is_en {
+    "Concurrent work"
+  } else if is_tw {
+    "並行任務"
+  } else if is_ja {
+    "並列タスク"
+  } else if is_ko {
+    "동시 작업"
+  } else {
+    "并行任务"
+  }
   let conc_summary = base_codec::json_obj([
-    ("title", base_codec::json_str(if is_en { "Concurrent work" } else { "并行任务" })),
+    ("title", base_codec::json_str(conc_title)),
     ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
     ("peakValue", base_codec::json_str(
       if conc_empty {
@@ -797,8 +865,19 @@ pub fn project_usage_workload(
   let cpu_cores_in = if cpu_target_milli > 1000.0 { cpu_target_milli / 1000.0 } else { 1.0 }
   let cpu_top = uw_scale_top(cpu_cores_in) * 1000.0
   let cpu_avg = if cpu_weight_ms > 0.0 { cpu_weighted_sum / cpu_weight_ms } else { 0.0 }
+  let cpu_title = if is_en {
+    "Machine CPU"
+  } else if is_tw {
+    "整機 CPU"
+  } else if is_ja {
+    "マシン CPU"
+  } else if is_ko {
+    "기기 CPU"
+  } else {
+    "整机 CPU"
+  }
   let cpu_fields : Array[(String, base_codec::Json)] = [
-    ("title", base_codec::json_str(if is_en { "Machine CPU" } else { "整机 CPU" })),
+    ("title", base_codec::json_str(cpu_title)),
     ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
     ("peakValue", base_codec::json_str(
       if !any_cpu {
@@ -852,8 +931,19 @@ pub fn project_usage_workload(
   let mem_gib_in = if mem_target_kib > 1024.0 * 1024.0 { mem_target_kib / (1024.0 * 1024.0) } else { 1.0 }
   let mem_top = uw_scale_top(mem_gib_in) * 1024.0 * 1024.0
   let mem_avg = if mem_weight_ms > 0.0 { mem_weighted_sum / mem_weight_ms } else { 0.0 }
+  let mem_title = if is_en {
+    "Machine memory"
+  } else if is_tw {
+    "整機記憶體"
+  } else if is_ja {
+    "マシンメモリ"
+  } else if is_ko {
+    "기기 메모리"
+  } else {
+    "整机内存"
+  }
   let mem_fields : Array[(String, base_codec::Json)] = [
-    ("title", base_codec::json_str(if is_en { "Machine memory" } else { "整机内存" })),
+    ("title", base_codec::json_str(mem_title)),
     ("peakLabel", base_codec::json_str(if is_single { peak_word } else { busiest_word })),
     ("peakValue", base_codec::json_str(
       if !any_mem {
@@ -985,53 +1075,75 @@ pub fn project_usage_workload(
   let mut total_reported = 0
   for i in 0..<parsed.length() {
     let p = parsed[i]
+    let fresh_window = if p.online { 1200000L } else { 120000L }
     let fresh = match p.as_of {
-      Some(ao) => ao >= eff_win_end - 120000L
+      Some(ao) => ao >= eff_win_end - fresh_window
       None => true
     }
     if p.reported && fresh { total_reported += 1 }
   }
   if !is_single && parsed.length() > 1 && total_reported < parsed.length() {
+    let n_s = total_reported.to_string()
+    let m_s = parsed.length().to_string()
     let rep_s = if is_en {
-      total_reported.to_string() + "/" + parsed.length().to_string() + " stations reported"
+      n_s + "/" + m_s + " stations reported"
+    } else if is_tw {
+      n_s + "/" + m_s + " 台裝置有紀錄"
+    } else if is_ja {
+      n_s + "/" + m_s + " 台の station に記録あり"
+    } else if is_ko {
+      "station " + n_s + "/" + m_s + "대 기록됨"
     } else {
-      total_reported.to_string() + "/" + parsed.length().to_string() + " 台设备有记录"
+      n_s + "/" + m_s + " 台设备有记录"
     }
     notes_out.push(base_codec::json_str(rep_s))
   }
   let mut standing_total : Int64 = 0L
-  let mut host_since_max : Option[Int64] = None
+  let mut host_since_min : Option[Int64] = None
   for i in 0..<reported_active.length() {
     let p = reported_active[i]
     standing_total += p.standing_count
     match p.host_since {
-      Some(hs) => match host_since_max {
-        Some(prev) => if hs > prev { host_since_max = Some(hs) }
-        None => host_since_max = Some(hs)
+      Some(hs) => match host_since_min {
+        Some(prev) => if hs < prev { host_since_min = Some(hs) }
+        None => host_since_min = Some(hs)
       }
       None => ()
     }
   }
   if standing_total > 0L {
+    let st_n = standing_total.to_string()
     let st_s = if is_en {
       if standing_total == 1L {
-        "Excludes 1 standing service or watch"
+        "Excludes 1 standing watch/service"
       } else {
-        "Excludes " + standing_total.to_string() + " standing services and watches"
+        "Excludes " + st_n + " standing watches/services"
       }
+    } else if is_tw {
+      "不含 " + st_n + " 個常駐監控/服務"
+    } else if is_ja {
+      "常駐監視・サービス " + st_n + " 件を除く"
+    } else if is_ko {
+      "상주 감시/서비스 " + st_n + "개 제외"
     } else {
-      "不含 " + standing_total.to_string() + " 个常驻服务/巡检"
+      "不含 " + st_n + " 个常驻监控/服务"
     }
     notes_out.push(base_codec::json_str(st_s))
   }
-  match host_since_max {
+  match host_since_min {
     Some(hs) => if hs > win.from_ms {
       let (_, m, d, _, _, _) = local_parts(hs, utc_offset_min)
       let md_s = format_month_day(m, d, lang)
       let hs_s = if is_en {
-        "Machine CPU and memory recorded since " + md_s
+        "Machine resources recorded since " + md_s
+      } else if is_tw {
+        "整機資源自 " + md_s + " 起記錄"
+      } else if is_ja {
+        "マシンリソースは " + md_s + " から記録"
+      } else if is_ko {
+        md_s + "부터 기기 리소스 기록됨"
       } else {
-        "整机 CPU 与内存自 " + md_s + " 起有记录"
+        "整机资源自 " + md_s + " 起记录"
       }
       notes_out.push(base_codec::json_str(hs_s))
     }
@@ -1039,26 +1151,65 @@ pub fn project_usage_workload(
   }
   notes_out.push(base_codec::json_str(
     if is_en {
-      "CPU and memory reflect whole-machine usage, including non-still.fail processes"
+      "Concurrency reconstructed from retained records; CPU and memory are whole-machine readings"
+    } else if is_tw {
+      "並行數依留存工作階段與任務紀錄還原，CPU 與記憶體為裝置整機讀數"
+    } else if is_ja {
+      "並列数は保持されたセッションとタスク記録から算出。CPU とメモリはマシン全体の計測値です"
+    } else if is_ko {
+      "동시 작업 수는 보관된 세션 및 작업 기록을 바탕으로 재구성되며, CPU 및 메모리는 기기 전체 측정값입니다"
     } else {
-      "CPU 与内存为设备整机负载，含非 still.fail 进程"
+      "并行数按留存会话与任务记录还原，CPU 与内存为设备整机读数"
     }
   ))
 
+  let card_title = if is_en {
+    "Concurrency & machine resources"
+  } else if is_tw {
+    "並行與整機資源"
+  } else if is_ja {
+    "並列処理とマシンリソース"
+  } else if is_ko {
+    "동시 작업 및 기기 리소스"
+  } else {
+    "并行与整机资源"
+  }
+  let jobs_label = if is_en {
+    "Background jobs"
+  } else if is_tw {
+    "背景任務"
+  } else if is_ja {
+    "バックグラウンドジョブ"
+  } else if is_ko {
+    "백그라운드 작업"
+  } else {
+    "后台任务"
+  }
+  let tasks_label = if is_en {
+    "Cross-station tasks"
+  } else if is_tw {
+    "跨站任務"
+  } else if is_ja {
+    "Station 間タスク"
+  } else if is_ko {
+    "Station 간 작업"
+  } else {
+    "跨站任务"
+  }
   let station_name = if is_single { parsed[single_idx].name } else { "" }
   sql::SqlResult::Ok(base_codec::json_obj([
-    ("title", base_codec::json_str(if is_en { "Concurrency & Machine Resources" } else { "并行与整机资源" })),
+    ("title", base_codec::json_str(card_title)),
     ("station", base_codec::json_str(selected_station)),
     ("stationName", base_codec::json_str(station_name)),
-    ("empty", base_codec::json_bool(!any_activity && !reading)),
+    ("empty", base_codec::json_bool(!is_single && !any_activity && !reading)),
     ("reading", base_codec::json_bool(reading)),
     ("concurrent", conc_summary),
     ("cpu", cpu_summary),
     ("memory", mem_summary),
     ("series", base_codec::json_arr([
-      base_codec::json_str("Agent"),
-      base_codec::json_str(if is_en { "Background jobs" } else { "后台任务" }),
-      base_codec::json_str(if is_en { "Cross-station tasks" } else { "跨站任务" }),
+      base_codec::json_str(if is_en { "Agents" } else { "Agent" }),
+      base_codec::json_str(jobs_label),
+      base_codec::json_str(tasks_label),
     ])),
     ("buckets", base_codec::json_arr(buckets_out)),
     ("stations", base_codec::json_arr(stations_out)),

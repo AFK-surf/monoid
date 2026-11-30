@@ -27,7 +27,8 @@ import * as collectionsTs from "../../../client/core-ts/src/collections.ts";
 import { Core } from "../../../client/core-ts/src/core.ts";
 import { FakeHost, jsonResponse } from "../../../client/core-ts/src/testing.ts";
 import { STORAGE_KEY } from "../../../client/core-ts/src/accounts.ts";
-import { holdLanguage } from "../../../client/core-ts/src/i18n.ts";
+import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
+import { usageWorkloadView, workloadWindow } from "../../../client/core-ts/src/views/usage-workload.ts";
 import { ed25519 } from "../../../client/core-ts/node_modules/@noble/curves/ed25519.js";
 
 holdLanguage();
@@ -989,4 +990,122 @@ test("Sub-suite 4: Stateful multi-step Wire session parity (TS Core vs Pion Clie
   } finally {
     await core.close();
   }
+});
+
+test("Sub-suite 5: usageWorkloadView TS vs Pion head-to-head parity across rigs, offline stale snapshots, rollover hold, and all 5 languages", async () => {
+  const bucketStart = Date.UTC(2026, 10, 30, 4, 0, 0);
+  const makeDoc = (win, nowMs, { cpus, memGb, agent, job, task, peak, cpu, memUsedGb, complete, asOf, standingCount, hostSince }) => ({
+    from: win.from,
+    to: win.to,
+    stepMs: win.stepMs,
+    asOf,
+    standingCount: standingCount ?? 0,
+    hostSince: hostSince ?? win.from + 86_400_000,
+    cpus,
+    memTotalKib: memGb * 1024 * 1024,
+    buckets: (() => {
+      const out = [];
+      for (let b0 = win.from; b0 < win.to; b0 += win.stepMs) {
+        const b1 = Math.min(b0 + win.stepMs, win.to);
+        const started = b0 < asOf;
+        out.push({
+          at: b0,
+          end: b1,
+          agentAvgMilli: started ? agent : 0,
+          agentPeak: started && agent > 0 ? 2 : 0,
+          jobAvgMilli: started ? job : 0,
+          jobPeak: started && job > 0 ? 1 : 0,
+          taskAvgMilli: started ? task : 0,
+          taskPeak: started && task > 0 ? 1 : 0,
+          totalPeak: started ? peak : 0,
+          cpuAvgMilli: started ? cpu : null,
+          cpuPeakMilli: started && cpu !== null ? cpu + 1500 : null,
+          cpuComplete: started && complete,
+          memAvgKib: started && memUsedGb !== null ? Math.round(memUsedGb * 1024 * 1024) : null,
+          memPeakKib: started && memUsedGb !== null ? Math.round(memUsedGb * 1.15 * 1024 * 1024) : null,
+          memComplete: started && complete,
+        });
+      }
+      return out;
+    })(),
+  });
+
+  for (const nowMs of [bucketStart + 10_000, bucketStart + 45_000]) {
+    for (const days of [7, 30]) {
+      const win = workloadWindow(days, undefined, nowMs, () => 480);
+      const mapleDoc = makeDoc(win, nowMs, {
+        cpus: 18,
+        memGb: 64,
+        agent: 2400,
+        job: 800,
+        task: 400,
+        peak: 5,
+        cpu: 5600,
+        memUsedGb: 38.5,
+        complete: false, // sub-bucket SIGUSR2 handover must NOT blank workspace curves
+        asOf: nowMs - 2_000,
+        standingCount: 2,
+      });
+      const willowDoc = makeDoc(win, nowMs, {
+        cpus: 16,
+        memGb: 128,
+        agent: 1200,
+        job: 400,
+        task: 0,
+        peak: 3,
+        cpu: 3100,
+        memUsedGb: 52.0,
+        complete: true,
+        asOf: bucketStart - 10 * 60_000, // online idle station awaiting quarter rollover at +10s
+        standingCount: 1,
+      });
+      const cedarDoc = makeDoc(win, nowMs, {
+        cpus: 8,
+        memGb: 32,
+        agent: 600,
+        job: 0,
+        task: 0,
+        peak: 1,
+        cpu: 1200,
+        memUsedGb: 14.0,
+        complete: true,
+        asOf: nowMs - 6 * 3_600_000, // offline station with 6h-stale snapshot
+      });
+
+      const tsSources = [
+        { address: "ws/maple", name: "Maple", online: true, value: { ok: mapleDoc } },
+        { address: "ws/willow", name: "Willow", online: true, value: { ok: willowDoc } },
+        { address: "ws/cedar", name: "Cedar", online: false, value: { ok: cedarDoc } },
+        { address: "ws/rig1", name: "Rig-1", online: true, value: { ok: { unsupported: true } } },
+        { address: "ws/ash", name: "Ash", online: false, value: undefined },
+      ];
+      const pionSources = [
+        { address: "ws/maple", name: "Maple", online: true, doc: mapleDoc },
+        { address: "ws/willow", name: "Willow", online: true, doc: willowDoc },
+        { address: "ws/cedar", name: "Cedar", online: false, doc: cedarDoc },
+        { address: "ws/rig1", name: "Rig-1", online: true, doc: { unsupported: true } },
+        { address: "ws/ash", name: "Ash", online: false, doc: null },
+      ];
+
+      for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+        for (const station of [undefined, "ws/maple", "ws/rig1", "ws/ash"]) {
+          setCurrent(lang);
+          const tsOut = JSON.parse(JSON.stringify(usageWorkloadView(tsSources, win, station, nowMs, () => 480)));
+          const piOut = await rpc.call("views.projectUsageWorkload", {
+            workspace: "ws",
+            nowMs,
+            utcOffsetMin: 480,
+            lang,
+            days,
+            ...(station !== undefined ? { station } : {}),
+            sources: pionSources,
+          });
+          assertConformsStrict("usageWorkload", piOut);
+          assert.deepEqual(piOut, tsOut, `usageWorkload mismatch on lang=${lang} days=${days} nowMs=${nowMs} station=${station ?? "all"}`);
+          counts.suite3Shapes++;
+        }
+      }
+    }
+  }
+  setCurrent("zh");
 });

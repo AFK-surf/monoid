@@ -1425,3 +1425,66 @@ test "whole_core_on_tick_defers_port_service_restart_until_mcp_port_is_ready" {
   wc_assert(saw_real_notify, "restarted port service must receive real STILLFAIL_JOB_NOTIFY URL")
   core.shutdown_pre_handover()
 }
+
+test "WholeStore pre-handover beat_host_workload and seed_host_workload preserve first 15s baseline across takeover" {
+  let ws = WholeStore::new_pre_handover_with_sep("/mem/wl-seed", "/")
+  let mut busy_ticks : Int64 = 3000L
+  let mut idle_ticks : Int64 = 7000L
+  ws.machine_stats_json_fn = fn() -> String {
+    let entry = "{\"model\":\"TestCPU\",\"times\":{\"user\":" +
+    busy_ticks.to_string() +
+    ",\"nice\":0,\"sys\":0,\"idle\":" +
+    idle_ticks.to_string() +
+    ",\"irq\":0}}"
+    "{\"cpus\":[" + entry + "," + entry + "," + entry + "," + entry + "],\"totalmem\":68719476736,\"freemem\":34359738368}"
+  }
+  let q0 : Int64 = 1795860000000L
+  // Side-by-side `SIGUSR2` startup beat while still in `PreHandover` must seed baseline without SQLite writes.
+  wc_assert(!ws.beat_host_workload(q0), "pre-handover beat must not report DB flush")
+  wc_assert(ws.host_workload.has_baseline(q0 + 200L), "pre-handover beat must establish CPU and memory baseline")
+  wc_assert(!ws.host_workload.has_pending(), "baseline-only beat has zero pending segments yet")
+
+  // Idempotent `seed_host_workload` at takeover (`q0 + 200ms`) preserves `q0` baseline without advancing `last_workload_beat_ms`.
+  busy_ticks = 3050L
+  idle_ticks = 7050L
+  ws.seed_host_workload(q0 + 200L)
+  wc_assert(ws.last_workload_beat_ms == q0, "seed_host_workload must not reset beat timer when baseline is already fresh")
+
+  // Simulate takeover (`PrimaryOpen` with pure in-memory drain hook) and next 15s beat at `q0 + 15000ms`: captures full 15s segment!
+  let mut drained_cpu_ms : Int64 = 0L
+  let mut drained_mem_ms : Int64 = 0L
+  let mut drained_now : Int64 = 0L
+  ws.workload_db_hooks = Some(WorkloadDbHooks::{
+    backfill_step: fn(_lim : Int) -> Bool { false },
+    has_active: fn() -> Bool { true },
+    drain_host_15m: fn(acc : station_store::HostWorkloadAccumulator, now_ms : Int64) -> Bool {
+      drained_now = now_ms
+      let (cpus, mems, q_changed) = acc.take_pending_in_memory(now_ms)
+      for i in 0..<cpus.length() {
+        drained_cpu_ms += cpus[i].end_ms - cpus[i].start_ms
+      }
+      for i in 0..<mems.length() {
+        drained_mem_ms += mems[i].end_ms - mems[i].start_ms
+      }
+      cpus.length() > 0 || mems.length() > 0 || q_changed
+    },
+  })
+  ws.phase = StorePhase::PrimaryOpen
+
+  busy_ticks = 9000L
+  idle_ticks = 13000L
+  let beat1_flushed = ws.beat_host_workload(q0 + 15000L)
+  wc_assert(beat1_flushed && drained_now == q0 + 15000L, "first 15s post-handover beat must capture continuous segment and flush initial quarter")
+  wc_assert(drained_cpu_ms == 15000L && drained_mem_ms == 15000L, "first 15s post-handover segment must have zero handover gap")
+
+  busy_ticks = 15000L
+  idle_ticks = 19000L
+  let beat2_flushed = ws.beat_host_workload(q0 + 30000L)
+  wc_assert(!beat2_flushed && ws.host_workload.has_pending(), "second 15s beat within 60s buffers segment")
+
+  busy_ticks = 21000L
+  idle_ticks = 25000L
+  let flushed = ws.flush_host_workload(q0 + 45000L)
+  wc_assert(flushed && drained_now == q0 + 45000L, "flush_host_workload must drain remaining window to host_15m")
+  wc_assert(drained_cpu_ms == 45000L && drained_mem_ms == 45000L, "cumulative CPU and memory coverage must equal full 45s")
+}

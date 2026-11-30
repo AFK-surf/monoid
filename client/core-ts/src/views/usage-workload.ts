@@ -1,11 +1,13 @@
 // Windowed concurrency (Agent turns, local compute jobs, cross-station tasks) and whole-machine
 // CPU & memory view (`usageWorkload`) for the Usage page's 7-day, 30-day, and single-day windows.
 //
-// Invariants (converged 3-party spec):
-// 1. Multi-station workspace view (`station == ""`): sums `agentAvgMilli`, `jobAvgMilli`, `taskAvgMilli`
-//    across reporting stations; sums `cpuAvgMilli` / `memAvgKib` ONLY on buckets where ALL expected
-//    stations of the workspace reported `cpuComplete === true` / `memComplete === true` (never fabricates
-//    partial sums when a station is offline, older, or newly started mid-bucket).
+// Invariants:
+// 1. Multi-station workspace view (`station == ""`): sums observed `agentAvgMilli`, `jobAvgMilli`,
+//    `taskAvgMilli`, `cpuAvgMilli`, and `memAvgKib` across reporting stations covering into each
+//    bucket (`g.at < asOf`), aligned with `usage.ts` and `resources.ts` so `mode: "tasks"` rigs (`404`),
+//    offline machines, late-joining stations, or sub-bucket `SIGUSR2` handover gaps never blank out
+//    the workspace curves (only holding off a brand-new live bucket briefly while another recently-active
+//    online host-reporting station has not yet pushed its first beat past `g.at`).
 // 2. Single-station view (`station != ""`): shows observed `cpuAvgMilli`, `cpuPeakMilli`, `memAvgKib`,
 //    `memPeakKib`, `totalPeak`, and machine capacity (`cpus`, `memTotalKib`).
 // 3. Hermes ES2020 clean: no `Intl`, no `.toSorted()` / `.toReversed()` / `.toSpliced()`, zero mutation
@@ -142,10 +144,8 @@ type ParsedBucket = {
   totalPeak: number;
   cpuAvgMilli: number | null;
   cpuPeakMilli: number | null;
-  cpuComplete: boolean;
   memAvgKib: number | null;
   memPeakKib: number | null;
-  memComplete: boolean;
 };
 
 type ParsedStation = {
@@ -240,10 +240,8 @@ function parseStation(s: WorkloadSource): ParsedStation {
       totalPeak,
       cpuAvgMilli: cpuAvgMilli !== null ? Math.round(cpuAvgMilli) : null,
       cpuPeakMilli: cpuPeakMilli !== null ? Math.round(cpuPeakMilli) : null,
-      cpuComplete: get(raw, "cpuComplete") === true,
       memAvgKib: memAvgKib !== null ? Math.round(memAvgKib) : null,
       memPeakKib: memPeakKib !== null ? Math.round(memPeakKib) : null,
-      memComplete: get(raw, "memComplete") === true,
     };
     byAt.set(at, b);
     if (totalPeak > maxTotalPeak) maxTotalPeak = totalPeak;
@@ -294,7 +292,6 @@ export function usageWorkloadView(
   const isSingle = single !== null;
 
   const activeParsed = single !== null ? [single] : parsed;
-  const expectedCount = activeParsed.length;
   const reportedActive = activeParsed.filter((p) => p.reported);
   const reading = activeParsed.some((p) => p.waiting);
 
@@ -407,10 +404,12 @@ export function usageWorkloadView(
 
       if (single !== null) {
         const sb = single.byAt.get(g.at);
-        const pk = sb !== undefined ? sb.totalPeak : 0;
-        singlePeak = pk;
-        if (pk > maxSingleConcPeak) maxSingleConcPeak = pk;
-        if (pk > 0) anyActivity = true;
+        if (single.reported) {
+          const pk = sb !== undefined ? sb.totalPeak : 0;
+          singlePeak = pk;
+          if (pk > maxSingleConcPeak) maxSingleConcPeak = pk;
+          if (pk > 0) anyActivity = true;
+        }
 
         if (sb !== undefined && sb.cpuAvgMilli !== null) {
           cpuMilli = sb.cpuAvgMilli;
@@ -436,61 +435,60 @@ export function usageWorkloadView(
             memWeightMs += durMs;
           }
         }
-      } else if (expectedCount > 0 && reportedActive.length === expectedCount) {
-        const isLiveBucket = g.end > now;
-        let liveAligned = true;
-        if (isLiveBucket) {
-          let minAsOf = Infinity;
-          let maxAsOf = -Infinity;
+      } else {
+        let pendingLiveRollover = false;
+        if (g.end > now && now - g.at < 30_000) {
           for (const p of reportedActive) {
-            const ao = p.asOf;
-            if (ao === null || ao - g.at < 15_000) {
-              liveAligned = false;
+            if (
+              p.source.online &&
+              p.hostSince !== null &&
+              p.hostSince < g.end &&
+              p.asOf !== null &&
+              p.asOf <= g.at &&
+              g.at - p.asOf <= 20 * 60_000
+            ) {
+              pendingLiveRollover = true;
               break;
             }
-            if (ao < minAsOf) minAsOf = ao;
-            if (ao > maxAsOf) maxAsOf = ao;
-          }
-          if (liveAligned && (maxAsOf - minAsOf > 60_000 || now - minAsOf > 90_000)) {
-            liveAligned = false;
           }
         }
-        let allCpuOk = true;
-        let sumCpu = 0;
-        let allMemOk = true;
-        let sumMem = 0;
-        for (const p of reportedActive) {
-          const pb = p.byAt.get(g.at);
-          const covered = isLiveBucket ? liveAligned : p.asOf === null || g.end <= p.asOf;
-          if (pb === undefined || !covered || !pb.cpuComplete || pb.cpuAvgMilli === null) {
-            allCpuOk = false;
-          } else {
-            sumCpu += pb.cpuAvgMilli;
+        if (!pendingLiveRollover) {
+          let anyBucketCpu = false;
+          let sumCpu = 0;
+          let anyBucketMem = false;
+          let sumMem = 0;
+          for (const p of reportedActive) {
+            if (p.asOf !== null && g.at >= p.asOf) continue;
+            const pb = p.byAt.get(g.at);
+            if (pb === undefined) continue;
+            if (pb.cpuAvgMilli !== null) {
+              sumCpu += pb.cpuAvgMilli;
+              anyBucketCpu = true;
+            }
+            if (pb.memAvgKib !== null) {
+              sumMem += pb.memAvgKib;
+              anyBucketMem = true;
+            }
           }
-          if (pb === undefined || !covered || !pb.memComplete || pb.memAvgKib === null) {
-            allMemOk = false;
-          } else {
-            sumMem += pb.memAvgKib;
+          if (anyBucketCpu) {
+            cpuMilli = sumCpu;
+            anyCpu = true;
+            anyActivity = true;
+            if (sumCpu > maxCpuValMilli) maxCpuValMilli = sumCpu;
+            if (durMs > 0) {
+              cpuWeightedSum += sumCpu * durMs;
+              cpuWeightMs += durMs;
+            }
           }
-        }
-        if (allCpuOk) {
-          cpuMilli = sumCpu;
-          anyCpu = true;
-          anyActivity = true;
-          if (sumCpu > maxCpuValMilli) maxCpuValMilli = sumCpu;
-          if (durMs > 0) {
-            cpuWeightedSum += sumCpu * durMs;
-            cpuWeightMs += durMs;
-          }
-        }
-        if (allMemOk) {
-          memKib = sumMem;
-          anyMem = true;
-          anyActivity = true;
-          if (sumMem > maxMemValKib) maxMemValKib = sumMem;
-          if (durMs > 0) {
-            memWeightedSum += sumMem * durMs;
-            memWeightMs += durMs;
+          if (anyBucketMem) {
+            memKib = sumMem;
+            anyMem = true;
+            anyActivity = true;
+            if (sumMem > maxMemValKib) maxMemValKib = sumMem;
+            if (durMs > 0) {
+              memWeightedSum += sumMem * durMs;
+              memWeightMs += durMs;
+            }
           }
         }
       }
@@ -632,23 +630,27 @@ export function usageWorkloadView(
   const notes: string[] = [];
   const totalExpected = parsed.length;
   const effWindowEnd = Math.min(win.to, now);
-  const totalReported = parsed.filter((p) => p.reported && (p.asOf === null || p.asOf >= effWindowEnd - 120_000)).length;
+  const totalReported = parsed.filter(
+    (p) =>
+      p.reported &&
+      (p.asOf === null || p.asOf >= effWindowEnd - (p.source.online ? 20 * 60_000 : 120_000)),
+  ).length;
   if (!isSingle && totalExpected > 1 && totalReported < totalExpected) {
     notes.push(t("core-views.usage.workload.reported", { n: totalReported, m: totalExpected }));
   }
   let standingTotal = 0;
-  let hostSinceMax: number | null = null;
+  let hostSinceMin: number | null = null;
   for (const p of reportedActive) {
     standingTotal += p.standingCount;
-    if (p.hostSince !== null && (hostSinceMax === null || p.hostSince > hostSinceMax)) {
-      hostSinceMax = p.hostSince;
+    if (p.hostSince !== null && (hostSinceMin === null || p.hostSince < hostSinceMin)) {
+      hostSinceMin = p.hostSince;
     }
   }
   if (standingTotal > 0) {
     notes.push(t("core-views.usage.workload.standing", { n: standingTotal }));
   }
-  if (hostSinceMax !== null && hostSinceMax > win.from) {
-    const sinceDay = localDayStr(hostSinceMax, offsetAt(hostSinceMax));
+  if (hostSinceMin !== null && hostSinceMin > win.from) {
+    const sinceDay = localDayStr(hostSinceMin, offsetAt(hostSinceMin));
     notes.push(t("core-views.usage.workload.host_since", { date: format.monthDayOf(sinceDay) }));
   }
   notes.push(t("core-views.usage.workload.basis"));
@@ -657,7 +659,7 @@ export function usageWorkloadView(
     title: t("core-views.usage.workload.title"),
     station: selectedStation,
     stationName: single !== null ? single.source.name : "",
-    empty: !anyActivity && !reading,
+    empty: !isSingle && !anyActivity && !reading,
     reading,
     concurrent: concurrentSummary,
     cpu: cpuSummary,

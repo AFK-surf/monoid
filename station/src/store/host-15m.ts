@@ -299,6 +299,22 @@ export class HostWorkloadAccumulator {
     return this.cpuBuf.length > 0 || this.memBuf.length > 0;
   }
 
+  hasCpuBaseline(at: number): boolean {
+    return this.prevCpu !== null && at - this.prevCpu.at <= HOST_MAX_GAP_MS;
+  }
+
+  hasMemoryBaseline(): boolean {
+    return this.prevMemAt !== null && this.heldMem !== null;
+  }
+
+  hasBaseline(at: number): boolean {
+    return (
+      this.hasCpuBaseline(at) &&
+      this.heldMem !== null &&
+      at - this.heldMem.sampledAt <= HOST_HELD_MEM_MAX_AGE_MS
+    );
+  }
+
   drainTo(db: DatabaseSync, nowMs: number): { wrote: boolean; quarterChanged: boolean } {
     const curQ = floorQuarter(nowMs);
     const quarterChanged = this.lastFlushedQuarter !== null && curQ !== this.lastFlushedQuarter;

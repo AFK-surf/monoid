@@ -83,6 +83,8 @@ pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
       "Dec"
     }
     abbr + " " + day.to_string()
+  } else if lang == "ko" {
+    month.to_string() + "월 " + day.to_string() + "일"
   } else {
     month.to_string() + "月" + day.to_string() + "日"
   }
