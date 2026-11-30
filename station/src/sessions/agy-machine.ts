@@ -1,0 +1,68 @@
+// Keep the native database and the reader's JSONL as one import. Hard links publish complete files without replacing
+// an existing conversation. The staging links also identify our files if the process stopped between publications.
+import { execFile } from "node:child_process";
+import { link, lstat, mkdir, realpath, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { agyConversations } from "../agents/agy.ts";
+import { transcriptDir } from "../read/transcript.ts";
+
+const snapshot = fileURLToPath(import.meta.url.endsWith(".ts")
+  ? new URL("../../assets/agents/agy-machine-snapshot.mjs", import.meta.url)
+  : new URL("./agy-machine-snapshot.mjs", import.meta.url));
+const run = promisify(execFile);
+const meta = (path: string) => lstat(path, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
+  if (e.code === "ENOENT") return null;
+  throw e;
+});
+
+export async function withAgyMachineFiles<T>(
+  id: string, source: string, home: string, commit: (transcript: string) => Promise<T>, registered: () => boolean,
+): Promise<T> {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) || basename(source) !== id + ".db") throw new Error("Invalid Antigravity conversation ID");
+  const conversations = agyConversations(home);
+  const history = join(home, transcriptDir("agy"));
+  await mkdir(conversations, { recursive: true, mode: 0o700 });
+  await mkdir(history, { recursive: true, mode: 0o700 });
+  if (await realpath(dirname(source)) === await realpath(conversations)) throw new Error("Choose a station profile separate from the machine's Antigravity library");
+  const db = join(conversations, id + ".db");
+  const transcript = join(history, id + ".jsonl");
+  const dbStage = join(conversations, ".machine-import-" + id);
+  const logStage = join(history, ".machine-import-" + id);
+  const files = [[join(dbStage, "native.db"), db], [join(logStage, "history.jsonl"), transcript]] as const;
+  const discard = async () => {
+    let collision = false;
+    for (const [stage, final] of files) {
+      const published = await meta(final);
+      if (!published) continue;
+      const ours = await meta(stage);
+      if (!ours || !published.isFile() || published.dev !== ours.dev || published.ino !== ours.ino) {
+        collision = true;
+        continue;
+      }
+      await rm(final);
+    }
+    await Promise.all([dbStage, logStage].map(path => rm(path, { recursive: true, force: true })));
+    if (collision) throw new Error("The station profile already has an Antigravity conversation with this ID");
+  };
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    if (await meta(db + suffix)) throw new Error("The station profile is already using this conversation");
+  }
+  await discard();
+  await mkdir(dbStage, { mode: 0o700 });
+  try {
+    await mkdir(logStage, { mode: 0o700 });
+    try {
+      await run(process.execPath, ["--no-warnings", snapshot, source, dbStage, files[1][0], id], { timeout: 120_000 });
+    } catch (error) {
+      const stderr = typeof (error as { stderr?: unknown })?.stderr === "string" ? (error as { stderr: string }).stderr.trim() : "";
+      throw new Error(stderr || "Cannot read Antigravity conversation");
+    }
+    for (const [stage, final] of files) await link(stage, final);
+    return await commit(transcript);
+  } finally {
+    if (!registered()) await discard();
+    else await Promise.all([dbStage, logStage].map(path => rm(path, { recursive: true, force: true })));
+  }
+}

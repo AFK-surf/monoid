@@ -35,6 +35,7 @@ priv struct MachineSession {
 priv struct Roots {
   claude : String
   codex : String
+  agy : String?
 }
 
 ///|
@@ -226,8 +227,79 @@ fn has_codex_events(records : Array[@jsjson.JValue]) -> Bool {
 }
 
 ///|
+/// Antigravity writes user text inside an optional metadata envelope and puts its private reasoning in separate fields.
+fn agy_said(r : @jsjson.JValue) -> Array[(Bool, String)] {
+  let kind = str_of(jget(Some(r), "type"))
+  let person = kind == Some("USER_INPUT")
+  guard person || kind == Some("PLANNER_RESPONSE") else { return [] }
+  guard str_of(jget(Some(r), "content")) is Some(body) else { return [] }
+  let text = if person && body.find("<USER_REQUEST>") is Some(start) {
+    let tail = body.view(start_offset=start + "<USER_REQUEST>".length())
+    match tail.find("</USER_REQUEST>") {
+      Some(end) => tail[:end].to_owned()
+      None => body
+    }
+  } else { body }
+  let trimmed = white_trim(text)
+  if trimmed == "" { [] } else { [(person, trimmed)] }
+}
+
+///|
+fn agy_log(sep : String, db : String) -> String {
+  let root = dir_name(sep, dir_name(sep, db))
+  let name = base_name(sep, db)
+  let id = name[:name.length() - 3].to_owned()
+  @nodepath.join(sep, [root, "brain", id, ".system_generated", "logs", "transcript.jsonl"])
+}
+
+///|
+fn agy_id(name : String) -> Bool {
+  guard name.length() == 39 && name.has_suffix(".db") else { return false }
+  for i in 0..<36 {
+    let c = name.unsafe_charcode_at(i)
+    if i == 8 || i == 13 || i == 18 || i == 23 {
+      if c != '-' { return false }
+    } else if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+  }
+  true
+}
+
+///|
+fn agy_realpath(host : @host.Host, path : String) -> String? {
+  match (try { Ok(host.shell_sync("fs.realpath", { "path": Json::string(path) })) } catch { _ => Err(()) }) {
+    Ok(String(s)) => Some(s)
+    _ => None
+  }
+}
+
+///|
+/// Resolve from the configured Gemini directory only. Skip links inside the library and unpaired conversation files.
+fn agy_files(host : @host.Host, sep : String, gemini : String?, wanted : String?) -> Array[(String, Double, Double)] raise {
+  guard gemini is Some(gemini) else { return [] }
+  guard agy_realpath(host, gemini) is Some(base) else { return [] }
+  let files = []
+  for product in ["antigravity-cli", "antigravity"] {
+    let dir = @nodepath.join(sep, [base, product, "conversations"])
+    guard agy_realpath(host, dir) == Some(dir) else { continue }
+    let names = match wanted { Some(id) => [id + ".db"]; None => read_dir(host, dir, disk=true).unwrap_or([]) }
+    for name in names {
+      guard agy_id(name) else { continue }
+      let db = @nodepath.join(sep, [dir, name])
+      let log = agy_log(sep, db)
+      guard [db, log].iter().all(p => agy_realpath(host, p) == Some(p) && kind_of(host, p) == Some("file")) else { continue }
+      if stamp(host, db) is Some((at, size)) {
+        files.push((db, at, size))
+      }
+    }
+  }
+  files
+}
+
+///|
 fn said_in(runtime : String, events : Bool, r : @jsjson.JValue) -> Array[(Bool, String)] {
-  if runtime == "claude" {
+  if runtime == "agy" {
+    agy_said(r)
+  } else if runtime == "claude" {
     claude_said(r)
   } else if events {
     codex_event_said(r)
@@ -307,7 +379,7 @@ fn conversation(host : @host.Host, runtime : String, path : String) -> Array[(Bo
   let events = runtime == "codex" && has_codex_events(records)
   let out : Array[(Bool, String, Double?)] = []
   for r in records {
-    let at = match str_of(jget(Some(r), "timestamp")) {
+    let at = match str_of(jget(Some(r), if runtime == "agy" { "created_at" } else { "timestamp" })) {
       Some(ts) => parse_iso(ts)
       None => None
     }
@@ -452,6 +524,17 @@ fn clip_to(text : String, max : Int) -> String {
 ///|
 /// machine.ts `read`: a transcript as the pages list it; none when it ran nowhere or asked nothing.
 fn read_session(host : @host.Host, sep : String, runtime : String, path : String, updated_at : Double, size : Double) -> MachineSession? raise {
+  if runtime == "agy" {
+    let name = base_name(sep, path)
+    let id = name[:name.length() - 3].to_owned()
+    let head = records_of(host, agy_log(sep, path), limit=HEAD_RECORDS)
+    for r in head {
+      if agy_said(r).get(0) is Some((true, text)) {
+        return Some({ runtime, id, cwd: "", title: None, first: clip_to(text, FIRST), model: None, updated_at, size, session: None, path })
+      }
+    }
+    return None
+  }
   let head = records_of(host, path, limit=HEAD_RECORDS)
   let events = runtime == "codex" && has_codex_events(head)
   let mut first_said : String? = None
@@ -509,7 +592,7 @@ fn codex_names(host : @host.Host, sep : String, r : Roots) -> Map[String, String
 
 ///|
 fn named(s : MachineSession, names : Map[String, String]) -> MachineSession {
-  if s.title is None {
+  if s.runtime != "agy" && s.title is None {
     s.title = names.get(s.id)
   }
   s
@@ -569,6 +652,10 @@ fn list_sessions(host : @host.Host, sep : String, r : Roots, limit : Int) -> Arr
       files.push((("codex", path, at, size), at))
     }
   }
+  for item in agy_files(host, sep, r.agy, None) {
+    let (path, at, size) = item
+    files.push((("agy", path, at, size), at))
+  }
   let sorted = newest_first(files)
   let names = codex_names(host, sep, r)
   let seen : Set[String] = Set::new()
@@ -593,6 +680,13 @@ fn list_sessions(host : @host.Host, sep : String, r : Roots, limit : Int) -> Arr
 /// machine.ts `find`: one of the machine's sessions, by its runtime and id.
 fn find_session(host : @host.Host, sep : String, r : Roots, runtime : String, id : String) -> MachineSession? raise {
   guard id != "" && id.iter().all(c => (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') else {
+    return None
+  }
+  if runtime == "agy" {
+    let files = agy_files(host, sep, r.agy, Some(id)).map(f => (f, f.1))
+    for f in newest_first(files) {
+      if read_session(host, sep, runtime, f.0, f.1, f.2) is Some(s) { return Some(s) }
+    }
     return None
   }
   let mut path : String? = None
@@ -657,7 +751,7 @@ fn roots_of(args : Json) -> Roots raise {
   guard args.value("roots") is Some({ "claude": String(claude), "codex": String(codex), .. }) else {
     fail("no roots for the machine's sessions")
   }
-  { claude, codex }
+  { claude, codex, agy: match args.value("agyRoot") { Some(String(s)) => Some(s); _ => None } }
 }
 
 ///|
@@ -746,7 +840,7 @@ pub fn machine_session(db : @sql.Db, host : @host.Host, sep : String, args : Jso
     Some(v) => v.stringify()
     None => "undefined"
   }
-  if runtime != "claude" && runtime != "codex" {
+  if runtime != "claude" && runtime != "codex" && runtime != "agy" {
     raise Refused(404, "no runtime \{runtime}")
   }
   let id = match args.value("id") {
@@ -765,7 +859,7 @@ pub fn machine_session(db : @sql.Db, host : @host.Host, sep : String, args : Jso
     }
     return { "session": session }
   }
-  let said = conversation(host, runtime, found.path)
+  let said = conversation(host, runtime, if runtime == "agy" { agy_log(sep, found.path) } else { found.path })
   found.session = session_of_runtime(db, runtime, found.id)
   let total = said.length()
   let from = if total > limit { total - limit } else { 0 }

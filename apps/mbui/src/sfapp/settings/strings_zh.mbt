@@ -18,7 +18,7 @@ let zh : Map[String, String] = {
   "android-chat.new.machine.open": "打开对应的对话",
   "android-chat.new.machine.own": "still.fail 运行的",
   "android-chat.new.machine.search": "搜索标题或目录",
-  "android-chat.new.machine.text": "在终端里用 Claude Code 或 Codex 跑过的会话。先看内容，再决定是否在原目录继续；终端里的原会话不受影响。",
+  "android-chat.new.machine.text": "选择一条本机会话预览历史。Claude Code 和 Codex 在原目录继续，Antigravity 在新的工作目录继续。",
   "android-chat.new.machine.title": "继续会话",
   "android-chat.pick.default": "默认",
   "android-chat.pick.effort.default": "默认深度",

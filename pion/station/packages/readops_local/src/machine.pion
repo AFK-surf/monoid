@@ -36,6 +36,7 @@ struct MachineSession {
 struct Roots {
   claude : String
   codex : String
+  agy : Option[String]
 }
 
 struct SaidEntry {
@@ -412,8 +413,99 @@ fn has_codex_events(records : Array[js_json::JValue]) -> Bool {
   false
 }
 
+fn agy_said(r : js_json::JValue) -> Array[(Bool, String)] {
+  let kind = readops_core::jget(Some(r), "type")
+  let person = is_text(kind, "USER_INPUT")
+  if !person && !is_text(kind, "PLANNER_RESPONSE") { return [] }
+  let mut body = match readops_core::str_of(readops_core::jget(Some(r), "content")) {
+    Some(s) => s
+    None => return []
+  }
+  if person {
+    match readops_core::str_find_sub(body, "<USER_REQUEST>") {
+      Some(i) => {
+        let tail = readops_core::str_slice_bytes(body, i + 14, body.to_bytes().length())
+        match readops_core::str_find_sub(tail, "</USER_REQUEST>") {
+          Some(end) => body = readops_core::str_slice_bytes(tail, 0, end)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let text = white_trim(body)
+  if text == "" { [] } else { [(person, text)] }
+}
+
+fn agy_log(sep : String, db : String) -> String {
+  let root = nodepath::dirname(sep, nodepath::dirname(sep, db))
+  let name = nodepath::basename(sep, db)
+  let id = readops_core::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
+  nodepath::join(sep, [root, "brain", id, ".system_generated", "logs", "transcript.jsonl"])
+}
+
+fn agy_id(name : String) -> Bool {
+  let b = name.to_bytes()
+  if b.length() != 39 || !readops_core::str_has_suffix(name, ".db") { return false }
+  for i in 0..<36 {
+    let c = b[i].to_int() & 255
+    if i == 8 || i == 13 || i == 18 || i == 23 {
+      if c != 45 { return false }
+    } else if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+  }
+  true
+}
+
+fn agy_realpath(client : builders_core::ShellClient, path : String) -> Option[String] {
+  match client.shell_sync_json("fs.realpath", base_codec::json_obj([("path", base_codec::json_str(path))])) {
+    Ok(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn agy_files(client : builders_core::ShellClient, sep : String, gemini : Option[String], wanted : Option[String]) -> Result[Array[FileCandidate], readops_core::ReadError] {
+  let root = match gemini { Some(s) => s; None => return Ok([]) }
+  let base = match agy_realpath(client, root) { Some(s) => s; None => return Ok([]) }
+  let files : Array[FileCandidate] = []
+  for product in ["antigravity-cli", "antigravity"] {
+    let dir = nodepath::join(sep, [base, product, "conversations"])
+    if !opt_str_is(agy_realpath(client, dir), dir) { continue }
+    let names = match wanted {
+      Some(id) => [id + ".db"]
+      None => match readops_core::read_dir(client, dir, disk=true) {
+        Ok(Some(ns)) => ns
+        Ok(None) => []
+        Err(e) => return Err(e)
+      }
+    }
+    for name in names {
+      if !agy_id(name) { continue }
+      let db = nodepath::join(sep, [dir, name])
+      let log = agy_log(sep, db)
+      if !opt_str_is(agy_realpath(client, db), db) || !opt_str_is(agy_realpath(client, log), log) { continue }
+      let mut plain = true
+      for path in [db, log] {
+        match readops_core::kind_of(client, path) {
+          Ok(Some("file")) => ()
+          Ok(_) => plain = false
+          Err(e) => return Err(e)
+        }
+      }
+      if !plain { continue }
+      match stamp(client, db) {
+        Ok(Some((at, size))) => files.push(FileCandidate::{ runtime: "agy", path: db, at: at, size: size })
+        Ok(None) => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(files)
+}
+
 fn said_in(runtime : String, events : Bool, r : js_json::JValue) -> Array[(Bool, String)] {
-  if runtime == "claude" {
+  if runtime == "agy" {
+    agy_said(r)
+  } else if runtime == "claude" {
     claude_said(r)
   } else if events {
     codex_event_said(r)
@@ -435,7 +527,7 @@ fn conversation(
   let out : Array[SaidEntry] = []
   for i in 0..<records.length() {
     let r = records[i]
-    let at = match readops_core::str_of(readops_core::jget(Some(r), "timestamp")) {
+    let at = match readops_core::str_of(readops_core::jget(Some(r), if runtime == "agy" { "created_at" } else { "timestamp" })) {
       Some(ts) => readops_core::parse_iso(ts)
       None => None
     }
@@ -660,7 +752,7 @@ fn read_session(
   updated_at : Double,
   size : Double,
 ) -> Result[Option[MachineSession], readops_core::ReadError] {
-  let head = match records_of(client, path, limit=Some(HEAD_RECORDS)) {
+  let head = match records_of(client, if runtime == "agy" { agy_log(sep, path) } else { path }, limit=Some(HEAD_RECORDS)) {
     Ok(rs) => rs
     Err(e) => return Err(e)
   }
@@ -685,6 +777,11 @@ fn read_session(
     None => return Ok(None)
   }
   let first = clip_to(said_text, FIRST)
+  if runtime == "agy" {
+    let name = nodepath::basename(sep, path)
+    let id = readops_core::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
+    return Ok(Some(MachineSession::{runtime: runtime, id: id, raw_id: machine_utf16_key(js_json::utf16_units(id)), cwd: "", title: None, first: first, model: None, updated_at: updated_at, size: size, session: None, path: path}))
+  }
   let (id_opt, raw_id_opt, cwd_opt) = if runtime == "claude" {
     let name = nodepath::basename(sep, path)
     let id = match readops_core::str_rev_find_byte(name, 46) {
@@ -812,6 +909,7 @@ fn codex_names(
 }
 
 fn named(s : MachineSession, names : Map[String, String]) -> MachineSession {
+  if s.runtime == "agy" { return s }
   match s.title {
     None => s.title = names.get(s.raw_id)
     Some(_) => ()
@@ -884,6 +982,10 @@ fn list_sessions(
       Err(e) => return Err(e)
     }
   }
+  match agy_files(client, sep, r.agy, None) {
+    Ok(xs) => { for f in xs { files.push(f) } }
+    Err(e) => return Err(e)
+  }
   let sorted = readops_core::stable_sort(files, cmp_file_newest)
   let names = match codex_names(client, sep, r) {
     Ok(ns) => ns
@@ -934,6 +1036,20 @@ fn find_session(
   id : String,
 ) -> Result[Option[MachineSession], readops_core::ReadError] {
   if !valid_machine_id(id) {
+    return Ok(None)
+  }
+  if runtime == "agy" {
+    let files = match agy_files(client, sep, r.agy, Some(id)) {
+      Ok(xs) => readops_core::stable_sort(xs, cmp_file_newest)
+      Err(e) => return Err(e)
+    }
+    for f in files {
+      match read_session(client, sep, runtime, f.path, f.at, f.size) {
+        Ok(Some(s)) => return Ok(Some(s))
+        Ok(None) => ()
+        Err(e) => return Err(e)
+      }
+    }
     return Ok(None)
   }
   let mut path : Option[String] = None
@@ -1048,7 +1164,8 @@ fn roots_of(args : base_codec::Json) -> Result[Roots, readops_core::ReadError] {
     Some(r) => {
       match (builders_core::json_get_last(r, "claude"), builders_core::json_get_last(r, "codex")) {
         (Some(base_codec::Json::Str(claude)), Some(base_codec::Json::Str(codex))) => {
-          Ok(Roots::{ claude: claude, codex: codex })
+          let agy = match readops_core::json_val(args, "agyRoot") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+          Ok(Roots::{ claude: claude, codex: codex, agy: agy })
         }
         _ => Err(readops_core::ReadError::App("no roots for the machine's sessions"))
       }
@@ -1174,7 +1291,7 @@ pub fn machine_session(
     Some(v) => sql_db::stringify_json(v)
     None => "undefined"
   }
-  if runtime != "claude" && runtime != "codex" {
+  if runtime != "claude" && runtime != "codex" && runtime != "agy" {
     return Err(readops_core::refused(404, "no runtime " + runtime))
   }
   let id = match readops_core::json_val(args, "id") {
@@ -1206,7 +1323,7 @@ pub fn machine_session(
     }
     _ => ()
   }
-  let said = match conversation(client, runtime, found.path) {
+  let said = match conversation(client, runtime, if runtime == "agy" { agy_log(sep, found.path) } else { found.path }) {
     Ok(s) => s
     Err(e) => return Err(e)
   }

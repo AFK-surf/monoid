@@ -478,7 +478,7 @@ export function machineMeta(session: J, now: number, offsetMin = 0): J {
   const parts = cwd.split(/[/\\]/).filter((x) => x !== "");
   return {
     ...session,
-    meta: [runtime, short, ago].filter((x) => x !== null).join(" · "),
+    meta: [runtime, short, ago].filter((x) => x !== null && x !== "").join(" · "),
     where: short,
     folder: short === "~" ? "~" : (parts[parts.length - 1] ?? short),
     day: at === null ? "" : format.dayLabel(at, now, offsetMin),

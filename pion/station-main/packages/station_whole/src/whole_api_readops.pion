@@ -113,6 +113,14 @@ fn viewer_to_readops_json(v : station_api::Viewer) -> base_codec::Json {
   ])
 }
 
+fn agy_machine_root(sep : String, home : String) -> base_codec::Json {
+  let root = match station_sys::env_get("ANTIGRAVITY_GEMINI_DIR") {
+    Some(path) if path != "" => path
+    _ => nodepath::join(sep, [home, ".gemini"])
+  }
+  base_codec::json_str(root)
+}
+
 fn is_ascii_digits(s : String) -> Bool {
   let bs = s.to_bytes()
   if bs.length() == 0 {
@@ -1564,7 +1572,7 @@ pub fn ReadOpsPort::production(
         Err(e) => Err(read_error_to_api(e))
       }
     },
-    read_machine_sessions: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+    read_machine_sessions: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
       let st = match whole_store.require_open() {
         Ok(s) => s
         Err(e) => return Err(station_api::ApiError::new(503, e))
@@ -1574,7 +1582,11 @@ pub fn ReadOpsPort::production(
         ("claude", base_codec::json_str(nodepath::join(sep, [home, ".claude", "projects"]))),
         ("codex", base_codec::json_str(nodepath::join(sep, [home, ".codex", "sessions"]))),
       ])
-      let args = base_codec::json_obj([("roots", roots)])
+      let fields = [("roots", roots)]
+      if req.viewer.home && req.viewer.role == "owner" {
+        fields.push(("agyRoot", agy_machine_root(sep, home)))
+      }
+      let args = base_codec::json_obj(fields)
       match readops_local::machine_sessions(st.db, reader_state.client, sep, args) {
         Ok(j) => Ok(j)
         Err(e) => Err(read_error_to_api(e))
@@ -1596,6 +1608,9 @@ pub fn ReadOpsPort::production(
         ("id", base_codec::json_str(id)),
         ("roots", roots),
       ]
+      if req.viewer.home && req.viewer.role == "owner" && runtime == "agy" {
+        fs.push(("agyRoot", agy_machine_root(sep, home)))
+      }
       match req.param("limit") {
         Some(l) => fs.push(("limit", base_codec::json_str(l)))
         None => ()

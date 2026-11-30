@@ -19,7 +19,7 @@ let en : Map[String, String] = {
   "android-chat.new.machine.open": "Open its chat",
   "android-chat.new.machine.own": "Run by still.fail",
   "android-chat.new.machine.search": "Search titles or folders",
-  "android-chat.new.machine.text": "Claude Code and Codex sessions run in a terminal. Preview one, then continue it in its original folder; the terminal session is left as it was.",
+  "android-chat.new.machine.text": "Preview a local session. Claude Code and Codex continue in their original folder. Antigravity continues in a new working folder.",
   "android-chat.new.machine.title": "Continue session",
   "android-chat.pick.default": "Default",
   "android-chat.pick.effort.default": "Default effort",
