@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [e73302dd5](https://github.com/AFK-surf/monoid/commit/e73302dd5daecb9e22a18ed10314e81f121a8917) fix(station): let unread stop holding idle chats a | 3.01 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.03 | 127.24 |
 | [0d8e6bb69](https://github.com/AFK-surf/monoid/commit/0d8e6bb695e267a8b033c430acf721ae5dcf61f9) fix(mbui): keep model picker width stable across p | 3 | 4.11 | 17.5 | 39.82 | 62.29 | 34.96 | 71.59 | 114.18 | 138.83 |
 | [ca60da9fb](https://github.com/AFK-surf/monoid/commit/ca60da9fbf0fa724a9196cb1cca35b519a344605) fix(ui): draw a GIF's later frames whole, without  | 3.01 | 4.11 | 17.5 | 39.81 | 62.29 | 34.95 | 71.59 | 113.61 | 134.72 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3d1cc854d](https://github.com/AFK-surf/monoid/commit/3d1cc854dfc701336ca72d98d3eee9b058ade1f2) feat(station): add station_sessions_host package f | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 132.63 |
 | [5eb6694f8](https://github.com/AFK-surf/monoid/commit/5eb6694f802bbd116a10f02ffba3f5dd832083a3) test(station): update codex golden corpus expectat | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 132.63 |
 | [16bf41cb2](https://github.com/AFK-surf/monoid/commit/16bf41cb227ab58f9ae9c031c880dd16ddec4138) feat(rescue): add security-hardened initiator dire | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 128.38 |
-| [e6e31a101](https://github.com/AFK-surf/monoid/commit/e6e31a10171d2c367ce072d73bfa17956dce38de) test(station): update codex golden corpus expectat | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.54 | 128.38 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a589d1236](https://github.com/AFK-surf/monoid/commit/a589d12360d6c275ba5eee1982353e88159769bb) fix(mesh): skip no-op SQLite writes for cached mes | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.75 |
 | [e73302dd5](https://github.com/AFK-surf/monoid/commit/e73302dd5daecb9e22a18ed10314e81f121a8917) fix(station): let unread stop holding idle chats a | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 58.72 |
 | [0d8e6bb69](https://github.com/AFK-surf/monoid/commit/0d8e6bb695e267a8b033c430acf721ae5dcf61f9) fix(mbui): keep model picker width stable across p | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.02 |
 | [ca60da9fb](https://github.com/AFK-surf/monoid/commit/ca60da9fbf0fa724a9196cb1cca35b519a344605) fix(ui): draw a GIF's later frames whole, without  | 0.6 | 0.79 | 3.08 | 4.1 | 7.64 | 2.27 | 6.41 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3d1cc854d](https://github.com/AFK-surf/monoid/commit/3d1cc854dfc701336ca72d98d3eee9b058ade1f2) feat(station): add station_sessions_host package f | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.84 |
 | [5eb6694f8](https://github.com/AFK-surf/monoid/commit/5eb6694f802bbd116a10f02ffba3f5dd832083a3) test(station): update codex golden corpus expectat | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.15 |
 | [16bf41cb2](https://github.com/AFK-surf/monoid/commit/16bf41cb227ab58f9ae9c031c880dd16ddec4138) feat(rescue): add security-hardened initiator dire | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.93 |
-| [e6e31a101](https://github.com/AFK-surf/monoid/commit/e6e31a10171d2c367ce072d73bfa17956dce38de) test(station): update codex golden corpus expectat | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59 |
