@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9000453b4](https://github.com/AFK-surf/monoid/commit/9000453b420eb860dc13b2b9c6268eab97ddabb0) fix(pion-station): enforce fail-closed RigAdds vou | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.64 | 126.47 |
 | [2bfa81686](https://github.com/AFK-surf/monoid/commit/2bfa8168671c1e48da4d0c9856bc7a9dff87afec) ci(mbui): speed up mbui-ci macos job below 5-minut | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.64 | 126.47 |
 | [3dce3926e](https://github.com/AFK-surf/monoid/commit/3dce3926e57b6f61cf3c25f3e0ec4d640ef2ab01) fix(station): isolate tailRead line and coalesce i | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.54 | 126.47 |
 | [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 3.03 | 4.14 | 17.64 | 40.09 | 62.7 | 35.21 | 71.96 | 121.54 | 126.47 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7be201047](https://github.com/AFK-surf/monoid/commit/7be20104752e233efc791ca1f37a6bba88053d3c) feat(ui): replace Windows WebView2 media player wi | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 | [4b3ff0d41](https://github.com/AFK-surf/monoid/commit/4b3ff0d41ad23c354f64cc574fdc167988175042) feat(ui,mbui): draw the viewer's chat bubble as an | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 116 | 151.78 |
 | [e5bb98729](https://github.com/AFK-surf/monoid/commit/e5bb9872980c45e93441e5aa3921dbb4e68730a6) fix(mbui,station): answer password_use cards with  | 3.02 | 4.14 | 17.61 | 40.03 | 62.65 | 35.16 | 71.91 | 115.71 | 151.78 |
-| [275dbd228](https://github.com/AFK-surf/monoid/commit/275dbd22885a66769108246da50af89694e340ad) fix(station-main): send Host on Pion S3 PUTs and s | 3.02 | 4.13 | 17.57 | 40 | 62.51 | 35.13 | 71.81 | 115.71 | 150.22 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9000453b4](https://github.com/AFK-surf/monoid/commit/9000453b420eb860dc13b2b9c6268eab97ddabb0) fix(pion-station): enforce fail-closed RigAdds vou | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.07 |
 | [2bfa81686](https://github.com/AFK-surf/monoid/commit/2bfa8168671c1e48da4d0c9856bc7a9dff87afec) ci(mbui): speed up mbui-ci macos job below 5-minut | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.89 |
 | [3dce3926e](https://github.com/AFK-surf/monoid/commit/3dce3926e57b6f61cf3c25f3e0ec4d640ef2ab01) fix(station): isolate tailRead line and coalesce i | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.13 |
 | [ac9c27073](https://github.com/AFK-surf/monoid/commit/ac9c27073e8795cb4425565514f9cdbb2df9a5cd) feat(station,core,mbui,cloud): add switch-to-monoi | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7be201047](https://github.com/AFK-surf/monoid/commit/7be20104752e233efc791ca1f37a6bba88053d3c) feat(ui): replace Windows WebView2 media player wi | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.8 |
 | [4b3ff0d41](https://github.com/AFK-surf/monoid/commit/4b3ff0d41ad23c354f64cc574fdc167988175042) feat(ui,mbui): draw the viewer's chat bubble as an | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.8 |
 | [e5bb98729](https://github.com/AFK-surf/monoid/commit/e5bb9872980c45e93441e5aa3921dbb4e68730a6) fix(mbui,station): answer password_use cards with  | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 58.95 |
-| [275dbd228](https://github.com/AFK-surf/monoid/commit/275dbd22885a66769108246da50af89694e340ad) fix(station-main): send Host on Pion S3 PUTs and s | 0.6 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.41 | 59.05 |
