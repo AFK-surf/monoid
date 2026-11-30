@@ -34,6 +34,8 @@ pub fn workspace_node(
   }
   // (how its members' devices reach its stations: the core's `workspaceWays`, from what `/v1/me` said, there at once)
   let ways = fn() { (core.topic)("workspaceWays", { "workspace": str(text(view(), "id")) }).get().value }
+  // (every shell already subscribes to the workspace's `lock`; only shows the switch card while a legacy still.fail origin is active)
+  let lock = fn() { (core.topic)("lock", { "workspace": str(here().workspace) }).get().value }
   // (its people each by who they are, and where each is among them: one computed for every row's block)
   let people = ws_people_at(view, manager)
   @sf.page_node(
@@ -75,12 +77,15 @@ pub fn workspace_node(
     fn() {
       match view() {
         None => ["waiting"]
-        w =>
+        w => {
+          let l = lock()
           ws_block_keys(
             people().0,
             manager() || strings(w, "relays").length() > 0 || number(ways(), "off") > 0.0,
             auto_chats=items(w, "stations").length() > 0,
+            switch_monoid=flag(l, "locked") && text(l, "legacyOrigin") != "",
           )
+        }
       }
     },
     fn(b, key) {
@@ -92,7 +97,7 @@ pub fn workspace_node(
             let sample = Some(workspace_sample())
             let sample_people = ws_people_at(fn() { sample }, fn() { false })
             for k in ws_block_keys(@signals.untracked(sample_people).0, false) {
-              s.box(fn(k_b) { workspace_block_node(k_b, core.quiet(), here, fn() { sample }, sample_people, stint, tips, k) }) |> ignore
+              s.box(fn(k_b) { workspace_block_node(k_b, core.quiet(), here, fn() { sample }, fn() { None }, sample_people, stint, tips, k) }) |> ignore
             }
           },
           error=fn() {
@@ -103,7 +108,7 @@ pub fn workspace_node(
           },
         )
       } else {
-        workspace_block_node(b, core, here, view, people, stint, tips, key)
+        workspace_block_node(b, core, here, view, lock, people, stint, tips, key)
       }
     },
   )
@@ -112,12 +117,13 @@ pub fn workspace_node(
 ///|
 /// A block of the workspace's page by its `key`, as its view (`view`) says it now: its name and its mark ("name",
 /// renamed and picked by its managers), its people ("people"), how its members' devices reach its stations ("ways"),
-/// leaving or deleting it ("leave").
+/// switching a legacy still.fail workspace to monoid ("switch-monoid"), leaving or deleting it ("leave").
 fn workspace_block_node(
   b : @view.View,
   core : Core,
   here : () -> Here,
   view : () -> Json?,
+  lock : () -> Json?,
   people : () -> (Array[(String, Json)], Map[String, Int]),
   stint : () -> Int,
   tips : @sf.TipLayer?,
@@ -252,6 +258,8 @@ fn workspace_block_node(
         })
         |> ignore
       })
+    // switch a workspace bound to a legacy still.fail origin over to monoid (`lock.switchToMonoid`), root owner only
+    "switch-monoid" => switch_monoid_node(b, core, ws, name, here, lock)
     // leaving or deleting it, in red at the foot, asked first
     _ =>
       @sf.group_node(b, fn(g) {
@@ -320,9 +328,18 @@ fn workspace_block_node(
 
 ///|
 /// The workspace's blocks (`people`: its people each by who they are, ws_people's; `ways`: its 中继 row shown): its
-/// name, its people's heading and each of them ("p/<who>"), its 中继, leaving it.
-fn ws_block_keys(people : Array[(String, Json)], ways : Bool, auto_chats? : Bool = false) -> Array[String] {
-  let out = ["name", "people"]
+/// name, its people's heading and each of them ("p/<who>"), its 中继, switching to monoid where legacy, leaving it.
+fn ws_block_keys(
+  people : Array[(String, Json)],
+  ways : Bool,
+  auto_chats? : Bool = false,
+  switch_monoid? : Bool = false,
+) -> Array[String] {
+  let out = ["name"]
+  if switch_monoid {
+    out.push("switch-monoid")
+  }
+  out.push("people")
   for p in people {
     out.push("p/" + p.0)
   }
@@ -334,6 +351,69 @@ fn ws_block_keys(people : Array[(String, Json)], ways : Bool, auto_chats? : Bool
   }
   out.push("leave")
   out
+}
+
+///|
+/// Switch a workspace bound to a legacy still.fail origin to monoid (`lock.switchToMonoid`),
+/// shown in Workspace settings only to the root owner when `legacyOrigin` is set.
+fn switch_monoid_node(
+  parent : @view.View,
+  core : Core,
+  ws : () -> String,
+  name : () -> String,
+  here : () -> Here,
+  lock : () -> Json?,
+) -> Unit {
+  let busy = fn() { is_doing(core, ["lock.switchToMonoid"], [("workspace", ws())]) }
+  let label = fn() { @sf.t("web-pages.security.switchMonoidAction") }
+  @sf.page_card_node(parent, fn(k) {
+    @sf.words_node(k, fn() { @sf.t("web-pages.security.switchMonoidTitle") }, fn() { sec_state_lines }) |> ignore
+    @sf.words_node(
+      k,
+      fn() { @sf.t("web-pages.security.switchMonoidLead", args=[("origin", host_of_origin(text(lock(), "legacyOrigin")))]) },
+      fn() { sec_said },
+    )
+    |> ignore
+    k.box(fn(a) {
+      @sf.style_node(a, fn() { sec_actions.then(@sf.foot_reach(@sf.button_height())) })
+      @sf.button_node(
+        a,
+        label,
+        fn() {
+          let origin = @signals.untracked(fn() { host_of_origin(text(lock(), "legacyOrigin")) })
+          let ws_id = @signals.untracked(ws)
+          let ws_name = match @signals.untracked(name) {
+            "" => @signals.untracked(here).name
+            n => n
+          }
+          switch_monoid_dialog(core, ws_id, ws_name, origin)
+        },
+        tone=Primary,
+        busy~,
+        card_words=true,
+      )
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+/// Confirmation dialog for switching a workspace to monoid (iOS 27 fixed short title + body facts card).
+pub fn switch_monoid_dialog(core : Core, ws : String, ws_name : String, from_origin : String) -> Unit {
+  @sf.confirm(
+    @sf.t("web-pages.security.switchMonoidTitle"),
+    @sf.t("web-pages.security.switchMonoidConfirmBody"),
+    @sf.t("web-pages.security.switchMonoidAction"),
+    facts=[
+      (@sf.t("common.confirmFact.workspace"), ws_name),
+      (@sf.t("common.confirmFact.fromOrigin"), from_origin),
+      (@sf.t("common.confirmFact.toOrigin"), "app.monoid.build"),
+    ],
+    fn() {
+      lock_call(core, ws, "switchToMonoid", @sf.t("web-pages.security.switchMonoidAction"), [], done=@sf.t("web-pages.security.switchMonoidDone"))
+    },
+  )
 }
 
 ///|

@@ -291,8 +291,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["hint", "String"],
     ["groups", vec("ProviderGroup")],
     ["tile", opt("ApiProvider")],
-    ["method", opt("String"), { doc: "plan | enterprise | vertex | colab | key, once chosen." }],
-    ["choices", vec("FlowChoice"), { doc: "At the method step: the two cards." }],
+    ["method", opt("String"), { doc: "plan | enterprise | vertex | colab | key | kiro-google | kiro-github | kiro-builder-id, once chosen." }],
+    ["choices", vec("FlowChoice"), { doc: "At the method step: the cards, one each way (Kiro's: the ways its account is signed in to)." }],
     ["showEndpoint", "bool"],
     ["endpoint", "String"],
     ["endpointExample", opt("String"), { default: true, doc: "An example of the address, for the protocol chosen." }],
@@ -317,8 +317,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   FlowSignIn: struct([
     ["runtime", opt("RuntimeKind"), { doc: "The runtime whose subscription is signed in to (`login.new` runtime)." }],
     ["service", opt("String"), { doc: "The service id when signing in to a `service` profile." }],
-    ["access", opt("String"), { doc: "opencode-go: the OpenCode Console instead; kimi-code: Kimi; agy-enterprise: a company's Google account (`login.new` access)." }],
-    ["provider", "String", { doc: "Who is signed in to, as the steps name it: Claude, ChatGPT, OpenCode, Kimi, Grok, Cursor, Devin." }],
+    ["access", opt("String"), { doc: "opencode-go: the OpenCode Console instead; kimi-code: Kimi; agy-enterprise: a company's Google account; kiro-google, kiro-github,\nkiro-builder-id: how a Kiro account is signed in to (`login.new` access)." }],
+    ["provider", "String", { doc: "Who is signed in to, as the steps name it: Claude, ChatGPT, OpenCode, Kimi, Grok, Cursor, Devin; for Kiro, who its\naccount is signed in with (Google, GitHub, AWS Builder ID)." }],
   ], { doc: "A sign-in the add-profile pages start." }),
   FlowChoice: struct([
     ["id", "String"],

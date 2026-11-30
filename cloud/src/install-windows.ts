@@ -321,7 +321,15 @@ $swap = @{ done = $false; aside = $null }
 function Swap {
   & $old
   if (Test-Path $app) { $swap.aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss'); Move-Item $app $swap.aside }
-  Move-Item $new $app
+  try {
+    Move-Item $new $app
+  } catch {
+    if ($swap.aside -and -not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $swap.aside)) {
+      Move-Item $swap.aside $app
+      $swap.aside = $null
+    }
+    throw
+  }
   $swap.done = $true
 }
 # A line on the running launcher's own pipe (launcher/src/run_windows.rs control_pipe): handover, drain.
@@ -418,10 +426,17 @@ if (-not $handed) {
     if ($haveTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
     if ($station) { Stop-Process -Id $station.ProcessId -Force -ErrorAction SilentlyContinue }
     # By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover that failed.
-    $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe' } }
+    $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe' } }
     $deadline = (Get-Date).AddSeconds(30)
     while ((& $ours) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $verifyDeadline = (Get-Date).AddSeconds(5)
+    while ((& $ours) -and (Get-Date) -lt $verifyDeadline) { Start-Sleep -Milliseconds 250 }
+    $left = @(& $ours)
+    if ($left.Count -gt 0) {
+      $pids = ($left | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+      [Console]::Error.WriteLine("stillfail install: processes still running from release dir: $pids")
+    }
   }
   if (-not $swap.done) { Swap }
 }

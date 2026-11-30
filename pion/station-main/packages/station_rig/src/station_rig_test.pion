@@ -1280,8 +1280,8 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
   let pat_person = make_person("pat", 52, lc)
 
   let adds = RigAdds::new(RigAddsDeps::{
-    lock_for: fn(w : String) -> Option[(lock::LockState, String)] {
-      if w == ws { Some((cur_lock[0], cur_lock[0].head)) } else { None }
+    lock_for: fn(w : String) -> Option[(lock::LockState, Option[String])] {
+      if w == ws { Some((cur_lock[0], Some(cur_lock[0].head))) } else { None }
     },
     person_chain: fn(g : String) -> Option[Array[form::Json]] {
       if g == pat_person.genesis { Some(pat_person.chain) } else { None }
@@ -1289,6 +1289,8 @@ test "RigAdds: security mode vouching against workspace lock and bound personal 
     now_secs: fn() -> Int64 { 3000.to_int64() },
     on_changed: fn() -> Unit {},
     crypto: rc,
+    get_persisted: None,
+    put_persisted: None,
   })
 
   // Pat signs add with her workspace-lock device key -> accepted & holds

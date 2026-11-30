@@ -536,8 +536,19 @@ test "transport regional entry eligibility and race: true over ShellMux" {
   let transport = CloudTransport::new(entry=Some(entry), race=true)
   assert_true(transport.eligible("https://app.still.fail/v1/stations/notify", Provider::Stillfail))
   assert_true(transport.eligible("wss://app.still.fail/v1/stations/connect", Provider::Stillfail))
+  assert_true(transport.eligible("https://app.monoid.build/v1/stations/notify", Provider::Stillfail))
+  assert_true(transport.eligible("wss://app.monoid.build/v1/stations/connect", Provider::Stillfail))
   assert_true(!transport.eligible("https://app.still.fail/v1/stations/notify", Provider::Comma))
+  assert_true(!transport.eligible("https://app.monoid.build/v1/stations/notify", Provider::Comma))
   assert_true(!transport.eligible("https://other.example/foo", Provider::Stillfail))
+  let monoid_cfg = match base_codec::json_parse("{\"cloudEntry\":{\"origin\":\"https://app.monoid.build\",\"host\":\"edge.example\",\"port\":24443}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  match parse_cloud_entry(monoid_cfg) {
+    Ok(Some(e)) => assert_true(e.origin == MONOID_ORIGIN)
+    _ => assert_true(false)
+  }
 
   let recorded_ops : Array[(String, String)] = []
   let mux = builders_core::ShellMux::new(
@@ -2300,4 +2311,77 @@ test "r5_p1_5_presence_leaving_rig_does_not_delete_grants_file" {
   assert_true(store.rig_memberships(1796000500.0).length() == 0)
   // Unexpired revocation file MUST NOT be deleted by presence.pion!
   assert_true((fs.exists)(gp))
+}
+
+test "CloudStore::switch_to_monoid_origin validates target, provider, removed, legacy origins, persists, and is idempotent" {
+  let mem = MemCloudFs::new()
+  let empty_store = CloudStore::open("/tmp/cloud-origin-empty", mem.as_fs())
+  match empty_store.switch_to_monoid_origin(MONOID_ORIGIN) {
+    Err((code, _)) => assert_true(code == 409)
+    Ok(_) => panic("expected 409 when unenrolled")
+  }
+  match empty_store.switch_to_monoid_origin("https://evil.example") {
+    Err((code, _)) => assert_true(code == 400)
+    Ok(_) => panic("expected 400 on invalid target")
+  }
+
+  let legacy_origins = ["https://app.still.fail", "https://app.still.fail/", "https://app.youdid.wtf", "https://ember.3720.org"]
+  let mut i = 0
+  while i < legacy_origins.length() {
+    let fs = MemCloudFs::new()
+    let st = sample_cloud_state("ws-switch")
+    st.origin = legacy_origins[i]
+    let _ = (fs.as_fs().write_private_text)(state_path("/tmp/sw", sep="/"), serialize_cloud_state(st))
+    let store = CloudStore::open("/tmp/sw", fs.as_fs())
+    match store.switch_to_monoid_origin(MONOID_ORIGIN) {
+      Ok(changed) => assert_true(changed)
+      Err((_, m)) => panic("expected Ok(true), got " + m)
+    }
+    match store.state {
+      Some(cur) => assert_true(cur.origin == MONOID_ORIGIN)
+      None => panic("missing state")
+    }
+    // Reload from fs to verify persistence.
+    let reloaded = CloudStore::open("/tmp/sw", fs.as_fs())
+    match reloaded.state {
+      Some(cur) => assert_true(cur.origin == MONOID_ORIGIN)
+      None => panic("missing reloaded state")
+    }
+    // Idempotent second call returns Ok(false).
+    match store.switch_to_monoid_origin(MONOID_ORIGIN) {
+      Ok(changed) => assert_true(!changed)
+      Err((_, m)) => panic("expected idempotent Ok(false), got " + m)
+    }
+    i = i + 1
+  }
+
+  // Non-stillfail provider, custom origin, and removed station all return 409.
+  let fs_comma = MemCloudFs::new()
+  let st_comma = sample_cloud_state("ws-comma")
+  st_comma.provider = Some(Provider::Comma)
+  st_comma.origin = "https://app.still.fail"
+  let _ = (fs_comma.as_fs().write_private_text)(state_path("/tmp/sw-c", sep="/"), serialize_cloud_state(st_comma))
+  match CloudStore::open("/tmp/sw-c", fs_comma.as_fs()).switch_to_monoid_origin(MONOID_ORIGIN) {
+    Err((code, _)) => assert_true(code == 409)
+    Ok(_) => panic("expected 409 for comma provider")
+  }
+
+  let fs_custom = MemCloudFs::new()
+  let st_custom = sample_cloud_state("ws-custom")
+  st_custom.origin = "https://custom.example.com"
+  let _ = (fs_custom.as_fs().write_private_text)(state_path("/tmp/sw-x", sep="/"), serialize_cloud_state(st_custom))
+  match CloudStore::open("/tmp/sw-x", fs_custom.as_fs()).switch_to_monoid_origin(MONOID_ORIGIN) {
+    Err((code, _)) => assert_true(code == 409)
+    Ok(_) => panic("expected 409 for custom origin")
+  }
+
+  let fs_removed = MemCloudFs::new()
+  let st_removed = sample_cloud_state("ws-removed")
+  st_removed.origin = "https://app.still.fail"
+  st_removed.removed_at = Some(1700000000L)
+  let _ = (fs_removed.as_fs().write_private_text)(state_path("/tmp/sw-r", sep="/"), serialize_cloud_state(st_removed))
+  match CloudStore::open("/tmp/sw-r", fs_removed.as_fs()).switch_to_monoid_origin(MONOID_ORIGIN) {
+    Err((code, _)) => assert_true(code == 409)
+    Ok(_) => panic("expected 409 for removed station")
+  }
 }

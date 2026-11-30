@@ -903,8 +903,17 @@ const companyPlan = (tile: J): boolean => tile?.id === "google" && tile.hasPlan 
 const vertexPlan = (tile: J): boolean => tile?.id === "google" && tile.hasVertex === true;
 /// Google's tile signs in a Google Colab compute account where the station advertises `colab` in `profileServices`.
 const colabPlan = (tile: J): boolean => tile?.id === "google" && tile?.service === "colab";
-/// How many ways a tile is connected by: a key, a plan, Google's company plan, Vertex AI, and Google Colab.
+/// The ways a Kiro account is signed in to, as `kiro-cli login` offers them (its menu also has "Your Organization",
+/// IAM Identity Center, not offered here): the method's id, which is `login.new`'s access too, and who is signed in
+/// with. The same email signed in two ways is two Kiro accounts, so the way is always asked.
+const KIRO_WAYS: [string, string][] = [["kiro-google", "Google"], ["kiro-github", "GitHub"], ["kiro-builder-id", "AWS Builder ID"]];
+const kiroWay = (method: string | null) => KIRO_WAYS.find(([id]) => id === method);
+/// Kiro's tile: its plan is signed in to one of `KIRO_WAYS`.
+const kiroPlan = (tile: J): boolean => tile?.id === "kiro" && tile.hasPlan === true;
+/// How many ways a tile is connected by: a key, a plan (Kiro's: each way it is signed in to), Google's company plan,
+/// Vertex AI, and Google Colab.
 const waysOf = (tile: J): number =>
+  (kiroPlan(tile) ? KIRO_WAYS.length - 1 : 0) +
   (tile.hasKey === true ? 1 : 0) +
   (tile.hasPlan === true ? 1 : 0) +
   (companyPlan(tile) ? 1 : 0) +
@@ -1004,7 +1013,9 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
   const runtimes = stationRuntimes(overview);
   const gs = groups(supportedOf(overview), runtimes, consoleOf(overview), servicesOf(overview));
   const tile = typeof draft.provider === "string" ? findTile(gs, draft.provider) : undefined;
-  const method = typeof draft.method === "string" && draft.method !== "" ? draft.method : null;
+  const chosen = typeof draft.method === "string" && draft.method !== "" ? draft.method : null;
+  // (Kiro's plan alone says no way to sign in: its ways are asked)
+  const method = tile !== undefined && kiroPlan(tile) && kiroWay(chosen) === undefined ? null : chosen;
   const out: J = {
     step: "pick", station, title: t("core-views.flow.pick"), hint: t("core-views.flow.pick_hint"), groups: gs, tile: tile ?? null, method, choices: [], showEndpoint: false,
     endpoint: draft.endpoint ?? null, protocols: [], regions: [], region: null, showKey: false, key: draft.key ?? null, keyLabel: "", canSubmit: false, pending: draft.pending === true,
@@ -1024,7 +1035,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     const claudeToken = runtime === "claude" && !opencode && !kimi && get(overview, "claudeTokenSignIn") === true;
     const planHint = opencode ? "opencode" : kimi ? "kimi" : claudeToken ? "claude_token" : runtime;
     out.step = "method";
-    out.choices = [
+    out.choices = kiroPlan(tile) ? KIRO_WAYS.map(([id]) => ({ id, title: t(`core-views.flow.${id}`), hint: t(`core-views.flow.${id}_hint`) })) : [
       ...(tile.hasPlan === true ? [{ id: "plan", title: t("core-views.flow.plan", { plan }), hint: t(`core-views.flow.plan_hint.${planHint}`) }] : []),
       ...(companyPlan(tile) ? [{ id: "enterprise", title: t("core-views.flow.enterprise"), hint: t("core-views.flow.enterprise_hint") }] : []),
       ...(vertexPlan(tile) ? [{ id: "vertex", title: t("core-views.flow.vertex"), hint: t("core-views.flow.vertex_hint") }] : []),
@@ -1055,6 +1066,14 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     const install = present.installView(runtime, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
     else out.signIn = { runtime, access: "agy-enterprise", provider: planOf(runtime).provider };
+    return out;
+  }
+  const kiro = kiroPlan(tile) ? kiroWay(method) : undefined;
+  if (kiro !== undefined) {
+    out.usesLine = t("core-views.flow.uses", { uses: runtimeName(runtime) });
+    const install = present.installView(runtime, arr(get(overview, "updates")), manages);
+    if (install !== null && install.state !== "installed") out.install = install;
+    else out.signIn = { runtime, access: kiro[0], provider: kiro[1] };
     return out;
   }
   if (method === "plan") {
@@ -1168,8 +1187,10 @@ export class ProfileFlows {
         }
       }
       if (typeof patch.method === "string") {
-        if (!["", "plan", "key", "enterprise", "vertex", "colab"].includes(patch.method)) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
-        d.value.method = patch.method;
+        if (!["", "plan", "key", "enterprise", "vertex", "colab", ...KIRO_WAYS.map(([id]) => id)].includes(patch.method)) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
+        // (Kiro's plan alone is no way to sign in: kept unchosen, so its ways are asked and back leaves them at once)
+        const tile = typeof d.value.provider === "string" ? findTile(gs, d.value.provider) : undefined;
+        d.value.method = tile !== undefined && kiroPlan(tile) && kiroWay(patch.method) === undefined ? "" : patch.method;
       }
       if (patch.back === true) {
         const tile = typeof d.value.provider === "string" ? findTile(gs, d.value.provider) : undefined;

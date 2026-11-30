@@ -159,12 +159,130 @@ fn DaemonLoop::parse_ask_reply(self : DaemonLoop, reply_str : String) -> Result[
   parse_peer_ask_reply(reply_str)
 }
 
-fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit], max_retry_ms : Int64, body_bytes : Option[Bytes], use_v2_bytes : Bool) -> Int64 {
+/// Pure testable outbound peer authorization gate shared by all 3 `DaemonLoop` gates
+/// (enqueue, dispatch/retry, and pre-write on opened stream).
+pub fn authorize_daemon_outbound(
+  roster : station_mesh::CloudRoster,
+  peer : String,
+  ws : Option[String],
+  method : String,
+  has_bytes : Bool,
+  outside_reaches : Option[(String, String) -> Bool] = None,
+) -> Result[String, String] {
+  if peer.length() == 0 || peer == roster.station_id {
+    return Err("invalid peer station id")
+  }
+  station_mesh::outbound_workspace_for(
+    roster,
+    peer,
+    ws,
+    method,
+    outside_reaches=outside_reaches,
+    has_bytes=has_bytes,
+  )
+}
+
+fn DaemonLoop::authorize_outbound_now(
+  self : DaemonLoop,
+  peer : String,
+  ws : Option[String],
+  method : String,
+  has_bytes : Bool,
+) -> Result[String, String] {
+  let now_s = (host_shim::wall_ms() / 1000L).to_double()
+  let roster = build_cloud_roster(self.cloud, now_s, self.cloud.peers_current, rig_adds=Some(self.rig_adds))
+  authorize_daemon_outbound(roster, peer, ws, method, has_bytes, outside_reaches=self.hooks.outside_reaches)
+}
+
+/// Pure testable pool-retention check: keeps pooled connections for currently admitted workspace peers,
+/// vouched rigs, or active cross-workspace `xshare` peers (`outside_has_peer`).
+pub fn should_keep_pooled_peer(
+  roster : station_mesh::CloudRoster,
+  peer_id : String,
+  outside_has_peer : Option[(String) -> Bool] = None,
+) -> Bool {
+  if !roster.peers_current {
+    return false
+  }
+  if roster.rig_of(peer_id, None) is Some(_) {
+    return true
+  }
+  for mi in 0..<roster.memberships.length() {
+    if station_mesh::CloudRoster::has_peer(roster.memberships[mi], peer_id) {
+      return true
+    }
+  }
+  match outside_has_peer {
+    Some(f) => f(peer_id)
+    None => false
+  }
+}
+
+/// Evict and close any pooled outbound connections whose peer is no longer admitted in any workspace
+/// (or cross-workspace shared chat), and abort any active `v2_bytes_uploads` whose peer/ws/method
+/// is no longer authorized after a cloud/lock/rig-adds change.
+fn DaemonLoop::evict_revoked_outbound_conns(self : DaemonLoop, now_s : Double) -> Unit {
+  let peer_out_pool = self.peer_out_pool
+  let roster = build_cloud_roster(self.cloud, now_s, self.cloud.peers_current, rig_adds=Some(self.rig_adds))
+  let keys = peer_out_pool.peer_out_conns.keys()
+  for i in 0..<keys.length() {
+    let pool_key = keys[i]
+    let peer_id = if pool_key.ends_with("|v2") {
+      pool_key.slice(0, pool_key.length() - 3)
+    } else {
+      pool_key
+    }
+    if !should_keep_pooled_peer(roster, peer_id, outside_has_peer=self.hooks.outside_has_peer) {
+      match peer_out_pool.peer_out_conns.get(pool_key) {
+        Some(pooled) => {
+          self.evict_and_close_pooled_conn(pool_key, pooled.conn_id, pooled.is_front, "peer revoked")
+        }
+        None => ()
+      }
+    }
+  }
+  // Abort any in-flight `v2_bytes_uploads` whose target is no longer authorized.
+  let upload_ids = self.v2_bytes_uploads.keys()
+  for i in 0..<upload_ids.length() {
+    let uid = upload_ids[i]
+    match self.v2_bytes_uploads.get(uid) {
+      Some(u) => {
+        match authorize_daemon_outbound(roster, u.peer, u.ws, u.method, true, outside_reaches=self.hooks.outside_reaches) {
+          Ok(_) => ()
+          Err(msg) => self.finish_v2_bytes_err(uid, msg)
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn wrap_ask_result_cb(cb : (Result[base_codec::Json, String]) -> Unit) -> (PeerAskOutcome) -> Unit {
+  fn(o : PeerAskOutcome) -> Unit {
+    match o {
+      PeerAskOutcome::Ok(j) => cb(Ok(j))
+      PeerAskOutcome::Refused(e) => cb(Err(e))
+      PeerAskOutcome::Transport(e) => cb(Err(e))
+    }
+  }
+}
+
+fn DaemonLoop::enqueue_outbound_inner(
+  self : DaemonLoop,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_ask : Option[(PeerAskOutcome) -> Unit],
+  max_retry_ms : Int64,
+  body_bytes : Option[Bytes],
+  use_v2_bytes : Bool,
+  strict_outcome : Bool = false,
+) -> Int64 {
   let station_key = self.station_key
   let outbound_queue = self.outbound_queue
   if peer.length() == 0 || peer == station_key.id {
-    match on_ask_done {
-      Some(cb) => cb(Err("invalid peer station id"))
+    match on_ask {
+      Some(cb) => cb(PeerAskOutcome::Transport("invalid peer station id"))
       None => ()
     }
     return 0L
@@ -177,11 +295,24 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  let payload = encode_v2_peer_request_frame(ws, request, body_bytes)
+  let has_bytes = body_bytes is Some(_)
+  let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
+  // Gate 1 (enqueue): fail-fast live roster/RigAdds/outside authorization before queueing.
+  let eff_ws = match self.authorize_outbound_now(peer, ws_opt, method, has_bytes) {
+    Ok(w) => w
+    Err(msg) => {
+      match on_ask {
+        Some(cb) => cb(PeerAskOutcome::Transport(msg))
+        None => ()
+      }
+      return 0L
+    }
+  }
+  let payload = encode_v2_peer_request_frame(eff_ws, request, body_bytes)
   let now_t = host_shim::now_ms()
   let eff_max = if max_retry_ms > 0L { max_retry_ms } else { TELL_RETRY_MAX_MS }
-  let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
-  let ask_id = if on_ask_done is Some(_) {
+  let eff_ws_opt : Option[String] = if eff_ws.length() > 0 { Some(eff_ws) } else { ws_opt }
+  let ask_id = if on_ask is Some(_) {
     let aid = self.next_ask_id
     self.next_ask_id = aid + 1L
     aid
@@ -193,7 +324,7 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
     OutboundTell::{
       ask_id: ask_id,
       peer: peer,
-      ws: ws_opt,
+      ws: eff_ws_opt,
       method: method,
       ref_id: ref_id,
       payload: payload,
@@ -201,13 +332,15 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
       next_at_ms: now_t,
       created_at_ms: now_t,
       max_retry_ms: eff_max,
-      on_ask_done: on_ask_done,
-      use_v2_bytes: use_v2_bytes || body_bytes is Some(_),
+      on_ask: on_ask,
+      strict_outcome: strict_outcome,
+      use_v2_bytes: use_v2_bytes || has_bytes,
+      has_bytes: has_bytes,
     },
   )
   if !enqueued {
-    match on_ask_done {
-      Some(cb) => cb(Err("outbound peer queue full"))
+    match on_ask {
+      Some(cb) => cb(PeerAskOutcome::Transport("outbound peer queue full"))
       None => ()
     }
     return 0L
@@ -217,6 +350,17 @@ fn DaemonLoop::enqueue_outbound_inner(self : DaemonLoop, peer : String, ws : Str
 
 fn DaemonLoop::enqueue_tell(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json) -> Unit {
   let _ = self.enqueue_outbound_inner(peer, ws, request, None, 0L, None, false)
+}
+
+fn DaemonLoop::ask_peer_rpc_outcome(
+  self : DaemonLoop,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  on_done : (PeerAskOutcome) -> Unit,
+  timeout_ms : Int64,
+) -> Int64 {
+  self.enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, None, false, strict_outcome=true)
 }
 
 fn DaemonLoop::ask_peer_rpc(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit, timeout_ms : Int64) -> Int64 {
@@ -235,15 +379,15 @@ fn DaemonLoop::ask_peer_rpc(self : DaemonLoop, peer : String, ws : String, reque
   } else {
     on_done
   }
-  self.enqueue_outbound_inner(peer, ws, request, Some(wrapped), timeout_ms, None, false)
+  self.enqueue_outbound_inner(peer, ws, request, Some(wrap_ask_result_cb(wrapped)), timeout_ms, None, false)
 }
 
 fn DaemonLoop::ask_peer_rpc_v2(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit, timeout_ms : Int64) -> Int64 {
-  self.enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, None, true)
+  self.enqueue_outbound_inner(peer, ws, request, Some(wrap_ask_result_cb(on_done)), timeout_ms, None, true)
 }
 
 fn DaemonLoop::ask_peer_rpc_with_bytes(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, body : Bytes, on_done : (Result[base_codec::Json, String]) -> Unit, timeout_ms : Int64) -> Int64 {
-  self.enqueue_outbound_inner(peer, ws, request, Some(on_done), timeout_ms, Some(body), true)
+  self.enqueue_outbound_inner(peer, ws, request, Some(wrap_ask_result_cb(on_done)), timeout_ms, Some(body), true)
 }
 
 fn DaemonLoop::cancel_peer_rpc(self : DaemonLoop, ask_id : Int64) -> Bool {
@@ -574,8 +718,20 @@ fn DaemonLoop::finish_v2_bytes_reply(self : DaemonLoop, uid : Int64, raw : Bytes
   }
 }
 
-fn DaemonLoop::pump_v2_bytes_write(self : DaemonLoop, uid : Int64, u : ActiveV2BytesUpload, now_ms : Int64) -> Unit {
-  let mux_mesh = self.mux_mesh
+/// Pure testable per-chunk pump for `ActiveV2BytesUpload` (both direct and front paths):
+/// re-verifies live authorization before EVERY header or body chunk; on refusal aborts immediately
+/// with 0 new body bytes submitted.
+pub fn pump_v2_bytes_step_with(
+  u : ActiveV2BytesUpload,
+  now_ms : Int64,
+  auth_fn : (String, Option[String], String, Bool) -> Result[String, String],
+  on_write_front : (Int64, Bytes) -> Unit,
+  on_write_direct : (Int64, Bytes) -> Unit,
+  on_finish_front : (Int64) -> Unit,
+  on_finish_direct : (Int64) -> Unit,
+  on_abort : (String) -> Unit,
+  pread_fn : Option[(station_sys::ReadOnlyFile, Int64, Int64) -> Result[Bytes, Int]] = None,
+) -> Unit {
   if u.eof_sent {
     return
   }
@@ -583,6 +739,14 @@ fn DaemonLoop::pump_v2_bytes_write(self : DaemonLoop, uid : Int64, u : ActiveV2B
     return
   }
   u.waiting_pace = false
+  // Gate 3 (pre-write for v2 bytes): re-verify live authorization before EVERY header OR body chunk!
+  match auth_fn(u.peer, u.ws, u.method, true) {
+    Ok(_) => ()
+    Err(msg) => {
+      on_abort(msg)
+      return
+    }
+  }
   let chunk_res : Result[Bytes, String] = if !u.header_sent {
     u.header_sent = true
     Ok(u.header)
@@ -607,12 +771,15 @@ fn DaemonLoop::pump_v2_bytes_write(self : DaemonLoop, uid : Int64, u : ActiveV2B
             Some(rf) => {
               let rem = total_sz - u.offset
               let take = if rem > V2_BYTES_SLICE_BYTES.to_int64() { V2_BYTES_SLICE_BYTES.to_int64() } else { rem }
-              match rf.pread(u.offset, take) {
-                Ok(b) => {
-                  u.offset = u.offset + b.length().to_int64()
-                  Ok(b)
+              match pread_fn {
+                Some(f) => match f(rf, u.offset, take) {
+                  Ok(b) => {
+                    u.offset = u.offset + b.length().to_int64()
+                    Ok(b)
+                  }
+                  Err(code) => Err("v2 bytes pread failed (code=" + code.to_string() + ")")
                 }
-                Err(code) => Err("v2 bytes pread failed (code=" + code.to_string() + ")")
+                None => Err("v2 bytes pread unavailable")
               }
             }
           }
@@ -621,27 +788,20 @@ fn DaemonLoop::pump_v2_bytes_write(self : DaemonLoop, uid : Int64, u : ActiveV2B
     }
   }
   match chunk_res {
-    Err(e) => self.finish_v2_bytes_err(uid, e)
+    Err(e) => on_abort(e)
     Ok(chunk) => {
       if chunk.length() == 0 {
         u.deadline_ms = now_ms + u.timeout_ms
         u.eof_sent = true
         if u.is_front {
           match u.sock_id {
-            Some(sk) => {
-              let _ = mux_mesh.call_async_raw(
-                builders_core::MuxToken::Tagged(0, V2_BYTES_TOK_FRONT_WRITE, uid),
-                "tcp.write",
-                base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
-                Some(front_encode_end_frame()),
-              )
-            }
-            None => self.finish_v2_bytes_err(uid, "v2 bytes front socket missing")
+            Some(sk) => on_finish_front(sk)
+            None => on_abort("v2 bytes front socket missing")
           }
         } else {
           match u.stream_id {
-            Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_FINISH, uid, mesh_door::direct_istream_finish(sid))
-            None => self.finish_v2_bytes_err(uid, "v2 bytes stream missing")
+            Some(sid) => on_finish_direct(sid)
+            None => on_abort("v2 bytes stream missing")
           }
         }
       } else {
@@ -653,25 +813,55 @@ fn DaemonLoop::pump_v2_bytes_write(self : DaemonLoop, uid : Int64, u : ActiveV2B
         }
         if u.is_front {
           match u.sock_id {
-            Some(sk) => {
-              let _ = mux_mesh.call_async_raw(
-                builders_core::MuxToken::Tagged(0, V2_BYTES_TOK_FRONT_WRITE, uid),
-                "tcp.write",
-                base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
-                Some(front_encode_frames(chunk)),
-              )
-            }
-            None => self.finish_v2_bytes_err(uid, "v2 bytes front socket missing")
+            Some(sk) => on_write_front(sk, chunk)
+            None => on_abort("v2 bytes front socket missing")
           }
         } else {
           match u.stream_id {
-            Some(sid) => call_envelope(mux_mesh, 0, V2_BYTES_TOK_WRITE, uid, mesh_door::direct_istream_write(sid, chunk))
-            None => self.finish_v2_bytes_err(uid, "v2 bytes stream missing")
+            Some(sid) => on_write_direct(sid, chunk)
+            None => on_abort("v2 bytes stream missing")
           }
         }
       }
     }
   }
+}
+
+fn DaemonLoop::pump_v2_bytes_write(self : DaemonLoop, uid : Int64, u : ActiveV2BytesUpload, now_ms : Int64) -> Unit {
+  let mux_mesh = self.mux_mesh
+  pump_v2_bytes_step_with(
+    u,
+    now_ms,
+    fn(peer : String, ws : Option[String], method : String, has_bytes : Bool) -> Result[String, String] {
+      self.authorize_outbound_now(peer, ws, method, has_bytes)
+    },
+    fn(sk : Int64, chunk : Bytes) -> Unit {
+      let _ = mux_mesh.call_async_raw(
+        builders_core::MuxToken::Tagged(0, V2_BYTES_TOK_FRONT_WRITE, uid),
+        "tcp.write",
+        base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
+        Some(front_encode_frames(chunk)),
+      )
+    },
+    fn(sid : Int64, chunk : Bytes) -> Unit {
+      call_envelope(mux_mesh, 0, V2_BYTES_TOK_WRITE, uid, mesh_door::direct_istream_write(sid, chunk))
+    },
+    fn(sk : Int64) -> Unit {
+      let _ = mux_mesh.call_async_raw(
+        builders_core::MuxToken::Tagged(0, V2_BYTES_TOK_FRONT_WRITE, uid),
+        "tcp.write",
+        base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(sk))])),
+        Some(front_encode_end_frame()),
+      )
+    },
+    fn(sid : Int64) -> Unit {
+      call_envelope(mux_mesh, 0, V2_BYTES_TOK_FINISH, uid, mesh_door::direct_istream_finish(sid))
+    },
+    fn(msg : String) -> Unit { self.finish_v2_bytes_err(uid, msg) },
+    pread_fn=Some(fn(rf : station_sys::ReadOnlyFile, off : Int64, take : Int64) -> Result[Bytes, Int] {
+      rf.pread(off, take)
+    }),
+  )
 }
 
 fn DaemonLoop::ask_peer_rpc_v2_bytes_impl(self : DaemonLoop, peer : String, ws : String, request : base_codec::Json, source : PeerBytesSource, pace_wait_fn : (Int, Int64) -> Int64, timeout_ms : Int64, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
@@ -683,7 +873,20 @@ fn DaemonLoop::ask_peer_rpc_v2_bytes_impl(self : DaemonLoop, peer : String, ws :
     on_done(Err("invalid peer station id"))
     return 0L
   }
-  let header = match build_v2_bytes_request_header(ws, request) {
+  let method = match base_codec::json_get(request, "method") {
+    Some(base_codec::Json::Str(m)) => m
+    _ => ""
+  }
+  let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
+  // Gate 1 (v2 bytes): fail-fast live authorization before opening disk file or dialing.
+  let eff_ws = match self.authorize_outbound_now(peer, ws_opt, method, true) {
+    Ok(w) => w
+    Err(msg) => {
+      on_done(Err(msg))
+      return 0L
+    }
+  }
+  let header = match build_v2_bytes_request_header(eff_ws, request) {
     Ok(h) => h
     Err(e) => {
       on_done(Err(e))
@@ -708,6 +911,8 @@ fn DaemonLoop::ask_peer_rpc_v2_bytes_impl(self : DaemonLoop, peer : String, ws :
   let u = ActiveV2BytesUpload::{
     id: uid,
     peer: peer,
+    ws: Some(eff_ws),
+    method: method,
     header: header,
     source: source,
     ro_file: ro_opt,
@@ -822,8 +1027,9 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
   // PR #9132 / #9184 / #9344: never auto-retry non-idempotent outbound write RPCs after payload has been written
   // (prevents duplicate posts/messages/creates/logins), while still allowing pre-send failures to retry.
   if is_no_retry_after_send_method(ob.method) && ob.sent {
-    match ob.on_ask_done {
-      Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after send (no auto-retry)"))
+    let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after send (no auto-retry)"
+    match ob.on_ask {
+      Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
     return
@@ -831,8 +1037,9 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
   let now_t = host_shim::now_ms()
   let eff_max = if ob.max_retry_ms > 0L { ob.max_retry_ms } else { TELL_RETRY_MAX_MS }
   if now_t - ob.created_at_ms >= eff_max {
-    match ob.on_ask_done {
-      Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after retries"))
+    let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after retries"
+    match ob.on_ask {
+      Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
     return
@@ -851,13 +1058,16 @@ fn DaemonLoop::requeue_outbound(self : DaemonLoop, ob : ActiveOutbound) -> Unit 
       next_at_ms: now_t + delay,
       created_at_ms: ob.created_at_ms,
       max_retry_ms: eff_max,
-      on_ask_done: ob.on_ask_done,
+      on_ask: ob.on_ask,
+      strict_outcome: ob.strict_outcome,
       use_v2_bytes: ob.use_v2_bytes,
+      has_bytes: ob.has_bytes,
     },
   )
   if !enqueued {
-    match ob.on_ask_done {
-      Some(cb) => cb(Err("peer RPC " + ob.method + " to " + ob.peer + " failed after retries"))
+    let msg = "peer RPC " + ob.method + " to " + ob.peer + " failed after retries"
+    match ob.on_ask {
+      Some(cb) => cb(PeerAskOutcome::Transport(msg))
       None => ()
     }
   }

@@ -18,7 +18,7 @@ import { nowSecs } from "../ops/files.ts";
 import type { Accepted } from "../cloud/provider.ts";
 import { type Admitted, managesStation, readOnly, revoked, verifyMemberOf } from "./credential.ts";
 import { foldChain, takeChain } from "./person-sync.ts";
-import { AT_ODDS } from "./person-chains.ts";
+import { AT_ODDS, PersonFull } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf } from "./ways.ts";
 import { join } from "node:path";
@@ -513,7 +513,7 @@ function personTold(cloud: Cloud, ws: string | null, viewer: Admitted["viewer"],
     if (!t.on) return [409, { error: AT_ODDS, head: personHead(t.chain), ...off }];
     return [200, { ...off }];
   } catch (e) {
-    return [409, { error: (e as Error).message }];
+    return [409, { error: (e as Error).message, ...(e instanceof PersonFull ? { code: "person_full" } : {}) }];
   }
 }
 
@@ -567,7 +567,7 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
       if (!t.on) return [409, { error: AT_ODDS, head: personHead(t.chain), ...off, ...bodies }];
       return [200, { genesis: t.genesis, length: t.chain.length, ...off, ...bodies }];
     } catch (e) {
-      return [409, { error: (e as Error).message }];
+      return [409, { error: (e as Error).message, ...(e instanceof PersonFull ? { code: "person_full" } : {}) }];
     }
   }
   const ws = (part === "bodies" || part === "logs" || part === "heads" || part === "given") && viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
@@ -806,7 +806,8 @@ function onPersonalLock(cloud: Cloud, admitted: Admitted, named: string, endpoin
   }
   if (newest === null) return null;
   const { role, device } = admitPerson(state, who, newest);
-  chains.keep(pin, raw ?? newest, v.workspace);
+  // (the log the workspace's lock binds its person by: never counted against CHAINS_A_PERSON, as in Pion's upsert)
+  chains.keep(pin, raw ?? newest, v.workspace, false, true);
   return { ...admitted, viewer: { ...v, role: lowerRole(role, named), lockId: device } };
 }
 

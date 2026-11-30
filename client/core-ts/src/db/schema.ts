@@ -225,6 +225,7 @@ export const overviewPartOf = (j: string) => `json_object(
   'running', ${j} -> '$.counts.running',
   'interrupted', ${j} -> '$.interrupted',
   'features', ${j} -> '$.features',
+  'move', ${j} -> '$.move',
   'slackUsers', CASE WHEN json_type(${j}, '$.slackUsers') = 'array'
     THEN json((SELECT json_group_array(u.value ORDER BY u.key) FROM json_each(${j}, '$.slackUsers') AS u WHERE u.type = 'text'))
     ELSE json_array() END,

@@ -226,12 +226,20 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
   let shell_client = builders_core::ShellClient::new()
   // Build `CloudFs` on direct `station_sys` C11 primitives (NEVER `ShellClient::write_atomic` /
   // `shell_call_wait`, which would drain & drop in-flight `ShellMux` events on `daemon_core`'s loop!).
+  let verify_fn = Some(station_cloud::shell_verifier_of_client(shell_client))
   let cloud = station_cloud::CloudStore::open(
     data,
     make_daemon_cloud_fs(sep),
     sep=sep,
-    verify_fn=Some(station_cloud::shell_verifier_of_client(shell_client)),
+    verify_fn=verify_fn,
   )
+  let rig_adds = make_cloud_rig_adds(
+    cloud,
+    fn() -> Int64 { host_shim::wall_ms() / 1000L },
+    station_whole::production_rig_crypto(verify_fn),
+  )
+  // (room `lock reset --person` asked while the station was not running: granted as it starts, by the daemon alone)
+  let _ = cloud.apply_person_resets()
   let now_secs = (host_shim::wall_ms() / 1000L).to_double()
   match (hooks.validate_mode)(data, ops_fs, cloud, now_secs, sep) {
     Ok(_) => ()
@@ -391,6 +399,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     control: control,
     shell_client: shell_client,
     cloud: cloud,
+    rig_adds: rig_adds,
     station_key: station_key,
     prev_identity: prev_identity,
     prev_proc: prev_proc,
@@ -522,6 +531,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     config_file: config_file,
     cfg_raw: cfg_raw,
     cloud: cloud,
+    rig_adds: rig_adds,
     station_key: station_key,
     ways_store: ways_store,
     control: control,
@@ -613,6 +623,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     },
     enqueue_tell_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json) -> Unit { lp.enqueue_tell(a0, a1, a2) },
     ask_peer_rpc_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (Result[base_codec::Json, String]) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc(a0, a1, a2, a3, a4) },
+    ask_peer_rpc_outcome_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (PeerAskOutcome) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc_outcome(a0, a1, a2, a3, a4) },
     ask_peer_rpc_v2_bytes_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : PeerBytesSource, a4 : (Int, Int64) -> Int64, a5 : Int64, a6 : (Result[base_codec::Json, String]) -> Unit) -> Int64 { lp.ask_peer_rpc_v2_bytes_impl(a0, a1, a2, a3, a4, a5, a6) },
     ask_peer_rpc_v2_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : (Result[base_codec::Json, String]) -> Unit, a4 : Int64) -> Int64 { lp.ask_peer_rpc_v2(a0, a1, a2, a3, a4) },
     ask_peer_rpc_with_bytes_fn: fn(a0 : String, a1 : String, a2 : base_codec::Json, a3 : Bytes, a4 : (Result[base_codec::Json, String]) -> Unit, a5 : Int64) -> Int64 { lp.ask_peer_rpc_with_bytes(a0, a1, a2, a3, a4, a5) },
@@ -711,6 +722,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_health_fn: fn() -> station_ops::Health { lp.current_health_snapshot() },
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
+    reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
   }
   lp.ctx_opt = Some(ctx)
 

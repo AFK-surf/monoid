@@ -113,14 +113,23 @@ pub fn is_safe_resume_id(id : String) -> Bool {
   !path_has_parent_traversal(id)
 }
 
-fn lstat_json_has_type(stat_json : Option[String], want : String) -> Bool {
-  match stat_json {
-    Some(raw) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => str_field_or_empty(j, "type") == want
-      _ => false
+pub fn stat_raw_has_type(stat_raw : Option[String], want : String) -> Bool {
+  match stat_raw {
+    Some(raw) => {
+      if raw.starts_with(want + "|") {
+        return true
+      }
+      match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => str_field_or_empty(j, "type") == want
+        _ => false
+      }
     }
     None => false
   }
+}
+
+fn lstat_json_has_type(stat_json : Option[String], want : String) -> Bool {
+  stat_raw_has_type(stat_json, want)
 }
 
 fn dsh_session_exists_os(profile_home : String, resume : String, sep : String) -> Bool {

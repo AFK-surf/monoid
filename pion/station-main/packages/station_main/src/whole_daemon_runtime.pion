@@ -25,6 +25,8 @@ import "station_whole"
 /// its locals, so the reference graph and its teardown (`on_shutdown`, `WholeCore::shutdown`) stay as they were.
 struct WholeDaemonRuntime {
   mut state_opt : Option[WholeRuntimeState]
+  mut data_dir : String
+  mut sep : String
   mut shutdown_exit_code : Int
   read_pool : station_pool::Pool
   read_client : station_pool::Client
@@ -35,6 +37,130 @@ struct WholeDaemonRuntime {
   mut wal_ckpt_started_ms : Int64
   read_jobs_by_sid : Map[Int64, Array[Int64]]
   mut read_sid : Int64
+}
+
+fn xshare_host_station_of(key : String) -> String {
+  // 1:1 with Node `station/src/xshare/index.ts:207-211` `hostKey(key, h)[1]`:
+  // keys are `<own_ws>/<host_station>` (or legacy `<host_station>`); value fields are never trusted for identity.
+  let mut slash_idx = -1
+  for i in 0..<key.length() {
+    if key.code_unit_at(i) == 47 {
+      slash_idx = i
+      break
+    }
+  }
+  if slash_idx >= 0 {
+    key.slice(slash_idx + 1, key.length())
+  } else {
+    key
+  }
+}
+
+/// Pure testable cross-workspace reachability predicate 1:1 with Node `station/src/xshare/index.ts:240-245`
+/// (`reaches(target, workspace)`): checks exact `(station, workspace)` in `hosts`, `borrowed`, or `guests[ws].stations`.
+pub fn xshare_state_reaches(state : base_codec::Json, target : String, ws : String) -> Bool {
+  if target.length() == 0 || ws.length() == 0 {
+    return false
+  }
+  match base_codec::json_get(state, "hosts") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (hk, hv) = fs[i]
+        let h_st = xshare_host_station_of(hk)
+        let h_ws = match live_json_str_f(hv, "workspace") { Some(s) => s, None => "" }
+        if h_st == target && h_ws == ws {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(state, "borrowed") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let bv = fs[i].1
+        let b_st = match live_json_str_f(bv, "station") { Some(s) => s, None => "" }
+        let b_ws = match live_json_str_f(bv, "workspace") { Some(s) => s, None => "" }
+        if b_st == target && b_ws == ws {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(state, "guests") {
+    Some(guests_j) => match base_codec::json_get(guests_j, ws) {
+      Some(g_val) => match base_codec::json_get(g_val, "stations") {
+        Some(st_obj) => if base_codec::json_get(st_obj, target) is Some(_) { return true }
+        None => ()
+      }
+      None => ()
+    }
+    None => ()
+  }
+  false
+}
+
+/// Pure testable check of whether `peer` is any live cross-workspace xshare peer in `state.json`
+/// (`hosts`, `borrowed`, or any `guests[*].stations`), used to avoid evicting legitimate xshare pooled conns.
+pub fn xshare_state_has_peer(state : base_codec::Json, peer : String) -> Bool {
+  if peer.length() == 0 {
+    return false
+  }
+  match base_codec::json_get(state, "hosts") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let (hk, _) = fs[i]
+        if xshare_host_station_of(hk) == peer {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(state, "borrowed") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for i in 0..<fs.length() {
+        let b_st = match live_json_str_f(fs[i].1, "station") { Some(s) => s, None => "" }
+        if b_st == peer {
+          return true
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(state, "guests") {
+    Some(base_codec::Json::Obj(gs)) => {
+      for i in 0..<gs.length() {
+        match base_codec::json_get(gs[i].1, "stations") {
+          Some(st_obj) => if base_codec::json_get(st_obj, peer) is Some(_) { return true }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+fn WholeDaemonRuntime::outside_reaches(self : WholeDaemonRuntime, peer : String, ws : String) -> Bool {
+  if peer.length() == 0 || ws.length() == 0 || self.data_dir.length() == 0 {
+    return false
+  }
+  match w17e4d_read_xshare_state_anchored(self.data_dir, self.sep) {
+    Ok(state) => xshare_state_reaches(state, peer, ws)
+    Err(_) => false
+  }
+}
+
+fn WholeDaemonRuntime::outside_has_peer(self : WholeDaemonRuntime, peer : String) -> Bool {
+  if peer.length() == 0 || self.data_dir.length() == 0 {
+    return false
+  }
+  match w17e4d_read_xshare_state_anchored(self.data_dir, self.sep) {
+    Ok(state) => xshare_state_has_peer(state, peer)
+    Err(_) => false
+  }
 }
 
 fn WholeDaemonRuntime::read_forget_sid(self : WholeDaemonRuntime, sid : Int64) -> Unit {
@@ -350,7 +476,7 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
         return
       }
       if station_whole::is_accounts_live_event_id(ev_id) {
-        let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev)
+        let (handled, changed) = st.accounts_logins.handle_sys_event(ev_id, sev, now_mono_ms=host_shim::now_ms())
         let done_pids = st.accounts_logins.take_completed_profiles()
         for dpi in 0..<done_pids.length() {
           let pid = done_pids[dpi]
@@ -628,7 +754,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
 
       // Poll member connection deadlines (`REFUSED_CLOSE_MS`, expiry, revocation, lock check).
       let now_s = (wall / 1000L).to_double()
-      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
       let ac_keys = st.admin_conns.keys()
       for aci in 0..<ac_keys.length() {
         let cid = ac_keys[aci]
@@ -762,7 +888,11 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
       let now_s = w_s.to_double()
-      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+      if st.core.store.require_open() is Ok(_) {
+        rig_meet_look(st.rig_meet_tracker, ctx, now_s)
+        rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+      }
+      let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
       let ac_keys = st.admin_conns.keys()
       for aci in 0..<ac_keys.length() {
         let cid = ac_keys[aci]

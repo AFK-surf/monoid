@@ -24,7 +24,7 @@ const BBR3_GATE_LOWER_BOUNDS: bool = true;
 const STREAM_RECEIVE_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 const DATAGRAM_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const PATH_KEEP_ALIVE: Duration = Duration::from_secs(1);
-const PATH_IDLE: Duration = Duration::from_secs(3);
+const PATH_IDLE: Duration = Duration::from_secs(6);
 const CONNECTION_IDLE_MS: u32 = 10 * 60_000;
 
 const MAX_INCOMING_HANDSHAKES: usize = 32;

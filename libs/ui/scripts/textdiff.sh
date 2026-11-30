@@ -12,11 +12,12 @@ cd "$D/.."
 HOSTS=${*:-mac web}
 { echo '// Generated from src/text/testdata/corpus.txt by scripts/textdiff.sh: edit that file, not this one.'
   echo; echo '///|'; echo 'let corpus : String ='; sed 's/^/  #|/' src/text/testdata/corpus.txt; } > src/textdiff/corpus.mbt.new
-cmp -s src/textdiff/corpus.mbt.new src/textdiff/corpus.mbt || mv src/textdiff/corpus.mbt.new src/textdiff/corpus.mbt
-rm -f src/textdiff/corpus.mbt.new
-if [ ! -d out/node/node_modules/pngjs ]; then
-  (mkdir -p out/node && cd out/node && { [ -f package.json ] || npm init -y >/dev/null; } && npm i pngjs >/dev/null 2>&1)
+corpus_changed=0
+if ! cmp -s src/textdiff/corpus.mbt.new src/textdiff/corpus.mbt; then
+  mv src/textdiff/corpus.mbt.new src/textdiff/corpus.mbt
+  corpus_changed=1
 fi
+rm -f src/textdiff/corpus.mbt.new
 WIN=${WIN:-900x800}
 # (mbui's own spacing of Chinese and Japanese words, an eighth of an em by Latin letters and full-width marks set closer,
 # left out: what is compared is each string as the platform's shaper sets it, drawn: hostapi's words_spaced)
@@ -27,12 +28,14 @@ for h in $HOSTS; do
   rm -rf $O && mkdir -p $O
   case $h in
     mac)
-      APP=textdiff MODE=release bash scripts/mac.sh build >/dev/null || { echo "textdiff: mac build failed"; fail=1; continue; }
+      if [ "${MBUI_SKIP_BUILD:-0}" != 1 ] || [ "$corpus_changed" = 1 ] || [ ! -x ./_build/native/release/build/textdiff/textdiff.exe ]; then
+        APP=textdiff MODE=release bash scripts/mac.sh build >/dev/null || { echo "textdiff: mac build failed"; fail=1; continue; }
+      fi
       MBUI_BENCH=-1 MBUI_WIN=$WIN MBUI_TEXTDIFF_ONLY=${ONLY:-} MBUI_SHOT_DIR=$PWD/$O \
         on_screen ./_build/native/release/build/textdiff/textdiff.exe > $O/log.txt 2>&1 ;;
     web)
       if [ ! -d out/node/node_modules/playwright ]; then
-        (cd out/node && npm i playwright >/dev/null 2>&1 && npx playwright install chromium >/dev/null 2>&1)
+        (mkdir -p out/node && cd out/node && { [ -f package.json ] || npm init -y >/dev/null; } && npm i playwright >/dev/null 2>&1 && npx playwright install chromium >/dev/null 2>&1)
       fi
       APP=textdiff bash scripts/web.sh build >/dev/null || { echo "textdiff: web build failed"; fail=1; continue; }
       WIN=$WIN QUERY="MBUI_AUTOSPACE=off&MBUI_TEXTDIFF_ONLY=${ONLY:-}" NODE_PATH=$PWD/out/node/node_modules node scripts/textdiff-web.mjs $O ;;

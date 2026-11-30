@@ -984,7 +984,7 @@ fn WholeDaemonRuntime::replay_early_admin_streams(self : WholeDaemonRuntime, ctx
   }
   let now_w = host_shim::wall_ms()
   let now_s = (now_w / 1000L).to_double()
-  let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current)
+  let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
   let mut conn_closed = false
   for i in 0..<entries.length() {
     let entry = entries[i]

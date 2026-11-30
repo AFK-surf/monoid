@@ -355,6 +355,16 @@ fn lock_http_person_on_head(
 /// - Validates the full brought chain via `person_fold` first.
 /// - Supports `keep: false` (`#onHead` valid prefix + single breakpoint in `off`) and `keep: true` (fork choice + aside).
 /// - Uses copy-on-write `device_keys.clone()` -> persist -> `replace_from` so disk failure leaves `device_keys` untouched.
+/// A refusal of a person's chain: one past `PERSON_CHAINS_A_PERSON` told with `code` `person_full` (1:1 with `serve.ts`
+/// `lockPartRoute`), so their core says the step in their words.
+fn lock_http_person_refused(status : Int, msg : String) -> station_http::HttpResponse {
+  if msg == PERSON_FULL {
+    station_api::json_status(status, base_codec::json_obj([("error", base_codec::json_str(msg)), ("code", base_codec::json_str("person_full"))]))
+  } else {
+    station_api::json_error(status, msg)
+  }
+}
+
 fn lock_http_take_person_chain(
   cloud : station_cloud::CloudStore,
   device_keys : station_vault::PreRegDeviceKeys,
@@ -364,6 +374,8 @@ fn lock_http_take_person_chain(
   keep : Bool,
   now_secs : Double,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool],
+  uncapped : Bool = false,
+  spend_room : Bool = true,
 ) -> Result[(String, Array[form::Json], Bool, Array[station_cloud::OffChain], Bool), (Int, String)] {
   if incoming.length() == 0 {
     return Err((409, "chain: expected non-empty entry array"))
@@ -433,7 +445,7 @@ fn lock_http_take_person_chain(
   }
   let on_chosen = entries_all_on_chain(chosen, valid_entries)
   let mut cleared_dk = false
-  match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs) {
+  match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs, uncapped=uncapped, spend_room=spend_room) {
     Ok(_) => {
       // P1-1: Copy-on-write candidate snapshot -> persist FIRST -> swap ONLY on commit success.
       let dk_cand = device_keys.clone()
@@ -448,7 +460,8 @@ fn lock_http_take_person_chain(
         }
       }
     }
-    Err(e) => return Err((500, e))
+    // (a chain past `PERSON_CHAINS_A_PERSON`: refused, as `person_full`, the device told the step)
+    Err(e) => return Err((if e == PERSON_FULL { 409 } else { 500 }, e))
   }
   Ok((genesis, chosen, on_chosen, off_all, cleared_dk))
 }
@@ -622,7 +635,7 @@ pub fn handle_whole_lock_root(
           }
           return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(fields))), true)
         }
-        Err((status, msg)) => return (station_api::json_error(status, msg), false)
+        Err((status, msg)) => return (lock_http_person_refused(status, msg), false)
       }
     }
     _ => ()
@@ -680,11 +693,17 @@ pub fn handle_whole_lock_root(
         Ok(_) => ()
         Err(e) => return (station_api::json_error(403, e), false)
       }
+      // (1:1 with moved-pin.ts `keep`: each log as any is, past PERSON_CHAINS_A_PERSON refused, no room spent yet; then,
+      // the bodies taken, those the state is made of taken past it, the others as any is, and the bodies again)
+      let refused : Array[(String, Array[form::Json])] = []
       for li in 0..<logs_arr.length() {
         let log_entries = logs_arr[li]
         match person_sub_of_entries(log_entries) {
           Some(psub) => {
-            let _ = lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared)
+            match lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared, spend_room=false) {
+              Err((_, msg)) => if msg == PERSON_FULL { refused.push((psub, log_entries)) }
+              Ok(_) => ()
+            }
           }
           None => ()
         }
@@ -692,6 +711,18 @@ pub fn handle_whole_lock_root(
       match lock_http_bodies_taken(cloud, ws_opt, bodies_arr, now_secs) {
         Ok(_) => ()
         Err(e) => return (station_api::json_error(500, "not kept on this station, try again: " + e), true)
+      }
+      if refused.length() > 0 {
+        let needed = workspace_needed_person_geneses(cloud, eff_ws, now_secs)
+        for ri in 0..<refused.length() {
+          let (psub, log_entries) = refused[ri]
+          let g = station_cloud::hash_of_entry(log_entries[0])
+          let _ = lock_http_take_person_chain(cloud, device_keys, psub, eff_ws, log_entries, true, now_secs, on_device_keys_cleared, uncapped=needed.contains(g))
+        }
+        match lock_http_bodies_taken(cloud, ws_opt, bodies_arr, now_secs) {
+          Ok(_) => ()
+          Err(e) => return (station_api::json_error(500, "not kept on this station, try again: " + e), true)
+        }
       }
       let resp = form::Json::Obj([
         ("taken", form::Json::Num(entries.length().to_double())),
@@ -846,7 +877,7 @@ pub fn handle_whole_lock_person_with_meta(
     on_device_keys_cleared,
   ) {
     Ok(res) => res
-    Err((status, msg)) => return (station_api::json_error(status, msg), false, None)
+    Err((status, msg)) => return (lock_http_person_refused(status, msg), false, None)
   }
   let ws_opt = lock_http_joined_ws(cloud, v.workspace)
   let mut bodies_taken_opt : Option[(Int, Array[station_cloud::BodyRefused])] = None
@@ -1336,28 +1367,22 @@ fn propagate_ways_to_peers(
     ("record", station_mesh::ways_record_to_json(rec)),
   ])
   let sent : Map[String, Bool] = Map::new()
-  match ctx.cloud.membership(ws, now_secs) {
+  let roster = build_cloud_roster(ctx.cloud, now_secs, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+  match roster.membership(ws) {
     Some(m) => {
       for i in 0..<m.peers.length() {
-        match base_codec::json_get(m.peers[i], "id") {
-          Some(base_codec::Json::Str(pid)) if pid.length() > 0 && pid != ctx.station_key.id && !sent.contains(pid) => {
-            sent.set(pid, true)
-            ctx.ask_peer_rpc(pid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
-          }
-          _ => ()
+        let pid = m.peers[i].id
+        if pid.length() > 0 && pid != ctx.station_key.id && !sent.contains(pid) {
+          sent.set(pid, true)
+          ctx.ask_peer_rpc(pid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
         }
       }
-      match m.rigs {
-        Some(rigs) => {
-          for i in 0..<rigs.length() {
-            let rid = rigs[i].id
-            if rid.length() > 0 && rid != ctx.station_key.id && !sent.contains(rid) {
-              sent.set(rid, true)
-              ctx.ask_peer_rpc(rid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
-            }
-          }
+      for i in 0..<m.rigs.length() {
+        let rid = m.rigs[i].id
+        if rid.length() > 0 && rid != ctx.station_key.id && !sent.contains(rid) {
+          sent.set(rid, true)
+          ctx.ask_peer_rpc(rid, ws, req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
         }
-        None => ()
       }
     }
     None => ()

@@ -374,8 +374,11 @@ static void local_fail(const char *why) {
 // keeper's name), as bin/stillfail's uninstall does it there; done with no data there too (a unit left of a station
 // removed by hand), nothing then said taken away
 static const char *local_uninstall_sh =
-    "if [ -f \"$3\" ]; then systemctl --user disable --now \"$2\" 2>/dev/null || true; rm -f \"$3\"; "
-    "systemctl --user daemon-reload 2>/dev/null || true; fi\n"
+    "if [ -f \"$3\" ]; then systemctl --user disable --now \"$2\" 2>/dev/null || true; rm -f \"$3\"; fi\n"
+    "rescue_unit=\"${2%-station.service}-rescue.service\"\n"
+    "rescue_file=\"${3%/*}/$rescue_unit\"\n"
+    "if [ -f \"$rescue_file\" ]; then systemctl --user disable --now \"$rescue_unit\" 2>/dev/null || true; rm -f \"$rescue_file\"; fi\n"
+    "systemctl --user daemon-reload 2>/dev/null || true\n"
     "if [ -n \"${WSL_DISTRO_NAME:-}\" ] && command -v wslpath >/dev/null 2>&1 && command -v cmd.exe >/dev/null 2>&1; then\n"
     "  appdata=$(cd / && cmd.exe /c \"echo %APPDATA%\" 2>/dev/null | tr -d '\\r')\n"
     "  case \"$appdata\" in ?:\\\\*) rm -f \"$(wslpath -u \"$appdata\")/Microsoft/Windows/Start Menu/Programs/Startup/$5-station-$WSL_DISTRO_NAME.vbs\" ;; esac\n"

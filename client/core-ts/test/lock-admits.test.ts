@@ -62,9 +62,9 @@ type Asked = { at: string; method: string; path: string; body: string };
 /// `root: "alice"`: alice's log (r1) is the root and says those, and s1 as `mine` (`none`: not at all). `view`: the
 /// workspace's view's members (the control plane's word of each one's role). `own`: s1's own log, this device on it
 /// (`on`), none at all (`none`), or one of another device of theirs this device is not on (`other`).
-async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: "owner" | "admin" | "member" | "none"; view?: { sub: string; email: string; role: string }[]; own?: "on" | "none" | "other"; keyMade?: number; quiet?: "A" | "C" } = {}) {
+async function setUp(o: { w2?: "moved" | "chain"; root?: "me" | "alice"; mine?: "owner" | "admin" | "member" | "none"; view?: { sub: string; email: string; role: string }[]; own?: "on" | "none" | "other"; keyMade?: number; quiet?: "A" | "C"; origins?: string[]; rp_id?: string } = {}) {
   const g = grant();
-  const settings = { origins: ["https://stillfail.test"], rp_id: "stillfail.test", cloud_keys: g.keys };
+  const settings = { origins: o.origins ?? ["https://stillfail.test"], rp_id: o.rp_id ?? "stillfail.test", cloud_keys: g.keys };
   const me = person("s1", MINE, ME);
   const bob = person("r2", 6002, key(6102).hex);
   const xena = person("r3", 6004, key(6104).hex);
@@ -1269,4 +1269,52 @@ test("lock.pair delivers the last account's log to its approver when total multi
   } finally {
     dialer.open = prevOpen;
   }
+});
+
+test("lock.switchToMonoid switches a moved workspace's safe-mode origin to monoid, clears legacyOrigin, is idempotent, and rejects non-root/off workspaces", async () => {
+  // 1. Root owner on a moved workspace with legacy still.fail origin sees legacyOrigin and can switch to monoid.
+  const w = await setUp({ origins: ["https://app.still.fail"], rp_id: "app.still.fail" });
+  const beforeView = lockView(w.inner, "ws");
+  assert.equal(beforeView.legacyOrigin, "https://app.still.fail");
+  assert.deepEqual(inForceOf(w.inner, "ws").settings?.origins, ["https://app.still.fail"]);
+
+  const switched = await w.ask("lock.switchToMonoid", { workspace: "ws" });
+  assert.equal(switched.error, undefined, switched.error?.message);
+  await w.run(read(w.inner, "ws"));
+  const forceAfter = inForceOf(w.inner, "ws");
+  assert.equal(forceAfter.said, "on");
+  assert.deepEqual(forceAfter.settings?.origins, ["https://app.monoid.build"]);
+  assert.equal(forceAfter.settings?.rp_id, "app.monoid.build");
+  assert.equal(lockView(w.inner, "ws").legacyOrigin, undefined);
+
+  // 2. Idempotent repeat does not sign a duplicate statement or prompt again.
+  const askedBefore = w.asked();
+  const ownBefore = w.own().length;
+  const repeat = await w.ask("lock.switchToMonoid", { workspace: "ws" });
+  assert.equal(repeat.error, undefined, repeat.error?.message);
+  assert.equal(w.asked(), askedBefore);
+  assert.equal(w.own().length, ownBefore);
+
+  // 3. Turning safe mode off refuses switchToMonoid (never silently re-enables).
+  const disabled = await w.ask("lock.disable", { workspace: "ws" });
+  assert.equal(disabled.error, undefined, disabled.error?.message);
+  await w.run(read(w.inner, "ws"));
+  assert.equal(inForceOf(w.inner, "ws").said, "off");
+  const whileOff = await w.ask("lock.switchToMonoid", { workspace: "ws" });
+  assert.equal(whileOff.error?.code, "forbidden");
+
+  // 4. Non-root owner does not see legacyOrigin and cannot call lock.switchToMonoid.
+  const other = await setUp({ root: "alice", mine: "owner", origins: ["https://app.still.fail"], rp_id: "app.still.fail" });
+  assert.equal(lockView(other.inner, "ws").legacyOrigin, undefined);
+  const denied = await other.ask("lock.switchToMonoid", { workspace: "ws" });
+  assert.equal(denied.error?.code, "lock_root_only");
+
+  // 5. Custom non-legacy origins are preserved alongside app.monoid.build (which moves first).
+  const custom = await setUp({ origins: ["https://custom.example", "https://app.still.fail"], rp_id: "app.still.fail" });
+  assert.equal(lockView(custom.inner, "ws").legacyOrigin, "https://app.still.fail");
+  const swCustom = await custom.ask("lock.switchToMonoid", { workspace: "ws" });
+  assert.equal(swCustom.error, undefined, swCustom.error?.message);
+  await custom.run(read(custom.inner, "ws"));
+  assert.deepEqual(inForceOf(custom.inner, "ws").settings?.origins, ["https://app.monoid.build", "https://custom.example"]);
+  assert.equal(lockView(custom.inner, "ws").legacyOrigin, undefined);
 });

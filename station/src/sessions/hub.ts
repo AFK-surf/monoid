@@ -21,7 +21,7 @@
 // running that nothing took up.
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { copyFile, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { Clock, Effect, Fiber } from "effect";
@@ -278,6 +278,112 @@ export const HANDOVER_MAX_BYTES = 256 * 1024 * 1024;
 export const keptSendsFile = (dataDir: string) => join(dataDir, "run", "kept-sends.json");
 
 /// The file system calls `writeFileAtomic` makes (a test fails one of them).
+function parseClaimedHandoverMeta(name: string): { pid: number; startMs: number | null } | null {
+  const prefix = "handover.claimed-";
+  const suffix = ".json";
+  if (!name.startsWith(prefix) || !name.endsWith(suffix)) return null;
+  const mid = name.slice(prefix.length, name.length - suffix.length);
+  if (!mid) return null;
+  const dash = mid.indexOf("-");
+  if (dash >= 0) {
+    const pidStr = mid.slice(0, dash);
+    const startStr = mid.slice(dash + 1);
+    if (!/^\d+$/.test(pidStr) || !/^\d+$/.test(startStr)) return null;
+    const pid = Number(pidStr);
+    const startMs = Number(startStr);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(startMs) || startMs <= 0) return null;
+    return { pid, startMs };
+  }
+  if (!/^\d+$/.test(mid)) return null;
+  const pid = Number(mid);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return { pid, startMs: null };
+}
+
+async function liveProcStartTimeMsLinux(pid: number): Promise<number | null> {
+  try {
+    const [statText, procStat] = await Promise.all([
+      readFile(`/proc/${pid}/stat`, "utf8"),
+      readFile("/proc/stat", "utf8"),
+    ]);
+    const rp = statText.lastIndexOf(")");
+    if (rp < 0) return null;
+    const fields = statText.slice(rp + 2).trim().split(/\s+/);
+    const startTicks = Number(fields[19]);
+    const btimeMatch = procStat.match(/^btime\s+(\d+)/m);
+    if (!Number.isFinite(startTicks) || !btimeMatch) return null;
+    const btimeSec = Number(btimeMatch[1]);
+    // Linux USER_HZ is 100 on all supported x64/arm64 targets.
+    return btimeSec * 1000 + Math.round((startTicks / 100) * 1000);
+  } catch {
+    return null;
+  }
+}
+
+async function isPidAliveForHandover(pid: number, startMs: number | null): Promise<boolean> {
+  if (pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ESRCH") return false;
+  }
+  if (startMs !== null) {
+    const liveStart = await liveProcStartTimeMsLinux(pid);
+    if (liveStart !== null && Math.abs(liveStart - startMs) > 5_000) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function discoverHandoverCandidates(
+  runDir: string,
+): Promise<{ winner: string; supersededDeadClaims: string[] } | null> {
+  let entries: string[];
+  try {
+    entries = await readdir(runDir);
+  } catch {
+    return null;
+  }
+  type Candidate = { name: string; canonical: boolean; pid: number; startMs: number; mtimeMs: number };
+  const candidates: Candidate[] = [];
+  for (const name of entries) {
+    if (name === "handover.json") {
+      candidates.push({ name, canonical: true, pid: 0, startMs: -1, mtimeMs: -1 });
+    } else {
+      const meta = parseClaimedHandoverMeta(name);
+      if (meta && !(await isPidAliveForHandover(meta.pid, meta.startMs))) {
+        candidates.push({ name, canonical: false, pid: meta.pid, startMs: meta.startMs ?? -1, mtimeMs: -1 });
+      }
+    }
+  }
+  if (candidates.length === 0) return null;
+  if (candidates.length > 1) {
+    await Promise.all(
+      candidates.map(async (c) => {
+        try {
+          const st = await lstat(join(runDir, c.name));
+          c.mtimeMs = st.mtimeMs;
+        } catch {
+          c.mtimeMs = -1;
+        }
+      }),
+    );
+    candidates.sort((a, b) => {
+      if (a.mtimeMs !== b.mtimeMs) return b.mtimeMs - a.mtimeMs;
+      if (a.canonical !== b.canonical) return a.canonical ? -1 : 1;
+      if (a.startMs !== b.startMs) return b.startMs - a.startMs;
+      if (a.pid !== b.pid) return b.pid - a.pid;
+      return b.name.localeCompare(a.name);
+    });
+  }
+  const winner = candidates[0]!.name;
+  return {
+    winner,
+    supersededDeadClaims: candidates.map((c) => c.name).filter((n) => n !== winner),
+  };
+}
+
 export type AtomicWriteIo = { open: typeof open; rename: typeof rename; rm: typeof rm };
 const atomicIo: AtomicWriteIo = { open, rename, rm };
 
@@ -1127,29 +1233,79 @@ export class Hub {
   /// crashed). Sessions taken up with their runtime run on; a turn marked running whose runtime is gone is `recover`'s.
   async takeUp() {
     const file = handoverFile(this.config().dataDir);
+    const runDir = dirname(file);
     let handed: Handover = { sessions: [] };
     // The kept sends' own file first, given back at once, whatever becomes of the snapshot (a retried keyed write
     // may come in while the rest is taken up); an older station's in the snapshot are merged in below.
     await this.takeUpKeptSends();
-    const text = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
-    this.nonUpdateRestart = text === null;
-    if (text !== null) {
-      try {
-        if (text instanceof Error) throw text;
-        const bytes = Buffer.byteLength(text);
-        log.info("hub", "reading the handover file", { bytes });
-        if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
-        handed = JSON.parse(text);
-        if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
-      } catch (error) {
-        log.warn("hub", "the handover file does not read; sessions resume the usual way", { error: (error as Error).message });
+
+    const discovered = await discoverHandoverCandidates(runDir);
+    let claimedPath: string | null = null;
+    let preserveClaimedOnDisk = false;
+    let corruptClaimed = false;
+    const supersededDeadClaims = discovered?.supersededDeadClaims ?? [];
+    this.nonUpdateRestart = discovered === null;
+
+    if (discovered !== null) {
+      const srcPath = join(runDir, discovered.winner);
+      const claimName = `handover.claimed-${process.pid}.json`;
+      const targetClaim = join(runDir, claimName);
+      let claimReady = false;
+      if (srcPath === targetClaim) {
+        claimReady = true;
+      } else {
+        try {
+          await rename(srcPath, targetClaim);
+          claimReady = true;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (code === "ENOENT") {
+            this.nonUpdateRestart = true;
+          } else {
+            // Preserve the original file on non-ENOENT I/O errors so a transient error never drops the snapshot.
+            log.warn("hub", "could not claim the handover file; preserving original", { file: discovered.winner, error: (error as Error).message });
+          }
+        }
       }
-      await rm(file, { force: true });
+      if (claimReady) {
+        claimedPath = targetClaim;
+        const text = await readFile(claimedPath, "utf8").catch((error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? null : error));
+        if (text === null) {
+          claimedPath = null;
+          this.nonUpdateRestart = true;
+        } else if (text instanceof Error) {
+          // Non-ENOENT I/O error: preserve the claimed file on disk.
+          preserveClaimedOnDisk = true;
+          log.warn("hub", "the handover file does not read; preserving snapshot", { error: text.message });
+        } else {
+          try {
+            const bytes = Buffer.byteLength(text);
+            log.info("hub", "reading the handover file", { bytes, source: discovered.winner });
+            if (bytes > HANDOVER_MAX_BYTES) log.warn("hub", "the handover file is over what a Pion station writes", { bytes, most: HANDOVER_MAX_BYTES });
+            handed = JSON.parse(text);
+            if (Array.isArray(handed.keptSends)) this.keepSendsNow(handed.keptSends);
+          } catch (error) {
+            corruptClaimed = true;
+            log.warn("hub", "the handover file is corrupt; quarantining after cold resume", { error: (error as Error).message });
+          }
+        }
+      }
     }
     // Found before anything is taken up or started: what nobody takes up of these is ended, nothing started meanwhile.
     const before = (this.options.runners ? this.options.runners().map((id) => ({ id }) as RunnerInfo) : await liveRunners(this.config().dataDir, { strict: true })).filter((r) => !isTerminalRunner(r.id));
     this.options.taking?.();
     await this.adopt(handed);
+    // Only remove/quarantine the claimed snapshot and superseded dead claims AFTER adopt() succeeds.
+    if (claimedPath !== null && !preserveClaimedOnDisk) {
+      if (corruptClaimed) {
+        await rename(claimedPath, join(runDir, "handover.json.corrupt")).catch(() => {});
+      } else {
+        await rm(claimedPath, { force: true }).catch(() => {});
+      }
+    }
+    for (const stale of supersededDeadClaims) {
+      await rm(join(runDir, stale), { force: true }).catch(() => {});
+    }
     // A crash left runners without a snapshot: what they keep is taken up as it stands.
     const runners = new Set(before.map((r) => r.id));
     const taken = new Set(handed.sessions.map((s) => s.key));
