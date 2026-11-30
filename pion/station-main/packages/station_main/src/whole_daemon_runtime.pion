@@ -37,6 +37,55 @@ struct WholeDaemonRuntime {
   mut read_sid : Int64
 }
 
+fn WholeDaemonRuntime::outside_reaches(self : WholeDaemonRuntime, peer : String, ws : String) -> Bool {
+  if peer.length() == 0 || ws.length() == 0 {
+    return false
+  }
+  match self.state_opt {
+    Some(st) => {
+      if st.w17e4d.xshare_listed.contains(peer + "|" + ws) {
+        return true
+      }
+      let dkeys = st.w17e4d.xshare_dirty.keys()
+      for i in 0..<dkeys.length() {
+        match st.w17e4d.xshare_dirty.get(dkeys[i]) {
+          Some((p, w, _)) => if p == peer && w == ws { return true }
+          None => ()
+        }
+      }
+      for i in 0..<st.w17e4d.xshare_retry_queue.length() {
+        let (p, w, _) = st.w17e4d.xshare_retry_queue[i]
+        if p == peer && w == ws {
+          return true
+        }
+      }
+      // Check persisted `chat_shares` rows whose `shared` JSON names `(peer, ws)`.
+      match st.core.store.require_open() {
+        Ok(sdb) => {
+          match sdb.db.all("SELECT shared FROM chat_shares LIMIT 256", []) {
+            Ok(rows) => {
+              for i in 0..<rows.length() {
+                match rows[i].get("shared") {
+                  Some(base_codec::Json::Str(s)) => {
+                    if s.contains(peer) && s.contains(ws) {
+                      return true
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        Err(_) => ()
+      }
+      false
+    }
+    None => false
+  }
+}
+
 fn WholeDaemonRuntime::read_forget_sid(self : WholeDaemonRuntime, sid : Int64) -> Unit {
   let read_client = self.read_client
   let read_jobs_by_sid = self.read_jobs_by_sid
@@ -698,6 +747,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
       let now_s = w_s.to_double()
+      rig_meet_look(st.rig_meet_tracker, ctx, now_s)
       let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
       let ac_keys = st.admin_conns.keys()
       for aci in 0..<ac_keys.length() {

@@ -139,6 +139,7 @@ pub fn run_whole_daemon(argv : Array[String], world : World) -> Int {
     on_handover_start: fn(ctx : DaemonCtx) -> Result[Unit, String] { rt.on_handover_start(ctx) },
     on_shutdown: fn(ctx : DaemonCtx) -> Unit { rt.on_shutdown(ctx) },
     heap_objects_count: fn() -> Int64 { rt.heap_objects_count() },
+    outside_reaches: Some(fn(peer : String, ws : String) -> Bool { rt.outside_reaches(peer, ws) }),
   }
 
   let rc = run_daemon(argv, hooks, world)

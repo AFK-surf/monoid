@@ -743,10 +743,27 @@ fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
               call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
               active_outbounds.remove(oid)
             } else {
-              ob.stream_id = Some(sid)
-              ob.sent = true
-              let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn)
-              call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, wire_payload))
+              // Gate 3 (pre-write): re-verify live authorization right before writing any bytes to the stream.
+              match self.authorize_outbound_now(ob.peer, ob.ws, ob.method, ob.has_bytes) {
+                Err(msg) => {
+                  call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
+                  active_outbounds.remove(oid)
+                  match ob.conn_id {
+                    Some(cid) => self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "peer revoked")
+                    None => ()
+                  }
+                  match ob.on_ask_done {
+                    Some(cb) => cb(Err(msg))
+                    None => ()
+                  }
+                }
+                Ok(_) => {
+                  ob.stream_id = Some(sid)
+                  ob.sent = true
+                  let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn)
+                  call_envelope(mux_mesh, 0, MESH_TOK_OUT_WRITE, oid, mesh_door::direct_istream_write(sid, wire_payload))
+                }
+              }
             }
           } else {
             match ob.conn_id {
@@ -1319,6 +1336,7 @@ fn DaemonLoop::on_presence_ws_open_done(self : DaemonLoop, owner_id : Int, kind 
         } else {
           self.schedule_presence_lapse(now_o)
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
         match phase {
           station_cloud::PresencePhase::Removed => ()
@@ -1378,6 +1396,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         for oi in 0..<res.outbound.length() {
           let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
         let _ = ws_client.recv_async(owner_id)
       }
@@ -1396,6 +1415,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         } else {
           self.schedule_presence_lapse(now_c)
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
         match phase {
           station_cloud::PresencePhase::Removed => ()
@@ -1427,6 +1447,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         } else {
           self.schedule_presence_lapse(now_c)
         }
+        self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
         match phase {
           station_cloud::PresencePhase::Removed => ()

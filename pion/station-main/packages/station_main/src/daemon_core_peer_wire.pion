@@ -69,6 +69,7 @@ pub struct OutboundTell {
   pub max_retry_ms : Int64
   pub on_ask_done : Option[(Result[base_codec::Json, String]) -> Unit]
   pub use_v2_bytes : Bool
+  pub has_bytes : Bool
 }
 
 pub struct ActiveOutbound {
@@ -85,6 +86,7 @@ pub struct ActiveOutbound {
   pub started_at_ms : Int64
   pub max_retry_ms : Int64
   pub use_v2_bytes : Bool
+  pub has_bytes : Bool
   pub mut alpn : String
   pub mut conn_id : Option[Int64]
   pub mut stream_id : Option[Int64]
@@ -229,6 +231,7 @@ pub fn enqueue_outbound_tell(
               max_retry_ms: existing.max_retry_ms,
               on_ask_done: None,
               use_v2_bytes: entry.use_v2_bytes,
+              has_bytes: entry.has_bytes,
             }
             return true
           }
@@ -359,6 +362,8 @@ pub enum PeerBytesSource {
 struct ActiveV2BytesUpload {
   id : Int64
   peer : String
+  ws : Option[String]
+  method : String
   header : Bytes
   source : PeerBytesSource
   mut ro_file : Option[station_sys::ReadOnlyFile]

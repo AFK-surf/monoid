@@ -330,6 +330,9 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE TABLE IF NOT EXISTS handover_in (" +
   "  id TEXT PRIMARY KEY, ctx TEXT NOT NULL" +
+  ");" +
+  "CREATE TABLE IF NOT EXISTS rig_adds (" +
+  "  ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, rig)" +
   ");"
 }
 

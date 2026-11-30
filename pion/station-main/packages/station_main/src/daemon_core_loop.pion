@@ -865,6 +865,17 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
     let is_front_out = self.mesh_ep_id is None
     for qi in 0..<due.length() {
       let tell = due[qi]
+      // Gate 2 (dispatch / retry): re-verify live roster & RigAdds before dialing or opening a stream.
+      match self.authorize_outbound_now(tell.peer, tell.ws, tell.method, tell.has_bytes) {
+        Ok(_) => ()
+        Err(msg) => {
+          match tell.on_ask_done {
+            Some(cb) => cb(Err(msg))
+            None => ()
+          }
+          continue
+        }
+      }
       self.next_outbound_id = self.next_outbound_id + 1L
       let oid = self.next_outbound_id
       let out_alpn = select_outbound_alpn(tell.use_v2_bytes)
@@ -883,6 +894,7 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
         started_at_ms: now,
         max_retry_ms: tell.max_retry_ms,
         use_v2_bytes: tell.use_v2_bytes,
+        has_bytes: tell.has_bytes,
         alpn: out_alpn,
         conn_id: None,
         stream_id: None,
@@ -1334,6 +1346,7 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
             let phase = presence.on_close(None, reason, w_s, now)
             self.write_presence_status_if_changed()
             self.schedule_presence_lapse(now)
+            self.evict_revoked_outbound_conns(w_s.to_double())
             (hooks.on_cloud_changed)(ctx, w_s, wall, false)
             let delay = match phase {
               station_cloud::PresencePhase::BackingOff(ms) => ms
@@ -1429,6 +1442,7 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
                       self.write_health_if_allowed()
                     }
                   }
+                  self.evict_revoked_outbound_conns(w_s.to_double())
                   (hooks.on_cloud_changed)(ctx, w_s, w_ms, ws_guard.handle is Some(_))
                 }
               }

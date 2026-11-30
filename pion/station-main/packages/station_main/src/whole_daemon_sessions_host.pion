@@ -6344,15 +6344,17 @@ pub fn resolve_remote_ask_workspace(
 }
 
 /// Fail-closed outbound authorization for `#remote` `node.ask` / `sync_put` (1:1 with Node `peer.ts:443-450`):
-/// unvouched rigs in security mode are refused for every method except `rig.proof` with explicit workspace.
+/// unvouched rigs in security mode are refused for every method except `rig.proof` with explicit workspace
+/// and strictly without attached body bytes.
 pub fn authorize_remote_ask(
   roster : station_mesh::CloudRoster,
   peer_id : String,
   explicit_ws : String,
   method : String,
+  has_bytes : Bool = false,
 ) -> Result[String, String] {
   let ws_opt : Option[String] = if explicit_ws.length() > 0 { Some(explicit_ws) } else { None }
-  station_mesh::outbound_workspace_for(roster, peer_id, ws_opt, method)
+  station_mesh::outbound_workspace_for(roster, peer_id, ws_opt, method, has_bytes=has_bytes)
 }
 
 fn rig_info_to_json(r : station_mesh::RigInfo) -> base_codec::Json {
@@ -7261,9 +7263,14 @@ fn build_remote_host_ports(
       send_bytes : Bool,
       reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
     ) -> Unit {
+      let req_method = sh_json_str(req, "method")
+      if req_method.length() > 0 && req_method != "sync.put" {
+        reply(Err(station_sessions_host::RpcError::simple("sync_put only accepts sync.put requests")))
+        return
+      }
       let now_s = (host_shim::wall_ms() / 1000L).to_double()
       let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
-      let ws = match authorize_remote_ask(roster, station, sh_json_str(req, "workspace"), sh_json_str(req, "method", "sync.put")) {
+      let ws = match authorize_remote_ask(roster, station, sh_json_str(req, "workspace"), "sync.put", has_bytes=send_bytes) {
         Ok(w) => w
         Err(e) => {
           reply(Err(station_sessions_host::RpcError::simple(e)))

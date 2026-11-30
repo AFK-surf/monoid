@@ -1176,3 +1176,49 @@ test "outbound_workspace_for: unvouched rig refused except rig.proof with explic
   assert(outbound_workspace_for(cloud, "st-self", Some("ws-home"), "rig.proof") is Err(_))
   assert(outbound_workspace_for(cloud, "st-self", Some("ws-home"), "task.start") is Err(_))
 }
+
+test "R2 P2-1 & P2-2: moved_offered enforces per-workspace peer allowlist and rig.proof/lock.* forbid has_bytes" {
+  let offered : Map[String, Array[String]] = Map::new()
+  offered.set("ws-moved", ["peer-offered-a"])
+  let cloud = CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: "st-self",
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      WorkspaceMembership::{
+        workspace: "ws-home",
+        name: "home-station",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [PeerInfo::{ id: "st-self", name: "alpha" }],
+        unprotected: [],
+        rigs: [],
+        rigs_named: [
+          RigInfo::{
+            id: "rig-unvouched",
+            name: "unvouched-rig",
+            workspace: "ws-home",
+            owner: "u-alex",
+            owner_email: "alex@example.com",
+            owner_name: "Alex",
+            version: None,
+          },
+        ],
+      },
+    ],
+    moved_offered: offered,
+  }
+
+  // moved_offered: lock.* allowed ONLY for listed peer in ws-moved, with has_bytes=false
+  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.head") == Ok("ws-moved"))
+  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.entries") == Ok("ws-moved"))
+  assert(outbound_workspace_for(cloud, "peer-unlisted", Some("ws-moved"), "lock.head") is Err(_))
+  assert(outbound_workspace_for(cloud, "st-self", Some("ws-moved"), "lock.head") is Err(_))
+  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "task.start") is Err(_))
+  // Binary payload (has_bytes=true) MUST be rejected on both lock.* (moved_offered) and rig.proof
+  assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.head", has_bytes=true) is Err(_))
+  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=true) is Err(_))
+  assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=false) == Ok("ws-home"))
+}

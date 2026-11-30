@@ -213,6 +213,52 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     }
   }
 
+  // Security mode: Member HTTP `POST /rigs/:id/add` (1:1 with Node `rigs/module.ts:576-593`).
+  match extract_rig_add_http_id(head.method, norm_path) {
+    Some(rig_id) => {
+      match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+        Some(old_resp) => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        None => ()
+      }
+      match peer_id {
+        station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+          let now_s = (now_w / 1000L).to_double()
+          let resp = handle_rig_add_http_with(
+            ctx.cloud,
+            ctx.rig_adds,
+            Some(st.rig_meet_tracker),
+            ctx.station_key.id,
+            v.workspace,
+            v.sub,
+            v.role,
+            rig_id,
+            body,
+            now_s,
+            fn(peer : String, ws : String, rpc_req : base_codec::Json) -> Unit {
+              let _ = ctx.ask_peer_rpc(peer, ws, rpc_req, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
+            },
+          )
+          if resp.status == 200 {
+            rig_meet_look(st.rig_meet_tracker, ctx, now_s)
+          }
+          self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+        _ => {
+          self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+          astream.mode = AdminStreamMode::Done
+          return
+        }
+      }
+    }
+    None => ()
+  }
+
   // P1-4: Direct authenticated `POST /sessions/<key>/stop` interception (avoids whole_api.pion 501).
   match extract_session_stop_key(head.method, norm_path) {
     Some(stop_skey) => {

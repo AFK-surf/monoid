@@ -97,7 +97,9 @@ pub struct CloudRoster {
   pub peers_current : Bool
   pub stillfail_relays : Array[String]
   pub memberships : Array[WorkspaceMembership]
-  pub moved_offered : Map[String, Bool]
+  /// Joined workspaces whose moved chain the control plane offered this station (not yet pinned),
+  /// mapped to the control-plane listed peer IDs in that joined workspace (`peer.ts:448-449`).
+  pub moved_offered : Map[String, Array[String]]
 }
 
 pub fn CloudRoster::empty() -> CloudRoster {

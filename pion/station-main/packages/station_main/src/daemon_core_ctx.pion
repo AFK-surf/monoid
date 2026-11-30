@@ -594,6 +594,9 @@ pub struct DaemonRoleHooks {
   pub on_shutdown : (DaemonCtx) -> Unit
   /// Report role-owned live object count for `heap` diagnostics (core adds active conns/streams).
   pub heap_objects_count : () -> Int64
+  /// Optional cross-workspace shared-chat reachability predicate (`peer`, `ws`) -> `Bool`
+  /// used by `DaemonLoop`'s unified outbound peer authorization gate (`peer.ts` `outside`).
+  pub outside_reaches : Option[(String, String) -> Bool]
 }
 
 fn parse_v2_header_has_bytes(line : String) -> Bool {

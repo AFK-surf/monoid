@@ -339,12 +339,12 @@ pub fn make_cloud_rig_adds(
   crypto : station_rig::RigCrypto,
 ) -> station_rig::RigAdds {
   station_rig::RigAdds::new(station_rig::RigAddsDeps::{
-    lock_for: fn(ws : String) -> Option[(lock::LockState, String)] {
+    lock_for: fn(ws : String) -> Option[(lock::LockState, Option[String])] {
       let now_s = (now_secs_fn)().to_double()
       let ws_opt : Option[String] = if cloud.is_home(Some(ws)) { None } else { Some(ws) }
       match cloud.locked(now_s, ws=ws_opt) {
         Some(eff) => match eff.state {
-          Some(ls) => Some((ls, station_cloud::lock_state_word(ls)))
+          Some(ls) => Some((ls, eff.word))
           None => None
         }
         None => None
@@ -356,6 +356,8 @@ pub fn make_cloud_rig_adds(
     now_secs: now_secs_fn,
     on_changed: fn() -> Unit {},
     crypto: crypto,
+    get_persisted: None,
+    put_persisted: None,
   })
 }
 
@@ -423,9 +425,9 @@ pub fn build_cloud_roster(
             rigs_named.push(info)
             let admitted = match eff_lock {
               None => true
-              Some(_) => match rig_adds {
-                Some(adds) => adds.holds(m.workspace, r.id, r.owner)
-                None => false
+              Some(eff) => match (eff.state, rig_adds) {
+                (Some(ls), Some(adds)) => adds.holds(m.workspace, r.id, r.owner, lock_override=Some((ls, eff.word)))
+                _ => false
               }
             }
             if admitted {
@@ -452,13 +454,33 @@ pub fn build_cloud_roster(
     Some(rs) => rs
     None => st.relay_urls
   }
+  // Populate `moved_offered` per-workspace control-plane peer allowlist (`peer.ts:448-449`).
+  let moved_offered : Map[String, Array[String]] = Map::new()
+  let mo_keys = cloud.moved_offered.keys()
+  for mi in 0..<mo_keys.length() {
+    let mws = mo_keys[mi]
+    let allowed : Array[String] = []
+    for ji in 0..<st.joined.length() {
+      if st.joined[ji].workspace == mws {
+        let jpeers = st.joined[ji].peers
+        for pi in 0..<jpeers.length() {
+          let pid = json_str_field(jpeers[pi], "id")
+          if pid.length() > 0 && pid != st.station {
+            allowed.push(pid)
+          }
+        }
+        break
+      }
+    }
+    moved_offered.set(mws, allowed)
+  }
   station_mesh::CloudRoster::{
     origin: st.origin,
     station_id: st.station,
     peers_current: peers_current,
     stillfail_relays: relays,
     memberships: out_ms,
-    moved_offered: Map::new(),
+    moved_offered: moved_offered,
   }
 }
 

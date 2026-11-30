@@ -2192,3 +2192,39 @@ pub fn Store::set_pin(
     }
   })
 }
+
+// ── Security-mode rig add proofs (`rig_adds`, 1:1 with `station/src/rigs/adds.ts:14-19`) ──
+
+/// Read the persisted owner-signed rig add JSON body for `(ws, rig)`, or `None` if absent.
+pub fn Store::get_rig_add(
+  self : Store,
+  ws : String,
+  rig : String,
+) -> Result[Option[String], sql_db::SqlError] {
+  match self.db.first(
+    "SELECT body FROM rig_adds WHERE ws = ?1 AND rig = ?2",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+  ) {
+    Ok(Some(row)) => Ok(Some(row_str(row, "body")))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Persist (upsert) an owner-signed rig add JSON body for `(ws, rig)` transactionally.
+pub fn Store::put_rig_add(
+  self : Store,
+  ws : String,
+  rig : String,
+  body : String,
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(self.db, "st_put_rig_add", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.run(
+      "INSERT INTO rig_adds (ws, rig, body) VALUES (?1, ?2, ?3) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body",
+      [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(body)],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  })
+}

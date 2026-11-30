@@ -196,6 +196,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     has_mesh_directory: false,
     accept_peer_http: false,
     accept_admin_alpn: false,
+    outside_reaches: None,
     validate_mode: fn(
       data : String,
       ops_fs : station_ops::OpsFs,
@@ -1416,6 +1417,7 @@ fn handle_peer_rpc_line(
   vault_grants : station_vault::GrantStore,
   load_json_fn : () -> base_codec::Json,
   hooks : RigDispatchHooks,
+  rig_adds : Option[station_rig::RigAdds] = None,
 ) -> (Bytes, Option[StreamFilePlan]) {
   let parsed = match base_codec::json_parse(line) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -1428,7 +1430,7 @@ fn handle_peer_rpc_line(
     Err(e) => return (station_mesh::encode_peer_answer_err(e, v2_bytes), None)
   }
   let now_ms = host_shim::wall_ms()
-  let roster = build_cloud_roster(cloud, (now_ms / 1000L).to_double(), peers_current)
+  let roster = build_cloud_roster(cloud, (now_ms / 1000L).to_double(), peers_current, rig_adds=rig_adds)
   match dispatch_rig_peer_rpc_ext(
     roster,
     remote_id,

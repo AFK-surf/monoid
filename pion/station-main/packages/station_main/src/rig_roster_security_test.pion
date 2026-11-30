@@ -10,6 +10,7 @@ import "lock"
 import "station_cloud"
 import "station_mesh"
 import "station_rig"
+import "station_rules_bridge"
 
 fn rsec_assert(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -539,5 +540,540 @@ test "non-security mode, self-id exclusion, is_rig_here exclusion, and joined un
       rsec_assert(m2.rigs.length() == 0 && m2.rigs_named.length() == 0, "rig station lists no rigs or rigs_named")
     }
     None => rsec_assert(false, "expected rig membership")
+  }
+}
+
+fn rsec_make_next_entry(
+  ws : String,
+  seq : Int,
+  prev_hash : String,
+  at : Double,
+  kind : String,
+  body : form::Json,
+  by : RsecKey,
+  lc : lock::Crypto,
+) -> form::Json {
+  let no_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", form::Json::Str(prev_hash)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+  rsec_sign_lock_entry(no_sig, by, lc)
+}
+
+test "R2 P1-1: SQLite rig_adds persistence survives restart and 3 production vouching entrypoints" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r2-p1-1"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let peer_unp_id = rsec_hex_repeat("33", 32)
+  let rig_meet_id = rsec_hex_repeat("aa", 32)
+  let rig_rpc_id = rsec_hex_repeat("bb", 32)
+  let rig_http_id = rsec_hex_repeat("cc", 32)
+  let lin_key = rsec_make_key(50)
+  let lin_base = rsec_make_key(150)
+  let alex_key = rsec_make_key(60)
+  let alex_base = rsec_make_key(160)
+
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r2-p1-1-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok"), rsec_peer_json(peer_unp_id, "peer-unp")],
+    [
+      station_cloud::Rig::{
+        id: rig_meet_id,
+        name: "rig-meet",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+      station_cloud::Rig::{
+        id: rig_rpc_id,
+        name: "rig-rpc",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+      station_cloud::Rig::{
+        id: rig_http_id,
+        name: "rig-http",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 3000L
+  let now_s : Double = 3000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([
+      rsec_peer_json(self_id, "self-box"),
+      rsec_peer_json(peer_ok_id, "peer-ok"),
+      rsec_peer_json(peer_unp_id, "peer-unp"),
+    ]),
+    None,
+    now_s,
+  )
+
+  // Backing JSON-row persistence table (mirrors `rig_adds (ws, rig, body)` in SQLite; real SQLite DDL/upsert
+  // is verified in `station_store/src/selftest.pion` where `libsqlite_ffi.a` is linked).
+  let persisted_rows : Map[String, String] = Map::new()
+  let mut fail_writes = false
+  let attach_backing = fn(a : station_rig::RigAdds) -> Unit {
+    a.set_persistence(
+      fn(w : String, r : String) -> Option[form::Json] {
+        match persisted_rows.get(w + "\u{0000}" + r) {
+          Some(raw) => match form::parse_json(raw) {
+            Ok(j) => Some(j)
+            Err(_) => None
+          }
+          None => None
+        }
+      },
+      fn(w : String, r : String, signed : form::Json) -> Result[Unit, String] {
+        if fail_writes {
+          return Err("disk full")
+        }
+        persisted_rows.set(w + "\u{0000}" + r, form::json_stringify(signed))
+        Ok(())
+      },
+    )
+  }
+  let adds1 = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  attach_backing(adds1)
+
+  // Write failure must fail closed and NOT mutate RAM.
+  fail_writes = true
+  let probe_add = rsec_sign_add(ws, rig_meet_id, "u-alex", now_i, alex_key)
+  rsec_assert(adds1.take(ws, rig_meet_id, "u-alex", probe_add) is Some(_), "persistence write error must fail closed")
+  rsec_assert(!adds1.holds(ws, rig_meet_id, "u-alex"), "RAM must not be mutated when persistence fails")
+  fail_writes = false
+
+  // Entrypoint 1: `rig_meet_look_with` (`rig.proof` -> `RigAdds::take`)
+  // First attempt fails transiently for rig_meet_id; second attempt returns valid proof.
+  let tracker = RigMeetTracker::new()
+  let mut meet_calls = 0
+  rig_meet_look_with(
+    tracker,
+    cloud,
+    adds1,
+    now_s,
+    fn(_peer : String, _w : String, _req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      meet_calls = meet_calls + 1
+      on_done(Err("peer offline"))
+    },
+    fn() -> Double { now_s },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(meet_calls == 3, "first meet pass probes all 3 unvouched rigs")
+  rsec_assert(!adds1.holds(ws, rig_meet_id, "u-alex"), "still unvouched after transient error")
+
+  let valid_meet_add = rsec_sign_add(ws, rig_meet_id, "u-alex", now_i, alex_key)
+  let mut saw_rig_proof_method = false
+  rig_meet_look_with(
+    tracker,
+    cloud,
+    adds1,
+    now_s,
+    fn(peer : String, _w : String, req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      if sh_json_str(req, "method") == "rig.proof" {
+        saw_rig_proof_method = true
+      }
+      if peer == rig_meet_id {
+        let add_b = station_rules_bridge::form_to_base(valid_meet_add)
+        on_done(Ok(base_codec::json_obj([("add", add_b)])))
+      } else {
+        on_done(Ok(base_codec::json_obj([("add", base_codec::json_null())])))
+      }
+    },
+    fn() -> Double { now_s },
+    fn(_m : String) -> Unit { () },
+  )
+  rsec_assert(saw_rig_proof_method, "meet sent rig.proof RPC")
+  rsec_assert(adds1.holds(ws, rig_meet_id, "u-alex"), "rig_meet_id vouched via rig.proof")
+
+  // Cross-restart recovery: create a brand-new RigAdds with empty RAM backed by the same persisted rows.
+  let adds2 = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+  attach_backing(adds2)
+  rsec_assert(adds2.holds(ws, rig_meet_id, "u-alex"), "persisted rig_adds row survives restart into fresh RigAdds")
+  let roster_restarted = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds2))
+  rsec_assert(roster_restarted.rig_of(rig_meet_id, Some(ws)) is Some(_), "restarted roster admits persisted rig")
+  rsec_assert(roster_restarted.rig_of(rig_rpc_id, Some(ws)) is None, "unvouched rig_rpc_id still excluded after restart")
+
+  // Entrypoint 2: Inbound Peer RPC `rig.add`
+  let forged_rpc_add = rsec_sign_add(ws, rig_rpc_id, "u-alex", now_i, lin_key)
+  let forged_rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("rig.add")),
+    ("rig", base_codec::json_str(rig_rpc_id)),
+    ("signed", station_rules_bridge::form_to_base(forged_rpc_add)),
+  ])
+  rsec_assert(
+    handle_rig_add_peer_rpc_with(cloud, adds2, Some(tracker), ws, forged_rpc_req, now_s) is Err(_),
+    "inbound rig.add rejects forged signer",
+  )
+  let valid_rpc_add = rsec_sign_add(ws, rig_rpc_id, "u-alex", now_i, alex_key)
+  let valid_rpc_req = base_codec::json_obj([
+    ("method", base_codec::json_str("rig.add")),
+    ("rig", base_codec::json_str(rig_rpc_id)),
+    ("signed", station_rules_bridge::form_to_base(valid_rpc_add)),
+  ])
+  match handle_rig_add_peer_rpc_with(cloud, adds2, Some(tracker), ws, valid_rpc_req, now_s) {
+    Ok(_) => rsec_assert(adds2.holds(ws, rig_rpc_id, "u-alex"), "inbound rig.add admits rig_rpc_id")
+    Err(e) => rsec_assert(false, "valid inbound rig.add failed: " + e)
+  }
+
+  // Entrypoint 3: Member HTTP `POST /rigs/:id/add`
+  rsec_assert(extract_rig_add_http_id("POST", "/rigs/" + rig_http_id + "/add") == Some(rig_http_id), "extract valid /rigs/:id/add")
+  rsec_assert(extract_rig_add_http_id("GET", "/rigs/" + rig_http_id + "/add") is None, "reject GET")
+  rsec_assert(extract_rig_add_http_id("POST", "/rigs/short/add") is None, "reject non-64-hex id")
+
+  let huge_body = Bytes::new(RIG_SIGNED_MAX + 1)
+  let resp_413 = handle_rig_add_http_with(
+    cloud,
+    adds2,
+    Some(tracker),
+    self_id,
+    ws,
+    "u-alex",
+    "member",
+    rig_http_id,
+    huge_body,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { () },
+  )
+  rsec_assert(resp_413.status == 413, "oversized POST /rigs/:id/add returns 413")
+
+  let valid_http_add = rsec_sign_add(ws, rig_http_id, "u-alex", now_i, alex_key)
+  let http_body = base_codec::json_stringify(
+    base_codec::json_obj([("signed", station_rules_bridge::form_to_base(valid_http_add))]),
+  ).to_bytes()
+  let resp_403 = handle_rig_add_http_with(
+    cloud,
+    adds2,
+    Some(tracker),
+    self_id,
+    ws,
+    "u-lin",
+    "owner",
+    rig_http_id,
+    http_body,
+    now_s,
+    fn(_p : String, _w : String, _r : base_codec::Json) -> Unit { () },
+  )
+  rsec_assert(resp_403.status == 403, "non-owner POST /rigs/:id/add returns 403")
+
+  let sent_targets : Array[(String, String)] = []
+  let resp_200 = handle_rig_add_http_with(
+    cloud,
+    adds2,
+    Some(tracker),
+    self_id,
+    ws,
+    "u-alex",
+    "member",
+    rig_http_id,
+    http_body,
+    now_s,
+    fn(peer : String, _w : String, req : base_codec::Json) -> Unit {
+      sent_targets.push((peer, sh_json_str(req, "method")))
+    },
+  )
+  rsec_assert(resp_200.status == 200, "owner POST /rigs/:id/add returns 200")
+  rsec_assert(adds2.holds(ws, rig_http_id, "u-alex"), "HTTP POST /rigs/:id/add admits rig_http_id")
+  let mut saw_rig_added = false
+  let mut saw_peer_bcast = false
+  let mut saw_unp_or_self = false
+  for i in 0..<sent_targets.length() {
+    let (p, m) = sent_targets[i]
+    if p == rig_http_id && m == "rig.added" {
+      saw_rig_added = true
+    } else if p == peer_ok_id && m == "rig.add" {
+      saw_peer_bcast = true
+    } else if p == self_id || p == peer_unp_id {
+      saw_unp_or_self = true
+    }
+  }
+  rsec_assert(saw_rig_added, "HTTP add forwards rig.added to rig")
+  rsec_assert(saw_peer_bcast, "HTTP add broadcasts rig.add to admitted peer")
+  rsec_assert(!saw_unp_or_self, "HTTP add never broadcasts to self or unprotected peer")
+}
+
+test "R2 P1-3: revocation invalidation, moved EffectiveLock.word cache key, negative cache bound, tampered Ed25519 sig" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r2-p1-3"
+  let self_id = rsec_hex_repeat("11", 32)
+  let rig_id = rsec_hex_repeat("dd", 32)
+  let lin_key = rsec_make_key(70)
+  let lin_base = rsec_make_key(170)
+  let alex_key = rsec_make_key(80)
+  let alex_base = rsec_make_key(180)
+
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r2-p1-3-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-rev",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_i : Int64 = 4000L
+  let now_s : Double = 4000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box")],
+    lc,
+  )
+  let gen_hash = match lock::entry_hash(gen, lc) {
+    Ok(h) => h
+    Err(e) => panic("gen_hash failed: " + lock::error_msg(e))
+  }
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { now_i }, rc)
+
+  // 1. Negative cache boundedness (Astra P2-3): 50 queries for unstored rigs leave checked_len == 0.
+  for i in 0..<50 {
+    rsec_assert(!adds.holds(ws, "nonexistent-rig-" + i.to_string(), "u-alex"), "unstored rig returns false")
+  }
+  rsec_assert(adds.checked_len() == 0, "negative lookups on unstored rigs must not grow checked cache")
+
+  // 2. Valid key ID with 1-byte tampered Ed25519 signature MUST be rejected.
+  let valid_add = rsec_sign_add(ws, rig_id, "u-alex", now_i, alex_key)
+  let tampered_add = match valid_add {
+    form::Json::Obj(entries) => {
+      let mut body_j : form::Json = form::Json::Null
+      let mut sig_hex = ""
+      for i in 0..<entries.length() {
+        if entries[i].0 == "body" {
+          body_j = entries[i].1
+        } else if entries[i].0 == "sig" {
+          match entries[i].1 {
+            form::Json::Obj(se) => {
+              for j in 0..<se.length() {
+                if se[j].0 == "sig" {
+                  match se[j].1 {
+                    form::Json::Str(s) => sig_hex = s
+                    _ => ()
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      let first_ch = if sig_hex.starts_with("a") { "b" } else { "a" }
+      let bad_sig = first_ch + sig_hex.slice(1, sig_hex.length())
+      form::Json::Obj([
+        ("body", body_j),
+        ("sig", form::Json::Obj([("key", form::Json::Str(alex_key.id)), ("sig", form::Json::Str(bad_sig))])),
+      ])
+    }
+    _ => panic("expected obj")
+  }
+  rsec_assert(adds.take(ws, rig_id, "u-alex", tampered_add) is Some(_), "1-byte tampered Ed25519 sig must be rejected")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "rig stays unvouched after tampered sig")
+
+  // 3. Valid add succeeds, then member revocation immediately invalidates holds() and roster.
+  rsec_assert(adds.take(ws, rig_id, "u-alex", valid_add) is None, "valid add accepted")
+  rsec_assert(adds.holds(ws, rig_id, "u-alex"), "holds true before revocation")
+  let eff_before = match cloud.locked(now_s) {
+    Some(e) => e
+    None => panic("expected locked before")
+  }
+  let ls_before = match eff_before.state {
+    Some(s) => s
+    None => panic("expected state before")
+  }
+  rsec_assert(eff_before.word is Some(_), "EffectiveLock.word populated")
+
+  // Revoke u-alex from workspace lock
+  let rem_entry = rsec_make_next_entry(
+    ws,
+    1,
+    gen_hash,
+    now_s + 10.0,
+    "member.remove",
+    form::Json::Obj([("sub", form::Json::Str("u-alex"))]),
+    lin_key,
+    lc,
+  )
+  rsec_assert(cloud.take_lock([rem_entry], Some(now_s + 20.0)) is Ok(_), "take_lock member.remove")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex"), "member revocation immediately invalidates RigAdds::holds")
+  let roster_revoked = build_cloud_roster(cloud, now_s + 20.0, true, rig_adds=Some(adds))
+  rsec_assert(roster_revoked.rig_of(rig_id, Some(ws)) is None, "revoked owner rig removed from m.rigs")
+
+  // 4. `lock_override` with changed `EffectiveLock.word` or `word=None` invalidates/bypasses cache
+  // even if the underlying lock state head did not change (moved lock dev.sign_key / body update).
+  let ls_after = match cloud.locked(now_s + 20.0) {
+    Some(e) => match e.state {
+      Some(s) => s
+      None => panic("expected state after")
+    }
+    None => panic("expected locked after")
+  }
+  rsec_assert(adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_before, Some("word-v1")))), "cached true under word-v1")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_after, Some("word-v2")))), "word-v2 invalidates cache immediately")
+  rsec_assert(adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_before, Some("word-v1")))), "re-cache true under word-v1")
+  rsec_assert(!adds.holds(ws, rig_id, "u-alex", lock_override=Some((ls_after, None))), "word=None bypasses cache and verifies live")
+}
+
+test "R2 P1-2 & P2-4: live outbound auth revocation 0-byte gate and CloudStore::unprotected startup guard" {
+  let rc = station_rig::default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-r2-p1-2"
+  let self_id = rsec_hex_repeat("11", 32)
+  let peer_ok_id = rsec_hex_repeat("22", 32)
+  let peer_unp_id = rsec_hex_repeat("33", 32)
+  let rig_id = rsec_hex_repeat("ee", 32)
+  let lin_key = rsec_make_key(90)
+  let lin_base = rsec_make_key(190)
+  let alex_key = rsec_make_key(95)
+  let alex_base = rsec_make_key(195)
+
+  let mem_fs = station_cloud::MemCloudFs::new()
+  let fs = mem_fs.as_fs()
+  let data = "/data/r2-p1-2-test"
+  let cs = rsec_make_cloud_state(
+    self_id,
+    ws,
+    [rsec_peer_json(self_id, "self-box"), rsec_peer_json(peer_ok_id, "peer-ok"), rsec_peer_json(peer_unp_id, "peer-unp")],
+    [
+      station_cloud::Rig::{
+        id: rig_id,
+        name: "rig-gate",
+        owner: "u-alex",
+        owner_email: "alex@example.com",
+        owner_name: "Alex",
+        version: None,
+      },
+    ],
+  )
+  let _ = station_cloud::write_state(data, cs, fs)
+  let cloud = station_cloud::CloudStore::open(data, fs)
+  let now_s : Double = 5000.0
+  let gen = rsec_make_genesis_entry(
+    ws,
+    "u-lin",
+    "lin@example.com",
+    lin_key,
+    lin_base,
+    "u-alex",
+    "alex@example.com",
+    alex_key,
+    alex_base,
+    [(self_id, "self-box"), (peer_ok_id, "peer-ok")],
+    lc,
+  )
+  let gen_hash = match lock::entry_hash(gen, lc) {
+    Ok(h) => h
+    Err(e) => panic("gen_hash failed: " + lock::error_msg(e))
+  }
+  rsec_assert(cloud.take_lock([gen], Some(now_s)) is Ok(_), "take_lock genesis")
+
+  // P2-4 startup guard: before `commit_home_roster` / `set_plane_lists` delivers a fresh plane list,
+  // `cloud.unprotected(now_s, ws=Some(ws))` MUST return [] even though `take_lock` ran `refilter`.
+  rsec_assert(cloud.unprotected(now_s, ws=Some(ws)).length() == 0, "unprotected must stay empty before plane list arrives")
+
+  cloud.commit_home_roster(
+    Some(ws),
+    Some([
+      rsec_peer_json(self_id, "self-box"),
+      rsec_peer_json(peer_ok_id, "peer-ok"),
+      rsec_peer_json(peer_unp_id, "peer-unp"),
+    ]),
+    None,
+    now_s,
+  )
+  rsec_assert(cloud.unprotected(now_s, ws=Some(ws)).length() == 1, "unprotected populated after plane list arrives")
+
+  // P1-2 live outbound auth gate: peer_ok_id allowed before revocation, refused with UNPROTECTED after station.remove.
+  let adds = make_cloud_rig_adds(cloud, fn() -> Int64 { 5000L }, rc)
+  let roster_before = build_cloud_roster(cloud, now_s, true, rig_adds=Some(adds))
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, peer_ok_id, Some(ws), "task.start", false) == Ok(ws),
+    "Gate 1: locked peer authorized before revocation",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, rig_id, Some(ws), "rig.proof", false) == Ok(ws),
+    "Gate 1: unvouched rig allowed for rig.proof without bytes",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, rig_id, Some(ws), "rig.proof", true) is Err(_),
+    "Gate 1: unvouched rig refused for rig.proof with has_bytes=true",
+  )
+  rsec_assert(
+    authorize_daemon_outbound(roster_before, rig_id, Some(ws), "task.start", false) is Err(_),
+    "Gate 1: unvouched rig refused for task.start",
+  )
+
+  // Revoke peer_ok_id from lock while RPC/bytes is queued -> Gate 2 / Gate 3 re-check refuses (0 bytes written).
+  let st_rem = rsec_make_next_entry(
+    ws,
+    1,
+    gen_hash,
+    now_s + 10.0,
+    "station.remove",
+    form::Json::Obj([("key", form::Json::Str(peer_ok_id))]),
+    lin_key,
+    lc,
+  )
+  rsec_assert(cloud.take_lock([st_rem], Some(now_s + 20.0)) is Ok(_), "take_lock station.remove")
+  let roster_after = build_cloud_roster(cloud, now_s + 20.0, true, rig_adds=Some(adds))
+  match authorize_daemon_outbound(roster_after, peer_ok_id, Some(ws), "task.start", false) {
+    Err(e) => rsec_assert(e == station_mesh::UNPROTECTED, "Gate 2/3: revoked peer refused with UNPROTECTED")
+    Ok(_) => rsec_assert(false, "revoked peer must not be authorized")
+  }
+  match authorize_daemon_outbound(roster_after, peer_ok_id, Some(ws), "sync.put", true) {
+    Err(e) => rsec_assert(e == station_mesh::UNPROTECTED, "Gate 3: revoked peer refused for binary sync.put")
+    Ok(_) => rsec_assert(false, "revoked peer must not be authorized for binary upload")
   }
 }

@@ -73,19 +73,25 @@ struct CachedHold {
 }
 
 pub struct RigAddsDeps {
-  /// Returns `(lock_state, state_word)` for `ws`, or `None` if `ws` is not in security mode.
-  pub lock_for : (String) -> Option[(lock::LockState, String)]
+  /// Returns `(lock_state, state_word_opt)` for `ws`, or `None` if `ws` is not in security mode.
+  /// When `state_word_opt` is `None` or empty, `RigAdds::holds` skips caching and verifies live.
+  pub lock_for : (String) -> Option[(lock::LockState, Option[String])]
   /// Returns a person's lock chain by its genesis hash, if known.
   pub person_chain : (String) -> Option[Array[form::Json]]
   pub now_secs : () -> Int64
   pub on_changed : () -> Unit
   pub crypto : RigCrypto
+  /// Optional persistent backing store (`rig_adds` SQLite table in production).
+  pub get_persisted : Option[(String, String) -> Option[form::Json]]
+  pub put_persisted : Option[(String, String, form::Json) -> Result[Unit, String]]
 }
 
 pub struct RigAdds {
   deps : RigAddsDeps
   stored : Map[String, form::Json]
   checked : Map[String, CachedHold]
+  mut get_persisted_override : Option[(String, String) -> Option[form::Json]]
+  mut put_persisted_override : Option[(String, String, form::Json) -> Result[Unit, String]]
 }
 
 pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
@@ -93,7 +99,21 @@ pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
     deps: deps,
     stored: Map::new(),
     checked: Map::new(),
+    get_persisted_override: None,
+    put_persisted_override: None,
   }
+}
+
+/// Attach (or replace) SQLite persistence callbacks after the primary store opens (`on_predecessor_gone`).
+/// Clears the verification cache so any persisted rows on disk are evaluated fresh.
+pub fn RigAdds::set_persistence(
+  self : RigAdds,
+  get_fn : (String, String) -> Option[form::Json],
+  put_fn : (String, String, form::Json) -> Result[Unit, String],
+) -> Unit {
+  self.get_persisted_override = Some(get_fn)
+  self.put_persisted_override = Some(put_fn)
+  self.checked.clear()
 }
 
 fn add_key(ws : String, rig_id : String) -> String {
@@ -112,10 +132,31 @@ fn RigAdds::person_has_key(self : RigAdds, genesis : String, sub : String, key_i
 }
 
 pub fn RigAdds::get(self : RigAdds, ws : String, rig_id : String) -> Option[form::Json] {
-  self.stored.get(add_key(ws, rig_id))
+  let k = add_key(ws, rig_id)
+  match self.stored.get(k) {
+    Some(v) => return Some(v)
+    None => ()
+  }
+  let loader = match self.get_persisted_override {
+    Some(f) => Some(f)
+    None => self.deps.get_persisted
+  }
+  match loader {
+    Some(load_fn) => {
+      match load_fn(ws, rig_id) {
+        Some(v) => {
+          self.stored.set(k, v)
+          Some(v)
+        }
+        None => None
+      }
+    }
+    None => None
+  }
 }
 
 ///| Verify and store a rig add proof for `(ws, rig_id)`. Returns `None` on success or `Some(why)`.
+///| Persists to SQLite (when wired) BEFORE mutating in-memory `stored` so disk failures fail closed.
 pub fn RigAdds::take(
   self : RigAdds,
   ws : String,
@@ -141,6 +182,19 @@ pub fn RigAdds::take(
     Some(w) => return Some(w)
     None => ()
   }
+  let saver = match self.put_persisted_override {
+    Some(f) => Some(f)
+    None => self.deps.put_persisted
+  }
+  match saver {
+    Some(save_fn) => {
+      match save_fn(ws, rig_id, signed_json) {
+        Ok(_) => ()
+        Err(e) => return Some("failed to persist rig add: " + e)
+      }
+    }
+    None => ()
+  }
   let k = add_key(ws, rig_id)
   self.stored.set(k, signed_json)
   self.checked.remove(k)
@@ -149,66 +203,90 @@ pub fn RigAdds::take(
 }
 
 ///| Whether `rig_id` is vouched in `ws` under the workspace's current lock state (memoized by lock/person head).
+///| - Never writes negative entries to `self.checked` when no stored proof exists (prevents unbounded growth
+///|   under untrusted control-plane rig ID injection).
+///| - When `state_word_opt` is `None` or empty, skips the cache and verifies live.
+///| - Optional `lock_override` lets callers (`build_cloud_roster`) pass an already-resolved `EffectiveLock`.
 pub fn RigAdds::holds(
   self : RigAdds,
   ws : String,
   rig_id : String,
   rig_owner : String,
+  lock_override : Option[(lock::LockState, Option[String])] = None,
 ) -> Bool {
-  let (lock_state, state_word) = match (self.deps.lock_for)(ws) {
+  let (lock_state, state_word_opt) = match lock_override {
     Some(pair) => pair
-    None => return false
+    None => match (self.deps.lock_for)(ws) {
+      Some(pair) => pair
+      None => return false
+    }
   }
   if lock_state.stations.contains(rig_id) {
     return true
   }
+  let signed_json = match self.get(ws, rig_id) {
+    Some(v) => v
+    None => return false
+  }
   let k = add_key(ws, rig_id)
-  let person_head = match lock_state.persons.get(rig_owner) {
-    Some(gen) => {
-      match (self.deps.person_chain)(gen) {
-        Some(xs) => {
-          if xs.length() == 0 {
-            ""
-          } else {
-            let last_h = match lock::entry_hash(xs[xs.length() - 1], self.deps.crypto.lock_crypto) {
-              Ok(h) => h
-              Err(_) => ""
+  let cache_head : Option[String] = match state_word_opt {
+    Some(sw) if sw.length() > 0 => {
+      let person_head = match lock_state.persons.get(rig_owner) {
+        Some(gen) => {
+          match (self.deps.person_chain)(gen) {
+            Some(xs) => {
+              if xs.length() == 0 {
+                ""
+              } else {
+                let last_h = match lock::entry_hash(xs[xs.length() - 1], self.deps.crypto.lock_crypto) {
+                  Ok(h) => h
+                  Err(_) => ""
+                }
+                xs.length().to_string() + ":" + last_h
+              }
             }
-            xs.length().to_string() + ":" + last_h
+            None => ""
           }
         }
         None => ""
       }
+      Some(sw + "\u{0000}" + rig_owner + "\u{0000}" + person_head)
     }
-    None => ""
+    _ => None
   }
-  let head = state_word + "\u{0000}" + rig_owner + "\u{0000}" + person_head
-  match self.checked.get(k) {
-    Some(was) => {
-      if was.head == head {
-        return was.holds
+  match cache_head {
+    Some(head) => {
+      match self.checked.get(k) {
+        Some(was) => {
+          if was.head == head {
+            return was.holds
+          }
+        }
+        None => ()
       }
     }
     None => ()
   }
-  let holds = match self.get(ws, rig_id) {
-    Some(signed_json) => {
-      match add_refusal(
-        signed_json,
-        ws,
-        rig_id,
-        rig_owner,
-        lock_state,
-        fn(gen : String, sub : String, key_id : String) -> Bool { self.person_has_key(gen, sub, key_id) },
-        (self.deps.now_secs)(),
-        self.deps.crypto,
-      ) {
-        None => true
-        Some(_) => false
-      }
-    }
-    None => false
+  let holds = match add_refusal(
+    signed_json,
+    ws,
+    rig_id,
+    rig_owner,
+    lock_state,
+    fn(gen : String, sub : String, key_id : String) -> Bool { self.person_has_key(gen, sub, key_id) },
+    (self.deps.now_secs)(),
+    self.deps.crypto,
+  ) {
+    None => true
+    Some(_) => false
   }
-  self.checked.set(k, CachedHold::{ head: head, holds: holds })
+  match cache_head {
+    Some(head) => self.checked.set(k, CachedHold::{ head: head, holds: holds })
+    None => ()
+  }
   holds
+}
+
+pub fn RigAdds::checked_len(self : RigAdds) -> Int {
+  self.checked.length()
 }

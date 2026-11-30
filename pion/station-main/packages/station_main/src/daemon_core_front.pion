@@ -55,6 +55,22 @@ fn DaemonLoop::front_send_or_cancel_outbound(self : DaemonLoop, oid : Int64, ob 
     self.front_close_cancelled_outbound(oid, ob, Some(fsid), Some(sock_id))
     return
   }
+  // Gate 3 (pre-write, front mode): re-verify live authorization before writing any bytes.
+  match self.authorize_outbound_now(ob.peer, ob.ws, ob.method, ob.has_bytes) {
+    Err(msg) => {
+      self.front_close_cancelled_outbound(oid, ob, Some(fsid), Some(sock_id))
+      match ob.conn_id {
+        Some(fconn) => self.evict_and_close_pooled_conn(ob.pool_key, fconn, true, "peer revoked")
+        None => ()
+      }
+      match ob.on_ask_done {
+        Some(cb) => cb(Err(msg))
+        None => ()
+      }
+      return
+    }
+    Ok(_) => ()
+  }
   front_out_by_sock.set(sock_id, oid)
   ob.sock_id = Some(sock_id)
   ob.sent = true

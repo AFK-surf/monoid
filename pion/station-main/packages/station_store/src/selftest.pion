@@ -1637,6 +1637,42 @@ fn test_usage_15m_exact_rollup(db_path : String) -> Result[Unit, String] {
   Ok(())
 }
 
+fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
+  let s1 = match Store::open(db_path, wait_ms=2000, now_ms=1000L) {
+    Ok(st) => st
+    Err(e) => return Err("open #1 failed: " + e.message)
+  }
+  match s1.get_rig_add("ws-1", "rig-a") {
+    Ok(None) => ()
+    Ok(Some(_)) => { s1.close(); return Err("expected None before insert") }
+    Err(e) => { s1.close(); return Err("get before insert failed: " + e.message) }
+  }
+  match s1.put_rig_add("ws-1", "rig-a", "{\"body\":{\"v\":1}}") {
+    Ok(_) => ()
+    Err(e) => { s1.close(); return Err("put #1 failed: " + e.message) }
+  }
+  // Upsert overwrites cleanly
+  match s1.put_rig_add("ws-1", "rig-a", "{\"body\":{\"v\":2}}") {
+    Ok(_) => ()
+    Err(e) => { s1.close(); return Err("put #2 failed: " + e.message) }
+  }
+  s1.close()
+
+  // Reopen across simulated restart and verify persisted row survives
+  let s2 = match Store::open(db_path, wait_ms=2000, now_ms=2000L) {
+    Ok(st) => st
+    Err(e) => return Err("open #2 failed: " + e.message)
+  }
+  match s2.get_rig_add("ws-1", "rig-a") {
+    Ok(Some(body)) if body == "{\"body\":{\"v\":2}}" => ()
+    Ok(Some(body)) => { s2.close(); return Err("unexpected body after restart: " + body) }
+    Ok(None) => { s2.close(); return Err("missing rig_adds row after restart") }
+    Err(e) => { s2.close(); return Err("get after restart failed: " + e.message) }
+  }
+  s2.close()
+  Ok(())
+}
+
 /// Entrypoint for live native SQLite verification against a temporary directory.
 pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_cold_start_and_idempotent_reopen(temp_dir + "/cold.db") { Ok(_) => (), Err(e) => return Err("cold_start: " + e) }
@@ -1651,5 +1687,6 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_r3_handover_abort_and_usage_files(temp_dir + "/r3_ho.db") { Ok(_) => (), Err(e) => return Err("r3_handover: " + e) }
   match test_r5_card_outbox_install_compat(temp_dir + "/r5_narrow.db", temp_dir + "/r5_node.db") { Ok(_) => (), Err(e) => return Err("r5_outbox_compat: " + e) }
   match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
+  match test_rig_adds_sqlite_roundtrip(temp_dir + "/rig_adds.db") { Ok(_) => (), Err(e) => return Err("rig_adds_sqlite: " + e) }
   Ok(())
 }

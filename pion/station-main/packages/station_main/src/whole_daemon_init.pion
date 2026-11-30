@@ -715,6 +715,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     bg_sids: BgSidAllocator::new(),
     station_marks: station_marks,
     marks_write_seq: 0,
+    rig_meet_tracker: RigMeetTracker::new(),
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
@@ -1015,6 +1016,8 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
       ) {
         Ok(_) => {
           let _ = read_opened.fetch_add(1)
+          attach_rig_adds_sqlite_persistence(ctx.rig_adds, st.core)
+          rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
             Ok(_) => ()
             Err(e) => {
