@@ -1172,7 +1172,7 @@ pub fn handle_connect_call_full(
         ("email", base_codec::json_str(email)),
       ])
       Ok(None) => base_codec::json_null()
-      Err(e) => return Err(e)
+      Err(e) => if wdc_lookup_is_fatal(e) { return Err(e) } else { base_codec::json_null() }
     }
     return Ok((base_codec::json_obj([("result", person_j)]), None))
   }
@@ -1186,7 +1186,7 @@ pub fn handle_connect_call_full(
     let name_j = match st.connects.lookup_user_name(local_id, uid) {
       Ok(Some(n)) => base_codec::json_str(n)
       Ok(None) => base_codec::json_null()
-      Err(e) => return Err(e)
+      Err(e) => if wdc_lookup_is_fatal(e) { return Err(e) } else { base_codec::json_null() }
     }
     return Ok((base_codec::json_obj([("result", name_j)]), None))
   }
@@ -1200,12 +1200,21 @@ pub fn handle_connect_call_full(
     let name_j = match st.connects.lookup_channel_name(local_id, ch_id) {
       Ok(Some(n)) => base_codec::json_str(n)
       Ok(None) => base_codec::json_null()
-      Err(e) => return Err(e)
+      Err(e) => if wdc_lookup_is_fatal(e) { return Err(e) } else { base_codec::json_null() }
     }
     return Ok((base_codec::json_obj([("result", name_j)]), None))
   }
 
   Err("unsupported connect.call op: " + op)
+}
+
+/// True when a `connect.call` metadata lookup error means the connect itself is missing, stopped,
+/// or does not support that call (keep as RPC error); transient platform API errors degrade to
+/// `null` matching Node `ConnectSurface.lookUp` / `RemoteSurface`.
+fn wdc_lookup_is_fatal(err : String) -> Bool {
+  err.starts_with("unknown connect_id:") ||
+  err == "connects runtime is stopped" ||
+  err.contains("lookup not supported for connect")
 }
 
 // ---------------------------------------------------------------------------

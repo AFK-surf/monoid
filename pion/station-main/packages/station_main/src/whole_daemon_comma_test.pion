@@ -436,3 +436,21 @@ test "Wave B3b: outbound connect.call full-action builders & CloudStore full_mem
     panic("wdc_safe_basename failed")
   }
 }
+
+test "connect.call metadata lookup treats missing/stopped/unsupported connects as fatal and platform errors as non-fatal" {
+  if !wdc_lookup_is_fatal("unknown connect_id: feishu1") {
+    panic("unknown connect_id must stay fatal")
+  }
+  if !wdc_lookup_is_fatal("connects runtime is stopped") {
+    panic("stopped runtime must stay fatal")
+  }
+  if !wdc_lookup_is_fatal("userName lookup not supported for connect c1") {
+    panic("unsupported lookup must stay fatal")
+  }
+  if wdc_lookup_is_fatal("slack users.info: rate_limited (30s)") {
+    panic("rate limit must degrade to null")
+  }
+  if wdc_lookup_is_fatal("feishu contact v3 HTTP 502") {
+    panic("transient upstream API error must degrade to null")
+  }
+}
