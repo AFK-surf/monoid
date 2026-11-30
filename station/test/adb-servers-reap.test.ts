@@ -192,6 +192,24 @@ test("GrantServers.ensure evicts a rejected start promise and retries cleanly on
     const gone = new Promise((resolve) => s.child.once("exit", resolve));
     await servers.close();
     await gone;
+
+    // Synchronous throw from adb getter rejects asynchronously without caching a failure.
+    let syncFail = true;
+    const syncServers = new GrantServers(() => {
+      if (syncFail) throw new Error("sync lookup boom");
+      return adb;
+    });
+    const pending = syncServers.ensure("g2");
+    await assert.rejects(() => pending, /sync lookup boom/);
+    assert.deepEqual(syncServers.ids(), [], "sync throw must not stay cached");
+
+    syncFail = false;
+    const s2 = await syncServers.ensure("g2");
+    assert.ok(s2 !== null, "same grant id starts after a sync throw");
+    started.push(s2);
+    const gone2 = new Promise((resolve) => s2.child.once("exit", resolve));
+    await syncServers.close();
+    await gone2;
   } finally {
     for (const s of started) s.child.kill("SIGKILL");
     rmSync(dir, { recursive: true, force: true });

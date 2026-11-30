@@ -714,7 +714,7 @@ async function connectIn(shares: Shares, share: Share, server: string[], adb: st
   const state = () => run(adb, ["-s", serial, "get-state"], shares.limits.quick).catch(() => "");
   // Held already (another offer: the pairing port opened, a new link): it stays so.
   if ((await state()) === "device") {
-    keepLending(shares, share, server);
+    keepLending(shares, share, server, adb);
     return share.set("connected");
   }
   share.set("connecting");
@@ -744,7 +744,7 @@ async function connectIn(shares: Shares, share: Share, server: string[], adb: st
   share.refused = null;
   share.refusedUnpaired = false;
   if (now === "device") {
-    keepLending(shares, share, server);
+    keepLending(shares, share, server, adb);
     share.set("connected");
   } else if (now === "unauthorized") share.set("unauthorized", tr(speaks, "station.adb.allowPrompt"));
   else if (refused !== null) {
@@ -799,10 +799,9 @@ async function pair(shares: Shares, share: Share, typed: string, lang: Lang): Pr
 /// idling leaves the app's connection be (`deviceidle whitelist`: a phone left aside put the app's network to sleep,
 /// its tunnels not taken). What the phone refuses (MIUI and ColorOS refuse the shell's grant until a switch of
 /// Developer options is on) is logged, not said: the app's own ask (`grant`) is answered which switch.
-function keepLending(shares: Shares, share: Share, server: string[]): void {
+function keepLending(shares: Shares, share: Share, server: string[], adb: string): void {
   const pkg = share.info.package;
-  const adb = shares.adb();
-  if (!pkg || !isPackage(pkg) || adb === null) return;
+  if (!pkg || !isPackage(pkg)) return;
   const asks = [
     ["shell", KEEP_LENDING, "pm", "grant", pkg, "android.permission.WRITE_SECURE_SETTINGS"],
     ["shell", KEEP_LENDING, "cmd", "deviceidle", "whitelist", `+${pkg}`],

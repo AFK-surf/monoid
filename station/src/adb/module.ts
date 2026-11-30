@@ -167,6 +167,7 @@ export const AdbLive = Layer.effectDiscard(
     const reach = async (owner: string, grant: string) => {
       let phones = lent.list().filter((p) => p.owner.email.toLowerCase() === owner);
       const server = phones.length > 0 ? await servers.ensure(grant) : null;
+      if (phones.length > 0) phones = lent.list().filter((p) => p.owner.email.toLowerCase() === owner);
       // If adb just became available while the phone was offered as missing/failed, reconnect into this grant's server now.
       if (server !== null && phones.some((p) => p.adb === "missing" || p.adb === "failed")) {
         await lent.regrant(owner);

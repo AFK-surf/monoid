@@ -50,7 +50,9 @@ export class GrantServers {
   constructor(adb: () => string | null | Promise<string | null>, record: string | null = null, admit: Admit | null = null) {
     this.#adb = adb;
     // Where adb is, found before the station serves (link.ts `adbPath` looks on its thread only the first time).
-    void Promise.resolve(adb()).catch(() => {});
+    try {
+      void Promise.resolve(adb()).catch(() => {});
+    } catch {}
     this.#record = record;
     this.#admit = admit;
   }
@@ -103,7 +105,12 @@ export class GrantServers {
   ensure(id: string): Promise<Server | null> {
     const kept = this.#servers.get(id);
     if (kept !== undefined) return kept;
-    const resolved = this.#adb();
+    let resolved: string | null | Promise<string | null>;
+    try {
+      resolved = this.#adb();
+    } catch (error) {
+      return Promise.reject(error);
+    }
     if (resolved === null) return Promise.resolve(null);
     let p!: Promise<Server | null>;
     p = this.#start(id, resolved, () => {
