@@ -1,0 +1,131 @@
+// Wave A-5a Subsystem 3 red->green tests:
+// - `device_use` / `phone_use` / `phone_send` / `adb_devices` / `device_control(stream_audio)` MCP routes
+// - `DevicesOsRuntime::configure_storage` & `AgentHoldHubPort` wired to `ScreenHub`
+
+import "base_codec"
+import "station_devices"
+import "station_tools"
+
+test "wave_a5a_sub3_device_tools_and_storage" {
+  let (now_cell, _, _, api, _, devices, browser, mem, store_port) = make_dsb_mem_fixture(1700000000000L)
+  mem.sessions.set(
+    "sess-1",
+    DsbSessionInfo::{
+      ws: "ws-1",
+      workspace_dir: "/tmp/ws1",
+      thread_id: Some(1L),
+      creator: Some("lin@example.com"),
+      runtime: "claude",
+      chat_addr: Some("CHAT/1"),
+      archived: false,
+    },
+  )
+  let ap_spec = station_devices::DeviceSpec::{
+    id: "0123456789abcdef",
+    name: "Living Room Speaker",
+    kind: station_devices::DeviceKind::AirPlay,
+    target: "192.0.2.55:7000",
+    baud: None,
+    model: Some("AirPlay"),
+    protocols: Some(["airplay"]),
+    paired: Some(true),
+  }
+  match devices.registry.add("ws-1", "u-lin", "lin@example.com", "Lin", ap_spec, 1700000000L) {
+    Ok(_) => ()
+    Err(e) => panic("registry.add failed: " + e)
+  }
+  let store_port = DsbStorePort::{
+    ..store_port,
+    sync_ws_devices: fn(_ws : String, _d : DevicesOsRuntime, _rigs : Map[String, Bool]) -> Result[Unit, String] { Ok(()) },
+  }
+  devices.set_airplay_handlers(
+    fn(_ : AirPlayDeviceRefOs, _ : String, _ : Option[base_codec::Json], _ : Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError] {
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    },
+    fn(_ : AirPlayDeviceRefOs, _ : Bytes, _ : String, _ : Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError] {
+      Ok(base_codec::json_obj([("streaming", base_codec::json_bool(true))]))
+    },
+  )
+  let mut sent_files = 0
+  let ports = DeviceScreenBrowserPorts::{
+    ..DeviceScreenBrowserPorts::in_memory(),
+    phone_send_file: Some(fn(_sess : String, _path : String, _name : String) -> Result[String, String] {
+      sent_files = sent_files + 1
+      Ok("sent")
+    }),
+    device_control_available: fn() -> Bool { true },
+    device_fs: DeviceFsPort::{
+      stat_size: fn(_p : String) -> Result[Int64, String] { Ok(8L) },
+      read_file: fn(_p : String) -> Result[Bytes, String] { Ok("RIFFWAVE".to_bytes()) },
+      write_file: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
+      tmpdir: fn() -> String { "/tmp" },
+    },
+  }
+  let dsb = DeviceScreenBrowserRuntime::new(devices, browser, api.screens, ports)
+
+  // 1. `adb_devices` must succeed (not return "not yet wired")
+  let r_adb = dsb.handle_device_tool_with_port(store_port, "st-1", "sess-1", "adb_devices", base_codec::json_obj([]), now_cell[0])
+  if r_adb.is_error {
+    panic("adb_devices must succeed, got: " + dsb_reply_text(r_adb))
+  }
+
+  // 2. `device_use` on whole-station device must succeed
+  let r_use = dsb.handle_device_tool_with_port(
+    store_port,
+    "st-1",
+    "sess-1",
+    "device_use",
+    base_codec::json_obj([("device", base_codec::json_str("0123456789abcdef")), ("reason", base_codec::json_str("play test audio"))]),
+    now_cell[0],
+  )
+  if r_use.is_error {
+    panic("device_use must succeed, got: " + dsb_reply_text(r_use))
+  }
+
+  // 3. `phone_use` creates a pending grant request with high-entropy random ID
+  let r_puse = dsb.handle_device_tool_with_port(
+    store_port,
+    "st-1",
+    "sess-1",
+    "phone_use",
+    base_codec::json_obj([("reason", base_codec::json_str("check android screen"))]),
+    now_cell[0],
+  )
+  if r_puse.is_error {
+    panic("phone_use must succeed, got: " + dsb_reply_text(r_puse))
+  }
+  let reqs = devices.phone_grants.list_requests()
+  if reqs.length() != 1 || reqs[0].id == "p_1" {
+    panic("phone_use must create random phone grant request")
+  }
+  // Approve grant, then `phone_send` must succeed
+  let _ = devices.phone_grants.decide("lin@example.com", reqs[0].id, Some(station_devices::PhoneScope::Hour), "ws-1", now_cell[0] + 1000L)
+  let r_psend = dsb.handle_device_tool_with_port(
+    store_port,
+    "st-1",
+    "sess-1",
+    "phone_send",
+    base_codec::json_obj([("path", base_codec::json_str("/tmp/ws1/app.apk"))]),
+    now_cell[0] + 2000L,
+  )
+  if r_psend.is_error || sent_files != 1 {
+    panic("phone_send must succeed once granted, got: " + dsb_reply_text(r_psend))
+  }
+
+  // 4. `device_control` with `action: "stream_audio"` must invoke handler (not return unwired error)
+  let r_audio = dsb.handle_device_tool_with_port(
+    store_port,
+    "st-1",
+    "sess-1",
+    "device_control",
+    base_codec::json_obj([
+      ("device", base_codec::json_str("0123456789abcdef")),
+      ("action", base_codec::json_str("stream_audio")),
+      ("args", base_codec::json_obj([("audio_path", base_codec::json_str("/tmp/ws1/test.wav"))])),
+    ]),
+    now_cell[0] + 3000L,
+  )
+  if r_audio.is_error {
+    panic("device_control stream_audio must succeed, got: " + dsb_reply_text(r_audio))
+  }
+}

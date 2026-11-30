@@ -11635,6 +11635,9 @@ int32_t sts_resolve_host_for_tunnel(
     return 0;
 }
 
+static atomic_int g_sts_dns_tunnel_inflight = 0;
+#define STS_DNS_TUNNEL_MAX_INFLIGHT 32
+
 typedef struct {
     uint64_t event_id;
     int32_t reject_loopback_or_unspec;
@@ -11717,6 +11720,7 @@ static void sts_dns_run_task(sts_dns_task_t *task) {
     sts_dns_emit_result(task->event_id, out_rc, first_ip);
     free(task->host);
     free(task);
+    atomic_fetch_sub(&g_sts_dns_tunnel_inflight, 1);
 }
 
 #ifdef _WIN32
@@ -11740,11 +11744,20 @@ int32_t sts_resolve_host_for_tunnel_async(
     if (host == NULL || host[0] == '\0') return 0;
     size_t hlen = strlen(host);
     if (hlen >= 512) return 0;
+    int prev = atomic_fetch_add(&g_sts_dns_tunnel_inflight, 1);
+    if (prev >= STS_DNS_TUNNEL_MAX_INFLIGHT) {
+        atomic_fetch_sub(&g_sts_dns_tunnel_inflight, 1);
+        return 0;
+    }
     sts_dns_task_t *task = (sts_dns_task_t *)calloc(1, sizeof(sts_dns_task_t));
-    if (task == NULL) return 0;
+    if (task == NULL) {
+        atomic_fetch_sub(&g_sts_dns_tunnel_inflight, 1);
+        return 0;
+    }
     task->host = (char *)malloc(hlen + 1);
     if (task->host == NULL) {
         free(task);
+        atomic_fetch_sub(&g_sts_dns_tunnel_inflight, 1);
         return 0;
     }
     memcpy(task->host, host, hlen + 1);
@@ -11754,12 +11767,14 @@ int32_t sts_resolve_host_for_tunnel_async(
     if (!win_spawn_detached_thread(sts_dns_worker_win, task)) {
         free(task->host);
         free(task);
+        atomic_fetch_sub(&g_sts_dns_tunnel_inflight, 1);
         return 0;
     }
 #else
     if (!spawn_detached_thread(sts_dns_worker_posix, task)) {
         free(task->host);
         free(task);
+        atomic_fetch_sub(&g_sts_dns_tunnel_inflight, 1);
         return 0;
     }
 #endif

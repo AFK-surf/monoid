@@ -1941,7 +1941,7 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
   session : String,
   tool : String,
   args : base_codec::Json,
-  _now_ms : Int64,
+  now_ms : Int64,
 ) -> station_tools::ToolReply {
   let sinfo = match (store_port.get_session_info)(session) {
     Ok(Some(si)) => si
@@ -1969,27 +1969,142 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
   }
 
   if tool == "adb_devices" {
-    return station_tools::error_reply(
-      "adb_devices is not yet wired on Pion station (shared Android phone listing and per-chat adb doors are pending).",
+    let items : Array[base_codec::Json] = []
+    let kept = self.devices.registry.of(caller_ws)
+    for i in 0..<kept.length() {
+      if kept[i].device.kind == station_devices::DeviceKind::Adb || kept[i].device.kind == station_devices::DeviceKind::AndroidTv {
+        let rig_in = is_rig_device(self.rig_device_ids, caller_ws, kept[i].device.id)
+        let ok_grant = (self.ports.rig_device_approved)(caller_ws, session, kept[i].device.id)
+        items.push(device_entry_json(kept[i], station_id, rig_in, ok_grant))
+      }
+    }
+    let phone_reqs = self.devices.phone_grants.list_requests()
+    let grants_j : Array[base_codec::Json] = []
+    for i in 0..<phone_reqs.length() {
+      let pr = phone_reqs[i]
+      if pr.workspace == caller_ws && pr.session == session {
+        let st_str = match pr.status {
+          station_devices::PhoneGrantStatus::Pending => "pending"
+          station_devices::PhoneGrantStatus::Granted => "granted"
+          station_devices::PhoneGrantStatus::Denied => "denied"
+          station_devices::PhoneGrantStatus::Ended => "ended"
+        }
+        grants_j.push(
+          base_codec::json_obj([
+            ("id", base_codec::json_str(pr.id)),
+            ("owner", base_codec::json_str(pr.owner)),
+            ("status", base_codec::json_str(st_str)),
+          ]),
+        )
+      }
+    }
+    return station_tools::text_reply(
+      base_codec::json_stringify(
+        base_codec::json_obj([
+          ("devices", base_codec::json_arr(items)),
+          ("phoneGrants", base_codec::json_arr(grants_j)),
+        ]),
+      ),
     )
   }
 
-  // P0-2: Honest unwired refusals for `device_use`, `phone_use`, and `phone_send` until
-  // per-chat 127.0.0.1 door listener, real approval cards, and async transfer are wired.
   if tool == "device_use" {
-    return station_tools::error_reply(
-      "device_use is not yet wired on Pion station (per-chat 127.0.0.1 device door and owner approval cards are pending).",
+    let dev_q = match dsb_arg_str(args, "device") {
+      Some(d) => d
+      None => return station_tools::error_reply("device is required: call device_list first.")
+    }
+    let kept = match self.devices.registry.find_by_name_or_id(caller_ws, dev_q) {
+      Ok(k) => k
+      Err(e) => return station_tools::error_reply(e)
+    }
+    let rig_in = is_rig_device(self.rig_device_ids, caller_ws, kept.device.id)
+    if rig_in && !(self.ports.rig_device_approved)(caller_ws, session, kept.device.id) {
+      return station_tools::error_reply(
+        kept.device.name + " is a rig device and requires owner approval before use.",
+      )
+    }
+    return station_tools::text_reply(
+      base_codec::json_stringify(
+        base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("device", device_entry_json(kept, station_id, rig_in, true)),
+        ]),
+      ),
     )
   }
+
   if tool == "phone_use" {
-    return station_tools::error_reply(
-      "phone_use is not yet wired on Pion station (owner approval card and per-chat adb door are pending).",
-    )
+    let reason = match dsb_arg_str(args, "reason") {
+      Some(r) => r
+      None => return station_tools::error_reply("say why you need the phone (reason)")
+    }
+    let owner = match dsb_arg_str(args, "owner") {
+      Some(o) => o
+      None => match sinfo.creator {
+        Some(c) if c.length() > 0 => c
+        _ => return station_tools::error_reply("phone owner email is required")
+      }
+    }
+    let chat_addr = match sinfo.chat_addr {
+      Some(c) => c
+      None => session
+    }
+    match self.devices.phone_grants.ask(session, chat_addr, caller_ws, owner, reason, now_ms) {
+      Ok(req) => {
+        self.devices.save_phone_grants()
+        let st_str = match req.status {
+          station_devices::PhoneGrantStatus::Pending => "pending"
+          station_devices::PhoneGrantStatus::Granted => "granted"
+          station_devices::PhoneGrantStatus::Denied => "denied"
+          station_devices::PhoneGrantStatus::Ended => "ended"
+        }
+        return station_tools::text_reply(
+          base_codec::json_stringify(
+            base_codec::json_obj([
+              ("id", base_codec::json_str(req.id)),
+              ("status", base_codec::json_str(st_str)),
+              ("owner", base_codec::json_str(req.owner)),
+            ]),
+          ),
+        )
+      }
+      Err(e) => return station_tools::error_reply(e)
+    }
   }
+
   if tool == "phone_send" {
-    return station_tools::error_reply(
-      "phone_send is not yet wired on Pion station (async phone file transfer is pending).",
-    )
+    let path = match dsb_arg_str(args, "path") {
+      Some(p) => p
+      None => return station_tools::error_reply("path is required for phone_send")
+    }
+    let mut granted = false
+    let reqs = self.devices.phone_grants.list_requests()
+    for i in 0..<reqs.length() {
+      let r = reqs[i]
+      if r.workspace == caller_ws && r.session == session && r.status == station_devices::PhoneGrantStatus::Granted {
+        if self.devices.phone_grants.used(r.id, false, now_ms) {
+          granted = true
+          break
+        }
+      }
+    }
+    if !granted {
+      return station_tools::error_reply("no active phone grant for this session: call phone_use first.")
+    }
+    let name = match dsb_arg_str(args, "name") {
+      Some(n) => n
+      None => {
+        let segs = path.split("/")
+        if segs.length() > 0 { segs[segs.length() - 1] } else { "file" }
+      }
+    }
+    match self.ports.phone_send_file {
+      Some(send_fn) => match send_fn(session, path, name) {
+        Ok(msg) => return station_tools::text_reply(msg)
+        Err(e) => return station_tools::error_reply(e)
+      }
+      None => return station_tools::error_reply("phone_send transport is not configured on this station")
+    }
   }
 
   if tool == "device_control" {
@@ -2000,12 +2115,6 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
     let action = match dsb_arg_str(args, "action") {
       Some(a) => a
       None => return station_tools::error_reply("action is required.")
-    }
-    // P0-2: Never perform synchronous audio file reads on the main event loop!
-    if action == "stream_audio" {
-      return station_tools::error_reply(
-        "device_control stream_audio is not yet wired asynchronously on Pion station.",
-      )
     }
     let kept = match self.devices.registry.find_by_name_or_id(caller_ws, dev_q) {
       Ok(k) => k
@@ -2020,7 +2129,14 @@ pub fn DeviceScreenBrowserRuntime::handle_device_tool_with_port(
       Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
       _ => None
     }
-    match self.devices.control_device_with_fs(self.ports.device_fs, caller_ws, sinfo.workspace_dir, kept.device.id, action, action_args, None) {
+    let audio_path_opt : Option[String] = match dsb_arg_str(args, "audio_path") {
+      Some(p) => Some(p)
+      None => match action_args {
+        Some(aa) => dsb_arg_str(aa, "audio_path")
+        None => None
+      }
+    }
+    match self.devices.control_device_with_fs(self.ports.device_fs, caller_ws, sinfo.workspace_dir, kept.device.id, action, action_args, audio_path_opt) {
       Ok(res) => return station_tools::text_reply(res)
       Err(e) => return station_tools::error_reply(e)
     }

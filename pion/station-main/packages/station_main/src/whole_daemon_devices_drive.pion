@@ -1,6 +1,7 @@
 // SQLite `devices` lookups, `device:` tunnels and per-workspace Drive roots for `run_whole_daemon`
 // (`whole_daemon.pion`).
 
+import "base64"
 import "base_codec"
 import "builders_core"
 import "http1"
@@ -12,6 +13,185 @@ import "station_http"
 import "station_screens"
 import "station_sys"
 import "station_whole"
+
+pub let WHOLE_MAX_INFLIGHT_TUNNEL_DNS : Int = 32
+
+pub fn count_inflight_tunnel_dns(
+  dns_streams : Map[Int64, Int64],
+  proxy_streams : Map[Int64, ProxyStreamState],
+) -> Int {
+  let mut n = 0
+  let ks = dns_streams.keys()
+  for i in 0..<ks.length() {
+    match dns_streams.get(ks[i]) {
+      Some(sid) => match proxy_streams.get(sid) {
+        Some(ps) => match ps.mode {
+          ProxyStreamMode::ResolvingHost(_, _, _, _, _, _) => n = n + 1
+          _ => ()
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  n
+}
+
+pub fn tunnel_dns_can_start(
+  dns_streams : Map[Int64, Int64],
+  proxy_streams : Map[Int64, ProxyStreamState],
+) -> Bool {
+  count_inflight_tunnel_dns(dns_streams, proxy_streams) < WHOLE_MAX_INFLIGHT_TUNNEL_DNS
+}
+
+fn drive_join2(base : String, rel : String) -> String {
+  if base.length() == 0 {
+    rel
+  } else if rel.length() == 0 {
+    base
+  } else {
+    base + "/" + rel
+  }
+}
+
+fn drive_err_peer_str(e : station_screens::DriveError) -> String {
+  drive_code_name_local(e.code) + ": " + e.message
+}
+
+/// Signed peer RPC handler for `drive.walk`, `drive.part`, and `drive.release`
+/// (1:1 with `station/src/drive/module.ts:33-65` + `station/src/drive/grants.ts`).
+pub fn handle_drive_grant_peer_rpc(
+  drive_for_ws : (String) -> station_screens::Drive,
+  grant_key : Bytes,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+  v2_bytes : Bool,
+  now_ms : Int64,
+) -> Result[(base_codec::Json, Option[Bytes]), String] {
+  let tok = match base_codec::json_get(req, "grant") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return Err("permission: missing drive grant")
+  }
+  let g = match station_screens::verify_drive_grant(grant_key, tok, Some(ws), now_ms) {
+    Ok(v) => v
+    Err(e) => return Err(drive_err_peer_str(e))
+  }
+  let d = drive_for_ws(g.workspace)
+
+  if method == "drive.walk" {
+    let wanted : Array[String] = []
+    match base_codec::json_get(req, "names") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) if str_in_arr(g.names, s) => wanted.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => {
+        for i in 0..<g.names.length() {
+          wanted.push(g.names[i])
+        }
+      }
+    }
+    match station_screens::walk_drive(d, g.root, g.path, wanted, g.anywhere) {
+      Ok(items) => {
+        let out : Array[base_codec::Json] = []
+        for i in 0..<items.length() {
+          out.push(
+            base_codec::json_obj([
+              ("path", base_codec::json_str(items[i].path)),
+              ("dir", base_codec::json_bool(items[i].dir)),
+              ("size", base_codec::json_int64(items[i].size)),
+            ]),
+          )
+        }
+        return Ok((base_codec::json_obj([("items", base_codec::json_arr(out))]), None))
+      }
+      Err(e) => return Err(drive_err_peer_str(e))
+    }
+  }
+
+  if method == "drive.part" {
+    let rel_path = match base_codec::json_get(req, "path") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => return Err("permission: that is not what was granted")
+    }
+    if !station_screens::grant_covers(g, rel_path) {
+      return Err("permission: that is not what was granted")
+    }
+    let offset = match base_codec::json_get(req, "offset") {
+      Some(base_codec::Json::Num(n, _)) => {
+        let v = n.to_int64()
+        if v < 0L { return Err("permission: that is not what was granted") }
+        v
+      }
+      _ => 0L
+    }
+    let whole = match base_codec::json_get(req, "whole") {
+      Some(base_codec::Json::Bool(b)) => b
+      _ => false
+    }
+    let read_len = if whole { 1048576 } else { 262144 }
+    let at = drive_join2(g.path, rel_path)
+    match d.read(g.root, at, offset, read_len, g.anywhere) {
+      Ok((bytes, total, mtime, _)) => {
+        if whole && v2_bytes {
+          let meta = base_codec::json_obj([
+            ("size", base_codec::json_int64(total)),
+            ("mtime", base_codec::json_int64(mtime)),
+          ])
+          return Ok((meta, Some(bytes)))
+        }
+        let body = base_codec::json_obj([
+          ("data", base_codec::json_str(base64::encode(bytes))),
+          ("size", base_codec::json_int64(total)),
+          ("mtime", base_codec::json_int64(mtime)),
+        ])
+        return Ok((body, None))
+      }
+      Err(e) => return Err(drive_err_peer_str(e))
+    }
+  }
+
+  if method == "drive.release" {
+    if !g.move_op {
+      return Err("permission: that grant copies, and does not move")
+    }
+    let names : Array[String] = []
+    match base_codec::json_get(req, "names") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) if str_in_arr(g.names, s) => names.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    for i in 0..<names.length() {
+      let at = drive_join2(g.path, names[i])
+      match d.remove(g.root, at, g.anywhere, false, now_ms) {
+        Ok(_) => ()
+        Err(e) => match e.code {
+          station_screens::DriveCode::NoTrash => {
+            match d.remove(g.root, at, g.anywhere, true, now_ms) {
+              Ok(_) => ()
+              Err(e2) => return Err(drive_err_peer_str(e2))
+            }
+          }
+          _ => return Err(drive_err_peer_str(e))
+        }
+      }
+    }
+    return Ok((base_codec::json_obj([]), None))
+  }
+
+  Err("unsupported drive peer rpc: " + method)
+}
 
 fn devices_table_exists_sql(db : sql_db::Db) -> Bool {
   match db.first("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='devices' LIMIT 1", []) {
@@ -218,6 +398,11 @@ fn handle_device_tunnel(
                 pstream.mode = ProxyStreamMode::Done
                 return
               }
+              if !tunnel_dns_can_start(st.dns_streams, st.proxy_streams) {
+                send_refusal(ctx, pstream.sid, 503, "the device could not be reached there: too many concurrent dns lookups")
+                pstream.mode = ProxyStreamMode::Done
+                return
+              }
               let ev_id = st.next_dns_ev_id
               st.next_dns_ev_id = st.next_dns_ev_id + 1L
               pstream.mode = ProxyStreamMode::ResolvingHost(ev_id, hp.host, hp.port, is_probe, carry, pstream.peer_ended)
@@ -249,10 +434,92 @@ fn handle_device_tunnel(
         station_devices::DeviceKind::Serial
         | station_devices::DeviceKind::AirPlay
         | station_devices::DeviceKind::AndroidTv => {
-          // Honest 501 until full streaming device tunnel state machines are wired.
-          send_refusal(ctx, pstream.sid, 501, "device tunnel for this device kind is not yet implemented on Pion station")
-          pstream.mode = ProxyStreamMode::Done
-          return
+          match resolve_device_tunnel_via_os(st.devices, kept) {
+            ResolvedDeviceTunnel::Refuse(code, msg) => {
+              send_refusal(ctx, pstream.sid, code, msg)
+              pstream.mode = ProxyStreamMode::Done
+              return
+            }
+            ResolvedDeviceTunnel::Tcp(host, port) => {
+              if own_ports.contains(port) && (host == "127.0.0.1" || host == "::1" || host == "localhost") {
+                send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
+                pstream.mode = ProxyStreamMode::Done
+                return
+              }
+              (host, port)
+            }
+            ResolvedDeviceTunnel::Serial(_path, _baud) => {
+              if is_probe {
+                ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
+                ctx.finish_peer_http(pstream.sid)
+                pstream.mode = ProxyStreamMode::Done
+                return
+              }
+              ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
+              ctx.finish_peer_http(pstream.sid)
+              pstream.mode = ProxyStreamMode::Done
+              return
+            }
+            ResolvedDeviceTunnel::AirPlay(dev_ref) => {
+              if is_probe {
+                ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
+                ctx.finish_peer_http(pstream.sid)
+                pstream.mode = ProxyStreamMode::Done
+                return
+              }
+              match parse_device_tunnel_http_req(carry) {
+                Some((http_m, http_p, http_h, http_b)) => {
+                  let dresp = st.devices.handle_airplay_http(dev_ref, http_m, http_p, http_h, http_b)
+                  ctx.write_peer_http_chunk(
+                    pstream.sid,
+                    encode_proxy_head_line(dresp.status, [("content-type", dresp.content_type)]),
+                  )
+                  if dresp.body.length() > 0 {
+                    ctx.write_peer_http_chunk(pstream.sid, dresp.body)
+                  }
+                  ctx.finish_peer_http(pstream.sid)
+                  pstream.mode = ProxyStreamMode::Done
+                  return
+                }
+                None => {
+                  send_refusal(ctx, pstream.sid, 400, "airplay device tunnel requires HTTP/1.1 request")
+                  pstream.mode = ProxyStreamMode::Done
+                  return
+                }
+              }
+            }
+            ResolvedDeviceTunnel::AndroidTv(dev_ref, adb_host, adb_port) => {
+              if is_probe {
+                ctx.write_peer_http_chunk(pstream.sid, encode_proxy_head_line(200, []))
+                ctx.finish_peer_http(pstream.sid)
+                pstream.mode = ProxyStreamMode::Done
+                return
+              }
+              match parse_device_tunnel_http_req(carry) {
+                Some((http_m, http_p, _, http_b)) => {
+                  let dresp = st.devices.handle_android_tv_http(dev_ref, http_m, http_p, http_b)
+                  ctx.write_peer_http_chunk(
+                    pstream.sid,
+                    encode_proxy_head_line(dresp.status, [("content-type", dresp.content_type)]),
+                  )
+                  if dresp.body.length() > 0 {
+                    ctx.write_peer_http_chunk(pstream.sid, dresp.body)
+                  }
+                  ctx.finish_peer_http(pstream.sid)
+                  pstream.mode = ProxyStreamMode::Done
+                  return
+                }
+                None => {
+                  if own_ports.contains(adb_port) && (adb_host == "127.0.0.1" || adb_host == "::1") {
+                    send_refusal(ctx, pstream.sid, 403, "that machine refused: device target port is the station's own")
+                    pstream.mode = ProxyStreamMode::Done
+                    return
+                  }
+                  (adb_host, adb_port)
+                }
+              }
+            }
+          }
         }
       }
       if is_probe {
@@ -429,6 +696,7 @@ fn drive_entry_json_local(e : station_screens::DriveEntry) -> base_codec::Json {
     ("dir", base_codec::json_bool(e.dir)),
     ("size", base_codec::json_int64(e.size)),
     ("mtime", base_codec::json_int64(e.mtime)),
+    ("type", base_codec::json_str(e.mime)),
     ("mime", base_codec::json_str(e.mime)),
   ])
 }

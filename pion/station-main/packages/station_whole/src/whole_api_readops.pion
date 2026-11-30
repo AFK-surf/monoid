@@ -4138,9 +4138,114 @@ pub fn dispatch_wave17c3a_call_op(
     }
   }
 
-  // ── D. Drive mkdir (strictly workspace-scoped via `drive_for_ws`) & Shared Transfers cancel ──
+  // ── D. Drive full CRUD routes (strictly workspace-scoped via `drive_for_ws`) & Shared Transfers ──
+
+  let ro_query_get = fn(key : String) -> Option[String] {
+    for qi in 0..<req.query.length() {
+      if req.query[qi].0 == key {
+        return Some(req.query[qi].1)
+      }
+    }
+    None
+  }
+
+  if op == "drive.view" {
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
+    }
+    let anywhere = req.viewer.home && !req.viewer.is_read_only()
+    let roots_j : Array[base_codec::Json] = []
+    for ri in 0..<ws_drive.roots.length() {
+      let rp = ws_drive.roots[ri]
+      let ok = (ws_drive.fs.stat)(rp).is_ok()
+      roots_j.push(
+        base_codec::json_obj([
+          ("path", base_codec::json_str(rp)),
+          ("name", base_codec::json_str(station_screens::root_name(rp, ws_drive.is_win))),
+          ("ok", base_codec::json_bool(ok)),
+        ]),
+      )
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("roots", base_codec::json_arr(roots_j)),
+      ("manage", base_codec::json_bool(req.viewer.manages_station())),
+      ("write", base_codec::json_bool(!req.viewer.is_read_only())),
+      ("watch", base_codec::json_bool(true)),
+      ("transfers", base_codec::json_bool(true)),
+    ]
+    if anywhere {
+      fields.push(("anywhere", base_codec::json_bool(true)))
+      if ws_drive.home.length() > 0 {
+        fields.push(("home", base_codec::json_str(ws_drive.home)))
+      }
+      fields.push(("zip", base_codec::json_bool(true)))
+    }
+    match ws_drive.trash_kind {
+      station_screens::TrashKind::None => ()
+      _ => fields.push(("trash", base_codec::json_bool(true)))
+    }
+    return Some(Ok(base_codec::json_obj(fields)))
+  }
+
+  if op == "drive.list.get" {
+    let root = match ro_query_get("root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(station_api::ApiError::new(400, "root is required")))
+    }
+    let rel = match ro_query_get("path") {
+      Some(p) => p
+      None => ""
+    }
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
+    }
+    let anywhere = req.viewer.home && !req.viewer.is_read_only()
+    match ws_drive.list(root, rel, anywhere) {
+      Ok(listed) => {
+        let out_entries : Array[base_codec::Json] = []
+        for ei in 0..<listed.entries.length() {
+          out_entries.push(drive_entry_to_json(listed.entries[ei]))
+        }
+        return Some(
+          Ok(
+            base_codec::json_obj([
+              ("path", base_codec::json_str(listed.path)),
+              ("entries", base_codec::json_arr(out_entries)),
+              ("truncated", base_codec::json_bool(listed.truncated)),
+            ]),
+          ),
+        )
+      }
+      Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
+    }
+  }
+
+  if op == "drive.stat.get" {
+    let root = match ro_query_get("root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(station_api::ApiError::new(400, "root is required")))
+    }
+    let rel = match ro_query_get("path") {
+      Some(p) => p
+      None => ""
+    }
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
+    }
+    let anywhere = req.viewer.home && !req.viewer.is_read_only()
+    match ws_drive.stat(root, rel, anywhere) {
+      Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
+      Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
+    }
+  }
 
   if op == "drive.mkdir.post" {
+    if req.viewer.is_read_only() {
+      return Some(Err(station_api::ApiError::new(403, "read-only member cannot create folders")))
+    }
     let root = match json_field_str(body, "root") {
       Some(r) => if r.length() > 0 { r } else { return Some(Err(station_api::ApiError::new(400, "root is required"))) }
       None => return Some(Err(station_api::ApiError::new(400, "root is required")))
@@ -4154,11 +4259,217 @@ pub fn dispatch_wave17c3a_call_op(
       Some(f) => f(req.viewer.workspace)
       None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
     }
-    // Home write members reach any non-protected root (`anywhere = !read_only`); joined workspaces are strictly
-    // confined to their own workspace-pinned Drive roots (`anywhere = false`).
     let anywhere = req.viewer.home && !req.viewer.is_read_only()
     match ws_drive.mkdir(root, rel, anywhere) {
       Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
+      Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
+    }
+  }
+
+  if op == "drive.rename.post" {
+    if req.viewer.is_read_only() {
+      return Some(Err(station_api::ApiError::new(403, "read-only member cannot rename")))
+    }
+    let root = match json_field_str(body, "root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(station_api::ApiError::new(400, "root is required")))
+    }
+    let from_p = match json_field_str(body, "from") {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(Err(station_api::ApiError::new(400, "from is required")))
+    }
+    let to_p = match json_field_str(body, "to") {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(Err(station_api::ApiError::new(400, "to is required")))
+    }
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
+    }
+    let anywhere = req.viewer.home && !req.viewer.is_read_only()
+    match ws_drive.rename(root, from_p, to_p, anywhere) {
+      Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
+      Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
+    }
+  }
+
+  if op == "drive.remove.post" {
+    if req.viewer.is_read_only() {
+      return Some(Err(station_api::ApiError::new(403, "read-only member cannot remove")))
+    }
+    let root = match json_field_str(body, "root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(station_api::ApiError::new(400, "root is required")))
+    }
+    let rel = match json_field_str(body, "path") {
+      Some(p) if p.length() > 0 => p
+      _ => return Some(Err(station_api::ApiError::new(400, "path is required")))
+    }
+    let permanent = json_field_bool(body, "permanent") == Some(true)
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
+    }
+    let anywhere = req.viewer.home && !req.viewer.is_read_only()
+    match ws_drive.remove(root, rel, anywhere, permanent, now_ms) {
+      Ok(_) => return Some(Ok(base_codec::json_obj([])))
+      Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
+    }
+  }
+
+  if op == "drive.folders.get" {
+    if req.viewer.is_read_only() || !req.viewer.home {
+      return Some(Err(station_api::ApiError::new(403, "cannot browse folders outside pinned workspace roots")))
+    }
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
+    }
+    let target = match ro_query_get("path") {
+      Some(p) if p.length() > 0 => p
+      _ => ws_drive.home
+    }
+    let entries_j : Array[base_codec::Json] = []
+    let folders_j : Array[base_codec::Json] = []
+    let mut unreadable = false
+    match ws_drive.list(target, "", true) {
+      Ok(listed) => {
+        for ei in 0..<listed.entries.length() {
+          if listed.entries[ei].dir {
+            let child_path = if target.ends_with("/") { target + listed.entries[ei].name } else { target + "/" + listed.entries[ei].name }
+            folders_j.push(base_codec::json_str(listed.entries[ei].name))
+            entries_j.push(
+              base_codec::json_obj([
+                ("name", base_codec::json_str(listed.entries[ei].name)),
+                ("path", base_codec::json_str(child_path)),
+                ("unreadable", base_codec::json_bool(false)),
+              ]),
+            )
+          }
+        }
+      }
+      Err(_) => unreadable = true
+    }
+    return Some(
+      Ok(
+        base_codec::json_obj([
+          ("path", base_codec::json_str(target)),
+          ("parent", base_codec::Json::Null),
+          ("home", base_codec::json_str(ws_drive.home)),
+          ("folders", base_codec::json_arr(folders_j)),
+          ("entries", base_codec::json_arr(entries_j)),
+          ("unreadable", base_codec::json_bool(unreadable)),
+          ("crumbs", base_codec::json_arr([])),
+          ("places", base_codec::json_arr([])),
+        ]),
+      ),
+    )
+  }
+
+  if op == "drive.watch.get" {
+    return Some(Ok(base_codec::json_obj([("changed", base_codec::json_bool(false))])))
+  }
+
+  if op == "drive.grant.post" {
+    let root = match json_field_str(body, "root") {
+      Some(r) if r.length() > 0 => r
+      _ => return Some(Err(station_api::ApiError::new(400, "root is required")))
+    }
+    let rel = match json_field_str(body, "path") {
+      Some(p) => p
+      None => ""
+    }
+    let move_op = json_field_bool(body, "move") == Some(true)
+    let anywhere = req.viewer.home && !req.viewer.is_read_only()
+    if move_op && req.viewer.is_read_only() {
+      return Some(Err(station_api::ApiError::new(403, "read-only member cannot create move grant")))
+    }
+    let names : Array[String] = []
+    match base_codec::json_get(body, "names") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) if s.length() > 0 => names.push(s)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    if names.length() == 0 {
+      return Some(Err(station_api::ApiError::new(400, "names is required")))
+    }
+    let ws_drive = match hooks.drive_for_ws {
+      Some(f) => f(req.viewer.workspace)
+      None => return Some(Err(station_api::ApiError::new(500, "workspace drive resolver not configured")))
+    }
+    for i in 0..<names.length() {
+      let item_rel = if rel.length() > 0 { rel + "/" + names[i] } else { names[i] }
+      match ws_drive.stat(root, item_rel, anywhere) {
+        Ok(_) => ()
+        Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
+      }
+    }
+    let rng = fn(n : Int) -> Bytes {
+      let seed_src = (now_ms.to_string() + ":" + req.viewer.workspace + ":" + req.viewer.email + ":" + root).to_bytes()
+      let h = crypto::sha256(seed_src)
+      let out = Bytes::new(n)
+      for bi in 0..<n {
+        out[bi] = h[bi % h.length()]
+      }
+      out
+    }
+    let key = match station_screens::load_or_create_grant_key(ws_drive.fs, data_dir, rng) {
+      Ok(k) => k
+      Err(_) => return Some(Err(station_api::ApiError::new(500, "failed to load drive grant key")))
+    }
+    let expires = now_ms + 7L * 24L * 3600L * 1000L
+    let grant = station_screens::DriveGrant::{
+      v: 1,
+      workspace: req.viewer.workspace,
+      home: req.viewer.home,
+      by: req.viewer.email,
+      anywhere: anywhere,
+      root: root,
+      path: rel,
+      names: names,
+      move_op: move_op,
+      expires: expires,
+    }
+    let tok = station_screens::sign_drive_grant(key, grant)
+    return Some(
+      Ok(
+        base_codec::json_obj([
+          ("grant", base_codec::json_str(tok)),
+          ("expires", base_codec::json_int64(expires)),
+        ]),
+      ),
+    )
+  }
+
+  if op == "drive.transfers.get" {
+    let all = ro.transfers.list(req.viewer.email)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<all.length() {
+      if all[i].workspace == req.viewer.workspace {
+        out.push(station_screens::transfer_shown_json(all[i]))
+      }
+    }
+    return Some(Ok(base_codec::json_obj([("transfers", base_codec::json_arr(out))])))
+  }
+
+  if op == "transfers.retry" && params.length() >= 1 {
+    let id = params[0]
+    match ro.transfers.get(id) {
+      Some(t) => {
+        if t.workspace != req.viewer.workspace || t.by != req.viewer.email {
+          return Some(Err(station_api::ApiError::new(404, "no such transfer")))
+        }
+      }
+      None => return Some(Err(station_api::ApiError::new(404, "no such transfer")))
+    }
+    match ro.transfers.retry(req.viewer.email, id) {
+      Ok(t) => return Some(Ok(base_codec::json_obj([("transfer", station_screens::transfer_shown_json(t))])))
       Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
     }
   }

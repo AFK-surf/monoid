@@ -909,6 +909,7 @@ fn drive_entry_to_json(e : station_screens::DriveEntry) -> base_codec::Json {
     ("dir", base_codec::json_bool(e.dir)),
     ("size", base_codec::json_int64(e.size)),
     ("mtime", base_codec::json_int64(e.mtime)),
+    ("type", base_codec::json_str(e.mime)),
     ("mime", base_codec::json_str(e.mime)),
   ])
 }
@@ -2319,13 +2320,9 @@ pub fn WholeApi::new(
 
   let overview_fn = fn(viewer : station_api::Viewer, lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
     let cur_home = get_home_ws()
-    let viewer_drive_roots = if viewer.workspace == cur_home {
-      drive_roots
-    } else {
-      match ws_roots.get(viewer.workspace) {
-        Some(r) => r
-        None => []
-      }
+    let viewer_drive_roots = match ws_roots.get(viewer.workspace) {
+      Some(r) => r
+      None => if viewer.workspace == cur_home { drive_roots } else { [] }
     }
     build_whole_overview(whole_store, agents, station_id_str, cur_home, viewer_drive_roots, config_file, hooks, viewer, lang)
   }
@@ -3007,9 +3004,16 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   // 4. `PUT /drive/upload` (raw binary body + query params, default `overwrite = false`,
   //    1:1 with `client/core-ts/src/station/requests.ts:737-752`).
   if method == "PUT" && norm_path == "/drive/upload" {
-    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) {
-      Ok(r) => r
-      Err(resp) => return station_http::HandlerAction::Respond(resp)
+    if viewer.is_read_only() {
+      return station_http::HandlerAction::Respond(station_api::json_error(403, "read-only member cannot upload"))
+    }
+    let anywhere = viewer.home && !viewer.is_read_only()
+    let root = match http_req.query_get("root") {
+      Some(r) if anywhere && r.length() > 0 => r
+      req_opt => match self.resolve_drive_root_for_viewer(viewer, req_opt) {
+        Ok(r) => r
+        Err(resp) => return station_http::HandlerAction::Respond(resp)
+      }
     }
     let rel = match http_req.query_get("path") {
       Some(p) => if p.length() > 0 { p } else {
@@ -3044,7 +3048,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
       None => false
     }
     let ws_drive = self.drive_for_workspace(viewer.workspace)
-    match ws_drive.upload(root, rel, up_id, offset, total, body, replace, false, now_ms) {
+    match ws_drive.upload(root, rel, up_id, offset, total, body, replace, anywhere, now_ms) {
       Ok(res) => {
         let entry_j = match res.entry {
           Some(e) => drive_entry_to_json(e)
@@ -3067,9 +3071,13 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   // 5. `GET /drive/read` (query params `root`, `path`, `offset`, `length` -> raw binary body
   //    + `stillfail-total` & `stillfail-mtime` headers, 1:1 with `requests.ts:710-731`).
   if method == "GET" && norm_path == "/drive/read" {
-    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) {
-      Ok(r) => r
-      Err(resp) => return station_http::HandlerAction::Respond(resp)
+    let anywhere = viewer.home && !viewer.is_read_only()
+    let root = match http_req.query_get("root") {
+      Some(r) if anywhere && r.length() > 0 => r
+      req_opt => match self.resolve_drive_root_for_viewer(viewer, req_opt) {
+        Ok(r) => r
+        Err(resp) => return station_http::HandlerAction::Respond(resp)
+      }
     }
     let rel = match http_req.query_get("path") {
       Some(p) => if p.length() > 0 { p } else {
@@ -3098,7 +3106,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
       }
     }
     let ws_drive = self.drive_for_workspace(viewer.workspace)
-    match ws_drive.read(root, rel, offset, length, false) {
+    match ws_drive.read(root, rel, offset, length, anywhere) {
       Ok((bytes, total, mtime, mime)) => {
         let ct = if mime.length() > 0 { mime } else { "application/octet-stream" }
         let resp = station_http::HttpResponse::{
@@ -3106,6 +3114,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
           reason: station_http::status_reason(200),
           headers: [
             http1::Header::{ name: "content-type", value: ct },
+            http1::Header::{ name: "cache-control", value: "no-store" },
             http1::Header::{ name: "stillfail-total", value: total.to_string() },
             http1::Header::{ name: "stillfail-mtime", value: mtime.to_string() },
             http1::Header::{ name: station_api::BUILD_HEADER, value: self.auth_policy.station_build },

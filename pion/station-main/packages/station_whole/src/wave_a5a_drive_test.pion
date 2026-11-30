@@ -1,0 +1,164 @@
+// Wave A-5a Subsystem 2 red->green tests:
+// Drive full CRUD HTTP routes (`view`/`list`/`stat`/`mkdir`/`rename`/`remove`/`grant`/`transfers`)
+// + `anywhere` alignment with `overview` + per-workspace isolation & path-escape refusal.
+
+import "base_codec"
+import "crypto"
+import "station_api"
+import "station_http"
+import "station_screens"
+
+fn a5a_drive_query(pairs : Array[(String, String)]) -> Map[String, String] {
+  let m : Map[String, String] = Map::new()
+  for i in 0..<pairs.length() {
+    m.set(pairs[i].0, pairs[i].1)
+  }
+  m
+}
+
+test "wave_a5a_sub2_drive_full_routes_and_anywhere" {
+  let (api, _, _, _, _) = make_w17c3a_r2_fixture()
+  let home_owner = make_test_viewer("lin@example.com", "u-lin", "ws-main", true, "owner")
+  let joined_owner = make_test_viewer("sam@example.com", "u-sam", "ws-other", false, "owner")
+  let home_root = "/tmp/w17c3a/drive-home"
+  let other_root = "/tmp/w17c3a/drive-other"
+  let anywhere_root = "/tmp/w17c3a/drive-anywhere-extra"
+
+  // Seed files via MemDriveFs on `api.drive`
+  let _ = (api.drive.fs.mkdir_p)(home_root)
+  let _ = (api.drive.fs.mkdir_p)(other_root)
+  let _ = (api.drive.fs.mkdir_p)(anywhere_root)
+  let _ = (api.drive.fs.write_bytes)(home_root + "/hello.txt", "hello-drive".to_bytes(), 420)
+  let _ = (api.drive.fs.write_bytes)(anywhere_root + "/extra.txt", "extra-anywhere".to_bytes(), 420)
+
+  // 1. `GET /drive` (`drive.view`) must NOT return 501; home owner gets `anywhere: true`, joined gets no `anywhere`
+  match (api.admin.host.call)("drive.view", make_test_api_req_as("GET", "/drive", home_owner), [], base_codec::json_null()) {
+    Ok(v) => {
+      if json_field_bool(v, "anywhere") != Some(true) {
+        panic("home owner GET /drive must advertise anywhere: true")
+      }
+      if json_field_bool(v, "write") != Some(true) {
+        panic("home owner GET /drive must advertise write: true")
+      }
+    }
+    Err(e) => panic("GET /drive failed: " + e.status.to_string() + " " + e.message)
+  }
+  match (api.admin.host.call)("drive.view", make_test_api_req_as("GET", "/drive", joined_owner), [], base_codec::json_null()) {
+    Ok(v) => {
+      if json_field_bool(v, "anywhere") == Some(true) {
+        panic("joined workspace GET /drive must NOT advertise anywhere: true")
+      }
+    }
+    Err(e) => panic("joined GET /drive failed: " + e.status.to_string() + " " + e.message)
+  }
+
+  // 2. `GET /drive/list` & `GET /drive/stat`
+  let list_req = station_api::ApiRequest::{
+    ..make_test_api_req_as("GET", "/drive/list", home_owner),
+    query: [("root", home_root), ("path", "")],
+  }
+  match (api.admin.host.call)("drive.list.get", list_req, [], base_codec::json_null()) {
+    Ok(v) => {
+      match base_codec::json_get(v, "entries") {
+        Some(base_codec::Json::Arr(xs)) => if xs.length() == 0 { panic("expected entries in drive.list") }
+        _ => panic("missing entries array in drive.list")
+      }
+    }
+    Err(e) => panic("GET /drive/list failed: " + e.status.to_string() + " " + e.message)
+  }
+
+  let stat_req = station_api::ApiRequest::{
+    ..make_test_api_req_as("GET", "/drive/stat", home_owner),
+    query: [("root", home_root), ("path", "hello.txt")],
+  }
+  match (api.admin.host.call)("drive.stat.get", stat_req, [], base_codec::json_null()) {
+    Ok(v) => {
+      if json_field_str(v, "name") != Some("hello.txt") {
+        panic("unexpected stat name")
+      }
+      if json_field_str(v, "type") is None {
+        panic("stat entry must include Node-compatible `type` field")
+      }
+    }
+    Err(e) => panic("GET /drive/stat failed: " + e.status.to_string() + " " + e.message)
+  }
+
+  // 3. `POST /drive/rename` & `POST /drive/remove` (permanent)
+  match (api.admin.host.call)(
+    "drive.rename.post",
+    make_test_api_req_as("POST", "/drive/rename", home_owner),
+    [],
+    base_codec::json_obj([
+      ("root", base_codec::json_str(home_root)),
+      ("from", base_codec::json_str("hello.txt")),
+      ("to", base_codec::json_str("renamed.txt")),
+    ]),
+  ) {
+    Ok(v) => if json_field_str(v, "name") != Some("renamed.txt") { panic("rename returned wrong name") }
+    Err(e) => panic("POST /drive/rename failed: " + e.status.to_string() + " " + e.message)
+  }
+
+  match (api.admin.host.call)(
+    "drive.remove.post",
+    make_test_api_req_as("POST", "/drive/remove", home_owner),
+    [],
+    base_codec::json_obj([
+      ("root", base_codec::json_str(home_root)),
+      ("path", base_codec::json_str("renamed.txt")),
+      ("permanent", base_codec::json_bool(true)),
+    ]),
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("POST /drive/remove failed: " + e.status.to_string() + " " + e.message)
+  }
+
+  // 4. `anywhere` alignment on `GET /drive/read`: home owner CAN read unpinned `anywhere_root`,
+  //    joined owner MUST be rejected (403/404) and path traversal `../` MUST be rejected!
+  let seed = crypto::sha256("a5a-drive-peer-key".to_bytes())
+  let pub_bytes = match crypto::ed25519_public_key(seed) {
+    Ok(p) => p
+    Err(_) => panic("ed25519_public_key failed")
+  }
+  let peer_key_id = "ed25519:" + crypto::bytes_to_hex(pub_bytes)
+  let read_path = "/api/drive/read?root=%2Ftmp%2Fw17c3a%2Fdrive-anywhere-extra&path=extra.txt"
+  match api.handle_authenticated_api_with_status(
+    PeerIdentity::AuthenticatedMember(home_owner, peer_key_id),
+    "GET",
+    read_path,
+    [],
+    Bytes::new(0),
+    1700000000000L,
+    wc_empty_status,
+  ) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 200 || resp.body.to_string() != "extra-anywhere" {
+        panic("home owner anywhere GET /drive/read failed: status=" + resp.status.to_string() + " body=" + resp.body.to_string())
+      }
+    }
+    _ => panic("unexpected non-respond action")
+  }
+  match api.handle_authenticated_api_with_status(
+    PeerIdentity::AuthenticatedMember(joined_owner, peer_key_id),
+    "GET",
+    read_path,
+    [],
+    Bytes::new(0),
+    1700000000000L,
+    wc_empty_status,
+  ) {
+    station_http::HandlerAction::Respond(resp) => {
+      if resp.status != 403 && resp.status != 404 {
+        panic("joined owner must be rejected on unpinned root, got " + resp.status.to_string())
+      }
+    }
+    _ => panic("unexpected non-respond action")
+  }
+  let escape_req = station_api::ApiRequest::{
+    ..make_test_api_req_as("GET", "/drive/stat", joined_owner),
+    query: [("root", other_root), ("path", "../drive-home/hello.txt")],
+  }
+  match (api.admin.host.call)("drive.stat.get", escape_req, [], base_codec::json_null()) {
+    Err(e) => if e.status != 403 && e.status != 400 { panic("path escape must return 403/400, got " + e.status.to_string()) }
+    Ok(_) => panic("path escape must be rejected")
+  }
+}

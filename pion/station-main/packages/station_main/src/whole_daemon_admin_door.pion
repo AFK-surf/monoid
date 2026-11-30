@@ -266,7 +266,7 @@ fn WholeDaemonRuntime::pump_drive_download_chunk(self : WholeDaemonRuntime, ctx 
     dl.remaining.to_int()
   }
   let ws_drive = st.core.api.drive_for_workspace(dl.workspace)
-  match ws_drive.read(dl.root, dl.rel, dl.cur_offset, take, false) {
+  match ws_drive.read(dl.root, dl.rel, dl.cur_offset, take, dl.anywhere) {
     Ok((cb, _, _, _)) => {
       if cb.length() == 0 {
         ctx.finish_peer_http(astream.sid)
@@ -387,9 +387,13 @@ fn WholeDaemonRuntime::begin_admin_drive_upload(self : WholeDaemonRuntime, st : 
   }
   let norm_raw = station_whole::normalize_api_path(head.path)
   let (_, _, q) = station_http::parse_request_target(norm_raw)
-  let root = match resolve_drive_root_for_ws(st.core, viewer.workspace, q.get("root")) {
-    Ok(r) => r
-    Err(msg) => return Err(station_api::json_error(403, msg))
+  let anywhere = viewer.home && !viewer.is_read_only()
+  let root = match q.get("root") {
+    Some(r) if anywhere && r.length() > 0 => r
+    req_opt => match resolve_drive_root_for_ws(st.core, viewer.workspace, req_opt) {
+      Ok(r) => r
+      Err(msg) => return Err(station_api::json_error(403, msg))
+    }
   }
   let rel = match q.get("path") {
     Some(p) => if p.length() > 0 { p } else { return Err(station_api::json_error(400, "path is required")) }
@@ -432,6 +436,7 @@ fn WholeDaemonRuntime::begin_admin_drive_upload(self : WholeDaemonRuntime, st : 
     upload_id: up_id,
     total: total,
     replace: replace,
+    anywhere: anywhere,
     expected_cl: head.expected_cl,
     received_bytes: 0L,
     cur_offset: offset,
@@ -500,7 +505,7 @@ fn WholeDaemonRuntime::feed_drive_upload_chunk(self : WholeDaemonRuntime, st : W
         up.total,
         prefix,
         up.replace,
-        false,
+        up.anywhere,
         host_shim::wall_ms(),
       ) {
         Ok(res) => {
@@ -527,7 +532,7 @@ fn WholeDaemonRuntime::feed_drive_upload_chunk(self : WholeDaemonRuntime, st : W
     up.total,
     chunk,
     up.replace,
-    false,
+    up.anywhere,
     host_shim::wall_ms(),
   ) {
     Ok(res) => {
@@ -572,7 +577,7 @@ fn WholeDaemonRuntime::finish_admin_drive_upload(self : WholeDaemonRuntime, ctx 
         up.total,
         last_chunk,
         up.replace,
-        false,
+        up.anywhere,
         host_shim::wall_ms(),
       ) {
         Ok(res) => {
@@ -593,7 +598,7 @@ fn WholeDaemonRuntime::finish_admin_drive_upload(self : WholeDaemonRuntime, ctx 
       up.total,
       Bytes::new(0),
       up.replace,
-      false,
+      up.anywhere,
       host_shim::wall_ms(),
     ) {
       Ok(res) => {
@@ -1361,7 +1366,28 @@ fn WholeDaemonRuntime::on_admin_conn_close(self : WholeDaemonRuntime, ctx : Daem
 
 fn WholeDaemonRuntime::on_alpn_line_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, remote_id : String, alpn : String, line : String, is_front : Bool) -> Unit {
   match self.state_opt {
-    Some(st) => handle_daemon_alpn_line_rpc(ctx, st, sid, remote_id, alpn, line, is_front)
+    Some(st) => {
+      if alpn == station_mesh::ENROLLMENT_ALPN {
+        let reply = match st.core.store.require_open() {
+          Ok(st_db) => whole_daemon_handle_enrollment_alpn_with_store(
+            ctx.cloud,
+            enrollment_store_sql(st_db.db),
+            ctx.station_key,
+            remote_id,
+            line,
+            host_shim::wall_ms(),
+          )
+          Err(_) => base_codec::json_obj([
+            ("error", base_codec::json_str("relay enrollment is not available for this scope")),
+            ("code", base_codec::json_str("relay_scope_unavailable")),
+          ])
+        }
+        let payload = (base_codec::json_stringify(reply) + "\n").to_bytes()
+        ctx.reply_peer_rpc(sid, payload, None, false, is_front)
+        return
+      }
+      handle_daemon_alpn_line_rpc(ctx, st, sid, remote_id, alpn, line, is_front)
+    }
     None => ()
   }
 }

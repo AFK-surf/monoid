@@ -14,6 +14,7 @@ import "host_shim"
 import "lock"
 import "nodepath"
 import "station_api"
+import "station_browser"
 import "station_cli"
 import "station_cloud"
 import "station_devices"
@@ -22,6 +23,7 @@ import "station_jobs"
 import "station_mesh"
 import "station_ops"
 import "station_replica"
+import "station_screens"
 import "station_sys"
 import "station_tools"
 import "station_vault"
@@ -81,6 +83,68 @@ fn device_spec_changed(a : station_devices::DeviceSpec, b : station_devices::Dev
   a.model != b.model ||
   a.paired != b.paired ||
   !str_array_eq(a.protocols, b.protocols)
+}
+
+/// Production `AgentHoldHubPort` backed by the live `ScreenHub` (zero RC cycles).
+pub fn build_screen_agent_hold_hub(
+  screens : station_screens::ScreenHub,
+  now_ms : () -> Int64,
+) -> station_browser::AgentHoldHubPort {
+  let token_seq : Array[Int] = [1]
+  let token_views : Map[Int, (String, String)] = Map::new()
+  station_browser::AgentHoldHubPort::{
+    people_views: fn(sid : String) -> Array[station_browser::ScreenWatcherView] {
+      let ps = screens.people(sid)
+      let out : Array[station_browser::ScreenWatcherView] = []
+      for i in 0..<ps.views.length() {
+        let v = ps.views[i]
+        out.push(
+          station_browser::ScreenWatcherView::{
+            control: v.control,
+            agent: v.agent,
+            name: v.name,
+          },
+        )
+      }
+      out
+    },
+    has_taken_view: fn(sid : String) -> Bool { screens.has_taken_view(sid) },
+    yield_to_agent: fn(sid : String, agent : String) -> Int {
+      screens.yield_to_agent(sid, agent, now_ms())
+    },
+    join_agent: fn(sid : String, agent : String) -> Int {
+      let tok = token_seq[0]
+      token_seq[0] = tok + 1
+      let vid = screens.join(
+        sid,
+        station_screens::JoinParams::{
+          name: agent,
+          control: true,
+          device: None,
+          self_id: None,
+          client: None,
+          app: None,
+          agent: true,
+          taken: false,
+          taken_token: None,
+          can_end: false,
+          can_watch_only: false,
+        },
+        now_ms(),
+      )
+      token_views.set(tok, (sid, vid))
+      tok
+    },
+    leave_agent: fn(_sid : String, tok : Int) -> Unit {
+      match token_views.get(tok) {
+        Some((s, vid)) => {
+          token_views.remove(tok)
+          let _ = screens.leave(s, vid)
+        }
+        None => ()
+      }
+    },
+  }
 }
 
 /// Sync `spec` into `devices.registry` (refreshing if changed in SQLite) and resolve via
@@ -799,6 +863,25 @@ pub fn wire_whole_core_runtime_hooks(
   core.api.hooks.on_sessions_resume_interrupted = None
   core.api.hooks.on_sessions_dismiss_interrupted = None
   core.api.hooks.on_thread_regenerate_title = None
+  let browser_next_port : Array[Int] = [19222]
+  let ensure_browser_fn = fn(sess : String) -> Result[station_browser::BrowserStatus, String] {
+    match browser.status_of(sess) {
+      Ok(st) if st.running => return Ok(st)
+      _ => ()
+    }
+    let port = browser_next_port[0]
+    browser_next_port[0] = port + 1
+    let profile_dir = nodepath::join(ctx.sep, [ctx.data, "browser", sess])
+    let _ = station_sys::mkdir_mode(profile_dir, 448)
+    let chrome_bin = "google-chrome"
+    let opts = station_browser::ChromeArgsOptions::{
+      port: port,
+      profile: profile_dir,
+      headless: true,
+      user_agent: None,
+    }
+    browser.spawn_chrome(sess, chrome_bin, opts, ctx.data)
+  }
   let base_ports = station_whole::DeviceScreenBrowserPorts::default_os()
   let dsb_ports = station_whole::DeviceScreenBrowserPorts::{
     os_name: base_ports.os_name,
@@ -811,8 +894,14 @@ pub fn wire_whole_core_runtime_hooks(
     browser_available: fn() -> Bool {
       browser.running_count() > 0 || core.api.screens.browser_available
     },
-    wake_browser_target: None,
-    ensure_session_browser: None,
+    wake_browser_target: Some(fn(url : String, key : String) -> Result[String, station_api::ApiError] {
+      let _ = url
+      match ensure_browser_fn(key) {
+        Ok(_) => Ok("browser-" + key)
+        Err(e) => Err(station_api::ApiError::new(502, e))
+      }
+    }),
+    ensure_session_browser: Some(ensure_browser_fn),
     stop_session_browser: fn(sess : String) -> Bool { browser.stop_session(sess) },
     async_signin_driver_available: fn() -> Bool { false },
     has_live_session_tab: fn(session : String, tab : String) -> Bool {

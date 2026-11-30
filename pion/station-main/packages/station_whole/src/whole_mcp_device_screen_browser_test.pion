@@ -320,18 +320,20 @@ test "w17e2b: DomainHandlers.device workspace isolation and honest unwired refus
     panic("cross-workspace device leaked into device_list!")
   }
 
-  // 2. Honest unwired refusals: zero fake 127.0.0.1:<port>, zero fake approval cards, zero sync file reads
+  // 2. Wired device tools: `device_use` returns device info without forging 127.0.0.1:<port>,
+  //    `phone_use` creates a pending random grant, `phone_send` requires an active grant,
+  //    and `device_control stream_audio` validates device kind instead of returning unwired error.
   let du = (handlers.device)("s-main", "device_use", base_codec::json_obj([("device", base_codec::json_str("1111111111111111"))]))
-  if !du.is_error || dsb_reply_text(du).contains("127.0.0.1:") {
-    panic("device_use must honestly refuse instead of forging a local door port, got: " + dsb_reply_text(du))
+  if du.is_error || dsb_reply_text(du).contains("127.0.0.1:") || !dsb_reply_text(du).contains("Lab Router") {
+    panic("device_use must return wired device info, got: " + dsb_reply_text(du))
   }
   let pu = (handlers.device)("s-main", "phone_use", base_codec::json_obj([("reason", base_codec::json_str("test"))]))
-  if !pu.is_error || dsb_reply_text(pu).contains("waits for them to approve") {
-    panic("phone_use must honestly refuse until approval cards are wired, got: " + dsb_reply_text(pu))
+  if pu.is_error || !dsb_reply_text(pu).contains("\"status\":\"pending\"") {
+    panic("phone_use must create pending grant request, got: " + dsb_reply_text(pu))
   }
   let ps = (handlers.device)("s-main", "phone_send", base_codec::json_obj([("path", base_codec::json_str("/tmp/a.apk"))]))
   if !ps.is_error {
-    panic("phone_send must honestly refuse until wired")
+    panic("phone_send must refuse without active phone grant")
   }
   let sa = (handlers.device)(
     "s-main",
@@ -339,11 +341,11 @@ test "w17e2b: DomainHandlers.device workspace isolation and honest unwired refus
     base_codec::json_obj([
       ("device", base_codec::json_str("1111111111111111")),
       ("action", base_codec::json_str("stream_audio")),
-      ("path", base_codec::json_str("/tmp/a.wav")),
+      ("audio_path", base_codec::json_str("/tmp/a.wav")),
     ]),
   )
-  if !sa.is_error || !dsb_reply_text(sa).contains("not yet wired") {
-    panic("device_control stream_audio must honestly refuse instead of blocking main loop, got: " + dsb_reply_text(sa))
+  if !sa.is_error {
+    panic("device_control stream_audio on non-AirPlay TCP device must fail cleanly, got: " + dsb_reply_text(sa))
   }
 
   // 3. `wired_tools` ONLY advertises live-backed production tools (`device_list`, `screen`),

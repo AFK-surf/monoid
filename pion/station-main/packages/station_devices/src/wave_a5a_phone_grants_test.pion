@@ -1,0 +1,39 @@
+// Wave A-5a Subsystem 3 red->green test: PhoneGrants CSPRNG random ID + persistence across restarts.
+
+test "wave_a5a_sub3_phone_grants_csprng_and_persistence" {
+  let g = PhoneGrants::new()
+  let r1 = match g.ask("s1", "c1", "ws1", "lin@example.com", "inspect android layout", 1700000000000L) {
+    Ok(r) => r
+    Err(e) => panic("ask 1 failed: " + e)
+  }
+  let r2 = match g.ask("s2", "c2", "ws1", "lin@example.com", "run adb test", 1700000001000L) {
+    Ok(r) => r
+    Err(e) => panic("ask 2 failed: " + e)
+  }
+  // Must NOT use predictable auto-increment IDs (`p_1`, `p_2`)
+  if r1.id == "p_1" || r2.id == "p_2" {
+    panic("PhoneGrants must not generate predictable sequential IDs, got: " + r1.id + ", " + r2.id)
+  }
+  if !r1.id.starts_with("p_") || r1.id.length() < 10 {
+    panic("PhoneGrants ID must be random high-entropy `p_<hex>`, got: " + r1.id)
+  }
+  if r1.id == r2.id {
+    panic("PhoneGrants IDs must be unique")
+  }
+  // Approve r1 and simulate restart via export_json -> import_json
+  match g.decide("lin@example.com", r1.id, Some(PhoneScope::Hour), "ws1", 1700000002000L) {
+    Some(err) => panic("decide failed: " + err)
+    None => ()
+  }
+  let snapshot = g.export_json()
+  let g2 = PhoneGrants::new()
+  g2.import_json(snapshot)
+  match g2.get(r1.id) {
+    Some(restored) => {
+      if restored.status != PhoneGrantStatus::Granted || restored.session != "s1" {
+        panic("restored grant status/session mismatch")
+      }
+    }
+    None => panic("grant not restored after restart")
+  }
+}

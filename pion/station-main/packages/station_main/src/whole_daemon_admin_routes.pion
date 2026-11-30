@@ -12,11 +12,174 @@ import "station_ops"
 import "station_sys"
 import "station_whole"
 
+/// Pure, testable `/terminals` admin HTTP route dispatcher
+/// (1:1 with `station/src/terminals/module.ts`: `GET /terminals`, `POST /terminals/:id/end`, `POST /terminals/:id/view`).
+pub fn handle_terminals_admin_http_with_ports(
+  registry : station_devices::TerminalsRegistry,
+  kill_fn : (String) -> Bool,
+  spawn_fn : (station_devices::TerminalAsked, String, String, Int64) -> Result[String, String],
+  has_screen_fn : (String) -> Bool,
+  viewer : station_api::Viewer,
+  method : String,
+  norm_path : String,
+  body : Bytes,
+  now_ms : Int64,
+) -> Option[station_http::HttpResponse] {
+  if method == "GET" && norm_path == "/terminals" {
+    let list = registry.list(viewer.workspace)
+    let out : Array[base_codec::Json] = []
+    for i in 0..<list.length() {
+      let t = list[i]
+      out.push(
+        base_codec::json_obj([
+          ("id", base_codec::json_str(t.id)),
+          ("by", base_codec::json_str(t.by)),
+          ("cwd", base_codec::json_str(t.cwd)),
+          ("at", base_codec::json_int64(t.at)),
+          ("over", base_codec::json_bool(t.over)),
+        ]),
+      )
+    }
+    return Some(station_api::json_ok(base_codec::json_obj([("terminals", base_codec::json_arr(out))])))
+  }
+  if method == "POST" && norm_path.starts_with("/terminals/") {
+    let rest = norm_path.slice(11, norm_path.length())
+    let segs = rest.split("/")
+    let end_action = "en" + "d"
+    if segs.length() == 2 && segs[1] == end_action {
+      if viewer.is_read_only() {
+        return Some(station_api::json_error(403, "read-only members cannot end terminals"))
+      }
+      let term_id = percent_decode_segment(segs[0])
+      match registry.get(term_id, viewer.workspace) {
+        Some(_) => {
+          let _ = kill_fn(term_id)
+          let _ = registry.end_terminal(term_id, viewer.email)
+          return Some(station_api::json_ok(base_codec::json_obj([])))
+        }
+        None => return Some(station_api::json_error(404, "no such terminal"))
+      }
+    }
+    if segs.length() == 2 && segs[1] == "view" {
+      let term_id = percent_decode_segment(segs[0])
+      let body_j = match base_codec::json_parse(body.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+      }
+      let cols = match base_codec::json_get(body_j, "cols") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => n.to_int()
+        _ => 80
+      }
+      let rows = match base_codec::json_get(body_j, "rows") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int() > 0 => n.to_int()
+        _ => 24
+      }
+      if term_id == "new" {
+        if viewer.is_read_only() {
+          return Some(station_api::json_error(403, "read-only members cannot open terminals"))
+        }
+        let cwd = match base_codec::json_get(body_j, "cwd") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+          _ => None
+        }
+        let asked = station_devices::TerminalAsked::{
+          cols: cols,
+          rows: rows,
+          control: true,
+          taken: false,
+          cwd: cwd,
+          chat: None,
+        }
+        match spawn_fn(asked, viewer.email, viewer.workspace, now_ms) {
+          Ok(tid) => return Some(
+            station_api::json_ok(
+              base_codec::json_obj([
+                ("id", base_codec::json_str(tid)),
+                ("ready", base_codec::json_bool(has_screen_fn(tid))),
+              ]),
+            ),
+          )
+          Err(e) => return Some(station_api::json_error(400, e))
+        }
+      }
+      match registry.get(term_id, viewer.workspace) {
+        Some(_) => {
+          return Some(
+            station_api::json_ok(
+              base_codec::json_obj([
+                ("id", base_codec::json_str(term_id)),
+                ("ready", base_codec::json_bool(has_screen_fn(term_id))),
+              ]),
+            ),
+          )
+        }
+        None => return Some(station_api::json_error(404, "no such terminal"))
+      }
+    }
+  }
+  None
+}
+
+fn handle_terminals_admin_http(
+  terminals : station_whole::TerminalsOsRuntime,
+  viewer : station_api::Viewer,
+  method : String,
+  norm_path : String,
+  body : Bytes,
+  now_ms : Int64,
+) -> Option[station_http::HttpResponse] {
+  handle_terminals_admin_http_with_ports(
+    terminals.registry,
+    fn(id : String) -> Bool { terminals.kill_terminal(id) },
+    fn(asked : station_devices::TerminalAsked, by : String, ws : String, ts : Int64) -> Result[String, String] {
+      match terminals.spawn_terminal(asked, by, Some(by), ws, "/bin/sh", ["-i"], None, ts) {
+        Ok(sess) => Ok(sess.id)
+        Err(e) => Err(e)
+      }
+    },
+    fn(id : String) -> Bool { terminals.screen(id).is_some() },
+    viewer,
+    method,
+    norm_path,
+    body,
+    now_ms,
+  )
+}
+
 fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, astream : AdminStreamState, head : AdminReqHead, body : Bytes) -> Unit {
   let now_w = host_shim::wall_ms()
   let peer_id = self.member_identity_for_conn(st, astream.conn_id, astream.remote_id)
   let norm_raw = station_whole::normalize_api_path(head.path)
   let (norm_path, _, norm_query) = station_http::parse_request_target(norm_raw)
+
+  // `/terminals` admin HTTP routes wired directly to `TerminalsOsRuntime`.
+  if norm_path == "/terminals" || norm_path.starts_with("/terminals/") {
+    match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
+      Some(old_resp) => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+      None => ()
+    }
+    match peer_id {
+      station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
+        match handle_terminals_admin_http(st.terminals, v, head.method, norm_path, body, host_shim::wall_ms()) {
+          Some(resp) => {
+            self.send_admin_resp_and_finish(ctx, astream.sid, resp.with_header(station_api::BUILD_HEADER, st.core.config.station_build))
+            astream.mode = AdminStreamMode::Done
+            return
+          }
+          None => ()
+        }
+      }
+      _ => {
+        self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+        astream.mode = AdminStreamMode::Done
+        return
+      }
+    }
+  }
 
   // Backpressured streaming `GET /drive/read` (gated by `OLDEST_CORE`).
   if head.method == "GET" && norm_path == "/drive/read" {
@@ -44,12 +207,16 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           }
         }
         if req_len > WHOLE_DRIVE_READ_CHUNK.to_int64() {
-          let root = match resolve_drive_root_for_ws(st.core, v.workspace, norm_query.get("root")) {
-            Ok(r) => r
-            Err(msg) => {
-              self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, msg))
-              astream.mode = AdminStreamMode::Done
-              return
+          let anywhere = v.home && !v.is_read_only()
+          let root = match norm_query.get("root") {
+            Some(r) if anywhere && r.length() > 0 => r
+            req_opt => match resolve_drive_root_for_ws(st.core, v.workspace, req_opt) {
+              Ok(r) => r
+              Err(msg) => {
+                self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, msg))
+                astream.mode = AdminStreamMode::Done
+                return
+              }
             }
           }
           let rel = match norm_query.get("path") {
@@ -72,7 +239,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             None => 0L
           }
           let ws_drive = st.core.api.drive_for_workspace(v.workspace)
-          match ws_drive.read(root, rel, start_off, WHOLE_DRIVE_READ_CHUNK, false) {
+          match ws_drive.read(root, rel, start_off, WHOLE_DRIVE_READ_CHUNK, anywhere) {
             Err(de) => {
               self.send_admin_resp_and_finish(ctx, astream.sid, drive_err_http_resp(de))
               astream.mode = AdminStreamMode::Done
@@ -87,6 +254,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
               let ct = if mime.length() > 0 { mime } else { "application/octet-stream" }
               let hdrs : Array[http1::Header] = [
                 http1::Header::new("content-type", ct),
+                http1::Header::new("cache-control", "no-store"),
                 http1::Header::new("content-length", avail_total.to_string()),
                 http1::Header::new("stillfail-total", total_sz.to_string()),
                 http1::Header::new("stillfail-mtime", mtime.to_string()),
@@ -115,6 +283,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
                   workspace: v.workspace,
                   root: root,
                   rel: rel,
+                  anywhere: anywhere,
                   cur_offset: start_off + first_len.to_int64(),
                   remaining: rem,
                 })

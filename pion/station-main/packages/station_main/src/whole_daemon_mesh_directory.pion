@@ -9,6 +9,275 @@ import "station_mesh"
 import "station_store"
 import "station_sys"
 
+pub struct EnrollmentStore {
+  pub redeem : (String, String, String, String, Int64) -> Option[station_mesh::RelayRegistration]
+  pub read : (String, String, String) -> Option[station_mesh::RelayRegistration]
+  pub record_signed : (String, station_mesh::RelayRegistration, station_mesh::SignedRelayRecord) -> Unit
+}
+
+fn is_valid_enrollment_token(token : String) -> Bool {
+  if token.length() != 43 {
+    return false
+  }
+  let b = token.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn is_valid_hex64(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Real SQLite `EnrollmentStore` over `mesh_relay_tokens`, `mesh_relay_registrations`, and `mesh_relay_records`
+/// (1:1 with `station/src/mesh/enrollment.ts` + `station/src/mesh/enrollment-door.ts`).
+pub fn enrollment_store_sql(db : sql_db::Db) -> EnrollmentStore {
+  EnrollmentStore::{
+    redeem: fn(scope_id : String, token : String, node : String, issuer : String, now_ms : Int64) -> Option[station_mesh::RelayRegistration] {
+      if !is_valid_hex64(scope_id) || !is_valid_hex64(node) || !is_valid_hex64(issuer) || !is_valid_enrollment_token(token) {
+        return None
+      }
+      let digest = crypto::sha256_hex(token.to_bytes())
+      match db.tx_err(
+        fn(tx : sql_db::Db) -> Result[Option[station_mesh::RelayRegistration], String] {
+          let tok_rows = match tx.all(
+            "SELECT name, made_by FROM mesh_relay_tokens WHERE hash = ?1 AND scope = ?2 AND expires > ?3 LIMIT 1",
+            [base_codec::json_str(digest), base_codec::json_str(scope_id), base_codec::json_int64(now_ms)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+          if tok_rows.length() == 0 {
+            return Ok(None)
+          }
+          let name = row_str_col(tok_rows[0], "name")
+          let made_by = row_str_col(tok_rows[0], "made_by")
+          let old_rows = match tx.all(
+            "SELECT issuer, generation, revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2 LIMIT 1",
+            [base_codec::json_str(scope_id), base_codec::json_str(node)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+          let has_old = old_rows.length() > 0
+          let mut old_gen = 0L
+          let mut old_revoked = false
+          if has_old {
+            if row_str_col(old_rows[0], "issuer") != issuer {
+              return Ok(None)
+            }
+            old_gen = row_i64_col(old_rows[0], "generation")
+            old_revoked = row_i64_col(old_rows[0], "revoked") != 0L
+          }
+          let cnt_rows = match tx.all(
+            "SELECT COUNT(*) AS total, SUM(CASE WHEN revoked = 0 THEN 1 ELSE 0 END) AS active FROM mesh_relay_registrations WHERE scope = ?1",
+            [base_codec::json_str(scope_id)],
+          ) {
+            Ok(rs) => rs
+            Err(e) => return Err(e.message)
+          }
+          let total = if cnt_rows.length() > 0 { row_i64_col(cnt_rows[0], "total") } else { 0L }
+          let active = if cnt_rows.length() > 0 { row_i64_col(cnt_rows[0], "active") } else { 0L }
+          if (!has_old && total >= 256L) || ((!has_old || old_revoked) && active >= 32L) {
+            return Ok(None)
+          }
+          if old_gen < 0L || old_gen >= 9007199254740991L {
+            return Ok(None)
+          }
+          let next_gen = old_gen + 1L
+          let _ = match tx.run(
+            "INSERT INTO mesh_relay_registrations(scope, node, issuer, generation, name, made_by, revoked) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0) " +
+            "ON CONFLICT(scope, node) DO UPDATE SET generation = excluded.generation, name = excluded.name, made_by = excluded.made_by, revoked = 0",
+            [
+              base_codec::json_str(scope_id),
+              base_codec::json_str(node),
+              base_codec::json_str(issuer),
+              base_codec::json_int64(next_gen),
+              base_codec::json_str(name),
+              base_codec::json_str(made_by),
+            ],
+          ) {
+            Ok(n) => n
+            Err(e) => return Err(e.message)
+          }
+          let _ = match tx.run(
+            "DELETE FROM mesh_relay_tokens WHERE hash = ?1",
+            [base_codec::json_str(digest)],
+          ) {
+            Ok(n) => n
+            Err(e) => return Err(e.message)
+          }
+          Ok(
+            Some(
+              station_mesh::RelayRegistration::{
+                scope_id: scope_id,
+                node: node,
+                issuer: issuer,
+                generation: next_gen,
+                name: name,
+                made_by: made_by,
+                revoked: 0,
+              },
+            ),
+          )
+        },
+        fn(e : sql_db::SqlError) -> String { e.message },
+      ) {
+        Ok(opt) => opt
+        Err(_) => None
+      }
+    },
+    read: fn(scope_id : String, node : String, issuer : String) -> Option[station_mesh::RelayRegistration] {
+      match db.all(
+        "SELECT issuer, generation, name, made_by, revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2 AND issuer = ?3 LIMIT 1",
+        [base_codec::json_str(scope_id), base_codec::json_str(node), base_codec::json_str(issuer)],
+      ) {
+        Ok(rows) => {
+          if rows.length() == 0 {
+            return None
+          }
+          let r = rows[0]
+          Some(
+            station_mesh::RelayRegistration::{
+              scope_id: scope_id,
+              node: node,
+              issuer: row_str_col(r, "issuer"),
+              generation: row_i64_col(r, "generation"),
+              name: row_str_col(r, "name"),
+              made_by: row_str_col(r, "made_by"),
+              revoked: row_i64_col(r, "revoked").to_int(),
+            },
+          )
+        }
+        Err(_) => None
+      }
+    },
+    record_signed: fn(scope_id : String, reg : station_mesh::RelayRegistration, signed : station_mesh::SignedRelayRecord) -> Unit {
+      let _ = db.run(
+        "INSERT INTO mesh_relay_records(scope, node, issuer, generation, body, signature) VALUES(?1, ?2, ?3, ?4, ?5, ?6) " +
+        "ON CONFLICT(scope, node) DO UPDATE SET generation = excluded.generation, body = excluded.body, signature = excluded.signature " +
+        "WHERE mesh_relay_records.issuer = excluded.issuer AND mesh_relay_records.generation < excluded.generation",
+        [
+          base_codec::json_str(scope_id),
+          base_codec::json_str(reg.node),
+          base_codec::json_str(reg.issuer),
+          base_codec::json_int64(reg.generation),
+          base_codec::json_str(signed.body),
+          base_codec::json_str(signed.signature),
+        ],
+      )
+    },
+  }
+}
+
+fn enrollment_scope_allowed(cloud : station_cloud::CloudStore, scope_id : String, now_ms : Int64) -> Bool {
+  let origin = match cloud.state {
+    Some(st) => st.origin
+    None => return false
+  }
+  let full = cloud.full_memberships((now_ms / 1000L).to_double())
+  for i in 0..<full.length() {
+    if station_mesh::workspace_scope(origin, full[i].workspace) == scope_id {
+      return true
+    }
+  }
+  false
+}
+
+/// Pure, testable `ENROLLMENT_ALPN` (`stillfail/mesh-enrollment/1`) handler for `whole_daemon`
+/// (1:1 with `station/src/mesh/enrollment-door.ts`).
+pub fn whole_daemon_handle_enrollment_alpn_with_store(
+  cloud : station_cloud::CloudStore,
+  store : EnrollmentStore,
+  station_key : station_cloud::StationKey,
+  remote_id : String,
+  line : String,
+  now_ms : Int64,
+) -> base_codec::Json {
+  let req = match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => {
+      return base_codec::json_obj([
+        ("error", base_codec::json_str("invalid json: " + e)),
+        ("code", base_codec::json_str("invalid_request")),
+      ])
+    }
+  }
+  let op = match base_codec::json_get(req, "op") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  if op != "enroll" && op != "resume" {
+    return base_codec::json_obj([
+      ("error", base_codec::json_str("relay enrollment is not available for this scope")),
+      ("code", base_codec::json_str("relay_scope_unavailable")),
+    ])
+  }
+  let door = station_mesh::EnrollmentDoorState::new(station_key.id)
+  let answer = door.answer(
+    req,
+    remote_id,
+    fn(sc : String) -> Bool { enrollment_scope_allowed(cloud, sc, now_ms) },
+    fn(sc : String, tok : String, node : String) -> Option[station_mesh::RelayRegistration] {
+      (store.redeem)(sc, tok, node, station_key.id, now_ms)
+    },
+    fn(sc : String, node : String) -> Option[station_mesh::RelayRegistration] {
+      (store.read)(sc, node, station_key.id)
+    },
+    fn(msg : Bytes) -> String {
+      match crypto::ed25519_sign(station_key.seed, msg) {
+        Ok(sig) => crypto::bytes_to_hex(sig)
+        Err(_) => ""
+      }
+    },
+  )
+  match answer {
+    Ok((reg, signed)) => {
+      if signed.signature.length() == 0 {
+        return base_codec::json_obj([
+          ("error", base_codec::json_str("failed to sign relay registration")),
+          ("code", base_codec::json_str("relay_scope_unavailable")),
+        ])
+      }
+      (store.record_signed)(reg.scope_id, reg, signed)
+      let rec_json = match base_codec::json_parse(signed.body) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+      }
+      base_codec::json_obj([
+        (
+          "ok",
+          base_codec::json_obj([
+            ("record", rec_json),
+            ("body", base_codec::json_str(signed.body)),
+            ("signature", base_codec::json_str(signed.signature)),
+          ]),
+        ),
+      ])
+    }
+    Err(err) => base_codec::json_obj([
+      ("error", base_codec::json_str(err.message)),
+      ("code", base_codec::json_str(err.code)),
+    ])
+  }
+}
+
 /// Parse `station_sys::network_interfaces_json()` into `station_mesh::NetIfaceAddr` entries.
 pub fn parse_network_interfaces_for_mesh(raw_json : String) -> Array[station_mesh::NetIfaceAddr] {
   let out : Array[station_mesh::NetIfaceAddr] = []

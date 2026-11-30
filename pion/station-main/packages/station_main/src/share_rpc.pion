@@ -1,0 +1,954 @@
+// Profile & skill sharing RPCs (`share.*`) and `<data>/share/state.json` persistence
+// (1:1 with `station/src/share/index.ts`).
+
+import "base_codec"
+import "nodepath"
+import "station_jobs"
+import "station_mesh"
+import "station_replica"
+
+pub struct ShareRpcRuntime {
+  pub slot_host : station_replica::SlotHostCoordinator
+  pub slot_borrower : station_replica::SlotBorrowerState
+}
+
+pub fn ShareRpcRuntime::new(slot_epoch : String) -> ShareRpcRuntime {
+  ShareRpcRuntime::{
+    slot_host: station_replica::SlotHostCoordinator::new(slot_epoch),
+    slot_borrower: station_replica::SlotBorrowerState::new(),
+  }
+}
+
+fn share_state_path(fs : station_jobs::FsPort, data_dir : String) -> String {
+  nodepath::join(fs.sep, [data_dir, "share", "state.json"])
+}
+
+fn is_valid_share_id(id : String) -> Bool {
+  if !id.starts_with("sh-") {
+    return false
+  }
+  let rest_len = id.length() - 3
+  if rest_len < 10 || rest_len > 40 {
+    return false
+  }
+  let b = id.to_bytes()
+  for i in 3..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 122)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+fn json_obj_to_map(j : base_codec::Json) -> Map[String, base_codec::Json] {
+  let out : Map[String, base_codec::Json] = Map::new()
+  match j {
+    base_codec::Json::Obj(pairs) => {
+      for i in 0..<pairs.length() {
+        out.set(pairs[i].0, pairs[i].1)
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn map_to_json_obj(m : Map[String, base_codec::Json]) -> base_codec::Json {
+  let ks = m.keys()
+  let pairs : Array[(String, base_codec::Json)] = []
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    match m.get(k) {
+      Some(v) => pairs.push((k, v))
+      None => ()
+    }
+  }
+  base_codec::json_obj(pairs)
+}
+
+fn json_sub_map(root : Map[String, base_codec::Json], key : String) -> Map[String, base_codec::Json] {
+  match root.get(key) {
+    Some(base_codec::Json::Obj(_)) => match root.get(key) {
+      Some(v) => json_obj_to_map(v)
+      None => Map::new()
+    }
+    _ => Map::new()
+  }
+}
+
+/// Load `<data>/share/state.json` preserving all known top-level sections (`hosted`, `borrowed`, `moved`, `taken`, `autoPeers`).
+pub fn load_share_state_map(fs : station_jobs::FsPort, data_dir : String) -> Map[String, base_codec::Json] {
+  let raw = copilot_json_file(fs.read_file, share_state_path(fs, data_dir))
+  let m = json_obj_to_map(raw)
+  if !(m.get("hosted") is Some(base_codec::Json::Obj(_))) {
+    m.set("hosted", base_codec::json_obj([]))
+  }
+  if !(m.get("borrowed") is Some(base_codec::Json::Obj(_))) {
+    m.set("borrowed", base_codec::json_obj([]))
+  }
+  if !(m.get("moved") is Some(base_codec::Json::Obj(_))) {
+    m.set("moved", base_codec::json_obj([]))
+  }
+  if !(m.get("taken") is Some(base_codec::Json::Obj(_))) {
+    m.set("taken", base_codec::json_obj([]))
+  }
+  if !(m.get("autoPeers") is Some(base_codec::Json::Obj(_))) {
+    m.set("autoPeers", base_codec::json_obj([]))
+  }
+  m
+}
+
+/// Atomically persist `<data>/share/state.json` with mode `0600`.
+pub fn save_share_state_map(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  state : Map[String, base_codec::Json],
+) -> Bool {
+  let share_dir = nodepath::join(fs.sep, [data_dir, "share"])
+  let _ = (fs.mkdir_p)(share_dir)
+  let body = (base_codec::json_stringify(map_to_json_obj(state)) + "\n").to_bytes()
+  (fs.write_file_mode)(share_state_path(fs, data_dir), body, 384, true)
+}
+
+/// Hydrate persisted `autoPeers` from `<data>/share/state.json` into in-memory `auto_peers` on startup/restart.
+pub fn hydrate_share_auto_peers_from_disk(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  auto_peers : Map[String, Bool],
+) -> Unit {
+  let st = load_share_state_map(fs, data_dir)
+  let ap = json_sub_map(st, "autoPeers")
+  let ks = ap.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    match ap.get(k) {
+      Some(base_codec::Json::Bool(b)) => auto_peers.set(k, b)
+      _ => ()
+    }
+  }
+}
+
+fn find_own_shared_profile(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  share_id : String,
+) -> Option[base_codec::Json] {
+  let raw = copilot_json_file(fs.read_file, nodepath::join(fs.sep, [data_dir, "config.json"]))
+  let profiles = match base_codec::json_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => ps
+    _ => return None
+  }
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    let share = match base_codec::json_get(p, "share") {
+      Some(s) => s
+      None => continue
+    }
+    if json_str_field(share, "id") != share_id {
+      continue
+    }
+    if json_bool_field(share, "borrowed") || !json_bool_field(p, "enabled", true) {
+      return None
+    }
+    return Some(p)
+  }
+  None
+}
+
+fn share_profile_account_key(p : base_codec::Json) -> String {
+  let runtime = json_str_field(p, "runtime")
+  let acc = match base_codec::json_get(p, "access") {
+    Some(a) => json_str_field(a, "account")
+    None => ""
+  }
+  let pid = json_str_field(p, "id")
+  if acc.length() > 0 {
+    runtime + ":" + acc
+  } else {
+    runtime + ":" + pid
+  }
+}
+
+fn share_profile_cap(p : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(p, "maxConcurrentSessions") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let c = n.to_int()
+      if c > 0 { Some(c) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn share_portable_profile(p : base_codec::Json) -> base_codec::Json {
+  let m = json_obj_to_map(p)
+  m.remove("share")
+  m.remove("withheld")
+  m.remove("home")
+  map_to_json_obj(m)
+}
+
+fn share_authorize_host_generic(
+  roster : station_mesh::CloudRoster,
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  home_ws : String,
+  auto_peers : Map[String, Bool],
+  peer : String,
+  ws : String,
+  id : String,
+  state : Map[String, base_codec::Json],
+) -> Result[(Bool, Option[base_codec::Json], base_codec::Json), String] {
+  // Returns `(is_profile, profile_opt, share_meta_obj)`
+  let own_prof = find_own_shared_profile(fs, data_dir, id)
+  let hosted_map = json_sub_map(state, "hosted")
+  let hosted_entry_opt = hosted_map.get(id)
+
+  let (is_profile, share_obj, withheld_opt) : (Bool, base_codec::Json, Option[base_codec::Json]) = match own_prof {
+    Some(p) => {
+      let sh = match base_codec::json_get(p, "share") {
+        Some(s) => s
+        None => return Err(SHARE_NOT_SHARED)
+      }
+      (true, sh, base_codec::json_get(p, "withheld"))
+    }
+    None => match hosted_entry_opt {
+      Some(h) => {
+        if json_str_field(h, "kind") == "skill" {
+          (false, h, None)
+        } else {
+          return Err(SHARE_NOT_SHARED)
+        }
+      }
+      None => return Err(SHARE_NOT_SHARED)
+    }
+  }
+
+  let allow = base_codec::json_get(share_obj, "allow")
+  let explicit = copilot_list_has(allow, peer)
+  if !explicit {
+    if json_bool_field(share_obj, "allowAuto") {
+      let heard_opt : Option[Bool] = match auto_peers.get(peer) {
+        Some(b) => Some(b)
+        None => {
+          let ap = json_sub_map(state, "autoPeers")
+          match ap.get(peer) {
+            Some(base_codec::Json::Bool(b)) => Some(b)
+            _ => None
+          }
+        }
+      }
+      match heard_opt {
+        Some(true) => ()
+        Some(false) => return Err(SHARE_NOT_FOR_IT)
+        None => return Err(SHARE_AUTO_UNKNOWN)
+      }
+    } else {
+      match allow {
+        None => ()
+        Some(base_codec::Json::Null) => ()
+        _ => return Err(SHARE_NOT_FOR_IT)
+      }
+    }
+  }
+
+  if !roster.peers_current {
+    return Err(SHARE_STATIONS_UNKNOWN)
+  }
+  let tried : Array[String] = [ws]
+  let full = roster.full_memberships()
+  for i in 0..<full.length() {
+    if full[i].workspace != ws {
+      tried.push(full[i].workspace)
+    }
+  }
+  let mut reachable = false
+  for i in 0..<tried.length() {
+    let w = tried[i]
+    match roster.membership(w) {
+      Some(m) => {
+        if m.is_rig_here || !station_mesh::CloudRoster::has_peer(m, peer) {
+          continue
+        }
+        if w == home_ws || !copilot_list_has(withheld_opt, w) {
+          reachable = true
+          break
+        }
+      }
+      None => continue
+    }
+  }
+  if !reachable {
+    return Err(SHARE_NOT_THERE)
+  }
+  Ok((is_profile, own_prof, share_obj))
+}
+
+fn share_shared_workspaces(
+  roster : station_mesh::CloudRoster,
+  home_ws : String,
+  p : base_codec::Json,
+) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let withheld = base_codec::json_get(p, "withheld")
+  let full = roster.full_memberships()
+  for i in 0..<full.length() {
+    let w = full[i].workspace
+    if w == home_ws || !copilot_list_has(withheld, w) {
+      out.push(base_codec::json_str(w))
+    }
+  }
+  if out.length() == 0 && home_ws.length() > 0 {
+    out.push(base_codec::json_str(home_ws))
+  }
+  out
+}
+
+fn share_hosted_version(state : Map[String, base_codec::Json], id : String) -> Int {
+  let hosted = json_sub_map(state, "hosted")
+  match hosted.get(id) {
+    Some(h) => match base_codec::json_get(h, "version") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    None => 0
+  }
+}
+
+fn share_hosted_quota_revision(state : Map[String, base_codec::Json], id : String) -> Int {
+  let hosted = json_sub_map(state, "hosted")
+  match hosted.get(id) {
+    Some(h) => match base_codec::json_get(h, "quotaRevision") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    None => 0
+  }
+}
+
+fn share_record_told(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  state : Map[String, base_codec::Json],
+  id : String,
+  peer : String,
+  version : Int,
+) -> Unit {
+  let hosted = json_sub_map(state, "hosted")
+  let entry_m = match hosted.get(id) {
+    Some(h) => json_obj_to_map(h)
+    None => {
+      let fresh : Map[String, base_codec::Json] = Map::new()
+      fresh.set("version", base_codec::json_int(version))
+      fresh
+    }
+  }
+  let told = json_sub_map(entry_m, "told")
+  told.set(peer, base_codec::json_int(version))
+  entry_m.set("told", map_to_json_obj(told))
+  hosted.set(id, map_to_json_obj(entry_m))
+  state.set("hosted", map_to_json_obj(hosted))
+  let _ = save_share_state_map(fs, data_dir, state)
+}
+
+fn is_peer_host_of_borrowed(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  state : Map[String, base_codec::Json],
+  id : String,
+  peer : String,
+) -> Bool {
+  let borrowed = json_sub_map(state, "borrowed")
+  match borrowed.get(id) {
+    Some(b) => if json_str_field(b, "host") == peer { return true }
+    None => ()
+  }
+  let raw = copilot_json_file(fs.read_file, nodepath::join(fs.sep, [data_dir, "config.json"]))
+  match base_codec::json_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      for i in 0..<ps.length() {
+        match base_codec::json_get(ps[i], "share") {
+          Some(sh) => {
+            if json_str_field(sh, "id") == id && json_bool_field(sh, "borrowed") && json_str_field(sh, "host") == peer {
+              return true
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  false
+}
+
+/// Full `share.*` peer RPC dispatcher (1:1 with `station/src/share/index.ts:1583-1697`).
+/// Handles all `share.*` methods except `share.copilotLease` and `share.lend` (which have
+/// dedicated credential-exchange handlers in `copilot_share.pion` and `share_lend.pion`).
+pub fn handle_share_peer_rpc(
+  rt : ShareRpcRuntime,
+  roster : station_mesh::CloudRoster,
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  self_id : String,
+  home_ws : String,
+  auto_peers : Map[String, Bool],
+  peer : String,
+  ws : String,
+  method : String,
+  req : base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  let id = json_str_field(req, "id")
+
+  if method == "share.copilotInvalidate" {
+    return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+  }
+
+  if method == "share.autoChats" {
+    let on = json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly")
+    auto_peers.set(peer, on)
+    let state = load_share_state_map(fs, data_dir)
+    let ap = json_sub_map(state, "autoPeers")
+    ap.set(peer, base_codec::json_bool(on))
+    state.set("autoPeers", map_to_json_obj(ap))
+    let _ = save_share_state_map(fs, data_dir, state)
+    return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+  }
+
+  if method == "share.changed" {
+    if !is_valid_share_id(id) {
+      return Err("bad share id")
+    }
+    let state = load_share_state_map(fs, data_dir)
+    let borrowed = json_sub_map(state, "borrowed")
+    let gone = json_bool_field(req, "gone")
+    let req_host = json_str_field(req, "host")
+    let has_req_host = match base_codec::json_get(req, "host") {
+      Some(base_codec::Json::Str(_)) => true
+      _ => false
+    }
+    match borrowed.get(id) {
+      Some(had) => {
+        let had_host = json_str_field(had, "host")
+        if had_host != peer {
+          if has_req_host && req_host == had_host {
+            return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+          }
+          if gone || has_req_host {
+            return Err("only the station that has it says so")
+          }
+          let hm = json_obj_to_map(had)
+          hm.set("host", base_codec::json_str(peer))
+          hm.set("stale", base_codec::json_bool(true))
+          borrowed.set(id, map_to_json_obj(hm))
+        } else if gone {
+          borrowed.remove(id)
+        } else if has_req_host {
+          let hm = json_obj_to_map(had)
+          hm.set("host", base_codec::json_str(req_host))
+          hm.set("stale", base_codec::json_bool(true))
+          borrowed.set(id, map_to_json_obj(hm))
+        } else {
+          let hm = json_obj_to_map(had)
+          match base_codec::json_get(req, "version") {
+            Some(v) => hm.set("version", v)
+            None => ()
+          }
+          match base_codec::json_get(req, "allow") {
+            Some(a) => hm.set("allow", a)
+            None => ()
+          }
+          match base_codec::json_get(req, "allowAuto") {
+            Some(aa) => hm.set("allowAuto", aa)
+            None => ()
+          }
+          hm.set("stale", base_codec::json_bool(true))
+          borrowed.set(id, map_to_json_obj(hm))
+        }
+      }
+      None => {
+        if !gone && !has_req_host {
+          let fresh : Map[String, base_codec::Json] = Map::new()
+          fresh.set("host", base_codec::json_str(peer))
+          fresh.set("workspace", base_codec::json_str(ws))
+          fresh.set("stale", base_codec::json_bool(true))
+          match base_codec::json_get(req, "kind") {
+            Some(k) => fresh.set("kind", k)
+            None => fresh.set("kind", base_codec::json_str("profile"))
+          }
+          match base_codec::json_get(req, "name") {
+            Some(nm) => fresh.set("name", nm)
+            None => ()
+          }
+          match base_codec::json_get(req, "version") {
+            Some(v) => fresh.set("version", v)
+            None => fresh.set("version", base_codec::json_int(0))
+          }
+          borrowed.set(id, map_to_json_obj(fresh))
+        }
+      }
+    }
+    state.set("borrowed", map_to_json_obj(borrowed))
+    let _ = save_share_state_map(fs, data_dir, state)
+    return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+  }
+
+  if method == "share.borrow" {
+    if !is_valid_share_id(id) {
+      return Err("bad share id")
+    }
+    let allow_opt = base_codec::json_get(req, "allow")
+    let allowed = match allow_opt {
+      None => true
+      Some(base_codec::Json::Null) => true
+      Some(_) => copilot_list_has(allow_opt, self_id)
+    }
+    if !allowed {
+      return Err("this station is not among those it is shared with")
+    }
+    let prof = match base_codec::json_get(req, "profile") {
+      Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "profile") {
+        Some(p) => p
+        None => return Err("nothing handed over")
+      }
+      _ => return Err("nothing handed over")
+    }
+    let state = load_share_state_map(fs, data_dir)
+    let borrowed = json_sub_map(state, "borrowed")
+    let rec : Map[String, base_codec::Json] = Map::new()
+    rec.set("host", base_codec::json_str(peer))
+    rec.set("kind", base_codec::json_str("profile"))
+    rec.set("name", base_codec::json_str(json_str_field(prof, "name")))
+    rec.set("workspace", base_codec::json_str(ws))
+    rec.set("stale", base_codec::json_bool(false))
+    rec.set("pending", base_codec::json_bool(false))
+    match base_codec::json_get(req, "version") {
+      Some(v) => rec.set("version", v)
+      None => rec.set("version", base_codec::json_int(1))
+    }
+    match allow_opt {
+      Some(a) => rec.set("allow", a)
+      None => rec.set("allow", base_codec::Json::Null)
+    }
+    if json_bool_field(req, "allowAuto") {
+      rec.set("allowAuto", base_codec::json_bool(true))
+    }
+    match base_codec::json_get(req, "quotaRevision") {
+      Some(qr) => rec.set("quotaRevision", qr)
+      None => rec.set("quotaRevision", base_codec::json_int(0))
+    }
+    borrowed.set(id, map_to_json_obj(rec))
+    state.set("borrowed", map_to_json_obj(borrowed))
+    let _ = save_share_state_map(fs, data_dir, state)
+    return Ok(base_codec::json_obj([("borrowed", base_codec::json_bool(true))]))
+  }
+
+  if method == "share.take" {
+    let prof = match base_codec::json_get(req, "profile") {
+      Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "profile") {
+        Some(p) => p
+        None => return Err("nothing handed over")
+      }
+      _ => return Err("nothing handed over")
+    }
+    let own_move = json_bool_field(req, "own")
+    let profile_id = json_str_field(req, "profileId")
+    let local_id = if profile_id.length() > 0 { profile_id } else { json_str_field(prof, "id") }
+    let state = load_share_state_map(fs, data_dir)
+    if !own_move {
+      if !is_valid_share_id(id) {
+        return Err("bad share id")
+      }
+      let borrowed = json_sub_map(state, "borrowed")
+      match borrowed.get(id) {
+        Some(had) => {
+          if json_str_field(had, "host") != peer {
+            return Err("only the station that has it can hand it over")
+          }
+          borrowed.remove(id)
+        }
+        None => ()
+      }
+      state.set("borrowed", map_to_json_obj(borrowed))
+      let hosted = json_sub_map(state, "hosted")
+      let hrec : Map[String, base_codec::Json] = Map::new()
+      hrec.set("kind", base_codec::json_str("profile"))
+      hrec.set("name", base_codec::json_str(json_str_field(prof, "name")))
+      match base_codec::json_get(req, "version") {
+        Some(v) => hrec.set("version", v)
+        None => hrec.set("version", base_codec::json_int(1))
+      }
+      match base_codec::json_get(req, "allow") {
+        Some(a) => hrec.set("allow", a)
+        None => hrec.set("allow", base_codec::Json::Null)
+      }
+      match base_codec::json_get(req, "quotaRevision") {
+        Some(qr) => hrec.set("quotaRevision", qr)
+        None => hrec.set("quotaRevision", base_codec::json_int(0))
+      }
+      hrec.set("told", base_codec::json_obj([]))
+      hosted.set(id, map_to_json_obj(hrec))
+      state.set("hosted", map_to_json_obj(hosted))
+    }
+    if local_id.length() > 0 {
+      let taken = json_sub_map(state, "taken")
+      let tk = peer + "/" + local_id
+      let had_before = taken.contains(tk)
+      taken.set(tk, base_codec::json_str(local_id))
+      state.set("taken", map_to_json_obj(taken))
+      let _ = save_share_state_map(fs, data_dir, state)
+      if had_before {
+        return Ok(
+          base_codec::json_obj([
+            ("taken", base_codec::json_bool(true)),
+            ("id", base_codec::json_str(local_id)),
+            ("had", base_codec::json_bool(true)),
+          ]),
+        )
+      }
+    } else {
+      let _ = save_share_state_map(fs, data_dir, state)
+    }
+    return Ok(
+      base_codec::json_obj([
+        ("taken", base_codec::json_bool(true)),
+        ("id", base_codec::json_str(local_id)),
+      ]),
+    )
+  }
+
+  if method == "share.slots" {
+    let state = load_share_state_map(fs, data_dir)
+    if id.length() == 0 || !is_peer_host_of_borrowed(fs, data_dir, state, id, peer) {
+      return Ok(base_codec::json_obj([("heard", base_codec::json_bool(false))]))
+    }
+    let active = match base_codec::json_get(req, "active") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    let cap : Option[Int] = match base_codec::json_get(req, "cap") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => None
+    }
+    let epoch = json_str_field(req, "slotEpoch")
+    let _ = rt.slot_borrower.apply_delta(peer, id, active, cap, epoch)
+    return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+  }
+
+  if method == "share.slotRelease" {
+    let session = json_str_field(req, "session")
+    let released = rt.slot_host.release(peer, id, session)
+    return Ok(base_codec::json_obj([("released", base_codec::json_bool(released))]))
+  }
+
+  if method == "share.slotRenew" {
+    let state = load_share_state_map(fs, data_dir)
+    let active_in : Array[(String, String, String, String)] = []
+    match base_codec::json_get(req, "active") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          let sid_item = json_str_field(xs[i], "id")
+          let sess_item = json_str_field(xs[i], "session")
+          if sid_item.length() > 0 && sess_item.length() > 0 {
+            match find_own_shared_profile(fs, data_dir, sid_item) {
+              Some(p) => active_in.push((sid_item, sess_item, json_str_field(p, "id"), share_profile_account_key(p)))
+              None => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    let _ = rt.slot_host.renew(
+      peer,
+      active_in,
+      now_ms,
+      may_use_share=fn(sid_chk : String) -> Bool {
+        share_authorize_host_generic(roster, fs, data_dir, home_ws, auto_peers, peer, ws, sid_chk, state).is_ok()
+      },
+    )
+    let slots_pairs : Array[(String, base_codec::Json)] = []
+    let seen_ids : Map[String, Bool] = Map::new()
+    for i in 0..<active_in.length() {
+      let sid_item = active_in[i].0
+      if seen_ids.contains(sid_item) {
+        continue
+      }
+      seen_ids.set(sid_item, true)
+      match find_own_shared_profile(fs, data_dir, sid_item) {
+        Some(p) => {
+          let acc_key = share_profile_account_key(p)
+          let oa = rt.slot_host.other_active_for(acc_key, peer, 0)
+          let cap_j = match share_profile_cap(p) {
+            Some(c) => base_codec::json_int(c)
+            None => base_codec::Json::Null
+          }
+          slots_pairs.push(
+            (
+              sid_item,
+              base_codec::json_obj([
+                ("otherActive", base_codec::json_int(oa)),
+                ("cap", cap_j),
+              ]),
+            ),
+          )
+        }
+        None => ()
+      }
+    }
+    return Ok(
+      base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("slots", base_codec::json_obj(slots_pairs)),
+        ("slotEpoch", base_codec::json_str(rt.slot_host.slot_epoch)),
+      ]),
+    )
+  }
+
+  // Post-share-lookup RPCs: common host authorization gate (Node `index.ts:1608-1630`).
+  let state = load_share_state_map(fs, data_dir)
+  if method == "share.version" {
+    let moved = json_sub_map(state, "moved")
+    match moved.get(id) {
+      Some(mv) => {
+        let to_host = json_str_field(mv, "to")
+        if to_host.length() > 0 {
+          return Ok(base_codec::json_obj([("moved", base_codec::json_str(to_host))]))
+        }
+      }
+      None => ()
+    }
+  }
+
+  let (is_profile, prof_opt, share_obj) = match share_authorize_host_generic(
+    roster,
+    fs,
+    data_dir,
+    home_ws,
+    auto_peers,
+    peer,
+    ws,
+    id,
+    state,
+  ) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+
+  let version = share_hosted_version(state, id)
+
+  if method == "share.version" {
+    match base_codec::json_get(req, "hidden") {
+      Some(base_codec::Json::Bool(hidden)) => {
+        let hosted = json_sub_map(state, "hosted")
+        match hosted.get(id) {
+          Some(h) => {
+            let hm = json_obj_to_map(h)
+            let missing = json_sub_map(hm, "missing")
+            if hidden {
+              missing.set(peer, base_codec::json_str("same-name"))
+            } else {
+              missing.remove(peer)
+            }
+            hm.set("missing", map_to_json_obj(missing))
+            hosted.set(id, map_to_json_obj(hm))
+            state.set("hosted", map_to_json_obj(hosted))
+            let _ = save_share_state_map(fs, data_dir, state)
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
+    return Ok(
+      base_codec::json_obj([
+        ("version", base_codec::json_int(version)),
+        ("slotEpoch", base_codec::json_str(rt.slot_host.slot_epoch)),
+      ]),
+    )
+  }
+
+  if is_profile {
+    let p = match prof_opt {
+      Some(v) => v
+      None => return Err(SHARE_NOT_SHARED)
+    }
+    if method == "share.get" {
+      share_record_told(fs, data_dir, state, id, peer, version)
+      let acc_key = share_profile_account_key(p)
+      let host_cap = share_profile_cap(p)
+      let other_active = rt.slot_host.other_active_for(acc_key, peer, 0)
+      let allow_j = match base_codec::json_get(share_obj, "allow") {
+        Some(a) => a
+        None => base_codec::Json::Null
+      }
+      let email_j = match base_codec::json_get(p, "access") {
+        Some(acc) => {
+          let em = json_str_field(acc, "account")
+          if em.length() > 0 { base_codec::json_str(em) } else { base_codec::Json::Null }
+        }
+        None => base_codec::Json::Null
+      }
+      let cap_j = match host_cap {
+        Some(c) => base_codec::json_int(c)
+        None => base_codec::Json::Null
+      }
+      let fields : Array[(String, base_codec::Json)] = [
+        ("version", base_codec::json_int(version)),
+        ("profile", share_portable_profile(p)),
+        ("email", email_j),
+        ("allow", allow_j),
+        ("workspaces", base_codec::json_arr(share_shared_workspaces(roster, home_ws, p))),
+        ("quotaRevision", base_codec::json_int(share_hosted_quota_revision(state, id))),
+        ("otherActive", base_codec::json_int(other_active)),
+        ("hostCap", cap_j),
+        ("slotEpoch", base_codec::json_str(rt.slot_host.slot_epoch)),
+      ]
+      if json_bool_field(share_obj, "allowAuto") {
+        fields.push(("allowAuto", base_codec::json_bool(true)))
+      }
+      return Ok(base_codec::json_obj(fields))
+    }
+
+    if method == "share.slotClaim" {
+      let session = json_str_field(req, "session")
+      let force = json_bool_field(req, "force")
+      let acc_key = share_profile_account_key(p)
+      let cap = share_profile_cap(p)
+      match rt.slot_host.claim(peer, id, json_str_field(p, "id"), acc_key, session, force, cap, 0, now_ms) {
+        Err(e) => return Err(e)
+        Ok(station_replica::SlotClaimOutcome::Granted(oa, cap_opt, ep, _)) => {
+          let cap_j = match cap_opt {
+            Some(c) => base_codec::json_int(c)
+            None => base_codec::Json::Null
+          }
+          return Ok(
+            base_codec::json_obj([
+              ("ok", base_codec::json_bool(true)),
+              ("otherActive", base_codec::json_int(oa)),
+              ("cap", cap_j),
+              ("slotEpoch", base_codec::json_str(ep)),
+            ]),
+          )
+        }
+        Ok(station_replica::SlotClaimOutcome::Capped(total_active, oa, cap_n, ep)) => {
+          return Ok(
+            base_codec::json_obj([
+              ("ok", base_codec::json_bool(false)),
+              ("capped", base_codec::json_bool(true)),
+              ("active", base_codec::json_int(total_active)),
+              ("otherActive", base_codec::json_int(oa)),
+              ("cap", base_codec::json_int(cap_n)),
+              ("slotEpoch", base_codec::json_str(ep)),
+            ]),
+          )
+        }
+      }
+    }
+
+    if method == "share.status" {
+      return Ok(
+        base_codec::json_obj([
+          ("check", base_codec::json_obj([("ok", base_codec::json_bool(true))])),
+          ("quota", base_codec::Json::Null),
+        ]),
+      )
+    }
+
+    if method == "share.quotaReset" {
+      let key = json_str_field(req, "key")
+      let access_kind = match base_codec::json_get(p, "access") {
+        Some(acc) => json_str_field(acc, "kind")
+        None => ""
+      }
+      if key.length() == 0 || json_str_field(p, "runtime") != "codex" || access_kind != "subscription" {
+        return Err("invalid allowance reset")
+      }
+      let hosted = json_sub_map(state, "hosted")
+      let hm = match hosted.get(id) {
+        Some(h) => json_obj_to_map(h)
+        None => Map::new()
+      }
+      let keys_arr : Array[base_codec::Json] = []
+      let mut already = false
+      match hm.get("resetKeys") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            keys_arr.push(xs[i])
+            match xs[i] {
+              base_codec::Json::Str(s) if s == key => already = true
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      if !already {
+        keys_arr.push(base_codec::json_str(key))
+        let prev_rev = share_hosted_quota_revision(state, id)
+        hm.set("quotaRevision", base_codec::json_int(prev_rev + 1))
+        hm.set("resetKeys", base_codec::json_arr(keys_arr))
+        hosted.set(id, map_to_json_obj(hm))
+        state.set("hosted", map_to_json_obj(hosted))
+        let _ = save_share_state_map(fs, data_dir, state)
+      }
+      return Ok(base_codec::json_obj([("heard", base_codec::json_bool(true))]))
+    }
+  } else {
+    // Hosted skill RPCs (`share.get`, `share.put`)
+    if method == "share.get" {
+      share_record_told(fs, data_dir, state, id, peer, version)
+      let allow_j = match base_codec::json_get(share_obj, "allow") {
+        Some(a) => a
+        None => base_codec::Json::Null
+      }
+      let hash_str = json_str_field(share_obj, "hash")
+      let files_j = match base_codec::json_get(share_obj, "files") {
+        Some(f) => f
+        None => base_codec::json_obj([])
+      }
+      return Ok(
+        base_codec::json_obj([
+          ("version", base_codec::json_int(version)),
+          ("hash", base_codec::json_str(hash_str)),
+          ("files", files_j),
+          ("allow", allow_j),
+        ]),
+      )
+    }
+    if method == "share.put" {
+      let base_ver = match base_codec::json_get(req, "base") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => -1
+      }
+      let next_ver = version + 1
+      let conflict = base_ver != version
+      let hosted = json_sub_map(state, "hosted")
+      let hm = match hosted.get(id) {
+        Some(h) => json_obj_to_map(h)
+        None => Map::new()
+      }
+      hm.set("version", base_codec::json_int(next_ver))
+      match base_codec::json_get(req, "files") {
+        Some(base_codec::Json::Obj(_)) => match base_codec::json_get(req, "files") {
+          Some(f) => hm.set("files", f)
+          None => ()
+        }
+        _ => ()
+      }
+      hosted.set(id, map_to_json_obj(hm))
+      state.set("hosted", map_to_json_obj(hosted))
+      let _ = save_share_state_map(fs, data_dir, state)
+      return Ok(
+        base_codec::json_obj([
+          ("version", base_codec::json_int(next_ver)),
+          ("conflict", base_codec::json_bool(conflict)),
+        ]),
+      )
+    }
+  }
+
+  Err("unknown share request " + method)
+}

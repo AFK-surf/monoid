@@ -886,10 +886,184 @@ pub struct PhoneRequest {
 pub struct PhoneGrants {
   mut requests : Array[PhoneRequest]
   mut next_id : Int
+  mut id_gen : Option[() -> String]
 }
 
 pub fn PhoneGrants::new() -> PhoneGrants {
-  PhoneGrants::{ requests: [], next_id: 1 }
+  PhoneGrants::{ requests: [], next_id: 1, id_gen: None }
+}
+
+/// Inject an OS CSPRNG ID generator (e.g. `"p_" + random_hex(8)`) from production wiring.
+pub fn PhoneGrants::set_id_generator(self : PhoneGrants, gen : () -> String) -> Unit {
+  self.id_gen = Some(gen)
+}
+
+pub fn PhoneGrants::list_requests(self : PhoneGrants) -> Array[PhoneRequest] {
+  self.requests
+}
+
+fn phone_grant_status_str(st : PhoneGrantStatus) -> String {
+  match st {
+    PhoneGrantStatus::Pending => "pending"
+    PhoneGrantStatus::Granted => "granted"
+    PhoneGrantStatus::Denied => "denied"
+    PhoneGrantStatus::Ended => "ended"
+  }
+}
+
+fn parse_phone_grant_status(s : String) -> PhoneGrantStatus {
+  if s == "granted" {
+    PhoneGrantStatus::Granted
+  } else if s == "denied" {
+    PhoneGrantStatus::Denied
+  } else if s == "ended" {
+    PhoneGrantStatus::Ended
+  } else {
+    PhoneGrantStatus::Pending
+  }
+}
+
+fn phone_scope_str(sc : PhoneScope) -> String {
+  match sc {
+    PhoneScope::Idle => "idle"
+    PhoneScope::Hour => "hour"
+    PhoneScope::Eight => "eight"
+    PhoneScope::Chat => "chat"
+  }
+}
+
+/// Serialize all phone grant requests for durable disk persistence across station restarts.
+pub fn PhoneGrants::export_json(self : PhoneGrants) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<self.requests.length() {
+    let r = self.requests[i]
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(r.id)),
+      ("session", base_codec::json_str(r.session)),
+      ("chat", base_codec::json_str(r.chat)),
+      ("workspace", base_codec::json_str(r.workspace)),
+      ("owner", base_codec::json_str(r.owner)),
+      ("reason", base_codec::json_str(r.reason)),
+      ("at_secs", base_codec::json_int64(r.at_secs)),
+      ("status", base_codec::json_str(phone_grant_status_str(r.status))),
+    ]
+    match r.grant_scope {
+      Some(sc) => fields.push(("grant_scope", base_codec::json_str(phone_scope_str(sc))))
+      None => ()
+    }
+    match r.exp_secs {
+      Some(e) => fields.push(("exp_secs", base_codec::json_int64(e)))
+      None => ()
+    }
+    match r.why {
+      Some(w) => fields.push(("why", base_codec::json_str(w)))
+      None => ()
+    }
+    match r.last_used_ms {
+      Some(lu) => fields.push(("last_used_ms", base_codec::json_int64(lu)))
+      None => ()
+    }
+    match r.link {
+      Some(l) => fields.push(("link", base_codec::json_str(l)))
+      None => ()
+    }
+    match r.told_link {
+      Some(tl) => fields.push(("told_link", base_codec::json_str(tl)))
+      None => ()
+    }
+    arr.push(base_codec::json_obj(fields))
+  }
+  base_codec::json_obj([("v", base_codec::json_int(1)), ("requests", base_codec::json_arr(arr))])
+}
+
+/// Restore persisted phone grant requests from `<data>/devices/phone-grants.json` after restart.
+pub fn PhoneGrants::import_json(self : PhoneGrants, j : base_codec::Json) -> Unit {
+  let items = match base_codec::json_get(j, "requests") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return
+  }
+  let out : Array[PhoneRequest] = []
+  for i in 0..<items.length() {
+    let it = items[i]
+    let id = match base_codec::json_get(it, "id") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let session = match base_codec::json_get(it, "session") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let chat = match base_codec::json_get(it, "chat") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let workspace = match base_codec::json_get(it, "workspace") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    let owner = match base_codec::json_get(it, "owner") {
+      Some(base_codec::Json::Str(s)) => to_ascii_lower(s)
+      _ => ""
+    }
+    let reason = match base_codec::json_get(it, "reason") {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+    if id.length() == 0 || session.length() == 0 || workspace.length() == 0 {
+      continue
+    }
+    let at_secs = match base_codec::json_get(it, "at_secs") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => 0L
+    }
+    let status = match base_codec::json_get(it, "status") {
+      Some(base_codec::Json::Str(s)) => parse_phone_grant_status(s)
+      _ => PhoneGrantStatus::Pending
+    }
+    let grant_scope = match base_codec::json_get(it, "grant_scope") {
+      Some(base_codec::Json::Str(s)) => parse_phone_scope(s)
+      _ => None
+    }
+    let exp_secs = match base_codec::json_get(it, "exp_secs") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    let why = match base_codec::json_get(it, "why") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    }
+    let last_used_ms = match base_codec::json_get(it, "last_used_ms") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    let link = match base_codec::json_get(it, "link") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    }
+    let told_link = match base_codec::json_get(it, "told_link") {
+      Some(base_codec::Json::Str(s)) => Some(s)
+      _ => None
+    }
+    out.push(
+      PhoneRequest::{
+        id,
+        session,
+        chat,
+        workspace,
+        owner,
+        reason,
+        at_secs,
+        status,
+        grant_scope,
+        exp_secs,
+        why,
+        last_used_ms,
+        link,
+        told_link,
+      },
+    )
+  }
+  self.requests = out
 }
 
 fn PhoneGrants::is_live(self : PhoneGrants, r : PhoneRequest, now_ms : Int64, session_archived : Bool) -> Bool {
@@ -957,8 +1131,16 @@ pub fn PhoneGrants::ask(
     }
     j = j + 1
   }
-  let id = "p_" + self.next_id.to_string()
-  self.next_id = self.next_id + 1
+  let id = match self.id_gen {
+    Some(gen) => gen()
+    None => {
+      let n = self.next_id
+      self.next_id = self.next_id + 1
+      let material = (now_ms.to_string() + ":" + n.to_string() + ":" + session + ":" + owner_lo + ":" + trimmed).to_bytes()
+      let h = crypto::sha256_hex(material)
+      "p_" + h.slice(0, 16)
+    }
+  }
   let req = PhoneRequest::{
     id,
     session,

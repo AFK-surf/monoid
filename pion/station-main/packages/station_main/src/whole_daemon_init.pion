@@ -66,15 +66,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     Err(e) => return Err("failed to open ReplicaOsRuntime: " + e)
   }
   let devices = station_whole::DevicesOsRuntime::new()
-  let terminals = station_whole::TerminalsOsRuntime::new(ctx.data)
+  devices.configure_storage(ctx.data, ctx.station_key.seed)
+  let terminals = station_whole::TerminalsOsRuntime::new(station_sys::homedir())
   let logins = station_whole::LoginsOsRuntime::new(None)
-  let hold_hub = station_browser::AgentHoldHubPort::{
-    people_views: fn(_sid : String) -> Array[station_browser::ScreenWatcherView] { [] },
-    has_taken_view: fn(_sid : String) -> Bool { false },
-    yield_to_agent: fn(_sid : String, _agent : String) -> Int { 0 },
-    join_agent: fn(_sid : String, _agent : String) -> Int { 0 },
-    leave_agent: fn(_sid : String, _tok : Int) -> Unit {},
-  }
+  let hold_hub = build_screen_agent_hold_hub(core.api.screens, host_shim::wall_ms)
   let browser = station_whole::BrowserOsManager::new(
     ctx.edge_hub,
     hold_hub,
@@ -568,6 +563,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   // `mcp_fd`/`127.0.0.1:0` and emitting `control.serving("mcp")` are deferred to `on_predecessor_gone`
   // + `on_loop_step` after `open_after_predecessor_gone` succeeds.
   let copilot_door = CopilotDoorState::new()
+  hydrate_share_auto_peers_from_disk(core.agents.jobs.fs, ctx.data, copilot_door.auto_peers)
+  let share_epoch = match station_sys::random_bytes(8) {
+    Ok(b) => crypto::bytes_to_hex(b)
+    Err(_) => host_shim::wall_ms().to_string()
+  }
+  let share_rt = ShareRpcRuntime::new(share_epoch)
   let mcp_pending = station_whole::McpPendingTable::new()
   let remote_outbox = station_whole::RemoteTaskOutbox::new(ctx.data, core.agents.jobs.fs)
   let mcp_defer_capture = station_whole::DeferredMcpCapture::new()
@@ -649,6 +650,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   )
   let st_made = WholeRuntimeState::{
     copilot: copilot_door,
+    share_rt: share_rt,
     core: core,
     replica: replica,
     replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),

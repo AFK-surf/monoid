@@ -50,6 +50,7 @@ struct DriveUploadStreamState {
   upload_id : String
   total : Int64
   replace : Bool
+  anywhere : Bool
   expected_cl : Option[Int64]
   mut received_bytes : Int64
   mut cur_offset : Int64
@@ -62,6 +63,7 @@ struct DriveDownloadStreamState {
   workspace : String
   root : String
   rel : String
+  anywhere : Bool
   mut cur_offset : Int64
   mut remaining : Int64
 }

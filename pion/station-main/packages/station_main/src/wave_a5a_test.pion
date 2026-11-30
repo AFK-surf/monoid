@@ -1,0 +1,674 @@
+// Wave A-5a TDD red->green tests covering:
+// - Subsystem 4: Relay Enrollment ALPN + Tunnel DNS concurrency cap
+
+import "base_codec"
+import "crypto"
+import "station_api"
+import "station_cloud"
+import "station_devices"
+import "station_jobs"
+import "station_mesh"
+import "station_screens"
+import "station_whole"
+
+fn a5a_mk_station_key(seed_b : Int) -> station_cloud::StationKey {
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = ((seed_b + i * 7) & 0xFF).to_byte()
+  }
+  match crypto::ed25519_public_key(seed) {
+    Ok(pub_b) => station_cloud::StationKey::{ id: crypto::bytes_to_hex(pub_b), seed: seed }
+    Err(_) => panic("ed25519_public_key failed")
+  }
+}
+
+test "wave_a5a_sub4_relay_enrollment_alpn" {
+  let self_k = a5a_mk_station_key(41)
+  let relay_k = a5a_mk_station_key(42)
+  let origin = "https://app.still.fail"
+  let ws = "ws_enroll_test"
+  let cloud = wdc_test_cloud_store(ws, origin, [], "peer-1")
+  let scope_id = station_mesh::workspace_scope(origin, ws)
+  let unknown_scope_id = station_mesh::workspace_scope(origin, "ws_other_not_joined")
+  let token = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" // 43 base64url chars
+  let token_hash = crypto::sha256_hex(token.to_bytes())
+  let now_ms = 1700000000000L
+
+  // In-memory enrollment store mirroring `mesh_relay_tokens` + `mesh_relay_registrations` + `mesh_relay_records`.
+  let tokens : Map[String, (String, String, String, Int64)] = Map::new()
+  tokens.set(token_hash, (scope_id, "tokyo-relay", "lin@example.com", now_ms + 600000L))
+  let regs : Map[String, station_mesh::RelayRegistration] = Map::new()
+  let recorded : Array[station_mesh::SignedRelayRecord] = []
+  let store = EnrollmentStore::{
+    redeem: fn(sc : String, tok : String, node : String, issuer : String, now : Int64) -> Option[station_mesh::RelayRegistration] {
+      let h = crypto::sha256_hex(tok.to_bytes())
+      match tokens.get(h) {
+        Some((t_sc, name, made_by, exp)) => {
+          if t_sc != sc || exp <= now {
+            return None
+          }
+          let rk = sc + ":" + node
+          let next_gen = match regs.get(rk) {
+            Some(old) => if old.issuer != issuer { return None } else { old.generation + 1L }
+            None => 1L
+          }
+          let reg = station_mesh::RelayRegistration::{
+            scope_id: sc,
+            node: node,
+            issuer: issuer,
+            generation: next_gen,
+            name: name,
+            made_by: made_by,
+            revoked: 0,
+          }
+          regs.set(rk, reg)
+          tokens.remove(h)
+          Some(reg)
+        }
+        None => None
+      }
+    },
+    read: fn(sc : String, node : String, issuer : String) -> Option[station_mesh::RelayRegistration] {
+      match regs.get(sc + ":" + node) {
+        Some(r) => if r.issuer == issuer { Some(r) } else { None }
+        None => None
+      }
+    },
+    record_signed: fn(_sc : String, _reg : station_mesh::RelayRegistration, signed : station_mesh::SignedRelayRecord) -> Unit {
+      recorded.push(signed)
+    },
+  }
+
+  // 1. Valid enroll must succeed with signed record
+  let enroll_req = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("op", base_codec::json_str("enroll")),
+      ("scope", base_codec::json_str(scope_id)),
+      ("token", base_codec::json_str(token)),
+    ]),
+  )
+  let res1 = whole_daemon_handle_enrollment_alpn_with_store(cloud, store, self_k, relay_k.id, enroll_req, now_ms)
+  let ok1 = match base_codec::json_get(res1, "ok") {
+    Some(o) => o
+    None => panic("expected ok on valid enroll, got: " + base_codec::json_stringify(res1))
+  }
+  let body1 = match base_codec::json_get(ok1, "body") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => panic("missing body in enroll ok")
+  }
+  let sig1 = match base_codec::json_get(ok1, "signature") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => panic("missing signature in enroll ok")
+  }
+  match station_mesh::verify_relay_record(
+    station_mesh::SignedRelayRecord::{ body: body1, signature: sig1 },
+    scope_id,
+    [self_k.id],
+  ) {
+    Ok(reg) => {
+      if reg.node != relay_k.id || reg.generation != 1L || reg.revoked != 0 {
+        panic("unexpected enrolled record fields")
+      }
+    }
+    Err(e) => panic("verify_relay_record failed: " + e)
+  }
+  if recorded.length() != 1 {
+    panic("expected signed record persisted")
+  }
+
+  // 2. Reusing consumed token must fail with relay_not_registered
+  let res_replay = whole_daemon_handle_enrollment_alpn_with_store(cloud, store, self_k, relay_k.id, enroll_req, now_ms + 1L)
+  match base_codec::json_get(res_replay, "code") {
+    Some(base_codec::Json::Str("relay_not_registered")) => ()
+    _ => panic("expected relay_not_registered on replayed token, got: " + base_codec::json_stringify(res_replay))
+  }
+
+  // 3. Valid resume must succeed for enrolled relay
+  let resume_req = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("op", base_codec::json_str("resume")),
+      ("scope", base_codec::json_str(scope_id)),
+    ]),
+  )
+  let res2 = whole_daemon_handle_enrollment_alpn_with_store(cloud, store, self_k, relay_k.id, resume_req, now_ms + 2L)
+  match base_codec::json_get(res2, "ok") {
+    Some(_) => ()
+    None => panic("expected ok on valid resume, got: " + base_codec::json_stringify(res2))
+  }
+
+  // 4. Unknown scope must fail with relay_scope_unavailable
+  let bad_scope_req = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("op", base_codec::json_str("resume")),
+      ("scope", base_codec::json_str(unknown_scope_id)),
+    ]),
+  )
+  let res_bad = whole_daemon_handle_enrollment_alpn_with_store(cloud, store, self_k, relay_k.id, bad_scope_req, now_ms + 3L)
+  match base_codec::json_get(res_bad, "code") {
+    Some(base_codec::Json::Str("relay_scope_unavailable")) => ()
+    _ => panic("expected relay_scope_unavailable for unknown scope, got: " + base_codec::json_stringify(res_bad))
+  }
+}
+
+test "wave_a5a_sub4_tunnel_dns_cap" {
+  let dns_streams : Map[Int64, Int64] = Map::new()
+  let proxy_streams : Map[Int64, ProxyStreamState] = Map::new()
+  for i in 0..<WHOLE_MAX_INFLIGHT_TUNNEL_DNS {
+    let ev_id = 1000L + i.to_int64()
+    let sid = 2000L + i.to_int64()
+    dns_streams.set(ev_id, sid)
+    proxy_streams.set(
+      sid,
+      ProxyStreamState::{
+        sid: sid,
+        conn_id: 0L,
+        preview_port: 0,
+        remote_id: "peer-1",
+        ws: Some("ws1"),
+        is_front: false,
+        rx_buf: Bytes::new(0),
+        mode: ProxyStreamMode::ResolvingHost(ev_id, "host.example.invalid", 8080, false, Bytes::new(0), false),
+        local_sock: 0L,
+        peer_ended: false,
+        req_chunked: false,
+        tcp_write_queue: [],
+        tcp_write_queue_bytes: 0,
+        tcp_write_in_flight: false,
+        tcp_end_pending: false,
+        tcp_read_paused: false,
+        downstream_pending: [],
+        downstream_pending_idx: 0,
+        downstream_finish_after: false,
+        mesh_read_paused: false,
+      },
+    )
+  }
+  if count_inflight_tunnel_dns(dns_streams, proxy_streams) != WHOLE_MAX_INFLIGHT_TUNNEL_DNS {
+    panic("expected full inflight count")
+  }
+  // At cap: MUST refuse new tunnel DNS requests
+  if tunnel_dns_can_start(dns_streams, proxy_streams) {
+    panic("expected tunnel_dns_can_start to reject at cap")
+  }
+  // Release one slot: MUST allow again
+  dns_streams.remove(1000L)
+  proxy_streams.remove(2000L)
+  if !tunnel_dns_can_start(dns_streams, proxy_streams) {
+    panic("expected tunnel_dns_can_start to allow after release")
+  }
+}
+
+fn a5a_mem_fs(files : Map[String, String]) -> station_jobs::FsPort {
+  let base = station_whole::mem_job_fs_port(fn() -> Int64 { 0L })
+  station_jobs::FsPort::{
+    ..base,
+    read_file: fn(p : String) -> Option[String] { files.get(p) },
+    write_file: fn(p : String, c : String) -> Bool {
+      files.set(p, c)
+      true
+    },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _a : Bool) -> Bool {
+      files.set(p, b.to_string())
+      true
+    },
+    mkdir_p: fn(_p : String) -> Bool { true },
+    exists: fn(p : String) -> Bool { files.contains(p) },
+  }
+}
+
+fn a5a_share_roster(ws : String, peer : String) -> station_mesh::CloudRoster {
+  let m_home = station_mesh::WorkspaceMembership::{
+    workspace: ws,
+    name: "Home",
+    home: true,
+    is_rig_here: false,
+    waiting: false,
+    peers: [station_mesh::PeerInfo::{ id: peer, name: "Peer" }],
+    unprotected: [],
+    rigs: [],
+    rigs_named: [],
+  }
+  station_mesh::CloudRoster::{
+    ..station_mesh::CloudRoster::empty(),
+    peers_current: true,
+    memberships: [m_home],
+  }
+}
+
+test "wave_a5a_sub1_share_rpcs_and_auto_peers_persistence" {
+  let files : Map[String, String] = Map::new()
+  let share_id = "sh-abcdefghij1234"
+  let peer_id = "peer-auto-1"
+  let self_id = "self-host-1"
+  let ws = "ws-home"
+  let cfg_json =
+  "{\"profiles\":[{\"id\":\"prof-codex\",\"name\":\"Codex Sub\",\"runtime\":\"codex\",\"enabled\":true," +
+  "\"access\":{\"kind\":\"subscription\",\"account\":\"lin@example.com\"}," +
+  "\"maxConcurrentSessions\":2," +
+  "\"share\":{\"id\":\"" + share_id + "\",\"allow\":[],\"allowAuto\":true}}]}"
+  files.set("/d/config.json", cfg_json)
+  let fs = a5a_mem_fs(files)
+  let roster = a5a_share_roster(ws, peer_id)
+  let rt = ShareRpcRuntime::new("epoch-1")
+  let auto_peers : Map[String, Bool] = Map::new()
+  let now_ms = 1700000000000L
+
+  // 1. `share.autoChats` must persist `autoPeers` into `/d/share/state.json`
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    auto_peers,
+    peer_id,
+    ws,
+    "share.autoChats",
+    base_codec::json_obj([
+      ("acceptAutoChats", base_codec::json_bool(true)),
+      ("tasksOnly", base_codec::json_bool(false)),
+    ]),
+    now_ms,
+  ) {
+    Ok(v) => if !json_bool_field(v, "heard") { panic("autoChats must return heard: true") }
+    Err(e) => panic("autoChats failed: " + e)
+  }
+
+  // Simulate daemon restart: fresh empty in-memory map hydrated from disk
+  let restarted_auto_peers : Map[String, Bool] = Map::new()
+  hydrate_share_auto_peers_from_disk(fs, "/d", restarted_auto_peers)
+  match restarted_auto_peers.get(peer_id) {
+    Some(true) => ()
+    _ => panic("autoPeers not restored from /d/share/state.json after restart")
+  }
+  // Host authorization must succeed after restart (never SHARE_AUTO_UNKNOWN)
+  match share_lend_authorize_host(fs, "/d", ws, restarted_auto_peers, peer_id, ws, share_id) {
+    Ok(_) => ()
+    Err(e) => panic("share_lend_authorize_host failed after restart: " + e)
+  }
+
+  // 2. `share.version`
+  match handle_share_peer_rpc(rt, roster, fs, "/d", self_id, ws, restarted_auto_peers, peer_id, ws, "share.version", base_codec::json_obj([("id", base_codec::json_str(share_id))]), now_ms) {
+    Ok(v) => {
+      if json_str_field(v, "slotEpoch") != "epoch-1" {
+        panic("share.version missing slotEpoch")
+      }
+    }
+    Err(e) => panic("share.version failed: " + e)
+  }
+
+  // 3. `share.get`
+  match handle_share_peer_rpc(rt, roster, fs, "/d", self_id, ws, restarted_auto_peers, peer_id, ws, "share.get", base_codec::json_obj([("id", base_codec::json_str(share_id))]), now_ms) {
+    Ok(v) => {
+      if base_codec::json_get(v, "profile") is None {
+        panic("share.get missing profile")
+      }
+    }
+    Err(e) => panic("share.get failed: " + e)
+  }
+
+  // 4. `share.status`
+  match handle_share_peer_rpc(rt, roster, fs, "/d", self_id, ws, restarted_auto_peers, peer_id, ws, "share.status", base_codec::json_obj([("id", base_codec::json_str(share_id))]), now_ms) {
+    Ok(v) => {
+      if base_codec::json_get(v, "check") is None {
+        panic("share.status missing check")
+      }
+    }
+    Err(e) => panic("share.status failed: " + e)
+  }
+
+  // 5. `share.quotaReset`
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.quotaReset",
+    base_codec::json_obj([("id", base_codec::json_str(share_id)), ("key", base_codec::json_str("rk-1"))]),
+    now_ms,
+  ) {
+    Ok(v) => if !json_bool_field(v, "heard") { panic("share.quotaReset must return heard: true") }
+    Err(e) => panic("share.quotaReset failed: " + e)
+  }
+
+  // 6. `share.slotClaim`, `share.slotRenew`, `share.slotRelease`
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.slotClaim",
+    base_codec::json_obj([("id", base_codec::json_str(share_id)), ("session", base_codec::json_str("sess-1"))]),
+    now_ms,
+  ) {
+    Ok(v) => if !json_bool_field(v, "ok") { panic("share.slotClaim must grant") }
+    Err(e) => panic("share.slotClaim failed: " + e)
+  }
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.slotRenew",
+    base_codec::json_obj([
+      (
+        "active",
+        base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str(share_id)), ("session", base_codec::json_str("sess-1"))]),
+        ]),
+      ),
+    ]),
+    now_ms + 1000L,
+  ) {
+    Ok(v) => if !json_bool_field(v, "ok") { panic("share.slotRenew must return ok: true") }
+    Err(e) => panic("share.slotRenew failed: " + e)
+  }
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.slotRelease",
+    base_codec::json_obj([("id", base_codec::json_str(share_id)), ("session", base_codec::json_str("sess-1"))]),
+    now_ms + 2000L,
+  ) {
+    Ok(v) => if !json_bool_field(v, "released") { panic("share.slotRelease must return released: true") }
+    Err(e) => panic("share.slotRelease failed: " + e)
+  }
+
+  // 7. `share.borrow`, `share.slots`, `share.changed`, `share.take`
+  let borrowed_id = "sh-borrowed123456"
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.borrow",
+    base_codec::json_obj([
+      ("id", base_codec::json_str(borrowed_id)),
+      ("version", base_codec::json_int(1)),
+      ("allow", base_codec::json_arr([base_codec::json_str(self_id)])),
+      ("profile", base_codec::json_obj([("id", base_codec::json_str("p-b1")), ("name", base_codec::json_str("B1")), ("runtime", base_codec::json_str("claude"))])),
+    ]),
+    now_ms,
+  ) {
+    Ok(v) => if !json_bool_field(v, "borrowed") { panic("share.borrow must return borrowed: true") }
+    Err(e) => panic("share.borrow failed: " + e)
+  }
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.slots",
+    base_codec::json_obj([
+      ("id", base_codec::json_str(borrowed_id)),
+      ("active", base_codec::json_int(1)),
+      ("cap", base_codec::json_int(3)),
+      ("slotEpoch", base_codec::json_str("host-ep-1")),
+    ]),
+    now_ms,
+  ) {
+    Ok(v) => if !json_bool_field(v, "heard") { panic("share.slots must return heard: true") }
+    Err(e) => panic("share.slots failed: " + e)
+  }
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.changed",
+    base_codec::json_obj([("id", base_codec::json_str(borrowed_id)), ("version", base_codec::json_int(2))]),
+    now_ms,
+  ) {
+    Ok(v) => if !json_bool_field(v, "heard") { panic("share.changed must return heard: true") }
+    Err(e) => panic("share.changed failed: " + e)
+  }
+  match handle_share_peer_rpc(
+    rt,
+    roster,
+    fs,
+    "/d",
+    self_id,
+    ws,
+    restarted_auto_peers,
+    peer_id,
+    ws,
+    "share.take",
+    base_codec::json_obj([
+      ("id", base_codec::json_str(borrowed_id)),
+      ("profileId", base_codec::json_str("p-b1")),
+      ("profile", base_codec::json_obj([("id", base_codec::json_str("p-b1")), ("name", base_codec::json_str("B1"))])),
+      ("version", base_codec::json_int(2)),
+    ]),
+    now_ms,
+  ) {
+    Ok(v) => if !json_bool_field(v, "taken") { panic("share.take must return taken: true") }
+    Err(e) => panic("share.take failed: " + e)
+  }
+
+  // 8. Unknown `share.*` on a valid share must return `unknown share request <method>`
+  match handle_share_peer_rpc(rt, roster, fs, "/d", self_id, ws, restarted_auto_peers, peer_id, ws, "share.unknownOp", base_codec::json_obj([("id", base_codec::json_str(share_id))]), now_ms) {
+    Ok(_) => panic("unknown share rpc must fail")
+    Err(e) => if e != "unknown share request share.unknownOp" { panic("unexpected error: " + e) }
+  }
+}
+
+test "wave_a5a_sub2_drive_walk_part_release" {
+  let mem = station_screens::MemDriveFs::new()
+  let fs = mem.fs()
+  let root = "/tmp/a5a-drive-rpc"
+  let _ = (fs.mkdir_p)(root + "/sub")
+  let _ = (fs.write_bytes)(root + "/sub/file.txt", "0123456789abcdef".to_bytes(), 420)
+  let _ = (fs.write_bytes)(root + "/secret.txt", "top-secret".to_bytes(), 420)
+  let drive = station_screens::Drive::new(fs, [root], [], false, "/home/lin", station_screens::TrashKind::Freedesktop)
+  let key = crypto::sha256("a5a-drive-grant-key".to_bytes())
+  let ws = "ws-drive-1"
+  let now_ms = 1700000000000L
+  let grant = station_screens::DriveGrant::{
+    v: 1,
+    workspace: ws,
+    home: true,
+    by: "lin@example.com",
+    anywhere: false,
+    root: root,
+    path: "",
+    names: ["sub"],
+    move_op: true,
+    expires: now_ms + 3600000L,
+  }
+  let tok = station_screens::sign_drive_grant(key, grant)
+  let drive_for_ws = fn(_w : String) -> station_screens::Drive { drive }
+
+  // 1. `drive.walk` returns `sub` and `sub/file.txt`
+  match handle_drive_grant_peer_rpc(
+    drive_for_ws,
+    key,
+    ws,
+    "drive.walk",
+    base_codec::json_obj([("grant", base_codec::json_str(tok)), ("names", base_codec::json_arr([base_codec::json_str("sub")]))]),
+    true,
+    now_ms,
+  ) {
+    Ok((res, _)) => match base_codec::json_get(res, "items") {
+      Some(base_codec::Json::Arr(xs)) => if xs.length() < 2 { panic("expected >= 2 walked items") }
+      _ => panic("missing items in drive.walk")
+    }
+    Err(e) => panic("drive.walk failed: " + e)
+  }
+
+  // 2. `drive.part` reads granted file (v2 whole=true returns trailing raw bytes)
+  match handle_drive_grant_peer_rpc(
+    drive_for_ws,
+    key,
+    ws,
+    "drive.part",
+    base_codec::json_obj([
+      ("grant", base_codec::json_str(tok)),
+      ("path", base_codec::json_str("sub/file.txt")),
+      ("offset", base_codec::json_int(4)),
+      ("whole", base_codec::json_bool(true)),
+    ]),
+    true,
+    now_ms,
+  ) {
+    Ok((_, Some(raw))) => if raw.to_string() != "456789abcdef" { panic("unexpected drive.part bytes: " + raw.to_string()) }
+    Ok((_, None)) => panic("expected trailing bytes for whole=true v2")
+    Err(e) => panic("drive.part failed: " + e)
+  }
+
+  // 3. `drive.part` MUST reject ungranted sibling (`secret.txt`) and path traversal (`sub/../secret.txt`)
+  match handle_drive_grant_peer_rpc(
+    drive_for_ws,
+    key,
+    ws,
+    "drive.part",
+    base_codec::json_obj([
+      ("grant", base_codec::json_str(tok)),
+      ("path", base_codec::json_str("secret.txt")),
+      ("offset", base_codec::json_int(0)),
+    ]),
+    false,
+    now_ms,
+  ) {
+    Ok(_) => panic("ungranted file must be rejected")
+    Err(_) => ()
+  }
+  match handle_drive_grant_peer_rpc(
+    drive_for_ws,
+    key,
+    ws,
+    "drive.part",
+    base_codec::json_obj([
+      ("grant", base_codec::json_str(tok)),
+      ("path", base_codec::json_str("sub/../secret.txt")),
+      ("offset", base_codec::json_int(0)),
+    ]),
+    false,
+    now_ms,
+  ) {
+    Ok(_) => panic("path escape in drive.part must be rejected")
+    Err(_) => ()
+  }
+
+  // 4. `drive.release` deletes granted moved items
+  match handle_drive_grant_peer_rpc(
+    drive_for_ws,
+    key,
+    ws,
+    "drive.release",
+    base_codec::json_obj([("grant", base_codec::json_str(tok)), ("names", base_codec::json_arr([base_codec::json_str("sub")]))]),
+    false,
+    now_ms,
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("drive.release failed: " + e)
+  }
+  if (fs.lstat)(root + "/sub") is Ok(_) {
+    panic("drive.release must remove granted directory")
+  }
+}
+
+test "wave_a5a_sub3_agent_hold_and_terminals_routes" {
+  // 1. Real `AgentHoldHubPort` wired onto `ScreenHub`
+  let screens = station_screens::ScreenHub::new()
+  let now_cell : Array[Int64] = [1700000000000L]
+  let hold = build_screen_agent_hold_hub(screens, fn() -> Int64 { now_cell[0] })
+  let tok = (hold.join_agent)("scr-1", "agent: test")
+  let views1 = (hold.people_views)("scr-1")
+  if views1.length() != 1 || !views1[0].agent || views1[0].name != "agent: test" {
+    panic("AgentHoldHubPort join_agent must register agent view in ScreenHub")
+  }
+  if (hold.has_taken_view)("scr-1") {
+    panic("expected no human taken view")
+  }
+  (hold.leave_agent)("scr-1", tok)
+  let views2 = (hold.people_views)("scr-1")
+  if views2.length() != 0 {
+    panic("AgentHoldHubPort leave_agent must remove agent view from ScreenHub")
+  }
+
+  // 2. `/terminals` admin HTTP routes wired to `TerminalsRegistry` / `TerminalsOsRuntime`
+  let reg = station_devices::TerminalsRegistry::new("/tmp", 0)
+  reg.set_offered(true)
+  let owner = station_api::Viewer::owner("lin@example.com", "ws-t1")
+  let ro_viewer = station_api::Viewer::{
+    ..station_api::Viewer::owner("ro@example.com", "ws-t1"),
+    role: "viewer",
+  }
+  let kill_fn = fn(_id : String) -> Bool { true }
+  let spawn_fn = fn(asked : station_devices::TerminalAsked, by : String, ws : String, ts : Int64) -> Result[String, String] {
+    match reg.open(asked, by, Some(by), ws, false, None, ts) {
+      Ok(s) => Ok(s.id)
+      Err(r) => Err(r.message)
+    }
+  }
+  let has_screen_fn = fn(_id : String) -> Bool { true }
+  match handle_terminals_admin_http_with_ports(reg, kill_fn, spawn_fn, has_screen_fn, owner, "GET", "/terminals", Bytes::new(0), now_cell[0]) {
+    Some(resp) => {
+      if resp.status != 200 || !resp.body.to_string().contains("\"terminals\"") {
+        panic("GET /terminals must return 200 with terminals array, got: " + resp.status.to_string())
+      }
+    }
+    None => panic("GET /terminals must be handled")
+  }
+  match handle_terminals_admin_http_with_ports(reg, kill_fn, spawn_fn, has_screen_fn, ro_viewer, "POST", "/terminals/term-1/end", Bytes::new(0), now_cell[0]) {
+    Some(resp) => if resp.status != 403 { panic("read-only POST /terminals/:id/end must return 403, got " + resp.status.to_string()) }
+    None => panic("POST /terminals/:id/end must be handled")
+  }
+  match handle_terminals_admin_http_with_ports(reg, kill_fn, spawn_fn, has_screen_fn, owner, "POST", "/terminals/term-missing/end", Bytes::new(0), now_cell[0]) {
+    Some(resp) => if resp.status != 404 { panic("missing terminal end must return 404, got " + resp.status.to_string()) }
+    None => panic("POST /terminals/:id/end must be handled")
+  }
+  // Open new terminal via POST /terminals/new/view then end it via POST /terminals/:id/end
+  let new_id = match handle_terminals_admin_http_with_ports(reg, kill_fn, spawn_fn, has_screen_fn, owner, "POST", "/terminals/new/view", "{\"cols\":100,\"rows\":30}".to_bytes(), now_cell[0]) {
+    Some(resp) => {
+      if resp.status != 200 { panic("POST /terminals/new/view failed: " + resp.status.to_string() + " " + resp.body.to_string()) }
+      match base_codec::json_parse(resp.body.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => json_str_field(j, "id")
+        _ => panic("invalid json from /terminals/new/view")
+      }
+    }
+    None => panic("POST /terminals/new/view must be handled")
+  }
+  match handle_terminals_admin_http_with_ports(reg, kill_fn, spawn_fn, has_screen_fn, owner, "POST", "/terminals/" + new_id + "/end", Bytes::new(0), now_cell[0] + 1000L) {
+    Some(resp) => if resp.status != 200 { panic("POST /terminals/:id/end failed: " + resp.status.to_string()) }
+    None => panic("POST /terminals/:id/end must be handled")
+  }
+}

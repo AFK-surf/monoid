@@ -1411,6 +1411,7 @@ pub struct DevicesOsRuntime {
   pub now_fn : () -> Int64
   mut data_dir : String
   mut cred_port : Option[station_devices::DeviceCredentialPort]
+  mut phone_grants_save_fn : Option[(base_codec::Json) -> Unit]
   mut airplay_action_fn : Option[(AirPlayDeviceRefOs, String, Option[base_codec::Json], Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError]]
   mut airplay_audio_fn : Option[(AirPlayDeviceRefOs, Bytes, String, Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError]]
   mut android_tv_action_fn : Option[(AndroidTvDeviceRefOs, String, Option[base_codec::Json], Option[String]) -> Result[base_codec::Json, station_devices::AndroidTvError]]
@@ -1439,6 +1440,7 @@ pub fn DevicesOsRuntime::new(
     now_fn: now_fn,
     data_dir: "",
     cred_port: None,
+    phone_grants_save_fn: None,
     airplay_action_fn: None,
     airplay_audio_fn: None,
     android_tv_action_fn: None,
@@ -1452,6 +1454,13 @@ pub fn DevicesOsRuntime::new(
   }
 }
 
+pub fn DevicesOsRuntime::save_phone_grants(self : DevicesOsRuntime) -> Unit {
+  match self.phone_grants_save_fn {
+    Some(f) => f(self.phone_grants.export_json())
+    None => ()
+  }
+}
+
 pub fn DevicesOsRuntime::configure_storage(
   self : DevicesOsRuntime,
   data_dir : String,
@@ -1459,6 +1468,27 @@ pub fn DevicesOsRuntime::configure_storage(
 ) -> Unit {
   self.data_dir = data_dir
   self.cred_port = Some(DeviceCredentialStoreOs::new(data_dir, station_seed).as_port())
+  // Wire OS CSPRNG ID generator for PhoneGrants (never predictable sequential IDs).
+  self.phone_grants.set_id_generator(fn() -> String {
+    match station_sys::random_bytes(8) {
+      Ok(b) => "p_" + crypto::bytes_to_hex(b)
+      Err(_) => "p_" + crypto::sha256_hex((host_shim::wall_ms().to_string() + ":" + data_dir).to_bytes()).slice(0, 16)
+    }
+  })
+  // Hydrate persisted PhoneGrants from `<data_dir>/devices/phone-grants.json` and arm atomic 0600 writer.
+  let grants_dir = data_dir + "/devices"
+  let grants_path = grants_dir + "/phone-grants.json"
+  match station_sys::read_file_strict(grants_path) {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+      base_codec::JsonParseResult::Ok(j) => self.phone_grants.import_json(j)
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    Err(_) => ()
+  }
+  self.phone_grants_save_fn = Some(fn(snapshot : base_codec::Json) -> Unit {
+    let _ = station_sys::mkdir_mode(grants_dir, 448)
+    let _ = station_sys::write_file_atomic(grants_path, (base_codec::json_stringify(snapshot) + "\n").to_bytes(), 384)
+  })
 }
 
 pub fn DevicesOsRuntime::set_credential_port(

@@ -158,23 +158,43 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         handle_daemon_retire_rpc(ctx, st, sid, bin_opt, auth, v2_bytes, is_front)
         return
       }
-      if method == "share.changed" {
-        // The share protocol retains responsibility for accepting moves and updating profiles.
-        // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-        let changed_id = json_str_field(req, "id")
-        st.copilot.forget(auth.remote_id, changed_id)
-      }
-      if method == "share.autoChats" || method == "share.copilotInvalidate" {
-        if method == "share.autoChats" {
-          st.copilot.auto_peers.set(auth.remote_id, json_bool_field(req, "acceptAutoChats") && !json_bool_field(req, "tasksOnly"))
-          copilot_recheck_recipients(ctx, st)
-        } else { st.copilot.forget(auth.remote_id, json_str_field(req, "id")) }
-        let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
-        ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
-        return
-      }
       if method == "share.copilotLease" {
         copilot_host_lease(ctx, st, auth, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "share.lend" {
+        share_lend_host_handle(ctx, st, auth, sid, v2_bytes, is_front)
+        return
+      }
+      if method.starts_with("share.") {
+        if method == "share.changed" || method == "share.copilotInvalidate" {
+          st.copilot.forget(auth.remote_id, json_str_field(req, "id"))
+        }
+        let roster = build_cloud_roster(ctx.cloud, now_secs_sync, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+        match handle_share_peer_rpc(
+          st.share_rt,
+          roster,
+          st.core.agents.jobs.fs,
+          st.core.config.data_dir,
+          ctx.station_key.id,
+          st.core.config.home_workspace,
+          st.copilot.auto_peers,
+          auth.remote_id,
+          ws,
+          method,
+          req,
+          now_w,
+        ) {
+          Ok(res_j) => {
+            if method == "share.autoChats" {
+              copilot_recheck_recipients(ctx, st)
+            }
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
+          }
+          Err(e) => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(e, v2_bytes), None, v2_bytes, is_front)
+          }
+        }
         return
       }
       if method == "rig.add" {
@@ -189,10 +209,6 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
             ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
           }
         }
-        return
-      }
-      if method == "share.lend" {
-        share_lend_host_handle(ctx, st, auth, sid, v2_bytes, is_front)
         return
       }
 
@@ -279,6 +295,46 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           Err(msg) => {
             let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
             ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
+          }
+        }
+        return
+      }
+
+      // Signed cross-station Drive grant RPCs (`drive.walk`, `drive.part`, `drive.release`).
+      if method == "drive.walk" || method == "drive.part" || method == "drive.release" {
+        let rng = fn(n : Int) -> Bytes {
+          match station_sys::random_bytes(n) {
+            Ok(b) => b
+            Err(_) => Bytes::new(n)
+          }
+        }
+        let gkey = match station_screens::load_or_create_grant_key(st.core.api.drive.fs, st.core.config.data_dir, rng) {
+          Ok(k) => k
+          Err(_) => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("io: failed to load drive grant key", v2_bytes), None, v2_bytes, is_front)
+            return
+          }
+        }
+        match handle_drive_grant_peer_rpc(
+          fn(w : String) -> station_screens::Drive { st.core.api.drive_for_workspace(w) },
+          gkey,
+          ws,
+          method,
+          req,
+          v2_bytes,
+          now_w,
+        ) {
+          Ok((res_j, bytes_opt)) => {
+            let has_b = bytes_opt.is_some()
+            let head_b = station_mesh::encode_peer_answer_ok(res_j, has_b, v2_bytes)
+            let reply_b = match bytes_opt {
+              Some(raw) => concat_bytes_local(head_b, raw)
+              None => head_b
+            }
+            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+          }
+          Err(msg) => {
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
           }
         }
         return
