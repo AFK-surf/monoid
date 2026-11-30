@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d6ba26829](https://github.com/AFK-surf/monoid/commit/d6ba2682902b26bfea415cac47377d54e9bbbece) fix(station): move chats on a machine's own login  | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [6b7323226](https://github.com/AFK-surf/monoid/commit/6b732322651787ad61ec675e6cda4f71186c71c9) fix(station): do not cache null grant adb servers  | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [c5ab1755b](https://github.com/AFK-surf/monoid/commit/c5ab1755bb48894d7f004532fe4b56eb24b2b9bc) fix(station): retry rig reads with short backoff a | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
 | [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 3.01 | 4.11 | 17.49 | 39.8 | 62.26 | 34.95 | 71.57 | 113.77 | 135.63 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5da6d0b5d](https://github.com/AFK-surf/monoid/commit/5da6d0b5dfc923e24a03435fcbe6c8aa432268f4) ci(mbui): compile app-layer test units at -O1 via  | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [f8f10e07c](https://github.com/AFK-surf/monoid/commit/f8f10e07c8e407d0728c413124a381aa99d94b66) perf(station-pion): offload replica 20k upload pla | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 | [fd294b209](https://github.com/AFK-surf/monoid/commit/fd294b2096e1b10e4b92f402329c93add3457ebf) feat(station,pion-station): explicit CredentialLea | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
-| [ca3de80a7](https://github.com/AFK-surf/monoid/commit/ca3de80a7bffaa409507be952459132fc01575f8) fix(station): bump IDLE_MEASURED_VERSION to 3 to r | 2.99 | 4.09 | 17.41 | 39.7 | 62.04 | 34.88 | 71.41 | 113.72 | 142.03 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d6ba26829](https://github.com/AFK-surf/monoid/commit/d6ba2682902b26bfea415cac47377d54e9bbbece) fix(station): move chats on a machine's own login  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59 |
 | [6b7323226](https://github.com/AFK-surf/monoid/commit/6b732322651787ad61ec675e6cda4f71186c71c9) fix(station): do not cache null grant adb servers  | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.11 |
 | [c5ab1755b](https://github.com/AFK-surf/monoid/commit/c5ab1755bb48894d7f004532fe4b56eb24b2b9bc) fix(station): retry rig reads with short backoff a | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 58.85 |
 | [5363a1447](https://github.com/AFK-surf/monoid/commit/5363a1447f7c8632bfe2a8f36746213a9f948519) feat(pion/ui): land full 254-file pure-Pion sf con | 0.6 | 0.79 | 3.07 | 4.1 | 7.64 | 2.27 | 6.41 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5da6d0b5d](https://github.com/AFK-surf/monoid/commit/5da6d0b5dfc923e24a03435fcbe6c8aa432268f4) ci(mbui): compile app-layer test units at -O1 via  | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.03 |
 | [f8f10e07c](https://github.com/AFK-surf/monoid/commit/f8f10e07c8e407d0728c413124a381aa99d94b66) perf(station-pion): offload replica 20k upload pla | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.11 |
 | [fd294b209](https://github.com/AFK-surf/monoid/commit/fd294b2096e1b10e4b92f402329c93add3457ebf) feat(station,pion-station): explicit CredentialLea | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 59.07 |
-| [ca3de80a7](https://github.com/AFK-surf/monoid/commit/ca3de80a7bffaa409507be952459132fc01575f8) fix(station): bump IDLE_MEASURED_VERSION to 3 to r | 0.6 | 0.79 | 3.06 | 4.09 | 7.62 | 2.26 | 6.39 | 58.97 |
